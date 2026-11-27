@@ -9,10 +9,12 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// renderDetails lists conversations needing a response before conversations being followed.
+// renderDetails lists conversations needing a response before conversations
+// being followed. The panel takes the board lanes' tint and each section is a
+// surface on it, so groups read as units the way the board's cards do.
 func renderDetails(c *ui.Context, s screen, a screenActions) {
-	m := metricsOf(c)
-	ui.Scroll(c.Key("details")).Fill().Children(func() {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Scroll(c.Key("details")).Fill().Background(p.Muted).Children(func() {
 		ui.Column(c).FillWidth().Padding(m.inset).Gap(m.section).Children(func() {
 			if !s.ActivityOnline {
 				activityNotice(c.Key("offline"), icons.Network, i18n.T(c, "assistant_activity_offline"))
@@ -42,40 +44,61 @@ func activityNotice(c *ui.Context, icon *ui.SVG, text string) {
 	})
 }
 
-// A section heading carries its icon and a count pill; only a nonempty
-// waiting section takes the warning tone, so attention follows real state.
 func activitySection(c *ui.Context, title, empty string, icon *ui.SVG, waiting bool, count int, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	urgent := waiting && count > 0
-	ui.Column(c).FillWidth().Gap(m.tight).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinHeight(m.control).PaddingX(m.tight).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ink := p.MutedForeground
-			if urgent {
-				ink = p.Warning
-			}
-			ui.Icon(c, icon).FontSize(m.mark).TextColor(ink).Shrink(0)
-			ui.Text(c, title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
-			if count > 0 {
-				pill := ui.Text(c.Key("count"), fmt.Sprint(count)).FontSize(m.caption).FontWeight(500).SingleLine().Shrink(0).
-					Padding(0, m.tight*1.5).Radius(m.control).Background(p.Muted).TextColor(p.MutedForeground)
-				if urgent {
-					pill.Background(p.Warning.Alpha(0.18)).TextColor(p.Foreground)
-				}
-			}
-			ui.Box(c.Key("rule")).Height(1).Grow(1).MinWidth(0).Background(p.Separator())
-		})
+	ui.Column(c).FillWidth().Gap(m.item).Children(func() {
+		sectionHeading(c.Key("head"), title, count, urgent)
 		if count == 0 {
 			if s.ActivityOnline {
-				// The heading already carries the section icon.
-				activityNotice(c.Key("empty"), nil, empty)
+				sectionEmpty(c.Key("empty"), icon, empty)
 			}
 			return
 		}
-		for _, act := range s.Activities {
-			if act.Waiting == waiting {
+		// A group waiting on the user takes the warning tone on its edge only;
+		// the accent never fills the surface.
+		edge := p.Border
+		if urgent {
+			edge = p.Warning.Alpha(0.5)
+		}
+		ui.Column(c.Key("group")).FillWidth().Padding(m.tight).Radius(p.RadiusLg).Background(cardFill(p)).Border(1, edge).Children(func() {
+			first := true
+			for _, act := range s.Activities {
+				if act.Waiting != waiting {
+					continue
+				}
+				if !first {
+					ui.Box(c.Key("rule-"+act.Key)).AlignSelf(ui.Stretch).Height(1).Margin(m.hair, m.item).Background(p.Separator())
+				}
+				first = false
 				activityItem(c, act, s.ActivityOnline, a.OpenActivity)
 			}
+		})
+	})
+}
+
+func sectionHeading(c *ui.Context, title string, count int, urgent bool) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c).FillWidth().PaddingX(m.tight).Gap(m.item).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
+		if count == 0 {
+			return
 		}
+		pill := ui.Text(c.Key("count"), fmt.Sprint(count)).FontSize(m.caption).FontWeight(500).SingleLine().Shrink(0).
+			Padding(0, m.tight*1.5).Radius(m.control).Background(cardFill(p)).TextColor(p.MutedForeground)
+		if urgent {
+			pill.Background(p.Warning.Alpha(0.18)).TextColor(p.Foreground)
+		}
+	})
+}
+
+// sectionEmpty keeps an empty section's place as an outline on the tint, so it
+// stays lighter than any filled group.
+func sectionEmpty(c *ui.Context, icon *ui.SVG, text string) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c).FillWidth().Padding(m.edge, m.edge).Gap(m.item).Radius(p.RadiusLg).Border(1, p.Separator()).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icon).FontSize(m.mark).TextColor(p.Description()).Shrink(0)
+		ui.Text(c, text).FontSize(m.caption).TextColor(p.MutedForeground).Shrink(1).MinWidth(0)
 	})
 }
 
@@ -111,8 +134,9 @@ func activityInk(p *theme.Palette, act activityRow) ui.Color {
 
 // The entire row is one native button. Its stable action name is separate from
 // the conversation-specific description read when keyboard focus moves to it.
-// It reads as who (avatar), what (title), the latest summary, then source,
-// state and work item.
+// It reads as who (avatar), the title with its work item, the latest summary,
+// then source and state. Hover, press, selection and focus change only the
+// fill and focus ring, never weight or size.
 func activityItem(c *ui.Context, act activityRow, online bool, open func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
 	status := activityStatus(c, act.Kind)
@@ -127,42 +151,44 @@ func activityItem(c *ui.Context, act activityRow, online bool, open func(string)
 	if !disabled {
 		row.Cursor(ui.CursorPointer).OnClick(func() { open(act.Key) })
 	}
-	hovered := !disabled && row.Hovered()
 	switch {
 	case act.Selected:
 		row.Background(p.Selected())
 	case !disabled && row.Pressed():
 		row.Background(p.Active)
-	case act.Waiting && hovered:
-		row.Background(p.Warning.Alpha(0.14))
-	case act.Waiting:
-		// A conversation waiting on the user keeps a quiet warning wash at rest.
-		row.Background(p.Warning.Alpha(0.08))
-	case hovered:
+	case !disabled && row.Hovered():
 		row.Background(p.Hover)
+	}
+	detail := act.Detail
+	if detail == act.Source || detail == act.Title {
+		detail = ""
 	}
 	row.Children(func() {
 		activityLead(c.Key("lead"), act)
 		ui.Column(c.Key("content")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
-			if act.Title != "" {
-				ui.Text(c, act.Title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).MaxLines(2).Ellipsis("…")
+			ui.Row(c.Key("headline")).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
+				if act.Waiting {
+					// A small dot marks a conversation waiting on the user,
+					// centered on the first title line (about 1.4 em high).
+					dot := m.dot
+					ui.Box(c.Key("wait")).Size(dot, dot).Margin((m.title*1.4-dot)/2, 0, 0, 0).Radius(dot / 2).Background(p.Warning).Shrink(0)
+				}
+				if act.Title != "" {
+					ui.Text(c, act.Title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).MaxLines(2).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				}
+				if number != "" {
+					// Baseline-aligned with the first title line.
+					ui.Text(c, number).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0).
+						Padding((m.title-m.caption)*0.7, 0, 0, 0)
+				}
+			})
+			if detail != "" {
+				ui.Text(c, detail).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
 			}
-			if act.Detail != "" && act.Detail != act.Source && act.Detail != act.Title {
-				ui.Text(c, act.Detail).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
-			}
-			if act.Source != "" || status != "" || number != "" {
-				activityMetadata(c.Key("meta"), act, status, number)
+			if act.Source != "" || status != "" {
+				activityMetadata(c.Key("meta"), act, status)
 			}
 		})
-		if !disabled {
-			ink := p.Description()
-			if row.Hovered() || row.FocusVisible() {
-				ink = p.Foreground
-			}
-			ui.Box(c.Key("go")).Size(m.caption, m.avatar).Shrink(0).Center().Children(func() {
-				ui.Icon(c, icons.ChevronRight).FontSize(m.caption).TextColor(ink)
-			})
-		}
 	})
 }
 
@@ -177,9 +203,9 @@ func activityLead(c *ui.Context, act activityRow) {
 	ui.Box(c).Size(m.avatar, m.avatar).Shrink(0).Center().Children(func() { renderAvatarAt(c, act.Person, m.avatar) })
 }
 
-func activityMetadata(c *ui.Context, act activityRow, status, number string) {
+func activityMetadata(c *ui.Context, act activityRow, status string) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Margin(m.hair, 0, 0, 0).Gap(m.item).AlignItems(ui.Center).Children(func() {
 		if act.Source != "" {
 			ui.Text(c, act.Source).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
@@ -193,9 +219,6 @@ func activityMetadata(c *ui.Context, act activityRow, status, number string) {
 				ui.Box(c.Key("dot")).Size(dot, dot).Radius(dot / 2).Background(ink).Shrink(0)
 				ui.Text(c, status).FontSize(m.caption).TextColor(p.Foreground).SingleLine()
 			})
-		}
-		if number != "" {
-			ui.Text(c, number).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 		}
 	})
 }
