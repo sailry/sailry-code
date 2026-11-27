@@ -42,8 +42,9 @@ type recipientRow struct {
 type projectRow struct{ Key, Name string }
 
 type activityRow struct {
-	Key, Title, Detail string
-	Waiting            bool
+	Key, Title, Detail, Kind, Source string
+	ItemID                           uint64
+	Waiting, Selected                bool
 }
 
 type screen struct {
@@ -61,13 +62,12 @@ type screen struct {
 	Located                     uint64
 	AvailableLinks              map[uint64]bool
 	Activities                  []activityRow
-	ItemDraft                   *string
+	ActivityOnline              bool
 }
 
 type screenActions struct {
 	Select, SelectProject func(string)
 	ShowBoard             func()
-	Create                func(string)
 	Move                  func(service.Item, service.Status)
 	Open, Link, Locate    func(service.Item)
 	OpenActivity          func(string)
@@ -89,7 +89,6 @@ type workbench struct {
 	board           bool
 	boardFilter     string
 	located         uint64
-	drafts          map[protocol.ProjectID]*string
 	data            catalog
 	bindings        []service.Binding
 	items           []service.Item
@@ -113,11 +112,11 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 	p := &workbench{
 		ctx: binding.Context, visible: binding.Visible, services: s, store: store,
 		selected: sailry, board: true, boardFilter: boardAllProjects,
-		drafts: make(map[protocol.ProjectID]*string), conversations: make(map[conversationKey]view.Conversation),
+		conversations: make(map[conversationKey]view.Conversation),
 	}
 	actions := screenActions{
 		Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
-		Create: p.create, Move: p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
+		Move: p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close,
@@ -154,7 +153,8 @@ func (p *workbench) sync() {
 		return
 	}
 	// Conversation and activity state are independent of the board's card filter.
-	p.data = readCatalog(p.services, p.project)
+	p.data = readCatalog(p.services, p.project, p.bindings)
+	p.importAssignments()
 	p.projectScreen()
 	p.refreshPreviews()
 	p.recoverLegacyBinding()
@@ -226,7 +226,7 @@ func (p *workbench) projectScreen() {
 	project, validProject := p.selectedProject()
 	s := screen{
 		Board: p.board, Selected: p.selected, Located: p.located,
-		Project: project.Key, LinkProject: p.project,
+		Project: project.Key, LinkProject: p.project, ActivityOnline: p.data.activityOnline,
 	}
 	var filter projectEntry
 	var filtered bool
@@ -239,10 +239,6 @@ func (p *workbench) projectScreen() {
 		}
 		s.Project = p.boardFilter
 		s.Projects = append(s.Projects, projectRow{Key: boardAllProjects})
-		if p.drafts[filter.id] == nil {
-			p.drafts[filter.id] = new(string)
-		}
-		s.ItemDraft = p.drafts[filter.id]
 	}
 	for _, project := range p.data.projects {
 		s.Projects = append(s.Projects, project.projectRow)
@@ -275,12 +271,20 @@ func (p *workbench) projectScreen() {
 		s.Conversation = p.mountConversation(key, r)
 	}
 	p.pruneConversations(key, mount)
-	listed := make(map[protocol.SessionID]bool)
-	for _, entry := range p.data.activities {
-		s.Activities = append(s.Activities, entry.activityRow)
-		if entry.node == p.services.Node {
-			listed[entry.session] = true
+	openCount := make(map[protocol.SessionID]int)
+	for _, item := range p.items {
+		if item.Node == p.services.Node && item.Status != service.Done {
+			openCount[item.Session]++
 		}
+	}
+	listed := make(map[protocol.SessionID]int)
+	for _, entry := range p.data.activities {
+		row := entry.activityRow
+		if entry.node == p.services.Node {
+			row.Selected = !p.board && ready && session.ID == entry.session
+			listed[entry.session] = len(s.Activities)
+		}
+		s.Activities = append(s.Activities, row)
 	}
 	for _, item := range p.items {
 		if item.Node != p.services.Node {
@@ -303,14 +307,47 @@ func (p *workbench) projectScreen() {
 		if ready && item.Session == session.ID {
 			s.Linked = append(s.Linked, item)
 		}
-		if p.data.connected && item.Status != service.Done && !listed[item.Session] {
-			key := item.Node.String() + "/" + item.Session.String()
-			s.Activities = append(s.Activities, activityRow{Key: key, Title: item.Title, Detail: linked.Activity.Title})
-			listed[item.Session] = true
+		if !p.data.connected || item.Status == service.Done {
+			continue
 		}
+		// A session-level wait belongs to the conversation. Only attach a card
+		// reference when there is exactly one open work item in that session.
+		if i, exists := listed[item.Session]; exists && openCount[item.Session] == 1 {
+			s.Activities[i].ItemID = item.ID
+			continue
+		}
+		key := itemActivityKey(item.ID)
+		source := p.data.sourceName(item.Node, linked, p.bindings)
+		if r, found := p.data.recipient(item.Target); found {
+			source = r.Name
+		}
+		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: source, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
 	}
 	p.projection = s
 }
+
+func (p *workbench) importAssignments() {
+	if !p.loaded || p.working || p.err != nil || len(p.data.assignments) == 0 {
+		return
+	}
+	known := make(map[protocol.SessionID]bool, len(p.items))
+	for _, item := range p.items {
+		if item.Node == p.services.Node {
+			known[item.Assignment] = true
+		}
+	}
+	var missing []service.Assignment
+	for _, assignment := range p.data.assignments {
+		if !known[assignment.Child] {
+			missing = append(missing, assignment)
+		}
+	}
+	if len(missing) > 0 {
+		p.run(func() error { return p.store.ImportAssignments(missing) })
+	}
+}
+
+func itemActivityKey(id uint64) string { return "item/" + itemNumber(id) }
 
 func (p *workbench) selectRecipient(key string) {
 	if _, ok := p.data.recipient(key); ok {
@@ -376,7 +413,7 @@ func (p *workbench) openActivity(key string) {
 		}
 	}
 	for _, item := range p.items {
-		if item.Status == service.Done || item.Node != p.services.Node || item.Node.String()+"/"+item.Session.String() != key {
+		if item.Status == service.Done || item.Node != p.services.Node || itemActivityKey(item.ID) != key {
 			continue
 		}
 		if _, ok := p.linkedSession(item); ok {
@@ -423,37 +460,23 @@ func (p *workbench) openItem(item service.Item) {
 	}
 }
 
-func (p *workbench) create(title string) {
-	if !p.board || !p.projection.CanWrite {
-		return
-	}
-	project, _ := p.projectByKey(p.boardFilter)
-	draft := service.Draft{Title: title, Node: p.services.Node, Project: project.id}
-	field := p.drafts[project.id]
-	p.run(func() error { _, err := p.store.Create(draft); return err }, func() {
-		if field != nil && *field == title {
-			*field = ""
-		}
-	})
-}
-
 func (p *workbench) move(item service.Item, status service.Status) {
 	if p.projection.CanWrite && item.Node == p.services.Node {
-		p.run(func() error { _, err := p.store.Move(item.ID, item.Revision, status); return err }, nil)
+		p.run(func() error { _, err := p.store.Move(item.ID, item.Revision, status); return err })
 	}
 }
 
 func (p *workbench) link(item service.Item) {
 	if p.projection.CanLink && item.Node == p.services.Node && item.Project == p.project {
 		if session, ok := p.conversationSession(p.conversationKey()); ok {
-			p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err }, nil)
+			p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err })
 		}
 	}
 }
 
-func (p *workbench) reload() { p.run(nil, nil) }
+func (p *workbench) reload() { p.run(nil) }
 
-func (p *workbench) run(work func() error, onSuccess func()) {
+func (p *workbench) run(work func() error) {
 	if p.store == nil || p.working || p.services.Post == nil || p.services.Async == nil {
 		return
 	}
@@ -468,9 +491,6 @@ func (p *workbench) run(work func() error, onSuccess func()) {
 		p.services.Post(func(*ui.Context) {
 			if p.closed {
 				return
-			}
-			if err == nil && onSuccess != nil {
-				onSuccess()
 			}
 			p.working, p.loaded = false, p.active && readErr == nil
 			if p.loaded {

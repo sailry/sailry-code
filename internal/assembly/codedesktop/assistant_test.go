@@ -28,6 +28,10 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	store := workitems.NewStore(n.Profile)
 	const title = "Review release notes"
+	// Upgrade fixture: earlier profiles can contain an unassigned manual card.
+	if _, err := store.Create(workitems.Draft{Node: owner.ID(), Title: title}); err != nil {
+		t.Fatal(err)
+	}
 	w := n.Connect(codedesktop.ForProfile(n.Profile))
 	project := w.CreateProject("Assistant fixture", t.TempDir())
 	ordinary := w.OpenProjectSession(project.ID)
@@ -66,15 +70,6 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		return found
 	}
 	w.Click(button("Board", true))
-	var titleField ui.AccessInfo
-	w.Await("work item input is not available", func() bool {
-		var shown bool
-		titleField, shown = w.Tester.AccessByRole(ui.RoleTextField, "New work item")
-		return shown && !titleField.Offscreen && titleField.Bounds.W > 0
-	})
-	w.Click(titleField)
-	w.Tester.Type(title)
-	w.Click(button("Add", false))
 	awaitItem := func(status workitems.Status, session protocol.SessionID) {
 		t.Helper()
 		w.Await("work item was not saved with state "+string(status), func() bool {
@@ -326,20 +321,15 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	awaitConversation() // The loaded session is still the Beacon conversation.
 	w.Click(button("#T-2"))
 	awaitBoard("All projects", true, true, true)
-	var titleField ui.AccessInfo
-	w.Await("new item field is unavailable in the all-projects board", func() bool {
-		entry, ok := w.Tester.AccessByRole(ui.RoleTextField, "New work item")
-		titleField = entry
-		return ok && !entry.Offscreen && entry.Bounds.W > 0
-	})
-	w.Click(titleField)
-	w.Tester.Type("Triage a new issue")
-	w.Tester.Key(0, ui.KeyEnter)
-	w.Await("creating with Return in All projects did not save an unassigned item", func() bool {
-		items, err := store.List()
-		return err == nil && len(items) == 5 && items[4].Title == "Triage a new issue" &&
-			items[4].Node == node && items[4].Project == (protocol.ProjectID{}) && items[4].Status == workitems.Todo
-	})
+	if _, ok := w.Tester.AccessByRole(ui.RoleTextField, "New work item"); ok {
+		t.Fatal("the board still offers manual task creation")
+	}
+	if _, ok := w.Tester.AccessByRole(ui.RoleButton, "Add"); ok {
+		t.Fatal("the board still offers an Add button")
+	}
+	if items, err := store.List(); err != nil || len(items) != 4 {
+		t.Fatalf("reading and filtering changed existing cards: %+v, %v", items, err)
+	}
 	chooseProject(first.Name)
 	awaitBoard(first.Name, true, false, false)
 	w.App.RevealDetails()

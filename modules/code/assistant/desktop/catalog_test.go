@@ -17,18 +17,18 @@ func TestWaitingIncludesOtherProjectsButNotArchivedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var c catalog
-	c.addActivity(node, session, []protocol.Project{project}, false)
+	c.addActivity(node, session, []protocol.Project{project}, false, "Backend")
 	session.Archived = true
-	c.addActivity(node, session, []protocol.Project{project}, false)
+	c.addActivity(node, session, []protocol.Project{project}, false, "Backend")
 	session.Archived = false
 	session.Activity.Waiting, session.Activity.Queued = nil, 1
-	c.addActivity(node, session, []protocol.Project{project}, false)
-	if len(c.activities) != 1 || !c.activities[0].Waiting || c.activities[0].Detail != "Atlas" || c.activities[0].session != session.ID {
+	c.addActivity(node, session, []protocol.Project{project}, false, "Backend")
+	if len(c.activities) != 1 || !c.activities[0].Waiting || c.activities[0].Kind != "approval" || c.activities[0].Source != "Backend" || c.activities[0].Detail != "Atlas" || c.activities[0].session != session.ID {
 		t.Fatalf("unexpected cross-project attention: %+v", c.activities)
 	}
 	c.activities = nil
-	c.addActivity(node, session, []protocol.Project{project}, true)
-	if len(c.activities) != 1 || c.activities[0].Waiting {
+	c.addActivity(node, session, []protocol.Project{project}, true, "Backend")
+	if len(c.activities) != 1 || c.activities[0].Waiting || c.activities[0].Kind != "queued" {
 		t.Fatalf("queued work must be following, not waiting: %+v", c.activities)
 	}
 }

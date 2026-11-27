@@ -29,15 +29,17 @@ func (s Status) valid() bool {
 }
 
 // Item is a work item and its optional session reference within Node.
+// For delegated work, Session is the dispatching parent and Assignment is its child.
 type Item struct {
-	ID       uint64             `json:"id"`
-	Revision uint64             `json:"revision"`
-	Title    string             `json:"title"`
-	Status   Status             `json:"status"`
-	Node     protocol.NodeID    `json:"node,omitzero"`
-	Project  protocol.ProjectID `json:"project,omitzero"`
-	Session  protocol.SessionID `json:"session,omitzero"`
-	Target   string             `json:"target"`
+	ID         uint64             `json:"id"`
+	Revision   uint64             `json:"revision"`
+	Title      string             `json:"title"`
+	Status     Status             `json:"status"`
+	Node       protocol.NodeID    `json:"node,omitzero"`
+	Project    protocol.ProjectID `json:"project,omitzero"`
+	Session    protocol.SessionID `json:"session,omitzero"`
+	Assignment protocol.SessionID `json:"assignment,omitzero"`
+	Target     string             `json:"target"`
 }
 
 // Draft supplies the initial fields of a new work item. If Session is set,
@@ -66,6 +68,8 @@ type storeData struct {
 	Version  int       `json:"version"`
 	Items    []Item    `json:"items"`
 	Bindings []Binding `json:"conversations,omitempty"`
+
+	assignments map[assignmentKey]bool // Rebuilt from Items on load.
 }
 
 // Store reads and writes the work item file owned by a single profile.
@@ -124,6 +128,7 @@ func (s *Store) Move(id, revision uint64, status Status) (Item, error) {
 
 // Link sets the session reference without changing the work item's status.
 // The caller must resolve the session under the item's Node before linking it.
+// A delegated item keeps its dispatching parent.
 func (s *Store) Link(id, revision uint64, session protocol.SessionID) (Item, error) {
 	if session == (protocol.SessionID{}) {
 		return Item{}, errors.New("session ID is required")
@@ -145,10 +150,17 @@ func (s *Store) update(id, revision uint64, edit func(*Item)) (Item, error) {
 	if item.Revision != revision {
 		return Item{}, ErrRevisionConflict
 	}
+	previous := *item
+	edit(item)
+	if item.Assignment != (protocol.SessionID{}) && item.Session != previous.Session {
+		return Item{}, errors.New("cannot change the parent session of a delegated work item")
+	}
+	if *item == previous {
+		return *item, nil
+	}
 	if revision == math.MaxUint64 {
 		return Item{}, errors.New("work item revision exhausted")
 	}
-	edit(item)
 	item.Revision++
 	if err := s.save(data); err != nil {
 		return Item{}, err
@@ -163,16 +175,18 @@ func (s *Store) load() (storeData, error) {
 	if s.path == "" {
 		return storeData{}, errors.New("assistant profile directory is required")
 	}
+	data := storeData{assignments: make(map[assignmentKey]bool)}
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return storeData{Version: storeVersion, Items: []Item{}}, nil
+		data.Version = storeVersion
+		data.Items = []Item{}
+		return data, nil
 	}
 	if err != nil {
 		return storeData{}, err
 	}
 	defer file.Close()
 
-	var data storeData
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&data); err != nil {
@@ -187,6 +201,13 @@ func (s *Store) load() (storeData, error) {
 	for i, item := range data.Items {
 		if item.ID != uint64(i)+1 || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() {
 			return storeData{}, fmt.Errorf("invalid work item at position %d", i+1)
+		}
+		if item.Assignment != (protocol.SessionID{}) {
+			key := assignmentKey{item.Node, item.Assignment}
+			if !key.validFor(item.Session) || data.assignments[key] {
+				return storeData{}, fmt.Errorf("invalid assignment at work item %d", item.ID)
+			}
+			data.assignments[key] = true
 		}
 	}
 	seen := make(map[Scope]bool, len(data.Bindings))

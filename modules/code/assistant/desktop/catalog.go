@@ -34,16 +34,18 @@ type previewKey struct {
 }
 
 type catalog struct {
-	connected  bool
-	recipients []recipient
-	projects   []projectEntry
-	sessions   map[protocol.SessionID]view.Session
-	associated map[service.Scope]protocol.SessionID
-	previews   map[protocol.SessionID]previewKey
-	activities []activityEntry
+	connected      bool
+	activityOnline bool
+	assignments    []service.Assignment
+	recipients     []recipient
+	projects       []projectEntry
+	sessions       map[protocol.SessionID]view.Session
+	associated     map[service.Scope]protocol.SessionID
+	previews       map[protocol.SessionID]previewKey
+	activities     []activityEntry
 }
 
-func readCatalog(services view.Services, conversationProject protocol.ProjectID) catalog {
+func readCatalog(services view.Services, conversationProject protocol.ProjectID, bindings []service.Binding) catalog {
 	out := catalog{
 		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", Icon: "sparkles"}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
@@ -55,6 +57,10 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 	}
 	local, ok := services.Snapshot(services.Node)
 	if ok && local != nil {
+		out.activityOnline = out.connected
+		if out.connected {
+			out.assignments = assignedWork(services.Node, local.Sessions, bindings)
+		}
 		for _, team := range local.Teams {
 			row := recipientRow{Key: "team:" + team.ID.String(), ID: team.ID.String(), Group: "team", Name: team.Name}
 			if team.Appearance != nil {
@@ -89,7 +95,7 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil}
 			}
 			if out.connected {
-				out.addActivity(services.Node, session, local.Projects, inProject(session, conversationProject))
+				out.addActivity(services.Node, session, local.Projects, inProject(session, conversationProject), out.sourceName(services.Node, session, bindings))
 			}
 		}
 	}
@@ -102,8 +108,13 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 			if !ok || snap == nil {
 				continue
 			}
+			out.activityOnline = true
+			source := node.Label
+			if services.NodeLabel != nil {
+				source = services.NodeLabel(node.ID)
+			}
 			for _, session := range snap.Sessions {
-				out.addActivity(node.ID, session, snap.Projects, false)
+				out.addActivity(node.ID, session, snap.Projects, false, source)
 			}
 		}
 	}
@@ -122,7 +133,7 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 	return out
 }
 
-func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool) {
+func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool, source string) {
 	state := session.Activity
 	waiting := state.Waiting != nil
 	active := state.Run != nil && runningStatus(string(state.Run.Status))
@@ -135,7 +146,37 @@ func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projec
 			detail = projects[i].Name
 		}
 	}
-	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Waiting: waiting}, node, session.ID, session.CreationOrder})
+	kind := "background"
+	switch {
+	case waiting:
+		kind = string(*state.Waiting)
+	case active && state.Run.Status != "queued":
+		kind = "running"
+	case state.Queued > 0 || active:
+		kind = "queued"
+	}
+	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Source: source, Kind: kind, Waiting: waiting}, node, session.ID, session.CreationOrder})
+}
+
+func (c *catalog) sourceName(node protocol.NodeID, session view.Session, bindings []service.Binding) string {
+	key := associatedRecipient(session)
+	if session.Association == nil {
+		for _, binding := range bindings {
+			if binding.Ready && binding.Node == node && binding.Session == session.ID && inProject(session, binding.Project) {
+				key = binding.Target
+				break
+			}
+		}
+	}
+	if r, ok := c.recipient(key); ok {
+		return r.Name
+	}
+	if team := session.Roles.Team; team != nil {
+		if r, ok := c.recipient("team:" + team.ID.String()); ok {
+			return r.Name
+		}
+	}
+	return ""
 }
 
 func runningStatus(status string) bool {

@@ -149,5 +149,5 @@ func (p *workbench) recoverLegacyBinding() {
 	p.run(func() error {
 		_, _, err := resolveConversation(ctx, p.services, p.store, b, r)
 		return err
-	}, nil)
+	})
 }

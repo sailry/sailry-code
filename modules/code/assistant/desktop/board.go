@@ -42,7 +42,7 @@ func filterEmpty(c *ui.Context, a screenActions) {
 }
 
 // boardColumn is one status lane on an inset fill: a header with the status
-// dot and count, the composer on To do, then cards or the lane's empty state.
+// dot and count, then cards or the lane's empty state.
 func boardColumn(c *ui.Context, key string, s screen, a screenActions, status service.Status) {
 	p := theme.Of(c)
 	var count int
@@ -58,9 +58,6 @@ func boardColumn(c *ui.Context, key string, s screen, a screenActions, status se
 			ui.Text(c, statusLabel(c, status)).FontSize(13).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
 			ui.Text(c, fmt.Sprint(count)).FontSize(12).TextColor(p.MutedForeground).SingleLine().Shrink(0)
 		})
-		if status == service.Todo {
-			boardComposer(c, s, a)
-		}
 		if count == 0 {
 			laneEmpty(c, s, status)
 			return

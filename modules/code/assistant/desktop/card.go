@@ -1,47 +1,24 @@
 package desktop
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// boardComposer adds a To do item at the top of its lane. The draft lives in
-// the controller so a failed create keeps it; the controller clears it only
-// after a successful save.
-func boardComposer(c *ui.Context, s screen, a screenActions) {
-	if s.ItemDraft == nil {
-		return
-	}
-	draft := s.ItemDraft
-	submit := func() {
-		if s.CanWrite && strings.TrimSpace(*draft) != "" && a.Create != nil {
-			a.Create(*draft)
-		}
-	}
-	ui.Row(c.Key("new")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		label := i18n.T(c, "assistant_new_item")
-		ui.TextInput(c.Key("title"), draft).Label(label).Placeholder(label).Grow(1).MinWidth(0).OnSubmit(submit)
-		disabled := !s.CanWrite || strings.TrimSpace(*draft) == ""
-		kit.PrimaryBusy(c.Key("add"), i18n.T(c, "assistant_add"), disabled, !s.CanWrite && !s.ReadOnly).OnClick(submit)
-	})
-}
-
-// laneEmpty fills an empty lane: a loader while a read runs on an empty
-// board, a hint on a writable To do lane, otherwise a short note.
+// The empty To do lane explains where assignments come from once the board loads.
 func laneEmpty(c *ui.Context, s screen, status service.Status) {
 	p := theme.Of(c)
 	ui.Column(c.Key("empty")).FillWidth().Padding(28, 8).Gap(6).Center().Children(func() {
 		switch {
 		case !s.CanWrite && !s.ReadOnly && len(s.Items) == 0:
 			kit.Loader(c, 16)
-		case status == service.Todo && s.CanWrite:
-			ui.Text(c, i18n.T(c, "assistant_todo_hint")).FontSize(12).TextColor(p.MutedForeground)
+		case status == service.Todo:
+			ui.Text(c, i18n.T(c, "assistant_assignments_empty")).FillWidth().FontSize(12).TextColor(p.MutedForeground).TextAlign(ui.Center)
 		default:
 			ui.Text(c, i18n.T(c, "assistant_column_empty")).FontSize(12).TextColor(p.Description())
 		}
@@ -105,7 +82,7 @@ func cardActions(c *ui.Context, item service.Item, s screen, a screenActions) {
 				a.Open(item)
 			}
 		})
-	} else if s.CanLink && item.Project == s.LinkProject {
+	} else if s.CanLink && item.Project == s.LinkProject && item.Assignment == (protocol.SessionID{}) {
 		kit.Action(c.Key("link"), icons.Plus, i18n.T(c, "assistant_link"), false).OnClick(func() {
 			if a.Link != nil {
 				a.Link(item)
