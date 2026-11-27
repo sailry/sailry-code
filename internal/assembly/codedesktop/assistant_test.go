@@ -145,3 +145,151 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		t.Fatalf("switching assistant recipients started work: %d sessions, %d turns", len(snapshot.Sessions), len(snapshot.Turns))
 	}
 }
+
+func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
+	n := support.StartNode(t, codehost.Assembly())
+	w := n.Connect(codedesktop.ForProfile(n.Profile))
+	store, node := workitems.NewStore(n.Profile), n.Owner.ID()
+	first := w.CreateProject("Atlas project", t.TempDir())
+	second := w.CreateProject("Beacon project", t.TempDir())
+	session := w.OpenProjectSession(second.ID)
+	scope := workitems.Scope{Node: node, Project: second.ID, Target: "sailry"}
+	if err := store.SaveBinding(workitems.Binding{Scope: scope}, workitems.Binding{Scope: scope, Session: session.ID, Ready: true}); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(draft workitems.Draft, status workitems.Status) workitems.Item {
+		t.Helper()
+		item, err := store.Create(draft)
+		if err == nil && status != workitems.Todo {
+			item, err = store.Move(item.ID, item.Revision, status)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	atlas := seed(workitems.Draft{Title: "Review build", Node: node, Project: first.ID}, workitems.Todo)
+	beacon := seed(workitems.Draft{Title: "Polish docs", Node: node, Project: second.ID, Session: session.ID}, workitems.InProgress)
+	unassigned := seed(workitems.Draft{Title: "Close old issue", Node: node}, workitems.Done)
+	foreign := seed(workitems.Draft{Title: "Other Node item", Node: protocol.NodeID{1}}, workitems.Todo)
+
+	button := func(name string) ui.AccessInfo {
+		t.Helper()
+		var found ui.AccessInfo
+		w.Await("no enabled button "+name, func() bool {
+			entry, ok := w.Tester.AccessByRole(ui.RoleButton, name)
+			found = entry
+			return ok && !entry.Offscreen && !entry.Disabled && entry.Bounds.W > 0 && entry.Bounds.H > 0
+		})
+		return found
+	}
+	chooseProject := func(label string) {
+		t.Helper()
+		var filter ui.AccessInfo
+		w.Await("board project filter was unavailable", func() bool {
+			entry, ok := w.Tester.AccessByRole(ui.RoleMenuButton, "Project")
+			filter = entry
+			return ok && !entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0
+		})
+		w.Click(filter)
+		var option ui.AccessInfo
+		w.Await("no board filter option "+label, func() bool {
+			for _, entry := range w.Tester.AccessAll() {
+				if entry.Name == label && (entry.Role == ui.RoleMenuItem || entry.Role == ui.RoleMenuItemCheckBox) && !entry.Offscreen && entry.Bounds.W > 0 {
+					option = entry
+					return true
+				}
+			}
+			return false
+		})
+		w.Click(option)
+	}
+	showsCard := func(title string) bool {
+		bounds, ok := w.Tester.Find(title)
+		// Workspace details have their own visibility, separate from the ordinary
+		// conversation panel. The same item can appear under Following.
+		following, detailsVisible := w.Tester.Find("Following")
+		return ok && bounds.Y >= native.HeaderHeight && bounds.X >= native.RailWidth+w.App.NavWidth &&
+			(!detailsVisible || bounds.X < following.X)
+	}
+	awaitBoard := func(filter string, showAtlas, showBeacon, showUnassigned bool) {
+		t.Helper()
+		w.Await("board did not show the expected cards under "+filter, func() bool {
+			bounds, choiceVisible := w.Tester.Find(filter)
+			return w.App.Page == assistant.PageID && choiceVisible && bounds.Y < native.HeaderHeight &&
+				w.Tester.HasText("To do") && w.Tester.HasText("In progress") && w.Tester.HasText("Done") &&
+				showsCard(atlas.Title) == showAtlas && showsCard(beacon.Title) == showBeacon &&
+				showsCard(unassigned.Title) == showUnassigned && !showsCard(foreign.Title)
+		})
+	}
+	awaitConversation := func() {
+		t.Helper()
+		w.Await("linked project conversation did not mount", func() bool {
+			composer, ok := w.Tester.AccessByRole(ui.RoleTextField, support.Label("composer"))
+			return w.App.Page == assistant.PageID && ok && !composer.Offscreen && composer.Bounds.W > 0
+		})
+	}
+
+	w.App.Navigate(assistant.PageID)
+	awaitBoard("All projects", true, true, true)
+	w.Click(button("In progress"))
+	atlas.Status, atlas.Revision = workitems.InProgress, atlas.Revision+1
+	w.Await("moving a card in the all-projects view did not preserve its project", func() bool {
+		items, err := store.List()
+		return err == nil && len(items) == 4 && items[0] == atlas && items[1] == beacon && items[2] == unassigned && items[3] == foreign
+	})
+
+	chooseProject("No project")
+	awaitBoard("No project", false, false, true)
+	chooseProject("All projects")
+	awaitBoard("All projects", true, true, true)
+	chooseProject(second.Name)
+	awaitBoard(second.Name, false, true, false)
+	w.Click(button("Sailry"))
+	_ = button("Start conversation") // The board filter does not select the project's conversation.
+	w.Click(button("Board"))
+	awaitBoard(second.Name, false, true, false)
+	w.Click(button("Open conversation"))
+	awaitConversation()
+	w.Click(button("Board"))
+	awaitBoard(second.Name, false, true, false)
+	chooseProject(first.Name)
+	awaitBoard(first.Name, true, false, false)
+	w.Click(button("Sailry"))
+	awaitConversation() // The loaded session is still the Beacon conversation.
+	w.Click(button("#T-2"))
+	awaitBoard("All projects", true, true, true)
+	var titleField ui.AccessInfo
+	w.Await("new item field is unavailable in the all-projects board", func() bool {
+		entry, ok := w.Tester.AccessByRole(ui.RoleTextField, "New work item")
+		titleField = entry
+		return ok && !entry.Offscreen && entry.Bounds.W > 0
+	})
+	w.Click(titleField)
+	w.Tester.Type("Triage a new issue")
+	w.Click(button("Add"))
+	w.Await("creating in All projects assigned the conversation's project", func() bool {
+		items, err := store.List()
+		return err == nil && len(items) == 5 && items[4].Title == "Triage a new issue" &&
+			items[4].Node == node && items[4].Project == (protocol.ProjectID{}) && items[4].Status == workitems.Todo
+	})
+	chooseProject(first.Name)
+	awaitBoard(first.Name, true, false, false)
+	w.App.RevealDetails()
+	var activity ui.AccessInfo
+	w.Await("filtering board cards removed a linked item from Following", func() bool {
+		following, shown := w.Tester.Find("Following")
+		for _, entry := range w.Tester.AccessAll() {
+			if shown && entry.Role == ui.RoleButton && entry.Name == "Open conversation" && !entry.Disabled && !entry.Offscreen && entry.Bounds.X >= following.X {
+				activity = entry
+				return true
+			}
+		}
+		return false
+	})
+	w.Click(activity)
+	awaitConversation()
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || len(state.Turns) != 0 {
+		t.Fatalf("board navigation changed Node history: %d sessions, %d turns", len(state.Sessions), len(state.Turns))
+	}
+}

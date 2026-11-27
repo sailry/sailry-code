@@ -11,6 +11,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 // Layout constants keep the board columns and sidebar rows on a steady rhythm.
@@ -20,6 +21,9 @@ const (
 	gapColumn  = 12
 	avatarSize = 28
 	rowHeight  = 44
+	// columnMin is the narrowest status column; below three of them the row
+	// wraps instead of clipping the last column.
+	columnMin = 200
 )
 
 // muted derives a secondary foreground from the theme's foreground, so the
@@ -138,8 +142,8 @@ func renderBoard(c *ui.Context, s screen, a screenActions, foreground, mutedFg u
 				})
 			}
 
-			// Three status columns side by side.
-			ui.Row(c.Key("cols")).FillWidth().Gap(gapColumn).AlignItems(ui.Start).Children(func() {
+			// Three status columns side by side; a narrow window wraps them.
+			ui.Row(c.Key("cols")).FillWidth().Wrap().Gap(gapColumn).AlignItems(ui.Start).Children(func() {
 				boardColumn(c, "todo", i18n.T(c, "assistant_todo"), s, a, service.Todo, foreground, mutedFg)
 				boardColumn(c, "wip", i18n.T(c, "assistant_in_progress"), s, a, service.InProgress, foreground, mutedFg)
 				boardColumn(c, "done", i18n.T(c, "assistant_done"), s, a, service.Done, foreground, mutedFg)
@@ -149,25 +153,40 @@ func renderBoard(c *ui.Context, s screen, a screenActions, foreground, mutedFg u
 }
 
 func boardColumn(c *ui.Context, key, title string, s screen, a screenActions, status service.Status, foreground, mutedFg ui.Color) {
-	ui.Column(c.Key(key)).Grow(1).MinWidth(120).Gap(4).Children(func() {
-		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(mutedFg).SingleLine()
-		var count int
-		for _, item := range s.Items {
-			if item.Status != status {
-				continue
-			}
+	var count int
+	for _, item := range s.Items {
+		if item.Status == status {
 			count++
-			boardCard(c, item, s, a, foreground, mutedFg)
 		}
+	}
+	ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(columnMin).Gap(8).Children(func() {
+		ui.Row(c.Key("head")).FillWidth().Gap(6).AlignItems(ui.Center).Padding(0, 4).Children(func() {
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(mutedFg).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, fmt.Sprint(count)).FontSize(12).TextColor(mutedFg).SingleLine().Shrink(0)
+		})
 		if count == 0 {
-			ui.Text(c, i18n.T(c, "assistant_column_empty")).FontSize(12).TextColor(mutedFg)
+			ui.Text(c, i18n.T(c, "assistant_column_empty")).FontSize(12).TextColor(mutedFg).Padding(0, 4)
+			return
 		}
+		kit.Card(c, func() {
+			for _, item := range s.Items {
+				if item.Status == status {
+					boardCard(c, item, s, a, foreground, mutedFg)
+				}
+			}
+		}).FillWidth()
 	})
 }
 
 func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, foreground, mutedFg ui.Color) {
+	detail := itemNumber(item.ID)
+	// The all-projects overview names each card's project; a filtered board
+	// already shows it in the header picker.
+	if s.Project == boardAllProjects {
+		detail += " \u00b7 " + itemProjectName(c, s, item.Project)
+	}
 	row := kit.Entry(c, item.ID, func() {
-		kit.Record(c, item.Title, itemNumber(item.ID))
+		kit.Record(c, item.Title, detail)
 	}, nil, func() {
 		// Workflow actions advance or reopen the item independently of any run.
 		if s.CanWrite {
@@ -192,14 +211,15 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, fore
 				})
 			}
 		}
-		// Link / Open.
+		// Link / Open. Linking binds the current conversation, so the
+		// overview offers it only on cards of that conversation's project.
 		if s.AvailableLinks[item.ID] {
 			kit.Action(c.Key("open"), icons.Maximize, i18n.T(c, "assistant_open"), false).OnClick(func() {
 				if a.Open != nil {
 					a.Open(item)
 				}
 			})
-		} else if s.CanLink {
+		} else if s.CanLink && item.Project == s.LinkProject {
 			kit.Action(c.Key("link"), icons.Plus, i18n.T(c, "assistant_link"), false).OnClick(func() {
 				if a.Link != nil {
 					a.Link(item)
@@ -217,6 +237,20 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, fore
 	} else {
 		*revealed = false
 	}
+}
+
+// itemProjectName labels a card's project from the board's picker options;
+// the zero project is "No project".
+func itemProjectName(c *ui.Context, s screen, id protocol.ProjectID) string {
+	if id != (protocol.ProjectID{}) {
+		key := id.String()
+		for _, p := range s.Projects {
+			if p.Key == key && p.Name != "" {
+				return p.Name
+			}
+		}
+	}
+	return i18n.T(c, "assistant_no_project")
 }
 
 func renderStartPrompt(c *ui.Context, s screen, a screenActions, foreground, mutedFg ui.Color) {
@@ -319,13 +353,17 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 			options := make([]kit.SelectOption, len(s.Projects))
 			for i, p := range s.Projects {
 				label := p.Name
-				if label == "" {
+				switch {
+				case p.Key == boardAllProjects:
+					label = i18n.T(c, "assistant_all_projects")
+				case label == "":
 					label = i18n.T(c, "assistant_no_project")
 				}
 				options[i] = kit.SelectOption{Value: p.Key, Label: label}
 			}
 			chosen := s.Project
 			el, changed := kit.SelectField(c, "project-pick", &chosen, kit.SelectProps{
+				Label:       i18n.T(c, "assistant_project"),
 				Placeholder: i18n.T(c, "assistant_no_project"),
 				Options:     options,
 			})

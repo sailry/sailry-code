@@ -42,7 +42,7 @@ type catalog struct {
 	activities []activityEntry
 }
 
-func readCatalog(services view.Services, boardProject protocol.ProjectID) catalog {
+func readCatalog(services view.Services, conversationProject protocol.ProjectID) catalog {
 	out := catalog{
 		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", Icon: "sparkles"}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
@@ -101,7 +101,7 @@ func readCatalog(services view.Services, boardProject protocol.ProjectID) catalo
 				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil}
 			}
 			if out.connected {
-				out.addActivity(services.Node, session, local.Projects, inProject(session, boardProject))
+				out.addActivity(services.Node, session, local.Projects, inProject(session, conversationProject))
 			}
 		}
 	}
