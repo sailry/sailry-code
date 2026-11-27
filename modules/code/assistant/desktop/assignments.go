@@ -65,6 +65,9 @@ func assignedWork(node protocol.NodeID, sessions []view.Session, bindings []serv
 			}
 			target = "role:" + d.Role.String()
 		}
+		// The origin identifies the parent turn and tool entry, but carries no
+		// timestamp. The child's activity run can be a later turn. Leave the
+		// persisted dispatch time unknown until Node supplies that timestamp.
 		assignments = append(assignments, service.Assignment{
 			Node: node, Project: parent.Project, Session: d.Session, Child: child.ID,
 			Title: strings.TrimSpace(child.Activity.Title), Target: target,

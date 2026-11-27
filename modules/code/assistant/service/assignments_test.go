@@ -13,7 +13,7 @@ import (
 func TestImportAssignmentsPreservesBoardOnReplay(t *testing.T) {
 	profile := t.TempDir()
 	store := NewStore(profile)
-	a := Assignment{Node: protocol.NodeID{1}, Project: protocol.ProjectID{2}, Session: protocol.SessionID{3}, Child: protocol.SessionID{4}, Title: "  Review  ", Target: "reviewer"}
+	a := Assignment{Node: protocol.NodeID{1}, Project: protocol.ProjectID{2}, Session: protocol.SessionID{3}, Child: protocol.SessionID{4}, Title: "  Review  ", Target: "reviewer", CreatedAt: 1_690_000_000_123}
 	manual, err := store.Create(Draft{Title: "Manual follow-up", Node: a.Node, Session: a.Child})
 	if err != nil {
 		t.Fatal(err)
@@ -32,18 +32,23 @@ func TestImportAssignmentsPreservesBoardOnReplay(t *testing.T) {
 	other := a
 	other.Node = protocol.NodeID{5}
 	replay := a
+	replay.CreatedAt += 1_000
 	replay.Session, replay.Project, replay.Title, replay.Target = protocol.SessionID{6}, protocol.ProjectID{}, "Later title", "other"
 	if err := store.ImportAssignments([]Assignment{a, replay, other}); err != nil {
 		t.Fatal(err)
 	}
-	first := Item{ID: 2, Revision: 1, Title: "Review", Target: a.Target, Status: Todo, Node: a.Node, Project: a.Project, Session: a.Session, Assignment: a.Child}
+	first := Item{ID: 2, Revision: 1, Title: "Review", Target: a.Target, Status: Todo, Node: a.Node, Project: a.Project, Session: a.Session, Assignment: a.Child, CreatedAt: a.CreatedAt, UpdatedAt: a.CreatedAt}
 	second := first
 	second.ID, second.Node = 3, other.Node
 	assertItems(t, NewStore(profile), manual, first, second)
-	if _, err := store.Move(first.ID, first.Revision, Done); err != nil {
+	moved, err := store.Move(first.ID, first.Revision, Done)
+	if err != nil {
 		t.Fatal(err)
 	}
-	first.Status, first.Revision = Done, 2
+	if moved.UpdatedAt <= first.UpdatedAt {
+		t.Fatalf("move time = %d; want later than dispatch at %d", moved.UpdatedAt, first.UpdatedAt)
+	}
+	first.Status, first.Revision, first.UpdatedAt = Done, 2, moved.UpdatedAt
 	if _, err := store.Link(first.ID, first.Revision, a.Child); err == nil {
 		t.Fatal("rebound a delegated item to its child")
 	}
@@ -110,12 +115,28 @@ func TestImportAssignmentsIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := Item{ID: 1, Revision: 4, Title: "Old card", Status: Done}
-	if _, err := store.Link(old.ID, old.Revision, good.Session); err != nil {
+	imported := Item{ID: 2, Revision: 1, Title: good.Title, Status: Todo, Node: good.Node, Session: good.Session, Assignment: good.Child}
+	assertItems(t, NewStore(profile), old, imported)
+	encoded, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(encoded, []byte(`"created_at"`)) || bytes.Contains(encoded, []byte(`"updated_at"`)) {
+		t.Fatalf("encoded unknown timestamps: %s", encoded)
+	}
+	if same, err := store.Move(old.ID, old.Revision, old.Status); err != nil || same != old {
+		t.Fatalf("no-op move = %+v, %v; want %+v", same, err, old)
+	}
+	linked, err := store.Link(old.ID, old.Revision, good.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked.UpdatedAt <= 0 {
+		t.Fatalf("link time = %d; want a timestamp", linked.UpdatedAt)
+	}
 	old.Revision++
-	old.Session = good.Session
-	assertItems(t, NewStore(profile), old, Item{ID: 2, Revision: 1, Title: good.Title, Status: Todo, Node: good.Node, Session: good.Session, Assignment: good.Child})
+	old.Session, old.UpdatedAt = good.Session, linked.UpdatedAt
+	assertItems(t, NewStore(profile), old, imported)
 }
 
 func TestStoreRejectsDuplicatePersistedAssignment(t *testing.T) {

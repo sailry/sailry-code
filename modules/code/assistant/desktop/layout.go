@@ -12,20 +12,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// Layout metrics. Lanes keep a minimum height so an empty board still reads
-// as three columns; below three lanes of columnMin the row wraps.
-const (
-	padPanel        = 12
-	gapRow          = 2
-	gapColumn       = 12
-	avatarSize      = 28
-	titleAvatarSize = 20
-	rowHeight       = 48
-	columnMin       = 220
-	laneMinHeight   = 280
-	dotSize         = 8
-)
-
 // renderBody draws the main content: notices, then the board or the mounted
 // conversation with its work-item references.
 func renderBody(c *ui.Context, s screen, a screenActions) {
@@ -51,16 +37,16 @@ func renderBody(c *ui.Context, s screen, a screenActions) {
 // notice is a full-width line above the content; an error carries its icon
 // and the danger color.
 func notice(c *ui.Context, key string, icon *ui.SVG, text string, danger bool) {
-	p := theme.Of(c)
+	p, m := theme.Of(c), metricsOf(c)
 	ink, tint := p.MutedForeground, p.Muted
 	if danger {
 		ink, tint = p.Danger, p.Danger.Alpha(0.10)
 	}
-	ui.Row(c.Key(key)).FillWidth().Gap(8).Padding(8, padPanel).Background(tint).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key(key)).FillWidth().Gap(m.item).Padding(m.item, m.edge).Background(tint).AlignItems(ui.Center).Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(14).TextColor(ink).Shrink(0)
+			ui.Icon(c, icon).FontSize(m.mark).TextColor(ink).Shrink(0)
 		}
-		ui.Text(c, text).FontSize(12).TextColor(ink).MaxLines(3).Shrink(1).MinWidth(0)
+		ui.Text(c, text).FontSize(m.caption).TextColor(ink).MaxLines(3).Shrink(1).MinWidth(0)
 	})
 }
 
@@ -96,8 +82,8 @@ func statusLabel(c *ui.Context, status service.Status) string {
 // statusDot marks a status with Kit's status colors: an outline for To do,
 // warning for In progress and success for Done.
 func statusDot(c *ui.Context, status service.Status) {
-	p := theme.Of(c)
-	dot := ui.Box(c.Key("dot")).Size(dotSize, dotSize).Radius(dotSize / 2).Shrink(0)
+	p, m := theme.Of(c), metricsOf(c)
+	dot := ui.Box(c.Key("dot")).Size(m.dot, m.dot).Radius(m.dot / 2).Shrink(0)
 	switch status {
 	case service.InProgress:
 		dot.Background(p.Warning)
@@ -105,6 +91,23 @@ func statusDot(c *ui.Context, status service.Status) {
 		dot.Background(p.Success)
 	default:
 		dot.Border(1, p.MutedForeground)
+	}
+}
+
+// The board uses a ring, a clock and a checked disc so workflow states are
+// distinguishable by shape in both appearances.
+func statusMark(c *ui.Context, status service.Status) {
+	p, m := theme.Of(c), metricsOf(c)
+	size := m.mark
+	switch status {
+	case service.InProgress:
+		ui.Icon(c, icons.Clock).FontSize(size).TextColor(p.Warning).Shrink(0)
+	case service.Done:
+		ui.Box(c.Key("check")).Size(size, size).Shrink(0).Radius(size / 2).Background(p.Success).Center().Children(func() {
+			ui.Icon(c, icons.Check).FontSize(size * 0.8).TextColor(p.Background)
+		})
+	default:
+		ui.Box(c.Key("ring")).Size(size, size).Shrink(0).Radius(size/2).Border(1.5, p.MutedForeground)
 	}
 }
 

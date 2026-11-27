@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -30,9 +31,12 @@ func (s Status) valid() bool {
 
 // Item is a work item and its optional session reference within Node.
 // For delegated work, Session is the dispatching parent and Assignment is its child.
+// CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
 	ID         uint64             `json:"id"`
 	Revision   uint64             `json:"revision"`
+	CreatedAt  int64              `json:"created_at,omitempty"`
+	UpdatedAt  int64              `json:"updated_at,omitempty"`
 	Title      string             `json:"title"`
 	Status     Status             `json:"status"`
 	Node       protocol.NodeID    `json:"node,omitzero"`
@@ -107,9 +111,11 @@ func (s *Store) Create(draft Draft) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
+	now := time.Now().UnixMilli()
 	item := Item{
 		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: strings.TrimSpace(draft.Title), Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
+		CreatedAt: now, UpdatedAt: now,
 	}
 	data.Items = append(data.Items, item)
 	if err := s.save(data); err != nil {
@@ -162,6 +168,7 @@ func (s *Store) update(id, revision uint64, edit func(*Item)) (Item, error) {
 		return Item{}, errors.New("work item revision exhausted")
 	}
 	item.Revision++
+	item.UpdatedAt = time.Now().UnixMilli()
 	if err := s.save(data); err != nil {
 		return Item{}, err
 	}

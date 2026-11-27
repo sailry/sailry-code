@@ -13,6 +13,7 @@ import (
 // avatar, whether the avatar is configured or the ID's default.
 func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 	const id, avatar = "0f3a9c51d2e84b67a1c0e9f2d3b4a5c6", "avatar-k7q2"
+	const avatarSize = 28
 	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
 		for _, tc := range []struct {
 			group, icon string
@@ -42,6 +43,7 @@ func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 }
 
 func avatarPixels(mode theme.Mode, draw func(*ui.Context)) []byte {
+	const avatarSize = 28
 	tester := ui.NewTester(func(c *ui.Context) {
 		theme.Apply(c, "", mode)
 		draw(c)

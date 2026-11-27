@@ -9,6 +9,7 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 func assignmentParent(id byte, target string, project *protocol.ProjectID) view.Session {
@@ -43,6 +44,8 @@ func TestAssignedWorkUsesAdmittedChildrenAcrossConversationHistory(t *testing.T)
 	defaultParent := assignmentParent(4, sailry, nil)
 	first := assignmentChild(t, 9, older, "Inspect replica", 3)
 	first.Archived = true
+	// A later run's start is not the original dispatch timestamp.
+	first.Activity.Run = &testprotocol.ConversationRun{StartedMs: new(int64(3000)), Sequence: 42}
 	second := assignmentChild(t, 7, newer, "Review query", 8)
 	third := assignmentChild(t, 8, legacy, "Check indexes", 8)
 	fourth := assignmentChild(t, 6, defaultParent, "Summarize findings", 10)

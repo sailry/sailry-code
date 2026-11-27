@@ -58,6 +58,7 @@ type screen struct {
 	Conversation                view.Conversation
 	CanWrite, CanLink, ReadOnly bool
 	Items                       []service.Item
+	CardMeta                    map[uint64]cardMeta
 	Linked                      []service.Item
 	Located                     uint64
 	AvailableLinks              map[uint64]bool
@@ -153,7 +154,12 @@ func (p *workbench) sync() {
 		return
 	}
 	// Conversation and activity state are independent of the board's card filter.
+	wasConnected := p.data.connected
 	p.data = readCatalog(p.services, p.project, p.bindings)
+	if !wasConnected && p.data.connected {
+		clear(p.previews)
+		clear(p.previewVersions)
+	}
 	p.importAssignments()
 	p.projectScreen()
 	p.refreshPreviews()
@@ -293,6 +299,10 @@ func (p *workbench) projectScreen() {
 		shown := p.board && (!filtered || item.Project == filter.id)
 		if shown {
 			s.Items = append(s.Items, item)
+			if s.CardMeta == nil {
+				s.CardMeta = make(map[uint64]cardMeta)
+			}
+			s.CardMeta[item.ID] = p.cardMetadata(item)
 		}
 		linked, ok := p.linkedSession(item)
 		if !ok {
@@ -517,22 +527,29 @@ func (p *workbench) refreshPreviews() {
 	}
 	var ids []protocol.SessionID
 	versions := make(map[protocol.SessionID]previewKey)
+	for id := range p.previewVersions {
+		if _, exists := p.data.previews[id]; !exists {
+			delete(p.previewVersions, id)
+			delete(p.previews, id)
+		}
+	}
+	add := func(id protocol.SessionID) {
+		key, ok := p.data.previews[id]
+		if !ok || versions[id] == key || p.previewVersions[id] == key || len(ids) >= previewBatchSize {
+			return
+		}
+		ids = append(ids, id)
+		versions[id] = key
+	}
+	for _, item := range p.projection.Items {
+		if source := p.cardSource(item); source != nil {
+			add(source.ID)
+		}
+	}
 	for _, recipient := range p.data.recipients {
 		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: recipient.Key}
-		session, ok := p.conversationSession(conversationKey{Scope: scope})
-		if !ok {
-			continue
-		}
-		key, ok := p.data.previews[session.ID]
-		if !ok || key.turn == "" {
-			continue
-		}
-		if previous, ok := p.previewVersions[session.ID]; ok && previous == key {
-			continue
-		}
-		if _, exists := versions[session.ID]; !exists {
-			ids = append(ids, session.ID)
-			versions[session.ID] = key
+		if session, ok := p.conversationSession(conversationKey{Scope: scope}); ok {
+			add(session.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -551,9 +568,14 @@ func (p *workbench) refreshPreviews() {
 				p.previews, p.previewVersions = make(map[protocol.SessionID]string), make(map[protocol.SessionID]previewKey)
 			}
 			for id, key := range versions {
+				if p.data.previews[id] != key {
+					continue
+				}
 				p.previewVersions[id] = key
 				if err == nil {
 					p.previews[id] = texts[id]
+				} else {
+					delete(p.previews, id)
 				}
 			}
 			p.invalidate()

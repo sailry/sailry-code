@@ -3,6 +3,7 @@ package codedesktop_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +30,8 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	store := workitems.NewStore(n.Profile)
 	const title = "Review release notes"
 	// Upgrade fixture: earlier profiles can contain an unassigned manual card.
-	if _, err := store.Create(workitems.Draft{Node: owner.ID(), Title: title}); err != nil {
+	item, err := store.Create(workitems.Draft{Node: owner.ID(), Title: title})
+	if err != nil {
 		t.Fatal(err)
 	}
 	w := n.Connect(codedesktop.ForProfile(n.Profile))
@@ -74,11 +76,19 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		t.Helper()
 		w.Await("work item was not saved with state "+string(status), func() bool {
 			items, err := store.List()
-			return err == nil && len(items) == 1 && items[0].Title == title && items[0].Status == status && items[0].Session == session
+			return err == nil && len(items) == 1 && items[0].ID == item.ID && items[0].Title == title && items[0].Status == status && items[0].Session == session
 		})
 	}
 	awaitItem(workitems.Todo, protocol.SessionID{})
-	w.Await("work item was not rendered in the board", func() bool { return w.Tester.HasText(title) })
+	awaitCard := func() {
+		t.Helper()
+		w.Await("work item was not rendered in the board", func() bool {
+			main, _ := assistantColumns(w)
+			_, linked := w.Tester.AccessByRole(ui.RoleButton, assistantItemNumber(item))
+			return !linked && assistantColumnText(w, main, title)
+		})
+	}
+	awaitCard()
 	_ = button("Sailry", true)
 	if w.App.Page != assistant.PageID {
 		t.Fatalf("board escaped the assistant workspace: %q", w.App.Page)
@@ -134,17 +144,21 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Click(button("Board", true))
 	w.Click(button("Link to current conversation", false))
 	awaitItem(workitems.Todo, assistantSession)
+	item.Session = assistantSession
 	w.Click(button("In progress", false))
 	awaitItem(workitems.InProgress, assistantSession)
-	w.Click(button("Open conversation", false))
-	w.Click(button("#T-1", false))
-	w.Await("work-item reference did not open the board", func() bool { return w.Tester.HasText(title) })
+	w.Click(awaitAssistantOpenAction(w, item, false))
+	awaitAssistantParent(w, item, firstMessage)
+	w.Click(button(assistantItemNumber(item), false))
+	awaitCard()
 	w.Click(button("Done", false))
 	awaitItem(workitems.Done, assistantSession)
-	w.Click(button("Open conversation", false))
+	w.Click(awaitAssistantOpenAction(w, item, false))
+	awaitAssistantParent(w, item, firstMessage)
 	w.App.RevealDetails()
 	w.Await("waiting/following did not render in the Shell details column", func() bool {
-		return w.Tester.HasText("Waiting for you") && w.Tester.HasText("Following")
+		_, details := assistantColumns(w)
+		return assistantColumnText(w, details, "Waiting for you") && assistantColumnText(w, details, "Following")
 	})
 	for range 3 {
 		w.App.Navigate(native.ConversationPage)
@@ -187,6 +201,97 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	if role.Project == nil || *role.Project != project.ID || role.Roles.Team != nil || len(role.Roles.Profiles) != 1 || role.Roles.Profiles[0].ID.String() != roleID {
 		t.Fatalf("the first message did not capture the single-role project scope: %+v", role)
 	}
+}
+
+// The Shell's workspace details have their own saved width. Read both actual
+// resize dividers and the window size, not the ordinary conversation panel's
+// width. A divider only exists after its column has finished opening.
+func assistantColumns(w *support.Window) (main, details ui.Rect) {
+	var nav, side ui.Rect
+	for _, entry := range w.Tester.AccessAll() {
+		if b := entry.Bounds; entry.Offscreen || b.W <= 0 || b.H <= b.W {
+			continue
+		}
+		switch entry.Name {
+		case support.Label("sidebar_toggle"):
+			nav = entry.Bounds
+		case support.Label("details"):
+			side = entry.Bounds
+		}
+	}
+	left, right := nav.X+nav.W/2, side.X+side.W/2
+	window := w.Bounds()
+	if nav.W <= 0 || side.W <= 0 || left >= right || right >= window.W {
+		return ui.Rect{}, ui.Rect{}
+	}
+	top := max(nav.Y, side.Y)
+	return ui.Rect{X: left, Y: top, W: right - left, H: window.H - top},
+		ui.Rect{X: right, Y: top, W: window.W - right, H: window.H - top}
+}
+
+func inAssistantColumn(column, b ui.Rect) bool {
+	return b.W > 0 && b.H > 0 && b.X >= column.X && b.Y >= column.Y &&
+		b.X+b.W <= column.X+column.W && b.Y+b.H <= column.Y+column.H
+}
+
+func assistantColumnText(w *support.Window, column ui.Rect, text string) bool {
+	if bounds, ok := w.Tester.Find(text); ok && inAssistantColumn(column, bounds) {
+		return true
+	}
+	for _, entry := range w.Tester.AccessAll() {
+		if entry.Name == text && !entry.Offscreen && inAssistantColumn(column, entry.Bounds) {
+			return true
+		}
+	}
+	return false
+}
+
+func assistantItemNumber(item workitems.Item) string { return fmt.Sprintf("#T-%d", item.ID) }
+
+func assistantOpenAction(w *support.Window, item workitems.Item, right bool) (ui.AccessInfo, bool) {
+	main, details := assistantColumns(w)
+	column := main
+	if right {
+		column = details
+	}
+	for _, entry := range w.Tester.AccessAll() {
+		if entry.Role == ui.RoleButton && entry.Name == "Open conversation" && entry.Focusable && !entry.Disabled && !entry.Offscreen &&
+			strings.Contains(entry.Description, item.Title) && strings.Contains(entry.Description, assistantItemNumber(item)) &&
+			inAssistantColumn(column, entry.Bounds) {
+			return entry, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func awaitAssistantOpenAction(w *support.Window, item workitems.Item, right bool) ui.AccessInfo {
+	w.T.Helper()
+	location := "board card"
+	if right {
+		location = "Following row"
+	}
+	var action ui.AccessInfo
+	var previous ui.Rect
+	w.Await("no settled Open conversation on the "+location+" for "+assistantItemNumber(item), func() bool {
+		entry, found := assistantOpenAction(w, item, right)
+		stable := entry.Bounds == previous
+		action, previous = entry, entry.Bounds
+		return found && stable
+	})
+	return action
+}
+
+func awaitAssistantParent(w *support.Window, item workitems.Item, message string) {
+	w.T.Helper()
+	w.Await(fmt.Sprintf("%s did not open parent %s in the assistant", assistantItemNumber(item), item.Session), func() bool {
+		main, _ := assistantColumns(w)
+		composer, mounted := w.Tester.AccessByRole(ui.RoleTextField, support.Label("composer"))
+		// Only the conversation linked by item.Session renders this reference.
+		ref, linked := w.Tester.AccessByRole(ui.RoleButton, assistantItemNumber(item))
+		return w.App.Page == assistant.PageID && mounted && !composer.Offscreen && inAssistantColumn(main, composer.Bounds) &&
+			linked && !ref.Offscreen && inAssistantColumn(main, ref.Bounds) &&
+			(message == "" || assistantColumnText(w, main, message))
+	})
 }
 
 func chooseAssistantProject(w *support.Window, label string) {
@@ -260,39 +365,30 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 		t.Helper()
 		chooseAssistantProject(w, label)
 	}
-	showsCard := func(title string) bool {
-		bounds, ok := w.Tester.Find(title)
-		// Workspace details have their own visibility, separate from the ordinary
-		// conversation panel. The same item can appear under Following.
-		following, detailsVisible := w.Tester.Find("Following")
-		return ok && bounds.Y >= native.HeaderHeight && bounds.X >= native.RailWidth+w.App.NavWidth &&
-			(!detailsVisible || bounds.X < following.X)
-	}
 	awaitBoard := func(filter string, showAtlas, showBeacon, showUnassigned bool) {
 		t.Helper()
 		w.Await("board did not show the expected cards under "+filter, func() bool {
 			bounds, choiceVisible := w.Tester.Find(filter)
+			main, _ := assistantColumns(w)
+			showsCard := func(title string) bool { return assistantColumnText(w, main, title) }
 			return w.App.Page == assistant.PageID && choiceVisible && bounds.Y < native.HeaderHeight &&
-				w.Tester.HasText("To do") && w.Tester.HasText("In progress") && w.Tester.HasText("Done") &&
+				showsCard("To do") && showsCard("In progress") && showsCard("Done") &&
 				showsCard(atlas.Title) == showAtlas && showsCard(beacon.Title) == showBeacon &&
 				showsCard(unassigned.Title) == showUnassigned && !showsCard(foreign.Title)
 		})
 	}
-	awaitConversation := func() {
-		t.Helper()
-		w.Await("linked project conversation did not mount", func() bool {
-			composer, ok := w.Tester.AccessByRole(ui.RoleTextField, support.Label("composer"))
-			return w.App.Page == assistant.PageID && ok && !composer.Offscreen && composer.Bounds.W > 0
-		})
-	}
-
 	w.App.Navigate(assistant.PageID)
 	awaitBoard("All projects", true, true, true)
 	w.Click(button("In progress"))
 	atlas.Status, atlas.Revision = workitems.InProgress, atlas.Revision+1
 	w.Await("moving a card in the all-projects view did not preserve its project", func() bool {
 		items, err := store.List()
-		return err == nil && len(items) == 4 && items[0] == atlas && items[1] == beacon && items[2] == unassigned && items[3] == foreign
+		if err != nil || len(items) != 4 || items[0].UpdatedAt < atlas.UpdatedAt {
+			return false
+		}
+		expected := atlas
+		expected.UpdatedAt = items[0].UpdatedAt
+		return items[0] == expected && items[1] == beacon && items[2] == unassigned && items[3] == foreign
 	})
 
 	chooseProject("No project")
@@ -311,15 +407,15 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	})
 	w.Click(button("Board"))
 	awaitBoard(second.Name, false, true, false)
-	w.Click(button("Open conversation"))
-	awaitConversation()
+	w.Click(awaitAssistantOpenAction(w, beacon, false))
+	awaitAssistantParent(w, beacon, "")
 	w.Click(button("Board"))
 	awaitBoard(second.Name, false, true, false)
 	chooseProject(first.Name)
 	awaitBoard(first.Name, true, false, false)
 	w.Click(button("Sailry"))
-	awaitConversation() // The loaded session is still the Beacon conversation.
-	w.Click(button("#T-2"))
+	awaitAssistantParent(w, beacon, "") // The loaded session is still the Beacon conversation.
+	w.Click(button(assistantItemNumber(beacon)))
 	awaitBoard("All projects", true, true, true)
 	if _, ok := w.Tester.AccessByRole(ui.RoleTextField, "New work item"); ok {
 		t.Fatal("the board still offers manual task creation")
@@ -330,22 +426,24 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	if items, err := store.List(); err != nil || len(items) != 4 {
 		t.Fatalf("reading and filtering changed existing cards: %+v, %v", items, err)
 	}
+	w.Click(button("Sailry"))
+	awaitAssistantParent(w, beacon, "")
+	chooseProject("No project")
+	w.Await("the unlinked draft did not replace the Beacon conversation", func() bool {
+		main, _ := assistantColumns(w)
+		_, linked := w.Tester.AccessByRole(ui.RoleButton, assistantItemNumber(beacon))
+		return !linked && assistantColumnText(w, main, support.Label("welcome_title"))
+	})
+	w.Click(button("Board"))
 	chooseProject(first.Name)
 	awaitBoard(first.Name, true, false, false)
 	w.App.RevealDetails()
-	var activity ui.AccessInfo
 	w.Await("filtering board cards removed a linked item from Following", func() bool {
-		following, shown := w.Tester.Find("Following")
-		for _, entry := range w.Tester.AccessAll() {
-			if shown && entry.Role == ui.RoleButton && entry.Name == "Open conversation" && !entry.Disabled && !entry.Offscreen && entry.Bounds.X >= following.X {
-				activity = entry
-				return true
-			}
-		}
-		return false
+		_, details := assistantColumns(w)
+		return assistantColumnText(w, details, "Following") && assistantColumnText(w, details, beacon.Title)
 	})
-	w.Click(activity)
-	awaitConversation()
+	w.Click(awaitAssistantOpenAction(w, beacon, true))
+	awaitAssistantParent(w, beacon, "")
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || len(state.Turns) != 0 {
 		t.Fatalf("board navigation changed Node history: %d sessions, %d turns", len(state.Sessions), len(state.Turns))
 	}

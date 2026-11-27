@@ -31,6 +31,7 @@ type activityEntry struct {
 type previewKey struct {
 	turn, status string
 	waiting      bool
+	attention    uint64
 }
 
 type catalog struct {
@@ -40,6 +41,7 @@ type catalog struct {
 	recipients     []recipient
 	projects       []projectEntry
 	sessions       map[protocol.SessionID]view.Session
+	cardSessions   map[protocol.SessionID]*view.Session
 	associated     map[service.Scope]protocol.SessionID
 	previews       map[protocol.SessionID]previewKey
 	activities     []activityEntry
@@ -78,24 +80,27 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 		for _, project := range local.Projects {
 			out.projects = append(out.projects, projectEntry{projectRow{Key: project.ID.String(), Name: project.Name}, project.ID})
 		}
-		for _, session := range local.Sessions {
+		out.cardSessions = make(map[protocol.SessionID]*view.Session, len(local.Sessions))
+		for i := range local.Sessions {
+			session := &local.Sessions[i]
+			out.cardSessions[session.ID] = session
+			if run := session.Activity.Run; run != nil {
+				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil, session.Activity.Attention.Revision}
+			}
 			if session.Archived || session.Delegation != nil {
 				continue
 			}
-			out.sessions[session.ID] = session
-			if target := associatedRecipient(session); target != "" {
-				if row, found := out.recipient(target); found && configured(session, row) {
-					scope := sessionScope(services.Node, session, target)
+			out.sessions[session.ID] = *session
+			if target := associatedRecipient(*session); target != "" {
+				if row, found := out.recipient(target); found && configured(*session, row) {
+					scope := sessionScope(services.Node, *session, target)
 					if previous, exists := out.associated[scope]; !exists || out.sessions[previous].CreationOrder < session.CreationOrder {
 						out.associated[scope] = session.ID
 					}
 				}
 			}
-			if run := session.Activity.Run; run != nil {
-				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil}
-			}
 			if out.connected {
-				out.addActivity(services.Node, session, local.Projects, inProject(session, conversationProject), out.sourceName(services.Node, session, bindings))
+				out.addActivity(services.Node, *session, local.Projects, inProject(*session, conversationProject), out.sourceName(services.Node, *session, bindings))
 			}
 		}
 	}

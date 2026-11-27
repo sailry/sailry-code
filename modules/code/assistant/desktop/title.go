@@ -7,33 +7,43 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// renderTitle draws the shell header: the board or the recipient with its
-// kind, the project picker, and a tag while the conversation waits for you.
+// renderTitle groups the recipient's name, kind and waiting state beside its
+// avatar. The project picker follows this identity for either view.
 func renderTitle(c *ui.Context, s screen, a screenActions) {
-	p := theme.Of(c)
-	ui.Row(c.Key("title")).Gap(8).AlignItems(ui.Center).MinWidth(0).Children(func() {
-		heading := s.Heading
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c.Key("title")).Gap(m.item).AlignItems(ui.Center).MinWidth(0).Children(func() {
 		if s.Board {
-			// No board glyph here: it would sit beside the shell's similar
-			// sidebar toggle and read as a second control.
-			heading = i18n.T(c, "assistant_board")
-		} else if s.Identity.Key != "" {
-			renderAvatarAt(c, s.Identity, titleAvatarSize)
-		}
-		if heading != "" {
-			ui.Text(c, heading).FontSize(14).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		}
-		if kind := groupLabel(c, s.Identity.Group); !s.Board && kind != "" {
-			ui.Text(c, kind).FontSize(12).TextColor(p.MutedForeground).SingleLine().Shrink(0)
+			ui.Text(c, i18n.T(c, "assistant_board")).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(0)
+		} else {
+			if s.Identity.Key != "" {
+				renderAvatarAt(c, s.Identity, m.avatar)
+			}
+			ui.Column(c.Key("identity")).Shrink(1).MinWidth(0).Children(func() {
+				if s.Heading != "" {
+					ui.Text(c, s.Heading).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…")
+				}
+				kind := groupLabel(c, s.Identity.Group)
+				waiting := false
+				for _, r := range s.Recipients {
+					if r.Key == s.Selected {
+						waiting = r.Waiting
+						break
+					}
+				}
+				if kind != "" || waiting {
+					ui.Row(c.Key("meta")).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+						if kind != "" {
+							ui.Text(c, kind).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine()
+						}
+						if waiting {
+							ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
+							ui.Text(c, i18n.T(c, "assistant_waiting_badge")).FontSize(m.caption).TextColor(p.Foreground).SingleLine()
+						}
+					})
+				}
+			})
 		}
 		renderProjectPicker(c, s, a)
-		for _, r := range s.Recipients {
-			if !s.Board && r.Key == s.Selected && r.Waiting {
-				ui.Text(c, i18n.T(c, "assistant_waiting_badge")).FontSize(11).FontWeight(500).SingleLine().
-					Padding(1, 8).Radius(999).Background(p.Warning.Alpha(0.14)).TextColor(p.Warning).Shrink(0)
-				break
-			}
-		}
 	})
 }
 
@@ -50,11 +60,13 @@ func groupLabel(c *ui.Context, group string) string {
 // renderProjectPicker lets the board filter its cards and a conversation
 // choose its project; a single project is shown as text.
 func renderProjectPicker(c *ui.Context, s screen, a screenActions) {
-	if len(s.Projects) == 1 && s.Projects[0].Name != "" {
-		ui.Text(c, s.Projects[0].Name).FontSize(12).TextColor(theme.Of(c).MutedForeground).SingleLine().Shrink(1).MinWidth(0)
+	if len(s.Projects) == 0 || len(s.Projects) == 1 && s.Projects[0].Name == "" {
 		return
 	}
-	if len(s.Projects) < 2 {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Box(c.Key("project-rule")).Size(1, m.inset).Background(p.Separator()).Shrink(0)
+	if len(s.Projects) == 1 {
+		ui.Text(c, s.Projects[0].Name).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		return
 	}
 	options := make([]kit.SelectOption, len(s.Projects))

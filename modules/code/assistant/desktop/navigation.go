@@ -8,20 +8,18 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// renderNavigation draws the left sidebar: the board pinned above a rule,
-// Sailry, then the Teams and Roles sections. A section without members is
-// left out instead of showing an empty heading.
+// renderNavigation draws the board above the rule, then Sailry, teams and roles.
 func renderNavigation(c *ui.Context, s screen, a screenActions) {
-	p := theme.Of(c)
+	p, m := theme.Of(c), metricsOf(c)
 	ui.Scroll(c.Key("nav")).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(8).Gap(gapRow).Children(func() {
+		ui.Column(c).FillWidth().Padding(m.item).Gap(m.hair).Children(func() {
 			board := recipientRow{Key: "board", Name: i18n.T(c, "assistant_board")}
 			navRow(c, board, false, s.Board, func() {
 				if a.ShowBoard != nil {
 					a.ShowBoard()
 				}
 			})
-			ui.Box(c.Key("pin-rule")).FillWidth().Height(1).Margin(6, 4, 6, 4).Background(p.Separator())
+			ui.Box(c.Key("pin-rule")).FillWidth().Height(1).Margin(m.tight, m.item).Background(p.Separator())
 			if len(s.Recipients) != 0 {
 				navRecipientRow(c, s, a, s.Recipients[0])
 			}
@@ -35,7 +33,7 @@ func navRecipientRow(c *ui.Context, s screen, a screenActions, row recipientRow)
 	navRow(c, row, true, s.Selected == row.Key && !s.Board, func() { a.Select(row.Key) })
 }
 
-// navGroup draws a section heading with its member count, then its rows.
+// navGroup leaves out a section without members.
 func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string) {
 	var members []recipientRow
 	for _, r := range s.Recipients {
@@ -46,62 +44,65 @@ func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string
 	if len(members) == 0 {
 		return
 	}
-	p := theme.Of(c)
-	ui.Box(c.Key(key + "-gap")).FillWidth().Height(12)
-	ui.Row(c.Key(key + "-lbl")).FillWidth().Gap(6).PaddingX(8).MinHeight(24).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(p.MutedForeground).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		ui.Text(c, fmt.Sprint(len(members))).FontSize(11).TextColor(p.Description()).SingleLine().Shrink(0)
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c.Key(key+"-lbl")).FillWidth().Margin(m.section, 0, 0, 0).Gap(m.tight).PaddingX(m.item).MinHeight(m.control).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, fmt.Sprint(len(members))).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 	})
 	for _, r := range members {
 		navRecipientRow(c, s, a, r)
 	}
 }
 
-// navRow renders one focusable sidebar button named by its label. Object rows
-// show avatar, name and latest message, and a warning dot while the
-// conversation waits for you; the board row is one line. Selection uses the
-// sidebar accent fill, not font weight.
-func navRow(c *ui.Context, entry recipientRow, twoLine, selected bool, onClick func()) {
-	p := theme.Of(c)
-	row := ui.ButtonBase(c.Key(entry.Key)).Label(entry.Name).FillWidth().Padding(6, 8).Radius(p.Radius).Cursor(ui.CursorPointer).OnClick(onClick)
-	if twoLine {
-		row.MinHeight(rowHeight)
+// navRow keeps the name and waiting indicator together so a long preview
+// gets the full text column. Selection only changes the row's colors.
+func navRow(c *ui.Context, entry recipientRow, recipient, selected bool, onClick func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	row := ui.ButtonBase(c.Key(entry.Key)).Label(entry.Name).FillWidth().Padding(m.item).Radius(p.Radius).FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(onClick)
+	if recipient {
+		row.MinHeight(m.rowHeight)
 	} else {
-		row.MinHeight(34)
+		row.MinHeight(m.control + m.item*2)
 	}
-	accent := p.SidebarAccent
-	if accent.A == 0 {
-		accent = p.Active
-	}
+	ink := p.SidebarForeground
 	switch {
 	case selected:
-		row.Background(accent).AccessSelected(true)
+		row.Background(p.Selected()).AccessSelected(true)
+		if p.SidebarAccent.A > 0 {
+			row.Background(p.SidebarAccent)
+			ink = p.SidebarAccentForeground
+		}
 	case row.Pressed():
 		row.Background(p.Active)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			if !twoLine {
-				ui.Box(c.Key("lead")).Size(avatarSize, 20).Shrink(0).Center().Children(func() {
-					ui.Icon(c, boardIcon).FontSize(16).TextColor(p.Foreground)
+		ui.Row(c).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
+			if !recipient {
+				ui.Box(c.Key("lead")).Width(m.avatar).Shrink(0).Center().Children(func() {
+					ui.Icon(c, boardIcon).FontSize(m.inset).TextColor(ink)
 				})
-				ui.Text(c, entry.Name).FontSize(13).TextColor(p.Foreground).SingleLine().Shrink(1)
+				ui.Text(c, entry.Name).FontSize(m.title).FontWeight(500).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
 				return
 			}
-			renderAvatarAt(c, entry, avatarSize)
-			preview, ink := entry.Preview, p.MutedForeground
+			renderAvatarAt(c, entry, m.avatar)
+			preview, secondary := entry.Preview, p.MutedForeground
 			if preview == "" {
-				preview, ink = i18n.T(c, "assistant_no_messages"), p.Description()
+				preview, secondary = i18n.T(c, "assistant_no_messages"), p.Description()
 			}
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, entry.Name).FontSize(13).TextColor(p.Foreground).SingleLine().Ellipsis("…")
-				ui.Text(c, preview).FontSize(12).TextColor(ink).SingleLine().Ellipsis("…")
+			if selected && p.SidebarAccent.A > 0 {
+				secondary = ink
+			}
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
+				ui.Row(c.Key("name")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, entry.Name).FontSize(m.title).FontWeight(500).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+					if entry.Waiting {
+						ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
+					}
+				})
+				ui.Text(c, preview).FontSize(m.caption).TextColor(secondary).FillWidth().MaxLines(2).Ellipsis("…")
 			})
-			if entry.Waiting {
-				ui.Box(c.Key("wait")).Size(dotSize, dotSize).Radius(dotSize / 2).Background(p.Warning).Shrink(0)
-			}
 		})
 	})
 }

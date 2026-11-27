@@ -21,10 +21,34 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
+// assignmentTextScript keeps the real tool-call stream and supplies a distinct
+// final answer so a parent preview cannot pass for the child's work.
+type assignmentTextScript struct {
+	*nodetest.Script
+	reply string
+}
+
+func (m *assignmentTextScript) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	stream, err := m.Script.Stream(ctx, call)
+	if err != nil {
+		return nil, err
+	}
+	return func(yield func(fantasy.StreamPart) bool) {
+		for part := range stream {
+			if part.Type == fantasy.StreamPartTypeTextDelta {
+				part.Delta = m.reply
+			}
+			if !yield(part) {
+				return
+			}
+		}
+	}, nil
+}
+
 // Hold the child's reply until the board has rendered the admitted assignment.
 // The parent waits for this foreground child before it can finish its own turn.
 type assignmentChildModel struct {
-	*nodetest.Script
+	*assignmentTextScript
 	release <-chan struct{}
 }
 
@@ -33,7 +57,7 @@ func (m *assignmentChildModel) Stream(ctx context.Context, call fantasy.Call) (f
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.release:
-		return m.Script.Stream(ctx, call)
+		return m.assignmentTextScript.Stream(ctx, call)
 	}
 }
 
@@ -50,7 +74,8 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	release := make(chan struct{})
 	finishChild := sync.OnceFunc(func() { close(release) })
 	defer finishChild()
-	childModel := &assignmentChildModel{Script: nodetest.NewScript(nodetest.Step{}), release: release}
+	const childReply = "Rollback steps are missing."
+	childModel := &assignmentChildModel{assignmentTextScript: &assignmentTextScript{Script: nodetest.NewScript(nodetest.Step{}), reply: childReply}, release: release}
 	var firstBinding sync.Once
 	var parentID protocol.SessionID
 	profile := filepath.Join(t.TempDir(), "profile")
@@ -83,10 +108,6 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		w.Await("no enabled control "+name, func() bool {
 			for _, entry := range w.Tester.AccessAll() {
 				if entry.Role == role && entry.Name == name && !entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0 {
-					// Following has its own Open conversation action in the details column.
-					if name == "Open conversation" && w.InDetails(entry) {
-						continue
-					}
 					found = entry
 					return true
 				}
@@ -150,7 +171,8 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		t.Helper()
 		click("Board")
 		w.Await("the assigned card did not appear on the board", func() bool {
-			return w.Tester.HasText("To do") && w.Tester.HasText(card.Title)
+			main, _ := assistantColumns(w)
+			return assistantColumnText(w, main, "To do") && assistantColumnText(w, main, card.Title)
 		})
 		assertCard()
 	}
@@ -165,23 +187,65 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		}
 		return completed == 2
 	})
+	w.Await("the board did not show the reviewer's reply", func() bool {
+		main, _ := assistantColumns(w)
+		b, ok := w.Tester.Find(childReply)
+		title, hasTitle := w.Tester.Find(card.Title)
+		return ok && hasTitle && b.Y >= title.Y && inAssistantColumn(main, b) && inAssistantColumn(main, title)
+	})
 	assertCard()
 
 	w.App.Navigate(native.ConversationPage)
 	w.Tester.Frame()
 	w.App.Navigate(assistant.PageID)
-	click("Sailry")
-	w.Await("the unrelated recipient did not open its empty draft", func() bool {
-		return w.Tester.HasText(support.Label("welcome_title"))
-	})
+	for _, path := range []struct {
+		name            string
+		right, keyboard bool
+	}{
+		{"click board card", false, false},
+		{"click Following row", true, false},
+		{"keyboard on board card", false, true},
+		{"keyboard on Following row", true, true},
+	} {
+		t.Log(path.name)
+		click("Sailry")
+		w.Await("the unrelated recipient did not open its empty draft", func() bool {
+			main, _ := assistantColumns(w)
+			_, linked := w.Tester.AccessByRole(ui.RoleButton, assistantItemNumber(card))
+			return !linked && assistantColumnText(w, main, support.Label("welcome_title"))
+		})
+		board()
+		action := awaitAssistantOpenAction(w, card, path.right)
+		if path.keyboard {
+			activateAssistantOpenActionWithKeyboard(w, card, path.right)
+		} else {
+			w.Click(action)
+		}
+		awaitAssistantParent(w, card, message)
+		w.Await("the parent history did not show the assigned child", func() bool {
+			log, watched := w.Controller.Conversation(parent)
+			return watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
+		})
+		assertCard()
+	}
 	board()
-	click("Open conversation")
-	w.Await("the card did not open the originating team conversation", func() bool {
-		composer, mounted := w.Tester.AccessByRole(ui.RoleTextField, support.Label("composer"))
-		log, watched := w.Controller.Conversation(parent)
-		ref, linked := w.Tester.AccessByRole(ui.RoleButton, "#T-1")
-		return w.App.Page == assistant.PageID && mounted && !composer.Offscreen && composer.Bounds.W > 0 &&
-			linked && !ref.Offscreen && watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
+	click("In progress")
+	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
+		items, err := store.List()
+		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&
+			items[0].Assignment == child && items[0].Session == parent
 	})
-	board()
+}
+
+func activateAssistantOpenActionWithKeyboard(w *support.Window, item workitems.Item, right bool) {
+	w.T.Helper()
+	for range len(w.Tester.AccessAll()) + 1 {
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
+		if entry, ok := assistantOpenAction(w, item, right); ok && entry.Focused {
+			w.Tester.Key(0, ui.KeyEnter)
+			return
+		}
+	}
+	w.T.Fatalf("Tab did not reach Open conversation for %s (details=%t)", assistantItemNumber(item), right)
 }

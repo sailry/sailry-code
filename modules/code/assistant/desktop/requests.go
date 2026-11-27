@@ -98,6 +98,9 @@ func saveConversationResult(store *service.Store, b service.Binding, r recipient
 	return next, session, nil
 }
 
+// ReadActivityPreviews admits up to 32 session IDs in one Node read.
+const previewBatchSize = 32
+
 type preview struct {
 	Session protocol.SessionID `json:"session"`
 	Text    *string            `json:"text"`
@@ -105,7 +108,7 @@ type preview struct {
 
 func readPreviews(ctx context.Context, services view.Services, sessions []protocol.SessionID) (map[protocol.SessionID]string, error) {
 	values := make(map[protocol.SessionID]string, len(sessions))
-	for batch := range slices.Chunk(sessions, 8) {
+	for batch := range slices.Chunk(sessions, previewBatchSize) {
 		command, err := nodeCommand("read_activity", struct {
 			Sessions []protocol.SessionID `json:"sessions"`
 		}{batch})

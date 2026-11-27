@@ -19,7 +19,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-// Width and Height are the window size every acceptance test lays out at.
+// Width and Height are the default acceptance window size.
 const (
 	Width  = 1280
 	Height = 820
@@ -55,6 +55,7 @@ type Window struct {
 	Ctx    context.Context
 	Owner  *node.Node
 	Tester *ui.Tester
+	bounds ui.Rect
 }
 
 // Connect opens a window with the desktop modules the test selected, reading
@@ -67,10 +68,16 @@ func (n *Node) Connect(desktop native.Assembly) *Window {
 	}
 	n.T.Cleanup(func() { _ = window.Close() })
 	window.App.NavOpen = true
-	tester := ui.NewTesterWith(window.App.View, Width, Height, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
-	tester.SetLocale("en")
-	tester.SetScale(0.125)
-	return &Window{Window: window, T: n.T, Ctx: n.Ctx, Owner: n.Owner, Tester: tester}
+	w := &Window{Window: window, T: n.T, Ctx: n.Ctx, Owner: n.Owner}
+	w.Tester = ui.NewTesterWith(func(c *ui.Context) {
+		width, height := c.Size()
+		zoom := c.Zoom()
+		w.bounds = ui.Rect{W: width * zoom, H: height * zoom}
+		window.App.View(c)
+	}, Width, Height, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	w.Tester.SetLocale("en")
+	w.Tester.SetScale(0.125)
+	return w
 }
 
 // Open starts a Node and connects one window to it.
@@ -81,6 +88,9 @@ func Open(t *testing.T, host node.Assembly, desktop native.Assembly) *Window {
 
 // Label is shared Desktop copy in English.
 func Label(key string) string { return i18n.In("en", key) }
+
+// Bounds returns the last frame's window bounds in the same DIPs as AccessAll.
+func (w *Window) Bounds() ui.Rect { return w.bounds }
 
 // Await draws frames until ready reports true, failing after ten seconds
 // with the window's visible state.

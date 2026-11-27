@@ -8,12 +8,14 @@ import (
 )
 
 // Assignment identifies a delegation accepted by Node. Session is the parent
-// that dispatched the work to Child.
+// that dispatched the work to Child. CreatedAt is the initial dispatch time
+// reported by Node in Unix milliseconds, or zero when unknown.
 type Assignment struct {
 	Node           protocol.NodeID
 	Project        protocol.ProjectID
 	Session, Child protocol.SessionID
 	Title, Target  string
+	CreatedAt      int64
 }
 
 type assignmentKey struct {
@@ -50,6 +52,7 @@ func (s *Store) ImportAssignments(assignments []Assignment) error {
 		data.Items = append(data.Items, Item{
 			ID: uint64(len(data.Items)) + 1, Revision: 1, Title: title, Status: Todo,
 			Node: a.Node, Project: a.Project, Session: a.Session, Assignment: a.Child, Target: a.Target,
+			CreatedAt: a.CreatedAt, UpdatedAt: a.CreatedAt,
 		})
 		data.assignments[key] = true
 	}

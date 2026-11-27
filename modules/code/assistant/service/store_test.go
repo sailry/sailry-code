@@ -21,9 +21,13 @@ func TestStorePersistsItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if item.CreatedAt <= 0 {
+		t.Fatalf("manual creation time = %d; want a timestamp", item.CreatedAt)
+	}
 	want := Item{
 		ID: 1, Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
+		CreatedAt: item.CreatedAt, UpdatedAt: item.CreatedAt,
 	}
 	if item != want {
 		t.Fatalf("created item = %+v; want %+v", item, want)
@@ -36,6 +40,7 @@ func TestStorePersistsItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	want.Session = protocol.SessionID{4}
+	want.UpdatedAt = item.UpdatedAt
 	want.Revision++
 	if item != want {
 		t.Fatalf("linked item = %+v; want %+v", item, want)
@@ -45,6 +50,7 @@ func TestStorePersistsItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	want.Status = Done
+	want.UpdatedAt = item.UpdatedAt
 	want.Revision++
 	if item != want {
 		t.Fatalf("moved item = %+v; want %+v", item, want)
@@ -56,7 +62,7 @@ func TestStorePersistsItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSecond := Item{ID: 2, Revision: 1, Title: "Follow up", Status: Todo}
+	wantSecond := Item{ID: 2, Revision: 1, Title: "Follow up", Status: Todo, CreatedAt: second.CreatedAt, UpdatedAt: second.CreatedAt}
 	if second != wantSecond {
 		t.Fatalf("second item = %+v; want %+v", second, wantSecond)
 	}
