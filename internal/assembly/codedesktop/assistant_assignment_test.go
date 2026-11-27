@@ -241,27 +241,64 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		t.Fatal("the independent project task was listed as a discussion subagent")
 	}
 	board()
-	chooseAssistantStage(w, card, "In progress")
+	// The card carries the child's reply; a drag from it into the empty lane
+	// moves the card without opening or continuing either conversation.
+	dragAssistantCard(w, card, "In progress", assistantDragRelease)
 	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
 		items, err := store.List()
 		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&
 			items[0].Assignment == child && items[0].Session == parent
 	})
+	card.Status = workitems.InProgress
+	awaitAssistantCardInLane(w, card, "In progress")
+	if _, details := assistantColumns(w); assistantColumnText(w, details, childReply) || assistantColumnText(w, details, message) {
+		t.Fatal("dropping the assigned card opened a conversation in details")
+	}
+	// Without a pointer, Alt+Left moves the focused card one stage back and
+	// keeps the focus on it in its new lane; at the first stage it stays.
+	focusAssistantCard(w, card)
+	w.Tester.Key(ui.Alt, ui.KeyLeft)
+	w.Await("Alt+Left did not move the card back to To do", func() bool {
+		items, err := store.List()
+		return err == nil && len(items) == 1 && items[0].Status == workitems.Todo && items[0].Assignment == child && items[0].Session == parent
+	})
+	card.Status = workitems.Todo
+	awaitAssistantCardInLane(w, card, "To do")
+	w.Await("the moved card lost the keyboard focus", func() bool {
+		entry, ok := assistantItemAction(w, card, card.Title, false)
+		return ok && entry.Focused
+	})
+	moved, err := store.List()
+	if err != nil || len(moved) != 1 {
+		t.Fatal(err)
+	}
+	w.Tester.Key(ui.Alt, ui.KeyLeft)
+	settleAssistantBoard(w)
+	if items, err := store.List(); err != nil || len(items) != 1 || items[0] != moved[0] {
+		t.Fatalf("Alt+Left at the first stage changed the card: %+v, %v", items, err)
+	}
+	awaitAssistantCardInLane(w, card, "To do")
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 2 || len(childModel.Requests()) != 1 {
 		t.Fatalf("task selection changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
 	}
 }
 
-func activateAssistantCardWithKeyboard(w *support.Window, item workitems.Item) {
+// focusAssistantCard tabs to the card's title target.
+func focusAssistantCard(w *support.Window, item workitems.Item) {
 	w.T.Helper()
 	_ = awaitAssistantItemAction(w, item, item.Title, false)
 	for range len(w.Tester.AccessAll()) + 1 {
-		w.Tester.Key(0, ui.KeyTab)
-		w.Tester.Frame()
 		if entry, ok := assistantItemAction(w, item, item.Title, false); ok && entry.Focused {
-			w.Tester.Key(0, ui.KeyEnter)
 			return
 		}
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
 	}
 	w.T.Fatalf("Tab did not reach the board card %s", assistantItemNumber(item))
+}
+
+func activateAssistantCardWithKeyboard(w *support.Window, item workitems.Item) {
+	w.T.Helper()
+	focusAssistantCard(w, item)
+	w.Tester.Key(0, ui.KeyEnter)
 }

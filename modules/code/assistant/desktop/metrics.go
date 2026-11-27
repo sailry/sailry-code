@@ -77,10 +77,9 @@ func metricsOf(c *ui.Context) metrics {
 	}
 }
 
-// cardFill lifts cards off their lane. Surface is the group-box tint, which in
-// light themes sits within a step of the Muted lane and made cards vanish; the
-// window background reads as paper on the gray lane, as task boards draw it.
-// Dark Surface is already lighter than the lane.
+// cardFill is a card's paper. Lanes have no fill, so a light card is the
+// window background held by its border; dark Surface is a step lighter than
+// the window, which lifts the card without a heavy border.
 func cardFill(p *theme.Palette) ui.Color {
 	if p.Dark {
 		return p.Surface

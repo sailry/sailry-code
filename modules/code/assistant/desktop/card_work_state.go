@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"github.com/egoist/mygo/ui"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -74,12 +75,8 @@ func projectCardWorkState(source *view.Session, connected bool) cardWorkState {
 	return cardWorkUnknown
 }
 
-func renderCardWorkState(c *ui.Context, state cardWorkState) {
-	if state == cardWorkNone {
-		return
-	}
-	p, m := theme.Of(c), metricsOf(c)
-	key, ink := "assistant_card_state_unknown", p.MutedForeground
+func cardWorkStateLook(p *theme.Palette, state cardWorkState) (key string, ink ui.Color) {
+	key, ink = "assistant_card_state_unknown", p.MutedForeground
 	switch state {
 	case cardWorkRunning:
 		key, ink = "assistant_card_running", p.Info
@@ -96,10 +93,29 @@ func renderCardWorkState(c *ui.Context, state cardWorkState) {
 	case cardWorkInterrupted:
 		key, ink = "assistant_card_interrupted", p.Warning
 	}
-	ui.Row(c).FillWidth().MinWidth(0).Padding(m.hair, m.item).Gap(m.tight).AlignItems(ui.Center).
-		Radius(p.Radius).Background(ink.Alpha(0.12)).Children(func() {
-		ui.Box(c.Key("dot")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(ink).Shrink(0)
-		ui.Text(c.Key("label"), i18n.T(c, key)).FontSize(m.caption).TextColor(p.Foreground).
+	return key, ink
+}
+
+// cardWorkStateLabel names the state as the task conversation's, so it is
+// not read as the card's stage.
+func cardWorkStateLabel(c *ui.Context, state cardWorkState) string {
+	key, _ := cardWorkStateLook(theme.Of(c), state)
+	return i18n.T(c, "assistant_card_session_state", "state", i18n.T(c, key))
+}
+
+// renderCardWorkState is a caption in the card's footer: only the dot takes
+// the state's color, so a run state never competes with the lane's stage.
+func renderCardWorkState(c *ui.Context, state cardWorkState) {
+	if state == cardWorkNone {
+		return
+	}
+	p, m := theme.Of(c), metricsOf(c)
+	key, ink := cardWorkStateLook(p, state)
+	dot := m.dot * 0.75
+	row := ui.Row(c).Role(ui.RoleGroup).Label(cardWorkStateLabel(c, state)).MinWidth(0).Shrink(1).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+		ui.Box(c.Key("dot")).Size(dot, dot).Radius(dot / 2).Background(ink).Shrink(0)
+		ui.Text(c.Key("label"), i18n.T(c, key)).FontSize(m.caption).TextColor(p.MutedForeground).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
+	kit.Tooltip(c, row, cardWorkStateLabel(c, state))
 }

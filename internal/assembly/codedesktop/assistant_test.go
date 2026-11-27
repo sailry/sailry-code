@@ -27,7 +27,6 @@ const (
 	assistantGroupChatName = "Sailry Group Chat"
 	assistantLegacyBotName = "Sailry Bot"
 	assistantTaskAction    = "Task conversation"
-	assistantStageAction   = "Change stage"
 )
 
 var assistantBoardStages = [...]string{"To do", "In progress", "In review", "Done"}
@@ -145,8 +144,10 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	item.Session = assistantSession
 	move := func(label string, status workitems.Status) ui.AccessInfo {
 		t.Helper()
-		chooseAssistantStage(w, item, label)
+		dragAssistantCard(w, item, label, assistantDragRelease)
 		awaitItem(status, assistantSession)
+		awaitAssistantCardInLane(w, item, label)
+		assertHistorySize(2, 1)
 		// A committed move can precede the board's reload. Target the card's
 		// action in its destination lane, not the still-rendered source lane.
 		var action ui.AccessInfo
@@ -497,40 +498,98 @@ func assistantItemAction(w *support.Window, item workitems.Item, label string, r
 	return ui.AccessInfo{}, false
 }
 
-func assistantStagePicker(w *support.Window, main ui.Rect, item workitems.Item) (ui.AccessInfo, bool) {
-	for _, entry := range w.Tester.AccessAll() {
-		if entry.Role == ui.RoleMenuButton && entry.Name == assistantStageAction && entry.Focusable && !entry.Disabled && !entry.Offscreen &&
-			strings.Contains(entry.Description, assistantItemNumber(item)+" "+item.Title) && inAssistantColumn(main, entry.Bounds) {
-			return entry, true
+// assistantCardGrip returns the card's item number, which is part of the card
+// surface rather than its title or conversation buttons, and the lane holding it.
+func assistantCardGrip(w *support.Window, item workitems.Item) (grip, lane ui.Rect, stage string, ok bool) {
+	main, _ := assistantColumns(w)
+	bounds, found := w.Tester.Find(assistantItemNumber(item))
+	if !found || !inAssistantColumn(main, bounds) {
+		return ui.Rect{}, ui.Rect{}, "", false
+	}
+	for _, label := range assistantBoardStages {
+		entry, shown := w.Tester.AccessByRole(ui.RoleGroup, label)
+		if shown && !entry.Offscreen && inAssistantColumn(entry.Bounds, bounds) {
+			return bounds, entry.Bounds, label, true
 		}
 	}
-	return ui.AccessInfo{}, false
+	return ui.Rect{}, ui.Rect{}, "", false
 }
 
-func chooseAssistantStage(w *support.Window, item workitems.Item, label string) {
+// How a pointer drag of a board card ends.
+type assistantDragEnd int
+
+const (
+	assistantDragRelease assistantDragEnd = iota // pointer up over the destination
+	assistantDragEscape                          // Escape, then pointer up over the destination
+	assistantDragCancel                          // the system takes the press (pointercancel)
+)
+
+// dragAssistantCard presses the card surface, moves in steps well past the
+// drag threshold to the stage lane and ends the gesture. Dragging within the
+// card's own lane drops below the card, not back on its starting point.
+func dragAssistantCard(w *support.Window, item workitems.Item, stage string, end assistantDragEnd) {
 	w.T.Helper()
-	var trigger, choice ui.AccessInfo
-	w.Await("no stage selector for "+assistantItemNumber(item), func() bool {
-		main, _ := assistantColumns(w)
-		entry, ok := assistantStagePicker(w, main, item)
-		trigger = entry
-		return ok
-	})
-	w.Click(trigger)
-	w.Tester.Advance(200 * time.Millisecond)
-	w.Await("the stage menu did not offer all four stages including "+label, func() bool {
-		for _, stage := range assistantBoardStages {
-			entry, ok := assistantMenuOption(w, stage)
-			if !ok {
-				return false
-			}
-			if stage == label {
-				choice = entry
-			}
+	var x0, y0, x1, y1 float32
+	w.Await(fmt.Sprintf("no draggable card %s or visible lane %q", assistantItemNumber(item), stage), func() bool {
+		grip, source, from, ok := assistantCardGrip(w, item)
+		lane, shown := w.Tester.AccessByRole(ui.RoleGroup, stage)
+		if !ok || !shown || lane.Offscreen {
+			return false
 		}
-		return choice.Bounds.W > 0
+		x0, y0 = grip.X+grip.W/2, grip.Y+grip.H/2
+		x1, y1 = lane.Bounds.X+lane.Bounds.W/2, lane.Bounds.Y+lane.Bounds.H/2
+		if stage == from {
+			x1, y1 = source.X+source.W/2, source.Y+source.H-8
+		}
+		// A stacked narrow board scrolls; the drop point must be on screen.
+		main, _ := assistantColumns(w)
+		return inAssistantColumn(main, ui.Rect{X: x1 - 1, Y: y1 - 1, W: 2, H: 2})
 	})
-	w.Click(choice)
+	if d := max(x1-x0, x0-x1, y1-y0, y0-y1); d < 16 {
+		w.T.Fatalf("drag of %s to %q moves only %.0f DIPs", assistantItemNumber(item), stage, d)
+	}
+	w.Tester.Move(x0, y0)
+	w.Tester.Frame()
+	w.Tester.Press(x0, y0)
+	const steps = 8
+	for k := 1; k <= steps; k++ {
+		f := float32(k) / steps
+		w.Tester.Move(x0+(x1-x0)*f, y0+(y1-y0)*f)
+		w.Tester.Advance(17 * time.Millisecond)
+		w.Tester.Frame()
+	}
+	switch end {
+	case assistantDragEscape:
+		w.Tester.Key(0, ui.KeyEscape)
+		w.Tester.Frame()
+		w.Tester.Release(x1, y1)
+	case assistantDragCancel:
+		w.Tester.CancelPress()
+	default:
+		w.Tester.Release(x1, y1)
+	}
+	w.Tester.Frame()
+}
+
+// awaitAssistantCardInLane waits for the card in the lane, still unselected:
+// a drag is not a click, so it neither opens the task nor its conversation.
+func awaitAssistantCardInLane(w *support.Window, item workitems.Item, stage string) {
+	w.T.Helper()
+	w.Await(fmt.Sprintf("%s did not settle unselected in %q", assistantItemNumber(item), stage), func() bool {
+		main, details := assistantColumns(w)
+		_, _, lane, found := assistantCardGrip(w, item)
+		title, shown := assistantItemAction(w, item, item.Title, false)
+		return found && lane == stage && shown && !title.Checked && assistantBoardVisible(w, main) &&
+			!assistantShowsConversation(w, details) && !assistantColumnText(w, details, "Not linked")
+	})
+}
+
+// settleAssistantBoard draws frames long enough for a late move to commit.
+func settleAssistantBoard(w *support.Window) {
+	for range 20 {
+		w.Tester.Advance(17 * time.Millisecond)
+		w.Tester.Frame()
+	}
 }
 
 func awaitAssistantItemAction(w *support.Window, item workitems.Item, label string, right bool) ui.AccessInfo {
@@ -738,7 +797,27 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	w.App.RevealDetails()
 	awaitBoard("All projects", true, true, true)
 	assertAssistantBoardWithoutSelection(w)
-	chooseAssistantStage(w, atlas, "In review")
+	unchanged := func(reason string) {
+		t.Helper()
+		settleAssistantBoard(w)
+		items, err := store.List()
+		if err != nil || len(items) != 4 || items[0] != atlas || items[1] != beacon || items[2] != unassigned || items[3] != foreign {
+			t.Fatalf("%s changed the cards: %+v, %v", reason, items, err)
+		}
+		if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(script.Requests()) != 0 {
+			t.Fatalf("%s ran work: %d sessions, %d active turns, %d model calls", reason, len(state.Sessions), len(state.Turns), len(script.Requests()))
+		}
+		awaitAssistantCardInLane(w, atlas, "To do")
+		awaitBoard("All projects", true, true, true)
+	}
+	dragAssistantCard(w, atlas, "To do", assistantDragRelease)
+	unchanged("dropping a card in its own lane")
+	dragAssistantCard(w, atlas, "In review", assistantDragEscape)
+	unchanged("a drag given up with Escape")
+	dragAssistantCard(w, atlas, "In review", assistantDragCancel)
+	unchanged("a canceled press")
+	// In review is empty in every project; the drop lands on its empty state.
+	dragAssistantCard(w, atlas, "In review", assistantDragRelease)
 	atlas.Status, atlas.Revision = workitems.InReview, atlas.Revision+1
 	w.Await("moving a card in the all-projects view did not preserve its project", func() bool {
 		items, err := store.List()
@@ -753,6 +832,10 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 		atlas = items[0]
 		return true
 	})
+	awaitAssistantCardInLane(w, atlas, "In review")
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(script.Requests()) != 0 {
+		t.Fatalf("dropping a card ran work: %d sessions, %d active turns, %d model calls", len(state.Sessions), len(state.Turns), len(script.Requests()))
+	}
 
 	chooseProject("No project")
 	awaitBoard("No project", false, false, true)

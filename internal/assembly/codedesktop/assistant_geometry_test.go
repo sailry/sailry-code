@@ -27,7 +27,15 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	w.Tester.SetScale(1)
 	w.Tester.SetSize(wideWidth, 910)
 	w.App.Navigate(assistant.PageID)
-	w.Click(awaitAssistantItemAction(w, card, card.Title, false))
+	// Click the draggable card surface, not its title button: a press that
+	// does not move still selects the task.
+	var grip ui.Rect
+	w.Await("the card surface was not shown", func() bool {
+		var ok bool
+		grip, _, _, ok = assistantCardGrip(w, card)
+		return ok
+	})
+	w.Tester.ClickAt(grip.X+grip.W/2, grip.Y+grip.H/2)
 	w.Await("a selected task did not open details alongside the board", func() bool {
 		main, details := assistantColumns(w)
 		return assistantColumnText(w, details, "Not linked") && assistantBoardVisible(w, main)
@@ -45,16 +53,16 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 			return ok && assistantBoardLanesFit(lanes, float32(size.height), size.wide) &&
 				(size.wide || lanes[0].H < float32(size.height)/2)
 		})
-		main, _ := assistantColumns(w)
-		action, ok := assistantStagePicker(w, main, card)
-		if !ok {
-			t.Fatal("stage selector missing from the card")
+		// The title target stretches with its lane but keeps the control height.
+		action, ok := assistantItemAction(w, card, card.Title, false)
+		if !ok || !action.Checked {
+			t.Fatal("the selected card's title target is missing")
 		}
-		if actionSize.W != 0 && (action.Bounds.H != actionSize.H || action.Bounds.W != actionSize.W) {
-			t.Fatalf("resizing changed the action target from %+v to %+v", actionSize, action.Bounds)
+		if actionSize.H != 0 && action.Bounds.H != actionSize.H {
+			t.Fatalf("resizing changed the title target height from %+v to %+v", actionSize, action.Bounds)
 		}
 		actionSize = action.Bounds
-		t.Logf("%dx%d: lanes %+v; stage selector %.0fx%.0f", size.width, size.height, lanes, action.Bounds.W, action.Bounds.H)
+		t.Logf("%dx%d: lanes %+v; title target %.0fx%.0f", size.width, size.height, lanes, action.Bounds.W, action.Bounds.H)
 	}
 }
 

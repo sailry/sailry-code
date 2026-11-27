@@ -21,13 +21,10 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 	}
 	const laneCount = len(boardStages)
 	wide := width == 0 || width >= 2*m.inset+float32(laneCount)*m.laneMinWidth+float32(laneCount-1)*m.laneGap
-	var stages [laneCount]kit.SelectOption
-	for i, status := range boardStages {
-		stages[i] = kit.SelectOption{Value: string(status), Label: statusLabel(c, status)}
-	}
+	mover := boardMover{s: s, move: a.Move, refocus: ui.Local(board, "assistant-board-refocus", func() boardRefocus { return boardRefocus{} })}
 	lanes := func() {
 		for _, status := range boardStages {
-			boardColumn(c.Key(string(status)), s, a, status, wide, stages[:])
+			boardColumn(c.Key(string(status)), s, a, mover, status, wide)
 		}
 	}
 	board.Children(func() {
@@ -36,12 +33,13 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 		}
 		if wide {
 			// Stretch lanes in the space allocated by the shell. Only their card
-			// lists scroll, so headers stay visible and an empty lane fills its track.
+			// lists scroll, so headers stay visible and an empty lane fills its
+			// track, which keeps the whole column a drop target.
 			ui.Row(c.Key("lanes")).FillWidth().Grow(1).Basis(0).MinHeight(0).Gap(m.laneGap).AlignItems(ui.Stretch).Children(lanes)
 			return
 		}
 		ui.Scroll(c.Key("stack")).Focusable().Label(i18n.T(c, "assistant_board")).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
-			ui.Column(c.Key("lanes")).FillWidth().Gap(m.laneGap).Children(lanes)
+			ui.Column(c.Key("lanes")).FillWidth().Gap(m.section).Children(lanes)
 		})
 	})
 }
@@ -59,7 +57,11 @@ func filterEmpty(c *ui.Context, a screenActions) {
 	})
 }
 
-func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status, wide bool, stages []kit.SelectOption) {
+// A lane has no fill of its own: whitespace separates the columns, and only
+// a card dragged from another stage tints the lane it would land in. The
+// border is always drawn, transparent at rest, so the highlight never moves
+// the cards.
+func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, status service.Status, wide bool) {
 	p, m := theme.Of(c), metricsOf(c)
 	var count int
 	for _, item := range s.Items {
@@ -68,11 +70,16 @@ func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status
 		}
 	}
 	label := statusLabel(c, status)
-	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).MinWidth(0).Radius(p.RadiusLg).Background(p.Muted).Padding(m.laneInset).Gap(m.item)
+	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).MinWidth(0).Radius(p.RadiusLg).Padding(m.laneInset).Gap(m.item)
 	if wide {
 		lane.Grow(1).Basis(0).MinHeight(0)
 	} else {
 		lane.FillWidth().Shrink(0)
+	}
+	if mover.dropped(lane, status) {
+		lane.Background(p.Primary.Alpha(0.06)).Border(1, p.Ring.Alpha(0.6))
+	} else {
+		lane.Border(1, p.Ring.Alpha(0))
 	}
 	cards := func() {
 		ui.Column(c.Key("cards")).FillWidth().Gap(m.item).Children(func() {
@@ -82,7 +89,7 @@ func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status
 			}
 			for _, item := range s.Items {
 				if item.Status == status {
-					boardCard(c, item, s, a, stages)
+					boardCard(c, item, s, a, mover)
 				}
 			}
 		})

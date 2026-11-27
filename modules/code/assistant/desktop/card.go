@@ -29,9 +29,10 @@ func laneEmpty(c *ui.Context, s screen, status service.Status) {
 	})
 }
 
-// The stage picker has its own row so the card title and conversation action
-// remain usable even at the board's minimum lane width.
-func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, stages []kit.SelectOption) {
+// The title leads the card; identity, people, run state and time follow as
+// captions. The lane is the card's stage, so the card shows no stage control;
+// the whole card drags to another lane (boardMover).
+func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, mover boardMover) {
 	p, m := theme.Of(c), metricsOf(c)
 	meta := s.CardMeta[item.ID]
 	fill := cardFill(p)
@@ -41,12 +42,14 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, stag
 	if a.Open != nil {
 		open = func() { a.Open(item) }
 		// The card catches clicks on the surrounding content. MyGo sends the
-		// click only to the nearest target, so the separate buttons keep it.
+		// click only to the nearest target, so the separate buttons keep it;
+		// a press that moves into a drag clicks neither.
 		card.Cursor(ui.CursorPointer).OnClick(open)
 		if card.Hovered() {
 			card.Border(1, p.Ring.Alpha(0.5))
 		}
 	}
+	mover.source(c, card, item)
 	selected := s.Task != nil && s.Task.item.ID == item.ID
 	revealed := ui.Local(card, "assistant-item-reveal", func() bool { return false })
 	if selected {
@@ -59,7 +62,29 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, stag
 		*revealed = false
 	}
 	card.Children(func() {
-		renderCardWorkState(c.Key("activity"), meta.WorkState)
+		ui.Row(c.Key("headline")).FillWidth().Gap(m.tight).AlignItems(ui.Start).Children(func() {
+			// Center the first title line on the conversation target. The title
+			// remains the keyboard target for selecting the card.
+			var title ui.Element
+			if open != nil {
+				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(cardDescription(c, item, meta, mover.enabled())).AccessSelected(selected).
+					FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
+				if mover.focus(item) {
+					title.Focus()
+				}
+			} else {
+				title = ui.Row(c.Key("select"))
+			}
+			title.Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Start).Justify(ui.Start).
+				Padding((m.control-m.title*1.4)/2, 0, 0, 0).Radius(p.Radius).Children(func() {
+				ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).FontWeight(600).
+					TextColor(p.SurfaceForeground).MaxLines(2).Ellipsis("…")
+			})
+			cardConversationAction(c, item, s, a)
+		})
+		if meta.Message != "" {
+			ui.Text(c.Key("message"), meta.Message).FillWidth().MinWidth(0).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
+		}
 		// People never shrink; a long project name gives way first.
 		ui.Row(c.Key("meta")).FillWidth().MinHeight(m.cardAvatar + 2*m.avatarRing).Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, itemNumber(item.ID)).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(0)
@@ -73,54 +98,30 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, stag
 				cardPeople(c.Key("people"), meta.People, fill)
 			}
 		})
-		ui.Row(c.Key("headline")).FillWidth().Gap(m.tight).AlignItems(ui.Start).Children(func() {
-			// Center the first title line on the conversation target. The title
-			// remains the keyboard target for selecting the card.
-			var title ui.Element
-			if open != nil {
-				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(itemNumber(item.ID)).AccessSelected(selected).
-					FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
-			} else {
-				title = ui.Row(c.Key("select"))
-			}
-			title.Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Start).Justify(ui.Start).
-				Padding((m.control-m.title*1.4)/2, 0, 0, 0).Radius(p.Radius).Children(func() {
-				ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).FontWeight(600).
-					TextColor(p.SurfaceForeground).MaxLines(2).Ellipsis("…")
-			})
-			if meta.UpdatedAt == 0 {
-				cardConversationAction(c, item, s, a)
-			}
-		})
-		if meta.Message != "" {
-			ui.Text(c.Key("message"), meta.Message).FillWidth().MinWidth(0).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
-		}
-		if meta.UpdatedAt != 0 {
-			ui.Row(c.Key("foot")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-				cardTimestamp(c.Key("updated"), meta.UpdatedAt)
+		if meta.WorkState != cardWorkNone || meta.UpdatedAt != 0 {
+			ui.Row(c.Key("foot")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
+				renderCardWorkState(c.Key("activity"), meta.WorkState)
 				ui.Box(c.Key("fill")).Grow(1)
-				cardConversationAction(c, item, s, a)
+				if meta.UpdatedAt != 0 {
+					cardTimestamp(c.Key("updated"), meta.UpdatedAt)
+				}
 			})
 		}
-		cardStage(c, item, s.CanWrite, a.Move, stages)
 	})
 }
 
-func cardStage(c *ui.Context, item service.Item, writable bool, move func(service.Item, service.Status), stages []kit.SelectOption) {
-	number := itemNumber(item.ID)
-	chosen := string(item.Status)
-	picker, changed := kit.SelectField(c.Key("stage"), "assistant-stage/"+number, &chosen, kit.SelectProps{
-		Label:    i18n.T(c, "assistant_change_stage"),
-		Options:  stages,
-		Disabled: !writable || move == nil,
-	})
-	// The popup matches its trigger. A short current label must not narrow
-	// the menu enough to clip another stage's label.
-	picker.AlignSelf(ui.Start).Shrink(0).Width(c.Theme().Space(35)).MinWidth(0).MaxWidthPercent(100).
-		Description(number + " " + item.Title + ". " + i18n.T(c, "assistant_current_stage", "stage", statusLabel(c, item.Status)))
-	if changed && writable && move != nil {
-		move(item, service.Status(chosen))
+// cardDescription tells assistive technology what the lane shows by place:
+// the number, the stage, the task conversation's state when the card has
+// one, and how to move the card without a pointer.
+func cardDescription(c *ui.Context, item service.Item, meta cardMeta, movable bool) string {
+	parts := []string{itemNumber(item.ID), i18n.T(c, "assistant_current_stage", "stage", statusLabel(c, item.Status))}
+	if meta.WorkState != cardWorkNone {
+		parts = append(parts, cardWorkStateLabel(c, meta.WorkState))
 	}
+	if movable {
+		parts = append(parts, i18n.T(c, "assistant_move_hint"))
+	}
+	return strings.Join(parts, ". ")
 }
 
 func cardConversationAction(c *ui.Context, item service.Item, s screen, a screenActions) {

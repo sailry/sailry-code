@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
@@ -27,36 +28,51 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 	})
 }
 
-// renderProjectPicker filters board cards.
+// renderProjectPicker filters board cards. Beside the board's name it is a
+// quiet menu button showing the chosen project, not a bordered field; the
+// menu checks the chosen option. Without a project there is nothing to filter.
 func renderProjectPicker(c *ui.Context, s screen, a screenActions) {
-	if len(s.Projects) == 0 || len(s.Projects) == 1 && s.Projects[0].Name == "" {
+	if len(s.Projects) < 2 {
 		return
 	}
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Box(c.Key("project-rule")).Size(1, m.inset).Background(p.Separator()).Shrink(0)
-	if len(s.Projects) == 1 {
-		ui.Text(c, s.Projects[0].Name).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		return
-	}
-	options := make([]kit.SelectOption, len(s.Projects))
-	for i, p := range s.Projects {
-		label := p.Name
+	label := func(row projectRow) string {
 		switch {
-		case p.Key == boardAllProjects:
-			label = i18n.T(c, "assistant_all_projects")
-		case label == "":
-			label = i18n.T(c, "assistant_no_project")
+		case row.Key == boardAllProjects:
+			return i18n.T(c, "assistant_all_projects")
+		case row.Name == "":
+			return i18n.T(c, "assistant_no_project")
 		}
-		options[i] = kit.SelectOption{Value: p.Key, Label: label}
+		return row.Name
 	}
-	chosen := s.Project
-	el, changed := kit.SelectField(c, "project-pick", &chosen, kit.SelectProps{
-		Label:       i18n.T(c, "assistant_project"),
-		Placeholder: i18n.T(c, "assistant_no_project"),
-		Options:     options,
-	})
-	el.MinWidth(0)
-	if changed && a.SelectProject != nil {
-		a.SelectProject(chosen)
+	shown := i18n.T(c, "assistant_all_projects")
+	for _, row := range s.Projects {
+		if row.Key == s.Project {
+			shown = label(row)
+		}
 	}
+	const id = "assistant-board-project"
+	kit.MenuButton(c.Key("project-pick"), id, func(b ui.Element) {
+		b.Label(i18n.T(c, "assistant_project")).MinWidth(0).Shrink(1).MinHeight(m.control).PaddingX(m.item).Gap(m.tight).
+			Radius(p.Radius).AlignItems(ui.Center).FocusRingColor(p.Ring).Cursor(ui.CursorPointer)
+		ink := p.MutedForeground
+		switch {
+		case b.Pressed():
+			b.Background(p.Active)
+			ink = p.Foreground
+		case b.Hovered() || b.FocusVisible():
+			b.Background(p.Hover)
+			ink = p.Foreground
+		}
+		b.Children(func() {
+			ui.Text(c, shown).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Icon(c, icons.ChevronDown).FontSize(m.caption).TextColor(ink).Shrink(0)
+		})
+	}, func(menu *kit.Menu) {
+		for _, row := range s.Projects {
+			if menu.Item(label(row)).Checked(row.Key == s.Project).Chosen() && row.Key != s.Project && a.SelectProject != nil {
+				a.SelectProject(row.Key)
+			}
+		}
+	}, kit.MenuOptions{CheckRight: true, MaxHeight: 320})
 }
