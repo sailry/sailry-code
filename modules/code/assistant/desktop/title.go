@@ -7,8 +7,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// The title stays on one line. Only the board filter belongs here; the
-// recipient's optional project scope lives beside the conversation.
+// The title stays on one line and includes the project filter only on the board.
 func renderTitle(c *ui.Context, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Row(c.Key("title")).Gap(m.item).AlignItems(ui.Center).MinWidth(0).Children(func() {
@@ -28,7 +27,7 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 	})
 }
 
-// renderProjectPicker filters board cards; chat scope belongs to the composer.
+// renderProjectPicker filters board cards.
 func renderProjectPicker(c *ui.Context, s screen, a screenActions) {
 	if len(s.Projects) == 0 || len(s.Projects) == 1 && s.Projects[0].Name == "" {
 		return

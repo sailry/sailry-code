@@ -11,7 +11,7 @@ import (
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestWaitingIncludesOtherProjectsButNotArchivedSessions(t *testing.T) {
+func TestUnownedAttentionIsSeparateAndExcludesArchivedSessions(t *testing.T) {
 	project := protocol.Project{ID: protocol.ProjectID{1}, Name: "Atlas"}
 	node := protocol.NodeID{1}
 	session := view.Session{Project: &project.ID, ID: protocol.SessionID{2}, CreationOrder: 3}
@@ -19,25 +19,23 @@ func TestWaitingIncludesOtherProjectsButNotArchivedSessions(t *testing.T) {
 	if err := json.Unmarshal([]byte(`"approval"`), &session.Activity.Waiting); err != nil {
 		t.Fatal(err)
 	}
-	var c catalog
-	c.addActivity(node, session, []protocol.Project{project}, false, "Backend", recipientRow{})
-	session.Archived = true
-	c.addActivity(node, session, []protocol.Project{project}, false, "Backend", recipientRow{})
-	session.Archived = false
-	session.Activity.Waiting, session.Activity.Queued = nil, 1
-	c.addActivity(node, session, []protocol.Project{project}, false, "Backend", recipientRow{})
-	if len(c.activities) != 1 || !c.activities[0].Waiting || c.activities[0].Kind != "approval" || c.activities[0].Source != "Backend" || c.activities[0].Detail != "Atlas" || c.activities[0].session != session.ID {
-		t.Fatalf("unexpected cross-project attention: %+v", c.activities)
+	archived, queued := session, session
+	archived.ID, archived.Archived = protocol.SessionID{3}, true
+	queued.ID, queued.Activity.Waiting, queued.Activity.Queued = protocol.SessionID{4}, nil, 1
+	snap := testprotocol.Snapshot{Sessions: []view.Session{session, archived, queued}, Projects: []protocol.Project{project}}
+	services := view.Services{
+		Node: node, Connected: func() bool { return true },
+		Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
 	}
-	c.activities = nil
-	c.addActivity(node, session, []protocol.Project{project}, true, "Backend", recipientRow{})
-	if len(c.activities) != 1 || c.activities[0].Waiting || c.activities[0].Kind != "queued" {
-		t.Fatalf("queued work must be following, not waiting: %+v", c.activities)
+	p := workbench{selected: sailry, services: services, data: readCatalog(services, nil)}
+	rows := p.projectActivities(protocol.SessionID{})
+	if len(rows) != 1 || rows[0].group() != activityOther || rows[0].Kind != "approval" || rows[0].Project != "Atlas" || rows[0].target.session != session.ID || rows[0].Person.Key != "" {
+		t.Fatalf("unexpected workspace attention: %+v", rows)
 	}
 }
 
-func TestSailryCatalogKeepsGlobalGroupDefaultAndActivityAcrossProjects(t *testing.T) {
-	node, project, other := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}
+func TestSailryCatalogKeepsGlobalGroupDefaultAndActivity(t *testing.T) {
+	node, project := protocol.NodeID{1}, protocol.ProjectID{2}
 	group := assignmentParent(4, sailry, nil)
 	group.Association.Kind = view.GroupChatAssociationKind
 	ordinary, legacy := assignmentParent(5, sailry, nil), assignmentParent(6, sailry, &project)
@@ -48,34 +46,26 @@ func TestSailryCatalogKeepsGlobalGroupDefaultAndActivityAcrossProjects(t *testin
 		Node: node, Connected: func() bool { return true },
 		Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
 	}
-	for _, selected := range []protocol.ProjectID{project, other, {}} {
-		data := readCatalog(services, selected, nil)
-		if got := data.associated[service.Scope{Node: node, Target: sailry}]; got != group.ID {
-			t.Fatalf("project %v: default = %v, want group %v", selected, got, group.ID)
-		}
-		if _, ok := data.associated[service.Scope{Node: node, Project: project, Target: sailry}]; ok {
-			t.Fatal("project-bound Sailry history was indexed as a default")
-		}
-		if got, ok := data.sessions[legacy.ID]; !ok || got.Project == nil || *got.Project != project {
-			t.Fatalf("original project-bound session was lost: %+v", got)
-		}
-		for _, tc := range []struct {
-			session view.Session
-			nameKey string
-		}{{group, sailryGroupChatNameKey}, {ordinary, sailryBotNameKey}} {
-			if !slices.ContainsFunc(data.activities, func(entry activityEntry) bool {
-				return entry.session == tc.session.ID && entry.Person.Key == sailry && entry.Person.nameKey == tc.nameKey
-			}) {
-				t.Fatalf("project %v: global activity %v missing or mislabeled in %+v", selected, tc.session.ID, data.activities)
-			}
-		}
+	data := readCatalog(services, nil)
+	if got := data.associated[service.Scope{Node: node, Target: sailry}]; got != group.ID {
+		t.Fatalf("default = %v, want group %v", got, group.ID)
 	}
-}
-
-func TestOnlyActiveRunStatusesAreFollowing(t *testing.T) {
-	for status, want := range map[string]bool{"running": true, "stopping": true, "queued": true, "completed": false, "failed": false} {
-		if got := runningStatus(status); got != want {
-			t.Errorf("following %q = %v, want %v", status, got, want)
+	if _, ok := data.associated[service.Scope{Node: node, Project: project, Target: sailry}]; ok {
+		t.Fatal("project-bound Sailry history was indexed as a default")
+	}
+	if got, ok := data.sessions[legacy.ID]; !ok || got.Project == nil || *got.Project != project {
+		t.Fatalf("original project-bound session was lost: %+v", got)
+	}
+	p := workbench{selected: sailry, services: services, data: data}
+	rows := p.projectActivities(protocol.SessionID{})
+	for _, tc := range []struct {
+		session view.Session
+		nameKey string
+	}{{group, sailryGroupChatNameKey}, {ordinary, sailryBotNameKey}} {
+		if !slices.ContainsFunc(rows, func(entry activityEntry) bool {
+			return entry.target.session == tc.session.ID && entry.Person.Key == sailry && entry.Person.nameKey == tc.nameKey
+		}) {
+			t.Fatalf("global activity %v missing or mislabeled in %+v", tc.session.ID, rows)
 		}
 	}
 }

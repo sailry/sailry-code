@@ -57,10 +57,16 @@ func (b Binding) pendingID() protocol.RequestID {
 
 // Read projects one consistent view of the local board and recipient bindings.
 func (s *Store) Read() ([]Item, []Binding, error) {
+	items, bindings, _, err := s.ReadWithGroups()
+	return items, bindings, err
+}
+
+// ReadWithGroups also includes saved group definitions in creation order.
+func (s *Store) ReadWithGroups() ([]Item, []Binding, []Group, error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	data, err := s.load()
-	return data.Items, data.Bindings, err
+	return data.Items, data.Bindings, data.Groups, err
 }
 
 // SaveBinding is conditional so two windows cannot create distinct sessions

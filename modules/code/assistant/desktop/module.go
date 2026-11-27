@@ -3,6 +3,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync/atomic"
 
@@ -42,17 +43,9 @@ type recipientRow struct {
 
 type projectRow struct{ Key, Name string }
 
-type activityRow struct {
-	Key, Title, Detail, Kind, Source string
-	// Person is the team or role the conversation came from, resolved by its
-	// stable recipient key; zero when the source is not a known recipient.
-	Person            recipientRow
-	ItemID            uint64
-	Waiting, Selected bool
-}
-
 type screen struct {
 	Board                       bool
+	CanCreateGroup              bool
 	Recipients                  []recipientRow
 	Identity                    recipientRow
 	Selected, Error             string
@@ -67,11 +60,14 @@ type screen struct {
 	CardMeta                    map[uint64]cardMeta
 	Linked                      []service.Item
 	AvailableLinks              map[uint64]bool
-	Activities                  []activityRow
+	Activities                  []activityEntry
+	ActivityCounts              [activityOther + 1]int
+	ActivityView                *activityEntry
 	ActivityOnline              bool
 }
 
 type screenActions struct {
+	CreateGroup           func(string, []string, func(error))
 	Select, SelectProject func(string)
 	ShowBoard             func()
 	Move                  func(service.Item, service.Status)
@@ -91,11 +87,11 @@ type workbench struct {
 	active, closed bool
 
 	selected        string
-	project         protocol.ProjectID // role/team project; Sailry always uses no project
 	board           bool
 	boardFilter     string
 	boardItem       uint64
 	data            catalog
+	groups          []service.Group
 	bindings        []service.Binding
 	items           []service.Item
 	loaded, working bool
@@ -103,6 +99,7 @@ type workbench struct {
 
 	conversations   map[service.Scope]view.Conversation
 	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
+	openedActivity  activityTarget
 	checkedLegacy   protocol.RequestID
 	previews        map[protocol.SessionID]string
 	previewVersions map[protocol.SessionID]previewKey
@@ -121,7 +118,7 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 		conversations: make(map[service.Scope]view.Conversation),
 	}
 	actions := screenActions{
-		Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
+		CreateGroup: p.createGroup, Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
 		Move: p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
 	return native.WindowBinding{
@@ -143,7 +140,12 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 					}
 				}
 				slots.DetailsLabel = "code-assistant-details"
-				slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
+				if activity := p.projection.ActivityView; activity != nil {
+					slots.DetailsHeader = func(c *ui.Context) { renderActivityHeader(c, *activity, p.closeActivity) }
+					slots.Details = func(c *ui.Context) { p.renderActivityConversation(c, *activity) }
+				} else {
+					slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
+				}
 			} else if task := p.projection.Task; task != nil {
 				slots.DetailsLabel = "assistant_task_conversation"
 				slots.DetailsHeader = func(c *ui.Context) { renderTaskHeader(c, task.item) }
@@ -179,7 +181,7 @@ func (p *workbench) sync() {
 	}
 	// Conversation and activity state are independent of the board's card filter.
 	wasConnected := p.data.connected
-	p.data = readCatalog(p.services, p.scope().Project, p.bindings)
+	p.data = readCatalog(p.services, p.bindings, p.groups...)
 	if !wasConnected && p.data.connected {
 		clear(p.previews)
 		clear(p.previewVersions)
@@ -201,8 +203,9 @@ func (p *workbench) hide() {
 	p.previewBusy, p.previews, p.previewVersions = false, nil, nil
 	p.pruneConversations(service.Scope{}, false)
 	p.checkedLegacy = protocol.RequestID{}
+	p.openedActivity = activityTarget{}
 	p.data, p.projection = catalog{}, screen{}
-	p.items, p.bindings, p.loaded = nil, nil, false
+	p.items, p.bindings, p.groups, p.loaded = nil, nil, nil, false
 }
 
 func (p *workbench) close() {
@@ -226,11 +229,7 @@ func (p *workbench) invalidate() {
 func (p *workbench) scope() service.Scope { return p.scopeFor(p.selected) }
 
 func (p *workbench) scopeFor(target string) service.Scope {
-	scope := service.Scope{Node: p.services.Node, Target: target}
-	if target != sailry {
-		scope.Project = p.project
-	}
-	return scope
+	return service.Scope{Node: p.services.Node, Target: target}
 }
 
 func (p *workbench) binding(scope service.Scope) service.Binding {
@@ -238,15 +237,6 @@ func (p *workbench) binding(scope service.Scope) service.Binding {
 		return p.bindings[i]
 	}
 	return service.Binding{Scope: scope}
-}
-
-func (p *workbench) projectByID(id protocol.ProjectID) (projectEntry, bool) {
-	for _, project := range p.data.projects {
-		if project.id == id {
-			return project, true
-		}
-	}
-	return projectEntry{}, false
 }
 
 func (p *workbench) projectByKey(key string) (projectEntry, bool) {
@@ -260,10 +250,10 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 
 func (p *workbench) projectScreen() {
 	scope := p.scope()
-	project, validProject := p.projectByID(scope.Project)
 	s := screen{
 		Board: p.board, Selected: p.selected,
-		Project: project.Key, LinkProject: scope.Project, ActivityOnline: p.data.activityOnline,
+		CanCreateGroup: p.loaded && !p.working && p.store != nil && p.data.connected,
+		LinkProject:    scope.Project, ActivityOnline: p.data.activityOnline,
 	}
 	var filter projectEntry
 	var filtered bool
@@ -276,8 +266,6 @@ func (p *workbench) projectScreen() {
 		}
 		s.Project = p.boardFilter
 		s.Projects = append(s.Projects, projectRow{Key: boardAllProjects})
-	}
-	if p.board || scope.Target != sailry {
 		for _, project := range p.data.projects {
 			s.Projects = append(s.Projects, project.projectRow)
 		}
@@ -305,8 +293,8 @@ func (p *workbench) projectScreen() {
 	} else if session, ok := p.conversationSession(scope); ok {
 		s.Session = session.ID
 	}
-	// A pending global request blocks submission, not access to history.
-	mount := !p.board && validProject && validRecipient && p.loaded && (scope.Target == sailry || p.binding(scope).Pending == nil)
+	// A pending legacy request blocks submission, not access to history.
+	mount := !p.board && validRecipient && p.loaded
 	if mount {
 		s.Conversation = p.mountConversation(scope, r, s.Session)
 		if selected := s.Conversation.SelectedSession; selected != nil {
@@ -319,31 +307,29 @@ func (p *workbench) projectScreen() {
 	}
 	p.pruneConversations(scope, mount)
 	session, inScope := p.sessionInScope(scope, s.Session)
-	legacy := !inScope && scope.Target == sailry && p.matchesLegacyBotHistory(session)
-	ready := validRecipient && validProject && (inScope || legacy)
+	legacy := !inScope && p.matchesProjectHistory(scope, session)
+	ready := validRecipient && (inScope || legacy)
 	if !p.board {
 		if ready {
 			s.Identity = s.Identity.forSession(&session)
 		}
 		s.Identity.Waiting = ready && p.data.connected && session.Activity.Waiting != nil
 	}
-	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && (!validProject || legacy)
+	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && legacy
 	s.CanWrite = !s.ReadOnly && !p.working
 	s.CanLink = s.CanWrite && ready && inScope
-	openCount := make(map[protocol.SessionID]int)
-	for _, item := range p.items {
-		if item.Node == p.services.Node && item.Status != service.Done {
-			openCount[item.Session]++
+	if !p.board && validRecipient {
+		s.Activities = p.projectActivities(s.Session)
+		for _, activity := range s.Activities {
+			s.ActivityCounts[activity.group()]++
 		}
-	}
-	listed := make(map[protocol.SessionID]int)
-	for _, entry := range p.data.activities {
-		row := entry.activityRow
-		if entry.node == p.services.Node {
-			row.Selected = !p.board && ready && session.ID == entry.session
-			listed[entry.session] = len(s.Activities)
+		if p.openedActivity != (activityTarget{}) {
+			if i := slices.IndexFunc(s.Activities, func(a activityEntry) bool { return a.CanOpen && a.target == p.openedActivity }); i >= 0 {
+				s.ActivityView = &s.Activities[i]
+			} else {
+				p.openedActivity = activityTarget{}
+			}
 		}
-		s.Activities = append(s.Activities, row)
 	}
 	for _, item := range p.items {
 		if item.Node != p.services.Node {
@@ -374,28 +360,11 @@ func (p *workbench) projectScreen() {
 				s.Task = &boardTask{item: item, session: taskSession}
 			}
 		}
-		linked, ok := p.linkedSession(item)
-		if !ok {
-			continue
-		}
 		if ready && item.Session == session.ID {
-			s.Linked = append(s.Linked, item)
+			if _, ok := p.linkedSession(item); ok {
+				s.Linked = append(s.Linked, item)
+			}
 		}
-		if !p.data.connected || item.Status == service.Done {
-			continue
-		}
-		// A session-level wait belongs to the conversation. Only attach a card
-		// reference when there is exactly one open work item in that session.
-		if i, exists := listed[item.Session]; exists && openCount[item.Session] == 1 {
-			s.Activities[i].ItemID = item.ID
-			continue
-		}
-		key := itemActivityKey(item.ID)
-		person, _ := p.data.sourceRecipient(item.Node, linked, p.bindings)
-		if r, found := p.data.recipient(item.Target); found {
-			person = r.recipientRow.forSession(&linked)
-		}
-		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: person.Name, Person: person, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
 	}
 	if p.board && p.loaded && s.Task == nil {
 		p.boardItem = 0
@@ -404,7 +373,7 @@ func (p *workbench) projectScreen() {
 }
 
 func (p *workbench) importAssignments() {
-	if !p.loaded || p.working || p.err != nil || len(p.data.assignments) == 0 {
+	if !p.loaded || !p.data.connected || p.working || p.err != nil || len(p.data.assignments) == 0 {
 		return
 	}
 	known := make(map[protocol.SessionID]bool, len(p.items))
@@ -415,16 +384,15 @@ func (p *workbench) importAssignments() {
 	}
 	var missing []service.Assignment
 	for _, assignment := range p.data.assignments {
-		if !known[assignment.Child] {
+		if assignment.Title != "" && !known[assignment.Child] {
 			missing = append(missing, assignment)
 		}
 	}
 	if len(missing) > 0 {
+		slices.SortFunc(missing, compareAssignments)
 		p.run(func() error { return p.store.ImportAssignments(missing) })
 	}
 }
-
-func itemActivityKey(id uint64) string { return "item/" + itemNumber(id) }
 
 func (p *workbench) selectRecipient(key string) {
 	if _, ok := p.data.recipient(key); ok {
@@ -432,43 +400,27 @@ func (p *workbench) selectRecipient(key string) {
 			p.opened = nil
 		}
 		p.selected, p.board = key, false
+		p.openedActivity = activityTarget{}
 		p.checkedLegacy = protocol.RequestID{}
 		p.invalidate()
 	}
 }
 
 func (p *workbench) selectProject(key string) {
-	if !p.board && p.selected == sailry {
+	if !p.board {
 		return
 	}
-	project, found := p.projectByKey(key)
-	if !found && !(p.board && key == boardAllProjects) {
+	if _, found := p.projectByKey(key); !found && key != boardAllProjects {
 		return
 	}
-	if p.board {
-		p.boardFilter = key
-	} else {
-		p.changeProject(project.id)
-	}
+	p.boardFilter = key
 	p.invalidate()
-}
-
-func (p *workbench) changeProject(id protocol.ProjectID) {
-	if p.project == id {
-		return
-	}
-	p.project = id
-	p.opened, p.checkedLegacy = nil, protocol.RequestID{}
-	if p.cancelReads != nil {
-		p.cancelReads()
-		p.readContext, p.cancelReads = context.WithCancel(p.ctx)
-	}
-	p.previewBusy, p.previews, p.previewVersions = false, nil, nil
 }
 
 func (p *workbench) showBoard() {
 	p.board = true
 	p.boardItem = 0
+	p.openedActivity = activityTarget{}
 	p.reload()
 	p.invalidate()
 }
@@ -485,20 +437,36 @@ func (p *workbench) locateItem(item service.Item) {
 }
 
 func (p *workbench) openActivity(key string) {
-	for _, entry := range p.data.activities {
-		if entry.Key == key {
-			p.openSession(entry.node, entry.session)
-			return
-		}
+	if p.board || p.projection.Selected != p.selected || !p.data.connected {
+		return
 	}
-	for _, item := range p.items {
-		if item.Status == service.Done || item.Node != p.services.Node || itemActivityKey(item.ID) != key {
+	for _, row := range p.projection.Activities {
+		if row.Key != key || !row.CanOpen || row.target.node != p.services.Node {
 			continue
 		}
-		if _, ok := p.linkedSession(item); ok {
-			p.openSession(item.Node, item.Session)
+		target := row.target
+		session := p.data.cardSessions[target.session]
+		if session == nil || session.Archived || !target.matches(*session) {
 			return
 		}
+		if target.parent == (protocol.SessionID{}) && target.dispatch == (protocol.SessionID{}) && p.loaded &&
+			p.ownsConversation(sessionScope(target.node, *session, p.selected), *session) {
+			p.closeActivity()
+			p.focusConversation(p.selected, session.ID)
+			return
+		}
+		// The fixed mount in the details pane cannot select another recipient,
+		// adopt the parent's draft, or fall back to the project's conversation.
+		p.openedActivity = target
+		p.invalidate()
+		return
+	}
+}
+
+func (p *workbench) closeActivity() {
+	if p.openedActivity != (activityTarget{}) {
+		p.openedActivity = activityTarget{}
+		p.invalidate()
 	}
 }
 
@@ -511,13 +479,13 @@ func (p *workbench) openSession(node protocol.NodeID, id protocol.SessionID) {
 		if target := associatedRecipient(session); target != "" {
 			scope := sessionScope(node, session, target)
 			if p.ownsConversation(scope, session) {
-				p.focusConversation(scope, id)
+				p.focusConversation(target, id)
 				return
 			}
 		}
 		for _, b := range p.bindings {
 			if b.Ready && b.Session == id && p.ownsConversation(b.Scope, session) {
-				p.focusConversation(b.Scope, id)
+				p.focusConversation(b.Target, id)
 				return
 			}
 		}
@@ -564,8 +532,13 @@ func (p *workbench) link(item service.Item) {
 
 func (p *workbench) reload() { p.run(nil) }
 
-func (p *workbench) run(work func() error) {
+func (p *workbench) run(work func() error) { p.runAfter(work, nil) }
+
+func (p *workbench) runAfter(work func() error, done func(error)) {
 	if p.store == nil || p.working || p.services.Post == nil || p.services.Async == nil {
+		if done != nil {
+			done(errors.New("assistant workspace unavailable"))
+		}
 		return
 	}
 	p.working = true
@@ -575,16 +548,19 @@ func (p *workbench) run(work func() error) {
 		if work != nil {
 			err = work()
 		}
-		items, bindings, readErr := p.store.Read()
+		items, bindings, groups, readErr := p.store.ReadWithGroups()
 		p.services.Post(func(*ui.Context) {
 			if p.closed {
 				return
 			}
 			p.working, p.loaded = false, p.active && readErr == nil
 			if p.loaded {
-				p.items, p.bindings = items, bindings
+				p.items, p.bindings, p.groups = items, bindings, groups
 			} else {
-				p.items, p.bindings = nil, nil
+				p.items, p.bindings, p.groups = nil, nil, nil
+			}
+			if done != nil && p.active {
+				done(err) // A read failure must not turn an admitted save into a retry.
 			}
 			if err == nil {
 				err = readErr
@@ -596,6 +572,9 @@ func (p *workbench) run(work func() error) {
 		})
 	}) {
 		p.working = false
+		if done != nil {
+			done(errors.New("assistant workspace unavailable"))
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package codehost
 import (
 	_ "embed"
 
+	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
 	databasesnode "github.com/sailry/sailry-code/modules/code/databases/node"
 	gitnode "github.com/sailry/sailry-code/modules/code/git/node"
 	sshnode "github.com/sailry/sailry-code/modules/code/ssh/node"
@@ -19,6 +20,7 @@ func Assembly() node.Assembly {
 	assembly.SystemPrompt = systemPrompt
 	assembly.BundledDefaults = defaultPlugins()
 	assembly.Modules = append(assembly.Modules,
+		assistantnode.Module(),
 		gitWithLegacyIndexCleanup{gitnode.Module()},
 		worktreesnode.Module(),
 		databasesnode.Module(),

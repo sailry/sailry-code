@@ -22,7 +22,7 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 		pages = append(pages, page.Page)
 	}
 	base := harness.Assembly()
-	want := []native.Page{databases.PageID, ssh.PageID, native.FilesPage, native.GitPage, assistant.PageID}
+	want := []native.Page{assistant.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage}
 	for _, page := range base.WorkspacePages {
 		want = append(want, page.Page)
 	}
@@ -51,6 +51,9 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
+		if got := catalog.In(language, "code-assistant"); got != "Bot" {
+			t.Errorf("%s Bot rail entry = %q", language, got)
+		}
 		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "code-assistant", "assistant_board", "assistant_no_messages"} {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)

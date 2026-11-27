@@ -7,9 +7,9 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// Assignment identifies a delegation accepted by Node. Session is the parent
-// that dispatched the work to Child. CreatedAt is the initial dispatch time
-// reported by Node in Unix milliseconds, or zero when unknown.
+// Assignment identifies independent project work accepted by Node. Session is
+// the originating discussion and Child is the work session, not a delegated
+// agent. CreatedAt is the dispatch time in Unix milliseconds, or zero if unknown.
 type Assignment struct {
 	Node           protocol.NodeID
 	Project        protocol.ProjectID
@@ -28,7 +28,7 @@ func (k assignmentKey) validFor(parent protocol.SessionID) bool {
 }
 
 // ImportAssignments appends a Todo item for each newly observed (Node, Child)
-// in input order. Replaying a delegation preserves the original card.
+// in input order. Replaying an assignment preserves the original card.
 func (s *Store) ImportAssignments(assignments []Assignment) error {
 	if len(assignments) == 0 {
 		return nil

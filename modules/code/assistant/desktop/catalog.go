@@ -21,13 +21,6 @@ type projectEntry struct {
 	id protocol.ProjectID
 }
 
-type activityEntry struct {
-	activityRow
-	node    protocol.NodeID
-	session protocol.SessionID
-	order   uint64
-}
-
 type previewKey struct {
 	turn, status string
 	waiting      bool
@@ -35,24 +28,35 @@ type previewKey struct {
 }
 
 type catalog struct {
-	connected      bool
-	activityOnline bool
-	assignments    []service.Assignment
-	recipients     []recipient
-	projects       []projectEntry
-	sessions       map[protocol.SessionID]view.Session
-	cardSessions   map[protocol.SessionID]*view.Session
-	associated     map[service.Scope]protocol.SessionID
-	previews       map[protocol.SessionID]previewKey
-	activities     []activityEntry
+	connected       bool
+	activityOnline  bool
+	assignments     map[protocol.SessionID]service.Assignment
+	recipients      []recipient
+	groups          map[string]service.Group
+	projects        []projectEntry
+	sessions        map[protocol.SessionID]view.Session
+	cardSessions    map[protocol.SessionID]*view.Session
+	associated      map[service.Scope]protocol.SessionID
+	previews        map[protocol.SessionID]previewKey
+	origins         map[protocol.SessionID]service.Scope
+	remoteAttention []activityEntry
 }
 
-func readCatalog(services view.Services, conversationProject protocol.ProjectID, bindings []service.Binding) catalog {
+func readCatalog(services view.Services, bindings []service.Binding, groups ...service.Group) catalog {
 	out := catalog{
 		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry Group Chat", nameKey: sailryGroupChatNameKey}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
 		previews: make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
 	}
+	out.groups = make(map[string]service.Group, len(groups))
+	for _, group := range groups {
+		key := group.Key()
+		out.groups[key] = group
+		out.recipients = append(out.recipients, recipient{recipientRow: recipientRow{
+			Key: key, ID: string(group.ID), Group: groupRecipientKind, Name: group.Name,
+		}})
+	}
+	firstLiveRecipient := len(out.recipients)
 	out.connected = services.Connected != nil && services.Connected()
 	if services.Snapshot == nil {
 		return out
@@ -60,9 +64,7 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 	local, ok := services.Snapshot(services.Node)
 	if ok && local != nil {
 		out.activityOnline = out.connected
-		if out.connected {
-			out.assignments = assignedWork(services.Node, local.Sessions, bindings)
-		}
+		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
 		for _, team := range local.Teams {
 			row := recipientRow{Key: "team:" + team.ID.String(), ID: team.ID.String(), Group: "team", Name: team.Name}
 			if team.Appearance != nil {
@@ -87,25 +89,22 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 			if run := session.Activity.Run; run != nil {
 				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil, session.Activity.Attention.Revision}
 			}
+			target := associatedRecipient(*session)
+			scope := sessionScope(services.Node, *session, target)
 			if session.Archived || session.Delegation != nil {
 				continue
 			}
 			out.sessions[session.ID] = *session
-			if target := associatedRecipient(*session); target != "" {
-				scope := sessionScope(services.Node, *session, target)
-				// A project-bound Sailry session is history, not a recipient default.
-				if row, found := out.recipient(target); found && !legacyBotScope(scope) && configured(*session, row) {
+			if target != "" {
+				// Project-bound sessions appear only as explicit history, never as defaults.
+				if row, found := out.recipient(target); found && scope.Project == (protocol.ProjectID{}) && configured(*session, row) {
 					if previous, exists := out.associated[scope]; !exists || preferConversation(*session, out.sessions[previous]) {
 						out.associated[scope] = session.ID
 					}
 				}
 			}
-			if out.connected {
-				person, _ := out.sourceRecipient(services.Node, *session, bindings)
-				global := person.Key == sailry && inProject(*session, protocol.ProjectID{})
-				out.addActivity(services.Node, *session, local.Projects, global || inProject(*session, conversationProject), person.Name, person)
-			}
 		}
+		out.assignments = assignedWork(services.Node, local.Sessions, out.origins)
 	}
 	if services.Nodes != nil {
 		for _, node := range services.Nodes() {
@@ -121,23 +120,11 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 			if services.NodeLabel != nil {
 				source = services.NodeLabel(node.ID)
 			}
-			for _, session := range snap.Sessions {
-				// A remote Node is named by its label; it has no recipient avatar.
-				out.addActivity(node.ID, session, snap.Projects, false, source, recipientRow{})
-			}
+			out.remoteAttention = append(out.remoteAttention, remoteAttention(node.ID, source, snap.Projects, snap.Sessions)...)
 		}
 	}
-	slices.SortStableFunc(out.recipients[1:], func(a, b recipient) int {
+	slices.SortStableFunc(out.recipients[firstLiveRecipient:], func(a, b recipient) int {
 		return cmp.Or(cmp.Compare(a.Group, b.Group)*-1, cmp.Compare(a.Name, b.Name), cmp.Compare(a.Key, b.Key))
-	})
-	slices.SortStableFunc(out.activities, func(a, b activityEntry) int {
-		if a.Waiting != b.Waiting {
-			if a.Waiting {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(b.order, a.order)
 	})
 	return out
 }
@@ -155,58 +142,6 @@ func (r recipientRow) forSession(session *view.Session) recipientRow {
 		r.Name, r.nameKey = "Sailry Bot", sailryBotNameKey
 	}
 	return r
-}
-
-func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool, source string, person recipientRow) {
-	state := session.Activity
-	waiting := state.Waiting != nil
-	active := state.Run != nil && runningStatus(string(state.Run.Status))
-	if session.Archived || session.Delegation != nil || !waiting && (!follow || !active && state.Queued == 0 && state.Background == 0) {
-		return
-	}
-	detail := ""
-	if session.Project != nil {
-		if i := slices.IndexFunc(projects, func(project protocol.Project) bool { return project.ID == *session.Project }); i >= 0 {
-			detail = projects[i].Name
-		}
-	}
-	kind := "background"
-	switch {
-	case waiting:
-		kind = string(*state.Waiting)
-	case active && state.Run.Status != "queued":
-		kind = "running"
-	case state.Queued > 0 || active:
-		kind = "queued"
-	}
-	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Source: source, Person: person, Kind: kind, Waiting: waiting}, node, session.ID, session.CreationOrder})
-}
-
-// sourceRecipient resolves a conversation's recipient by its association,
-// binding or team key.
-func (c *catalog) sourceRecipient(node protocol.NodeID, session view.Session, bindings []service.Binding) (recipientRow, bool) {
-	key := associatedRecipient(session)
-	if session.Association == nil {
-		for _, binding := range bindings {
-			if binding.Ready && binding.Pending == nil && binding.Node == node && binding.Session == session.ID && inProject(session, binding.Project) {
-				key = binding.Target
-				break
-			}
-		}
-	}
-	if r, ok := c.recipient(key); ok {
-		return r.recipientRow.forSession(&session), true
-	}
-	if team := session.Roles.Team; team != nil {
-		if r, ok := c.recipient("team:" + team.ID.String()); ok {
-			return r.recipientRow, true
-		}
-	}
-	return recipientRow{}, false
-}
-
-func runningStatus(status string) bool {
-	return status == "running" || status == "stopping" || status == "queued"
 }
 
 func (c catalog) recipient(key string) (recipient, bool) {

@@ -17,11 +17,24 @@ func isSailryGroupChat(session view.Session) bool {
 }
 
 func associatedRecipient(session view.Session) string {
-	if a := session.Association; a != nil && a.Namespace == assistantNamespace && a.Kind == assistantAssociation {
-		return a.ID
+	a := session.Association
+	if a == nil || a.Namespace != assistantNamespace {
+		return ""
 	}
-	if isSailryGroupChat(session) {
-		return sailry
+	switch a.Kind {
+	case assistantAssociation:
+		if !service.IsGroupKey(a.ID) {
+			return a.ID
+		}
+	case view.GroupChatAssociationKind:
+		if isSailryGroupChat(session) {
+			return a.ID
+		}
+	case view.NamedGroupChatAssociationKind:
+		if a.Members != nil && service.IsGroupKey(a.ID) && session.Project == nil &&
+			session.Delegation == nil && session.Config.Resource == nil && session.Config.Assistant == nil {
+			return a.ID
+		}
 	}
 	return ""
 }
@@ -34,13 +47,9 @@ func sessionScope(node protocol.NodeID, session view.Session, target string) ser
 	return scope
 }
 
-func legacyBotScope(scope service.Scope) bool {
-	return scope.Target == sailry && scope.Project != (protocol.ProjectID{})
-}
-
-func (p *workbench) matchesLegacyBotHistory(session view.Session) bool {
-	scope := sessionScope(p.services.Node, session, sailry)
-	return legacyBotScope(scope) && p.ownsConversation(scope, session)
+func (p *workbench) matchesProjectHistory(scope service.Scope, session view.Session) bool {
+	history := sessionScope(scope.Node, session, scope.Target)
+	return history.Project != (protocol.ProjectID{}) && p.ownsConversation(history, session)
 }
 
 func (p *workbench) ownsConversation(scope service.Scope, session view.Session) bool {
@@ -56,12 +65,15 @@ func (p *workbench) matchesConversation(scope service.Scope, session view.Sessio
 	if session.Association != nil {
 		return associatedRecipient(session) == scope.Target
 	}
+	if service.IsGroupKey(scope.Target) {
+		return false
+	}
 	legacy := p.binding(scope)
 	return legacy.Ready && legacy.Pending == nil && legacy.Session == session.ID
 }
 
 func (p *workbench) conversationSession(scope service.Scope) (view.Session, bool) {
-	if legacyBotScope(scope) {
+	if scope.Project != (protocol.ProjectID{}) {
 		return view.Session{}, false
 	}
 	id := p.data.associated[scope]
@@ -76,34 +88,24 @@ func (p *workbench) sessionInScope(scope service.Scope, id protocol.SessionID) (
 	return session, ok && p.ownsConversation(scope, session)
 }
 
-func (p *workbench) focusConversation(scope service.Scope, id protocol.SessionID) {
-	if scope.Target == sailry {
-		// Activity can point to an older snapshot. Keep the current view if the
-		// native mount cannot focus this exact session.
-		r, ok := p.data.recipient(sailry)
-		if !ok || !p.loaded {
-			return
-		}
-		mounted := p.mountConversation(p.scopeFor(sailry), r, protocol.SessionID{})
-		if mounted.FocusSession == nil || !mounted.FocusSession(id) {
-			p.invalidate()
-			return
-		}
-	} else {
-		p.changeProject(scope.Project)
-		if focus := p.conversations[scope].FocusSession; focus != nil {
-			focus(id)
-		}
+func (p *workbench) focusConversation(target string, id protocol.SessionID) {
+	r, ok := p.data.recipient(target)
+	if !ok || !p.loaded {
+		return
 	}
-	p.selected, p.board = scope.Target, false
+	// Activity can point to an older snapshot. Keep the current view if the
+	// native mount cannot focus this exact session.
+	mounted := p.mountConversation(p.scopeFor(target), r, protocol.SessionID{})
+	if mounted.FocusSession == nil || !mounted.FocusSession(id) {
+		p.invalidate()
+		return
+	}
+	p.selected, p.board = target, false
 	p.opened = &id
 	p.invalidate()
 }
 
 func (p *workbench) mountConversation(scope service.Scope, recipient recipient, initial protocol.SessionID) view.Conversation {
-	if legacyBotScope(scope) {
-		return view.Conversation{}
-	}
 	if mounted, ok := p.conversations[scope]; ok {
 		return mounted
 	}
@@ -111,30 +113,25 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		return view.Conversation{}
 	}
 	draft := recipient.draft
-	draft.Project = scope.Project
-	// Only a new Sailry conversation opts in. History retains its original
-	// association, which also determines how the native mount presents it.
+	draft.Project = protocol.ProjectID{}
+	group, customGroup := p.data.groups[scope.Target]
+	// History retains its original association. In particular, ordinary
+	// Sailry Bot history does not acquire group chat behavior.
 	kind := assistantAssociation
 	if scope.Target == sailry {
 		kind = view.GroupChatAssociationKind
+	} else if customGroup {
+		kind = view.NamedGroupChatAssociationKind
 	}
 	draft.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: kind, ID: scope.Target}
-	var selectWorkspaceProject func(protocol.ProjectID)
-	if recipient.Group == "role" || recipient.Group == "team" {
-		selectWorkspaceProject = func(project protocol.ProjectID) {
-			if p.active && p.visible() && !p.board && p.scope() == scope {
-				p.changeProject(project)
-				p.invalidate()
-			}
-		}
-	}
 	var renderContext *ui.Context
 	spec := view.ConversationSpec{
-		Match:                  func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
-		Config:                 func(config view.SessionConfig) view.SessionConfig { return config },
-		Draft:                  &draft,
-		SelectWorkspaceProject: selectWorkspaceProject,
-		HideWelcomeShortcuts:   true,
+		Match:                func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
+		ReadOnlyHistory:      func(s view.Session) bool { return p.matchesProjectHistory(scope, s) },
+		Config:               func(config view.SessionConfig) view.SessionConfig { return config },
+		Draft:                &draft,
+		ProjectMentions:      true,
+		HideWelcomeShortcuts: true,
 		Identity: func() view.ConversationIdentity {
 			current, ok := p.data.recipient(scope.Target)
 			if !ok {
@@ -154,21 +151,32 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			if !p.active || !p.visible() || p.board || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
-			if scope.Target == sailry {
-				selected := p.conversations[scope].SelectedSession
-				if selected == nil {
-					return false
-				}
-				if id := selected(); id != (protocol.SessionID{}) {
-					_, ok := p.sessionInScope(scope, id)
-					return ok
-				}
+			selected := p.conversations[scope].SelectedSession
+			if selected == nil {
+				return false
+			}
+			if id := selected(); id != (protocol.SessionID{}) {
+				_, ok := p.sessionInScope(scope, id)
+				return ok
 			}
 			return true
 		},
 	}
-	if scope.Target == sailry {
-		spec.ReadOnlyHistory = p.matchesLegacyBotHistory
+	if customGroup {
+		draft.Association.Members = &view.GroupChatMembers{}
+		for _, member := range group.Members {
+			var id view.ConversationDraft
+			switch member.Kind {
+			case service.GroupMemberTeam:
+				if id.Team.UnmarshalText([]byte(member.ID)) == nil {
+					draft.Association.Members.Teams = append(draft.Association.Members.Teams, id.Team)
+				}
+			case service.GroupMemberRole:
+				if id.Role.UnmarshalText([]byte(member.ID)) == nil {
+					draft.Association.Members.Roles = append(draft.Association.Members.Roles, id.Role)
+				}
+			}
+		}
 	}
 	mounted := p.services.MountConversation(spec)
 	if mounted.Render != nil && mounted.Close != nil {

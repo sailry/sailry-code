@@ -4,11 +4,13 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// renderNavigation draws the board above the rule, then group chat, teams and roles.
+// renderNavigation draws the board above the rule, then group chats, teams and roles.
 func renderNavigation(c *ui.Context, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Scroll(c.Key("nav")).Fill().Children(func() {
@@ -20,12 +22,38 @@ func renderNavigation(c *ui.Context, s screen, a screenActions) {
 				}
 			})
 			ui.Box(c.Key("pin-rule")).FillWidth().Height(1).Margin(m.tight, m.item).Background(p.Separator())
-			if len(s.Recipients) != 0 {
-				navRecipientRow(c, s, a, s.Recipients[0])
-			}
+			navGroupChats(c, s, a)
 			navGroup(c, s, a, "team", "teams", i18n.T(c, "assistant_teams"))
 			navGroup(c, s, a, "role", "roles", i18n.T(c, "assistant_roles"))
 		})
+	})
+}
+
+// navGroupChats always shows: Sailry's group chat leads, created group chats
+// follow, and the heading's add action opens the inline create form.
+func navGroupChats(c *ui.Context, s screen, a screenActions) {
+	var members []recipientRow
+	for _, r := range s.Recipients {
+		if r.Key == sailry {
+			members = append([]recipientRow{r}, members...)
+		} else if r.Group == groupRecipientKind {
+			members = append(members, r)
+		}
+	}
+	section := ui.Column(c.Key("groups")).FillWidth().Gap(metricsOf(c).hair)
+	form := ui.Local(section, "create", func() groupCreateForm { return groupCreateForm{} })
+	section.Children(func() {
+		label := i18n.T(c, "assistant_group_chats")
+		navLabel(c, "groups-lbl", label, len(members), func() {
+			add := kit.Action(c.Key("add"), icons.Plus, i18n.T(c, "assistant_group_new"), form.open || !s.CanCreateGroup || a.CreateGroup == nil)
+			add.OnClick(form.start)
+		})
+		if form.open {
+			renderGroupCreate(c, form, s, a)
+		}
+		for _, r := range members {
+			navRecipientRow(c, s, a, r)
+		}
 	})
 }
 
@@ -45,14 +73,23 @@ func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string
 	if len(members) == 0 {
 		return
 	}
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key(key+"-lbl")).FillWidth().Margin(m.tight, 0, 0, 0).MinHeight(m.control + m.item).Gap(m.tight).PaddingX(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
-		ui.Text(c, fmt.Sprint(len(members))).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
-	})
+	navLabel(c, key+"-lbl", label, len(members), nil)
 	for _, r := range members {
 		navRecipientRow(c, s, a, r)
 	}
+}
+
+// navLabel is a section heading: its label and member count, then an
+// optional trailing action at the end of the row.
+func navLabel(c *ui.Context, key, label string, count int, action func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c.Key(key)).FillWidth().Margin(m.tight, 0, 0, 0).MinHeight(m.control + m.item).Gap(m.tight).PaddingX(m.item).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, fmt.Sprint(count)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
+		if action != nil {
+			ui.Row(c.Key("action")).Margin(0, 0, 0, ui.Auto).Shrink(0).Children(action)
+		}
+	})
 }
 
 // navRow follows the Harness conversation sidebar row: the same minimum row

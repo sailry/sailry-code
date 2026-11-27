@@ -34,7 +34,7 @@ func TestCardMetadataUsesDispatchOriginAndChildReply(t *testing.T) {
 	snap.Teams = slices.Grow(snap.Teams, 1)[:1]
 	snap.Teams[0].ID, snap.Teams[0].Name = draft.Team, "Engineering"
 	services := view.Services{Node: node, Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true }}
-	p := workbench{services: services, data: readCatalog(services, project, nil), previews: map[protocol.SessionID]string{parent.ID: "Parent reply", child.ID: "Child reply"}}
+	p := workbench{services: services, data: readCatalog(services, nil), previews: map[protocol.SessionID]string{parent.ID: "Parent reply", child.ID: "Child reply"}}
 	p.previewVersions = p.data.previews
 	item := service.Item{Title: child.Activity.Title, Node: node, Project: project, Session: parent.ID, Assignment: child.ID, Target: role, UpdatedAt: 100}
 	meta := p.cardMetadata(item)
@@ -94,7 +94,7 @@ func TestBoardPreviewReadsDeduplicateAndSettleFailures(t *testing.T) {
 		}
 		return protocol.Output{Kind: "activity", Data: []preview{{Session: child.ID, Text: new("Latest\n reply")}}}, nil
 	}
-	p.data = readCatalog(p.services, protocol.ProjectID{}, nil)
+	p.data = readCatalog(p.services, nil)
 	p.refreshPreviews()
 	if reads != 0 {
 		t.Fatal("requested a preview while offline")

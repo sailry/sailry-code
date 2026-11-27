@@ -17,18 +17,29 @@ type cardMeta struct {
 
 func (p *workbench) cardParent(item service.Item) *view.Session {
 	s := p.data.cardSessions[item.Session]
-	if item.Node == p.services.Node && item.Session != (protocol.SessionID{}) && s != nil && s.Delegation == nil && inProject(*s, item.Project) {
-		return s
+	if item.Node == p.services.Node && item.Session != (protocol.SessionID{}) && s != nil && s.Delegation == nil {
+		if work := p.data.cardSessions[item.Assignment]; work != nil && work.ProjectTask != nil {
+			if assignment, ok := p.data.assignments[item.Assignment]; ok && matchesProjectWorkCard(item, assignment) {
+				return s
+			}
+		} else if inProject(*s, item.Project) {
+			return s
+		}
 	}
 	return nil
 }
 
 func (p *workbench) cardSource(item service.Item) *view.Session {
 	s := p.data.cardSessions[cardSourceID(item)]
-	if item.Node == p.services.Node && s != nil && matchesCardSource(item, *s) {
-		return s
+	if item.Node != p.services.Node || s == nil || !matchesCardSource(item, *s) {
+		return nil
 	}
-	return nil
+	if s.ProjectTask != nil {
+		if assignment, ok := p.data.assignments[s.ID]; !ok || !matchesProjectWorkCard(item, assignment) {
+			return nil
+		}
+	}
+	return s
 }
 
 func cardSourceID(item service.Item) protocol.SessionID {
@@ -38,11 +49,20 @@ func cardSourceID(item service.Item) protocol.SessionID {
 	return item.Session
 }
 
-// A delegated card identifies the exact child by its stored ID and canonical
-// dispatch origin, not by the current Bot, role, or most recent conversation.
+func matchesProjectWorkCard(item service.Item, assignment service.Assignment) bool {
+	return item.Assignment != (protocol.SessionID{}) && item.Assignment == assignment.Child &&
+		item.Project == assignment.Project && item.Session == assignment.Session
+}
+
+// Legacy delegated cards keep the exact child they were saved with. Independent
+// project work instead requires the Node's explicit dispatch origin.
 func matchesCardSource(item service.Item, s view.Session) bool {
 	if item.Session == (protocol.SessionID{}) || s.ID != cardSourceID(item) || !inProject(s, item.Project) {
 		return false
+	}
+	if s.ProjectTask != nil {
+		assignment, ok := projectWorkAssignment(s)
+		return ok && matchesProjectWorkCard(item, assignment)
 	}
 	if item.Assignment == (protocol.SessionID{}) {
 		return s.Delegation == nil
@@ -82,12 +102,16 @@ func (p *workbench) cardMetadata(item service.Item) cardMeta {
 			meta.People = append(meta.People, row)
 		}
 	}
-	if parent != nil {
-		add(p.cardRecipient(*parent))
-	}
-	if source != nil && source.Delegation != nil {
-		if role := (*source.Delegation).Role; role != nil {
-			add("role:" + role.String())
+	if assignment, ok := p.data.assignments[item.Assignment]; ok && matchesProjectWorkCard(item, assignment) {
+		add(assignment.Target)
+	} else {
+		if parent != nil {
+			add(p.cardRecipient(*parent))
+		}
+		if source != nil && source.Delegation != nil {
+			if role := (*source.Delegation).Role; role != nil {
+				add("role:" + role.String())
+			}
 		}
 	}
 	if source == nil || len(meta.People) == 0 {

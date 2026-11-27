@@ -1,0 +1,18 @@
+{
+  "tools": [
+    {
+      "name": "dispatch_project_task",
+      "operation": "project_tasks.start",
+      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
+      "initial": true,
+      "display": {"label": "Dispatch project task"}
+    },
+    {
+      "name": "list_project_tasks",
+      "operation": "project_tasks.read",
+      "description": "Read progress of independent project tasks dispatched by this exact Bot conversation. Call with no arguments to list tasks; continue with the returned next_before as before if needed. To read the latest public reply for one task, pass its session from the list. Use this for progress questions; it never dispatches, resumes, or modifies work. Project mentions, ordinary conversations, and subagents are not dispatched tasks.",
+      "initial": true,
+      "display": {"label": "List project tasks"}
+    }
+  ]
+}

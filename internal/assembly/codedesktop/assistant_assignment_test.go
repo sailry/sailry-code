@@ -45,8 +45,7 @@ func (m *assignmentTextScript) Stream(ctx context.Context, call fantasy.Call) (f
 	}, nil
 }
 
-// Hold the child's reply until the board has rendered the admitted assignment.
-// The parent waits for this foreground child before it can finish its own turn.
+// Hold the worker's reply until the board has rendered the independent task.
 type assignmentChildModel struct {
 	*assignmentTextScript
 	release <-chan struct{}
@@ -61,17 +60,11 @@ func (m *assignmentChildModel) Stream(ctx context.Context, call fantasy.Call) (f
 	}
 }
 
-func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
+func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	const message = "Ask the reviewer to check the release checklist."
 	const title = "Check release checklist"
 	const childTask = "Find checklist omissions."
-	parentModel := nodetest.NewScript(
-		nodetest.Step{ID: "discover", Tool: "tool_search", Arguments: nodetest.Arguments(map[string]string{"query": "select:spawn_agent"})},
-		nodetest.Step{ID: "assign", Tool: "call_tool", Arguments: nodetest.Arguments(map[string]any{
-			"name": "spawn_agent", "arguments": map[string]any{"role": "reviewer", "title": title, "task": childTask, "overlap": false},
-		})},
-		nodetest.Step{},
-	)
+	parentModel := nodetest.NewScript()
 	release := make(chan struct{})
 	finishChild := sync.OnceFunc(func() { close(release) })
 	defer finishChild()
@@ -91,6 +84,9 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	project := w.CreateProject("Release project", t.TempDir())
+	parentModel.Reset(nodetest.Step{ID: "assign", Tool: "dispatch_project_task", Arguments: nodetest.Arguments(map[string]any{
+		"project": project.ID, "title": title, "message": childTask,
+	})}, nodetest.Step{})
 	provider := protocol.DefaultConversationProvider()
 	provider.ID, provider.Name, provider.Enabled = protocol.NewProviderID(), "Assignment fixture", true
 	provider.Api, provider.Authentication, provider.Endpoint = protocol.ConversationModelApiChatCompletions, protocol.AuthenticationApiKey, "http://127.0.0.1:9/v1"
@@ -120,24 +116,32 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	click := func(name string) { t.Helper(); w.Click(control(ui.RoleButton, name)) }
 	w.App.Navigate(assistant.PageID)
 	click("Release team")
-	chooseAssistantConversationProject(w, assistantUnscopedChat, project.Name)
-	w.Click(control(ui.RoleTextField, support.Label("composer")))
+	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	w.Tester.Type(message)
 	click(support.Label("send"))
 
 	var parent, child protocol.SessionID
-	w.Await("the team did not admit its reviewer child", func() bool {
+	approved := false
+	w.Await("the team did not dispatch an independent project task", func() bool {
 		sessions := w.Controller.Snapshot().Sessions
 		for _, s := range sessions {
-			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == "team:"+teamID && s.Project != nil && *s.Project == project.ID && s.Roles.Team != nil && s.Roles.Team.ID.String() == teamID {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == "team:"+teamID && s.Project == nil && s.Roles.Team != nil && s.Roles.Team.ID.String() == teamID {
 				parent = s.ID
 			}
 		}
-		for _, s := range sessions {
-			if s.Delegation == nil {
-				continue
+		if !approved && parent != (protocol.SessionID{}) {
+			if history, ok := w.Controller.Conversation(parent); ok {
+				for _, approval := range history.Snapshot.Page.Approvals {
+					if approval.State == protocol.ConversationApprovalStatePending {
+						approved = true
+						w.Do(protocol.Command{Kind: "resolve_approval", Data: protocol.CommandResolveApprovalPayload{Session: parent, Approval: approval.ID, Decision: protocol.ConversationDecision{Kind: "approve"}}})
+						break
+					}
+				}
 			}
-			if d := *s.Delegation; d != nil && d.Session == parent && d.Role != nil && *d.Role == roleID {
+		}
+		for _, s := range sessions {
+			if approved && s.Delegation == nil && s.Project != nil && *s.Project == project.ID && s.ProjectTask != nil && s.ProjectTask.Source == parent {
 				child = s.ID
 				return true
 			}
@@ -202,7 +206,14 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	w.Tester.Frame()
 	w.App.Navigate(assistant.PageID)
 	click("Release team")
-	awaitAssistantLinkedConversation(w, card, message)
+	awaitDiscussion := func() {
+		w.Await("the issuing discussion and its project-task link did not reopen", func() bool {
+			main, details := assistantColumns(w)
+			field, mounted := assistantComposer(w, main)
+			return mounted && !field.ReadOnly && !field.Disabled && assistantColumnText(w, main, message) && assistantColumnText(w, details, card.Title) && assistantColumnText(w, details, assistantItemNumber(card))
+		})
+	}
+	awaitDiscussion()
 	const parentDraft = "Keep the team's follow-up draft."
 	w.Click(control(ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(parentDraft)
@@ -222,17 +233,13 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		}
 		assertCard()
 		click("Release team")
-		awaitAssistantLinkedConversation(w, card, message)
+		awaitDiscussion()
 		awaitAssistantDraft(w, parentDraft, false)
-		w.Await("opening the child changed the team's selected project or hid its picker", func() bool {
-			_, shown := assistantConversationProjectPicker(w, project.Name)
-			return shown
-		})
+		awaitAssistantWorkspaceComposer(w, false, project.Name)
 	}
-	w.Await("the parent history did not show the assigned child", func() bool {
-		log, watched := w.Controller.Conversation(parent)
-		return watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
-	})
+	if log, watched := w.Controller.Conversation(parent); !watched || len(log.Snapshot.Page.Children) != 0 {
+		t.Fatal("the independent project task was listed as a discussion subagent")
+	}
 	board()
 	chooseAssistantStage(w, card, "In progress")
 	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
@@ -240,7 +247,7 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&
 			items[0].Assignment == child && items[0].Session == parent
 	})
-	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 3 || len(childModel.Requests()) != 1 {
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 2 || len(childModel.Requests()) != 1 {
 		t.Fatalf("task selection changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
 	}
 }

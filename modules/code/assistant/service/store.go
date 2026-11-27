@@ -1,4 +1,4 @@
-// Package assistant stores profile-local work items independently of session activity.
+// Package assistant stores profile-local work items and group definitions independently of session activity.
 package assistant
 
 import (
@@ -31,7 +31,9 @@ func (s Status) valid() bool {
 }
 
 // Item is a work item and its optional session reference within Node.
-// For delegated work, Session is the dispatching parent and Assignment is its child.
+// For dispatched project work, Session is the originating discussion and
+// Assignment is the independent work session. Old cards can identify a real
+// delegated child in Assignment; they are retained without reimporting it.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
 	ID         uint64             `json:"id"`
@@ -73,11 +75,12 @@ type storeData struct {
 	Version  int       `json:"version"`
 	Items    []Item    `json:"items"`
 	Bindings []Binding `json:"conversations,omitempty"`
+	Groups   []Group   `json:"groups,omitempty"`
 
 	assignments map[assignmentKey]bool // Rebuilt from Items on load.
 }
 
-// Store reads and writes the work item file owned by a single profile.
+// Store reads and writes the Assistant data owned by a single profile.
 type Store struct {
 	path    string
 	pathErr error
@@ -224,6 +227,13 @@ func (s *Store) load() (storeData, error) {
 			return storeData{}, errors.New("invalid assistant conversation binding")
 		}
 		seen[binding.Scope] = true
+	}
+	groups := make(map[GroupID]bool, len(data.Groups))
+	for _, group := range data.Groups {
+		if !group.ID.valid() || groups[group.ID] || group.Name == "" || strings.TrimSpace(group.Name) != group.Name || !validGroupMembers(group.Members) {
+			return storeData{}, errors.New("invalid assistant group")
+		}
+		groups[group.ID] = true
 	}
 	return data, nil
 }

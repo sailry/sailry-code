@@ -49,10 +49,6 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	if capturePicker != nil {
 		w.Tester.SetScale(1)
 	}
-	project := w.CreateProject("Release project", t.TempDir())
-	parent := w.OpenProjectSession(project.ID)
-	parentID.Store(&parent.ID)
-
 	putTeam := func(teamName, roleName, key string) (nativeprotocol.TeamID, protocol.RoleID) {
 		role, id := protocol.NewRoleID(), nativeprotocol.TeamID(protocol.NewRoleID())
 		w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{"expected_revision": 0, "role": map[string]any{
@@ -64,7 +60,20 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 		return id, role
 	}
 	teamID, roleID := putTeam(team, member, "release")
-	putTeam(outsideTeam, outsideMember, "operations")
+	outsideID, _ := putTeam(outsideTeam, outsideMember, "operations")
+	w.Await("the local team catalog was not ready", func() bool {
+		teams := w.Controller.Snapshot().Teams
+		ready := 0
+		for _, profile := range teams {
+			if profile.ID == teamID || profile.ID == outsideID {
+				ready++
+			}
+		}
+		return ready == 2
+	})
+	project := w.CreateProject("Release project", t.TempDir())
+	parent := w.OpenProjectSession(project.ID)
+	parentID.Store(&parent.ID)
 	modelControl := func(teamName string) (ui.AccessInfo, bool) {
 		main, _ := assistantColumns(w)
 		prefix := support.Label("composer_model_settings") + ": "
@@ -82,9 +91,9 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	w.Await("the ordinary composer did not offer model settings", func() bool {
 		var ok bool
 		settings, ok = modelControl("")
-		return ok
+		return ok && w.App.Sidebar.Selected == parent.ID.String() && w.App.FocusedConversation() == parent.ID.String()
 	})
-	w.Click(settings)
+	w.Tester.Key(ui.Cmd|ui.Shift, ui.KeyM)
 	w.Await("model settings did not expose the execution selector", func() bool {
 		for _, name := range []string{support.Label("composer_execution_model"), support.Label("team_default")} {
 			if entry, found := assistantColumnControl(w, w.Bounds(), ui.RoleButton, name); found && !entry.Disabled {
@@ -141,9 +150,9 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 		if !shown || !found || entry.Disabled {
 			return false
 		}
-		// All three excluded names match the same query; only the selected
-		// team's role, not a different role or either team, may be offered.
-		for _, name := range []string{outsideMember, team, outsideTeam} {
+		// Every excluded name matches the query. The ordinary project composer
+		// still offers its team's role, but no team or assistant project chip.
+		for _, name := range []string{outsideMember, team, outsideTeam, project.Name} {
 			if _, leaked := assistantColumnControl(w, list.Bounds, ui.RoleOption, name); leaked {
 				t.Fatalf("ordinary @ search also offered %q", name)
 			}
