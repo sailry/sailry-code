@@ -247,6 +247,21 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		titleField.Bounds.Y+titleField.Bounds.H > descField.Bounds.Y || descField.Bounds.Y+descField.Bounds.H > criteriaField.Bounds.Y {
 		t.Fatalf("inline fields lost their contents or overlap: title=%+v description=%+v criteria=%+v", titleField, descField, criteriaField)
 	}
+	// Only the controls in the description header switch from edit to save/cancel.
+	heading, shown := assistantColumnControl(w, details(), ui.RoleText, assistantTaskLabel("description"))
+	if !shown {
+		t.Fatal("description heading missing during editing")
+	}
+	for _, label := range []string{assistantTaskLabel("save"), "Cancel"} {
+		b := awaitAssistantTaskControl(w, details, ui.RoleButton, label)
+		y := heading.Bounds.Y + heading.Bounds.H/2
+		if y < b.Bounds.Y || y > b.Bounds.Y+b.Bounds.H || b.Bounds.Y+b.Bounds.H > descField.Bounds.Y {
+			t.Fatalf("%s is not in the description header: %+v", label, b.Bounds)
+		}
+	}
+	w.Click(awaitAssistantDetailsButton(w, "Cancel"))
+	unchanged("cancelling inline edits")
+	w.Click(awaitAssistantDetailsButton(w, editLabel))
 	// The editable owner stays in People; the start confirmation may offer its own owner picker.
 	people := func() ui.Rect {
 		group, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("people"))

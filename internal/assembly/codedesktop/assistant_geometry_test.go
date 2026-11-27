@@ -62,6 +62,12 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 		}
 		actionSize = action.Bounds
 		if size.width >= 2400 {
+			main, _ := assistantColumns(w)
+			left := lanes[0].X - main.X
+			right := main.X + main.W - (lanes[3].X + lanes[3].W)
+			if math.Abs(float64(left-right)) > 2 {
+				t.Fatalf("capped lanes not centered in board: margins %.1f / %.1f", left, right)
+			}
 			if cappedWidth != 0 && lanes[0].W != cappedWidth {
 				t.Fatalf("reported lane width did not cap in large windows: %.0f -> %.0f", cappedWidth, lanes[0].W)
 			}

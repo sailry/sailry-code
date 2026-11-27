@@ -310,9 +310,10 @@ func taskProse(c *ui.Context, key, text, empty string) {
 // taskEditor is an open edit of the task, made in place: the title,
 // description and acceptance criteria become fields where they are read, the
 // owner and an open project become pickers in their rows of the side column,
-// under one Cancel and Save. The project changes only before any execution
-// exists; a new owner never restarts admitted work. A failed save keeps the
-// draft in taskDetailUI.edit.
+// and the description heading's Edit icon becomes the edit's one Cancel and
+// Save. The project changes only before any execution exists; a new owner
+// never restarts admitted work. A failed save keeps the draft in
+// taskDetailUI.edit.
 type taskEditor struct {
 	save, cancel func()
 	locked       bool // a write is in flight or the board cannot write
@@ -370,18 +371,50 @@ func renderTaskEditTitle(c *ui.Context, d *taskDetailUI, e *taskEditor) {
 	}
 }
 
-// renderTaskEditText is a brief passage's field in the passage's place.
+// taskEditMaxLines is how far a brief field grows with its text before it
+// scrolls its own lines, so the caret stays in view while typing.
+const taskEditMaxLines = 20
+
+// taskEditIcon is the pencil of the description heading's Edit action; the
+// SDK's icon set has no edit glyph.
+var taskEditIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4.2L15.8 5a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.2 19 4 20Z"/><path d="M14 6.8l3.2 3.2"/></svg>`))
+
+// renderTaskEditText is a brief passage's field in the passage's place, in
+// the passage's type. It is as tall as its wrapped text, two lines at least,
+// rather than the text area's default box.
 func renderTaskEditText(c *ui.Context, d *taskDetailUI, value *string, label string) {
 	ui.TextArea(c.Key("input"), value).Label(label).Placeholder(i18n.T(c, "assistant_task_optional")).FillWidth().Shrink(0).
-		MinHeight(c.Theme().Space(16)).Disabled(d.busy)
+		FontSize(metricsOf(c).title).MinHeight(0).Lines(2, taskEditMaxLines).Disabled(d.busy)
 }
 
-// renderTaskEditActions are the edit's one Cancel and Save, after the brief.
+// renderTaskEditOpen is Edit in the description heading's action place.
+func renderTaskEditOpen(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
+	m := metricsOf(c)
+	b := kit.IconButton(c.Key("edit"), taskEditIcon, i18n.T(c, "assistant_task_edit"), m.control, false).
+		Disabled(!s.CanWrite || d.busy).Shrink(0)
+	b.OnClick(func() { d.editing, d.edit, d.problem, d.editFocus = true, taskFormOf(item), "", true })
+	if d.editFocus {
+		// A closed edit gives the focus back to Edit.
+		d.editFocus = false
+		b.Focus()
+	}
+}
+
+// renderTaskEditActions are the edit's one Cancel and Save in Edit's place:
+// Save takes the pencil's spot at the heading's end, Cancel stands before
+// it, so the heading keeps its height and nothing below moves. A write in
+// flight holds Save's place with the busy mark.
 func renderTaskEditActions(c *ui.Context, d *taskDetailUI, e *taskEditor) {
 	m := metricsOf(c)
-	ui.Row(c.Key("edit-actions")).FillWidth().Shrink(0).Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-		kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(e.cancel)
-		kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_task_save"), e.locked, d.busy).Shrink(0).OnClick(e.save)
+	ui.Row(c.Key("edit-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+		kit.IconButton(c.Key("cancel"), icons.Undo, i18n.T(c, "assistant_group_cancel"), m.control, false).
+			Disabled(d.busy).Shrink(0).OnClick(e.cancel)
+		save := i18n.T(c, "assistant_task_save")
+		if d.busy {
+			kit.BusyAction(c.Key("save"), save).Size(m.control, m.control)
+			return
+		}
+		kit.IconButton(c.Key("save"), icons.Check, save, m.control, false).Disabled(e.locked).Shrink(0).OnClick(e.save)
 	})
 }
 

@@ -13,8 +13,8 @@ import (
 var boardStages = [...]service.Status{service.Todo, service.InProgress, service.InReview, service.Done}
 
 // boardLaneWidth shares the board's inner width between the lanes, within
-// a readable range: a wide window leaves the rest empty rather than
-// stretching the cards, and a narrow one scrolls the lanes sideways.
+// a readable range: a wide board centers the lanes rather than stretching
+// the cards, and a narrow one scrolls them sideways from the start.
 func boardLaneWidth(c *ui.Context, m metrics, width float32) float32 {
 	n := float32(len(boardStages))
 	w := (width - 2*m.inset - (n-1)*m.laneGap) / n
@@ -66,12 +66,22 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 		// sideways and only each card list scrolls down, so headers stay
 		// visible and an empty lane fills its track, which keeps the whole
 		// column a drop target.
-		lanes := ui.ScrollHorizontal(c.Key("lanes")).Focusable().Label(i18n.T(c, "assistant_board")).TrackScroll(scroll).
-			FillWidth().Grow(1).Basis(0).MinHeight(0).Gap(m.laneGap).AlignItems(ui.Stretch)
-		lanes.Children(func() {
-			for _, status := range boardStages {
-				boardColumn(c.Key(string(status)), s, a, mover, status, laneWidth)
-			}
+		//
+		// A scroll row lays its children out at unbounded width, so it cannot
+		// center them itself. The frame centers the scroll viewport instead:
+		// the viewport takes the lanes' width while they fit and shrinks to
+		// the board when they do not, where the lanes start at its edge and
+		// scroll to either end. Centering never shifts the offset the user
+		// scrolled to; MyGo only clamps it to the new extent.
+		var lanes ui.Element
+		ui.Row(c.Key("lanes-frame")).FillWidth().Grow(1).Basis(0).MinHeight(0).Justify(ui.Center).AlignItems(ui.Stretch).Children(func() {
+			lanes = ui.ScrollHorizontal(c.Key("lanes")).Focusable().Label(i18n.T(c, "assistant_board")).TrackScroll(scroll).
+				MinWidth(0).MinHeight(0).Gap(m.laneGap).AlignItems(ui.Stretch)
+			lanes.Children(func() {
+				for _, status := range boardStages {
+					boardColumn(c.Key(string(status)), s, a, mover, status, laneWidth)
+				}
+			})
 		})
 		if dragging {
 			boardEdgeScroll(c, lanes, scroll)

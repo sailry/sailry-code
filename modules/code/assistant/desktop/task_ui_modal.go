@@ -228,27 +228,19 @@ func taskSection(c *ui.Context, key, title string, action func(), body func()) {
 }
 
 // renderTaskBrief is the description and the acceptance criteria as two
-// sections, Edit beside the first; without either, one line says so. While
-// editing, both sections hold their fields, empty ones included, followed
-// by the edit's Cancel and Save.
+// sections, the Edit icon in the first one's heading; without either, one
+// line says so. While editing, both sections hold their fields, empty ones
+// included, and the edit's Cancel and Save take Edit's place.
 func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen, editor *taskEditor) {
 	if editor != nil {
 		description, acceptance := i18n.T(c, "assistant_task_description"), i18n.T(c, "assistant_task_acceptance")
-		taskSection(c, "description", description, nil, func() { renderTaskEditText(c, d, &d.edit.Description, description) })
+		taskSection(c, "description", description, func() { renderTaskEditActions(c, d, editor) },
+			func() { renderTaskEditText(c, d, &d.edit.Description, description) })
 		taskSection(c, "acceptance", acceptance, nil, func() { renderTaskEditText(c, d, &d.edit.Acceptance, acceptance) })
-		renderTaskEditActions(c, d, editor)
 		return
 	}
 	acceptance := strings.TrimSpace(item.AcceptanceCriteria) != ""
-	edit := func() {
-		b := kit.Secondary(c.Key("edit"), i18n.T(c, "assistant_task_edit")).Disabled(!s.CanWrite || d.busy).Shrink(0)
-		b.OnClick(func() { d.editing, d.edit, d.problem, d.editFocus = true, taskFormOf(item), "", true })
-		if d.editFocus {
-			// A closed edit gives the focus back to Edit.
-			d.editFocus = false
-			b.Focus()
-		}
-	}
+	edit := func() { renderTaskEditOpen(c, d, item, s) }
 	taskSection(c, "description", i18n.T(c, "assistant_task_description"), edit, func() {
 		empty := i18n.T(c, "assistant_task_brief_empty")
 		if acceptance {
