@@ -4,8 +4,12 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"charm.land/fantasy"
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
@@ -19,7 +23,7 @@ import (
 
 func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	const (
-		title      = "Verify the release package"
+		title      = "Verify the entire desktop release package and document the reproducible offline installation procedure"
 		brief      = "Review the generated package."
 		acceptance = "The package contains the license."
 		roleName   = "Package reviewer"
@@ -32,17 +36,7 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	})}, nodetest.Step{}, nodetest.Step{})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
-	role := protocol.NewRoleID()
-	nodetest.Command(t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": role, "key": "package-reviewer", "name": roleName, "revision": 0, "read_only": true,
-			"description": "", "skills": []string{},
-			"instructions": "Review the package in the selected project.",
-			"model":        map[string]any{"provider": config.Provider, "model": config.Model},
-		},
-	}))
+	role := assistantTaskFixtureRole(t, owner, roleName)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1760, 910)
@@ -61,6 +55,23 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	})
 	w.Click(awaitAssistantItemAction(w, seed, title, false))
 	awaitAssistantUnlinkedTaskDetails(w, seed)
+	_, wide := assistantColumns(w)
+	numberAt100, shown := assistantTextBounds(w, assistantTaskPane(wide), assistantItemNumber(seed))
+	if !shown {
+		t.Fatal("the task number was not visible at normal text size")
+	}
+	w.Tester.SetSize(1024, 910)
+	w.App.Settings.ViewZoom = 2 // 125%, constructing a narrower pane at a larger text size.
+	w.Await("the full task title did not wrap inside the narrow details pane at 125%", func() bool {
+		_, details := assistantColumns(w)
+		pane := assistantTaskPane(details)
+		heading, hasTitle := assistantTextBounds(w, pane, title)
+		number, hasNumber := assistantTextBounds(w, pane, assistantItemNumber(seed))
+		return details.W > 0 && details.W < w.Bounds().W/2 && hasTitle && hasNumber && heading.H >= 2*number.H &&
+			number.H >= numberAt100.H*1.15
+	})
+	w.App.Settings.ViewZoom = 0
+	w.Tester.SetSize(1760, 910)
 	start := awaitAssistantDetailsButton(w, assistantTaskLabel("start"))
 	w.Await("the seeded project and primary role were not shown in task details", func() bool {
 		_, details := assistantColumns(w)
@@ -142,5 +153,196 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	requests := script.Requests()
 	if len(requests) != 2 || !slices.Contains(requests[0], reportTool) {
 		t.Fatalf("expected one report followed by the final response, got model requests %v", requests)
+	}
+}
+
+func assistantTaskFixtureRole(t *testing.T, owner *node.Node, name string) protocol.RoleID {
+	t.Helper()
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	role := protocol.NewRoleID()
+	nodetest.Command(t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{
+		"expected_revision": 0,
+		"role": map[string]any{
+			"id": role, "key": "package-reviewer", "name": name, "revision": 0, "read_only": true,
+			"description": "", "skills": []string{},
+			"instructions": "Review the package in the selected project.",
+			"model":        map[string]any{"provider": config.Provider, "model": config.Model},
+		},
+	}))
+	return role
+}
+
+// Complete the question turn normally, then hold the answer's turn until the
+// board stops it. A simulated state or clicking Stop in the transcript would
+// not exercise the task's primary action or its turn targeting.
+type assistantTaskReplyModel struct {
+	*nodetest.Script
+	calls atomic.Int32
+}
+
+func (m *assistantTaskReplyModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	if m.calls.Add(1) == 3 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return m.Script.Stream(ctx, call)
+}
+
+func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
+	const title = "Check the release package"
+	const question = "Which architecture should the package target?"
+	const answer = "Use the arm64 package."
+	const roleName = "Build reviewer"
+	const reportTool = "report_project_task"
+	model := &assistantTaskReplyModel{Script: nodetest.NewScript(nodetest.Step{ID: "question", Tool: reportTool,
+		Arguments: nodetest.Arguments(map[string]string{"state": "needs_input", "detail": question})}, nodetest.Step{}, nodetest.Step{})}
+	profile := filepath.Join(t.TempDir(), "profile")
+	owner := nodetest.Start(t, profile, model, node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	role := assistantTaskFixtureRole(t, owner, roleName)
+	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
+	w := n.Connect(codedesktop.ForProfile(profile))
+	w.Tester.SetSize(1760, 910)
+	project := w.CreateProject("Build project", t.TempDir())
+	store := workitems.NewStore(profile)
+	seed, err := store.Create(workitems.Draft{Node: owner.ID(), Project: project.ID, Title: title, Owner: "role:" + role.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.App.Navigate(assistant.PageID)
+	w.Click(awaitAssistantItemAction(w, seed, title, false))
+	awaitAssistantUnlinkedTaskDetails(w, seed)
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("start")))
+
+	var waiting workitems.Item
+	w.Await("the original task did not wait for an answer after its first turn", func() bool {
+		items, err := store.List()
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expected exactly one task: %+v (%v)", items, err)
+		}
+		waiting = items[0]
+		state := w.Controller.Snapshot()
+		if waiting.ID != seed.ID || waiting.Owner != seed.Owner || waiting.Session != (protocol.SessionID{}) || waiting.Project != project.ID {
+			t.Fatalf("starting work changed the original task identity: %+v", waiting)
+		}
+		if waiting.Status != workitems.InProgress || waiting.NeedsInput != question || waiting.Assignment == (protocol.SessionID{}) ||
+			waiting.WorkTurn == (protocol.TurnID{}) || len(state.Turns) != 0 {
+			return false
+		}
+		for _, session := range state.Sessions {
+			return len(state.Sessions) == 1 && session.ID == waiting.Assignment && session.Activity.Run != nil &&
+				session.Activity.Run.Status == protocol.ConversationStatusCompleted
+		}
+		return false
+	})
+	awaitAssistantTaskDetails(w, waiting)
+	w.Await("the task pane did not show the outstanding question", func() bool {
+		_, details := assistantColumns(w)
+		return assistantColumnText(w, assistantTaskPane(details), question)
+	})
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("reply")))
+	awaitAssistantTask(w, waiting, waiting.Assignment, title)
+	details := func() ui.Rect { _, pane := assistantColumns(w); return pane }
+	w.Click(awaitAssistantTaskControl(w, details, ui.RoleTextField, support.Label("composer")))
+	w.Tester.Type(answer)
+	awaitAssistantDraft(w, answer, true)
+	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, support.Label("send")))
+
+	var followUp protocol.TurnID
+	w.Await("Reply did not start one follow-up on the original execution", func() bool {
+		state := w.Controller.Snapshot()
+		if len(state.Sessions) != 1 || len(state.Turns) != 1 || model.calls.Load() != 3 {
+			return false
+		}
+		for _, session := range state.Sessions {
+			run := session.Activity.Run
+			if session.ID == waiting.Assignment && run != nil && run.Turn != waiting.WorkTurn {
+				followUp = run.Turn
+				return true
+			}
+		}
+		return false
+	})
+	awaitAssistantTask(w, waiting, waiting.Assignment, answer)
+	closeAssistantTaskConversation(w, waiting)
+	stop := support.Label("chat_stop")
+	confirmation := func() ui.Rect {
+		dialog, ok := w.Tester.AccessByRole(ui.RoleAlertDialog, assistantTaskLabel("stop_title"))
+		if ok && !strings.Contains(dialog.Description, assistantItemNumber(waiting)+" "+waiting.Title) {
+			t.Fatalf("stop confirmation named the wrong task: %q", dialog.Description)
+		}
+		return dialog.Bounds
+	}
+	w.Click(awaitAssistantDetailsButton(w, stop))
+	clickAssistantTaskFormButton(w, confirmation, assistantTaskCatalog.In("en", "assistant_group_cancel"))
+	w.Await("cancelling confirmation did not leave the exact execution active", func() bool {
+		state := w.Controller.Snapshot()
+		for _, session := range state.Sessions {
+			run := session.Activity.Run
+			return len(state.Turns) == 1 && confirmation().W == 0 && session.ID == waiting.Assignment &&
+				run != nil && run.Turn == followUp && run.Status == protocol.ConversationStatusRunning
+		}
+		return false
+	})
+	w.Click(awaitAssistantDetailsButton(w, stop))
+	clickAssistantTaskFormButton(w, confirmation, stop)
+	w.Await("Stop did not cancel the exact follow-up on the execution session", func() bool {
+		state := w.Controller.Snapshot()
+		if len(state.Sessions) != 1 || len(state.Turns) != 0 {
+			return false
+		}
+		for _, session := range state.Sessions {
+			run := session.Activity.Run
+			return session.ID == waiting.Assignment && run != nil && run.Turn == followUp && run.Status == protocol.ConversationStatusCancelled
+		}
+		return false
+	})
+	items, err := store.List()
+	if err != nil || len(items) != 1 || items[0].ID != waiting.ID || items[0].Assignment != waiting.Assignment ||
+		items[0].Owner != waiting.Owner || items[0].WorkID != waiting.WorkID || items[0].Status != workitems.InProgress || items[0].Delivery != "" {
+		t.Fatalf("Stop replaced the work or changed its stage: %+v (%v)", items, err)
+	}
+	history, err := w.Controller.ReadConversation(w.Ctx, waiting.Assignment, nil)
+	hasRun := func(id protocol.TurnID, status protocol.ConversationStatus) bool {
+		return slices.ContainsFunc(history.Page.Runs, func(run protocol.ConversationRun) bool { return run.Turn == id && run.Status == status })
+	}
+	if err != nil || history.Page.Session != waiting.Assignment || len(history.Page.Runs) != 2 ||
+		!hasRun(waiting.WorkTurn, protocol.ConversationStatusCompleted) || !hasRun(followUp, protocol.ConversationStatusCancelled) {
+		t.Fatalf("the execution did not retain the original completed and cancelled turns: %+v (%v)", history.Page.Runs, err)
+	}
+
+	// Changing the primary owner in Details does not relabel the captured
+	// executor or create a new execution.
+	editLabel := assistantTaskLabel("edit")
+	w.Click(awaitAssistantDetailsButton(w, editLabel))
+	edit := func() ui.Rect {
+		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, editLabel)
+		return form.Bounds
+	}
+	chooseAssistantTaskFormOption(w, edit, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
+	clickAssistantTaskFormButton(w, edit, assistantTaskLabel("save"))
+	w.Await("changing the primary owner did not preserve the Node's executor and work link", func() bool {
+		updated, err := store.List()
+		if err != nil || len(updated) != 1 {
+			t.Fatalf("expected exactly one original task: %+v (%v)", updated, err)
+		}
+		item := updated[0]
+		return item.Owner == "self" && item.WorkExecutor == seed.Owner && item.Assignment == waiting.Assignment &&
+			item.ID == waiting.ID && item.WorkID == waiting.WorkID && item.WorkTurn == waiting.WorkTurn
+	})
+	w.Await("the task pane did not distinguish its new primary owner from its actual executor", func() bool {
+		_, right := assistantColumns(w)
+		pane := assistantTaskPane(right)
+		people, peopleShown := assistantColumnControl(w, pane, ui.RoleGroup, assistantTaskLabel("people"))
+		ownerLabel, ownerShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("owner"))
+		executorLabel, executorShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("runner"))
+		ownerName, hasOwner := assistantTextBounds(w, people.Bounds, assistantTaskLabel("owner_human"))
+		executorName, hasExecutor := assistantTextBounds(w, people.Bounds, roleName)
+		return peopleShown && ownerShown && executorShown && hasOwner && hasExecutor && ownerLabel.Y < executorLabel.Y &&
+			ownerName.Y < executorLabel.Y && executorName.Y >= ownerLabel.Y+ownerLabel.H
+	})
+	requests := model.Requests()
+	if model.calls.Load() != 3 || len(requests) != 2 || !slices.Contains(requests[0], reportTool) {
+		t.Fatalf("expected a real question report and exactly one stopped reply, got %d calls: %v", model.calls.Load(), requests)
 	}
 }

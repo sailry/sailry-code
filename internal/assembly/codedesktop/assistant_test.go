@@ -26,10 +26,18 @@ import (
 const (
 	assistantGroupChatName = "Sailry Group Chat"
 	assistantLegacyBotName = "Sailry Bot"
-	assistantTaskAction    = "Task conversation"
 )
 
 var assistantBoardStages = [...]string{"To do", "In progress", "In review", "Done"}
+
+var assistantTaskSourceAction = assistantTaskLabel("source")
+
+func assistantTaskSessionAction(item workitems.Item) string {
+	if item.Assignment != (protocol.SessionID{}) {
+		return assistantTaskLabel("execution")
+	}
+	return assistantTaskLabel("linked")
+}
 
 func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing.T) {
 	script := nodetest.NewScript(nodetest.Step{}, nodetest.Step{}, nodetest.Step{})
@@ -303,15 +311,19 @@ func TestAssistantGroupChatKeepsWelcomeAndShortHistoryNearInput(t *testing.T) {
 // The Shell's workspace details have their own saved width. Read the actual
 // dividers and window size. With no details, the board spans to the window edge.
 func assistantColumns(w *support.Window) (main, details ui.Rect) {
+	return assistantColumnsWithLabels(w, support.Label)
+}
+
+func assistantColumnsWithLabels(w *support.Window, label func(string) string) (main, details ui.Rect) {
 	var nav, side ui.Rect
 	for _, entry := range w.Tester.AccessAll() {
 		if b := entry.Bounds; entry.Offscreen || b.W <= 0 || b.H <= b.W {
 			continue
 		}
 		switch entry.Name {
-		case support.Label("sidebar_toggle"):
+		case label("sidebar_toggle"):
 			nav = entry.Bounds
-		case support.Label("details"):
+		case label("details"):
 			side = entry.Bounds
 		}
 	}
@@ -646,18 +658,25 @@ func awaitAssistantTaskDetails(w *support.Window, item workitems.Item) {
 		// MyGo exports AccessSelected on ordinary buttons as Checked.
 		return selected && card.Checked && assistantBoardVisible(w, main) && !assistantHasActivity(w) &&
 			assistantColumnText(w, pane, assistantItemNumber(item)) && assistantColumnText(w, pane, item.Title) &&
-			!assistantShowsConversation(w, details)
+			!assistantShowsConversation(w, details) && !assistantColumnText(w, pane, assistantTaskLabel("none"))
 	})
 }
 
 func awaitAssistantUnlinkedTaskDetails(w *support.Window, item workitems.Item) {
 	w.T.Helper()
 	awaitAssistantTaskDetails(w, item)
-	w.Await("an unlinked task did not show the unavailable conversation state", func() bool {
+	w.Await("an unlinked task showed a conversation action or an empty conversation section", func() bool {
 		_, details := assistantColumns(w)
-		_, actionable := assistantColumnControl(w, details, ui.RoleButton, assistantTaskAction)
-		return !actionable && !assistantShowsConversation(w, details) &&
-			assistantColumnText(w, details, assistantTaskCatalog.In("en", "assistant_unlinked"))
+		pane := assistantTaskPane(details)
+		for _, key := range []string{"execution", "source", "linked"} {
+			if _, mounted := assistantColumnControl(w, pane, ui.RoleButton, assistantTaskLabel(key)); mounted {
+				return false
+			}
+		}
+		_, editing := w.Tester.AccessByRole(ui.RoleGroup, assistantTaskLabel("edit"))
+		_, titleField := w.Tester.AccessByRole(ui.RoleTextField, assistantTaskLabel("title"))
+		return !editing && !titleField && !assistantShowsConversation(w, details) &&
+			!assistantColumnText(w, pane, assistantTaskCatalog.In("en", "assistant_unlinked"))
 	})
 }
 
@@ -672,26 +691,49 @@ func awaitAssistantDetailsButton(w *support.Window, label string) ui.AccessInfo 
 func openAssistantTaskConversation(w *support.Window, item workitems.Item) {
 	w.T.Helper()
 	awaitAssistantTaskDetails(w, item)
-	toggle := awaitAssistantDetailsButton(w, assistantTaskAction)
+	toggle := awaitAssistantDetailsButton(w, assistantTaskSessionAction(item))
 	if toggle.Expanded {
 		w.T.Fatalf("task conversation for %s was already expanded", assistantItemNumber(item))
 	}
 	w.Click(toggle)
 }
 
+// The pane has both an open action in each fact row and a tab with the same
+// name. The tabs share the dedicated conversation bar with Fold.
+func assistantTaskConversationTabs(w *support.Window) ui.Rect {
+	_, details := assistantColumns(w)
+	fold, ok := assistantColumnControl(w, details, ui.RoleButton, assistantTaskLabel("fold"))
+	if !ok {
+		return ui.Rect{}
+	}
+	return ui.Rect{X: details.X, Y: fold.Bounds.Y, W: details.W, H: fold.Bounds.H}
+}
+
 func closeAssistantTaskConversation(w *support.Window, item workitems.Item) {
 	w.T.Helper()
-	toggle := awaitAssistantDetailsButton(w, assistantTaskAction)
-	if !toggle.Expanded {
-		w.T.Fatalf("task conversation for %s was not expanded", assistantItemNumber(item))
-	}
-	w.Click(toggle)
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("fold")))
 	awaitAssistantTaskDetails(w, item)
+	w.Await("folding did not collapse the task's conversation controls", func() bool {
+		_, details := assistantColumns(w)
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == ui.RoleButton && inAssistantColumn(details, entry.Bounds) &&
+				(entry.Name == assistantTaskLabel("fold") || entry.Expanded &&
+					(entry.Name == assistantTaskSessionAction(item) || entry.Name == assistantTaskSourceAction)) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.SessionID, messages ...string) {
 	w.T.Helper()
-	w.Await(fmt.Sprintf("%s did not open task session %s alongside the board", assistantItemNumber(item), target), func() bool {
+	awaitAssistantTaskTranscript(w, item, target, assistantTaskSessionAction(item), messages...)
+}
+
+func awaitAssistantTaskTranscript(w *support.Window, item workitems.Item, target protocol.SessionID, label string, messages ...string) {
+	w.T.Helper()
+	w.Await(fmt.Sprintf("%s did not open %s (%s) alongside the board", assistantItemNumber(item), label, target), func() bool {
 		main, details := assistantColumns(w)
 		card, found := assistantItemAction(w, item, item.Title, false)
 		_, observed := w.Controller.Conversation(target)
@@ -699,8 +741,7 @@ func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.
 		if !observed || !found || !card.Checked || !assistantBoardVisible(w, main) || assistantHasActivity(w) {
 			return false
 		}
-		toggle, shown := assistantColumnControl(w, details, ui.RoleButton, assistantTaskAction)
-		if !shown || !toggle.Expanded {
+		if assistantTaskConversationTabs(w).W == 0 {
 			return false
 		}
 		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")

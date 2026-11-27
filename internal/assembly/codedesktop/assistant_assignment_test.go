@@ -231,6 +231,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	}
 	awaitDiscussion()
 	const parentDraft = "Keep the team's follow-up draft."
+	const executionDraft = "Keep the reviewer's working draft."
 	w.Click(control(ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(parentDraft)
 	awaitAssistantDraft(w, parentDraft, false)
@@ -244,10 +245,54 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		openAssistantTaskConversation(w, card)
 		awaitAssistantTask(w, card, child, childTask, childReply)
-		_, details := assistantColumns(w)
-		if assistantColumnText(w, details, message) {
-			t.Fatal("the assigned task showed the parent transcript in details")
+		detailsColumn := func() ui.Rect { _, pane := assistantColumns(w); return pane }
+		field := awaitAssistantTaskControl(w, detailsColumn, ui.RoleTextField, support.Label("composer"))
+		if !keyboard {
+			if field.Value != "" {
+				t.Fatalf("the execution inherited the source's draft: %q", field.Value)
+			}
+			w.Click(field)
+			w.Tester.Type(executionDraft)
 		}
+		awaitAssistantDraft(w, executionDraft, true)
+		_, details := assistantColumns(w)
+		logBounds := func() ui.Rect {
+			log, ok := assistantColumnControl(w, details, ui.RoleLog, "")
+			if !ok {
+				t.Fatal("task transcript is not mounted")
+			}
+			return log.Bounds
+		}
+		if assistantColumnText(w, logBounds(), message) {
+			t.Fatal("the execution transcript showed the issuing discussion")
+		}
+		// Switch in place: the other link must mount exactly the source
+		// discussion, not open the child again or turn the board into chat.
+		tabs := func() ui.Rect { return assistantTaskConversationTabs(w) }
+		w.Click(awaitAssistantTaskControl(w, tabs, ui.RoleButton, assistantTaskSourceAction))
+		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
+		_, details = assistantColumns(w)
+		if assistantColumnText(w, logBounds(), childReply) || !assistantColumnText(w, tabs(), assistantTaskLabel("source_read_only")) {
+			t.Fatal("the source view was not a separate read-only transcript")
+		}
+		if field, shown := assistantComposer(w, details); shown {
+			t.Fatalf("the read-only source mounted a composer: %s", support.String(field))
+		}
+		for _, key := range []string{"send", "chat_stop", "approval_receipt", "approval_allow_once", "approval_reject"} {
+			if action, shown := assistantColumnControl(w, details, ui.RoleButton, support.Label(key)); shown {
+				t.Fatalf("the read-only source mounted a live action: %s", support.String(action))
+			}
+		}
+		w.Click(awaitAssistantTaskControl(w, tabs, ui.RoleButton, assistantTaskSessionAction(card)))
+		awaitAssistantTask(w, card, child, childTask, childReply)
+		awaitAssistantDraft(w, executionDraft, true)
+		_, details = assistantColumns(w)
+		if assistantColumnText(w, logBounds(), message) {
+			t.Fatal("switching back to execution left the source transcript mounted")
+		}
+		closeAssistantTaskConversation(w, card)
+		w.Click(awaitAssistantDetailsButton(w, assistantTaskSourceAction))
+		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
 		closeAssistantTaskConversation(w, card)
 		assertCard()
 		click("Release team")

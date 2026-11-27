@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
@@ -90,20 +91,23 @@ type workbench struct {
 	dirty          atomic.Bool
 	active, closed bool
 
-	selected        string
-	board           bool
-	boardFilter     string
-	boardItem       uint64
-	historyKey      [2]uint64
-	taskHistory     []service.TaskRecord
-	nodeWorkDirty   atomic.Bool
-	nodeWorkReading bool
-	data            catalog
-	groups          []service.Group
-	bindings        []service.Binding
-	items           []service.Item
-	loaded, working bool
-	err             error
+	selected         string
+	board            bool
+	boardFilter      string
+	boardItem        uint64
+	historyKey       [2]uint64
+	taskHistory      []service.TaskRecord
+	taskStopMu       sync.Mutex
+	taskStopRequests map[taskStopTarget]protocol.Request
+	taskStopInFlight map[taskStopTarget]bool
+	nodeWorkDirty    atomic.Bool
+	nodeWorkReading  bool
+	data             catalog
+	groups           []service.Group
+	bindings         []service.Binding
+	items            []service.Item
+	loaded, working  bool
+	err              error
 
 	conversations   map[service.Scope]view.Conversation
 	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
@@ -198,6 +202,7 @@ func (p *workbench) sync() {
 	// Conversation and activity state are independent of the board's card filter.
 	wasConnected, previousWorkCursor := p.data.connected, p.data.workCursor
 	p.data = readCatalog(p.services, p.bindings, p.groups...)
+	p.pruneTaskStops()
 	if previousWorkCursor != p.data.workCursor || !wasConnected && p.data.connected {
 		p.nodeWorkDirty.Store(true)
 	}
@@ -383,7 +388,7 @@ func (p *workbench) projectScreen() {
 				s.AvailableLinks[item.ID] = true
 			}
 			if item.ID == p.boardItem {
-				s.Task = &boardTask{item: item, session: taskSession}
+				s.Task = &boardTask{item: item, session: taskSession, facts: p.taskPaneFacts(item)}
 			}
 		}
 		if ready && item.Session == session.ID {

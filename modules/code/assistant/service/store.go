@@ -34,6 +34,7 @@ func (s Status) valid() bool {
 // For dispatched project work, Session is the originating discussion, if any,
 // and Assignment is the independent work session. Old cards can identify a real
 // delegated child in Assignment; they are retained without reimporting it.
+// WorkExecutor records the confirmed Node dispatch target, independent of Owner.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
 	ID                 uint64             `json:"id"`
@@ -56,6 +57,7 @@ type Item struct {
 	ReviewNote         string             `json:"review_note,omitempty"`
 	WorkID             protocol.RequestID `json:"work_id,omitzero"`
 	WorkRevision       uint64             `json:"work_revision,omitempty"`
+	WorkExecutor       string             `json:"work_executor,omitempty"`
 	WorkTurn           protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
 	WorkDeliveryTurn   protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
 	NeedsInput         string             `json:"needs_input,omitempty"`

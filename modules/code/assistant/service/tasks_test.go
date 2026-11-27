@@ -188,7 +188,7 @@ func TestLinkAssignmentRetainsCardAndReservesOldDispatch(t *testing.T) {
 	b := a
 	b.Session, b.Child = protocol.SessionID{6}, protocol.SessionID{7}
 	relinked, err := store.LinkAssignment(reassigned.ID, reassigned.Revision, b)
-	if err != nil || relinked.Owner != "team:new-owner" || relinked.Assignment != b.Child {
+	if err != nil || relinked.Owner != "team:new-owner" || relinked.Assignment != b.Child || relinked.WorkExecutor != "" {
 		t.Fatalf("relinked = %+v, %v", relinked, err)
 	}
 	if _, err := store.LinkAssignment(relinked.ID, relinked.Revision, a); !errors.Is(err, ErrAssignmentConflict) {

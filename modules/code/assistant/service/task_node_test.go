@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -59,7 +60,8 @@ func TestDesktopNodeWorkLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	exact, err := json.Marshal(req)
-	if err != nil || pending.PendingStart != string(exact) || pending.Status != Todo || pending.WorkRevision != 0 || pending.Assignment != (protocol.SessionID{}) {
+	if err != nil || pending.PendingStart != string(exact) || pending.Status != Todo || pending.WorkRevision != 0 ||
+		pending.Assignment != (protocol.SessionID{}) || pending.WorkExecutor != "" {
 		t.Fatalf("pending start = %+v, %v", pending, err)
 	}
 	assertItems(t, NewStore(profile), pending)
@@ -91,7 +93,7 @@ func TestDesktopNodeWorkLifecycle(t *testing.T) {
 		return nodeTaskItem(t, desktop, manual.ID)
 	}
 	queued := importWork(work)
-	if queued.Status != Todo || queued.ExecutionState != ExecutionQueued || queued.Owner != owner || queued.WorkID != work.ID ||
+	if queued.Status != Todo || queued.ExecutionState != ExecutionQueued || queued.Owner != owner || queued.WorkExecutor != owner || queued.WorkID != work.ID ||
 		queued.PendingStart != "" || queued.Session != (protocol.SessionID{}) || queued.Assignment != *work.Session || queued.Revision != pending.Revision+1 {
 		t.Fatalf("queued execution advanced the card or lost its link: %+v", queued)
 	}
@@ -167,11 +169,92 @@ func TestNodeWorkMergesLegacyAssignmentWithoutSource(t *testing.T) {
 	merged := legacy
 	merged.Revision, merged.UpdatedAt, merged.WorkID, merged.WorkRevision = legacy.Revision+1, work.UpdatedAt, work.ID, work.Revision
 	merged.Owner, merged.Status, merged.ExecutionState = "role:"+work.Role.ID.String(), InProgress, ExecutionStarted
+	merged.WorkExecutor = merged.Owner
 	assertItems(t, NewStore(profile), merged, old)
 	if err := store.ImportAssignments([]Assignment{{Node: node, Project: work.Project, Session: protocol.SessionID{9}, Child: *work.Session, Title: "Legacy replay"}}); err != nil {
 		t.Fatal(err)
 	}
 	assertItems(t, store, merged, old)
+}
+
+func TestNodeWorkExecutorSurvivesReassignmentAndReload(t *testing.T) {
+	profile := t.TempDir()
+	store := NewStore(profile)
+	node, work := protocol.NodeID{1}, nodeTaskFixture()
+	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{work}); err != nil {
+		t.Fatal(err)
+	}
+	item := nodeTaskItem(t, store, 1)
+	executor := "role:" + work.Role.ID.String()
+	if item.Owner != executor || item.WorkExecutor != executor {
+		t.Fatalf("initial owner and executor = %+v", item)
+	}
+	reassigned, err := store.Reassign(item.ID, item.Revision, "self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := item
+	want.Owner, want.Revision, want.UpdatedAt = "self", item.Revision+1, reassigned.UpdatedAt
+	if reassigned != want {
+		t.Fatalf("reassigned = %+v, want %+v", reassigned, want)
+	}
+	reloaded := NewStore(profile)
+	assertItems(t, reloaded, want)
+
+	work.Role, work.Revision, work.UpdatedAt = nil, work.Revision+1, want.UpdatedAt+1
+	work.State, work.Detail = protocol.ProjectTaskWorkSubmitted, "Late delivery without recipient metadata"
+	if err := reloaded.ImportNodeWork(node, []protocol.ProjectTaskWork{work}); err != nil {
+		t.Fatal(err)
+	}
+	want.Revision, want.WorkRevision, want.UpdatedAt = want.Revision+1, work.Revision, work.UpdatedAt
+	assertItems(t, NewStore(profile), want)
+}
+
+func TestNodeWorkBackfillsExecutorWithoutReplayingHistory(t *testing.T) {
+	profile := t.TempDir()
+	store := NewStore(profile)
+	node, work := protocol.NodeID{1}, nodeTaskFixture()
+	work.Revision = 2
+	executor := "role:" + work.Role.ID.String()
+	legacy := Item{
+		ID: 1, Revision: 3, Node: node, Project: work.Project, Assignment: *work.Session,
+		WorkID: work.ID, WorkRevision: work.Revision, Status: Done, ExecutionState: ExecutionStarted,
+		Title: "Local task", Owner: "self", Progress: "Checked the report", CreatedAt: work.CreatedAt, UpdatedAt: work.UpdatedAt + 1,
+	}
+	history := []TaskRecord{
+		{ItemID: legacy.ID, Revision: 2, Kind: RecordNodeWork, At: work.UpdatedAt, Assignment: legacy.Assignment,
+			Owner: executor, Status: InProgress, State: ExecutionStarted, WorkID: work.ID, WorkRevision: work.Revision, WorkState: work.State},
+		{ItemID: legacy.ID, Revision: legacy.Revision, Kind: RecordMoved, At: legacy.UpdatedAt,
+			PreviousOwner: executor, Owner: legacy.Owner, PreviousStatus: InProgress, Status: Done},
+	}
+	if err := store.save(storeData{Version: storeVersion, Items: []Item{legacy}, Records: history}); err != nil {
+		t.Fatal(err)
+	}
+	stale, unknown := work, work
+	stale.Revision--
+	unknown.Role = nil
+	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{stale, unknown}); err != nil {
+		t.Fatal(err)
+	}
+	assertItems(t, store, legacy)
+
+	wrong := work
+	wrong.Session = new(protocol.SessionID{9})
+	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{work, wrong}); !errors.Is(err, ErrAssignmentConflict) {
+		t.Fatalf("backfill conflicting assignment = %v", err)
+	}
+	assertItems(t, store, legacy)
+
+	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{work}); err != nil {
+		t.Fatal(err)
+	}
+	want := legacy
+	want.WorkExecutor = executor
+	reloaded := NewStore(profile)
+	assertItems(t, reloaded, want)
+	if got, err := reloaded.History(want.ID); err != nil || !slices.Equal(got, history) {
+		t.Fatalf("backfill changed history: %+v, %v", got, err)
+	}
 }
 
 func TestNodeWorkTodoAndOwnerlessDispatchNeverAutoStart(t *testing.T) {
@@ -185,9 +268,16 @@ func TestNodeWorkTodoAndOwnerlessDispatchNeverAutoStart(t *testing.T) {
 	}
 	card := nodeTaskItem(t, store, 1)
 	if card.Status != Todo || card.Assignment != (protocol.SessionID{}) || card.ExecutionState != "" || card.Session != *todo.Source ||
-		card.Project != (protocol.ProjectID{}) || card.Owner != "role:"+todo.Role.ID.String() {
+		card.Project != (protocol.ProjectID{}) || card.Owner != "role:"+todo.Role.ID.String() || card.WorkExecutor != "" {
 		t.Fatalf("projectless Bot todo = %+v", card)
 	}
+	sameRevision := work
+	sameRevision.Source = todo.Source
+	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{sameRevision}); err != nil {
+		t.Fatal(err)
+	}
+	assertItems(t, store, card)
+
 	work.ID, work.Role, work.Source = protocol.RequestID{2}, nil, todo.Source
 	legacy := Assignment{Node: node, Project: work.Project, Session: *work.Source, Child: *work.Session, Title: "Old", Target: "group:coordination"}
 	if err := store.ImportAssignments([]Assignment{legacy}); err != nil {
@@ -197,7 +287,7 @@ func TestNodeWorkTodoAndOwnerlessDispatchNeverAutoStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerless := nodeTaskItem(t, store, 2)
-	if ownerless.Status != Todo || ownerless.Owner != "" || ownerless.Target != legacy.Target || ownerless.ExecutionState == ExecutionStarted {
+	if ownerless.Status != Todo || ownerless.Owner != "" || ownerless.WorkExecutor != "" || ownerless.Target != legacy.Target || ownerless.ExecutionState == ExecutionStarted {
 		t.Fatalf("coordination discussion was mistaken for a primary owner: %+v", ownerless)
 	}
 }
@@ -493,7 +583,7 @@ func TestModelOwnerRequiresExplicitNodeExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	queued := nodeTaskItem(t, store, 1)
-	if queued.Owner != OwnerModel || queued.Status != Todo || queued.ExecutionState != ExecutionQueued {
+	if queued.Owner != OwnerModel || queued.WorkExecutor != OwnerModel || queued.Status != Todo || queued.ExecutionState != ExecutionQueued {
 		t.Fatalf("queued model execution = %+v", queued)
 	}
 	work.State, work.Revision = protocol.ProjectTaskWorkInProgress, work.Revision+1
@@ -501,7 +591,7 @@ func TestModelOwnerRequiresExplicitNodeExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := nodeTaskItem(t, store, queued.ID)
-	if started.Owner != OwnerModel || started.Status != InProgress || started.ExecutionState != ExecutionStarted {
+	if started.Owner != OwnerModel || started.WorkExecutor != OwnerModel || started.Status != InProgress || started.ExecutionState != ExecutionStarted {
 		t.Fatalf("confirmed model execution = %+v", started)
 	}
 }

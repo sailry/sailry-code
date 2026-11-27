@@ -171,6 +171,13 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 		return false, err
 	}
 	if work.Revision <= item.WorkRevision {
+		// Backfill metadata for the exact bound execution without replaying
+		// the observation or adding a task history entry.
+		if work.Revision == item.WorkRevision && child != (protocol.SessionID{}) &&
+			item.Assignment == child && item.WorkExecutor == "" && owner != "" {
+			item.WorkExecutor = owner
+			return true, nil
+		}
 		return false, nil
 	}
 	if item.PendingStart != "" {
@@ -196,6 +203,9 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 		item.Project = work.Project
 	}
 	item.Session, item.Assignment = parent, child
+	if child != (protocol.SessionID{}) && (old.Assignment != child || old.WorkExecutor == "") {
+		item.WorkExecutor = owner
+	}
 	if work.Turn != nil {
 		item.WorkTurn = *work.Turn
 	}

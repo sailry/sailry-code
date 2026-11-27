@@ -195,6 +195,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		Title: title, Description: description, AcceptanceCriteria: acceptance,
 	})
 	awaitAssistantUnlinkedTaskDetails(w, item)
+	awaitAssistantDetailsButton(w, assistantTaskLabel("edit"))
 	w.Await("task details did not show the entered description and acceptance criteria", func() bool {
 		_, details := assistantColumns(w)
 		return assistantColumnText(w, details, description) && assistantColumnText(w, details, acceptance) &&
@@ -237,7 +238,12 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	awaitSaved(want)
 	awaitAssistantSelectedTaskInLane(w, item, "To do")
 	w.Await("task edit form did not close", func() bool { return edit().W == 0 })
-	chooseAssistantTaskFormOption(w, details, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("start_change")))
+	startForm := func() ui.Rect {
+		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("start_heading"))
+		return form.Bounds
+	}
+	chooseAssistantTaskFormOption(w, startForm, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
 	unchanged("choosing an owner in the start form")
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("claim")))
 	want = item
@@ -248,17 +254,56 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	snap("07-task-in-progress")
 
 	const delivery, returned, revised = "Installer and checksum are ready.", "Include the offline test results.", "Installer, checksum, and offline results are ready."
+	noForm := func() {
+		t.Helper()
+		for _, key := range []string{"delivery", "review_note"} {
+			if field, mounted := w.Tester.AccessByRole(ui.RoleTextField, assistantTaskLabel(key)); mounted {
+				t.Fatalf("task details mounted a %q field before its action: %s", key, support.String(field))
+			}
+		}
+	}
+	deliveryForm := func() ui.Rect {
+		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("delivery"))
+		return form.Bounds
+	}
+	openDelivery := func() ui.AccessInfo {
+		t.Helper()
+		noForm()
+		w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("deliver")))
+		return awaitAssistantTaskControl(w, deliveryForm, ui.RoleTextField, assistantTaskLabel("delivery"))
+	}
 	submit := func(text string) {
 		t.Helper()
-		fillAssistantTaskField(w, details, assistantTaskLabel("delivery"), text)
-		clickAssistantTaskFormButton(w, details, assistantTaskLabel("deliver"))
+		if field := openDelivery(); field.Value != text {
+			fillAssistantTaskField(w, deliveryForm, assistantTaskLabel("delivery"), text)
+		}
+		clickAssistantTaskFormButton(w, deliveryForm, assistantTaskLabel("deliver"))
 		want := item
 		want.Status, want.Delivery, want.ReviewNote, want.Revision = workitems.InReview, text, "", item.Revision+1
 		awaitSaved(want)
 		awaitAssistantSelectedTaskInLane(w, item, "In review")
 	}
+	// Opening and dismissing the delivery form is not an implicit handoff.
+	openDelivery()
+	fillAssistantTaskField(w, deliveryForm, assistantTaskLabel("delivery"), delivery)
+	clickAssistantTaskFormButton(w, deliveryForm, assistantTaskCatalog.In("en", "assistant_group_cancel"))
+	w.Await("the delivery form did not close after Cancel", func() bool { return deliveryForm().W == 0 })
+	unchanged("opening and cancelling the delivery form")
 	submit(delivery)
+	awaitAssistantDetailsButton(w, assistantTaskLabel("accept"))
+	noForm()
 	snap("08-task-in-review")
+	brief := awaitAssistantDetailsButton(w, assistantTaskLabel("brief"))
+	if brief.Expanded || assistantColumnText(w, details(), acceptance) {
+		t.Fatal("the review did not lead with delivery and leave the brief folded")
+	}
+	w.Click(brief)
+	w.Await("expanding the brief did not restore the acceptance criteria during review", func() bool {
+		return assistantColumnText(w, details(), description) && assistantColumnText(w, details(), acceptance) &&
+			assistantColumnText(w, details(), delivery)
+	})
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("brief")))
+	unchanged("expanding and folding the task brief")
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("return")))
 	fillAssistantTaskField(w, details, assistantTaskLabel("review_note"), returned)
 	clickAssistantTaskFormButton(w, details, assistantTaskLabel("return_send"))
@@ -277,6 +322,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	awaitSaved(want)
 	awaitAssistantSelectedTaskInLane(w, item, "Done")
 	awaitAssistantUnlinkedTaskDetails(w, item)
+	noForm()
 	w.Await("accepted task details did not show the revised delivery", func() bool {
 		_, details := assistantColumns(w)
 		return assistantColumnText(w, details, revised)

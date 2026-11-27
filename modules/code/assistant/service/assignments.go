@@ -80,6 +80,7 @@ func (s *Store) LinkAssignment(id, revision uint64, a Assignment) (Item, error) 
 		}
 		item.Node, item.Project = a.Node, a.Project
 		item.Session, item.Assignment, item.ExecutionState = a.Session, a.Child, ExecutionLinked
+		item.WorkExecutor = "" // An assignment link alone has no confirmed dispatch target.
 		return record, nil
 	})
 }
