@@ -23,14 +23,30 @@ func (p *workbench) cardParent(item service.Item) *view.Session {
 }
 
 func (p *workbench) cardSource(item service.Item) *view.Session {
-	if item.Assignment == (protocol.SessionID{}) {
-		return p.cardParent(item)
-	}
-	s := p.data.cardSessions[item.Assignment]
-	if item.Node == p.services.Node && s != nil && s.Delegation != nil && *s.Delegation != nil && (*s.Delegation).Session == item.Session && inProject(*s, item.Project) {
+	s := p.data.cardSessions[cardSourceID(item)]
+	if item.Node == p.services.Node && s != nil && matchesCardSource(item, *s) {
 		return s
 	}
 	return nil
+}
+
+func cardSourceID(item service.Item) protocol.SessionID {
+	if item.Assignment != (protocol.SessionID{}) {
+		return item.Assignment
+	}
+	return item.Session
+}
+
+// A delegated card identifies the exact child by its stored ID and canonical
+// dispatch origin, not by the current Bot, role, or most recent conversation.
+func matchesCardSource(item service.Item, s view.Session) bool {
+	if item.Session == (protocol.SessionID{}) || s.ID != cardSourceID(item) || !inProject(s, item.Project) {
+		return false
+	}
+	if item.Assignment == (protocol.SessionID{}) {
+		return s.Delegation == nil
+	}
+	return item.Assignment != item.Session && s.Delegation != nil && *s.Delegation != nil && (*s.Delegation).Session == item.Session
 }
 
 func (p *workbench) cardMetadata(item service.Item) cardMeta {

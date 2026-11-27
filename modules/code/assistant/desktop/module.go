@@ -58,12 +58,13 @@ type screen struct {
 	Projects                    []projectRow
 	Project                     string
 	LinkProject                 protocol.ProjectID
+	Session                     protocol.SessionID
 	Conversation                view.Conversation
 	CanWrite, CanLink, ReadOnly bool
 	Items                       []service.Item
+	Task                        *boardTask
 	CardMeta                    map[uint64]cardMeta
 	Linked                      []service.Item
-	Located                     uint64
 	AvailableLinks              map[uint64]bool
 	Activities                  []activityRow
 	ActivityOnline              bool
@@ -92,15 +93,15 @@ type workbench struct {
 	project         protocol.ProjectID
 	board           bool
 	boardFilter     string
-	located         uint64
+	boardItem       uint64
 	data            catalog
 	bindings        []service.Binding
 	items           []service.Item
 	loaded, working bool
 	err             error
 
-	conversations   map[conversationKey]view.Conversation
-	opened          protocol.SessionID
+	conversations   map[service.Scope]view.Conversation
+	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
 	checkedLegacy   protocol.RequestID
 	previews        map[protocol.SessionID]string
 	previewVersions map[protocol.SessionID]previewKey
@@ -116,7 +117,7 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 	p := &workbench{
 		ctx: binding.Context, visible: binding.Visible, services: s, store: store,
 		selected: sailry, board: true, boardFilter: boardAllProjects,
-		conversations: make(map[conversationKey]view.Conversation),
+		conversations: make(map[service.Scope]view.Conversation),
 	}
 	actions := screenActions{
 		Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
@@ -126,13 +127,28 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 		Sync: p.sync, Close: p.close,
 		Render: func(c *ui.Context) { renderBody(c, p.projection, actions) },
 		Slots: func() native.WorkspaceSlots {
-			return native.WorkspaceSlots{
+			slots := native.WorkspaceSlots{
 				PreferenceKey: string(PageID), MinNavigationWidth: 200, MinDetailsWidth: 360,
-				DetailsLabel: "code-assistant-details",
-				Navigation:   func(c *ui.Context) { renderNavigation(c, p.projection, actions) },
-				Details:      func(c *ui.Context) { renderDetails(c, p.projection, actions) },
-				Title:        func(c *ui.Context) { renderTitle(c, p.projection, actions) },
+				Navigation: func(c *ui.Context) { renderNavigation(c, p.projection, actions) },
+				Title:      func(c *ui.Context) { renderTitle(c, p.projection, actions) },
 			}
+			if !p.projection.Board {
+				if header := p.projection.Conversation.Header; header != nil {
+					scope := p.scope()
+					slots.Header = func(c *ui.Context) {
+						if p.active && p.visible() && !p.board && p.scope() == scope {
+							header(c.Key(scope), "")
+						}
+					}
+				}
+				slots.DetailsLabel = "code-assistant-details"
+				slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
+			} else if task := p.projection.Task; task != nil {
+				slots.DetailsLabel = "assistant_task_conversation"
+				slots.DetailsHeader = func(c *ui.Context) { renderTaskHeader(c, task.item) }
+				slots.Details = func(c *ui.Context) { p.renderTaskDetails(c, *task) }
+			}
+			return slots
 		},
 	}
 }
@@ -154,6 +170,10 @@ func (p *workbench) sync() {
 		p.reload()
 	}
 	if !p.dirty.Swap(false) {
+		// Header selections are local to the mount; no Node change is required.
+		if selected := p.projection.Conversation.SelectedSession; selected != nil && selected() != p.projection.Session {
+			p.projectScreen()
+		}
 		return
 	}
 	// Conversation and activity state are independent of the board's card filter.
@@ -178,7 +198,7 @@ func (p *workbench) hide() {
 	p.cancelReads()
 	p.readContext, p.cancelReads = nil, nil
 	p.previewBusy, p.previews, p.previewVersions = false, nil, nil
-	p.pruneConversations(conversationKey{}, false)
+	p.pruneConversations(service.Scope{}, false)
 	p.checkedLegacy = protocol.RequestID{}
 	p.data, p.projection = catalog{}, screen{}
 	p.items, p.bindings, p.loaded = nil, nil, false
@@ -234,7 +254,7 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 func (p *workbench) projectScreen() {
 	project, validProject := p.selectedProject()
 	s := screen{
-		Board: p.board, Selected: p.selected, Located: p.located,
+		Board: p.board, Selected: p.selected,
 		Project: project.Key, LinkProject: p.project, ActivityOnline: p.data.activityOnline,
 	}
 	var filter projectEntry
@@ -257,8 +277,8 @@ func (p *workbench) projectScreen() {
 	}
 	for _, r := range p.data.recipients {
 		row := r.recipientRow
-		key := conversationKey{Scope: service.Scope{Node: p.services.Node, Project: p.project, Target: r.Key}}
-		if session, ok := p.conversationSession(key); ok {
+		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: r.Key}
+		if session, ok := p.conversationSession(scope); ok {
 			row.Preview = p.previews[session.ID]
 			if row.Preview == "" {
 				row.Preview = session.Activity.Title
@@ -266,20 +286,37 @@ func (p *workbench) projectScreen() {
 			row.Waiting = p.data.connected && session.Activity.Waiting != nil
 		}
 		s.Recipients = append(s.Recipients, row)
+		if row.Key == p.selected {
+			s.Identity, s.Heading = row, row.Name
+		}
 	}
 	r, validRecipient := p.data.recipient(p.selected)
-	s.Identity, s.Heading = r.recipientRow, r.Name
-	key := p.conversationKey()
-	session, available := p.conversationSession(key)
+	scope := p.scope()
+	if p.opened != nil {
+		s.Session = *p.opened
+	} else if session, ok := p.conversationSession(scope); ok {
+		s.Session = session.ID
+	}
+	mount := !p.board && validProject && validRecipient && p.loaded && p.binding(scope).Pending == nil
+	if mount {
+		s.Conversation = p.mountConversation(scope, r, s.Session)
+		if selected := s.Conversation.SelectedSession; selected != nil {
+			s.Session = selected()
+			if p.opened == nil || *p.opened != s.Session {
+				id := s.Session
+				p.opened = &id
+			}
+		}
+	}
+	p.pruneConversations(scope, mount)
+	session, available := p.sessionInScope(scope, s.Session)
 	ready := validRecipient && validProject && available
+	if !p.board {
+		s.Identity.Waiting = ready && p.data.connected && session.Activity.Waiting != nil
+	}
 	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && !validProject
 	s.CanWrite = !s.ReadOnly && !p.working
 	s.CanLink = s.CanWrite && ready
-	mount := !p.board && validProject && validRecipient && p.loaded && p.binding(key.Scope).Pending == nil
-	if mount {
-		s.Conversation = p.mountConversation(key, r)
-	}
-	p.pruneConversations(key, mount)
 	openCount := make(map[protocol.SessionID]int)
 	for _, item := range p.items {
 		if item.Node == p.services.Node && item.Status != service.Done {
@@ -306,16 +343,21 @@ func (p *workbench) projectScreen() {
 				s.CardMeta = make(map[uint64]cardMeta)
 			}
 			s.CardMeta[item.ID] = p.cardMetadata(item)
+			var taskSession protocol.SessionID
+			if source := p.cardSource(item); source != nil && !source.Archived {
+				taskSession = source.ID
+				if s.AvailableLinks == nil {
+					s.AvailableLinks = make(map[uint64]bool)
+				}
+				s.AvailableLinks[item.ID] = true
+			}
+			if item.ID == p.boardItem {
+				s.Task = &boardTask{item: item, session: taskSession}
+			}
 		}
 		linked, ok := p.linkedSession(item)
 		if !ok {
 			continue
-		}
-		if shown {
-			if s.AvailableLinks == nil {
-				s.AvailableLinks = make(map[uint64]bool)
-			}
-			s.AvailableLinks[item.ID] = true
 		}
 		if ready && item.Session == session.ID {
 			s.Linked = append(s.Linked, item)
@@ -335,6 +377,9 @@ func (p *workbench) projectScreen() {
 			person = r.recipientRow
 		}
 		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: person.Name, Person: person, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
+	}
+	if p.board && p.loaded && s.Task == nil {
+		p.boardItem = 0
 	}
 	p.projection = s
 }
@@ -365,7 +410,7 @@ func itemActivityKey(id uint64) string { return "item/" + itemNumber(id) }
 func (p *workbench) selectRecipient(key string) {
 	if _, ok := p.data.recipient(key); ok {
 		if p.selected != key {
-			p.opened = protocol.SessionID{}
+			p.opened = nil
 		}
 		p.selected, p.board = key, false
 		p.checkedLegacy = protocol.RequestID{}
@@ -379,7 +424,7 @@ func (p *workbench) selectProject(key string) {
 		return
 	}
 	if p.board {
-		p.boardFilter, p.located = key, 0
+		p.boardFilter = key
 	} else {
 		p.changeProject(project.id)
 	}
@@ -391,8 +436,7 @@ func (p *workbench) changeProject(id protocol.ProjectID) {
 		return
 	}
 	p.project = id
-	p.opened, p.checkedLegacy = protocol.SessionID{}, protocol.RequestID{}
-	p.located = 0
+	p.opened, p.checkedLegacy = nil, protocol.RequestID{}
 	if p.cancelReads != nil {
 		p.cancelReads()
 		p.readContext, p.cancelReads = context.WithCancel(p.ctx)
@@ -402,7 +446,7 @@ func (p *workbench) changeProject(id protocol.ProjectID) {
 
 func (p *workbench) showBoard() {
 	p.board = true
-	p.located = 0
+	p.boardItem = 0
 	p.reload()
 	p.invalidate()
 }
@@ -415,7 +459,7 @@ func (p *workbench) locateItem(item service.Item) {
 		p.boardFilter = boardAllProjects
 	}
 	p.showBoard()
-	p.located = item.ID
+	p.openItem(item)
 }
 
 func (p *workbench) openActivity(key string) {
@@ -450,8 +494,7 @@ func (p *workbench) openSession(node protocol.NodeID, id protocol.SessionID) {
 			}
 		}
 		for _, b := range p.bindings {
-			r, valid := p.data.recipient(b.Target)
-			if valid && b.Node == node && b.Ready && b.Session == id && inProject(session, b.Project) && configured(session, r) {
+			if b.Ready && b.Session == id && p.ownsConversation(b.Scope, session) {
 				p.focusConversation(b.Scope, id)
 				return
 			}
@@ -468,9 +511,14 @@ func (p *workbench) linkedSession(item service.Item) (view.Session, bool) {
 }
 
 func (p *workbench) openItem(item service.Item) {
-	if _, ok := p.linkedSession(item); ok {
-		p.openSession(item.Node, item.Session)
+	if !p.board || item.Node != p.services.Node || item.ID == 0 {
+		return
 	}
+	p.boardItem = item.ID
+	if p.services.RevealDetails != nil {
+		p.services.RevealDetails()
+	}
+	p.invalidate()
 }
 
 func (p *workbench) move(item service.Item, status service.Status) {
@@ -481,7 +529,7 @@ func (p *workbench) move(item service.Item, status service.Status) {
 
 func (p *workbench) link(item service.Item) {
 	if p.projection.CanLink && item.Node == p.services.Node && item.Project == p.project {
-		if session, ok := p.conversationSession(p.conversationKey()); ok {
+		if session, ok := p.sessionInScope(p.scope(), p.projection.Session); ok {
 			p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err })
 		}
 	}
@@ -551,7 +599,7 @@ func (p *workbench) refreshPreviews() {
 	}
 	for _, recipient := range p.data.recipients {
 		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: recipient.Key}
-		if session, ok := p.conversationSession(conversationKey{Scope: scope}); ok {
+		if session, ok := p.conversationSession(scope); ok {
 			add(session.ID)
 		}
 	}

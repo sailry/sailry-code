@@ -38,8 +38,19 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, acti
 	fill := cardFill(p)
 	card := ui.Column(c.Key(item.ID)).FillWidth().MinWidth(0).Shrink(0).Gap(m.cardLine).Padding(m.cardInset).Radius(p.Radius).
 		Background(fill).Border(1, p.Border).TextColor(p.SurfaceForeground)
+	var open func()
+	if a.Open != nil {
+		open = func() { a.Open(item) }
+		// The card catches clicks on the surrounding content. MyGo sends the
+		// click only to the nearest target, so the separate buttons keep it.
+		card.Cursor(ui.CursorPointer).OnClick(open)
+		if card.Hovered() {
+			card.Border(1, p.Ring.Alpha(0.5))
+		}
+	}
+	selected := s.Task != nil && s.Task.item.ID == item.ID
 	revealed := ui.Local(card, "assistant-item-reveal", func() bool { return false })
-	if item.ID == s.Located {
+	if selected {
 		card.Border(1, p.Ring)
 		if !*revealed {
 			*revealed = true
@@ -75,8 +86,20 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, acti
 			cardStatus(c, item, s.CanWrite, a.Move)
 			// The top pad centers the first title line (about 1.4 em high) on
 			// the fixed status target.
-			ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).Padding((m.control-m.title*1.4)/2, 0, 0, 0).FontSize(m.title).FontWeight(600).
-				TextColor(p.SurfaceForeground).MaxLines(2).Ellipsis("…")
+			// Only the title takes keyboard focus for card selection. The
+			// status and conversation actions remain sibling controls.
+			var title ui.Element
+			if open != nil {
+				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(itemNumber(item.ID)).AccessSelected(selected).
+					FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
+			} else {
+				title = ui.Row(c.Key("select"))
+			}
+			title.Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Start).Justify(ui.Start).
+				Padding((m.control-m.title*1.4)/2, 0, 0, 0).Radius(p.Radius).Children(func() {
+				ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).FontWeight(600).
+					TextColor(p.SurfaceForeground).MaxLines(2).Ellipsis("…")
+			})
 			if meta.UpdatedAt == 0 {
 				cardConversationAction(c, item, s, a)
 			}
@@ -140,7 +163,7 @@ func cardConversationAction(c *ui.Context, item service.Item, s screen, a screen
 	var label string
 	switch {
 	case s.AvailableLinks[item.ID]:
-		action, glyph, label = a.Open, icons.Maximize, i18n.T(c, "assistant_open")
+		action, glyph, label = a.Open, icons.Maximize, i18n.T(c, "assistant_task_conversation")
 	case s.CanLink && item.Project == s.LinkProject && item.Assignment == (protocol.SessionID{}):
 		action, glyph, label = a.Link, icons.Plus, i18n.T(c, "assistant_link")
 	}

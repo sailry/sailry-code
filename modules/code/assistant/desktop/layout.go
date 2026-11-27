@@ -31,7 +31,13 @@ func renderBody(c *ui.Context, s screen, a screenActions) {
 		return
 	}
 	renderReferences(c, s.Linked, a.Locate)
-	ui.Column(c.Key("conv")).Fill().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
+	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
+	if len(s.Projects) > 1 {
+		m := metricsOf(c)
+		ui.Row(c.Key("chat-scope")).FillWidth().Shrink(0).Padding(m.tight, m.inset).AlignItems(ui.Center).Children(func() {
+			renderProjectPicker(c, s, a)
+		})
+	}
 }
 
 // notice is a full-width line above the content; an error carries its icon
@@ -113,8 +119,18 @@ func statusMark(c *ui.Context, status service.Status) {
 
 var boardIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.3 5v14m5.4-14v9"/></svg>`))
 
+// Sailry Bot's avatar is an original two-layer vector: a solid head with an
+// antenna and ears, and a small face drawn over it in the surface color so it
+// reads as cut out. Two layers are needed because a MyGo icon has a single
+// color.
+var (
+	sailryBotHead = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="3.4" r="1.7"/><rect x="11.25" y="4.4" width="1.5" height="3.2" rx=".75"/><rect x="4" y="7" width="16" height="13" rx="4.6"/><rect x="1.6" y="11.2" width="3" height="5" rx="1.3"/><rect x="19.4" y="11.2" width="3" height="5" rx="1.3"/></svg>`))
+	sailryBotFace = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="9" cy="12.6" r="1.6" fill="currentColor"/><circle cx="15" cy="12.6" r="1.6" fill="currentColor"/><path d="M9.3 16.2q2.7 1.9 5.4 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`))
+)
+
 // renderAvatarAt draws a team or role with Kit's shared avatar for its bare ID
-// and saved avatar, as the rest of Desktop shows them. Sailry keeps its own mark.
+// and saved avatar, as the rest of Desktop shows them. Sailry Bot keeps its
+// own character on a light tint of the theme's Primary.
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	switch entry.Group {
 	case "team":
@@ -122,9 +138,18 @@ func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	case "role":
 		kit.RoleAvatar(c, entry.ID, entry.Icon, size)
 	default:
-		p := theme.Of(c)
-		ui.Box(c.Key("av")).Size(size, size).Radius(size/2).Background(p.Muted).Border(1, p.Border).Shrink(0).Center().Children(func() {
-			ui.Icon(c, assistantIcon).FontSize(size / 2).TextColor(p.Foreground)
-		})
+		sailryBotAvatar(c, size)
 	}
+}
+
+func sailryBotAvatar(c *ui.Context, size float32) {
+	p := theme.Of(c)
+	glyph := size * 0.78
+	ui.Box(c.Key("av")).Size(size, size).Radius(size / 2).Background(p.Primary.Alpha(0.16)).Shrink(0).Center().
+		Role(ui.RoleImage).Children(func() {
+		ui.Box(c.Key("bot")).Size(glyph, glyph).Children(func() {
+			ui.Icon(c, sailryBotHead).FontSize(glyph).TextColor(p.Primary)
+			ui.Icon(c, sailryBotFace).FontSize(glyph).TextColor(p.Background).Absolute().Left(0).Top(0)
+		})
+	})
 }

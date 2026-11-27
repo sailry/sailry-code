@@ -51,3 +51,45 @@ func avatarPixels(mode theme.Mode, draw func(*ui.Context)) []byte {
 	tester.Frame()
 	return bytes.Clone(tester.Image().Pix)
 }
+
+// Sailry Bot keeps a recognizable face at the smallest avatar size: its body
+// is the theme's Primary and its eyes are cut out in the surface color.
+func TestSailryBotAvatarShowsFace(t *testing.T) {
+	const size = 20
+	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
+		var body, surface ui.Color
+		tester := ui.NewTester(func(c *ui.Context) {
+			theme.Apply(c, "", mode)
+			p := theme.Of(c)
+			body, surface = p.Primary, p.Background
+			renderAvatarAt(c, recipientRow{Key: sailry}, size)
+		}, size, size)
+		tester.Frame()
+		img := tester.Image()
+		// Glyph geometry: 0.78 of the avatar, centered; eye centers at
+		// (9, 12.6) and the lower head at (12, 19) in the 24-unit viewBox.
+		at := func(x, y float32) (int, int) {
+			g := float32(size) * 0.78
+			o := (size - g) / 2
+			return int(o + x/24*g), int(o + y/24*g)
+		}
+		near := func(px, py int, want ui.Color) bool {
+			i := img.PixOffset(px, py)
+			r, g, b := img.Pix[i], img.Pix[i+1], img.Pix[i+2]
+			d := func(a, b uint8) int {
+				v := int(a) - int(b)
+				if v < 0 {
+					v = -v
+				}
+				return v
+			}
+			return d(r, want.R)+d(g, want.G)+d(b, want.B) < 96
+		}
+		if x, y := at(12, 19); !near(x, y, body) {
+			t.Errorf("mode %v: body pixel at (%d,%d) is not Primary", mode, x, y)
+		}
+		if x, y := at(9, 12.6); !near(x, y, surface) {
+			t.Errorf("mode %v: eye pixel at (%d,%d) is not cut out", mode, x, y)
+		}
+	}
+}

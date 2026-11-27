@@ -33,7 +33,8 @@ func navRecipientRow(c *ui.Context, s screen, a screenActions, row recipientRow)
 	navRow(c, row, true, s.Selected == row.Key && !s.Board, func() { a.Select(row.Key) })
 }
 
-// navGroup leaves out a section without members.
+// navGroup leaves out a section without members. Its label row has the
+// native sidebar's section height.
 func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string) {
 	var members []recipientRow
 	for _, r := range s.Recipients {
@@ -45,7 +46,7 @@ func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string
 		return
 	}
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key(key+"-lbl")).FillWidth().Margin(m.section, 0, 0, 0).Gap(m.tight).PaddingX(m.item).MinHeight(m.control).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key(key+"-lbl")).FillWidth().Margin(m.tight, 0, 0, 0).MinHeight(m.control + m.item).Gap(m.tight).PaddingX(m.item).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
 		ui.Text(c, fmt.Sprint(len(members))).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 	})
@@ -54,55 +55,53 @@ func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string
 	}
 }
 
-// navRow keeps the name and waiting indicator together so a long preview
-// gets the full text column. Selection only changes the row's colors.
+// navRow follows the Harness conversation sidebar row: the same minimum row
+// height (28), horizontal padding and gap, radius, Palette.SidebarItem fill
+// and sidebar text tokens, and the default focus ring. A recipient without a
+// real latest message is a single line; only a real preview adds a second
+// line and grows the row. Selection changes colors only.
 func navRow(c *ui.Context, entry recipientRow, recipient, selected bool, onClick func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	row := ui.ButtonBase(c.Key(entry.Key)).Label(entry.Name).FillWidth().Padding(m.item).Radius(p.Radius).FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(onClick)
-	if recipient {
-		row.MinHeight(m.rowHeight)
+	preview := recipient && entry.Preview != ""
+	row := ui.ButtonBase(c.Key(entry.Key)).Label(entry.Name).AccessSelected(selected).
+		FillWidth().MinWidth(0).MinHeight(m.avatar).PaddingX(m.item).Gap(m.item).Radius(p.Radius).
+		Cursor(ui.CursorPointer).OnClick(onClick)
+	if preview {
+		row.Description(entry.Preview).PaddingY(m.tight).AlignItems(ui.Start)
 	} else {
-		row.MinHeight(m.control + m.item*2)
+		row.AlignItems(ui.Center)
 	}
-	ink := p.SidebarForeground
+	hovered := row.Hovered()
+	row.Background(p.SidebarItem(selected, hovered))
+	ink, secondary := p.MutedForeground, p.MutedForeground
 	switch {
 	case selected:
-		row.Background(p.Selected()).AccessSelected(true)
+		ink = p.SidebarAccentForeground
 		if p.SidebarAccent.A > 0 {
-			row.Background(p.SidebarAccent)
-			ink = p.SidebarAccentForeground
+			secondary = ink
 		}
-	case row.Pressed():
-		row.Background(p.Active)
-	case row.Hovered():
-		row.Background(p.Hover)
+	case hovered:
+		ink = p.SidebarForeground
 	}
-	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
-			if !recipient {
-				ui.Box(c.Key("lead")).Width(m.avatar).Shrink(0).Center().Children(func() {
-					ui.Icon(c, boardIcon).FontSize(m.inset).TextColor(ink)
-				})
-				ui.Text(c, entry.Name).FontSize(m.title).FontWeight(500).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
-				return
-			}
-			renderAvatarAt(c, entry, m.avatar)
-			preview, secondary := entry.Preview, p.MutedForeground
-			if preview == "" {
-				preview, secondary = i18n.T(c, "assistant_no_messages"), p.Description()
-			}
-			if selected && p.SidebarAccent.A > 0 {
-				secondary = ink
-			}
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
-				ui.Row(c.Key("name")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, entry.Name).FontSize(m.title).FontWeight(500).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-					if entry.Waiting {
-						ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
-					}
-				})
-				ui.Text(c, preview).FontSize(m.caption).TextColor(secondary).FillWidth().MaxLines(2).Ellipsis("…")
+	row.TextColor(ink).Children(func() {
+		// The lead slot is about one 14 line high, so in a row that grows for
+		// its preview it stays beside the name.
+		lead := ui.Box(c.Key("lead")).Size(m.cardAvatar, m.cardAvatar).Shrink(0).Center()
+		if !recipient {
+			lead.Children(func() { ui.Icon(c, boardIcon).FontSize(m.mark).TextColor(ink) })
+		} else {
+			lead.Children(func() { renderAvatarAt(c, entry, m.cardAvatar) })
+		}
+		ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
+			ui.Row(c.Key("name")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, entry.Name).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				if entry.Waiting {
+					ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
+				}
 			})
+			if preview {
+				ui.Text(c.Key("preview"), entry.Preview).FontSize(m.caption).TextColor(secondary).FillWidth().MaxLines(2).Ellipsis("…")
+			}
 		})
 	})
 }

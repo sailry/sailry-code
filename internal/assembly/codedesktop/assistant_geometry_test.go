@@ -15,16 +15,22 @@ import (
 
 // A percentage minimum inside an unconstrained scroll previously left all three
 // lanes at 280 px even when most of the workspace was empty. Exercise the real
-// shell slots so that changing either side panel cannot recreate that geometry.
+// shell slots with a task selected so that the board shares space with details.
 func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	n := support.StartNode(t, codehost.Assembly())
 	w := n.Connect(codedesktop.ForProfile(n.Profile))
-	if _, err := workitems.NewStore(n.Profile).Create(workitems.Draft{Node: n.Owner.ID(), Title: "Check board geometry"}); err != nil {
+	card, err := workitems.NewStore(n.Profile).Create(workitems.Draft{Node: n.Owner.ID(), Title: "Check board geometry"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	w.Tester.SetScale(1)
+	w.Tester.SetSize(1568, 910)
 	w.App.Navigate(assistant.PageID)
-	w.App.RevealDetails()
+	w.Click(awaitAssistantItemAction(w, card, card.Title, false))
+	w.Await("a selected task did not open details alongside the board", func() bool {
+		main, details := assistantColumns(w)
+		return assistantColumnText(w, details, "Not linked") && assistantBoardVisible(w, main)
+	})
 	var actionSize ui.Rect
 	for _, size := range []struct {
 		width, height int

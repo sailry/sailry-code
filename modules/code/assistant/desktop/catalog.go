@@ -49,7 +49,7 @@ type catalog struct {
 
 func readCatalog(services view.Services, conversationProject protocol.ProjectID, bindings []service.Binding) catalog {
 	out := catalog{
-		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", Icon: "sparkles"}}},
+		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry Bot", Icon: "sparkles"}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
 		previews: make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
 	}

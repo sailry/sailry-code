@@ -64,10 +64,11 @@ func (m *assignmentChildModel) Stream(ctx context.Context, call fantasy.Call) (f
 func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	const message = "Ask the reviewer to check the release checklist."
 	const title = "Check release checklist"
+	const childTask = "Find checklist omissions."
 	parentModel := nodetest.NewScript(
 		nodetest.Step{ID: "discover", Tool: "tool_search", Arguments: nodetest.Arguments(map[string]string{"query": "select:spawn_agent"})},
 		nodetest.Step{ID: "assign", Tool: "call_tool", Arguments: nodetest.Arguments(map[string]any{
-			"name": "spawn_agent", "arguments": map[string]any{"role": "reviewer", "title": title, "task": "Check the release checklist for omissions.", "overlap": false},
+			"name": "spawn_agent", "arguments": map[string]any{"role": "reviewer", "title": title, "task": childTask, "overlap": false},
 		})},
 		nodetest.Step{},
 	)
@@ -172,11 +173,13 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		click("Board")
 		w.Await("the assigned card did not appear on the board", func() bool {
 			main, _ := assistantColumns(w)
-			return assistantColumnText(w, main, "To do") && assistantColumnText(w, main, card.Title)
+			return assistantBoardVisible(w, main) && assistantColumnText(w, main, card.Title)
 		})
 		assertCard()
 	}
+	w.App.RevealDetails()
 	board()
+	assertAssistantBoardWithoutSelection(w)
 	finishChild()
 	w.Await("the reviewer and its parent did not complete", func() bool {
 		completed := 0
@@ -198,36 +201,37 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	w.App.Navigate(native.ConversationPage)
 	w.Tester.Frame()
 	w.App.Navigate(assistant.PageID)
-	for _, path := range []struct {
-		name            string
-		right, keyboard bool
-	}{
-		{"click board card", false, false},
-		{"click Following row", true, false},
-		{"keyboard on board card", false, true},
-		{"keyboard on Following row", true, true},
-	} {
-		t.Log(path.name)
-		click("Sailry")
-		w.Await("the unrelated recipient did not open its empty draft", func() bool {
-			main, _ := assistantColumns(w)
-			_, linked := w.Tester.AccessByRole(ui.RoleButton, assistantItemNumber(card))
-			return !linked && assistantColumnText(w, main, support.Label("welcome_title"))
-		})
+	click("Release team")
+	awaitAssistantBotConversation(w, card, message)
+	const parentDraft = "Keep the team's follow-up draft."
+	w.Click(control(ui.RoleTextField, support.Label("composer")))
+	w.Tester.Type(parentDraft)
+	awaitAssistantDraft(w, parentDraft, false)
+	for _, keyboard := range []bool{false, true} {
 		board()
-		action := awaitAssistantOpenAction(w, card, path.right)
-		if path.keyboard {
-			activateAssistantOpenActionWithKeyboard(w, card, path.right)
+		assertAssistantBoardWithoutSelection(w)
+		if keyboard {
+			activateAssistantCardWithKeyboard(w, card)
 		} else {
-			w.Click(action)
+			w.Click(awaitAssistantItemAction(w, card, card.Title, false))
 		}
-		awaitAssistantParent(w, card, message)
-		w.Await("the parent history did not show the assigned child", func() bool {
-			log, watched := w.Controller.Conversation(parent)
-			return watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
-		})
+		awaitAssistantTask(w, card, child, childTask, childReply)
+		_, details := assistantColumns(w)
+		if assistantColumnText(w, details, message) {
+			t.Fatal("the assigned task showed the parent transcript in details")
+		}
 		assertCard()
+		click("Release team")
+		awaitAssistantBotConversation(w, card, message)
+		awaitAssistantDraft(w, parentDraft, false)
+		if !assistantProjectShown(w, project.Name) {
+			t.Fatal("opening the child changed the team's selected project")
+		}
 	}
+	w.Await("the parent history did not show the assigned child", func() bool {
+		log, watched := w.Controller.Conversation(parent)
+		return watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
+	})
 	board()
 	click("In progress")
 	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
@@ -235,17 +239,21 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&
 			items[0].Assignment == child && items[0].Session == parent
 	})
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 3 || len(childModel.Requests()) != 1 {
+		t.Fatalf("task selection changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
+	}
 }
 
-func activateAssistantOpenActionWithKeyboard(w *support.Window, item workitems.Item, right bool) {
+func activateAssistantCardWithKeyboard(w *support.Window, item workitems.Item) {
 	w.T.Helper()
+	_ = awaitAssistantItemAction(w, item, item.Title, false)
 	for range len(w.Tester.AccessAll()) + 1 {
 		w.Tester.Key(0, ui.KeyTab)
 		w.Tester.Frame()
-		if entry, ok := assistantOpenAction(w, item, right); ok && entry.Focused {
+		if entry, ok := assistantItemAction(w, item, item.Title, false); ok && entry.Focused {
 			w.Tester.Key(0, ui.KeyEnter)
 			return
 		}
 	}
-	w.T.Fatalf("Tab did not reach Open conversation for %s (details=%t)", assistantItemNumber(item), right)
+	w.T.Fatalf("Tab did not reach the board card %s", assistantItemNumber(item))
 }

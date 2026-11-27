@@ -10,16 +10,6 @@ import (
 const assistantNamespace = "sailry-code"
 const assistantAssociation = "assistant"
 
-// A work item can open an exact session even when a recipient has newer history.
-type conversationKey struct {
-	service.Scope
-	Session protocol.SessionID
-}
-
-func (p *workbench) conversationKey() conversationKey {
-	return conversationKey{Scope: p.scope(), Session: p.opened}
-}
-
 func associatedRecipient(session view.Session) string {
 	if a := session.Association; a != nil && a.Namespace == assistantNamespace && a.Kind == assistantAssociation {
 		return a.ID
@@ -36,64 +26,63 @@ func sessionScope(node protocol.NodeID, session view.Session, target string) ser
 }
 
 func (p *workbench) ownsConversation(scope service.Scope, session view.Session) bool {
-	if scope.Node != p.services.Node || !inProject(session, scope.Project) {
+	recipient, ok := p.data.recipient(scope.Target)
+	return ok && p.matchesConversation(scope, session, recipient)
+}
+
+func (p *workbench) matchesConversation(scope service.Scope, session view.Session, recipient recipient) bool {
+	if scope.Node != p.services.Node || !inProject(session, scope.Project) || !configured(session, recipient) {
 		return false
 	}
-	if recipient, ok := p.data.recipient(scope.Target); !ok || !configured(session, recipient) {
-		return false
-	}
-	if target := associatedRecipient(session); target != "" {
-		return target == scope.Target
+	if session.Association != nil {
+		return associatedRecipient(session) == scope.Target
 	}
 	legacy := p.binding(scope)
 	return legacy.Ready && legacy.Session == session.ID
 }
 
-func (p *workbench) conversationSession(key conversationKey) (view.Session, bool) {
-	id := key.Session
+func (p *workbench) conversationSession(scope service.Scope) (view.Session, bool) {
+	id := p.data.associated[scope]
 	if id == (protocol.SessionID{}) {
-		id = p.data.associated[key.Scope]
-		if id == (protocol.SessionID{}) {
-			id = p.binding(key.Scope).Session
-		}
+		id = p.binding(scope).Session
 	}
+	return p.sessionInScope(scope, id)
+}
+
+func (p *workbench) sessionInScope(scope service.Scope, id protocol.SessionID) (view.Session, bool) {
 	session, ok := p.data.sessions[id]
-	return session, ok && p.ownsConversation(key.Scope, session)
+	return session, ok && p.ownsConversation(scope, session)
 }
 
 func (p *workbench) focusConversation(scope service.Scope, id protocol.SessionID) {
 	p.changeProject(scope.Project)
 	p.selected, p.board = scope.Target, false
-	p.opened = protocol.SessionID{}
-	if current, ok := p.conversationSession(p.conversationKey()); !ok || current.ID != id {
-		p.opened = id
+	p.opened = &id
+	if focus := p.conversations[scope].FocusSession; focus != nil {
+		focus(id)
 	}
 	p.invalidate()
 }
 
-func (p *workbench) mountConversation(key conversationKey, recipient recipient) view.Conversation {
-	if mounted, ok := p.conversations[key]; ok {
+func (p *workbench) mountConversation(scope service.Scope, recipient recipient, initial protocol.SessionID) view.Conversation {
+	if mounted, ok := p.conversations[scope]; ok {
 		return mounted
 	}
 	if p.services.MountConversation == nil {
 		return view.Conversation{}
 	}
 	draft := recipient.draft
-	draft.Project = key.Project
-	// The Node associates the session when it admits the first message. No
-	// second client write is needed to discover the session after reconnecting.
-	draft.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: key.Target}
+	draft.Project = scope.Project
+	// The Node associates the session on admission. Match uses the mounted
+	// recipient so that completion can also adopt it while the page is hidden.
+	draft.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: scope.Target}
 	mounted := p.services.MountConversation(view.ConversationSpec{
-		Match: func(s view.Session) bool {
-			if key.Session != (protocol.SessionID{}) && s.ID != key.Session {
-				return false
-			}
-			return p.ownsConversation(key.Scope, s)
-		},
-		Config: func(config view.SessionConfig) view.SessionConfig { return config },
-		Draft:  &draft,
+		Match:                func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
+		Config:               func(config view.SessionConfig) view.SessionConfig { return config },
+		Draft:                &draft,
+		HideWelcomeShortcuts: true,
 		Identity: func() view.ConversationIdentity {
-			current, ok := p.data.recipient(key.Target)
+			current, ok := p.data.recipient(scope.Target)
 			if !ok {
 				return view.ConversationIdentity{}
 			}
@@ -101,29 +90,22 @@ func (p *workbench) mountConversation(key conversationKey, recipient recipient) 
 			return view.ConversationIdentity{Name: row.Name, Avatar: func(c *ui.Context, size float32) { renderAvatarAt(c, row, size) }}
 		},
 		CanSend: func() bool {
-			if !p.active || p.board || !p.loaded || !p.data.connected || p.conversationKey() != key {
-				return false
-			}
-			b := p.binding(key.Scope)
-			if b.Pending != nil {
-				return false
-			}
-			if key.Session != (protocol.SessionID{}) || b.Ready {
-				_, available := p.conversationSession(key)
-				return available
-			}
-			return true
+			return p.active && p.visible() && !p.board && p.loaded && p.data.connected && p.scope() == scope &&
+				p.binding(scope).Pending == nil
 		},
 	})
 	if mounted.Render != nil && mounted.Close != nil {
-		p.conversations[key] = mounted
+		p.conversations[scope] = mounted
+		if initial != (protocol.SessionID{}) && mounted.FocusSession != nil {
+			mounted.FocusSession(initial)
+		}
 	}
 	return mounted
 }
 
 // Switching views releases idle mounts, not the user's draft or unresolved
 // native admission. Those stay owned by the window and close with it.
-func (p *workbench) pruneConversations(keep conversationKey, hasActiveMount bool) {
+func (p *workbench) pruneConversations(keep service.Scope, hasActiveMount bool) {
 	for key, mounted := range p.conversations {
 		if hasActiveMount && key == keep || mounted.HasDraft != nil && mounted.HasDraft() {
 			continue
