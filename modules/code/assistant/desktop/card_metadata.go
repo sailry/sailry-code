@@ -34,7 +34,7 @@ func (p *workbench) cardSource(item service.Item) *view.Session {
 	if item.Node != p.services.Node || s == nil || !matchesCardSource(item, *s) {
 		return nil
 	}
-	if s.ProjectTask != nil {
+	if s.ProjectTask != nil && s.ProjectTask.Task == nil {
 		if assignment, ok := p.data.assignments[s.ID]; !ok || !matchesProjectWorkCard(item, assignment) {
 			return nil
 		}
@@ -57,6 +57,9 @@ func matchesProjectWorkCard(item service.Item, assignment service.Assignment) bo
 // Legacy delegated cards keep the exact child they were saved with. Independent
 // project work instead requires the Node's explicit dispatch origin.
 func matchesCardSource(item service.Item, s view.Session) bool {
+	if s.ProjectTask != nil && s.ProjectTask.Task != nil {
+		return item.WorkID != (protocol.RequestID{}) && *s.ProjectTask.Task == item.WorkID && s.ID == item.Assignment && inProject(s, item.Project) && s.Delegation == nil && s.ProjectTask.Source == item.Session
+	}
 	if item.Session == (protocol.SessionID{}) || s.ID != cardSourceID(item) || !inProject(s, item.Project) {
 		return false
 	}

@@ -36,10 +36,7 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 		return ok
 	})
 	w.Tester.ClickAt(grip.X+grip.W/2, grip.Y+grip.H/2)
-	w.Await("a selected task did not open details alongside the board", func() bool {
-		main, details := assistantColumns(w)
-		return assistantColumnText(w, details, "Not linked") && assistantBoardVisible(w, main)
-	})
+	awaitAssistantUnlinkedTaskDetails(w, card)
 	var actionSize ui.Rect
 	for _, size := range []struct {
 		width, height int

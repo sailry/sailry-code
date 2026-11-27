@@ -15,6 +15,7 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 		if s.Board {
 			ui.Text(c, i18n.T(c, "assistant_board")).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(0)
 			renderProjectPicker(c, s, a)
+			renderTaskNew(c, s)
 			return
 		}
 		if s.Identity.Key != "" {

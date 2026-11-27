@@ -126,7 +126,8 @@ func TestBoardTaskDoesNotEnableProjectMentions(t *testing.T) {
 		return view.Conversation{Render: func(*ui.Context) {}, Close: func() {}}
 	}}}
 	tester := ui.NewTester(func(c *ui.Context) {
-		p.renderTaskDetails(c, boardTask{session: id})
+		// Exercise the fixed-session mount used after expanding task details.
+		p.renderTaskConversation(c, boardTask{session: id})
 	}, 400, 300)
 	tester.Frame()
 	if !mounted {

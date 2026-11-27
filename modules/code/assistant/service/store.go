@@ -31,32 +31,48 @@ func (s Status) valid() bool {
 }
 
 // Item is a work item and its optional session reference within Node.
-// For dispatched project work, Session is the originating discussion and
-// Assignment is the independent work session. Old cards can identify a real
+// For dispatched project work, Session is the originating discussion, if any,
+// and Assignment is the independent work session. Old cards can identify a real
 // delegated child in Assignment; they are retained without reimporting it.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
-	ID         uint64             `json:"id"`
-	Revision   uint64             `json:"revision"`
-	CreatedAt  int64              `json:"created_at,omitempty"`
-	UpdatedAt  int64              `json:"updated_at,omitempty"`
-	Title      string             `json:"title"`
-	Status     Status             `json:"status"`
-	Node       protocol.NodeID    `json:"node,omitzero"`
-	Project    protocol.ProjectID `json:"project,omitzero"`
-	Session    protocol.SessionID `json:"session,omitzero"`
-	Assignment protocol.SessionID `json:"assignment,omitzero"`
-	Target     string             `json:"target"`
+	ID                 uint64             `json:"id"`
+	Revision           uint64             `json:"revision"`
+	CreatedAt          int64              `json:"created_at,omitempty"`
+	UpdatedAt          int64              `json:"updated_at,omitempty"`
+	Title              string             `json:"title"`
+	Status             Status             `json:"status"`
+	Node               protocol.NodeID    `json:"node,omitzero"`
+	Project            protocol.ProjectID `json:"project,omitzero"`
+	Session            protocol.SessionID `json:"session,omitzero"`
+	Assignment         protocol.SessionID `json:"assignment,omitzero"`
+	Target             string             `json:"target"`
+	Description        string             `json:"description,omitempty"`
+	AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
+	Owner              string             `json:"owner,omitempty"`
+	ExecutionState     ExecutionState     `json:"execution_state,omitempty"`
+	Progress           string             `json:"progress,omitempty"`
+	Delivery           string             `json:"delivery,omitempty"`
+	ReviewNote         string             `json:"review_note,omitempty"`
+	WorkID             protocol.RequestID `json:"work_id,omitzero"`
+	WorkRevision       uint64             `json:"work_revision,omitempty"`
+	WorkTurn           protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
+	WorkDeliveryTurn   protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
+	NeedsInput         string             `json:"needs_input,omitempty"`
+	PendingStart       string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.
 }
 
 // Draft supplies the initial fields of a new work item. If Session is set,
 // the caller must have resolved it under Node.
 type Draft struct {
-	Title   string
-	Node    protocol.NodeID
-	Project protocol.ProjectID
-	Session protocol.SessionID
-	Target  string
+	Title              string
+	Node               protocol.NodeID
+	Project            protocol.ProjectID
+	Session            protocol.SessionID
+	Target             string
+	Description        string
+	AcceptanceCriteria string
+	Owner              string
 }
 
 const (
@@ -72,12 +88,14 @@ var ErrRevisionConflict = errors.New("work item revision conflict")
 var storeMu sync.Mutex
 
 type storeData struct {
-	Version  int       `json:"version"`
-	Items    []Item    `json:"items"`
-	Bindings []Binding `json:"conversations,omitempty"`
-	Groups   []Group   `json:"groups,omitempty"`
+	Version  int          `json:"version"`
+	Items    []Item       `json:"items"`
+	Bindings []Binding    `json:"conversations,omitempty"`
+	Groups   []Group      `json:"groups,omitempty"`
+	Records  []TaskRecord `json:"task_history,omitempty"`
 
-	assignments map[assignmentKey]bool // Rebuilt from Items on load.
+	assignments map[assignmentKey]uint64 // Current and historical assignment owners, rebuilt on load.
+	workIDs     map[nodeWorkKey]uint64   // Node work IDs and pending start reservations, rebuilt on load.
 }
 
 // Store reads and writes the Assistant data owned by a single profile.
@@ -106,8 +124,12 @@ func (s *Store) List() ([]Item, error) {
 
 // Create appends a work item in Todo, even if the draft includes a session.
 func (s *Store) Create(draft Draft) (Item, error) {
-	if strings.TrimSpace(draft.Title) == "" {
-		return Item{}, errors.New("work item title is required")
+	draft, err := normalizeTaskDraft(draft)
+	if err != nil {
+		return Item{}, err
+	}
+	if err := checkWorkOwner(Item{}, Todo, draft.Owner); err != nil {
+		return Item{}, err
 	}
 	storeMu.Lock()
 	defer storeMu.Unlock()
@@ -117,66 +139,89 @@ func (s *Store) Create(draft Draft) (Item, error) {
 	}
 	now := time.Now().UnixMilli()
 	item := Item{
-		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: strings.TrimSpace(draft.Title), Status: Todo,
+		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
+		Description: draft.Description, AcceptanceCriteria: draft.AcceptanceCriteria, Owner: draft.Owner,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	data.Items = append(data.Items, item)
+	data.appendRecord(item, TaskRecord{Kind: RecordCreated, Owner: item.Owner, Session: item.Session, Status: Todo})
 	if err := s.save(data); err != nil {
 		return Item{}, err
 	}
 	return item, nil
 }
 
-// Move sets the work item's status without changing its session reference.
-func (s *Store) Move(id, revision uint64, status Status) (Item, error) {
-	if !status.valid() {
-		return Item{}, fmt.Errorf("invalid work item status %q", status)
-	}
-	return s.update(id, revision, func(item *Item) { item.Status = status })
-}
-
 // Link sets the session reference without changing the work item's status.
 // The caller must resolve the session under the item's Node before linking it.
-// A delegated item keeps its dispatching parent.
+// An item with an execution keeps the parent recorded for that execution.
 func (s *Store) Link(id, revision uint64, session protocol.SessionID) (Item, error) {
 	if session == (protocol.SessionID{}) {
 		return Item{}, errors.New("session ID is required")
 	}
-	return s.update(id, revision, func(item *Item) { item.Session = session })
+	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if (item.Assignment != (protocol.SessionID{}) || item.WorkRevision != 0) && item.Session != session {
+			return TaskRecord{}, errors.New("cannot change the parent session of an assigned work item")
+		}
+		previous := item.Session
+		item.Session = session
+		return TaskRecord{Kind: RecordSessionLinked, Session: session, PreviousSession: previous}, nil
+	})
 }
 
-func (s *Store) update(id, revision uint64, edit func(*Item)) (Item, error) {
+func (data *storeData) item(id uint64) (*Item, error) {
+	if id == 0 || id > uint64(len(data.Items)) {
+		return nil, fmt.Errorf("work item %d not found", id)
+	}
+	return &data.Items[id-1], nil
+}
+
+func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	data, err := s.load()
 	if err != nil {
 		return Item{}, err
 	}
-	if id == 0 || id > uint64(len(data.Items)) {
-		return Item{}, fmt.Errorf("work item %d not found", id)
+	item, err := data.item(id)
+	if err != nil {
+		return Item{}, err
 	}
-	item := &data.Items[id-1]
 	if item.Revision != revision {
 		return Item{}, ErrRevisionConflict
 	}
 	previous := *item
-	edit(item)
-	if item.Assignment != (protocol.SessionID{}) && item.Session != previous.Session {
-		return Item{}, errors.New("cannot change the parent session of a delegated work item")
+	record, err := edit(&data, item)
+	if err != nil {
+		return Item{}, err
 	}
 	if *item == previous {
 		return *item, nil
 	}
-	if revision == math.MaxUint64 {
-		return Item{}, errors.New("work item revision exhausted")
+	return s.commitItem(data, item, record)
+}
+
+func (s *Store) commitItem(data storeData, item *Item, record TaskRecord) (Item, error) {
+	if err := data.recordChange(item, record); err != nil {
+		return Item{}, err
 	}
-	item.Revision++
-	item.UpdatedAt = time.Now().UnixMilli()
 	if err := s.save(data); err != nil {
 		return Item{}, err
 	}
 	return *item, nil
+}
+
+func (data *storeData) recordChange(item *Item, record TaskRecord) error {
+	if item.Revision == math.MaxUint64 {
+		return errors.New("work item revision exhausted")
+	}
+	item.Revision++
+	if record.At == 0 {
+		record.At = time.Now().UnixMilli()
+	}
+	item.UpdatedAt = max(item.CreatedAt, item.UpdatedAt, record.At)
+	data.appendRecord(*item, record)
+	return nil
 }
 
 func (s *Store) load() (storeData, error) {
@@ -186,7 +231,7 @@ func (s *Store) load() (storeData, error) {
 	if s.path == "" {
 		return storeData{}, errors.New("assistant profile directory is required")
 	}
-	data := storeData{assignments: make(map[assignmentKey]bool)}
+	data := storeData{assignments: make(map[assignmentKey]uint64), workIDs: make(map[nodeWorkKey]uint64)}
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		data.Version = storeVersion
@@ -210,16 +255,21 @@ func (s *Store) load() (storeData, error) {
 		return storeData{}, errors.New("invalid work item store")
 	}
 	for i, item := range data.Items {
-		if item.ID != uint64(i)+1 || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() {
+		if item.ID != uint64(i)+1 || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() || !validOwner(item.Owner) {
 			return storeData{}, fmt.Errorf("invalid work item at position %d", i+1)
 		}
-		if item.Assignment != (protocol.SessionID{}) {
-			key := assignmentKey{item.Node, item.Assignment}
-			if !key.validFor(item.Session) || data.assignments[key] {
-				return storeData{}, fmt.Errorf("invalid assignment at work item %d", item.ID)
-			}
-			data.assignments[key] = true
+		if item.ExecutionState != "" && (!item.ExecutionState.valid() || item.Assignment == (protocol.SessionID{})) {
+			return storeData{}, fmt.Errorf("invalid execution state at work item %d", item.ID)
 		}
+		if item.Assignment != (protocol.SessionID{}) && !data.indexAssignment(item, item.Assignment, item.Session) {
+			return storeData{}, fmt.Errorf("invalid assignment at work item %d", item.ID)
+		}
+		if err := data.indexNodeWork(item); err != nil {
+			return storeData{}, fmt.Errorf("invalid Node work at item %d: %w", item.ID, err)
+		}
+	}
+	if err := data.indexHistory(); err != nil {
+		return storeData{}, err
 	}
 	seen := make(map[Scope]bool, len(data.Bindings))
 	for _, binding := range data.Bindings {
@@ -257,5 +307,9 @@ func (s *Store) save(data storeData) error {
 		return err
 	}
 	// Do not touch the previous file until the replacement is complete.
-	return os.Rename(name, s.path)
+	if err := os.Rename(name, s.path); err != nil {
+		return err
+	}
+	s.notifySubscribers()
+	return nil
 }

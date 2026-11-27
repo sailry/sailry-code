@@ -22,15 +22,12 @@ func renderTaskHeader(c *ui.Context, item service.Item) {
 	})
 }
 
-func (p *workbench) renderTaskDetails(c *ui.Context, task boardTask) {
-	if task.session == (protocol.SessionID{}) || p.services.MountConversation == nil {
-		key := "assistant_unavailable"
-		if task.item.Session == (protocol.SessionID{}) && task.item.Assignment == (protocol.SessionID{}) {
-			key = "assistant_unlinked"
-		}
-		activityNotice(c.Key("task-unavailable"), nil, i18n.T(c, key))
-		return
-	}
+// renderTaskDetails shows the task before its conversation (renderTaskPane).
+func (p *workbench) renderTaskDetails(c *ui.Context, task boardTask) { p.renderTaskPane(c, task) }
+
+// renderTaskConversation mounts the task's conversation, composer included,
+// while it is open below the details.
+func (p *workbench) renderTaskConversation(c *ui.Context, task boardTask) {
 	key := struct {
 		item    uint64
 		session protocol.SessionID

@@ -104,7 +104,7 @@ func TestStoreAddsInReviewWithoutMigratingLegacyStatuses(t *testing.T) {
 func TestStoreRejectsStaleRevision(t *testing.T) {
 	profile := t.TempDir()
 	store, other := NewStore(profile), NewStore(profile)
-	item, err := store.Create(Draft{Title: "Work item", Node: protocol.NodeID{1}})
+	item, err := store.Create(Draft{Title: "Work item", Node: protocol.NodeID{1}, Owner: "self"})
 	if err != nil {
 		t.Fatal(err)
 	}

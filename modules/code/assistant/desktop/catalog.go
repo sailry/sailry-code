@@ -29,6 +29,7 @@ type previewKey struct {
 
 type catalog struct {
 	connected       bool
+	workCursor      uint64
 	activityOnline  bool
 	assignments     map[protocol.SessionID]service.Assignment
 	recipients      []recipient
@@ -63,6 +64,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 	}
 	local, ok := services.Snapshot(services.Node)
 	if ok && local != nil {
+		out.workCursor = local.ProjectTaskWorkCursor
 		out.activityOnline = out.connected
 		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
 		for _, team := range local.Teams {

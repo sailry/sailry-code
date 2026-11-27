@@ -1,0 +1,313 @@
+package codedesktop_test
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"charm.land/fantasy"
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
+	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
+	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/sdktest"
+	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
+)
+
+func awaitAssistantTaskControl(w *support.Window, column func() ui.Rect, role ui.Role, label string) ui.AccessInfo {
+	w.T.Helper()
+	var control ui.AccessInfo
+	w.Await("no enabled task control "+label, func() bool {
+		entry, shown := assistantColumnControl(w, column(), role, label)
+		stable := entry.Bounds == control.Bounds
+		control = entry
+		return shown && stable && !entry.ReadOnly && !entry.Disabled
+	})
+	return control
+}
+
+var assistantTaskCatalog = i18n.New(assistant.Locales)
+
+func assistantTaskLabel(key string) string {
+	return assistantTaskCatalog.In("en", "assistant_task_"+key)
+}
+
+func assistantTaskBoardPanel(w *support.Window, label string) func() ui.Rect {
+	return func() ui.Rect {
+		main, _ := assistantColumns(w)
+		panel, _ := assistantColumnControl(w, main, ui.RoleGroup, label)
+		return panel.Bounds
+	}
+}
+
+func fillAssistantTaskField(w *support.Window, form func() ui.Rect, label, value string) {
+	w.T.Helper()
+	awaitAssistantTaskControl(w, form, ui.RoleTextField, label)
+	// New task already focuses Title. Move between real editable controls
+	// with Tab rather than resetting that focus with a coordinate click.
+	for range len(w.Tester.AccessAll()) + 1 {
+		field, shown := assistantColumnControl(w, form(), ui.RoleTextField, label)
+		if shown && field.Focused && field.Focusable && !field.ReadOnly && !field.Disabled {
+			w.Tester.Type(value)
+			break
+		}
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
+	}
+	if field, shown := assistantColumnControl(w, form(), ui.RoleTextField, label); !shown || !field.Focused {
+		w.T.Fatalf("Tab did not focus task field %s", label)
+	}
+	w.Await("task form did not retain "+label, func() bool {
+		entry, shown := assistantColumnControl(w, form(), ui.RoleTextField, label)
+		return shown && entry.Value == value
+	})
+}
+
+func clickAssistantTaskFormButton(w *support.Window, form func() ui.Rect, label string) {
+	w.T.Helper()
+	w.Click(awaitAssistantTaskControl(w, form, ui.RoleButton, label))
+}
+
+func chooseAssistantTaskFormOption(w *support.Window, form func() ui.Rect, label, value string) {
+	w.T.Helper()
+	picker := awaitAssistantTaskControl(w, form, ui.RoleMenuButton, label)
+	clickAssistantProjectOption(w, picker, value)
+}
+
+func awaitAssistantSelectedTaskInLane(w *support.Window, item workitems.Item, stage string) {
+	w.T.Helper()
+	w.Await(fmt.Sprintf("%s did not settle selected in %q", assistantItemNumber(item), stage), func() bool {
+		lane, shown := w.Tester.AccessByRole(ui.RoleGroup, stage)
+		card, selected := assistantItemAction(w, item, item.Title, false)
+		return shown && !lane.Offscreen && selected && card.Checked && inAssistantColumn(lane.Bounds, card.Bounds)
+	})
+}
+
+// Reject at the binding boundary so even a model requested for a turn that
+// fails before streaming is counted.
+func startAssistantManualWorkflowNode(t *testing.T, profile string) (*node.Node, *atomic.Int32) {
+	t.Helper()
+	var bindings atomic.Int32
+	owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: func(_ context.Context, b sdktest.Binding) (fantasy.LanguageModel, error) {
+		bindings.Add(1)
+		return nil, fmt.Errorf("unexpected model binding for session %s", b.Session)
+	}})
+	t.Cleanup(func() {
+		if err := owner.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+		if got := bindings.Load(); got != 0 {
+			t.Errorf("manual workflow requested %d model bindings", got)
+		}
+	})
+	return owner, &bindings
+}
+
+func TestAssistantManualTaskWorkflowKeepsTaskSeparateFromConversation(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	owner, bindings := startAssistantManualWorkflowNode(t, profile)
+	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
+	w := n.Connect(codedesktop.ForProfile(profile))
+	w.Tester.SetSize(1760, 910)
+	w.App.Navigate(assistant.PageID)
+	exerciseAssistantManualWorkflow(w, workitems.NewStore(profile), func() {
+		state := nodetest.Snapshot(t, owner)
+		if calls := bindings.Load(); len(state.Sessions) != 0 || len(state.Turns) != 0 || calls != 0 {
+			t.Fatalf("manual workflow ran work: %d sessions, %d active turns, %d model bindings", len(state.Sessions), len(state.Turns), calls)
+		}
+	}, nil)
+}
+
+// The private screenshot overlay drives this same workflow against a temporary
+// copy of the board-lanes fixture. Production tests have no capture dependency.
+func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, assertNoExecution func(), capture func(string)) {
+	t := w.T
+	project := w.CreateProject("Release project", t.TempDir())
+	other := w.CreateProject("Documentation project", t.TempDir())
+	before, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := func(name string) {
+		if capture != nil {
+			capture(name)
+		}
+	}
+
+	const title, description, acceptance = "Verify packaging", "Check the installed application.", "Installation succeeds offline."
+	newTask := assistantTaskLabel("new")
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask))
+	create := assistantTaskBoardPanel(w, newTask)
+	fillAssistantTaskField(w, create, assistantTaskLabel("title"), title)
+	fillAssistantTaskField(w, create, assistantTaskLabel("description"), description)
+	fillAssistantTaskField(w, create, assistantTaskLabel("acceptance"), acceptance)
+	chooseAssistantTaskFormOption(w, create, "Project", project.Name)
+	snap("04-new-task")
+	clickAssistantTaskFormButton(w, create, "Create")
+	var item workitems.Item
+	awaitSaved := func(expected workitems.Item) {
+		t.Helper()
+		w.Await(fmt.Sprintf("manual task was not saved as %+v", expected), func() bool {
+			items, err := store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != len(before)+1 || !slices.Equal(items[:len(before)], before) {
+				return false
+			}
+			saved := items[len(before)]
+			if saved.CreatedAt <= 0 || saved.UpdatedAt < saved.CreatedAt || saved.UpdatedAt < item.UpdatedAt {
+				return false
+			}
+			if item.ID == 0 {
+				expected.CreatedAt = saved.CreatedAt
+			}
+			expected.UpdatedAt = saved.UpdatedAt
+			if saved != expected {
+				return false
+			}
+			item = saved
+			return true
+		})
+		assertNoExecution()
+	}
+	unchanged := func(reason string) {
+		t.Helper()
+		items, err := store.List()
+		if err != nil || len(items) != len(before)+1 || !slices.Equal(items[:len(before)], before) || items[len(before)] != item {
+			t.Fatalf("%s changed the task: %+v (%v)", reason, items, err)
+		}
+		assertNoExecution()
+	}
+	// Comparing the entire item also checks that creation did not link or
+	// admit a conversation, and that all other work items stayed untouched.
+	awaitSaved(workitems.Item{
+		ID: uint64(len(before)) + 1, Revision: 1, Node: w.Owner.ID(), Project: project.ID, Status: workitems.Todo,
+		Title: title, Description: description, AcceptanceCriteria: acceptance,
+	})
+	awaitAssistantUnlinkedTaskDetails(w, item)
+	w.Await("task details did not show the entered description and acceptance criteria", func() bool {
+		_, details := assistantColumns(w)
+		return assistantColumnText(w, details, description) && assistantColumnText(w, details, acceptance) &&
+			assistantColumnText(w, details, project.Name) && assistantColumnText(w, details, assistantTaskLabel("owner_none"))
+	})
+	awaitAssistantSelectedTaskInLane(w, item, "To do")
+	snap("05-task-to-do")
+
+	// Reordering does not start work. A drop into In progress cannot commit
+	// without an owner, and cancelling the prompt preserves the whole item.
+	w.Click(awaitAssistantButton(w, "Board", true))
+	awaitAssistantCardInLane(w, item, "To do")
+	dragAssistantCard(w, item, "In progress", assistantDragRelease)
+	pick := assistantTaskBoardPanel(w, assistantTaskLabel("pick_owner"))
+	_ = awaitAssistantTaskControl(w, pick, ui.RoleMenuButton, assistantTaskLabel("owner"))
+	w.Await("a drop without an owner did not disable the move", func() bool {
+		start, shown := assistantColumnControl(w, pick(), ui.RoleButton, assistantTaskLabel("move_in_progress"))
+		return shown && start.Disabled
+	})
+	unchanged("a drop without a primary owner")
+	snap("06-owner-required")
+	clickAssistantTaskFormButton(w, pick, "Cancel")
+	w.Await("the primary-owner form did not close after Cancel", func() bool { return pick().W == 0 })
+	awaitAssistantCardInLane(w, item, "To do")
+	unchanged("cancelling the owner prompt")
+
+	w.Click(awaitAssistantItemAction(w, item, title, false))
+	awaitAssistantTaskDetails(w, item)
+	details := func() ui.Rect { _, pane := assistantColumns(w); return assistantTaskPane(pane) }
+	editLabel := assistantTaskLabel("edit")
+	w.Click(awaitAssistantDetailsButton(w, editLabel))
+	edit := func() ui.Rect {
+		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, editLabel)
+		return form.Bounds
+	}
+	chooseAssistantTaskFormOption(w, edit, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
+	clickAssistantTaskFormButton(w, edit, assistantTaskLabel("save"))
+	want := item
+	want.Owner, want.Revision = "self", item.Revision+1
+	awaitSaved(want)
+	awaitAssistantSelectedTaskInLane(w, item, "To do")
+	w.Await("task edit form did not close", func() bool { return edit().W == 0 })
+	chooseAssistantTaskFormOption(w, details, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
+	unchanged("choosing an owner in the start form")
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("claim")))
+	want = item
+	want.Status, want.Revision = workitems.InProgress, item.Revision+1
+	awaitSaved(want)
+	awaitAssistantSelectedTaskInLane(w, item, "In progress")
+	awaitAssistantUnlinkedTaskDetails(w, item)
+	snap("07-task-in-progress")
+
+	const delivery, returned, revised = "Installer and checksum are ready.", "Include the offline test results.", "Installer, checksum, and offline results are ready."
+	submit := func(text string) {
+		t.Helper()
+		fillAssistantTaskField(w, details, assistantTaskLabel("delivery"), text)
+		clickAssistantTaskFormButton(w, details, assistantTaskLabel("deliver"))
+		want := item
+		want.Status, want.Delivery, want.ReviewNote, want.Revision = workitems.InReview, text, "", item.Revision+1
+		awaitSaved(want)
+		awaitAssistantSelectedTaskInLane(w, item, "In review")
+	}
+	submit(delivery)
+	snap("08-task-in-review")
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("return")))
+	fillAssistantTaskField(w, details, assistantTaskLabel("review_note"), returned)
+	clickAssistantTaskFormButton(w, details, assistantTaskLabel("return_send"))
+	want = item
+	want.Status, want.ReviewNote, want.Revision = workitems.InProgress, returned, item.Revision+1
+	awaitSaved(want)
+	awaitAssistantSelectedTaskInLane(w, item, "In progress")
+	w.Await("returned task details did not show the review note", func() bool {
+		return assistantColumnText(w, details(), returned)
+	})
+	snap("09-task-returned")
+	submit(revised)
+	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("accept")))
+	want = item
+	want.Status, want.Revision = workitems.Done, item.Revision+1
+	awaitSaved(want)
+	awaitAssistantSelectedTaskInLane(w, item, "Done")
+	awaitAssistantUnlinkedTaskDetails(w, item)
+	w.Await("accepted task details did not show the revised delivery", func() bool {
+		_, details := assistantColumns(w)
+		return assistantColumnText(w, details, revised)
+	})
+	snap("10-task-accepted")
+
+	for _, filter := range []struct {
+		name string
+		show bool
+	}{{other.Name, false}, {project.Name, true}, {"No project", false}, {"All projects", true}} {
+		chooseAssistantBoardProject(w, filter.name)
+		w.Await("wrong manual-task visibility under "+filter.name, func() bool {
+			main, _ := assistantColumns(w)
+			return assistantBoardVisible(w, main) && assistantColumnText(w, main, title) == filter.show
+		})
+		if filter.name == project.Name {
+			snap("11-board-filtered")
+		}
+	}
+	awaitAssistantCardInLane(w, item, "Done")
+	unchanged("filtering by project")
+	history, err := store.History(item.ID)
+	var kinds []workitems.TaskRecordKind
+	for _, record := range history {
+		kinds = append(kinds, record.Kind)
+	}
+	wantKinds := []workitems.TaskRecordKind{
+		workitems.RecordCreated, workitems.RecordEdited, workitems.RecordMoved, workitems.RecordDelivered,
+		workitems.RecordReturned, workitems.RecordDelivered, workitems.RecordAccepted,
+	}
+	if err != nil || !slices.Equal(kinds, wantKinds) || history[3].Text != delivery || history[4].Text != returned || history[5].Text != revised {
+		t.Fatalf("workflow did not retain both deliveries and the return in order: %+v (%v)", history, err)
+	}
+}

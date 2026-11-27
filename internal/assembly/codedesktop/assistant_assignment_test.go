@@ -69,7 +69,9 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	finishChild := sync.OnceFunc(func() { close(release) })
 	defer finishChild()
 	const childReply = "Rollback steps are missing."
-	childModel := &assignmentChildModel{assignmentTextScript: &assignmentTextScript{Script: nodetest.NewScript(nodetest.Step{}), reply: childReply}, release: release}
+	// Leave a spare reply so a resumed turn records an unexpected model call
+	// instead of failing before the script records it.
+	childModel := &assignmentChildModel{assignmentTextScript: &assignmentTextScript{Script: nodetest.NewScript(nodetest.Step{}, nodetest.Step{}), reply: childReply}, release: release}
 	var firstBinding sync.Once
 	var parentID protocol.SessionID
 	profile := filepath.Join(t.TempDir(), "profile")
@@ -83,10 +85,11 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
+	w.Tester.SetSize(1760, 910)
 	project := w.CreateProject("Release project", t.TempDir())
 	parentModel.Reset(nodetest.Step{ID: "assign", Tool: "dispatch_project_task", Arguments: nodetest.Arguments(map[string]any{
 		"project": project.ID, "title": title, "message": childTask,
-	})}, nodetest.Step{})
+	})}, nodetest.Step{}, nodetest.Step{})
 	provider := protocol.DefaultConversationProvider()
 	provider.ID, provider.Name, provider.Enabled = protocol.NewProviderID(), "Assignment fixture", true
 	provider.Api, provider.Authentication, provider.Endpoint = protocol.ConversationModelApiChatCompletions, protocol.AuthenticationApiKey, "http://127.0.0.1:9/v1"
@@ -148,9 +151,14 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		return false
 	})
+	// Open the board so the client imports the stable work receipt while the
+	// dispatched turn is still running.
+	w.App.RevealDetails()
+	click("Board")
 	store := workitems.NewStore(profile)
 	var card workitems.Item
-	w.Await("the admitted child did not produce one assigned card", func() bool {
+	wantOwner := "team:" + teamID
+	w.Await("the admitted child did not produce one running team-owned card", func() bool {
 		items, err := store.List()
 		if err != nil {
 			t.Fatal(err)
@@ -159,17 +167,24 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 			return false
 		}
 		if len(items) != 1 || items[0].Title != title || items[0].Assignment != child || items[0].Session != parent ||
-			items[0].Node != owner.ID() || items[0].Project != project.ID || items[0].Status != workitems.Todo {
-			t.Fatalf("wrong card for parent %s and child %s: %+v", parent, child, items)
+			items[0].Node != owner.ID() || items[0].Project != project.ID {
+			t.Fatalf("wrong assigned card for parent %s and child %s: %+v", parent, child, items)
 		}
-		card = items[0]
+		started := items[0]
+		if started.WorkID == (protocol.RequestID{}) || started.WorkRevision < 2 {
+			return false // The queued receipt may be imported before the queue claims the turn.
+		}
+		if started.Status != workitems.InProgress || started.Owner != wantOwner || started.ExecutionState != workitems.ExecutionStarted || started.Delivery != "" {
+			t.Fatalf("dispatch did not start work owned by the source team: %+v", started)
+		}
+		card = started
 		return true
 	})
 	assertCard := func() {
 		t.Helper()
 		items, err := store.List()
 		if err != nil || len(items) != 1 || items[0] != card {
-			t.Fatalf("want original assigned To do card %+v, got %+v (%v)", card, items, err)
+			t.Fatalf("want original running team-owned card %+v, got %+v (%v)", card, items, err)
 		}
 	}
 	board := func() {
@@ -181,8 +196,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		})
 		assertCard()
 	}
-	w.App.RevealDetails()
-	board()
+	awaitAssistantCardInLane(w, card, "In progress")
 	assertAssistantBoardWithoutSelection(w)
 	finishChild()
 	w.Await("the reviewer and its parent did not complete", func() bool {
@@ -194,13 +208,15 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		return completed == 2
 	})
-	w.Await("the board did not show the reviewer's reply", func() bool {
+	w.Await("the card did not keep its task description ahead of the final reply", func() bool {
 		main, _ := assistantColumns(w)
-		b, ok := w.Tester.Find(childReply)
+		brief, shown := w.Tester.Find(childTask)
 		title, hasTitle := w.Tester.Find(card.Title)
-		return ok && hasTitle && b.Y >= title.Y && inAssistantColumn(main, b) && inAssistantColumn(main, title)
+		return shown && hasTitle && brief.Y >= title.Y && inAssistantColumn(main, brief) && inAssistantColumn(main, title) &&
+			assistantColumnText(w, main, "Release team") && !assistantColumnText(w, main, childReply)
 	})
-	assertCard()
+	awaitAssistantCardInLane(w, card, "In progress")
+	assertCard() // An ordinary final answer must not submit the task for review.
 
 	w.App.Navigate(native.ConversationPage)
 	w.Tester.Frame()
@@ -226,11 +242,13 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		} else {
 			w.Click(awaitAssistantItemAction(w, card, card.Title, false))
 		}
+		openAssistantTaskConversation(w, card)
 		awaitAssistantTask(w, card, child, childTask, childReply)
 		_, details := assistantColumns(w)
 		if assistantColumnText(w, details, message) {
 			t.Fatal("the assigned task showed the parent transcript in details")
 		}
+		closeAssistantTaskConversation(w, card)
 		assertCard()
 		click("Release team")
 		awaitDiscussion()
@@ -241,33 +259,44 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		t.Fatal("the independent project task was listed as a discussion subagent")
 	}
 	board()
-	// The card carries the child's reply; a drag from it into the empty lane
-	// moves the card without opening or continuing either conversation.
-	dragAssistantCard(w, card, "In progress", assistantDragRelease)
-	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
-		items, err := store.List()
-		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&
-			items[0].Assignment == child && items[0].Session == parent
-	})
-	card.Status = workitems.InProgress
-	awaitAssistantCardInLane(w, card, "In progress")
-	if _, details := assistantColumns(w); assistantColumnText(w, details, childReply) || assistantColumnText(w, details, message) {
+	assertCard()
+	awaitMove := func(stage string, status workitems.Status) {
+		t.Helper()
+		w.Await("moving to "+stage+" did not preserve owner and execution", func() bool {
+			items, err := store.List()
+			if err != nil || len(items) != 1 || items[0].UpdatedAt < card.UpdatedAt {
+				return false
+			}
+			expected := card
+			expected.Status, expected.Revision = status, card.Revision+1
+			expected.UpdatedAt = items[0].UpdatedAt
+			if items[0] != expected {
+				return false
+			}
+			card = items[0]
+			return true
+		})
+		awaitAssistantCardInLane(w, card, stage)
+	}
+	// Moving a team-owned card is a board transition, not another dispatch.
+	dragAssistantCard(w, card, "In review", assistantDragRelease)
+	awaitMove("In review", workitems.InReview)
+	if _, details := assistantColumns(w); assistantShowsConversation(w, details) || assistantColumnText(w, details, childReply) || assistantColumnText(w, details, message) {
 		t.Fatal("dropping the assigned card opened a conversation in details")
 	}
-	// Without a pointer, Alt+Left moves the focused card one stage back and
-	// keeps the focus on it in its new lane; at the first stage it stays.
+	// Alt+Left moves one stage back, keeping focus on the same card.
 	focusAssistantCard(w, card)
-	w.Tester.Key(ui.Alt, ui.KeyLeft)
-	w.Await("Alt+Left did not move the card back to To do", func() bool {
-		items, err := store.List()
-		return err == nil && len(items) == 1 && items[0].Status == workitems.Todo && items[0].Assignment == child && items[0].Session == parent
-	})
-	card.Status = workitems.Todo
-	awaitAssistantCardInLane(w, card, "To do")
-	w.Await("the moved card lost the keyboard focus", func() bool {
-		entry, ok := assistantItemAction(w, card, card.Title, false)
-		return ok && entry.Focused
-	})
+	moveLeft := func(stage string, status workitems.Status) {
+		t.Helper()
+		w.Tester.Key(ui.Alt, ui.KeyLeft)
+		awaitMove(stage, status)
+		w.Await("the moved card lost the keyboard focus or is not yet movable", func() bool {
+			entry, movable := assistantMovableCard(w, card)
+			return movable && entry.Focused
+		})
+	}
+	moveLeft("In progress", workitems.InProgress)
+	moveLeft("To do", workitems.Todo)
 	moved, err := store.List()
 	if err != nil || len(moved) != 1 {
 		t.Fatal(err)
@@ -278,8 +307,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		t.Fatalf("Alt+Left at the first stage changed the card: %+v, %v", items, err)
 	}
 	awaitAssistantCardInLane(w, card, "To do")
-	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 2 || len(childModel.Requests()) != 1 {
-		t.Fatalf("task selection changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
+	if state := nodetest.Snapshot(t, owner); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 2 || len(childModel.Requests()) != 1 {
+		t.Fatalf("task selection or moving the card changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
 	}
 }
 

@@ -21,13 +21,15 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 	}
 	const laneCount = len(boardStages)
 	wide := width == 0 || width >= 2*m.inset+float32(laneCount)*m.laneMinWidth+float32(laneCount-1)*m.laneGap
-	mover := boardMover{s: s, move: a.Move, refocus: ui.Local(board, "assistant-board-refocus", func() boardRefocus { return boardRefocus{} })}
+	tasks := taskUIOf(c)
+	mover := boardMover{s: s, move: a.Move, pick: tasks.pick.open, refocus: ui.Local(board, "assistant-board-refocus", func() boardRefocus { return boardRefocus{} })}
 	lanes := func() {
 		for _, status := range boardStages {
 			boardColumn(c.Key(string(status)), s, a, mover, status, wide)
 		}
 	}
 	board.Children(func() {
+		renderTaskPanels(c, s, a)
 		if s.Project != boardAllProjects && len(s.Items) == 0 && s.CanWrite {
 			filterEmpty(c, a)
 		}

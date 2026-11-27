@@ -35,6 +35,7 @@ func laneEmpty(c *ui.Context, s screen, status service.Status) {
 func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, mover boardMover) {
 	p, m := theme.Of(c), metricsOf(c)
 	meta := s.CardMeta[item.ID]
+	meta.WorkState = taskVisibleWorkState(meta.WorkState)
 	fill := cardFill(p)
 	card := ui.Column(c.Key(item.ID)).FillWidth().MinWidth(0).Shrink(0).Gap(m.cardLine).Padding(m.cardInset).Radius(p.Radius).
 		Background(fill).Border(1, p.Border).TextColor(p.SurfaceForeground)
@@ -82,21 +83,23 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, move
 			})
 			cardConversationAction(c, item, s, a)
 		})
-		if meta.Message != "" {
-			ui.Text(c.Key("message"), meta.Message).FillWidth().MinWidth(0).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
+		// The Node's question outranks every other preview: it is what the
+		// task waits for.
+		if item.NeedsInput != "" {
+			cardNeedsInput(c.Key("needs-input"), item.NeedsInput)
+		} else if preview := cardPreview(item, meta); preview != "" {
+			ui.Text(c.Key("message"), preview).FillWidth().MinWidth(0).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
 		}
-		// People never shrink; a long project name gives way first.
+		// Avatars never shrink; the project and then the owner's name give way.
 		ui.Row(c.Key("meta")).FillWidth().MinHeight(m.cardAvatar + 2*m.avatarRing).Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, itemNumber(item.ID)).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(0)
 			if s.Project == boardAllProjects {
 				// Muted rather than Description: the light description ink is
 				// too faint for a caption on the card.
-				ui.Text(c, itemProjectName(c, s, item.Project)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				ui.Text(c, itemProjectName(c, s, item.Project)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(2).MinWidth(0)
 			}
-			if len(meta.People) != 0 {
-				ui.Box(c.Key("fill")).Grow(1)
-				cardPeople(c.Key("people"), meta.People, fill)
-			}
+			ui.Box(c.Key("fill")).Grow(1)
+			cardOwner(c.Key("owner"), item, s, meta, fill)
 		})
 		if meta.WorkState != cardWorkNone || meta.UpdatedAt != 0 {
 			ui.Row(c.Key("foot")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
@@ -115,6 +118,9 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, move
 // one, and how to move the card without a pointer.
 func cardDescription(c *ui.Context, item service.Item, meta cardMeta, movable bool) string {
 	parts := []string{itemNumber(item.ID), i18n.T(c, "assistant_current_stage", "stage", statusLabel(c, item.Status))}
+	if item.NeedsInput != "" {
+		parts = append(parts, i18n.T(c, "assistant_activity_input")+": "+item.NeedsInput)
+	}
 	if meta.WorkState != cardWorkNone {
 		parts = append(parts, cardWorkStateLabel(c, meta.WorkState))
 	}
@@ -124,6 +130,88 @@ func cardDescription(c *ui.Context, item service.Item, meta cardMeta, movable bo
 	return strings.Join(parts, ". ")
 }
 
+// cardPreview is the line under the title: the delivery once the task is
+// handed in, then the reported progress, then the brief, and only then the
+// conversation's latest message.
+func cardPreview(item service.Item, meta cardMeta) string {
+	if item.Status == service.InReview || item.Status == service.Done {
+		if text := strings.Join(strings.Fields(item.Delivery), " "); text != "" {
+			return text
+		}
+	}
+	for _, text := range []string{item.Progress, item.Description, meta.Message} {
+		if text = strings.Join(strings.Fields(text), " "); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// cardOwner always names the task's owner. Executors the conversation
+// shows, other than the owner, follow as avatars; the discussion the task
+// came from never stands in for the owner.
+func cardOwner(c *ui.Context, item service.Item, s screen, meta cardMeta, fill ui.Color) {
+	p, m := theme.Of(c), metricsOf(c)
+	var executors []recipientRow
+	for _, person := range meta.People {
+		if person.Key != item.Owner && (person.Group == "team" || person.Group == "role") {
+			executors = append(executors, person)
+		}
+	}
+	name := taskOwnerName(c, s, item.Owner)
+	ui.Row(c).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+		owner := ui.Row(c.Key("owner")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_owner") + ": " + name).
+			Shrink(1).MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+			if row, ok := taskOwnerAvatar(s, item.Owner); ok {
+				renderAvatarAt(c, row, m.cardAvatar)
+			}
+			ink := p.MutedForeground
+			if item.Owner != "" {
+				ink = p.SurfaceForeground
+			}
+			ui.Text(c, name).FontSize(m.caption).FontWeight(500).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		})
+		kit.Tooltip(c, owner, i18n.T(c, "assistant_task_owner")+": "+name)
+		if len(executors) != 0 {
+			names := make([]string, len(executors))
+			for i, r := range executors {
+				names[i] = r.displayName(c)
+			}
+			label := i18n.T(c, "assistant_task_executor") + ": " + strings.Join(names, ", ")
+			ui.Row(c.Key("executors")).Role(ui.RoleGroup).Label(label).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+				// A thin rule separates who runs the work from who owns it.
+				ui.Box(c.Key("rule")).Size(1, m.cardAvatar*0.7).Background(p.Separator()).Shrink(0)
+				cardPeople(c.Key("people"), executors, fill)
+			})
+		}
+	})
+}
+
+// taskOwnerAvatar resolves a team or role owner for its avatar, keeping the
+// stored key's face when the configuration is gone.
+func taskOwnerAvatar(s screen, owner string) (recipientRow, bool) {
+	if row, ok := taskOwnerRow(s, owner); ok {
+		return row, row.Group == "team" || row.Group == "role"
+	}
+	group, id, ok := strings.Cut(owner, ":")
+	if !ok || group != "team" && group != "role" {
+		return recipientRow{}, false
+	}
+	return recipientRow{Key: owner, ID: id, Group: group, Name: id}, true
+}
+
+// cardNeedsInput is the Node's open question on the card, marked with the
+// waiting dot the navigation uses.
+func cardNeedsInput(c *ui.Context, question string) {
+	p, m := theme.Of(c), metricsOf(c)
+	dot := m.dot * 0.75
+	ui.Row(c).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.tight, m.item).Radius(p.Radius).Background(p.Warning.Alpha(0.12)).
+		AlignItems(ui.Start).Children(func() {
+		ui.Box(c.Key("dot")).Size(dot, dot).Margin((m.caption*1.4-dot)/2, 0, 0, 0).Radius(dot / 2).Background(p.Warning).Shrink(0)
+		ui.Text(c.Key("question"), question).FontSize(m.caption).TextColor(p.Foreground).MaxLines(3).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+	})
+}
+
 func cardConversationAction(c *ui.Context, item service.Item, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	var action func(service.Item)
@@ -131,7 +219,9 @@ func cardConversationAction(c *ui.Context, item service.Item, s screen, a screen
 	var label string
 	switch {
 	case s.AvailableLinks[item.ID]:
-		action, glyph, label = a.Open, icons.Maximize, i18n.T(c, "assistant_task_conversation")
+		// Opens the task with its conversation expanded below the details;
+		// a click on the card opens the details alone.
+		action, glyph, label = func(item service.Item) { openTaskConversation(c, item, a.Open) }, icons.Maximize, i18n.T(c, "assistant_task_open_conversation")
 	case s.CanLink && item.Project == s.LinkProject && item.Assignment == (protocol.SessionID{}):
 		action, glyph, label = a.Link, icons.Plus, i18n.T(c, "assistant_link")
 	}

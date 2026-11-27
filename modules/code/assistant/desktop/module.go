@@ -56,6 +56,7 @@ type screen struct {
 	Conversation                view.Conversation
 	CanWrite, CanLink, ReadOnly bool
 	Items                       []service.Item
+	TaskHistory                 []service.TaskRecord
 	Task                        *boardTask
 	CardMeta                    map[uint64]cardMeta
 	Linked                      []service.Item
@@ -67,6 +68,7 @@ type screen struct {
 }
 
 type screenActions struct {
+	taskActions
 	CreateGroup           func(string, []string, func(error))
 	Select, SelectProject func(string)
 	ShowBoard             func()
@@ -81,6 +83,8 @@ type workbench struct {
 	services       view.Services
 	store          *service.Store
 	unsubscribe    func()
+	unwatchStore   func()
+	storeDirty     atomic.Bool
 	cancelReads    context.CancelFunc
 	readContext    context.Context
 	dirty          atomic.Bool
@@ -90,6 +94,10 @@ type workbench struct {
 	board           bool
 	boardFilter     string
 	boardItem       uint64
+	historyKey      [2]uint64
+	taskHistory     []service.TaskRecord
+	nodeWorkDirty   atomic.Bool
+	nodeWorkReading bool
 	data            catalog
 	groups          []service.Group
 	bindings        []service.Binding
@@ -118,6 +126,7 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 		conversations: make(map[service.Scope]view.Conversation),
 	}
 	actions := screenActions{
+		taskActions: p.taskActions(),
 		CreateGroup: p.createGroup, Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
 		Move: p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
@@ -147,7 +156,7 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 					slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
 				}
 			} else if task := p.projection.Task; task != nil {
-				slots.DetailsLabel = "assistant_task_conversation"
+				slots.DetailsLabel = "assistant_task_details"
 				slots.DetailsHeader = func(c *ui.Context) { renderTaskHeader(c, task.item) }
 				slots.Details = func(c *ui.Context) { p.renderTaskDetails(c, *task) }
 			}
@@ -169,7 +178,14 @@ func (p *workbench) sync() {
 		if p.services.OnChange != nil {
 			p.unsubscribe = p.services.OnChange(p.invalidate)
 		}
+		if p.store != nil {
+			p.unwatchStore = p.store.Subscribe(func() { p.storeDirty.Store(true); p.invalidate() })
+		}
+		p.storeDirty.Store(true)
+		p.nodeWorkDirty.Store(true)
 		p.dirty.Store(true)
+	}
+	if !p.working && p.storeDirty.Swap(false) {
 		p.reload()
 	}
 	if !p.dirty.Swap(false) {
@@ -180,14 +196,18 @@ func (p *workbench) sync() {
 		return
 	}
 	// Conversation and activity state are independent of the board's card filter.
-	wasConnected := p.data.connected
+	wasConnected, previousWorkCursor := p.data.connected, p.data.workCursor
 	p.data = readCatalog(p.services, p.bindings, p.groups...)
+	if previousWorkCursor != p.data.workCursor || !wasConnected && p.data.connected {
+		p.nodeWorkDirty.Store(true)
+	}
 	if !wasConnected && p.data.connected {
 		clear(p.previews)
 		clear(p.previewVersions)
 	}
 	p.importAssignments()
 	p.projectScreen()
+	p.refreshNodeWork()
 	p.refreshPreviews()
 	p.recoverLegacyBinding()
 }
@@ -198,12 +218,18 @@ func (p *workbench) hide() {
 		p.unsubscribe()
 		p.unsubscribe = nil
 	}
+	if p.unwatchStore != nil {
+		p.unwatchStore()
+		p.unwatchStore = nil
+	}
 	p.cancelReads()
 	p.readContext, p.cancelReads = nil, nil
 	p.previewBusy, p.previews, p.previewVersions = false, nil, nil
 	p.pruneConversations(service.Scope{}, false)
 	p.checkedLegacy = protocol.RequestID{}
 	p.openedActivity = activityTarget{}
+	p.historyKey, p.taskHistory = [2]uint64{}, nil
+	p.nodeWorkReading = false
 	p.data, p.projection = catalog{}, screen{}
 	p.items, p.bindings, p.groups, p.loaded = nil, nil, nil, false
 }
@@ -369,7 +395,11 @@ func (p *workbench) projectScreen() {
 	if p.board && p.loaded && s.Task == nil {
 		p.boardItem = 0
 	}
+	if s.Task != nil && p.historyKey == [2]uint64{s.Task.item.ID, s.Task.item.Revision} {
+		s.TaskHistory = p.taskHistory
+	}
 	p.projection = s
+	p.refreshTaskHistory()
 }
 
 func (p *workbench) importAssignments() {
@@ -384,6 +414,9 @@ func (p *workbench) importAssignments() {
 	}
 	var missing []service.Assignment
 	for _, assignment := range p.data.assignments {
+		if work := p.data.cardSessions[assignment.Child]; work != nil && work.ProjectTask != nil && work.ProjectTask.Task != nil {
+			continue // Imported by stable work ID, including dispatches without a source discussion.
+		}
 		if assignment.Title != "" && !known[assignment.Child] {
 			missing = append(missing, assignment)
 		}

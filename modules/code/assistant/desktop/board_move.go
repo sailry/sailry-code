@@ -35,6 +35,7 @@ type boardRefocus struct {
 type boardMover struct {
 	s       screen
 	move    func(service.Item, service.Status)
+	pick    func(service.Item) // asks for an owner before an unassigned card starts
 	refocus *boardRefocus
 }
 
@@ -43,6 +44,11 @@ func (b boardMover) enabled() bool { return b.s.CanWrite && b.move != nil }
 // to moves item to status, once, and only to another stage.
 func (b boardMover) to(item service.Item, status service.Status) bool {
 	if !b.enabled() || item.Status == status || !slices.Contains(boardStages[:], status) {
+		return false
+	}
+	// Work without an owner cannot start; the card stays until one is chosen.
+	if status == service.InProgress && item.Owner == "" && b.pick != nil {
+		b.pick(item)
 		return false
 	}
 	b.move(item, status)

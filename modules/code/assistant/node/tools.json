@@ -3,14 +3,21 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. If the user selects a team or a role, pass its exact ID and revision. To start an existing Bot-created todo, reuse its stable task ID; never invent or replace an ID to retry. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {"label": "Dispatch project task"}
     },
     {
+      "name": "create_project_todo",
+      "operation": "project_tasks.create_todo",
+      "description": "Request confirmation to add a todo without starting work. Call when the user explicitly asks to record a task for later. Give a self-contained brief. Supply the exact project ID only if the user chose a project; otherwise omit project and worktree to keep it unassigned. Include the requested team or role with its exact ID and revision if known. This does not create a work conversation, submit a model turn, or dispatch the work.",
+      "initial": true,
+      "display": {"label": "Add project todo"}
+    },
+    {
       "name": "list_project_tasks",
       "operation": "project_tasks.read",
-      "description": "Read progress of independent project tasks dispatched by this exact Bot conversation. Call with no arguments to list tasks; continue with the returned next_before as before if needed. To read the latest public reply for one task, pass its session from the list. Use this for progress questions; it never dispatches, resumes, or modifies work. Project mentions, ordinary conversations, and subagents are not dispatched tasks.",
+      "description": "Read work from this exact Bot conversation. Pass task to read a stable task ID, or work=true to list all stable tasks including unstarted todos. With no arguments, list execution receipts, including older tasks; pass session to read one execution's public reply. Use next_before as before to continue the same list. Work state is authoritative; an ordinary final reply is not a delivery. This never dispatches, resumes, or modifies work.",
       "initial": true,
       "display": {"label": "List project tasks"}
     }
