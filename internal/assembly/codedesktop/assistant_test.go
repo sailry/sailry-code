@@ -179,7 +179,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Click(move("Done", workitems.Done))
 	awaitAssistantTask(w, item, assistantSession, firstMessage)
 	awaitAssistantDraft(w, legacyDraft, true)
-	closeAssistantTaskConversation(w, item)
+	backToAssistantTaskDetails(w, item)
 	dismissAssistantTask(w, item)
 	assertHistorySize(2, 1)
 	w.Click(button(assistantGroupChatName, true))
@@ -188,6 +188,8 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Click(awaitAssistantRecipientButton(w, assistantItemNumber(item)))
 	openAssistantTaskConversation(w, item)
 	awaitAssistantTask(w, item, assistantSession, firstMessage)
+	awaitAssistantDraft(w, legacyDraft, true)
+	backToAssistantTaskDetails(w, item)
 	dismissAssistantTask(w, item)
 	awaitAssistantBoardOnly(w)
 	w.Click(button(assistantGroupChatName, true))
@@ -687,10 +689,10 @@ func awaitAssistantActivityClosed(w *support.Window, anchor ui.Rect) {
 	})
 }
 
-func awaitAssistantDraft(w *support.Window, text string, modal bool) {
+func awaitAssistantDraft(w *support.Window, text string, taskConversation bool) {
 	w.T.Helper()
-	if modal {
-		awaitAssistantDraftIn(w, text, assistantTaskModal)
+	if taskConversation {
+		awaitAssistantDraftIn(w, text, assistantTaskConversationPane)
 		return
 	}
 	awaitAssistantDraftIn(w, text, func(w *support.Window) ui.Rect {
@@ -867,13 +869,18 @@ func dismissAssistantTask(w *support.Window, item workitems.Item) {
 	})
 }
 
+func assistantTaskDetailsPane(w *support.Window) ui.Rect {
+	body, _ := assistantColumnControl(w, assistantTaskModal(w), ui.RoleScroll, assistantTaskLabel("details"))
+	return body.Bounds
+}
+
 func awaitAssistantTaskDetails(w *support.Window, item workitems.Item) {
 	w.T.Helper()
-	w.Await(fmt.Sprintf("%s did not open task details without a conversation", assistantItemNumber(item)), func() bool {
+	w.Await(fmt.Sprintf("%s did not show the task details in place of a conversation", assistantItemNumber(item)), func() bool {
 		dialog, shown := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, assistantItemNumber(item)+" "+item.Title)
-		pane := dialog.Bounds
-		return w.App.Page == assistant.PageID && shown && assistantColumnText(w, pane, item.Title) &&
-			!assistantShowsConversation(w, pane) && !assistantColumnText(w, pane, assistantTaskLabel("none"))
+		_, back := assistantColumnControl(w, dialog.Bounds, ui.RoleButton, assistantTaskLabel("back"))
+		return w.App.Page == assistant.PageID && shown && !back && assistantColumnText(w, assistantTaskDetailsPane(w), item.Title) &&
+			!assistantShowsConversation(w, dialog.Bounds) && !assistantColumnText(w, dialog.Bounds, assistantTaskLabel("none"))
 	})
 }
 
@@ -901,42 +908,43 @@ func awaitAssistantDetailsButton(w *support.Window, label string) ui.AccessInfo 
 	}, ui.RoleButton, label)
 }
 
+func assistantTaskConversationChoices(w *support.Window) ui.Rect {
+	section, _ := assistantColumnControl(w, assistantTaskModal(w), ui.RoleGroup, assistantTaskLabel("conversations"))
+	return section.Bounds
+}
+
+func awaitAssistantTaskConversationChoice(w *support.Window, label string, expanded bool) ui.AccessInfo {
+	w.T.Helper()
+	button := awaitAssistantTaskControl(w, func() ui.Rect { return assistantTaskConversationChoices(w) }, ui.RoleButton, label)
+	if button.Expanded != expanded {
+		w.T.Fatalf("task conversation %q expanded = %t; want %t", label, button.Expanded, expanded)
+	}
+	return button
+}
+
 func openAssistantTaskConversation(w *support.Window, item workitems.Item) {
 	w.T.Helper()
 	awaitAssistantTaskDetails(w, item)
-	toggle := awaitAssistantDetailsButton(w, assistantTaskSessionAction(item))
-	if toggle.Expanded {
-		w.T.Fatalf("task conversation for %s was already expanded", assistantItemNumber(item))
-	}
-	w.Click(toggle)
+	w.Click(awaitAssistantTaskConversationChoice(w, assistantTaskSessionAction(item), false))
 }
 
-// The pane has both an open action in each fact row and a tab with the same
-// name. The tabs share the dedicated conversation bar with Fold.
-func assistantTaskConversationTabs(w *support.Window) ui.Rect {
-	details := assistantTaskModal(w)
-	fold, ok := assistantColumnControl(w, details, ui.RoleButton, assistantTaskLabel("fold"))
-	if !ok {
+// In a wide dialog the conversation replaces the left column, not the
+// properties sidebar. On a narrow sheet it takes the entire dialog.
+func assistantTaskConversationPane(w *support.Window) ui.Rect {
+	pane := assistantTaskModal(w)
+	if choices := assistantTaskConversationChoices(w); choices.W > 0 {
+		pane.W = choices.X - pane.X
+	}
+	if _, back := assistantColumnControl(w, pane, ui.RoleButton, assistantTaskLabel("back")); !back {
 		return ui.Rect{}
 	}
-	return ui.Rect{X: details.X, Y: fold.Bounds.Y, W: details.W, H: fold.Bounds.H}
+	return pane
 }
 
-func closeAssistantTaskConversation(w *support.Window, item workitems.Item) {
+func backToAssistantTaskDetails(w *support.Window, item workitems.Item) {
 	w.T.Helper()
-	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("fold")))
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantTaskConversationPane(w) }, ui.RoleButton, assistantTaskLabel("back")))
 	awaitAssistantTaskDetails(w, item)
-	w.Await("folding did not collapse the task's conversation controls", func() bool {
-		details := assistantTaskModal(w)
-		for _, entry := range w.Tester.AccessAll() {
-			if entry.Role == ui.RoleButton && inAssistantColumn(details, entry.Bounds) &&
-				(entry.Name == assistantTaskLabel("fold") || entry.Expanded &&
-					(entry.Name == assistantTaskSessionAction(item) || entry.Name == assistantTaskSourceAction)) {
-				return false
-			}
-		}
-		return true
-	})
 }
 
 func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.SessionID, messages ...string) {
@@ -946,25 +954,40 @@ func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.
 
 func awaitAssistantTaskTranscript(w *support.Window, item workitems.Item, target protocol.SessionID, label string, messages ...string) {
 	w.T.Helper()
-	w.Await(fmt.Sprintf("%s did not open %s (%s) alongside the board", assistantItemNumber(item), label, target), func() bool {
-		details := assistantTaskModal(w)
+	w.Await(fmt.Sprintf("%s did not replace task details with %s (%s)", assistantItemNumber(item), label, target), func() bool {
+		dialog, open := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, assistantItemNumber(item)+" "+item.Title)
+		pane := assistantTaskConversationPane(w)
 		_, observed := w.Controller.Conversation(target)
-		if !observed || details.W == 0 || w.App.Page != assistant.PageID {
+		_, brief := assistantColumnControl(w, dialog.Bounds, ui.RoleGroup, assistantTaskLabel("description"))
+		if !open || !observed || pane.W == 0 || w.App.Page != assistant.PageID || assistantTaskDetailsPane(w).W != 0 || brief {
 			return false
 		}
-		if assistantTaskConversationTabs(w).W == 0 {
-			return false
+		if choices := assistantTaskConversationChoices(w); choices.W > 0 {
+			row, shown := assistantColumnControl(w, choices, ui.RoleButton, label)
+			if !shown || !row.Expanded {
+				return false
+			}
 		}
-		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")
-		if len(messages) == 0 {
-			// The pinned native view shows a composer and an empty-state notice
-			// instead of a transcript log until the first turn exists.
-			field, composing := assistantComposer(w, details)
-			return !mounted && composing && !field.Disabled && !field.ReadOnly && assistantColumnText(w, details, support.Label("chat_sidebar_empty"))
+		var transcript ui.AccessInfo
+		var mounted bool
+		if label == assistantTaskSourceAction {
+			transcript, mounted = assistantReadOnlyTranscript(w, dialog.Bounds)
+			if !assistantColumnText(w, pane, assistantTaskLabel("source_read_only")) {
+				return false
+			}
+		} else {
+			transcript, mounted = assistantColumnControl(w, pane, ui.RoleLog, "")
+			field, composing := assistantComposer(w, pane)
+			if !composing || field.ReadOnly {
+				return false
+			}
+			if len(messages) == 0 {
+				// Until the first turn, the native view shows a composer and an
+				// empty-state notice instead of a transcript log.
+				return !mounted && !field.Disabled && assistantColumnText(w, pane, support.Label("chat_sidebar_empty"))
+			}
 		}
-		// A delegated conversation intentionally has no composer, and a board
-		// preview is not a transcript log.
-		if !mounted {
+		if !mounted || !inAssistantColumn(pane, transcript.Bounds) {
 			return false
 		}
 		for _, message := range messages {
@@ -1205,15 +1228,14 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	w.Tester.SetSize(1000, support.Height)
 	openAssistantTaskConversation(w, beacon)
 	awaitAssistantTask(w, beacon, beacon.Session)
-	details := assistantTaskModal(w)
-	taskField, ok := assistantComposer(w, details)
+	taskField, ok := assistantComposer(w, assistantTaskConversationPane(w))
 	if !ok {
 		t.Fatal("the linked Beacon conversation has no composer in details")
 	}
 	w.Click(taskField)
 	w.Tester.Type(beaconMessage)
 	w.Await("the Beacon task composer did not offer send", func() bool {
-		entry, ok := assistantColumnControl(w, assistantTaskModal(w), ui.RoleButton, support.Label("send"))
+		entry, ok := assistantColumnControl(w, assistantTaskConversationPane(w), ui.RoleButton, support.Label("send"))
 		taskField = entry
 		return ok && !entry.Disabled
 	})
@@ -1228,12 +1250,11 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	})
 	awaitAssistantTask(w, beacon, beacon.Session, beaconMessage)
 	const beaconDraft = "Keep the Beacon task draft."
-	details = assistantTaskModal(w)
-	taskField, _ = assistantComposer(w, details)
+	taskField, _ = assistantComposer(w, assistantTaskConversationPane(w))
 	w.Click(taskField)
 	w.Tester.Type(beaconDraft)
 	awaitAssistantDraft(w, beaconDraft, true)
-	closeAssistantTaskConversation(w, beacon)
+	backToAssistantTaskDetails(w, beacon)
 	dismissAssistantTask(w, beacon)
 	awaitBoard(second.Name, false, true, false)
 
@@ -1296,6 +1317,7 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	openAssistantTaskConversation(w, beacon)
 	awaitAssistantTask(w, beacon, beacon.Session, beaconMessage)
 	awaitAssistantDraft(w, beaconDraft, true)
+	backToAssistantTaskDetails(w, beacon)
 	dismissAssistantTask(w, beacon)
 	awaitAssistantBoardOnly(w)
 	awaitBoard("All projects", true, true, true)

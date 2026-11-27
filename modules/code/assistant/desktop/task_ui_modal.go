@@ -15,9 +15,11 @@ import (
 // renderTaskModal shows the open task over the board: the task, its
 // situation, brief and history on the wide left, its properties, people and
 // conversations on a muted right column, stacked into one column in a narrow
-// window. The execution or the source discussion opens in the left column,
-// one at a time, through the shared conversation component; only the
-// execution keeps its composer.
+// window. The execution or the source discussion takes the whole left column,
+// one at a time, through the shared conversation component, under a head
+// whose Back brings the details again; only the execution keeps its
+// composer. The side column stays and switches between them. A narrow
+// window gives the open conversation the whole sheet.
 //
 // The modal is Kit's edge-to-edge Dialog: its frost, backdrop, dialog role,
 // close button, Escape and backdrop dismissal. The content sizes the panel
@@ -35,7 +37,7 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 	// A conversation that stopped being available closes; its mount is
 	// released with its element and its session keeps running.
 	if d.view == taskViewExecution && !links.execution || d.view == taskViewSource && !links.source {
-		d.view = taskViewNone
+		d.closeView()
 	}
 	pane := paneState{connected: p.data.connected, links: links}
 	if task.facts.CanStop {
@@ -80,9 +82,11 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 				})
 			})
 		}
-		talk := func() {
-			renderTaskConversationBar(c, d, task, links, inset)
-			ui.Column(c.Key("conversation")).FillWidth().Grow(3).Basis(0).MinHeight(0).Children(func() {
+		// The open conversation in the details' place: its head, then the
+		// native conversation in all the space below.
+		talk := func(right float32) {
+			renderTaskConversationHead(c, d, task, inset, right)
+			ui.Column(c.Key("conversation")).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
 				if d.view == taskViewSource {
 					p.renderTaskSource(c, task)
 				} else {
@@ -114,13 +118,8 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 		frame.Children(func() {
 			if narrow {
 				if conversation {
-					// A narrow window gives the open conversation the
-					// whole sheet; folding it brings the details back. The
-					// task's place stays above it, clear of the close button.
-					ui.Row(c.Key("where-line")).FillWidth().Shrink(0).Padding(inset, clearance, 0, inset).Children(func() {
-						renderTaskWhere(c, s, task.item)
-					})
-					talk()
+					// The head keeps clear of the close button.
+					talk(clearance)
 					return
 				}
 				first = ui.Scroll(c.Key("scroll")).Focusable().Label(i18n.T(c, "assistant_task_details")).FillWidth().Grow(1).
@@ -134,25 +133,24 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 			// The row is as tall as its taller column; both stretch to it.
 			ui.Row(c.Key("split")).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 				ui.Column(c.Key("main")).Grow(1).Shrink(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+					if conversation {
+						talk(inset)
+						return
+					}
 					first = ui.Scroll(c.Key("info")).Focusable().Label(i18n.T(c, "assistant_task_details")).FillWidth().
 						Grow(1).MinHeight(0)
-					if conversation {
-						// The details stay readable above an open conversation.
-						first.Grow(2).Basis(0).MinHeight(t.Space(24))
-					}
 					info(first)
-					if conversation {
-						talk()
-					}
 				})
 				side(ui.Scroll(c.Key("side")).Focusable().Width(t.Space(75)).Shrink(0).MinHeight(0).
 					BorderColor(pal.Border).BorderWidth(0, 0, 0, 1))
 			})
 		})
 		// The first frame puts the focus on the reply when the task waits for
-		// one (renderTaskStage), and on the details otherwise.
-		if !d.focused && first != (ui.Element{}) {
-			d.focused = true
+		// one (renderTaskStage), and on the details otherwise. Back returns it
+		// to the control that opened the conversation, or to the details when
+		// that control is gone or the conversation came open with the modal.
+		if first != (ui.Element{}) && (!d.focused || d.backFocus) {
+			d.focused, d.backFocus, d.back = true, false, ""
 			first.Focus()
 		}
 	}, kit.DialogOptions{Bleed: true})
@@ -163,7 +161,7 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 		// Drafts stay for a reopen; the conversation folds and the first
 		// focus is placed again.
 		state.refocus = task.item.ID
-		d.focused, d.view = false, taskViewNone
+		d.focused, d.view, d.back, d.backFocus = false, taskViewNone, "", false
 		p.closeItem()
 	}
 	if d.stopAsk {
@@ -368,10 +366,11 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 	}
 	group("conversations", i18n.T(c, "assistant_task_conversations"), func() {
 		// One button per conversation, the whole row: its name over what it
-		// is. It opens the conversation in the left column and folds it
-		// again. The accessible name is the conversation's kind, the
-		// description and tooltip its full name. Kit's ghost states color
-		// hover and the open row without changing type or size.
+		// is. It opens the conversation in the left column in the details'
+		// place, switches to it from the other, and brings the details back
+		// when it is the open one. The accessible name is the conversation's
+		// kind, the description and tooltip its full name. Kit's ghost
+		// states color hover and the open row without changing type or size.
 		row := func(key, label, name, kind string, run bool, view taskView) {
 			if name == "" {
 				name = label
@@ -393,22 +392,25 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 			})
 			b.OnClick(func() {
 				if d.view == view {
-					d.view = taskViewNone
+					d.closeView()
 				} else {
-					d.view = view
+					d.openView(view, key)
 				}
 			})
+			if d.takeBackFocus(key) {
+				b.Focus()
+			}
 			kit.Tooltip(c, b, name)
 		}
 		kind := func(label, mode string) string { return label + " · " + i18n.T(c, mode) }
 		if links.source {
 			label := i18n.T(c, "assistant_task_source")
-			row("source", label, facts.SourceName, kind(label, "assistant_task_source_read_only"), false, taskViewSource)
+			row(taskTriggerSource, label, facts.SourceName, kind(label, "assistant_task_source_read_only"), false, taskViewSource)
 		}
 		switch {
 		case links.execution && taskHasExecution(item):
 			label := i18n.T(c, "assistant_task_execution")
-			row("execution", label, facts.ExecutionName, kind(label, "assistant_task_replyable"), true, taskViewExecution)
+			row(taskTriggerExecution, label, facts.ExecutionName, kind(label, "assistant_task_replyable"), true, taskViewExecution)
 		case links.execution:
 			// A legacy card's discussion is linked, not an independent
 			// execution, and its source row is suppressed by taskLinksOf.
@@ -417,7 +419,7 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 				name = facts.SourceName
 			}
 			label := i18n.T(c, "assistant_task_linked")
-			row("linked", label, name, kind(label, "assistant_task_replyable"), false, taskViewExecution)
+			row(taskTriggerLinked, label, name, kind(label, "assistant_task_replyable"), false, taskViewExecution)
 		case recorded:
 			// A recorded conversation this window cannot open now.
 			taskFact(c, "unavailable", i18n.T(c, "assistant_task_conversation"), func() {

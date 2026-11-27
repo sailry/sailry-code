@@ -157,8 +157,35 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	if _, duplicate := assistantColumnControl(w, assistantHeader(w), ui.RoleButton, newTask); duplicate {
 		t.Fatal("New task is duplicated in the window header")
 	}
+	create := func() ui.Rect {
+		dialog, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, newTask)
+		return dialog.Bounds
+	}
 	w.Click(newButton)
-	create := assistantTaskBoardPanel(w, newTask)
+	fillAssistantTaskField(w, create, assistantTaskLabel("title"), "Discard this task")
+	fillAssistantTaskField(w, create, assistantTaskLabel("description"), "This draft must not be saved.")
+	chooseAssistantTaskFormOption(w, create, "Project", other.Name)
+	clickAssistantTaskFormButton(w, create, assistantTaskCatalog.In("en", "assistant_group_cancel"))
+	w.Await("Cancel did not close New task and return to the board", func() bool {
+		main, _ := assistantColumns(w)
+		return create().W == 0 && assistantTaskModal(w).W == 0 && assistantBoardVisible(w, main)
+	})
+	if items, err := store.List(); err != nil || !slices.Equal(items, before) {
+		t.Fatalf("cancelling New task changed the saved tasks: %+v (%v)", items, err)
+	}
+	assertNoExecution()
+
+	w.Click(awaitAssistantButton(w, newTask, true))
+	for _, key := range []string{"title", "description", "acceptance"} {
+		label := assistantTaskLabel(key)
+		if field := awaitAssistantTaskControl(w, create, ui.RoleTextField, label); field.Value != "" {
+			t.Fatalf("reopening New task retained the cancelled %s: %q", label, field.Value)
+		}
+	}
+	picker := awaitAssistantTaskControl(w, create, ui.RoleMenuButton, "Project")
+	if picker.Value != "No project" && !assistantColumnText(w, picker.Bounds, "No project") {
+		t.Fatal("reopening New task retained the cancelled project")
+	}
 	fillAssistantTaskField(w, create, assistantTaskLabel("title"), title)
 	fillAssistantTaskField(w, create, assistantTaskLabel("description"), description)
 	fillAssistantTaskField(w, create, assistantTaskLabel("acceptance"), acceptance)
@@ -206,6 +233,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		ID: uint64(len(before)) + 1, Revision: 1, Node: w.Owner.ID(), Project: project.ID, Status: workitems.Todo,
 		Title: title, Description: description, AcceptanceCriteria: acceptance,
 	})
+	w.Await("Create did not close the New task dialog", func() bool { return create().W == 0 })
 	awaitAssistantUnlinkedTaskDetails(w, item)
 	awaitAssistantDetailsButton(w, assistantTaskLabel("edit"))
 	w.Await("task details did not show the entered description and acceptance criteria", func() bool {

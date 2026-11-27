@@ -16,7 +16,8 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// taskView is the conversation open below the task's details.
+// taskView is the conversation that takes the task modal's left column in
+// place of the details.
 type taskView uint8
 
 const (
@@ -49,8 +50,14 @@ type taskDetailUI struct {
 	problem       string
 	busy          bool
 	attempt       int
-	view          taskView // the conversation open below the details
+	view          taskView // the conversation open in place of the details
 	history       bool     // every history record is shown
+	// back is the control that opened view, one of the taskTrigger keys, or
+	// empty when it was opened from outside the modal. backFocus asks that
+	// control, or the details when it is gone, for the focus once Back
+	// brought the details again.
+	back      string
+	backFocus bool
 	// focused is set once the modal placed the first focus for this task.
 	focused bool
 	// editFocus moves the focus on the next frame: to the title field when
@@ -110,6 +117,55 @@ func (d *taskDetailUI) run(c *ui.Context, state *taskBoardUI, success string, ca
 			ok()
 		}
 	})
+}
+
+// The controls that open a conversation in the left column, by element key.
+const (
+	taskTriggerReply     = "reply"
+	taskTriggerSource    = "source"
+	taskTriggerExecution = "execution"
+	taskTriggerLinked    = "linked"
+)
+
+// openView opens a conversation in the left column from the control from.
+func (d *taskDetailUI) openView(view taskView, from string) {
+	d.view, d.back, d.backFocus = view, from, false
+}
+
+// closeView brings the details back and returns the focus to the control
+// that opened the conversation.
+func (d *taskDetailUI) closeView() {
+	if d.view == taskViewNone {
+		return
+	}
+	d.view, d.backFocus = taskViewNone, true
+}
+
+// takeBackFocus reports whether the control key gets the focus back now.
+func (d *taskDetailUI) takeBackFocus(key string) bool {
+	if !d.backFocus || d.view != taskViewNone || d.back != key {
+		return false
+	}
+	d.backFocus, d.back = false, ""
+	return true
+}
+
+// taskConversationName is the open conversation's own title, as the side
+// column's buttons name it; label stands in for an untitled one. A legacy
+// card's linked execution is its source discussion.
+func taskConversationName(task boardTask, view taskView, label string) string {
+	facts := task.facts
+	name := facts.ExecutionName
+	switch {
+	case view == taskViewSource:
+		name = facts.SourceName
+	case !taskHasExecution(task.item) && task.session == facts.SourceSession:
+		name = facts.SourceName
+	}
+	if name == "" {
+		return label
+	}
+	return name
 }
 
 // taskLinks are the task's conversations that can be opened here.
@@ -482,9 +538,9 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			if reply {
 				// kit.Primary is only the button's look and name; PrimaryBusy
 				// draws its label.
-				b := kit.PrimaryBusy(c.Key("reply"), taskReplyLabel(c, task, s), false, false).Shrink(0).
-					OnClick(func() { d.view = taskViewExecution })
-				if !d.focused {
+				b := kit.PrimaryBusy(c.Key(taskTriggerReply), taskReplyLabel(c, task, s), false, false).Shrink(0).
+					OnClick(func() { d.openView(taskViewExecution, taskTriggerReply) })
+				if d.takeBackFocus(taskTriggerReply) || !d.focused {
 					d.focused = true
 					b.Focus()
 				}
@@ -537,11 +593,36 @@ func taskNote(c *ui.Context, key, label, text string) {
 	})
 }
 
-// taskInsetForm is a form's paper inside the tinted situation card.
+// taskInsetForm is an open form of the situation card: a group under a rule,
+// on the card's own tint. A paper of its own inside the card stacked a
+// second frame around controls that already draw theirs.
 func taskInsetForm(c *ui.Context, key, label string) ui.Element {
 	p, m := theme.Of(c), metricsOf(c)
-	return ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.item).Padding(m.cardInset).
-		Radius(p.Radius).Background(cardFill(p)).Border(1, p.Border)
+	return ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.item).Padding(m.item, 0, 0, 0).
+		BorderColor(p.Separator()).BorderWidth(1, 0, 0, 0)
+}
+
+// taskFormNote is a form's one line of guidance beside its action: muted
+// for what the action will do, warning-toned and announced for what keeps
+// it from running. Its status dot is the boundary notice's; the SDK's icon
+// set has no info or warning glyph.
+func taskFormNote(c *ui.Context, text string, blocking bool) {
+	p, m := theme.Of(c), metricsOf(c)
+	ink := p.MutedForeground
+	if blocking {
+		ink = p.Warning
+	}
+	row := ui.Row(c.Key("note")).Grow(1).Shrink(1).Basis(0).MinWidth(c.Theme().Space(40)).Gap(m.item).AlignItems(ui.Center)
+	if blocking {
+		row.Role(ui.RoleAlert).Label(text)
+	}
+	row.Children(func() {
+		ui.Box(c.Key("dot")).Size(m.dot*0.75, m.dot*0.75).Radius(m.dot).Background(ink).Shrink(0)
+		line := ui.Text(c.Key("text"), text).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
+		if blocking {
+			line.TextColor(p.Foreground)
+		}
+	})
 }
 
 // renderTaskStop asks for confirmation before stopping the execution turn;
@@ -597,13 +678,17 @@ func openTaskConversation(c *ui.Context, item service.Item, open func(service.It
 	}
 	d := &taskUIOf(c).detail
 	d.bind(item)
-	d.view = taskViewExecution
+	d.openView(taskViewExecution, "")
 	open(item)
 }
 
 // renderTaskStart is the one confirmation of a start: the chosen owner and
 // project stay visible beside the action that dispatches or claims it. A
-// complete destination reads as one line; its choices open on Change.
+// complete destination reads as one line; its choices open on Change, and
+// Cancel or Escape folds them back to the task's own destination. An
+// incomplete one shows its choices on the situation card itself, owner then
+// project, with one line saying what Start will do or what it still needs.
+// The project is never chosen for the person.
 func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	d := &state.detail
@@ -611,6 +696,15 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 	// A team or role runs in a project; without one nothing can be dispatched.
 	noProject := taskAgentOwner(d.start.Owner) && d.start.Project == ""
 	blocked := locked || d.start.Owner == "" || noProject
+	// Change can fold back only to a destination that is itself complete.
+	base := d.startBase
+	revert := d.startChange && base.Owner != "" && !(taskAgentOwner(base.Owner) && base.Project == "")
+	fold := func() {
+		if revert && !d.busy {
+			d.seedStart(item)
+			d.startChange = false
+		}
+	}
 	start := func() {
 		if blocked {
 			return
@@ -624,16 +718,20 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 		if !d.startChange && d.start.Owner != "" && !noProject {
 			ui.Row(c.Key("summary")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c.Key("target"), i18n.T(c, "assistant_task_start_summary", "owner", taskOwnerName(c, s, d.start.Owner),
-					"project", taskProjectLabel(c, s, d.start.Project))).FontSize(m.caption).TextColor(p.MutedForeground).Grow(1).Shrink(1).MinWidth(0)
+					"project", taskProjectLabel(c, s, d.start.Project))).FontSize(m.title).TextColor(p.Foreground).Grow(1).Shrink(1).
+					MinWidth(c.Theme().Space(30))
 				kit.Secondary(c.Key("change"), i18n.T(c, "assistant_task_start_change")).Disabled(locked).Shrink(0).
 					OnClick(func() { d.startChange = true })
 				kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, d.start.Owner), blocked, d.busy).Shrink(0).OnClick(start)
 			})
 			return
 		}
-		ui.Column(c.Key("form")).FillWidth().Gap(m.item).Padding(m.cardInset).Radius(p.Radius).Background(cardFill(p)).
-			Border(1, p.Border).Children(func() {
-			ui.Row(c.Key("choices")).FillWidth().Wrap().Gap(m.item).Children(func() {
+		form := ui.Column(c.Key("form")).FillWidth().Gap(m.inset)
+		if revert {
+			form.OnShortcut(0, ui.KeyEscape, fold)
+		}
+		form.Children(func() {
+			ui.Row(c.Key("choices")).FillWidth().Wrap().Gap(m.inset).Children(func() {
 				taskField(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
 					kit.SelectField(c.Key("select"), "assistant-task-start-owner", &d.start.Owner, kit.SelectProps{
 						Label: i18n.T(c, "assistant_task_owner"), Placeholder: i18n.T(c, "assistant_task_owner_choose"),
@@ -646,19 +744,27 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 					})
 				})
 			})
-			hint, ink := i18n.T(c, "assistant_task_start_hint"), p.MutedForeground
+			var hint string
+			blocking := false
 			switch {
+			case d.start.Owner == "":
+				hint = i18n.T(c, "assistant_task_start_needs_owner")
 			case noProject:
-				hint, ink = i18n.T(c, "assistant_task_start_needs_project"), p.Foreground
+				hint, blocking = i18n.T(c, "assistant_task_start_needs_project"), true
 			case d.start.Owner == taskOwnerHuman:
 				hint = i18n.T(c, "assistant_task_claim_hint")
+			default:
+				hint = i18n.T(c, "assistant_task_start_hint", "owner", taskOwnerName(c, s, d.start.Owner),
+					"project", taskProjectLabel(c, s, d.start.Project))
 			}
 			ui.Row(c.Key("footer")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
-				note := ui.Text(c.Key("hint"), hint).FontSize(m.caption).TextColor(ink).Grow(1).Shrink(1).MinWidth(0)
-				if noProject {
-					note.Role(ui.RoleAlert).Label(hint)
-				}
-				kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, d.start.Owner), blocked, d.busy).Shrink(0).OnClick(start)
+				taskFormNote(c, hint, blocking)
+				ui.Row(c.Key("actions")).Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+					if revert {
+						kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(fold)
+					}
+					kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, d.start.Owner), blocked, d.busy).Shrink(0).OnClick(start)
+				})
 			})
 		})
 	})
@@ -707,16 +813,19 @@ func renderTaskDeliver(c *ui.Context, state *taskBoardUI, item service.Item, s s
 		d.run(c, state, i18n.T(c, "assistant_task_delivered"), func(done func(error)) { a.DeliverTask(item, summary, done) },
 			func() { d.summary, d.deliver = "", false })
 	}
-	form := taskInsetForm(c, "deliver", i18n.T(c, "assistant_task_delivery"))
-	form.OnShortcut(0, ui.KeyEscape, cancel)
+	label := i18n.T(c, "assistant_task_delivery")
+	form := taskInsetForm(c, "deliver", label)
+	form.OnShortcut(0, ui.KeyEscape, cancel).OnShortcut(ui.Cmd, ui.KeyEnter, submit)
 	form.Children(func() {
-		taskTextArea(c, "summary", &d.summary, i18n.T(c, "assistant_task_delivery"), i18n.T(c, "assistant_task_summary_placeholder"), d.busy)
-		if d.problem != "" {
-			taskMessage(c, "problem", i18n.T(c, d.problem))
-		}
-		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
-			kit.PrimaryBusy(c.Key("submit"), i18n.T(c, "assistant_task_deliver"), locked, d.busy).OnClick(submit)
+		taskStackField(c, "summary", label, func() {
+			taskTextArea(c, "input", &d.summary, label, i18n.T(c, "assistant_task_summary_placeholder"), d.busy)
+			if d.problem != "" {
+				taskMessage(c, "problem", i18n.T(c, d.problem))
+			}
+		})
+		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).AlignItems(ui.Center).Wrap().Children(func() {
+			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(cancel)
+			kit.PrimaryBusy(c.Key("submit"), i18n.T(c, "assistant_task_deliver"), locked, d.busy).Shrink(0).OnClick(submit)
 		})
 	})
 }
@@ -763,15 +872,18 @@ func renderTaskReturn(c *ui.Context, state *taskBoardUI, item service.Item, s sc
 		}
 	}
 	form := taskInsetForm(c, "return", i18n.T(c, "assistant_task_return"))
-	form.OnShortcut(0, ui.KeyEscape, cancel)
+	form.OnShortcut(0, ui.KeyEscape, cancel).OnShortcut(ui.Cmd, ui.KeyEnter, send)
 	form.Children(func() {
-		taskTextArea(c, "note", &d.note, i18n.T(c, "assistant_task_review_note"), i18n.T(c, "assistant_task_note_placeholder"), d.busy)
-		if d.problem != "" {
-			taskMessage(c, "problem", i18n.T(c, d.problem))
-		}
-		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
-			kit.PrimaryBusy(c.Key("send"), i18n.T(c, "assistant_task_return_send"), locked, d.busy).OnClick(send)
+		label := i18n.T(c, "assistant_task_review_note")
+		taskStackField(c, "note", label, func() {
+			taskTextArea(c, "input", &d.note, label, i18n.T(c, "assistant_task_note_placeholder"), d.busy)
+			if d.problem != "" {
+				taskMessage(c, "problem", i18n.T(c, d.problem))
+			}
+		})
+		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).AlignItems(ui.Center).Wrap().Children(func() {
+			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(cancel)
+			kit.PrimaryBusy(c.Key("send"), i18n.T(c, "assistant_task_return_send"), locked, d.busy).Shrink(0).OnClick(send)
 		})
 	})
 }
@@ -901,46 +1013,40 @@ func taskRecordTitle(c *ui.Context, r service.TaskRecord, s screen) string {
 	return i18n.T(c, "assistant_task_record_updated")
 }
 
-// renderTaskConversationBar heads an open conversation: it switches between
-// the execution and the source when both exist, and folds the conversation.
-// Switching or folding unmounts the previous conversation's element, which
-// releases its mount; the session keeps running and keeps its draft. inset
-// lines it up with the details above it.
-func renderTaskConversationBar(c *ui.Context, d *taskDetailUI, task boardTask, links taskLinks, inset float32) {
+// taskArrowLeftIcon is Back in an open conversation's head; the SDK's icon
+// set exports no arrow. It is the shell's arrow-left artwork.
+var taskArrowLeftIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`))
+
+// renderTaskConversationHead heads the conversation open in the left column:
+// Back to the details, then the conversation's own title, and for the source
+// discussion that it is read only. The side column switches between the
+// conversations; leaving one unmounts its element, which releases its mount
+// while the session keeps running and keeps its draft. top and right keep the
+// line level with the side column's first heading, or clear of the close
+// button when the conversation has the whole sheet; the Back icon's own
+// m.item inset lines its glyph up with the details' text.
+func renderTaskConversationHead(c *ui.Context, d *taskDetailUI, task boardTask, inset, right float32) {
 	p, m := theme.Of(c), metricsOf(c)
-	execution := i18n.T(c, "assistant_task_execution")
-	if !taskHasExecution(task.item) {
-		execution = i18n.T(c, "assistant_task_linked")
+	label := i18n.T(c, "assistant_task_execution")
+	switch {
+	case d.view == taskViewSource:
+		label = i18n.T(c, "assistant_task_source")
+	case !taskHasExecution(task.item):
+		label = i18n.T(c, "assistant_task_linked")
 	}
-	source := i18n.T(c, "assistant_task_source")
-	bar := ui.Row(c.Key("conversation-bar")).FillWidth().Shrink(0).MinHeight(m.control).Padding(m.tight, inset).Gap(m.tight).
-		AlignItems(ui.Center).BorderColor(p.Separator()).BorderWidth(1, 0, 0, 0)
-	bar.OnShortcut(0, ui.KeyEscape, func() { d.view = taskViewNone })
-	bar.Children(func() {
-		tab := func(key string, view taskView, label string) {
-			b := kit.Ghost(c.Key(key), label, d.view == view).Height(m.control).PaddingX(m.item).Shrink(1).MinWidth(0)
-			b.Children(func() { ui.Text(c, label).FontSize(m.caption).SingleLine().Ellipsis("…").MinWidth(0) })
-			b.OnClick(func() { d.view = view })
-		}
-		if links.execution && links.source {
-			tab("execution", taskViewExecution, execution)
-			tab("source", taskViewSource, source)
-		} else {
-			label := execution
-			if d.view == taskViewSource {
-				label = source
-			}
-			ui.Text(c.Key("title"), label).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		}
+	name := taskConversationName(task, d.view, label)
+	head := ui.Row(c.Key("conversation-head")).FillWidth().Shrink(0).MinHeight(m.control).Padding(inset, right, m.item, inset-m.item).
+		Gap(m.tight).AlignItems(ui.Center).BorderColor(p.Separator()).BorderWidth(0, 0, 1, 0)
+	head.OnShortcut(0, ui.KeyEscape, d.closeView)
+	head.Children(func() {
+		kit.IconButton(c.Key("back"), taskArrowLeftIcon, i18n.T(c, "assistant_task_back"), m.control, false).Shrink(0).
+			OnClick(d.closeView)
+		title := ui.Text(c.Key("title"), name).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().
+			Ellipsis("…").Shrink(1).MinWidth(0)
+		kit.Tooltip(c, title, name)
 		if d.view == taskViewSource {
 			ui.Text(c.Key("read-only"), i18n.T(c, "assistant_task_source_read_only")).FontSize(m.caption).TextColor(p.MutedForeground).
-				SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				SingleLine().Shrink(0)
 		}
-		if task.item.NeedsInput != "" && d.view != taskViewExecution {
-			ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
-		}
-		ui.Box(c.Key("space")).Grow(1)
-		fold := kit.IconButton(c.Key("fold"), icons.ChevronDown, i18n.T(c, "assistant_task_fold"), m.control, false).Shrink(0)
-		fold.OnClick(func() { d.view = taskViewNone })
 	})
 }

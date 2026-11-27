@@ -63,6 +63,11 @@ func navTaskNew(c *ui.Context, s screen, a screenActions) {
 			a.ShowBoard()
 		}
 	})
+	if state.create.refocus {
+		// The New task dialog closed; the focus comes back to its opener.
+		state.create.refocus = false
+		b.Focus()
+	}
 	kit.Tooltip(c, b, i18n.T(c, "assistant_task_new_hint"))
 }
 

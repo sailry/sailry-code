@@ -253,11 +253,11 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 	}
 	w.Click(reply)
 	awaitAssistantTask(w, waiting, waiting.Assignment, title)
-	details := func() ui.Rect { return assistantTaskModal(w) }
-	w.Click(awaitAssistantTaskControl(w, details, ui.RoleTextField, support.Label("composer")))
+	conversation := func() ui.Rect { return assistantTaskConversationPane(w) }
+	w.Click(awaitAssistantTaskControl(w, conversation, ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(answer)
 	awaitAssistantDraft(w, answer, true)
-	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, support.Label("send")))
+	w.Click(awaitAssistantTaskControl(w, conversation, ui.RoleButton, support.Label("send")))
 
 	var followUp protocol.TurnID
 	w.Await("Reply did not start one follow-up on the original execution", func() bool {
@@ -275,7 +275,7 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 		return false
 	})
 	awaitAssistantTask(w, waiting, waiting.Assignment, answer)
-	closeAssistantTaskConversation(w, waiting)
+	backToAssistantTaskDetails(w, waiting)
 	dismissAssistantTask(w, waiting)
 	w.Click(awaitAssistantItemAction(w, waiting, waiting.Title, false))
 	awaitAssistantTaskDetails(w, waiting)
@@ -330,6 +330,7 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 	// executor or create a new execution.
 	editLabel := assistantTaskLabel("edit")
 	w.Click(awaitAssistantDetailsButton(w, editLabel))
+	details := func() ui.Rect { return assistantTaskModal(w) }
 	edit := func() ui.Rect {
 		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, editLabel)
 		return form.Bounds
