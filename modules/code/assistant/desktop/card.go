@@ -174,8 +174,9 @@ func cardPeople(c *ui.Context, people []recipientRow, fill ui.Color) {
 	tile := m.cardAvatar + 2*m.avatarRing
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
 		for i, person := range people[:min(len(people), maxVisible)] {
-			// A ring of the card's own fill separates the overlapping avatars.
-			avatar := ui.Box(c.Key(person.Key)).Size(tile, tile).Shrink(0).Radius(p.Radius).Background(fill).Center().Role(ui.RoleImage).Label(person.Name)
+			// A circular ring of the card's own fill separates the overlapping
+			// round avatars.
+			avatar := ui.Box(c.Key(person.Key)).Size(tile, tile).Shrink(0).Radius(tile / 2).Background(fill).Center().Role(ui.RoleImage).Label(person.Name)
 			if i > 0 {
 				avatar.Margin(0, 0, 0, -m.avatarOverlap)
 			}
