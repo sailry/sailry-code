@@ -43,8 +43,11 @@ type projectRow struct{ Key, Name string }
 
 type activityRow struct {
 	Key, Title, Detail, Kind, Source string
-	ItemID                           uint64
-	Waiting, Selected                bool
+	// Person is the team or role the conversation came from, resolved by its
+	// stable recipient key; zero when the source is not a known recipient.
+	Person            recipientRow
+	ItemID            uint64
+	Waiting, Selected bool
 }
 
 type screen struct {
@@ -327,11 +330,11 @@ func (p *workbench) projectScreen() {
 			continue
 		}
 		key := itemActivityKey(item.ID)
-		source := p.data.sourceName(item.Node, linked, p.bindings)
+		person, _ := p.data.sourceRecipient(item.Node, linked, p.bindings)
 		if r, found := p.data.recipient(item.Target); found {
-			source = r.Name
+			person = r.recipientRow
 		}
-		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: source, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
+		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: person.Name, Person: person, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
 	}
 	p.projection = s
 }

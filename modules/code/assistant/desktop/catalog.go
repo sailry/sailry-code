@@ -100,7 +100,8 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 				}
 			}
 			if out.connected {
-				out.addActivity(services.Node, *session, local.Projects, inProject(*session, conversationProject), out.sourceName(services.Node, *session, bindings))
+				person, _ := out.sourceRecipient(services.Node, *session, bindings)
+				out.addActivity(services.Node, *session, local.Projects, inProject(*session, conversationProject), person.Name, person)
 			}
 		}
 	}
@@ -119,7 +120,8 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 				source = services.NodeLabel(node.ID)
 			}
 			for _, session := range snap.Sessions {
-				out.addActivity(node.ID, session, snap.Projects, false, source)
+				// A remote Node is named by its label; it has no recipient avatar.
+				out.addActivity(node.ID, session, snap.Projects, false, source, recipientRow{})
 			}
 		}
 	}
@@ -138,7 +140,7 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 	return out
 }
 
-func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool, source string) {
+func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool, source string, person recipientRow) {
 	state := session.Activity
 	waiting := state.Waiting != nil
 	active := state.Run != nil && runningStatus(string(state.Run.Status))
@@ -160,10 +162,12 @@ func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projec
 	case state.Queued > 0 || active:
 		kind = "queued"
 	}
-	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Source: source, Kind: kind, Waiting: waiting}, node, session.ID, session.CreationOrder})
+	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Source: source, Person: person, Kind: kind, Waiting: waiting}, node, session.ID, session.CreationOrder})
 }
 
-func (c *catalog) sourceName(node protocol.NodeID, session view.Session, bindings []service.Binding) string {
+// sourceRecipient resolves the team or role a conversation belongs to by its
+// association, binding or team key.
+func (c *catalog) sourceRecipient(node protocol.NodeID, session view.Session, bindings []service.Binding) (recipientRow, bool) {
 	key := associatedRecipient(session)
 	if session.Association == nil {
 		for _, binding := range bindings {
@@ -174,14 +178,14 @@ func (c *catalog) sourceName(node protocol.NodeID, session view.Session, binding
 		}
 	}
 	if r, ok := c.recipient(key); ok {
-		return r.Name
+		return r.recipientRow, true
 	}
 	if team := session.Roles.Team; team != nil {
 		if r, ok := c.recipient("team:" + team.ID.String()); ok {
-			return r.Name
+			return r.recipientRow, true
 		}
 	}
-	return ""
+	return recipientRow{}, false
 }
 
 func runningStatus(status string) bool {
