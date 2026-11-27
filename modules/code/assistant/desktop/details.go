@@ -10,11 +10,10 @@ import (
 )
 
 // renderDetails lists conversations needing a response before conversations
-// being followed. The panel takes the board lanes' tint and each section is a
-// surface on it, so groups read as units the way the board's cards do.
+// being followed. The shell owns the panel background.
 func renderDetails(c *ui.Context, s screen, a screenActions) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Scroll(c.Key("details")).Fill().Background(p.Muted).Children(func() {
+	m := metricsOf(c)
+	ui.Scroll(c.Key("details")).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(m.inset).Gap(m.section).Children(func() {
 			if !s.ActivityOnline {
 				activityNotice(c.Key("offline"), icons.Network, i18n.T(c, "assistant_activity_offline"))
@@ -45,35 +44,21 @@ func activityNotice(c *ui.Context, icon *ui.SVG, text string) {
 }
 
 func activitySection(c *ui.Context, title, empty string, icon *ui.SVG, waiting bool, count int, s screen, a screenActions) {
-	p, m := theme.Of(c), metricsOf(c)
+	m := metricsOf(c)
 	urgent := waiting && count > 0
 	ui.Column(c).FillWidth().Gap(m.item).Children(func() {
 		sectionHeading(c.Key("head"), title, count, urgent)
 		if count == 0 {
 			if s.ActivityOnline {
-				sectionEmpty(c.Key("empty"), icon, empty)
+				activityNotice(c.Key("empty"), icon, empty)
 			}
 			return
 		}
-		// A group waiting on the user takes the warning tone on its edge only;
-		// the accent never fills the surface.
-		edge := p.Border
-		if urgent {
-			edge = p.Warning.Alpha(0.5)
-		}
-		ui.Column(c.Key("group")).FillWidth().Padding(m.tight).Radius(p.RadiusLg).Background(cardFill(p)).Border(1, edge).Children(func() {
-			first := true
-			for _, act := range s.Activities {
-				if act.Waiting != waiting {
-					continue
-				}
-				if !first {
-					ui.Box(c.Key("rule-"+act.Key)).AlignSelf(ui.Stretch).Height(1).Margin(m.hair, m.item).Background(p.Separator())
-				}
-				first = false
+		for _, act := range s.Activities {
+			if act.Waiting == waiting {
 				activityItem(c, act, s.ActivityOnline, a.OpenActivity)
 			}
-		})
+		}
 	})
 }
 
@@ -85,20 +70,10 @@ func sectionHeading(c *ui.Context, title string, count int, urgent bool) {
 			return
 		}
 		pill := ui.Text(c.Key("count"), fmt.Sprint(count)).FontSize(m.caption).FontWeight(500).SingleLine().Shrink(0).
-			Padding(0, m.tight*1.5).Radius(m.control).Background(cardFill(p)).TextColor(p.MutedForeground)
+			Padding(0, m.tight*1.5).Radius(m.control).Background(p.Muted).TextColor(p.MutedForeground)
 		if urgent {
 			pill.Background(p.Warning.Alpha(0.18)).TextColor(p.Foreground)
 		}
-	})
-}
-
-// sectionEmpty keeps an empty section's place as an outline on the tint, so it
-// stays lighter than any filled group.
-func sectionEmpty(c *ui.Context, icon *ui.SVG, text string) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c).FillWidth().Padding(m.edge, m.edge).Gap(m.item).Radius(p.RadiusLg).Border(1, p.Separator()).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icon).FontSize(m.mark).TextColor(p.Description()).Shrink(0)
-		ui.Text(c, text).FontSize(m.caption).TextColor(p.MutedForeground).Shrink(1).MinWidth(0)
 	})
 }
 
@@ -145,9 +120,16 @@ func activityItem(c *ui.Context, act activityRow, online bool, open func(string)
 		number = itemNumber(act.ItemID)
 	}
 	disabled := !online || act.Key == "" || open == nil
+	fill, edge := p.Muted, p.Border
+	if p.Dark {
+		fill, edge = p.Surface, p.Separator()
+	}
+	if act.Waiting {
+		edge = p.Warning.Alpha(0.5)
+	}
 	row := ui.ButtonBase(c.Key(act.Key)).Label(i18n.T(c, "assistant_open")).Description(act.Title).Description(status).
 		Description(act.Source).Description(act.Detail).Description(number).AccessSelected(act.Selected).Disabled(disabled).
-		FillWidth().MinWidth(0).Padding(m.item).Gap(m.item).AlignItems(ui.Start).Radius(p.Radius).FocusRingColor(p.Ring)
+		FillWidth().MinWidth(0).Padding(m.edge).Gap(m.item).AlignItems(ui.Start).Radius(p.Radius).Background(fill).Border(1, edge).FocusRingColor(p.Ring)
 	if !disabled {
 		row.Cursor(ui.CursorPointer).OnClick(func() { open(act.Key) })
 	}
