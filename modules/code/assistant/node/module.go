@@ -50,7 +50,7 @@ func (module) ToolsForTurn(_ context.Context, host native.Host, inv *native.Agen
 		if !spec.Available(inv) || (!spec.ReadOnly && inv.Turn.Config.Mode == "plan") {
 			continue
 		}
-		tool, err := host.ScopedTool(inv, native.ScopedToolConfig{Spec: spec})
+		tool, err := host.ScopedTool(inv, native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: taskBoard{}})
 		if err != nil {
 			return nil, err
 		}

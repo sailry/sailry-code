@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -258,11 +259,15 @@ func (s *Store) move(id, revision uint64, status Status, owner *string) (Item, e
 // Reassign changes the primary owner without changing workflow or execution.
 // An empty key clears the owner only outside InProgress.
 func (s *Store) Reassign(id, revision uint64, owner string) (Item, error) {
+	return s.reassign(context.Background(), id, revision, owner, nil)
+}
+
+func (s *Store) reassign(ctx context.Context, id, revision uint64, owner string, scope *projectTaskScope) (Item, error) {
 	owner, err := normalizeOwner(owner)
 	if err != nil {
 		return Item{}, err
 	}
-	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+	return s.updateScoped(ctx, id, revision, scope, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if err := checkWorkOwner(*item, item.Status, owner); err != nil {
 			return TaskRecord{}, err
 		}

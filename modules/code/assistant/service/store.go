@@ -2,6 +2,7 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +127,10 @@ func (s *Store) List() ([]Item, error) {
 
 // Create appends a work item in Todo, even if the draft includes a session.
 func (s *Store) Create(draft Draft) (Item, error) {
+	return s.create(context.Background(), draft, protocol.RequestID{})
+}
+
+func (s *Store) create(ctx context.Context, draft Draft, workID protocol.RequestID) (Item, error) {
 	draft, err := normalizeTaskDraft(draft)
 	if err != nil {
 		return Item{}, err
@@ -144,10 +149,16 @@ func (s *Store) Create(draft Draft) (Item, error) {
 		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
 		Description: draft.Description, AcceptanceCriteria: draft.AcceptanceCriteria, Owner: draft.Owner,
-		CreatedAt: now, UpdatedAt: now,
+		CreatedAt: now, UpdatedAt: now, WorkID: workID,
+	}
+	if err := data.indexNodeWork(item); err != nil {
+		return Item{}, err
 	}
 	data.Items = append(data.Items, item)
-	data.appendRecord(item, TaskRecord{Kind: RecordCreated, Owner: item.Owner, Session: item.Session, Status: Todo})
+	data.appendRecord(item, TaskRecord{Kind: RecordCreated, Owner: item.Owner, Session: item.Session, Status: Todo, WorkID: workID})
+	if err := ctx.Err(); err != nil {
+		return Item{}, err
+	}
 	if err := s.save(data); err != nil {
 		return Item{}, err
 	}
@@ -179,6 +190,10 @@ func (data *storeData) item(id uint64) (*Item, error) {
 }
 
 func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
+	return s.updateScoped(context.Background(), id, revision, nil, edit)
+}
+
+func (s *Store) updateScoped(ctx context.Context, id, revision uint64, scope *projectTaskScope, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	data, err := s.load()
@@ -186,6 +201,9 @@ func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRe
 		return Item{}, err
 	}
 	item, err := data.item(id)
+	if scope != nil && (err != nil || !scope.matches(*item)) {
+		return Item{}, errProjectTaskUnavailable
+	}
 	if err != nil {
 		return Item{}, err
 	}
@@ -195,6 +213,9 @@ func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRe
 	previous := *item
 	record, err := edit(&data, item)
 	if err != nil {
+		return Item{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return Item{}, err
 	}
 	if *item == previous {

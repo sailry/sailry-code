@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -33,7 +35,9 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 	}
 	initialList := list("initial-progress")
 	bot := nodetest.NewScript(initialList, nodetest.Step{})
-	worker := nodetest.NewScript(nodetest.Step{ID: "project-child", Tool: "spawn_agent", Arguments: nodetest.Arguments(map[string]any{
+	worker := nodetest.NewScript(nodetest.Step{ID: "worker-command", Tool: "run_command", Arguments: nodetest.Arguments(map[string]any{
+		"command": "touch worker-write.marker", "access": "unrestricted", "description": "Fixture execution permission check",
+	})}, nodetest.Step{ID: "project-child", Tool: "spawn_agent", Arguments: nodetest.Arguments(map[string]any{
 		"task": "Read the checklist for an independent opinion.", "overlap": false,
 	})}, nodetest.Step{})
 	child := nodetest.NewScript(nodetest.Step{})
@@ -59,11 +63,24 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	projectRoot := t.TempDir()
 	project := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
-		Name: "Private checklist project", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
+		Name: "Private checklist project", Path: projectRoot, Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
 	config := nodetest.SessionConfig(t, owner, 200000, protocol.PermissionFull)
 	config.Mode = protocol.WorkModeFlagship
+	// The independent worker takes its execution mode from the user's project
+	// defaults, not from the source discussion's hidden mode selection.
+	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
+		body, err := json.Marshal(config)
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	startBot := func(message protocol.ConversationInput) protocol.QueuedTurn {
 		t.Helper()
 		return nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
@@ -128,7 +145,20 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 		work.ProjectTask == nil || work.ProjectTask.Source != source.ID || work.ProjectTask.SourceTurn != dispatchTurn.ID || work.ProjectTask.Turn != dispatched.Turn {
 		t.Fatalf("dispatch did not start an independent project conversation: %+v", work)
 	}
-	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: dispatched.Turn, Session: work.ID}, nil)
+	if work.Config.Permission == protocol.PermissionFull {
+		t.Fatal("the independent worker inherited Full permission")
+	}
+	workerApprovals := 0
+	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: dispatched.Turn, Session: work.ID}, func(a protocol.ConversationApproval) string {
+		if a.Session != work.ID || a.Turn != dispatched.Turn || a.Source != protocol.ConversationApprovalSourceUser {
+			t.Fatalf("execution approval not bound to the independent worker: %+v", a)
+		}
+		workerApprovals++
+		return "deny"
+	})
+	if _, err := os.Stat(filepath.Join(projectRoot, "worker-write.marker")); !errors.Is(err, os.ErrNotExist) || workerApprovals != 1 {
+		t.Fatalf("dispatch approval must not authorize the worker command: approvals=%d file=%v", workerApprovals, err)
+	}
 	current := readAssistantSession(t, owner, source.ID)
 	if current.Project != nil || current.Worktree != source.Worktree || !reflect.DeepEqual(current.Association, source.Association) ||
 		!reflect.DeepEqual(current.Config, source.Config) || !reflect.DeepEqual(current.Roles, source.Roles) {

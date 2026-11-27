@@ -3,21 +3,55 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. If the user selects a team or a role, pass its exact ID and revision. To start an existing Bot-created todo, reuse its stable task ID; never invent or replace an ID to retry. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. If the user selects a team or a role, pass its exact ID and revision. To start an existing card with a work_id, use that exact ID from list_project_tasks as task. If a card has no work_id, direct the user to start it from the board instead of creating duplicate work. Never invent or replace an ID to retry. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {"label": "Dispatch project task"}
     },
     {
       "name": "create_project_todo",
       "operation": "project_tasks.create_todo",
-      "description": "Request confirmation to add a todo without starting work. Call when the user explicitly asks to record a task for later. Give a self-contained brief. Supply the exact project ID only if the user chose a project; otherwise omit project and worktree to keep it unassigned. Include the requested team or role with its exact ID and revision if known. This does not create a work conversation, submit a model turn, or dispatch the work.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string"},
+          "title": {"type": "string", "minLength": 1},
+          "message": {"type": "string", "minLength": 1},
+          "acceptance_criteria": {"type": "string"},
+          "team": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id", "revision"], "additionalProperties": false},
+          "role": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id", "revision"], "additionalProperties": false},
+          "human": {"type": "boolean"}
+        },
+        "required": ["project", "title", "message"],
+        "additionalProperties": false
+      },
+      "description": "Add a card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title and a self-contained brief. If asked to set an owner, use the exact team or role ID and revision returned by list_project_tasks for that project, or human=true for the local human owner. Otherwise omit the owner. Never infer permission to create a task from a project mention, recipient selection, discussion, planning or a progress question. This does not dispatch or start work.",
       "initial": true,
       "display": {"label": "Add project todo"}
     },
     {
+      "name": "assign_task_owner",
+      "operation": "project_tasks.assign_owner",
+      "description": "Change the owner of an existing task card, without starting work or changing its executor. Call only when the user explicitly asks to change a specific card's owner in a specific project. Use list_project_tasks with that project to get the exact item number, current revision, and available team or role ID and revision. Set exactly one of team, role, or human=true for the local human owner. Ask if the project, card or owner is ambiguous; never guess IDs or select the discussion recipient as a default. This does not change the task's status, project, or executor.",
+      "initial": true,
+      "display": {"label": "Change task owner"}
+    },
+    {
       "name": "list_project_tasks",
       "operation": "project_tasks.read",
-      "description": "Read work from this exact Bot conversation. Pass task to read a stable task ID, or work=true to list all stable tasks including unstarted todos. With no arguments, list execution receipts, including older tasks; pass session to read one execution's public reply. Use next_before as before to continue the same list. Work state is authoritative; an ordinary final reply is not a delivery. This never dispatches, resumes, or modifies work.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string"},
+          "task": {"type": "string"},
+          "work": {"type": "boolean"},
+          "project": {"type": "string"},
+          "item": {"type": "integer", "minimum": 1},
+          "before": {"type": "string"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+        },
+        "additionalProperties": false
+      },
+      "description": "Pass an exact project ID in project to read its task board and available owner selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits; work_id is a separate dispatch identifier. Without project, read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
       "initial": true,
       "display": {"label": "List project tasks"}
     }

@@ -132,6 +132,8 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Draft:                &draft,
 		ProjectMentions:      true,
 		HideWelcomeShortcuts: true,
+		// Bot chats discuss; their composer offers no mode or permission choice.
+		HideModeControls: true,
 		Identity: func() view.ConversationIdentity {
 			current, ok := p.data.recipient(scope.Target)
 			if !ok {

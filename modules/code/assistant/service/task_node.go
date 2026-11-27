@@ -106,9 +106,8 @@ func (s *Store) ClearStart(id uint64, pending string) error {
 	}
 	record := TaskRecord{Kind: RecordStartFailed, Status: item.Status, WorkID: item.WorkID}
 	item.PendingStart = ""
-	// Keep confirmed Node work (for example, an existing Bot todo), not a
-	// project lock reserved only for a start that definitively had no effect.
-	if item.WorkRevision == 0 {
+	// Keep an existing work ID, not one reserved solely for the failed start.
+	if item.WorkRevision == 0 && !data.hasCreatedWorkID(*item) {
 		item.WorkID = protocol.RequestID{}
 	}
 	_, err = s.commitItem(data, item, record)

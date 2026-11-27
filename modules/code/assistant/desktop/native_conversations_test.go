@@ -108,6 +108,11 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	if got := teamMount.Draft.Association; got == nil || *got != (view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: team}) {
 		t.Fatalf("team chat association = %+v", got)
 	}
+	for i, mount := range mounts {
+		if !mount.HideModeControls {
+			t.Fatalf("Bot chat mount %d offers mode or permission controls", i)
+		}
+	}
 
 	p.selectRecipient(sailry)
 	p.projectScreen()
@@ -121,7 +126,7 @@ func TestBoardTaskDoesNotEnableProjectMentions(t *testing.T) {
 	mounted := false
 	p := workbench{services: view.Services{MountConversation: func(spec view.ConversationSpec) view.Conversation {
 		mounted = true
-		if spec.Session != id || spec.Draft != nil || spec.ProjectMentions {
+		if spec.Session != id || spec.Draft != nil || spec.ProjectMentions || spec.HideModeControls {
 			t.Fatal("the fixed board task mount acquired recipient draft controls")
 		}
 		return view.Conversation{Render: func(*ui.Context) {}, Close: func() {}}
