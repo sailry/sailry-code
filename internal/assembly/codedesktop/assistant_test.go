@@ -196,7 +196,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 
 func chooseAssistantProject(w *support.Window, label string) {
 	w.T.Helper()
-	var filter ui.AccessInfo
+	var filter, option ui.AccessInfo
 	w.Await("assistant project selector was unavailable", func() bool {
 		entry, ok := w.Tester.AccessByRole(ui.RoleMenuButton, "Project")
 		filter = entry
@@ -207,15 +207,16 @@ func chooseAssistantProject(w *support.Window, label string) {
 	w.Tester.Advance(200 * time.Millisecond)
 	w.Await("no assistant project option "+label, func() bool {
 		for _, entry := range w.Tester.AccessAll() {
-			if entry.Name == label && (entry.Role == ui.RoleMenuItem || entry.Role == ui.RoleMenuItemCheckBox) && !entry.Offscreen && entry.Bounds.W > 0 {
+			if entry.Name == label && (entry.Role == ui.RoleMenuItem || entry.Role == ui.RoleMenuItemCheckBox) &&
+				!entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0 {
+				option = entry
 				return true
 			}
 		}
 		return false
 	})
-	if err := w.Tester.Click(label); err != nil {
-		w.T.Fatal(err)
-	}
+	// A card can show the same text as a project option. Click the actual menu item.
+	w.Click(option)
 	w.Await("assistant project was not selected: "+label, func() bool {
 		bounds, ok := w.Tester.Find(label)
 		return ok && bounds.Y < native.HeaderHeight && bounds.X >= native.RailWidth
@@ -228,6 +229,7 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	store, node := workitems.NewStore(n.Profile), n.Owner.ID()
 	first := w.CreateProject("Atlas project", t.TempDir())
 	second := w.CreateProject("Beacon project", t.TempDir())
+	empty := w.CreateProject("Cedar project", t.TempDir())
 	session := w.OpenProjectSession(second.ID)
 	scope := workitems.Scope{Node: node, Project: second.ID, Target: "sailry"}
 	if err := store.SaveBinding(workitems.Binding{Scope: scope}, workitems.Binding{Scope: scope, Session: session.ID, Ready: true}); err != nil {
@@ -302,6 +304,10 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	awaitBoard("No project", false, false, true)
 	chooseProject("All projects")
 	awaitBoard("All projects", true, true, true)
+	chooseProject(empty.Name)
+	awaitBoard(empty.Name, false, false, false)
+	w.Click(button("Show all projects"))
+	awaitBoard("All projects", true, true, true)
 	chooseProject(second.Name)
 	awaitBoard(second.Name, false, true, false)
 	w.Click(button("Sailry"))
@@ -328,8 +334,8 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	})
 	w.Click(titleField)
 	w.Tester.Type("Triage a new issue")
-	w.Click(button("Add"))
-	w.Await("creating in All projects assigned the conversation's project", func() bool {
+	w.Tester.Key(0, ui.KeyEnter)
+	w.Await("creating with Return in All projects did not save an unassigned item", func() bool {
 		items, err := store.List()
 		return err == nil && len(items) == 5 && items[4].Title == "Triage a new issue" &&
 			items[4].Node == node && items[4].Project == (protocol.ProjectID{}) && items[4].Status == workitems.Todo
