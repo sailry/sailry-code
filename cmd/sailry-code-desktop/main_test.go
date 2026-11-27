@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 )
 
@@ -49,6 +50,15 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if len(options.Assembly.ProjectWorkflows) == 0 || !options.Host.HasModule("git") {
 					t.Fatal("Code desktop lost its product assembly")
 				}
+				count := 0
+				for _, page := range options.Assembly.WorkspacePages {
+					if page.Page == assistant.PageID && page.BindWindow != nil {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("native assistant workspace registration count = %d", count)
+				}
 				return failure
 			})
 			if calls != 1 || !errors.Is(err, failure) {
@@ -58,5 +68,12 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatalf("Code touched profiles before SDK option parsing: %v, %v", entries, err)
+	}
+}
+
+func TestDataDirArgumentDoesNotTreatAnotherOptionValueAsAProfile(t *testing.T) {
+	args := []string{"--acceptance-dir", "--data-dir=not-a-profile", "--data-dir=first", "-data-dir", "chosen", "--", "--data-dir=ignored"}
+	if got := dataDirArgument(args); got != "chosen" {
+		t.Fatalf("profile override = %q", got)
 	}
 }

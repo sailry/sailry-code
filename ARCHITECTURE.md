@@ -30,7 +30,7 @@ Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its pu
 | `cmd/update-feed` | Ed25519 Desktop update catalog signer using `sdk/release.PublishDesktop` |
 | `cmd/package-env.sh` | Packaging environment (`SAILRY_PRODUCT=code`, release repository, `ProductVersion` ldflags) |
 | `internal/product` | Product identity (`ID="code"`, `~/.sailry-code`, `~/.sailry` legacy migration, embedded update public key) |
-| `internal/assembly/codedesktop` | Combines Code's 6 Desktop modules with `sdk/desktop/harness.Modules()` |
+| `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
 | `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` with Code's 5 Node modules |
 | `modules/code/*` | Native Code Desktop, Node, and backend service implementations |
 | `apps/mobile` | Flutter controller (`sailry_code_mobile`), `codeAssembly`, Code `git` & `files` project resources |
@@ -38,10 +38,11 @@ Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its pu
 
 ## Native developer modules (`modules/code/`)
 
-Each Code module registers directly with Harness host contracts in Go (no JS VM callback overhead for Node tool execution) and declares legacy plugin replacements so historical transcripts and user layouts transition cleanly:
+Code modules register directly with Harness contracts in Go. Modules replacing a retired package declare the matching legacy contributions so historical transcripts and user layouts transition cleanly:
 
 | Module | Replaces | Desktop (`codedesktop`) | Node (`codehost`) & Backend Service |
 | --- | --- | --- | --- |
+| `assistant` | — | `page:code-assistant`; one Shell workspace with recipient navigation, a work board, an embedded native conversation, and a details column | Local Code profile work items and recipient bindings; conversation history, team/role configuration, and execution remain on the Harness Node |
 | `databases` | `databases` | `page:databases` (default-pinned, `moejs` view, `database` link handler) | `databasesnode.Module()` (`DatabaseServiceProvider`), MySQL (`go-sql-driver/mysql`), PostgreSQL (`pgx/v5`), SQLite (`modernc.org/sqlite`), optional SSH tunnel, 5 tools (`database_catalog`, `database_query`, `database_execute`, `database_connections`, `database_save_connection`) |
 | `files` | `files` / `files-workspace` | `native.FilesPage` (default-pinned), `native.Files` conversation panel (`Cmd+P`), file tree/search/tabs/trash/transfers, `file`/`directory` links | Uses Harness's `modules/files/node` via `HarnessAssembly()` for `find_files`, `search_files`, `read_file`, and other file tools |
 | `git` | `git` | `page:git` (`Ctrl+Shift+G`, default-pinned, checkpoint history), project context menu, replaces `git` slot controls (`branch`, `manage`, `changes`) | `gitnode.Module()` (`WorkspaceServiceProvider{Git: true}`), native Git + `go-git/v5` engine, repo watch, `clone` preparer, hunk checkpoints, workspace commands, 2 read-only tools (`git_status`, `git_diff`) using the same Git service |
@@ -51,6 +52,7 @@ Each Code module registers directly with Harness host contracts in Go (no JS VM 
 
 ### Service boundaries and resource budgets
 
+- **Assistant**: Each recipient's conversation binding is scoped to the local Node and optional project. Selecting a recipient does not send a turn. A team captures its Node team configuration; a role selection scopes the lead agent to a single-role delegation roster. The board is local to the Code Desktop profile and changes only through explicit item actions, not agent run outcomes. The details column uses Client state for pending approvals and questions; it opens the original conversation rather than duplicating an approval flow.
 - **Databases**: Enforces `64 KiB` max SQL, `10,000` max rows, `512 KiB` max serialized response, and `3,600,000 ms` max timeout. `database_query` forces read-only execution; `database_execute` goes through session permission checks and honors read-only profiles. SQLite paths inside the Node storage directory are rejected; credentials remain isolated on the owning Node.
 - **Terminal**: Settings reject reserved environment variables (`SAILRY_*`, `DMUX_*`, `LD_*`, `DYLD_*`, `*_PRELOAD`, `TERM`, `PWD`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `IFS`, `NODE_OPTIONS`, `PERL5OPT`, `PYTHONSTARTUP`).
 - **Git & Worktrees**: Managed worktrees isolate parallel conversations/subagents; Git operations preserve worktree locks, revision checks, and sandbox constraints inherited from Harness.

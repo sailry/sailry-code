@@ -85,9 +85,9 @@ reuse its Turso library. Keep `go.work` and `go.work.sum` local.
 | `cmd/update-feed` | Ed25519 update feed signer for macOS and Windows Desktop archives |
 | `cmd/package-env.sh` | Shared packaging environment (`SAILRY_PRODUCT=code`, release repo, `ProductVersion` ldflags) |
 | `internal/product` | Product identity, release URLs, `~/.sailry-code` / `~/.sailry` defaults, update public key |
-| `internal/assembly/codedesktop` | Combines Code's 6 Desktop modules with `sdk/desktop/harness.Modules()` |
+| `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
 | `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` (empty `BundledDefaults`) with Code's 5 Node modules |
-| `modules/code/{databases,files,git,ssh,terminal,worktrees}` | Code-owned Desktop, Node, and backend service packages |
+| `modules/code/{assistant,databases,files,git,ssh,terminal,worktrees}` | Code-owned Desktop, Node, and backend service packages |
 | `apps/mobile` | Flutter controller (`sailry_code_mobile`), Code project views (`git`, `files`), native FFI bridge |
 | `internal/testsupport`, `internal/visualparity` | Shared Go test fixtures and visual parity captures against legacy plugin baselines |
 | `docs/` | Code user guides |
