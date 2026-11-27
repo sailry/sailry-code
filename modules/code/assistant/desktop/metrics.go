@@ -77,9 +77,9 @@ func metricsOf(c *ui.Context) metrics {
 	}
 }
 
-// cardFill is a card's paper. Lanes have no fill, so a light card is the
-// window background held by its border; dark Surface is a step lighter than
-// the window, which lifts the card without a heavy border.
+// cardFill lifts cards off their Muted lane. Light Surface sits within a step
+// of Muted and made cards vanish, so light cards use the window background as
+// paper; dark Surface is already lighter than the lane.
 func cardFill(p *theme.Palette) ui.Color {
 	if p.Dark {
 		return p.Surface

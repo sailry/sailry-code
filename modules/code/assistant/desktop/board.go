@@ -57,8 +57,9 @@ func filterEmpty(c *ui.Context, a screenActions) {
 	})
 }
 
-// A lane has no fill of its own: whitespace separates the columns, and only
-// a card dragged from another stage tints the lane it would land in. The
+// A lane is a Muted track covering its whole drop range, empty space
+// included; cards sit on it as lighter paper (see cardFill). A card dragged
+// from another stage tints the lane it would land in over that track. The
 // border is always drawn, transparent at rest, so the highlight never moves
 // the cards.
 func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, status service.Status, wide bool) {
@@ -70,14 +71,14 @@ func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, sta
 		}
 	}
 	label := statusLabel(c, status)
-	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).MinWidth(0).Radius(p.RadiusLg).Padding(m.laneInset).Gap(m.item)
+	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).MinWidth(0).Radius(p.RadiusLg).Background(p.Muted).Padding(m.laneInset).Gap(m.item)
 	if wide {
 		lane.Grow(1).Basis(0).MinHeight(0)
 	} else {
 		lane.FillWidth().Shrink(0)
 	}
 	if mover.dropped(lane, status) {
-		lane.Background(p.Primary.Alpha(0.06)).Border(1, p.Ring.Alpha(0.6))
+		lane.Background(p.Primary.Alpha(0.08).Over(p.Muted)).Border(1, p.Ring.Alpha(0.6))
 	} else {
 		lane.Border(1, p.Ring.Alpha(0))
 	}
