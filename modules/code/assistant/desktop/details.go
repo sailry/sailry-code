@@ -84,7 +84,7 @@ func activityStatus(c *ui.Context, kind string) string {
 	case "input":
 		return i18n.T(c, "assistant_activity_input")
 	case "running":
-		return i18n.T(c, "assistant_in_progress")
+		return i18n.T(c, "assistant_activity_running")
 	case "queued":
 		return i18n.T(c, "assistant_activity_queued")
 	case "background":
@@ -115,6 +115,9 @@ func activityInk(p *theme.Palette, act activityRow) ui.Color {
 func activityItem(c *ui.Context, act activityRow, online bool, open func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
 	status := activityStatus(c, act.Kind)
+	if act.Person.nameKey != "" {
+		act.Source = act.Person.displayName(c)
+	}
 	var number string
 	if act.ItemID != 0 {
 		number = itemNumber(act.ItemID)

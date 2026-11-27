@@ -12,6 +12,7 @@ type cardMeta struct {
 	Message   string
 	UpdatedAt int64 // Latest stored card update or source run activity, in Unix milliseconds.
 	People    []recipientRow
+	WorkState cardWorkState
 }
 
 func (p *workbench) cardParent(item service.Item) *view.Session {
@@ -55,6 +56,9 @@ func (p *workbench) cardMetadata(item service.Item) cardMeta {
 		return cardMeta{}
 	}
 	parent, source := p.cardParent(item), p.cardSource(item)
+	if cardSourceID(item) != (protocol.SessionID{}) {
+		meta.WorkState = projectCardWorkState(source, p.data.connected)
+	}
 	if source != nil {
 		if key, ok := p.data.previews[source.ID]; ok && p.previewVersions[source.ID] == key {
 			if text := p.previews[source.ID]; text != "" && text != strings.Join(strings.Fields(item.Title), " ") {

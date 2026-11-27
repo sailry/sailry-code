@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +18,21 @@ import (
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 const (
-	assistantBotName    = "Sailry Bot"
-	assistantTaskAction = "Task conversation"
+	assistantGroupChatName = "Sailry Group Chat"
+	assistantLegacyBotName = "Sailry Bot"
+	assistantTaskAction    = "Task conversation"
+	assistantStageAction   = "Change stage"
+)
+
+var (
+	assistantBoardStages  = [...]string{"To do", "In progress", "In review", "Done"}
+	assistantUnscopedChat = support.Label("composer_workspace_no_project")
 )
 
 func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing.T) {
@@ -78,19 +87,26 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	}
 	awaitCard()
 	assertAssistantBoardWithoutSelection(w)
-	_ = button(assistantBotName, true)
+	_ = button(assistantGroupChatName, true)
 	if w.App.Page != assistant.PageID {
 		t.Fatalf("board escaped the assistant workspace: %q", w.App.Page)
 	}
-	w.Click(button(assistantBotName, true))
-	composer := func(welcome bool) ui.AccessInfo {
+	w.Click(button(assistantGroupChatName, true))
+	composer := func(welcome bool, picker string) ui.AccessInfo {
 		t.Helper()
 		var field ui.AccessInfo
-		w.Await("the embedded native conversation was not mounted", func() bool {
+		w.Await(fmt.Sprintf("native composer had the wrong welcome state or project control (welcome=%t, picker=%q)", welcome, picker), func() bool {
 			main, _ := assistantColumns(w)
 			entry, ok := assistantComposer(w, main)
 			field = entry
-			return ok && assistantColumnText(w, main, support.Label("welcome_title")) == welcome
+			if !ok || assistantColumnText(w, main, support.Label("welcome_title")) != welcome {
+				return false
+			}
+			if picker == "" {
+				return !assistantHasProjectControl(w, "Project", assistantUnscopedChat, support.Label("composer_no_project"), project.Name)
+			}
+			_, shown := assistantConversationProjectPicker(w, picker)
+			return shown
 		})
 		return field
 	}
@@ -101,7 +117,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 			t.Fatalf("unexpected Node activity: %d sessions, %d model calls, %d active turns; want %d sessions and %d calls", len(state.Sessions), got, len(state.Turns), sessions, turns)
 		}
 	}
-	awaitReply := func(text, target string, sent int) protocol.Session {
+	awaitReply := func(text, target, kind string, sent int) protocol.Session {
 		t.Helper()
 		var result protocol.Session
 		w.Await("the first message was not shown and acknowledged for "+target, func() bool {
@@ -110,7 +126,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 			}
 			state := w.Controller.Snapshot()
 			for _, s := range state.Sessions {
-				if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == target {
+				if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == kind && a.ID == target {
 					result = s
 				}
 			}
@@ -125,18 +141,22 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		assertHistorySize(sent+1, sent)
 		return result
 	}
-	field := composer(true)
+	field := composer(true, "")
 	assertHistorySize(1, 0)
 	const firstMessage = "Draft the release summary."
 	w.Click(field)
 	w.Tester.Type(firstMessage)
 	w.Click(button(support.Label("send"), false))
-	assistantSession := awaitReply(firstMessage, "sailry", 1).ID
+	bot := awaitReply(firstMessage, "sailry", view.GroupChatAssociationKind, 1)
+	if bot.Project != nil {
+		t.Fatalf("sending from No project used project %s", *bot.Project)
+	}
+	assistantSession := bot.ID
 	if assistantSession == ordinary.ID {
 		t.Fatal("the assistant used an unrelated ordinary session")
 	}
 	const legacyDraft = "Keep the release draft."
-	w.Click(composer(false))
+	w.Click(composer(false, ""))
 	w.Tester.Type(legacyDraft)
 	awaitAssistantDraft(w, legacyDraft, false)
 	w.Click(button("Board", true))
@@ -145,7 +165,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	item.Session = assistantSession
 	move := func(label string, status workitems.Status) ui.AccessInfo {
 		t.Helper()
-		w.Click(button(label, false))
+		chooseAssistantStage(w, item, label)
 		awaitItem(status, assistantSession)
 		// A committed move can precede the board's reload. Target the card's
 		// action in its destination lane, not the still-rendered source lane.
@@ -159,56 +179,83 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		return action
 	}
 	move("In progress", workitems.InProgress)
+	move("In review", workitems.InReview)
 	w.Click(move("Done", workitems.Done))
 	awaitAssistantTask(w, item, assistantSession, firstMessage)
 	awaitAssistantDraft(w, legacyDraft, true)
 	assertHistorySize(2, 1)
-	w.Click(button(assistantBotName, true))
-	awaitAssistantBotConversation(w, item, firstMessage)
+	w.Click(button(assistantGroupChatName, true))
+	awaitAssistantLinkedConversation(w, item, firstMessage)
 	awaitAssistantDraft(w, legacyDraft, false)
 	awaitAssistantBotActivity(w)
 	w.Click(button(assistantItemNumber(item), false))
 	awaitCard()
 	awaitAssistantTask(w, item, assistantSession, firstMessage)
-	w.Click(button(assistantBotName, true))
+	w.Click(button(assistantGroupChatName, true))
 	for range 3 {
 		w.App.Navigate(native.ConversationPage)
 		w.Tester.Frame()
 		w.App.Navigate(assistant.PageID)
-		awaitAssistantBotConversation(w, item, firstMessage)
+		awaitAssistantLinkedConversation(w, item, firstMessage)
 		awaitAssistantDraft(w, legacyDraft, false)
 		assertHistorySize(2, 1)
 	}
 	w.Click(button("Release team", true))
 	const teamMessage = "Review the release checklist."
-	w.Click(composer(true))
+	w.Click(composer(true, assistantUnscopedChat))
 	w.Tester.Type(teamMessage)
 	w.Click(button("Release reviewer", true))
-	composer(true)
+	composer(true, assistantUnscopedChat)
 	assertHistorySize(2, 1)
 	w.Click(button("Release team", true))
 	awaitAssistantDraft(w, teamMessage, false)
 	w.Click(button(support.Label("send"), false))
-	team := awaitReply(teamMessage, "team:"+teamID, 2)
-	if team.Roles.Team == nil || team.Roles.Team.ID.String() != teamID {
-		t.Fatalf("the first message used the wrong team: %+v", team.Roles)
+	team := awaitReply(teamMessage, "team:"+teamID, "assistant", 2)
+	if team.Project != nil || team.Roles.Team == nil || team.Roles.Team.ID.String() != teamID {
+		t.Fatalf("the first message used the wrong team or project: %+v", team)
 	}
 	w.Click(button("Release reviewer", true))
-	composer(true)
+	const unscopedDraft = "Keep the role's projectless draft."
+	w.Click(composer(true, assistantUnscopedChat))
+	w.Tester.Type(unscopedDraft)
+	awaitAssistantDraft(w, unscopedDraft, false)
 	w.Await("the role's title did not replace the team's title", func() bool {
 		bounds, ok := w.Tester.Find("Release reviewer")
 		return ok && bounds.Y < native.HeaderHeight && bounds.X >= native.RailWidth
 	})
 	assertHistorySize(3, 2)
-	chooseAssistantProject(w, project.Name)
+	chooseAssistantConversationProject(w, assistantUnscopedChat, project.Name)
+	awaitAssistantDraft(w, "", false)
+	assertHistorySize(3, 2)
 	const roleMessage = "Check the draft for omissions."
-	w.Click(composer(true))
+	w.Click(composer(true, project.Name))
 	w.Tester.Type(roleMessage)
+	awaitAssistantDraft(w, roleMessage, false)
+	chooseAssistantConversationProject(w, project.Name, assistantUnscopedChat)
+	awaitAssistantDraft(w, unscopedDraft, false)
+	assertHistorySize(3, 2)
+	chooseAssistantConversationProject(w, assistantUnscopedChat, project.Name)
+	awaitAssistantDraft(w, roleMessage, false)
+	assertHistorySize(3, 2)
 	w.Click(button(support.Label("send"), false))
-	role := awaitReply(roleMessage, "role:"+roleID, 3)
+	role := awaitReply(roleMessage, "role:"+roleID, "assistant", 3)
 	if role.Project == nil || *role.Project != project.ID || role.Roles.Team != nil || len(role.Roles.Profiles) != 1 || role.Roles.Profiles[0].ID.String() != roleID {
 		t.Fatalf("the first message did not capture the single-role project scope: %+v", role)
 	}
+	composer(false, project.Name)
+	chooseAssistantConversationProject(w, project.Name, assistantUnscopedChat)
+	composer(true, assistantUnscopedChat)
+	awaitAssistantDraft(w, unscopedDraft, false)
+	assertHistorySize(4, 3)
+	chooseAssistantConversationProject(w, assistantUnscopedChat, project.Name)
+	composer(false, project.Name)
+	awaitAssistantDraft(w, "", false)
+	w.Await("returning to the role's project did not restore its transcript", func() bool {
+		main, _ := assistantColumns(w)
+		transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
+		return mounted && assistantColumnText(w, transcript.Bounds, roleMessage)
+	})
+	assertHistorySize(4, 3)
 }
 
 // The Shell's workspace details have their own saved width. Read the actual
@@ -299,9 +346,9 @@ func assistantShowsConversation(w *support.Window, column ui.Rect) bool {
 func assistantBoardVisible(w *support.Window, main ui.Rect) bool {
 	_, newShown := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("chat_new"))
 	_, historyShown := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("chat_connection_history"))
+	_, lanes := assistantBoardLaneBounds(w, assistantBoardStages)
 	return w.App.Page == assistant.PageID && !newShown && !historyShown &&
-		!assistantShowsConversation(w, main) && assistantColumnText(w, main, "To do") &&
-		assistantColumnText(w, main, "In progress") && assistantColumnText(w, main, "Done")
+		!assistantShowsConversation(w, main) && lanes
 }
 
 func assistantHeader(w *support.Window) ui.Rect {
@@ -363,6 +410,42 @@ func assistantItemAction(w *support.Window, item workitems.Item, label string, r
 	return ui.AccessInfo{}, false
 }
 
+func assistantStagePicker(w *support.Window, main ui.Rect, item workitems.Item) (ui.AccessInfo, bool) {
+	for _, entry := range w.Tester.AccessAll() {
+		if entry.Role == ui.RoleMenuButton && entry.Name == assistantStageAction && entry.Focusable && !entry.Disabled && !entry.Offscreen &&
+			strings.Contains(entry.Description, assistantItemNumber(item)+" "+item.Title) && inAssistantColumn(main, entry.Bounds) {
+			return entry, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func chooseAssistantStage(w *support.Window, item workitems.Item, label string) {
+	w.T.Helper()
+	var trigger, choice ui.AccessInfo
+	w.Await("no stage selector for "+assistantItemNumber(item), func() bool {
+		main, _ := assistantColumns(w)
+		entry, ok := assistantStagePicker(w, main, item)
+		trigger = entry
+		return ok
+	})
+	w.Click(trigger)
+	w.Tester.Advance(200 * time.Millisecond)
+	w.Await("the stage menu did not offer all four stages including "+label, func() bool {
+		for _, stage := range assistantBoardStages {
+			entry, ok := assistantMenuOption(w, stage)
+			if !ok {
+				return false
+			}
+			if stage == label {
+				choice = entry
+			}
+		}
+		return choice.Bounds.W > 0
+	})
+	w.Click(choice)
+}
+
 func awaitAssistantItemAction(w *support.Window, item workitems.Item, label string, right bool) ui.AccessInfo {
 	w.T.Helper()
 	location := "board card"
@@ -385,12 +468,21 @@ func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.
 	w.Await(fmt.Sprintf("%s did not open task session %s alongside the board", assistantItemNumber(item), target), func() bool {
 		main, details := assistantColumns(w)
 		card, found := assistantItemAction(w, item, item.Title, false)
-		// The shared native transcript exposes a log; a delegated conversation
-		// intentionally has no composer, and a board preview is not a log.
-		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")
 		_, observed := w.Controller.Conversation(target)
 		// MyGo exports AccessSelected on ordinary buttons as Checked.
-		if !mounted || !observed || !found || !card.Checked || !assistantBoardVisible(w, main) || assistantHasActivity(w) {
+		if !observed || !found || !card.Checked || !assistantBoardVisible(w, main) || assistantHasActivity(w) {
+			return false
+		}
+		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")
+		if len(messages) == 0 {
+			// The pinned native view shows a composer and an empty-state notice
+			// instead of a transcript log until the first turn exists.
+			field, composing := assistantComposer(w, details)
+			return !mounted && composing && !field.Disabled && !field.ReadOnly && assistantColumnText(w, details, support.Label("chat_sidebar_empty"))
+		}
+		// A delegated conversation intentionally has no composer, and a board
+		// preview is not a transcript log.
+		if !mounted {
 			return false
 		}
 		for _, message := range messages {
@@ -402,9 +494,9 @@ func awaitAssistantTask(w *support.Window, item workitems.Item, target protocol.
 	})
 }
 
-func awaitAssistantBotConversation(w *support.Window, item workitems.Item, message string) {
+func awaitAssistantLinkedConversation(w *support.Window, item workitems.Item, message string) {
 	w.T.Helper()
-	w.Await(fmt.Sprintf("Bot did not show the linked session %s for %s", item.Session, assistantItemNumber(item)), func() bool {
+	w.Await(fmt.Sprintf("the workspace did not show the linked session %s for %s", item.Session, assistantItemNumber(item)), func() bool {
 		main, details := assistantColumns(w)
 		field, mounted := assistantComposer(w, main)
 		// Only the conversation linked by item.Session renders this reference.
@@ -417,60 +509,99 @@ func awaitAssistantBotConversation(w *support.Window, item workitems.Item, messa
 	})
 }
 
-func chooseAssistantProject(w *support.Window, label string) {
+func chooseAssistantBoardProject(w *support.Window, label string) {
 	w.T.Helper()
-	var filter, option ui.AccessInfo
-	w.Await("assistant project selector was unavailable", func() bool {
-		entry, ok := assistantProjectPicker(w)
+	var filter ui.AccessInfo
+	w.Await("assistant board filter was unavailable", func() bool {
+		entry, ok := assistantBoardProjectPicker(w)
 		filter = entry
 		return ok && !entry.Disabled
 	})
-	w.Click(filter)
+	clickAssistantProjectOption(w, filter, label)
+	w.Await("assistant board was not filtered by "+label, func() bool {
+		return assistantBoardProjectShown(w, label)
+	})
+}
+
+func chooseAssistantConversationProject(w *support.Window, from, to string) {
+	w.T.Helper()
+	var picker ui.AccessInfo
+	w.Await("conversation composer did not offer "+from, func() bool {
+		entry, ok := assistantConversationProjectPicker(w, from)
+		picker = entry
+		return ok && !entry.Disabled
+	})
+	clickAssistantProjectOption(w, picker, to)
+	w.Await("conversation composer did not switch to "+to, func() bool {
+		entry, ok := assistantConversationProjectPicker(w, to)
+		return ok && !entry.Expanded
+	})
+}
+
+func clickAssistantProjectOption(w *support.Window, picker ui.AccessInfo, label string) {
+	w.T.Helper()
+	w.Click(picker)
 	// The Kit popup is animated; use its settled bounds for the pointer click.
 	w.Tester.Advance(200 * time.Millisecond)
+	var option ui.AccessInfo
 	w.Await("no assistant project option "+label, func() bool {
-		for _, entry := range w.Tester.AccessAll() {
-			if entry.Name == label && (entry.Role == ui.RoleMenuItem || entry.Role == ui.RoleMenuItemCheckBox) &&
-				!entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0 {
-				option = entry
-				return true
-			}
-		}
-		return false
+		entry, ok := assistantMenuOption(w, label)
+		option = entry
+		return ok
 	})
-	// A card can show the same text as a project option. Click the actual menu item.
 	w.Click(option)
-	w.Await("assistant project was not selected: "+label, func() bool {
-		return assistantProjectShown(w, label)
-	})
 }
 
-func assistantProjectPicker(w *support.Window) (ui.AccessInfo, bool) {
-	var picker ui.AccessInfo
-	var found bool
-	window := w.Bounds()
-	window.X, window.W = native.RailWidth, window.W-native.RailWidth
+func assistantMenuOption(w *support.Window, label string) (ui.AccessInfo, bool) {
 	for _, entry := range w.Tester.AccessAll() {
-		if entry.Role == ui.RoleMenuButton && entry.Name == "Project" && !entry.Offscreen && inAssistantColumn(window, entry.Bounds) {
-			if found {
-				return ui.AccessInfo{}, false // The title and footer must not both expose the picker.
-			}
-			picker, found = entry, true
+		if entry.Name == label && (entry.Role == ui.RoleMenuItem || entry.Role == ui.RoleMenuItemCheckBox) &&
+			!entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0 {
+			return entry, true
 		}
 	}
-	return picker, found
+	return ui.AccessInfo{}, false
 }
 
-func assistantProjectShown(w *support.Window, label string) bool {
-	picker, ok := assistantProjectPicker(w)
+func assistantBoardProjectPicker(w *support.Window) (ui.AccessInfo, bool) {
+	return assistantColumnControl(w, assistantHeader(w), ui.RoleMenuButton, "Project")
+}
+
+func assistantBoardProjectShown(w *support.Window, label string) bool {
+	picker, ok := assistantBoardProjectPicker(w)
 	return ok && !picker.Expanded && (picker.Value == label || assistantColumnText(w, picker.Bounds, label))
 }
 
-func assistantBotProjectAtBottom(w *support.Window) bool {
+func assistantConversationProjectPicker(w *support.Window, label string) (ui.AccessInfo, bool) {
 	main, _ := assistantColumns(w)
-	picker, shown := assistantProjectPicker(w)
 	field, composing := assistantComposer(w, main)
-	return shown && composing && inAssistantColumn(main, picker.Bounds) && picker.Bounds.Y >= field.Bounds.Y+field.Bounds.H
+	if !composing {
+		return ui.AccessInfo{}, false
+	}
+	return assistantComposerProjectPicker(w, main, field.Bounds, label, support.Label("send"), "Project")
+}
+
+func assistantComposerProjectPicker(w *support.Window, main, editor ui.Rect, label, sendLabel, oldLabel string) (ui.AccessInfo, bool) {
+	if assistantHasProjectControl(w, oldLabel) {
+		return ui.AccessInfo{}, false
+	}
+	picker, shown := assistantColumnControl(w, main, ui.RoleMenuButton, label)
+	send, sending := assistantColumnControl(w, main, ui.RoleButton, sendLabel)
+	// The send button anchors the actual composer's toolbar. A footer attached
+	// to the shell can sit below the editor without being part of the composer.
+	const maxToolbarGap, sideInset = 24, 16
+	gap := picker.Bounds.Y - (send.Bounds.Y + send.Bounds.H)
+	return picker, shown && sending && gap >= 0 && gap <= maxToolbarGap && picker.Bounds.Y >= editor.Y+editor.H &&
+		picker.Bounds.X >= editor.X-sideInset && picker.Bounds.X+picker.Bounds.W <= editor.X+editor.W+sideInset
+}
+
+func assistantHasProjectControl(w *support.Window, labels ...string) bool {
+	for _, entry := range w.Tester.AccessAll() {
+		if !entry.Offscreen && entry.Bounds.X >= native.RailWidth && entry.Bounds.W > 0 && entry.Bounds.H > 0 &&
+			(entry.Role == ui.RoleMenuButton || entry.Role == ui.RoleButton) && slices.Contains(labels, entry.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
@@ -519,17 +650,17 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	sidebarButton := func(name string) ui.AccessInfo { return awaitAssistantButton(w, name, true) }
 	chooseProject := func(label string) {
 		t.Helper()
-		chooseAssistantProject(w, label)
+		chooseAssistantBoardProject(w, label)
 	}
 	awaitBoard := func(filter string, showAtlas, showBeacon, showUnassigned bool) {
 		t.Helper()
 		w.Await("board did not show the expected cards under "+filter, func() bool {
 			main, _ := assistantColumns(w)
 			header := assistantHeader(w)
-			picker, shown := assistantProjectPicker(w)
+			picker, shown := assistantBoardProjectPicker(w)
 			showsCard := func(title string) bool { return assistantColumnText(w, main, title) }
 			return assistantBoardVisible(w, main) && shown && inAssistantColumn(header, picker.Bounds) &&
-				assistantColumnText(w, header, "Board") && assistantProjectShown(w, filter) &&
+				assistantColumnText(w, header, "Board") && assistantBoardProjectShown(w, filter) &&
 				showsCard(atlas.Title) == showAtlas && showsCard(beacon.Title) == showBeacon &&
 				showsCard(unassigned.Title) == showUnassigned && !showsCard(foreign.Title)
 		})
@@ -538,8 +669,8 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	w.App.RevealDetails()
 	awaitBoard("All projects", true, true, true)
 	assertAssistantBoardWithoutSelection(w)
-	w.Click(button("In progress"))
-	atlas.Status, atlas.Revision = workitems.InProgress, atlas.Revision+1
+	chooseAssistantStage(w, atlas, "In review")
+	atlas.Status, atlas.Revision = workitems.InReview, atlas.Revision+1
 	w.Await("moving a card in the all-projects view did not preserve its project", func() bool {
 		items, err := store.List()
 		if err != nil || len(items) != 4 || items[0].UpdatedAt < atlas.UpdatedAt {
@@ -564,20 +695,45 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	awaitBoard("All projects", true, true, true)
 	chooseProject(second.Name)
 	awaitBoard(second.Name, false, true, false)
-	w.Click(sidebarButton(assistantBotName))
-	w.Await("board filter changed the conversation project", func() bool {
-		main, _ := assistantColumns(w)
-		return assistantBotProjectAtBottom(w) && assistantProjectShown(w, "No project") &&
-			assistantColumnText(w, main, support.Label("welcome_title"))
-	})
-	chooseProject(second.Name)
-	awaitAssistantBotConversation(w, beacon, "")
+	noBotPicker := func() bool {
+		return !assistantHasProjectControl(w, "Project", assistantUnscopedChat, support.Label("composer_no_project"), first.Name, second.Name, empty.Name)
+	}
+	var newConversation, history ui.AccessInfo
+	awaitBotWelcome := func(draft string) ui.AccessInfo {
+		t.Helper()
+		var editor ui.AccessInfo
+		w.Await("the global Bot did not show its independent projectless draft", func() bool {
+			main, _ := assistantColumns(w)
+			field, composing := assistantComposer(w, main)
+			editor = field
+			newButton, newShown := assistantHeaderButton(w, "chat_new")
+			historyButton, historyShown := assistantHeaderButton(w, "chat_connection_history")
+			history = historyButton
+			row, rowShown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantGroupChatName)
+			return composing && field.Value == draft && noBotPicker() && newShown && newButton.Disabled &&
+				historyShown && !history.Disabled && rowShown && row.Checked && assistantColumnText(w, main, support.Label("welcome_title"))
+		})
+		return editor
+	}
 	const beaconMessage = "Beacon review context."
-	main, _ := assistantColumns(w)
-	field, _ := assistantComposer(w, main)
-	w.Click(field)
+	w.Click(awaitAssistantItemAction(w, beacon, beacon.Title, false))
+	w.Tester.SetSize(1000, support.Height)
+	awaitAssistantTask(w, beacon, beacon.Session)
+	awaitBoard(second.Name, false, true, false)
+	_, details := assistantColumns(w)
+	taskField, ok := assistantComposer(w, details)
+	if !ok {
+		t.Fatal("the linked Beacon conversation has no composer in details")
+	}
+	w.Click(taskField)
 	w.Tester.Type(beaconMessage)
-	w.Click(button(support.Label("send")))
+	w.Await("the Beacon task composer did not offer send", func() bool {
+		_, right := assistantColumns(w)
+		entry, ok := assistantColumnControl(w, right, ui.RoleButton, support.Label("send"))
+		taskField = entry
+		return ok && !entry.Disabled
+	})
+	w.Click(taskField)
 	w.Await("the original Beacon session did not finish its turn", func() bool {
 		for _, s := range w.Controller.Snapshot().Sessions {
 			if s.ID == beacon.Session && s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted {
@@ -586,95 +742,66 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 		}
 		return false
 	})
-	awaitAssistantBotConversation(w, beacon, beaconMessage)
-	chooseProject(first.Name)
-	awaitAssistantBotConversation(w, atlas, "")
-	main, _ = assistantColumns(w)
-	field, _ = assistantComposer(w, main)
-	const atlasDraft = "Preserve my Atlas draft."
-	w.Click(field)
-	w.Tester.Type(atlasDraft)
-	awaitAssistantDraft(w, atlasDraft, false)
-
-	w.Click(sidebarButton("Board"))
-	awaitBoard(second.Name, false, true, false)
-	assertAssistantBoardWithoutSelection(w)
-	w.Click(awaitAssistantItemAction(w, beacon, beacon.Title, false))
 	awaitAssistantTask(w, beacon, beacon.Session, beaconMessage)
-	awaitBoard(second.Name, false, true, false)
-	_, details := assistantColumns(w)
-	taskField, ok := assistantComposer(w, details)
-	if !ok {
-		t.Fatal("the linked Beacon conversation has no composer in details")
-	}
 	const beaconDraft = "Keep the Beacon task draft."
+	_, details = assistantColumns(w)
+	taskField, _ = assistantComposer(w, details)
 	w.Click(taskField)
 	w.Tester.Type(beaconDraft)
 	awaitAssistantDraft(w, beaconDraft, true)
-	w.Click(sidebarButton(assistantBotName))
-	awaitAssistantBotConversation(w, atlas, "")
-	awaitAssistantDraft(w, atlasDraft, false)
-	if !assistantProjectShown(w, first.Name) {
-		t.Fatal("opening a Beacon task changed the selected Bot project")
-	}
-	var newConversation, history ui.AccessInfo
-	w.Await("the Bot title did not show both native session controls", func() bool {
-		var newShown, historyShown bool
-		newConversation, newShown = assistantHeaderButton(w, "chat_new")
-		history, historyShown = assistantHeaderButton(w, "chat_connection_history")
-		return newShown && historyShown && !newConversation.Disabled && !history.Disabled && assistantBotProjectAtBottom(w) &&
-			assistantColumnText(w, assistantHeader(w), assistantBotName)
-	})
+
+	w.Tester.SetSize(support.Width, support.Height)
+	w.Click(sidebarButton(assistantGroupChatName))
+	const botDraft = "Keep the global Bot draft."
+	w.Click(awaitBotWelcome("")) // Neither the Beacon filter nor its last task selects the Bot's project.
+	w.Tester.Type(botDraft)
+	awaitAssistantDraft(w, botDraft, false)
 	sidebarSelection := w.App.Sidebar.Selected
-	w.Click(newConversation)
-	w.Await("New conversation did not open an empty local draft in the same Bot/project", func() bool {
-		main, _ := assistantColumns(w)
-		field, composing := assistantComposer(w, main)
-		newConversation, shown := assistantHeaderButton(w, "chat_new")
-		row, rowShown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantBotName)
-		var historyShown bool
-		history, historyShown = assistantHeaderButton(w, "chat_connection_history")
-		return composing && field.Value == "" && shown && newConversation.Disabled && historyShown && !history.Disabled &&
-			rowShown && row.Checked && w.App.Sidebar.Selected == sidebarSelection &&
-			assistantProjectShown(w, first.Name) && assistantColumnText(w, main, support.Label("welcome_title"))
-	})
-	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(script.Requests()) != 1 {
-		t.Fatal("opening an empty native draft changed Node history")
-	}
-	// Native history must use the active Bot/project, not the last task preview.
 	w.Click(history)
-	var historyBounds ui.Rect
 	var restore ui.AccessInfo
-	w.Await("the Bot's session history did not list Atlas", func() bool {
+	w.Await("the global Bot history did not list both pre-existing project sessions", func() bool {
 		dialog, shown := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, "")
-		historyBounds = dialog.Bounds
-		entry, ok := assistantColumnControl(w, historyBounds, ui.RoleButton, atlasHistory)
-		settled := entry.Bounds == restore.Bounds
-		restore = entry
-		_, search := assistantColumnControl(w, historyBounds, ui.RoleTextField, support.Label("connection_search"))
-		return shown && search && ok && settled && !entry.Disabled
+		entry, atlasShown := assistantColumnControl(w, dialog.Bounds, ui.RoleButton, atlasHistory)
+		beaconRow, beaconShown := assistantColumnControl(w, dialog.Bounds, ui.RoleButton, beaconHistory)
+		stable := restore.Bounds == beaconRow.Bounds
+		restore = beaconRow
+		_, search := assistantColumnControl(w, dialog.Bounds, ui.RoleTextField, support.Label("connection_search"))
+		return shown && search && atlasShown && !entry.Disabled && beaconShown && !restore.Disabled && stable
 	})
-	if _, found := assistantColumnControl(w, historyBounds, ui.RoleButton, beaconHistory); found {
-		t.Fatal("the Atlas Bot history leaked a session from Beacon")
-	}
 	w.Click(restore)
-	awaitAssistantBotConversation(w, atlas, "")
-	awaitAssistantDraft(w, atlasDraft, false)
-	if !assistantProjectShown(w, first.Name) || w.App.Sidebar.Selected != sidebarSelection {
-		t.Fatal("restoring the Atlas draft changed the current project or sidebar selection")
+	awaitLegacyBeacon := func() {
+		t.Helper()
+		w.Await("the global Bot did not show the legacy Beacon transcript without project controls", func() bool {
+			main, _ := assistantColumns(w)
+			transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
+			_, linked := assistantColumnControl(w, main, ui.RoleButton, assistantItemNumber(beacon))
+			_, composing := assistantComposer(w, main)
+			_, send := assistantColumnControl(w, main, ui.RoleButton, support.Label("send"))
+			var shown bool
+			newConversation, shown = assistantHeaderButton(w, "chat_new")
+			return mounted && linked && !composing && !send && shown && !newConversation.Disabled && noBotPicker() &&
+				assistantColumnText(w, assistantHeader(w), assistantLegacyBotName) &&
+				assistantColumnText(w, transcript.Bounds, beaconMessage) && w.App.Sidebar.Selected == sidebarSelection
+		})
+	}
+	awaitLegacyBeacon()
+	w.Click(newConversation)
+	awaitBotWelcome(botDraft)
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(script.Requests()) != 1 {
+		t.Fatal("opening legacy history or returning to the global draft changed Node history")
 	}
 
 	w.Click(sidebarButton("Board"))
+	awaitBoard(second.Name, false, true, false)
 	chooseProject(first.Name)
 	awaitBoard(first.Name, true, false, false)
-	w.Click(sidebarButton(assistantBotName))
-	awaitAssistantBotConversation(w, atlas, "")
+	w.Click(sidebarButton(assistantGroupChatName))
+	awaitBotWelcome(botDraft)
 	awaitAssistantBotActivity(w)
 	// The board hides Beacon under the Atlas filter. Bot activity still lists
 	// and can open that conversation independently of the board filter.
 	w.Click(awaitAssistantItemAction(w, beacon, "Open conversation", true))
-	awaitAssistantBotConversation(w, beacon, beaconMessage)
-	awaitAssistantDraft(w, beaconDraft, false)
+	awaitLegacyBeacon()
 	w.Click(button(assistantItemNumber(beacon)))
 	awaitBoard("All projects", true, true, true)
 	awaitAssistantTask(w, beacon, beacon.Session, beaconMessage)

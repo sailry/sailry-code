@@ -49,7 +49,7 @@ type catalog struct {
 
 func readCatalog(services view.Services, conversationProject protocol.ProjectID, bindings []service.Binding) catalog {
 	out := catalog{
-		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry Bot", Icon: "sparkles"}}},
+		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry Group Chat", nameKey: sailryGroupChatNameKey}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
 		previews: make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
 	}
@@ -92,16 +92,18 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 			}
 			out.sessions[session.ID] = *session
 			if target := associatedRecipient(*session); target != "" {
-				if row, found := out.recipient(target); found && configured(*session, row) {
-					scope := sessionScope(services.Node, *session, target)
-					if previous, exists := out.associated[scope]; !exists || out.sessions[previous].CreationOrder < session.CreationOrder {
+				scope := sessionScope(services.Node, *session, target)
+				// A project-bound Sailry session is history, not a recipient default.
+				if row, found := out.recipient(target); found && !legacyBotScope(scope) && configured(*session, row) {
+					if previous, exists := out.associated[scope]; !exists || preferConversation(*session, out.sessions[previous]) {
 						out.associated[scope] = session.ID
 					}
 				}
 			}
 			if out.connected {
 				person, _ := out.sourceRecipient(services.Node, *session, bindings)
-				out.addActivity(services.Node, *session, local.Projects, inProject(*session, conversationProject), person.Name, person)
+				global := person.Key == sailry && inProject(*session, protocol.ProjectID{})
+				out.addActivity(services.Node, *session, local.Projects, global || inProject(*session, conversationProject), person.Name, person)
 			}
 		}
 	}
@@ -140,6 +142,21 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID,
 	return out
 }
 
+// Prefer an existing group chat without removing ordinary Bot history.
+func preferConversation(candidate, current view.Session) bool {
+	if nextGroup, currentGroup := isSailryGroupChat(candidate), isSailryGroupChat(current); nextGroup != currentGroup {
+		return nextGroup
+	}
+	return candidate.CreationOrder > current.CreationOrder
+}
+
+func (r recipientRow) forSession(session *view.Session) recipientRow {
+	if r.Key == sailry && (session == nil || !isSailryGroupChat(*session)) {
+		r.Name, r.nameKey = "Sailry Bot", sailryBotNameKey
+	}
+	return r
+}
+
 func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projects []protocol.Project, follow bool, source string, person recipientRow) {
 	state := session.Activity
 	waiting := state.Waiting != nil
@@ -165,20 +182,20 @@ func (c *catalog) addActivity(node protocol.NodeID, session view.Session, projec
 	c.activities = append(c.activities, activityEntry{activityRow{Key: node.String() + "/" + session.ID.String(), Title: state.Title, Detail: detail, Source: source, Person: person, Kind: kind, Waiting: waiting}, node, session.ID, session.CreationOrder})
 }
 
-// sourceRecipient resolves the team or role a conversation belongs to by its
-// association, binding or team key.
+// sourceRecipient resolves a conversation's recipient by its association,
+// binding or team key.
 func (c *catalog) sourceRecipient(node protocol.NodeID, session view.Session, bindings []service.Binding) (recipientRow, bool) {
 	key := associatedRecipient(session)
 	if session.Association == nil {
 		for _, binding := range bindings {
-			if binding.Ready && binding.Node == node && binding.Session == session.ID && inProject(session, binding.Project) {
+			if binding.Ready && binding.Pending == nil && binding.Node == node && binding.Session == session.ID && inProject(session, binding.Project) {
 				key = binding.Target
 				break
 			}
 		}
 	}
 	if r, ok := c.recipient(key); ok {
-		return r.recipientRow, true
+		return r.recipientRow.forSession(&session), true
 	}
 	if team := session.Roles.Team; team != nil {
 		if r, ok := c.recipient("team:" + team.ID.String()); ok {

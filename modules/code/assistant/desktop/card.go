@@ -29,10 +29,9 @@ func laneEmpty(c *ui.Context, s screen, status service.Status) {
 	})
 }
 
-// A card reads top to bottom as identity (number, project, people), the
-// status action beside the title, the latest message, then time and the
-// conversation action.
-func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, activity activityRow) {
+// The stage picker has its own row so the card title and conversation action
+// remain usable even at the board's minimum lane width.
+func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, stages []kit.SelectOption) {
 	p, m := theme.Of(c), metricsOf(c)
 	meta := s.CardMeta[item.ID]
 	fill := cardFill(p)
@@ -60,15 +59,7 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, acti
 		*revealed = false
 	}
 	card.Children(func() {
-		if activity.ItemID != 0 {
-			ink := p.Info
-			if activity.Waiting {
-				ink = p.Warning
-			}
-			ui.Row(c.Key("activity")).FillWidth().Padding(m.hair, m.item).Radius(p.Radius).Background(ink.Alpha(0.12)).Children(func() {
-				ui.Text(c, activityStatus(c, activity.Kind)).FontSize(m.caption).TextColor(ink).SingleLine().Ellipsis("…")
-			})
-		}
+		renderCardWorkState(c.Key("activity"), meta.WorkState)
 		// People never shrink; a long project name gives way first.
 		ui.Row(c.Key("meta")).FillWidth().MinHeight(m.cardAvatar + 2*m.avatarRing).Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, itemNumber(item.ID)).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(0)
@@ -83,11 +74,8 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, acti
 			}
 		})
 		ui.Row(c.Key("headline")).FillWidth().Gap(m.tight).AlignItems(ui.Start).Children(func() {
-			cardStatus(c, item, s.CanWrite, a.Move)
-			// The top pad centers the first title line (about 1.4 em high) on
-			// the fixed status target.
-			// Only the title takes keyboard focus for card selection. The
-			// status and conversation actions remain sibling controls.
+			// Center the first title line on the conversation target. The title
+			// remains the keyboard target for selecting the card.
 			var title ui.Element
 			if open != nil {
 				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(itemNumber(item.ID)).AccessSelected(selected).
@@ -114,46 +102,25 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, acti
 				cardConversationAction(c, item, s, a)
 			})
 		}
+		cardStage(c, item, s.CanWrite, a.Move, stages)
 	})
 }
 
-// The status mark shows the current state at rest and the next action when
-// hovered or keyboard-focused. Its native button retains the destination label.
-func cardStatus(c *ui.Context, item service.Item, writable bool, move func(service.Item, service.Status)) {
-	p, m := theme.Of(c), metricsOf(c)
-	next, glyph := service.InProgress, icons.ChevronRight
-	switch item.Status {
-	case service.InProgress:
-		next, glyph = service.Done, icons.Check
-	case service.Done:
-		next, glyph = service.Todo, icons.RotateCw
-	}
-	if !writable || move == nil {
-		ui.Box(c.Key("status")).Size(m.control, m.control).MinWidth(m.control).MinHeight(m.control).
-			Shrink(0).Center().Children(func() { statusMark(c, item.Status) })
-		return
-	}
-	label := statusLabel(c, next)
-	// MyGo draws the keyboard focus ring; only its color follows the theme,
-	// so the target is not outlined twice.
-	button := ui.ButtonBase(c.Key("move")).Label(label).Description(itemNumber(item.ID)+" "+item.Title).
-		Size(m.control, m.control).MinWidth(m.control).MinHeight(m.control).FocusRingColor(p.Ring).
-		Shrink(0).Radius(p.Radius).Center().Cursor(ui.CursorPointer).OnClick(func() { move(item, next) })
-	active := button.Hovered() || button.FocusVisible()
-	switch {
-	case button.Pressed():
-		button.Background(p.Active)
-	case active:
-		button.Background(p.Hover)
-	}
-	button.Children(func() {
-		if active {
-			ui.Icon(c, glyph).FontSize(m.mark).TextColor(p.Foreground)
-		} else {
-			statusMark(c, item.Status)
-		}
+func cardStage(c *ui.Context, item service.Item, writable bool, move func(service.Item, service.Status), stages []kit.SelectOption) {
+	number := itemNumber(item.ID)
+	chosen := string(item.Status)
+	picker, changed := kit.SelectField(c.Key("stage"), "assistant-stage/"+number, &chosen, kit.SelectProps{
+		Label:    i18n.T(c, "assistant_change_stage"),
+		Options:  stages,
+		Disabled: !writable || move == nil,
 	})
-	kit.Tooltip(c, button, i18n.T(c, "assistant_move_to", "status", label))
+	// The popup matches its trigger. A short current label must not narrow
+	// the menu enough to clip another stage's label.
+	picker.AlignSelf(ui.Start).Shrink(0).Width(c.Theme().Space(35)).MinWidth(0).MaxWidthPercent(100).
+		Description(number + " " + item.Title + ". " + i18n.T(c, "assistant_current_stage", "stage", statusLabel(c, item.Status)))
+	if changed && writable && move != nil {
+		move(item, service.Status(chosen))
+	}
 }
 
 func cardConversationAction(c *ui.Context, item service.Item, s screen, a screenActions) {

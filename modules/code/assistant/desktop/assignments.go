@@ -40,6 +40,11 @@ func assignedWork(node protocol.NodeID, sessions []view.Session, bindings []serv
 			}
 			continue
 		}
+		// The global group chat has no project to validate against. Its
+		// addressed child runs are discussion, not board assignments.
+		if isSailryGroupChat(*s) {
+			continue
+		}
 		scope := sessionScope(node, *s, associatedRecipient(*s))
 		if s.Association == nil {
 			scope.Target = legacy[legacyKey{scope.Project, s.ID}]

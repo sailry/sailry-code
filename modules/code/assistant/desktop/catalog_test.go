@@ -2,10 +2,13 @@ package desktop
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
+	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 func TestWaitingIncludesOtherProjectsButNotArchivedSessions(t *testing.T) {
@@ -30,6 +33,42 @@ func TestWaitingIncludesOtherProjectsButNotArchivedSessions(t *testing.T) {
 	c.addActivity(node, session, []protocol.Project{project}, true, "Backend", recipientRow{})
 	if len(c.activities) != 1 || c.activities[0].Waiting || c.activities[0].Kind != "queued" {
 		t.Fatalf("queued work must be following, not waiting: %+v", c.activities)
+	}
+}
+
+func TestSailryCatalogKeepsGlobalGroupDefaultAndActivityAcrossProjects(t *testing.T) {
+	node, project, other := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}
+	group := assignmentParent(4, sailry, nil)
+	group.Association.Kind = view.GroupChatAssociationKind
+	ordinary, legacy := assignmentParent(5, sailry, nil), assignmentParent(6, sailry, &project)
+	group.CreationOrder, ordinary.CreationOrder, legacy.CreationOrder = 1, 10, 11
+	group.Activity.Queued, ordinary.Activity.Queued, legacy.Activity.Queued = 1, 1, 1
+	snap := testprotocol.Snapshot{Sessions: []view.Session{group, ordinary, legacy}}
+	services := view.Services{
+		Node: node, Connected: func() bool { return true },
+		Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
+	}
+	for _, selected := range []protocol.ProjectID{project, other, {}} {
+		data := readCatalog(services, selected, nil)
+		if got := data.associated[service.Scope{Node: node, Target: sailry}]; got != group.ID {
+			t.Fatalf("project %v: default = %v, want group %v", selected, got, group.ID)
+		}
+		if _, ok := data.associated[service.Scope{Node: node, Project: project, Target: sailry}]; ok {
+			t.Fatal("project-bound Sailry history was indexed as a default")
+		}
+		if got, ok := data.sessions[legacy.ID]; !ok || got.Project == nil || *got.Project != project {
+			t.Fatalf("original project-bound session was lost: %+v", got)
+		}
+		for _, tc := range []struct {
+			session view.Session
+			nameKey string
+		}{{group, sailryGroupChatNameKey}, {ordinary, sailryBotNameKey}} {
+			if !slices.ContainsFunc(data.activities, func(entry activityEntry) bool {
+				return entry.session == tc.session.ID && entry.Person.Key == sailry && entry.Person.nameKey == tc.nameKey
+			}) {
+				t.Fatalf("project %v: global activity %v missing or mislabeled in %+v", selected, tc.session.ID, data.activities)
+			}
+		}
 	}
 }
 

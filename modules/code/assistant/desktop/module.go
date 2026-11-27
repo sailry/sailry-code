@@ -36,6 +36,7 @@ func Module(store *service.Store) native.Module {
 // ID that Kit's avatars are seeded by.
 type recipientRow struct {
 	Key, ID, Name, Preview, Icon, Group string
+	nameKey                             string
 	Waiting                             bool
 }
 
@@ -54,7 +55,7 @@ type screen struct {
 	Board                       bool
 	Recipients                  []recipientRow
 	Identity                    recipientRow
-	Selected, Heading, Error    string
+	Selected, Error             string
 	Projects                    []projectRow
 	Project                     string
 	LinkProject                 protocol.ProjectID
@@ -90,7 +91,7 @@ type workbench struct {
 	active, closed bool
 
 	selected        string
-	project         protocol.ProjectID
+	project         protocol.ProjectID // role/team project; Sailry always uses no project
 	board           bool
 	boardFilter     string
 	boardItem       uint64
@@ -178,7 +179,7 @@ func (p *workbench) sync() {
 	}
 	// Conversation and activity state are independent of the board's card filter.
 	wasConnected := p.data.connected
-	p.data = readCatalog(p.services, p.project, p.bindings)
+	p.data = readCatalog(p.services, p.scope().Project, p.bindings)
 	if !wasConnected && p.data.connected {
 		clear(p.previews)
 		clear(p.previewVersions)
@@ -222,8 +223,14 @@ func (p *workbench) invalidate() {
 	}
 }
 
-func (p *workbench) scope() service.Scope {
-	return service.Scope{Node: p.services.Node, Project: p.project, Target: p.selected}
+func (p *workbench) scope() service.Scope { return p.scopeFor(p.selected) }
+
+func (p *workbench) scopeFor(target string) service.Scope {
+	scope := service.Scope{Node: p.services.Node, Target: target}
+	if target != sailry {
+		scope.Project = p.project
+	}
+	return scope
 }
 
 func (p *workbench) binding(scope service.Scope) service.Binding {
@@ -233,9 +240,9 @@ func (p *workbench) binding(scope service.Scope) service.Binding {
 	return service.Binding{Scope: scope}
 }
 
-func (p *workbench) selectedProject() (projectEntry, bool) {
+func (p *workbench) projectByID(id protocol.ProjectID) (projectEntry, bool) {
 	for _, project := range p.data.projects {
-		if project.id == p.project {
+		if project.id == id {
 			return project, true
 		}
 	}
@@ -252,10 +259,11 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 }
 
 func (p *workbench) projectScreen() {
-	project, validProject := p.selectedProject()
+	scope := p.scope()
+	project, validProject := p.projectByID(scope.Project)
 	s := screen{
 		Board: p.board, Selected: p.selected,
-		Project: project.Key, LinkProject: p.project, ActivityOnline: p.data.activityOnline,
+		Project: project.Key, LinkProject: scope.Project, ActivityOnline: p.data.activityOnline,
 	}
 	var filter projectEntry
 	var filtered bool
@@ -269,16 +277,17 @@ func (p *workbench) projectScreen() {
 		s.Project = p.boardFilter
 		s.Projects = append(s.Projects, projectRow{Key: boardAllProjects})
 	}
-	for _, project := range p.data.projects {
-		s.Projects = append(s.Projects, project.projectRow)
+	if p.board || scope.Target != sailry {
+		for _, project := range p.data.projects {
+			s.Projects = append(s.Projects, project.projectRow)
+		}
 	}
 	if p.err != nil {
 		s.Error = p.err.Error()
 	}
 	for _, r := range p.data.recipients {
 		row := r.recipientRow
-		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: r.Key}
-		if session, ok := p.conversationSession(scope); ok {
+		if session, ok := p.conversationSession(p.scopeFor(r.Key)); ok {
 			row.Preview = p.previews[session.ID]
 			if row.Preview == "" {
 				row.Preview = session.Activity.Title
@@ -287,17 +296,17 @@ func (p *workbench) projectScreen() {
 		}
 		s.Recipients = append(s.Recipients, row)
 		if row.Key == p.selected {
-			s.Identity, s.Heading = row, row.Name
+			s.Identity = row
 		}
 	}
 	r, validRecipient := p.data.recipient(p.selected)
-	scope := p.scope()
 	if p.opened != nil {
 		s.Session = *p.opened
 	} else if session, ok := p.conversationSession(scope); ok {
 		s.Session = session.ID
 	}
-	mount := !p.board && validProject && validRecipient && p.loaded && p.binding(scope).Pending == nil
+	// A pending global request blocks submission, not access to history.
+	mount := !p.board && validProject && validRecipient && p.loaded && (scope.Target == sailry || p.binding(scope).Pending == nil)
 	if mount {
 		s.Conversation = p.mountConversation(scope, r, s.Session)
 		if selected := s.Conversation.SelectedSession; selected != nil {
@@ -309,14 +318,18 @@ func (p *workbench) projectScreen() {
 		}
 	}
 	p.pruneConversations(scope, mount)
-	session, available := p.sessionInScope(scope, s.Session)
-	ready := validRecipient && validProject && available
+	session, inScope := p.sessionInScope(scope, s.Session)
+	legacy := !inScope && scope.Target == sailry && p.matchesLegacyBotHistory(session)
+	ready := validRecipient && validProject && (inScope || legacy)
 	if !p.board {
+		if ready {
+			s.Identity = s.Identity.forSession(&session)
+		}
 		s.Identity.Waiting = ready && p.data.connected && session.Activity.Waiting != nil
 	}
-	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && !validProject
+	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && (!validProject || legacy)
 	s.CanWrite = !s.ReadOnly && !p.working
-	s.CanLink = s.CanWrite && ready
+	s.CanLink = s.CanWrite && ready && inScope
 	openCount := make(map[protocol.SessionID]int)
 	for _, item := range p.items {
 		if item.Node == p.services.Node && item.Status != service.Done {
@@ -342,7 +355,13 @@ func (p *workbench) projectScreen() {
 			if s.CardMeta == nil {
 				s.CardMeta = make(map[uint64]cardMeta)
 			}
-			s.CardMeta[item.ID] = p.cardMetadata(item)
+			meta := p.cardMetadata(item)
+			for i, person := range meta.People {
+				if person.Key == sailry {
+					meta.People[i] = person.forSession(p.cardParent(item))
+				}
+			}
+			s.CardMeta[item.ID] = meta
 			var taskSession protocol.SessionID
 			if source := p.cardSource(item); source != nil && !source.Archived {
 				taskSession = source.ID
@@ -374,7 +393,7 @@ func (p *workbench) projectScreen() {
 		key := itemActivityKey(item.ID)
 		person, _ := p.data.sourceRecipient(item.Node, linked, p.bindings)
 		if r, found := p.data.recipient(item.Target); found {
-			person = r.recipientRow
+			person = r.recipientRow.forSession(&linked)
 		}
 		s.Activities = append(s.Activities, activityRow{Key: key, Kind: "following", Title: item.Title, Detail: linked.Activity.Title, Source: person.Name, Person: person, ItemID: item.ID, Selected: !p.board && ready && session.ID == item.Session})
 	}
@@ -419,6 +438,9 @@ func (p *workbench) selectRecipient(key string) {
 }
 
 func (p *workbench) selectProject(key string) {
+	if !p.board && p.selected == sailry {
+		return
+	}
 	project, found := p.projectByKey(key)
 	if !found && !(p.board && key == boardAllProjects) {
 		return
@@ -528,10 +550,15 @@ func (p *workbench) move(item service.Item, status service.Status) {
 }
 
 func (p *workbench) link(item service.Item) {
-	if p.projection.CanLink && item.Node == p.services.Node && item.Project == p.project {
-		if session, ok := p.sessionInScope(p.scope(), p.projection.Session); ok {
-			p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err })
-		}
+	scope, id := p.scope(), p.projection.Session
+	if !p.projection.CanLink || item.Node != scope.Node || item.Project != scope.Project || p.opened != nil && *p.opened != id {
+		return
+	}
+	if selected := p.conversations[scope].SelectedSession; selected != nil && selected() != id {
+		return
+	}
+	if session, ok := p.sessionInScope(scope, id); ok {
+		p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err })
 	}
 }
 
@@ -598,8 +625,7 @@ func (p *workbench) refreshPreviews() {
 		}
 	}
 	for _, recipient := range p.data.recipients {
-		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: recipient.Key}
-		if session, ok := p.conversationSession(scope); ok {
+		if session, ok := p.conversationSession(p.scopeFor(recipient.Key)); ok {
 			add(session.ID)
 		}
 	}

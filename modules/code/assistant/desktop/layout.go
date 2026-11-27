@@ -32,12 +32,6 @@ func renderBody(c *ui.Context, s screen, a screenActions) {
 	}
 	renderReferences(c, s.Linked, a.Locate)
 	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
-	if len(s.Projects) > 1 {
-		m := metricsOf(c)
-		ui.Row(c.Key("chat-scope")).FillWidth().Shrink(0).Padding(m.tight, m.inset).AlignItems(ui.Center).Children(func() {
-			renderProjectPicker(c, s, a)
-		})
-	}
 }
 
 // notice is a full-width line above the content; an error carries its icon
@@ -79,6 +73,8 @@ func statusLabel(c *ui.Context, status service.Status) string {
 		return i18n.T(c, "assistant_todo")
 	case service.InProgress:
 		return i18n.T(c, "assistant_in_progress")
+	case service.InReview:
+		return i18n.T(c, "assistant_in_review")
 	case service.Done:
 		return i18n.T(c, "assistant_done")
 	}
@@ -93,6 +89,8 @@ func statusDot(c *ui.Context, status service.Status) {
 	switch status {
 	case service.InProgress:
 		dot.Background(p.Warning)
+	case service.InReview:
+		dot.Background(p.Info)
 	case service.Done:
 		dot.Background(p.Success)
 	default:
@@ -108,6 +106,8 @@ func statusMark(c *ui.Context, status service.Status) {
 	switch status {
 	case service.InProgress:
 		ui.Icon(c, icons.Clock).FontSize(size).TextColor(p.Warning).Shrink(0)
+	case service.InReview:
+		ui.Icon(c, icons.Inbox).FontSize(size).TextColor(p.Info).Shrink(0)
 	case service.Done:
 		ui.Box(c.Key("check")).Size(size, size).Shrink(0).Radius(size / 2).Background(p.Success).Center().Children(func() {
 			ui.Icon(c, icons.Check).FontSize(size * 0.8).TextColor(p.Background)
@@ -119,6 +119,10 @@ func statusMark(c *ui.Context, status service.Status) {
 
 var boardIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.3 5v14m5.4-14v9"/></svg>`))
 
+// The Desktop icon SDK does not expose a group chat glyph. Use two speech
+// bubbles for the global room, separate from the historical Bot's face.
+var sailryGroupChatIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M20 8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2v3l-4-3h-5"/></svg>`))
+
 // Sailry Bot's avatar is an original two-layer vector: a solid head with an
 // antenna and ears, and a small face drawn over it in the surface color so it
 // reads as cut out. Two layers are needed because a MyGo icon has a single
@@ -129,8 +133,8 @@ var (
 )
 
 // renderAvatarAt draws a team or role with Kit's shared avatar for its bare ID
-// and saved avatar, as the rest of Desktop shows them. Sailry Bot keeps its
-// own character on a light tint of the theme's Primary.
+// and saved avatar, as the rest of Desktop shows them. Sailry uses a room
+// mark for group chat and its character for ordinary history.
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	switch entry.Group {
 	case "team":
@@ -138,6 +142,13 @@ func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	case "role":
 		kit.RoleAvatar(c, entry.ID, entry.Icon, size)
 	default:
+		if entry.nameKey == sailryGroupChatNameKey {
+			p := theme.Of(c)
+			ui.Box(c.Key("av")).Size(size, size).Radius(size / 2).Background(p.Primary.Alpha(0.16)).Shrink(0).Center().Children(func() {
+				ui.Icon(c, sailryGroupChatIcon).FontSize(size * 0.68).TextColor(p.Primary)
+			})
+			return
+		}
 		sailryBotAvatar(c, size)
 	}
 }

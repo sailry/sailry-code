@@ -20,7 +20,7 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 		if s.Identity.Key != "" {
 			renderAvatarAt(c, s.Identity, m.avatar)
 		}
-		ui.Text(c, s.Heading).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+		ui.Text(c, s.Identity.displayName(c)).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 		if s.Identity.Waiting {
 			dot := ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
 			kit.Tooltip(c, dot, i18n.T(c, "assistant_waiting_badge"))
@@ -28,16 +28,13 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 	})
 }
 
-// renderProjectPicker lets the board filter its cards and a conversation
-// choose its project; a single project is shown as text.
+// renderProjectPicker filters board cards; chat scope belongs to the composer.
 func renderProjectPicker(c *ui.Context, s screen, a screenActions) {
 	if len(s.Projects) == 0 || len(s.Projects) == 1 && s.Projects[0].Name == "" {
 		return
 	}
 	p, m := theme.Of(c), metricsOf(c)
-	if s.Board {
-		ui.Box(c.Key("project-rule")).Size(1, m.inset).Background(p.Separator()).Shrink(0)
-	}
+	ui.Box(c.Key("project-rule")).Size(1, m.inset).Background(p.Separator()).Shrink(0)
 	if len(s.Projects) == 1 {
 		ui.Text(c, s.Projects[0].Name).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		return
@@ -59,9 +56,7 @@ func renderProjectPicker(c *ui.Context, s screen, a screenActions) {
 		Placeholder: i18n.T(c, "assistant_no_project"),
 		Options:     options,
 	})
-	if s.Board {
-		el.MinWidth(0)
-	}
+	el.MinWidth(0)
 	if changed && a.SelectProject != nil {
 		a.SelectProject(chosen)
 	}

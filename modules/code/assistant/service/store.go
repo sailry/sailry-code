@@ -22,11 +22,12 @@ type Status string
 const (
 	Todo       Status = "todo"
 	InProgress Status = "in_progress"
+	InReview   Status = "in_review"
 	Done       Status = "done"
 )
 
 func (s Status) valid() bool {
-	return s == Todo || s == InProgress || s == Done
+	return s == Todo || s == InProgress || s == InReview || s == Done
 }
 
 // Item is a work item and its optional session reference within Node.

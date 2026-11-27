@@ -69,6 +69,38 @@ func TestStorePersistsItems(t *testing.T) {
 	assertItems(t, NewStore(profile), want, wantSecond)
 }
 
+func TestStoreAddsInReviewWithoutMigratingLegacyStatuses(t *testing.T) {
+	profile := t.TempDir()
+	path := filepath.Join(profile, storeFilename)
+	const legacy = `{"version":1,"items":[
+		{"id":1,"revision":1,"title":"First","status":"todo","target":""},
+		{"id":2,"revision":2,"title":"Second","status":"in_progress","target":"docs"},
+		{"id":3,"revision":3,"title":"Third","status":"done","target":""}
+	]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(profile)
+	first := Item{ID: 1, Revision: 1, Title: "First", Status: Todo}
+	second := Item{ID: 2, Revision: 2, Title: "Second", Status: InProgress, Target: "docs"}
+	third := Item{ID: 3, Revision: 3, Title: "Third", Status: Done}
+	assertItems(t, store, first, second, third)
+	if got, err := os.ReadFile(path); err != nil || string(got) != legacy {
+		t.Fatalf("reading a v1 store changed it: %q, %v", got, err)
+	}
+
+	moved, err := store.Move(second.ID, second.Revision, InReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Status, second.UpdatedAt = InReview, moved.UpdatedAt
+	second.Revision++
+	if moved != second {
+		t.Fatalf("moved item = %+v; want %+v", moved, second)
+	}
+	assertItems(t, NewStore(profile), first, second, third)
+}
+
 func TestStoreRejectsStaleRevision(t *testing.T) {
 	profile := t.TempDir()
 	store, other := NewStore(profile), NewStore(profile)

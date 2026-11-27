@@ -10,6 +10,8 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
+var boardStages = [...]service.Status{service.Todo, service.InProgress, service.InReview, service.Done}
+
 func renderBoard(c *ui.Context, s screen, a screenActions) {
 	m := metricsOf(c)
 	board := ui.Column(c.Key("board")).FillWidth().Grow(1).Basis(0).MinHeight(0).MinWidth(0).Padding(m.inset).Gap(m.laneGap)
@@ -17,23 +19,15 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 	if width == 0 {
 		c.AnimationFrame()
 	}
-	wide := width == 0 || width >= 2*m.inset+3*m.laneMinWidth+2*m.laneGap
-	// Only conversations explicitly associated with one card can contribute a
-	// live strip. A linked conversation alone is not a running or waiting bot.
-	var activityByItem map[uint64]activityRow
-	if s.ActivityOnline {
-		for _, activity := range s.Activities {
-			if activity.ItemID != 0 && activity.Kind != "following" {
-				if activityByItem == nil {
-					activityByItem = make(map[uint64]activityRow)
-				}
-				activityByItem[activity.ItemID] = activity
-			}
-		}
+	const laneCount = len(boardStages)
+	wide := width == 0 || width >= 2*m.inset+float32(laneCount)*m.laneMinWidth+float32(laneCount-1)*m.laneGap
+	var stages [laneCount]kit.SelectOption
+	for i, status := range boardStages {
+		stages[i] = kit.SelectOption{Value: string(status), Label: statusLabel(c, status)}
 	}
 	lanes := func() {
-		for _, status := range [...]service.Status{service.Todo, service.InProgress, service.Done} {
-			boardColumn(c.Key(string(status)), s, a, status, wide, activityByItem)
+		for _, status := range boardStages {
+			boardColumn(c.Key(string(status)), s, a, status, wide, stages[:])
 		}
 	}
 	board.Children(func() {
@@ -65,7 +59,7 @@ func filterEmpty(c *ui.Context, a screenActions) {
 	})
 }
 
-func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status, wide bool, activityByItem map[uint64]activityRow) {
+func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status, wide bool, stages []kit.SelectOption) {
 	p, m := theme.Of(c), metricsOf(c)
 	var count int
 	for _, item := range s.Items {
@@ -88,7 +82,7 @@ func boardColumn(c *ui.Context, s screen, a screenActions, status service.Status
 			}
 			for _, item := range s.Items {
 				if item.Status == status {
-					boardCard(c, item, s, a, activityByItem[item.ID])
+					boardCard(c, item, s, a, stages)
 				}
 			}
 		})

@@ -71,6 +71,30 @@ func TestAssignedWorkUsesAdmittedChildrenAcrossConversationHistory(t *testing.T)
 	}
 }
 
+func TestAssignedWorkExcludesGlobalGroupDiscussion(t *testing.T) {
+	node, project := protocol.NodeID{1}, protocol.ProjectID{2}
+	var draft view.ConversationDraft
+	draft.Role[0], draft.Team[0] = 3, 4
+	role, team := "role:"+draft.Role.String(), "team:"+draft.Team.String()
+	group := assignmentParent(5, sailry, nil)
+	group.Association.Kind = view.GroupChatAssociationKind
+	addressed := assignmentChild(t, 6, group, "Review project at /work/project", 1)
+	(*addressed.Delegation).Role = &draft.Role
+	mismatched := assignmentChild(t, 7, group, "Review project", 2)
+	mismatched.Project = &project
+	roleChat, teamChat := assignmentParent(8, role, nil), assignmentParent(9, team, nil)
+	roleTask := assignmentChild(t, 10, roleChat, "Review query", 3)
+	teamTask := assignmentChild(t, 11, teamChat, "Check indexes", 4)
+	got := assignedWork(node, []view.Session{group, addressed, mismatched, roleChat, roleTask, teamChat, teamTask}, nil)
+	want := []service.Assignment{
+		{Node: node, Session: roleChat.ID, Child: roleTask.ID, Title: roleTask.Activity.Title, Target: role},
+		{Node: node, Session: teamChat.ID, Child: teamTask.ID, Title: teamTask.Activity.Title, Target: team},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("assigned work = %+v, want only explicit role and team assignments %+v", got, want)
+	}
+}
+
 func TestAssignedWorkRequiresQualifyingOrigin(t *testing.T) {
 	node, project := protocol.NodeID{1}, protocol.ProjectID{2}
 	otherProject := protocol.ProjectID{3}

@@ -120,7 +120,7 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	click := func(name string) { t.Helper(); w.Click(control(ui.RoleButton, name)) }
 	w.App.Navigate(assistant.PageID)
 	click("Release team")
-	chooseAssistantProject(w, project.Name)
+	chooseAssistantConversationProject(w, assistantUnscopedChat, project.Name)
 	w.Click(control(ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(message)
 	click(support.Label("send"))
@@ -202,7 +202,7 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 	w.Tester.Frame()
 	w.App.Navigate(assistant.PageID)
 	click("Release team")
-	awaitAssistantBotConversation(w, card, message)
+	awaitAssistantLinkedConversation(w, card, message)
 	const parentDraft = "Keep the team's follow-up draft."
 	w.Click(control(ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(parentDraft)
@@ -222,18 +222,19 @@ func TestAssistantTeamAssignmentCreatesOneBoardCard(t *testing.T) {
 		}
 		assertCard()
 		click("Release team")
-		awaitAssistantBotConversation(w, card, message)
+		awaitAssistantLinkedConversation(w, card, message)
 		awaitAssistantDraft(w, parentDraft, false)
-		if !assistantProjectShown(w, project.Name) {
-			t.Fatal("opening the child changed the team's selected project")
-		}
+		w.Await("opening the child changed the team's selected project or hid its picker", func() bool {
+			_, shown := assistantConversationProjectPicker(w, project.Name)
+			return shown
+		})
 	}
 	w.Await("the parent history did not show the assigned child", func() bool {
 		log, watched := w.Controller.Conversation(parent)
 		return watched && len(log.Snapshot.Page.Children) == 1 && log.Snapshot.Page.Children[0].Run.Session == child
 	})
 	board()
-	click("In progress")
+	chooseAssistantStage(w, card, "In progress")
 	w.Await("moving the assigned card did not preserve its child and parent", func() bool {
 		items, err := store.List()
 		return err == nil && len(items) == 1 && items[0].ID == card.ID && items[0].Status == workitems.InProgress &&

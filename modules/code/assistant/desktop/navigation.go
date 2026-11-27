@@ -8,7 +8,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// renderNavigation draws the board above the rule, then Sailry, teams and roles.
+// renderNavigation draws the board above the rule, then group chat, teams and roles.
 func renderNavigation(c *ui.Context, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Scroll(c.Key("nav")).Fill().Children(func() {
@@ -63,7 +63,8 @@ func navGroup(c *ui.Context, s screen, a screenActions, group, key, label string
 func navRow(c *ui.Context, entry recipientRow, recipient, selected bool, onClick func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	preview := recipient && entry.Preview != ""
-	row := ui.ButtonBase(c.Key(entry.Key)).Label(entry.Name).AccessSelected(selected).
+	name := entry.displayName(c)
+	row := ui.ButtonBase(c.Key(entry.Key)).Label(name).AccessSelected(selected).
 		FillWidth().MinWidth(0).MinHeight(m.avatar).PaddingX(m.item).Gap(m.item).Radius(p.Radius).
 		Cursor(ui.CursorPointer).OnClick(onClick)
 	if preview {
@@ -94,7 +95,7 @@ func navRow(c *ui.Context, entry recipientRow, recipient, selected bool, onClick
 		}
 		ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
 			ui.Row(c.Key("name")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, entry.Name).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, name).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 				if entry.Waiting {
 					ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
 				}

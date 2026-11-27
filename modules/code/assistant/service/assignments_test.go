@@ -41,14 +41,14 @@ func TestImportAssignmentsPreservesBoardOnReplay(t *testing.T) {
 	second := first
 	second.ID, second.Node = 3, other.Node
 	assertItems(t, NewStore(profile), manual, first, second)
-	moved, err := store.Move(first.ID, first.Revision, Done)
+	moved, err := store.Move(first.ID, first.Revision, InReview)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if moved.UpdatedAt <= first.UpdatedAt {
 		t.Fatalf("move time = %d; want later than dispatch at %d", moved.UpdatedAt, first.UpdatedAt)
 	}
-	first.Status, first.Revision, first.UpdatedAt = Done, 2, moved.UpdatedAt
+	first.Status, first.Revision, first.UpdatedAt = InReview, 2, moved.UpdatedAt
 	if _, err := store.Link(first.ID, first.Revision, a.Child); err == nil {
 		t.Fatal("rebound a delegated item to its child")
 	}
