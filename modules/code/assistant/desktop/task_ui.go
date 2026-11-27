@@ -41,6 +41,8 @@ type taskBoardUI struct {
 	pick   taskOwnerPick
 	detail taskDetailUI
 	toasts []taskToast
+	// refocus is the card whose modal closed; the board focuses it once.
+	refocus uint64
 }
 
 type taskToast struct {

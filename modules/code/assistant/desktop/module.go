@@ -136,7 +136,14 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close,
-		Render: func(c *ui.Context) { renderBody(c, p.projection, actions) },
+		Render: func(c *ui.Context) {
+			renderBody(c, p.projection, actions)
+			// The open task is a modal over the board, not the shell's
+			// details column (renderTaskModal).
+			if task := p.projection.Task; task != nil && p.projection.Board {
+				p.renderTaskModal(c, *task)
+			}
+		},
 		Slots: func() native.WorkspaceSlots {
 			slots := native.WorkspaceSlots{
 				PreferenceKey: string(PageID), MinNavigationWidth: 200, MinDetailsWidth: 360,
@@ -159,10 +166,6 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 				} else {
 					slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
 				}
-			} else if task := p.projection.Task; task != nil {
-				slots.DetailsLabel = "assistant_task_details"
-				slots.DetailsHeader = func(c *ui.Context) { renderTaskHeader(c, task.item) }
-				slots.Details = func(c *ui.Context) { p.renderTaskDetails(c, *task) }
 			}
 			return slots
 		},
@@ -451,6 +454,10 @@ func (p *workbench) selectProject(key string) {
 	if _, found := p.projectByKey(key); !found && key != boardAllProjects {
 		return
 	}
+	if key != p.boardFilter {
+		// A filter change never leaves the previous task's modal behind.
+		p.boardItem = 0
+	}
 	p.boardFilter = key
 	p.invalidate()
 }
@@ -543,10 +550,16 @@ func (p *workbench) openItem(item service.Item) {
 		return
 	}
 	p.boardItem = item.ID
-	if p.services.RevealDetails != nil {
-		p.services.RevealDetails()
-	}
 	p.invalidate()
+}
+
+// closeItem closes the open task's modal. It leaves the shell's columns, the
+// task's admitted work and its sessions as they are.
+func (p *workbench) closeItem() {
+	if p.boardItem != 0 {
+		p.boardItem = 0
+		p.invalidate()
+	}
 }
 
 func (p *workbench) move(item service.Item, status service.Status) {

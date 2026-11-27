@@ -70,7 +70,8 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, move
 			if open != nil {
 				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(cardDescription(c, item, meta, mover.enabled())).AccessSelected(selected).
 					FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
-				if mover.focus(item) {
+				if tasks := taskUIOf(c); mover.focus(item) || tasks.refocus == item.ID {
+					tasks.refocus = 0
 					title.Focus()
 				}
 			} else {

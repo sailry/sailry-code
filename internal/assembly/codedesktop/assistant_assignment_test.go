@@ -245,7 +245,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		openAssistantTaskConversation(w, card)
 		awaitAssistantTask(w, card, child, childTask, childReply)
-		detailsColumn := func() ui.Rect { _, pane := assistantColumns(w); return pane }
+		detailsColumn := func() ui.Rect { return assistantTaskModal(w) }
 		field := awaitAssistantTaskControl(w, detailsColumn, ui.RoleTextField, support.Label("composer"))
 		if !keyboard {
 			if field.Value != "" {
@@ -255,7 +255,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 			w.Tester.Type(executionDraft)
 		}
 		awaitAssistantDraft(w, executionDraft, true)
-		_, details := assistantColumns(w)
+		details := assistantTaskModal(w)
 		logBounds := func() ui.Rect {
 			log, ok := assistantColumnControl(w, details, ui.RoleLog, "")
 			if !ok {
@@ -271,7 +271,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		tabs := func() ui.Rect { return assistantTaskConversationTabs(w) }
 		w.Click(awaitAssistantTaskControl(w, tabs, ui.RoleButton, assistantTaskSourceAction))
 		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
-		_, details = assistantColumns(w)
+		details = assistantTaskModal(w)
 		if assistantColumnText(w, logBounds(), childReply) || !assistantColumnText(w, tabs(), assistantTaskLabel("source_read_only")) {
 			t.Fatal("the source view was not a separate read-only transcript")
 		}
@@ -286,7 +286,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		w.Click(awaitAssistantTaskControl(w, tabs, ui.RoleButton, assistantTaskSessionAction(card)))
 		awaitAssistantTask(w, card, child, childTask, childReply)
 		awaitAssistantDraft(w, executionDraft, true)
-		_, details = assistantColumns(w)
+		details = assistantTaskModal(w)
 		if assistantColumnText(w, logBounds(), message) {
 			t.Fatal("switching back to execution left the source transcript mounted")
 		}
@@ -294,6 +294,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		w.Click(awaitAssistantDetailsButton(w, assistantTaskSourceAction))
 		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
 		closeAssistantTaskConversation(w, card)
+		dismissAssistantTask(w, card)
 		assertCard()
 		click("Release team")
 		awaitDiscussion()

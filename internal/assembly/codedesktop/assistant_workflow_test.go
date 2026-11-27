@@ -84,11 +84,15 @@ func chooseAssistantTaskFormOption(w *support.Window, form func() ui.Rect, label
 
 func awaitAssistantSelectedTaskInLane(w *support.Window, item workitems.Item, stage string) {
 	w.T.Helper()
-	w.Await(fmt.Sprintf("%s did not settle selected in %q", assistantItemNumber(item), stage), func() bool {
-		lane, shown := w.Tester.AccessByRole(ui.RoleGroup, stage)
-		card, selected := assistantItemAction(w, item, item.Title, false)
-		return shown && !lane.Offscreen && selected && card.Checked && inAssistantColumn(lane.Bounds, card.Bounds)
+	// Read the stage from the task, then check its actual lane on the board.
+	// A modal hides the board's controls from keyboard and assistive input.
+	w.Await("task dialog did not show the current stage "+stage, func() bool {
+		return assistantColumnText(w, assistantTaskModal(w), stage)
 	})
+	dismissAssistantTask(w, item)
+	awaitAssistantCardInLane(w, item, stage)
+	w.Click(awaitAssistantItemAction(w, item, item.Title, false))
+	awaitAssistantTaskDetails(w, item)
 }
 
 // Reject at the binding boundary so even a model requested for a turn that
@@ -197,7 +201,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	awaitAssistantUnlinkedTaskDetails(w, item)
 	awaitAssistantDetailsButton(w, assistantTaskLabel("edit"))
 	w.Await("task details did not show the entered description and acceptance criteria", func() bool {
-		_, details := assistantColumns(w)
+		details := assistantTaskModal(w)
 		return assistantColumnText(w, details, description) && assistantColumnText(w, details, acceptance) &&
 			assistantColumnText(w, details, project.Name) && assistantColumnText(w, details, assistantTaskLabel("owner_none"))
 	})
@@ -206,7 +210,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 
 	// Reordering does not start work. A drop into In progress cannot commit
 	// without an owner, and cancelling the prompt preserves the whole item.
-	w.Click(awaitAssistantButton(w, "Board", true))
+	dismissAssistantTask(w, item)
 	awaitAssistantCardInLane(w, item, "To do")
 	dragAssistantCard(w, item, "In progress", assistantDragRelease)
 	pick := assistantTaskBoardPanel(w, assistantTaskLabel("pick_owner"))
@@ -224,7 +228,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 
 	w.Click(awaitAssistantItemAction(w, item, title, false))
 	awaitAssistantTaskDetails(w, item)
-	details := func() ui.Rect { _, pane := assistantColumns(w); return assistantTaskPane(pane) }
+	details := func() ui.Rect { return assistantTaskModal(w) }
 	editLabel := assistantTaskLabel("edit")
 	w.Click(awaitAssistantDetailsButton(w, editLabel))
 	edit := func() ui.Rect {
@@ -293,17 +297,12 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	awaitAssistantDetailsButton(w, assistantTaskLabel("accept"))
 	noForm()
 	snap("08-task-in-review")
-	brief := awaitAssistantDetailsButton(w, assistantTaskLabel("brief"))
-	if brief.Expanded || assistantColumnText(w, details(), acceptance) {
-		t.Fatal("the review did not lead with delivery and leave the brief folded")
-	}
-	w.Click(brief)
-	w.Await("expanding the brief did not restore the acceptance criteria during review", func() bool {
-		return assistantColumnText(w, details(), description) && assistantColumnText(w, details(), acceptance) &&
-			assistantColumnText(w, details(), delivery)
+	w.Await("review must lead with the delivery while keeping its brief and acceptance readable", func() bool {
+		result, hasResult := assistantTextBounds(w, details(), delivery)
+		criteria, hasCriteria := assistantTextBounds(w, details(), acceptance)
+		return hasResult && hasCriteria && result.Y < criteria.Y && assistantColumnText(w, details(), description)
 	})
-	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("brief")))
-	unchanged("expanding and folding the task brief")
+	unchanged("reading the delivery and its acceptance criteria")
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("return")))
 	fillAssistantTaskField(w, details, assistantTaskLabel("review_note"), returned)
 	clickAssistantTaskFormButton(w, details, assistantTaskLabel("return_send"))
@@ -324,10 +323,11 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	awaitAssistantUnlinkedTaskDetails(w, item)
 	noForm()
 	w.Await("accepted task details did not show the revised delivery", func() bool {
-		_, details := assistantColumns(w)
+		details := assistantTaskModal(w)
 		return assistantColumnText(w, details, revised)
 	})
 	snap("10-task-accepted")
+	dismissAssistantTask(w, item)
 
 	for _, filter := range []struct {
 		name string

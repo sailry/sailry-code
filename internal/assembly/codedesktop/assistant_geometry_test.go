@@ -15,7 +15,7 @@ import (
 
 // A percentage minimum inside an unconstrained scroll previously left lanes
 // at a fixed width even when most of the workspace was empty. Exercise the real
-// shell slots with a task selected so that the board shares space with details.
+// board after dismissing a task dialog; opening a task no longer resizes the board.
 func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	n := support.StartNode(t, codehost.Assembly())
 	w := n.Connect(codedesktop.ForProfile(n.Profile))
@@ -23,7 +23,7 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wideWidth = 1760 // Leaves space for four lanes with the task details open.
+	const wideWidth = 1760
 	w.Tester.SetScale(1)
 	w.Tester.SetSize(wideWidth, 910)
 	w.App.Navigate(assistant.PageID)
@@ -37,11 +37,12 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	})
 	w.Tester.ClickAt(grip.X+grip.W/2, grip.Y+grip.H/2)
 	awaitAssistantUnlinkedTaskDetails(w, card)
+	dismissAssistantTask(w, card)
 	var actionSize ui.Rect
 	for _, size := range []struct {
 		width, height int
 		wide          bool
-	}{{wideWidth, 910, true}, {1000, 800, false}, {wideWidth, 966, true}} {
+	}{{wideWidth, 910, true}, {700, 800, false}, {wideWidth, 966, true}} {
 		w.Tester.SetSize(size.width, size.height)
 		var lanes [4]ui.Rect
 		w.Await("the four board lanes did not adopt the resized workspace", func() bool {
@@ -52,8 +53,8 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 		})
 		// The title target stretches with its lane but keeps the control height.
 		action, ok := assistantItemAction(w, card, card.Title, false)
-		if !ok || !action.Checked {
-			t.Fatal("the selected card's title target is missing")
+		if !ok || action.Checked {
+			t.Fatal("the board did not retain the dismissed task as an unselected card")
 		}
 		if actionSize.H != 0 && action.Bounds.H != actionSize.H {
 			t.Fatalf("resizing changed the title target height from %+v to %+v", actionSize, action.Bounds)

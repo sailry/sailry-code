@@ -51,9 +51,8 @@ type taskDetailUI struct {
 	attempt       int
 	view          taskView // the conversation open below the details
 	history       bool     // every history record is shown
-	// briefFlip inverts the brief's default disclosure: open while the task
-	// is being prepared or worked, folded once a delivery leads the pane.
-	briefFlip bool
+	// focused is set once the modal placed the first focus for this task.
+	focused bool
 	// startChange opens the owner and project choices of a start whose
 	// destination is already complete.
 	startChange bool
@@ -110,63 +109,6 @@ func (d *taskDetailUI) run(c *ui.Context, state *taskBoardUI, success string, ca
 	})
 }
 
-// renderTaskPane is the board's details pane: the task first, then the
-// conversation opened from its people. The execution or the source
-// discussion opens below the details, one at a time; only the execution
-// keeps its composer.
-func (p *workbench) renderTaskPane(c *ui.Context, task boardTask) {
-	m := metricsOf(c)
-	s, a := p.projection, p.taskActions()
-	state := taskUIOf(c)
-	flushTaskToasts(c, state)
-	d := &state.detail
-	d.bind(task.item)
-	links := taskLinksOf(task, p.services.MountConversation != nil)
-	// A conversation that stopped being available closes; its mount is
-	// released with its element and its session keeps running.
-	if d.view == taskViewExecution && !links.execution || d.view == taskViewSource && !links.source {
-		d.view = taskViewNone
-	}
-	pane := paneState{connected: p.data.connected, links: links}
-	if task.facts.CanStop {
-		// The confirmation keeps the task as it was when Stop was offered.
-		pane.stop = func() { d.stopAsk, d.stopTask = true, task }
-	}
-	open := d.view != taskViewNone
-	ui.Column(c.Key("task-pane")).Fill().MinWidth(0).MinHeight(0).Children(func() {
-		info := ui.Scroll(c.Key("info")).Focusable().Label(i18n.T(c, "assistant_task_details")).FillWidth().Grow(1).Basis(0).MinHeight(0)
-		if open {
-			// The details stay readable above an open conversation.
-			info.Grow(2).MinHeight(c.Theme().Space(24))
-		}
-		info.Children(func() {
-			ui.Column(c.Key("body")).FillWidth().Padding(m.inset).Gap(m.section).Children(func() {
-				renderTaskInfo(c, state, task, s, a, pane)
-			})
-		})
-		if open {
-			renderTaskConversationBar(c, d, task, links)
-			ui.Column(c.Key("conversation")).FillWidth().Grow(3).Basis(0).MinHeight(0).Children(func() {
-				if d.view == taskViewSource {
-					p.renderTaskSource(c, task)
-				} else {
-					p.renderTaskConversation(c, task)
-				}
-			})
-		}
-	})
-	if d.stopAsk {
-		target := d.stopTask
-		title := itemNumber(target.item.ID) + " " + target.item.Title
-		if kit.AlertDialog(c.Key("task-stop"), &d.stopAsk, i18n.T(c, "assistant_task_stop_title"),
-			i18n.T(c, "assistant_task_stop_message", "task", title),
-			i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_task_stop")) == 1 {
-			d.stopTask = boardTask{}
-			p.stopTaskTurn(target)
-		}
-	}
-}
-
 // taskLinks are the task's conversations that can be opened here.
 type taskLinks struct {
 	execution, source bool
@@ -188,47 +130,35 @@ type paneState struct {
 	stop      func()
 }
 
-// renderTaskInfo orders the details by what needs the person: the title and
-// its context, why nothing can change, the Node's question and the stage's
-// next step, then who works on it with their conversations, the times, the
-// brief and the history.
-func renderTaskInfo(c *ui.Context, state *taskBoardUI, task boardTask, s screen, a taskActions, pane paneState) {
-	d := &state.detail
-	item := task.item
-	renderTaskLead(c, item, s)
-	renderTaskBoundary(c, s, pane.connected)
-	if item.NeedsInput != "" {
-		renderTaskNeedsInput(c, d, item.NeedsInput, pane.links.execution)
+// taskStamp formats a recorded time. Within the day of ref it reads as the
+// time alone, so neighbouring times do not repeat their date.
+func taskStamp(c *ui.Context, ms, ref int64) string {
+	at := time.UnixMilli(ms).Local()
+	if ref > 0 {
+		y, mo, d := at.Date()
+		ry, rmo, rd := time.UnixMilli(ref).Local().Date()
+		if y == ry && mo == rmo && d == rd {
+			return at.Format("15:04")
+		}
 	}
-	renderTaskStage(c, state, item, s, a)
-	renderTaskPeople(c, d, task, s, pane)
-	renderTaskTimes(c, task)
-	if d.editing {
-		renderTaskEdit(c, state, item, s, a)
-	} else {
-		renderTaskBrief(c, d, item, s)
-	}
-	renderTaskHistory(c, d, item, s)
+	return at.Format(i18n.T(c, "assistant_card_date"))
 }
 
-// renderTaskLead is the full title, wrapped and selectable, over one line of
-// context: the stage, the project and the execution's run state.
-func renderTaskLead(c *ui.Context, item service.Item, s screen) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key("lead")).FillWidth().Gap(m.tight).Children(func() {
-		ui.Text(c.Key("title"), item.Title).FillWidth().FontSize(m.title).FontWeight(600).TextColor(p.Foreground).Selectable()
-		ui.Row(c.Key("context")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Row(c.Key("stage")).Gap(m.tight).AlignItems(ui.Center).Shrink(0).Children(func() {
-				statusMark(c, item.Status)
-				ui.Text(c, statusLabel(c, item.Status)).FontSize(m.caption).TextColor(p.Foreground).SingleLine()
-			})
-			ui.Text(c.Key("project"), itemProjectName(c, s, item.Project)).FontSize(m.caption).TextColor(p.MutedForeground).
-				SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			if state := taskVisibleWorkState(s.CardMeta[item.ID].WorkState); state != cardWorkNone {
-				renderCardWorkState(c.Key("run"), state)
-			}
-		})
-	})
+func taskFullStamp(ms int64) string {
+	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04:05 MST -07:00")
+}
+
+// taskStageTone is the stage's status color, as on the board's marks.
+func taskStageTone(p *theme.Palette, status service.Status) ui.Color {
+	switch status {
+	case service.InProgress:
+		return p.Warning
+	case service.InReview:
+		return p.Info
+	case service.Done:
+		return p.Success
+	}
+	return p.MutedForeground
 }
 
 // renderTaskBoundary says once why the task cannot change: the Node is
@@ -249,20 +179,94 @@ func renderTaskBoundary(c *ui.Context, s screen, connected bool) {
 	})
 }
 
-// renderTaskNeedsInput leads the pane with the Node's question; replying
-// happens in the task conversation.
-func renderTaskNeedsInput(c *ui.Context, d *taskDetailUI, question string, conversation bool) {
+// renderTaskSituation is the one card of what the task needs now, present in
+// every stage: the Node's question, the stage's progress, delivery or start,
+// this turn's run state and times, and the actions that answer them. A faint
+// stage tint and a strong left edge set it apart from the plain sections below;
+// a pending question or start takes the warning tone.
+func renderTaskSituation(c *ui.Context, state *taskBoardUI, task boardTask, s screen, a taskActions, pane paneState) {
+	p, m := theme.Of(c), metricsOf(c)
+	item := task.item
+	tone := taskStageTone(p, item.Status)
+	if item.NeedsInput != "" || item.PendingStart != "" {
+		tone = p.Warning
+	}
+	label := taskSituationLabel(c, task, s)
+	edge := c.Theme().Space(0.75)
+	ui.Row(c.Key("situation")).Role(ui.RoleGroup).Label(label).FillWidth().AlignItems(ui.Stretch).Radius(p.Radius).
+		Background(tone.Alpha(0.07)).Border(1, tone.Alpha(0.25)).Children(func() {
+		ui.Box(c.Key("edge")).Width(edge).Radius(edge / 2).Background(tone).Shrink(0)
+		ui.Column(c.Key("body")).Grow(1).Shrink(1).MinWidth(0).Padding(m.cardInset).Gap(m.item).Children(func() {
+			ui.Row(c.Key("head")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
+				ui.Text(c.Key("title"), label).FontSize(m.caption).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(0)
+				if run := taskVisibleWorkState(s.CardMeta[item.ID].WorkState); run != cardWorkNone {
+					renderCardWorkState(c.Key("run"), run)
+				}
+				ui.Box(c.Key("space")).Grow(1)
+				renderTaskTurnTime(c, task.facts)
+			})
+			if item.NeedsInput != "" {
+				renderTaskQuestion(c, item.NeedsInput)
+			}
+			renderTaskStage(c, state, task, s, a, pane)
+		})
+	})
+}
+
+// taskSituationLabel names the situation card by the stage's next step. A
+// pending question names the established executor it comes from, and no one
+// when the executor is unknown.
+func taskSituationLabel(c *ui.Context, task boardTask, s screen) string {
+	item := task.item
+	switch {
+	case item.NeedsInput != "" && task.facts.Executor != "":
+		return i18n.T(c, "assistant_task_waiting_reply_from", "name", taskOwnerName(c, s, task.facts.Executor))
+	case item.NeedsInput != "":
+		return i18n.T(c, "assistant_task_waiting_reply")
+	case item.PendingStart != "":
+		return i18n.T(c, "assistant_task_start_pending")
+	case item.Status == service.Todo || taskStartable(item):
+		return i18n.T(c, "assistant_task_start_heading")
+	}
+	switch item.Status {
+	case service.InProgress:
+		return i18n.T(c, "assistant_task_progress")
+	case service.InReview:
+		return i18n.T(c, "assistant_task_delivery")
+	case service.Done:
+		return i18n.T(c, "assistant_task_result")
+	}
+	return statusLabel(c, item.Status)
+}
+
+// renderTaskTurnTime is when the execution's current turn ran. The end of a
+// turn on its start day reads as the time alone.
+func renderTaskTurnTime(c *ui.Context, facts taskPaneFacts) {
+	p, m := theme.Of(c), metricsOf(c)
+	var text, tip string
+	switch {
+	case facts.StartedAt > 0 && facts.FinishedAt > 0:
+		text = i18n.T(c, "assistant_task_turn_span", "start", taskStamp(c, facts.StartedAt, 0),
+			"end", taskStamp(c, facts.FinishedAt, facts.StartedAt))
+		tip = taskFullStamp(facts.StartedAt) + " – " + taskFullStamp(facts.FinishedAt)
+	case facts.StartedAt > 0:
+		text, tip = i18n.T(c, "assistant_task_turn_since", "start", taskStamp(c, facts.StartedAt, 0)), taskFullStamp(facts.StartedAt)
+	case facts.FinishedAt > 0:
+		text, tip = i18n.T(c, "assistant_task_turn_ended", "end", taskStamp(c, facts.FinishedAt, 0)), taskFullStamp(facts.FinishedAt)
+	default:
+		return
+	}
+	value := ui.Text(c.Key("turn"), text).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
+	kit.Tooltip(c, value, tip)
+}
+
+// renderTaskQuestion is the Node's question; replying happens in the task
+// conversation, offered as the situation's primary action. The situation's
+// title already says who waits for the reply, so the question has no head.
+func renderTaskQuestion(c *ui.Context, question string) {
 	p, m := theme.Of(c), metricsOf(c)
 	label := i18n.T(c, "assistant_activity_input")
-	ui.Column(c.Key("needs-input")).Role(ui.RoleAlert).Label(label).Description(question).FillWidth().Gap(m.tight).Padding(m.cardInset).
-		Radius(p.Radius).Background(p.Warning.Alpha(0.12)).Border(1, p.Warning.Alpha(0.4)).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			ui.Box(c.Key("dot")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
-			ui.Text(c, label).FontSize(m.caption).FontWeight(600).TextColor(p.Foreground).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if conversation && d.view != taskViewExecution {
-				kit.Secondary(c.Key("reply"), i18n.T(c, "assistant_task_reply")).Shrink(0).OnClick(func() { d.view = taskViewExecution })
-			}
-		})
+	ui.Column(c.Key("needs-input")).Role(ui.RoleAlert).Label(label).Description(question).FillWidth().Children(func() {
 		ui.Text(c.Key("question"), question).FillWidth().FontSize(m.title).TextColor(p.Foreground).Selectable()
 	})
 }
@@ -280,126 +284,6 @@ func taskFactText(c *ui.Context, key, value string, ink ui.Color) {
 	ui.Text(c.Key(key), value).FontSize(metricsOf(c).title).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 }
 
-// renderTaskPeople is who answers for the task and who runs it, each beside
-// the conversation that belongs to them. The executor appears only when the
-// workbench established it; an unknown executor is never taken for the
-// owner. A legacy card's discussion is its linked conversation, not an
-// execution, and is offered once.
-func renderTaskPeople(c *ui.Context, d *taskDetailUI, task boardTask, s screen, pane paneState) {
-	p, m := theme.Of(c), metricsOf(c)
-	item, facts, links := task.item, task.facts, pane.links
-	person := func(key string) {
-		if row, ok := taskOwnerRow(s, key); ok {
-			renderAvatarAt(c, row, m.cardAvatar)
-		}
-		ink := p.Foreground
-		if key == "" {
-			ink = p.MutedForeground
-		}
-		taskFactText(c, "name", taskOwnerName(c, s, key), ink)
-	}
-	open := func(view taskView, label string) {
-		selected := d.view == view
-		text := i18n.T(c, "assistant_task_open")
-		b := kit.Ghost(c.Key("open"), label, selected).Height(m.control).PaddingX(m.item).Shrink(0)
-		b.Expanded(selected).Children(func() { ui.Text(c, text).FontSize(m.caption).SingleLine() }).OnClick(func() {
-			if d.view == view {
-				d.view = taskViewNone
-			} else {
-				d.view = view
-			}
-		})
-	}
-	conversation := func(key, label, name string, view taskView) {
-		if name == "" {
-			name = label
-		}
-		taskFact(c, key, label, func() {
-			ui.Icon(c, icons.Inbox).FontSize(m.caption).TextColor(p.MutedForeground).Shrink(0)
-			taskFactText(c, "name", name, p.Foreground)
-			open(view, label)
-		})
-	}
-	execution := taskHasExecution(item)
-	// Stop sits beside the execution it stops; without an openable execution
-	// it keeps a row of its own.
-	stopBeside := pane.stop != nil && links.execution && execution
-	ui.Column(c.Key("people")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_people")).FillWidth().Gap(m.hair).Children(func() {
-		taskFact(c, "owner", i18n.T(c, "assistant_task_owner"), func() { person(item.Owner) })
-		if facts.Executor != "" {
-			taskFact(c, "executor", i18n.T(c, "assistant_task_runner"), func() {
-				person(facts.Executor)
-				if facts.Executor == item.Owner {
-					ui.Text(c.Key("same"), i18n.T(c, "assistant_task_runner_owner")).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
-				}
-			})
-		}
-		switch {
-		case links.execution && execution:
-			label := i18n.T(c, "assistant_task_execution")
-			name := facts.ExecutionName
-			if name == "" {
-				name = label
-			}
-			taskFact(c, "execution", label, func() {
-				ui.Icon(c, icons.Terminal).FontSize(m.caption).TextColor(p.MutedForeground).Shrink(0)
-				taskFactText(c, "name", name, p.Foreground)
-				if stopBeside {
-					renderTaskStop(c, s, pane.stop)
-				}
-				open(taskViewExecution, label)
-			})
-		case links.execution:
-			// A legacy card's discussion is linked, not an independent
-			// execution, and its source row is suppressed by taskLinksOf.
-			name := facts.ExecutionName
-			if task.session == facts.SourceSession {
-				name = facts.SourceName
-			}
-			conversation("linked", i18n.T(c, "assistant_task_linked"), name, taskViewExecution)
-		case item.Session != (protocol.SessionID{}) || item.Assignment != (protocol.SessionID{}):
-			// A recorded conversation this window cannot open now.
-			taskFact(c, "unavailable", i18n.T(c, "assistant_task_conversation"), func() {
-				taskFactText(c, "name", i18n.T(c, "assistant_unavailable"), p.Description())
-			})
-		}
-		if links.source {
-			conversation("source", i18n.T(c, "assistant_task_source"), facts.SourceName, taskViewSource)
-		}
-		if pane.stop != nil && !stopBeside {
-			ui.Row(c.Key("run-actions")).FillWidth().Justify(ui.End).Children(func() { renderTaskStop(c, s, pane.stop) })
-		}
-	})
-}
-
-// renderTaskTimes are the recorded times. A time that was not recorded is
-// left out rather than estimated.
-func renderTaskTimes(c *ui.Context, task boardTask) {
-	p, m := theme.Of(c), metricsOf(c)
-	item, facts := task.item, task.facts
-	at := func(key, label string, ms int64) {
-		if ms <= 0 {
-			return
-		}
-		taskFact(c, key, label, func() {
-			stamp := time.UnixMilli(ms).Local()
-			value := ui.Text(c.Key("at"), stamp.Format(i18n.T(c, "assistant_card_date"))).FontSize(m.title).TextColor(p.Foreground).SingleLine()
-			kit.Tooltip(c, value, stamp.Format("2006-01-02 15:04:05 MST -07:00"))
-		})
-	}
-	if item.CreatedAt <= 0 && facts.StartedAt <= 0 && facts.FinishedAt <= 0 && item.UpdatedAt <= 0 {
-		return
-	}
-	ui.Column(c.Key("times")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_times")).FillWidth().Gap(m.hair).Children(func() {
-		at("created", i18n.T(c, "assistant_task_created_at"), item.CreatedAt)
-		at("started", i18n.T(c, "assistant_task_started_at"), facts.StartedAt)
-		at("finished", i18n.T(c, "assistant_task_finished_at"), facts.FinishedAt)
-		if item.UpdatedAt != item.CreatedAt {
-			at("updated", i18n.T(c, "assistant_task_updated_at"), item.UpdatedAt)
-		}
-	})
-}
-
 // taskVisibleWorkState hides the finished-turn state: a turn ending is no
 // standing condition of the task, and the stage already says what follows.
 func taskVisibleWorkState(state cardWorkState) cardWorkState {
@@ -409,19 +293,6 @@ func taskVisibleWorkState(state cardWorkState) cardWorkState {
 	return state
 }
 
-func taskSection(c *ui.Context, key, title string, action func(), body func()) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(title).FillWidth().Gap(m.tight).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinHeight(m.control).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if action != nil {
-				action()
-			}
-		})
-		body()
-	})
-}
-
 func taskProse(c *ui.Context, key, text, empty string) {
 	p, m := theme.Of(c), metricsOf(c)
 	if strings.TrimSpace(text) == "" {
@@ -429,66 +300,6 @@ func taskProse(c *ui.Context, key, text, empty string) {
 		return
 	}
 	ui.Text(c.Key(key), text).FillWidth().FontSize(m.title).TextColor(p.Foreground).Selectable()
-}
-
-// renderTaskBrief folds the description and acceptance criteria under one
-// disclosure. It is open while the task is prepared or worked and folded once
-// a delivery leads the pane; without either text, one line says so beside
-// Edit.
-func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
-	p, m := theme.Of(c), metricsOf(c)
-	edit := func() {
-		b := kit.Secondary(c.Key("edit"), i18n.T(c, "assistant_task_edit")).Disabled(!s.CanWrite || d.busy).Shrink(0)
-		b.OnClick(func() { d.editing, d.edit, d.problem = true, taskFormOf(item), "" })
-	}
-	description := strings.TrimSpace(item.Description) != ""
-	acceptance := strings.TrimSpace(item.AcceptanceCriteria) != ""
-	if !description && !acceptance {
-		ui.Row(c.Key("brief-empty")).FillWidth().MinHeight(m.control).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Text(c.Key("text"), i18n.T(c, "assistant_task_brief_empty")).FontSize(m.caption).TextColor(p.Description()).
-				Grow(1).Shrink(1).MinWidth(0)
-			edit()
-		})
-		return
-	}
-	open := (item.Status == service.Todo || item.Status == service.InProgress) != d.briefFlip
-	label := i18n.T(c, "assistant_task_brief")
-	ui.Column(c.Key("brief")).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.tight).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinHeight(m.control).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			toggle := ui.ButtonBase(c.Key("toggle")).Label(label).Expanded(open).Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).
-				PaddingX(m.tight).Gap(m.tight).AlignItems(ui.Center).Radius(p.Radius).FocusRingColor(p.Ring).Cursor(ui.CursorPointer).
-				OnClick(func() { d.briefFlip = !d.briefFlip })
-			switch {
-			case toggle.Pressed():
-				toggle.Background(p.Active)
-			case toggle.Hovered():
-				toggle.Background(p.Hover)
-			}
-			toggle.Children(func() {
-				glyph := icons.ChevronRight
-				if open {
-					glyph = icons.ChevronDown
-				}
-				ui.Icon(c, glyph).FontSize(m.caption).TextColor(p.MutedForeground).Shrink(0)
-				ui.Text(c, label).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			})
-			edit()
-		})
-		if !open {
-			return
-		}
-		ui.Column(c.Key("body")).FillWidth().Gap(m.item).PaddingX(m.tight).Children(func() {
-			if description {
-				taskProse(c, "description", item.Description, "")
-			}
-			if acceptance {
-				ui.Column(c.Key("acceptance")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_acceptance")).FillWidth().Gap(m.hair).Children(func() {
-					ui.Text(c.Key("label"), i18n.T(c, "assistant_task_acceptance")).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine()
-					taskProse(c, "text", item.AcceptanceCriteria, "")
-				})
-			}
-		})
-	})
 }
 
 // renderTaskEdit edits the brief and the owner. The project changes only
@@ -518,7 +329,8 @@ func renderTaskEdit(c *ui.Context, state *taskBoardUI, item service.Item, s scre
 		}
 		d.run(c, state, i18n.T(c, "assistant_task_saved"), func(done func(error)) { a.EditTask(item, form, done) }, func() { d.editing = false })
 	}
-	form := ui.Column(c.Key("edit")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_edit")).FillWidth().Gap(m.item)
+	form := ui.Column(c.Key("edit")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_edit")).FillWidth().Gap(m.item).
+		Padding(m.cardInset).Radius(p.Radius).Background(cardFill(p)).Border(1, p.Border)
 	form.OnShortcut(0, ui.KeyEscape, cancel)
 	form.Children(func() {
 		taskField(c, "title", i18n.T(c, "assistant_task_title"), func() {
@@ -557,44 +369,123 @@ func renderTaskEdit(c *ui.Context, state *taskBoardUI, item service.Item, s scre
 	})
 }
 
-// renderTaskStage offers the next step for the task's stage. A delivery
-// awaiting review leads with its actions in one framed block.
-func renderTaskStage(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
-	p, m := theme.Of(c), metricsOf(c)
+// renderTaskStage fills the situation card for the stage: the start or its
+// pending check, the returned note and progress, the delivery under review
+// or the accepted result, then one row of actions with any open form below
+// it. While the Node waits for an answer, Reply is the only primary action.
+func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen, a taskActions, pane paneState) {
+	m := metricsOf(c)
+	d, item := &state.detail, task.item
+	reply := item.NeedsInput != "" && pane.links.execution && d.view != taskViewExecution
+	starting := item.PendingStart != "" || taskStartable(item)
 	switch {
 	case item.PendingStart != "":
 		renderTaskPendingStart(c, state, item, s, a)
 	case taskStartable(item):
 		renderTaskStart(c, state, item, s, a)
 	case item.Status == service.Todo:
-		taskSection(c, "queued", i18n.T(c, "assistant_task_start_heading"), nil, func() {
-			taskProse(c, "text", i18n.T(c, "assistant_task_dispatched"), "")
-		})
+		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "")
 	}
+	var more, form func() // the stage's actions, and its open form
 	switch item.Status {
 	case service.InProgress:
+		deliver := func() { renderTaskDeliverOpen(c, d, item, s) }
+		if reply {
+			// The reply is the single primary action; delivering on the
+			// executor's behalf steps back into More.
+			deliver = func() { renderTaskMore(c, d, item, s) }
+		}
 		if item.ReviewNote != "" {
-			taskSection(c, "returned", i18n.T(c, "assistant_task_review_note"), nil, func() { taskProse(c, "text", item.ReviewNote, "") })
+			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote)
 		}
-		if item.Progress != "" {
-			taskSection(c, "progress", i18n.T(c, "assistant_task_progress"), nil, func() { taskProse(c, "text", item.Progress, "") })
+		switch {
+		case item.Progress != "":
+			taskProse(c, "progress", item.Progress, "")
+		case item.ReviewNote == "" && item.NeedsInput == "" && !starting:
+			taskProse(c, "progress", "", i18n.T(c, "assistant_task_progress_empty"))
 		}
-		renderTaskDeliver(c, state, item, s, a)
+		if d.deliver {
+			form = func() { renderTaskDeliver(c, state, item, s, a) }
+		} else {
+			more = deliver
+		}
 	case service.InReview:
-		label := i18n.T(c, "assistant_task_delivery")
-		ui.Column(c.Key("review-block")).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.item).Padding(m.cardInset).
-			Radius(p.Radius).Background(p.Info.Alpha(0.08)).Border(1, p.Info.Alpha(0.35)).Children(func() {
-			ui.Text(c.Key("head"), label).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine()
-			if strings.TrimSpace(item.Delivery) != "" {
-				taskProse(c, "delivery", item.Delivery, "")
-			}
-			renderTaskReview(c, state, item, s, a)
-		})
-	case service.Done:
-		if strings.TrimSpace(item.Delivery) != "" {
-			taskSection(c, "result", i18n.T(c, "assistant_task_result"), nil, func() { taskProse(c, "text", item.Delivery, "") })
+		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
+		if d.reject {
+			form = func() { renderTaskReturn(c, state, item, s, a) }
+		} else {
+			more = func() { renderTaskReview(c, state, item, s, a, reply) }
 		}
+	case service.Done:
+		taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
 	}
+	// The primary action leads the row, as in the accepted modal; Stop ends
+	// it, whatever the stage.
+	if reply || pane.stop != nil || more != nil {
+		ui.Row(c.Key("actions")).FillWidth().Gap(m.item).Justify(ui.Start).AlignItems(ui.Center).Wrap().Children(func() {
+			if reply {
+				// kit.Primary is only the button's look and name; PrimaryBusy
+				// draws its label.
+				b := kit.PrimaryBusy(c.Key("reply"), taskReplyLabel(c, task, s), false, false).Shrink(0).
+					OnClick(func() { d.view = taskViewExecution })
+				if !d.focused {
+					d.focused = true
+					b.Focus()
+				}
+			}
+			if more != nil {
+				more()
+			}
+			if pane.stop != nil {
+				renderTaskStop(c, s, pane.stop)
+			}
+		})
+	}
+	if form != nil {
+		form()
+	}
+}
+
+// taskReplyLabel names who the reply goes to: the established executor.
+// The owner does not stand in for an unknown executor; it reads as Reply.
+func taskReplyLabel(c *ui.Context, task boardTask, s screen) string {
+	who := task.facts.Executor
+	if who == "" {
+		return i18n.T(c, "assistant_task_reply")
+	}
+	return i18n.T(c, "assistant_task_reply_to", "name", taskOwnerName(c, s, who))
+}
+
+// renderTaskMore holds the secondary delivery while a reply leads.
+func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
+	m := metricsOf(c)
+	label := i18n.T(c, "assistant_task_deliver_for")
+	if item.Owner == taskOwnerHuman || item.Owner == "" {
+		label = i18n.T(c, "assistant_task_deliver")
+	}
+	kit.MenuButton(c.Key("more"), "assistant-task-more-"+itemNumber(item.ID), func(b ui.Element) {
+		kit.IconLook(c, b, icons.Ellipsis, i18n.T(c, "assistant_task_more"), "", m.control, false)
+	}, func(menu *kit.Menu) {
+		if menu.Item(label + "…").Disabled(!s.CanWrite).Chosen() {
+			d.deliver, d.problem = true, ""
+		}
+	})
+}
+
+// taskNote is a labelled passage inside the situation card.
+func taskNote(c *ui.Context, key, label, text string) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.hair).Children(func() {
+		ui.Text(c.Key("label"), label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine()
+		taskProse(c, "text", text, "")
+	})
+}
+
+// taskInsetForm is a form's paper inside the tinted situation card.
+func taskInsetForm(c *ui.Context, key, label string) ui.Element {
+	p, m := theme.Of(c), metricsOf(c)
+	return ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(m.item).Padding(m.cardInset).
+		Radius(p.Radius).Background(cardFill(p)).Border(1, p.Border)
 }
 
 // renderTaskStop asks for confirmation before stopping the execution turn;
@@ -634,13 +525,11 @@ func renderTaskPendingStart(c *ui.Context, state *taskBoardUI, item service.Item
 			d.run(c, state, i18n.T(c, "assistant_task_start_checked"), func(done func(error)) { a.StartTask(item, taskFormOf(item), done) }, nil)
 		}
 	}
-	taskSection(c, "pending", i18n.T(c, "assistant_task_start_pending"), nil, func() {
-		ui.Column(c.Key("body")).FillWidth().Gap(m.item).Padding(m.cardInset).Radius(p.Radius).Border(1, p.Warning.Alpha(0.4)).Children(func() {
-			ui.Text(c.Key("hint"), i18n.T(c, "assistant_task_start_pending_hint", "owner", taskOwnerName(c, s, item.Owner),
-				"project", itemProjectName(c, s, item.Project))).FillWidth().FontSize(m.caption).TextColor(p.MutedForeground)
-			ui.Row(c.Key("footer")).FillWidth().Justify(ui.End).Children(func() {
-				kit.PrimaryBusy(c.Key("check"), i18n.T(c, "assistant_task_start_check"), locked, d.busy).OnClick(check)
-			})
+	ui.Column(c.Key("pending")).FillWidth().Gap(m.item).Children(func() {
+		ui.Text(c.Key("hint"), i18n.T(c, "assistant_task_start_pending_hint", "owner", taskOwnerName(c, s, item.Owner),
+			"project", itemProjectName(c, s, item.Project))).FillWidth().FontSize(m.caption).TextColor(p.MutedForeground)
+		ui.Row(c.Key("footer")).FillWidth().Justify(ui.End).Children(func() {
+			kit.PrimaryBusy(c.Key("check"), i18n.T(c, "assistant_task_start_check"), locked, d.busy).OnClick(check)
 		})
 	})
 }
@@ -674,10 +563,10 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 		form.Owner, form.Project = d.start.Owner, d.start.Project
 		d.run(c, state, i18n.T(c, "assistant_task_started"), func(done func(error)) { a.StartTask(item, form, done) }, nil)
 	}
-	taskSection(c, "start", i18n.T(c, "assistant_task_start_heading"), nil, func() {
+	// The situation card around it carries the start heading.
+	ui.Column(c.Key("start")).FillWidth().Gap(m.item).Children(func() {
 		if !d.startChange && d.start.Owner != "" && !noProject {
-			ui.Row(c.Key("summary")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Padding(m.cardInset).Radius(p.Radius).
-				Border(1, p.Border).Children(func() {
+			ui.Row(c.Key("summary")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c.Key("target"), i18n.T(c, "assistant_task_start_summary", "owner", taskOwnerName(c, s, d.start.Owner),
 					"project", taskProjectLabel(c, s, d.start.Project))).FontSize(m.caption).TextColor(p.MutedForeground).Grow(1).Shrink(1).MinWidth(0)
 				kit.Secondary(c.Key("change"), i18n.T(c, "assistant_task_start_change")).Disabled(locked).Shrink(0).
@@ -686,7 +575,8 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 			})
 			return
 		}
-		ui.Column(c.Key("form")).FillWidth().Gap(m.item).Padding(m.cardInset).Radius(p.Radius).Border(1, p.Border).Children(func() {
+		ui.Column(c.Key("form")).FillWidth().Gap(m.item).Padding(m.cardInset).Radius(p.Radius).Background(cardFill(p)).
+			Border(1, p.Border).Children(func() {
 			ui.Row(c.Key("choices")).FillWidth().Wrap().Gap(m.item).Children(func() {
 				taskField(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
 					kit.SelectField(c.Key("select"), "assistant-task-start-owner", &d.start.Owner, kit.SelectProps{
@@ -728,23 +618,21 @@ func taskProjectLabel(c *ui.Context, s screen, key string) string {
 	return i18n.T(c, "assistant_no_project")
 }
 
-// renderTaskDeliver submits the delivery summary. The form opens on request,
-// so the first screen stays the task; for an agent's task the action reads
-// as delivering on its behalf.
+// renderTaskDeliverOpen opens the delivery form on request, so the first
+// screen stays the task; for an agent's task the action reads as delivering
+// on its behalf.
+func renderTaskDeliverOpen(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
+	label := i18n.T(c, "assistant_task_deliver_for")
+	if item.Owner == taskOwnerHuman || item.Owner == "" {
+		label = i18n.T(c, "assistant_task_deliver")
+	}
+	kit.Secondary(c.Key("deliver-open"), label).Disabled(!s.CanWrite).Shrink(0).OnClick(func() { d.deliver, d.problem = true, "" })
+}
+
+// renderTaskDeliver submits the delivery summary.
 func renderTaskDeliver(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
 	m := metricsOf(c)
 	d := &state.detail
-	own := item.Owner == taskOwnerHuman || item.Owner == ""
-	if !d.deliver {
-		ui.Row(c.Key("deliver-open")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-			label := i18n.T(c, "assistant_task_deliver_for")
-			if own {
-				label = i18n.T(c, "assistant_task_deliver")
-			}
-			kit.Secondary(c.Key("open"), label).Disabled(!s.CanWrite).OnClick(func() { d.deliver, d.problem = true, "" })
-		})
-		return
-	}
 	locked := d.busy || !s.CanWrite || a.DeliverTask == nil
 	cancel := func() {
 		if !d.busy {
@@ -763,25 +651,23 @@ func renderTaskDeliver(c *ui.Context, state *taskBoardUI, item service.Item, s s
 		d.run(c, state, i18n.T(c, "assistant_task_delivered"), func(done func(error)) { a.DeliverTask(item, summary, done) },
 			func() { d.summary, d.deliver = "", false })
 	}
-	taskSection(c, "deliver", i18n.T(c, "assistant_task_delivery"), nil, func() {
-		form := ui.Column(c.Key("form")).FillWidth().Gap(m.item)
-		form.OnShortcut(0, ui.KeyEscape, cancel)
-		form.Children(func() {
-			taskTextArea(c, "summary", &d.summary, i18n.T(c, "assistant_task_delivery"), i18n.T(c, "assistant_task_summary_placeholder"), d.busy)
-			if d.problem != "" {
-				taskMessage(c, "problem", i18n.T(c, d.problem))
-			}
-			ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
-				kit.PrimaryBusy(c.Key("submit"), i18n.T(c, "assistant_task_deliver"), locked, d.busy).OnClick(submit)
-			})
+	form := taskInsetForm(c, "deliver", i18n.T(c, "assistant_task_delivery"))
+	form.OnShortcut(0, ui.KeyEscape, cancel)
+	form.Children(func() {
+		taskTextArea(c, "summary", &d.summary, i18n.T(c, "assistant_task_delivery"), i18n.T(c, "assistant_task_summary_placeholder"), d.busy)
+		if d.problem != "" {
+			taskMessage(c, "problem", i18n.T(c, d.problem))
+		}
+		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
+			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
+			kit.PrimaryBusy(c.Key("submit"), i18n.T(c, "assistant_task_deliver"), locked, d.busy).OnClick(submit)
 		})
 	})
 }
 
-// renderTaskReview accepts the delivery or returns it with a note.
-func renderTaskReview(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
-	m := metricsOf(c)
+// renderTaskReview offers Return and Accept for the delivery. While a reply
+// is the situation's primary action, Accept steps down to secondary.
+func renderTaskReview(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions, replying bool) {
 	d := &state.detail
 	locked := d.busy || !s.CanWrite
 	accept := func() {
@@ -790,6 +676,19 @@ func renderTaskReview(c *ui.Context, state *taskBoardUI, item service.Item, s sc
 		}
 		d.run(c, state, i18n.T(c, "assistant_task_accepted"), func(done func(error)) { a.AcceptTask(item, done) }, nil)
 	}
+	if replying {
+		kit.Secondary(c.Key("accept"), i18n.T(c, "assistant_task_accept")).Disabled(locked).Shrink(0).OnClick(accept)
+	} else {
+		kit.PrimaryBusy(c.Key("accept"), i18n.T(c, "assistant_task_accept"), locked, d.busy).Shrink(0).OnClick(accept)
+	}
+	kit.Secondary(c.Key("return"), i18n.T(c, "assistant_task_return")).Disabled(locked).Shrink(0).OnClick(func() { d.reject, d.problem = true, "" })
+}
+
+// renderTaskReturn returns the delivery with a note.
+func renderTaskReturn(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
+	m := metricsOf(c)
+	d := &state.detail
+	locked := d.busy || !s.CanWrite
 	send := func() {
 		note := strings.TrimSpace(d.note)
 		if note == "" {
@@ -802,30 +701,21 @@ func renderTaskReview(c *ui.Context, state *taskBoardUI, item service.Item, s sc
 		d.run(c, state, i18n.T(c, "assistant_task_returned"), func(done func(error)) { a.ReturnTask(item, note, done) },
 			func() { d.note, d.reject = "", false })
 	}
-	if !d.reject {
-		ui.Row(c.Key("review")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-			kit.Secondary(c.Key("return"), i18n.T(c, "assistant_task_return")).Disabled(locked).OnClick(func() { d.reject, d.problem = true, "" })
-			kit.PrimaryBusy(c.Key("accept"), i18n.T(c, "assistant_task_accept"), locked, d.busy).OnClick(accept)
-		})
-		return
-	}
 	cancel := func() {
 		if !d.busy {
 			d.reject, d.problem = false, ""
 		}
 	}
-	taskSection(c, "return", i18n.T(c, "assistant_task_return"), nil, func() {
-		form := ui.Column(c.Key("form")).FillWidth().Gap(m.item)
-		form.OnShortcut(0, ui.KeyEscape, cancel)
-		form.Children(func() {
-			taskTextArea(c, "note", &d.note, i18n.T(c, "assistant_task_review_note"), i18n.T(c, "assistant_task_note_placeholder"), d.busy)
-			if d.problem != "" {
-				taskMessage(c, "problem", i18n.T(c, d.problem))
-			}
-			ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
-				kit.PrimaryBusy(c.Key("send"), i18n.T(c, "assistant_task_return_send"), locked, d.busy).OnClick(send)
-			})
+	form := taskInsetForm(c, "return", i18n.T(c, "assistant_task_return"))
+	form.OnShortcut(0, ui.KeyEscape, cancel)
+	form.Children(func() {
+		taskTextArea(c, "note", &d.note, i18n.T(c, "assistant_task_review_note"), i18n.T(c, "assistant_task_note_placeholder"), d.busy)
+		if d.problem != "" {
+			taskMessage(c, "problem", i18n.T(c, d.problem))
+		}
+		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
+			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
+			kit.PrimaryBusy(c.Key("send"), i18n.T(c, "assistant_task_return_send"), locked, d.busy).OnClick(send)
 		})
 	})
 }
@@ -882,14 +772,16 @@ func renderTaskHistory(c *ui.Context, d *taskDetailUI, item service.Item, s scre
 
 // taskMoments are the records as timeline rows. TimelineList requires a date
 // and a title on every row, so an untimed record says it was not recorded
-// and an unnamed one reads as an update; none is dropped.
+// and an unnamed one reads as an update; none is dropped. A record on the
+// same day as the row above it shows the time alone.
 func taskMoments(c *ui.Context, records []service.TaskRecord, s screen) []data.Moment {
 	moments := make([]data.Moment, 0, len(records))
 	unrecorded := i18n.T(c, "assistant_task_time_unrecorded")
+	var above int64
 	for _, r := range records {
 		date := unrecorded
 		if r.At > 0 {
-			date = time.UnixMilli(r.At).Local().Format(i18n.T(c, "assistant_card_date"))
+			date, above = taskStamp(c, r.At, above), r.At
 		}
 		title := taskRecordTitle(c, r, s)
 		if strings.TrimSpace(title) == "" {

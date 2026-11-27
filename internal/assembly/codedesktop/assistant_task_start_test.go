@@ -55,26 +55,25 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	})
 	w.Click(awaitAssistantItemAction(w, seed, title, false))
 	awaitAssistantUnlinkedTaskDetails(w, seed)
-	_, wide := assistantColumns(w)
-	numberAt100, shown := assistantTextBounds(w, assistantTaskPane(wide), assistantItemNumber(seed))
+	breadcrumb := project.Name + " · " + assistantItemNumber(seed)
+	numberAt100, shown := assistantTextBounds(w, assistantTaskModal(w), breadcrumb)
 	if !shown {
 		t.Fatal("the task number was not visible at normal text size")
 	}
-	w.Tester.SetSize(1024, 910)
+	w.Tester.SetSize(690, 910)
 	w.App.Settings.ViewZoom = 2 // 125%, constructing a narrower pane at a larger text size.
 	w.Await("the full task title did not wrap inside the narrow details pane at 125%", func() bool {
-		_, details := assistantColumns(w)
-		pane := assistantTaskPane(details)
+		pane := assistantTaskModal(w)
 		heading, hasTitle := assistantTextBounds(w, pane, title)
-		number, hasNumber := assistantTextBounds(w, pane, assistantItemNumber(seed))
-		return details.W > 0 && details.W < w.Bounds().W/2 && hasTitle && hasNumber && heading.H >= 2*number.H &&
+		number, hasNumber := assistantTextBounds(w, pane, breadcrumb)
+		return pane.W > 0 && pane.W <= w.Bounds().W && hasTitle && hasNumber && heading.H >= 2*number.H &&
 			number.H >= numberAt100.H*1.15
 	})
 	w.App.Settings.ViewZoom = 0
 	w.Tester.SetSize(1760, 910)
 	start := awaitAssistantDetailsButton(w, assistantTaskLabel("start"))
 	w.Await("the seeded project and primary role were not shown in task details", func() bool {
-		_, details := assistantColumns(w)
+		details := assistantTaskModal(w)
 		return assistantColumnText(w, details, project.Name) && assistantColumnText(w, details, roleName)
 	})
 	if state := nodetest.Snapshot(t, owner); len(state.Sessions) != 0 || len(state.Turns) != 0 || len(script.Requests()) != 0 {
@@ -99,8 +98,8 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	})
 	awaitAssistantSelectedTaskInLane(w, delivered, "In review")
 	w.Await("the board did not show the submitted delivery", func() bool {
-		main, details := assistantColumns(w)
-		return assistantColumnText(w, main, report) && assistantColumnText(w, details, report) && !assistantShowsConversation(w, details)
+		details := assistantTaskModal(w)
+		return assistantColumnText(w, details, report) && !assistantShowsConversation(w, details)
 	})
 	w.Await("the dispatched turn did not complete", func() bool {
 		state := w.Controller.Snapshot()
@@ -125,7 +124,7 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 		return accepted == want
 	})
 	awaitAssistantSelectedTaskInLane(w, accepted, "Done")
-	w.Click(awaitAssistantButton(w, "Board", true))
+	dismissAssistantTask(w, accepted)
 	awaitAssistantCardInLane(w, accepted, "Done")
 	w.Click(awaitAssistantItemAction(w, accepted, title, false))
 	awaitAssistantTaskDetails(w, accepted)
@@ -237,12 +236,24 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 	})
 	awaitAssistantTaskDetails(w, waiting)
 	w.Await("the task pane did not show the outstanding question", func() bool {
-		_, details := assistantColumns(w)
-		return assistantColumnText(w, assistantTaskPane(details), question)
+		return assistantColumnText(w, assistantTaskModal(w), question)
 	})
-	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("reply")))
+	replyLabel := assistantTaskCatalog.In("en", "assistant_task_reply_to", "name", roleName)
+	reply := awaitAssistantDetailsButton(w, replyLabel)
+	// MyGo lists the control label once; Kit's painted caption contributes a
+	// second entry. An empty Primary shell only supplies the first.
+	occurrences := 0
+	for _, text := range w.Tester.Texts() {
+		if text == replyLabel {
+			occurrences++
+		}
+	}
+	if occurrences < 2 {
+		t.Fatalf("reply has an accessibility label but no visible caption: %s", support.String(reply))
+	}
+	w.Click(reply)
 	awaitAssistantTask(w, waiting, waiting.Assignment, title)
-	details := func() ui.Rect { _, pane := assistantColumns(w); return pane }
+	details := func() ui.Rect { return assistantTaskModal(w) }
 	w.Click(awaitAssistantTaskControl(w, details, ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(answer)
 	awaitAssistantDraft(w, answer, true)
@@ -265,6 +276,10 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 	})
 	awaitAssistantTask(w, waiting, waiting.Assignment, answer)
 	closeAssistantTaskConversation(w, waiting)
+	dismissAssistantTask(w, waiting)
+	w.Click(awaitAssistantItemAction(w, waiting, waiting.Title, false))
+	awaitAssistantTaskDetails(w, waiting)
+	// Closing and reopening the dialog is not a request to stop this turn.
 	stop := support.Label("chat_stop")
 	confirmation := func() ui.Rect {
 		dialog, ok := w.Tester.AccessByRole(ui.RoleAlertDialog, assistantTaskLabel("stop_title"))
@@ -331,8 +346,7 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 			item.ID == waiting.ID && item.WorkID == waiting.WorkID && item.WorkTurn == waiting.WorkTurn
 	})
 	w.Await("the task pane did not distinguish its new primary owner from its actual executor", func() bool {
-		_, right := assistantColumns(w)
-		pane := assistantTaskPane(right)
+		pane := assistantTaskModal(w)
 		people, peopleShown := assistantColumnControl(w, pane, ui.RoleGroup, assistantTaskLabel("people"))
 		ownerLabel, ownerShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("owner"))
 		executorLabel, executorShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("runner"))

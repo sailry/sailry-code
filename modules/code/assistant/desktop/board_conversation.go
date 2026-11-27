@@ -4,7 +4,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -15,25 +14,8 @@ type boardTask struct {
 	session protocol.SessionID // the execution conversation, if available
 }
 
-// renderTaskHeader names the task by number and stage. The full title leads
-// the details body, so the header does not repeat it.
-func renderTaskHeader(c *ui.Context, item service.Item) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key("task-heading")).Grow(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, itemNumber(item.ID)).FontSize(m.title).TextColor(p.Foreground).SingleLine().Shrink(0)
-		ui.Row(c.Key("stage")).Shrink(1).MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			statusMark(c, item.Status)
-			ui.Text(c, statusLabel(c, item.Status)).FontSize(m.caption).TextColor(p.MutedForeground).
-				SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		})
-	})
-}
-
-// renderTaskDetails shows the task before its conversation (renderTaskPane).
-func (p *workbench) renderTaskDetails(c *ui.Context, task boardTask) { p.renderTaskPane(c, task) }
-
 // renderTaskConversation mounts the task's execution conversation, composer
-// included, while it is open below the details.
+// included, while it is open in the task's modal.
 func (p *workbench) renderTaskConversation(c *ui.Context, task boardTask) {
 	key := struct {
 		item    uint64
