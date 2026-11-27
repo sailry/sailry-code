@@ -31,9 +31,12 @@ func Module(store *service.Store) native.Module {
 	}
 }
 
+// recipientRow is one sidebar entry. Key is the page-local selection key
+// ("team:<id>", "role:<id>" or Sailry's); ID is the team's or role's bare
+// ID that Kit's avatars are seeded by.
 type recipientRow struct {
-	Key, Name, Preview, Icon, Group string
-	Waiting                         bool
+	Key, ID, Name, Preview, Icon, Group string
+	Waiting                             bool
 }
 
 type projectRow struct{ Key, Name string }
@@ -44,26 +47,26 @@ type activityRow struct {
 }
 
 type screen struct {
-	Board                                 bool
-	Recipients                            []recipientRow
-	Selected, Heading, Error              string
-	Projects                              []projectRow
-	Project                               string
-	LinkProject                           protocol.ProjectID
-	Conversation                          view.Conversation
-	CanStart, Starting, CanWrite, CanLink bool
-	CheckOutcome, ReadOnly                bool
-	Items                                 []service.Item
-	Linked                                []service.Item
-	Located                               uint64
-	AvailableLinks                        map[uint64]bool
-	Activities                            []activityRow
-	ItemDraft                             *string
+	Board                       bool
+	Recipients                  []recipientRow
+	Identity                    recipientRow
+	Selected, Heading, Error    string
+	Projects                    []projectRow
+	Project                     string
+	LinkProject                 protocol.ProjectID
+	Conversation                view.Conversation
+	CanWrite, CanLink, ReadOnly bool
+	Items                       []service.Item
+	Linked                      []service.Item
+	Located                     uint64
+	AvailableLinks              map[uint64]bool
+	Activities                  []activityRow
+	ItemDraft                   *string
 }
 
 type screenActions struct {
 	Select, SelectProject func(string)
-	ShowBoard, Start      func()
+	ShowBoard             func()
 	Create                func(string)
 	Move                  func(service.Item, service.Status)
 	Open, Link, Locate    func(service.Item)
@@ -81,20 +84,21 @@ type workbench struct {
 	dirty          atomic.Bool
 	active, closed bool
 
-	selected                  string
-	project                   protocol.ProjectID
-	board                     bool
-	boardFilter               string
-	located                   uint64
-	drafts                    map[protocol.ProjectID]*string
-	data                      catalog
-	bindings                  []service.Binding
-	items                     []service.Item
-	loaded, working, starting bool
-	err                       error
+	selected        string
+	project         protocol.ProjectID
+	board           bool
+	boardFilter     string
+	located         uint64
+	drafts          map[protocol.ProjectID]*string
+	data            catalog
+	bindings        []service.Binding
+	items           []service.Item
+	loaded, working bool
+	err             error
 
-	mounted         view.Conversation
-	mountedID       protocol.SessionID
+	conversations   map[conversationKey]view.Conversation
+	opened          protocol.SessionID
+	checkedLegacy   protocol.RequestID
 	previews        map[protocol.SessionID]string
 	previewVersions map[protocol.SessionID]previewKey
 	previewBusy     bool
@@ -109,10 +113,10 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 	p := &workbench{
 		ctx: binding.Context, visible: binding.Visible, services: s, store: store,
 		selected: sailry, board: true, boardFilter: boardAllProjects,
-		drafts: make(map[protocol.ProjectID]*string),
+		drafts: make(map[protocol.ProjectID]*string), conversations: make(map[conversationKey]view.Conversation),
 	}
 	actions := screenActions{
-		Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard, Start: p.start,
+		Select: p.selectRecipient, SelectProject: p.selectProject, ShowBoard: p.showBoard,
 		Create: p.create, Move: p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
 	return native.WindowBinding{
@@ -153,6 +157,7 @@ func (p *workbench) sync() {
 	p.data = readCatalog(p.services, p.project)
 	p.projectScreen()
 	p.refreshPreviews()
+	p.recoverLegacyBinding()
 }
 
 func (p *workbench) hide() {
@@ -164,7 +169,8 @@ func (p *workbench) hide() {
 	p.cancelReads()
 	p.readContext, p.cancelReads = nil, nil
 	p.previewBusy, p.previews, p.previewVersions = false, nil, nil
-	p.releaseConversation()
+	p.pruneConversations(conversationKey{}, false)
+	p.checkedLegacy = protocol.RequestID{}
 	p.data, p.projection = catalog{}, screen{}
 	p.items, p.bindings, p.loaded = nil, nil, false
 }
@@ -173,6 +179,10 @@ func (p *workbench) close() {
 	p.closed = true
 	if p.active {
 		p.hide()
+	}
+	for key, mounted := range p.conversations {
+		mounted.Close()
+		delete(p.conversations, key)
 	}
 }
 
@@ -215,7 +225,7 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 func (p *workbench) projectScreen() {
 	project, validProject := p.selectedProject()
 	s := screen{
-		Board: p.board, Selected: p.selected, Starting: p.starting, Located: p.located,
+		Board: p.board, Selected: p.selected, Located: p.located,
 		Project: project.Key, LinkProject: p.project,
 	}
 	var filter projectEntry
@@ -242,9 +252,9 @@ func (p *workbench) projectScreen() {
 	}
 	for _, r := range p.data.recipients {
 		row := r.recipientRow
-		b := p.binding(service.Scope{Node: p.services.Node, Project: p.project, Target: r.Key})
-		if session, ok := p.data.sessions[b.Session]; ok && b.Ready && inProject(session, b.Project) {
-			row.Preview = p.previews[b.Session]
+		key := conversationKey{Scope: service.Scope{Node: p.services.Node, Project: p.project, Target: r.Key}}
+		if session, ok := p.conversationSession(key); ok {
+			row.Preview = p.previews[session.ID]
 			if row.Preview == "" {
 				row.Preview = session.Activity.Title
 			}
@@ -253,21 +263,18 @@ func (p *workbench) projectScreen() {
 		s.Recipients = append(s.Recipients, row)
 	}
 	r, validRecipient := p.data.recipient(p.selected)
-	b := p.binding(p.scope())
-	s.Heading = r.Name
-	session, available := p.data.sessions[b.Session]
-	ready := validRecipient && validProject && b.Ready && available && inProject(session, p.project) && configured(session, r)
+	s.Identity, s.Heading = r.recipientRow, r.Name
+	key := p.conversationKey()
+	session, available := p.conversationSession(key)
+	ready := validRecipient && validProject && available
 	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && !validProject
 	s.CanWrite = !s.ReadOnly && !p.working
 	s.CanLink = s.CanWrite && ready
-	s.CanStart = s.CanWrite && validProject && validRecipient && !b.Ready && (b.Pending != nil || b.Session == (protocol.SessionID{}) || available)
-	s.CheckOutcome = b.Pending != nil
-	if !p.board && ready {
-		p.mountConversation(session.ID)
-		s.Conversation = p.mounted
-	} else {
-		p.releaseConversation()
+	mount := !p.board && validProject && validRecipient && p.loaded && p.binding(key.Scope).Pending == nil
+	if mount {
+		s.Conversation = p.mountConversation(key, r)
 	}
+	p.pruneConversations(key, mount)
 	listed := make(map[protocol.SessionID]bool)
 	for _, entry := range p.data.activities {
 		s.Activities = append(s.Activities, entry.activityRow)
@@ -305,31 +312,13 @@ func (p *workbench) projectScreen() {
 	p.projection = s
 }
 
-func (p *workbench) mountConversation(id protocol.SessionID) {
-	if p.mountedID == id || p.services.MountConversation == nil {
-		return
-	}
-	p.releaseConversation()
-	project := p.project
-	p.mounted = p.services.MountConversation(view.ConversationSpec{
-		Match:  func(s view.Session) bool { return s.ID == id && inProject(s, project) },
-		Config: func(config view.SessionConfig) view.SessionConfig { return config },
-	})
-	if p.mounted.Render != nil {
-		p.mountedID = id
-	}
-}
-
-func (p *workbench) releaseConversation() {
-	if p.mounted.Close != nil {
-		p.mounted.Close()
-	}
-	p.mounted, p.mountedID = view.Conversation{}, protocol.SessionID{}
-}
-
 func (p *workbench) selectRecipient(key string) {
 	if _, ok := p.data.recipient(key); ok {
+		if p.selected != key {
+			p.opened = protocol.SessionID{}
+		}
 		p.selected, p.board = key, false
+		p.checkedLegacy = protocol.RequestID{}
 		p.invalidate()
 	}
 }
@@ -352,6 +341,7 @@ func (p *workbench) changeProject(id protocol.ProjectID) {
 		return
 	}
 	p.project = id
+	p.opened, p.checkedLegacy = protocol.SessionID{}, protocol.RequestID{}
 	p.located = 0
 	if p.cancelReads != nil {
 		p.cancelReads()
@@ -402,12 +392,17 @@ func (p *workbench) openSession(node protocol.NodeID, id protocol.SessionID) {
 		if !ok {
 			return
 		}
+		if target := associatedRecipient(session); target != "" {
+			scope := sessionScope(node, session, target)
+			if p.ownsConversation(scope, session) {
+				p.focusConversation(scope, id)
+				return
+			}
+		}
 		for _, b := range p.bindings {
 			r, valid := p.data.recipient(b.Target)
 			if valid && b.Node == node && b.Ready && b.Session == id && inProject(session, b.Project) && configured(session, r) {
-				p.changeProject(b.Project)
-				p.selected, p.board = b.Target, false
-				p.invalidate()
+				p.focusConversation(b.Scope, id)
 				return
 			}
 		}
@@ -428,20 +423,6 @@ func (p *workbench) openItem(item service.Item) {
 	}
 }
 
-func (p *workbench) start() {
-	if !p.projection.CanStart || p.services.Prepare == nil || p.services.Execute == nil || p.services.Resolve == nil {
-		return
-	}
-	r, ok := p.data.recipient(p.selected)
-	if !ok {
-		return
-	}
-	b := p.binding(p.scope())
-	session := p.data.sessions[b.Session]
-	config := p.data.startup
-	p.run(true, func() error { return advanceConversation(p.ctx, p.services, p.store, b, r, session, config) }, nil)
-}
-
 func (p *workbench) create(title string) {
 	if !p.board || !p.projection.CanWrite {
 		return
@@ -449,7 +430,7 @@ func (p *workbench) create(title string) {
 	project, _ := p.projectByKey(p.boardFilter)
 	draft := service.Draft{Title: title, Node: p.services.Node, Project: project.id}
 	field := p.drafts[project.id]
-	p.run(false, func() error { _, err := p.store.Create(draft); return err }, func() {
+	p.run(func() error { _, err := p.store.Create(draft); return err }, func() {
 		if field != nil && *field == title {
 			*field = ""
 		}
@@ -458,27 +439,25 @@ func (p *workbench) create(title string) {
 
 func (p *workbench) move(item service.Item, status service.Status) {
 	if p.projection.CanWrite && item.Node == p.services.Node {
-		p.run(false, func() error { _, err := p.store.Move(item.ID, item.Revision, status); return err }, nil)
+		p.run(func() error { _, err := p.store.Move(item.ID, item.Revision, status); return err }, nil)
 	}
 }
 
 func (p *workbench) link(item service.Item) {
 	if p.projection.CanLink && item.Node == p.services.Node && item.Project == p.project {
-		b := p.binding(p.scope())
-		session, ok := p.data.sessions[b.Session]
-		if b.Ready && ok && inProject(session, p.project) {
-			p.run(false, func() error { _, err := p.store.Link(item.ID, item.Revision, b.Session); return err }, nil)
+		if session, ok := p.conversationSession(p.conversationKey()); ok {
+			p.run(func() error { _, err := p.store.Link(item.ID, item.Revision, session.ID); return err }, nil)
 		}
 	}
 }
 
-func (p *workbench) reload() { p.run(false, nil, nil) }
+func (p *workbench) reload() { p.run(nil, nil) }
 
-func (p *workbench) run(starting bool, work func() error, onSuccess func()) {
+func (p *workbench) run(work func() error, onSuccess func()) {
 	if p.store == nil || p.working || p.services.Post == nil || p.services.Async == nil {
 		return
 	}
-	p.working, p.starting = true, starting
+	p.working = true
 	p.invalidate()
 	if !p.services.Async(func() {
 		var err error
@@ -493,7 +472,7 @@ func (p *workbench) run(starting bool, work func() error, onSuccess func()) {
 			if err == nil && onSuccess != nil {
 				onSuccess()
 			}
-			p.working, p.starting, p.loaded = false, false, p.active && readErr == nil
+			p.working, p.loaded = false, p.active && readErr == nil
 			if p.loaded {
 				p.items, p.bindings = items, bindings
 			} else {
@@ -508,7 +487,7 @@ func (p *workbench) run(starting bool, work func() error, onSuccess func()) {
 			}
 		})
 	}) {
-		p.working, p.starting = false, false
+		p.working = false
 	}
 }
 
@@ -518,20 +497,22 @@ func (p *workbench) refreshPreviews() {
 	}
 	var ids []protocol.SessionID
 	versions := make(map[protocol.SessionID]previewKey)
-	for _, b := range p.bindings {
-		if b.Node != p.services.Node || b.Project != p.project || !b.Ready {
+	for _, recipient := range p.data.recipients {
+		scope := service.Scope{Node: p.services.Node, Project: p.project, Target: recipient.Key}
+		session, ok := p.conversationSession(conversationKey{Scope: scope})
+		if !ok {
 			continue
 		}
-		key, ok := p.data.previews[b.Session]
+		key, ok := p.data.previews[session.ID]
 		if !ok || key.turn == "" {
 			continue
 		}
-		if previous, ok := p.previewVersions[b.Session]; ok && previous == key {
+		if previous, ok := p.previewVersions[session.ID]; ok && previous == key {
 			continue
 		}
-		if _, exists := versions[b.Session]; !exists {
-			ids = append(ids, b.Session)
-			versions[b.Session] = key
+		if _, exists := versions[session.ID]; !exists {
+			ids = append(ids, session.ID)
+			versions[session.ID] = key
 		}
 	}
 	if len(ids) == 0 {

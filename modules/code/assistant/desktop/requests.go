@@ -30,47 +30,12 @@ func nodeCommand(kind string, data any) (protocol.Command, error) {
 	return command, nil
 }
 
-type targetRef struct {
-	ID       string `json:"id"`
-	Revision uint64 `json:"revision"`
-}
-
-func createSessionCommand(project protocol.ProjectID, config *view.SessionConfig) (protocol.Command, error) {
-	var ref *protocol.ProjectID
-	if project != (protocol.ProjectID{}) {
-		ref = &project
-	}
-	return nodeCommand("create_session", struct {
-		Project *protocol.ProjectID `json:"project"`
-		Config  *view.SessionConfig `json:"config"`
-	}{Project: ref, Config: config})
-}
-
-func targetCommand(r recipient, session protocol.SessionID, revision uint64) (protocol.Command, error) {
-	fields := struct {
-		Session  protocol.SessionID `json:"session"`
-		Revision uint64             `json:"expected_revision"`
-		Team     *targetRef         `json:"team,omitempty"`
-		Roles    []targetRef        `json:"roles,omitempty"`
-	}{Session: session, Revision: revision}
-	switch r.Group {
-	case "team":
-		fields.Team = &r.ref
-		return nodeCommand("set_session_team", fields)
-	case "role":
-		fields.Roles = []targetRef{r.ref}
-		return nodeCommand("set_session_roles", fields)
-	default:
-		return protocol.Command{}, errors.New("invalid assistant conversation recipient")
-	}
-}
-
 func configured(session view.Session, r recipient) bool {
 	switch r.Group {
 	case "team":
-		return session.Roles.Team != nil && session.Roles.Team.ID.String() == r.ref.ID
+		return session.Roles.Team != nil && session.Roles.Team.ID == r.draft.Team
 	case "role":
-		return session.Roles.Team == nil && len(session.Roles.Profiles) == 1 && session.Roles.Profiles[0].ID.String() == r.ref.ID
+		return session.Roles.Team == nil && len(session.Roles.Profiles) == 1 && session.Roles.Profiles[0].ID == r.draft.Role
 	default:
 		return true
 	}
@@ -92,59 +57,7 @@ func sessionOutput(out protocol.Output, scope service.Scope) (view.Session, erro
 	return session, nil
 }
 
-// advanceConversation creates an empty session and then captures a team or a
-// single-role roster through the Node. It never queues a message. A failed
-// second operation leaves the created session linked but unavailable to send.
-func advanceConversation(ctx context.Context, services view.Services, store *service.Store, b service.Binding, r recipient, current view.Session, config *view.SessionConfig) error {
-	if b.Ready {
-		return nil
-	}
-	if b.Pending != nil {
-		next, session, err := resolveConversation(ctx, services, store, b, r)
-		if err != nil || next.Ready {
-			return err
-		}
-		b, current = next, session
-	}
-	if b.Session == (protocol.SessionID{}) {
-		command, err := createSessionCommand(b.Project, config)
-		if err != nil {
-			return err
-		}
-		next, session, err := sendConversationCommand(ctx, services, store, b, r, command)
-		if err != nil || next.Ready {
-			return err
-		}
-		b, current = next, session
-	}
-	if current.ID != b.Session || !inProject(current, b.Project) {
-		return errors.New("the assistant conversation is not available on this Node")
-	}
-	command, err := targetCommand(r, b.Session, current.Revision)
-	if err != nil {
-		return err
-	}
-	_, _, err = sendConversationCommand(ctx, services, store, b, r, command)
-	return err
-}
-
-func sendConversationCommand(ctx context.Context, services view.Services, store *service.Store, b service.Binding, r recipient, command protocol.Command) (service.Binding, view.Session, error) {
-	request := services.Prepare(command)
-	pending := b
-	pending.Pending = &request
-	if err := store.SaveBinding(b, pending); err != nil {
-		return b, view.Session{}, err
-	}
-	out, err := services.Execute(ctx, request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return pending, view.Session{}, err
-		}
-		return resolveConversation(ctx, services, store, pending, r)
-	}
-	return saveConversationResult(store, pending, r, out)
-}
-
+// resolveConversation supports requests persisted by the original empty-session flow.
 func resolveConversation(ctx context.Context, services view.Services, store *service.Store, b service.Binding, r recipient) (service.Binding, view.Session, error) {
 	result, err := services.Resolve(ctx, *b.Pending)
 	if err != nil {

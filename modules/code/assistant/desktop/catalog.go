@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -12,7 +13,7 @@ const sailry = "sailry"
 
 type recipient struct {
 	recipientRow
-	ref targetRef
+	draft view.ConversationDraft
 }
 
 type projectEntry struct {
@@ -34,10 +35,10 @@ type previewKey struct {
 
 type catalog struct {
 	connected  bool
-	startup    *view.SessionConfig
 	recipients []recipient
 	projects   []projectEntry
 	sessions   map[protocol.SessionID]view.Session
+	associated map[service.Scope]protocol.SessionID
 	previews   map[protocol.SessionID]previewKey
 	activities []activityEntry
 }
@@ -46,7 +47,7 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 	out := catalog{
 		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", Icon: "sparkles"}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
-		previews: make(map[protocol.SessionID]previewKey),
+		previews: make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
 	}
 	out.connected = services.Connected != nil && services.Connected()
 	if services.Snapshot == nil {
@@ -54,40 +55,19 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 	}
 	local, ok := services.Snapshot(services.Node)
 	if ok && local != nil {
-		// A new profile can already have one configured channel before its
-		// first conversation saves default composer settings. Do not choose
-		// between multiple channels on the user's behalf.
-		if local.Defaults.Config == nil {
-			channels := 0
-			for _, provider := range local.Providers {
-				if !provider.Enabled || provider.DefaultModel == "" {
-					continue
-				}
-				for _, model := range provider.Models {
-					if model.ID == provider.DefaultModel {
-						channels++
-						out.startup = &view.SessionConfig{Provider: provider.ID, Model: model.ID, Effort: model.DefaultEffort, Mode: "code", Permission: "ask", Credential: provider.Credential}
-						break
-					}
-				}
-			}
-			if channels != 1 {
-				out.startup = nil
-			}
-		}
 		for _, team := range local.Teams {
-			row := recipientRow{Key: "team:" + team.ID.String(), Group: "team", Name: team.Name}
+			row := recipientRow{Key: "team:" + team.ID.String(), ID: team.ID.String(), Group: "team", Name: team.Name}
 			if team.Appearance != nil {
 				row.Icon = team.Appearance.Icon
 			}
-			out.recipients = append(out.recipients, recipient{row, targetRef{team.ID.String(), team.Revision}})
+			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Team: team.ID}})
 		}
 		for _, role := range local.Roles {
-			row := recipientRow{Key: "role:" + role.ID.String(), Group: "role", Name: role.Name}
+			row := recipientRow{Key: "role:" + role.ID.String(), ID: role.ID.String(), Group: "role", Name: role.Name}
 			if role.Appearance != nil {
 				row.Icon = role.Appearance.Icon
 			}
-			out.recipients = append(out.recipients, recipient{row, targetRef{role.ID.String(), role.Revision}})
+			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Role: role.ID}})
 		}
 		for _, project := range local.Projects {
 			out.projects = append(out.projects, projectEntry{projectRow{Key: project.ID.String(), Name: project.Name}, project.ID})
@@ -97,6 +77,14 @@ func readCatalog(services view.Services, conversationProject protocol.ProjectID)
 				continue
 			}
 			out.sessions[session.ID] = session
+			if target := associatedRecipient(session); target != "" {
+				if row, found := out.recipient(target); found && configured(session, row) {
+					scope := sessionScope(services.Node, session, target)
+					if previous, exists := out.associated[scope]; !exists || out.sessions[previous].CreationOrder < session.CreationOrder {
+						out.associated[scope] = session.ID
+					}
+				}
+			}
 			if run := session.Activity.Run; run != nil {
 				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil}
 			}

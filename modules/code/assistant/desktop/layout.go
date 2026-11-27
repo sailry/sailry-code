@@ -3,7 +3,6 @@ package desktop
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -20,7 +19,9 @@ const (
 	gapRow     = 2
 	gapColumn  = 12
 	avatarSize = 28
-	rowHeight  = 44
+	// titleAvatarSize fits the recipient's avatar beside the header heading.
+	titleAvatarSize = 20
+	rowHeight       = 44
 	// columnMin is the narrowest status column; below three of them the row
 	// wraps instead of clipping the last column.
 	columnMin = 200
@@ -32,8 +33,8 @@ const (
 func muted(c *ui.Context) ui.Color { return theme.Foreground(c).Alpha(0.6) }
 
 // renderNavigation draws the left sidebar: board tab at the top, then Sailry,
-// Teams, Roles grouped rows. Each row shows an avatar circle (icon or initial)
-// plus name and preview on two lines. The selected row uses the theme accent.
+// Teams, Roles grouped rows. Each recipient shows its original avatar, name,
+// and message preview. Selection uses a background tint.
 func renderNavigation(c *ui.Context, s screen, a screenActions) {
 	foreground := theme.Foreground(c)
 	mutedFg := muted(c)
@@ -76,8 +77,8 @@ func renderBody(c *ui.Context, s screen, a screenActions) {
 	foreground := theme.Foreground(c)
 	mutedFg := muted(c)
 
-	// Errors show as a banner above the content so Board and Start stay usable
-	// for recovery.
+	// Errors show as a banner above the content so the board and conversation
+	// stay usable for recovery.
 	if s.Error != "" {
 		ui.Row(c.Key("err")).FillWidth().Padding(padPanel).Children(func() {
 			ui.Text(c, s.Error).FontSize(12).TextColor(foreground).MaxLines(3)
@@ -95,17 +96,15 @@ func renderBody(c *ui.Context, s screen, a screenActions) {
 		return
 	}
 
-	// Conversation view.
-	if s.Conversation.Render != nil {
-		renderReferences(c, s.Linked, a.Locate)
-		ui.Column(c.Key("conv")).Fill().MinWidth(0).MinHeight(0).Children(func() {
-			s.Conversation.Render(c)
-		})
+	// The shared conversation component owns its own empty, welcome and
+	// composer states; the parent mounts it for the selected recipient.
+	if s.Conversation.Render == nil {
 		return
 	}
-
-	// No conversation: start prompt.
-	renderStartPrompt(c, s, a, foreground, mutedFg)
+	renderReferences(c, s.Linked, a.Locate)
+	ui.Column(c.Key("conv")).Fill().MinWidth(0).MinHeight(0).Children(func() {
+		s.Conversation.Render(c)
+	})
 }
 
 // Work-item references belong to this workspace, not to the shared transcript.
@@ -253,41 +252,6 @@ func itemProjectName(c *ui.Context, s screen, id protocol.ProjectID) string {
 	return i18n.T(c, "assistant_no_project")
 }
 
-func renderStartPrompt(c *ui.Context, s screen, a screenActions, foreground, mutedFg ui.Color) {
-	ui.Column(c.Key("start-prompt")).Fill().Padding(24).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, i18n.T(c, "assistant_start_title")).FontSize(14).FontWeight(600).TextColor(foreground)
-		var desc string
-		for _, r := range s.Recipients {
-			if r.Key == s.Selected {
-				switch r.Group {
-				case "team":
-					desc = i18n.T(c, "assistant_start_team")
-				case "role":
-					desc = i18n.T(c, "assistant_start_role")
-				}
-			}
-		}
-		if desc == "" {
-			desc = i18n.T(c, "assistant_start_sailry")
-		}
-		if s.CheckOutcome {
-			desc = i18n.T(c, "assistant_check_detail")
-		}
-		ui.Text(c, desc).FontSize(12).TextColor(mutedFg).MaxLines(3)
-		if s.CanStart || s.Starting {
-			label := i18n.T(c, "assistant_start")
-			if s.CheckOutcome {
-				label = i18n.T(c, "assistant_check_outcome")
-			}
-			kit.PrimaryBusy(c.Key("go"), label, !s.CanStart, s.Starting).OnClick(func() {
-				if a.Start != nil {
-					a.Start()
-				}
-			})
-		}
-	})
-}
-
 // renderDetails draws the right details column: Waiting for you / Following.
 func renderDetails(c *ui.Context, s screen, a screenActions) {
 	mutedFg := muted(c)
@@ -336,7 +300,8 @@ func renderActivity(c *ui.Context, act activityRow, a screenActions) {
 }
 
 // renderTitle draws the shell header: heading plus the project picker, which
-// lives here rather than above the sidebar.
+// lives here rather than above the sidebar. A conversation heading carries the
+// current recipient's avatar, as native conversations do.
 func renderTitle(c *ui.Context, s screen, a screenActions) {
 	foreground := theme.Foreground(c)
 	mutedFg := muted(c)
@@ -345,6 +310,8 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 		heading := s.Heading
 		if s.Board {
 			heading = i18n.T(c, "assistant_board")
+		} else if s.Identity.Key != "" {
+			renderAvatarAt(c, s.Identity, titleAvatarSize)
 		}
 		if heading != "" {
 			ui.Text(c, heading).FontSize(14).FontWeight(600).TextColor(foreground).SingleLine().Shrink(1).MinWidth(0)
@@ -415,7 +382,7 @@ func navRow(c *ui.Context, entry recipientRow, twoLine, selected bool, foregroun
 				ui.Text(c, entry.Name).FontSize(13).TextColor(foreground).SingleLine().Shrink(1)
 				return
 			}
-			renderAvatar(c, entry, foreground)
+			renderAvatarAt(c, entry, avatarSize)
 			preview := entry.Preview
 			if preview == "" {
 				preview = i18n.T(c, "assistant_no_messages")
@@ -430,50 +397,21 @@ func navRow(c *ui.Context, entry recipientRow, twoLine, selected bool, foregroun
 
 var boardIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.3 5v14m5.4-14v9"/></svg>`))
 
-// The pinned SDK does not export Kit's generated avatar renderer. Keep a
-// named glyph or initial rather than copying the renderer into Code.
-func renderAvatar(c *ui.Context, entry recipientRow, foreground ui.Color) {
-	radius := float32(avatarSize / 2)
-	if entry.Group == "team" {
-		radius = 8
+// renderAvatarAt draws a team or role with Kit's shared avatar for its bare ID
+// and saved avatar, as the rest of Desktop shows them. Sailry keeps its own mark.
+// Callers pass the size their layout allows.
+func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
+	switch entry.Group {
+	case "team":
+		kit.TeamAvatar(c, entry.ID, entry.Icon, size)
+	case "role":
+		kit.RoleAvatar(c, entry.ID, entry.Icon, size)
+	default:
+		foreground := theme.Foreground(c)
+		ui.Box(c.Key("av")).Size(size, size).Radius(size / 2).Background(foreground.Alpha(0.10)).Shrink(0).Center().Children(func() {
+			ui.Icon(c, assistantIcon).FontSize(size / 2).TextColor(foreground)
+		})
 	}
-	box := ui.Box(c.Key("av")).Size(avatarSize, avatarSize).Radius(radius).Background(foreground.Alpha(0.10)).Shrink(0).Center()
-	box.Children(func() {
-		if glyph := recipientGlyph(entry); glyph != nil {
-			ui.Icon(c, glyph).FontSize(14).TextColor(foreground)
-		} else {
-			ui.Text(c, nameInitial(entry.Name)).FontSize(12).TextColor(foreground).SingleLine()
-		}
-	})
-}
-
-func recipientGlyph(entry recipientRow) *ui.SVG {
-	if entry.Key == sailry {
-		return assistantIcon
-	}
-	switch entry.Icon {
-	case "folder":
-		return icons.Folder
-	case "terminal", "code":
-		return icons.Terminal
-	case "globe", "server":
-		return icons.Network
-	case "database":
-		return icons.Database
-	case "profile":
-		return icons.User
-	case "tools":
-		return icons.Settings2
-	}
-	return nil
-}
-
-// nameInitial returns the first rune of name, uppercased, keeping CJK intact.
-func nameInitial(name string) string {
-	for _, r := range strings.TrimSpace(name) {
-		return string(unicode.ToUpper(r))
-	}
-	return "?"
 }
 
 // statusLabel returns a localized short label for a work-item status.
