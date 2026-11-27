@@ -125,7 +125,11 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 				}
 			}
 			log, observed := w.Controller.Conversation(result.ID)
-			return observed && !result.Activity.Attention.Unread && len(log.Snapshot.Page.Runs) == 1 && len(state.Turns) == 0 &&
+			// The board uses the session's activity, not the turn list or history,
+			// for its running strip. Its removal moves the card's Open button.
+			run := result.Activity.Run
+			return observed && run != nil && run.Status == protocol.ConversationStatusCompleted &&
+				!result.Activity.Attention.Unread && len(log.Snapshot.Page.Runs) == 1 && len(state.Turns) == 0 &&
 				len(script.Requests()) == sent && w.Tester.HasText(text) && !w.Tester.HasText(support.Label("welcome_title"))
 		})
 		assertHistorySize(sent+1, sent)
@@ -145,16 +149,26 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Click(button("Link to current conversation", false))
 	awaitItem(workitems.Todo, assistantSession)
 	item.Session = assistantSession
-	w.Click(button("In progress", false))
-	awaitItem(workitems.InProgress, assistantSession)
-	w.Click(awaitAssistantOpenAction(w, item, false))
-	awaitAssistantParent(w, item, firstMessage)
+	moveAndOpen := func(label string, status workitems.Status) {
+		t.Helper()
+		w.Click(button(label, false))
+		awaitItem(status, assistantSession)
+		// A committed move can precede the board's reload. Target the card's
+		// action in its destination lane, not the still-rendered source lane.
+		var action ui.AccessInfo
+		w.Await("the moved card's Open conversation did not appear in "+label, func() bool {
+			lane, shown := w.Tester.AccessByRole(ui.RoleGroup, label)
+			entry, found := assistantOpenAction(w, item, false)
+			action = entry
+			return shown && !lane.Offscreen && found && inAssistantColumn(lane.Bounds, entry.Bounds)
+		})
+		w.Click(action)
+		awaitAssistantParent(w, item, firstMessage)
+	}
+	moveAndOpen("In progress", workitems.InProgress)
 	w.Click(button(assistantItemNumber(item), false))
 	awaitCard()
-	w.Click(button("Done", false))
-	awaitItem(workitems.Done, assistantSession)
-	w.Click(awaitAssistantOpenAction(w, item, false))
-	awaitAssistantParent(w, item, firstMessage)
+	moveAndOpen("Done", workitems.Done)
 	w.App.RevealDetails()
 	w.Await("waiting/following did not render in the Shell details column", func() bool {
 		_, details := assistantColumns(w)
