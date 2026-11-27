@@ -12,26 +12,17 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// renderBody draws the main content: notices, then the board or the mounted
-// conversation with its work-item references.
+// renderBody draws the main content: notices, then the board. A recipient's
+// conversation opens in the details column (chat_details.go).
 func renderBody(c *ui.Context, s screen, a screenActions) {
-	// Errors stay above the content so the board and conversation remain usable.
+	// Errors stay above the content so the board remains usable.
 	if s.Error != "" {
 		notice(c, "err", icons.CircleX, s.Error, true)
 	}
-	if s.ReadOnly && s.Board {
+	if s.ReadOnly {
 		notice(c, "ro", nil, i18n.T(c, "assistant_read_only"), false)
 	}
-	if s.Board {
-		renderBoard(c, s, a)
-		return
-	}
-	// The shared conversation component owns its welcome, history and composer.
-	if s.Conversation.Render == nil {
-		return
-	}
-	renderReferences(c, s.Linked, a.Locate)
-	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
+	renderBoard(c, s, a)
 }
 
 // notice is a full-width line above the content; an error carries its icon

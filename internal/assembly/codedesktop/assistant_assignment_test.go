@@ -102,26 +102,12 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":true,"skills":[],"instructions":""}}`)))
 	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","members":["`+roleID.String()+`"]}}`)))
 
-	control := func(role ui.Role, name string) ui.AccessInfo {
-		t.Helper()
-		var found ui.AccessInfo
-		w.Await("no enabled control "+name, func() bool {
-			for _, entry := range w.Tester.AccessAll() {
-				if entry.Role == role && entry.Name == name && !entry.Disabled && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0 {
-					found = entry
-					return true
-				}
-			}
-			return false
-		})
-		return found
-	}
-	click := func(name string) { t.Helper(); w.Click(control(ui.RoleButton, name)) }
+	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, "Release team", true)) }
 	w.App.Navigate(assistant.PageID)
-	click("Release team")
+	selectRecipient()
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	w.Tester.Type(message)
-	click(support.Label("send"))
+	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 
 	var parent, child protocol.SessionID
 	approved := false
@@ -151,10 +137,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		return false
 	})
-	// Open the board so the client imports the stable work receipt while the
-	// dispatched turn is still running.
-	w.App.RevealDetails()
-	click("Board")
+	// The board stays mounted and imports the stable work receipt while the
+	// dispatched turn is still running, without closing the issuing chat.
 	store := workitems.NewStore(profile)
 	var card workitems.Item
 	wantOwner := "team:" + teamID
@@ -180,6 +164,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		card = started
 		return true
 	})
+	awaitAssistantCardInLane(w, card, "In progress")
+	closeAssistantRecipientDetails(w)
 	assertCard := func() {
 		t.Helper()
 		items, err := store.List()
@@ -189,7 +175,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	}
 	board := func() {
 		t.Helper()
-		click("Board")
+		w.Click(awaitAssistantButton(w, "Board", true))
+		awaitAssistantBoardOnly(w)
 		w.Await("the assigned card did not appear on the board", func() bool {
 			main, _ := assistantColumns(w)
 			return assistantBoardVisible(w, main) && assistantColumnText(w, main, card.Title)
@@ -210,9 +197,9 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	})
 	w.Await("the card did not keep its task description ahead of the final reply", func() bool {
 		main, _ := assistantColumns(w)
-		brief, shown := w.Tester.Find(childTask)
-		title, hasTitle := w.Tester.Find(card.Title)
-		return shown && hasTitle && brief.Y >= title.Y && inAssistantColumn(main, brief) && inAssistantColumn(main, title) &&
+		brief, shown := assistantTextBounds(w, main, childTask)
+		title, hasTitle := assistantTextBounds(w, main, card.Title)
+		return shown && hasTitle && brief.Y >= title.Y &&
 			assistantColumnText(w, main, "Release team") && !assistantColumnText(w, main, childReply)
 	})
 	awaitAssistantCardInLane(w, card, "In progress")
@@ -221,20 +208,39 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	w.App.Navigate(native.ConversationPage)
 	w.Tester.Frame()
 	w.App.Navigate(assistant.PageID)
-	click("Release team")
+	selectRecipient()
 	awaitDiscussion := func() {
+		t.Helper()
 		w.Await("the issuing discussion and its project-task link did not reopen", func() bool {
 			main, details := assistantColumns(w)
-			field, mounted := assistantComposer(w, main)
-			return mounted && !field.ReadOnly && !field.Disabled && assistantColumnText(w, main, message) && assistantColumnText(w, details, card.Title) && assistantColumnText(w, details, assistantItemNumber(card))
+			field, mounted := assistantComposer(w, details)
+			log, shown := assistantColumnControl(w, details, ui.RoleLog, "")
+			_, observed := w.Controller.Conversation(parent)
+			return assistantBoardVisible(w, main) && mounted && !field.ReadOnly && !field.Disabled && shown && observed &&
+				assistantColumnText(w, log.Bounds, message) && !assistantColumnText(w, log.Bounds, childReply)
 		})
 	}
 	awaitDiscussion()
 	const parentDraft = "Keep the team's follow-up draft."
 	const executionDraft = "Keep the reviewer's working draft."
-	w.Click(control(ui.RoleTextField, support.Label("composer")))
+	w.Click(awaitAssistantWorkspaceComposer(w, false, project.Name))
 	w.Tester.Type(parentDraft)
-	awaitAssistantDraft(w, parentDraft, false)
+	awaitAssistantRecipientDraft(w, parentDraft)
+	activityAnchor := openAssistantActivityMenu(w, 1)
+	w.Click(awaitAssistantActivityRow(w, activityAnchor, card.Title, project.Name+" · Release team"))
+	awaitAssistantActivityClosed(w, activityAnchor)
+	w.Await("activity did not open the exact assigned execution in details", func() bool {
+		main, details := assistantColumns(w)
+		composer, writable := assistantComposer(w, details)
+		log, shown := assistantColumnControl(w, details, ui.RoleLog, "")
+		_, observed := w.Controller.Conversation(child)
+		return assistantBoardVisible(w, main) && writable && !composer.Disabled && !composer.ReadOnly && composer.Value == "" && shown && observed &&
+			assistantColumnText(w, log.Bounds, childTask) && assistantColumnText(w, log.Bounds, childReply) &&
+			!assistantColumnText(w, log.Bounds, message)
+	})
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantRecipientHeader(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_activity_back")))
+	awaitDiscussion()
+	awaitAssistantRecipientDraft(w, parentDraft)
 	for _, keyboard := range []bool{false, true} {
 		board()
 		assertAssistantBoardWithoutSelection(w)
@@ -295,10 +301,11 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
 		closeAssistantTaskConversation(w, card)
 		dismissAssistantTask(w, card)
+		awaitAssistantBoardOnly(w)
 		assertCard()
-		click("Release team")
+		selectRecipient()
 		awaitDiscussion()
-		awaitAssistantDraft(w, parentDraft, false)
+		awaitAssistantRecipientDraft(w, parentDraft)
 		awaitAssistantWorkspaceComposer(w, false, project.Name)
 	}
 	if log, watched := w.Controller.Conversation(parent); !watched || len(log.Snapshot.Page.Children) != 0 {

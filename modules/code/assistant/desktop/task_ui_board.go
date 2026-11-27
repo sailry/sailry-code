@@ -18,10 +18,13 @@ const taskTitleField = "task-title"
 // Cancel and Escape drop it; a failed create keeps it.
 type taskCreateForm struct {
 	open, busy bool
-	form       taskForm
-	problem    string // i18n key of the validation message
-	focus      string
-	attempt    int // ignores the result of a create superseded by a reset
+	// pending asks the board to open the form once it renders with its
+	// project filter (New task pressed outside the board).
+	pending bool
+	form    taskForm
+	problem string // i18n key of the validation message
+	focus   string
+	attempt int // ignores the result of a create superseded by a reset
 }
 
 func (f *taskCreateForm) reset() { *f = taskCreateForm{attempt: f.attempt + 1} }
@@ -77,20 +80,18 @@ func (k *taskOwnerPick) open(item service.Item) {
 
 func (k *taskOwnerPick) reset() { *k = taskOwnerPick{attempt: k.attempt + 1} }
 
-// renderTaskNew is the title's New task action on the board.
-func renderTaskNew(c *ui.Context, s screen) {
-	state := taskUIOf(c)
-	b := kit.Secondary(c.Key("task-new"), i18n.T(c, "assistant_task_new")).Disabled(!s.CanWrite).Shrink(0)
-	b.OnClick(func() { state.create.start(s) })
-	kit.Tooltip(c, b, i18n.T(c, "assistant_task_new_hint"))
-}
-
 // renderTaskPanels draws the board's open task forms above the lanes. The
 // SDK exposes no Kit dialog to modules, so they open in place like the
 // navigation's group form.
 func renderTaskPanels(c *ui.Context, s screen, a screenActions) {
 	state := taskUIOf(c)
 	flushTaskToasts(c, state)
+	if state.create.pending {
+		state.create.pending = false
+		if s.CanWrite {
+			state.create.start(s)
+		}
+	}
 	if state.create.open {
 		renderTaskCreate(c, state, s, a)
 	}

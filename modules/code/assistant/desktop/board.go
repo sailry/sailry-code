@@ -12,6 +12,38 @@ import (
 
 var boardStages = [...]service.Status{service.Todo, service.InProgress, service.InReview, service.Done}
 
+// boardLaneWidth shares the board's inner width between the lanes, within
+// a readable range: a wide window leaves the rest empty rather than
+// stretching the cards, and a narrow one scrolls the lanes sideways.
+func boardLaneWidth(c *ui.Context, m metrics, width float32) float32 {
+	n := float32(len(boardStages))
+	w := (width - 2*m.inset - (n-1)*m.laneGap) / n
+	return min(max(w, m.laneMinWidth), c.Theme().Space(90))
+}
+
+// boardEdgeScroll scrolls the lanes sideways while a card is dragged near
+// the left or right edge of the board. MyGo's drag scrolling only follows
+// vertical containers, which still covers each lane's card list.
+func boardEdgeScroll(c *ui.Context, lanes ui.Element, st *ui.ScrollState) {
+	x, _, over := lanes.PointerPosition()
+	w := lanes.Bounds().W
+	if !over || w == 0 {
+		return
+	}
+	edge := min(c.Theme().Space(8), w/4)
+	var dx float32
+	switch {
+	case x < edge:
+		dx = -(edge - x) / 2
+	case w-x < edge:
+		dx = (edge - (w - x)) / 2
+	}
+	if next := min(max(st.X+dx, 0), st.MaxX); next != st.X {
+		st.X = next
+		c.AnimationFrame()
+	}
+}
+
 func renderBoard(c *ui.Context, s screen, a screenActions) {
 	m := metricsOf(c)
 	board := ui.Column(c.Key("board")).FillWidth().Grow(1).Basis(0).MinHeight(0).MinWidth(0).Padding(m.inset).Gap(m.laneGap)
@@ -19,30 +51,31 @@ func renderBoard(c *ui.Context, s screen, a screenActions) {
 	if width == 0 {
 		c.AnimationFrame()
 	}
-	const laneCount = len(boardStages)
-	wide := width == 0 || width >= 2*m.inset+float32(laneCount)*m.laneMinWidth+float32(laneCount-1)*m.laneGap
+	laneWidth := boardLaneWidth(c, m, width)
+	scroll := ui.Local(board, "assistant-board-scroll", func() ui.ScrollState { return ui.ScrollState{} })
+	var dragging bool
 	tasks := taskUIOf(c)
-	mover := boardMover{s: s, move: a.Move, pick: tasks.pick.open, refocus: ui.Local(board, "assistant-board-refocus", func() boardRefocus { return boardRefocus{} })}
-	lanes := func() {
-		for _, status := range boardStages {
-			boardColumn(c.Key(string(status)), s, a, mover, status, wide)
-		}
-	}
+	mover := boardMover{s: s, move: a.Move, pick: tasks.pick.open, dragging: &dragging,
+		refocus: ui.Local(board, "assistant-board-refocus", func() boardRefocus { return boardRefocus{} })}
 	board.Children(func() {
 		renderTaskPanels(c, s, a)
 		if s.Project != boardAllProjects && len(s.Items) == 0 && s.CanWrite {
 			filterEmpty(c, a)
 		}
-		if wide {
-			// Stretch lanes in the space allocated by the shell. Only their card
-			// lists scroll, so headers stay visible and an empty lane fills its
-			// track, which keeps the whole column a drop target.
-			ui.Row(c.Key("lanes")).FillWidth().Grow(1).Basis(0).MinHeight(0).Gap(m.laneGap).AlignItems(ui.Stretch).Children(lanes)
-			return
-		}
-		ui.Scroll(c.Key("stack")).Focusable().Label(i18n.T(c, "assistant_board")).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
-			ui.Column(c.Key("lanes")).FillWidth().Gap(m.section).Children(lanes)
+		// The lanes stay in one row at the board's height. Only the row scrolls
+		// sideways and only each card list scrolls down, so headers stay
+		// visible and an empty lane fills its track, which keeps the whole
+		// column a drop target.
+		lanes := ui.ScrollHorizontal(c.Key("lanes")).Focusable().Label(i18n.T(c, "assistant_board")).TrackScroll(scroll).
+			FillWidth().Grow(1).Basis(0).MinHeight(0).Gap(m.laneGap).AlignItems(ui.Stretch)
+		lanes.Children(func() {
+			for _, status := range boardStages {
+				boardColumn(c.Key(string(status)), s, a, mover, status, laneWidth)
+			}
 		})
+		if dragging {
+			boardEdgeScroll(c, lanes, scroll)
+		}
 	})
 }
 
@@ -64,7 +97,7 @@ func filterEmpty(c *ui.Context, a screenActions) {
 // from another stage tints the lane it would land in over that track. The
 // border is always drawn, transparent at rest, so the highlight never moves
 // the cards.
-func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, status service.Status, wide bool) {
+func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, status service.Status, width float32) {
 	p, m := theme.Of(c), metricsOf(c)
 	var count int
 	for _, item := range s.Items {
@@ -73,12 +106,8 @@ func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, sta
 		}
 	}
 	label := statusLabel(c, status)
-	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).MinWidth(0).Radius(p.RadiusLg).Background(p.Muted).Padding(m.laneInset).Gap(m.item)
-	if wide {
-		lane.Grow(1).Basis(0).MinHeight(0)
-	} else {
-		lane.FillWidth().Shrink(0)
-	}
+	lane := ui.Column(c).Role(ui.RoleGroup).Label(label).Width(width).Shrink(0).MinHeight(0).
+		Radius(p.RadiusLg).Background(p.Muted).Padding(m.laneInset).Gap(m.item)
 	if mover.dropped(lane, status) {
 		lane.Background(p.Primary.Alpha(0.08).Over(p.Muted)).Border(1, p.Ring.Alpha(0.6))
 	} else {
@@ -103,10 +132,6 @@ func boardColumn(c *ui.Context, s screen, a screenActions, mover boardMover, sta
 			ui.Text(c, label).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
 			ui.Text(c, fmt.Sprint(count)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
 		})
-		if wide {
-			ui.Scroll(c.Key("list")).Focusable().Label(label).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(cards)
-		} else {
-			cards()
-		}
+		ui.Scroll(c.Key("list")).Focusable().Label(label).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(cards)
 	})
 }

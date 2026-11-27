@@ -33,10 +33,11 @@ type boardRefocus struct {
 
 // boardMover moves cards for one board frame.
 type boardMover struct {
-	s       screen
-	move    func(service.Item, service.Status)
-	pick    func(service.Item) // asks for an owner before an unassigned card starts
-	refocus *boardRefocus
+	s        screen
+	move     func(service.Item, service.Status)
+	pick     func(service.Item) // asks for an owner before an unassigned card starts
+	refocus  *boardRefocus
+	dragging *bool // set when a card of this frame is being dragged
 }
 
 func (b boardMover) enabled() bool { return b.s.CanWrite && b.move != nil }
@@ -80,6 +81,9 @@ func (b boardMover) source(c *ui.Context, card ui.Element, item service.Item) {
 	if card.Dragging() {
 		// The window paints the moving copy; the card marks its place.
 		card.Opacity(0.4)
+		if b.dragging != nil {
+			*b.dragging = true
+		}
 	}
 	stage := slices.Index(boardStages[:], item.Status)
 	step := func(by int) {

@@ -16,6 +16,9 @@ type metrics struct {
 	tight   float32 // icon to label, and between card lines
 	hair    float32 // stacked name and preview lines
 	edge    float32 // horizontal padding of notices and the reference strip
+	// pane is the inset of a task modal's columns and the gap between the
+	// passages of its main column.
+	pane float32
 
 	// control is the compact icon target (Kit IconLook keeps its full glyph
 	// from this size). Card status and conversation actions hold it at every
@@ -41,6 +44,7 @@ type metrics struct {
 	avatarRing    float32
 	avatarOverlap float32
 
+	heading float32 // Kit's dialog title step above body: 16 on a 14 body
 	title   float32 // body text: names, card titles, lane headings
 	caption float32 // Kit's caption step below body: 12 on a 14 body
 }
@@ -54,6 +58,7 @@ func metricsOf(c *ui.Context) metrics {
 		tight:   t.Space(1),
 		hair:    t.Space(0.5),
 		edge:    t.Space(3),
+		pane:    t.Space(6),
 
 		control: t.Space(6),
 		mark:    t.Rem(1),
@@ -72,6 +77,7 @@ func metricsOf(c *ui.Context) metrics {
 		avatarRing:    t.Space(0.5),
 		avatarOverlap: t.Space(1),
 
+		heading: t.Rem(8.0 / 7),
 		title:   t.Rem(1),
 		caption: t.Rem(6.0 / 7),
 	}

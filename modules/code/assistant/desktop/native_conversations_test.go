@@ -69,7 +69,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	if !bot.Match(admitted) || bot.ReadOnlyHistory(admitted) {
 		t.Fatal("the group mount did not adopt its projectless admission")
 	}
-	if bot.SelectWorkspaceProject != nil || !bot.ProjectMentions || len(p.projection.Projects) != 0 || !bot.CanSend() {
+	if bot.SelectWorkspaceProject != nil || !bot.ProjectMentions || len(p.projection.Projects) != 4 || p.projection.Project != first.String() || !bot.CanSend() {
 		t.Fatal("bot should offer project references, not a project picker")
 	}
 
@@ -86,8 +86,9 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		t.Fatalf("role chat association = %+v", got)
 	}
 	p.selectProject(second.String())
-	if p.boardFilter != first.String() {
-		t.Fatal("a stale board action changed the filter while chatting")
+	p.projectScreen()
+	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !roleMount.CanSend() || roleMount.Draft.Project != empty.Project {
+		t.Fatal("filtering the visible board should change its cards, not the open role conversation")
 	}
 	p.showBoard()
 	p.selectProject(second.String())
@@ -146,7 +147,7 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	archived.Archived = true
 	delegated := assignmentChild(t, 9, associated, "Assignment", 12)
 	delegated.Association = associated.Association
-	snap := testprotocol.Snapshot{Sessions: []view.Session{global, associated, bound, unrelated, archived, delegated, group}}
+	snap := testprotocol.Snapshot{Sessions: []view.Session{global, associated, bound, unrelated, archived, delegated, group}, Projects: []protocol.Project{{ID: workspace}, {ID: old}}}
 	legacy := service.Binding{Scope: service.Scope{Node: node, Project: old, Target: sailry}, Session: bound.ID, Ready: true}
 	wrongNode := service.Binding{Scope: service.Scope{Node: protocol.NodeID{10}, Project: old, Target: sailry}, Session: unrelated.ID, Ready: true}
 	var spec view.ConversationSpec

@@ -171,7 +171,7 @@ func TestOpenActivityPinsExactChildWithoutChangingDiscussion(t *testing.T) {
 	wrongParent := assignmentChild(t, 3, main, "Read results", 3)
 	wrongParent.Project = &project
 	sibling := assignmentChild(t, 4, old, "Read results", 4)
-	snap := testprotocol.Snapshot{Sessions: []view.Session{old, main, child, sibling}}
+	snap := testprotocol.Snapshot{Sessions: []view.Session{old, main, child, sibling}, Projects: []protocol.Project{{ID: project, Name: "Atlas"}}}
 	var fixed view.ConversationSpec
 	mounts, closed := 0, 0
 	services := view.Services{

@@ -56,6 +56,7 @@ type screen struct {
 	Session                     protocol.SessionID
 	Conversation                view.Conversation
 	CanWrite, CanLink, ReadOnly bool
+	BoardReadOnly               bool // ReadOnly without the chat's legacy history
 	Items                       []service.Item
 	TaskHistory                 []service.TaskRecord
 	Task                        *boardTask
@@ -112,6 +113,8 @@ type workbench struct {
 	conversations   map[service.Scope]view.Conversation
 	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
 	openedActivity  activityTarget
+	revealed        bool   // the details column was asked to show the open chat
+	chatLifetime    uint64 // advances when a chat closes or the page hides
 	checkedLegacy   protocol.RequestID
 	previews        map[protocol.SessionID]string
 	previewVersions map[protocol.SessionID]previewKey
@@ -136,35 +139,40 @@ func bindWindow(binding native.WindowContext, store *service.Store) native.Windo
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close,
+		// The board always owns the main area. Screen.Board reports whether a
+		// recipient's chat is closed; an open chat lives only in the shell's
+		// details column (chat_details.go), never in the main area as well.
 		Render: func(c *ui.Context) {
-			renderBody(c, p.projection, actions)
+			body := p.projection
+			body.Board, body.ReadOnly = true, body.BoardReadOnly
+			renderBody(c, body, actions)
 			// The open task is a modal over the board, not the shell's
 			// details column (renderTaskModal).
-			if task := p.projection.Task; task != nil && p.projection.Board {
+			if task := p.projection.Task; task != nil {
 				p.renderTaskModal(c, *task)
 			}
 		},
 		Slots: func() native.WorkspaceSlots {
+			board := p.projection
+			board.Board = true
 			slots := native.WorkspaceSlots{
 				PreferenceKey: string(PageID), MinNavigationWidth: 200, MinDetailsWidth: 360,
 				Navigation: func(c *ui.Context) { renderNavigation(c, p.projection, actions) },
-				Title:      func(c *ui.Context) { renderTitle(c, p.projection, actions) },
+				Title:      func(c *ui.Context) { renderTitle(c, board, actions) },
 			}
-			if !p.projection.Board {
-				if header := p.projection.Conversation.Header; header != nil {
-					scope := p.scope()
-					slots.Header = func(c *ui.Context) {
-						if p.active && p.visible() && !p.board && p.scope() == scope {
-							header(c.Key(scope), "")
-						}
-					}
-				}
+			if !p.projection.Board && p.projection.Identity.Key != "" {
 				slots.DetailsLabel = "code-assistant-details"
 				if activity := p.projection.ActivityView; activity != nil {
 					slots.DetailsHeader = func(c *ui.Context) { renderActivityHeader(c, *activity, p.closeActivity) }
-					slots.Details = func(c *ui.Context) { p.renderActivityConversation(c, *activity) }
+					slots.Details = func(c *ui.Context) {
+						p.renderDetailsFrame(c, func(c *ui.Context) { p.renderActivityConversation(c, *activity) })
+					}
 				} else {
-					slots.Details = func(c *ui.Context) { renderDetails(c, p.projection, actions) }
+					scope := p.scope()
+					slots.DetailsHeader = func(c *ui.Context) { p.renderChatHeader(c, scope, actions) }
+					slots.Details = func(c *ui.Context) {
+						p.renderDetailsFrame(c, func(c *ui.Context) { p.renderChat(c, actions) })
+					}
 				}
 			}
 			return slots
@@ -236,6 +244,10 @@ func (p *workbench) hide() {
 	p.pruneConversations(service.Scope{}, false)
 	p.checkedLegacy = protocol.RequestID{}
 	p.openedActivity = activityTarget{}
+	// The open chat stays the intent to restore; its frame's unmount belongs
+	// to this lifetime, and the return reveals the column again.
+	p.revealed = false
+	p.chatLifetime++
 	p.historyKey, p.taskHistory = [2]uint64{}, nil
 	p.nodeWorkReading = false
 	p.data, p.projection = catalog{}, screen{}
@@ -289,20 +301,19 @@ func (p *workbench) projectScreen() {
 		CanCreateGroup: p.loaded && !p.working && p.store != nil && p.data.connected,
 		LinkProject:    scope.Project, ActivityOnline: p.data.activityOnline,
 	}
+	// The board stays in the main area while a chat is open beside it.
 	var filter projectEntry
 	var filtered bool
-	if p.board {
-		if p.boardFilter != boardAllProjects {
-			filter, filtered = p.projectByKey(p.boardFilter)
-			if !filtered {
-				p.boardFilter = boardAllProjects
-			}
+	if p.boardFilter != boardAllProjects {
+		filter, filtered = p.projectByKey(p.boardFilter)
+		if !filtered {
+			p.boardFilter = boardAllProjects
 		}
-		s.Project = p.boardFilter
-		s.Projects = append(s.Projects, projectRow{Key: boardAllProjects})
-		for _, project := range p.data.projects {
-			s.Projects = append(s.Projects, project.projectRow)
-		}
+	}
+	s.Project = p.boardFilter
+	s.Projects = append(s.Projects, projectRow{Key: boardAllProjects})
+	for _, project := range p.data.projects {
+		s.Projects = append(s.Projects, project.projectRow)
 	}
 	if p.err != nil {
 		s.Error = p.err.Error()
@@ -349,8 +360,10 @@ func (p *workbench) projectScreen() {
 		}
 		s.Identity.Waiting = ready && p.data.connected && session.Activity.Waiting != nil
 	}
-	s.ReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected || !p.board && legacy
-	s.CanWrite = !s.ReadOnly && !p.working
+	// Legacy project history is read only in the chat; it does not lock the board.
+	s.BoardReadOnly = p.store == nil || !p.loaded && !p.working || !p.data.connected
+	s.ReadOnly = s.BoardReadOnly || !p.board && legacy
+	s.CanWrite = !s.BoardReadOnly && !p.working
 	s.CanLink = s.CanWrite && ready && inScope
 	if !p.board && validRecipient {
 		s.Activities = p.projectActivities(s.Session)
@@ -369,7 +382,7 @@ func (p *workbench) projectScreen() {
 		if item.Node != p.services.Node {
 			continue
 		}
-		shown := p.board && (!filtered || item.Project == filter.id)
+		shown := !filtered || item.Project == filter.id
 		if shown {
 			s.Items = append(s.Items, item)
 			if s.CardMeta == nil {
@@ -400,7 +413,7 @@ func (p *workbench) projectScreen() {
 			}
 		}
 	}
-	if p.board && p.loaded && s.Task == nil {
+	if p.loaded && s.Task == nil {
 		p.boardItem = 0
 	}
 	if s.Task != nil && p.historyKey == [2]uint64{s.Task.item.ID, s.Task.item.Revision} {
@@ -408,6 +421,7 @@ func (p *workbench) projectScreen() {
 	}
 	p.projection = s
 	p.refreshTaskHistory()
+	p.revealChat()
 }
 
 func (p *workbench) importAssignments() {
@@ -448,9 +462,6 @@ func (p *workbench) selectRecipient(key string) {
 }
 
 func (p *workbench) selectProject(key string) {
-	if !p.board {
-		return
-	}
 	if _, found := p.projectByKey(key); !found && key != boardAllProjects {
 		return
 	}
@@ -462,10 +473,11 @@ func (p *workbench) selectProject(key string) {
 	p.invalidate()
 }
 
+// showBoard closes the chat beside the board. The board's filter and scroll
+// are untouched: it never left the main area.
 func (p *workbench) showBoard() {
-	p.board = true
+	p.closeChat()
 	p.boardItem = 0
-	p.openedActivity = activityTarget{}
 	p.reload()
 	p.invalidate()
 }
@@ -546,9 +558,12 @@ func (p *workbench) linkedSession(item service.Item) (view.Session, bool) {
 }
 
 func (p *workbench) openItem(item service.Item) {
-	if !p.board || item.Node != p.services.Node || item.ID == 0 {
+	if item.Node != p.services.Node || item.ID == 0 {
 		return
 	}
+	// The task modal's composer and actions are admitted only while no chat
+	// is open, so a task opened beside a chat closes the chat first.
+	p.closeChat()
 	p.boardItem = item.ID
 	p.invalidate()
 }

@@ -44,18 +44,15 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 	}))
 	w.App.Navigate(assistant.PageID)
 	w.Click(awaitAssistantButton(w, assistantGroupChatName, true))
+	awaitAssistantWorkspaceComposer(w, true, project.Name)
+	assertAssistantGroupChatSettings(w)
 	editor := awaitAssistantWorkspaceComposer(w, true, project.Name)
-	main, _ := assistantColumns(w)
-	if assistantHasGroupChatOverrides(w, main, support.Label) {
-		t.Error("the global group composer exposed a mode, permission, or execution identity switch")
-	}
 	selection, focus := w.App.Sidebar.Selected, w.App.FocusedConversation()
 	w.Click(editor)
 	w.Tester.Type(trigger)
 	var projectOption ui.AccessInfo
 	w.Await("the group chat search did not offer the real project and team together", func() bool {
-		main, _ := assistantColumns(w)
-		list, shown := assistantMentionList(w, main)
+		list, shown := assistantMentionList(w, assistantDetails(w))
 		team, hasTeam := assistantColumnControl(w, list.Bounds, ui.RoleOption, teamName)
 		row, hasProject := assistantColumnControl(w, list.Bounds, ui.RoleOption, project.Name)
 		stable := row.Bounds == projectOption.Bounds
@@ -64,9 +61,9 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 	})
 	w.Click(projectOption)
 	prefix := "@" + project.Name + " "
-	awaitAssistantDraft(w, prefix, false)
+	awaitAssistantRecipientDraft(w, prefix)
 	chooseAssistantMention(w, trigger, teamName)
-	awaitAssistantDraft(w, prefix+"@"+teamName+" ", false)
+	awaitAssistantRecipientDraft(w, prefix+"@"+teamName+" ")
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
 	state := w.Controller.Snapshot()
 	if w.App.Page != assistant.PageID || w.App.Sidebar.Selected != selection || w.App.FocusedConversation() != focus ||
@@ -74,7 +71,7 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 		t.Fatal("choosing project and team references switched conversations or dispatched the draft")
 	}
 	w.Tester.Type("Review the release checklist.")
-	w.Click(awaitAssistantButton(w, support.Label("send"), false))
+	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 	var group protocol.SessionID
 	w.Await("the native group transcript did not show an actionable team mention", func() bool {
 		for _, session := range w.Controller.Snapshot().Sessions {
@@ -83,10 +80,10 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 				group = session.ID
 			}
 		}
-		main, _ := assistantColumns(w)
-		transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
+		main, details := assistantColumns(w)
+		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")
 		link, shown := assistantColumnControl(w, transcript.Bounds, ui.RoleLink, teamName)
-		return group != (protocol.SessionID{}) && mounted && shown && link.Focusable && !link.Disabled
+		return group != (protocol.SessionID{}) && assistantBoardVisible(w, main) && mounted && shown && link.Focusable && !link.Disabled
 	})
 	history, err := w.Controller.ReadConversation(w.Ctx, group, nil)
 	if err != nil {
@@ -144,40 +141,38 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 	})
 	w.Click(historyButton)
 	w.Await("the real ordinary Bot session was not listed in group chat history", func() bool {
-		dialog, shown := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, "")
-		row, found := assistantColumnControl(w, dialog.Bounds, ui.RoleButton, oldTitle)
+		row, found := assistantColumnControl(w, assistantRecipientHistory(w), ui.RoleButton, oldTitle)
 		stable := oldRow.Bounds == row.Bounds
 		oldRow = row
-		return shown && found && stable && !row.Disabled
+		return found && stable && !row.Disabled
 	})
 	w.Click(oldRow)
 	w.Await("legacy ordinary history did not show the plain mention and a writable editor", func() bool {
-		main, _ := assistantColumns(w)
-		field, writing := assistantComposer(w, main)
+		main, details := assistantColumns(w)
+		field, writing := assistantComposer(w, details)
 		editor = field
-		transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
+		transcript, mounted := assistantColumnControl(w, details, ui.RoleLog, "")
 		_, link := assistantColumnControl(w, transcript.Bounds, ui.RoleLink, teamName)
-		row, selected := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantGroupChatName)
-		return writing && !field.ReadOnly && !field.Disabled && mounted && selected && row.Checked && !link &&
-			!assistantWorkspaceProjectControl(w, project.Name) &&
-			assistantColumnText(w, assistantHeader(w), assistantLegacyBotName) && assistantColumnText(w, transcript.Bounds, plainMessage)
+		row, shown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantGroupChatName)
+		_, observed := w.Controller.Conversation(old)
+		return assistantBoardVisible(w, main) && writing && !field.ReadOnly && !field.Disabled && mounted && observed && shown && (row.Checked || row.Selected) && !link &&
+			!assistantWorkspaceProjectControl(w, project.Name) && assistantColumnText(w, assistantRecipientHeader(w), assistantLegacyBotName) &&
+			assistantColumnText(w, transcript.Bounds, plainMessage)
 	})
 	w.Click(editor)
 	w.Tester.Type(trigger)
 	w.Await("the old ordinary Bot @ picker did not open", func() bool {
-		main, _ := assistantColumns(w)
-		_, open := assistantColumnControl(w, main, ui.RoleList, support.Label("reference_title"))
+		_, open := assistantMentionList(w, assistantDetails(w))
 		return open
 	})
-	main, _ = assistantColumns(w)
-	list, _ := assistantColumnControl(w, main, ui.RoleList, support.Label("reference_title"))
+	list, _ := assistantMentionList(w, assistantDetails(w))
 	if option, found := assistantColumnControl(w, list.Bounds, ui.RoleOption, teamName); found && !option.Disabled {
 		t.Fatal("an ordinary Bot session offered a selectable team recipient")
 	}
 	const suffix = " team is still ordinary text."
 	w.Tester.Type(suffix)
-	awaitAssistantDraft(w, trigger+suffix, false)
-	w.Click(awaitAssistantButton(w, support.Label("send"), false))
+	awaitAssistantRecipientDraft(w, trigger+suffix)
+	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 	w.Await("the writable old Bot did not save plain text to its original ordinary session", func() bool {
 		state := w.Controller.Snapshot()
 		if len(state.Sessions) != 3 || len(state.Turns) != 0 || len(script.Requests()) != 3 {
@@ -187,8 +182,7 @@ func TestAssistantProjectReferenceCoexistsWithGroupChatTeamMention(t *testing.T)
 			a := session.Association
 			if session.ID == old && session.Project == nil && a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == "sailry" &&
 				session.Activity.Run != nil && session.Activity.Run.Status == protocol.ConversationStatusCompleted {
-				main, _ := assistantColumns(w)
-				transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
+				transcript, mounted := assistantColumnControl(w, assistantDetails(w), ui.RoleLog, "")
 				_, link := assistantColumnControl(w, transcript.Bounds, ui.RoleLink, teamName)
 				log, observed := w.Controller.Conversation(old)
 				return mounted && !link && observed && len(log.Snapshot.Page.Runs) == 2 &&
@@ -226,32 +220,17 @@ func TestAssistantNamedGroupRoleRepliesInTheCurrentTurn(t *testing.T) {
 	w.App.Navigate(assistant.PageID)
 	w.Click(awaitAssistantButton(w, groupName, true))
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
-	main, _ := assistantColumns(w)
-	if assistantHasGroupChatOverrides(w, main, support.Label) {
-		t.Error("the named group composer exposed a mode, permission, or execution identity switch")
-	}
 	w.Tester.SetSize(1000, 800)
-	settings := support.Label("composer_settings")
-	w.Click(awaitAssistantButton(w, settings, false))
-	w.Await("the named group's compact settings did not open", func() bool {
-		main, _ := assistantColumns(w)
-		button, shown := assistantColumnControl(w, main, ui.RoleButton, settings)
-		return shown && button.Expanded
-	})
-	main, _ = assistantColumns(w)
-	if assistantHasGroupChatOverrides(w, main, support.Label) {
-		t.Error("the named group's compact settings exposed a mode, permission, or execution identity switch")
-	}
-	w.Tester.Key(0, ui.KeyEscape)
+	assertAssistantGroupChatSettings(w)
 	w.Tester.SetSize(1568, 910)
 	editor := awaitAssistantWorkspaceComposer(w, true, project.Name)
 	selection, focus := w.App.Sidebar.Selected, w.App.FocusedConversation()
 	w.Click(editor)
 	chooseAssistantMention(w, "@Release", project.Name)
 	prefix := "@" + project.Name + " "
-	awaitAssistantDraft(w, prefix, false)
+	awaitAssistantRecipientDraft(w, prefix)
 	chooseAssistantMention(w, "@Review", roleName)
-	awaitAssistantDraft(w, prefix+"@"+roleName+" ", false)
+	awaitAssistantRecipientDraft(w, prefix+"@"+roleName+" ")
 	state := w.Controller.Snapshot()
 	if len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(state.Turns) != 0 || len(script.Requests()) != 0 ||
 		w.App.Page != assistant.PageID || w.App.Sidebar.Selected != selection || w.App.FocusedConversation() != focus {
@@ -259,8 +238,8 @@ func TestAssistantNamedGroupRoleRepliesInTheCurrentTurn(t *testing.T) {
 	}
 	const request = "Review the release checklist."
 	w.Tester.Type(request)
-	awaitAssistantDraft(w, prefix+"@"+roleName+" "+request, false)
-	w.Click(awaitAssistantButton(w, support.Label("send"), false))
+	awaitAssistantRecipientDraft(w, prefix+"@"+roleName+" "+request)
+	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 	var admitted protocol.Session
 	w.Await("the addressed group did not complete a reply in its own conversation", func() bool {
 		state := w.Controller.Snapshot()
@@ -316,8 +295,7 @@ func TestAssistantNamedGroupRoleRepliesInTheCurrentTurn(t *testing.T) {
 		t.Fatalf("named group did not save an exact typed project reference and role address: %+v", refs)
 	}
 	w.Await("the speaker name was not visible with the direct reply", func() bool {
-		main, _ := assistantColumns(w)
-		log, shown := assistantColumnControl(w, main, ui.RoleLog, "")
+		log, shown := assistantColumnControl(w, assistantDetails(w), ui.RoleLog, "")
 		mention, hasMention := assistantColumnControl(w, log.Bounds, ui.RoleLink, roleName)
 		reply, hasReply := assistantTextBounds(w, log.Bounds, "Done")
 		if !shown || !hasMention || !hasReply {
@@ -325,6 +303,29 @@ func TestAssistantNamedGroupRoleRepliesInTheCurrentTurn(t *testing.T) {
 		}
 		top := mention.Bounds.Y + mention.Bounds.H
 		return assistantColumnText(w, ui.Rect{X: log.Bounds.X, Y: top, W: log.Bounds.W, H: reply.Y - top}, roleName)
+	})
+}
+
+func assertAssistantGroupChatSettings(w *support.Window) {
+	w.T.Helper()
+	settings := support.Label("composer_settings")
+	w.Click(awaitAssistantRecipientButton(w, settings))
+	w.Await("the group chat's compact settings did not open", func() bool {
+		details := assistantDetails(w)
+		trigger, shown := assistantColumnControl(w, details, ui.RoleButton, settings)
+		panel, open := assistantPopoverAbove(w, trigger)
+		if !shown || !open {
+			return false
+		}
+		if assistantHasGroupChatOverrides(w, details, support.Label) || assistantHasGroupChatOverrides(w, panel.Bounds, support.Label) {
+			w.T.Fatal("the group chat exposed a mode, permission, or execution identity switch")
+		}
+		return true
+	})
+	w.Tester.Key(0, ui.KeyEscape)
+	w.Await("group chat settings did not close", func() bool {
+		trigger, shown := assistantColumnControl(w, assistantDetails(w), ui.RoleButton, settings)
+		return shown && !trigger.Expanded
 	})
 }
 
@@ -370,7 +371,7 @@ func TestAssistantLegacyProjectConversationStaysInReadOnlyHistory(t *testing.T) 
 	w.Click(editor)
 	const draft = "Keep the new group chat draft."
 	w.Tester.Type(draft)
-	awaitAssistantDraft(w, draft, false)
+	awaitAssistantRecipientDraft(w, draft)
 	clickHeader := func(key string) {
 		t.Helper()
 		var button ui.AccessInfo
@@ -384,23 +385,23 @@ func TestAssistantLegacyProjectConversationStaysInReadOnlyHistory(t *testing.T) 
 	clickHeader("chat_connection_history")
 	var historyRow ui.AccessInfo
 	w.Await("the project-scoped record was missing from group chat history", func() bool {
-		dialog, open := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, "")
-		row, found := assistantColumnControl(w, dialog.Bounds, ui.RoleButton, title)
+		row, found := assistantColumnControl(w, assistantRecipientHistory(w), ui.RoleButton, title)
 		stable := row.Bounds == historyRow.Bounds
 		historyRow = row
-		return open && found && !row.Disabled && stable
+		return found && !row.Disabled && stable
 	})
 	w.Click(historyRow)
 	w.Await("the legacy project conversation was not shown as read-only history", func() bool {
-		main, _ := assistantColumns(w)
-		log, shown := assistantColumnControl(w, main, ui.RoleLog, "")
-		_, writing := assistantComposer(w, main)
-		return shown && !writing && !assistantWorkspaceProjectControl(w, project.Name) &&
+		main, details := assistantColumns(w)
+		log, shown := assistantReadOnlyTranscript(w, details)
+		_, observed := w.Controller.Conversation(legacy)
+		return assistantBoardVisible(w, main) && shown && observed && !assistantWorkspaceProjectControl(w, project.Name) &&
 			assistantColumnText(w, log.Bounds, message) && assistantColumnText(w, log.Bounds, "Done")
 	})
 	clickHeader("chat_new")
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
-	awaitAssistantDraft(w, draft, false)
+	awaitAssistantRecipientDraft(w, draft)
+	closeAssistantRecipientDetails(w)
 	after, err := w.Controller.ReadConversation(w.Ctx, legacy, nil)
 	if err != nil || !reflect.DeepEqual(after.Page.Entries, before.Page.Entries) || !preserved() ||
 		w.App.Page != assistant.PageID || w.App.Sidebar.Selected != selection || w.App.FocusedConversation() != focus {

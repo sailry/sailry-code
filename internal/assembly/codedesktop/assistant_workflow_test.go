@@ -149,7 +149,15 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 
 	const title, description, acceptance = "Verify packaging", "Check the installed application.", "Installation succeeds offline."
 	newTask := assistantTaskLabel("new")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask))
+	newButton := awaitAssistantButton(w, newTask, true)
+	board := awaitAssistantButton(w, "Board", true)
+	if newButton.Bounds.Y+newButton.Bounds.H > board.Bounds.Y || newButton.Bounds.W < board.Bounds.W*0.8 {
+		t.Fatalf("expected a full navigation-row New task above Board: new=%v board=%v", newButton.Bounds, board.Bounds)
+	}
+	if _, duplicate := assistantColumnControl(w, assistantHeader(w), ui.RoleButton, newTask); duplicate {
+		t.Fatal("New task is duplicated in the window header")
+	}
+	w.Click(newButton)
 	create := assistantTaskBoardPanel(w, newTask)
 	fillAssistantTaskField(w, create, assistantTaskLabel("title"), title)
 	fillAssistantTaskField(w, create, assistantTaskLabel("description"), description)
@@ -231,17 +239,29 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	details := func() ui.Rect { return assistantTaskModal(w) }
 	editLabel := assistantTaskLabel("edit")
 	w.Click(awaitAssistantDetailsButton(w, editLabel))
-	edit := func() ui.Rect {
-		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, editLabel)
-		return form.Bounds
+	input := func(key string) ui.AccessInfo {
+		return awaitAssistantTaskControl(w, details, ui.RoleTextField, assistantTaskLabel(key))
 	}
-	chooseAssistantTaskFormOption(w, edit, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
-	clickAssistantTaskFormButton(w, edit, assistantTaskLabel("save"))
+	titleField, descField, criteriaField := input("title"), input("description"), input("acceptance")
+	if titleField.Value != title || descField.Value != description || criteriaField.Value != acceptance ||
+		titleField.Bounds.Y+titleField.Bounds.H > descField.Bounds.Y || descField.Bounds.Y+descField.Bounds.H > criteriaField.Bounds.Y {
+		t.Fatalf("inline fields lost their contents or overlap: title=%+v description=%+v criteria=%+v", titleField, descField, criteriaField)
+	}
+	// The editable owner stays in People; the start confirmation may offer its own owner picker.
+	people := func() ui.Rect {
+		group, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("people"))
+		return group.Bounds
+	}
+	chooseAssistantTaskFormOption(w, people, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
+	clickAssistantTaskFormButton(w, details, assistantTaskLabel("save"))
 	want := item
 	want.Owner, want.Revision = "self", item.Revision+1
 	awaitSaved(want)
 	awaitAssistantSelectedTaskInLane(w, item, "To do")
-	w.Await("task edit form did not close", func() bool { return edit().W == 0 })
+	w.Await("editable title remained after saving", func() bool {
+		_, shown := assistantColumnControl(w, details(), ui.RoleTextField, assistantTaskLabel("title"))
+		return !shown
+	})
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("start_change")))
 	startForm := func() ui.Rect {
 		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("start_heading"))

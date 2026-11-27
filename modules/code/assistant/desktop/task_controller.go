@@ -35,7 +35,7 @@ func (p *workbench) taskFields(f taskForm, prev service.Item) (service.Draft, er
 }
 
 func (p *workbench) writableTask(item service.Item, done func(error)) bool {
-	if !p.projection.CanWrite || !p.board || (item.ID != 0 && item.Node != p.services.Node) {
+	if !p.projection.CanWrite || (item.ID != 0 && item.Node != p.services.Node) {
 		if done != nil {
 			done(errors.New("task board unavailable"))
 		}

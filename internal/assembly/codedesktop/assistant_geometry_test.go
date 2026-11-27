@@ -39,17 +39,18 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	awaitAssistantUnlinkedTaskDetails(w, card)
 	dismissAssistantTask(w, card)
 	var actionSize ui.Rect
+	var cappedWidth float32
 	for _, size := range []struct {
 		width, height int
 		wide          bool
-	}{{wideWidth, 910, true}, {700, 800, false}, {wideWidth, 966, true}} {
+	}{{wideWidth, 910, true}, {700, 800, false}, {wideWidth, 966, true}, {2400, 966, true}, {2800, 966, true}} {
 		w.Tester.SetSize(size.width, size.height)
 		var lanes [4]ui.Rect
 		w.Await("the four board lanes did not adopt the resized workspace", func() bool {
 			var ok bool
 			lanes, ok = assistantBoardLaneBounds(w, assistantBoardStages)
-			return ok && assistantBoardLanesFit(lanes, float32(size.height), size.wide) &&
-				(size.wide || lanes[0].H < float32(size.height)/2)
+			return ok && assistantBoardLanesFit(lanes, float32(size.height)) &&
+				(size.wide || lanes[3].X+lanes[3].W > float32(size.width))
 		})
 		// The title target stretches with its lane but keeps the control height.
 		action, ok := assistantItemAction(w, card, card.Title, false)
@@ -60,7 +61,24 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 			t.Fatalf("resizing changed the title target height from %+v to %+v", actionSize, action.Bounds)
 		}
 		actionSize = action.Bounds
+		if size.width >= 2400 {
+			if cappedWidth != 0 && lanes[0].W != cappedWidth {
+				t.Fatalf("reported lane width did not cap in large windows: %.0f -> %.0f", cappedWidth, lanes[0].W)
+			}
+			cappedWidth = lanes[0].W
+		}
 		t.Logf("%dx%d: lanes %+v; title target %.0fx%.0f", size.width, size.height, lanes, action.Bounds.W, action.Bounds.H)
+		if !size.wide {
+			main, _ := assistantColumns(w)
+			x, y := main.X+main.W/2, main.Y+main.H/2
+			w.Tester.Scroll(x, y, 2*float32(wideWidth), 0)
+			w.Await("horizontal scroll did not expose the final lane without moving navigation", func() bool {
+				end, ok := assistantBoardLaneBounds(w, assistantBoardStages)
+				now, _ := assistantColumns(w)
+				return ok && main == now && end[0].X < lanes[0].X && end[3].X+end[3].W <= main.X+main.W+1
+			})
+			w.Tester.Scroll(x, y, -2*float32(wideWidth), 0)
+		}
 	}
 }
 
@@ -75,15 +93,7 @@ func assistantBoardLaneBounds(w *support.Window, labels [4]string) (lanes [4]ui.
 	return lanes, true
 }
 
-func assistantBoardLanesFit(lanes [4]ui.Rect, height float32, wide bool) bool {
-	if !wide {
-		for i := 1; i < len(lanes); i++ {
-			if lanes[i].Y < lanes[i-1].Y+lanes[i-1].H {
-				return false
-			}
-		}
-		return true
-	}
+func assistantBoardLanesFit(lanes [4]ui.Rect, height float32) bool {
 	for i, lane := range lanes {
 		if lane.Y < native.HeaderHeight || lane.Y != lanes[0].Y || lane.Y+lane.H < height-32 ||
 			lane.Y+lane.H > height || math.Abs(float64(lane.W-lanes[0].W)) > 2 {

@@ -126,19 +126,20 @@ func testAssistantModelScope(t *testing.T, ordinarySpawn bool) {
 	before := w.Controller.Snapshot()
 	defaultComposer := string(mustJSON(w.Preferences.Data.Composer))
 
+	var settingsLabel string
 	find := func(role ui.Role, match func(string) bool, popup bool) (ui.AccessInfo, bool) {
-		entries := w.Tester.AccessAll()
-		for _, entry := range entries {
-			if entry.Role != role || !match(entry.Name) || entry.Offscreen || entry.Bounds.W <= 0 || entry.Bounds.H <= 0 {
-				continue
+		column := assistantDetails(w)
+		if popup {
+			settings, shown := assistantColumnControl(w, column, ui.RoleButton, settingsLabel)
+			panel, open := assistantPopoverAbove(w, settings)
+			if !shown || !open {
+				return ui.AccessInfo{}, false
 			}
-			if !popup {
+			column = panel.Bounds
+		}
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == role && match(entry.Name) && !entry.Offscreen && inAssistantColumn(column, entry.Bounds) {
 				return entry, true
-			}
-			for _, panel := range entries {
-				if panel.Role == ui.RolePopup && !panel.Offscreen && inAssistantColumn(panel.Bounds, entry.Bounds) {
-					return entry, true
-				}
 			}
 		}
 		return ui.AccessInfo{}, false
@@ -162,8 +163,15 @@ func testAssistantModelScope(t *testing.T, ordinarySpawn bool) {
 	open := func(recipient string) {
 		t.Helper()
 		w.Click(awaitAssistantButton(w, recipient, true))
-		prefix := support.Label("composer_model_settings") + ": " + recipient + " · "
-		w.Click(await(ui.RoleButton, prefix, func(name string) bool { return strings.HasPrefix(name, prefix) }, false))
+		awaitAssistantWorkspaceComposer(w, true, project.Name)
+		w.Await("the details header did not identify "+recipient, func() bool {
+			return assistantColumnText(w, assistantRecipientHeader(w), recipient)
+		})
+		// The shell's details column uses the native composer's compact settings.
+		prefix := support.Label("composer_settings") + " · "
+		settings := await(ui.RoleButton, prefix, func(name string) bool { return strings.HasPrefix(name, prefix) }, false)
+		settingsLabel = settings.Name
+		w.Click(settings)
 		button(leadName)
 	}
 	noButtons := func(names ...string) {
@@ -197,7 +205,7 @@ func testAssistantModelScope(t *testing.T, ordinarySpawn bool) {
 		w.Tester.Key(0, ui.KeyEscape)
 		w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 		w.Tester.Type(text)
-		w.Click(awaitAssistantButton(w, support.Label("send"), false))
+		w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 	}
 	assertConfig := func(source string, id protocol.SessionID, c protocol.SessionConfig, model, effort, fast string) {
 		t.Helper()

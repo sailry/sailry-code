@@ -53,6 +53,9 @@ type taskDetailUI struct {
 	history       bool     // every history record is shown
 	// focused is set once the modal placed the first focus for this task.
 	focused bool
+	// editFocus moves the focus on the next frame: to the title field when
+	// an edit opens, back to Edit when it closes.
+	editFocus bool
 	// startChange opens the owner and project choices of a start whose
 	// destination is already complete.
 	startChange bool
@@ -271,11 +274,13 @@ func renderTaskQuestion(c *ui.Context, question string) {
 	})
 }
 
-// taskFact is one row of an aligned label column.
+// taskFact is a row of the task modal's side column: its key in body type
+// and muted ink, then the value. Its m.item inset matches the column's
+// headings and conversation buttons.
 func taskFact(c *ui.Context, key, label string, value func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key(key)).FillWidth().MinHeight(m.control).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Text(c.Key("label"), label).Width(c.Theme().Space(22)).Shrink(0).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…")
+	ui.Row(c.Key(key)).FillWidth().MinHeight(m.control).PaddingX(m.item).Gap(m.item).AlignItems(ui.Center).Children(func() {
+		ui.Text(c.Key("label"), label).Width(c.Theme().Space(22)).Shrink(0).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…")
 		ui.Row(c.Key("value")).Grow(1).Shrink(1).MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(value)
 	})
 }
@@ -302,71 +307,89 @@ func taskProse(c *ui.Context, key, text, empty string) {
 	ui.Text(c.Key(key), text).FillWidth().FontSize(m.title).TextColor(p.Foreground).Selectable()
 }
 
-// renderTaskEdit edits the brief and the owner. The project changes only
-// before any execution exists; a new owner never restarts admitted work.
-func renderTaskEdit(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
-	p, m := theme.Of(c), metricsOf(c)
+// taskEditor is an open edit of the task, made in place: the title,
+// description and acceptance criteria become fields where they are read, the
+// owner and an open project become pickers in their rows of the side column,
+// under one Cancel and Save. The project changes only before any execution
+// exists; a new owner never restarts admitted work. A failed save keeps the
+// draft in taskDetailUI.edit.
+type taskEditor struct {
+	save, cancel func()
+	locked       bool // a write is in flight or the board cannot write
+	project      bool // the project can still change
+}
+
+// taskEditorOf is the open edit, or nil while the task is only read.
+func taskEditorOf(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) *taskEditor {
 	d := &state.detail
-	locked := d.busy || !s.CanWrite
-	projectOpen := taskProjectEditable(item)
-	cancel := func() {
+	if !d.editing {
+		return nil
+	}
+	e := &taskEditor{locked: d.busy || !s.CanWrite, project: taskProjectEditable(item)}
+	e.cancel = func() {
 		if !d.busy {
-			d.editing, d.problem = false, ""
+			d.editing, d.problem, d.editFocus = false, "", true
 		}
 	}
-	save := func() {
+	e.save = func() {
 		form := d.edit
 		form.Title = strings.TrimSpace(form.Title)
 		if form.Title == "" {
 			d.problem = "assistant_task_title_required"
 			return
 		}
-		if !projectOpen {
+		if !e.project {
 			form.Project = taskProjectKey(item)
 		}
-		if a.EditTask == nil || locked {
+		if a.EditTask == nil || e.locked {
 			return
 		}
-		d.run(c, state, i18n.T(c, "assistant_task_saved"), func(done func(error)) { a.EditTask(item, form, done) }, func() { d.editing = false })
+		d.run(c, state, i18n.T(c, "assistant_task_saved"), func(done func(error)) { a.EditTask(item, form, done) },
+			func() { d.editing, d.editFocus = false, true })
 	}
-	form := ui.Column(c.Key("edit")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_edit")).FillWidth().Gap(m.item).
-		Padding(m.cardInset).Radius(p.Radius).Background(cardFill(p)).Border(1, p.Border)
-	form.OnShortcut(0, ui.KeyEscape, cancel)
-	form.Children(func() {
-		taskField(c, "title", i18n.T(c, "assistant_task_title"), func() {
-			ui.TextInput(c.Key("input"), &d.edit.Title).Label(i18n.T(c, "assistant_task_title")).FillWidth().Disabled(d.busy).OnSubmit(save)
-		})
-		if d.problem != "" {
-			taskMessage(c, "problem", i18n.T(c, d.problem))
+	return e
+}
+
+// renderTaskEditTitle is the title field in the title's place, in the
+// title's type, with the required-title message under it. Enter saves.
+func renderTaskEditTitle(c *ui.Context, d *taskDetailUI, e *taskEditor) {
+	m := metricsOf(c)
+	label := i18n.T(c, "assistant_task_title")
+	field := ui.TextInput(c.Key("title-input"), &d.edit.Title).Label(label).FillWidth().Shrink(0).FontSize(m.heading).
+		FontWeight(600).Disabled(d.busy).OnSubmit(e.save).OnChange(func() {
+		if d.problem == "assistant_task_title_required" {
+			d.problem = ""
 		}
-		taskField(c, "description", i18n.T(c, "assistant_task_description"), func() {
-			taskTextArea(c, "input", &d.edit.Description, i18n.T(c, "assistant_task_description"), i18n.T(c, "assistant_task_optional"), d.busy)
-		})
-		taskField(c, "acceptance", i18n.T(c, "assistant_task_acceptance"), func() {
-			taskTextArea(c, "input", &d.edit.Acceptance, i18n.T(c, "assistant_task_acceptance"), i18n.T(c, "assistant_task_optional"), d.busy)
-		})
-		ui.Row(c.Key("choices")).FillWidth().Wrap().Gap(m.item).Children(func() {
-			if projectOpen {
-				taskField(c, "project", i18n.T(c, "assistant_project"), func() {
-					kit.SelectField(c.Key("select"), "assistant-task-edit-project", &d.edit.Project, kit.SelectProps{
-						Label: i18n.T(c, "assistant_project"), Options: taskProjectOptions(c, s), Disabled: locked,
-					})
-				})
-			}
-			taskField(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
-				kit.SelectField(c.Key("select"), "assistant-task-edit-owner", &d.edit.Owner, kit.SelectProps{
-					Label: i18n.T(c, "assistant_task_owner"), Options: taskEditOwnerOptions(c, s.Recipients, item.Owner), Disabled: locked,
-				})
-			})
-		})
-		if taskHasExecution(item) && d.edit.Owner != item.Owner {
-			ui.Text(c.Key("owner-note"), i18n.T(c, "assistant_task_owner_keeps_run")).FillWidth().FontSize(m.caption).TextColor(p.MutedForeground)
-		}
-		ui.Row(c.Key("footer")).FillWidth().Gap(m.item).Justify(ui.End).Wrap().Children(func() {
-			kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).OnClick(cancel)
-			kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_task_save"), locked, d.busy).OnClick(save)
-		})
 	})
+	if d.editFocus {
+		d.editFocus = false
+		field.Focus()
+	}
+	if d.problem != "" {
+		taskMessage(c, "problem", i18n.T(c, d.problem))
+	}
+}
+
+// renderTaskEditText is a brief passage's field in the passage's place.
+func renderTaskEditText(c *ui.Context, d *taskDetailUI, value *string, label string) {
+	ui.TextArea(c.Key("input"), value).Label(label).Placeholder(i18n.T(c, "assistant_task_optional")).FillWidth().Shrink(0).
+		MinHeight(c.Theme().Space(16)).Disabled(d.busy)
+}
+
+// renderTaskEditActions are the edit's one Cancel and Save, after the brief.
+func renderTaskEditActions(c *ui.Context, d *taskDetailUI, e *taskEditor) {
+	m := metricsOf(c)
+	ui.Row(c.Key("edit-actions")).FillWidth().Shrink(0).Gap(m.item).Justify(ui.End).Wrap().Children(func() {
+		kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(e.cancel)
+		kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_task_save"), e.locked, d.busy).Shrink(0).OnClick(e.save)
+	})
+}
+
+// renderTaskEditPicker is a side-column picker in place of the value it
+// changes; it takes the row's width beside the label.
+func renderTaskEditPicker(c *ui.Context, id string, value *string, label string, options []kit.SelectOption, locked bool) {
+	b, _ := kit.SelectField(c.Key("select"), id, value, kit.SelectProps{Label: label, Options: options, Disabled: locked})
+	b.Grow(1).Shrink(1).MinWidth(0)
 }
 
 // renderTaskStage fills the situation card for the stage: the start or its
@@ -848,15 +871,16 @@ func taskRecordTitle(c *ui.Context, r service.TaskRecord, s screen) string {
 // renderTaskConversationBar heads an open conversation: it switches between
 // the execution and the source when both exist, and folds the conversation.
 // Switching or folding unmounts the previous conversation's element, which
-// releases its mount; the session keeps running and keeps its draft.
-func renderTaskConversationBar(c *ui.Context, d *taskDetailUI, task boardTask, links taskLinks) {
+// releases its mount; the session keeps running and keeps its draft. inset
+// lines it up with the details above it.
+func renderTaskConversationBar(c *ui.Context, d *taskDetailUI, task boardTask, links taskLinks, inset float32) {
 	p, m := theme.Of(c), metricsOf(c)
 	execution := i18n.T(c, "assistant_task_execution")
 	if !taskHasExecution(task.item) {
 		execution = i18n.T(c, "assistant_task_linked")
 	}
 	source := i18n.T(c, "assistant_task_source")
-	bar := ui.Row(c.Key("conversation-bar")).FillWidth().Shrink(0).MinHeight(m.control).Padding(m.tight, m.inset).Gap(m.tight).
+	bar := ui.Row(c.Key("conversation-bar")).FillWidth().Shrink(0).MinHeight(m.control).Padding(m.tight, inset).Gap(m.tight).
 		AlignItems(ui.Center).BorderColor(p.Separator()).BorderWidth(1, 0, 0, 0)
 	bar.OnShortcut(0, ui.KeyEscape, func() { d.view = taskViewNone })
 	bar.Children(func() {
