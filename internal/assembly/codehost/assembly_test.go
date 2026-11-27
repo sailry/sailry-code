@@ -77,8 +77,8 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 func TestCodeSystemPromptReachesModel(t *testing.T) {
 	assembly := codehost.Assembly()
 	productPrompt := strings.TrimSpace(assembly.SystemPrompt)
-	if !strings.Contains(productPrompt, "Sailry Code") {
-		t.Fatal("Code assembly is missing its product prompt")
+	if !strings.HasPrefix(productPrompt, "Start with the named file, symbol, or failing behavior.") {
+		t.Fatal("Code assembly is missing its task-focused product prompt")
 	}
 	script := &agentToolScript{}
 	script.reset(func(int, map[string]string) [][3]string { return nil })
@@ -95,5 +95,8 @@ func TestCodeSystemPromptReachesModel(t *testing.T) {
 	defer script.mu.Unlock()
 	if len(script.systemPrompts) != 1 || strings.Count(script.systemPrompts[0], productPrompt) != 1 {
 		t.Fatal("expected the product prompt once in the model's system message")
+	}
+	if strings.Contains(script.systemPrompts[0], "You are Sailry") {
+		t.Fatal("the model's system message still declares a product identity")
 	}
 }
