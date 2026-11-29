@@ -384,7 +384,7 @@ func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxF
 		if filter.all {
 			selected = 1
 		}
-		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{Size: kit.SizeSmall}).Shrink(0)
+		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{}).Shrink(0)
 		if seg.Changed() {
 			filter.all, filter.selected, filter.detail = selected == 1, "", false
 		}
@@ -426,14 +426,14 @@ func inboxFilterMenu(c *ui.Context, id, name string, options []inboxMenuOption, 
 	kit.MenuButton(c.Key(id), id, func(b ui.Element) {
 		open := kit.MenuOpen(c, id)
 		kit.GhostLook(c, b.Label(name).Value(shown), open).MinWidth(0).Shrink(1).MaxWidth(c.Theme().Space(32)).
-			MinHeight(m.control).PaddingX(m.item).Gap(m.tight).AlignItems(ui.Center).FocusRingColor(p.Ring)
+			MinHeight(inboxControl(c)).PaddingX(m.item + m.tight).Gap(m.tight).AlignItems(ui.Center).FocusRingColor(p.Ring)
 		ink := p.MutedForeground
 		if open || b.Hovered() || b.FocusVisible() || selected != any {
 			ink = p.Foreground
 		}
 		b.Children(func() {
-			ui.Text(c, shown).FontSize(m.caption).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			ui.Icon(c, icons.ChevronDown).FontSize(m.caption).TextColor(ink).Shrink(0)
+			ui.Text(c, shown).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Icon(c, icons.ChevronDown).FontSize(m.title).TextColor(ink).Shrink(0)
 		})
 	}, func(menu *kit.Menu) {
 		for _, o := range options {
@@ -473,7 +473,8 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 	}
 	ui.List(c.Key("inbox-list"), &layout.list, len(items), func(i int) {
 		item := items[i]
-		ui.Column(c.Key(i)).FillWidth().MinWidth(0).Padding(0, m.item).Children(func() {
+		// 2 DIP under each line keeps neighboring rows' fills apart.
+		ui.Column(c.Key(i)).FillWidth().MinWidth(0).Padding(0, m.item, 2, m.item).Children(func() {
 			if item.heading != "" {
 				p := theme.Of(c)
 				ui.Text(c.Key("heading"), item.heading).FontSize(m.caption).TextColor(p.Description()).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
@@ -689,20 +690,20 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 		ui.Row(c.Key("toolbar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.hair, m.inset).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
 			if narrow {
-				kit.IconButton(c.Key("back"), iconArrowLeft, i18n.T(c, "assistant_inbox_back"), m.control, false).OnClick(back)
+				kit.IconButton(c.Key("back"), iconArrowLeft, i18n.T(c, "assistant_inbox_back"), inboxControl(c), false).OnClick(back)
 			}
-			kit.IconButton(c.Key("previous"), iconArrowUp, i18n.T(c, "assistant_inbox_previous"), m.control, false).
+			kit.IconButton(c.Key("previous"), iconArrowUp, i18n.T(c, "assistant_inbox_previous"), inboxControl(c), false).
 				Disabled(index == 0).OnClick(func() { move(index - 1) })
-			kit.IconButton(c.Key("next"), iconArrowDown, i18n.T(c, "assistant_inbox_next"), m.control, false).
+			kit.IconButton(c.Key("next"), iconArrowDown, i18n.T(c, "assistant_inbox_next"), inboxControl(c), false).
 				Disabled(index+1 >= len(rows)).OnClick(func() { move(index + 1) })
 			ui.Text(c.Key("position"), i18n.T(c, "assistant_inbox_position", "index", strconv.Itoa(index+1), "count", strconv.Itoa(len(rows)))).
-				FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0).Padding(0, m.tight)
+				FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0).Padding(0, m.tight)
 			ui.Box(c.Key("gap")).Grow(1)
 			if task != 0 && a.OpenTaskByID != nil {
-				inboxToolbarButton(c, "open-task", i18n.T(c, "assistant_inbox_open_task"), "", false, func() { a.OpenTaskByID(task) })
+				inboxToolbarButton(c, "open-task", icons.Tasks, i18n.T(c, "assistant_inbox_open_task"), "", false, func() { a.OpenTaskByID(task) })
 			}
 			if resolve != 0 && a.ResolveInbox != nil {
-				inboxToolbarButton(c, "resolve", i18n.T(c, "assistant_inbox_resolve"), "E", !s.CanWrite, handle)
+				inboxToolbarButton(c, "resolve", icons.Check, i18n.T(c, "assistant_inbox_resolve"), "E", !s.CanWrite, handle)
 			}
 		})
 		ui.Scroll(c.Key("body")).Fill().MinHeight(0).Children(func() {
@@ -713,21 +714,38 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 	})
 }
 
-// inboxToolbarButton is a quiet text action of the detail's toolbar, with
-// its key hint after the label.
-func inboxToolbarButton(c *ui.Context, key, label, hint string, disabled bool, run func()) {
+// inboxControl is the default control height: a text input's, as the
+// default Segmented beside the filter menus is.
+func inboxControl(c *ui.Context) float32 { return c.Theme().Space(8) }
+
+// inboxToolbarButton is a quiet action of the detail's toolbar: its icon,
+// label and key hint.
+func inboxToolbarButton(c *ui.Context, key string, icon *ui.SVG, label, hint string, disabled bool, run func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	b := kit.Ghost(c.Key(key), label, false).Height(m.control).PaddingX(m.item).Gap(m.tight + m.hair).Shrink(0).Disabled(disabled).OnClick(run)
-	ink := p.MutedForeground
-	if b.Hovered() && !disabled {
-		ink = p.Foreground
-	}
+	b := kit.Ghost(c.Key(key), label, false).Height(inboxControl(c)).PaddingX(m.item + m.tight).Gap(m.tight + m.hair).Shrink(0).Disabled(disabled).OnClick(run)
 	b.Children(func() {
-		ui.Text(c.Key("label"), label).FontSize(m.caption).TextColor(ink).SingleLine()
+		ui.Icon(c.Key("icon"), icon).FontSize(16).PassThrough()
+		ui.Text(c.Key("label"), label).FontSize(m.title).SingleLine()
 		if hint != "" {
 			ui.Text(c.Key("hint"), hint).FontSize(11).Font("monospace").TextColor(p.Description()).SingleLine().
 				Padding(0, 4).Radius(4).Border(1, p.Border)
 		}
+	})
+}
+
+// inboxButton is a detail action with its icon before its label: the
+// primary look for the entry's main action, the outline look otherwise.
+func inboxButton(c *ui.Context, key any, icon *ui.SVG, label string, primary, disabled bool) ui.Element {
+	// Kit's Primary is the look alone; the label is the caller's to draw.
+	var b ui.Element
+	if primary {
+		b = kit.Primary(c.Key(key), label, disabled)
+	} else {
+		b = kit.SecondaryLook(c, ui.ButtonBase(c.Key(key)).Label(label)).Disabled(disabled)
+	}
+	return b.Children(func() {
+		ui.Icon(c, icon).FontSize(16).PassThrough()
+		ui.Text(c, label).FontSize(14).SingleLine()
 	})
 }
 
@@ -816,7 +834,7 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 		// Another host's item is handled there: opening it switches hosts.
 		if a.OpenInboxOn != nil {
 			inboxActions(c, func() {
-				kit.Primary(c.Key("open-on"), i18n.T(c, "assistant_inbox_open_on", "host", row.Host), false).OnClick(func() { a.OpenInboxOn(row.Node) })
+				inboxButton(c, "open-on", iconExternal, i18n.T(c, "assistant_inbox_open_on", "host", row.Host), true, false).OnClick(func() { a.OpenInboxOn(row.Node) })
 			})
 		}
 		return
@@ -834,30 +852,30 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 		case service.InboxReview:
 			item, found := screenItem(s, row.Item)
 			if found && item.Status == service.InReview && a.AcceptTask != nil {
-				kit.Primary(c.Key("accept"), i18n.T(c, "assistant_task_accept"), !s.CanWrite).OnClick(func() {
+				inboxButton(c, "accept", icons.Check, i18n.T(c, "assistant_task_accept"), true, !s.CanWrite).OnClick(func() {
 					a.AcceptTask(item, func(err error) { tasks.finish(c, err, i18n.T(c, "assistant_task_accepted")) })
 				})
 			}
 			if row.Item != 0 && a.OpenTaskByID != nil {
 				// Returning asks for a note, which the task's own view takes.
-				kit.Secondary(c.Key("return"), i18n.T(c, "assistant_inbox_return")).OnClick(func() { a.OpenTaskByID(row.Item) })
+				inboxButton(c, "return", icons.Undo, i18n.T(c, "assistant_inbox_return"), false, false).OnClick(func() { a.OpenTaskByID(row.Item) })
 			}
 		case service.InboxApproval:
 			if a.OpenInboxItem != nil {
-				kit.Primary(c.Key("review"), i18n.T(c, "assistant_contact_review"), false).OnClick(open)
+				inboxButton(c, "review", icons.Check, i18n.T(c, "assistant_contact_review"), true, false).OnClick(open)
 			}
 		default:
 			if a.OpenInboxItem != nil && (row.Session != (protocol.SessionID{}) || row.Project != (protocol.ProjectID{})) {
 				label := i18n.T(c, "assistant_inbox_open_conversation")
 				if row.Kind == service.InboxBlocked {
-					kit.Primary(c.Key("open"), label, false).OnClick(open)
+					inboxButton(c, "open", iconChat, label, true, false).OnClick(open)
 				} else {
-					kit.Secondary(c.Key("open"), label).OnClick(open)
+					inboxButton(c, "open", iconChat, label, false, false).OnClick(open)
 				}
 			}
 		}
 		if resolve != 0 && a.ResolveInbox != nil {
-			kit.Secondary(c.Key("dismiss"), i18n.T(c, "assistant_inbox_dismiss")).Disabled(!s.CanWrite).OnClick(func() {
+			inboxButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_inbox_dismiss"), false, !s.CanWrite).OnClick(func() {
 				a.ResolveInbox(resolve, service.InboxDismissed)
 			})
 		}
@@ -907,7 +925,7 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 		switch item.Status {
 		case service.TriageOpen:
 			if a.PromoteTriageItem != nil {
-				kit.Primary(c.Key("promote"), i18n.T(c, "assistant_triage_create_task"), locked).OnClick(func() {
+				inboxButton(c, "promote", icons.Plus, i18n.T(c, "assistant_triage_create_task"), true, locked).OnClick(func() {
 					st.busyID = item.ID
 					st.actionGen++
 					gen := st.actionGen
@@ -925,7 +943,7 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 				})
 			}
 			if a.DismissTriageItem != nil {
-				kit.Secondary(c.Key("dismiss"), i18n.T(c, "assistant_triage_dismiss")).Disabled(locked).OnClick(func() {
+				inboxButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_triage_dismiss"), false, locked).OnClick(func() {
 					st.busyID = item.ID
 					st.actionGen++
 					gen := st.actionGen
@@ -952,7 +970,7 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 			kit.Badge(c.Key("dismissed"), i18n.T(c, "assistant_triage_dismissed"), kit.Neutral)
 		}
 		if link {
-			kit.SecondaryIcon(c.Key("link"), iconExternal, i18n.T(c, "assistant_triage_open_link")).OnClick(func() { c.OpenURL(item.Ref.URL) })
+			inboxButton(c, "link", iconExternal, i18n.T(c, "assistant_triage_open_link"), false, false).OnClick(func() { c.OpenURL(item.Ref.URL) })
 		}
 	})
 }
@@ -972,11 +990,11 @@ func renderInboxReportDetail(c *ui.Context, s screen, a screenActions, report se
 	inboxActions(c, func() {
 		if a.OpenTaskByID != nil && len(report.Items) > 1 {
 			for _, id := range report.Items {
-				kit.Secondary(c.Key(id), itemNumber(id)).OnClick(func() { a.OpenTaskByID(id) })
+				inboxButton(c, id, icons.Hash, itemNumber(id), false, false).OnClick(func() { a.OpenTaskByID(id) })
 			}
 		}
 		if source != (protocol.SessionID{}) && a.OpenInboxItem != nil {
-			kit.Secondary(c.Key("source"), i18n.T(c, "assistant_task_source")).OnClick(func() {
+			inboxButton(c, "source", iconChat, i18n.T(c, "assistant_task_source"), false, false).OnClick(func() {
 				a.OpenInboxItem(inboxRow{InboxItem: service.InboxItem{Project: report.Project, Session: source}})
 			})
 		}
