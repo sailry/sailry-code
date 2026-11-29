@@ -50,6 +50,9 @@ type inboxFilterState struct {
 type inboxFilterUIKey struct{}
 
 func inboxRowKey(row inboxRow) string {
+	if row.Proposal != "" {
+		return "proposal-" + row.Proposal
+	}
 	if row.LiveApproval {
 		return "approval-" + row.Session.String()
 	}
@@ -321,6 +324,13 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) 
 	}
 	if row.CreatedAt > 0 {
 		props.Meta = clockStamp(row.CreatedAt)
+	}
+	if row.Proposal != "" {
+		if a.OpenInboxItem != nil {
+			props.Actions = []kit.ListRowAction{{Icon: icons.Check, Label: i18n.T(c, "assistant_contact_review"), Run: open}}
+		}
+		kit.ListRow(c, fmt.Sprintf("%s-%s", row.Node, inboxRowKey(row)), props)
+		return
 	}
 	if row.remote() {
 		// Another host's item is handled there: opening it switches hosts.

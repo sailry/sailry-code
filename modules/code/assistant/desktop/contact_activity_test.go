@@ -8,6 +8,7 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -48,5 +49,21 @@ func TestActivityFiltersPendingWorkAndProjectTimeline(t *testing.T) {
 	tester.Frame()
 	if !slices.Equal(kinds, []inboxTab{inboxProgress}) {
 		t.Fatalf("project progress = %v", kinds)
+	}
+}
+
+func TestActivityListsEachProposalWithItsProjectAndOriginalConversation(t *testing.T) {
+	node, first, second := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}
+	session := managerTestSession(4)
+	waiting := protocol.ActivityWaitingApproval
+	session.Activity.Waiting = &waiting
+	scope := service.Scope{Node: node, Target: sailry}
+	p := workbench{services: view.Services{Node: node}, proposals: []deskProposal{
+		{Project: first, Title: "Review login", Session: session.ID, Approval: "a", CreatedAt: 100},
+		{Project: second, Title: "Fix exports", Session: session.ID, Approval: "b", CreatedAt: 110},
+	}, data: catalog{connected: true, recipients: []recipient{{recipientRow: recipientRow{Key: sailry}}}, associated: map[service.Scope]protocol.SessionID{scope: session.ID}, sessions: map[protocol.SessionID]view.Session{session.ID: session}}}
+	rows := p.buildCommandCenterInbox()
+	if len(rows) != 2 || rows[0].Project != second || rows[1].Project != first || rows[0].Session != session.ID || inboxRowKey(rows[0]) == inboxRowKey(rows[1]) {
+		t.Fatalf("approval rows = %+v", rows)
 	}
 }

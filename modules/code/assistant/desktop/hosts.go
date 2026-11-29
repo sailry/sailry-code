@@ -158,6 +158,7 @@ func compareInboxRows(a, b inboxRow) int {
 }
 
 type hostCommandCenterIndex struct {
+	Proposals     []deskProposal      `json:"proposals"`
 	Bots          []service.Bot       `json:"bots"`
 	Charters      []service.Charter   `json:"charters"`
 	OpenInbox     []service.InboxItem `json:"open_inbox"`
@@ -220,6 +221,14 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 	open := map[protocol.ProjectID]int{}
 	waiting := map[protocol.ProjectID]bool{}
 	var out hostIndex
+	for _, proposal := range res.Proposals {
+		if proposal.Approval == "" || proposal.Session == (protocol.SessionID{}) {
+			continue
+		}
+		open[proposal.Project]++
+		out.Inbox++
+		out.Items = append(out.Items, proposal.inboxRow(node, names[proposal.Project]))
+	}
 	for _, c := range res.Charters {
 		leadSess, ok := peerLeadSession(snapSessions, c)
 		if !ok || leadSess.Activity.Waiting == nil || string(*leadSess.Activity.Waiting) != "approval" {

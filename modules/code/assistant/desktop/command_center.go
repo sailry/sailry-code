@@ -33,7 +33,21 @@ func (p *workbench) activeView() workspaceView {
 	return p.view
 }
 
+type deskProposal struct {
+	Project   protocol.ProjectID `json:"project"`
+	Title     string             `json:"title"`
+	Session   protocol.SessionID `json:"session"`
+	Approval  string             `json:"approval"`
+	CreatedAt int64              `json:"created_at"`
+}
+
+func (proposal deskProposal) inboxRow(node protocol.NodeID, name string) inboxRow {
+	return inboxRow{Proposal: proposal.Approval, Node: node, LiveApproval: true, WaitingKind: "approval", ProjectName: name,
+		InboxItem: service.InboxItem{Kind: service.InboxApproval, Project: proposal.Project, Session: proposal.Session, Title: proposal.Title, CreatedAt: proposal.CreatedAt, State: service.InboxOpen}}
+}
+
 type inboxRow struct {
+	Proposal string
 	service.InboxItem
 	FlowTask     *service.Item
 	LiveApproval bool
@@ -627,6 +641,14 @@ func (p *workbench) openTaskByID(itemID uint64) {
 }
 
 func (p *workbench) openInboxItem(row inboxRow) {
+	if row.Proposal != "" {
+		if row.remote() && row.Node != p.services.Node {
+			p.switchHost(row.Node, func() { p.pendingDeskSession = row.Session })
+		} else {
+			p.openSession(p.services.Node, row.Session)
+		}
+		return
+	}
 	if (row.Kind == service.InboxReview || row.FlowDecision) && row.Item != 0 {
 		p.openTaskByID(row.Item)
 		return
@@ -804,10 +826,18 @@ func pendingInboxCount(rows []inboxRow) int {
 
 func (p *workbench) buildCommandCenterInbox() []inboxRow {
 	var out []inboxRow
+	proposed := make(map[protocol.SessionID]bool)
+	for _, proposal := range p.proposals {
+		if proposal.Approval == "" || proposal.Session == (protocol.SessionID{}) {
+			continue
+		}
+		proposed[proposal.Session] = true
+		out = append(out, proposal.inboxRow(protocol.NodeID{}, p.projectNameFor(proposal.Project)))
+	}
 	// Live approvals are read from the current conversation on this host.
 	if p.data.connected {
 		addApproval := func(s view.Session, project protocol.ProjectID, name string) {
-			if s.Activity.Waiting == nil || string(*s.Activity.Waiting) != "approval" {
+			if proposed[s.ID] || s.Activity.Waiting == nil || string(*s.Activity.Waiting) != "approval" {
 				return
 			}
 			title := strings.TrimSpace(s.Activity.Title)

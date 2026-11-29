@@ -101,6 +101,7 @@ func callNodeBoard[T any](services view.Services, ctx context.Context, action st
 }
 
 type boardSnapshot struct {
+	Proposals []deskProposal
 	service.CommandCenterState
 	HistoryBots map[string]service.HistoricalBotIdentity
 }
@@ -109,6 +110,7 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 	if useNode {
 		res, err := callNodeBoard[struct {
 			Bots         []service.Bot                            `json:"bots"`
+			Proposals    []deskProposal                           `json:"proposals"`
 			HistoryBots  map[string]service.HistoricalBotIdentity `json:"history_bots"`
 			Items        []service.Item                           `json:"items"`
 			Bindings     []service.Binding                        `json:"bindings,omitempty"`
@@ -134,7 +136,7 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 			digestCfg = *res.DigestConfig
 		}
 		return boardSnapshot{
-			HistoryBots: res.HistoryBots,
+			HistoryBots: res.HistoryBots, Proposals: res.Proposals,
 			CommandCenterState: service.CommandCenterState{
 				Bots:         res.Bots,
 				Items:        res.Items,

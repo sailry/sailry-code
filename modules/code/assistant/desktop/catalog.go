@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -51,6 +52,7 @@ type catalog struct {
 	connected       bool
 	workCursor      uint64
 	noticeKey       string
+	deskApprovals   string
 	activityOnline  bool
 	assignments     map[protocol.SessionID]service.Assignment
 	recipients      []recipient
@@ -100,6 +102,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		for _, project := range local.Projects {
 			out.projects = append(out.projects, projectEntry{projectRow{Key: project.ID.String(), Name: project.Name}, project.ID})
 		}
+		var deskApprovals strings.Builder
 		out.cardSessions = make(map[protocol.SessionID]*view.Session, len(local.Sessions))
 		for i := range local.Sessions {
 			session := &local.Sessions[i]
@@ -113,6 +116,9 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				continue
 			}
 			out.sessions[session.ID] = *session
+			if !session.Archived && (target == sailry || deskRecipient(*session) != "") && session.Activity.Waiting != nil && string(*session.Activity.Waiting) == "approval" {
+				fmt.Fprintf(&deskApprovals, "/%s/%d", session.ID, session.Activity.Attention.Revision)
+			}
 			if session.Archived {
 				continue
 			}
@@ -129,6 +135,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				}
 			}
 		}
+		out.deskApprovals = deskApprovals.String()
 		for pid := range out.leadSessions {
 			slices.SortStableFunc(out.leadSessions[pid], func(a, b view.Session) int {
 				if a.CreationOrder != b.CreationOrder {

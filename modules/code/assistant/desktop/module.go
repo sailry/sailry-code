@@ -200,6 +200,8 @@ type workbench struct {
 	bots                     []service.Bot
 	reports                  []service.Report
 	inbox                    []service.InboxItem
+	proposals                []deskProposal
+	pendingDeskSession       protocol.SessionID
 	digestConfig             service.OwnerDigestConfig
 	wakeUsage                map[protocol.ProjectID]int
 	minutes                  []service.MeetingMinutes
@@ -367,7 +369,7 @@ func (p *workbench) sync() {
 			return
 		}
 		// Conversation and activity state are independent of the board's card filter.
-		wasConnected, previousWorkCursor, previousNoticeKey := p.data.connected, p.data.workCursor, p.data.noticeKey
+		wasConnected, previousWorkCursor, previousNoticeKey, previousApprovals := p.data.connected, p.data.workCursor, p.data.noticeKey, p.data.deskApprovals
 		p.data = readCatalog(p.services, p.bindings, p.groups...)
 		p.data.addBots(p.bots)
 		p.pruneTaskStops()
@@ -378,7 +380,7 @@ func (p *workbench) sync() {
 		activeSessChanged := nextActiveSess != p.activeSessionActivityKey
 		p.activeSessionActivityKey = nextActiveSess
 		unread := p.unreadNoticeCount()
-		noticesChanged := previousNoticeKey != p.data.noticeKey || unread != p.lastUnread
+		noticesChanged := previousNoticeKey != p.data.noticeKey || unread != p.lastUnread || p.data.deskApprovals != previousApprovals
 		p.lastUnread = unread
 		if previousWorkCursor != p.data.workCursor || !wasConnected && p.data.connected || leadChanged || activeSessChanged || noticesChanged {
 			p.nodeWorkDirty.Store(true)
@@ -394,6 +396,11 @@ func (p *workbench) sync() {
 			p.reload()
 		}
 		p.applyPendingDeepLink()
+		if p.loaded && p.pendingDeskSession != (protocol.SessionID{}) {
+			id := p.pendingDeskSession
+			p.pendingDeskSession = protocol.SessionID{}
+			p.openSession(p.services.Node, id)
+		}
 		p.importAssignments()
 		p.projectScreen()
 		if p.visible() && p.view == viewBoard {
@@ -463,6 +470,8 @@ func (p *workbench) hide() {
 	p.sources, p.triage = nil, nil
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
 	p.sourceAccountsGen++
+	p.proposals = nil
+	p.pendingDeskSession = protocol.SessionID{}
 }
 
 func (p *workbench) close() {
@@ -1021,12 +1030,14 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = state.Items, state.Bindings, state.Groups, state.Charters, state.Reports, state.Inbox
 				p.bots = state.Bots
 				p.setHistoryBots(state.HistoryBots)
+				p.proposals = state.Proposals
 				p.digestConfig, p.wakeUsage, p.minutes = state.DigestConfig, state.WakeUsage, state.Minutes
 				p.sources, p.triage = state.Sources, state.TriageItems
 			} else {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = nil, nil, nil, nil, nil, nil
 				p.bots = nil
 				p.setHistoryBots(nil)
+				p.proposals = nil
 				p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
 				p.sources, p.triage = nil, nil
 			}
