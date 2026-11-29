@@ -477,7 +477,7 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 		ui.Column(c.Key(i)).FillWidth().MinWidth(0).Padding(0, m.item, 2, m.item).Children(func() {
 			if item.heading != "" {
 				p := theme.Of(c)
-				ui.Text(c.Key("heading"), item.heading).FontSize(m.caption).TextColor(p.Description()).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
+				ui.Text(c.Key("heading"), item.heading).FontSize(m.title).TextColor(headingInk(p)).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
 				return
 			}
 			renderInboxListRow(c, s, rows[item.row], item.row == selected, func() { move(item.row) })
