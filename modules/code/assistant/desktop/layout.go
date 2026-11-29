@@ -158,11 +158,11 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.BotMotion) {
 	count := len(entry.MemberAvatars)
 	if count <= 3 {
-		kit.SquadAvatar(c, entry.ID, entry.Icon, entry.MemberAvatars, size)
+		kit.SquadAvatar(c, entry.ID, entry.MemberAvatars, size)
 		return
 	}
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-		kit.SquadAvatar(c.Key("members"), entry.ID, entry.Icon, entry.MemberAvatars, size)
+		kit.SquadAvatar(c.Key("members"), entry.ID, entry.MemberAvatars, size)
 		ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(12).SingleLine().TextColor(theme.Of(c).Description())
 	})
 }

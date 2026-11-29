@@ -21,8 +21,9 @@ func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 			group, icon string
 			shared      func(*ui.Context)
 		}{
-			{"team", avatar, func(c *ui.Context) { kit.TeamAvatar(c, id, avatar, avatarSize) }},
-			{"team", "", func(c *ui.Context) { kit.SquadAvatar(c, id, "", nil, avatarSize) }},
+			// Squads have no picture of their own: a saved icon is ignored.
+			{"team", avatar, func(c *ui.Context) { kit.SquadAvatar(c, id, nil, avatarSize) }},
+			{"team", "", func(c *ui.Context) { kit.SquadAvatar(c, id, nil, avatarSize) }},
 			{"role", avatar, func(c *ui.Context) { kit.RoleAvatar(c, id, avatar, avatarSize) }},
 			{"role", "", func(c *ui.Context) { kit.RoleAvatar(c, id, "", avatarSize) }},
 		} {
@@ -32,7 +33,7 @@ func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 				t.Errorf("mode %v %s avatar %q differs from the shared control", mode, tc.group, tc.icon)
 			}
 		}
-		for _, group := range []string{"team", "role"} {
+		for _, group := range []string{"role"} {
 			draw := func(icon string) []byte {
 				entry := recipientRow{ID: id, Group: group, Icon: icon}
 				return avatarPixels(mode, func(c *ui.Context) { renderAvatarAt(c, entry, avatarSize) })
