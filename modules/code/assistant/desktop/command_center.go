@@ -278,6 +278,7 @@ func (p *workbench) saveDigestConfig(draft service.OwnerDigestConfig, expectedRe
 				"hour":              draft.Hour,
 				"minute":            draft.Minute,
 				"timezone":          draft.Timezone,
+				"bot":               draft.Bot,
 			})
 			return err
 		}

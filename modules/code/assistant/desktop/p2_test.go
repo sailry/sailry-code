@@ -23,8 +23,9 @@ func TestDigestDialogPreservesTimezoneAndRoundTripsWeekdays(t *testing.T) {
 		t.Fatalf("custom weekday digest config mismatch: %+v", cfg)
 	}
 	f.days = [7]bool{true, true, true, true, true, true, true}
+	f.bot = "  role:0102030405060708090a0b0c0d0e0f10  "
 	cfg = f.buildConfig()
-	if !cfg.Enabled || len(cfg.Weekdays) != 7 || cfg.Timezone != "UTC" {
+	if !cfg.Enabled || len(cfg.Weekdays) != 7 || cfg.Timezone != "UTC" || cfg.Bot != "role:0102030405060708090a0b0c0d0e0f10" {
 		t.Fatalf("daily digest config mismatch: %+v", cfg)
 	}
 }

@@ -42,9 +42,9 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 
 	sidebar := func() ui.Rect { return assistantSidebar(assistantMain(w)) }
 	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
-	w.Await("the built-in Bot and project groups did not appear in sidebar order", func() bool {
+	w.Await("the Bots, group chats and project groups did not appear in sidebar order", func() bool {
 		last := float32(-1)
-		for _, name := range []string{support.Label("conversation"), label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), assistantBotNavName, support.Label("projects")} {
+		for _, name := range []string{support.Label("conversation"), label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), label("assistant_squads"), support.Label("projects")} {
 			b, visible := assistantTextBounds(w, sidebar(), name)
 			if !visible || b.Y <= last {
 				return false

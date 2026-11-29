@@ -21,6 +21,7 @@ type OwnerDigestConfig struct {
 	Hour         int                `json:"hour,omitempty"`
 	Minute       int                `json:"minute,omitempty"`
 	Timezone     string             `json:"timezone,omitempty"`
+	Bot          string             `json:"bot,omitempty"`
 	Session      protocol.SessionID `json:"session,omitzero"`
 	LastReportID uint64             `json:"last_report_id,omitempty"`
 	LastInboxID  uint64             `json:"last_inbox_id,omitempty"`
@@ -33,18 +34,41 @@ func cloneOwnerDigestConfig(cfg OwnerDigestConfig) OwnerDigestConfig {
 	return cfg
 }
 
+func normalizeOwnerDigestBot(raw string) (string, error) {
+	bot := strings.TrimSpace(raw)
+	if bot == "" {
+		return "", nil
+	}
+	idText, ok := strings.CutPrefix(bot, "role:")
+	if !ok {
+		return "", fmt.Errorf("invalid owner digest bot %q", raw)
+	}
+	var id protocol.RoleID
+	if err := id.UnmarshalText([]byte(idText)); err != nil {
+		return "", fmt.Errorf("invalid owner digest bot %q: %w", raw, err)
+	}
+	return "role:" + id.String(), nil
+}
+
 func normalizeOwnerDigestConfig(cfg OwnerDigestConfig) (OwnerDigestConfig, error) {
 	tz, days, err := normalizeWeeklySchedule(cfg.Hour, cfg.Minute, cfg.Timezone, cfg.Weekdays, cfg.Enabled, "owner digest")
 	if err != nil {
 		return OwnerDigestConfig{}, err
 	}
-	cfg.Timezone, cfg.Weekdays = tz, days
+	bot, err := normalizeOwnerDigestBot(cfg.Bot)
+	if err != nil {
+		return OwnerDigestConfig{}, err
+	}
+	cfg.Timezone, cfg.Weekdays, cfg.Bot = tz, days, bot
 	return cfg, nil
 }
 
 func validateStoredOwnerDigestConfig(cfg *OwnerDigestConfig) error {
 	if cfg == nil {
 		return nil
+	}
+	if _, err := normalizeOwnerDigestBot(cfg.Bot); err != nil {
+		return err
 	}
 	return validateWeeklySchedule(cfg.Enabled, cfg.Hour, cfg.Minute, cfg.Timezone, cfg.Weekdays, "owner digest")
 }
@@ -90,7 +114,11 @@ func (s *Store) SaveOwnerDigestConfig(draft OwnerDigestConfig, expectedRevision 
 	next := normalized
 	next.Revision = existing.Revision + 1
 	next.UpdatedAt = max(existing.UpdatedAt, now)
-	next.Session = existing.Session
+	if next.Bot == existing.Bot {
+		next.Session = existing.Session
+	} else {
+		next.Session = protocol.SessionID{}
+	}
 	next.LastReportID = existing.LastReportID
 	next.LastInboxID = existing.LastInboxID
 	next.LastDigestAt = existing.LastDigestAt

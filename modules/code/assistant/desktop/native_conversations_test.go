@@ -166,20 +166,22 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 	if specNoLead.CanSend() {
 		t.Fatal("multi-member group without coordinator should disable sending")
 	}
+	if specNoLead.ComposerTop != nil || specNoLead.ComposerNotice == nil {
+		t.Fatalf("expected coordinator prompt via ComposerNotice instead of ComposerTop")
+	}
 	cat := i18n.New(Locales)
+	var notice *view.ComposerNotice
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		specNoLead.ComposerTop(c)
+		notice = specNoLead.ComposerNotice(c)
 	}, 600, 120, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tester.SetLocale("en")
 	tester.Frame()
-	btn, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_group_choose_lead"))
-	if !ok {
-		t.Fatalf("missing Choose coordinator button in %q", tester.Texts())
+	if notice == nil || !notice.Warning || notice.Text != cat.In("en", "assistant_group_lead_needed") || notice.ActionLabel != cat.In("en", "assistant_group_choose_lead") || notice.OnAction == nil {
+		t.Fatalf("unexpected coordinator notice: %+v", notice)
 	}
-	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
-	tester.Frame()
+	notice.OnAction()
 	if !slices.Equal(opened, []string{"group:" + multiNoLead.ID.String()}) {
 		t.Fatalf("choose coordinator opened %v", opened)
 	}
@@ -188,6 +190,16 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 	p.projectScreen()
 	if !mounts[2].CanSend() {
 		t.Fatal("group with coordinator should allow sending")
+	}
+	var readyNotice *view.ComposerNotice
+	testerReady := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		readyNotice = mounts[2].ComposerNotice(c)
+	}, 300, 80)
+	testerReady.SetLocale("en")
+	testerReady.Frame()
+	if readyNotice != nil {
+		t.Fatalf("ready group should not emit ComposerNotice: %+v", readyNotice)
 	}
 }
 
@@ -456,8 +468,9 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		ui.Row(c).Fill().Children(func() {
 			ui.Column(c.Key("sidebar")).Width(180).FillHeight().Children(func() {
-				row := p.chatSidebarSections(c, screenActions{})[1].Rows[0]
-				ui.ButtonBase(c.Key("sailry")).Label(row.Title)
+				if rows := p.chatSidebarSections(c, screenActions{})[1].Rows; len(rows) != 0 {
+					t.Errorf("expected no built-in Sailry row in Bots sidebar, got %+v", rows)
+				}
 			})
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
 				renderTitle(c.Key("header"), p.projection, screenActions{})
@@ -465,21 +478,21 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	for _, tc := range []struct{ locale, nav, group, bot string }{
-		{"en", "Sailry", "Sailry", "Sailry"}, {"zh-CN", "Sailry", "Sailry", "Sailry"},
+	for _, tc := range []struct{ locale, group, bot string }{
+		{"en", "Sailry", "Sailry"}, {"zh-CN", "Sailry", "Sailry"},
 	} {
 		tester.SetLocale(tc.locale)
 		selected = protocol.SessionID{}
 		p.projectScreen()
 		tester.Frame()
-		if _, ok := tester.AccessByRole(ui.RoleButton, tc.nav); !ok || welcome != tc.group {
-			t.Fatalf("%s: Bot navigation or welcome missing (welcome %q)", tc.locale, welcome)
+		if welcome != tc.group {
+			t.Fatalf("%s: Bot welcome missing (welcome %q)", tc.locale, welcome)
 		}
 		selected = legacy.ID
 		p.projectScreen()
 		tester.Frame()
-		if _, ok := tester.AccessByRole(ui.RoleButton, tc.nav); !ok || welcome != tc.bot || !tester.HasText(tc.bot) {
-			t.Fatalf("%s: private history changed the navigation title or lost its own title (welcome %q)", tc.locale, welcome)
+		if welcome != tc.bot || !tester.HasText(tc.bot) {
+			t.Fatalf("%s: private history lost its own title (welcome %q)", tc.locale, welcome)
 		}
 	}
 }

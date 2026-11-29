@@ -51,7 +51,7 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 		"expected_revision": 0,
 		"team": map[string]any{
 			"id": teamID, "key": "design_team", "name": teamName, "revision": 0,
-			"description": teamDesc, "instructions": teamInst, "members": []protocol.RoleID{roleID},
+			"description": teamDesc, "instructions": teamInst, "lead": roleID, "members": []protocol.RoleID{roleID},
 		},
 	}))
 
@@ -80,41 +80,39 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	openAssistantSidebar(w, assistantBotNavName)
+	openAssistantSidebar(w, teamName)
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
 	detailsLabel := assistantTaskCatalog.In("en", "code-assistant-details")
-	w.Await("Sailry's inspector did not show the project, executors and pending review", func() bool {
+	w.Await("group inspector did not show the project, members and pending review", func() bool {
 		details := assistantDetails(w)
 		return details.W > 0 && assistantColumnText(w, details, project.Name) && assistantColumnText(w, details, roleName) &&
 			assistantColumnText(w, details, teamName) && assistantColumnText(w, details, item.Title)
 	})
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, detailsLabel))
-	w.Await("folding details closed the manager conversation", func() bool {
+	w.Await("folding details closed the group conversation", func() bool {
 		main, details := assistantColumns(w)
 		field, ok := assistantComposer(w, main)
-		return details.W == 0 && ok && !field.Disabled && !field.ReadOnly && assistantColumnText(w, assistantRecipientHeader(w), assistantBotNavName)
+		return details.W == 0 && ok && !field.Disabled && !field.ReadOnly && assistantColumnText(w, assistantRecipientHeader(w), teamName)
 	})
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, detailsLabel))
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantDetails(w) }, ui.RoleButton, item.Title))
 	awaitAssistantTaskDetails(w, item)
 	w.Tester.Key(0, ui.KeyEscape)
-	w.Await("closing the review did not restore Sailry", func() bool {
+	w.Await("closing the review did not restore the group chat", func() bool {
 		return assistantTaskModal(w).W == 0 && assistantDetails(w).W > 0 && assistantShowsConversation(w, assistantMain(w))
 	})
 
-	// Both executor choices stay in one message. Neither starts its own discussion.
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	chooseAssistantMention(w, "@Maya", roleName)
-	chooseAssistantMention(w, "@Design", teamName)
-	const message = "@Maya @Design Team Check spacing."
+	const message = "@Maya Check spacing."
 	w.Tester.Type("Check spacing.")
 	awaitAssistantRecipientDraft(w, message)
 	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-	w.Await("Sailry did not give one reply to the two executor mentions", func() bool {
+	w.Await("group chat did not give one reply to the member mention", func() bool {
 		sessions := w.Controller.Snapshot().Sessions
 		log, shown := assistantColumnControl(w, assistantMain(w), ui.RoleLog, "")
 		return len(script.Requests()) == 1 && len(sessions) == 1 && sessions[0].Association != nil &&
-			sessions[0].Association.ID == "sailry" && sessions[0].Activity.Run != nil &&
+			sessions[0].Association.ID == teamID.String() && sessions[0].Activity.Run != nil &&
 			sessions[0].Activity.Run.Status == protocol.ConversationStatusCompleted && shown &&
 			assistantColumnText(w, log.Bounds, message) && assistantColumnText(w, log.Bounds, "Done")
 	})

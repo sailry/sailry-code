@@ -1294,17 +1294,71 @@ func buildOwnerDigestSessionStart() protocol.ConversationStart {
 	return start
 }
 
+func buildOwnerDigestSessionStartFor(ctx context.Context, host native.Host, cfg assistant.OwnerDigestConfig) (protocol.ConversationStart, []protocol.ConversationAssociation) {
+	if idText, ok := strings.CutPrefix(strings.TrimSpace(cfg.Bot), "role:"); ok {
+		var roleID protocol.RoleID
+		if err := roleID.UnmarshalText([]byte(idText)); err == nil {
+			title := "Bot"
+			var rev uint64
+			if host != nil {
+				if roles, err := host.ListRoles(ctx); err == nil {
+					for _, role := range roles {
+						if role.ID == roleID {
+							rev = role.Revision
+							if strings.TrimSpace(role.Name) != "" {
+								title = role.Name
+							}
+							break
+						}
+					}
+				}
+			}
+			start := protocol.DefaultConversationStart()
+			start.Project = nil
+			start.Title = title
+			start.Message = protocol.DefaultConversationInput()
+			start.Execution = protocol.ConversationExecutionTeam
+			start.Team = nil
+			start.Role = &protocol.RoleReference{ID: roleID, Revision: rev}
+			start.Association = &protocol.ConversationAssociation{
+				Namespace: "sailry-code",
+				Kind:      assistant.BotDeskAssociation,
+				ID:        roleID.String(),
+			}
+			return start, []protocol.ConversationAssociation{*start.Association}
+		}
+	}
+	start := buildOwnerDigestSessionStart()
+	legacy := *start.Association
+	legacy.Kind = "assistant"
+	return start, []protocol.ConversationAssociation{*start.Association, legacy}
+}
+
+func matchesOwnerDigestSession(session protocol.Session, cfg assistant.OwnerDigestConfig) bool {
+	if idText, ok := strings.CutPrefix(strings.TrimSpace(cfg.Bot), "role:"); ok {
+		var roleID protocol.RoleID
+		if err := roleID.UnmarshalText([]byte(idText)); err != nil {
+			return false
+		}
+		a := session.Association
+		return a != nil && a.Namespace == "sailry-code" && a.Kind == assistant.BotDeskAssociation && a.ID == roleID.String() &&
+			!session.Archived && session.Project == nil && session.ProjectTask == nil && session.Delegation == nil &&
+			session.Roles.Execution == protocol.ConversationExecutionTeam && session.Roles.Team == nil
+	}
+	return activeSailryDiscussion(session)
+}
+
 func ensureOwnerDigestSession(ctx context.Context, host native.Host, svc *BoardService, cfg assistant.OwnerDigestConfig) (protocol.SessionID, error) {
 	if cfg.Session != (protocol.SessionID{}) {
 		session, err := host.ReadSession(ctx, cfg.Session)
 		if err != nil && !faultIs(err, protocol.ErrorCodeNotFound) && !faultIs(err, protocol.ErrorCodeExpired) {
 			return protocol.SessionID{}, err
 		}
-		if err == nil && activeSailryDiscussion(session) {
+		if err == nil && matchesOwnerDigestSession(session, cfg) {
 			return session.ID, nil
 		}
 	}
-	return recreateOwnerDigestSession(ctx, host, svc, cfg.Session)
+	return recreateOwnerDigestSession(ctx, host, svc, cfg)
 }
 
 func activeSailryDiscussion(session protocol.Session) bool {
@@ -1314,16 +1368,21 @@ func activeSailryDiscussion(session protocol.Session) bool {
 		session.Roles.Execution == protocol.ConversationExecutionModel && session.Roles.Team == nil && len(session.Roles.Profiles) == 0
 }
 
-func recreateOwnerDigestSession(ctx context.Context, host native.Host, svc *BoardService, previous protocol.SessionID) (protocol.SessionID, error) {
+func recreateOwnerDigestSession(ctx context.Context, host native.Host, svc *BoardService, cfg assistant.OwnerDigestConfig) (protocol.SessionID, error) {
+	previous := cfg.Session
 	key := "assistant:owner-digest-session"
+	if bot := strings.TrimSpace(cfg.Bot); bot != "" {
+		key += ":" + bot
+	}
 	if previous != (protocol.SessionID{}) {
 		key = "assistant:owner-digest-rebind:" + previous.String()
+		if bot := strings.TrimSpace(cfg.Bot); bot != "" {
+			key += ":" + bot
+		}
 	}
-	start := buildOwnerDigestSessionStart()
-	legacy := *start.Association
-	legacy.Kind = "assistant"
+	start, reuse := buildOwnerDigestSessionStartFor(ctx, host, cfg)
 	session, err := host.StartModuleSession(ctx, native.ModuleSessionStart{
-		Start: start, IdempotencyKey: key, ReuseActiveAssociations: []protocol.ConversationAssociation{*start.Association, legacy},
+		Start: start, IdempotencyKey: key, ReuseActiveAssociations: reuse,
 	})
 	if err != nil {
 		return protocol.SessionID{}, err
@@ -1374,7 +1433,9 @@ func queueSailryInput(ctx context.Context, host native.Host, svc *BoardService, 
 		AutoStart:      true,
 	})
 	if err != nil && (faultIs(err, protocol.ErrorCodeNotFound) || faultIs(err, protocol.ErrorCodeExpired)) {
-		freshID, rebindErr := recreateOwnerDigestSession(ctx, host, svc, sessionID)
+		rebindCfg := cfg
+		rebindCfg.Session = sessionID
+		freshID, rebindErr := recreateOwnerDigestSession(ctx, host, svc, rebindCfg)
 		if rebindErr != nil {
 			return protocol.SessionID{}, protocol.TurnID{}, rebindErr
 		}

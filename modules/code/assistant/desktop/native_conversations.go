@@ -7,7 +7,6 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -363,21 +362,22 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			}
 			return true
 		},
-		ComposerTop: func(c *ui.Context) {
+		ComposerNotice: func(c *ui.Context) *view.ComposerNotice {
 			ready, key := p.groupReadiness(scope, recipient)
 			if ready || key == "" {
-				return
+				return nil
 			}
-			pal, m := theme.Of(c), metricsOf(c)
-			ui.Row(c.Key("group-readiness")).FillWidth().Gap(m.item).Padding(8, 12).Margin(0, 0, 8, 0).Radius(8).
-				Background(pal.Muted).Border(1, pal.Border).AlignItems(ui.Center).Children(func() {
-				ui.Text(c.Key("msg"), i18n.T(c, key)).FontSize(m.title).TextColor(pal.MutedForeground).Grow(1).Shrink(1).MinWidth(0)
-				if p.services.OpenRosterEditor != nil && recipient.ID != "" {
-					kit.Secondary(c.Key("choose"), i18n.T(c, "assistant_group_choose_lead")).OnClick(func() {
-						p.services.OpenRosterEditor(p.services.Node, "group", recipient.ID)
-					})
+			notice := &view.ComposerNotice{
+				Text:    i18n.T(c, key),
+				Warning: true,
+			}
+			if p.services.OpenRosterEditor != nil && recipient.ID != "" {
+				notice.ActionLabel = i18n.T(c, "assistant_group_choose_lead")
+				notice.OnAction = func() {
+					p.services.OpenRosterEditor(p.services.Node, "group", recipient.ID)
 				}
-			})
+			}
+			return notice
 		},
 	}
 	mounted := p.services.MountConversation(spec)

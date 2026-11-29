@@ -340,9 +340,7 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 		})
 	}
 	tasks("assistant_contact_active", contact.Active, true)
-	if contact.Work.Total > 0 {
-		renderBotWaiting(c, &contact.Work, a)
-	}
+	renderBotWaiting(c, &contact.Work, a)
 	if len(contact.Work.Projects) > 0 {
 		renderBotProjects(c, contact.Work.Projects, a)
 	}

@@ -60,12 +60,12 @@ func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 		}
 		return out
 	}
-	// Sailry heads the Bots list even before any other Bot exists.
+	// Sailry is no longer pinned in Bots; Bots holds only user roles and caps at 5 before Show more.
 	if got := titles(sections[0]); !slices.Equal(got, []string{"Board", "Inbox"}) {
 		t.Fatalf("navigation rows %q", got)
 	}
-	if got := titles(sections[1]); !slices.Equal(got, []string{"Sailry"}) || sections[1].Title != "Bots" {
-		t.Fatalf("Bots section %q %q", sections[1].Title, got)
+	if got := titles(sections[1]); len(got) != 0 || sections[1].Title != "Bots" || sections[1].Limit != 5 {
+		t.Fatalf("Bots section %q limit=%d rows=%q", sections[1].Title, sections[1].Limit, got)
 	}
 	for _, entry := range sections[1].AddMenu {
 		entry.Run()
@@ -110,7 +110,7 @@ func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
 	if len(sections) != 3 || sections[2].Title != "Group chats" || sections[2].Add == nil {
 		t.Fatalf("sections = %+v", sections)
 	}
-	if bots, squads := sections[1].Rows, sections[2].Rows; len(bots) != 2 || bots[1].Title != "Ada" || len(squads) != 1 || squads[0].Title != "Ship" {
+	if bots, squads := sections[1].Rows, sections[2].Rows; len(bots) != 1 || bots[0].Title != "Ada" || len(squads) != 1 || squads[0].Title != "Ship" {
 		t.Fatalf("Bots %+v, group chats %+v", bots, squads)
 	}
 	// Even when empty, the group chats section stays visible with its add entry.
@@ -137,6 +137,41 @@ func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 	}
 	if len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" {
 		t.Fatalf("inspector = %+v", info)
+	}
+}
+
+func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
+	node := protocol.NodeID{8}
+	cat := i18n.New(Locales)
+	for _, tc := range []struct {
+		name string
+		row  recipientRow
+	}{
+		{"bot", recipientRow{Key: "role:ada", Group: "role", Name: "Ada"}},
+		{"group", recipientRow{Key: "team:eng", Group: "team", Name: "Engineering"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := workbench{services: view.Services{Node: node}, view: viewRecipient}
+			s := screen{Identity: tc.row}
+			info := p.buildRecipientInfo(s)
+			if info == nil || info.Contact == nil || info.Contact.Work.Total != 0 {
+				t.Fatalf("expected empty waiting info, got %+v", info)
+			}
+			s.Inspector = info
+			tester := ui.NewTester(func(c *ui.Context) {
+				i18n.Bind(c, cat)
+				theme.Apply(c, "", theme.Dark)
+				renderChatInspector(c, s, screenActions{})
+			}, 360, 640)
+			tester.SetLocale("zh-CN")
+			tester.Frame()
+			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting")) {
+				t.Fatalf("missing waiting section heading in %q", tester.Texts())
+			}
+			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting_empty")) {
+				t.Fatalf("missing empty waiting message in %q", tester.Texts())
+			}
+		})
 	}
 }
 

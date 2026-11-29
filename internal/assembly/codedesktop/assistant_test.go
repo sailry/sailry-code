@@ -18,7 +18,6 @@ import (
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
@@ -107,7 +106,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	for _, name := range []string{"Release team", "Release reviewer"} {
 		awaitAssistantButton(w, name, true)
 	}
-	w.Click(button(assistantBotNavName, true))
+	w.Click(button("Release reviewer", true))
 	composer := func(welcome bool) ui.AccessInfo { return awaitAssistantWorkspaceComposer(w, welcome, project.Name) }
 	assertHistorySize := func(sessions, turns int) {
 		t.Helper()
@@ -150,7 +149,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Click(field)
 	w.Tester.Type(firstMessage)
 	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-	bot := awaitReply(firstMessage, "sailry", view.GroupChatAssociationKind, 1)
+	bot := awaitReply(firstMessage, roleID, workitems.BotDeskAssociation, 1)
 	if bot.Project != nil {
 		t.Fatalf("sending directly in group chat used project %s", *bot.Project)
 	}
@@ -194,7 +193,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	backToAssistantTaskDetails(w, item)
 	dismissAssistantTask(w, item)
 	assertHistorySize(2, 1)
-	w.Click(button(assistantBotNavName, true))
+	w.Click(button("Release reviewer", true))
 	awaitAssistantLinkedConversation(w, item, firstMessage)
 	awaitAssistantRecipientDraft(w, legacyDraft)
 	w.Click(awaitAssistantRecipientButton(w, assistantItemNumber(item)))
@@ -204,14 +203,14 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	backToAssistantTaskDetails(w, item)
 	dismissAssistantTask(w, item)
 	awaitAssistantBoardOnly(w)
-	w.Click(button(assistantBotNavName, true))
+	w.Click(button("Release reviewer", true))
 	awaitAssistantLinkedConversation(w, item, firstMessage)
 	for range 3 {
 		w.Click(button(ordinaryTitle, true))
 		w.Await("the project's ordinary conversation did not open from the shared sidebar", func() bool {
 			return w.App.Page == native.ConversationPage && w.App.FocusedConversation() == ordinary.ID.String() && assistantShowsConversation(w, assistantMain(w))
 		})
-		w.Click(button(assistantBotNavName, true))
+		w.Click(button("Release reviewer", true))
 		awaitAssistantLinkedConversation(w, item, firstMessage)
 		awaitAssistantRecipientDraft(w, legacyDraft)
 		assertHistorySize(2, 1)
@@ -241,8 +240,15 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1568, 910)
-	openAssistantSidebar(w, assistantBotNavName)
-	welcome := "Sailry"
+	welcome := "Release Bot"
+	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
+		"expected_revision": 0,
+		"role": map[string]any{
+			"id": protocol.NewRoleID(), "key": "release_bot", "name": welcome, "revision": 0,
+			"description": "", "read_only": false, "skills": []string{}, "instructions": "",
+		},
+	}))
+	openAssistantSidebar(w, welcome)
 	awaitGap := func(anchor string, transcript bool, maxGap float32) ui.AccessInfo {
 		t.Helper()
 		var field ui.AccessInfo
@@ -274,7 +280,7 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 		return field
 	}
 	// The Bot's starter prompts sit between its welcome and the editor.
-	w.Click(awaitGap(welcome, false, 96))
+	w.Click(awaitGap(welcome, false, 128))
 	const message = "A short chat message."
 	w.Tester.Type(message)
 	awaitAssistantRecipientDraft(w, message)
@@ -1263,17 +1269,25 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	noBotPicker := func() bool {
 		return !assistantWorkspaceProjectControl(w, first.Name, second.Name, empty.Name)
 	}
+	const boardBotName = "Atlas Bot"
+	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
+		"expected_revision": 0,
+		"role": map[string]any{
+			"id": protocol.NewRoleID(), "key": "atlas_bot", "name": boardBotName, "revision": 0,
+			"description": "", "read_only": false, "skills": []string{}, "instructions": "",
+		},
+	}))
 	awaitBotWelcome := func(draft string) ui.AccessInfo {
 		t.Helper()
 		var editor ui.AccessInfo
-		w.Await("the global Bot did not show its independent projectless draft", func() bool {
+		w.Await("the Bot did not show its independent projectless draft", func() bool {
 			main, details := assistantColumns(w)
 			field, composing := assistantComposer(w, main)
 			editor = field
 			// The Bot's chat is continuous: history only, no New chat.
 			_, newShown := assistantHeaderButton(w, "chat_new")
 			historyButton, historyShown := assistantHeaderButton(w, "chat_connection_history")
-			row, rowShown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantBotNavName)
+			row, rowShown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, boardBotName)
 			return !assistantBoardVisible(w, main) && details.W > 0 && composing && !field.Disabled && !field.ReadOnly && field.Value == draft &&
 				noBotPicker() && !newShown && historyShown && !historyButton.Disabled &&
 				rowShown && (row.Checked || row.Selected) && assistantWelcomeShown(w, main)
@@ -1316,64 +1330,23 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	awaitBoard(second.Name, false, true, false)
 
 	w.Tester.SetSize(1760, support.Height)
-	w.Click(sidebarButton(assistantBotNavName))
+	w.Click(sidebarButton(boardBotName))
 	const botDraft = "Keep the global Bot draft."
 	w.Click(awaitBotWelcome("")) // Neither the Beacon filter nor its last task selects the Bot's project.
 	w.Tester.Type(botDraft)
 	awaitAssistantRecipientDraft(w, botDraft)
-	sidebarSelection := w.App.Sidebar.Selected
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantRecipientHeader(w) }, ui.RoleButton, support.Label("chat_connection_history")))
-	var restore ui.AccessInfo
-	w.Await("the global Bot history did not list both pre-existing project sessions", func() bool {
-		dialog := assistantRecipientHistory(w)
-		entry, atlasShown := assistantColumnControl(w, dialog, ui.RoleButton, atlasHistory)
-		beaconRow, beaconShown := assistantColumnControl(w, dialog, ui.RoleButton, beaconHistory)
-		stable := restore.Bounds == beaconRow.Bounds
-		restore = beaconRow
-		return atlasShown && !entry.Disabled && beaconShown && !restore.Disabled && stable
-	})
-	w.Click(restore)
-	awaitLegacyBeacon := func() {
-		t.Helper()
-		w.Await("the global Bot did not show the legacy Beacon transcript without project controls", func() bool {
-			main, details := assistantColumns(w)
-			transcript, mounted := assistantReadOnlyTranscript(w, main)
-			_, linked := assistantColumnControl(w, main, ui.RoleButton, assistantItemNumber(beacon))
-			_, observed := w.Controller.Conversation(beacon.Session)
-			_, newShown := assistantHeaderButton(w, "chat_new")
-			return !assistantBoardVisible(w, main) && details.W > 0 && mounted && observed && linked && !newShown && noBotPicker() &&
-				assistantColumnText(w, assistantRecipientHeader(w), assistantLegacyBotName) &&
-				assistantColumnText(w, transcript.Bounds, beaconMessage) && w.App.Sidebar.Selected == sidebarSelection
-		})
-	}
-	awaitLegacyBeacon()
-	w.Click(sidebarButton(assistantBotNavName))
-	awaitBotWelcome(botDraft)
-	if state := w.Controller.Snapshot(); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(script.Requests()) != 1 {
-		t.Fatal("opening legacy history or returning to the global draft changed Node history")
-	}
 
-	w.Click(sidebarButton("Board"))
+	w.Click(awaitAssistantButton(w, "Board", true))
 	awaitAssistantBoardOnly(w)
 	awaitBoard(second.Name, false, true, false)
 	chooseProject(first.Name)
 	awaitBoard(first.Name, true, false, false)
-	w.Click(sidebarButton(assistantBotNavName))
+	w.Click(awaitAssistantButton(w, boardBotName, true))
 	awaitBotWelcome(botDraft)
-	// A historical follow-up is not an active run or a result. It stays on
-	// the board, and the history control can still restore the exact legacy
-	// transcript even while the Atlas filter hides its work item.
 	assertAssistantNoActivity(w)
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantRecipientHeader(w) }, ui.RoleButton, support.Label("chat_connection_history")))
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantRecipientHistory(w) }, ui.RoleButton, beaconHistory))
-	awaitLegacyBeacon()
-	w.Click(awaitAssistantRecipientButton(w, assistantItemNumber(beacon)))
-	openAssistantTaskConversation(w, beacon)
-	awaitAssistantTask(w, beacon, beacon.Session, beaconMessage)
-	awaitAssistantDraft(w, beaconDraft, true)
-	backToAssistantTaskDetails(w, beacon)
-	dismissAssistantTask(w, beacon)
+	w.Click(awaitAssistantButton(w, "Board", true))
 	awaitAssistantBoardOnly(w)
+	chooseProject("All projects")
 	awaitBoard("All projects", true, true, true)
 	if items, err := store.List(); err != nil || len(items) != 4 || items[0] != atlas || items[1] != beacon || items[2] != unassigned || items[3] != foreign {
 		t.Fatalf("reading and filtering changed existing cards: %+v, %v", items, err)

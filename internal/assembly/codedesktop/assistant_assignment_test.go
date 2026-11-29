@@ -16,7 +16,6 @@ import (
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -104,7 +103,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	// Sailry dispatches the task to the Release team, which owns the card.
 	parentModel.Reset(nodetest.Step{ID: "assign", Tool: "dispatch_project_task", Arguments: nodetest.Arguments(map[string]any{
 		"project": project.ID, "title": title, "message": childTask,
-		"team": map[string]any{"id": teamID, "revision": 1},
+		"role": map[string]any{"id": roleID.String(), "revision": 1},
 	})}, nodetest.Step{}, nodetest.Step{})
 	provider := protocol.DefaultConversationProvider()
 	provider.ID, provider.Name, provider.Enabled = protocol.NewProviderID(), "Assignment fixture", true
@@ -114,25 +113,25 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	provider.DefaultModel, provider.Models = model.ID, []protocol.ConversationModel{model}
 	secret := protocol.NewSecret("fixture-key")
 	w.Do(protocol.Command{Kind: "save_provider", Data: protocol.CommandSaveProviderPayload{Provider: provider, Secret: &secret}})
-	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":true,"skills":[],"instructions":""}}`)))
-	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","members":["`+roleID.String()+`"]}}`)))
+	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":false,"skills":[],"instructions":""}}`)))
+	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","lead":"`+roleID.String()+`","members":["`+roleID.String()+`"]}}`)))
 	callDesktopBoard[workitems.Charter](t, w, "charter_save", project.ID, map[string]any{
 		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
 		"goal": "Verify release checklist.", "autonomy": workitems.AutonomyPropose,
 	})
 
-	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, assistantBotNavName, true)) }
-	openAssistantSidebar(w, assistantBotNavName)
+	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, "Release team", true)) }
+	openAssistantSidebar(w, "Release team")
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	w.Tester.Type(message)
 	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 
 	var parent, child protocol.SessionID
 	approved := false
-	w.Await("Sailry did not dispatch an independent project task", func() bool {
+	w.Await("Group chat did not dispatch an independent project task", func() bool {
 		sessions := w.Controller.Snapshot().Sessions
 		for _, s := range sessions {
-			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == view.GroupChatAssociationKind && a.ID == "sailry" && s.Project == nil && s.Roles.Execution == protocol.ConversationExecutionModel && s.Roles.Team == nil {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == workitems.SquadDeskAssociation && a.ID == teamID && s.Project == nil {
 				parent = s.ID
 			}
 		}
@@ -159,8 +158,9 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	// dispatched turn is still running, without closing the issuing chat.
 	store := workitems.NewStore(profile)
 	var card workitems.Item
-	wantOwner := "team:" + teamID
-	w.Await("the admitted child did not produce one running team-owned card", func() bool {
+	wantOwner := "role:" + roleID.String()
+	wantGroup := "team:" + teamID
+	w.Await("the admitted child did not produce one running group-sourced card", func() bool {
 		items, err := store.List()
 		if err != nil {
 			t.Fatal(err)
@@ -176,8 +176,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		if started.WorkID == (protocol.RequestID{}) || started.WorkRevision < 2 {
 			return false // The queued receipt may be imported before the queue claims the turn.
 		}
-		if started.Status != workitems.InProgress || started.Owner != wantOwner || started.ExecutionState != workitems.ExecutionStarted || started.Delivery != "" {
-			t.Fatalf("dispatch did not start work owned by the source team: %+v", started)
+		if started.Status != workitems.InProgress || started.Owner != wantOwner || started.SourceGroup != wantGroup || started.ExecutionState != workitems.ExecutionStarted || started.Delivery != "" {
+			t.Fatalf("dispatch did not start work owned by the group member: %+v", started)
 		}
 		card = started
 		return true
@@ -218,7 +218,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		brief, shown := assistantTextBounds(w, main, childTask)
 		title, hasTitle := assistantTextBounds(w, main, card.Title)
 		return shown && hasTitle && brief.Y >= title.Y &&
-			assistantColumnText(w, main, "Release team") && !assistantColumnText(w, main, childReply)
+			assistantColumnText(w, main, "Release reviewer") && !assistantColumnText(w, main, childReply)
 	})
 	awaitAssistantCardInLane(w, card, "In progress")
 	assertCard() // An ordinary final answer must not submit the task for review.

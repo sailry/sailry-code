@@ -1313,6 +1313,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Hour             int    `json:"hour"`
 			Minute           int    `json:"minute"`
 			Timezone         string `json:"timezone,omitempty"`
+			Bot              string `json:"bot,omitempty"`
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil {
 			return nil, nil, invalidCall("invalid digest_config_save payload")
@@ -1323,6 +1324,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Hour:     req.Hour,
 			Minute:   req.Minute,
 			Timezone: req.Timezone,
+			Bot:      req.Bot,
 		}, req.ExpectedRevision)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)

@@ -148,12 +148,16 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return assistantSidebar(mainBounds())
 			}
 
-			// Board and Inbox open the navigation, then Sailry heads the
-			// Bots, and the seeded projects follow.
+			// Board and Inbox open the navigation, then the seeded Bots
+			// follow, and the seeded projects follow after.
 			w.Await("Work navigation did not render the seeded projects and Inbox badge", func() bool {
 				sb := sidebarBounds()
 				if sb.W <= 0 {
 					return false
+				}
+				firstBot := "Liam Park"
+				if tc.locale == "zh-CN" {
+					firstBot = "林舟"
 				}
 				order := []struct {
 					role ui.Role
@@ -161,7 +165,7 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				}{
 					{ui.RoleButton, asstLabel("assistant_board")},
 					{ui.RoleButton, asstLabel("assistant_contact_activity")},
-					{ui.RoleButton, "Sailry"},
+					{ui.RoleButton, firstBot},
 				}
 				var prevY float32 = -1
 				for _, want := range order {

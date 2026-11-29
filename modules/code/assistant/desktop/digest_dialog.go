@@ -22,6 +22,7 @@ type digestDialogState struct {
 	hour             int
 	minute           int
 	timezone         string
+	bot              string
 	busy             bool
 	problem          string
 	attempt          int
@@ -66,6 +67,7 @@ func (f *digestDialogState) syncRequest(s screen) {
 	cfg := s.DigestConfig
 	f.expectedRevision = cfg.Revision
 	f.timezone = cfg.Timezone
+	f.bot = cfg.Bot
 	if cfg.Enabled {
 		f.days = weekdaysArray(cfg.Weekdays)
 	} else {
@@ -88,6 +90,7 @@ func (f *digestDialogState) buildConfig() service.OwnerDigestConfig {
 		Hour:     f.hour,
 		Minute:   f.minute,
 		Timezone: strings.TrimSpace(f.timezone),
+		Bot:      strings.TrimSpace(f.bot),
 	}
 }
 
@@ -158,6 +161,9 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 						return
 					}
 					scheduleBlock(c, "when", func() {
+						scheduleRow(c, "bot", i18n.T(c, "assistant_digest_bot"), func() {
+							renderDigestBotPicker(c, "digest-bot", s, &f.bot, locked)
+						})
 						scheduleRow(c, "days", i18n.T(c, "assistant_schedule_days"), func() {
 							renderWeekdayToggles(c, "digest-days", &f.days, locked, func() { f.problem = "" })
 							renderDayPresets(c, &f.days, locked)
@@ -185,5 +191,28 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 	panel.Label(heading)
 	if !open {
 		cancel()
+	}
+}
+
+func renderDigestBotPicker(c *ui.Context, id string, s screen, bot *string, locked bool) {
+	options := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_digest_bot_default")}}
+	seen := map[string]bool{"": true}
+	for _, contact := range s.Contacts {
+		if contact.Group != "role" || seen[contact.Key] {
+			continue
+		}
+		seen[contact.Key] = true
+		options = append(options, kit.SelectOption{Value: contact.Key, Label: contact.displayName(c)})
+	}
+	current := strings.TrimSpace(*bot)
+	if current != "" && !seen[current] {
+		options = append(options, kit.SelectOption{Value: current, Label: current})
+	}
+	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &current, kit.SelectProps{
+		Label: i18n.T(c, "assistant_digest_bot"), Options: options, Disabled: locked,
+	})
+	el.Width(c.Theme().Space(56)).Shrink(1).MinWidth(0)
+	if changed {
+		*bot = current
 	}
 }

@@ -140,7 +140,6 @@ func contactTime(c *ui.Context, at int64) string {
 
 func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native.SidebarSection {
 	s := p.projection
-	row := sailryRow(s)
 	count := func(n int) func(*ui.Context) {
 		if n == 0 {
 			return nil
@@ -163,15 +162,9 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("group")},
 		{Label: i18n.T(c, "assistant_contact_template"), Run: open("templates")},
 	}
-	// Sailry is the built-in Bot: always first, never removable, so the
-	// section always has a row and needs no empty state.
-	section := native.SidebarSection{Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"), AddLabel: i18n.T(c, "assistant_contact_add"), AddMenu: entries,
-		Rows: []native.SidebarSectionRow{{Key: sailry, Title: row.displayName(c), Selected: s.View == viewRecipient && s.Selected == sailry, Leading: func(c *ui.Context) { renderAvatarAt(c, row, 16) }, Open: func() {
-			if a.Select != nil {
-				a.Select(sailry)
-			}
-		}}},
-	}
+	// Bots lists user-configured Bots (capped at 5 before "Show more") and keeps
+	// its section header and "+" menu even when empty.
+	section := native.SidebarSection{Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"), AddLabel: i18n.T(c, "assistant_contact_add"), AddMenu: entries, Limit: 5}
 	// Group chats always keep their section heading and add button even when empty.
 	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run, AddInPlace: true}
 	for _, contact := range s.Contacts {

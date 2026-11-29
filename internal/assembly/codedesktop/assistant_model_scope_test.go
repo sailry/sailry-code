@@ -18,8 +18,8 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -201,7 +201,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 			return ok && !entry.Disabled && stable
 		})
 		w.Click(trigger)
-		button(*global.DisplayName)
+		button(*lead.DisplayName)
 		panel, _ := settingsPanel()
 		assertNoModeControls(panel.Bounds)
 	}
@@ -224,7 +224,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 	fastLabel := support.Label("composer_feature_fast")
 	chooseAlternate := func() {
 		t.Helper()
-		w.Click(button(*global.DisplayName))
+		w.Click(button(*lead.DisplayName))
 		w.Click(button(alternativeName))
 		w.Click(await(ui.RoleOption, "high", true))
 		button(alternativeName)
@@ -286,7 +286,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 	}
 	associated := func(s protocol.Session, recipient string) bool {
 		a := s.Association
-		return a != nil && a.Namespace == "sailry-code" && a.Kind == view.GroupChatAssociationKind && a.ID == recipient
+		return a != nil && a.Namespace == "sailry-code" && a.Kind == workitems.BotDeskAssociation && a.ID == recipient
 	}
 	completed := func(s protocol.Session) bool {
 		return s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted
@@ -303,8 +303,8 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 			}
 			return false
 		})
-		if !discussion.IsSailryBotDiscussion() || discussion.Config.Permission != protocol.PermissionAsk {
-			t.Fatalf("the recipient did not stay a private Bot discussion: %+v", discussion)
+		if discussion.Config.Permission != protocol.PermissionAsk {
+			t.Fatalf("the recipient did not keep ask permission: %+v", discussion)
 		}
 		result, offered := botModel.Observation(botSpawn)
 		for _, name := range []string{spawnTool, "tool_search", "call_tool"} {
@@ -324,13 +324,13 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 
 	w.Tester.SetSize(1568, 910)
 	w.App.Navigate(native.ConversationPage)
-	open(assistantBotNavName)
-	noButtons(roleName, teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
+	open(roleName)
+	noButtons(teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
 	chooseAlternate()
 	send("Check the release checklist directly.")
-	discussion := awaitDiscussion("sailry")
-	if discussion.Roles.Team != nil || len(discussion.Roles.Profiles) != 0 {
-		t.Fatalf("Sailry unexpectedly adopted an executor's roster: %+v", discussion.Roles)
+	discussion := awaitDiscussion(roleID.String())
+	if discussion.Roles.Team != nil || len(discussion.Roles.Profiles) != 1 || discussion.Roles.Profiles[0].ID != roleID {
+		t.Fatalf("Bot session unexpectedly changed its role roster: %+v", discussion.Roles)
 	}
 	assertBinding(discussion.ID, alternative.ID, "high", "fast")
 	override := map[string]any{
