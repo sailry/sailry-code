@@ -1,0 +1,215 @@
+package codehost_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+
+	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/sdktest"
+	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
+)
+
+func TestInstalledWorkSourceReportsAndReceivesTaskFeedback(t *testing.T) {
+	t.Parallel()
+	profile := filepath.Join(t.TempDir(), "profile")
+	owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() {
+		if err := owner.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	install := func(name string, permitted bool) protocol.PluginInfo {
+		t.Helper()
+		actions := "[]"
+		if permitted {
+			actions = `["work.sources"]`
+		}
+		const entry = "dev.sailry.platform/host/main.js"
+		return nodetest.InstallPlugin(t, owner, name, map[string]string{
+			"plugin.json": `{"$schema":"` + sdktest.ManifestSchema + `","name":"` + name + `","version":"1.0.0","extensions":{"dev.sailry.platform":{"api_version":"v1","actions":` + actions + `,"host":{"entry":"` + entry + `","resources":["` + entry + `"],"handlers":["exchange"]}}}}`,
+			entry: `import {workSources} from 'sailry/sdk';
+export async function exchange({operation, data}) {
+  try {
+    switch (operation) {
+      case "bindings": return {value: await workSources.bindings()};
+      case "report": return {value: await workSources.report(data)};
+      case "claim": return {value: await workSources.claim(data)};
+      case "ack": return {value: await workSources.ack(data)};
+      default: throw new Error("unknown fixture operation");
+    }
+  } catch (error) {
+    return {error: error.code || error.message};
+  }
+}`,
+		})
+	}
+	provider := install("fixture-service-desk", true)
+	other := install("fixture-other-desk", true)
+	undeclared := install("fixture-undeclared-desk", false)
+	project := func(name string) protocol.Project {
+		t.Helper()
+		return nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{Name: name, Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()}})
+	}
+	alpha, beta := project("Release"), project("Design")
+	bind := func(p protocol.Project, pkg protocol.PluginInfo, target string) assistant.ProjectSource {
+		t.Helper()
+		s, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", p.ID, map[string]any{
+			"project": p.ID, "kind": "plugin", "package_id": pkg.Summary.Name, "target": target, "enabled": true,
+			"expected_revision": 0, "two_way": map[string]bool{"comment_on_delivered": true},
+		})
+		if fault != nil || s.ID == "" {
+			t.Fatalf("bind %s in %s: %+v, %+v", target, p.Name, s, fault)
+		}
+		return s
+	}
+	release := bind(alpha, provider, "release-requests")
+	design := bind(beta, provider, "design-requests")
+	otherSource := bind(alpha, other, "other-requests")
+	exchange := func(pkg protocol.PluginInfo, p protocol.Project, operation string, data any, dest any) string {
+		t.Helper()
+		scope := protocol.DefaultPluginContext()
+		scope.Package = sdktest.PackageReference(pkg)
+		tree := nodetest.MainWorktree(t, owner, p.ID)
+		scope.Worktree = &tree
+		req := protocol.NewRequest(owner.ID(), nodetest.DecodeCommand(t, "call_plugin", map[string]any{"handler": "exchange", "input": map[string]any{"operation": operation, "data": data}}))
+		req.Plugin = &scope
+		result, fault := nodetest.Request[struct {
+			Value json.RawMessage `json:"value"`
+			Error string          `json:"error"`
+		}](t, owner, req, nodetest.Wait)
+		if fault != nil {
+			t.Fatalf("invoke %s/%s in %s: %+v", pkg.Summary.Name, operation, p.Name, fault)
+		}
+		if result.Error != "" {
+			return result.Error
+		}
+		if len(result.Value) == 0 {
+			t.Fatalf("callback returned no %s result", operation)
+		}
+		if dest != nil {
+			if err := json.Unmarshal(result.Value, dest); err != nil {
+				t.Fatalf("decode %s result %s: %v", operation, result.Value, err)
+			}
+		}
+		return ""
+	}
+	for _, entry := range []struct {
+		p      protocol.Project
+		pkg    protocol.PluginInfo
+		source assistant.ProjectSource
+	}{{alpha, provider, release}, {beta, provider, design}, {alpha, other, otherSource}} {
+		var result struct {
+			Bindings []struct {
+				ID     string `json:"source_id"`
+				Target string `json:"target"`
+			} `json:"bindings"`
+		}
+		if err := exchange(entry.pkg, entry.p, "bindings", nil, &result); err != "" || len(result.Bindings) != 1 || result.Bindings[0].ID != entry.source.ID || result.Bindings[0].Target != entry.source.Target {
+			t.Fatalf("bindings for %s/%s: %+v, %s", entry.pkg.Summary.Name, entry.p.Name, result, err)
+		}
+	}
+	if err := exchange(undeclared, alpha, "bindings", nil, nil); err == "" {
+		t.Fatal("package without work.sources read project bindings")
+	}
+	const title = "Publish the release notes"
+	report := map[string]any{"source_id": release.ID, "event_id": "evt-27", "external_id": "request-8", "title": title, "body": "Include the customer-facing change."}
+	foreignScopes := []struct {
+		pkg protocol.PluginInfo
+		p   protocol.Project
+	}{{other, alpha}, {provider, beta}}
+	for _, scope := range foreignScopes {
+		if err := exchange(scope.pkg, scope.p, "report", report, nil); err != "permission_denied" {
+			t.Fatalf("foreign report from %s/%s returned %q", scope.pkg.Summary.Name, scope.p.Name, err)
+		}
+	}
+	type reported struct {
+		Triage uint64 `json:"triage_id"`
+		Inbox  uint64 `json:"inbox_id"`
+	}
+	var first, again reported
+	if err := exchange(provider, alpha, "report", report, &first); err != "" || first.Inbox == 0 || first.Triage == 0 {
+		t.Fatalf("report: %+v, %s", first, err)
+	}
+	if err := exchange(provider, alpha, "report", report, &again); err != "" || first != again {
+		t.Fatalf("duplicate report changed receipt: %+v, %s", again, err)
+	}
+	store := assistant.NewStore(profile)
+	inbox, err := store.ListInbox(alpha.ID, false)
+	if err != nil || len(inbox) != 1 || inbox[0].ID != first.Inbox || inbox[0].Kind != assistant.InboxDecision || inbox[0].Title != title {
+		t.Fatalf("reported inbox item: %+v, %v", inbox, err)
+	}
+	triage, err := store.ListTriageItems(alpha.ID, false)
+	if err != nil || len(triage) != 1 || triage[0].ID != first.Triage {
+		t.Fatalf("reported triage item: %+v, %v", triage, err)
+	}
+	foreignInbox, err := store.ListInbox(beta.ID, false)
+	if err != nil || len(foreignInbox) != 0 {
+		t.Fatalf("another project's inbox changed: %+v, %v", foreignInbox, err)
+	}
+	promoted, fault := callAssistantBoard[struct {
+		Item assistant.Item `json:"item"`
+	}](t, owner, "triage_promote", alpha.ID, map[string]any{"project": alpha.ID, "id": first.Triage, "owner": "self"})
+	if fault != nil || promoted.Item.ID == 0 {
+		t.Fatalf("promote: %+v, %+v", promoted, fault)
+	}
+	card, fault := callAssistantBoard[assistant.Item](t, owner, "card_move", alpha.ID, map[string]any{"item": promoted.Item.ID, "revision": promoted.Item.Revision, "status": assistant.InProgress})
+	if fault != nil {
+		t.Fatal(fault)
+	}
+	const delivery = "Published the approved release notes."
+	_, fault = callAssistantBoard[assistant.Item](t, owner, "card_deliver", alpha.ID, map[string]any{"item": card.ID, "revision": card.Revision, "text": delivery})
+	if fault != nil {
+		t.Fatal(fault)
+	}
+	type claimResult struct {
+		CanSend  bool `json:"can_send"`
+		Delivery *struct {
+			ID         string `json:"id"`
+			ExternalID string `json:"external_id"`
+			Event      string `json:"event"`
+			Detail     string `json:"detail"`
+			State      string `json:"state"`
+			Receipt    string `json:"receipt"`
+		} `json:"delivery"`
+	}
+	claim := map[string]any{"source_id": release.ID, "claim_id": "worker-18"}
+	var owned, repeat claimResult
+	if err := exchange(provider, alpha, "claim", claim, &owned); err != "" || !owned.CanSend || owned.Delivery == nil || owned.Delivery.ID == "" || owned.Delivery.ExternalID != "request-8" || owned.Delivery.Event != "delivered" || owned.Delivery.Detail != delivery {
+		t.Fatalf("callback did not receive the delivery: %+v, %s", owned, err)
+	}
+	if err := exchange(provider, alpha, "claim", claim, &repeat); err != "" || repeat.CanSend || repeat.Delivery == nil || repeat.Delivery.ID != owned.Delivery.ID {
+		t.Fatalf("retry obtained a second send: %+v, %s", repeat, err)
+	}
+	for _, scope := range foreignScopes {
+		if err := exchange(scope.pkg, scope.p, "claim", claim, nil); err != "permission_denied" {
+			t.Fatalf("foreign claim from %s/%s returned %q", scope.pkg.Summary.Name, scope.p.Name, err)
+		}
+	}
+	ack := map[string]any{"source_id": release.ID, "claim_id": "worker-18", "delivery_id": owned.Delivery.ID, "outcome": "succeeded", "receipt": "comment-24"}
+	for _, scope := range foreignScopes {
+		if err := exchange(scope.pkg, scope.p, "ack", ack, nil); err != "permission_denied" {
+			t.Fatalf("foreign acknowledgement from %s/%s returned %q", scope.pkg.Summary.Name, scope.p.Name, err)
+		}
+	}
+	for range 2 {
+		var result struct {
+			ID      string `json:"id"`
+			Outcome string `json:"outcome"`
+		}
+		if err := exchange(provider, alpha, "ack", ack, &result); err != "" || result.ID != owned.Delivery.ID || result.Outcome != "succeeded" {
+			t.Fatalf("ack: %+v, %s", result, err)
+		}
+	}
+	if err := exchange(provider, alpha, "claim", claim, &repeat); err != "" || repeat.CanSend || repeat.Delivery == nil || repeat.Delivery.State != "succeeded" || repeat.Delivery.Receipt != "comment-24" {
+		t.Fatalf("retained writeback receipt: %+v, %s", repeat, err)
+	}
+	var next claimResult
+	if err := exchange(provider, alpha, "claim", map[string]any{"source_id": release.ID, "claim_id": "worker-19"}, &next); err != "" || next.CanSend || next.Delivery != nil {
+		t.Fatalf("acknowledged event was offered again: %+v, %s", next, err)
+	}
+}
