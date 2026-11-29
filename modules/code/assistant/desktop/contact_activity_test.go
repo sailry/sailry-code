@@ -88,8 +88,8 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 			for _, owner := range []protocol.NodeID{local, peer} {
 				row := kit.SidebarProjectRow{
 					Key: owner.String() + "/" + project.String(), Title: "Atlas",
-					Leading: func() {
-						p.projectLeading(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
+					Leading: func() string {
+						return p.projectLeading(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
 					},
 				}
 				row.Draw(c, func() {})
@@ -98,9 +98,17 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 	}, 180, 60)
 	window.SetLocale("en")
 	window.Frame()
-	for _, health := range []string{"At risk", "On track"} {
-		if dot, ok := window.AccessByRole(ui.RoleImage, health); !ok || dot.Bounds.W != 6 || dot.Description != health {
-			t.Fatalf("project health %q = %+v", health, dot)
+	var statuses []string
+	for _, row := range window.AccessAll() {
+		if row.Role == ui.RoleDisclosure && row.Name == "Atlas" {
+			statuses = append(statuses, row.Description)
+			dot, ok := window.Find(row.Description)
+			if !ok || dot.W != 6 || dot.H != 6 || dot.Y < row.Bounds.Y || dot.Y+dot.H > row.Bounds.Y+row.Bounds.H {
+				t.Fatalf("project row %q has an invalid health mark %+v", row.Description, dot)
+			}
 		}
+	}
+	if !slices.Equal(statuses, []string{"At risk", "On track"}) {
+		t.Fatalf("project health by host = %q", statuses)
 	}
 }

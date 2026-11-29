@@ -227,10 +227,10 @@ func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID
 	return node, project, err == nil
 }
 
-func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject) {
+func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject) string {
 	node, project, valid := p.projectOwner(pr)
 	if !valid {
-		return
+		return ""
 	}
 	health := service.HealthUnknown
 	if node == p.services.Node {
@@ -248,6 +248,7 @@ func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject)
 	label := healthLabel(c, health)
 	dot := ui.Box(c).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
 	kit.Tooltip(c, dot, label)
+	return label
 }
 
 func (p *workbench) projectSettingsEntry(c *ui.Context, pr *native.ProjectMenuProject) native.SidebarMenuEntry {
