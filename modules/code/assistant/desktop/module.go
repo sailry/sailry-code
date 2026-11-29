@@ -48,7 +48,10 @@ type recipientRow struct {
 	Waiting                    bool
 }
 
-type projectRow struct{ Key, Name string }
+type projectRow struct {
+	Key, Name  string
+	Appearance protocol.ProjectsAppearance
+}
 
 type screen struct {
 	View                        workspaceView

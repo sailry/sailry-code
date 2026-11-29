@@ -196,7 +196,7 @@ func renderTaskWhere(c *ui.Context, s screen, item service.Item) {
 	ui.Row(c.Key("where")).Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Center).Children(func() {
 		// The project, then the number as a tag after it.
 		ui.Row(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Text(c.Key("project"), itemProjectName(c, s, item.Project)).FontSize(m.title).
+			ui.Text(c.Key("project"), itemProject(c, s, item.Project).Name).FontSize(m.title).
 				TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			kit.Badge(c.Key("number"), itemNumber(item.ID), kit.Neutral).Shrink(0)
 		})
@@ -337,16 +337,17 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 					taskProjectSelectOptions(c, s), edit.locked)
 				return
 			}
+			project := itemProject(c, s, item.Project)
 			if edit == nil && s.CanWrite && !d.busy && taskProjectEditable(item) && a.EditTask != nil {
 				cur := taskProjectKey(item)
 				taskInlineMenu(c, "assistant-task-inline-project", i18n.T(c, "assistant_project"), taskProjectSelectOptions(c, s), cur,
-					itemProjectName(c, s, item.Project), pal.Foreground, func() { renderProjectIconAt(c, cur, m.cardAvatar) }, func(next string) {
+					project.Name, pal.Foreground, func() { renderProjectIconAt(c, project, m.cardAvatar) }, func(next string) {
 						quickSave(func(f *taskForm) { f.Project = next })
 					})
 				return
 			}
-			renderProjectIconAt(c, taskProjectKey(item), m.cardAvatar)
-			taskFactText(c, "name", itemProjectName(c, s, item.Project), pal.Foreground)
+			renderProjectIconAt(c, project, m.cardAvatar)
+			taskFactText(c, "name", project.Name, pal.Foreground)
 		})
 		taskFact(c, "stage", i18n.T(c, "assistant_task_stage"), func() {
 			canMove := edit == nil && s.CanWrite && !d.busy && move != nil

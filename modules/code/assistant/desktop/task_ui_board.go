@@ -129,7 +129,7 @@ func renderOwnerPick(c *ui.Context, state *taskBoardUI, s screen, a screenAction
 		ui.Row(c.Key("target")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Clock).FontSize(m.mark).TextColor(p.Warning).Shrink(0)
 			ui.Text(c, i18n.T(c, "assistant_task_pick_owner_hint", "task", itemNumber(item.ID)+" "+item.Title,
-				"project", itemProjectName(c, s, item.Project))).FontSize(m.title).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
+				"project", itemProject(c, s, item.Project).Name)).FontSize(m.title).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
 		})
 		ui.Row(c.Key("choice")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
 			kit.SelectField(c.Key("owner"), "assistant-task-pick-owner", &k.owner, kit.SelectProps{

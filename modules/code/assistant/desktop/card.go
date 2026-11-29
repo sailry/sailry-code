@@ -143,24 +143,26 @@ func cardMetadataChips(c *ui.Context, item service.Item, s screen) {
 	if !showProject && !showCriteria && extCount == 0 {
 		return
 	}
-	// Kit's neutral icon badge, the desktop's shared tag look.
-	chip := func(key string, icon *ui.SVG, text string, tone kit.Tone) {
-		ui.Box(c.Key(key)).Shrink(1).MinWidth(0).Children(func() {
-			kit.IconBadge(c, icon, text, tone)
-		})
-	}
+	chip := func(key string) ui.Element { return ui.Box(c.Key(key)).Shrink(1).MinWidth(0) }
 	ui.Row(c.Key("tags")).FillWidth().Wrap().Gap(m.tight + m.hair).AlignItems(ui.Center).Children(func() {
 		if showProject {
-			chip("project", icons.Folder, itemProjectName(c, s, item.Project), kit.Neutral)
+			project := itemProject(c, s, item.Project)
+			chip("project").Children(func() {
+				kit.ProjectBadge(c, project.Appearance.Icon, project.Appearance.Color, project.Name)
+			})
 		}
 		if showCriteria {
-			chip("criteria", icons.Check, i18n.T(c, "assistant_task_acceptance"), kit.Neutral)
+			chip("criteria").Children(func() {
+				kit.IconBadge(c, icons.Check, i18n.T(c, "assistant_task_acceptance"), kit.Neutral)
+			})
 		}
 		const maxExtChips = 2
 		shown := min(extCount, maxExtChips)
 		for i := 0; i < shown; i++ {
 			ref := item.ExternalRefs.At(i)
-			chip(fmt.Sprintf("ext-%d", i), externalRefIcon(ref), externalRefChipLabel(ref), externalRefTone(ref))
+			chip(fmt.Sprintf("ext-%d", i)).Children(func() {
+				kit.IconBadge(c, externalRefIcon(ref), externalRefChipLabel(ref), externalRefTone(ref))
+			})
 		}
 		if extCount > maxExtChips {
 			ui.Box(c.Key("ext-more")).Shrink(0).Children(func() {

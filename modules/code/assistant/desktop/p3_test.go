@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -59,15 +60,21 @@ func TestExternalRefChipAndSourcesHelpers(t *testing.T) {
 	cases := []struct {
 		ref  protocol.ExternalRef
 		want string
+		tone kit.Tone
 	}{
-		{protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/app#123", Key: "#123"}, "#123"},
-		{protocol.ExternalRef{Provider: "github", Kind: "pull_request", ID: "acme/app#45"}, "PR #45"},
-		{protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/app#9"}, "#9"},
-		{protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "acme/api/99", Key: "SENTRY-42"}, "SENTRY-42"},
+		{protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/app#123", Key: "#123"}, "#123", kit.Neutral},
+		{protocol.ExternalRef{Provider: "github", Kind: "pull_request", ID: "acme/app#45"}, "PR #45", kit.Info},
+		{protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/app#9"}, "#9", kit.Neutral},
+		{protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "acme/api/99", Key: "SENTRY-42"}, "SENTRY-42", kit.Negative},
+		{protocol.ExternalRef{Provider: "github", Kind: "ci_run", ID: "acme/app@44", Key: "CI/main"}, "CI/main", kit.Caution},
+		{protocol.ExternalRef{Provider: "feishu", Kind: "chat", ID: "thread"}, "thread", kit.Neutral},
 	}
 	for _, tc := range cases {
 		if got := externalRefChipLabel(tc.ref); got != tc.want {
 			t.Errorf("externalRefChipLabel(%+v) = %q, want %q", tc.ref, got, tc.want)
+		}
+		if got := externalRefTone(tc.ref); got != tc.tone {
+			t.Errorf("externalRefTone(%+v) = %v, want %v", tc.ref, got, tc.tone)
 		}
 	}
 

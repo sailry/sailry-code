@@ -176,7 +176,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			Selected: s.View == viewRecipient && s.Host == contact.Node && s.Selected == contact.Key,
 			Leading:  func(c *ui.Context) { renderAvatarAt(c, contact.recipientRow, 16) },
 			Trailing: func(c *ui.Context) {
-				pal := theme.Of(c)
+				pal, m := theme.Of(c), metricsOf(c)
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					if contact.Running || contact.Waiting {
 						tone := pal.Success
@@ -189,10 +189,10 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 						kit.Tooltip(c, dot, i18n.T(c, label))
 					}
 					if label := s.hostTag(contact.Node); label != "" {
-						ui.Text(c.Key("host"), label).FontSize(12).TextColor(pal.Description()).SingleLine()
+						ui.Text(c.Key("host"), label).FontSize(m.title).TextColor(pal.Description()).SingleLine()
 					}
 					if label := contactTime(c, contact.LastActivity); label != "" {
-						ui.Text(c.Key("time"), label).FontSize(12).TextColor(pal.Description()).SingleLine()
+						ui.Text(c.Key("time"), label).FontSize(m.title).TextColor(pal.Description()).SingleLine()
 					}
 				})
 			},

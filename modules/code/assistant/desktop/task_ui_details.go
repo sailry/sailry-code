@@ -426,7 +426,7 @@ func taskEditorOf(c *ui.Context, state *taskBoardUI, item service.Item, s screen
 func renderTaskEditTitle(c *ui.Context, d *taskDetailUI, e *taskEditor) {
 	m := metricsOf(c)
 	label := i18n.T(c, "assistant_task_title")
-	field := ui.TextInput(c.Key("title-input"), &d.edit.Title).Label(label).FillWidth().Shrink(0).FontSize(m.heading).
+	field := ui.TextInput(c.Key("title-input"), &d.edit.Title).Label(label).FillWidth().Shrink(0).FontSize(m.title).
 		Disabled(d.busy).OnSubmit(e.save).OnChange(func() {
 		if d.problem == "assistant_task_title_required" {
 			d.problem = ""
@@ -700,7 +700,7 @@ func renderTaskPendingStart(c *ui.Context, state *taskBoardUI, item service.Item
 	}
 	ui.Column(c.Key("pending")).FillWidth().Gap(m.item).Children(func() {
 		ui.Text(c.Key("hint"), i18n.T(c, "assistant_task_start_pending_hint", "owner", taskOwnerName(c, s, item.Owner),
-			"project", itemProjectName(c, s, item.Project))).FillWidth().FontSize(m.title).TextColor(p.MutedForeground)
+			"project", itemProject(c, s, item.Project).Name)).FillWidth().FontSize(m.title).TextColor(p.MutedForeground)
 		ui.Row(c.Key("footer")).FillWidth().Justify(ui.End).Children(func() {
 			kit.PrimaryBusy(c.Key("check"), i18n.T(c, "assistant_task_start_check"), locked, d.busy).OnClick(check)
 		})

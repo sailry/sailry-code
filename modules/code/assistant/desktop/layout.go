@@ -49,18 +49,17 @@ func notice(c *ui.Context, key string, icon *ui.SVG, text string, danger bool) {
 
 func itemNumber(id uint64) string { return fmt.Sprintf("#T-%d", id) }
 
-// itemProjectName labels a card's project from the board's picker options;
-// the zero project is "No project".
-func itemProjectName(c *ui.Context, s screen, id protocol.ProjectID) string {
+// itemProject looks up a card's project in the selected host's inventory.
+func itemProject(c *ui.Context, s screen, id protocol.ProjectID) projectRow {
 	if id != (protocol.ProjectID{}) {
 		key := id.String()
 		for _, p := range s.Projects {
 			if p.Key == key && p.Name != "" {
-				return p.Name
+				return p
 			}
 		}
 	}
-	return i18n.T(c, "assistant_no_project")
+	return projectRow{Name: i18n.T(c, "assistant_no_project")}
 }
 
 // statusLabel returns a localized short label for a work-item status.
@@ -179,7 +178,7 @@ func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.
 	}
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 		kit.SquadAvatar(c.Key("members"), entry.ID, entry.MemberAvatars, size)
-		ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(12).SingleLine().TextColor(theme.Of(c).Description())
+		ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(metricsOf(c).caption).SingleLine().TextColor(theme.Of(c).Description())
 	})
 }
 

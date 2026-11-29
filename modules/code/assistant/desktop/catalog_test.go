@@ -11,6 +11,30 @@ import (
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
+func TestBoardProjectAppearanceFollowsSelectedHost(t *testing.T) {
+	project := protocol.ProjectID{3}
+	appearances := map[protocol.NodeID]protocol.ProjectsAppearance{
+		{1}: {Icon: "terminal", Color: "green"},
+		{2}: {Icon: "science", Color: "violet"},
+	}
+	services := view.Services{Snapshot: func(node protocol.NodeID) (*testprotocol.Snapshot, bool) {
+		appearance, ok := appearances[node]
+		if !ok {
+			return nil, false
+		}
+		return &testprotocol.Snapshot{Projects: []protocol.Project{{ID: project, Name: "Atlas", Appearance: appearance}}}, true
+	}}
+	for node, want := range appearances {
+		services.Node = node
+		p := workbench{view: viewBoard, boardFilter: boardAllProjects, services: services, data: readCatalog(services, nil)}
+		p.projectScreen()
+		row := slices.IndexFunc(p.projection.Projects, func(p projectRow) bool { return p.Key == project.String() })
+		if row < 0 || p.projection.Projects[row].Appearance != want {
+			t.Fatalf("projects on %v = %+v, want Atlas with %+v", node, p.projection.Projects, want)
+		}
+	}
+}
+
 func TestUnownedAttentionIsSeparateAndExcludesArchivedSessions(t *testing.T) {
 	project := protocol.Project{ID: protocol.ProjectID{1}, Name: "Atlas"}
 	node := protocol.NodeID{1}

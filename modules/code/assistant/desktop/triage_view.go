@@ -76,10 +76,16 @@ func externalRefIcon(ref protocol.ExternalRef) *ui.SVG {
 }
 
 func externalRefTone(ref protocol.ExternalRef) kit.Tone {
-	if ref.Kind == "ci_run" {
+	switch {
+	case ref.Provider == "sentry" && ref.Kind == "issue":
+		return kit.Negative
+	case ref.Provider == "github" && ref.Kind == "pull_request":
+		return kit.Info
+	case ref.Kind == "ci_run":
 		return kit.Caution
+	default:
+		return kit.Neutral
 	}
-	return kit.Neutral
 }
 
 func externalRefKindSubtitle(c *ui.Context, ref protocol.ExternalRef) string {

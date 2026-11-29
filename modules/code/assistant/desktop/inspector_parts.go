@@ -29,26 +29,13 @@ type inspectorSummary struct {
 }
 
 func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
-	p := theme.Of(c)
 	ui.Column(c.Key("summary")).FillWidth().MinWidth(0).Gap(12).Padding(16, 16, 8, 16).Children(func() {
-		// The avatar sits beside everything that names the subject: its name,
-		// facts and description read as one block on its right.
 		ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Start).Children(func() {
-			if h.Avatar != nil {
-				ui.Row(c.Key("avatar")).Shrink(0).Children(h.Avatar)
+			label := kit.MetaProps{Leading: h.Avatar, Title: h.Name, Description: h.Summary}
+			if h.Pill != "" {
+				label.AfterTitle = func() { inspectorPill(c, "pill", h.Pill, h.Tone) }
 			}
-			ui.Column(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c.Key("title")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c.Key("name"), h.Name).FontSize(metricsOf(c).title).TextColor(p.Foreground).
-						SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-					if h.Pill != "" {
-						inspectorPill(c, "pill", h.Pill, h.Tone)
-					}
-				})
-				if h.Summary != "" {
-					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(metricsOf(c).title).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
-				}
-			})
+			kit.Meta(c.Key("names"), label).Grow(1).AlignItems(ui.Start).TextColor(theme.Of(c).Foreground)
 			if h.Action != nil {
 				ui.Row(c.Key("action")).Shrink(0).AlignItems(ui.Center).Children(h.Action)
 			}
@@ -174,22 +161,9 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
 	}
 	row.FillWidth().MinWidth(0).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		if r.Leading != nil {
-			ui.Row(c.Key("lead")).Shrink(0).AlignItems(ui.Center).Children(r.Leading)
-		}
-		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			title := func() {
-				ui.Text(c.Key("title"), r.Title).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
-			}
-			if r.TitlePrefix != nil {
-				ui.Row(c.Key("title-line")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() { r.TitlePrefix(); title() })
-			} else {
-				title()
-			}
-			if r.Detail != "" {
-				ui.Text(c.Key("detail"), r.Detail).FontSize(metricsOf(c).title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
-			}
-		})
+		kit.Meta(c.Key("texts"), kit.MetaProps{
+			Leading: r.Leading, BeforeTitle: r.TitlePrefix, Title: r.Title, Description: r.Detail, DescriptionLines: 1,
+		}).Grow(1).TextColor(p.Foreground)
 		if r.Trailing != nil {
 			ui.Row(c.Key("trail")).Shrink(0).Gap(8).AlignItems(ui.Center).Children(r.Trailing)
 		}

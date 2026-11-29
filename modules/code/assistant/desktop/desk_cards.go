@@ -102,19 +102,19 @@ func (p *workbench) deskTools(scope service.Scope) *view.ConversationToolObserve
 }
 
 func renderDeskCard(c *ui.Context, project, title, status, step string, actions func()) {
-	pal := theme.Of(c)
+	pal, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key("card")).FillWidth().MinWidth(0).Padding(12).Gap(6).Radius(10).Border(1, pal.Border).Background(pal.Surface).Children(func() {
 		ui.Row(c.Key("header")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 			if project != "" {
-				kit.Tag(c.Key("project"), project)
+				kit.Badge(c.Key("project"), project, kit.Neutral)
 			}
-			ui.Text(c.Key("title"), title).FontSize(14).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 			if status != "" {
 				kit.Tag(c.Key("status"), status)
 			}
 		})
 		if step != "" {
-			ui.Text(c.Key("step"), step).FontSize(12).TextColor(pal.Description())
+			ui.Text(c.Key("step"), step).FontSize(m.title).TextColor(pal.Description())
 		}
 		if actions != nil {
 			ui.Row(c.Key("actions")).Wrap().Gap(6).Children(actions)

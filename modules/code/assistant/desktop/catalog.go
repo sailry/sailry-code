@@ -103,7 +103,8 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		out.addRoster(local.Roles, local.Teams)
 		out.contacts = projectContacts(services.Node, out.recipients, local.Sessions)
 		for _, project := range local.Projects {
-			out.projects = append(out.projects, projectEntry{projectRow{Key: project.ID.String(), Name: project.Name}, project.ID})
+			row := projectRow{Key: project.ID.String(), Name: project.Name, Appearance: project.Appearance}
+			out.projects = append(out.projects, projectEntry{row, project.ID})
 		}
 		var deskApprovals strings.Builder
 		out.cardSessions = make(map[protocol.SessionID]*view.Session, len(local.Sessions))

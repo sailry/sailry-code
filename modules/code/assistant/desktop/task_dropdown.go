@@ -40,14 +40,9 @@ func renderOwnerAvatarAt(c *ui.Context, s screen, owner string, size float32) {
 	}
 }
 
-func renderProjectIconAt(c *ui.Context, projectKey string, size float32) {
-	p := theme.Of(c)
-	ink := p.MutedForeground
-	if projectKey == "" {
-		ink = p.Description()
-	}
+func renderProjectIconAt(c *ui.Context, project projectRow, size float32) {
 	ui.Box(c.Key("proj-ic")).Size(size, size).Shrink(0).Center().Children(func() {
-		ui.Icon(c, icons.Folder).FontSize(size * 0.78).TextColor(ink)
+		kit.ProjectGlyph(c, project.Appearance.Icon, project.Appearance.Color, size*0.78)
 	})
 }
 
