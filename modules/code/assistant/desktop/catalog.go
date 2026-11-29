@@ -176,9 +176,22 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 }
 
 func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.TeamProfile) {
+	memberIcons := make(map[protocol.RoleID]string, len(roles))
+	for _, role := range roles {
+		if role.Appearance != nil && role.Appearance.Icon != "" {
+			memberIcons[role.ID] = role.Appearance.Icon
+		}
+	}
 	for _, team := range teams {
 		key := "team:" + team.ID.String()
 		row := recipientRow{Key: key, ID: team.ID.String(), Group: "team", Name: team.Name}
+		for _, member := range team.Members {
+			icon := memberIcons[member]
+			if icon == "" {
+				icon = protocol.BotAvatarFor(member.String())
+			}
+			row.MemberAvatars = append(row.MemberAvatars, icon)
+		}
 		if team.Appearance != nil {
 			row.Icon = team.Appearance.Icon
 		}

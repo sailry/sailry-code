@@ -20,7 +20,7 @@ func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 			shared      func(*ui.Context)
 		}{
 			{"team", avatar, func(c *ui.Context) { kit.TeamAvatar(c, id, avatar, avatarSize) }},
-			{"team", "", func(c *ui.Context) { kit.TeamAvatar(c, id, "", avatarSize) }},
+			{"team", "", func(c *ui.Context) { kit.BotAvatar(c, kit.BotAvatarFor(id), avatarSize) }},
 			{"role", avatar, func(c *ui.Context) { kit.RoleAvatar(c, id, avatar, avatarSize) }},
 			{"role", "", func(c *ui.Context) { kit.RoleAvatar(c, id, "", avatarSize) }},
 		} {
@@ -52,18 +52,44 @@ func avatarPixels(mode theme.Mode, draw func(*ui.Context)) []byte {
 	return bytes.Clone(tester.Image().Pix)
 }
 
-// The built-in Bot without a chosen avatar shows the blue Droid, and a
-// chosen bot avatar replaces it.
-func TestSailryBotAvatarShowsTheDefaultDroid(t *testing.T) {
+func TestSailryKeepsItsFixedOneWorksPortrait(t *testing.T) {
 	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
-		got := avatarPixels(mode, func(c *ui.Context) { renderAvatarAt(c, recipientRow{Key: sailry}, 28) })
-		want := avatarPixels(mode, func(c *ui.Context) { kit.BotAvatar(c, defaultBotAvatar, 28) })
-		if !bytes.Equal(got, want) {
-			t.Fatalf("mode %v: the built-in Bot does not draw the default Droid", mode)
+		want := avatarPixels(mode, func(c *ui.Context) { kit.BotAvatar(c, "ow-sailry", 28) })
+		for _, old := range []string{"", "bot-cat-apricot", "avatar-fox"} {
+			got := avatarPixels(mode, func(c *ui.Context) { renderAvatarAt(c, recipientRow{Key: sailry, Icon: old}, 28) })
+			if !bytes.Equal(got, want) {
+				t.Fatalf("mode %v, icon %s: wrong Sailry portrait", mode, old)
+			}
 		}
-		chosen := avatarPixels(mode, func(c *ui.Context) { renderAvatarAt(c, recipientRow{Key: sailry, Icon: "bot-cat-apricot"}, 28) })
-		if bytes.Equal(chosen, want) {
-			t.Fatalf("mode %v: a chosen avatar still draws the default Droid", mode)
-		}
+	}
+}
+
+func TestSquadPortraitRetainsMemberOrderAndShowsOverflow(t *testing.T) {
+	render := func(ids []string) ([]byte, bool) {
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.Apply(c, "", theme.Light)
+			renderAvatarAt(c, recipientRow{Group: "team", MemberAvatars: ids}, 48)
+		}, 100, 54)
+		tt.Frame()
+		return bytes.Clone(tt.Image().Pix), tt.HasText("+2")
+	}
+	ids := []string{"ow-fox-orange", "ow-bear-panda", "ow-dog-shiba", "ow-pig-pink", "ow-owl-barn"}
+	a, more := render(ids)
+	if !more {
+		t.Fatal("missing +2 count")
+	}
+	ids[3] = "ow-duck-mallard"
+	b, _ := render(ids)
+	if !bytes.Equal(a, b) {
+		t.Fatal("fourth portrait was painted")
+	}
+	ids[0], ids[1] = ids[1], ids[0]
+	c, _ := render(ids)
+	if bytes.Equal(a, c) {
+		t.Fatal("member order was ignored")
+	}
+	_, more = render(ids[:3])
+	if more {
+		t.Fatal("overflow for three members")
 	}
 }

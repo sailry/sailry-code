@@ -119,14 +119,9 @@ func statusMarkAt(c *ui.Context, status service.Status, size float32) {
 // The Desktop icon SDK does not expose a group chat glyph. Use two speech
 // bubbles for the global room, separate from the historical Bot's face.
 
-// defaultBotAvatar is the built-in Bot's avatar until it picks one: the
-// blue Droid, closest to the robot it has always shown.
-const defaultBotAvatar = "bot-droid-blue"
+// The built-in contact has a dedicated OneWorks red panda.
+const defaultBotAvatar = "ow-sailry"
 
-// renderAvatarAt draws a team or role with Kit's shared avatar for its bare ID
-// and saved avatar, as the rest of Desktop shows them; a group chat the
-// Bauhaus mark its ID seeds, as the navigation shows it; a Bot its bot
-// avatar.
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	renderAvatarMoving(c, entry, size, kit.BotStill)
 }
@@ -136,9 +131,13 @@ func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 func renderAvatarMoving(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
 	switch entry.Group {
 	case "team":
-		kit.TeamAvatar(c, entry.ID, entry.Icon, size)
+		renderSquadPortrait(c, entry, size, motion)
 	case "role":
-		kit.RoleAvatar(c, entry.ID, entry.Icon, size)
+		icon := entry.Icon
+		if icon == "" {
+			icon = kit.BotAvatarFor(entry.ID)
+		}
+		kit.BotAvatarMoving(c, icon, size, motion)
 	case groupRecipientKind:
 		kit.BauhausAvatar(c, "group:"+entry.ID, size)
 	case botRecipientKind:
@@ -148,20 +147,49 @@ func renderAvatarMoving(c *ui.Context, entry recipientRow, size float32, motion 
 	}
 }
 
-// botAvatarValue is the bot avatar a Bot shows: the one it chose; for an
-// avatar saved before bot avatars, the one that avatar seeds; else the
-// built-in Bot's Droid or the one an owner Bot's ID seeds.
 func botAvatarValue(builtin bool, id, avatar string) string {
-	if _, _, ok := kit.ParseBotAvatar(avatar); ok {
-		return avatar
-	}
-	switch {
-	case avatar != "":
-		return kit.BotAvatarFor(avatar)
-	case builtin:
+	if builtin {
 		return defaultBotAvatar
 	}
+	if avatar != "" {
+		return avatar
+	}
 	return kit.BotAvatarFor("bot:" + id)
+}
+
+// Members overlap inside the same leading square. Additional members get a
+// readable count alongside it even at the sidebar's smallest avatar size.
+func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
+	count := len(entry.MemberAvatars)
+	if count == 0 {
+		if entry.Icon != "" {
+			kit.TeamAvatar(c, entry.ID, entry.Icon, size)
+		} else {
+			kit.BotAvatar(c, kit.BotAvatarFor(entry.ID), size)
+		}
+		return
+	}
+	if count == 1 {
+		kit.BotAvatarMoving(c, entry.MemberAvatars[0], size, motion)
+		return
+	}
+	memberSize := size * .66
+	offset := size - memberSize
+	positions := [3]ui.Point{{X: 0, Y: 0}, {X: offset, Y: offset}}
+	if count > 2 {
+		positions = [3]ui.Point{{X: offset / 2, Y: 0}, {X: 0, Y: offset}, {X: offset, Y: offset}}
+	}
+	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+		ui.Box(c.Key("members")).Size(size, size).Shrink(0).Children(func() {
+			for i, id := range entry.MemberAvatars[:min(count, 3)] {
+				pos := positions[i]
+				ui.Box(c.Key(i)).Absolute().Left(pos.X).Top(pos.Y).Size(memberSize, memberSize).Radius(memberSize / 2).Clip().Background(theme.Of(c).Background).Children(func() { kit.BotAvatarMoving(c, id, memberSize, motion) })
+			}
+		})
+		if count > 3 {
+			ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(12).SingleLine().TextColor(theme.Of(c).Description())
+		}
+	})
 }
 
 // sailryBotAvatar is the built-in Bot's default picture, for the model as

@@ -45,6 +45,7 @@ func Module(store *service.Store) native.Module {
 // the bare ID that Kit's avatars are seeded by.
 type recipientRow struct {
 	Key, ID, Name, Icon, Group string
+	MemberAvatars              []string
 	nameKey                    string
 	Waiting                    bool
 }
