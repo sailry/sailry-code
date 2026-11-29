@@ -16,7 +16,7 @@ import (
 )
 
 func (p *workbench) taskActions() taskActions {
-	return taskActions{CreateTask: p.createTask, EditTask: p.editTask, StartTask: p.startTask, MoveOwned: p.moveOwned, DeliverTask: p.deliverTask, ReturnTask: p.returnTask, AcceptTask: p.acceptTask}
+	return taskActions{ControlStep: p.controlFlowStep, CreateTask: p.createTask, EditTask: p.editTask, StartTask: p.startTask, MoveOwned: p.moveOwned, DeliverTask: p.deliverTask, ReturnTask: p.returnTask, AcceptTask: p.acceptTask}
 }
 
 func (p *workbench) taskFields(f taskForm, prev service.Item) (service.Draft, error) {

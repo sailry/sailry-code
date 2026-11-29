@@ -191,7 +191,7 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 	p.revealed = false
 
 	switch {
-	case payload.Kind == string(service.InboxReview) && payload.Item != 0:
+	case (payload.Kind == string(service.InboxReview) || payload.Tab == "squad_flow") && payload.Item != 0:
 		if projectID != (protocol.ProjectID{}) {
 			if _, hasCharter := p.charterFor(projectID); hasCharter {
 				p.selectedProject = projectID

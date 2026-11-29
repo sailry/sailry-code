@@ -183,6 +183,9 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 		}
 		return s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, true)
 	}
+	if after.Flow != nil && after.Flow.Status == protocol.TeamFlowAwaitingDecision && (effect.AppliedDelivery || effect.AppliedLateDelivery) {
+		return true
+	}
 	if effect.AppliedLateDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackLateDelivery, "New delivery, not yet accepted", after.PendingDelivery, false)
 		s.maybePublishDeliveryLeadEvent(ctx, after)

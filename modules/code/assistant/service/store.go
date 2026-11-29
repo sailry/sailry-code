@@ -43,37 +43,38 @@ func (s Status) valid() bool {
 // WorkExecutor records the confirmed Node dispatch target, independent of Owner.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
-	ID                  uint64             `json:"id"`
-	Revision            uint64             `json:"revision"`
-	CreatedAt           int64              `json:"created_at,omitempty"`
-	UpdatedAt           int64              `json:"updated_at,omitempty"`
-	CreatedBy           string             `json:"created_by,omitempty"` // Reserved principal ID for multi-user V2.
-	Acceptor            string             `json:"acceptor,omitempty"`   // Reserved designated acceptor principal ID for V2.
-	Title               string             `json:"title"`
-	Status              Status             `json:"status"`
-	Node                protocol.NodeID    `json:"node,omitzero"`
-	Project             protocol.ProjectID `json:"project,omitzero"`
-	Session             protocol.SessionID `json:"session,omitzero"`
-	Assignment          protocol.SessionID `json:"assignment,omitzero"`
-	Target              string             `json:"target"`
-	Description         string             `json:"description,omitempty"`
-	AcceptanceCriteria  string             `json:"acceptance_criteria,omitempty"`
-	Owner               string             `json:"owner,omitempty"`
-	ExecutionState      ExecutionState     `json:"execution_state,omitempty"`
-	Progress            string             `json:"progress,omitempty"`
-	Delivery            string             `json:"delivery,omitempty"`
-	PendingDelivery     string             `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
-	PendingDeliveryTurn protocol.TurnID    `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
-	ReviewNote          string             `json:"review_note,omitempty"`
-	WorkID              protocol.RequestID `json:"work_id,omitzero"`
-	WorkRevision        uint64             `json:"work_revision,omitempty"`
-	WorkExecutor        string             `json:"work_executor,omitempty"`
-	WorkTurn            protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
-	WorkDeliveryTurn    protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
-	DeliveryVersion     uint64             `json:"delivery_version,omitempty"`  // Monotonic formal delivery sequence (Node or manual Deliver).
-	NeedsInput          string             `json:"needs_input,omitempty"`
-	PendingStart        string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.
-	ExternalRefs        ExternalRefs       `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
+	ID                  uint64                `json:"id"`
+	Revision            uint64                `json:"revision"`
+	CreatedAt           int64                 `json:"created_at,omitempty"`
+	UpdatedAt           int64                 `json:"updated_at,omitempty"`
+	CreatedBy           string                `json:"created_by,omitempty"` // Reserved principal ID for multi-user V2.
+	Acceptor            string                `json:"acceptor,omitempty"`   // Reserved designated acceptor principal ID for V2.
+	Title               string                `json:"title"`
+	Status              Status                `json:"status"`
+	Node                protocol.NodeID       `json:"node,omitzero"`
+	Project             protocol.ProjectID    `json:"project,omitzero"`
+	Session             protocol.SessionID    `json:"session,omitzero"`
+	Assignment          protocol.SessionID    `json:"assignment,omitzero"`
+	Target              string                `json:"target"`
+	Description         string                `json:"description,omitempty"`
+	AcceptanceCriteria  string                `json:"acceptance_criteria,omitempty"`
+	Owner               string                `json:"owner,omitempty"`
+	ExecutionState      ExecutionState        `json:"execution_state,omitempty"`
+	Progress            string                `json:"progress,omitempty"`
+	Delivery            string                `json:"delivery,omitempty"`
+	PendingDelivery     string                `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
+	PendingDeliveryTurn protocol.TurnID       `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
+	ReviewNote          string                `json:"review_note,omitempty"`
+	WorkID              protocol.RequestID    `json:"work_id,omitzero"`
+	Flow                *protocol.TeamFlowRun `json:"flow,omitempty"`
+	WorkRevision        uint64                `json:"work_revision,omitempty"`
+	WorkExecutor        string                `json:"work_executor,omitempty"`
+	WorkTurn            protocol.TurnID       `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
+	WorkDeliveryTurn    protocol.TurnID       `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
+	DeliveryVersion     uint64                `json:"delivery_version,omitempty"`  // Monotonic formal delivery sequence (Node or manual Deliver).
+	NeedsInput          string                `json:"needs_input,omitempty"`
+	PendingStart        string                `json:"pending_start,omitempty"` // Original prepared request, for inspection.
+	ExternalRefs        ExternalRefs          `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
 }
 
 const maxExternalRefs = 8
@@ -292,6 +293,9 @@ type storeData struct {
 func cloneStoreData(d storeData) storeData {
 	out := d
 	out.Items = slices.Clone(d.Items)
+	for i := range out.Items {
+		out.Items[i].Flow = cloneTeamFlow(out.Items[i].Flow)
+	}
 	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)
 	out.Bindings = slices.Clone(d.Bindings)
 	if d.Groups != nil {

@@ -240,6 +240,14 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 		_, manual, decision = data.executionCursor(id)
 	}
 	item.WorkID, item.WorkRevision = work.ID, work.Revision
+	item.Flow = cloneTeamFlow(work.Flow)
+	resumedFlow := old.Flow != nil && work.Flow != nil && old.Flow.Turn == work.Flow.Turn &&
+		old.Flow.Status != protocol.TeamFlowRunning && work.Flow.Status == protocol.TeamFlowRunning && old.Status == InReview
+	if resumedFlow {
+		item.Status, item.ExecutionState, item.Delivery = InProgress, ExecutionStarted, ""
+		item.WorkDeliveryTurn = protocol.TurnID{}
+		manual = false
+	}
 	// A projectless Node todo can lag behind a user's local selection.
 	if work.Project != (protocol.ProjectID{}) {
 		item.Project = work.Project
@@ -303,7 +311,7 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	if err := data.recordChange(item, record); err != nil {
 		return before, before, NodeWorkEffect{}, err
 	}
-	if effect.AppliedDelivery || effect.AppliedLateDelivery {
+	if resumedFlow || effect.AppliedDelivery || effect.AppliedLateDelivery {
 		effect.InboxDelta.OpenedReviews, effect.InboxDelta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
 	}
 	switch {

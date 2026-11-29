@@ -186,6 +186,7 @@ type workbench struct {
 	hosts                    hostState
 	historyBots              map[string]service.HistoricalBotIdentity
 	historyLeads             map[protocol.SessionID]string
+	handoffs                 []*handoffDraft
 	groups                   []service.Group
 	bindings                 []service.Binding
 	items                    []service.Item
@@ -253,7 +254,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		Move:         p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
 	return native.WindowBinding{
-		Sync: p.sync, Close: p.close,
+		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,
 		SidebarSections: func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
 		// The main area switches between the full-width work board, Inbox,
 		// independent conversation.
@@ -403,6 +404,7 @@ func (p *workbench) sync() {
 			p.projectScreen()
 		}
 	}
+	p.stageHandoff()
 	// Header selections are local to the mount; no Node change is required.
 	if selected := p.projection.Conversation.SelectedSession; selected != nil && selected() != p.projection.Session {
 		p.projectScreen()
@@ -726,6 +728,7 @@ func (p *workbench) projectScreen() {
 		s.Feed = buildWorkFeed(s)
 	}
 	p.projection = s
+	p.stageHandoff()
 	p.refreshTaskHistory()
 	p.refreshInspectorHistory()
 	p.revealChat()

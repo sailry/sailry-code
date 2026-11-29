@@ -311,7 +311,9 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) 
 			{Icon: iconX, Label: i18n.T(c, "assistant_inbox_dismiss"), Disabled: locked, Run: func() { a.ResolveInbox(row.ID, service.InboxDismissed) }},
 		}
 	}
-	if row.Kind == service.InboxDecision && len(row.Options) > 0 {
+	if row.FlowTask != nil {
+		props.Below = func() { renderFlowSteps(c, *row.FlowTask, s, a.taskActions) }
+	} else if row.Kind == service.InboxDecision && len(row.Options) > 0 {
 		tasks := taskUIOf(c)
 		unavailableMsg := i18n.T(c, "assistant_inbox_decision_unavailable")
 		props.Below = func() {

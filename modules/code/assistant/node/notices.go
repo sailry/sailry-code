@@ -54,6 +54,9 @@ func publishInboxNoticeWithOverride(
 		zhHeading = overrideZhHeading
 	}
 
+	if item.FlowDecision {
+		tab = "squad_flow"
+	}
 	payload := assistant.NoticePayload{
 		Kind:    string(item.Kind),
 		Item:    item.Item,
@@ -166,7 +169,7 @@ func reconcileInboxTransitionNotices(
 		resolveInboxNotices(ctx, host, delta.ClosedBlocked...)
 	}
 	for _, it := range delta.OpenedReviews {
-		if lateDelivery {
+		if lateDelivery && !it.FlowDecision {
 			publishInboxNoticeWithOverride(ctx, host, it, protocol.NotificationKindWarning, "New delivery, not yet accepted", "有新交付，尚未验收")
 		} else {
 			publishInboxNotice(ctx, host, it)

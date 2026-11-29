@@ -28,6 +28,7 @@ type taskForm struct {
 // reports its outcome once through done; the UI keeps its draft until done
 // reports success.
 type taskActions struct {
+	ControlStep             func(service.Item, int, string, *protocol.RoleID, func(error))
 	CreateTask              func(taskForm, func(error))
 	EditTask, StartTask     func(service.Item, taskForm, func(error))
 	MoveOwned               func(service.Item, service.Status, string, func(error))

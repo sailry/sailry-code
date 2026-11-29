@@ -299,3 +299,21 @@ assistant_day_earlier: "Earlier"
 assistant_inbox_filter_pending: "Awaiting confirmation"
 assistant_project_tab_activity: "Activity"
 assistant_project_activity_empty: "No project activity yet"
+assistant_handoff: Hand off to Sailry…
+assistant_handoff_draft: "Create a task for %{project} (%{project_id}) from the conversation “%{title}” (%{session})."
+assistant_squad_flow: Squad workflow
+assistant_flow_round: "Round %{round} of %{max}"
+assistant_flow_decision: "Your decision is needed (round %{round} of %{max})"
+assistant_flow_implement: Implement
+assistant_flow_review: Review
+assistant_flow_test: Test
+assistant_flow_pending: Pending
+assistant_flow_running: Running
+assistant_flow_passed: Passed
+assistant_flow_rejected: Changes needed
+assistant_flow_failed: Interrupted
+assistant_flow_skipped: Skipped
+assistant_flow_retry: Retry step
+assistant_flow_skip: Skip step
+assistant_flow_reassign: Change Bot
+assistant_flow_updated: Step updated
