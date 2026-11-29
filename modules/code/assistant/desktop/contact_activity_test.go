@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -65,5 +66,33 @@ func TestActivityListsEachProposalWithItsProjectAndOriginalConversation(t *testi
 	rows := p.buildCommandCenterInbox()
 	if len(rows) != 2 || rows[0].Project != second || rows[1].Project != first || rows[0].Session != session.ID || inboxRowKey(rows[0]) == inboxRowKey(rows[1]) {
 		t.Fatalf("approval rows = %+v", rows)
+	}
+}
+
+func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
+	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	project := protocol.ProjectID{3}
+	p := workbench{
+		services: view.Services{Node: local},
+		charters: []service.Charter{{Project: project, Health: service.HealthAtRisk}},
+		hosts: hostState{index: map[protocol.NodeID]hostIndex{
+			peer: {Projects: []hostProject{{ID: project, Charter: service.Charter{Health: service.HealthOnTrack}}}},
+		}},
+	}
+	catalog := i18n.New(Locales)
+	window := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		ui.Row(c).Children(func() {
+			p.projectLeading(c.Key("local"), &native.ProjectMenuProject{ID: project.String(), Host: local.String()})
+			p.projectLeading(c.Key("peer"), &native.ProjectMenuProject{ID: project.String(), Host: peer.String()})
+		})
+	}, 180, 60)
+	window.SetLocale("en")
+	window.Frame()
+	for _, health := range []string{"At risk", "On track"} {
+		if dot, ok := window.AccessByRole(ui.RoleImage, health); !ok || dot.Bounds.W != 6 || dot.Description != health {
+			t.Fatalf("project health %q = %+v", health, dot)
+		}
 	}
 }
