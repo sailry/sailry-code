@@ -15,10 +15,12 @@ import (
 func TestDispatchResultTracksTheBoardAndOpensTheAdmittedExecution(t *testing.T) {
 	node, project, work := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.RequestID{3}
 	source, session := protocol.SessionID{4}, protocol.SessionID{5}
+	execution := independentWork(t, session[0], project, view.Session{ID: source}, "completed")
+	execution.ProjectTask.Task = &work
 	item := service.Item{Node: node, Project: project, ID: 1, Status: service.InProgress, WorkID: work, Title: "Change the heading", Session: source, Assignment: session}
 	p := workbench{services: view.Services{Node: node}, items: []service.Item{item}, data: catalog{
 		projects:     []projectEntry{{id: project, projectRow: projectRow{Name: "Atlas"}}},
-		cardSessions: map[protocol.SessionID]*view.Session{session: {ID: session, Project: &project, ProjectTask: &protocol.ProjectTaskOrigin{Source: source, Task: &work}}},
+		cardSessions: map[protocol.SessionID]*view.Session{session: &execution},
 	}, projection: screen{CanWrite: true}}
 	var opened protocol.SessionID
 	var writes int
