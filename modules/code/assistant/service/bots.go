@@ -169,12 +169,21 @@ func (data *storeData) validateBots() bool {
 // HistoricalBotIdentity preserves the speaker captured by Work even after
 // the corresponding shared Bot is renamed or removed in Settings.
 type HistoricalBotIdentity struct {
-	Name   string          `json:"name"`
-	Avatar string          `json:"avatar,omitempty"`
-	Role   protocol.RoleID `json:"role,omitzero"`
+	Name            string               `json:"name"`
+	Avatar          string               `json:"avatar,omitempty"`
+	Role            protocol.RoleID      `json:"role,omitzero"`
+	ProjectSessions []protocol.SessionID `json:"project_sessions,omitempty"`
 }
 
-func (data *storeData) historicalBotIdentities(user protocol.UserID) map[string]HistoricalBotIdentity {
+// A legacy project_lead association names only its project. The charter's bound
+// session and Bot identify its original speaker at the time that lead retires.
+type retiredBotSession struct {
+	Project protocol.ProjectID `json:"project"`
+	Session protocol.SessionID `json:"session"`
+	Bot     string             `json:"bot"`
+}
+
+func (data *storeData) historicalBotIdentities(user protocol.UserID, projects map[protocol.ProjectID]string) map[string]HistoricalBotIdentity {
 	var identities map[string]HistoricalBotIdentity
 	for _, bot := range data.Bots {
 		if bot.ID == DefaultBotID || !bot.VisibleTo(user) {
@@ -185,17 +194,25 @@ func (data *storeData) historicalBotIdentities(user protocol.UserID) map[string]
 		}
 		identities[bot.ID] = HistoricalBotIdentity{Name: bot.Name, Avatar: bot.Avatar, Role: bot.RoleID}
 	}
+	for _, lead := range data.RetiredBotSessions {
+		identity, hasBot := identities[lead.Bot]
+		_, hasProject := projects[lead.Project]
+		if hasBot && hasProject {
+			identity.ProjectSessions = append(identity.ProjectSessions, lead.Session)
+			identities[lead.Bot] = identity
+		}
+	}
 	return identities
 }
 
-func (s *Store) HistoricalBotIdentities(user protocol.UserID) (map[string]HistoricalBotIdentity, error) {
+func (s *Store) HistoricalBotIdentities(user protocol.UserID, projects map[protocol.ProjectID]string) (map[string]HistoricalBotIdentity, error) {
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return nil, err
 	}
-	return data.historicalBotIdentities(user), nil
+	return data.historicalBotIdentities(user, projects), nil
 }
 
 // ListBots returns the Work manager. Historical Bots remain addressable by ID.

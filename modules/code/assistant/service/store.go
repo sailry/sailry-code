@@ -267,6 +267,7 @@ type storeData struct {
 	Records             []TaskRecord         `json:"task_history,omitempty"`
 	Charters            []Charter            `json:"charters,omitempty"`
 	Bots                []Bot                `json:"bots,omitempty"`
+	RetiredBotSessions  []retiredBotSession  `json:"retired_bot_sessions,omitempty"`
 	LeadGenerations     map[string]uint64    `json:"lead_generations,omitempty"`
 	Reports             []Report             `json:"reports,omitempty"`
 	Inbox               []InboxItem          `json:"inbox,omitempty"`
@@ -291,6 +292,7 @@ type storeData struct {
 func cloneStoreData(d storeData) storeData {
 	out := d
 	out.Items = slices.Clone(d.Items)
+	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)
 	out.Bindings = slices.Clone(d.Bindings)
 	if d.Groups != nil {
 		out.Groups = make([]Group, len(d.Groups))

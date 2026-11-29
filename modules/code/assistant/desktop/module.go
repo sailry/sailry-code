@@ -185,6 +185,7 @@ type workbench struct {
 	data                     catalog
 	hosts                    hostState
 	historyBots              map[string]service.HistoricalBotIdentity
+	historyLeads             map[protocol.SessionID]string
 	groups                   []service.Group
 	bindings                 []service.Binding
 	items                    []service.Item
@@ -1033,12 +1034,14 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 			p.loaded = p.active && readErr == nil
 			if p.loaded {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = state.Items, state.Bindings, state.Groups, state.Charters, state.Reports, state.Inbox
-				p.bots, p.historyBots = state.Bots, state.HistoryBots
+				p.bots = state.Bots
+				p.setHistoryBots(state.HistoryBots)
 				p.digestConfig, p.wakeUsage, p.minutes = state.DigestConfig, state.WakeUsage, state.Minutes
 				p.sources, p.triage = state.Sources, state.TriageItems
 			} else {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = nil, nil, nil, nil, nil, nil
-				p.bots, p.historyBots = nil, nil
+				p.bots = nil
+				p.setHistoryBots(nil)
 				p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
 				p.sources, p.triage = nil, nil
 			}

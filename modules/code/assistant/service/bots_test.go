@@ -87,7 +87,7 @@ func TestMigrateWorkResumesAfterRoleWriteAndPreservesHistory(t *testing.T) {
 	bot := Bot{ID: "reviewer", Revision: 2, Name: "Reviewer", Avatar: "old-shape", Instructions: "Review changes", Visibility: protocol.ProjectVisibilityPrivate, Owner: protocol.UserID{1}, Model: &protocol.RoleModel{Provider: [16]byte{1}, Model: "review"}}
 	seedLegacyWork(t, store, storeData{Bots: []Bot{bot}})
 	project, session := protocol.ProjectID{8}, protocol.SessionID{9}
-	seedLegacyCharter(t, store, Charter{Project: project, Lead: BotLead(bot.ID), LeadGeneration: 3, Revision: 5, Autonomy: AutonomyObserve, Goal: "Ship", Session: session, Status: "In review"})
+	seedLegacyCharter(t, store, Charter{Project: project, Lead: BotLead(bot.ID), LeadGeneration: 3, Revision: 5, Autonomy: AutonomyObserve, Goal: "Ship", Session: session, RetiredSessions: []protocol.SessionID{{7}}, Status: "In review"})
 	original := protocol.DefaultRoleProfile()
 	original.ID, original.Key, original.Name = MigratedBotRoleID(bot.ID), "user-reviewer", bot.Name
 	host := &workMigrationFixture{roles: []protocol.RoleProfile{original}, interrupt: true}
@@ -129,6 +129,20 @@ func TestMigrateWorkResumesAfterRoleWriteAndPreservesHistory(t *testing.T) {
 	if err := store.MigrateWork(t.Context(), host); err != nil || host.roles[1].Name != "Edited in Settings" || host.puts != 1 {
 		t.Fatalf("second migration put %d times, %v", host.puts, err)
 	}
+	projects := map[protocol.ProjectID]string{project: "Visible project"}
+	history, err := store.HistoricalBotIdentities(bot.Owner, projects)
+	identity := history[bot.ID]
+	if err != nil || identity.Name != bot.Name || identity.Role != role.ID || !slices.Equal(identity.ProjectSessions, []protocol.SessionID{session}) {
+		t.Fatalf("historical project speaker after retry %+v, %v", identity, err)
+	}
+	history, err = store.HistoricalBotIdentities(bot.Owner, nil)
+	if err != nil || history[bot.ID].Name != bot.Name || len(history[bot.ID].ProjectSessions) != 0 {
+		t.Fatalf("inaccessible project session in Bot history %+v, %v", history, err)
+	}
+	history, err = store.HistoricalBotIdentities(protocol.UserID{2}, projects)
+	if err != nil || len(history) != 0 {
+		t.Fatalf("private Bot in another user's project history %+v, %v", history, err)
+	}
 	if bots, err := store.ListBots(); err != nil || len(bots) != 1 || bots[0].ID != DefaultBotID {
 		t.Fatalf("Work roster %+v, %v", bots, err)
 	}
@@ -140,13 +154,17 @@ func TestMigrateWorkResumesAfterRoleWriteAndPreservesHistory(t *testing.T) {
 func TestWorkMigrationRetriesAgainstConcurrentCharterEdit(t *testing.T) {
 	store := NewStore(t.TempDir())
 	project := protocol.ProjectID{5}
-	original := Charter{Project: project, Goal: "old", Lead: "role:reviewer", Revision: 2, LeadGeneration: 1, Autonomy: AutonomyPropose}
+	first, second := Bot{ID: "first", Name: "First", Revision: 1}, Bot{ID: "second", Name: "Second", Revision: 1}
+	seedLegacyWork(t, store, storeData{Bots: []Bot{first, second}})
+	session := protocol.SessionID{7}
+	original := Charter{Project: project, Goal: "old", Lead: BotLead(first.ID), Session: protocol.SessionID{6}, Revision: 2, LeadGeneration: 1, Autonomy: AutonomyPropose}
 	seedLegacyCharter(t, store, original)
 	attempts := 0
 	err := store.migrateCharter(t.Context(), project, 7, func(c Charter, expected uint64) (Charter, error) {
 		attempts++
 		if attempts == 1 {
 			original.Goal, original.Autonomy, original.Revision = "new goal", AutonomyAct, 3
+			original.Lead, original.Session = BotLead(second.ID), session
 			seedLegacyCharter(t, store, original)
 		}
 		return store.SaveCharter(c, expected)
@@ -154,5 +172,9 @@ func TestWorkMigrationRetriesAgainstConcurrentCharterEdit(t *testing.T) {
 	c, _, readErr := store.ReadCharter(project)
 	if err != nil || readErr != nil || attempts != 2 || c.Lead != LeadBot || c.Revision != 4 || c.Goal != "new goal" || c.Autonomy != AutonomyAct {
 		t.Fatalf("attempts=%d settings=%+v errors=%v %v", attempts, c, err, readErr)
+	}
+	history, err := store.HistoricalBotIdentities(protocol.UserID{1}, map[protocol.ProjectID]string{project: "Visible project"})
+	if err != nil || len(history[first.ID].ProjectSessions) != 0 || !slices.Equal(history[second.ID].ProjectSessions, []protocol.SessionID{session}) {
+		t.Fatalf("attributed a stale project manager after conflict: %+v, %v", history, err)
 	}
 }

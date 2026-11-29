@@ -455,13 +455,22 @@ func TestMigratedBotKeepsHistoricalSpeakerAfterRosterChanges(t *testing.T) {
 		ID: "group:009dc909904e4f93959d514e03e56228", Members: &view.GroupChatMembers{},
 	}}
 	role := protocol.RoleProfile{ID: protocol.RoleID{5}, Name: "Renamed in Settings"}
-	snap := testprotocol.Snapshot{Roles: []protocol.RoleProfile{role}, Sessions: []view.Session{old, current, group}}
+	project := protocol.ProjectID{6}
+	lead := view.Session{ID: protocol.SessionID{7}, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: view.ProjectLeadAssociationKind, ID: "project:" + project.String(),
+	}}
+	roleLead := lead
+	roleLead.ID = protocol.SessionID{8}
+	roleLead.Roles.Profiles = []protocol.RoleProfile{{ID: role.ID, Name: "Captured role name"}}
+	projectChat := view.Session{ID: protocol.SessionID{9}, Project: &project, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: assistantAssociation, ID: sailry,
+	}}
+	snap := testprotocol.Snapshot{Roles: []protocol.RoleProfile{role}, Sessions: []view.Session{old, current, group, lead, roleLead, projectChat}}
 	var spec view.ConversationSpec
 	var selected protocol.SessionID
 	p := workbench{
 		active: true, visible: func() bool { return true }, loaded: true, selected: sailry,
 		store:         service.NewStore(t.TempDir()),
-		historyBots:   map[string]service.HistoricalBotIdentity{testBotID: {Name: "Original manager", Avatar: "bot-cat-coral", Role: role.ID}},
 		conversations: make(map[service.Scope]view.Conversation),
 		services: view.Services{Node: node, Connected: func() bool { return true },
 			Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
@@ -479,18 +488,31 @@ func TestMigratedBotKeepsHistoricalSpeakerAfterRosterChanges(t *testing.T) {
 		}
 	}
 	p.data = readCatalog(p.services, nil)
-	for _, legacy := range []view.Session{old, group} {
+	p.data.addBots([]service.Bot{{ID: service.DefaultBotID, Name: "Original Sailry", Avatar: "bot-cat-blue"}})
+	p.setHistoryBots(map[string]service.HistoricalBotIdentity{testBotID: {
+		Name: "Original manager", Avatar: "bot-cat-coral", Role: role.ID, ProjectSessions: []protocol.SessionID{lead.ID},
+	}})
+	for _, tc := range []struct {
+		session    view.Session
+		name, icon string
+	}{
+		{old, "Original manager", "bot-cat-coral"},
+		{group, "Original Sailry", "bot-cat-blue"},
+		{lead, "Original manager", "bot-cat-coral"},
+		{roleLead, "Captured role name", ""},
+		{projectChat, "Original Sailry", "bot-cat-blue"},
+	} {
+		legacy := tc.session
 		p.openSession(node, legacy.ID)
 		p.projectScreen()
 		if selected != legacy.ID || !p.projection.ReadOnly || !spec.ReadOnlyHistory(legacy) || spec.Match(legacy) || spec.CanSend() {
 			t.Fatalf("archived identity acquired a writable conversation: %+v", legacy.Association)
 		}
-		want := "Sailry"
-		if legacy.ID == old.ID {
-			want = "Original manager"
+		if got := spec.DefaultSpeaker().Name; got != tc.name {
+			t.Fatalf("historical default speaker = %q, want %q", got, tc.name)
 		}
-		if got := spec.DefaultSpeaker().Name; got != want {
-			t.Fatalf("historical default speaker = %q, want %q", got, want)
+		if row, ok := p.speakerRow(legacy); !ok || row.Icon != tc.icon {
+			t.Fatalf("historical avatar = %q, want %q", row.Icon, tc.icon)
 		}
 	}
 	foreign := old
@@ -502,5 +524,8 @@ func TestMigratedBotKeepsHistoricalSpeakerAfterRosterChanges(t *testing.T) {
 	p.projectScreen()
 	if len(p.conversations) != 1 || p.projection.Session != current.ID || p.projection.ReadOnly || !spec.CanSend() {
 		t.Fatal("reopening Sailry did not resume the writable conversation")
+	}
+	if got := spec.DefaultSpeaker().Name; got != "Sailry" {
+		t.Fatalf("live manager name = %q", got)
 	}
 }

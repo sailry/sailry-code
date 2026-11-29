@@ -13,10 +13,6 @@ import (
 const assistantNamespace = "sailry-code"
 const assistantAssociation = "assistant"
 
-func isLegacyTeamOrRoleKey(key string) bool {
-	return strings.HasPrefix(key, "team:") || strings.HasPrefix(key, "role:")
-}
-
 func isSailryGroupChat(session view.Session) bool {
 	a := session.Association
 	return a != nil && a.Namespace == assistantNamespace && a.Kind == view.GroupChatAssociationKind &&
@@ -146,6 +142,70 @@ func (p *workbench) focusConversation(id protocol.SessionID) {
 	p.invalidate()
 }
 
+// The live manager has a fixed identity. Historical replies use the Bot or
+// roster belonging to the selected session, independently of today's settings.
+func (p *workbench) speakerRow(session view.Session) (recipientRow, bool) {
+	target := associatedRecipient(session)
+	project, lead := session.Association.ProjectLeadID()
+	if lead && isProjectLeadSession(session, project) {
+		switch {
+		case p.historyLeads[session.ID] != "":
+			target = service.BotLead(p.historyLeads[session.ID])
+		case session.Roles.Team != nil:
+			target = "team:" + session.Roles.Team.ID.String()
+		case len(session.Roles.Profiles) == 1:
+			target = "role:" + session.Roles.Profiles[0].ID.String()
+		default:
+			target = service.LeadBot
+		}
+	} else if session.Association == nil {
+		target = p.data.origins[session.ID].Target
+	}
+	switch {
+	case target == service.LeadBot || service.IsGroupKey(target) || target == sailry && session.Project != nil:
+		builtin, _ := p.data.bot(sailry)
+		if builtin.Name == "" {
+			builtin.Name = "Sailry"
+		}
+		return botRecipientRow(builtin), true
+	case strings.HasPrefix(target, "bot:"):
+		if bot, found := p.data.bot(target); found {
+			return botRecipientRow(bot), true
+		}
+		id, _ := service.LeadBotID(target)
+		history, found := p.historyBots[id]
+		return botRecipientRow(service.Bot{ID: id, Name: history.Name, Avatar: history.Avatar}), found
+	case strings.HasPrefix(target, "team:"):
+		team, found := p.data.recipient(target)
+		return team.recipientRow, found
+	case strings.HasPrefix(target, "role:"):
+		if len(session.Roles.Profiles) == 1 {
+			role := session.Roles.Profiles[0]
+			row := recipientRow{Group: "role", ID: role.ID.String(), Name: role.Name}
+			if role.Appearance != nil {
+				row.Icon = role.Appearance.Icon
+			}
+			return row, true
+		}
+		return recipientRow{}, false
+	default:
+		return sailryRow(p.projection), true
+	}
+}
+
+func (p *workbench) setHistoryBots(bots map[string]service.HistoricalBotIdentity) {
+	p.historyBots = bots
+	p.historyLeads = nil
+	for id, bot := range bots {
+		for _, session := range bot.ProjectSessions {
+			if p.historyLeads == nil {
+				p.historyLeads = make(map[protocol.SessionID]string)
+			}
+			p.historyLeads[session] = id
+		}
+	}
+}
+
 func (p *workbench) mountConversation(scope service.Scope, recipient recipient, initial protocol.SessionID) view.Conversation {
 	if mounted, ok := p.conversations[scope]; ok {
 		return mounted
@@ -180,36 +240,13 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		DefaultSpeaker: func() view.ConversationIdentity {
-			row := sailryRow(p.projection)
+			var session view.Session
 			if selected := p.conversations[scope].SelectedSession; selected != nil {
-				session := p.data.sessions[selected()]
-				target := associatedRecipient(session)
-				if bot, ok := p.data.bot(target); ok && target != sailry && target != "" {
-					row = botRecipientRow(bot)
-				} else if id, ok := service.LeadBotID(target); ok && id != service.DefaultBotID {
-					if historical, found := p.historyBots[id]; found {
-						row = botRecipientRow(service.Bot{ID: id, Name: historical.Name, Avatar: historical.Avatar})
-					} else {
-						return view.ConversationIdentity{}
-					}
-				} else if isLegacyTeamOrRoleKey(target) {
-					switch {
-					case session.Roles.Team != nil:
-						team, found := p.data.recipient(target)
-						if !found {
-							return view.ConversationIdentity{}
-						}
-						row = team.recipientRow
-					case len(session.Roles.Profiles) == 1:
-						r := session.Roles.Profiles[0]
-						row = recipientRow{Group: "role", ID: r.ID.String(), Name: r.Name}
-						if r.Appearance != nil {
-							row.Icon = r.Appearance.Icon
-						}
-					default:
-						return view.ConversationIdentity{}
-					}
-				}
+				session = p.data.sessions[selected()]
+			}
+			row, ok := p.speakerRow(session)
+			if !ok {
+				return view.ConversationIdentity{}
 			}
 			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},

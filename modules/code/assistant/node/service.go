@@ -304,7 +304,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if projectScoped {
 			return nil, nil
 		}
-		return s.store.HistoricalBotIdentities(user.ID)
+		return s.store.HistoricalBotIdentities(user.ID, allowed)
 	}
 
 	switch call.Action {

@@ -516,6 +516,9 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 		}
 		// Changing the lead starts a fresh lead conversation and retires the
 		// previous bound session so it becomes read-only history.
+		if bot, ok := LeadBotID(existing.Lead); ok && bot != DefaultBotID && existing.Session != (protocol.SessionID{}) {
+			data.RetiredBotSessions = append(data.RetiredBotSessions, retiredBotSession{Project: existing.Project, Session: existing.Session, Bot: bot})
+		}
 		next.RetiredSessions = appendRetiredSession(next.RetiredSessions, existing.Session)
 		next.Session = protocol.SessionID{}
 		next.LeadGeneration = baseGen + 1
