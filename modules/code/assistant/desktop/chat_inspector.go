@@ -39,21 +39,51 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 	if s.Identity.Group == "team" {
 		for _, id := range info.Team.Members {
 			key := "role:" + id.String()
-			if member, found := p.data.recipient(key); found {
-				info.Notebooks = append(info.Notebooks, contactNotebook{ID: id.String(), Name: member.Name, UpdatedAt: p.data.roleDetails[key].MemoryUpdatedAt})
+			member, found := p.data.recipient(key)
+			if !found {
+				continue
 			}
+			m := contactMember{Row: member.recipientRow, Lead: id == info.Team.Lead}
+			if flow := info.Team.Flow; flow != nil {
+				for _, step := range flow.Steps {
+					if step.Role == id {
+						m.Steps = append(m.Steps, string(step.Kind))
+					}
+				}
+			}
+			info.Members = append(info.Members, m)
+		}
+		// Taken once the member list is complete: append may move it.
+		for i := range info.Members {
+			m := &info.Members[i]
+			info.Notebooks = append(info.Notebooks, contactNotebook{ID: m.Row.ID, Member: &m.Row, UpdatedAt: p.data.roleDetails[m.Row.Key].MemoryUpdatedAt})
 		}
 	} else {
 		info.Notebooks = []contactNotebook{{ID: s.Identity.ID, UpdatedAt: info.Role.MemoryUpdatedAt}}
 	}
+	tasks, projects := map[uint64]bool{}, map[protocol.ProjectID]bool{}
 	for _, item := range p.items {
 		if item.Node != p.services.Node || item.ContactExecutor() != s.Identity.Key {
 			continue
 		}
+		tasks[item.ID], projects[item.Project] = true, true
 		if item.Status == service.Done {
 			info.Done = append(info.Done, item)
 		} else {
 			info.Active = append(info.Active, item)
+		}
+	}
+	// The contact's projects and the owner's open items on its tasks, as
+	// Sailry shows them for every project.
+	for _, row := range s.CharterProjects {
+		if projects[row.ProjectID] {
+			info.Work.Projects = append(info.Work.Projects, row)
+		}
+	}
+	for _, row := range s.Inbox {
+		if !row.remote() && row.Item != 0 && tasks[row.Item] {
+			info.Work.Waiting = append(info.Work.Waiting, row)
+			info.Work.Total++
 		}
 	}
 	slices.SortStableFunc(info.Done, func(a, b service.Item) int { return cmp.Compare(b.UpdatedAt, a.UpdatedAt) })

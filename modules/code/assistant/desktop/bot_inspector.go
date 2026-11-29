@@ -56,20 +56,22 @@ func renderBotInspector(c *ui.Context, s screen, info recipientInfo, a screenAct
 
 	ui.Column(c.Key("bot-inspector")).FillWidth().MinWidth(0).Children(func() {
 		renderInspectorSummary(c, head)
-		renderBotProjects(c, s, bot, a)
+		renderBotProjects(c, bot.Projects, a)
 		renderBotRoster(c, s)
 		renderBotWaiting(c, bot, a)
 	})
 }
 
-func renderBotProjects(c *ui.Context, s screen, bot *botInfo, a screenActions) {
+// renderBotProjects is a section of project cards: health, latest status
+// and board progress.
+func renderBotProjects(c *ui.Context, projects []projectNavRow, a screenActions) {
 	p := theme.Of(c)
-	inspectorSection(c, "projects", i18n.T(c, "assistant_projects"), len(bot.Projects), nil, func() {
-		if len(bot.Projects) == 0 {
+	inspectorSection(c, "projects", i18n.T(c, "assistant_projects"), nil, func() {
+		if len(projects) == 0 {
 			inspectorEmpty(c, i18n.T(c, "assistant_bot_projects_empty"))
 			return
 		}
-		for _, row := range bot.Projects {
+		for _, row := range projects {
 			row := row
 			var open func()
 			if a.OpenProject != nil {
@@ -137,16 +139,11 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 	if *filter != "" && counts[*filter] == 0 {
 		*filter = ""
 	}
-	mark := func() {
-		if bot.Total > 0 {
-			inspectorPill(c, "count", fmt.Sprint(bot.Total), p.Warning)
-		}
-	}
 	var all func()
 	if bot.Total > 0 && a.ShowInbox != nil {
 		all = func() { inspectorLink(c, "all", i18n.T(c, "assistant_bot_waiting_all"), a.ShowInbox) }
 	}
-	inspectorSectionWith(c, "waiting", i18n.T(c, "assistant_bot_waiting"), mark, all, func() {
+	inspectorSection(c, "waiting", i18n.T(c, "assistant_bot_waiting"), all, func() {
 		if bot.Total == 0 {
 			inspectorEmpty(c, i18n.T(c, "assistant_bot_waiting_empty"))
 			return
@@ -222,7 +219,7 @@ func renderBotRoster(c *ui.Context, s screen) {
 			roles = append(roles, r)
 		}
 	}
-	inspectorSection(c, "roster", i18n.T(c, "assistant_bot_roster"), len(teams)+len(roles), nil, func() {
+	inspectorSection(c, "roster", i18n.T(c, "assistant_bot_roster"), nil, func() {
 		if len(teams)+len(roles) == 0 {
 			inspectorEmpty(c, i18n.T(c, "assistant_bot_roster_empty"))
 			return
@@ -281,18 +278,36 @@ func avatarStack(c *ui.Context, rows []recipientRow, size float32) {
 	})
 }
 
+// contactNotebook is one Bot's notes: the contact's own, or a squad
+// member's with that member's row.
 type contactNotebook struct {
-	ID, Name  string
+	ID        string
+	Member    *recipientRow
 	UpdatedAt int64
+}
+
+// contactMember is a squad member with the flow steps it takes.
+type contactMember struct {
+	Row   recipientRow
+	Lead  bool
+	Steps []string // flow step kinds, in flow order
 }
 
 type contactInfo struct {
 	Notebooks    []contactNotebook
 	Role         roleMeta
 	Team         teamMeta
+	Members      []contactMember
 	Active, Done []service.Item
+	// Work is the contact's projects and the owner's open items on its
+	// tasks, drawn like Sailry's.
+	Work botInfo
 }
 
+// renderContactInspector is a Bot's or squad's details in Sailry's
+// vocabulary: the summary, what it works on now, what waits on the owner
+// in its work, its projects, a squad's members, what it finished lately and
+// its memory. Sections without content stay out.
 func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a screenActions) {
 	contact, row := info.Contact, info.Identity
 	model, summary := contact.Role.Model, contact.Role.Description
@@ -306,8 +321,11 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 		Name: row.displayName(c), Summary: summary, Meta: []inspectorMeta{{Text: model}},
 		Avatar: func() { renderAvatarMoving(c, row, 40, kit.BotIdle) },
 	})
-	tasks := func(key string, items []service.Item) {
-		inspectorSection(c, key, i18n.T(c, key), len(items), nil, func() {
+	tasks := func(key string, items []service.Item, empty bool) {
+		if len(items) == 0 && !empty {
+			return
+		}
+		inspectorSection(c, key, i18n.T(c, key), nil, func() {
 			if len(items) == 0 {
 				inspectorEmpty(c, i18n.T(c, "assistant_contact_no_tasks"))
 				return
@@ -319,49 +337,72 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 						open = func() { a.OpenTaskByID(item.ID) }
 					}
 					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Detail: screenProjectName(s, item.Project), Open: open,
-						Trailing: func() { kit.Tag(c, statusLabel(c, item.Status)) }})
+						Trailing: func() { statusPill(c, item.Status) }})
 				}
 			})
 		})
 	}
-	tasks("assistant_contact_active", contact.Active)
-	tasks("assistant_contact_done", contact.Done)
-	if row.Group == "team" {
-		inspectorSection(c, "members", i18n.T(c, "assistant_contact_members"), len(contact.Team.Members), nil, func() {
-			for _, id := range contact.Team.Members {
-				name := taskOwnerName(c, s, "role:"+id.String())
-				if id == contact.Team.Lead {
-					name = i18n.T(c, "assistant_contact_lead", "name", name)
+	tasks("assistant_contact_active", contact.Active, true)
+	if contact.Work.Total > 0 {
+		renderBotWaiting(c, &contact.Work, a)
+	}
+	if len(contact.Work.Projects) > 0 {
+		renderBotProjects(c, contact.Work.Projects, a)
+	}
+	if len(contact.Members) > 0 {
+		renderContactMembers(c, contact.Members)
+	}
+	tasks("assistant_contact_done", contact.Done, false)
+	renderContactMemory(c, contact.Notebooks, a)
+}
+
+// renderContactMembers lists a squad's members with their avatars, the
+// flow steps each takes, and which one is captain.
+func renderContactMembers(c *ui.Context, members []contactMember) {
+	inspectorSection(c, "members", i18n.T(c, "assistant_contact_members"), nil, func() {
+		inspectorGroup(c, "member-rows", func() {
+			for i, m := range members {
+				steps := make([]string, len(m.Steps))
+				for j, kind := range m.Steps {
+					steps[j] = i18n.T(c, "assistant_flow_"+kind)
 				}
-				ui.Text(c.Key(id), name).FontSize(inspText)
-			}
-			if flow := contact.Team.Flow; flow != nil {
-				for i, step := range flow.Steps {
-					name := i18n.T(c, "assistant_flow_"+string(step.Kind)) + " · " + taskOwnerName(c, s, "role:"+step.Role.String())
-					ui.Text(c.Key(i), name).FontSize(inspSmall).TextColor(theme.Of(c).Description())
-				}
+				renderInspectorRow(c, m.Row.Key, i == 0, inspectorRow{
+					Leading: func() { renderAvatarAt(c, m.Row, 24) },
+					Title:   m.Row.displayName(c), Detail: strings.Join(steps, " · "),
+					Trailing: func() {
+						if m.Lead {
+							inspectorPill(c, "lead", i18n.T(c, "assistant_contact_captain"), theme.Of(c).Primary)
+						}
+					},
+				})
 			}
 		})
-	}
-	if len(contact.Notebooks) == 0 {
+	})
+}
+
+// renderContactMemory lists the notebooks behind a contact: its own, or
+// each squad member's, with when they last changed; a row opens its editor.
+func renderContactMemory(c *ui.Context, notes []contactNotebook, a screenActions) {
+	if len(notes) == 0 {
 		return
 	}
-	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), 0, nil, func() {
-		for _, note := range contact.Notebooks {
-			ui.Column(c.Key(note.ID)).FillWidth().Gap(4).Children(func() {
+	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), nil, func() {
+		inspectorGroup(c, "notes", func() {
+			for i, note := range notes {
 				var open func()
 				if a.OpenContactEditor != nil {
 					open = func() { a.OpenContactEditor("memory", note.ID) }
 				}
-				if note.Name != "" {
-					renderInspectorRow(c, "member", true, inspectorRow{Title: note.Name, Open: open})
-				} else if open != nil {
-					kit.Secondary(c.Key("open"), i18n.T(c, "assistant_contact_open_memory")).OnClick(open)
-				}
+				title, detail := i18n.T(c, "assistant_contact_notebook"), i18n.T(c, "assistant_contact_memory_none")
 				if note.UpdatedAt > 0 {
-					ui.Text(c, i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(note.UpdatedAt).Local().Format("2006-01-02 15:04"))).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+					detail = i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(note.UpdatedAt).Local().Format("2006-01-02 15:04"))
 				}
-			})
-		}
+				r := inspectorRow{Title: title, Detail: detail, Open: open}
+				if m := note.Member; m != nil {
+					r.Title, r.Leading = m.displayName(c), func() { renderAvatarAt(c, *m, 24) }
+				}
+				renderInspectorRow(c, note.ID, i == 0, r)
+			}
+		})
 	})
 }

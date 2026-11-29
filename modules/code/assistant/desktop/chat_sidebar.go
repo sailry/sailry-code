@@ -167,8 +167,14 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			}
 		}}},
 	}
+	// Squads list apart from Bots, under their own heading, once one exists.
+	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run}
 	for _, contact := range s.Contacts {
-		section.Rows = append(section.Rows, native.SidebarSectionRow{
+		into := &section
+		if contact.Group == "team" {
+			into = &squads
+		}
+		into.Rows = append(into.Rows, native.SidebarSectionRow{
 			Key: contact.Node.String() + "/" + contact.Key, Title: contact.Name,
 			Selected: s.View == viewRecipient && s.Host == contact.Node && s.Selected == contact.Key,
 			Leading:  func(c *ui.Context) { renderAvatarAt(c, contact.recipientRow, 16) },
@@ -196,7 +202,10 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			Open: func() { p.switchHost(contact.Node, func() { p.selectRecipient(contact.Key) }) },
 		})
 	}
-	return []native.SidebarSection{top, section}
+	if len(squads.Rows) == 0 {
+		return []native.SidebarSection{top, section}
+	}
+	return []native.SidebarSection{top, section, squads}
 }
 
 func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID, protocol.ProjectID, bool) {

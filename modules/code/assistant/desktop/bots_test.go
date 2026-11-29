@@ -94,6 +94,33 @@ func TestChatSidebarOrdersContactActivityAndProjectsWorkStatus(t *testing.T) {
 	}
 }
 
+func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
+	p := &workbench{loaded: true, services: view.Services{Node: protocol.NodeID{1}}}
+	p.projection = screen{Contacts: []contactRow{
+		{recipientRow: recipientRow{Key: "role:ada", Name: "Ada", Group: "role"}},
+		{recipientRow: recipientRow{Key: "team:ship", Name: "Ship", Group: "team"}},
+	}}
+	var sections []native.SidebarSection
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, i18n.New(Locales))
+		sections = p.chatSidebarSections(c, screenActions{})
+	}, 320, 200)
+	tester.SetLocale("en")
+	tester.Frame()
+	if len(sections) != 3 || sections[2].Title != "Squads" || sections[2].Add == nil {
+		t.Fatalf("sections = %+v", sections)
+	}
+	if bots, squads := sections[1].Rows, sections[2].Rows; len(bots) != 2 || bots[1].Title != "Ada" || len(squads) != 1 || squads[0].Title != "Ship" {
+		t.Fatalf("Bots %+v, squads %+v", bots, squads)
+	}
+	// Without squads the heading stays out.
+	p.projection.Contacts = p.projection.Contacts[:1]
+	tester.Frame()
+	if len(sections) != 2 {
+		t.Fatalf("empty squads section shown: %+v", sections)
+	}
+}
+
 func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 	node := protocol.NodeID{8}
 	bot := recipientRow{Key: "role:active", Group: "role", Name: "Active"}
@@ -102,8 +129,13 @@ func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 		p.items = append(p.items, service.Item{ID: uint64(i), Node: node, Owner: bot.Key, Status: service.Done, UpdatedAt: int64(i)})
 	}
 	p.items = append(p.items, service.Item{ID: 12, Node: node, Owner: bot.Key, Status: service.InReview}, service.Item{ID: 13, Node: node, Owner: "role:elsewhere", Status: service.InProgress})
-	info := p.buildRecipientInfo(screen{Identity: bot}).Contact
-	if info == nil || len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" || info.Role.MemoryUpdatedAt != 2000 {
+	waiting := inboxRow{InboxItem: service.InboxItem{ID: 1, Item: 12, Kind: service.InboxReview}}
+	other := inboxRow{InboxItem: service.InboxItem{ID: 2, Item: 13, Kind: service.InboxBlocked}}
+	info := p.buildRecipientInfo(screen{Identity: bot, Inbox: []inboxRow{waiting, other}}).Contact
+	if info == nil || info.Work.Total != 1 || info.Work.Waiting[0].ID != 1 {
+		t.Fatalf("owner's open items on the contact's tasks = %+v", info.Work)
+	}
+	if len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" || info.Role.MemoryUpdatedAt != 2000 {
 		t.Fatalf("inspector = %+v", info)
 	}
 }

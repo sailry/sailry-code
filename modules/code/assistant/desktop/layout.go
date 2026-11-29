@@ -78,6 +78,22 @@ func statusLabel(c *ui.Context, status service.Status) string {
 	return string(status)
 }
 
+// statusPill is a status's label on the tint of its statusDot color, so
+// each workflow state reads apart at a glance.
+func statusPill(c *ui.Context, status service.Status) ui.Element {
+	p := theme.Of(c)
+	var tone ui.Color
+	switch status {
+	case service.InProgress:
+		tone = p.Warning
+	case service.InReview:
+		tone = p.Info
+	case service.Done:
+		tone = p.Success
+	}
+	return inspectorPill(c, "status", statusLabel(c, status), tone)
+}
+
 // statusDot marks a status with Kit's status colors: an outline for To do,
 // warning for In progress and success for Done.
 func statusDot(c *ui.Context, status service.Status) {

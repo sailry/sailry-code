@@ -1,17 +1,17 @@
 package desktop
 
 import (
-	"strconv"
-
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
 // The chat inspector's parts. Text is 14 DIP, secondary lines and facts 12
-// to 13 DIP and never smaller. A summary block opens the pane with a rule
-// under it; each section after it opens with a rule and a 14 DIP semibold
-// title, and holds bordered groups of rows, cards or a timeline.
+// to 13 DIP and never smaller. A summary block opens the pane: the avatar
+// beside the name and description. Each section after it is set apart by
+// space alone, opens with a muted title that folds it, and holds bordered
+// groups of rows, cards or a timeline.
 
 // The inspector's type scale.
 const (
@@ -44,12 +44,14 @@ type inspectorMeta struct {
 
 func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
 	p := theme.Of(c)
-	ui.Column(c.Key("summary")).FillWidth().MinWidth(0).Gap(12).Padding(16).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Column(c.Key("summary")).FillWidth().MinWidth(0).Gap(12).Padding(16, 16, 8, 16).Children(func() {
+		// The avatar sits beside everything that names the subject: its name,
+		// facts and description read as one block on its right.
+		ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Start).Children(func() {
 			if h.Avatar != nil {
-				h.Avatar()
+				ui.Row(c.Key("avatar")).Shrink(0).Children(h.Avatar)
 			}
-			ui.Column(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+			ui.Column(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 				ui.Row(c.Key("title")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c.Key("name"), h.Name).FontSize(inspName).FontWeight(600).TextColor(p.Foreground).
 						SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -70,45 +72,52 @@ func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
 						}
 					})
 				}
+				if h.Summary != "" {
+					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(inspSmall).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
+				}
 			})
 			if h.Action != nil {
 				ui.Row(c.Key("action")).Shrink(0).AlignItems(ui.Center).Children(h.Action)
 			}
 		})
-		if h.Summary != "" {
-			ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(inspText).LineHeight(1.6).TextColor(p.MutedForeground)
-		}
 		if h.Extra != nil {
 			h.Extra()
 		}
 	})
 }
 
-// inspectorSection is one titled part under the summary: a rule, the title
-// with its count, an optional trailing control, then the body.
-func inspectorSection(c *ui.Context, key, title string, count int, trailing, body func()) {
-	inspectorSectionWith(c, key, title, func() {
-		if count > 0 {
-			ui.Text(c.Key("count"), strconv.Itoa(count)).FontSize(inspSmall).TextColor(theme.Of(c).Description()).SingleLine().Shrink(0)
-		}
-	}, trailing, body)
-}
-
-// inspectorSectionWith is inspectorSection with its own mark after the title.
-func inspectorSectionWith(c *ui.Context, key, title string, mark, trailing, body func()) {
+// inspectorSection is one titled part under the summary: the title, an
+// optional trailing control, then the body. Clicking the title folds the
+// body away; the chevron after it shows on hover, and always while folded.
+func inspectorSection(c *ui.Context, key, title string, trailing, body func()) {
 	p := theme.Of(c)
-	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(10).Padding(14, 16).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+	col := ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(8).Padding(10, 16)
+	folded := ui.Local(col, "folded", func() bool { return false })
+	col.Children(func() {
 		ui.Row(c.Key("head")).FillWidth().MinHeight(24).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c.Key("title"), title).FontSize(inspText).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
-			if mark != nil {
-				mark()
+			b := ui.ButtonBase(c.Key("fold")).Label(title).Expanded(!*folded).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+				Shrink(1).MinWidth(0).Gap(4).Padding(2, 4).Margin(0, 0, 0, -4).Radius(p.Radius).AlignItems(ui.Center).
+				OnClick(func() { *folded = !*folded })
+			ink := p.MutedForeground
+			if b.Hovered() {
+				ink = p.Foreground
 			}
+			b.Children(func() {
+				ui.Text(c.Key("title"), title).FontSize(inspSmall).FontWeight(600).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
+				if b.Hovered() || *folded {
+					chevron := icons.ChevronDown
+					if *folded {
+						chevron = icons.ChevronRight
+					}
+					ui.Icon(c.Key("chevron"), chevron).FontSize(13).TextColor(ink).Shrink(0)
+				}
+			})
 			ui.Box(c.Key("gap")).Grow(1)
-			if trailing != nil {
+			if trailing != nil && !*folded {
 				trailing()
 			}
 		})
-		if body != nil {
+		if body != nil && !*folded {
 			ui.Column(c.Key("body")).FillWidth().MinWidth(0).Gap(8).Children(body)
 		}
 	})
