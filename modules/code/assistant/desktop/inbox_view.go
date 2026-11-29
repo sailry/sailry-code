@@ -598,9 +598,9 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, op
 				if e.pending {
 					t.FontWeight(500)
 				}
-				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
+				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
-			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
 		})
 	})
 }
@@ -724,7 +724,7 @@ func inboxToolbarButton(c *ui.Context, key string, icon *ui.SVG, label, hint str
 		ui.Icon(c.Key("icon"), icon).FontSize(16).PassThrough()
 		ui.Text(c.Key("label"), label).FontSize(m.title).SingleLine()
 		if hint != "" {
-			ui.Text(c.Key("hint"), hint).FontSize(11).Font("monospace").TextColor(p.Description()).SingleLine().
+			ui.Text(c.Key("hint"), hint).FontSize(m.caption).Font("monospace").TextColor(p.Description()).SingleLine().
 				Padding(0, 4).Radius(4).Border(1, p.Border)
 		}
 	})

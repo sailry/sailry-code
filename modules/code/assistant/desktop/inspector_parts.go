@@ -8,8 +8,8 @@ import (
 )
 
 // The chat inspector's parts. Text is the theme's body size (metrics.title,
-// 14 DIP) at regular weight; only pills, counters and timestamps use the
-// 12 DIP caption (metrics.caption).
+// 14 DIP) at regular weight; only pills, badges and counters use the 12 DIP
+// caption (metrics.caption).
 // A summary block opens the pane: the avatar
 // beside the name and description. Each section after it is set apart by
 // space alone, opens with a muted title that folds it, and holds bordered

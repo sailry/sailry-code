@@ -1015,7 +1015,7 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 					ui.Row(c.Key("head")).FillWidth().MinHeight(nodeSize).Gap(m.item).AlignItems(ui.Center).Children(func() {
 						ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).
 							SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-						stamp := ui.Text(c.Key("date"), date).FontSize(m.caption).TextColor(p.Description()).
+						stamp := ui.Text(c.Key("date"), date).FontSize(m.title).TextColor(p.Description()).
 							SingleLine().Shrink(0)
 						if full != "" {
 							kit.Tooltip(c, stamp, full)

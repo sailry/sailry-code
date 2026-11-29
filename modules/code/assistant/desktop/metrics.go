@@ -47,7 +47,7 @@ type metrics struct {
 
 	heading float32 // Kit's dialog title step above body: 16 on a 14 body
 	title   float32 // theme's standard body size (1rem = 14): cards, prose, inspector, timeline titles
-	caption float32 // smallest secondary text (12 on a 14 base): eyebrows, section labels, timestamps, badges
+	caption float32 // 12 on a 14 base, for badges, pills, counters and key hints only; all other text is title
 }
 
 func metricsOf(c *ui.Context) metrics {

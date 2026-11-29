@@ -161,7 +161,7 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 				}
 				b.Background(fill).Children(func() {
 					ui.Text(c.Key("label"), label).FontSize(metricsOf(c).title).TextColor(ink).SingleLine()
-					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine()
+					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(metricsOf(c).caption).TextColor(p.Foreground).SingleLine()
 				})
 			}
 			chip("all", "", i18n.T(c, "assistant_inbox_filter_all"), bot.Total)
@@ -193,7 +193,7 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 					Title: row.Title, Detail: detail, Open: open,
 					Trailing: func() {
 						if row.CreatedAt > 0 {
-							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(metricsOf(c).caption).TextColor(p.Description()).SingleLine()
+							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(metricsOf(c).title).TextColor(p.Description()).SingleLine()
 						}
 					},
 				})
