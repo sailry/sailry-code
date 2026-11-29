@@ -43,6 +43,8 @@ func renderFlowSteps(c *ui.Context, item service.Item, s screen, a taskActions) 
 		caption := "assistant_flow_round"
 		if flow.Status == protocol.TeamFlowAwaitingDecision {
 			caption = "assistant_flow_decision"
+		} else if flow.Status == protocol.TeamFlowRunning && flow.QueuePaused {
+			caption = "assistant_flow_queue_paused"
 		}
 		ui.Text(c, i18n.T(c, caption, "round", fmt.Sprint(flow.Round), "max", fmt.Sprint(flow.MaxRounds))).FontSize(m.title).TextColor(pal.Foreground)
 		if flow.Current < 0 {

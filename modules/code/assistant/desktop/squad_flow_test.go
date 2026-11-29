@@ -174,3 +174,23 @@ func TestPausedSquadSuggestsThePreviouslyRequestedChange(t *testing.T) {
 		t.Fatalf("sent %d confirmations", calls)
 	}
 }
+
+func TestSquadFlowShowsPausedQueueUntilResume(t *testing.T) {
+	card := service.Item{Status: service.InProgress, Flow: &protocol.TeamFlowRun{Status: protocol.TeamFlowRunning, QueuePaused: true, Round: 1, MaxRounds: 3}}
+	cat := i18n.New(Locales)
+	w := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderFlowSteps(c, card, screen{}, taskActions{})
+	}, 600, 240)
+	w.SetLocale("en")
+	w.Frame()
+	if !w.HasText("Queue paused (round 1 of 3)") {
+		t.Fatalf("paused queue = %q", w.Texts())
+	}
+	card.Flow.QueuePaused = false
+	w.Frame()
+	if !w.HasText("Round 1 of 3") || w.HasText("Queue paused (round 1 of 3)") {
+		t.Fatalf("resumed queue = %q", w.Texts())
+	}
+}
