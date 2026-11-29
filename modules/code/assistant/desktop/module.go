@@ -129,6 +129,7 @@ type screenActions struct {
 	PromoteTriageItem     func(protocol.ProjectID, uint64, func(service.Item, error))
 	DismissTriageItem     func(protocol.ProjectID, uint64, func(error))
 	OpenContactEditor     func(kind, id string)
+	OpenMemory, NewMemory func(protocol.NodeID, view.MemoryFilter) bool
 	OpenDigestDialog      func()
 	SaveDigestConfig      func(service.OwnerDigestConfig, uint64, func(error))
 	ResolveInbox          func(uint64, string)
@@ -175,6 +176,7 @@ type workbench struct {
 	taskHistory              []service.TaskRecord
 	inspectorHistoryKey      string
 	inspectorHistory         []service.TaskRecord
+	contactMemories          *contactMemoryRead
 	taskStopMu               sync.Mutex
 	taskStopRequests         map[taskStopTarget]protocol.Request
 	taskStopInFlight         map[taskStopTarget]bool
@@ -264,6 +266,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				p.services.OpenRosterEditor(p.services.Node, kind, id)
 			}
 		},
+		OpenMemory: s.OpenMemory, NewMemory: s.NewMemory,
 		OpenDigestDialog: p.openDigestDialog, SaveDigestConfig: p.saveDigestConfig,
 		ResolveInbox: p.resolveInbox, OpenInboxItem: p.openInboxItem, ReplyInboxOption: p.replyInboxOption,
 		OpenTaskByID: p.openTaskByID,
@@ -468,6 +471,7 @@ func (p *workbench) hide() {
 	p.pageLifetime++
 	p.historyKey, p.taskHistory = [2]uint64{}, nil
 	p.inspectorHistoryKey, p.inspectorHistory = "", nil
+	p.clearContactMemories()
 	p.nodeWorkReading = false
 	p.leadActivityKey = ""
 	p.activeSessionActivityKey = ""
@@ -739,6 +743,7 @@ func (p *workbench) projectScreen() {
 	if activeView == viewInbox {
 		s.Feed = buildWorkFeed(s)
 	}
+	p.projectContactMemories(&s)
 	p.projection = s
 	p.stageHandoff()
 	p.refreshTaskHistory()

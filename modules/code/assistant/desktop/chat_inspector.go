@@ -45,13 +45,6 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 			}
 			info.Members = append(info.Members, contactMember{Row: member.recipientRow, Description: p.data.roleDetails[key].Description})
 		}
-		// Taken once the member list is complete: append may move it.
-		for i := range info.Members {
-			m := &info.Members[i]
-			info.Notebooks = append(info.Notebooks, contactNotebook{ID: m.Row.ID, Member: &m.Row, UpdatedAt: p.data.roleDetails[m.Row.Key].MemoryUpdatedAt})
-		}
-	} else {
-		info.Notebooks = []contactNotebook{{ID: s.Identity.ID, UpdatedAt: info.Role.MemoryUpdatedAt}}
 	}
 	tasks, projects := map[uint64]bool{}, map[protocol.ProjectID]bool{}
 	for _, item := range p.items {

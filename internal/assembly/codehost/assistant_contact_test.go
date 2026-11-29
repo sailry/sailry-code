@@ -72,7 +72,13 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			}
 			mine, other := putRole("designer"), putRole("reviewer")
 			for _, r := range []nativeprotocol.RoleProfile{mine, other} {
-				_ = nodetest.Do[nativeprotocol.BotMemoryRevision](t, owner, nodetest.DecodeCommand(t, "save_bot_memory", map[string]any{"role": r.ID, "text": "Notebook/" + r.Key, "expected_revision": 0}))
+				id := r.ID.String()
+				saved := nodetest.Do[protocol.MemoryEntry](t, owner, protocol.Command{Kind: "save_memory_entry", Data: protocol.CommandSaveMemoryEntryPayload{
+					Bot: &id, Title: "Writing guide", Kind: "reference", Body: "Private guidance for " + r.Key,
+				}})
+				if saved.Summary.Bot == nil || *saved.Summary.Bot != id {
+					t.Fatalf("memory lost its recipient: %+v", saved.Summary)
+				}
 			}
 			contactID, executor := mine.ID.String(), "role:"+mine.ID.String()
 			var squad nativeprotocol.TeamProfile
@@ -109,11 +115,13 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			desk.mu.Lock()
 			prompt := desk.prompts[0]
 			desk.mu.Unlock()
-			// A squad answers as itself, so no member's notebook or
-			// instructions reach its own conversation.
 			bot := kind == assistant.BotDeskAssociation
-			if bytes.Contains(prompt, []byte("Notebook/designer")) != bot || bytes.Count(prompt, []byte("Notebook/designer")) > 1 || bytes.Contains(prompt, []byte("Notebook/reviewer")) {
-				t.Fatalf("wrong notebook in contact model request")
+			wantPrivate := 0
+			if bot {
+				wantPrivate = 1
+			}
+			if bytes.Count(prompt, []byte("Private guidance for designer")) != wantPrivate || bytes.Contains(prompt, []byte("Private guidance for reviewer")) {
+				t.Fatal("the model received the wrong contact's private memories")
 			}
 			if !bytes.Contains(prompt, []byte("This is your own discussion with the owner")) || bytes.Contains(prompt, []byte(mine.Instructions)) != bot || bytes.Contains(prompt, []byte(other.Instructions)) || !bot && !bytes.Contains(prompt, []byte(squad.Instructions)) {
 				t.Fatal("the contact did not use its own instructions")
@@ -282,9 +290,16 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if failure == nil {
 				t.Fatal("removed contact accepted a new message")
 			}
+			desk.mu.Lock()
+			for i, call := range desk.prompts {
+				if bytes.Contains(call, []byte("Private guidance for reviewer")) || !bot && bytes.Contains(call, []byte("Private guidance for designer")) {
+					t.Errorf("contact model call %d exposed another Bot's private memories", i)
+				}
+			}
+			desk.mu.Unlock()
 			raw, err := json.Marshal(readP1bConversation(t, owner, hello.Session))
-			if err != nil || bytes.Contains(raw, []byte("Notebook/")) {
-				t.Fatalf("private notes leaked into persisted conversation: %v", err)
+			if err != nil || bytes.Contains(raw, []byte("Private guidance for ")) {
+				t.Fatalf("private memories leaked into persisted conversation: %v", err)
 			}
 			items, err = board.List()
 			if err != nil || len(items) != 5 || items[0].Assignment == (protocol.SessionID{}) {

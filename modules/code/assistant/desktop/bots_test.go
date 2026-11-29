@@ -124,7 +124,7 @@ func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
 func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 	node := protocol.NodeID{8}
 	bot := recipientRow{Key: "role:active", Group: "role", Name: "Active"}
-	p := workbench{services: view.Services{Node: node}, view: viewRecipient, data: catalog{roleDetails: map[string]roleMeta{bot.Key: {Model: "preferred", Description: "Checks work", MemoryUpdatedAt: 2000}}}}
+	p := workbench{services: view.Services{Node: node}, view: viewRecipient, data: catalog{roleDetails: map[string]roleMeta{bot.Key: {Model: "preferred", Description: "Checks work"}}}}
 	for i := 1; i <= 8; i++ {
 		p.items = append(p.items, service.Item{ID: uint64(i), Node: node, Owner: bot.Key, Status: service.Done, UpdatedAt: int64(i)})
 	}
@@ -135,7 +135,7 @@ func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 	if info == nil || info.Work.Total != 1 || info.Work.Waiting[0].ID != 1 {
 		t.Fatalf("owner's open items on the contact's tasks = %+v", info.Work)
 	}
-	if len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" || info.Role.MemoryUpdatedAt != 2000 {
+	if len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" {
 		t.Fatalf("inspector = %+v", info)
 	}
 }
