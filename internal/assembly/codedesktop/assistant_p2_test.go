@@ -81,8 +81,35 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 	}
 	w.Await("charter setup dialog did not open", func() bool { return charterDialog().W > 0 })
 	w.Click(awaitAssistantTaskControl(w, charterDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
-	clickAssistantProjectOption(w, scrollToAssistantControl(w, charterDialog, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_charter_heartbeat")), assistantTaskCatalog.In("en", "assistant_heartbeat_minutes", "count", "30"))
-	clickAssistantProjectOption(w, scrollToAssistantControl(w, charterDialog, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_charter_wake_budget")), assistantTaskCatalog.In("en", "assistant_charter_wake_cap", "count", "24"))
+	chooseSchedule := func(key, current, option string) {
+		t.Helper()
+		label := assistantTaskCatalog.In("en", key)
+		field := scrollToAssistantControl(w, charterDialog, ui.RoleMenuButton, label)
+		// Accessibility describes the full field even when the scroll body
+		// clips its value beneath the footer. Scroll until the text is hit-testable.
+		w.Await("the displayed schedule value did not become clickable: "+current, func() bool {
+			if w.Tester.Click(current) == nil {
+				return true
+			}
+			r := charterDialog()
+			if button, ok := assistantColumnControl(w, r, ui.RoleMenuButton, label); ok {
+				field = button
+			}
+			center := r.Y + r.H/2
+			w.Tester.Scroll(r.X+r.W*2/3, center, 0, field.Bounds.Y+field.Bounds.H/2-center)
+			return false
+		})
+		var choice ui.AccessInfo
+		w.Await("the schedule menu did not offer "+option, func() bool {
+			row, found := assistantMenuOption(w, option)
+			stable := row.Bounds == choice.Bounds
+			choice = row
+			return found && stable
+		})
+		w.Click(choice)
+	}
+	chooseSchedule("assistant_charter_heartbeat", assistantTaskCatalog.In("en", "assistant_heartbeat_off"), assistantTaskCatalog.In("en", "assistant_heartbeat_minutes", "count", "30"))
+	chooseSchedule("assistant_charter_wake_budget", assistantTaskCatalog.In("en", "assistant_charter_wake_cap", "count", "12"), assistantTaskCatalog.In("en", "assistant_charter_wake_cap", "count", "24"))
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 
 	store := workitems.NewStore(profile)

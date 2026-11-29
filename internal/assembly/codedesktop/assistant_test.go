@@ -205,22 +205,17 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	dismissAssistantTask(w, item)
 	awaitAssistantBoardOnly(w)
 	w.Click(button(assistantBotNavName, true))
+	awaitAssistantLinkedConversation(w, item, firstMessage)
 	for range 3 {
-		w.App.Navigate(native.ConversationPage)
-		w.Tester.Frame()
+		w.Click(button(ordinaryTitle, true))
+		w.Await("the project's ordinary conversation did not open from the shared sidebar", func() bool {
+			return w.App.Page == native.ConversationPage && w.App.FocusedConversation() == ordinary.ID.String() && assistantShowsConversation(w, assistantMain(w))
+		})
 		w.Click(button(assistantBotNavName, true))
 		awaitAssistantLinkedConversation(w, item, firstMessage)
 		awaitAssistantRecipientDraft(w, legacyDraft)
 		assertHistorySize(2, 1)
 	}
-	closeAssistantRecipientDetails(w)
-	awaitCard()
-	w.Click(button(ordinaryTitle, true))
-	w.Await("the project's ordinary conversation did not open from the shared sidebar", func() bool {
-		return w.App.Page == native.ConversationPage && w.App.FocusedConversation() == ordinary.ID.String() && assistantShowsConversation(w, assistantMain(w))
-	})
-	w.Click(button(assistantBotNavName, true))
-	awaitAssistantRecipientDraft(w, legacyDraft)
 	// Folding the project list keeps the current transcript and unsent draft.
 	for _, expanded := range []bool{false, true} {
 		w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantSidebar(assistantMain(w)) },
@@ -465,8 +460,9 @@ func awaitAssistantButton(w *support.Window, name string, sidebar bool) ui.Acces
 			column = assistantSidebar(column)
 		}
 		entry, ok := assistantColumnControl(w, column, ui.RoleButton, name)
+		stable := found.Bounds == entry.Bounds
 		found = entry
-		return ok && !entry.Disabled
+		return ok && !entry.Disabled && stable
 	})
 	return found
 }

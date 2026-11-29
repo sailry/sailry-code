@@ -109,13 +109,17 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 		return assistantColumnText(w, main(), reportTitle) && assistantColumnText(w, main(), otherReport) && assistantColumnText(w, main(), question)
 	})
 	alpha := awaitAssistantTaskControl(w, func() ui.Rect { return assistantSidebar(assistantMain(w)) }, ui.RoleDisclosure, projAlpha.Name)
-	w.Await("the native Atlas project row did not reflect its reported health", func() bool {
-		for _, entry := range w.Tester.AccessAll() {
-			if entry.Description == assistantTaskCatalog.In("en", "assistant_health_at_risk") && !entry.Offscreen && inAssistantColumn(alpha.Bounds, entry.Bounds) {
-				return true
-			}
-		}
-		return false
+	healthLabel := assistantTaskCatalog.In("en", "assistant_health_at_risk")
+	var mark ui.Rect
+	w.Await("the native Atlas project row did not show its health mark", func() bool {
+		var found bool
+		mark, found = assistantTextBounds(w, alpha.Bounds, healthLabel)
+		return found && mark.W == 6 && mark.H == 6
+	})
+	w.Tester.Move(mark.X+mark.W/2, mark.Y+mark.H/2)
+	w.Await("the Atlas health mark did not show its at-risk tooltip", func() bool {
+		_, found := w.Tester.AccessByRole(ui.RoleTooltip, healthLabel)
+		return found
 	})
 	chooseAssistantProjectFilter(w, projAlpha.Name)
 	w.Await("Activity did not filter reports to the chosen project", func() bool {
@@ -127,10 +131,10 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 
 	tab("assistant_reports")
 	var report ui.AccessInfo
-	w.Await("the report did not show its health in the Reports feed", func() bool {
+	w.Await("the Reports feed did not show the brief with its evidence", func() bool {
 		for _, entry := range w.Tester.AccessAll() {
 			if entry.Role == ui.RoleButton && entry.Name == reportTitle && !entry.Offscreen && inAssistantColumn(main(), entry.Bounds) &&
-				assistantColumnText(w, entry.Bounds, assistantTaskCatalog.In("en", "assistant_health_at_risk")) {
+				assistantColumnText(w, entry.Bounds, assistantTaskCatalog.In("en", "assistant_report_kind_brief")) {
 				report = entry
 				return true
 			}

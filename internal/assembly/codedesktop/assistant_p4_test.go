@@ -56,7 +56,10 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
 		return d.Bounds
 	}
-	w.Await("charter settings dialog did not open", func() bool { return charterDialog().W > 0 })
+	w.Await("the native project menu did not open the saved Atlas charter", func() bool {
+		goal, shown := assistantColumnControl(w, charterDialog(), ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_charter_goal"))
+		return shown && goal.Value == "Ship Atlas P4"
+	})
 	ask, act := assistantTaskCatalog.In("en", "assistant_autonomy_propose"), assistantTaskCatalog.In("en", "assistant_autonomy_act")
 	w.Await("the project settings did not default to Ask me first", func() bool {
 		entry, ok := assistantColumnControl(w, charterDialog(), ui.RoleRadio, ask)

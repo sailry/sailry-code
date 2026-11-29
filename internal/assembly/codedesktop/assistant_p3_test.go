@@ -267,7 +267,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	mu.Lock()
 	failPoll401 = true
 	mu.Unlock()
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, settingsLabel))
+	openAssistantProjectSettings(w, proj.Name)
 	w.Await("project settings did not reopen", func() bool { return sourcesDialog().W > 0 })
 	w.Click(awaitAssistantTaskControl(w, sourcesDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
