@@ -47,7 +47,7 @@ func TestDeskOwnersReflectVisibleActiveAndWaitingWork(t *testing.T) {
 	items := []assistant.Item{
 		{Node: node, Project: project, Owner: "role:a", Status: assistant.InProgress},
 		{Node: node, Project: project, Owner: "role:a", Status: assistant.InProgress},
-		{Node: node, Project: project, Owner: "role:a", Status: assistant.InReview},
+		{Node: node, Project: project, Owner: "role:reassigned", WorkExecutor: "role:a", Status: assistant.InReview},
 		{Node: node, Project: project, Owner: "team:s", Status: assistant.InProgress, Flow: &protocol.TeamFlowRun{Status: protocol.TeamFlowAwaitingDecision}},
 		{Node: node, Project: protocol.ProjectID{2}, Owner: "role:private", Status: assistant.InProgress},
 		{Node: protocol.NodeID{2}, Project: project, Owner: "role:peer", Status: assistant.InReview},

@@ -26,17 +26,18 @@ func deskProposals(ctx context.Context, host native.Host, project protocol.Proje
 func activeTaskOwners(items []assistant.Item, node protocol.NodeID, visible func(protocol.ProjectID) bool) (running, waiting []string) {
 	active, decisions := map[string]bool{}, map[string]bool{}
 	for _, item := range items {
-		if item.Node != node || !visible(item.Project) || !(strings.HasPrefix(item.Owner, "role:") || strings.HasPrefix(item.Owner, "team:")) {
+		owner := item.ContactExecutor()
+		if item.Node != node || !visible(item.Project) || !(strings.HasPrefix(owner, "role:") || strings.HasPrefix(owner, "team:")) {
 			continue
 		}
 		switch item.Status {
 		case assistant.InProgress:
-			active[item.Owner] = true
+			active[owner] = true
 		case assistant.InReview:
-			decisions[item.Owner] = true
+			decisions[owner] = true
 		}
 		if item.Status != assistant.Done && item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
-			decisions[item.Owner] = true
+			decisions[owner] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(active)), slices.Sorted(maps.Keys(decisions))
