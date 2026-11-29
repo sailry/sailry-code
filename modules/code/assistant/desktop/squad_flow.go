@@ -77,7 +77,7 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 			message := i18n.T(c, "assistant_flow_queued_"+intent.Action, "bot", taskOwnerName(c, s, "role:"+intent.Role.String()))
 			ui.Text(c.Key("queued"), message).Wrap().FontSize(m.caption).TextColor(pal.Description())
 		}
-		if !s.CanWrite || a.ControlStep == nil || item.Status == service.Done {
+		if a.ControlStep == nil || item.Status == service.Done {
 			return
 		}
 		retry, skip := flow.CanControlStep(index, "retry"), flow.CanControlStep(index, "skip")
@@ -85,15 +85,25 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 		if !retry && !skip && !reassign {
 			return
 		}
+		state := taskUIOf(c)
+		disabled := !s.CanWrite || state.flowChanging
 		run := func(action string, role *protocol.RoleID) {
-			a.ControlStep(item, index, action, role, func(err error) { taskUIOf(c).finish(c, err, i18n.T(c, "assistant_flow_updated")) })
+			if !s.CanWrite || state.flowChanging {
+				return
+			}
+			state.flowChanging = true
+			label := i18n.T(c, "assistant_flow_updated")
+			a.ControlStep(item, index, action, role, func(err error) {
+				state.flowChanging = false
+				state.finish(c, err, label)
+			})
 		}
 		ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
 			if retry {
-				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_flow_retry")).OnClick(func() { run("retry", nil) })
+				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_flow_retry")).Disabled(disabled).OnClick(func() { run("retry", nil) })
 			}
 			if skip {
-				kit.Secondary(c.Key("skip"), i18n.T(c, "assistant_flow_skip")).OnClick(func() { run("skip", nil) })
+				kit.Secondary(c.Key("skip"), i18n.T(c, "assistant_flow_skip")).Disabled(disabled).OnClick(func() { run("skip", nil) })
 			}
 			if reassign {
 				var options []kit.SelectOption
@@ -105,7 +115,7 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 				}
 				selected := ""
 				fieldID := fmt.Sprintf("squad-step-%d-%s-%d", s.View, flow.Turn.String(), index)
-				_, changed := kit.SelectField(c.Key("member"), fieldID, &selected, kit.SelectProps{Label: i18n.T(c, "assistant_flow_reassign"), Placeholder: i18n.T(c, "assistant_flow_reassign"), Options: options})
+				_, changed := kit.SelectField(c.Key("member"), fieldID, &selected, kit.SelectProps{Label: i18n.T(c, "assistant_flow_reassign"), Placeholder: i18n.T(c, "assistant_flow_reassign"), Options: options, Disabled: disabled})
 				if changed {
 					var assigned protocol.RoleID
 					if assigned.UnmarshalText([]byte(selected)) == nil {

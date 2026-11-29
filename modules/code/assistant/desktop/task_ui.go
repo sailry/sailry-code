@@ -41,6 +41,7 @@ type taskActions struct {
 // lives on the window root rather than on either element.
 type taskBoardUI struct {
 	pageLifetime uint64
+	flowChanging bool
 	lastHost     protocol.NodeID
 	create       taskCreateForm
 	pick         taskOwnerPick
@@ -52,12 +53,14 @@ type taskBoardUI struct {
 
 func (state *taskBoardUI) syncScope(s screen) {
 	if state.lastHost != s.Host {
+		state.flowChanging = false
 		state.lastHost = s.Host
 		state.create.reset()
 		state.pick.reset()
 		state.detail = taskDetailUI{attempt: state.detail.attempt + 1}
 	}
 	if state.pageLifetime != s.PageLifetime {
+		state.flowChanging = false
 		state.pageLifetime = s.PageLifetime
 		if state.create.busy {
 			state.create.busy = false

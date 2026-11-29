@@ -86,3 +86,55 @@ func TestWorkShowsQueuedStepControls(t *testing.T) {
 		t.Fatalf("queued controls: step %d, texts %q", target, window.Texts())
 	}
 }
+
+func TestSquadStepControlsStayDisabledUntilReply(t *testing.T) {
+	member, other := protocol.RoleID{3}, protocol.RoleID{4}
+	card := service.Item{ID: 5, Status: service.InReview, Flow: &protocol.TeamFlowRun{
+		Turn: protocol.TurnID{5}, Status: protocol.TeamFlowAwaitingDecision,
+		Steps:   []protocol.TeamFlowStep{{Kind: protocol.TeamFlowTest, Role: member}},
+		Members: []protocol.RoleReference{{ID: member}, {ID: other}},
+	}}
+	catalog := i18n.New(Locales)
+	var calls int
+	var complete func(error)
+	a := taskActions{ControlStep: func(_ service.Item, _ int, _ string, _ *protocol.RoleID, done func(error)) {
+		calls++
+		complete = done
+	}}
+	window := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		renderFlowSteps(c, card, screen{CanWrite: true}, a)
+	}, 700, 480)
+	window.SetLocale("en")
+	window.Frame()
+	if err := window.Click("Retry step"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	for _, control := range []struct {
+		role ui.Role
+		key  string
+	}{
+		{ui.RoleButton, "assistant_flow_retry"}, {ui.RoleButton, "assistant_flow_skip"}, {ui.RoleMenuButton, "assistant_flow_reassign"},
+	} {
+		label := catalog.In("en", control.key)
+		if node, ok := window.AccessByRole(control.role, label); !ok || !node.Disabled {
+			t.Errorf("%s is available while a change is in flight", label)
+		}
+	}
+	_ = window.Click("Skip step")
+	window.Frame()
+	if calls != 1 {
+		t.Fatalf("second click submitted another change: %d requests", calls)
+	}
+	complete(nil)
+	window.Frame()
+	if err := window.Click("Skip step"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if calls != 2 {
+		t.Fatalf("step did not reopen after completion: %d requests", calls)
+	}
+}
