@@ -67,7 +67,7 @@ func (module) Catalog() []native.ToolMeta {
 }
 
 func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
-	if inv != nil && inv.Session.Association != nil && inv.Session.Association.Namespace == "sailry-code" && inv.Session.Association.IsCatalogContact() {
+	if inv != nil && codeContact(inv.Session.Association) {
 		return contactTools(ctx, host, inv)
 	}
 	if !botConversation(inv) {

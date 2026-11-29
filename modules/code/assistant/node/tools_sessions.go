@@ -261,7 +261,7 @@ func buildAnswerTaskQuestionTool(
 			return protocol.SessionID{}, "", assistant.Item{}, invalidCall(fmt.Sprintf("answer exceeds %d bytes", maxTaskAnswerBytes))
 		}
 		var contact string
-		if inv != nil && inv.Session.Association.IsCatalogContact() {
+		if inv != nil && codeContact(inv.Session.Association) {
 			var err error
 			contact, err = liveContact(ctx, host, inv)
 			if err != nil {

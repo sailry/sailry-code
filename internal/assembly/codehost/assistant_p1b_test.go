@@ -42,6 +42,9 @@ func (s *spyWakeModule) ReadOnlyConversation(a nativeprotocol.ConversationAssoci
 	p, ok := s.inner.(node.ConversationHistoryProvider)
 	return ok && p.ReadOnlyConversation(a)
 }
+func (s *spyWakeModule) DirectoryDiscussions() []node.DirectoryDiscussion {
+	return s.inner.(node.DirectoryDiscussionProvider).DirectoryDiscussions()
+}
 func (s *spyWakeModule) ToolsForTurn(ctx context.Context, host node.Host, inv *node.AgentInvocation) ([]node.Tool, error) {
 	return s.inner.ToolsForTurn(ctx, host, inv)
 }

@@ -78,16 +78,16 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	}
 
 	for _, cc := range []struct {
-		target, kind, id string
+		target, kind, id, directory string
 	}{
-		{role, service.BotDeskAssociation, roleDraft.Role.String()},
-		{team, service.SquadDeskAssociation, teamDraft.Team.String()},
+		{role, service.BotDeskAssociation, roleDraft.Role.String(), "role"},
+		{team, service.SquadDeskAssociation, teamDraft.Team.String(), "team"},
 	} {
 		p.selectRecipient(cc.target)
 		p.projectScreen()
 		desk := mounts[len(mounts)-1]
 		if p.selected != cc.target || !desk.CanSend() || desk.Draft.Project != (protocol.ProjectID{}) ||
-			desk.Draft.Association.Kind != cc.kind || desk.Draft.Association.ID != cc.id ||
+			desk.Draft.Association.Kind != cc.kind || desk.Draft.Association.ID != cc.id || desk.Draft.Association.Directory != cc.directory ||
 			!desk.ProjectMentions || !desk.HideWelcomeShortcuts || !desk.HideNewSession || !desk.ExecutorMentions || bot.CanSend() {
 			t.Fatalf("incorrect contact desk %s: %+v", cc.target, desk.Draft)
 		}

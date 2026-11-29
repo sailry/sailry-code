@@ -291,3 +291,65 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 		})
 	}
 }
+
+func TestContactHistoryWithoutAssistantModule(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	var recipient nativeprotocol.RoleID
+	var first protocol.QueuedTurn
+	start := func(namespace, kind, directory string) protocol.Command {
+		return nodetest.DecodeCommand(t, "start_session", map[string]any{
+			"association": nativeprotocol.ConversationAssociation{Namespace: namespace, Kind: kind, ID: recipient.String(), Directory: directory},
+			"message":     protocol.ConversationInput{Text: "Talk to the writer."},
+		})
+	}
+
+	t.Run("declared by Code", func(t *testing.T) {
+		model := nodetest.NewScript(nodetest.Step{})
+		owner := nodetest.Start(t, profile, model, node.Options{Assembly: codehost.Assembly()})
+		t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+		seedP1bNodeDefaults(t, owner, nodetest.SessionConfig(t, owner, 200000, protocol.PermissionAsk))
+		writer := nativeprotocol.DefaultRoleProfile()
+		writer.ID, writer.Key, writer.Name = nativeprotocol.NewRoleID(), "writer", "Writer"
+		role := nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": writer, "expected_revision": 0}))
+		recipient = role.ID
+		_, f := nodetest.Call[protocol.QueuedTurn](t, owner, start("another-native-product", assistant.BotDeskAssociation, node.DirectoryRole))
+		nodetest.RequireFault(t, "unregistered namespace", f, protocol.ErrorCodeNotConfigured, "the native discussion provider is unavailable")
+		first = nodetest.Do[protocol.QueuedTurn](t, owner, start("sailry-code", assistant.BotDeskAssociation, ""))
+		assistantAwaitTurn(t, owner, first, nil)
+		for _, command := range []protocol.Command{
+			start("another-native-product", assistant.BotDeskAssociation, ""),
+			start("sailry-code", "issue", ""),
+		} {
+			model.Reset(nodetest.Step{})
+			ordinary := nodetest.Do[protocol.QueuedTurn](t, owner, command)
+			assistantAwaitTurn(t, owner, ordinary, nil)
+			_, offered := model.Observation("")
+			if ordinary.Session == first.Session || slices.Contains(offered, dispatchProjectTask) {
+				t.Fatalf("ordinary association acquired a private discussion or its dispatch tool: %s, %v", ordinary.Session, offered)
+			}
+		}
+	})
+	if first.ID == (protocol.TurnID{}) {
+		t.Fatal("the original host did not create a contact conversation")
+	}
+
+	assembly := codehost.Assembly()
+	assembly.Modules = slices.DeleteFunc(assembly.Modules, func(m node.Module) bool { return m.ID() == "assistant" })
+	model := nodetest.NewScript(nodetest.Step{})
+	other := nodetest.Start(t, profile, model, node.Options{Assembly: assembly})
+	t.Cleanup(func() { _ = other.Stop(context.Background()) })
+	history := readAssistantSession(t, other, first.Session)
+	if history.Association == nil || history.Association.Namespace != "sailry-code" || history.Association.ID != recipient.String() || history.Association.Kind != assistant.BotDeskAssociation {
+		t.Fatalf("host without the module lost the original association: %+v", history.Association)
+	}
+	for _, command := range []protocol.Command{
+		start("sailry-code", assistant.BotDeskAssociation, ""),
+		{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{Session: first.Session, ExpectedRevision: history.Revision, Message: protocol.ConversationInput{Text: "Use the workspace."}}},
+	} {
+		_, f := nodetest.Call[protocol.QueuedTurn](t, other, command)
+		nodetest.RequireFault(t, command.Kind, f, protocol.ErrorCodeNotConfigured, "the native discussion provider is unavailable")
+	}
+	if got := len(model.Requests()); got != 0 {
+		t.Fatalf("host without the module issued %d model calls", got)
+	}
+}
