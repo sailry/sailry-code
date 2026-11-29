@@ -18,124 +18,6 @@ import (
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
-	cat := i18n.New(Locales)
-	projA := protocol.ProjectID{1}
-	projB := protocol.ProjectID{2}
-	teamID := protocol.NewRoleID()
-	roleID := protocol.NewRoleID()
-	groupKey := (service.Group{ID: "009dc909904e4f93959d514e03e56228", Name: "Weekly Sync"}).Key()
-
-	makeScreen := func(allChartered bool) screen {
-		charters := []service.Charter{
-			{Project: projA, Lead: service.LeadBot, Health: service.HealthOnTrack},
-		}
-		navRows := []projectNavRow{
-			{
-				ProjectID: projA,
-				Name:      "Atlas",
-				Charter:   charters[0],
-				OpenInbox: 1,
-			},
-		}
-		if allChartered {
-			chB := service.Charter{Project: projB, Lead: service.LeadBot, Health: service.HealthAtRisk}
-			charters = append(charters, chB)
-			navRows = append(navRows, projectNavRow{
-				ProjectID: projB,
-				Name:      "Beacon",
-				Charter:   chB,
-			})
-		}
-		return screen{
-			View:             viewBoard,
-			Board:            true,
-			CanWrite:         true,
-			OpenInboxCount:   4,
-			BoardActiveCount: 3,
-			AvailableProjects: []projectRow{
-				{Key: projA.String(), Name: "Atlas"},
-				{Key: projB.String(), Name: "Beacon"},
-			},
-			Charters:        charters,
-			CharterProjects: navRows,
-			Recipients: []recipientRow{
-				{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey},
-				{Key: groupKey, ID: "5", Name: "Weekly Sync", Group: groupRecipientKind},
-				{Key: "team:" + teamID.String(), ID: teamID.String(), Name: "Core Team", Group: "team"},
-				{Key: "role:" + roleID.String(), ID: roleID.String(), Name: "Reviewer", Group: "role"},
-			},
-		}
-	}
-
-	cur := makeScreen(false)
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("root")).Width(240).Height(700).Children(func() {
-			renderNavigation(c.Key("nav"), cur, screenActions{
-				OpenCharterDialog: func(protocol.ProjectID) {},
-			})
-		})
-	}, 260, 720)
-	tester.SetLocale("en")
-	tester.Frame()
-
-	// Exact top-to-bottom order:
-	// Board, Inbox, Overview, Bots (Bot), Projects (Atlas), Group chats
-	// (Weekly Sync). New task lives in the board's header, not here.
-	order := []struct {
-		role ui.Role
-		name string
-	}{
-		{ui.RoleButton, "Sailry"},
-		{ui.RoleButton, "Board"},
-		{ui.RoleButton, "Inbox"},
-		{ui.RoleDisclosure, "Projects"},
-		{ui.RoleButton, "Atlas"},
-	}
-	var prevY float32 = -1
-	for _, want := range order {
-		entry, ok := tester.AccessByRole(want.role, want.name)
-		if !ok {
-			t.Fatalf("missing nav control %v %q", want.role, want.name)
-		}
-		if entry.Bounds.Y <= prevY {
-			t.Fatalf("nav order broken at %q: Y=%.1f <= previous %.1f", want.name, entry.Bounds.Y, prevY)
-		}
-		prevY = entry.Bounds.Y
-	}
-
-	// Teams and Roles sections and rows must be absent.
-	for _, absent := range []string{"Overview", "Bots", "Group chats", "Weekly Sync", "Issues", "Reports", "Squads", "Core Team", "Reviewer", "New task"} {
-		if _, ok := tester.AccessByRole(ui.RoleDisclosure, absent); ok {
-			t.Fatalf("removed disclosure %q still rendered", absent)
-		}
-		if _, ok := tester.AccessByRole(ui.RoleButton, absent); ok {
-			t.Fatalf("removed nav button %q still rendered", absent)
-		}
-	}
-
-	// Trailing counts appear on Inbox and Board.
-	inboxBtn, _ := tester.AccessByRole(ui.RoleButton, "Inbox")
-	boardBtn, _ := tester.AccessByRole(ui.RoleButton, "Board")
-	if b, ok := tester.Find("4"); !ok || b.Y < inboxBtn.Bounds.Y || b.Y+b.H > inboxBtn.Bounds.Y+inboxBtn.Bounds.H {
-		t.Fatalf("Inbox count badge 4 missing inside Inbox nav row: btn=%+v text=%+v ok=%v", inboxBtn.Bounds, b, ok)
-	}
-	if b, ok := tester.Find("3"); !ok || b.Y < boardBtn.Bounds.Y || b.Y+b.H > boardBtn.Bounds.Y+boardBtn.Bounds.H {
-		t.Fatalf("Board count badge 3 missing inside Board nav row: btn=%+v text=%+v ok=%v", boardBtn.Bounds, b, ok)
-	}
-
-	// Projects are the host's own, so the section offers no "+" to set up a
-	// lead: every project is listed, in the default mode until it has one.
-	setupLabel := cat.In("en", "assistant_project_lead_setup")
-	for _, entry := range tester.AccessAll() {
-		if entry.Role == ui.RoleButton && entry.Name == setupLabel && !entry.Offscreen {
-			t.Fatalf("the navigation still offers %q: %+v", setupLabel, entry)
-		}
-	}
-}
-
 func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 	node := protocol.NodeID{1}
 	projA := protocol.ProjectID{2}
@@ -302,7 +184,12 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		ui.Row(c.Key("root")).Fill().Children(func() {
 			ui.Column(c.Key("nav")).Width(220).FillHeight().Children(func() {
-				renderNavigation(c.Key("nav-inner"), p.projection, screenActions{})
+				row := p.chatSidebarSections(c, screenActions{})[0].Rows[2]
+				ui.ButtonBase(c.Key("activity")).Label(row.Title).Children(func() {
+					if row.Trailing != nil {
+						row.Trailing(c)
+					}
+				})
 			})
 			ui.Column(c.Key("main")).Grow(1).FillHeight().Children(func() {
 				renderInboxTitle(c.Key("inbox-title"), p.projection)
@@ -312,7 +199,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 	}, 900, 600)
 	tester.SetLocale("en")
 	tester.Frame()
-	inboxNav, ok := tester.AccessByRole(ui.RoleButton, "Inbox")
+	inboxNav, ok := tester.AccessByRole(ui.RoleButton, "Activity")
 	if !ok {
 		t.Fatal("missing Inbox nav row")
 	}
@@ -506,9 +393,8 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		loaded:          true,
 		visible:         func() bool { return true },
 		store:           store,
-		view:            viewProject,
+		view:            viewInbox,
 		selectedProject: projA,
-		projectTab:      projectTabActivity,
 		charters:        []service.Charter{saved},
 		projection:      screen{CanWrite: true},
 		services: view.Services{
@@ -517,8 +403,8 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		},
 	}
 	p.saveCharter(service.Charter{Project: projA, Lead: service.LeadBot, Goal: "v2"}, saved.Revision, nil)
-	if p.projectTab != projectTabActivity {
-		t.Fatalf("saveCharter switched projectTab to %q, want %q", p.projectTab, projectTabActivity)
+	if p.view != viewInbox {
+		t.Fatalf("saving the charter left Activity for %v", p.view)
 	}
 }
 
@@ -548,9 +434,9 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		})
 		st.expanded[reportKey(rep)] = true
 		ui.Column(c.Key("root")).Width(720).Height(500).Children(func() {
-			s := screen{View: viewProject, ProjectReports: []service.Report{rep}}
+			s := screen{View: viewInbox, ProjectReports: []service.Report{rep}}
 			s.Feed = buildWorkFeed(s)
-			renderProjectActivity(c.Key("reports"), s, screenActions{})
+			renderWorkFeed(c.Key("reports"), s, screenActions{}, inboxReports, boardAllProjects, false)
 		})
 	}, 740, 520)
 	reportTester.SetLocale("en")

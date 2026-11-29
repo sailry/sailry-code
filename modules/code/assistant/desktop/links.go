@@ -192,34 +192,14 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 
 	switch {
 	case (payload.Kind == string(service.InboxReview) || payload.Tab == "squad_flow") && payload.Item != 0:
+		p.showBoard()
 		if projectID != (protocol.ProjectID{}) {
-			if _, hasCharter := p.charterFor(projectID); hasCharter {
-				p.selectedProject = projectID
-				p.projectTab = projectTabBoard
-				p.view, p.board = viewProject, false
-				p.boardItem = payload.Item
-				return
-			}
+			p.boardFilter = projectID.String()
 		}
-		if filter, filtered := p.projectByKey(p.boardFilter); filtered && projectID != (protocol.ProjectID{}) && filter.id != projectID {
-			p.boardFilter = boardAllProjects
-		}
-		p.view, p.board = viewBoard, true
 		p.boardItem = payload.Item
-
-	case (payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == string(projectTabActivity)) && projectID != (protocol.ProjectID{}):
-		if _, hasCharter := p.charterFor(projectID); hasCharter {
-			if p.selectedProject != projectID {
-				p.opened = nil
-			}
-			p.selectedProject = projectID
-			p.projectTab = projectTabActivity
-			p.view, p.board = viewProject, false
-			p.boardItem = 0
-			return
-		}
-		p.view, p.board = viewInbox, false
-		p.boardItem = 0
+	case payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == "activity":
+		p.showInbox()
+		p.focusActivity(projectID, inboxReports)
 
 	case projectID != (protocol.ProjectID{}):
 		if charter, hasCharter := p.charterFor(projectID); hasCharter {

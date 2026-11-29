@@ -63,7 +63,6 @@ type screen struct {
 	AvailableProjects           []projectRow
 	Project                     string
 	SelectedProject             protocol.ProjectID
-	ProjectTab                  projectTab
 	ProjectName                 string
 	Charter                     *service.Charter
 	Charters                    []service.Charter
@@ -85,6 +84,7 @@ type screen struct {
 	Inbox                       []inboxRow
 	OpenInboxCount              int
 	BoardActiveCount            int
+	ActivityFocus               activityFocus
 	CharterDialog               charterDialogRequest
 	ModelOptions                func() []kit.ModelOption // the open host's models
 	Hosts                       []hostInfo
@@ -119,7 +119,6 @@ type screenActions struct {
 	ShowInbox             func()
 	OpenInboxOn           func(protocol.NodeID)
 	OpenProject           func(protocol.ProjectID)
-	SelectProjectTab      func(projectTab)
 	OpenCharterDialog     func(protocol.ProjectID)
 	SaveCharter           func(service.Charter, uint64, func(error))
 	OpenProjectOn         func(protocol.NodeID, protocol.ProjectID)
@@ -162,8 +161,8 @@ type workbench struct {
 	boardFilter              string
 	boardItem                uint64
 	selectedProject          protocol.ProjectID
-	projectTab               projectTab
 	pendingFocus             protocol.SessionID
+	activityFocus            activityFocus
 	charterDialogSeq         uint64
 	charterDialogReq         charterDialogRequest
 	sourcePackages           []string
@@ -237,7 +236,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		selected:      sailry,
 		board:         true,
 		boardFilter:   boardAllProjects,
-		projectTab:    projectTabBoard,
 		conversations: make(map[service.Scope]view.Conversation),
 	}
 	p.hosts.base, p.hosts.localStore = s, store
@@ -248,7 +246,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		taskActions: p.taskActions(),
 		Select:      p.selectRecipient, SelectProject: p.selectProject, Mention: p.mentionRecipient,
 		ShowBoard: p.showBoard, ShowInbox: p.showInbox, OpenInboxOn: p.openInboxOn,
-		OpenProject: p.openProject, SelectProjectTab: p.selectProjectTab,
+		OpenProject:       p.openProject,
 		OpenCharterDialog: p.openCharterDialog, SaveCharter: p.saveCharter,
 		OpenProjectOn:     p.openProjectOn,
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
@@ -277,18 +275,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				renderBody(c, s, actions, func(c *ui.Context) {
 					renderInboxView(c, s, actions)
 				})
-			case viewProject:
-				switch s.ProjectTab {
-				case projectTabBoard:
-					projBoard := s
-					projBoard.Items = s.ProjectItems
-					projBoard.Project = s.SelectedProject.String()
-					projBoard.LockedProject = true
-					projBoard.ReadOnly = s.BoardReadOnly
-					renderBody(c, projBoard, actions, nil)
-				case projectTabActivity:
-					renderBody(c, s, actions, func(c *ui.Context) { renderProjectActivity(c, s, actions) })
-				}
 			default:
 				renderBody(c, s, actions, func(c *ui.Context) {
 					if activity := s.ActivityView; activity != nil {
@@ -308,8 +294,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		Slots: func() native.WorkspaceSlots {
 			s := p.projection
 			slots := native.WorkspaceSlots{
-				PreferenceKey: string(PageID), MinNavigationWidth: 200, MinDetailsWidth: 320,
-				Navigation: func(c *ui.Context) { renderNavigation(c, s, actions) },
+				PreferenceKey: string(PageID), MinDetailsWidth: 320,
 			}
 			switch s.View {
 			case viewBoard:
@@ -319,10 +304,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 			case viewInbox:
 				slots.Title = func(c *ui.Context) { renderInboxTitle(c, s) }
 				slots.Header = func(c *ui.Context) { renderInboxHeader(c, s, actions) }
-				return slots
-			case viewProject:
-				slots.Title = func(c *ui.Context) { renderProjectTitle(c, s, actions) }
-				slots.Header = func(c *ui.Context) { renderProjectHeader(c, s, actions) }
 				return slots
 			}
 			if activity := s.ActivityView; activity != nil {
@@ -409,7 +390,11 @@ func (p *workbench) sync() {
 		p.applyPendingDeepLink()
 		p.importAssignments()
 		p.projectScreen()
-		p.ensureOpenProjectCharter()
+		if p.visible() && p.view == viewBoard {
+			if project, found := p.projectByKey(p.boardFilter); found {
+				p.ensureDefaultCharter(project.id)
+			}
+		}
 		p.refreshNodeWork()
 		p.refreshPreviews()
 		p.recoverLegacyBinding()
@@ -549,10 +534,10 @@ func (p *workbench) projectScreen() {
 	charterProjects := p.buildProjectNavRows(openInbox)
 	s := screen{
 		View:                  activeView,
+		ActivityFocus:         p.activityFocus,
 		Board:                 activeView == viewBoard,
 		Selected:              p.selected,
 		SelectedProject:       p.selectedProject,
-		ProjectTab:            p.projectTab,
 		Charters:              p.charters,
 		CharterProjects:       charterProjects,
 		Sources:               p.sources,
@@ -662,49 +647,7 @@ func (p *workbench) projectScreen() {
 		}
 	case viewInbox:
 		p.projectGlobalLists(&s)
-	case viewProject:
-		charter, hasCharter := p.charterFor(p.selectedProject)
-		s.ProjectName = p.projectNameFor(p.selectedProject)
-		if hasCharter {
-			cc := charter
-			s.Charter = &cc
-			for _, src := range p.sources {
-				if src.Project == charter.Project {
-					s.ProjectSources = append(s.ProjectSources, src)
-				}
-			}
-			for _, it := range p.triage {
-				if it.Project == charter.Project {
-					s.ProjectTriage = append(s.ProjectTriage, it)
-					if it.Status == service.TriageOpen {
-						s.OpenTriageCount++
-					}
-				}
-			}
-			for _, rep := range p.reports {
-				if rep.Project == charter.Project {
-					s.ProjectReports = append(s.ProjectReports, rep)
-				}
-			}
-			slices.SortStableFunc(s.ProjectReports, func(a, b service.Report) int {
-				if a.At != b.At {
-					if a.At > b.At {
-						return -1
-					}
-					return 1
-				}
-				if a.ID != b.ID {
-					if a.ID > b.ID {
-						return -1
-					}
-					return 1
-				}
-				return 0
-			})
-			s.ReadOnly = s.BoardReadOnly
-		} else {
-			s.ReadOnly = s.BoardReadOnly
-		}
+
 	default:
 		s.ReadOnly = s.BoardReadOnly
 	}
@@ -729,7 +672,7 @@ func (p *workbench) projectScreen() {
 			}
 			s.AvailableLinks[item.ID] = true
 		}
-		if item.Project == p.selectedProject && p.selectedProject != (protocol.ProjectID{}) {
+		if activeView == viewInbox {
 			s.ProjectItems = append(s.ProjectItems, item)
 		}
 		shown := !filtered || item.Project == filter.id
@@ -751,12 +694,12 @@ func (p *workbench) projectScreen() {
 	if s.Task != nil && p.historyKey == [2]uint64{s.Task.item.ID, s.Task.item.Revision} {
 		s.TaskHistory = p.taskHistory
 	}
-	if activeView == viewProject && p.projectTab == projectTabActivity {
+	if activeView == viewInbox {
 		s.ProjectActivity = p.projectActivityHistory(s)
 	} else if activeView == viewRecipient {
 		s.Inspector = p.buildRecipientInfo(s)
 	}
-	if activeView == viewInbox || (activeView == viewProject && p.projectTab == projectTabActivity) {
+	if activeView == viewInbox {
 		s.Feed = buildWorkFeed(s)
 	}
 	p.projection = s

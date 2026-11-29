@@ -121,19 +121,12 @@ func (a *activityEntry) addItem(item service.Item) {
 	}
 }
 
-func (p *workbench) activityTarget() string {
-	if p.view == viewProject && p.selectedProject != (protocol.ProjectID{}) {
-		return "project:" + p.selectedProject.String()
-	}
-	return p.selected
-}
-
 // Activities span a recipient's admitted discussions, not the current draft or
 // history selection. Internal runs are shown only under the originating
 // discussion's owner, even when an individual role was asked to execute.
 func (p *workbench) projectActivities(current protocol.SessionID) []activityEntry {
 	var rows []activityEntry
-	target := p.activityTarget()
+	target := p.selected
 	if target == sailry {
 		rows = append(rows, p.data.remoteAttention...)
 	}
@@ -229,7 +222,7 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 
 func (p *workbench) discussionActivity(child view.Session, item service.Item) (activityEntry, bool) {
 	origin, responsible, ok := discussionChild(child, p.data.origins)
-	if !ok || origin.Target != p.activityTarget() {
+	if !ok || origin.Target != p.selected {
 		return activityEntry{}, false
 	}
 	kind := activityKind(child, true)
@@ -256,7 +249,7 @@ func (p *workbench) discussionActivity(child view.Session, item service.Item) (a
 }
 
 func (p *workbench) projectWorkActivity(work view.Session, assignment service.Assignment, item service.Item) (activityEntry, bool) {
-	if assignment.Node != p.services.Node || assignment.Target != p.activityTarget() {
+	if assignment.Node != p.services.Node || assignment.Target != p.selected {
 		return activityEntry{}, false
 	}
 	// A later conversation turn can need attention, but it is not the

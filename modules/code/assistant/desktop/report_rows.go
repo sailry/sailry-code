@@ -3,13 +3,11 @@ package desktop
 import (
 	"fmt"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
-	"slices"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
@@ -18,52 +16,6 @@ type projectReportsUIState struct {
 }
 
 type projectReportsUIKey struct{}
-
-// renderProjectTitle is the Shell header's title: the project name, its
-// health and lead tags, then the page's tabs as a segmented control.
-func renderProjectTitle(c *ui.Context, s screen, a screenActions) {
-	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key("project-title")).Gap(m.item).AlignItems(ui.Center).MinWidth(0).Children(func() {
-		name := s.ProjectName
-		if name == "" {
-			name = i18n.T(c, "assistant_project")
-		}
-		ui.Text(c, name).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-		if s.Charter != nil && s.Charter.Health != service.HealthUnknown {
-			kit.Badge(c.Key("health"), healthLabel(c, s.Charter.Health), healthBadgeTone(s.Charter.Health)).Shrink(0)
-		}
-		tabs := []projectTab{projectTabBoard, projectTabActivity}
-		labels := []string{i18n.T(c, "assistant_project_tab_board"), i18n.T(c, "assistant_project_tab_activity")}
-		selected := max(0, slices.Index(tabs, s.ProjectTab))
-		seg := kit.Segmented(c, "project-tabs", &selected, labels, kit.SegmentedProps{}).Shrink(0)
-		if seg.Changed() && selected >= 0 && selected < len(tabs) && a.SelectProjectTab != nil {
-			a.SelectProjectTab(tabs[selected])
-		}
-	})
-}
-
-// renderProjectHeader fills the Shell header's trailing slot with the
-// current tab's controls and the project's sources and settings.
-func renderProjectHeader(c *ui.Context, s screen, a screenActions) {
-	m := metricsOf(c)
-	ui.Row(c.Key("project-header")).Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		if s.ProjectTab == projectTabBoard {
-			from := s
-			from.Project = s.SelectedProject.String()
-			renderNewTaskButton(c, s, a, from)
-		}
-		if a.OpenCharterDialog != nil {
-			kit.IconButton(c.Key("project-settings"), icons.Settings2, i18n.T(c, "assistant_project_settings"), m.control, false).
-				Disabled(!s.CanWrite).OnClick(func() {
-				a.OpenCharterDialog(s.SelectedProject)
-			})
-		}
-	})
-}
-
-func renderProjectActivity(c *ui.Context, s screen, a screenActions) {
-	renderWorkFeed(c, s, a, inboxAll, boardAllProjects, true)
-}
 
 // reportKey tells reports apart across projects in the global view.
 func reportKey(r service.Report) string { return fmt.Sprintf("%s-%d", r.Project, r.ID) }

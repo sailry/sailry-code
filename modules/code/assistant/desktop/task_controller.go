@@ -190,7 +190,7 @@ func (p *workbench) createTask(f taskForm, done func(error)) {
 		item, err = store.Create(draft)
 		return err
 	}, func(err error) {
-		if err == nil && (p.board || (p.view == viewProject && p.projectTab == projectTabBoard)) {
+		if err == nil && p.board {
 			p.openItem(item)
 		}
 		if done != nil {

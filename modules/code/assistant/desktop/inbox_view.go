@@ -13,6 +13,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type inboxTab string
@@ -24,9 +25,25 @@ const (
 	inboxReports inboxTab = "reports"
 )
 
-type inboxFilterState struct {
+type activityFocus struct {
+	seq     uint64
+	project string
 	kind    inboxTab
-	project string // "" or boardAllProjects means all projects
+}
+
+func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxTab) {
+	filter := boardAllProjects
+	if project != (protocol.ProjectID{}) {
+		filter = project.String()
+	}
+	p.activityFocus = activityFocus{seq: p.activityFocus.seq + 1, project: filter, kind: kind}
+	p.invalidate()
+}
+
+type inboxFilterState struct {
+	focusSeq uint64
+	kind     inboxTab
+	project  string // "" or boardAllProjects means all projects
 }
 
 type inboxFilterUIKey struct{}
@@ -48,6 +65,7 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 // segmented control; the navigation already names the page and its count.
 func renderInboxTitle(c *ui.Context, s screen) {
 	filter := inboxFilterOf(c)
+	normalizeInboxProjectFilter(filter, s)
 	kinds := []inboxTab{inboxAll, inboxPending, inboxIssues, inboxReports}
 	labels := []string{i18n.T(c, "assistant_inbox_filter_all"), i18n.T(c, "assistant_inbox_filter_pending"), i18n.T(c, "assistant_issues"), i18n.T(c, "assistant_reports")}
 	selected := max(0, slices.Index(kinds, filter.kind))
@@ -58,6 +76,9 @@ func renderInboxTitle(c *ui.Context, s screen) {
 }
 
 func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
+	if target := s.ActivityFocus; target.seq != 0 && target.seq != filter.focusSeq {
+		filter.focusSeq, filter.project, filter.kind = target.seq, target.project, target.kind
+	}
 	if filter.project == "" || filter.project == boardAllProjects {
 		return
 	}

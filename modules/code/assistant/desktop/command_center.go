@@ -24,7 +24,6 @@ const (
 	viewRecipient workspaceView = iota
 	viewBoard
 	viewInbox
-	viewProject
 )
 
 func (p *workbench) activeView() workspaceView {
@@ -33,16 +32,6 @@ func (p *workbench) activeView() workspaceView {
 	}
 	return p.view
 }
-
-type projectTab string
-
-const (
-	projectTabLead     projectTab = "lead"
-	projectTabBoard    projectTab = "board"
-	projectTabActivity projectTab = "activity"
-	projectTabTriage   projectTab = "triage"
-	projectTabReports  projectTab = "reports"
-)
 
 type inboxRow struct {
 	service.InboxItem
@@ -178,27 +167,14 @@ func (p *workbench) showInbox() {
 }
 
 func (p *workbench) openProject(projectID protocol.ProjectID) {
-	p.openProjectTab(projectID, projectTabBoard)
-}
-
-func (p *workbench) openProjectTab(projectID protocol.ProjectID, tab projectTab) {
 	if projectID == (protocol.ProjectID{}) {
 		return
 	}
-	p.pendingFocus = protocol.SessionID{}
-	if p.selectedProject != projectID {
-		p.opened = nil
-		p.revealed = false
-	}
+	p.showBoard()
 	p.selectedProject = projectID
-	p.projectTab = tab
-	p.view, p.board = viewProject, false
-	p.openedActivity = activityTarget{}
-	p.boardItem = 0
-	p.invalidate()
-	// A project in the default mode keeps it as its charter once opened, so
-	// its lead chat, board and settings work as any led project's do.
+	p.boardFilter = projectID.String()
 	p.ensureDefaultCharter(projectID)
+	p.invalidate()
 }
 
 func (p *workbench) ensureDefaultCharter(projectID protocol.ProjectID) {
@@ -219,12 +195,6 @@ func (p *workbench) ensureDefaultCharter(projectID protocol.ProjectID) {
 	}
 	p.autoChartered[projectID] = true
 	p.saveCharter(defaultCharter(projectID), 0, nil)
-}
-
-func (p *workbench) ensureOpenProjectCharter() {
-	if p.view == viewProject && p.selectedProject != (protocol.ProjectID{}) {
-		p.ensureDefaultCharter(p.selectedProject)
-	}
 }
 
 func leadSessionsFingerprint(byProject map[protocol.ProjectID][]view.Session) string {
@@ -252,19 +222,6 @@ func leadSessionsFingerprint(byProject map[protocol.ProjectID][]view.Session) st
 		}
 	}
 	return b.String()
-}
-
-func (p *workbench) selectProjectTab(tab projectTab) {
-	if p.view != viewProject || (tab != projectTabActivity && tab != projectTabBoard) {
-		return
-	}
-	if p.projectTab != tab {
-		p.projectTab = tab
-		p.pendingFocus = protocol.SessionID{}
-		p.openedActivity = activityTarget{}
-		p.reload()
-		p.invalidate()
-	}
 }
 
 func sessionActivityFingerprint(sessions map[protocol.SessionID]view.Session, id protocol.SessionID) string {
@@ -603,7 +560,6 @@ func (p *workbench) saveCharter(draft service.Charter, expectedRev uint64, done 
 		}
 		return
 	}
-	oldCharter, hadCharter := p.charterFor(draft.Project)
 	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
 	var saved service.Charter
 	p.runAfter(func() error {
@@ -629,16 +585,7 @@ func (p *workbench) saveCharter(draft service.Charter, expectedRev uint64, done 
 		return err
 	}, func(err error) {
 		if err == nil && saved.Project != (protocol.ProjectID{}) {
-			if p.view == viewProject && p.selectedProject == saved.Project {
-				if !hadCharter || oldCharter.Lead != saved.Lead {
-					p.opened = nil
-					p.pendingFocus = protocol.SessionID{}
-				}
-				p.invalidate()
-			} else {
-				p.opened = nil
-				p.openProjectTab(saved.Project, projectTabBoard)
-			}
+			p.invalidate()
 		}
 		if done != nil {
 			done(err)

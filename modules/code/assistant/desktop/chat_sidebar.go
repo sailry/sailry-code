@@ -245,3 +245,18 @@ func (p *workbench) projectSettingsEntry(c *ui.Context, pr *native.ProjectMenuPr
 		p.switchHost(node, func() { p.openCharterDialog(project) })
 	}}
 }
+
+var boardNavIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15 4v16"/></svg>`))
+
+// hostTag is node's tag on navigation rows: empty with a single host.
+func (s screen) hostTag(node protocol.NodeID) string {
+	if !s.multiHost() {
+		return ""
+	}
+	for _, h := range s.Hosts {
+		if h.Node == node {
+			return h.Label
+		}
+	}
+	return ""
+}
