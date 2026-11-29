@@ -339,16 +339,10 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 			}
 			if edit == nil && s.CanWrite && !d.busy && taskProjectEditable(item) && a.EditTask != nil {
 				cur := taskProjectKey(item)
-				next := cur
-				el, changed := kit.SelectField(c.Key("select"), "assistant-task-inline-project", &next, kit.SelectProps{
-					Label:       i18n.T(c, "assistant_project"),
-					Placeholder: i18n.T(c, "assistant_no_project"),
-					Options:     taskProjectSelectOptions(c, s),
-				})
-				el.Value(itemProjectName(c, s, item.Project)).Grow(1).Shrink(1).MinWidth(0)
-				if changed && next != cur {
-					quickSave(func(f *taskForm) { f.Project = next })
-				}
+				taskInlineMenu(c, "assistant-task-inline-project", i18n.T(c, "assistant_project"), taskProjectSelectOptions(c, s), cur,
+					itemProjectName(c, s, item.Project), pal.Foreground, func() { renderProjectIconAt(c, cur, m.cardAvatar) }, func(next string) {
+						quickSave(func(f *taskForm) { f.Project = next })
+					})
 				return
 			}
 			renderProjectIconAt(c, taskProjectKey(item), m.cardAvatar)
@@ -356,21 +350,19 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 		})
 		taskFact(c, "stage", i18n.T(c, "assistant_task_stage"), func() {
 			canMove := edit == nil && s.CanWrite && !d.busy && move != nil
-			cur := string(item.Status)
-			el, changed := kit.SelectField(c.Key("stage-pick"), "assistant-task-inline-stage", &cur, kit.SelectProps{
-				Label:    i18n.T(c, "assistant_task_stage"),
-				Options:  taskStageSelectOptions(c),
-				Disabled: !canMove,
-			})
-			el.Value(statusLabel(c, item.Status)).Grow(1).Shrink(1).MinWidth(0)
-			if changed && service.Status(cur) != item.Status {
-				next := service.Status(cur)
-				if next == service.InProgress && item.Owner == "" {
-					state.pick.open(item)
-					return
-				}
-				move(item, next)
+			if !canMove {
+				taskFactText(c, "name", statusLabel(c, item.Status), pal.Foreground)
+				return
 			}
+			taskInlineMenu(c, "assistant-task-inline-stage", i18n.T(c, "assistant_task_stage"), taskStageSelectOptions(c), string(item.Status),
+				statusLabel(c, item.Status), pal.Foreground, nil, func(value string) {
+					next := service.Status(value)
+					if next == service.InProgress && item.Owner == "" {
+						state.pick.open(item)
+						return
+					}
+					move(item, next)
+				})
 		})
 		stamp("created", i18n.T(c, "assistant_task_created_at"), item.CreatedAt, 0)
 		if item.UpdatedAt != item.CreatedAt {
@@ -393,16 +385,14 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 				return
 			}
 			if s.CanWrite && !d.busy && a.EditTask != nil {
-				next := item.Owner
-				el, changed := kit.SelectField(c.Key("select"), "assistant-task-inline-owner", &next, kit.SelectProps{
-					Label:       i18n.T(c, "assistant_task_owner"),
-					Placeholder: i18n.T(c, "assistant_task_owner_none"),
-					Options:     taskOwnerSelectOptions(c, s, true),
-				})
-				el.Value(taskOwnerName(c, s, item.Owner)).Grow(1).Shrink(1).MinWidth(0)
-				if changed && next != item.Owner {
-					quickSave(func(f *taskForm) { f.Owner = next })
+				ink := pal.Foreground
+				if item.Owner == "" {
+					ink = pal.MutedForeground
 				}
+				taskInlineMenu(c, "assistant-task-inline-owner", i18n.T(c, "assistant_task_owner"), taskOwnerSelectOptions(c, s, true), item.Owner,
+					taskOwnerName(c, s, item.Owner), ink, func() { renderOwnerAvatarAt(c, s, item.Owner, m.cardAvatar) }, func(next string) {
+						quickSave(func(f *taskForm) { f.Owner = next })
+					})
 				return
 			}
 			person(item.Owner)
@@ -527,4 +517,34 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 			})
 		}
 	})
+}
+
+// taskInlineMenu edits a property in place as text: the value as the
+// read-only fact shows it, its leading mark included, then a chevron shown
+// on hover, on a quiet button opening a menu of options. Choosing another
+// calls pick.
+func taskInlineMenu(c *ui.Context, id, name string, options []kit.SelectOption, selected, shown string, ink ui.Color, leading func(), pick func(string)) {
+	p, m := theme.Of(c), metricsOf(c)
+	kit.MenuButton(c.Key(id), id, func(b ui.Element) {
+		open := kit.MenuOpen(c, id)
+		kit.GhostLook(c, b.Label(name).Value(shown), open).MinWidth(0).Shrink(1).MinHeight(m.control).
+			PaddingX(m.tight).Gap(m.tight + m.hair).AlignItems(ui.Center).FocusRingColor(p.Ring)
+		chevron := p.MutedForeground
+		if !open && !b.Hovered() && !b.FocusVisible() {
+			chevron = ui.Color{}
+		}
+		b.Children(func() {
+			if leading != nil {
+				leading()
+			}
+			ui.Text(c.Key("value"), shown).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Icon(c.Key("chevron"), icons.ChevronDown).FontSize(m.title).TextColor(chevron).Shrink(0)
+		})
+	}, func(menu *kit.Menu) {
+		for _, o := range options {
+			if menu.Item(o.Label).Checked(o.Value == selected).Disabled(o.Disabled).Chosen() && o.Value != selected {
+				pick(o.Value)
+			}
+		}
+	}, kit.MenuOptions{MaxHeight: 320})
 }
