@@ -8,10 +8,10 @@ default:
 bootstrap:
     bash dev.sh
 
-# Run Code's default without --data-dir; dev uses ~/.sailry-code-dev, other names use .runtime/profiles/<name>.
+# Run Code's default without --data-dir; dev uses ~/.sailry-code-dev, demo uses an isolated synthetic workspace, other names use .runtime/profiles/<name>.
 [positional-arguments]
-desktop name="":
-    bash dev.sh desktop "$1"
+desktop *args:
+    bash dev.sh desktop ${1+"$@"}
 
 # Prepare the required local Turso library, or use SAILRY_TURSO_LIB.
 native:

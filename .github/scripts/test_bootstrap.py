@@ -465,11 +465,28 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
                 self.assertEqual(desktop["args"], ["run", "./cmd/sailry-code-desktop", "--data-dir", str(path)])
         self.assertEqual(len(self.native_log.read_text().splitlines()), 1)
 
+    def test_desktop_demo_routes_to_isolated_sdk_demo_flags(self):
+        for arguments, expected in [
+            (("desktop", "demo"), ["--demo"]),
+            (("desktop", "demo", "zh-CN"), ["--demo", "--demo-lang", "zh-CN"]),
+            (("desktop", "demo", "en", "reset"), ["--demo", "--demo-lang", "en", "--demo-reset"]),
+            (("desktop", "demo", "reset"), ["--demo", "--demo-reset"]),
+            (("desktop", "demo", "reset", "zh-CN"), ["--demo", "--demo-lang", "zh-CN", "--demo-reset"]),
+        ]:
+            with self.subTest(arguments=arguments):
+                self.assert_success(self.bootstrap(*arguments))
+                desktop = json.loads(self.go_log.read_text().splitlines()[-1])
+                self.assertEqual(desktop["args"], ["run", "./cmd/sailry-code-desktop", *expected])
+        self.assertFalse((self.code / ".runtime/profiles").exists())
+
     def test_invalid_profile_names_and_native_options_fail_before_bootstrap(self):
         for arguments in [("desktop", "."), ("desktop", ".."), ("desktop", "../../.sailry"),
                           ("desktop", "/tmp/profile"), ("desktop", "nested/profile"),
                           ("desktop", r"nested\profile"), ("desktop", "profile;touch injected"),
-                          ("desktop", "name", "extra"), ("native", "extra"), ("native-build", "extra")]:
+                          ("desktop", "name", "extra"), ("desktop", "demo", "bad/lang"),
+                          ("desktop", "demo", "--flag"), ("desktop", "demo", "en", "zh"),
+                          ("desktop", "demo", "reset", "reset"), ("desktop", "demo", "en", "reset", "extra"),
+                          ("native", "extra"), ("native-build", "extra")]:
             with self.subTest(arguments=arguments):
                 result = self.bootstrap(*arguments)
                 self.assertNotEqual(result.returncode, 0)
@@ -532,7 +549,7 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
 
     def test_just_recipes_route_to_code_without_interpolating_profile_names(self):
         recipes = (ROOT / "justfile").read_text()
-        self.assertIn('[positional-arguments]\ndesktop name="":\n    bash dev.sh desktop "$1"\n', recipes)
+        self.assertIn('[positional-arguments]\ndesktop *args:\n    bash dev.sh desktop ${1+"$@"}\n', recipes)
         for recipe in ["native", "native-build"]:
             self.assertIn(f"{recipe}:\n    bash dev.sh {recipe}\n", recipes)
         self.assertNotIn("import ", recipes)

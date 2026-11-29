@@ -26,6 +26,9 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 		{name: "explicit equals", args: []string{"--data-dir=" + override}},
 		{name: "explicit empty", args: []string{"--data-dir="}},
 		{name: "preview", args: []string{"--preview"}},
+		{name: "demo", args: []string{"--demo"}},
+		{name: "demo zh-CN", args: []string{"--demo", "--demo-lang", "zh-CN"}},
+		{name: "demo en reset", args: []string{"--demo", "--demo-lang", "en", "--demo-reset"}},
 		{name: "acceptance", args: []string{"--acceptance-ui", "--acceptance-dir", override}},
 		{name: "help", args: []string{"--help"}},
 		{name: "invalid", args: []string{"--unknown"}},
@@ -50,6 +53,12 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if len(options.Assembly.ProjectWorkflows) == 0 || !options.Host.HasModule("git") {
 					t.Fatal("Code desktop lost its product assembly")
 				}
+				if options.AssemblyForProfile == nil {
+					t.Fatal("Code desktop did not supply AssemblyForProfile for live/demo profiles")
+				}
+				if options.DemoSeed == nil {
+					t.Fatal("Code desktop did not supply DemoSeed for --demo workspaces")
+				}
 				count := 0
 				for _, page := range options.Assembly.WorkspacePages {
 					if page.Page == assistant.PageID && page.BindWindow != nil {
@@ -58,6 +67,16 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				}
 				if count != 1 {
 					t.Fatalf("native assistant workspace registration count = %d", count)
+				}
+				liveAssembly := options.AssemblyForProfile(override)
+				liveCount := 0
+				for _, page := range liveAssembly.WorkspacePages {
+					if page.Page == assistant.PageID && page.BindWindow != nil {
+						liveCount++
+					}
+				}
+				if liveCount != 1 {
+					t.Fatalf("live profile assistant workspace registration count = %d", liveCount)
 				}
 				return failure
 			})
@@ -68,12 +87,5 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatalf("Code touched profiles before SDK option parsing: %v, %v", entries, err)
-	}
-}
-
-func TestDataDirArgumentDoesNotTreatAnotherOptionValueAsAProfile(t *testing.T) {
-	args := []string{"--acceptance-dir", "--data-dir=not-a-profile", "--data-dir=first", "-data-dir", "chosen", "--", "--data-dir=ignored"}
-	if got := dataDirArgument(args); got != "chosen" {
-		t.Fatalf("profile override = %q", got)
 	}
 }

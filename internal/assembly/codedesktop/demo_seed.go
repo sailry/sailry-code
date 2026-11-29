@@ -1,0 +1,1480 @@
+package codedesktop
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	_ "modernc.org/sqlite"
+)
+
+// DemoSeed populates an isolated --demo Sailry Code workspace with synthetic
+// bilingual projects, Git repositories, Bots and squads for task assignment,
+// the Sailry conversation, project reports, Kanban cards across four stages,
+// an inbox with all four open kinds, a local SQLite database, a synthetic
+// SSH entry and notifications.
+//
+// It never touches real user profiles, credentials, or external networks, and
+// reuses already-created entities if retried after an interrupted attempt.
+func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
+	if w.Node == nil || w.ProfileDir == "" || w.ProjectRoot == "" {
+		return errors.New("demo workspace is incomplete")
+	}
+	copy := demoCatalogFor(w.Locale)
+	now := time.Now().Truncate(time.Second)
+
+	// 1. Synthetic local Git repositories and registered Code projects.
+	beaconDir := filepath.Join(w.ProjectRoot, "beacon-docs")
+	if err := seedBeaconDocsRepo(beaconDir, copy); err != nil {
+		return fmt.Errorf("seed beacon-docs repo: %w", err)
+	}
+	harborDir := filepath.Join(w.ProjectRoot, "harbor-api")
+	if err := seedHarborAPIRepo(harborDir, copy); err != nil {
+		return fmt.Errorf("seed harbor-api repo: %w", err)
+	}
+
+	existingProjects, err := listDemoProjects(ctx, w)
+	if err != nil {
+		return err
+	}
+	beacon, err := ensureDemoProject(ctx, w, existingProjects, protocol.ProjectsDraft{
+		Name:       copy.beaconName,
+		Path:       beaconDir,
+		Source:     protocol.ProjectsSource{Kind: "local"},
+		Appearance: protocol.ProjectsAppearance{Icon: "book", Color: "teal"},
+	})
+	if err != nil {
+		return fmt.Errorf("create beacon project: %w", err)
+	}
+	harbor, err := ensureDemoProject(ctx, w, existingProjects, protocol.ProjectsDraft{
+		Name:       copy.harborName,
+		Path:       harborDir,
+		Source:     protocol.ProjectsSource{Kind: "local"},
+		Appearance: protocol.ProjectsAppearance{Icon: "server", Color: "violet"},
+	})
+	if err != nil {
+		return fmt.Errorf("create harbor project: %w", err)
+	}
+
+	// 2. Bots and squads available for assignment.
+	maya, err := ensureDemoRole(ctx, w, roleSpec{
+		key:          "ux_designer",
+		name:         copy.mayaName,
+		description:  copy.mayaDesc,
+		instructions: copy.mayaInstructions,
+	})
+	if err != nil {
+		return fmt.Errorf("seed ux_designer role: %w", err)
+	}
+	liam, err := ensureDemoRole(ctx, w, roleSpec{
+		key:          "backend_architect",
+		name:         copy.liamName,
+		description:  copy.liamDesc,
+		instructions: copy.liamInstructions,
+	})
+	if err != nil {
+		return fmt.Errorf("seed backend_architect role: %w", err)
+	}
+	noah, err := ensureDemoRole(ctx, w, roleSpec{
+		key:          "release_qa",
+		name:         copy.noahName,
+		description:  copy.noahDesc,
+		instructions: copy.noahInstructions,
+	})
+	if err != nil {
+		return fmt.Errorf("seed release_qa role: %w", err)
+	}
+
+	defaultTeam, err := ensureDemoTeam(ctx, w, teamSpec{
+		key:          "default_team",
+		name:         copy.defaultTeamName,
+		description:  copy.defaultTeamDesc,
+		instructions: copy.defaultTeamInstructions,
+		icon:         "avatar-defaultteam",
+		color:        "blue",
+		members:      []protocol.RoleID{liam.ID, noah.ID},
+	})
+	if err != nil {
+		return fmt.Errorf("seed default team: %w", err)
+	}
+	designTeam, err := ensureDemoTeam(ctx, w, teamSpec{
+		key:          "experience_design",
+		name:         copy.designTeamName,
+		description:  copy.designTeamDesc,
+		instructions: copy.designTeamInstructions,
+		icon:         "avatar-designgroup",
+		color:        "cyan",
+		members:      []protocol.RoleID{maya.ID},
+	})
+	if err != nil {
+		return fmt.Errorf("seed design team: %w", err)
+	}
+
+	// 3. Synthetic local SQLite database and synthetic SSH profile.
+	dbPath := filepath.Join(w.ProjectRoot, "beacon-metrics.db")
+	if err := seedDemoSQLite(dbPath, copy); err != nil {
+		return fmt.Errorf("seed demo sqlite: %w", err)
+	}
+	if err := ensureDemoDatabase(ctx, w, copy.databaseName, dbPath); err != nil {
+		return fmt.Errorf("register demo database: %w", err)
+	}
+	if err := ensureDemoSSH(ctx, w, copy.sshName, harbor.ID); err != nil {
+		return fmt.Errorf("register demo ssh: %w", err)
+	}
+
+	// 4. Seeded conversations and Kanban cards.
+	store := workitems.NewStore(w.ProfileDir)
+	existingItems, _, err := store.Read()
+	if err != nil {
+		return fmt.Errorf("read assistant board: %w", err)
+	}
+
+	snap, err := readDemoSnapshot(ctx, w)
+	if err != nil {
+		return err
+	}
+	existingSessions := snap.Sessions
+	existingNotices := snap.Notifications
+
+	// Sailry dispatched the work recorded on #T-2.
+	botSource, botSourceTurn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+		Title:     copy.botSourceTitle,
+		Execution: protocol.ConversationExecutionModel,
+		Association: &protocol.ConversationAssociation{
+			Namespace: "sailry-code",
+			Kind:      protocol.GroupChatAssociationKind,
+			ID:        "sailry",
+		},
+		Turns: []desktop.DemoTurn{
+			{
+				User:       copy.botSourceUser,
+				Assistant:  copy.botSourceAssistant,
+				StartedAt:  now.Add(-40 * time.Minute),
+				FinishedAt: now.Add(-39*time.Minute - 40*time.Second),
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("seed bot source session: %w", err)
+	}
+
+	mayaRef := protocol.RoleReference{ID: maya.ID, Revision: maya.Revision}
+	liamRef := protocol.RoleReference{ID: liam.ID, Revision: liam.Revision}
+	defaultTeamRev := defaultTeam.Revision
+	defaultTeamSel := protocol.TeamSelection{ID: defaultTeam.ID, Revision: &defaultTeamRev}
+
+	// Execution session for #T-2 (Waiting for reply / NeedsInput).
+	t2Session, t2Turn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+		Project: &beacon.ID,
+		Title:   copy.t2Title,
+		Role:    &mayaRef,
+		Turns: []desktop.DemoTurn{
+			{
+				User:       copy.t2ExecUser,
+				Assistant:  copy.t2ExecAssistant,
+				Speaker:    copy.mayaName,
+				StartedAt:  now.Add(-28 * time.Minute),
+				FinishedAt: now.Add(-27 * time.Minute),
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("seed #T-2 execution session: %w", err)
+	}
+
+	// Execution session for #T-5 (In Review / Delivered).
+	t5Session, t5Turn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+		Project: &harbor.ID,
+		Title:   copy.t5Title,
+		Role:    &liamRef,
+		Turns: []desktop.DemoTurn{
+			{
+				User:       copy.t5ExecTurn1User,
+				Assistant:  copy.t5ExecTurn1Assistant,
+				Speaker:    copy.liamName,
+				StartedAt:  now.Add(-75 * time.Minute),
+				FinishedAt: now.Add(-73 * time.Minute),
+			},
+			{
+				User:       copy.t5ExecTurn2User,
+				Assistant:  copy.t5ExecTurn2Assistant,
+				Speaker:    copy.liamName,
+				StartedAt:  now.Add(-20 * time.Minute),
+				FinishedAt: now.Add(-18 * time.Minute),
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("seed #T-5 execution session: %w", err)
+	}
+
+	// Regular project conversation in Harbor API for main Chat screenshots.
+	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+		Project: &harbor.ID,
+		Title:   copy.chatTitle,
+		Team:    &defaultTeamSel,
+		Turns: []desktop.DemoTurn{
+			{
+				User:       copy.chatTurn1User,
+				Assistant:  copy.chatTurn1Assistant,
+				Speaker:    copy.liamName,
+				StartedAt:  now.Add(-14 * time.Minute),
+				FinishedAt: now.Add(-13 * time.Minute),
+			},
+		},
+	}); err != nil {
+		return fmt.Errorf("seed harbor project conversation: %w", err)
+	}
+
+	existingWorks, err := listDemoTaskWorks(ctx, w)
+	if err != nil {
+		return fmt.Errorf("list project task work: %w", err)
+	}
+
+	// Canonical Node ProjectTaskWork rows for #T-2 (NeedsInput) and #T-5 (Submitted).
+	t2Work, err := ensureDemoTaskWork(ctx, w, &existingWorks, desktop.DemoTaskWork{
+		Project:             beacon.ID,
+		Source:              &botSource.ID,
+		SourceTurn:          &botSourceTurn,
+		Session:             &t2Session.ID,
+		Turn:                &t2Turn,
+		ReportTurn:          &t2Turn,
+		ReportTurnStartedAt: now.Add(-28 * time.Minute).UnixMilli(),
+		Role:                &mayaRef,
+		Title:               copy.t2Title,
+		Message:             copy.t2Desc,
+		State:               protocol.ProjectTaskWorkNeedsInput,
+		Detail:              copy.t2Question,
+		Revision:            2,
+		CreatedAt:           now.Add(-39 * time.Minute).UnixMilli(),
+		UpdatedAt:           now.Add(-27 * time.Minute).UnixMilli(),
+	})
+	if err != nil {
+		return fmt.Errorf("seed #T-2 task work: %w", err)
+	}
+	t5Work, err := ensureDemoTaskWork(ctx, w, &existingWorks, desktop.DemoTaskWork{
+		Project:             harbor.ID,
+		Session:             &t5Session.ID,
+		Turn:                &t5Turn,
+		ReportTurn:          &t5Turn,
+		ReportTurnStartedAt: now.Add(-20 * time.Minute).UnixMilli(),
+		Role:                &liamRef,
+		Title:               copy.t5Title,
+		Message:             copy.t5Desc,
+		State:               protocol.ProjectTaskWorkSubmitted,
+		Detail:              copy.t5Delivery,
+		Revision:            3,
+		CreatedAt:           now.Add(-75 * time.Minute).UnixMilli(),
+		UpdatedAt:           now.Add(-18 * time.Minute).UnixMilli(),
+	})
+	if err != nil {
+		return fmt.Errorf("seed #T-5 task work: %w", err)
+	}
+
+	nodeID := w.Node.ID()
+
+	// #T-1: In progress · Self-owned · Beacon Docs.
+	t1, ok := findDemoBoardItem(existingItems, beacon.ID, copy.t1Title)
+	if !ok {
+		t1, err = store.Create(workitems.Draft{
+			Title:              copy.t1Title,
+			Node:               nodeID,
+			Project:            beacon.ID,
+			Description:        copy.t1Desc,
+			AcceptanceCriteria: copy.t1Criteria,
+			Owner:              "self",
+		})
+		if err != nil {
+			return fmt.Errorf("create #T-1: %w", err)
+		}
+	}
+	if t1.Status == workitems.Todo {
+		if _, err := store.Move(t1.ID, t1.Revision, workitems.InProgress); err != nil {
+			return fmt.Errorf("move #T-1: %w", err)
+		}
+	}
+
+	// #T-2: In progress · Needs input · Team owner + Role executor · Source & Execution sessions.
+	_, t2Item, _, err := store.ImportNodeWorkDetailed(nodeID, t2Work)
+	if err != nil {
+		return fmt.Errorf("import #T-2: %w", err)
+	}
+	t2Owner := "team:" + designTeam.ID.String()
+	if t2Item.Owner != t2Owner || t2Item.Description != copy.t2Desc || t2Item.AcceptanceCriteria != copy.t2Criteria {
+		if _, err := store.Edit(t2Item.ID, t2Item.Revision, workitems.Draft{
+			Title:              copy.t2Title,
+			Node:               nodeID,
+			Project:            beacon.ID,
+			Description:        copy.t2Desc,
+			AcceptanceCriteria: copy.t2Criteria,
+			Owner:              t2Owner,
+		}); err != nil {
+			return fmt.Errorf("edit #T-2 owner: %w", err)
+		}
+	}
+
+	// #T-3: To do · Assigned to Liam · Harbor API · Linked GitHub Issue ExternalRef.
+	if _, ok := findDemoBoardItem(existingItems, harbor.ID, copy.t3Title); !ok {
+		if _, err := store.Create(workitems.Draft{
+			Title:              copy.t3Title,
+			Node:               nodeID,
+			Project:            harbor.ID,
+			Description:        copy.t3Desc,
+			AcceptanceCriteria: copy.t3Criteria,
+			Owner:              "role:" + liam.ID.String(),
+			ExternalRefs: []protocol.ExternalRef{{
+				Provider: "github",
+				Kind:     "issue",
+				ID:       "142",
+				Key:      "harbor-api#142",
+				URL:      "https://example.invalid/harbor-api/issues/142",
+			}},
+		}); err != nil {
+			return fmt.Errorf("create #T-3: %w", err)
+		}
+	}
+
+	// #T-4: To do · Self-owned · Projectless.
+	if _, ok := findDemoBoardItem(existingItems, protocol.ProjectID{}, copy.t4Title); !ok {
+		if _, err := store.Create(workitems.Draft{
+			Title:              copy.t4Title,
+			Node:               nodeID,
+			Description:        copy.t4Desc,
+			AcceptanceCriteria: copy.t4Criteria,
+			Owner:              "self",
+		}); err != nil {
+			return fmt.Errorf("create #T-4: %w", err)
+		}
+	}
+
+	// #T-5: In review · Delivered · Team owner + Role executor · Ready for Accept/Return.
+	_, t5Item, _, err := store.ImportNodeWorkDetailed(nodeID, t5Work)
+	if err != nil {
+		return fmt.Errorf("import #T-5: %w", err)
+	}
+	t5Owner := "team:" + defaultTeam.ID.String()
+	if t5Item.Owner != t5Owner || t5Item.Description != copy.t5Desc || t5Item.AcceptanceCriteria != copy.t5Criteria {
+		if _, err := store.Edit(t5Item.ID, t5Item.Revision, workitems.Draft{
+			Title:              copy.t5Title,
+			Node:               nodeID,
+			Project:            harbor.ID,
+			Description:        copy.t5Desc,
+			AcceptanceCriteria: copy.t5Criteria,
+			Owner:              t5Owner,
+		}); err != nil {
+			return fmt.Errorf("edit #T-5 owner: %w", err)
+		}
+	}
+
+	// #T-6: Done · Formally accepted · Noah · Beacon Docs.
+	t6, ok := findDemoBoardItem(existingItems, beacon.ID, copy.t6Title)
+	if !ok {
+		t6, err = store.Create(workitems.Draft{
+			Title:              copy.t6Title,
+			Node:               nodeID,
+			Project:            beacon.ID,
+			Description:        copy.t6Desc,
+			AcceptanceCriteria: copy.t6Criteria,
+			Owner:              "role:" + noah.ID.String(),
+		})
+		if err != nil {
+			return fmt.Errorf("create #T-6: %w", err)
+		}
+	}
+	if t6.Status == workitems.Todo {
+		t6, err = store.Move(t6.ID, t6.Revision, workitems.InProgress)
+		if err != nil {
+			return fmt.Errorf("move #T-6: %w", err)
+		}
+	}
+	if t6.Status == workitems.InProgress {
+		t6, err = store.Deliver(t6.ID, t6.Revision, copy.t6Delivery)
+		if err != nil {
+			return fmt.Errorf("deliver #T-6: %w", err)
+		}
+	}
+	if t6.Status == workitems.InReview {
+		if _, err := store.Accept(t6.ID, t6.Revision, copy.t6ReviewNote); err != nil {
+			return fmt.Errorf("accept #T-6: %w", err)
+		}
+	}
+
+	// 5. Sailry's reports and decisions for both projects.
+	if err := seedDemoCommandCenter(store, copy, now, beacon.ID, harbor.ID, botSource.ID); err != nil {
+		return fmt.Errorf("seed command center: %w", err)
+	}
+
+	// 6. Localized durable notifications for actionable tasks (#T-2 & #T-5).
+	if err := ensureDemoNotification(ctx, w, &existingNotices, protocol.NotificationDraft{
+		Title:   copy.noticeInputTitle,
+		Message: copy.t2Question,
+		Kind:    protocol.NotificationKindWarning,
+		Session: &t2Session.ID,
+	}); err != nil {
+		return fmt.Errorf("publish needs-input notice: %w", err)
+	}
+	if err := ensureDemoNotification(ctx, w, &existingNotices, protocol.NotificationDraft{
+		Title:   copy.noticeReviewTitle,
+		Message: copy.t5Delivery,
+		Kind:    protocol.NotificationKindSuccess,
+		Session: &t5Session.ID,
+	}); err != nil {
+		return fmt.Errorf("publish review notice: %w", err)
+	}
+
+	return nil
+}
+
+type roleSpec struct {
+	key          string
+	name         string
+	description  string
+	instructions string
+}
+
+type teamSpec struct {
+	key          string
+	name         string
+	description  string
+	instructions string
+	icon         string
+	color        string
+	members      []protocol.RoleID
+}
+
+func canonicalDemoPath(path string) string {
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+type demoSnapshot struct {
+	Projects      []protocol.Project            `json:"projects"`
+	Sessions      []protocol.Session            `json:"sessions"`
+	Notifications []protocol.NotificationNotice `json:"notifications"`
+}
+
+func readDemoSnapshot(ctx context.Context, w desktop.DemoWorkspace) (demoSnapshot, error) {
+	out, err := w.Do(ctx, protocol.Command{Kind: "snapshot"})
+	if err != nil {
+		return demoSnapshot{}, fmt.Errorf("snapshot demo node: %w", err)
+	}
+	raw, err := json.Marshal(out.Data)
+	if err != nil {
+		return demoSnapshot{}, err
+	}
+	var snap demoSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return demoSnapshot{}, err
+	}
+	return snap, nil
+}
+
+func listDemoProjects(ctx context.Context, w desktop.DemoWorkspace) (map[string]protocol.Project, error) {
+	snap, err := readDemoSnapshot(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	byPath := make(map[string]protocol.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		byPath[canonicalDemoPath(p.Path)] = p
+	}
+	return byPath, nil
+}
+
+func sameDemoProjectPtr(a, b *protocol.ProjectID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func sameDemoSessionPtr(a, b *protocol.SessionID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func demoSessionMatches(s protocol.Session, spec desktop.DemoSession) bool {
+	if spec.Association != nil {
+		return s.Association != nil &&
+			s.Association.Namespace == spec.Association.Namespace &&
+			s.Association.Kind == spec.Association.Kind &&
+			s.Association.ID == spec.Association.ID
+	}
+	if s.Association != nil || !sameDemoProjectPtr(s.Project, spec.Project) {
+		return false
+	}
+	if spec.Role != nil {
+		return len(s.Roles.Profiles) == 1 && s.Roles.Profiles[0].ID == spec.Role.ID
+	}
+	if spec.Team != nil {
+		return s.Roles.Team != nil && s.Roles.Team.ID == spec.Team.ID
+	}
+	return s.Activity.Title == strings.TrimSpace(spec.Title)
+}
+
+func ensureDemoSession(ctx context.Context, w desktop.DemoWorkspace, existing *[]protocol.Session, spec desktop.DemoSession) (protocol.Session, protocol.TurnID, error) {
+	for _, s := range *existing {
+		if !demoSessionMatches(s, spec) {
+			continue
+		}
+		var lastTurn protocol.TurnID
+		if s.Activity.Run != nil {
+			lastTurn = s.Activity.Run.Turn
+		}
+		return s, lastTurn, nil
+	}
+	session, turn, err := w.SeedSession(ctx, spec)
+	if err != nil {
+		return protocol.Session{}, protocol.TurnID{}, err
+	}
+	*existing = append(*existing, session)
+	return session, turn, nil
+}
+
+func listDemoTaskWorks(ctx context.Context, w desktop.DemoWorkspace) ([]protocol.ProjectTaskWork, error) {
+	var all []protocol.ProjectTaskWork
+	var before *string
+	for {
+		out, err := w.Do(ctx, protocol.Command{
+			Kind: "list_project_task_work",
+			Data: protocol.ListProjectTaskWorkInput{
+				Before: before,
+				Limit:  new(uint16(50)),
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		page, ok := out.Data.(protocol.ProjectTaskWorkPage)
+		if !ok {
+			return nil, fmt.Errorf("unexpected list_project_task_work output %T", out.Data)
+		}
+		all = append(all, page.Tasks...)
+		if page.NextBefore == nil || *page.NextBefore == "" {
+			return all, nil
+		}
+		before = page.NextBefore
+	}
+}
+
+func ensureDemoTaskWork(ctx context.Context, w desktop.DemoWorkspace, existing *[]protocol.ProjectTaskWork, spec desktop.DemoTaskWork) (protocol.ProjectTaskWork, error) {
+	for _, item := range *existing {
+		if item.Project == spec.Project && sameDemoSessionPtr(item.Session, spec.Session) {
+			return item, nil
+		}
+	}
+	work, err := w.SeedProjectTaskWork(ctx, spec)
+	if err != nil {
+		return protocol.ProjectTaskWork{}, err
+	}
+	*existing = append(*existing, work)
+	return work, nil
+}
+
+func findDemoBoardItem(items []workitems.Item, project protocol.ProjectID, title string) (workitems.Item, bool) {
+	for _, item := range items {
+		if item.Project == project && item.Title == title {
+			return item, true
+		}
+	}
+	return workitems.Item{}, false
+}
+
+func ensureDemoNotification(ctx context.Context, w desktop.DemoWorkspace, existing *[]protocol.NotificationNotice, draft protocol.NotificationDraft) error {
+	for _, n := range *existing {
+		if n.Content.Title == draft.Title && n.Content.Kind == draft.Kind && sameDemoSessionPtr(n.Content.Session, draft.Session) {
+			return nil
+		}
+	}
+	notice, err := w.PublishNotification(ctx, draft)
+	if err != nil {
+		return err
+	}
+	*existing = append(*existing, notice)
+	return nil
+}
+
+func ensureDemoProject(ctx context.Context, w desktop.DemoWorkspace, existing map[string]protocol.Project, draft protocol.ProjectsDraft) (protocol.Project, error) {
+	cleanPath := canonicalDemoPath(draft.Path)
+	if proj, ok := existing[cleanPath]; ok {
+		return proj, nil
+	}
+	out, err := w.Do(ctx, protocol.Command{Kind: "create_project", Data: draft})
+	if err != nil {
+		return protocol.Project{}, err
+	}
+	proj, ok := out.Data.(protocol.Project)
+	if !ok {
+		return protocol.Project{}, fmt.Errorf("unexpected create_project output %T", out.Data)
+	}
+	existing[canonicalDemoPath(proj.Path)] = proj
+	return proj, nil
+}
+
+func ensureDemoRole(ctx context.Context, w desktop.DemoWorkspace, spec roleSpec) (protocol.RoleProfile, error) {
+	listOut, err := w.Do(ctx, protocol.Command{Kind: "list_roles"})
+	if err != nil {
+		return protocol.RoleProfile{}, err
+	}
+	if existing, ok := listOut.Data.([]protocol.RoleProfile); ok {
+		for _, role := range existing {
+			if role.Key == spec.key {
+				return role, nil
+			}
+		}
+	}
+	profile := protocol.DefaultRoleProfile()
+	profile.ID = protocol.NewRoleID()
+	profile.Key = spec.key
+	profile.Name = spec.name
+	profile.Description = spec.description
+	profile.Instructions = spec.instructions
+	profile.Appearance = &protocol.ProjectsAppearance{Icon: protocol.BotAvatarFor(profile.ID.String()), Color: "none"}
+	out, err := w.Do(ctx, protocol.Command{
+		Kind: "put_role",
+		Data: protocol.CommandPutRolePayload{Role: profile},
+	})
+	if err != nil {
+		return protocol.RoleProfile{}, err
+	}
+	saved, ok := out.Data.(protocol.RoleProfile)
+	if !ok {
+		return protocol.RoleProfile{}, fmt.Errorf("unexpected put_role output %T", out.Data)
+	}
+	return saved, nil
+}
+
+func ensureDemoTeam(ctx context.Context, w desktop.DemoWorkspace, spec teamSpec) (protocol.TeamProfile, error) {
+	listOut, err := w.Do(ctx, protocol.Command{Kind: "list_teams"})
+	if err != nil {
+		return protocol.TeamProfile{}, err
+	}
+	if existing, ok := listOut.Data.([]protocol.TeamProfile); ok {
+		for _, team := range existing {
+			if team.Key == spec.key {
+				return team, nil
+			}
+		}
+	}
+	profile := protocol.DefaultTeamProfile()
+	profile.ID = protocol.NewTeamID()
+	profile.Key = spec.key
+	profile.Name = spec.name
+	profile.Description = spec.description
+	profile.Instructions = spec.instructions
+	profile.Appearance = &protocol.ProjectsAppearance{Icon: spec.icon, Color: spec.color}
+	profile.Members = spec.members
+	out, err := w.Do(ctx, protocol.Command{
+		Kind: "put_team",
+		Data: protocol.CommandPutTeamPayload{Team: profile},
+	})
+	if err != nil {
+		return protocol.TeamProfile{}, err
+	}
+	saved, ok := out.Data.(protocol.TeamProfile)
+	if !ok {
+		return protocol.TeamProfile{}, fmt.Errorf("unexpected put_team output %T", out.Data)
+	}
+	return saved, nil
+}
+
+func ensureDemoDatabase(ctx context.Context, w desktop.DemoWorkspace, name, dbPath string) error {
+	listOut, err := w.Do(ctx, protocol.Command{Kind: "list_databases"})
+	if err != nil {
+		return err
+	}
+	if existing, ok := listOut.Data.([]protocol.DatabaseProfile); ok {
+		for _, db := range existing {
+			if db.Name == name {
+				return nil
+			}
+		}
+	}
+	_, err = w.Do(ctx, protocol.Command{
+		Kind: "save_database",
+		Data: protocol.CommandSaveDatabasePayload{
+			Profile: protocol.DatabaseProfile{
+				ID:       protocol.NewDatabaseID(),
+				Name:     name,
+				ReadOnly: true,
+				Connection: protocol.DatabaseConnection{
+					Kind: "sqlite",
+					Data: protocol.DatabaseConnectionSqlitePayload{Path: dbPath},
+				},
+			},
+		},
+	})
+	return err
+}
+
+func ensureDemoSSH(ctx context.Context, w desktop.DemoWorkspace, name string, project protocol.ProjectID) error {
+	listOut, err := w.Do(ctx, protocol.Command{Kind: "list_ssh"})
+	if err != nil {
+		return err
+	}
+	if existing, ok := listOut.Data.([]protocol.SshProfile); ok {
+		for _, profile := range existing {
+			if profile.Name == name {
+				return nil
+			}
+		}
+	}
+	projects := []protocol.ProjectID{project}
+	_, err = w.Do(ctx, protocol.Command{
+		Kind: "save_ssh",
+		Data: protocol.CommandSaveSshPayload{
+			Profile: protocol.SshProfile{
+				ID:             protocol.NewSshID(),
+				Name:           name,
+				Host:           "staging-bastion.example.invalid",
+				Port:           22,
+				Username:       "deploy",
+				Authentication: protocol.SshAuthenticationPassword,
+				Sharing:        &protocol.ConnectionSharing{Kind: "projects", Data: &projects},
+			},
+			Credential: &protocol.SshCredential{
+				Kind: "password",
+				Data: &protocol.SshCredentialPasswordPayload{Password: protocol.NewSecret("demo-placeholder-not-a-secret")},
+			},
+		},
+	})
+	return err
+}
+
+func seedDemoSQLite(path string, copy demoCatalog) error {
+	_ = os.Remove(path)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	stmts := []string{
+		`CREATE TABLE release_checks (
+			id INTEGER PRIMARY KEY,
+			surface TEXT NOT NULL,
+			owner TEXT NOT NULL,
+			status TEXT NOT NULL,
+			notes TEXT NOT NULL
+		)`,
+		`CREATE TABLE endpoint_latency (
+			id INTEGER PRIMARY KEY,
+			route TEXT NOT NULL,
+			p50_ms INTEGER NOT NULL,
+			p99_ms INTEGER NOT NULL,
+			rate_limit_rpm INTEGER NOT NULL
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	for _, row := range copy.dbCheckRows {
+		if _, err := db.Exec(
+			`INSERT INTO release_checks(surface, owner, status, notes) VALUES(?, ?, ?, ?)`,
+			row[0], row[1], row[2], row[3],
+		); err != nil {
+			return err
+		}
+	}
+	for _, row := range []struct {
+		route        string
+		p50, p99, rl int
+	}{
+		{"POST /bookings", 11, 34, 30},
+		{"GET /bookings/:id", 4, 14, 120},
+		{"POST /seats/reserve", 9, 28, 60},
+		{"GET /healthz", 1, 3, 600},
+	} {
+		if _, err := db.Exec(
+			`INSERT INTO endpoint_latency(route, p50_ms, p99_ms, rate_limit_rpm) VALUES(?, ?, ?, ?)`,
+			row.route, row.p50, row.p99, row.rl,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedBeaconDocsRepo(dir string, copy demoCatalog) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	initial := map[string]string{
+		"README.md":                 copy.beaconReadme,
+		"docs/onboarding-narrow.md": copy.beaconOnboardingBefore,
+		"docs/release-checklist.md": copy.beaconChecklist,
+		"src/focus_order.ts": `export interface FocusStop {
+  id: string;
+  region: "sidebar" | "board" | "detail";
+}
+
+export function narrowWindowFocusOrder(hasSelection: boolean): FocusStop[] {
+  const stops: FocusStop[] = [
+    { id: "project-list", region: "sidebar" },
+    { id: "task-title", region: "board" },
+  ];
+  if (hasSelection) {
+    stops.push({ id: "detail-reply", region: "detail" });
+  }
+  return stops;
+}
+`,
+	}
+	if err := writeFiles(dir, initial); err != nil {
+		return err
+	}
+	if err := initDemoGitRepo(dir, "docs: initialize onboarding guide and release checklist"); err != nil {
+		return err
+	}
+	// Leave realistic unstaged edits for Files & Git diff screenshots.
+	return writeFiles(dir, map[string]string{
+		"docs/onboarding-narrow.md": copy.beaconOnboardingAfter,
+		"src/focus_order.ts": `export interface FocusStop {
+  id: string;
+  region: "sidebar" | "board" | "detail";
+  skipWhenCompact?: boolean;
+}
+
+export function narrowWindowFocusOrder(hasSelection: boolean, compact: boolean): FocusStop[] {
+  const stops: FocusStop[] = [
+    { id: "project-list", region: "sidebar", skipWhenCompact: compact },
+    { id: "task-title", region: "board" },
+  ];
+  if (hasSelection) {
+    stops.push({ id: "detail-reply", region: "detail" });
+  }
+  return stops.filter((stop) => !stop.skipWhenCompact);
+}
+`,
+	})
+}
+
+func seedHarborAPIRepo(dir string, copy demoCatalog) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	initial := map[string]string{
+		"README.md": copy.harborReadme,
+		"cmd/server/main.go": `package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	log.Println("harbor-api listening on :8080")
+	_ = mux
+}
+`,
+		"internal/bookings/reserve.go": `package bookings
+
+import (
+	"context"
+	"errors"
+	"sync"
+)
+
+var ErrSeatTaken = errors.New("seat already reserved")
+
+type Store struct {
+	mu    sync.Mutex
+	seats map[string]string
+}
+
+func NewStore() *Store {
+	return &Store{seats: map[string]string{}}
+}
+
+func (s *Store) Reserve(_ context.Context, seat, clientID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.seats[seat]; exists {
+		return ErrSeatTaken
+	}
+	s.seats[seat] = clientID
+	return nil
+}
+`,
+		"internal/bookings/reserve_test.go": `package bookings
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func TestReserveSeat(t *testing.T) {
+	store := NewStore()
+	var reserved atomic.Int32
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := store.Reserve(context.Background(), "14C", "client"); err == nil {
+				reserved.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := reserved.Load(); got != 1 {
+		t.Fatalf("seat 14C reserved %d times, want 1", got)
+	}
+}
+`,
+		"internal/middleware/ratelimit.go": `package middleware
+
+import "net/http"
+
+// RateLimit enforces a request limit keyed by X-Client-ID on write endpoints.
+func RateLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+	})
+}
+`,
+	}
+	if err := writeFiles(dir, initial); err != nil {
+		return err
+	}
+	if err := initDemoGitRepo(dir, "fix: serialize concurrent seat reservation"); err != nil {
+		return err
+	}
+	return writeFiles(dir, map[string]string{
+		"internal/middleware/ratelimit.go": `package middleware
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// RateLimit enforces a per-client token bucket keyed by X-Client-ID and sets
+// Retry-After on HTTP 429 responses.
+func RateLimit(retryAfter time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Client-ID") == "" {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+			http.Error(w, "missing client identifier", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+`,
+	})
+}
+
+func writeFiles(root string, files map[string]string) error {
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func initDemoGitRepo(dir, commitMessage string) error {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return nil
+	}
+	runGit := func(args ...string) error {
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=Sailry Demo",
+			"GIT_AUTHOR_EMAIL=demo@example.invalid",
+			"GIT_COMMITTER_NAME=Sailry Demo",
+			"GIT_COMMITTER_EMAIL=demo@example.invalid",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if err := runGit("init", "--quiet"); err != nil {
+		return err
+	}
+	if err := runGit("symbolic-ref", "HEAD", "refs/heads/main"); err != nil {
+		return err
+	}
+	if err := runGit("add", "."); err != nil {
+		return err
+	}
+	return runGit("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", commitMessage)
+}
+
+type demoCatalog struct {
+	beaconName             string
+	harborName             string
+	beaconReadme           string
+	beaconOnboardingBefore string
+	beaconOnboardingAfter  string
+	beaconChecklist        string
+	harborReadme           string
+
+	mayaName                string
+	mayaDesc                string
+	mayaInstructions        string
+	liamName                string
+	liamDesc                string
+	liamInstructions        string
+	noahName                string
+	noahDesc                string
+	noahInstructions        string
+	defaultTeamName         string
+	defaultTeamDesc         string
+	defaultTeamInstructions string
+	designTeamName          string
+	designTeamDesc          string
+	designTeamInstructions  string
+
+	botSourceTitle     string
+	botSourceUser      string
+	botSourceAssistant string
+
+	t1Title    string
+	t1Desc     string
+	t1Criteria string
+
+	t2Title         string
+	t2Desc          string
+	t2Criteria      string
+	t2Question      string
+	t2ExecUser      string
+	t2ExecAssistant string
+
+	t3Title    string
+	t3Desc     string
+	t3Criteria string
+
+	t4Title    string
+	t4Desc     string
+	t4Criteria string
+
+	t5Title              string
+	t5Desc               string
+	t5Criteria           string
+	t5Delivery           string
+	t5ExecTurn1User      string
+	t5ExecTurn1Assistant string
+	t5ExecTurn2User      string
+	t5ExecTurn2Assistant string
+
+	t6Title      string
+	t6Desc       string
+	t6Criteria   string
+	t6Delivery   string
+	t6ReviewNote string
+
+	chatTitle          string
+	chatTurn1User      string
+	chatTurn1Assistant string
+
+	databaseName string
+	sshName      string
+	dbCheckRows  [][4]string
+
+	noticeInputTitle  string
+	noticeReviewTitle string
+
+	// Project reports and the owner's inbox items.
+	beaconGoal, harborGoal      string
+	beaconBrief                 demoReport
+	harborUpdate                demoReport
+	decisionTitle, decisionBody string
+	decisionOptions             []string
+	blockedTitle, blockedBody   string
+}
+
+type demoReport struct {
+	summary                  string
+	done, doing, risks, next []string
+}
+
+func demoCatalogFor(locale string) demoCatalog {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh") {
+		return zhDemoCatalog()
+	}
+	return enDemoCatalog()
+}
+
+func zhDemoCatalog() demoCatalog {
+	return demoCatalog{
+		beaconName: "灯塔文档",
+		harborName: "星港接口",
+		beaconReadme: `# 灯塔文档
+
+桌面端新手引导、键盘可达性规范与版本发布清单仓库。
+
+- 运行 ` + "`docs/onboarding-narrow.md`" + ` 检查窄窗口首屏流程
+- 发布前按 ` + "`docs/release-checklist.md`" + ` 逐项核对
+`,
+		beaconOnboardingBefore: `# 窄窗口新手引导
+
+首次打开工作台时，左侧栏自动折叠为抽屉菜单。
+
+1. 按 ` + "`Tab`" + ` 依次遍历导航区域。
+2. 选中项目后进入任务看板。
+`,
+		beaconOnboardingAfter: `# 窄窗口新手引导
+
+首次打开工作台时，左侧栏自动折叠为抽屉菜单，保证正文阅读宽度不低于 640px。
+
+1. 窄窗口下优先聚焦当前任务标题，或保留项目列表入口（待确认）。
+2. 按 ` + "`Esc`" + ` 关闭详情抽屉并返回卡片焦点。
+3. 核对深浅色主题下的焦点轮廓对比度（>= 4.5:1）。
+`,
+		beaconChecklist: `# 桌面版发布清单
+
+- [x] macOS arm64 本地 Turso 运行时校验
+- [x] 深浅色主题对比度巡检
+- [ ] 窄窗口键盘焦点顺序最终确认
+- [ ] 补充中英文演示截图素材
+`,
+		harborReadme: `# 星港接口 (Harbor API)
+
+高并发订座与预订网关服务，面向桌面端工作台演示项目。
+
+- 核心路由：` + "`POST /bookings`" + `、` + "`POST /seats/reserve`" + `
+- 验证命令：` + "`go test -race ./...`" + `
+`,
+
+		mayaName:                "许棠",
+		mayaDesc:                "负责桌面端交互细化、窄窗口适配与键盘可达性核对",
+		mayaInstructions:        "聚焦用户可见的交互细节、窄窗口布局与键盘焦点顺序，遇到产品取舍时直接向用户提出清晰问题。",
+		liamName:                "陆沉",
+		liamDesc:                "负责服务端并发安全、限流中间件与数据库事务设计",
+		liamInstructions:        "优先复现并发问题并补充回归测试，交付时给出清晰的测试指标表与风险说明。",
+		noahName:                "林舟",
+		noahDesc:                "负责版本发布清单复核、深浅色对比度巡检与回归验证",
+		noahInstructions:        "按发布清单逐项验证回归结果，保留可复查的验收依据。",
+		defaultTeamName:         "默认小队",
+		defaultTeamDesc:         "负责后端研发与发布质量的小队",
+		defaultTeamInstructions: "负责服务端稳定性、测试回归与发布验证，确保每次交付附带可复现测试结论。",
+		designTeamName:          "体验设计组",
+		designTeamDesc:          "聚焦桌面交互细节、帮助文档与无障碍走查",
+		designTeamInstructions:  "负责界面细节打磨、新手引导文案和键盘可达性检查。",
+
+		botSourceTitle:     "请核对帮助文档中的键盘步骤和窄窗截图。",
+		botSourceUser:      "请核对帮助文档中的键盘步骤和窄窗截图。请把这项工作派发给许棠。",
+		botSourceAssistant: "已派发窄窗口的键盘流程核对，并关联至灯塔文档项目，由体验设计组的许棠跟进。",
+
+		t1Title:    "复核桌面版的发布清单",
+		t1Desc:     "逐项确认 v0.3 桌面端打包、签名与更新通道配置，核对中英文发布说明是否一致。",
+		t1Criteria: "1. 清单中所有必选项勾选完成\n2. 确认无阻塞级已知问题残留",
+
+		t2Title:         "完善第一次打开工作台时的窄窗口操作说明，并逐项核对键盘焦点顺序",
+		t2Desc:          "结合 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，补齐 768px 以下窗口的首次引导步骤，并验证键盘焦点顺序和 `Esc` 返回行为。",
+		t2Criteria:      "1. 窄窗口步骤与实际界面一致\n2. 键盘 Tab / Shift+Tab / Esc 焦点回路完整\n3. 补充中英文操作说明截图位",
+		t2Question:      "在窄窗口里，Tab 应该先聚焦项目列表，还是直接进入任务标题？",
+		t2ExecUser:      "请核对灯塔文档中的窄窗口引导说明，并检查 `src/focus_order.ts` 的键盘焦点顺序。",
+		t2ExecAssistant: "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦项目列表，还是直接进入任务标题？**",
+
+		t3Title:    "为 POST /bookings 接入按客户端限流中间件",
+		t3Desc:     "以 `X-Client-ID` 为维度实现令牌桶限流，仅作用于写接口 `POST /bookings`，超限时返回 HTTP 429 与 `Retry-After` 响应头。",
+		t3Criteria: "1. 读接口不受影响\n2. 限流额度支持按套餐配置\n3. p99 延迟保持在 40ms 以内",
+
+		t4Title:    "整理 v0.3 发布公告与截图素材",
+		t4Desc:     "分别使用中英文演示环境截取看板、Sailry 对话、文件差异与数据库面板的高清截图，配合版本亮点文案整理发布公告。",
+		t4Criteria: "1. 覆盖深浅色主题与中英文界面\n2. 文案简洁准确、无测试占位符",
+
+		t5Title:              "修复订座并发测试的竞态条件",
+		t5Desc:               "`TestReserveSeat` 在 CI 中约每五次失败一次，日志显示同一座位 `14C` 被并发写入两次。",
+		t5Criteria:           "1. 消除检查与写入之间的竞态窗口\n2. 新增 64 并发协程回归测试\n3. `go test -race ./...` 连续 20 次全通过",
+		t5Delivery:           "已将座位占用校验与写入收口至同一互斥/串行事务边界，补充 64 并发回归测试，`TestReserveSeat` × 1000 与 `-race` × 20 全部通过。",
+		t5ExecTurn1User:      "`TestReserveSeat` 在 CI 上大约每五次失败一次，日志提示 `seat 14C reserved 2 times`。",
+		t5ExecTurn1Assistant: "已复现：50 次运行中有 3 次失败。根因是 `Reserve` 先读取座位状态再写入预订记录，两条操作未处于同一互斥边界内，导致并发请求同时判断座位空闲。",
+		t5ExecTurn2User:      "请修复竞态并跑一遍完整的并发回归测试。",
+		t5ExecTurn2Assistant: "已修复并完成验证，详情如下：\n\n| 检查项 | 结果 |\n|---|---|\n| `TestReserveSeat` × 1000 | 0 次失败 |\n| 完整测试加 `-race` × 20 | 全部通过 |\n| 并发冲突错误返回 | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
+
+		t6Title:      "补齐深浅色主题对比度回归检查",
+		t6Desc:       "巡检看板卡片、次级说明文案与待回复提醒条在深浅色主题下的文字对比度。",
+		t6Criteria:   "1. 正文与卡片标签满足 WCAG AA 对比度\n2. 深色模式下无发灰难辨状态胶囊",
+		t6Delivery:   "已完成深浅色两套主题全页面走查，卡片标题、状态胶囊与提醒横幅对比度均达到 >= 4.5:1，相关截图已归档。",
+		t6ReviewNote: "对比度检查完整，深浅色视觉层次清晰，验收通过。",
+
+		chatTitle:          "为预订接口设计按客户端限流方案",
+		chatTurn1User:      "给 `POST /bookings` 加上按客户端限流，秒杀期间匿名请求峰值很高。",
+		chatTurn1Assistant: "建议使用**按客户端 ID 的令牌桶中间件**：\n\n1. 以 `X-Client-ID` 为限流键，额度按套餐动态读取。\n2. 仅挂载至 `POST /bookings`，`GET` 查询接口保持放行。\n3. 触发限流时返回 `429 Too Many Requests` 并附带 `Retry-After` 响应头。\n\n`internal/middleware/ratelimit.go` 已起草基础骨架，你可以直接在 Git 差异面板中查看改动。",
+
+		databaseName: "灯塔发布指标 (SQLite)",
+		sshName:      "预发布跳板机（示例）",
+		dbCheckRows: [][4]string{
+			{"看板任务流转", "许棠", "进行中", "等待窄窗口焦点顺序确认"},
+			{"订座并发事务", "陆沉", "待验收", "1000 次压测零失败"},
+			{"深浅色对比度", "林舟", "已通过", "AA 标准全部达标"},
+			{"中英文演示数据", "林舟", "已通过", "独立隔离目录互不污染"},
+		},
+
+		noticeInputTitle:  "#T-2 等你回复 · 许棠",
+		noticeReviewTitle: "#T-5 待你验收 · 陆沉",
+
+		beaconGoal: "12 月 15 日前交付看板可访问性改版，窄窗口与键盘操作全部可用。",
+		harborGoal: "本季度把订座接口的 P95 延迟压到 120ms 以内，零超卖。",
+
+		beaconBrief: demoReport{
+			summary: "可访问性改版完成约 60%，焦点方案待确认，可能影响 12 月 15 日交付。",
+			done:    []string{"#T-6 深浅色对比度审计通过 AA"},
+			doing:   []string{"#T-1 看板任务流转", "#T-2 窄窗口焦点顺序"},
+			risks:   []string{"焦点方案未定，再拖两天会挤压测试时间"},
+			next:    []string{"确认方案后由许棠完成实现", "林舟安排回归测试"},
+		},
+		harborUpdate: demoReport{
+			summary: "订座并发事务已交付待验收，P95 从 180ms 降到 110ms。",
+			done:    []string{"#T-5 订座并发事务，1000 次压测零失败"},
+			doing:   []string{"#T-3 GitHub #142 限流重试"},
+			risks:   []string{"缺生产只读库凭据，无法做真实数据压测"},
+			next:    []string{"你验收 #T-5 后合并发布"},
+		},
+		decisionTitle:   "窄窗口下侧栏用哪种焦点顺序？",
+		decisionBody:    "A：先侧栏再看板，和宽窗口一致；B：先看板再侧栏，减少一次 Tab。许棠倾向 A。",
+		decisionOptions: []string{"方案 A", "方案 B"},
+		blockedTitle:    "压测需要生产只读数据库凭据",
+		blockedBody:     "真实数据压测要连生产只读副本，请在连接设置里添加凭据，或者决定先用脱敏快照。",
+	}
+}
+
+func enDemoCatalog() demoCatalog {
+	return demoCatalog{
+		beaconName: "Beacon Docs",
+		harborName: "Harbor API",
+		beaconReadme: `# Beacon Docs
+
+Desktop onboarding guides, keyboard accessibility specs, and release checklists.
+
+- Inspect ` + "`docs/onboarding-narrow.md`" + ` for compact-window onboarding steps
+- Verify ` + "`docs/release-checklist.md`" + ` before tagging a desktop build
+`,
+		beaconOnboardingBefore: `# Narrow-Window Onboarding
+
+When opening the workspace in a narrow window, the sidebar collapses into a drawer.
+
+1. Press ` + "`Tab`" + ` to step through navigation controls.
+2. Select a project to open its task board.
+`,
+		beaconOnboardingAfter: `# Narrow-Window Onboarding
+
+When opening the workspace in a narrow window, the sidebar collapses into a drawer so the main surface stays readable (>= 640px).
+
+1. Decide whether initial ` + "`Tab`" + ` focuses the project list or jumps directly to the task title (pending review).
+2. Press ` + "`Esc`" + ` to dismiss the detail drawer and restore card focus.
+3. Verify focus ring contrast in both light and dark themes (>= 4.5:1).
+`,
+		beaconChecklist: `# Desktop Release Checklist
+
+- [x] Verify macOS arm64 local Turso runtime loading
+- [x] Complete light and dark theme contrast audit
+- [ ] Confirm narrow-window keyboard focus order
+- [ ] Capture bilingual zh-CN and en demo screenshots
+`,
+		harborReadme: `# Harbor API
+
+High-concurrency seat reservation and bookings service for desktop demos.
+
+- Key routes: ` + "`POST /bookings`" + `, ` + "`POST /seats/reserve`" + `
+- Verify locally: ` + "`go test -race ./...`" + `
+`,
+
+		mayaName:                "Maya Chen",
+		mayaDesc:                "Refines desktop interaction flows, narrow-window layouts, and keyboard accessibility",
+		mayaInstructions:        "Focus on user-visible interaction polish, narrow-window ergonomics, and keyboard focus order. Ask concise clarifying questions when product trade-offs arise.",
+		liamName:                "Liam Park",
+		liamDesc:                "Owns backend concurrency safety, rate-limiting middleware, and transaction design",
+		liamInstructions:        "Reproduce race conditions first, add deterministic regression tests, and deliver concise verification summaries.",
+		noahName:                "Noah Brooks",
+		noahDesc:                "Verifies release checklists, light/dark contrast regressions, and smoke coverage",
+		noahInstructions:        "Check every release criterion methodically and record concrete verification evidence.",
+		defaultTeamName:         "Default Squad",
+		defaultTeamDesc:         "Core backend engineering and release quality squad",
+		defaultTeamInstructions: "Own backend stability, race-safe delivery, and release verification with reproducible test proof.",
+		designTeamName:          "Experience Design",
+		designTeamDesc:          "Focuses on desktop UX polish, onboarding guides, and accessibility audits",
+		designTeamInstructions:  "Polish desktop workflows, compact layouts, and keyboard accessibility across themes.",
+
+		botSourceTitle:     "Audit onboarding keyboard steps and narrow-window screenshots",
+		botSourceUser:      "Please audit the onboarding keyboard flow and narrow-window screenshots. Assign this task to Maya Chen.",
+		botSourceAssistant: "Dispatched the narrow-window keyboard audit under Beacon Docs to Maya Chen in Experience Design.",
+
+		t1Title:    "Review desktop release checklist",
+		t1Desc:     "Walk through the v0.3 desktop packaging, signing, and update-channel checklist and verify bilingual release notes.",
+		t1Criteria: "1. Every release gate checked off\n2. Zero open P0/P1 regressions",
+
+		t2Title:         "Refine narrow-window onboarding guide and audit keyboard focus order",
+		t2Desc:          "Update `docs/onboarding-narrow.md` and `src/focus_order.ts` for windows under 768px and verify Tab / Shift+Tab / Esc focus restoration.",
+		t2Criteria:      "1. Onboarding steps match current compact-window behavior\n2. Full keyboard loop verified without focus traps\n3. Bilingual screenshot notes ready",
+		t2Question:      "In narrow windows, should Tab focus the project list first or jump straight to the task title?",
+		t2ExecUser:      "Audit Beacon Docs narrow-window onboarding steps and review keyboard focus order in `src/focus_order.ts`.",
+		t2ExecAssistant: "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the project list first or jump straight to the task title?**",
+
+		t3Title:    "Add per-client rate limiting middleware to POST /bookings",
+		t3Desc:     "Implement a token bucket keyed by `X-Client-ID` for `POST /bookings` only, returning HTTP 429 with `Retry-After` when throttled.",
+		t3Criteria: "1. Read routes remain unthrottled\n2. Plan quotas configurable without redeploys\n3. Keep p99 latency under 40ms",
+
+		t4Title:    "Prepare v0.3 release notes and screenshots",
+		t4Desc:     "Capture clean zh-CN and en screenshots of the Kanban board, Sailry conversation, Git diffs, and SQLite browser for the release post.",
+		t4Criteria: "1. Cover light and dark themes in both locales\n2. Crisp copy with zero placeholder text",
+
+		t5Title:              "Fix race condition in seat reservation test",
+		t5Desc:               "`TestReserveSeat` fails roughly once every five CI runs with `seat 14C reserved 2 times`.",
+		t5Criteria:           "1. Eliminate check-then-insert race window\n2. Add 64-goroutine concurrent regression test\n3. Pass `go test -race ./...` 20 consecutive times",
+		t5Delivery:           "Serialized availability check and reservation insert under one critical section and added a 64-goroutine regression test; `TestReserveSeat` x 1,000 and `-race` x 20 all pass.",
+		t5ExecTurn1User:      "`TestReserveSeat` flakes about 1 in 5 CI runs with `seat 14C reserved 2 times`.",
+		t5ExecTurn1Assistant: "Reproduced: 3 failures in 50 runs. `Reserve` checked seat availability and inserted the booking in two separate operations, allowing concurrent callers to both observe an empty seat.",
+		t5ExecTurn2User:      "Fix the race and run the full concurrent test suite.",
+		t5ExecTurn2Assistant: "Fixed and verified across stress runs:\n\n| Check | Result |\n|---|---|\n| `TestReserveSeat` x 1,000 | 0 failures |\n| Full suite with `-race` x 20 | Passed |\n| Duplicate reservation error | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
+
+		t6Title:      "Complete light and dark theme contrast audit",
+		t6Desc:       "Inspect Kanban cards, secondary metadata, and warning banners across light and dark palettes.",
+		t6Criteria:   "1. Body text and badges meet WCAG AA contrast\n2. Status pills remain crisp on dark surfaces",
+		t6Delivery:   "Audited every board and detail surface across both themes; card headers, status pills, and callouts all measure >= 4.5:1 contrast.",
+		t6ReviewNote: "Contrast checks look great in both themes. Accepted.",
+
+		chatTitle:          "Design per-client rate limiting for bookings API",
+		chatTurn1User:      "Add per-client rate limiting to `POST /bookings` — anonymous traffic spikes hard during flash sales.",
+		chatTurn1Assistant: "I recommend a **per-client token bucket middleware**:\n\n1. Key quotas by `X-Client-ID` with plan-level limits.\n2. Attach only to `POST /bookings` so read routes stay fast.\n3. Return `429 Too Many Requests` with a `Retry-After` header.\n\nI drafted the starter middleware in `internal/middleware/ratelimit.go` so you can inspect the diff right away in the Git workbench.",
+
+		databaseName: "Beacon Release Metrics (SQLite)",
+		sshName:      "Staging Bastion (Demo)",
+		dbCheckRows: [][4]string{
+			{"Kanban Task Workflow", "Maya Chen", "In Progress", "Waiting on narrow-window focus choice"},
+			{"Seat Reservation Race", "Liam Park", "In Review", "1,000 stress runs green"},
+			{"Theme Contrast Audit", "Noah Brooks", "Accepted", "WCAG AA verified on light & dark"},
+			{"Bilingual Demo Seed", "Noah Brooks", "Accepted", "Isolated zh-CN and en workspaces"},
+		},
+
+		noticeInputTitle:  "#T-2 Waiting for reply · Maya Chen",
+		noticeReviewTitle: "#T-5 Ready for review · Liam Park",
+
+		beaconGoal: "Ship the accessible board redesign by Dec 15, with narrow windows and keyboard use fully working.",
+		harborGoal: "Bring reservation P95 latency under 120 ms this quarter with zero overbooking.",
+
+		beaconBrief: demoReport{
+			summary: "Accessibility redesign is about 60% done. The open focus decision may put the Dec 15 date at risk.",
+			done:    []string{"#T-6 theme contrast audit passed AA"},
+			doing:   []string{"#T-1 board task workflow", "#T-2 narrow-window focus order"},
+			risks:   []string{"Two more days without a focus decision will squeeze testing"},
+			next:    []string{"Maya implements the chosen option", "Noah schedules regression tests"},
+		},
+		harborUpdate: demoReport{
+			summary: "Reservation concurrency is delivered for review; P95 dropped from 180 ms to 110 ms.",
+			done:    []string{"#T-5 reservation transactions, 1,000 stress runs green"},
+			doing:   []string{"#T-3 GitHub #142 rate-limit retries"},
+			risks:   []string{"No production read-only credentials for real-data stress tests"},
+			next:    []string{"Merge and release after you accept #T-5"},
+		},
+		decisionTitle:   "Which focus order should the narrow sidebar use?",
+		decisionBody:    "A: sidebar first, then the board, as on wide windows. B: board first, saving one Tab. Maya prefers A.",
+		decisionOptions: []string{"Option A", "Option B"},
+		blockedTitle:    "Stress tests need production read-only credentials",
+		blockedBody:     "Real-data stress tests need the production read-only replica. Add credentials in Connections, or decide to use an anonymized snapshot first.",
+	}
+}
+
+// seedDemoCommandCenter links both projects' reports and escalations to Sailry.
+// The review inbox item is created by the task's delivery.
+func seedDemoCommandCenter(store *workitems.Store, copy demoCatalog, now time.Time, beacon, harbor protocol.ProjectID, manager protocol.SessionID) error {
+	_, _, _, _, existingReports, _, err := store.ReadCommandCenter()
+	if err != nil {
+		return err
+	}
+	projects := []struct {
+		id     protocol.ProjectID
+		goal   string
+		health workitems.Health
+		kind   string
+		report demoReport
+		at     time.Time
+	}{
+		{beacon, copy.beaconGoal, workitems.HealthAtRisk, workitems.ReportKindBrief, copy.beaconBrief, now.Add(-45 * time.Minute)},
+		{harbor, copy.harborGoal, workitems.HealthOnTrack, workitems.ReportKindUpdate, copy.harborUpdate, now.Add(-16 * time.Minute)},
+	}
+	for _, project := range projects {
+		_, found, err := store.ReadCharter(project.id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			_, err := store.SaveCharter(workitems.Charter{
+				Project:  project.id,
+				Lead:     workitems.LeadBot,
+				Goal:     project.goal,
+				Autonomy: workitems.AutonomyPropose,
+				Brief:    workitems.BriefSchedule{Enabled: true, Weekdays: []int{1, 2, 3, 4, 5}, Hour: 9},
+			}, 0)
+			if err != nil {
+				return fmt.Errorf("save charter: %w", err)
+			}
+		}
+		hasReport := false
+		for _, report := range existingReports {
+			if report.Project == project.id && report.Kind == project.kind && report.Summary == project.report.summary {
+				hasReport = true
+				break
+			}
+		}
+		if !hasReport {
+			if _, _, _, err := store.PostReport(workitems.Report{
+				Project: project.id,
+				Kind:    project.kind,
+				Health:  project.health,
+				Summary: project.report.summary,
+				Done:    project.report.done,
+				Doing:   project.report.doing,
+				Risks:   project.report.risks,
+				Next:    project.report.next,
+				At:      project.at.UnixMilli(),
+				Session: manager,
+			}, project.kind == workitems.ReportKindBrief); err != nil {
+				return fmt.Errorf("post report: %w", err)
+			}
+		}
+	}
+	for _, item := range []workitems.InboxItem{
+		{Key: "focus-order", Kind: workitems.InboxDecision, Project: beacon, Session: manager,
+			Title: copy.decisionTitle, Body: copy.decisionBody, Options: copy.decisionOptions},
+		{Key: "credentials", Kind: workitems.InboxBlocked, Project: harbor, Session: manager,
+			Title: copy.blockedTitle, Body: copy.blockedBody},
+	} {
+		if _, _, _, err := store.UpsertEscalation(item); err != nil {
+			return fmt.Errorf("add inbox escalation: %w", err)
+		}
+	}
+	return nil
+}

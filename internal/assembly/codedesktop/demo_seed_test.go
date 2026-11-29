@@ -1,0 +1,407 @@
+package codedesktop
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
+	for _, tc := range []struct {
+		locale            string
+		wantBeacon        string
+		wantDefaultTeam   string
+		wantDesignTeam    string
+		wantQuestionStart string
+	}{
+		{
+			locale:            "zh-CN",
+			wantBeacon:        "灯塔文档",
+			wantDefaultTeam:   "默认小队",
+			wantDesignTeam:    "体验设计组",
+			wantQuestionStart: "在窄窗口里",
+		},
+		{
+			locale:            "en",
+			wantBeacon:        "Beacon Docs",
+			wantDefaultTeam:   "Default Squad",
+			wantDesignTeam:    "Experience Design",
+			wantQuestionStart: "In narrow windows",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			root := t.TempDir()
+			profileDir := filepath.Join(root, "profile")
+			projectRoot := filepath.Join(root, "projects")
+			if err := os.MkdirAll(profileDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(projectRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
+				Assembly:    codehost.Assembly(),
+				ProjectRoot: projectRoot,
+			})
+			if err != nil {
+				t.Fatalf("start demo node: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := n.Stop(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+
+			workspace := desktop.DemoWorkspace{
+				Root:        root,
+				ProfileDir:  profileDir,
+				ProjectRoot: projectRoot,
+				Locale:      tc.locale,
+				Node:        n,
+			}
+			if err := DemoSeed(t.Context(), workspace); err != nil {
+				t.Fatalf("DemoSeed(%s): %v", tc.locale, err)
+			}
+
+			// Calling DemoSeed a second time must be idempotent/retry-safe.
+			if err := DemoSeed(t.Context(), workspace); err != nil {
+				t.Fatalf("DemoSeed(%s) retry: %v", tc.locale, err)
+			}
+
+			// Verify projects.
+			projects, err := listDemoProjects(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(projects) != 2 {
+				t.Fatalf("projects = %d, want 2", len(projects))
+			}
+			beaconPath := canonicalDemoPath(filepath.Join(projectRoot, "beacon-docs"))
+			beaconProj, ok := projects[beaconPath]
+			if !ok || beaconProj.Name != tc.wantBeacon {
+				t.Fatalf("beacon project = %+v, want %q", beaconProj, tc.wantBeacon)
+			}
+			harborPath := canonicalDemoPath(filepath.Join(projectRoot, "harbor-api"))
+			harborProj, ok := projects[harborPath]
+			if !ok {
+				t.Fatalf("harbor project missing from %+v", projects)
+			}
+
+			// The demonstration supplies three Bots and their two squads.
+			teamsOut, err := workspace.Do(t.Context(), protocol.Command{Kind: "list_teams"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			teams := teamsOut.Data.([]protocol.TeamProfile)
+			if len(teams) != 2 {
+				t.Fatalf("teams = %d, want 2", len(teams))
+			}
+			foundDefault, foundDesign := false, false
+			for _, team := range teams {
+				if team.Name == tc.wantDefaultTeam {
+					foundDefault = true
+				}
+				if team.Name == tc.wantDesignTeam {
+					foundDesign = true
+				}
+			}
+			if !foundDefault || !foundDesign {
+				t.Fatalf("teams = %+v, want %q and %q", teams, tc.wantDefaultTeam, tc.wantDesignTeam)
+			}
+
+			rolesOut, err := workspace.Do(t.Context(), protocol.Command{Kind: "list_roles"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			roles := rolesOut.Data.([]protocol.RoleProfile)
+			if len(roles) != 3 {
+				t.Fatalf("demo Bots = %d, want 3", len(roles))
+			}
+			for _, role := range roles {
+				if role.Appearance == nil || !protocol.ValidBotAvatar(role.Appearance.Icon) {
+					t.Fatalf("demo Bot %s has invalid portrait: %+v", role.Key, role.Appearance)
+				}
+			}
+
+			store := workitems.NewStore(profileDir)
+			items, _, groups, err := store.ReadWithGroups()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(groups) != 0 {
+				t.Fatalf("unexpected seeded groups: %+v", groups)
+			}
+			if len(items) != 6 {
+				t.Fatalf("board items = %d, want 6", len(items))
+			}
+
+			// Both projects report through Sailry and have independent charters.
+			_, _, _, charters, reports, inbox, err := store.ReadCommandCenter()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(charters) != 2 || len(reports) != 2 {
+				t.Fatalf("charters = %d, reports = %d, want 2 and 2", len(charters), len(reports))
+			}
+			for _, charter := range charters {
+				if charter.Lead != workitems.LeadBot || charter.Session != (protocol.SessionID{}) || charter.Health == "" || charter.Status == "" {
+					t.Fatalf("unexpected project charter: %+v", charter)
+				}
+			}
+			var briefReport workitems.Report
+			for _, rep := range reports {
+				if rep.Kind == workitems.ReportKindBrief {
+					briefReport = rep
+				}
+			}
+			if briefReport.ID == 0 || briefReport.Project != beaconProj.ID || briefReport.Session == (protocol.SessionID{}) {
+				t.Fatalf("missing beacon brief report: %+v", reports)
+			}
+			for _, report := range reports {
+				if report.Session != briefReport.Session {
+					t.Fatalf("project reports target different conversations: %+v", reports)
+				}
+			}
+			counts := map[workitems.Status]int{}
+			var needsInputItem, reviewItem workitems.Item
+			for _, item := range items {
+				counts[item.Status]++
+				if item.NeedsInput != "" {
+					needsInputItem = item
+				}
+				if item.Status == workitems.InReview {
+					reviewItem = item
+				}
+			}
+			if counts[workitems.Todo] != 2 || counts[workitems.InProgress] != 2 || counts[workitems.InReview] != 1 || counts[workitems.Done] != 1 {
+				t.Fatalf("board lane counts = %+v, want todo=2 in_progress=2 in_review=1 done=1", counts)
+			}
+			kinds := map[workitems.InboxKind]int{}
+			openByKind := map[workitems.InboxKind]workitems.InboxItem{}
+			for _, entry := range inbox {
+				if entry.State == workitems.InboxOpen {
+					kinds[entry.Kind]++
+					openByKind[entry.Kind] = entry
+				}
+			}
+			for _, kind := range []workitems.InboxKind{workitems.InboxBrief, workitems.InboxDecision, workitems.InboxBlocked, workitems.InboxReview} {
+				if kinds[kind] != 1 {
+					t.Fatalf("open inbox kinds = %v, want one %s", kinds, kind)
+				}
+			}
+			wantKeys := map[workitems.InboxKind]string{
+				workitems.InboxBrief:    workitems.BriefInboxKey(beaconProj.ID, briefReport.ID),
+				workitems.InboxReview:   workitems.ReviewInboxKey(harborProj.ID, reviewItem.ID, reviewItem.WorkRevision),
+				workitems.InboxDecision: workitems.EscalationInboxKey(beaconProj.ID, briefReport.Session, "focus-order"),
+				workitems.InboxBlocked:  workitems.EscalationInboxKey(harborProj.ID, briefReport.Session, "credentials"),
+			}
+			for kind, wantKey := range wantKeys {
+				if got := openByKind[kind].Key; got != wantKey {
+					t.Fatalf("open %s inbox key = %q, want service-owned key %q", kind, got, wantKey)
+				}
+			}
+
+			snap, err := readDemoSnapshot(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			managers := 0
+			for _, session := range snap.Sessions {
+				if a := session.Association; a != nil {
+					if a.Namespace != "sailry-code" || a.Kind != protocol.GroupChatAssociationKind || a.ID != "sailry" || session.ID != briefReport.Session {
+						t.Fatalf("unexpected seeded conversation association: %+v", a)
+					}
+					managers++
+				}
+			}
+			if managers != 1 || len(snap.Sessions) != 4 {
+				t.Fatalf("seeded Sailry conversations = %d, total conversations = %d, want 1 and 4", managers, len(snap.Sessions))
+			}
+			if needsInputItem.ID == 0 || needsInputItem.Session == (protocol.SessionID{}) || needsInputItem.Assignment == (protocol.SessionID{}) || needsInputItem.WorkExecutor == "" {
+				t.Fatalf("#T-2 needs-input card missing links: %+v", needsInputItem)
+			}
+			if !strings.HasPrefix(needsInputItem.NeedsInput, tc.wantQuestionStart) {
+				t.Fatalf("#T-2 needs_input = %q, want prefix %q", needsInputItem.NeedsInput, tc.wantQuestionStart)
+			}
+			if reviewItem.ID == 0 || reviewItem.Delivery == "" || reviewItem.Assignment == (protocol.SessionID{}) {
+				t.Fatalf("#T-5 review card missing delivery/execution: %+v", reviewItem)
+			}
+
+			// Verify linked execution session history reads cleanly.
+			histOut, err := workspace.Do(t.Context(), protocol.Command{
+				Kind: "read_conversation",
+				Data: protocol.CommandReadConversationPayload{Session: reviewItem.Assignment, Limit: 20},
+			})
+			if err != nil {
+				t.Fatalf("read #T-5 execution conversation: %v", err)
+			}
+			history := histOut.Data.(protocol.ConversationHistory)
+			if len(history.Page.Entries) < 4 {
+				t.Fatalf("#T-5 conversation entries = %d, want >= 4", len(history.Page.Entries))
+			}
+
+			// Verify Node list_project_task_work & board_list stay canonical when re-imported.
+			workOut, err := workspace.Do(t.Context(), protocol.Command{
+				Kind: "list_project_task_work",
+				Data: protocol.ListProjectTaskWorkInput{Limit: new(uint16(20))},
+			})
+			if err != nil {
+				t.Fatalf("list_project_task_work: %v", err)
+			}
+			workPage := workOut.Data.(protocol.ProjectTaskWorkPage)
+			if len(workPage.Tasks) != 2 {
+				t.Fatalf("project task work rows = %d, want 2", len(workPage.Tasks))
+			}
+			if err := store.ImportNodeWork(n.ID(), workPage.Tasks); err != nil {
+				t.Fatalf("re-import node work: %v", err)
+			}
+			reloaded, found, err := store.Item(needsInputItem.ID)
+			if err != nil || !found || reloaded.Owner != needsInputItem.Owner || reloaded.WorkExecutor != needsInputItem.WorkExecutor || reloaded.NeedsInput != needsInputItem.NeedsInput {
+				t.Fatalf("re-import mutated #T-2: before=%+v after=%+v err=%v", needsInputItem, reloaded, err)
+			}
+
+			// Verify SQLite DB & SSH profile registered.
+			dbOut, err := workspace.Do(t.Context(), protocol.Command{Kind: "list_databases"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dbs := dbOut.Data.([]protocol.DatabaseProfile); len(dbs) != 1 {
+				t.Fatalf("databases = %d, want 1", len(dbs))
+			}
+			sshOut, err := workspace.Do(t.Context(), protocol.Command{Kind: "list_ssh"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hosts := sshOut.Data.([]protocol.SshProfile); len(hosts) != 1 || hosts[0].Host != "staging-bastion.example.invalid" {
+				t.Fatalf("ssh profiles = %+v", hosts)
+			}
+		})
+	}
+}
+
+func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
+	root := t.TempDir()
+	profileDir := filepath.Join(root, "profile")
+	projectRoot := filepath.Join(root, "projects")
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
+		Assembly:    codehost.Assembly(),
+		ProjectRoot: projectRoot,
+	})
+	if err != nil {
+		t.Fatalf("start demo node: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := n.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+
+	workspace := desktop.DemoWorkspace{
+		Root:        root,
+		ProfileDir:  profileDir,
+		ProjectRoot: projectRoot,
+		Locale:      "en",
+		Node:        n,
+	}
+
+	// Simulate interruption after creating Beacon Docs, one Bot and the first card.
+	copy := demoCatalogFor("en")
+	beaconDir := filepath.Join(projectRoot, "beacon-docs")
+	if err := seedBeaconDocsRepo(beaconDir, copy); err != nil {
+		t.Fatal(err)
+	}
+	existingProjects, err := listDemoProjects(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beacon, err := ensureDemoProject(t.Context(), workspace, existingProjects, protocol.ProjectsDraft{
+		Name:       copy.beaconName,
+		Path:       beaconDir,
+		Source:     protocol.ProjectsSource{Kind: "local"},
+		Appearance: protocol.ProjectsAppearance{Icon: "book", Color: "teal"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ensureDemoRole(t.Context(), workspace, roleSpec{
+		key:          "ux_designer",
+		name:         copy.mayaName,
+		description:  copy.mayaDesc,
+		instructions: copy.mayaInstructions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := workitems.NewStore(profileDir)
+	t1, err := store.Create(workitems.Draft{
+		Title:              copy.t1Title,
+		Node:               n.ID(),
+		Project:            beacon.ID,
+		Description:        copy.t1Desc,
+		AcceptanceCriteria: copy.t1Criteria,
+		Owner:              "self",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Move(t1.ID, t1.Revision, workitems.InProgress); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DemoSeed(t.Context(), workspace); err != nil {
+		t.Fatalf("first retry DemoSeed: %v", err)
+	}
+	if err := DemoSeed(t.Context(), workspace); err != nil {
+		t.Fatalf("second retry DemoSeed: %v", err)
+	}
+
+	items, _, groups, charters, reports, inbox, err := store.ReadCommandCenter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 0 || len(items) != 6 || len(charters) != 2 || len(reports) != 2 {
+		t.Fatalf("unexpected counts after retries: groups=%d items=%d charters=%d reports=%d", len(groups), len(items), len(charters), len(reports))
+	}
+	openCount := 0
+	for _, entry := range inbox {
+		if entry.State == workitems.InboxOpen {
+			openCount++
+		}
+	}
+	if openCount != 4 {
+		t.Fatalf("open inbox = %d, want 4", openCount)
+	}
+	snap, err := readDemoSnapshot(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Sessions) != 4 || len(snap.Notifications) != 2 {
+		t.Fatalf("sessions=%d (want 4), notifications=%d (want 2)", len(snap.Sessions), len(snap.Notifications))
+	}
+	workOut, err := workspace.Do(t.Context(), protocol.Command{
+		Kind: "list_project_task_work",
+		Data: protocol.ListProjectTaskWorkInput{Limit: new(uint16(20))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(workOut.Data.(protocol.ProjectTaskWorkPage).Tasks); got != 2 {
+		t.Fatalf("project task works = %d, want 2", got)
+	}
+}

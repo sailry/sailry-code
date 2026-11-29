@@ -5,7 +5,7 @@ case "${1:-}" in
   -h | --help)
     cat <<'HELP'
 Usage: ./dev.sh [build|test|vet GO_ARGUMENTS...]
-       ./dev.sh desktop [dev|NAME]
+       ./dev.sh desktop [dev|demo [LANG] [reset]|NAME]
        ./dev.sh native[-build]
 
 No command: prepare the exact Harness SDK pin and .runtime/go.work; no submodules.
@@ -14,7 +14,7 @@ Code preinstalls no plugins or themes; their repositories are not build dependen
 Requires Bash, Go, Git and jq; native builds also need rustup and a system linker.
 Go 1.27.3, CGO_ENABLED=0, no inherited GOROOT; manifests/locks stay read-only.
   just desktop        Code default; no --data-dir, preserving first-start migration
-  just desktop dev    ~/.sailry-code-dev, separate from Harness development data
+  just desktop dev    ~/.sailry-code-dev; demo [zh-CN|en] [reset] uses an isolated demo
   just desktop NAME   This Code checkout's .runtime/profiles/NAME
 Names use letters/digits/._-, cannot start with a dot; close other profile users.
 
@@ -32,16 +32,35 @@ checkouts and custom workspaces are never overwritten. First setup needs network
 HELP
     exit 0 ;;
   '' | build | test | vet | desktop | native | native-build) ;;
-  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | desktop [dev|NAME] | native[-build]' >&2; exit 2 ;;
+  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | desktop [dev|demo [LANG] [reset]|NAME] | native[-build]' >&2; exit 2 ;;
 esac
 mode=${1:-}
+demo_lang=
+demo_reset=0
 case "$mode" in
   desktop)
-    test $# -le 2 || { echo 'usage: ./dev.sh desktop [dev|NAME]' >&2; exit 2; }
     name=${2:-}
-    if test -n "$name" && [[ ! $name =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]]; then
-      echo 'Profile names must be a single directory name using letters, digits, hyphens, underscores or dots' >&2
-      exit 2
+    if test "$name" = demo; then
+      test $# -le 4 || { echo 'usage: ./dev.sh desktop demo [LANG] [reset]' >&2; exit 2; }
+      if test $# -gt 2; then
+        for option in "${@:3}"; do
+          if test "$option" = reset; then
+            test "$demo_reset" = 0 || { echo 'usage: ./dev.sh desktop demo [LANG] [reset]' >&2; exit 2; }
+            demo_reset=1
+          elif [[ $option =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] && test -z "$demo_lang"; then
+            demo_lang=$option
+          else
+            echo 'usage: ./dev.sh desktop demo [LANG] [reset]' >&2
+            exit 2
+          fi
+        done
+      fi
+    else
+      test $# -le 2 || { echo 'usage: ./dev.sh desktop [dev|demo [LANG] [reset]|NAME]' >&2; exit 2; }
+      if test -n "$name" && [[ ! $name =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]]; then
+        echo 'Profile names must be a single directory name using letters, digits, hyphens, underscores or dots' >&2
+        exit 2
+      fi
     fi ;;
   native | native-build)
     test $# -eq 1 || { echo 'usage: ./dev.sh native[-build]' >&2; exit 2; } ;;
@@ -156,6 +175,14 @@ case "$mode" in
     case "$name" in
       '') ;;
       dev) arguments+=(--data-dir "$HOME/.sailry-code-dev") ;;
+      demo)
+        arguments+=(--demo)
+        if test -n "$demo_lang"; then
+          arguments+=(--demo-lang "$demo_lang")
+        fi
+        if test "$demo_reset" = 1; then
+          arguments+=(--demo-reset)
+        fi ;;
       *) arguments+=(--data-dir "$runtime/profiles/$name") ;;
     esac
     exec go "${arguments[@]}" ;;
