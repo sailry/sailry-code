@@ -51,7 +51,7 @@ func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 	}, 320, 280)
 	tester.SetLocale("en")
 	tester.Frame()
-	if len(sections) != 2 || !sections[0].Top || sections[1].Top || sections[1].Empty != nil || len(sections[1].AddMenu) != 3 {
+	if len(sections) != 3 || !sections[0].Top || sections[1].Top || sections[1].Empty != nil || len(sections[1].AddMenu) != 3 {
 		t.Fatalf("unexpected sections %+v", sections)
 	}
 	titles := func(sec native.SidebarSection) (out []string) {
@@ -70,7 +70,7 @@ func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 	for _, entry := range sections[1].AddMenu {
 		entry.Run()
 	}
-	if !slices.Equal(editors, []string{"bot", "squad", "templates"}) {
+	if !slices.Equal(editors, []string{"bot", "group", "templates"}) {
 		t.Fatalf("roster editors = %v", editors)
 	}
 }
@@ -107,17 +107,17 @@ func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
 	}, 320, 200)
 	tester.SetLocale("en")
 	tester.Frame()
-	if len(sections) != 3 || sections[2].Title != "Squads" || sections[2].Add == nil {
+	if len(sections) != 3 || sections[2].Title != "Group chats" || sections[2].Add == nil {
 		t.Fatalf("sections = %+v", sections)
 	}
 	if bots, squads := sections[1].Rows, sections[2].Rows; len(bots) != 2 || bots[1].Title != "Ada" || len(squads) != 1 || squads[0].Title != "Ship" {
-		t.Fatalf("Bots %+v, squads %+v", bots, squads)
+		t.Fatalf("Bots %+v, group chats %+v", bots, squads)
 	}
-	// Without squads the heading stays out.
+	// Even when empty, the group chats section stays visible with its add entry.
 	p.projection.Contacts = p.projection.Contacts[:1]
 	tester.Frame()
-	if len(sections) != 2 {
-		t.Fatalf("empty squads section shown: %+v", sections)
+	if len(sections) != 3 || len(sections[2].Rows) != 0 || sections[2].Add == nil {
+		t.Fatalf("empty group chats section missing or malformed: %+v", sections)
 	}
 }
 

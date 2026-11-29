@@ -52,6 +52,9 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 			// provider or storage failure and are retried at the next startup.
 			slog.Error("assistant Work migration is incomplete", "err", err)
 		}
+		if err := svc.store.MigrateGroups(ctx, host); err != nil {
+			slog.Error("assistant group migration is incomplete", "err", err)
+		}
 		svc.sourceRuntime = newSourceSupervisor(svc)
 		if err := reconcileAllAssistantSchedules(ctx, host, svc.store); err != nil {
 			slog.Warn("assistant wake: startup schedule reconcile failed", "err", err)

@@ -152,7 +152,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 	}
 	entries := []native.SidebarMenuEntry{
 		{Label: i18n.T(c, "assistant_contact_new_bot"), Run: open("bot")},
-		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("squad")},
+		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("group")},
 		{Label: i18n.T(c, "assistant_contact_template"), Run: open("templates")},
 	}
 	// Sailry is the built-in Bot: always first, never removable, so the
@@ -164,7 +164,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			}
 		}}},
 	}
-	// Squads list apart from Bots, under their own heading, once one exists.
+	// Group chats always keep their section heading and add button even when empty.
 	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run, AddInPlace: true}
 	for _, contact := range s.Contacts {
 		into := &section
@@ -198,9 +198,6 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			},
 			Open: func() { p.switchHost(contact.Node, func() { p.selectRecipient(contact.Key) }) },
 		})
-	}
-	if len(squads.Rows) == 0 {
-		return []native.SidebarSection{top, section}
 	}
 	return []native.SidebarSection{top, section, squads}
 }

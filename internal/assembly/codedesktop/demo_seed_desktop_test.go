@@ -37,14 +37,14 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			wantBeacon:     "灯塔文档",
 			wantHarbor:     "星港接口",
 			wantOption:     "方案 A",
-			absentNavItems: []string{"总览", "群聊", "团队", "角色", "设计负责人", "平台负责人", "版本发布协作群"},
+			absentNavItems: []string{"总览", "团队", "角色", "设计负责人", "平台负责人", "版本发布协作群"},
 		},
 		{
 			locale:         "en",
 			wantBeacon:     "Beacon Docs",
 			wantHarbor:     "Harbor API",
 			wantOption:     "Option A",
-			absentNavItems: []string{"Overview", "Group chats", "Teams", "Roles", "Design Lead", "Platform Lead", "Release Coordination"},
+			absentNavItems: []string{"Overview", "Teams", "Roles", "Design Lead", "Platform Lead", "Release Coordination"},
 		},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {

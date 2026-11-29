@@ -123,6 +123,74 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	}
 }
 
+func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
+	node := protocol.NodeID{1}
+	leadID := protocol.RoleID{2}
+	memberID := protocol.RoleID{3}
+	emptyTeam := protocol.TeamProfile{ID: protocol.TeamID{4}, Name: "Empty"}
+	multiNoLead := protocol.TeamProfile{ID: protocol.TeamID{5}, Name: "Multi", Members: []protocol.RoleID{leadID, memberID}}
+	multiWithLead := protocol.TeamProfile{ID: protocol.TeamID{6}, Name: "Ready", Members: []protocol.RoleID{leadID, memberID}, Lead: &leadID}
+
+	var mounts []view.ConversationSpec
+	var opened []string
+	p := workbench{
+		ctx: t.Context(), active: true, visible: func() bool { return true }, loaded: true,
+		selected: sailry, conversations: make(map[service.Scope]view.Conversation),
+		services: view.Services{
+			Node: node,
+			OpenRosterEditor: func(_ protocol.NodeID, kind, id string) bool {
+				opened = append(opened, kind+":"+id)
+				return true
+			},
+			MountConversation: func(spec view.ConversationSpec) view.Conversation {
+				mounts = append(mounts, spec)
+				return view.Conversation{
+					Render: func(*ui.Context) {}, Close: func() {},
+					SelectedSession: func() protocol.SessionID { return protocol.SessionID{} },
+				}
+			},
+		},
+		data: catalog{connected: true, teamDetails: make(map[string]teamMeta), roleDetails: make(map[string]roleMeta)},
+	}
+	p.data.addRoster([]protocol.RoleProfile{{ID: leadID, Name: "Lead"}, {ID: memberID, Name: "Member"}}, []protocol.TeamProfile{emptyTeam, multiNoLead, multiWithLead})
+
+	p.selectRecipient("team:" + emptyTeam.ID.String())
+	p.projectScreen()
+	if mounts[0].CanSend() {
+		t.Fatal("empty group chat should disable sending")
+	}
+
+	p.selectRecipient("team:" + multiNoLead.ID.String())
+	p.projectScreen()
+	specNoLead := mounts[1]
+	if specNoLead.CanSend() {
+		t.Fatal("multi-member group without coordinator should disable sending")
+	}
+	cat := i18n.New(Locales)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		specNoLead.ComposerTop(c)
+	}, 600, 120, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("en")
+	tester.Frame()
+	btn, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_group_choose_lead"))
+	if !ok {
+		t.Fatalf("missing Choose coordinator button in %q", tester.Texts())
+	}
+	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.Frame()
+	if !slices.Equal(opened, []string{"group:" + multiNoLead.ID.String()}) {
+		t.Fatalf("choose coordinator opened %v", opened)
+	}
+
+	p.selectRecipient("team:" + multiWithLead.ID.String())
+	p.projectScreen()
+	if !mounts[2].CanSend() {
+		t.Fatal("group with coordinator should allow sending")
+	}
+}
+
 func TestBoardTaskDoesNotEnableProjectMentions(t *testing.T) {
 	id := protocol.SessionID{1}
 	mounted := false

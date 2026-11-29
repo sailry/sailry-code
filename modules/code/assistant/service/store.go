@@ -260,6 +260,7 @@ func (s *Store) unlock() {
 
 type storeData struct {
 	WorkMigration       uint64                   `json:"work_migration,omitempty"`
+	GroupMigration      int                      `json:"group_migration,omitempty"`
 	Version             int                      `json:"version"`
 	Items               []Item                   `json:"items"`
 	Bindings            []Binding                `json:"conversations,omitempty"`
