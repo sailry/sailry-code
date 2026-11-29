@@ -34,8 +34,6 @@ type teamMeta struct {
 	Description  string
 	Instructions string
 	Members      []protocol.RoleID
-	Lead         protocol.RoleID
-	Flow         *protocol.TeamFlow
 	Model        string // the bound model's name; empty follows the default
 }
 
@@ -200,7 +198,6 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			Description:  team.Description,
 			Instructions: team.Instructions,
 			Members:      slices.Clone(team.Members),
-			Lead:         team.EffectiveLead(), Flow: team.Flow,
 		}
 		if team.Model != nil {
 			meta := out.teamDetails[key]

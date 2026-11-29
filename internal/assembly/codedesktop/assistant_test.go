@@ -138,7 +138,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 			return observed && run != nil && run.Status == protocol.ConversationStatusCompleted &&
 				!result.Activity.Attention.Unread && len(log.Snapshot.Page.Runs) == 1 && len(state.Turns) == 0 &&
 				len(script.Requests()) == sent && !assistantBoardVisible(w, main) && details.W > 0 && shown && assistantColumnText(w, transcript.Bounds, text) &&
-				!assistantColumnText(w, main, support.Label("welcome_title"))
+				!assistantWelcomeShown(w, main)
 		})
 		assertHistorySize(sent+1, sent)
 		return result
@@ -242,7 +242,7 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1568, 910)
 	openAssistantSidebar(w, assistantBotNavName)
-	welcome := support.Label("welcome_title")
+	welcome := "Sailry"
 	awaitGap := func(anchor string, transcript bool, maxGap float32) ui.AccessInfo {
 		t.Helper()
 		var field ui.AccessInfo
@@ -360,6 +360,26 @@ func assistantTextBounds(w *support.Window, column ui.Rect, text string) (ui.Rec
 	return ui.Rect{}, false
 }
 
+// assistantLowestTextBounds is the last-drawn copy of text in column, as
+// a welcome's name below the column header that repeats it.
+func assistantLowestTextBounds(w *support.Window, column ui.Rect, text string) (ui.Rect, bool) {
+	var found ui.Rect
+	var shown bool
+	for _, entry := range w.Tester.AccessAll() {
+		if (entry.Name == text || entry.Value == text) && !entry.Offscreen && inAssistantColumn(column, entry.Bounds) && (!shown || entry.Bounds.Y > found.Y) {
+			found, shown = entry.Bounds, true
+		}
+	}
+	return found, shown
+}
+
+// assistantWelcomeShown reports a conversation that has not started: a
+// named agent's welcome shows its avatar and name, with no transcript yet.
+func assistantWelcomeShown(w *support.Window, column ui.Rect) bool {
+	_, history := assistantColumnControl(w, column, ui.RoleLog, "")
+	return !history
+}
+
 func assistantItemNumber(item workitems.Item) string { return fmt.Sprintf("#T-%d", item.ID) }
 
 func assistantColumnControl(w *support.Window, column ui.Rect, role ui.Role, name string) (ui.AccessInfo, bool) {
@@ -376,7 +396,7 @@ func assistantComposer(w *support.Window, column ui.Rect) (ui.AccessInfo, bool) 
 }
 
 func assistantComposerGap(w *support.Window, column, editor ui.Rect, text string) (float32, bool) {
-	anchor, shown := assistantTextBounds(w, column, text)
+	anchor, shown := assistantLowestTextBounds(w, column, text)
 	return editor.Y - (anchor.Y + anchor.H), shown && editor.X < anchor.X+anchor.W && anchor.X < editor.X+editor.W
 }
 
@@ -390,12 +410,7 @@ func awaitAssistantWorkspaceComposer(w *support.Window, welcome bool, projects .
 		if !ok || entry.Disabled || entry.ReadOnly || assistantBoardVisible(w, main) || details.W <= 0 || assistantWorkspaceProjectControl(w, projects...) {
 			return false
 		}
-		title := support.Label("welcome_title")
-		if welcome {
-			return assistantColumnText(w, main, title)
-		}
-		_, history := assistantColumnControl(w, main, ui.RoleLog, "")
-		return history && !assistantColumnText(w, main, title)
+		return assistantWelcomeShown(w, main) == welcome
 	})
 	return field
 }
@@ -1187,7 +1202,7 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 			row, rowShown := assistantColumnControl(w, assistantSidebar(main), ui.RoleButton, assistantBotNavName)
 			return !assistantBoardVisible(w, main) && details.W > 0 && composing && !field.Disabled && !field.ReadOnly && field.Value == draft &&
 				noBotPicker() && !newShown && historyShown && !historyButton.Disabled &&
-				rowShown && (row.Checked || row.Selected) && assistantColumnText(w, main, support.Label("welcome_title"))
+				rowShown && (row.Checked || row.Selected) && assistantWelcomeShown(w, main)
 		})
 		return editor
 	}

@@ -43,15 +43,7 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 			if !found {
 				continue
 			}
-			m := contactMember{Row: member.recipientRow, Lead: id == info.Team.Lead}
-			if flow := info.Team.Flow; flow != nil {
-				for _, step := range flow.Steps {
-					if step.Role == id {
-						m.Steps = append(m.Steps, string(step.Kind))
-					}
-				}
-			}
-			info.Members = append(info.Members, m)
+			info.Members = append(info.Members, contactMember{Row: member.recipientRow, Description: p.data.roleDetails[key].Description})
 		}
 		// Taken once the member list is complete: append may move it.
 		for i := range info.Members {

@@ -41,6 +41,7 @@ assistant_activity_menu_hint: "等你、执行中和有结果"
 assistant_activity_discussion_run: "讨论内执行"
 assistant_activity_project_work: "项目工作"
 assistant_waiting_badge: "等待中"
+assistant_running_badge: "运行中"
 assistant_filter_empty: "这个项目还没有工作项。"
 assistant_show_all: "显示全部项目"
 assistant_assignments_empty: "暂无任务"
@@ -301,27 +302,6 @@ assistant_handoff: 交给 Sailry…
 assistant_handoff_user: 你的请求
 assistant_handoff_reply: 助手回复
 assistant_handoff_draft: "请根据会话「%{title}」（%{session}），为项目「%{project}」（%{project_id}）创建任务。"
-assistant_squad_flow: 小队流程
-assistant_flow_round: "第 %{round} 轮，共 %{max} 轮"
-assistant_flow_decision: "需要你决定（第 %{round} 轮，共 %{max} 轮）"
-assistant_flow_implement: 实现
-assistant_flow_review: 审查
-assistant_flow_test: 测试
-assistant_flow_pending: 待执行
-assistant_flow_running: 执行中
-assistant_flow_passed: 已通过
-assistant_flow_rejected: 需要修改
-assistant_flow_failed: 已中断
-assistant_flow_skipped: 已跳过
-assistant_flow_lead: "队长拆解任务"
-assistant_flow_will_skip: "将跳过"
-assistant_flow_queued_retry: "当前步骤结束后重试。"
-assistant_flow_queued_skip: "当前步骤结束后跳过。"
-assistant_flow_queued_reassign: "当前步骤结束后，交给 %{bot} 执行。"
-assistant_flow_retry: 重试此步
-assistant_flow_skip: 跳过此步
-assistant_flow_reassign: 换人
-assistant_flow_updated: 步骤已更新
 
 assistant_source_feishu: "飞书"
 assistant_source_plugin: "插件"
@@ -349,20 +329,13 @@ assistant_contact_settings: "联系人设置"
 assistant_contact_no_tasks: "暂无任务"
 assistant_contact_active: "手上的活"
 assistant_contact_done: "最近完成"
-assistant_contact_members: "成员和流程"
-assistant_contact_lead: "%{name}（队长）"
+assistant_contact_members: "成员"
 assistant_contact_memory: "记忆"
 assistant_contact_memory_updated: "更新于 %{when}"
-assistant_contact_captain: "队长"
 assistant_contact_notebook: "笔记本"
 assistant_contact_memory_none: "还没有记录"
-assistant_flow_confirm_retry: "确认重试"
-assistant_flow_confirm_skip: "确认跳过"
-assistant_flow_confirm_reassign: "确认换为 %{bot}"
 assistant_contact_awaiting: "等你确认"
 assistant_contact_confirm_dispatch: "确认派出"
 assistant_contact_open: "打开"
 assistant_contact_review: "处理决定"
-assistant_flow_queue_paused: "队列已暂停（第 %{round}/%{max} 轮）"
-assistant_contact_paused: "队列已暂停"
 assistant_contact_confirm_start: "确认开始"

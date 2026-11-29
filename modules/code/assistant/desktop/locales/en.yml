@@ -41,6 +41,7 @@ assistant_activity_menu_hint: "Waiting for you, running and results"
 assistant_activity_discussion_run: "Discussion run"
 assistant_activity_project_work: "Project work"
 assistant_waiting_badge: "Waiting"
+assistant_running_badge: "Running"
 assistant_filter_empty: "This project has no work items."
 assistant_show_all: "Show all projects"
 assistant_assignments_empty: "No tasks yet"
@@ -301,27 +302,6 @@ assistant_handoff: Hand off to Sailry…
 assistant_handoff_user: Your request
 assistant_handoff_reply: Assistant reply
 assistant_handoff_draft: "Create a task for %{project} (%{project_id}) from the conversation “%{title}” (%{session})."
-assistant_squad_flow: Squad workflow
-assistant_flow_round: "Round %{round} of %{max}"
-assistant_flow_decision: "Your decision is needed (round %{round} of %{max})"
-assistant_flow_implement: Implement
-assistant_flow_review: Review
-assistant_flow_test: Test
-assistant_flow_pending: Pending
-assistant_flow_running: Running
-assistant_flow_passed: Passed
-assistant_flow_rejected: Changes needed
-assistant_flow_failed: Interrupted
-assistant_flow_skipped: Skipped
-assistant_flow_lead: "Plan the handoffs"
-assistant_flow_will_skip: "Will skip"
-assistant_flow_queued_retry: "Retry after the current step finishes."
-assistant_flow_queued_skip: "Skip after the current step finishes."
-assistant_flow_queued_reassign: "%{bot} will take over after the current step finishes."
-assistant_flow_retry: Retry step
-assistant_flow_skip: Skip step
-assistant_flow_reassign: Change Bot
-assistant_flow_updated: Step updated
 
 assistant_source_feishu: "Feishu"
 assistant_source_plugin: "Plugin"
@@ -349,20 +329,13 @@ assistant_contact_settings: "Contact settings"
 assistant_contact_no_tasks: "No tasks"
 assistant_contact_active: "Current work"
 assistant_contact_done: "Recently completed"
-assistant_contact_members: "Members and workflow"
-assistant_contact_lead: "%{name} (Captain)"
+assistant_contact_members: "Members"
 assistant_contact_memory: "Memory"
 assistant_contact_memory_updated: "Updated %{when}"
-assistant_contact_captain: "Captain"
 assistant_contact_notebook: "Notebook"
 assistant_contact_memory_none: "Nothing saved yet"
-assistant_flow_confirm_retry: "Confirm retry"
-assistant_flow_confirm_skip: "Confirm skip"
-assistant_flow_confirm_reassign: "Confirm reassignment to %{bot}"
 assistant_contact_awaiting: "Needs your decision"
 assistant_contact_confirm_dispatch: "Confirm dispatch"
 assistant_contact_open: "Open"
 assistant_contact_review: "Review decision"
-assistant_flow_queue_paused: "Queue paused (round %{round} of %{max})"
-assistant_contact_paused: "Queue paused"
 assistant_contact_confirm_start: "Confirm start"

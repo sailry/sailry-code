@@ -18,7 +18,7 @@ func TestActivityFiltersPendingWorkAndProjectTimeline(t *testing.T) {
 	a, b := protocol.ProjectID{1}, protocol.ProjectID{2}
 	s := screen{View: viewInbox, Inbox: []inboxRow{
 		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxApproval}, LiveApproval: true},
-		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxDecision, FlowDecision: true}},
+		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxDecision}},
 		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxReview}},
 		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxBlocked}},
 		{InboxItem: service.InboxItem{Project: a, Kind: service.InboxBrief}},

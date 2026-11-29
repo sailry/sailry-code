@@ -80,7 +80,6 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 				squad = nativeprotocol.DefaultTeamProfile()
 				squad.ID, squad.Name, squad.Key = nativeprotocol.NewTeamID(), "Studio", "studio"
 				squad.Members = []nativeprotocol.RoleID{other.ID, mine.ID}
-				squad.Lead = mine.ID
 				squad.Instructions = "Follow the studio discussion guide."
 				squad = nodetest.Do[nativeprotocol.TeamProfile](t, owner, nodetest.DecodeCommand(t, "put_team", map[string]any{"team": squad, "expected_revision": 0}))
 				contactID, executor = squad.ID.String(), "team:"+squad.ID.String()
@@ -110,10 +109,13 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			desk.mu.Lock()
 			prompt := desk.prompts[0]
 			desk.mu.Unlock()
-			if bytes.Count(prompt, []byte("Notebook/designer")) != 1 || bytes.Contains(prompt, []byte("Notebook/reviewer")) {
+			// A squad answers as itself, so no member's notebook or
+			// instructions reach its own conversation.
+			bot := kind == assistant.BotDeskAssociation
+			if bytes.Contains(prompt, []byte("Notebook/designer")) != bot || bytes.Count(prompt, []byte("Notebook/designer")) > 1 || bytes.Contains(prompt, []byte("Notebook/reviewer")) {
 				t.Fatalf("wrong notebook in contact model request")
 			}
-			if !bytes.Contains(prompt, []byte("This is your own discussion with the owner")) || !bytes.Contains(prompt, []byte(mine.Instructions)) || bytes.Contains(prompt, []byte(other.Instructions)) || kind == assistant.SquadDeskAssociation && !bytes.Contains(prompt, []byte(squad.Instructions)) {
+			if !bytes.Contains(prompt, []byte("This is your own discussion with the owner")) || bytes.Contains(prompt, []byte(mine.Instructions)) != bot || bytes.Contains(prompt, []byte(other.Instructions)) || !bot && !bytes.Contains(prompt, []byte(squad.Instructions)) {
 				t.Fatal("the contact did not use its own instructions")
 			}
 			dispatch := func(id string, p protocol.Project, extra map[string]any) nodetest.Step {

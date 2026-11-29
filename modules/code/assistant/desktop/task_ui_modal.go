@@ -222,9 +222,6 @@ func renderTaskMain(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 	})
 	renderTaskBoundary(c, s, pane.connected)
 	renderTaskSituation(c, state, task, s, a, pane)
-	if item.Flow != nil {
-		taskSection(c, "squad-flow", i18n.T(c, "assistant_squad_flow"), nil, func() { renderFlowSteps(c, item, s, a) })
-	}
 	renderTaskBrief(c, d, item, s, edit)
 	renderTaskHistory(c, d, item, s)
 }

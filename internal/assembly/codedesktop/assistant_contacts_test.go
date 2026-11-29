@@ -74,9 +74,10 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	openAssistantSidebar(w, "Explore")
 	field := awaitAssistantWorkspaceComposer(w, true)
 	w.Await("the installed Bot's desk did not show its identity, description and prompts", func() bool {
-		main := assistantMain(w)
+		// The welcome names the Bot; its description is in the inspector.
+		main, details := assistantColumns(w)
 		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Explore") &&
-			assistantColumnText(w, main, w.Controller.Snapshot().Roles[0].Description) &&
+			assistantColumnText(w, details, w.Controller.Snapshot().Roles[0].Description) &&
 			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && assistantColumnText(w, sidebar(), "Explore")
 	})
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(model.Requests()) != 0 {

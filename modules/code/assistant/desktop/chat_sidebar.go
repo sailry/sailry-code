@@ -90,9 +90,6 @@ func (p *workbench) sidebarContacts() []contactRow {
 		case service.InReview:
 			waiting[executor] = true
 		}
-		if item.Status != service.Done && item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
-			waiting[executor] = true
-		}
 	}
 	rows := slices.Concat(p.data.contacts, p.data.remoteContacts)
 	for i := range rows {
@@ -183,7 +180,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					if contact.Running || contact.Waiting {
 						tone := pal.Success
-						label := "assistant_flow_running"
+						label := "assistant_running_badge"
 						if contact.Waiting {
 							tone = pal.Warning
 							label = "assistant_waiting_badge"

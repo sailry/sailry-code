@@ -206,7 +206,7 @@ func (s *Store) FinishSourceWake(id string) error {
 // The external intent shares the board transition's durable write. Rebuilding
 // the wake after a restart uses the originally captured issue reference.
 func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbackKind, detail string) {
-	if item.ExternalRefs.Len() == 0 || (kind == protocol.TaskFeedbackDelivered && item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision) {
+	if item.ExternalRefs.Len() == 0 {
 		return
 	}
 	event := string(kind)

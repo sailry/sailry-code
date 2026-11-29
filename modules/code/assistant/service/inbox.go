@@ -65,20 +65,19 @@ func validClosedInboxState(state string) bool {
 // InboxItem represents an owner-facing item produced by a lead report,
 // escalation, or automatic task review hook.
 type InboxItem struct {
-	ID           uint64             `json:"id"`
-	Key          string             `json:"key,omitempty"`
-	Kind         InboxKind          `json:"kind"`
-	Project      protocol.ProjectID `json:"project,omitzero"`
-	Item         uint64             `json:"item,omitempty"`
-	Session      protocol.SessionID `json:"session,omitzero"`
-	Report       uint64             `json:"report,omitempty"`
-	Title        string             `json:"title"`
-	Body         string             `json:"body,omitempty"`
-	FlowDecision bool               `json:"flow_decision,omitempty"`
-	Options      []string           `json:"options,omitempty"`
-	State        string             `json:"state"`
-	CreatedAt    int64              `json:"created_at"`
-	ResolvedAt   int64              `json:"resolved_at,omitempty"`
+	ID         uint64             `json:"id"`
+	Key        string             `json:"key,omitempty"`
+	Kind       InboxKind          `json:"kind"`
+	Project    protocol.ProjectID `json:"project,omitzero"`
+	Item       uint64             `json:"item,omitempty"`
+	Session    protocol.SessionID `json:"session,omitzero"`
+	Report     uint64             `json:"report,omitempty"`
+	Title      string             `json:"title"`
+	Body       string             `json:"body,omitempty"`
+	Options    []string           `json:"options,omitempty"`
+	State      string             `json:"state"`
+	CreatedAt  int64              `json:"created_at"`
+	ResolvedAt int64              `json:"resolved_at,omitempty"`
 }
 
 // NoticePayload carries deep-link routing metadata inside a Harness H3
@@ -293,7 +292,6 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 				existing.Report == draft.Report &&
 				existing.Title == draft.Title &&
 				existing.Body == draft.Body &&
-				existing.FlowDecision == draft.FlowDecision &&
 				slices.Equal(existing.Options, draft.Options) {
 				return cloneInboxItem(*existing), false, false, nil
 			}
@@ -302,7 +300,6 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 			existing.Report = draft.Report
 			existing.Title = draft.Title
 			existing.Body = draft.Body
-			existing.FlowDecision = draft.FlowDecision
 			existing.Options = slices.Clone(draft.Options)
 			return cloneInboxItem(*existing), false, true, nil
 		}
@@ -319,20 +316,19 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 		createdAt = now
 	}
 	next := InboxItem{
-		ID:           id,
-		Key:          draft.Key,
-		Kind:         draft.Kind,
-		Project:      draft.Project,
-		Item:         draft.Item,
-		Session:      draft.Session,
-		Report:       draft.Report,
-		Title:        draft.Title,
-		Body:         draft.Body,
-		FlowDecision: draft.FlowDecision,
-		Options:      slices.Clone(draft.Options),
-		State:        InboxOpen,
-		CreatedAt:    createdAt,
-		ResolvedAt:   0,
+		ID:         id,
+		Key:        draft.Key,
+		Kind:       draft.Kind,
+		Project:    draft.Project,
+		Item:       draft.Item,
+		Session:    draft.Session,
+		Report:     draft.Report,
+		Title:      draft.Title,
+		Body:       draft.Body,
+		Options:    slices.Clone(draft.Options),
+		State:      InboxOpen,
+		CreatedAt:  createdAt,
+		ResolvedAt: 0,
 	}
 	data.Inbox = append(data.Inbox, next)
 	data.pruneClosedInbox()
@@ -743,21 +739,15 @@ func (data *storeData) syncTaskReviewInboxDelta(item Item, now int64) (opened, c
 	title = truncateUTF8Bytes(title, maxInboxTitleBytes)
 	body = truncateUTF8Bytes(strings.TrimSpace(body), maxInboxBodyBytes)
 
-	kind := InboxReview
-	decision := item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision
-	if decision {
-		kind = InboxDecision
-	}
 	upsertedItem, _, upserted, err := data.upsertInboxItem(InboxItem{
-		Key:          key,
-		Kind:         kind,
-		FlowDecision: decision,
-		Project:      item.Project,
-		Item:         item.ID,
-		Session:      session,
-		Title:        title,
-		Body:         body,
-		CreatedAt:    now,
+		Key:       key,
+		Kind:      InboxReview,
+		Project:   item.Project,
+		Item:      item.ID,
+		Session:   session,
+		Title:     title,
+		Body:      body,
+		CreatedAt: now,
 	}, now, false)
 	if err == nil && upserted {
 		opened = []InboxItem{upsertedItem}
@@ -780,7 +770,7 @@ func (data *storeData) resolveTaskReviewInboxDelta(itemID uint64, keepKey string
 	var closed []InboxItem
 	for i := range data.Inbox {
 		entry := &data.Inbox[i]
-		if entry.State != InboxOpen || (entry.Kind != InboxReview && !entry.FlowDecision) {
+		if entry.State != InboxOpen || entry.Kind != InboxReview {
 			continue
 		}
 		if keepKey != "" && entry.Key == keepKey {
@@ -806,7 +796,7 @@ func (data *storeData) hasOpenReviewInbox(item Item, reviewVersion uint64) bool 
 	canonicalKey := ReviewInboxKey(item.Project, item.ID, reviewVersion)
 	legacyKey := legacyReviewInboxKey(item.ID, reviewVersion)
 	for _, entry := range data.Inbox {
-		if (entry.Kind != InboxReview && !entry.FlowDecision) || entry.State != InboxOpen {
+		if entry.Kind != InboxReview || entry.State != InboxOpen {
 			continue
 		}
 		if entry.Key == canonicalKey && entry.Project == item.Project {
@@ -824,7 +814,7 @@ func (data *storeData) hasClosedReviewInbox(item Item, reviewVersion uint64) boo
 	canonicalKey := ReviewInboxKey(item.Project, item.ID, reviewVersion)
 	legacyKey := legacyReviewInboxKey(item.ID, reviewVersion)
 	for _, entry := range data.Inbox {
-		if (entry.Kind != InboxReview && !entry.FlowDecision) || entry.State == InboxOpen {
+		if entry.Kind != InboxReview || entry.State == InboxOpen {
 			continue
 		}
 		if entry.Key == canonicalKey && entry.Project == item.Project {

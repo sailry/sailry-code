@@ -177,7 +177,7 @@ func TestContactWorkFollowsTheExecutorAcrossBoardReassignment(t *testing.T) {
 			{ID: 3, Node: node, Owner: builder.Key, WorkExecutor: squad.Key, Assignment: protocol.SessionID{3}, Status: service.Done},
 			{ID: 4, Node: node, Owner: builder.Key, Assignment: protocol.SessionID{4}, Status: service.InProgress},
 			{ID: 5, Node: node, Owner: builder.Key, Status: service.Todo},
-			{ID: 6, Node: node, Owner: builder.Key, Status: service.Done, Flow: &protocol.TeamFlowRun{Status: protocol.TeamFlowAwaitingDecision}},
+			{ID: 6, Node: node, Owner: builder.Key, Status: service.Done},
 		},
 	}
 	rows := p.sidebarContacts()

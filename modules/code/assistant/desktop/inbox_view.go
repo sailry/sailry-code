@@ -367,9 +367,7 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) 
 	if !row.LiveApproval {
 		props.Actions = inboxResolutionActions(c, s, a, row.ID)
 	}
-	if row.FlowTask != nil {
-		props.Below = func() { renderFlowSteps(c, *row.FlowTask, s, a.taskActions) }
-	} else if row.Kind == service.InboxDecision && len(row.Options) > 0 {
+	if row.Kind == service.InboxDecision && len(row.Options) > 0 {
 		tasks := taskUIOf(c)
 		unavailableMsg := i18n.T(c, "assistant_inbox_decision_unavailable")
 		props.Below = func() {

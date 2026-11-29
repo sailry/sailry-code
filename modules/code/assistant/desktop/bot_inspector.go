@@ -286,11 +286,11 @@ type contactNotebook struct {
 	UpdatedAt int64
 }
 
-// contactMember is a squad member with the flow steps it takes.
+// contactMember is a squad member with the description the squad assigns
+// its work by.
 type contactMember struct {
-	Row   recipientRow
-	Lead  bool
-	Steps []string // flow step kinds, in flow order
+	Row         recipientRow
+	Description string
 }
 
 type contactInfo struct {
@@ -353,24 +353,15 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 	renderContactMemory(c, contact.Notebooks, a)
 }
 
-// renderContactMembers lists a squad's members with their avatars, the
-// flow steps each takes, and which one is captain.
+// renderContactMembers lists a squad's members with their avatars and the
+// descriptions the squad assigns their work by.
 func renderContactMembers(c *ui.Context, members []contactMember) {
 	inspectorSection(c, "members", i18n.T(c, "assistant_contact_members"), nil, func() {
 		inspectorGroup(c, "member-rows", func() {
 			for i, m := range members {
-				steps := make([]string, len(m.Steps))
-				for j, kind := range m.Steps {
-					steps[j] = i18n.T(c, "assistant_flow_"+kind)
-				}
 				renderInspectorRow(c, m.Row.Key, i == 0, inspectorRow{
 					Leading: func() { renderAvatarAt(c, m.Row, 24) },
-					Title:   m.Row.displayName(c), Detail: strings.Join(steps, " · "),
-					Trailing: func() {
-						if m.Lead {
-							inspectorPill(c, "lead", i18n.T(c, "assistant_contact_captain"), theme.Of(c).Primary)
-						}
-					},
+					Title:   m.Row.displayName(c), Detail: m.Description,
 				})
 			}
 		})

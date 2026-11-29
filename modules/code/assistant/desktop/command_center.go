@@ -49,7 +49,6 @@ func (proposal deskProposal) inboxRow(node protocol.NodeID, name string) inboxRo
 type inboxRow struct {
 	Proposal string
 	service.InboxItem
-	FlowTask     *service.Item
 	LiveApproval bool
 	ProjectName  string
 	WaitingKind  string
@@ -659,7 +658,7 @@ func (p *workbench) openInboxItem(row inboxRow) {
 		}
 		return
 	}
-	if (row.Kind == service.InboxReview || row.FlowDecision) && row.Item != 0 {
+	if row.Kind == service.InboxReview && row.Item != 0 {
 		p.openTaskByID(row.Item)
 		return
 	}
@@ -874,28 +873,11 @@ func (p *workbench) buildCommandCenterInbox() []inboxRow {
 			}
 		}
 	}
-	var flowItems map[uint64]*service.Item
 	for _, it := range p.inbox {
 		if it.State != service.InboxOpen {
 			continue
 		}
-		var task *service.Item
-		if it.FlowDecision {
-			if flowItems == nil {
-				flowItems = make(map[uint64]*service.Item)
-				for i := range p.items {
-					if p.items[i].Flow != nil {
-						flowItems[p.items[i].ID] = &p.items[i]
-					}
-				}
-			}
-			task = flowItems[it.Item]
-			if task != nil && task.Project != it.Project {
-				task = nil
-			}
-		}
 		out = append(out, inboxRow{
-			FlowTask:    task,
 			InboxItem:   it,
 			ProjectName: p.projectNameFor(it.Project),
 		})

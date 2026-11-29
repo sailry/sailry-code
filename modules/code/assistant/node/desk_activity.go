@@ -36,9 +36,6 @@ func activeTaskOwners(items []assistant.Item, node protocol.NodeID, visible func
 		case assistant.InReview:
 			decisions[owner] = true
 		}
-		if item.Status != assistant.Done && item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
-			decisions[owner] = true
-		}
 	}
 	return slices.Sorted(maps.Keys(active)), slices.Sorted(maps.Keys(decisions))
 }
