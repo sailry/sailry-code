@@ -28,7 +28,7 @@ func (p *workbench) taskFields(f taskForm, prev service.Item) (service.Draft, er
 		}
 		project = r.id
 	}
-	if f.Owner != "" && f.Owner != "self" && f.Owner != prev.Owner {
+	if f.Owner != "" && f.Owner != "self" && f.Owner != service.OwnerModel && f.Owner != prev.Owner {
 		r, found := p.data.recipient(f.Owner)
 		if !found || r.Group != "team" && r.Group != "role" {
 			return service.Draft{}, errors.New("task owner is no longer available")
@@ -102,26 +102,25 @@ func callNodeBoard[T any](services view.Services, ctx context.Context, action st
 
 type boardSnapshot struct {
 	service.CommandCenterState
-	StandingGrants    []protocol.StandingApproval
-	HasStandingGrants bool
+	HistoryBots map[string]service.HistoricalBotIdentity
 }
 
 func readBoard(services view.Services, store *service.Store, ctx context.Context, useNode bool) (boardSnapshot, error) {
 	if useNode {
 		res, err := callNodeBoard[struct {
-			Bots           []service.Bot               `json:"bots"`
-			Items          []service.Item              `json:"items"`
-			Bindings       []service.Binding           `json:"bindings,omitempty"`
-			Groups         []service.Group             `json:"groups"`
-			Charters       []service.Charter           `json:"charters"`
-			Reports        []service.Report            `json:"reports"`
-			Inbox          []service.InboxItem         `json:"inbox"`
-			DigestConfig   *service.OwnerDigestConfig  `json:"digest_config,omitempty"`
-			WakeUsage      map[protocol.ProjectID]int  `json:"wake_usage,omitempty"`
-			Minutes        []service.MeetingMinutes    `json:"minutes,omitempty"`
-			Sources        []service.ProjectSource     `json:"sources,omitempty"`
-			Triage         []service.TriageItem        `json:"triage,omitempty"`
-			StandingGrants []protocol.StandingApproval `json:"standing_grants,omitempty"`
+			Bots         []service.Bot                            `json:"bots"`
+			HistoryBots  map[string]service.HistoricalBotIdentity `json:"history_bots"`
+			Items        []service.Item                           `json:"items"`
+			Bindings     []service.Binding                        `json:"bindings,omitempty"`
+			Groups       []service.Group                          `json:"groups"`
+			Charters     []service.Charter                        `json:"charters"`
+			Reports      []service.Report                         `json:"reports"`
+			Inbox        []service.InboxItem                      `json:"inbox"`
+			DigestConfig *service.OwnerDigestConfig               `json:"digest_config,omitempty"`
+			WakeUsage    map[protocol.ProjectID]int               `json:"wake_usage,omitempty"`
+			Minutes      []service.MeetingMinutes                 `json:"minutes,omitempty"`
+			Sources      []service.ProjectSource                  `json:"sources,omitempty"`
+			Triage       []service.TriageItem                     `json:"triage,omitempty"`
 		}](services, ctx, "command_center_list", protocol.ProjectID{}, nil)
 		if err != nil {
 			return boardSnapshot{}, err
@@ -135,6 +134,7 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 			digestCfg = *res.DigestConfig
 		}
 		return boardSnapshot{
+			HistoryBots: res.HistoryBots,
 			CommandCenterState: service.CommandCenterState{
 				Bots:         res.Bots,
 				Items:        res.Items,
@@ -149,8 +149,6 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 				Sources:      res.Sources,
 				TriageItems:  res.Triage,
 			},
-			StandingGrants:    res.StandingGrants,
-			HasStandingGrants: true,
 		}, nil
 	}
 	if store == nil {
@@ -357,7 +355,7 @@ func (p *workbench) startTask(i service.Item, f taskForm, done func(error)) {
 	}
 	if store == nil {
 		if done != nil {
-			done(errors.New("starting team or role execution is only available on this host"))
+			done(errors.New("starting task execution is only available on this host"))
 		}
 		return
 	}
@@ -393,7 +391,7 @@ func (p *workbench) startTask(i service.Item, f taskForm, done func(error)) {
 			}
 		}
 	}
-	if input.Team == nil && input.Role == nil {
+	if input.Team == nil && input.Role == nil && d.Owner != service.OwnerModel {
 		done(errors.New("execution owner is no longer available"))
 		return
 	}

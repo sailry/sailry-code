@@ -276,18 +276,6 @@ func prepareLeadDispatchArgs(leadProject protocol.ProjectID) func(context.Contex
 	)
 }
 
-// prepareScopeDispatchArgs enforces that dispatch_project_task inside an
-// owner Bot discussion only targets projects that Bot leads. It returns raw
-// unchanged so Harness's approval-payload verification holds.
-func prepareScopeDispatchArgs(scope projectScope) func(context.Context, json.RawMessage) (json.RawMessage, error) {
-	return validateScopedDispatchProject("project is required", func(parsed protocol.ProjectID) error {
-		if !scope.allows(parsed) {
-			return permissionDenied("this Bot does not lead that project")
-		}
-		return nil
-	})
-}
-
 // prepareLeadBoardArgs injects the lead's implicit project ID when omitted and
 // rejects any explicit project ID that does not match leadProject.
 // When allowExecutionRead is true (list_project_tasks), queries targeting
@@ -420,9 +408,6 @@ func botIdentity(svc *BoardService, id string) string {
 		return ""
 	}
 	var b strings.Builder
-	if name := strings.TrimSpace(bot.Name); name != "" {
-		fmt.Fprintf(&b, "You are the Bot %q.\n", compactLine(name, 64))
-	}
 	if text := strings.TrimSpace(bot.Instructions); text != "" {
 		fmt.Fprintf(&b, "Owner instructions for this Bot (follow them unless they conflict with the rules above or below):\n%s\n", text)
 	}

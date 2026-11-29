@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,10 +24,7 @@ const (
 	viewRecipient workspaceView = iota
 	viewBoard
 	viewInbox
-	viewOverview
 	viewProject
-	viewIssues  // every project's issues
-	viewReports // every project's reports
 )
 
 func (p *workbench) activeView() workspaceView {
@@ -39,10 +37,11 @@ func (p *workbench) activeView() workspaceView {
 type projectTab string
 
 const (
-	projectTabLead    projectTab = "lead"
-	projectTabBoard   projectTab = "board"
-	projectTabTriage  projectTab = "triage"
-	projectTabReports projectTab = "reports"
+	projectTabLead     projectTab = "lead"
+	projectTabBoard    projectTab = "board"
+	projectTabActivity projectTab = "activity"
+	projectTabTriage   projectTab = "triage"
+	projectTabReports  projectTab = "reports"
 )
 
 type inboxRow struct {
@@ -60,22 +59,18 @@ type inboxRow struct {
 func (r inboxRow) remote() bool { return r.Node != (protocol.NodeID{}) }
 
 type projectNavRow struct {
-	ProjectID      protocol.ProjectID
-	Name           string
-	Charter        service.Charter
-	LeadRow        recipientRow
-	OpenInbox      int
-	Counts         service.LaneCounts
-	Waiting        bool
-	HealthTrend    []service.Health
-	Usage          projectUsageSummary
-	StandingGrants []protocol.StandingApproval
+	ProjectID protocol.ProjectID
+	Name      string
+	Charter   service.Charter
+	OpenInbox int
+	Counts    service.LaneCounts
+	Waiting   bool
 }
 
 type charterDialogRequest struct {
-	seq     uint64
-	project protocol.ProjectID
-	section settingsSection // "" opens the first
+	seq      uint64
+	project  protocol.ProjectID
+	advanced bool
 }
 
 func (p *workbench) charterFor(project protocol.ProjectID) (service.Charter, bool) {
@@ -102,39 +97,13 @@ func (p *workbench) projectNameFor(id protocol.ProjectID) string {
 	return ""
 }
 
-func (p *workbench) leadRecipientRow(lead string) recipientRow {
-	if lead == "" || lead == service.LeadBot {
-		if r, ok := p.data.recipient(sailry); ok {
-			return r.recipientRow
-		}
-		return recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}
-	}
-	if r, ok := p.data.recipient(lead); ok {
-		return r.recipientRow
-	}
-	if kind, id, ok := strings.Cut(lead, ":"); ok && (kind == "team" || kind == "role") {
-		return recipientRow{Key: lead, ID: id, Group: kind, Name: "Lead removed", nameKey: leadRemovedNameKey}
-	}
-	if id, ok := service.LeadBotID(lead); ok {
-		return recipientRow{Key: lead, ID: id, Group: botRecipientKind, Name: "Lead removed", nameKey: leadRemovedNameKey}
-	}
-	return recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}
-}
-
-func (p *workbench) leadScopeFor(project protocol.ProjectID, lead string) service.Scope {
-	return service.Scope{
-		Node:   p.services.Node,
-		Target: "project:" + project.String() + "|lead:" + lead,
-	}
-}
-
 func isProjectLeadSession(session view.Session, project protocol.ProjectID) bool {
 	if session.ID == (protocol.SessionID{}) || session.Archived || session.Delegation != nil ||
 		session.Project != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
 		return false
 	}
 	pid, ok := session.Association.ProjectLeadID()
-	return ok && pid == project
+	return ok && session.Association.Namespace == assistantNamespace && pid == project
 }
 
 func matchesLeadRoster(session view.Session, lead string) bool {
@@ -184,150 +153,17 @@ func (p *workbench) leadSessionFor(charter service.Charter) (view.Session, bool)
 	return view.Session{}, false
 }
 
-func leadDraftFor(charter service.Charter) view.ConversationDraft {
-	draft := view.ConversationDraft{
-		Project: protocol.ProjectID{},
-		Association: &view.ConversationAssociation{
-			Namespace: assistantNamespace,
-			Kind:      view.ProjectLeadAssociationKind,
-			ID:        "project:" + charter.Project.String(),
-		},
-	}
-	if id, ok := strings.CutPrefix(charter.Lead, "team:"); ok {
-		_ = draft.Team.UnmarshalText([]byte(id))
-	} else if id, ok := strings.CutPrefix(charter.Lead, "role:"); ok {
-		_ = draft.Role.UnmarshalText([]byte(id))
-	}
-	return draft
-}
-
-func (p *workbench) mountLeadConversation(
-	charter service.Charter,
-	projectName string,
-	leadRow recipientRow,
-	initial protocol.SessionID,
-) view.Conversation {
-	scope := p.leadScopeFor(charter.Project, charter.Lead)
-	if mounted, ok := p.conversations[scope]; ok {
-		return mounted
-	}
-	if p.services.MountConversation == nil {
-		return view.Conversation{}
-	}
-	draft := leadDraftFor(charter)
-	projectID := charter.Project
-	leadKey := charter.Lead
-	var renderContext *ui.Context
-	spec := view.ConversationSpec{
-		Match: func(s view.Session) bool {
-			if !isProjectLeadSession(s, projectID) {
-				return false
-			}
-			if current, ok := p.charterFor(projectID); ok {
-				return isCurrentLeadSession(s, current)
-			}
-			return matchesLeadRoster(s, leadKey)
-		},
-		ReadOnlyHistory: func(s view.Session) bool {
-			if !isProjectLeadSession(s, projectID) {
-				return false
-			}
-			if current, ok := p.charterFor(projectID); ok {
-				return !isCurrentLeadSession(s, current)
-			}
-			return !matchesLeadRoster(s, leadKey)
-		},
-		Config:               func(config view.SessionConfig) view.SessionConfig { return config },
-		Draft:                &draft,
-		ProjectMentions:      false,
-		HideWelcomeShortcuts: true,
-		HideNewSession:       true, // lead chats are continuous
-		HideModeControls:     true,
-		Identity: func() view.ConversationIdentity {
-			row := p.leadRecipientRow(leadKey)
-			name := row.displayName(renderContext)
-			pName := p.projectNameFor(projectID)
-			if pName == "" {
-				pName = projectName
-			}
-			label := name
-			if pName != "" {
-				label = pName + " — " + name
-			}
-			return view.ConversationIdentity{
-				Name:   label,
-				Avatar: func(c *ui.Context, size float32) { renderAvatarAt(c, row, size) },
-			}
-		},
-		DefaultSpeaker: func() view.ConversationIdentity {
-			row := p.leadRecipientRow(leadKey)
-			return view.ConversationIdentity{
-				Name:   row.displayName(renderContext),
-				Avatar: func(c *ui.Context, size float32) { renderAvatarAt(c, row, size) },
-			}
-		},
-		CanSend: func() bool {
-			if !p.active || !p.visible() || p.view != viewProject || p.projectTab != projectTabLead ||
-				p.selectedProject != projectID || p.boardItem != 0 || !p.loaded || !p.data.connected {
-				return false
-			}
-			currentCharter, ok := p.charterFor(projectID)
-			if !ok || currentCharter.Lead != leadKey {
-				return false
-			}
-			selected := p.conversations[scope].SelectedSession
-			if selected == nil {
-				return false
-			}
-			if id := selected(); id != (protocol.SessionID{}) {
-				session, exists := p.data.sessions[id]
-				return exists && isCurrentLeadSession(session, currentCharter)
-			}
-			return true
-		},
-	}
-	mounted := p.services.MountConversation(spec)
-	if mounted.Render != nil && mounted.Close != nil {
-		render := mounted.Render
-		mounted.Render = func(c *ui.Context) {
-			renderContext = c
-			defer func() { renderContext = nil }()
-			render(c)
-		}
-		p.conversations[scope] = mounted
-		if initial != (protocol.SessionID{}) && mounted.FocusSession != nil {
-			mounted.FocusSession(initial)
-		}
-	}
-	return mounted
-}
-
 func (p *workbench) focusLeadSession(charter service.Charter, id protocol.SessionID) {
-	p.stopOverviewUsage(true)
-	p.selectedProject = charter.Project
-	p.projectTab = projectTabLead
-	p.view, p.board = viewProject, false
-	p.openedActivity = activityTarget{}
-	p.revealed = false
-	p.boardItem = 0
-	if id != (protocol.SessionID{}) {
-		sid := id
-		p.opened = &sid
-		p.pendingFocus = sid
-		if mounted, ok := p.conversations[p.leadScopeFor(charter.Project, charter.Lead)]; ok && mounted.FocusSession != nil {
-			if mounted.FocusSession(sid) && mounted.SelectedSession != nil && mounted.SelectedSession() == sid {
-				p.pendingFocus = protocol.SessionID{}
-			}
-		}
-	} else {
-		p.opened = nil
-		p.pendingFocus = protocol.SessionID{}
+	if id == (protocol.SessionID{}) {
+		p.selectRecipient(sailry)
+		return
 	}
-	p.invalidate()
+	if session, ok := p.data.sessions[id]; ok && isProjectLeadSession(session, charter.Project) {
+		p.focusConversation(id)
+	}
 }
 
 func (p *workbench) showInbox() {
-	p.stopOverviewUsage(true)
 	p.view, p.board = viewInbox, false
 	p.revealed = false
 	p.pendingFocus = protocol.SessionID{}
@@ -337,39 +173,14 @@ func (p *workbench) showInbox() {
 	p.invalidate()
 }
 
-// showGlobal opens a global list view: Issues or Reports.
-func (p *workbench) showGlobal(v workspaceView) {
-	p.stopOverviewUsage(true)
-	p.view, p.board = v, false
-	p.revealed = false
-	p.pendingFocus = protocol.SessionID{}
-	p.openedActivity = activityTarget{}
-	p.boardItem = 0
-	p.invalidate()
-}
-
-func (p *workbench) showIssues()  { p.showGlobal(viewIssues) }
-func (p *workbench) showReports() { p.showGlobal(viewReports) }
-
-func (p *workbench) showOverview() {
-	p.view, p.board = viewOverview, false
-	p.revealed = false
-	p.pendingFocus = protocol.SessionID{}
-	p.openedActivity = activityTarget{}
-	p.boardItem = 0
-	p.reload()
-	p.invalidate()
-}
-
 func (p *workbench) openProject(projectID protocol.ProjectID) {
-	p.openProjectTab(projectID, projectTabLead)
+	p.openProjectTab(projectID, projectTabBoard)
 }
 
 func (p *workbench) openProjectTab(projectID protocol.ProjectID, tab projectTab) {
 	if projectID == (protocol.ProjectID{}) {
 		return
 	}
-	p.stopOverviewUsage(true)
 	p.pendingFocus = protocol.SessionID{}
 	if p.selectedProject != projectID {
 		p.opened = nil
@@ -440,16 +251,13 @@ func leadSessionsFingerprint(byProject map[protocol.ProjectID][]view.Session) st
 }
 
 func (p *workbench) selectProjectTab(tab projectTab) {
-	if p.view != viewProject {
+	if p.view != viewProject || (tab != projectTabActivity && tab != projectTabBoard) {
 		return
 	}
 	if p.projectTab != tab {
 		p.projectTab = tab
 		p.pendingFocus = protocol.SessionID{}
 		p.openedActivity = activityTarget{}
-		if tab == projectTabLead {
-			p.revealed = false
-		}
 		p.reload()
 		p.invalidate()
 	}
@@ -507,100 +315,14 @@ func (p *workbench) saveDigestConfig(draft service.OwnerDigestConfig, expectedRe
 	}, done)
 }
 
-func (p *workbench) endMeeting(session protocol.SessionID, groupKey string, done func(error)) {
-	if !p.projection.CanWrite || session == (protocol.SessionID{}) {
-		if done != nil {
-			done(errors.New("group chat session unavailable"))
-		}
-		return
-	}
-	if !p.useNodeBoard() {
-		if done != nil {
-			done(errors.New("node connection required to end meeting"))
-		}
-		return
-	}
-	services, ctx := p.services, p.ctx
-	if services.RevealDetails != nil {
-		services.RevealDetails()
-	}
-	p.runAfter(func() error {
-		_, err := callNodeBoard[struct {
-			OK bool `json:"ok"`
-		}](services, ctx, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-			"session":   session,
-			"group_key": groupKey,
-		})
-		return err
-	}, done)
-}
-
-func (p *workbench) confirmMinutes(id uint64, todoIDs []uint64, defaultProject protocol.ProjectID, done func(error)) {
-	if !p.projection.CanWrite || id == 0 {
-		if done != nil {
-			done(errors.New("assistant workspace unavailable"))
-		}
-		return
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	p.runAfter(func() error {
-		if useNode {
-			payload := map[string]any{
-				"id":       id,
-				"todo_ids": todoIDs,
-			}
-			if defaultProject != (protocol.ProjectID{}) {
-				payload["default_project"] = defaultProject.String()
-			}
-			_, err := callNodeBoard[struct {
-				Minutes service.MeetingMinutes `json:"minutes"`
-				Created []service.Item         `json:"created"`
-			}](services, ctx, "minutes_confirm", protocol.ProjectID{}, payload)
-			return err
-		}
-		if store == nil {
-			return errors.New("assistant workspace unavailable")
-		}
-		_, _, err := store.ConfirmMeetingMinutes(id, services.Node, todoIDs, defaultProject, "")
-		return err
-	}, done)
-}
-
-func (p *workbench) dismissMinutes(id uint64, done func(error)) {
-	if !p.projection.CanWrite || id == 0 {
-		if done != nil {
-			done(errors.New("assistant workspace unavailable"))
-		}
-		return
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	p.runAfter(func() error {
-		if useNode {
-			_, err := callNodeBoard[service.MeetingMinutes](services, ctx, "minutes_dismiss", protocol.ProjectID{}, map[string]any{
-				"id": id,
-			})
-			return err
-		}
-		if store == nil {
-			return errors.New("assistant workspace unavailable")
-		}
-		_, err := store.DismissMeetingMinutes(id)
-		return err
-	}, done)
-}
-
 func (p *workbench) openCharterDialog(projectID protocol.ProjectID) {
-	p.openCharterDialogAt(projectID, "")
+	p.openCharterDialogAt(projectID, false)
 }
 
 // openCharterDialogAt opens project settings at one of its sections.
-func (p *workbench) openCharterDialogAt(projectID protocol.ProjectID, section settingsSection) {
+func (p *workbench) openCharterDialogAt(projectID protocol.ProjectID, advanced bool) {
 	p.charterDialogSeq++
-	p.charterDialogReq = charterDialogRequest{seq: p.charterDialogSeq, project: projectID, section: section}
-	if p.data.connected && (!p.standingGrantsLoaded || p.standingGrantsObservedRev != p.data.standingApprovalsRev || p.standingGrantsFailed) {
-		p.standingGrantsFailed = false
-		p.refreshStandingGrants(p.data.standingApprovalsRev)
-	}
+	p.charterDialogReq = charterDialogRequest{seq: p.charterDialogSeq, project: projectID, advanced: advanced}
 	p.invalidate()
 }
 
@@ -610,7 +332,7 @@ func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
 	}
 	// Sources live in project settings.
 	p.refreshSourceAccounts()
-	p.openCharterDialogAt(projectID, settingsSources)
+	p.openCharterDialogAt(projectID, true)
 }
 
 func (p *workbench) refreshSourceAccounts() {
@@ -904,7 +626,7 @@ func (p *workbench) saveCharter(draft service.Charter, expectedRev uint64, done 
 				p.invalidate()
 			} else {
 				p.opened = nil
-				p.openProjectTab(saved.Project, projectTabLead)
+				p.openProjectTab(saved.Project, projectTabBoard)
 			}
 		}
 		if done != nil {
@@ -986,7 +708,7 @@ func (p *workbench) openInboxItem(row inboxRow) {
 	}
 }
 
-var errInboxDecisionUnavailable = errors.New("no active project lead session is available to receive this reply")
+var errInboxDecisionUnavailable = errors.New("Sailry is unavailable to receive this reply")
 
 func formatDecisionOptionContext(c *ui.Context, title, option string) string {
 	title = strings.TrimSpace(title)
@@ -1002,31 +724,33 @@ func formatDecisionOptionContext(c *ui.Context, title, option string) string {
 	return fmt.Sprintf("Regarding: %s\n%s", title, option)
 }
 
-func (p *workbench) resolveInboxOptionTarget(row inboxRow) (view.Session, bool, bool) {
-	if row.Project != (protocol.ProjectID{}) {
-		charter, hasCharter := p.charterFor(row.Project)
-		if !hasCharter {
-			return view.Session{}, false, false
+// A first inbox reply can precede the first saved composer selection.
+// Leave existing Node defaults authoritative; otherwise start with the
+// execution host's enabled provider and its default model.
+func firstSailryConfig(services view.Services) *protocol.SessionConfig {
+	if services.Snapshot == nil {
+		return nil
+	}
+	snap, ok := services.Snapshot(services.Node)
+	if !ok || snap == nil || snap.Defaults.Config != nil {
+		return nil
+	}
+	for _, provider := range snap.Providers {
+		if !provider.Enabled || len(provider.Models) == 0 || provider.Credential != nil && provider.Credential.Node != services.Node {
+			continue
 		}
-		if charter.Session != (protocol.SessionID{}) && row.Session == charter.Session &&
-			!slices.Contains(charter.RetiredSessions, charter.Session) {
-			if sess, ok := p.data.sessions[row.Session]; ok &&
-				isProjectLeadSession(sess, charter.Project) &&
-				matchesLeadRoster(sess, charter.Lead) {
-				return sess, false, true
+		model := provider.Models[0]
+		for _, candidate := range provider.Models {
+			if candidate.ID == provider.DefaultModel {
+				model = candidate
+				break
 			}
 		}
-		if current, ok := p.leadSessionFor(charter); ok {
-			return current, true, true
-		}
-		return view.Session{}, false, false
+		return &protocol.SessionConfig{Provider: provider.ID, Model: model.ID, Effort: model.DefaultEffort,
+			Permission: protocol.PermissionAsk, Mode: protocol.WorkModeCode, Credential: provider.Credential,
+			Options: map[string]map[string]json.RawMessage{}}
 	}
-	if row.Session != (protocol.SessionID{}) {
-		if sess, ok := p.data.sessions[row.Session]; ok {
-			return sess, false, true
-		}
-	}
-	return view.Session{}, false, false
+	return nil
 }
 
 func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply string, done func(error)) {
@@ -1045,26 +769,35 @@ func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply strin
 	}
 	useNode, services, ctx := p.useNodeBoard(), p.services, p.ctx
 	if useNode {
-		sess, redirected, ok := p.resolveInboxOptionTarget(row)
-		if !ok {
-			if done != nil {
-				done(errInboxDecisionUnavailable)
-			} else {
-				p.err = errInboxDecisionUnavailable
-			}
-			p.invalidate()
-			return
-		}
-		replyText := option
-		if redirected {
-			if contextual := strings.TrimSpace(contextualReply); contextual != "" {
-				replyText = contextual
-			} else {
-				replyText = formatDecisionOptionContext(nil, row.Title, option)
+		sess, exists := p.conversationSession(p.scopeFor(sailry))
+		input := protocol.DefaultConversationInput()
+		input.Text = option
+		if !exists || sess.ID != row.Session {
+			input.Text = strings.TrimSpace(contextualReply)
+			if input.Text == "" {
+				input.Text = formatDecisionOptionContext(nil, row.Title, option)
 			}
 		}
-		targetSession := sess.ID
-		expectedRev := sess.Revision
+		var cmd protocol.Command
+		if exists {
+			var err error
+			cmd, err = nodeCommand("submit_turn", map[string]any{
+				"session": sess.ID, "expected_revision": sess.Revision, "message": input,
+			})
+			if err != nil {
+				if done != nil {
+					done(err)
+				}
+				return
+			}
+		} else {
+			start := protocol.DefaultConversationStart()
+			start.Execution = protocol.ConversationExecutionModel
+			start.Title, start.Config = "Sailry", firstSailryConfig(services)
+			start.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: view.GroupChatAssociationKind, ID: sailry}
+			start.Message = input
+			cmd = protocol.Command{Kind: "start_session", Data: &start}
+		}
 		p.runAfter(func() error {
 			// Resolve the inbox item first so a resolve failure never sends
 			// duplicate turns on retry; reopen it when the answer is not
@@ -1077,15 +810,16 @@ func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply strin
 					return err
 				}
 			}
-			input := protocol.DefaultConversationInput()
-			input.Text = replyText
-			cmd, err := nodeCommand("submit_turn", map[string]any{
-				"session":           targetSession,
-				"expected_revision": expectedRev,
-				"message":           input,
-			})
-			if err == nil {
-				_, err = services.Execute(ctx, services.Prepare(cmd))
+			req := services.Prepare(cmd)
+			_, err := services.Execute(ctx, req)
+			if err != nil && services.Resolve != nil {
+				result, readErr := services.Resolve(ctx, req)
+				switch {
+				case readErr == nil && result.State == "applied":
+					return nil
+				case readErr != nil || result.State != "failed" && result.State != "absent":
+					return fmt.Errorf("reply outcome is unconfirmed for request %s: %w", req.ID, err)
+				}
 			}
 			if err != nil && row.ID != 0 {
 				_, _ = callNodeBoard[service.InboxItem](services, ctx, "inbox_reopen", protocol.ProjectID{}, map[string]any{"id": row.ID})
@@ -1102,39 +836,32 @@ func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply strin
 
 func (p *workbench) buildCommandCenterInbox() []inboxRow {
 	var out []inboxRow
-	// Live pending Harness approvals on each project's current lead session
-	// (never stored; input waits are covered by blocked inbox items).
+	// Live approvals are read from the current conversation on this host.
 	if p.data.connected {
-		for _, charter := range p.charters {
-			s, ok := p.leadSessionFor(charter)
-			if !ok || s.Activity.Waiting == nil || string(*s.Activity.Waiting) != "approval" {
-				continue
+		addApproval := func(s view.Session, project protocol.ProjectID, name string) {
+			if s.Activity.Waiting == nil || string(*s.Activity.Waiting) != "approval" {
+				return
 			}
-			projName := p.projectNameFor(charter.Project)
 			title := strings.TrimSpace(s.Activity.Title)
 			if title == "" {
-				title = projName
-			}
-			if title == "" {
-				title = charter.Project.String()
+				title = name
 			}
 			var at int64
 			if s.Activity.Run != nil && s.Activity.Run.StartedMs != nil {
 				at = *s.Activity.Run.StartedMs
 			}
 			out = append(out, inboxRow{
-				InboxItem: service.InboxItem{
-					Kind:      service.InboxApproval,
-					Project:   charter.Project,
-					Session:   s.ID,
-					Title:     title,
-					State:     service.InboxOpen,
-					CreatedAt: at,
-				},
-				LiveApproval: true,
-				ProjectName:  projName,
-				WaitingKind:  "approval",
+				InboxItem:    service.InboxItem{Kind: service.InboxApproval, Project: project, Session: s.ID, Title: title, State: service.InboxOpen, CreatedAt: at},
+				LiveApproval: true, ProjectName: p.projectNameFor(project), WaitingKind: "approval",
 			})
+		}
+		if current, ok := p.conversationSession(p.scopeFor(sailry)); ok {
+			addApproval(current, protocol.ProjectID{}, "Sailry")
+		}
+		for _, charter := range p.charters {
+			if current, ok := p.leadSessionFor(charter); ok {
+				addApproval(current, charter.Project, p.projectNameFor(charter.Project))
+			}
 		}
 	}
 	for _, it := range p.inbox {
@@ -1153,6 +880,11 @@ func (p *workbench) buildCommandCenterInbox() []inboxRow {
 func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 	inboxByProject := make(map[protocol.ProjectID]int)
 	waitingByProject := make(map[protocol.ProjectID]bool)
+	for _, issue := range p.triage {
+		if issue.Status == service.TriageOpen {
+			inboxByProject[issue.Project]++
+		}
+	}
 	for _, row := range openInbox {
 		if row.Project != (protocol.ProjectID{}) {
 			inboxByProject[row.Project]++
@@ -1180,8 +912,6 @@ func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 		countsByProject[item.Project] = c
 	}
 
-	trendsByProject := buildProjectHealthTrends(p.reports, overviewHealthTrendLimit)
-	nowMs := p.nowTime().UnixMilli()
 	// The host's projects in its own order, so a row keeps its place when
 	// the charters load. A project without a charter is listed in the
 	// default mode (the default Bot leads it until its lead is set, saved
@@ -1203,21 +933,13 @@ func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 		if name == "" {
 			name = project.Name
 		}
-		var usage projectUsageSummary
-		if p.overviewUsage != nil {
-			usage = p.overviewUsage[project.id]
-		}
 		rows = append(rows, projectNavRow{
-			ProjectID:      project.id,
-			Name:           name,
-			Charter:        charter,
-			LeadRow:        p.leadRecipientRow(charter.Lead),
-			OpenInbox:      inboxByProject[project.id],
-			Counts:         countsByProject[project.id],
-			Waiting:        waitingByProject[project.id],
-			HealthTrend:    trendsByProject[project.id],
-			Usage:          usage,
-			StandingGrants: matchingStandingDispatchGrants(p.standingGrants, project.id, nowMs),
+			ProjectID: project.id,
+			Name:      name,
+			Charter:   charter,
+			OpenInbox: inboxByProject[project.id],
+			Counts:    countsByProject[project.id],
+			Waiting:   waitingByProject[project.id],
 		})
 	}
 	return rows
@@ -1229,95 +951,25 @@ func defaultCharter(project protocol.ProjectID) service.Charter {
 	return service.Charter{Project: project, Lead: service.LeadBot, Autonomy: service.AutonomyPropose}
 }
 
-func (p *workbench) buildProjectLeadInfo(s screen) *recipientInfo {
-	if s.Charter == nil {
-		return nil
+func (p *workbench) projectActivityHistory(s screen) *recipientInfo {
+	info := &recipientInfo{}
+	byID := make(map[uint64]service.Item, len(s.ProjectItems))
+	var key strings.Builder
+	key.WriteString(s.SelectedProject.String())
+	for _, item := range s.ProjectItems {
+		byID[item.ID] = item
+		info.taskIDs = append(info.taskIDs, item.ID)
+		fmt.Fprintf(&key, "|%d:%d", item.ID, item.Revision)
 	}
-	charter := *s.Charter
-	info := &recipientInfo{
-		Kind:        "project_lead",
-		Identity:    s.ProjectLead,
-		Charter:     &charter,
-		ProjectName: s.ProjectName,
-		ProjectID:   charter.Project,
-	}
-	// Populate lead team members or role metadata when applicable.
-	switch {
-	case strings.HasPrefix(charter.Lead, "team:"):
-		if meta, ok := p.data.teamDetails[charter.Lead]; ok {
-			info.HandleKey = meta.Key
-			info.Description = strings.TrimSpace(meta.Description)
-			for _, rid := range meta.Members {
-				rk := "role:" + rid.String()
-				if r, found := p.data.recipient(rk); found {
-					info.Members = append(info.Members, p.toInspectorMember(r.recipientRow))
-				}
+	info.historyKey = key.String()
+	if p.inspectorHistoryKey == info.historyKey {
+		for _, record := range p.inspectorHistory {
+			if item, found := byID[record.ItemID]; found {
+				info.Timeline = append(info.Timeline, inspectorEvent{Item: item, Record: record})
 			}
 		}
-	case strings.HasPrefix(charter.Lead, "role:"):
-		if meta, ok := p.data.roleDetails[charter.Lead]; ok {
-			info.HandleKey = meta.Key
-			info.Description = strings.TrimSpace(meta.Description)
-			info.ReadOnly = meta.ReadOnly
-		}
 	}
-
-	p.populateInspectorTasks(info, "project:"+charter.Project.String(), s.Session, func(item service.Item) bool {
-		return item.Project == charter.Project
-	})
 	return info
-}
-
-func (p *workbench) populateInspectorTasks(info *recipientInfo, keyPrefix string, activeSession protocol.SessionID, match func(service.Item) bool) {
-	var related []service.Item
-	itemByID := make(map[uint64]service.Item)
-	for _, item := range p.items {
-		if item.Node != p.services.Node || !match(item) {
-			continue
-		}
-		related = append(related, item)
-		itemByID[item.ID] = item
-	}
-	slices.SortStableFunc(related, func(a, b service.Item) int {
-		pa, pb := inspectorTaskPriority(a, activeSession), inspectorTaskPriority(b, activeSession)
-		if pa != pb {
-			if pa < pb {
-				return -1
-			}
-			return 1
-		}
-		if a.UpdatedAt != b.UpdatedAt {
-			if a.UpdatedAt > b.UpdatedAt {
-				return -1
-			}
-			return 1
-		}
-		if a.ID > b.ID {
-			return -1
-		}
-		return 1
-	})
-	if len(related) > inspectorMaxTasks {
-		related = related[:inspectorMaxTasks]
-	}
-	info.Tasks = related
-	if len(related) > 0 {
-		var keyBuilder strings.Builder
-		keyBuilder.WriteString(keyPrefix)
-		info.taskIDs = make([]uint64, len(related))
-		for i, item := range related {
-			info.taskIDs[i] = item.ID
-			fmt.Fprintf(&keyBuilder, "|%d:%d", item.ID, item.Revision)
-		}
-		info.historyKey = keyBuilder.String()
-		if p.inspectorHistoryKey == info.historyKey {
-			for _, rec := range p.inspectorHistory {
-				if item, ok := itemByID[rec.ItemID]; ok {
-					info.Timeline = append(info.Timeline, inspectorEvent{Item: item, Record: rec})
-				}
-			}
-		}
-	}
 }
 
 func healthLabel(c *ui.Context, h service.Health) string {
@@ -1361,8 +1013,6 @@ func healthBadgeTone(h service.Health) kit.Tone {
 
 func autonomyLabel(c *ui.Context, a service.Autonomy) string {
 	switch a {
-	case service.AutonomyObserve:
-		return i18n.T(c, "assistant_autonomy_observe")
 	case service.AutonomyAct:
 		return i18n.T(c, "assistant_autonomy_act")
 	default:

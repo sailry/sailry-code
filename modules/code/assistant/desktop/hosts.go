@@ -38,7 +38,6 @@ type hostProject struct {
 	ID      protocol.ProjectID
 	Name    string
 	Charter service.Charter
-	LeadRow recipientRow
 	Waiting bool
 	Inbox   int
 }
@@ -163,36 +162,6 @@ type hostCommandCenterIndex struct {
 	OpenInbox []service.InboxItem `json:"open_inbox"`
 }
 
-func remoteLeadRecipientRow(bots []service.Bot, teams, roles map[string]recipientRow, lead string) recipientRow {
-	if lead == "" || lead == service.LeadBot {
-		for _, b := range bots {
-			if b.ID == service.DefaultBotID {
-				return botRecipientRow(b)
-			}
-		}
-		return recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}
-	}
-	if id, ok := service.LeadBotID(lead); ok {
-		for _, b := range bots {
-			if b.ID == id {
-				return botRecipientRow(b)
-			}
-		}
-		return recipientRow{Key: lead, ID: id, Group: botRecipientKind, Name: "Lead removed", nameKey: leadRemovedNameKey}
-	}
-	if kind, id, ok := strings.Cut(lead, ":"); ok && (kind == "team" || kind == "role") {
-		if kind == "team" {
-			if row, exists := teams[lead]; exists {
-				return row
-			}
-		} else if row, exists := roles[lead]; exists {
-			return row
-		}
-		return recipientRow{Key: lead, ID: id, Group: kind, Name: "Lead removed", nameKey: leadRemovedNameKey}
-	}
-	return recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}
-}
-
 func peerLeadSession(sessions []view.Session, charter service.Charter) (view.Session, bool) {
 	var fallback *view.Session
 	for i := range sessions {
@@ -230,8 +199,6 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 	}
 	var snapProjects []snapProj
 	var snapSessions []view.Session
-	teamRows := map[string]recipientRow{}
-	roleRows := map[string]recipientRow{}
 	if base.Snapshot != nil {
 		if snap, ok := base.Snapshot(node); ok && snap != nil {
 			snapSessions = snap.Sessions
@@ -239,22 +206,7 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 				names[pr.ID] = pr.Name
 				snapProjects = append(snapProjects, snapProj{id: pr.ID, name: pr.Name})
 			}
-			for _, tm := range snap.Teams {
-				key := "team:" + tm.ID.String()
-				row := recipientRow{Key: key, ID: tm.ID.String(), Group: "team", Name: tm.Name}
-				if tm.Appearance != nil {
-					row.Icon = tm.Appearance.Icon
-				}
-				teamRows[key] = row
-			}
-			for _, rl := range snap.Roles {
-				key := "role:" + rl.ID.String()
-				row := recipientRow{Key: key, ID: rl.ID.String(), Group: "role", Name: rl.Name}
-				if rl.Appearance != nil {
-					row.Icon = rl.Appearance.Icon
-				}
-				roleRows[key] = row
-			}
+
 		}
 	}
 	charterByProject := make(map[protocol.ProjectID]service.Charter, len(res.Charters))
@@ -319,7 +271,6 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 				ID:      pr.id,
 				Name:    pr.name,
 				Charter: c,
-				LeadRow: remoteLeadRecipientRow(res.Bots, teamRows, roleRows, c.Lead),
 				Waiting: waiting[pr.id],
 				Inbox:   open[pr.id],
 			})
@@ -334,7 +285,6 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 				ID:      c.Project,
 				Name:    name,
 				Charter: c,
-				LeadRow: remoteLeadRecipientRow(res.Bots, teamRows, roleRows, c.Lead),
 				Waiting: waiting[c.Project],
 				Inbox:   open[c.Project],
 			})
@@ -343,7 +293,6 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 	slices.SortFunc(out.Projects, func(a, b hostProject) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	out.Bots = res.Bots
 	return out, nil
 }
 
@@ -483,31 +432,10 @@ func (p *workbench) openProjectOn(node protocol.NodeID, project protocol.Project
 	p.switchHost(node, func() { p.openProject(project) })
 }
 
-func (p *workbench) selectRecipientOn(node protocol.NodeID, key string) {
-	p.switchHost(node, func() {
-		if _, ok := p.data.recipient(key); ok {
-			p.selectRecipient(key)
-			return
-		}
-		// The Bot's row arrives with the host's board read.
-		p.selected, p.view, p.board = key, viewRecipient, false
-		p.invalidate()
-	})
-}
-
-// remoteProject and remoteBot are a peer host's rows in the navigation.
 type remoteProject struct {
 	Node protocol.NodeID
 	Host string
 	hostProject
-	Lead string // the lead Bot's name
-}
-
-type remoteBot struct {
-	Node  protocol.NodeID
-	Host  string
-	Bot   service.Bot
-	Leads int
 }
 
 // multiHost reports whether rows carry host tags.
@@ -523,20 +451,8 @@ func (p *workbench) projectRemoteRows(s *screen) {
 		if !ok {
 			continue
 		}
-		names := map[string]string{}
-		leads := map[string]int{}
-		for _, b := range idx.Bots {
-			names[service.BotLead(b.ID)] = b.Name
-		}
 		for _, pr := range idx.Projects {
-			leads[pr.Charter.Lead]++
-			s.RemoteProjects = append(s.RemoteProjects, remoteProject{Node: host.Node, Host: host.Label, hostProject: pr, Lead: names[pr.Charter.Lead]})
-		}
-		for _, b := range idx.Bots {
-			if b.ID == service.DefaultBotID {
-				continue
-			}
-			s.RemoteBots = append(s.RemoteBots, remoteBot{Node: host.Node, Host: host.Label, Bot: b, Leads: leads[service.BotLead(b.ID)]})
+			s.RemoteProjects = append(s.RemoteProjects, remoteProject{Node: host.Node, Host: host.Label, hostProject: pr})
 		}
 		for _, item := range idx.Items {
 			item.Host = host.Label

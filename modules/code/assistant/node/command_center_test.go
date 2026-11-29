@@ -110,9 +110,23 @@ func (h *fakeCommandCenterHost) ResolveNotification(_ context.Context, key strin
 	return nil
 }
 func (h *fakeCommandCenterHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
+	for _, a := range req.ReuseActiveAssociations {
+		for id, session := range h.storedSessions {
+			if session.Association != nil && session.Association.SameIdentity(a) && activeSailryDiscussion(session) {
+				return id, nil
+			}
+		}
+	}
 	h.sessions = append(h.sessions, req)
 	h.nextSess++
-	return protocol.SessionID{0x55, h.nextSess}, nil
+	id := protocol.SessionID{0x55, h.nextSess}
+	if h.storedSessions == nil {
+		h.storedSessions = map[protocol.SessionID]protocol.Session{}
+	}
+	session := protocol.Session{ID: id, CreationOrder: uint64(h.nextSess), Association: req.Start.Association}
+	session.Roles.Execution = req.Start.Execution
+	h.storedSessions[id] = session
+	return id, nil
 }
 func (h *fakeCommandCenterHost) QueueModuleTurn(_ context.Context, req native.ModuleTurn) (protocol.TurnID, error) {
 	h.turns = append(h.turns, req)
@@ -184,8 +198,8 @@ func TestBotConversationProjectLeadAssociations(t *testing.T) {
 		wantOwner                 string
 	}{
 		{"model lead", leadAssoc("project:"+projID, false), model, false, true, "bot"},
-		{"team lead", leadAssoc("project:"+projID, false), team, false, true, "team:" + teamID},
-		{"role lead", leadAssoc("project:"+projID, false), role, false, true, "role:" + roleID},
+		{"team lead", leadAssoc("project:"+projID, false), team, false, false, ""},
+		{"role lead", leadAssoc("project:"+projID, false), role, false, false, ""},
 		{"invalid project id", leadAssoc("project:not-a-uuid", false), model, false, false, ""},
 		{"lead with members rejected", leadAssoc("project:"+projID, true), model, false, false, ""},
 		{"project-bound lead rejected", leadAssoc("project:"+projID, false), team, true, false, ""},
@@ -211,9 +225,7 @@ func TestBotConversationProjectLeadAssociations(t *testing.T) {
 				if !ok || pid.String() != projID {
 					t.Fatalf("leadProjectID() = (%s, %v), want %s", pid, ok, projID)
 				}
-				if owner := addressedOwnerKey(&inv); owner != tc.wantOwner {
-					t.Fatalf("addressedOwnerKey() = %q, want %q", owner, tc.wantOwner)
-				}
+
 			}
 		})
 	}
@@ -307,7 +319,7 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 		Project:  projA,
 		Lead:     assistant.LeadBot,
 		Goal:     "Keep Alpha green",
-		Autonomy: assistant.AutonomyObserve,
+		Autonomy: assistant.AutonomyPropose,
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +335,7 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 		Project:  projSecret,
 		Lead:     assistant.LeadBot,
 		Goal:     "Unauthorized project",
-		Autonomy: assistant.AutonomyObserve,
+		Autonomy: assistant.AutonomyPropose,
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +463,7 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 	}
 
 	// 4. list_project_reports returns ONLY authorized projects (Alpha, Beta) and never projSecret.
-	listTool, err := buildListProjectReportsTool(specByName["list_project_reports"], host, svc, nil)
+	listTool, err := buildListProjectReportsTool(specByName["list_project_reports"], host, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +492,7 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 
 	// 5. buildLeadTurnContext stays within 8 KiB and includes project ID, goal, and autonomy.
 	ctxPart := buildLeadTurnContext(context.Background(), host, svc, projA, "Alpha", charterA, true)
-	if !strings.Contains(ctxPart.Text, projA.String()) || !strings.Contains(ctxPart.Text, "Keep Alpha green") || !strings.Contains(ctxPart.Text, "observe") {
+	if !strings.Contains(ctxPart.Text, projA.String()) || !strings.Contains(ctxPart.Text, "Keep Alpha green") || !strings.Contains(ctxPart.Text, "propose") {
 		t.Fatalf("lead context missing key fields: %s", ctxPart.Text)
 	}
 	if len(ctxPart.Text) > assistant.DefaultDigestMaxBytes {
@@ -498,28 +510,6 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 	}
 	if len(host.resolved) != 1 || host.resolved[0] != fullKeyA {
 		t.Fatalf("expected %s notice resolved, got %+v", fullKeyA, host.resolved)
-	}
-
-	// 7. message_project_lead queues a turn into Alpha's lead session with origin "Bot".
-	botInv := &native.AgentInvocation{}
-	botInv.Run.Turn = protocol.TurnID{9}
-	msgTool, err := buildMessageProjectLeadTool(specByName["message_project_lead"], host, svc, botInv, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgRes := msgTool.Execute(context.Background(), native.ToolRequest{
-		ID:        "m1",
-		Name:      "message_project_lead",
-		Arguments: json.RawMessage(`{"project":"` + projA.String() + `","message":"Please review latency alerts."}`),
-	})
-	if msgRes.Failure != nil {
-		t.Fatalf("message_project_lead failed: %+v", msgRes.Failure)
-	}
-	if len(host.sessions) != 1 || len(host.turns) != 1 {
-		t.Fatalf("expected 1 module session and 1 module turn, got sessions=%d turns=%d", len(host.sessions), len(host.turns))
-	}
-	if host.turns[0].Origin.Label != "Bot" || !host.turns[0].AutoStart || host.turns[0].Message.Text != "Please review latency alerts." {
-		t.Fatalf("unexpected queued lead turn: %+v", host.turns[0])
 	}
 
 	// 8. Reconciling brief schedules creates, updates, and removes schedules cleanly.

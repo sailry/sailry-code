@@ -75,17 +75,14 @@ func TestAssignedWorkUsesNodeProjectTaskAndExactSource(t *testing.T) {
 	}
 }
 
-func TestIndependentProjectWorkImportsAndOpensInsideSourceGroup(t *testing.T) {
+func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 	node, otherNode, project := protocol.NodeID{1}, protocol.NodeID{2}, protocol.ProjectID{3}
 	group := service.Group{ID: "009dc909904e4f93959d514e03e56228", Name: "Reviewers"}
 	otherGroup := service.Group{ID: "98d8d337477b42c69830a94f8761bca1", Name: group.Name}
 	var member view.ConversationDraft
 	member.Role[0] = 5
-	source := assignmentParent(4, group.Key(), nil)
-	source.Archived = true
-	source.Association.Kind = view.NamedGroupChatAssociationKind
-	source.Association.Members = &view.GroupChatMembers{}
-	source.Association.Members.Roles = append(source.Association.Members.Roles, member.Role)
+	source := assignmentParent(4, sailry, nil)
+	source.Association.Kind = view.GroupChatAssociationKind
 	work := independentWork(t, 6, project, source, "queued")
 	work.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: sailry}
 	lookalike := assignmentParent(7, sailry, &project)
@@ -113,7 +110,7 @@ func TestIndependentProjectWorkImportsAndOpensInsideSourceGroup(t *testing.T) {
 	}
 	var draft protocol.SessionID
 	p := workbench{
-		services: services, store: service.NewStore(t.TempDir()), selected: group.Key(), opened: &draft,
+		services: services, store: service.NewStore(t.TempDir()), selected: sailry, opened: &draft,
 		loaded: true, active: true, visible: func() bool { return true },
 		data: readCatalog(services, nil, group, otherGroup), conversations: make(map[service.Scope]view.Conversation),
 	}
@@ -124,13 +121,13 @@ func TestIndependentProjectWorkImportsAndOpensInsideSourceGroup(t *testing.T) {
 		t.Fatalf("wanted one admitted work item, got %+v, %v (workspace: %v)", items, err, p.err)
 	}
 	item := items[0]
-	if item.Node != node || item.Project != project || item.Session != source.ID || item.Assignment != work.ID || item.Title != work.Activity.Title || item.Target != group.Key() || item.Status != service.Todo {
+	if item.Node != node || item.Project != project || item.Session != source.ID || item.Assignment != work.ID || item.Title != work.Activity.Title || item.Target != sailry || item.Status != service.Todo {
 		t.Fatalf("stored card did not preserve exact provenance: %+v", item)
 	}
 	if linked := p.cardSource(item); linked == nil || linked.ID != work.ID {
 		t.Fatalf("board card did not resolve the independent project session: %+v", linked)
 	}
-	if meta := p.cardMetadata(item); len(meta.People) != 1 || meta.People[0].Key != group.Key() {
+	if meta := p.cardMetadata(item); len(meta.People) != 1 || meta.People[0].Key != sailry {
 		t.Fatalf("board displayed the work session association rather than its source: %+v", meta.People)
 	}
 	foreign := item
@@ -165,23 +162,23 @@ func TestIndependentProjectWorkImportsAndOpensInsideSourceGroup(t *testing.T) {
 	if err != nil || !slices.Equal(items, replayed) {
 		t.Fatalf("replaying the Node work rewrote its card: %+v, %v", replayed, err)
 	}
-	for _, target := range []string{sailry, otherGroup.Key()} {
+	for _, target := range []string{group.Key(), otherGroup.Key()} {
 		p.selected = target
 		p.projectScreen()
 		if rows := p.projection.Activities; slices.ContainsFunc(rows, func(row activityEntry) bool { return row.target.session == work.ID }) {
 			t.Fatalf("project work leaked to %s: %+v", target, rows)
 		}
 	}
-	p.selected = group.Key()
+	p.selected = sailry
 	p.projectScreen()
 	rows := p.projection.Activities
 	if len(rows) != 1 || rows[0].group() != activityResults || rows[0].Kind != "completed" || rows[0].ContextKey != "assistant_activity_project_work" ||
-		rows[0].Project != "Atlas" || rows[0].Person.Key != group.Key() || rows[0].Title != work.Activity.Title {
+		rows[0].Project != "Atlas" || rows[0].Person.Key != sailry || rows[0].Title != work.Activity.Title {
 		t.Fatalf("project work lost its exact result, project, title or recipient: %+v", rows)
 	}
 	p.openActivity(rows[0].Key)
 	p.projectScreen()
-	if p.projection.ActivityView == nil || p.projection.Session != draft || p.selected != group.Key() {
+	if p.projection.ActivityView == nil || p.projection.Session != draft || p.selected != sailry {
 		t.Fatalf("opening project work altered the main discussion or draft: %+v", p.projection)
 	}
 	ui.NewTester(func(c *ui.Context) { p.renderActivityConversation(c, *p.projection.ActivityView) }, 400, 300).Frame()

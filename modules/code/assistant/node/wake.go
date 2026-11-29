@@ -820,15 +820,25 @@ func handleOwnerDigestWake(ctx context.Context, host native.Host, event native.W
 
 	now := nowOrWall(host)
 	prompt := ownerDigestPrompt(summary)
-	_, _, err = queueOwnerDigestTurn(ctx, host, svc, cfg, prompt, ownerDigestOrigin(), eventIDKey(event.ID))
+	session, _, err := queueOwnerDigestTurn(ctx, host, svc, cfg, prompt, ownerDigestOrigin(), eventIDKey(event.ID))
 	if err != nil {
 		if faultIs(err, protocol.ErrorCodeLimitExceeded) {
 			return nil
 		}
 		return err
 	}
-	_, _ = svc.store.AdvanceOwnerDigestCursor(summary.MaxReportID, summary.MaxInboxID, now.UnixMilli())
-	return nil
+	notice, _, changed, err := svc.store.UpsertInboxItemDetailed(assistant.InboxItem{
+		Kind: assistant.InboxBrief, Key: "digest:" + eventIDKey(event.ID), Session: session,
+		Title: "Daily report", Body: summary.Body,
+	})
+	if err != nil {
+		return err
+	}
+	if changed {
+		publishInboxNotice(ctx, host, notice)
+	}
+	_, err = svc.store.AdvanceOwnerDigestCursor(summary.MaxReportID, summary.MaxInboxID, now.UnixMilli())
+	return err
 }
 
 type projectNameLookup interface {
@@ -976,7 +986,7 @@ func leadEventWakePrompt(
 
 func ownerDigestPrompt(summary assistant.OwnerDigestSummary) string {
 	return fmt.Sprintf(
-		"Prepare the scheduled cross-project Owner Digest across %d chartered project(s) (%d new report(s), %d open inbox item(s)). Call list_project_reports first, then summarize overall health, key progress, risks, and open inbox items requiring the owner's attention. Do not edit tasks or dispatch work.",
+		"Prepare the scheduled cross-project Owner Digest across %d available project(s) (%d new report(s), %d open inbox item(s)). Call list_project_reports first, then summarize overall health, key progress, risks, and open inbox items requiring the owner's attention. Do not edit tasks or dispatch work.",
 		summary.ProjectCount, summary.NewReportCount, summary.OpenInboxCount,
 	)
 }
@@ -1273,7 +1283,7 @@ func queueLeadTurn(
 func buildOwnerDigestSessionStart() protocol.ConversationStart {
 	start := protocol.DefaultConversationStart()
 	start.Project = nil
-	start.Title = "Sailry Bot"
+	start.Title = "Sailry"
 	start.Message = protocol.DefaultConversationInput()
 	start.Execution = protocol.ConversationExecutionModel
 	start.Association = &protocol.ConversationAssociation{
@@ -1284,54 +1294,57 @@ func buildOwnerDigestSessionStart() protocol.ConversationStart {
 	return start
 }
 
-func ensureOwnerDigestSession(
-	ctx context.Context,
-	host native.Host,
-	svc *BoardService,
-	cfg assistant.OwnerDigestConfig,
-) (protocol.SessionID, error) {
+func ensureOwnerDigestSession(ctx context.Context, host native.Host, svc *BoardService, cfg assistant.OwnerDigestConfig) (protocol.SessionID, error) {
 	if cfg.Session != (protocol.SessionID{}) {
-		return cfg.Session, nil
-	}
-	sessionID, err := host.StartModuleSession(ctx, native.ModuleSessionStart{
-		Start:          buildOwnerDigestSessionStart(),
-		IdempotencyKey: "assistant:owner-digest-session",
-	})
-	if err != nil {
-		return protocol.SessionID{}, err
-	}
-	if svc != nil && svc.store != nil {
-		if _, bindErr := svc.store.BindOwnerDigestSession(protocol.SessionID{}, sessionID); bindErr != nil {
-			if current, readErr := svc.store.ReadOwnerDigestConfig(); readErr == nil && current.Session != (protocol.SessionID{}) {
-				sessionID = current.Session
-			}
+		session, err := host.ReadSession(ctx, cfg.Session)
+		if err != nil && !faultIs(err, protocol.ErrorCodeNotFound) && !faultIs(err, protocol.ErrorCodeExpired) {
+			return protocol.SessionID{}, err
+		}
+		if err == nil && activeSailryDiscussion(session) {
+			return session.ID, nil
 		}
 	}
-	return sessionID, nil
+	return recreateOwnerDigestSession(ctx, host, svc, cfg.Session)
 }
 
-func recreateOwnerDigestSession(
-	ctx context.Context,
-	host native.Host,
-	svc *BoardService,
-	retired protocol.SessionID,
-) (protocol.SessionID, error) {
-	rebindKey := truncateUTF8("assistant:owner-digest-rebind:"+retired.String(), 256)
-	sessionID, err := host.StartModuleSession(ctx, native.ModuleSessionStart{
-		Start:          buildOwnerDigestSessionStart(),
-		IdempotencyKey: rebindKey,
+func activeSailryDiscussion(session protocol.Session) bool {
+	a := session.Association
+	return a != nil && a.Namespace == "sailry-code" && a.ID == "sailry" && a.Members == nil && (a.Kind == protocol.GroupChatAssociationKind || a.Kind == "assistant") &&
+		!session.Archived && session.Project == nil && session.ProjectTask == nil && session.Delegation == nil && session.Config.Resource == nil && session.Config.Assistant == nil &&
+		session.Roles.Execution == protocol.ConversationExecutionModel && session.Roles.Team == nil && len(session.Roles.Profiles) == 0
+}
+
+func recreateOwnerDigestSession(ctx context.Context, host native.Host, svc *BoardService, previous protocol.SessionID) (protocol.SessionID, error) {
+	key := "assistant:owner-digest-session"
+	if previous != (protocol.SessionID{}) {
+		key = "assistant:owner-digest-rebind:" + previous.String()
+	}
+	start := buildOwnerDigestSessionStart()
+	legacy := *start.Association
+	legacy.Kind = "assistant"
+	session, err := host.StartModuleSession(ctx, native.ModuleSessionStart{
+		Start: start, IdempotencyKey: key, ReuseActiveAssociations: []protocol.ConversationAssociation{*start.Association, legacy},
 	})
 	if err != nil {
 		return protocol.SessionID{}, err
 	}
-	if svc != nil && svc.store != nil {
-		if _, bindErr := svc.store.BindOwnerDigestSession(retired, sessionID); bindErr != nil {
-			if current, readErr := svc.store.ReadOwnerDigestConfig(); readErr == nil && current.Session != (protocol.SessionID{}) && current.Session != retired {
-				sessionID = current.Session
-			}
-		}
+	if svc == nil || svc.store == nil {
+		return session, nil
 	}
-	return sessionID, nil
+	if _, err := svc.store.BindOwnerDigestSession(previous, session); err != nil {
+		if !errors.Is(err, assistant.ErrRevisionConflict) {
+			return protocol.SessionID{}, err
+		}
+		latest, readErr := svc.store.ReadOwnerDigestConfig()
+		if readErr != nil {
+			return protocol.SessionID{}, readErr
+		}
+		if latest.Session == (protocol.SessionID{}) || latest.Session == previous {
+			return protocol.SessionID{}, err
+		}
+		return ensureOwnerDigestSession(ctx, host, svc, latest)
+	}
+	return session, nil
 }
 
 func queueOwnerDigestTurn(

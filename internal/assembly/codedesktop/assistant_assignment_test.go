@@ -102,7 +102,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	w.Tester.SetSize(1760, 910)
 	project := w.CreateProject("Release project", t.TempDir())
 	roleID, teamID := protocol.NewRoleID(), protocol.NewRoleID().String()
-	// The Bot lead dispatches the task to the Release team, which owns the card.
+	// Sailry dispatches the task to the Release team, which owns the card.
 	parentModel.Reset(nodetest.Step{ID: "assign", Tool: "dispatch_project_task", Arguments: nodetest.Arguments(map[string]any{
 		"project": project.ID, "title": title, "message": childTask,
 		"team": map[string]any{"id": teamID, "revision": 1},
@@ -122,7 +122,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		"goal": "Verify release checklist.", "autonomy": workitems.AutonomyPropose,
 	})
 
-	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, project.Name, true)) }
+	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, assistantBotNavName, true)) }
 	w.App.Navigate(assistant.PageID)
 	selectRecipient()
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
@@ -131,10 +131,10 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 
 	var parent, child protocol.SessionID
 	approved := false
-	w.Await("the Bot lead did not dispatch an independent project task", func() bool {
+	w.Await("Sailry did not dispatch an independent project task", func() bool {
 		sessions := w.Controller.Snapshot().Sessions
 		for _, s := range sessions {
-			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == view.ProjectLeadAssociationKind && a.ID == "project:"+project.ID.String() && s.Project == nil && s.Roles.Execution == protocol.ConversationExecutionModel && s.Roles.Team == nil {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == view.GroupChatAssociationKind && a.ID == "sailry" && s.Project == nil && s.Roles.Execution == protocol.ConversationExecutionModel && s.Roles.Team == nil {
 				parent = s.ID
 			}
 		}

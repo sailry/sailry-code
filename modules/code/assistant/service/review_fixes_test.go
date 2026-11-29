@@ -30,7 +30,7 @@ func TestReview1DeleteRecreateCharterMonotonicLeadGeneration(t *testing.T) {
 	if _, err := store.BindCharterSession(proj, s1); err != nil {
 		t.Fatal(err)
 	}
-	c2, err := store.SaveCharter(Charter{Project: proj, Lead: "role:00000000-0000-4000-8000-000000000001", Goal: "Gen 2"}, c1.Revision)
+	c2, err := store.BumpCharterLeadGeneration(proj, s1, 41)
 	if err != nil || c2.LeadGeneration != 2 {
 		t.Fatalf("lead change = (%+v, %v); want LeadGeneration=2", c2, err)
 	}
@@ -40,7 +40,7 @@ func TestReview1DeleteRecreateCharterMonotonicLeadGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := NewStore(profile)
-	c3, err := reopened.SaveCharter(Charter{Project: proj, Lead: "team:00000000-0000-4000-8000-000000000002", Goal: "Recreated"}, 0)
+	c3, err := reopened.SaveCharter(Charter{Project: proj, Lead: LeadBot, Goal: "Recreated"}, 0)
 	if err != nil || c3.Revision != 1 || c3.LeadGeneration != 3 {
 		t.Fatalf("recreated charter after delete = (%+v, %v); want Revision=1 LeadGeneration=3", c3, err)
 	}
@@ -391,19 +391,18 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 	if state.WakeUsage[projOK] != 2 || len(state.WakeUsage) != 1 {
 		t.Fatalf("expected only valid wake usage surviving, got %+v", state.WakeUsage)
 	}
-	if len(state.Minutes) != 1 || state.Minutes[0].Title != "Valid standup" {
-		t.Fatalf("expected only valid meeting minutes surviving, got %+v", state.Minutes)
+	minutes, err := store.ListMeetingMinutes(protocol.SessionID{}, true)
+	if err != nil || len(minutes) != 1 || minutes[0].ID != 1 {
+		t.Fatalf("valid historical minutes were lost: %+v, %v", minutes, err)
 	}
 
-	// Subsequent mutations (saving new digest config, saving new minutes) succeed cleanly.
+	// Updating supported settings must keep the surviving historical records.
 	if _, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: true, Hour: 9, Minute: 0, Weekdays: []int{1}}, 0); err != nil {
 		t.Fatalf("SaveOwnerDigestConfig after reset failed: %v", err)
 	}
-	savedMin, err := store.SaveMeetingMinutes(MeetingMinutes{
-		Session: sess, GroupKey: "sailry", Title: "Next meeting", Summary: "All good.",
-	})
-	if err != nil || savedMin.ID <= 1 {
-		t.Fatalf("SaveMeetingMinutes after counter repair = (%+v, %v)", savedMin, err)
+	record, found, err := store.ReadMeetingMinutes(minutes[0].ID)
+	if err != nil || !found || record.Title != minutes[0].Title {
+		t.Fatalf("historical minutes changed after updating settings: %+v, %v", record, err)
 	}
 }
 
@@ -717,16 +716,12 @@ func TestStepAServiceHardeningInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("bots cap for non-local user and delivery version increments", func(t *testing.T) {
+	t.Run("retired Work Bots reject local and remote writes and delivery versions still increment", func(t *testing.T) {
 		store := NewStore(t.TempDir())
-		remoteUser := protocol.UserID{0x55}
-		for i := 0; i < maxBotsPerNonLocalUser; i++ {
-			if _, err := store.SaveBot(Bot{Name: fmt.Sprintf("Bot %d", i), Owner: remoteUser}, 0); err != nil {
-				t.Fatalf("bot %d create failed: %v", i, err)
+		for _, owner := range []protocol.UserID{{}, {0x55}} {
+			if _, err := store.SaveBot(Bot{Name: "New Bot", Owner: owner}, 0); err == nil {
+				t.Fatal("created a Bot in the retired Work roster")
 			}
-		}
-		if _, err := store.SaveBot(Bot{Name: "One Too Many", Owner: remoteUser}, 0); err == nil {
-			t.Fatal("expected per-non-local-user bot cap error")
 		}
 		item, err := store.Create(Draft{Title: "Deliverable", Owner: "self"})
 		if err != nil {

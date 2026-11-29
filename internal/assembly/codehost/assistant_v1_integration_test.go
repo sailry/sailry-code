@@ -114,18 +114,6 @@ func callAssistantBoard[T any](t *testing.T, owner *node.Node, action string, pr
 	return out, nil
 }
 
-// saveAssistantBot creates a Bot through bot_save; project leads are Bots.
-func saveAssistantBot(t *testing.T, owner *node.Node, name string) assistant.Bot {
-	t.Helper()
-	bot, fault := callAssistantBoard[assistant.Bot](t, owner, "bot_save", protocol.ProjectID{}, map[string]any{
-		"bot": assistant.Bot{Name: name}, "expected_revision": 0,
-	})
-	if fault != nil {
-		t.Fatalf("bot_save %q failed: %+v", name, fault)
-	}
-	return bot
-}
-
 func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	feishu := &recordingChannelAdapter{provider: "feishu"}
@@ -362,86 +350,6 @@ func (g *gatedModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.Str
 		return nil, ctx.Err()
 	}
 	return g.LanguageModel.Stream(ctx, call)
-}
-
-func TestAssistantOwnerAwarenessContextWithoutAutoDispatch(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "profile")
-	captured := &promptCapturingModel{Script: nodetest.NewScript(nodetest.Step{})}
-	owner := nodetest.Start(t, profile, captured, node.Options{Assembly: codehost.Assembly()})
-	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-
-	authProj := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
-		Name: "Visible API", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
-	}})
-	hiddenProj := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
-		Name: "Secret Vault", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
-	}})
-
-	roleID := protocol.NewRoleID()
-	nodetest.Command(t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id":           roleID,
-			"revision":     0,
-			"key":          "backend-lead",
-			"name":         "Backend Lead",
-			"description":  "Owns backend services",
-			"read_only":    false,
-			"skills":       []string{},
-			"instructions": "Be factual and concise.",
-		},
-	}))
-	ownerKey := "role:" + roleID.String()
-
-	board := assistant.NewStore(profile)
-	visibleCard, err := board.Create(assistant.Draft{
-		Node: owner.ID(), Project: authProj.ID, Title: "Audit auth middleware", Owner: ownerKey,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.Create(assistant.Draft{
-		Node: owner.ID(), Project: hiddenProj.ID, Title: "Rotate master secret", Owner: ownerKey,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Revoke current user's access to hiddenProj.
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		otherUser, err := sdktest.CreateUser(t.Context(), db, "Other Owner")
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "UPDATE projects SET owner=?1, visibility='private' WHERE id=?2", otherUser.ID.String(), hiddenProj.ID.String())
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	config := nodetest.SessionConfig(t, owner, 200000, protocol.PermissionAsk)
-	config.Mode = protocol.WorkModeCode
-	turn := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"title": "Backend Lead chat", "config": config, "use_explicit_config": true,
-		"execution": "team", "role": map[string]any{"id": roleID, "revision": 1},
-		"message":     protocol.ConversationInput{Text: "What tasks are currently assigned to you?"},
-		"association": map[string]any{"namespace": "sailry-code", "kind": "assistant", "id": ownerKey},
-	}))
-	assistantAwaitTurn(t, owner, turn, nil)
-
-	prompts := captured.Prompts()
-	if len(prompts) == 0 {
-		t.Fatal("expected captured model prompt")
-	}
-	joined := strings.Join(prompts, "\n")
-	if !strings.Contains(joined, "#T-1") || !strings.Contains(joined, visibleCard.Title) || !strings.Contains(joined, "Visible API") || !strings.Contains(joined, "not started") {
-		t.Fatalf("assigned owner context missing visible task details: %s", joined)
-	}
-	if strings.Contains(joined, "Secret Vault") || strings.Contains(joined, "Rotate master secret") {
-		t.Fatalf("assigned owner context leaked unauthorized project task: %s", joined)
-	}
-	if sessions := nodetest.Snapshot(t, owner).Sessions; len(sessions) != 1 {
-		t.Fatalf("read-only owner awareness started an execution session: count=%d", len(sessions))
-	}
 }
 
 func TestAssistantNodeCanonicalBoardServiceAndExternalChannels(t *testing.T) {

@@ -79,7 +79,7 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 	actSess := protocol.SessionID{0x11}
 	actRoleSess := protocol.SessionID{0x19}
 	proposeSess := protocol.SessionID{0x12}
-	observeSess := protocol.SessionID{0x13}
+
 	retiredSess := protocol.SessionID{0x14}
 
 	saveAndBind := func(proj protocol.ProjectID, lead string, aut assistant.Autonomy, sess protocol.SessionID) {
@@ -92,9 +92,8 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 		}
 	}
 	saveAndBind(projAct, assistant.LeadBot, assistant.AutonomyAct, actSess)
-	saveAndBind(projActReadOnlyRole, "role:"+roleID.String(), assistant.AutonomyAct, actRoleSess)
+	saveAndBind(projActReadOnlyRole, assistant.LeadBot, assistant.AutonomyAct, actRoleSess)
 	saveAndBind(projPropose, assistant.LeadBot, assistant.AutonomyPropose, proposeSess)
-	saveAndBind(projObserve, assistant.LeadBot, assistant.AutonomyObserve, observeSess)
 
 	// Verify tools.json metadata requirements (L8).
 	catalog, err := loadCatalog()
@@ -111,7 +110,7 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 	if specByName["message_project_lead"].ReadOnly {
 		t.Fatal("tools.json: message_project_lead must have read_only=false")
 	}
-	if !strings.Contains(strings.ToLower(specByName["list_project_tasks"].Description), "lead") {
+	if !strings.Contains(strings.ToLower(specByName["list_project_tasks"].Description), "project") {
 		t.Fatalf("tools.json: list_project_tasks should state implicit project in lead sessions: %q", specByName["list_project_tasks"].Description)
 	}
 	if !strings.Contains(strings.ToLower(specByName["escalate_to_owner"].Description), "session") {
@@ -186,16 +185,8 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 			wantAllowStanding: false,
 		},
 		{
-			name:              "observe lead code mode",
-			inv:               makeLeadInv(projObserve, observeSess, protocol.WorkModeCode, false, false),
-			wantPresent:       []string{"list_project_tasks", "post_project_report", "escalate_to_owner", "resolve_escalation", "list_triage_items", "list_project_sessions"},
-			wantAbsent:        []string{"dispatch_project_task", "create_project_todo", "assign_task_owner", "triage_external_item", "list_project_reports", "message_project_lead", "answer_task_question"},
-			wantAllowStanding: false,
-		},
-		{
 			name:              "act lead read-only role withholds all write tools",
 			inv:               makeLeadInv(projActReadOnlyRole, actRoleSess, protocol.WorkModeCode, false, true),
-			wantPresent:       []string{"list_project_tasks", "post_project_report", "escalate_to_owner", "resolve_escalation", "list_triage_items"},
 			wantAbsent:        []string{"dispatch_project_task", "create_project_todo", "assign_task_owner", "triage_external_item"},
 			wantAllowStanding: false,
 		},
@@ -221,7 +212,7 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 		{
 			name:              "Bot (group_chat/sailry) code mode",
 			inv:               makeAssocInv("group_chat", "sailry", nil, protocol.WorkModeCode, false, nil, nil),
-			wantPresent:       []string{"list_project_reports", "message_project_lead", "list_triage_items", "triage_external_item", "dispatch_project_task", "list_project_tasks", "list_project_sessions", "answer_task_question"},
+			wantPresent:       []string{"list_project_reports", "list_triage_items", "triage_external_item", "dispatch_project_task", "list_project_tasks", "list_project_sessions", "answer_task_question"},
 			wantAbsent:        []string{"post_project_report", "escalate_to_owner", "resolve_escalation", "propose_meeting_minutes"},
 			wantAllowStanding: false,
 		},
@@ -235,21 +226,18 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 		{
 			name:              "named group chat gets zero command-center tools",
 			inv:               makeAssocInv("named_group_chat", groupKey, &protocol.GroupChatMembers{Teams: []protocol.TeamID{teamID}}, protocol.WorkModeCode, false, nil, nil),
-			wantPresent:       []string{"propose_meeting_minutes", "list_project_tasks"},
 			wantAbsent:        []string{"list_project_reports", "message_project_lead", "list_triage_items", "triage_external_item", "post_project_report", "escalate_to_owner", "resolve_escalation", "list_project_sessions", "answer_task_question"},
 			wantAllowStanding: false,
 		},
 		{
 			name:              "team DM gets zero command-center tools",
 			inv:               makeAssocInv("assistant", "team:"+teamID.String(), nil, protocol.WorkModeCode, false, &teamID, nil),
-			wantPresent:       []string{"list_project_tasks"},
 			wantAbsent:        []string{"list_project_reports", "message_project_lead", "list_triage_items", "triage_external_item", "propose_meeting_minutes", "post_project_report", "escalate_to_owner"},
 			wantAllowStanding: false,
 		},
 		{
 			name:              "role DM gets zero command-center tools",
 			inv:               makeAssocInv("assistant", "role:"+roleID.String(), nil, protocol.WorkModeCode, false, nil, &roleID),
-			wantPresent:       []string{"list_project_tasks"},
 			wantAbsent:        []string{"list_project_reports", "message_project_lead", "list_triage_items", "triage_external_item", "propose_meeting_minutes", "post_project_report", "escalate_to_owner"},
 			wantAllowStanding: false,
 		},
@@ -442,18 +430,14 @@ func TestStage2L5OldLeadSessionAndMismatchedRosterCannotBind(t *testing.T) {
 	host.svc = svc
 
 	// Charter created with LeadBot, bound to oldSessID, then lead changed to role and back to LeadBot with MinCreationOrder=3.
-	c1, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, 0)
+	_, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.BindCharterSession(proj, oldSessID); err != nil {
 		t.Fatal(err)
 	}
-	c2, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: "role:" + roleID.String(), LeadMinCreationOrder: 2}, c1.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c3, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot, LeadMinCreationOrder: 3}, c2.Revision)
+	c3, err := store.BumpCharterLeadGeneration(proj, oldSessID, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,11 +753,14 @@ func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedulesAndScheduleError(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, _ := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot, Goal: "temp"}, c1.Revision)
-	_ = c2
-	// Change lead to Bot -> team? Use LeadBot -> role? BuildLeadSessionStart checks ListRoles, so test leadSessionKey + SaveCharter directly and queueLeadTurn across generations.
-	cGen2, _ := store.SaveCharter(assistant.Charter{Project: proj, Lead: "role:00000000-0000-4000-8000-000000000001"}, c2.Revision)
-	cGen3, _ := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, cGen2.Revision)
+	cGen2, err := store.BumpCharterLeadGeneration(proj, s1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cGen3, err := store.BumpCharterLeadGeneration(proj, protocol.SessionID{}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if leadSessionKey(c1) == leadSessionKey(cGen2) || leadSessionKey(c1) == leadSessionKey(cGen3) || leadSessionKey(cGen2) == leadSessionKey(cGen3) {
 		t.Fatalf("expected 3 distinct lead session keys for A->B->A, got %q, %q, %q", leadSessionKey(c1), leadSessionKey(cGen2), leadSessionKey(cGen3))
 	}

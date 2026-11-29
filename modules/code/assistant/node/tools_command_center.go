@@ -350,177 +350,10 @@ func buildResolveEscalationTool(
 	})
 }
 
-func buildMessageProjectLeadTool(
-	spec native.ToolSpec,
-	host native.Host,
-	svc *BoardService,
-	inv *native.AgentInvocation,
-	scope projectScope,
-) (native.Tool, error) {
-	spec.ReadOnly = false
-	spec.Concurrent = false
-	spec.DiscussionAllowed = true
-	tool, err := native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
-		if svc == nil || svc.store == nil || host == nil {
-			return toolFaultResult(permissionDenied("assistant command center is unavailable"))
-		}
-		if err := requireLocalUser(ctx, host); err != nil {
-			return toolFaultResult(err)
-		}
-		var req struct {
-			Project string `json:"project"`
-			Message string `json:"message"`
-		}
-		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
-			return toolFaultResult(err)
-		}
-		projectID, err := protocol.ParseProjectID(strings.TrimSpace(req.Project))
-		if err != nil || projectID == (protocol.ProjectID{}) {
-			return toolFaultResult(invalidCall("invalid project ID"))
-		}
-		if !scope.allows(projectID) {
-			return toolFaultResult(permissionDenied("this Bot does not lead that project"))
-		}
-		if err := host.CheckProjectAccess(ctx, projectID, true); err != nil {
-			return toolFaultResult(err)
-		}
-		msg := strings.TrimSpace(req.Message)
-		if msg == "" {
-			return toolFaultResult(invalidCall("message is required"))
-		}
-		if len(msg) > maxBotLeadMessageBytes {
-			return toolFaultResult(invalidCall(fmt.Sprintf("message exceeds %d bytes", maxBotLeadMessageBytes)))
-		}
-		charter, ok, err := svc.store.ReadCharter(projectID)
-		if err != nil {
-			return toolFaultResult(err)
-		}
-		if !ok || charter.Lead == "" {
-			return toolFaultResult(&protocol.Fault{
-				Code:    protocol.ErrorCodeNotFound,
-				Message: "this project does not have a configured project lead yet",
-			})
-		}
-		var turnStr string
-		if inv != nil && inv.Run.Turn != (protocol.TurnID{}) {
-			turnStr = inv.Run.Turn.String()
-		}
-		idemKey := truncateUTF8(fmt.Sprintf("bot-lead:%s:%s:%s", turnStr, strings.TrimSpace(call.ID), projectID.String()), 256)
-		sessionID, turnID, err := queueLeadTurn(ctx, host, svc, charter, msg, botLeadOrigin(), idemKey)
-		if err != nil {
-			return toolFaultResult(err)
-		}
-		return native.ToolResult{Value: struct {
-			OK      bool               `json:"ok"`
-			Project protocol.ProjectID `json:"project"`
-			Session protocol.SessionID `json:"session"`
-			Turn    protocol.TurnID    `json:"turn"`
-			Lead    string             `json:"lead"`
-		}{
-			OK:      true,
-			Project: projectID,
-			Session: sessionID,
-			Turn:    turnID,
-			Lead:    charter.Lead,
-		}}
-	})
-	if err != nil {
-		return native.Tool{}, err
-	}
-	// Keep ReadOnly=false so Harness treats this as a write tool (withheld from
-	// read-only roles and never run concurrently), while skipping interactive
-	// approval prompts in Bot discussions.
-	tool.Approval = false
-	return tool, nil
-}
-
-func buildProposeMeetingMinutesTool(
-	spec native.ToolSpec,
-	host native.Host,
-	svc *BoardService,
-	inv *native.AgentInvocation,
-) (native.Tool, error) {
-	spec.ReadOnly = true
-	spec.DiscussionAllowed = true
-	return native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
-		if svc == nil || svc.store == nil || host == nil {
-			return toolFaultResult(permissionDenied("assistant command center is unavailable"))
-		}
-		if err := requireLocalUser(ctx, host); err != nil {
-			return toolFaultResult(err)
-		}
-		if inv == nil || inv.Session.ID == (protocol.SessionID{}) || !isNamedGroupChatAssociation(inv.Session.Association) {
-			return toolFaultResult(permissionDenied("meeting minutes are available only in named group chats"))
-		}
-		var req struct {
-			Title     string   `json:"title"`
-			Summary   string   `json:"summary"`
-			Decisions []string `json:"decisions"`
-			Todos     []struct {
-				Title              string `json:"title"`
-				Description        string `json:"description"`
-				AcceptanceCriteria string `json:"acceptance_criteria"`
-				Project            string `json:"project"`
-				Owner              string `json:"owner"`
-			} `json:"todos"`
-		}
-		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
-			return toolFaultResult(err)
-		}
-		todos := make([]assistant.ProposedTodo, 0, len(req.Todos))
-		for i, raw := range req.Todos {
-			var projectID protocol.ProjectID
-			if pStr := strings.TrimSpace(raw.Project); pStr != "" {
-				parsed, err := protocol.ParseProjectID(pStr)
-				if err != nil || parsed == (protocol.ProjectID{}) {
-					return toolFaultResult(invalidCall(fmt.Sprintf("proposed todo %d has an invalid project ID", i+1)))
-				}
-				if err := host.CheckProjectAccess(ctx, parsed, false); err != nil {
-					return toolFaultResult(err)
-				}
-				projectID = parsed
-			}
-			owner := strings.TrimSpace(raw.Owner)
-			if owner != "" {
-				if err := validateOwnerCatalog(ctx, host, owner, ""); err != nil {
-					return toolFaultResult(err)
-				}
-			}
-			todos = append(todos, assistant.ProposedTodo{
-				Title:              raw.Title,
-				Description:        raw.Description,
-				AcceptanceCriteria: raw.AcceptanceCriteria,
-				Project:            projectID,
-				Owner:              owner,
-			})
-		}
-		saved, err := svc.store.SaveMeetingMinutes(assistant.MeetingMinutes{
-			Session:   inv.Session.ID,
-			GroupKey:  inv.Session.Association.ID,
-			Title:     req.Title,
-			Summary:   req.Summary,
-			Decisions: req.Decisions,
-			Todos:     todos,
-			CreatedAt: nowOrWall(host).UnixMilli(),
-		})
-		if err != nil {
-			return toolFaultResult(err)
-		}
-		return native.ToolResult{Value: struct {
-			Minutes              assistant.MeetingMinutes `json:"minutes"`
-			AwaitingConfirmation bool                     `json:"awaiting_confirmation"`
-		}{
-			Minutes:              saved,
-			AwaitingConfirmation: true,
-		}}
-	})
-}
-
 func buildListProjectReportsTool(
 	spec native.ToolSpec,
 	host native.Host,
 	svc *BoardService,
-	scope projectScope,
 ) (native.Tool, error) {
 	spec.ReadOnly = true
 	spec.Concurrent = true
@@ -540,7 +373,7 @@ func buildListProjectReportsTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		return readProjectReportsFor(svc, scope.filter(allowed), nowOrWall(host), req.Project, req.Limit)
+		return readProjectReportsFor(svc, allowed, nowOrWall(host), req.Project, req.Limit)
 	})
 }
 
@@ -594,6 +427,16 @@ func readProjectReportsFor(
 		return v
 	}
 
+	if filterProject == (protocol.ProjectID{}) {
+		ids := make([]protocol.ProjectID, 0, len(allowed))
+		for id := range allowed {
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b protocol.ProjectID) int { return strings.Compare(a.String(), b.String()) })
+		for _, id := range ids {
+			ensure(id)
+		}
+	}
 	for _, c := range charters {
 		if filterProject != (protocol.ProjectID{}) && c.Project != filterProject {
 			continue
@@ -699,7 +542,6 @@ func buildListTriageItemsTool(
 	host native.Host,
 	svc *BoardService,
 	leadProject protocol.ProjectID,
-	scope projectScope,
 ) (native.Tool, error) {
 	spec.ReadOnly = true
 	spec.Concurrent = true
@@ -752,7 +594,6 @@ func buildListTriageItemsTool(
 			if err != nil {
 				return toolFaultResult(err)
 			}
-			allowed = scope.filter(allowed)
 			if raw := strings.TrimSpace(req.Project); raw != "" {
 				parsed, err := protocol.ParseProjectID(raw)
 				if err != nil || parsed == (protocol.ProjectID{}) {
@@ -793,18 +634,50 @@ func buildListTriageItemsTool(
 	})
 }
 
+// A direct triage tool is scoped to projects selected in the original owner
+// message, or to the fixed project of an established internal wake. Mixed
+// policies and unselected targets go through the ordinary one-time approval.
+func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadProject protocol.ProjectID) map[protocol.ProjectID]bool {
+	if svc == nil || svc.store == nil {
+		return nil
+	}
+	selected := map[protocol.ProjectID]bool{}
+	if leadProject != (protocol.ProjectID{}) {
+		selected[leadProject] = true
+	} else {
+		if inv == nil || inv.Run.TurnOrigin != nil {
+			return nil
+		}
+		for _, ref := range inv.Message.References {
+			if ref.Target.Kind != "project_ref" {
+				continue
+			}
+			switch project := ref.Target.Data.(type) {
+			case protocol.ProjectID:
+				selected[project] = true
+			case *protocol.ProjectID:
+				if project != nil {
+					selected[*project] = true
+				}
+			}
+		}
+	}
+	for id := range selected {
+		if direct, err := svc.directProjectTasks(id); err != nil || !direct {
+			return nil
+		}
+	}
+	return selected
+}
+
 func buildTriageExternalItemTool(
 	spec native.ToolSpec,
 	host native.Host,
 	svc *BoardService,
 	inv *native.AgentInvocation,
 	leadProject protocol.ProjectID,
-	scope projectScope,
 ) (native.Tool, error) {
-	// Keep ReadOnly=false (declared write tool in tools.json) and Approval=false
-	// (matching create_project_todo in Bot/Lead discussions); write gating is
-	// enforced structurally in ToolsForTurn (observe autonomy, End meeting, plan
-	// mode, read-only role) and re-checked inside this handler.
+	direct := directTriageProjects(svc, inv, leadProject)
 	spec.ReadOnly = false
 	spec.Concurrent = false
 	spec.DiscussionAllowed = true
@@ -868,15 +741,21 @@ func buildTriageExternalItemTool(
 					return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
 				}
 			}
-			if !scope.allows(existing.Project) {
-				return toolFaultResult(permissionDenied("this Bot does not lead that project"))
-			}
 			if err := host.CheckProjectAccess(ctx, existing.Project, true); err != nil {
 				return toolFaultResult(err)
 			}
 			targetProject = existing.Project
 		}
 
+		if len(direct) > 0 {
+			current, err := svc.directProjectTasks(targetProject)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			if !direct[targetProject] || !current {
+				return toolFaultResult(permissionDenied("selected project no longer permits direct triage"))
+			}
+		}
 		switch action {
 		case "promote":
 			if err := validateOwnerCatalog(ctx, host, req.Owner, ""); err != nil {
@@ -919,6 +798,6 @@ func buildTriageExternalItemTool(
 	if err != nil {
 		return native.Tool{}, err
 	}
-	tool.Approval = false
+	tool.Approval = len(direct) == 0
 	return tool, nil
 }

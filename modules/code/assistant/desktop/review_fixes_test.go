@@ -3,13 +3,10 @@ package desktop
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
-	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -65,15 +62,15 @@ func TestStepCRemoteHostWritesAndNilStoreGuards(t *testing.T) {
 		Post:  func(f func(*ui.Context)) bool { f(nil); return true },
 	}
 	p := &workbench{
-		ctx:     t.Context(),
-		visible: func() bool { return true },
-		active:  true,
-		loaded:  true,
-		board:   true,
-		view:    viewBoard,
+		ctx:      t.Context(),
+		visible:  func() bool { return true },
+		active:   true,
+		loaded:   true,
+		board:    true,
+		view:     viewBoard,
 		services: services,
-		store:   nil, // remote host has no local store
-		data:    readCatalog(services, nil),
+		store:    nil, // remote host has no local store
+		data:     readCatalog(services, nil),
 	}
 	if !p.useNodeBoard() {
 		t.Fatal("expected useNodeBoard() == true for connected peer with Prepare/Execute")
@@ -324,10 +321,10 @@ func TestStepCReadHostIndexAndInboxOrdering(t *testing.T) {
 	if len(got.Projects) != 2 || got.Projects[0].Name != "Alpha" || got.Projects[1].Name != "Zeta" {
 		t.Fatalf("expected sorted chartered + uncharted projects, got %+v", got.Projects)
 	}
-	if !got.Projects[0].Waiting || got.Projects[0].LeadRow.Name != "Alpha Bot" {
+	if !got.Projects[0].Waiting {
 		t.Fatalf("chartered project lead/waiting mismatch: %+v", got.Projects[0])
 	}
-	if got.Projects[1].Waiting || got.Projects[1].LeadRow.Name != "Sailry" {
+	if got.Projects[1].Waiting {
 		t.Fatalf("uncharted project fallback mismatch: %+v", got.Projects[1])
 	}
 	// Total inbox = 1 live approval (retired & input-wait excluded) + 3 open stored items = 4.
@@ -450,17 +447,6 @@ func TestStepCCrossHostDeepLinkAndInboxFilterReset(t *testing.T) {
 func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 	hostA, hostB := protocol.NodeID{1}, protocol.NodeID{2}
 
-	// botDialogState: Host change closes; PageLifetime clears busy and bumps attempt.
-	bd := botDialogState{open: true, busy: true, lastHost: hostA, lastLifetime: 1, attempt: 1}
-	bd.sync(screen{Host: hostA, PageLifetime: 2})
-	if bd.busy || bd.attempt != 2 || !bd.open {
-		t.Fatalf("botDialogState PageLifetime reset failed: %+v", bd)
-	}
-	bd.sync(screen{Host: hostB, PageLifetime: 2})
-	if bd.open || bd.lastHost != hostB {
-		t.Fatalf("botDialogState Host change did not close dialog: %+v", bd)
-	}
-
 	// charterDialogState: Host change closes; PageLifetime clears busy.
 	cd := charterDialogState{open: true, busy: true, lastHost: hostA, lastLifetime: 1, attempt: 1}
 	cd.syncRequest(screen{Host: hostA, PageLifetime: 2})
@@ -481,25 +467,6 @@ func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 	dd.syncRequest(screen{Host: hostB, PageLifetime: 2})
 	if dd.open || dd.lastHost != hostB {
 		t.Fatalf("digestDialogState Host change did not close dialog: %+v", dd)
-	}
-
-	// minutesUIState: PageLifetime clears ending/busy; Host clears maps.
-	ms := minutesUIState{
-		pageLifetime:   1,
-		lastHost:       hostA,
-		endingSession:  protocol.SessionID{9},
-		busyID:         4,
-		initialized:    map[uint64]bool{1: true},
-		selectedTodos:  map[uint64]map[uint64]bool{1: {2: true}},
-		defaultProject: map[uint64]string{1: "p"},
-	}
-	ms.sync(screen{Host: hostA, PageLifetime: 2})
-	if ms.endingSession != (protocol.SessionID{}) || ms.busyID != 0 {
-		t.Fatalf("minutesUIState PageLifetime reset failed: %+v", ms)
-	}
-	ms.sync(screen{Host: hostB, PageLifetime: 2})
-	if len(ms.initialized) != 0 || len(ms.selectedTodos) != 0 || len(ms.defaultProject) != 0 {
-		t.Fatalf("minutesUIState Host reset did not clear maps: %+v", ms)
 	}
 
 	// taskBoardUI & taskDetailUI: (Node, ID) scoping and PageLifetime reset.
@@ -526,52 +493,4 @@ func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 		t.Fatalf("taskDetailUI.bind did not reset across different hosts with same item ID: %+v", tb.detail)
 	}
 
-	// Cancel on OS-native kit.Confirm delete dialog keeps bot intact without calling DeleteBot.
-	cat := i18n.New(Locales)
-	s := botScreen()
-	var deleted []string
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		renderBotDialog(c, s, screenActions{
-			DeleteBot: func(id string, _ uint64, done func(error)) {
-				deleted = append(deleted, id)
-				done(nil)
-			},
-		})
-	}, 900, 700)
-	tester.SetLocale("en")
-	s.BotDialog = botDialogRequest{seq: 1, id: testBotID}
-	tester.Frame()
-	delBtn, ok := tester.AccessByRole(ui.RoleButton, "Delete")
-	if !ok {
-		t.Fatalf("missing Delete button in %q", tester.Texts())
-	}
-	tester.ClickAt(delBtn.Bounds.X+delBtn.Bounds.W/2, delBtn.Bounds.Y+delBtn.Bounds.H/2)
-	tester.Frame()
-	if !tester.HasText("Delete Bot") {
-		t.Fatalf("missing OS-native Delete Bot confirmation: %q", tester.Texts())
-	}
-	var cancelConfirm ui.AccessInfo
-	var foundCancel bool
-	for _, entry := range tester.AccessAll() {
-		if entry.Role == ui.RoleButton && strings.EqualFold(entry.Name, "Cancel") && entry.Bounds.X > delBtn.Bounds.X {
-			cancelConfirm = entry
-			foundCancel = true
-		}
-	}
-	if !foundCancel {
-		if entry, ok := tester.AccessByRole(ui.RoleButton, "Cancel"); ok {
-			cancelConfirm = entry
-			foundCancel = true
-		}
-	}
-	if !foundCancel {
-		t.Fatalf("missing Cancel button on delete confirmation: %q", tester.Texts())
-	}
-	tester.ClickAt(cancelConfirm.Bounds.X+cancelConfirm.Bounds.W/2, cancelConfirm.Bounds.Y+cancelConfirm.Bounds.H/2)
-	tester.Frame()
-	if len(deleted) != 0 {
-		t.Fatalf("cancelling Delete Bot confirmation called DeleteBot: %v", deleted)
-	}
 }

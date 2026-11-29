@@ -3,6 +3,8 @@ package assistantnode
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,9 +21,19 @@ type workHost struct {
 	stage2ToolHost
 }
 
-func newWorkHost(t *testing.T, projects map[protocol.ProjectID]string) (*workHost, *BoardService, *assistant.Store) {
+func newWorkHost(t *testing.T, projects map[protocol.ProjectID]string, legacyBots ...assistant.Bot) (*workHost, *BoardService, *assistant.Store) {
 	t.Helper()
-	store := assistant.NewStore(t.TempDir())
+	profile := t.TempDir()
+	if len(legacyBots) > 0 {
+		raw, err := json.Marshal(map[string]any{"version": 4, "items": []assistant.Item{}, "bots": legacyBots})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(profile, "assistant-work-items.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := assistant.NewStore(profile)
 	host := &workHost{}
 	host.nodeID = protocol.NodeID{1}
 	host.now = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -127,7 +139,7 @@ func TestListProjectSessionsScopeStatusAndCaps(t *testing.T) {
 	spec := catalogSpec(t, "list_project_sessions")
 
 	// The built-in Bot sees every authorized project, newest first.
-	tool, err := buildListProjectSessionsTool(spec, host, svc, protocol.ProjectID{}, nil)
+	tool, err := buildListProjectSessionsTool(spec, host, svc, protocol.ProjectID{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,27 +176,8 @@ func TestListProjectSessionsScopeStatusAndCaps(t *testing.T) {
 		t.Fatal("limit above 30 was accepted")
 	}
 
-	// An owner Bot sees only the projects it leads.
-	bot, err := store.SaveBot(assistant.Bot{Name: "Front"}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.SaveCharter(assistant.Charter{Project: beta, Lead: assistant.BotLead(bot.ID)}, 0); err != nil {
-		t.Fatal(err)
-	}
-	scoped, err := buildListProjectSessionsTool(spec, host, svc, protocol.ProjectID{}, botProjectScope(svc, bot.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := decodeToolValue[sessionListResult](t, runTool(t, scoped, `{}`)); len(got.Sessions) != 1 || got.Sessions[0].Project != beta {
-		t.Fatalf("owner bot sessions = %+v, want only Beta", got)
-	}
-	if res := runTool(t, scoped, `{"project":"`+alpha.String()+`"}`); res.Failure == nil || res.Failure.Code != protocol.ErrorCodePermissionDenied {
-		t.Fatalf("owner bot reading a project it does not lead = %+v", res.Failure)
-	}
-
 	// A lead session sees only its own project.
-	lead, err := buildListProjectSessionsTool(spec, host, svc, alpha, nil)
+	lead, err := buildListProjectSessionsTool(spec, host, svc, alpha)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,18 +197,14 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 	betaTask := protocol.SessionID{0x20, 2}
 	importWaitingTask(t, store, host.nodeID, alpha, alphaTask, "Alpha task", "Which schema?")
 	importWaitingTask(t, store, host.nodeID, beta, betaTask, "Beta task", "Which port?")
-	bot, err := store.SaveBot(assistant.Bot{Name: "Alpha lead"}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.SaveCharter(assistant.Charter{Project: alpha, Lead: assistant.BotLead(bot.ID), Autonomy: assistant.AutonomyAct}, 0); err != nil {
+	if _, err := store.SaveCharter(assistant.Charter{Project: alpha, Autonomy: assistant.AutonomyAct}, 0); err != nil {
 		t.Fatal(err)
 	}
 	spec := catalogSpec(t, "answer_task_question")
 	inv := &native.AgentInvocation{}
 	inv.Run.Turn = protocol.TurnID{0x99}
 
-	tool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, botProjectScope(svc, bot.ID), false)
+	tool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, alpha, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +247,7 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 			}
 		}
 	}
-	builtIn, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, nil, false)
+	builtIn, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +256,7 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 	}
 
 	// A lead under act autonomy may use its project's standing dispatch grant.
-	leadTool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, alpha, nil, true)
+	leadTool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, alpha, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +268,7 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 	if res := runTool(t, leadTool, `{"session":"`+betaTask.String()+`","answer":"x"}`); res.Failure == nil {
 		t.Fatal("a lead answered another project's task")
 	}
-	proposeTool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, alpha, nil, false)
+	proposeTool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, alpha, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,161 +329,4 @@ func callService[T any](t *testing.T, host native.Host, svc *BoardService, actio
 		err = json.Unmarshal(raw, &out)
 	}
 	return out, err
-}
-
-func TestBotSaveOwnershipVisibilityAndLeadChecks(t *testing.T) {
-	alpha := protocol.ProjectID{0xa1}
-	host, svc, _ := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha"})
-	local := protocol.User{ID: protocol.UserID{1}, Local: true, State: "active"}
-	alice := protocol.User{ID: protocol.UserID{2}, State: "active"}
-	bob := protocol.User{ID: protocol.UserID{3}, State: "active"}
-
-	// Any user may create a Bot; its creator owns it whatever the payload says.
-	host.user = alice
-	private, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"name": "Alice private", "owner": bob.ID, "visibility": "private"}, "expected_revision": 0,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if private.Owner != alice.ID || private.Visibility != protocol.ProjectVisibilityPrivate {
-		t.Fatalf("created bot = %+v, want private and owned by alice", private)
-	}
-	shared, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"name": "Alice shared"}, "expected_revision": 0,
-	})
-	if err != nil || shared.Visibility != protocol.ProjectVisibilityShared {
-		t.Fatalf("shared bot = %+v, %v", shared, err)
-	}
-
-	type state struct {
-		Bots []assistant.Bot `json:"bots"`
-	}
-	botIDs := func(user protocol.User) []string {
-		host.user = user
-		got, err := callService[state](t, host, svc, "command_center_list", map[string]any{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ids []string
-		for _, b := range got.Bots {
-			ids = append(ids, b.ID)
-		}
-		return ids
-	}
-	if ids := botIDs(alice); !slices.Contains(ids, private.ID) || !slices.Contains(ids, shared.ID) {
-		t.Fatalf("alice sees %v", ids)
-	}
-	for _, user := range []protocol.User{bob, local} {
-		if ids := botIDs(user); slices.Contains(ids, private.ID) || !slices.Contains(ids, shared.ID) || !slices.Contains(ids, assistant.DefaultBotID) {
-			t.Fatalf("user %v sees %v; want shared and built-in bots only", user.ID, ids)
-		}
-	}
-
-	// Only the owner or the local user edits; only the owner changes visibility.
-	host.user = bob
-	if _, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": shared.ID, "name": "Bob's now"}, "expected_revision": shared.Revision,
-	}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
-		t.Fatalf("bob edited alice's bot: %v", err)
-	}
-	if _, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": private.ID, "name": "Peek"}, "expected_revision": private.Revision,
-	}); !faultIs(err, protocol.ErrorCodeNotFound) {
-		t.Fatalf("bob reached alice's private bot: %v", err)
-	}
-	if _, err := callService[struct{}](t, host, svc, "bot_delete", map[string]any{"id": shared.ID, "expected_revision": shared.Revision}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
-		t.Fatalf("bob deleted alice's bot: %v", err)
-	}
-	host.user = local
-	renamed, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": shared.ID, "name": "Renamed by local"}, "expected_revision": shared.Revision,
-	})
-	if err != nil || renamed.Owner != alice.ID || renamed.Visibility != protocol.ProjectVisibilityShared {
-		t.Fatalf("local edit = %+v, %v; want owner and visibility kept", renamed, err)
-	}
-	if _, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": shared.ID, "name": "Renamed by local", "visibility": "private"}, "expected_revision": renamed.Revision,
-	}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
-		t.Fatalf("local user changed alice's visibility: %v", err)
-	}
-
-	// charter_save accepts only a Bot lead the saver can see.
-	if _, err := callService[assistant.Charter](t, host, svc, "charter_save", map[string]any{
-		"project": alpha, "expected_revision": 0, "lead": assistant.BotLead(private.ID),
-	}); err == nil {
-		t.Fatal("the local user made a bot it cannot see a project lead")
-	}
-	charter, err := callService[assistant.Charter](t, host, svc, "charter_save", map[string]any{
-		"project": alpha, "expected_revision": 0, "lead": assistant.BotLead(shared.ID),
-		"executor_model": map[string]any{"provider": "00000000-0000-4000-8000-000000000005", "model": "fast"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if charter.ExecutorModel == nil || charter.ExecutorModel.Model != "fast" {
-		t.Fatalf("charter executor model = %+v", charter.ExecutorModel)
-	}
-	// Absent keeps the executor model; null clears it.
-	kept, err := callService[assistant.Charter](t, host, svc, "charter_save", map[string]any{
-		"project": alpha, "expected_revision": charter.Revision, "lead": charter.Lead, "goal": "Ship",
-	})
-	if err != nil || kept.ExecutorModel == nil {
-		t.Fatalf("executor model dropped when absent: %+v, %v", kept.ExecutorModel, err)
-	}
-	cleared, err := callService[assistant.Charter](t, host, svc, "charter_save", map[string]any{
-		"project": alpha, "expected_revision": kept.Revision, "lead": charter.Lead, "executor_model": nil,
-	})
-	if err != nil || cleared.ExecutorModel != nil {
-		t.Fatalf("executor model not cleared: %+v, %v", cleared.ExecutorModel, err)
-	}
-
-	// A private Bot may lead only projects its owner can see.
-	host.user = alice
-	if _, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": shared.ID, "name": "Renamed by local", "visibility": "private"}, "expected_revision": renamed.Revision,
-	}); err != nil {
-		t.Fatalf("alice made her bot private: %v", err)
-	}
-	delete(host.projects, alpha)
-	current, _, _ := svc.store.ReadBot(shared.ID)
-	if _, err := callService[assistant.Bot](t, host, svc, "bot_save", map[string]any{
-		"bot": map[string]any{"id": shared.ID, "name": "Renamed again", "visibility": "private"}, "expected_revision": current.Revision,
-	}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
-		t.Fatalf("a private bot kept leading a project its owner cannot see: %v", err)
-	}
-}
-
-func TestEndMeetingOnlyInNamedGroupChats(t *testing.T) {
-	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{})
-	host.user = protocol.User{ID: protocol.UserID{1}, Local: true, State: "active"}
-	group, err := store.CreateGroup(assistant.GroupDraft{Name: "Design review",
-		Members: []assistant.GroupMember{{Kind: assistant.GroupMemberTeam, ID: (protocol.TeamID{1}).String()}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	groupSess, botSess, otherGroup := protocol.SessionID{0x30, 1}, protocol.SessionID{0x30, 2}, protocol.SessionID{0x30, 3}
-	host.storedSessions = map[protocol.SessionID]protocol.Session{
-		groupSess:  {ID: groupSess, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "named_group_chat", ID: group.Key(), Members: &protocol.GroupChatMembers{}}},
-		botSess:    {ID: botSess, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "group_chat", ID: "sailry"}},
-		otherGroup: {ID: otherGroup, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "named_group_chat", ID: "group:ffeeddccbbaa99887766554433221100", Members: &protocol.GroupChatMembers{}}},
-	}
-	for name, req := range map[string]map[string]any{
-		"built-in bot chat":       {"session": botSess, "group_key": "sailry"},
-		"bot chat under a group":  {"session": botSess, "group_key": group.Key()},
-		"another group's session": {"session": otherGroup, "group_key": group.Key()},
-	} {
-		if _, err := callService[json.RawMessage](t, host, svc, "group_end_meeting", req); err == nil {
-			t.Fatalf("%s: end meeting accepted", name)
-		}
-	}
-	if len(host.turns) != 0 {
-		t.Fatalf("refused end meetings queued turns: %+v", host.turns)
-	}
-	if _, err := callService[json.RawMessage](t, host, svc, "group_end_meeting", map[string]any{"session": groupSess, "group_key": group.Key()}); err != nil {
-		t.Fatalf("end meeting in a named group chat: %v", err)
-	}
-	if len(host.turns) != 1 || host.turns[0].Session != groupSess {
-		t.Fatalf("queued turns = %+v", host.turns)
-	}
 }

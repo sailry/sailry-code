@@ -19,7 +19,6 @@ import (
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
-	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
@@ -27,16 +26,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestAssistantModelControlsStayWithinRecipient(t *testing.T) {
-	t.Run("fixed_role_first_private_turn", func(t *testing.T) {
-		testAssistantModelScope(t, false)
-	})
-	t.Run("fixed_team_discussion", func(t *testing.T) {
-		testAssistantModelScope(t, true)
-	})
-}
-
-func testAssistantModelScope(t *testing.T, teamBot bool) {
+func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.T) {
 	const roleName, roleKey = "Scope reviewer", "scope-reviewer"
 	const teamName, otherTeam = "Scope team", "Other team"
 	const leadName, alternativeName = "Fixture lead model", "Fixture alternate model"
@@ -110,21 +100,6 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	putTeam(protocol.NewRoleID().String(), "other-team", otherTeam)
 
 	project := w.CreateProject("Existing project", t.TempDir())
-	leadProject := w.CreateProject("Scope project", t.TempDir())
-	leadTarget := "role:" + roleID.String()
-	if teamBot {
-		leadTarget = "team:" + teamID
-	}
-	// Project leads are Bots now; charter_save refuses a new team or role lead.
-	// This scenario covers a legacy team or role lead's fixed recipient model,
-	// so it seeds that lead directly in the local store after the Node opened
-	// (and ran its startup lead migration).
-	if _, err := workitems.NewStore(profile).SaveCharter(workitems.Charter{
-		Project: leadProject.ID, Lead: leadTarget,
-		Goal: "Check release scope.", Autonomy: workitems.AutonomyPropose,
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
 	config := protocol.DefaultSessionConfig()
 	config.Provider, config.Model, config.Effort = provider.ID, global.ID, global.DefaultEffort
 	config.Mode, config.Permission = protocol.WorkModeCode, protocol.PermissionFull
@@ -227,7 +202,7 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 			return ok && !entry.Disabled && stable
 		})
 		w.Click(trigger)
-		button(leadName)
+		button(*global.DisplayName)
 		panel, _ := settingsPanel()
 		assertNoModeControls(panel.Bounds)
 	}
@@ -250,7 +225,7 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	fastLabel := support.Label("composer_feature_fast")
 	chooseAlternate := func() {
 		t.Helper()
-		w.Click(button(leadName))
+		w.Click(button(*global.DisplayName))
 		w.Click(button(alternativeName))
 		w.Click(await(ui.RoleOption, "high", true))
 		button(alternativeName)
@@ -306,13 +281,13 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 			{"remembered Desktop defaults", defaultComposer, string(mustJSON(w.Preferences.Data.Composer))},
 		} {
 			if !reflect.DeepEqual(check.before, check.after) {
-				t.Errorf("editing the reviewer changed the %s", check.name)
+				t.Errorf("editing Sailry changed the %s", check.name)
 			}
 		}
 	}
 	associated := func(s protocol.Session, recipient string) bool {
 		a := s.Association
-		return a != nil && a.Namespace == "sailry-code" && a.Kind == view.ProjectLeadAssociationKind && a.ID == recipient
+		return a != nil && a.Namespace == "sailry-code" && a.Kind == view.GroupChatAssociationKind && a.ID == recipient
 	}
 	completed := func(s protocol.Session) bool {
 		return s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted
@@ -350,55 +325,24 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 
 	w.Tester.SetSize(1568, 910)
 	w.App.Navigate(assistant.PageID)
-	leadLabel := support.Label("composer_team_lead")
-	if !teamBot {
-		open(leadProject.Name)
-		noButtons(leadLabel, roleName, teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
-		chooseAlternate()
-		send("Check the release checklist directly.")
-		direct := awaitDiscussion("project:" + leadProject.ID.String())
-		if direct.Roles.Team != nil || len(direct.Roles.Profiles) != 1 || direct.Roles.Profiles[0].ID != roleID {
-			t.Fatalf("the role discussion did not capture its standalone recipient: %+v", direct.Roles)
-		}
-		assertBinding(direct.ID, alternative.ID, "high", "fast")
-		return
-	}
-
-	open(leadProject.Name)
-	noButtons(teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
-	selected(leadLabel, true)
-	selected(roleName, false)
-	w.Click(button(roleName))
-	selected(roleName, true)
-	w.Click(button(leadLabel))
-	selected(leadLabel, true)
-	w.Click(button(roleName))
+	open(assistantBotNavName)
+	noButtons(roleName, teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
 	chooseAlternate()
-	selected(roleName, true)
-	w.Click(button(leadLabel))
-	button(leadName)
-	w.Click(button(roleName))
-	button(alternativeName)
-	selected(fastLabel, true)
-
-	send("Discuss the release checklist with the team.")
-	discussion := awaitDiscussion("project:" + leadProject.ID.String())
-	if discussion.Roles.Team == nil || discussion.Roles.Team.ID.String() != teamID {
-		t.Fatalf("the discussion escaped its workspace team: %+v", discussion.Roles)
+	send("Check the release checklist directly.")
+	discussion := awaitDiscussion("sailry")
+	if discussion.Roles.Team != nil || len(discussion.Roles.Profiles) != 0 {
+		t.Fatalf("Sailry unexpectedly adopted an executor's roster: %+v", discussion.Roles)
 	}
-	override, ok := discussion.Roles.Models[roleID]
-	if !ok || len(discussion.Roles.Models) != 1 || override.Provider != provider.ID || override.Model != alternative.ID ||
-		override.Effort == nil || override.Effort.Kind != "high" || override.Features == nil || (*override.Features)["speed"] != "fast" {
-		t.Fatalf("wrong captured reviewer override: %+v", discussion.Roles.Models)
+	assertBinding(discussion.ID, alternative.ID, "high", "fast")
+	override := map[string]any{
+		"provider": provider.ID, "model": alternative.ID, "effort": high, "features": map[string]string{"speed": "fast"},
 	}
-	assertConfig("team discussion", discussion.ID, discussion.Config, lead.ID, "low", "")
-	assertBinding(discussion.ID, lead.ID, "low", "")
 
 	// Only after verifying it stayed untouched, run the same team and member
 	// override in the ordinary project conversation as a positive control.
 	ordinary := support.Result[protocol.Session](t, w.Do(nodetest.DecodeCommand(t, "set_session_team", map[string]any{
 		"session": existing.ID, "expected_revision": existing.Revision, "execution": "team",
-		"team": map[string]any{"id": teamID}, "models": discussion.Roles.Models,
+		"team": map[string]any{"id": teamID}, "models": map[string]any{roleID.String(): override},
 	})))
 	projectSession.Store(&ordinary.ID)
 	w.Tester.SetSize(720, 910) // Keep the ordinary composer compact as well.

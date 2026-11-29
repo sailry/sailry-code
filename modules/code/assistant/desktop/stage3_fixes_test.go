@@ -35,7 +35,6 @@ func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
 				ProjectID: projA,
 				Name:      "Atlas",
 				Charter:   charters[0],
-				LeadRow:   recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey},
 				OpenInbox: 1,
 			},
 		}
@@ -46,7 +45,6 @@ func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
 				ProjectID: projB,
 				Name:      "Beacon",
 				Charter:   chB,
-				LeadRow:   recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey},
 			})
 		}
 		return screen{
@@ -90,15 +88,11 @@ func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
 		role ui.Role
 		name string
 	}{
+		{ui.RoleButton, "Sailry"},
 		{ui.RoleButton, "Board"},
 		{ui.RoleButton, "Inbox"},
-		{ui.RoleButton, "Overview"},
-		{ui.RoleDisclosure, "Bots"},
-		{ui.RoleButton, "Bot"},
 		{ui.RoleDisclosure, "Projects"},
 		{ui.RoleButton, "Atlas"},
-		{ui.RoleDisclosure, "Group chats"},
-		{ui.RoleButton, "Weekly Sync"},
 	}
 	var prevY float32 = -1
 	for _, want := range order {
@@ -113,7 +107,7 @@ func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
 	}
 
 	// Teams and Roles sections and rows must be absent.
-	for _, absent := range []string{"Teams", "Roles", "Core Team", "Reviewer", "Sailry Group Chat", "New task"} {
+	for _, absent := range []string{"Overview", "Bots", "Group chats", "Weekly Sync", "Issues", "Reports", "Squads", "Core Team", "Reviewer", "New task"} {
 		if _, ok := tester.AccessByRole(ui.RoleDisclosure, absent); ok {
 			t.Fatalf("removed disclosure %q still rendered", absent)
 		}
@@ -130,13 +124,6 @@ func TestStage3U1NavigationOrderRemovalsAndSetupPlus(t *testing.T) {
 	}
 	if b, ok := tester.Find("3"); !ok || b.Y < boardBtn.Bounds.Y || b.Y+b.H > boardBtn.Bounds.Y+boardBtn.Bounds.H {
 		t.Fatalf("Board count badge 3 missing inside Board nav row: btn=%+v text=%+v ok=%v", boardBtn.Bounds, b, ok)
-	}
-
-	// Group chat row is single line (same compact height as Bot row).
-	botBtn, _ := tester.AccessByRole(ui.RoleButton, "Bot")
-	groupBtn, _ := tester.AccessByRole(ui.RoleButton, "Weekly Sync")
-	if groupBtn.Bounds.H != botBtn.Bounds.H {
-		t.Fatalf("group chat row height = %.1f, want single-line %.1f", groupBtn.Bounds.H, botBtn.Bounds.H)
 	}
 
 	// Projects are the host's own, so the section offers no "+" to set up a
@@ -209,7 +196,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 
 	snap := testprotocol.Snapshot{
 		Projects: []protocol.Project{{ID: projA, Name: "Atlas"}, {ID: projB, Name: "Beacon"}},
-		Sessions: []view.Session{leadCurrent, leadInput, leadRetired, leadOlder, teamSess},
+		Sessions: []view.Session{leadCurrent, leadInput, leadRetired, leadOlder, teamSess, managerTestSession(15)},
 	}
 	snap.Teams = slices.Grow(snap.Teams, 1)[:1]
 	snap.Teams[0].ID, snap.Teams[0].Name = teamDraft.Team, "Core Team"
@@ -343,7 +330,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 	// Opening a non-lead team session row calls FocusSession by exact session ID.
 	p.openInboxItem(inboxRow{InboxItem: service.InboxItem{ID: 99, Session: teamSess.ID}})
 	p.projectScreen()
-	if !slices.Contains(focused, teamSess.ID) || p.projection.Session != teamSess.ID || p.selected != teamKey {
+	if !slices.Contains(focused, teamSess.ID) || p.projection.Session != teamSess.ID || p.selected != sailry {
 		t.Fatalf("opening non-lead team inbox row failed: focused=%v projected=%v selected=%q", focused, p.projection.Session, p.selected)
 	}
 
@@ -387,7 +374,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 		t.Fatalf("expected inbox_resolve before submit_turn, got resolveIdx=%d submitIdx=%d cmds=%+v", resolveIdx, submitIdx, executed)
 	}
 	rawSubmit, _ := json.Marshal(submitCmd.Data)
-	if !strings.Contains(string(rawSubmit), leadCurrent.ID.String()) ||
+	if !strings.Contains(string(rawSubmit), managerTestSession(15).ID.String()) ||
 		!strings.Contains(string(rawSubmit), `"Regarding: Ship now?\nGo"`) ||
 		!strings.Contains(string(rawSubmit), `"expected_revision":4`) {
 		t.Fatalf("redirected submit_turn payload mismatch: %s", rawSubmit)
@@ -398,7 +385,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 
 	// Normal flow: when row.Session == charter.Session, resolve runs FIRST and plain option text goes to leadCurrent.
 	currentRow := storedRow
-	currentRow.Session = leadCurrent.ID
+	currentRow.Session = managerTestSession(15).ID
 	executed = nil
 	p.replyInboxOption(currentRow, "Go", "", nil)
 	resolveIdx, submitIdx = -1, -1
@@ -416,7 +403,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 		t.Fatalf("normal flow did not resolve before submit: resolveIdx=%d submitIdx=%d", resolveIdx, submitIdx)
 	}
 	rawSubmit, _ = json.Marshal(submitCmd.Data)
-	if !strings.Contains(string(rawSubmit), leadCurrent.ID.String()) || !strings.Contains(string(rawSubmit), `"text":"Go"`) {
+	if !strings.Contains(string(rawSubmit), managerTestSession(15).ID.String()) || !strings.Contains(string(rawSubmit), `"text":"Go"`) {
 		t.Fatalf("normal flow submit_turn payload mismatch: %s", rawSubmit)
 	}
 }
@@ -490,7 +477,7 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		theme.Apply(c, "", theme.Light)
 		renderCharterDialog(c.Key("dlg"), screen{
 			CanWrite:      true,
-			CharterDialog: charterDialogRequest{seq: 2, project: projA, section: settingsSchedule},
+			CharterDialog: charterDialogRequest{seq: 2, project: projA, advanced: true},
 			Charters:      []service.Charter{editCharter},
 			AvailableProjects: []projectRow{
 				{Key: projA.String(), Name: "Atlas"},
@@ -521,7 +508,7 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		store:           store,
 		view:            viewProject,
 		selectedProject: projA,
-		projectTab:      projectTabReports,
+		projectTab:      projectTabActivity,
 		charters:        []service.Charter{saved},
 		projection:      screen{CanWrite: true},
 		services: view.Services{
@@ -530,8 +517,8 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		},
 	}
 	p.saveCharter(service.Charter{Project: projA, Lead: service.LeadBot, Goal: "v2"}, saved.Revision, nil)
-	if p.projectTab != projectTabReports {
-		t.Fatalf("saveCharter switched projectTab to %q, want %q", p.projectTab, projectTabReports)
+	if p.projectTab != projectTabActivity {
+		t.Fatalf("saveCharter switched projectTab to %q, want %q", p.projectTab, projectTabActivity)
 	}
 }
 
@@ -561,7 +548,9 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		})
 		st.expanded[reportKey(rep)] = true
 		ui.Column(c.Key("root")).Width(720).Height(500).Children(func() {
-			renderProjectReports(c.Key("reports"), screen{ProjectReports: []service.Report{rep}}, screenActions{})
+			s := screen{View: viewProject, ProjectReports: []service.Report{rep}}
+			s.Feed = buildWorkFeed(s)
+			renderProjectActivity(c.Key("reports"), s, screenActions{})
 		})
 	}, 740, 520)
 	reportTester.SetLocale("en")
@@ -628,24 +617,6 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		t.Fatal("unexpected ciStateTone mapping")
 	}
 
-	// 4. Deleted team/role lead shows localized "Lead removed" text, never raw team:<uuid>/role:<uuid>.
-	p := &workbench{}
-	for _, rawLead := range []string{"team:" + protocol.NewRoleID().String(), "role:" + protocol.NewRoleID().String()} {
-		row := p.leadRecipientRow(rawLead)
-		if row.nameKey != leadRemovedNameKey {
-			t.Fatalf("deleted lead %q nameKey = %q, want %q", rawLead, row.nameKey, leadRemovedNameKey)
-		}
-		if strings.Contains(row.Name, "team:") || strings.Contains(row.Name, "role:") {
-			t.Fatalf("deleted lead leaked raw ID: %q", row.Name)
-		}
-		if gotEn := cat.In("en", row.nameKey); gotEn != "Lead removed" {
-			t.Fatalf("en lead removed = %q", gotEn)
-		}
-		if gotZh := cat.In("zh-CN", row.nameKey); gotZh != "负责人已移除" {
-			t.Fatalf("zh-CN lead removed = %q", gotZh)
-		}
-	}
-
 	// 5. Heartbeat off uses its own assistant_heartbeat_off locale key.
 	if got := cat.In("en", "assistant_heartbeat_off"); got == "assistant_heartbeat_off" || got == "" {
 		t.Fatalf("assistant_heartbeat_off missing in en: %q", got)
@@ -687,27 +658,6 @@ func TestStage3U5LocalesUnusedRemovedAndNoMiddleDot(t *testing.T) {
 		}
 	}
 
-	cat := i18n.New(Locales)
-	max5 := uint64(5)
-	proj := protocol.ProjectID{1}
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		tags := standingGrantSummaryTags(c, protocol.StandingApproval{
-			Scope:   protocol.StandingApprovalScope{Project: &proj},
-			Uses:    2,
-			MaxUses: &max5,
-		}, 0)
-		if len(tags) != 3 {
-			t.Fatalf("expected 3 standing grant tags, got %v", tags)
-		}
-		for _, tag := range tags {
-			if strings.Contains(tag, "·") {
-				t.Fatalf("standing grant tag contains '·': %q", tag)
-			}
-		}
-	}, 200, 100)
-	tester.SetLocale("en")
-	tester.Frame()
 }
 
 func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
@@ -721,50 +671,6 @@ func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
 			}
 		}
 		return n
-	}
-
-	// 1. Overview header buttons (owner-digest, setup-lead) and the empty state, which has no setup button:
-	// Each button exposes 1 accessible label + 1 rendered ui.Text child (total 2 in Texts()).
-	// Blank kit.Primary without children produces 1; duplicated kit.Secondary.Children produces 3.
-	ovActions := screenActions{
-		OpenDigestDialog:  func() {},
-		OpenCharterDialog: func(protocol.ProjectID) {},
-	}
-	ovHeader := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		renderOverviewHeader(c.Key("ov-head"), screen{
-			CanWrite:          true,
-			AvailableProjects: []projectRow{{Key: projA.String(), Name: "Atlas"}},
-		}, ovActions)
-	}, 800, 120)
-	ovHeader.SetLocale("en")
-	ovHeader.Frame()
-	if _, ok := ovHeader.AccessByRole(ui.RoleButton, cat.In("en", "assistant_digest_settings")); !ok {
-		t.Fatalf("no owner-digest settings button in %q", ovHeader.Texts())
-	}
-	if got := countText(ovHeader.Texts(), cat.In("en", "assistant_digest_settings")); got > 1 {
-		t.Fatalf("owner-digest label occurrences = %d, want an icon button without visible text", got)
-	}
-	// Setting up a lead lives in the empty state and project settings, not the header.
-	if got := countText(ovHeader.Texts(), cat.In("en", "assistant_project_lead_setup")); got != 0 {
-		t.Fatalf("setup-lead label occurrences in the header = %d, want 0", got)
-	}
-
-	ovEmpty := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("root")).Width(720).Height(420).Children(func() {
-			renderOverviewView(c.Key("ov"), screen{
-				CanWrite:          true,
-				AvailableProjects: []projectRow{{Key: projA.String(), Name: "Atlas"}},
-			}, ovActions)
-		})
-	}, 760, 440)
-	ovEmpty.SetLocale("en")
-	ovEmpty.Frame()
-	if got := countText(ovEmpty.Texts(), cat.In("en", "assistant_project_lead_setup")); got != 0 {
-		t.Fatalf("the empty overview still offers lead setup %d times; projects are led in the default mode", got)
 	}
 
 	// 2. Sources dialog "Add source" primary button.
@@ -799,25 +705,13 @@ func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
 		t.Fatalf("triage setup-sources primary button occurrences = %d, want 2 (1 accessible label + 1 visible text)", got)
 	}
 
-	// 4. End meeting is an icon button: its label is accessible, not drawn.
-	endTester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		renderEndMeetingButton(c, screen{
-			ShowEndMeeting: true,
-			CanEndMeeting:  true,
-			Session:        protocol.SessionID{1},
-			Identity:       recipientRow{Key: sailry},
-		}, screenActions{EndMeeting: func(protocol.SessionID, string, func(error)) {}})
-	}, 320, 80)
-	endTester.SetLocale("en")
-	endTester.Frame()
-	if got := countText(endTester.Texts(), cat.In("en", "assistant_end_meeting")); got != 1 {
-		t.Fatalf("end-meeting button occurrences = %d, want 1 accessible label", got)
-	}
 }
 
-func TestReviewFix3DecisionOptionRedirectNoLeadErrorAndResolveFirst(t *testing.T) {
+func managerTestSession(id byte) view.Session {
+	return view.Session{ID: protocol.SessionID{id}, Revision: 4, Association: &view.ConversationAssociation{Namespace: assistantNamespace, Kind: view.GroupChatAssociationKind, ID: sailry}}
+}
+
+func TestInboxDecisionUsesContinuousSailryAndPreservesQuestion(t *testing.T) {
 	cat := i18n.New(Locales)
 	node := protocol.NodeID{1}
 	projA := protocol.ProjectID{2}
@@ -844,7 +738,7 @@ func TestReviewFix3DecisionOptionRedirectNoLeadErrorAndResolveFirst(t *testing.T
 
 	snap := testprotocol.Snapshot{
 		Projects: []protocol.Project{{ID: projA, Name: "Atlas"}},
-		Sessions: []view.Session{retiredLead, newLead},
+		Sessions: []view.Session{retiredLead, newLead, managerTestSession(22)},
 	}
 	snap.Teams = slices.Grow(snap.Teams, 2)[:2]
 	snap.Teams[0].ID, snap.Teams[0].Name = protocol.TeamID(teamA), "Team A"
@@ -951,7 +845,7 @@ func TestReviewFix3DecisionOptionRedirectNoLeadErrorAndResolveFirst(t *testing.T
 			}
 			raw, _ := json.Marshal(submitData)
 			wantEncoded, _ := json.Marshal(tc.wantText)
-			if !strings.Contains(string(raw), newLead.ID.String()) || strings.Contains(string(raw), retiredLead.ID.String()) {
+			if !strings.Contains(string(raw), managerTestSession(22).ID.String()) || strings.Contains(string(raw), retiredLead.ID.String()) {
 				t.Fatalf("submit_turn targeted wrong session: %s", raw)
 			}
 			if !strings.Contains(string(raw), string(wantEncoded)) || strings.Contains(tc.wantText, "·") {
@@ -960,52 +854,26 @@ func TestReviewFix3DecisionOptionRedirectNoLeadErrorAndResolveFirst(t *testing.T
 		})
 	}
 
-	// 2. When project charter is unbound (no active new lead session) or deleted, clicking an option
-	// does NOT send to retiredLead and does NOT resolve, reporting a clear error toast instead.
-	for _, tc := range []struct {
-		name     string
-		charters []service.Charter
-	}{
-		{"deleted_charter", nil},
-		{"unbound_new_lead", []service.Charter{{
-			Project:              projA,
-			Lead:                 "team:" + teamB.String(),
-			Session:              protocol.SessionID{},
-			RetiredSessions:      []protocol.SessionID{retiredLead.ID},
-			LeadMinCreationOrder: 10, // newer than newLead (5), so no current lead session exists yet
-		}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wb := makeWB(tc.charters)
-			executed = nil
-			var uiState *taskBoardUI
-			tester := ui.NewTester(func(c *ui.Context) {
-				i18n.Bind(c, cat)
-				theme.Apply(c, "", theme.Light)
-				uiState = taskUIOf(c)
-				ui.Column(c.Key("root")).Width(900).Height(600).Children(func() {
-					renderInboxView(c.Key("inbox"), wb.projection, screenActions{
-						ReplyInboxOption: wb.replyInboxOption,
-					})
-				})
-			}, 920, 620)
-			tester.SetLocale("en")
-			tester.Frame()
-			btn, ok := tester.AccessByRole(ui.RoleButton, "Yes")
-			if !ok {
-				t.Fatal("decision option button Yes not rendered")
-			}
-			tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
-			tester.Frame()
-			if len(executed) != 0 {
-				t.Fatalf("expected 0 Node commands when no active lead session exists, got %+v", executed)
-			}
-			wantToast := cat.In("en", "assistant_inbox_decision_unavailable")
-			if uiState == nil || len(uiState.toasts) == 0 || uiState.toasts[0].outcome != kit.Failed || uiState.toasts[0].text != wantToast {
-				t.Fatalf("expected error toast %q, got %+v", wantToast, uiState)
-			}
-		})
+	// Without an existing Sailry conversation, the first answer starts it,
+	// even when the original decision's project has lost its charter.
+	snap.Sessions = []view.Session{retiredLead, newLead}
+	fresh := makeWB(nil)
+	executed = nil
+	fresh.replyInboxOption(fresh.projection.Inbox[0], "Yes", "", nil)
+	var started *protocol.ConversationStart
+	for _, cmd := range executed {
+		if cmd.Kind == "start_session" {
+			started, _ = cmd.Data.(*protocol.ConversationStart)
+		}
+		if cmd.Kind == "submit_turn" {
+			t.Fatal("decision sent to retired project conversation")
+		}
 	}
+	if started == nil || started.Association == nil || started.Association.Kind != view.GroupChatAssociationKind ||
+		started.Association.ID != sailry || started.Message.Text != "Regarding: Rotate API key?\nYes" || started.Execution != protocol.ConversationExecutionModel {
+		t.Fatalf("first decision failed to start the Sailry conversation: %+v", started)
+	}
+	snap.Sessions = append(snap.Sessions, managerTestSession(22))
 
 	// 3. If submit_turn fails after inbox_resolve succeeds, error toast is queued cleanly.
 	wb := makeWB([]service.Charter{{
@@ -1022,171 +890,7 @@ func TestReviewFix3DecisionOptionRedirectNoLeadErrorAndResolveFirst(t *testing.T
 	}
 }
 
-func TestReviewFix4LegacyTeamAndRoleChatsHideNewChatHeader(t *testing.T) {
-	node := protocol.NodeID{1}
-	var teamDraft, roleDraft view.ConversationDraft
-	teamDraft.Team[0] = 4
-	roleDraft.Role[0] = 5
-	teamKey := "team:" + teamDraft.Team.String()
-	roleKey := "role:" + roleDraft.Role.String()
-	group := service.Group{ID: "009dc909904e4f93959d514e03e56228", Name: "Weekly Sync"}
-	groupKey := group.Key()
-
-	teamSess := assignmentParent(10, teamKey, nil)
-	teamSess.Roles.Team = &protocol.TeamReference{ID: teamDraft.Team}
-	roleSess := assignmentParent(11, roleKey, nil)
-	roleSess.Roles.Profiles = slices.Grow(roleSess.Roles.Profiles, 1)[:1]
-	roleSess.Roles.Profiles[0].ID = roleDraft.Role
-
-	snap := testprotocol.Snapshot{
-		Sessions: []view.Session{teamSess, roleSess},
-	}
-	snap.Teams = slices.Grow(snap.Teams, 1)[:1]
-	snap.Teams[0].ID, snap.Teams[0].Name = teamDraft.Team, "Core Team"
-	snap.Roles = slices.Grow(snap.Roles, 1)[:1]
-	snap.Roles[0].ID, snap.Roles[0].Name = roleDraft.Role, "Reviewer"
-
-	var selected protocol.SessionID
-	headerCalls := 0
-	var lastSpec view.ConversationSpec
-	services := view.Services{
-		Node:      node,
-		Connected: func() bool { return true },
-		Snapshot:  func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
-		MountConversation: func(spec view.ConversationSpec) view.Conversation {
-			lastSpec = spec
-			return view.Conversation{
-				Render: func(*ui.Context) {}, Close: func() {},
-				Header: func(c *ui.Context, _ string) {
-					headerCalls++
-					kit.Secondary(c.Key("new-chat"), "New chat")
-				},
-				SelectedSession: func() protocol.SessionID { return selected },
-				FocusSession: func(id protocol.SessionID) bool {
-					selected = id
-					return true
-				},
-			}
-		},
-	}
-	wb := &workbench{
-		ctx:           t.Context(),
-		active:        true,
-		visible:       func() bool { return true },
-		loaded:        true,
-		store:         service.NewStore(t.TempDir()),
-		groups:        []service.Group{group},
-		conversations: make(map[service.Scope]view.Conversation),
-		services:      services,
-	}
-	wb.data = readCatalog(services, nil, group)
-
-	cat := i18n.New(Locales)
-	renderHeader := func() *ui.Tester {
-		headerCalls = 0
-		tester := ui.NewTester(func(c *ui.Context) {
-			i18n.Bind(c, cat)
-			theme.Apply(c, "", theme.Light)
-			wb.renderChatHeaderActions(c, wb.scope(), screenActions{})
-		}, 400, 80)
-		tester.SetLocale("en")
-		tester.Frame()
-		return tester
-	}
-
-	// Legacy team & role sessions opened by ID hide the New chat header action.
-	for _, tc := range []struct {
-		name string
-		sess view.Session
-	}{
-		{"legacy_team", teamSess},
-		{"legacy_role", roleSess},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wb.openSession(node, tc.sess.ID)
-			wb.projectScreen()
-			if !wb.projection.HideNewChat {
-				t.Fatalf("%s: expected HideNewChat=true", tc.name)
-			}
-			tester := renderHeader()
-			if headerCalls != 0 {
-				t.Fatalf("%s: conversation header rendered %d times, want 0", tc.name, headerCalls)
-			}
-			if _, ok := tester.AccessByRole(ui.RoleButton, "New chat"); ok {
-				t.Fatalf("%s: New chat button must be hidden", tc.name)
-			}
-			// Existing legacy session remains replyable, but an unsent draft cannot create a new session.
-			if !lastSpec.CanSend() {
-				t.Fatalf("%s: existing legacy session should remain replyable", tc.name)
-			}
-			selected = protocol.SessionID{}
-			if lastSpec.CanSend() {
-				t.Fatalf("%s: draft state must not allow creating a new team/role session", tc.name)
-			}
-		})
-	}
-
-	// Bot and named group chat keep the New chat header action enabled.
-	for _, target := range []string{sailry, groupKey} {
-		wb.selectRecipient(target)
-		wb.projectScreen()
-		if wb.projection.HideNewChat {
-			t.Fatalf("%s: expected HideNewChat=false", target)
-		}
-		tester := renderHeader()
-		if headerCalls == 0 {
-			t.Fatalf("%s: conversation header was not rendered", target)
-		}
-		if _, ok := tester.AccessByRole(ui.RoleButton, "New chat"); !ok {
-			t.Fatalf("%s: New chat button missing", target)
-		}
-	}
-}
-
-func TestReviewPolishMinutesSwitchAndLocaleParity(t *testing.T) {
-	cat := i18n.New(Locales)
-
-	// 2. Meeting minutes proposed todos use Kit SwitchRow (RoleSwitch), zero native RoleCheckBox.
-	minutesEntry := service.MeetingMinutes{
-		ID:      1,
-		Title:   "Sprint Sync",
-		Summary: "Agreed on two follow-ups.",
-		State:   service.MeetingMinutesPending,
-		Todos: []service.ProposedTodo{
-			{ID: 1, Title: "Harden auth", Description: "Add rate limiting"},
-			{ID: 2, Title: "Cache builds"},
-		},
-	}
-	minTester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("root")).Width(360).Height(600).Children(func() {
-			renderInspectorMinutes(c.Key("min"), screen{
-				CanWrite:       true,
-				SessionMinutes: []service.MeetingMinutes{minutesEntry},
-			}, screenActions{
-				ConfirmMinutes: func(uint64, []uint64, protocol.ProjectID, func(error)) {},
-			})
-		})
-	}, 380, 620)
-	minTester.SetLocale("en")
-	minTester.Frame()
-	for _, entry := range minTester.AccessAll() {
-		if entry.Role == ui.RoleCheckBox {
-			t.Fatalf("minutes panel still rendered a native checkbox: %+v", entry)
-		}
-	}
-	sw, ok := minTester.AccessByRole(ui.RoleSwitch, "Cache builds")
-	if !ok {
-		t.Fatal("minutes panel did not render Kit SwitchRow for proposed todo")
-	}
-	minTester.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
-	minTester.Frame()
-	wantOne := cat.In("en", "assistant_minutes_create_todos", "count", "1")
-	if _, ok := minTester.AccessByRole(ui.RoleButton, wantOne); !ok {
-		t.Fatalf("toggling SwitchRow did not update confirm button to %q", wantOne)
-	}
-
+func TestWorkCatalogsHaveTheSameKeys(t *testing.T) {
 	// 3. Locale parity: en.yml and zh-CN.yml have 100% identical key sets and zero '·'.
 	readKeys := func(path string) []string {
 		raw, err := Locales.ReadFile(path)

@@ -38,6 +38,10 @@ func (s *spyWakeModule) ProvidesDiscussionTools() bool {
 	p, ok := s.inner.(node.DiscussionToolProvider)
 	return ok && p.ProvidesDiscussionTools()
 }
+func (s *spyWakeModule) ReadOnlyConversation(a nativeprotocol.ConversationAssociation) bool {
+	p, ok := s.inner.(node.ConversationHistoryProvider)
+	return ok && p.ReadOnlyConversation(a)
+}
 func (s *spyWakeModule) ToolsForTurn(ctx context.Context, host node.Host, inv *node.AgentInvocation) ([]node.Tool, error) {
 	return s.inner.ToolsForTurn(ctx, host, inv)
 }
@@ -417,28 +421,13 @@ func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestAssistantP1bMessageProjectLeadAndNoticeResolution(t *testing.T) {
+func TestAssistantProjectReviewNoticesAndScheduleRemoval(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 
-	botScript := nodetest.NewScript()
-	leadScript := nodetest.NewScript()
-	leadModel := &countingScriptModel{Script: leadScript}
-
-	var mu sync.Mutex
-	var botSessionID protocol.SessionID
 	spy := &spyWakeModule{}
 
 	owner := nodetest.Start(t, profile, nil, node.Options{
 		Assembly: assemblyWithAssistantSpy(spy),
-		Model: func(_ context.Context, binding sdktest.Binding) (fantasy.LanguageModel, error) {
-			mu.Lock()
-			isBot := botSessionID != (protocol.SessionID{}) && binding.Session == botSessionID
-			mu.Unlock()
-			if isBot {
-				return botScript, nil
-			}
-			return leadModel, nil
-		},
 	})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 
@@ -449,16 +438,10 @@ func TestAssistantP1bMessageProjectLeadAndNoticeResolution(t *testing.T) {
 	gamma := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
 		Name: "Gamma", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
-	delta := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
-		Name: "Delta", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
-	}})
-
-	gammaBot := saveAssistantBot(t, owner, "Gamma Lead")
-
 	charterG, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", gamma.ID, map[string]any{
 		"project":           gamma.ID,
 		"expected_revision": 0,
-		"lead":              assistant.BotLead(gammaBot.ID),
+		"lead":              assistant.LeadBot,
 		"goal":              "Deliver Gamma v2",
 		"autonomy":          assistant.AutonomyPropose,
 		"brief": assistant.BriefSchedule{
@@ -472,133 +455,6 @@ func TestAssistantP1bMessageProjectLeadAndNoticeResolution(t *testing.T) {
 	if fault != nil {
 		t.Fatalf("charter_save Gamma failed: %+v", fault)
 	}
-
-	// Start a Bot group_chat session first.
-	botScript.Reset(nodetest.Step{})
-	botSession := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"title": "Bot", "config": config, "use_explicit_config": true, "execution": "model",
-		"message":     protocol.ConversationInput{Text: "Hello Bot."},
-		"association": map[string]any{"namespace": "sailry-code", "kind": "group_chat", "id": "sailry"},
-	}))
-	mu.Lock()
-	botSessionID = botSession.Session
-	mu.Unlock()
-	assistantAwaitTurn(t, owner, botSession, nil)
-
-	// 1. Bot calls message_project_lead on Delta (no lead -> error) and Gamma (valid -> queues turn with origin "Bot" without waiting!).
-	botScript.Reset(
-		nodetest.Step{
-			ID:   "msg-delta",
-			Tool: "message_project_lead",
-			Arguments: nodetest.Arguments(map[string]any{
-				"project": delta.ID.String(), "message": "Check Delta status.",
-			}),
-		},
-		nodetest.Step{
-			ID:   "msg-gamma",
-			Tool: "message_project_lead",
-			Arguments: nodetest.Arguments(map[string]any{
-				"project": gamma.ID.String(), "message": "Please audit checkout latency and escalate if blocked.",
-			}),
-		},
-		nodetest.Step{},
-	)
-	leadScript.Reset(
-		nodetest.Step{
-			ID:   "gamma-esc",
-			Tool: "escalate_to_owner",
-			Arguments: nodetest.Arguments(map[string]any{
-				"kind": "decision", "key": "gamma-scale", "title": "Scale Gamma workers?",
-				"body": "CPU above 80%.", "options": []string{"Scale now", "Hold"},
-			}),
-		},
-		nodetest.Step{},
-	)
-	routeTurn := submitAssistantTurn(t, owner, botSession.Session, "Tell Gamma lead to audit checkout latency.")
-	assistantAwaitTurn(t, owner, routeTurn, nil)
-
-	// Delta call must have failed cleanly.
-	deltaResp := detachedToolResponses(t, owner, routeTurn.Session, routeTurn.ID)["msg-delta"]
-	if deltaResp == nil || deltaResp.Status == sdktest.ToolSuccess {
-		t.Fatalf("expected message_project_lead on unchartered Delta to fail, got %+v", deltaResp)
-	}
-
-	// Gamma call must have returned queued session + turn IDs.
-	msgResult := readAssistantToolResult[struct {
-		OK      bool               `json:"ok"`
-		Project protocol.ProjectID `json:"project"`
-		Session protocol.SessionID `json:"session"`
-		Turn    protocol.TurnID    `json:"turn"`
-		Lead    string             `json:"lead"`
-	}](t, owner, routeTurn, "msg-gamma", "message_project_lead")
-	if !msgResult.OK || msgResult.Project != gamma.ID || msgResult.Session == (protocol.SessionID{}) || msgResult.Turn == (protocol.TurnID{}) {
-		t.Fatalf("unexpected message_project_lead result: %+v", msgResult)
-	}
-
-	// Wait for Gamma's queued lead turn to complete and verify TurnOrigin == "Bot" + prompt text.
-	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: msgResult.Turn, Session: msgResult.Session}, nil)
-	gammaHist := readP1bConversation(t, owner, msgResult.Session)
-	if len(gammaHist.Page.Runs) != 1 || gammaHist.Page.Runs[0].TurnOrigin == nil || gammaHist.Page.Runs[0].TurnOrigin.Label != "Bot" {
-		t.Fatalf("unexpected Gamma lead run origin: %+v", gammaHist.Page.Runs)
-	}
-	prompts := leadModel.Prompts()
-	if len(prompts) == 0 || !strings.Contains(prompts[0], "Please audit checkout latency and escalate if blocked.") {
-		t.Fatalf("Gamma lead did not receive Bot message in prompt: %v", prompts)
-	}
-
-	// Verify Gamma's escalation published a keyed H3 notice targeting page:code-assistant
-	// using the service-owned namespaced key (L3).
-	escKey := assistant.EscalationInboxKey(gamma.ID, msgResult.Session, "gamma-scale")
-	waitP1b(t, 5*time.Second, "Gamma escalation H3 notice", func() bool {
-		n, found := findNoticeByKey(nodetest.Snapshot(t, owner), escKey)
-		return found && n.Content.Target != nil && n.Content.Target.Page == "page:code-assistant"
-	})
-
-	// Sending ANOTHER Bot-origin turn to Gamma MUST NOT auto-resolve the owner escalation!
-	botScript.Reset(
-		nodetest.Step{
-			ID:   "msg-gamma-2",
-			Tool: "message_project_lead",
-			Arguments: nodetest.Arguments(map[string]any{
-				"project": gamma.ID.String(), "message": "Also check memory usage.",
-			}),
-		},
-		nodetest.Step{},
-	)
-	leadScript.Reset(nodetest.Step{})
-	routeTurn2 := submitAssistantTurn(t, owner, botSession.Session, "Ask Gamma to check memory too.")
-	assistantAwaitTurn(t, owner, routeTurn2, nil)
-	msgResult2 := readAssistantToolResult[struct {
-		Session protocol.SessionID `json:"session"`
-		Turn    protocol.TurnID    `json:"turn"`
-	}](t, owner, routeTurn2, "msg-gamma-2", "message_project_lead")
-	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: msgResult2.Turn, Session: msgResult2.Session}, nil)
-	if _, stillOpen := findNoticeByKey(nodetest.Snapshot(t, owner), escKey); !stillOpen {
-		t.Fatalf("module-origin Bot turn unexpectedly auto-resolved open owner escalation notice")
-	}
-
-	// Real owner reply in Gamma's lead session leaves the escalation open (L4: no chat auto-resolve);
-	// explicit resolution by the lead (resolve_escalation) or owner (inbox_resolve) clears its H3 notice.
-	leadScript.Reset(nodetest.Step{})
-	ownerReply := submitAssistantTurn(t, owner, msgResult.Session, "Scale now.")
-	assistantAwaitTurn(t, owner, ownerReply, nil)
-	if _, stillOpen := findNoticeByKey(nodetest.Snapshot(t, owner), escKey); !stillOpen {
-		t.Fatalf("owner chat reply unexpectedly auto-resolved open escalation notice")
-	}
-	leadScript.Reset(
-		nodetest.Step{
-			ID:        "resolve-gamma-scale",
-			Tool:      "resolve_escalation",
-			Arguments: nodetest.Arguments(map[string]any{"key": "gamma-scale"}),
-		},
-		nodetest.Step{},
-	)
-	ownerConfirm := submitAssistantTurn(t, owner, msgResult.Session, "Please mark gamma-scale resolved.")
-	assistantAwaitTurn(t, owner, ownerConfirm, nil)
-	waitP1b(t, 5*time.Second, "Gamma escalation notice cleared after resolve_escalation", func() bool {
-		_, found := findNoticeByKey(nodetest.Snapshot(t, owner), escKey)
-		return !found
-	})
 
 	// 2. Delivering a task publishes a review H3 notice; accepting resolves it!
 	card, fault := callAssistantBoard[assistant.Item](t, owner, "card_create", gamma.ID, map[string]any{

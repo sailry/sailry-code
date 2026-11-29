@@ -228,7 +228,7 @@ func renderTaskCreate(c *ui.Context, state *taskBoardUI, s screen, a screenActio
 						ownerEl, _ := kit.SelectField(c.Key("owner"), "assistant-task-create-owner", &f.form.Owner, kit.SelectProps{
 							Label:       i18n.T(c, "assistant_task_owner"),
 							Placeholder: i18n.T(c, "assistant_task_owner_none"),
-							Options:     taskOwnerSelectOptions(c, s, true, f.form.Owner),
+							Options:     taskOwnerSelectOptions(c, s, true),
 							Disabled:    locked,
 						})
 						ownerEl.Value(taskOwnerName(c, s, f.form.Owner))
@@ -292,7 +292,7 @@ func renderOwnerPick(c *ui.Context, state *taskBoardUI, s screen, a screenAction
 			kit.SelectField(c.Key("owner"), "assistant-task-pick-owner", &k.owner, kit.SelectProps{
 				Label:       i18n.T(c, "assistant_task_owner"),
 				Placeholder: i18n.T(c, "assistant_task_owner_choose"),
-				Options:     taskOwnerSelectOptions(c, s, false, k.owner),
+				Options:     taskOwnerSelectOptions(c, s, false),
 				Disabled:    k.busy || !s.CanWrite,
 			})
 			ui.Box(c.Key("space")).Grow(1)

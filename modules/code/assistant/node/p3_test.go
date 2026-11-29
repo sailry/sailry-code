@@ -349,7 +349,7 @@ func TestP3TwoWaySyncBackGitHubAndSentry(t *testing.T) {
 	}
 }
 
-func TestP3TriageToolsObserveAndEndMeetingGating(t *testing.T) {
+func TestP3ListAndPromoteTriageToProject(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	nodeID := protocol.NodeID{1}
 	proj := protocol.ProjectID{2}
@@ -366,10 +366,10 @@ func TestP3TriageToolsObserveAndEndMeetingGating(t *testing.T) {
 	host.svc = svc
 
 	// Seed observe charter & 1 triage item.
-	charter, err := store.SaveCharter(assistant.Charter{
+	_, err := store.SaveCharter(assistant.Charter{
 		Project:  proj,
 		Lead:     assistant.LeadBot,
-		Autonomy: assistant.AutonomyObserve,
+		Autonomy: assistant.AutonomyPropose,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestP3TriageToolsObserveAndEndMeetingGating(t *testing.T) {
 	if listSpec.Name == "" || triageSpec.Name == "" {
 		t.Fatal("missing triage tools in tools.json catalog")
 	}
-	listTool, err := buildListTriageItemsTool(listSpec, host, svc, proj, nil)
+	listTool, err := buildListTriageItemsTool(listSpec, host, svc, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,21 +408,12 @@ func TestP3TriageToolsObserveAndEndMeetingGating(t *testing.T) {
 		t.Fatalf("list_triage_items failed in observe: %+v", res.Failure)
 	}
 
-	triageTool, err := buildTriageExternalItemTool(triageSpec, host, svc, nil, proj, nil)
+	triageTool, err := buildTriageExternalItemTool(triageSpec, host, svc, nil, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	denied := triageTool.Execute(context.Background(), native.ToolRequest{
-		Arguments: json.RawMessage(`{"id":1,"action":"promote"}`),
-	})
-	if denied.Failure == nil || denied.Failure.Code != protocol.ErrorCodePermissionDenied {
-		t.Fatalf("expected permission_denied in observe autonomy, got %+v", denied)
-	}
-
-	// Switch charter to propose -> promote succeeds and creates board card with ExternalRef!
-	charter.Autonomy = assistant.AutonomyPropose
-	if _, err := store.SaveCharter(charter, charter.Revision); err != nil {
-		t.Fatal(err)
+	if !triageTool.Approval {
+		t.Fatal("external promotion on a propose project bypasses confirmation")
 	}
 	promoted := triageTool.Execute(context.Background(), native.ToolRequest{
 		Arguments: json.RawMessage(`{"id":1,"action":"promote","owner":"self"}`),

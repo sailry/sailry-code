@@ -1,9 +1,6 @@
 package desktop
 
 import (
-	"slices"
-
-	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 )
@@ -15,35 +12,15 @@ const (
 	botAssociationKind = "bot"
 )
 
-// addBots lists the owner's Bots after the built-in one, keeping each Bot's
-// record for its chat, avatar and inspector.
+// Retain legacy identities for history. Only Sailry has an active conversation.
 func (c *catalog) addBots(bots []service.Bot) {
 	c.bots = make(map[string]service.Bot, len(bots))
-	var rows []recipient
 	for _, bot := range bots {
-		key := service.BotLead(bot.ID)
-		c.bots[key] = bot
-		if bot.ID == service.DefaultBotID {
-			if len(c.recipients) > 0 && c.recipients[0].Key == sailry {
-				c.recipients[0].Icon = bot.Avatar
-				if bot.Name != "" {
-					c.recipients[0].Name, c.recipients[0].nameKey = bot.Name, ""
-				}
-			}
-			continue
+		c.bots[service.BotLead(bot.ID)] = bot
+		if bot.ID == service.DefaultBotID && len(c.recipients) > 0 && c.recipients[0].Key == sailry {
+			c.recipients[0].Icon = bot.Avatar
 		}
-		rows = append(rows, recipient{recipientRow: recipientRow{
-			Key: key, ID: bot.ID, Group: botRecipientKind, Name: bot.Name, Icon: bot.Avatar,
-		}})
 	}
-	if len(rows) == 0 {
-		return
-	}
-	at := 0
-	if len(c.recipients) > 0 && c.recipients[0].Key == sailry {
-		at = 1
-	}
-	c.recipients = slices.Insert(c.recipients, at, rows...)
 }
 
 // bot is the Bot whose chat or lead key names it: "sailry" and "bot" are
@@ -62,7 +39,11 @@ func (c catalog) bot(key string) (service.Bot, bool) {
 // isOwnerBotSession reports a session in an owner-created Bot's own chat.
 func isOwnerBotSession(session view.Session) bool {
 	a := session.Association
-	return a != nil && a.Namespace == assistantNamespace && a.Kind == botAssociationKind && a.Members == nil &&
+	if a == nil || a.Namespace != assistantNamespace || a.Kind != botAssociationKind || a.Members != nil {
+		return false
+	}
+	id, valid := service.LeadBotID(a.ID)
+	return valid && id != service.DefaultBotID &&
 		session.Project == nil && session.Delegation == nil && session.Config.Resource == nil && session.Config.Assistant == nil
 }
 
@@ -76,10 +57,4 @@ func botRecipientRow(b service.Bot) recipientRow {
 		return row
 	}
 	return recipientRow{Key: service.BotLead(b.ID), ID: b.ID, Group: botRecipientKind, Name: b.Name, Icon: b.Avatar}
-}
-
-// botDisplayName is a Bot's name; the built-in one's is localized until the
-// owner renames it.
-func botDisplayName(c *ui.Context, b service.Bot) string {
-	return botRecipientRow(b).displayName(c)
 }

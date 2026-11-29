@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -114,6 +115,7 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 			{InboxItem: service.InboxItem{ID: 1, Kind: service.InboxReview, Title: "Peer review", CreatedAt: at - 1}, Node: peer, Host: "Studio"},
 		},
 	}
+	s.Feed = buildWorkFeed(s)
 	var resolved []uint64
 	var opened []protocol.NodeID
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -141,5 +143,31 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	tester.Frame()
 	if len(opened) != 1 || opened[0] != peer || len(resolved) != 0 {
 		t.Fatalf("opened %v, resolved %v", opened, resolved)
+	}
+}
+
+func TestLargeWorkFeedKeepsReportActionsAndBuildsOnlyVisibleGroups(t *testing.T) {
+	s := screen{CanWrite: true, View: viewInbox}
+	for id := 512; id > 0; id-- {
+		s.ProjectReports = append(s.ProjectReports, service.Report{ID: uint64(id), At: int64(id), Summary: fmt.Sprintf("Report %03d", id), Done: []string{"Verified evidence"}})
+	}
+	s.Feed = buildWorkFeed(s)
+	cat := i18n.New(Locales)
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxView(c, s, screenActions{})
+	}, 820, 500)
+	tester.SetLocale("en")
+	tester.Frame()
+	tester.Frame()
+	button, found := tester.AccessByRole(ui.RoleButton, "Report 512")
+	if !found || tester.HasText("Report 001") {
+		t.Fatal("long feed did not keep the newest report in the viewport")
+	}
+	tester.ClickAt(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+	tester.Frame()
+	if !tester.HasText("Verified evidence") {
+		t.Fatal("virtual report lost its detail toggle")
 	}
 }

@@ -20,33 +20,13 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestAssistantCommandCenterSetupProjectTabsInboxAndOverview(t *testing.T) {
+func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
-	script := nodetest.NewScript(
-		nodetest.Step{
-			ID:   "lead-brief",
-			Tool: "post_project_report",
-			Arguments: nodetest.Arguments(map[string]any{
-				"kind": "brief", "health": "at_risk", "summary": "API latency above target",
-				"done": []string{"Added benchmarks"}, "doing": []string{"Caching queries"},
-				"risks": []string{"DB pool saturation"}, "next": []string{"Roll out pool fix"},
-				"items": []uint64{1},
-			}),
-		},
-		nodetest.Step{
-			ID:   "lead-esc",
-			Tool: "escalate_to_owner",
-			Arguments: nodetest.Arguments(map[string]any{
-				"kind": "decision", "title": "Enable read replica tonight?",
-				"body": "Reduces primary load by 40%.", "options": []string{"Enable now", "Wait for QA"},
-				"item": 1,
-			}),
-		},
-		nodetest.Step{},
-		nodetest.Step{},
-	)
+	script := nodetest.NewScript(nodetest.Step{})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	// An enabled provider is sufficient for a first reply before the user
+	// has saved Node defaults or opened a Sailry session.
 	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
@@ -54,23 +34,6 @@ func TestAssistantCommandCenterSetupProjectTabsInboxAndOverview(t *testing.T) {
 
 	projAlpha := w.CreateProject("Atlas API", t.TempDir())
 	projBeta := w.CreateProject("Beacon UI", t.TempDir())
-
-	roleID := protocol.NewRoleID()
-	teamID := nativeprotocol.TeamID(protocol.NewRoleID())
-	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": roleID, "key": "sre", "name": "SRE Lead", "revision": 0,
-			"description": "Monitors reliability.", "read_only": false, "skills": []string{}, "instructions": "",
-		},
-	}))
-	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
-		"expected_revision": 0,
-		"team": map[string]any{
-			"id": teamID, "key": "platform", "name": "Platform Team", "revision": 0,
-			"description": "Owns Atlas API.", "instructions": "", "members": []protocol.RoleID{roleID},
-		},
-	}))
 
 	store := workitems.NewStore(profile)
 	taskAlpha, err := store.Create(workitems.Draft{
@@ -94,12 +57,10 @@ func TestAssistantCommandCenterSetupProjectTabsInboxAndOverview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Navigate to Assistant: Board remains initial default view.
 	w.App.Navigate(assistant.PageID)
 	awaitAssistantBoardOnly(w)
 
-	// 2. Open the project from the navigation: it is listed in the default
-	// mode and keeps it as its charter once opened. Its settings set the goal.
+	// The native project is listed immediately and saves its own goal.
 	w.Click(awaitAssistantButton(w, projAlpha.Name, true))
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, setupLabel))
@@ -111,48 +72,52 @@ func TestAssistantCommandCenterSetupProjectTabsInboxAndOverview(t *testing.T) {
 	fillAssistantTaskField(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_goal"), "Keep P99 under 50ms")
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 
-	// Saving opens Project View on Lead tab with Project Lead Inspector visible!
-	w.Await("saving charter did not open Project Lead view and inspector", func() bool {
-		if charterDialog().W > 0 {
-			return false
-		}
-		main, details := assistantColumns(w)
-		_, composing := assistantComposer(w, main)
-		return composing && details.W > 0 &&
-			assistantColumnText(w, assistantHeader(w), projAlpha.Name) &&
-			assistantColumnText(w, details, "Keep P99 under 50ms") &&
-			assistantColumnText(w, details, taskAlpha.Title)
+	w.Await("project settings did not save the goal and return to the project board", func() bool {
+		c, ok, err := store.ReadCharter(projAlpha.ID)
+		return err == nil && ok && c.Goal == "Keep P99 under 50ms" && charterDialog().W == 0 &&
+			assistantBoardVisible(w, assistantMain(w)) && assistantColumnText(w, assistantHeader(w), projAlpha.Name)
 	})
 
-	// 3. Send a message in Lead chat so lead posts a brief report & decision escalation.
-	editor, ok := assistantComposer(w, assistantMain(w))
-	if !ok {
-		t.Fatal("lead chat composer missing")
+	const reportTitle = "API latency above target"
+	if _, _, _, err := store.PostReport(workitems.Report{
+		Project: projAlpha.ID, Kind: workitems.ReportKindBrief, Health: workitems.HealthAtRisk, Summary: reportTitle,
+		Done: []string{"Added benchmarks"}, Doing: []string{"Caching queries"}, Risks: []string{"DB pool saturation"},
+		Next: []string{"Roll out pool fix"}, Items: []uint64{taskAlpha.ID},
+	}, false); err != nil {
+		t.Fatal(err)
 	}
-	w.Click(editor)
-	w.Tester.Type("Post a brief and ask about the replica.")
-	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-	w.Await("lead turn did not finish and post report + escalation", func() bool {
-		reps, _ := store.ListReports(projAlpha.ID, 5)
-		inb, _ := store.ListInbox(projAlpha.ID, false)
-		return len(script.Requests()) >= 1 && len(reps) == 1 && len(inb) >= 3 // review + brief + decision
+	const question = "Enable read replica tonight?"
+	if _, _, err := store.UpsertInboxItem(workitems.InboxItem{
+		Project: projAlpha.ID, Kind: workitems.InboxDecision, Key: "replica", Title: question,
+		Options: []string{"Enable now", "Wait for QA"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	header := func() ui.Rect { return assistantHeader(w) }
+	main := func() ui.Rect { return assistantMain(w) }
+	// Opening Inbox reloads the independently recorded report. Its health badge
+	// moves the project tabs, so wait for that revision before clicking Activity.
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+	w.Await("the new report and decision were not projected", func() bool {
+		return assistantColumnText(w, main(), reportTitle) && assistantColumnText(w, main(), question)
 	})
+	w.Click(awaitAssistantButton(w, projAlpha.Name, true))
+	w.Await("the project header did not reflect the report's health", func() bool {
+		return assistantBoardVisible(w, main()) && assistantColumnText(w, header(), assistantTaskCatalog.In("en", "assistant_health_at_risk"))
+	})
+	tab := func(key string) {
+		w.Click(awaitAssistantTaskControl(w, header, ui.RoleRadio, assistantTaskCatalog.In("en", key)))
+	}
 
-	// 4. Switch to Reports tab -> the latest report starts open -> click #T-1 task chip -> Task Detail modal opens!
-	reportsTab := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_project_tab_reports"))
-	w.Click(reportsTab)
-	w.Await("the latest report did not show Done/Doing/Risks/Next and task chip", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, "Added benchmarks") &&
-			assistantColumnText(w, main, "DB pool saturation") &&
-			assistantColumnText(w, main, assistantItemNumber(taskAlpha))
+	tab("assistant_project_tab_activity")
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, reportTitle))
+	w.Await("expanded project report did not show its evidence and task", func() bool {
+		return assistantColumnText(w, main(), "Added benchmarks") && assistantColumnText(w, main(), "DB pool saturation") && assistantColumnText(w, main(), assistantItemNumber(taskAlpha))
 	})
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantItemNumber(taskAlpha)))
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, assistantItemNumber(taskAlpha)))
 	awaitAssistantTaskDetails(w, taskAlpha)
 	w.Tester.Key(0, ui.KeyEscape)
 	w.Await("task modal did not close", func() bool { return assistantTaskModal(w).W == 0 })
-
-	// 5. Switch to Board tab -> locked to Atlas API (shows taskAlpha, NOT taskBeta!).
 	boardTab := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_project_tab_board"))
 	w.Click(boardTab)
 	w.Await("project Board tab did not lock to Atlas API", func() bool {
@@ -162,368 +127,155 @@ func TestAssistantCommandCenterSetupProjectTabsInboxAndOverview(t *testing.T) {
 			!assistantColumnText(w, main, taskBeta.Title)
 	})
 
-	// 6. Open Inbox -> filter by Decision -> click option chip "Enable now" -> submits directly to Lead chat and resolves item!
 	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
-	w.Await("inbox did not render decision, review, and brief items", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, "Enable read replica tonight?") &&
-			assistantColumnText(w, main, taskAlpha.Title) &&
-			assistantColumnText(w, main, "API latency above target")
+	w.Await("All did not include the decision, review, and report", func() bool {
+		return assistantColumnText(w, main(), question) && assistantColumnText(w, main(), taskAlpha.Title) && assistantColumnText(w, main(), reportTitle)
 	})
-	decisionFilter := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_inbox_kind_decision"))
-	w.Click(decisionFilter)
-	w.Await("decision filter did not narrow inbox items", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, "Enable read replica tonight?") &&
-			!assistantColumnText(w, main, taskAlpha.Title)
+	tab("assistant_inbox_filter_pending")
+	w.Await("pending feed did not show the review and decision", func() bool {
+		return assistantColumnText(w, main(), question) && assistantColumnText(w, main(), taskAlpha.Title) && !assistantColumnText(w, main(), reportTitle)
 	})
-	reqsBeforeOption := len(script.Requests())
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, "Enable now"))
-	w.Await("clicking decision option chip did not submit turn to Lead chat and resolve item", func() bool {
-		if len(script.Requests()) <= reqsBeforeOption {
-			return false
-		}
-		inb, err := store.ListInbox(projAlpha.ID, false)
-		if err != nil {
-			return false
-		}
-		for _, it := range inb {
-			if it.Kind == workitems.InboxDecision {
-				return false
-			}
-		}
-		return assistantColumnText(w, assistantMain(w), assistantTaskCatalog.In("en", "assistant_inbox_empty"))
-	})
-
-	// 6b. In Inbox: click Review item -> opens Task Detail modal; resolve Brief item -> clears from open Inbox!
-	reviewFilter := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_inbox_kind_review"))
-	w.Click(reviewFilter)
-	reviewRow := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, taskAlpha.Title)
-	w.Click(reviewRow)
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, taskAlpha.Title))
 	awaitAssistantTaskDetails(w, taskAlpha)
 	w.Tester.Key(0, ui.KeyEscape)
-	w.Await("task modal opened from inbox did not close", func() bool { return assistantTaskModal(w).W == 0 })
-
-	briefFilter := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_inbox_kind_brief"))
-	w.Click(briefFilter)
-	// Handled shows on the row's hover or keyboard focus.
-	resolveBtn := revealAssistantRowAction(w, assistantTaskCatalog.In("en", "assistant_inbox_resolve"))
-	w.Click(resolveBtn)
-	w.Await("resolving brief inbox item did not show empty state for Brief filter", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, assistantTaskCatalog.In("en", "assistant_inbox_empty"))
+	w.Await("review did not close", func() bool { return assistantTaskModal(w).W == 0 })
+	tab("assistant_reports")
+	w.Await("report filter did not isolate reports", func() bool {
+		return assistantColumnText(w, main(), reportTitle) && !assistantColumnText(w, main(), question)
 	})
-
-	// 7. Open Overview -> Atlas API card shows health, status, open inbox count, lane counts -> clicking opens Project View -> settings dialog works.
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_overview"), true))
-	w.Await("overview card did not display Atlas API status and health", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, projAlpha.Name) &&
-			assistantColumnText(w, main, "API latency above target") &&
-			assistantColumnText(w, main, assistantTaskCatalog.In("en", "assistant_health_at_risk"))
+	tab("assistant_issues")
+	w.Await("empty Issues filter displayed unrelated rows", func() bool {
+		return assistantColumnText(w, main(), assistantTaskCatalog.In("en", "assistant_inbox_empty"))
 	})
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, projAlpha.Name))
-	w.Await("clicking overview card did not open Project View", func() bool {
-		main, details := assistantColumns(w)
-		_, composing := assistantComposer(w, main)
-		return composing && details.W > 0 && assistantColumnText(w, assistantHeader(w), projAlpha.Name)
-	})
-	settingsLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, settingsLabel))
-	w.Await("project settings dialog did not open with saved goal", func() bool {
-		d, ok := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
-		if !ok || d.Bounds.W <= 0 {
+	tab("assistant_inbox_filter_pending")
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, "Enable now"))
+	w.Await("the owner's decision did not start a single Sailry turn and clear the open question", func() bool {
+		items, err := store.ListInbox(projAlpha.ID, false)
+		if err != nil || slices.ContainsFunc(items, func(it workitems.InboxItem) bool { return it.Kind == workitems.InboxDecision }) {
 			return false
 		}
-		goalField, hasGoal := assistantColumnControl(w, d.Bounds, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_charter_goal"))
-		return hasGoal && goalField.Value == "Keep P99 under 50ms"
-	})
-	w.Tester.Key(0, ui.KeyEscape)
-	w.Await("project settings dialog did not close", func() bool {
-		_, ok := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
-		return !ok
-	})
-}
-
-func TestAssistantDecisionOptionRedirectsToNewLeadAfterLeadChange(t *testing.T) {
-	profile := filepath.Join(t.TempDir(), "profile")
-	script := nodetest.NewScript(
-		nodetest.Step{
-			ID:   "old-lead-decision",
-			Tool: "escalate_to_owner",
-			Arguments: nodetest.Arguments(map[string]any{
-				"kind": "decision", "title": "Enable read replica tonight?",
-				"body": "Reduces primary load by 40%.", "options": []string{"Enable now", "Wait for QA"},
-			}),
-		},
-		nodetest.Step{},
-		nodetest.Step{},
-		nodetest.Step{},
-	)
-	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
-	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
-	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
-	w := n.Connect(codedesktop.ForProfile(profile))
-	w.Tester.SetSize(1600, 920)
-
-	proj := w.CreateProject("Atlas API", t.TempDir())
-	roleA := protocol.NewRoleID()
-	roleB := protocol.NewRoleID()
-	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": roleA, "key": "lead_a", "name": "Lead Alpha", "revision": 0,
-			"description": "Original lead.", "read_only": false, "skills": []string{}, "instructions": "",
-		},
-	}))
-	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": roleB, "key": "lead_b", "name": "Lead Beta", "revision": 0,
-			"description": "Replacement lead.", "read_only": false, "skills": []string{}, "instructions": "",
-		},
-	}))
-
-	store := workitems.NewStore(profile)
-	ch, err := store.SaveCharter(workitems.Charter{
-		Project:  proj.ID,
-		Lead:     "role:" + roleA.String(),
-		Goal:     "Keep API healthy",
-		Autonomy: workitems.AutonomyPropose,
-	}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. Open Atlas API Lead chat as Lead Alpha and send a turn so Alpha binds its lead session and raises a decision.
-	w.App.Navigate(assistant.PageID)
-	w.Click(awaitAssistantButton(w, proj.Name, true))
-	var editor ui.AccessInfo
-	w.Await("Lead Alpha composer did not open", func() bool {
-		var ok bool
-		editor, ok = assistantComposer(w, assistantMain(w))
-		return ok && !editor.Disabled
-	})
-	w.Click(editor)
-	w.Tester.Type("Raise the replica decision.")
-	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-
-	var oldLeadSession nativeprotocol.SessionID
-	w.Await("Lead Alpha did not bind session and raise decision item", func() bool {
-		cur, ok, err := store.ReadCharter(proj.ID)
-		if err != nil || !ok || cur.Session == (nativeprotocol.SessionID{}) {
-			return false
-		}
-		inb, err := store.ListInbox(proj.ID, false)
-		if err != nil {
-			return false
-		}
-		for _, it := range inb {
-			if it.Kind == workitems.InboxDecision && it.Session == cur.Session {
-				oldLeadSession = cur.Session
-				ch = cur
-				return true
-			}
-		}
-		return false
-	})
-
-	// 2. Change project lead from Lead Alpha to Lead Beta (retiring oldLeadSession).
-	if _, err := store.SaveCharter(workitems.Charter{
-		Project:  proj.ID,
-		Lead:     "role:" + roleB.String(),
-		Goal:     ch.Goal,
-		Autonomy: ch.Autonomy,
-	}, ch.Revision); err != nil {
-		t.Fatal(err)
-	}
-	w.Await("Lead Beta chat did not appear after lead change", func() bool {
-		_, details := assistantColumns(w)
-		return details.W > 0 && assistantColumnText(w, details, "Lead Beta")
-	})
-
-	// Send one message in Lead Beta chat so Lead Beta binds its new lead session.
-	w.Await("Lead Beta composer did not open", func() bool {
-		var ok bool
-		editor, ok = assistantComposer(w, assistantMain(w))
-		return ok && !editor.Disabled
-	})
-	w.Click(editor)
-	w.Tester.Type("Take over Atlas API.")
-	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-
-	var newLeadSession nativeprotocol.SessionID
-	w.Await("Lead Beta did not bind a new lead session", func() bool {
-		cur, ok, err := store.ReadCharter(proj.ID)
-		if err != nil || !ok || cur.Session == (nativeprotocol.SessionID{}) || cur.Session == oldLeadSession {
-			return false
-		}
-		for _, s := range w.Controller.Snapshot().Sessions {
-			if s.ID == cur.Session && s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted {
-				newLeadSession = cur.Session
-				return true
-			}
-		}
-		return false
-	})
-
-	oldHistBefore, err := w.Controller.ReadConversation(w.Ctx, oldLeadSession, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 3. Open Inbox and click "Enable now" on the decision originally raised by retired Lead Alpha.
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
-	optBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, "Enable now")
-	w.Click(optBtn)
-
-	// Decision closes and the reply with original question context arrives in NEW Lead Beta's session.
-	w.Await("decision option reply did not redirect to new Lead Beta session and close item", func() bool {
-		inb, err := store.ListInbox(proj.ID, false)
-		if err != nil || len(inb) != 0 {
-			return false
-		}
-		h, err := w.Controller.ReadConversation(w.Ctx, newLeadSession, nil)
-		if err != nil {
-			return false
-		}
-		return len(h.Page.Runs) >= 2 && h.Page.Runs[len(h.Page.Runs)-1].Status == protocol.ConversationStatusCompleted
-	})
-
-	newHist, err := w.Controller.ReadConversation(w.Ctx, newLeadSession, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var newUserTexts []string
-	for _, entry := range newHist.Page.Entries {
-		if entry.Author != "user" {
-			continue
-		}
-		for _, part := range entry.Parts {
-			if part.Kind != "text" {
+		for _, session := range w.Controller.Snapshot().Sessions {
+			a := session.Association
+			if a == nil || a.Namespace != "sailry-code" || a.Kind != view.GroupChatAssociationKind || a.ID != "sailry" || session.Activity.Run == nil || session.Activity.Run.Status != protocol.ConversationStatusCompleted {
 				continue
 			}
-			if txt, ok := nodetest.Payload[string](part.Data); ok && txt != "" {
-				newUserTexts = append(newUserTexts, txt)
-			} else if obj, ok := nodetest.Payload[struct {
-				Text string `json:"text"`
-			}](part.Data); ok && obj.Text != "" {
-				newUserTexts = append(newUserTexts, obj.Text)
+			page, err := w.Controller.ReadConversation(w.Ctx, session.ID, nil)
+			if err != nil || len(page.Page.Runs) != 1 {
+				return false
+			}
+			for _, entry := range page.Page.Entries {
+				if entry.Author != "user" {
+					continue
+				}
+				for _, part := range entry.Parts {
+					if part.Kind != "text" {
+						continue
+					}
+					text, ok := nodetest.Payload[string](part.Data)
+					if !ok {
+						obj, _ := nodetest.Payload[struct {
+							Text string `json:"text"`
+						}](part.Data)
+						text = obj.Text
+					}
+					if strings.Contains(text, question) && strings.Contains(text, "Enable now") {
+						return len(script.Requests()) == 1
+					}
+				}
 			}
 		}
-	}
-	wantReply := "Regarding: Enable read replica tonight?\nEnable now"
-	if !slices.Contains(newUserTexts, wantReply) {
-		t.Fatalf("new lead session user turns %q (runs=%d entries=%+v) did not contain redirected contextual reply %q", newUserTexts, len(newHist.Page.Runs), newHist.Page.Entries, wantReply)
-	}
-
-	// Retired Lead Alpha session must NOT receive any new runs!
-	oldHistAfter, err := w.Controller.ReadConversation(w.Ctx, oldLeadSession, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(oldHistAfter.Page.Runs) != len(oldHistBefore.Page.Runs) {
-		t.Fatalf("retired lead session received a turn after lead change: runs %d -> %d", len(oldHistBefore.Page.Runs), len(oldHistAfter.Page.Runs))
-	}
+		return false
+	})
 }
 
-func TestAssistantLegacyTeamAndRoleSessionHidesNewChatHeader(t *testing.T) {
+func TestAssistantHistoricalWorkSessionsOpenByID(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
-	script := nodetest.NewScript(nodetest.Step{}, nodetest.Step{})
+	script := nodetest.NewScript(nodetest.Step{}, nodetest.Step{}, nodetest.Step{}, nodetest.Step{})
+	type historicalThread struct {
+		title   string
+		session protocol.SessionID
+	}
+	var threads []historicalThread
+	// Create genuine transcripts on Harness before installing Work's history-only policy.
+	t.Run("existing profile", func(t *testing.T) {
+		owner := nodetest.Start(t, profile, script, node.Options{})
+		t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+		cfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+		n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
+		w := n.Connect(codedesktop.ForProfile(profile))
+		w.Tester.SetSize(1600, 920)
+
+		roleID := protocol.NewRoleID()
+		teamID := nativeprotocol.TeamID(protocol.NewRoleID())
+		w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
+			"expected_revision": 0,
+			"role": map[string]any{
+				"id": roleID, "key": "reviewer", "name": "Legacy Reviewer", "revision": 0,
+				"description": "Reviews code.", "read_only": false, "skills": []string{}, "instructions": "",
+			},
+		}))
+		w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
+			"expected_revision": 0,
+			"team": map[string]any{
+				"id": teamID, "key": "core", "name": "Legacy Core Team", "revision": 0,
+				"description": "Legacy team.", "instructions": "", "members": []protocol.RoleID{roleID},
+			},
+		}))
+
+		const historicalID = "00112233445566778899aabbccddeeff"
+		for _, tc := range []struct {
+			title       string
+			association view.ConversationAssociation
+			executor    string
+			id          string
+		}{
+			{"Legacy squad", view.ConversationAssociation{Namespace: "sailry-code", Kind: "assistant", ID: "team:" + teamID.String()}, "team", teamID.String()},
+			{"Legacy role", view.ConversationAssociation{Namespace: "sailry-code", Kind: "assistant", ID: "role:" + roleID.String()}, "role", roleID.String()},
+			{"Named meeting", view.ConversationAssociation{Namespace: "sailry-code", Kind: view.NamedGroupChatAssociationKind, ID: "group:" + historicalID, Members: &view.GroupChatMembers{Roles: []protocol.RoleID{roleID}}}, "", ""},
+			{"Private Bot", view.ConversationAssociation{Namespace: "sailry-code", Kind: view.BotAssociationKind, ID: "bot:" + historicalID}, "", ""},
+		} {
+			in := map[string]any{"config": cfg, "title": tc.title, "use_explicit_config": true, "association": tc.association,
+				"message": protocol.ConversationInput{Text: tc.title + " transcript"}}
+			if tc.executor != "" {
+				in["execution"] = "team"
+				in[tc.executor] = map[string]any{"id": tc.id, "revision": 1}
+			}
+			turn := support.Result[protocol.QueuedTurn](t, w.Do(nodetest.DecodeCommand(t, "start_session", in)))
+			threads = append(threads, historicalThread{tc.title, turn.Session})
+		}
+		w.Await("historical transcripts were not stored", func() bool {
+			sessions := w.Controller.Snapshot().Sessions
+			return len(sessions) == len(threads) && !slices.ContainsFunc(sessions, func(s protocol.Session) bool {
+				return s.Activity.Run == nil || s.Activity.Run.Status != protocol.ConversationStatusCompleted
+			})
+		})
+
+	})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	cfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1600, 920)
-
-	roleID := protocol.NewRoleID()
-	teamID := nativeprotocol.TeamID(protocol.NewRoleID())
-	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": roleID, "key": "reviewer", "name": "Legacy Reviewer", "revision": 0,
-			"description": "Reviews code.", "read_only": false, "skills": []string{}, "instructions": "",
-		},
-	}))
-	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
-		"expected_revision": 0,
-		"team": map[string]any{
-			"id": teamID, "key": "core", "name": "Legacy Core Team", "revision": 0,
-			"description": "Legacy team.", "instructions": "", "members": []protocol.RoleID{roleID},
-		},
-	}))
-
-	// Pre-seed one legacy team session and one legacy role session on the Node.
-	teamSess := support.Result[protocol.QueuedTurn](t, w.Do(nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"config": cfg, "title": "Legacy Team Thread", "use_explicit_config": true,
-		"execution":   "team",
-		"team":        map[string]any{"id": teamID, "revision": 1},
-		"message":     protocol.ConversationInput{Text: "Legacy team message"},
-		"association": view.ConversationAssociation{Namespace: "sailry-code", Kind: "assistant", ID: "team:" + teamID.String()},
-	}))).Session
-	roleSess := support.Result[protocol.QueuedTurn](t, w.Do(nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"config": cfg, "title": "Legacy Role Thread", "use_explicit_config": true,
-		"execution":   "team",
-		"role":        map[string]any{"id": roleID, "revision": 1},
-		"message":     protocol.ConversationInput{Text: "Legacy role message"},
-		"association": view.ConversationAssociation{Namespace: "sailry-code", Kind: "assistant", ID: "role:" + roleID.String()},
-	}))).Session
-	w.Await("seeded legacy sessions did not finish initial turns", func() bool {
-		var gotTeam, gotRole bool
-		for _, s := range w.Controller.Snapshot().Sessions {
-			if s.ID == teamSess && s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted {
-				gotTeam = true
-			}
-			if s.ID == roleSess && s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted {
-				gotRole = true
-			}
-		}
-		return gotTeam && gotRole
-	})
-
-	// Expose both legacy sessions through stored Inbox rows so clicking opens them by exact session ID.
 	store := workitems.NewStore(profile)
-	if _, _, err := store.UpsertInboxItem(workitems.InboxItem{
-		Kind: workitems.InboxBlocked, Key: "legacy-team", Session: teamSess, Title: "Open legacy team thread",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := store.UpsertInboxItem(workitems.InboxItem{
-		Kind: workitems.InboxBlocked, Key: "legacy-role", Session: roleSess, Title: "Open legacy role thread",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	w.App.Navigate(assistant.PageID)
-	for _, tc := range []struct {
-		rowTitle   string
-		headerName string
-		message    string
-	}{
-		{"Open legacy team thread", "Legacy Core Team", "Legacy team message"},
-		{"Open legacy role thread", "Legacy Reviewer", "Legacy role message"},
-	} {
-		w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
-		w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, tc.rowTitle))
-		w.Await("legacy session "+tc.headerName+" did not open by exact ID", func() bool {
-			main := assistantMain(w)
-			return assistantShowsConversation(w, main) &&
-				assistantColumnText(w, assistantRecipientHeader(w), tc.headerName) &&
-				assistantColumnText(w, main, tc.message)
-		})
-		if btn, shown := assistantHeaderButton(w, "chat_new"); shown {
-			t.Fatalf("legacy %s conversation must hide New chat header button, got %+v", tc.headerName, btn)
+	for _, tc := range threads {
+		if _, _, err := store.UpsertInboxItem(workitems.InboxItem{
+			Kind: workitems.InboxBlocked, Key: tc.session.String(), Session: tc.session, Title: tc.title,
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	// A Bot's chat is one continuous conversation: no New chat either.
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_bot"), true))
-	w.Await("Bot conversation did not open", func() bool {
-		return assistantShowsConversation(w, assistantMain(w)) && strings.TrimSpace(support.Label("chat_new")) != ""
-	})
-	if btn, shown := assistantHeaderButton(w, "chat_new"); shown {
-		t.Fatalf("a Bot conversation must hide New chat, got %+v", btn)
+	w.App.Navigate(assistant.PageID)
+	for _, tc := range threads {
+		w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+		w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, tc.title))
+		w.Await("did not open read-only "+tc.title+" by ID", func() bool {
+			log, readOnly := assistantReadOnlyTranscript(w, assistantMain(w))
+			_, observed := w.Controller.Conversation(tc.session)
+			return readOnly && observed && assistantColumnText(w, assistantRecipientHeader(w), assistantBotNavName) &&
+				assistantColumnText(w, log.Bounds, tc.title+" transcript")
+		})
+	}
+	if got := len(script.Requests()); got != len(threads) {
+		t.Fatalf("viewing historical threads generated model calls: got %d for %d saved threads", got, len(threads))
 	}
 }

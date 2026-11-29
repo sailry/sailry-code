@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Request one-time user confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks to start/dispatch work now. A project mention, @mention, recipient choice, discussion, plan selection, or progress question never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. If the user selects a team or role, pass its exact ID and revision. To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. The Node asks for confirmation; never claim work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Dispatch an independent task in the selected project. Its saved autonomy controls whether the owner must confirm first. Call only when the user explicitly asks to start/dispatch work now. A project mention, @mention, recipient choice, discussion, plan selection, or progress question never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. For a selected Squad or Bot, pass its exact team or role ID and revision. Omit both for the default model. To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {"label": "Dispatch project task"}
     },
@@ -51,7 +51,7 @@
         },
         "additionalProperties": false
       },
-      "description": "In a project lead session, project is implicit (omit it to read this project's task board; foreign projects are rejected). In Bot or group discussions, pass an exact project ID (from an @-selected project_ref in the user's message) in project to read its task board, live progress/blockers/pending deliveries, and available owner selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits or starting an existing card without a work_id; work_id is a separate dispatch identifier. Without project (outside lead sessions), read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Never ask a human user to type a raw project ID (UUID); if no project is @mentioned and no matching conversation work exists, ask the user to @mention the project in the composer. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
+      "description": "In a project lead session, project is implicit (omit it to read this project's task board; foreign projects are rejected). In the Sailry conversation, pass an exact project ID (from an @-selected project_ref in the user's message) in project to read its saved autonomy, task board, live progress/blockers/pending deliveries, and available Bot and Squad selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits or starting an existing card without a work_id; work_id is a separate dispatch identifier. Without project (outside lead sessions), read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Never ask a human user to type a raw project ID (UUID); if no project is @mentioned and no matching conversation work exists, ask the user to @mention the project in the composer. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
       "initial": true,
       "display": {"label": "List project tasks"}
     },
@@ -131,57 +131,6 @@
       "concurrent": true,
       "discussion_allowed": true,
       "display": {"label": "List project reports"}
-    },
-    {
-      "name": "message_project_lead",
-      "description": "Queue an instruction, question, or handoff message into a specific project's configured lead conversation without waiting for its reply. Call in Bot discussions when the user asks to tell, ask, or instruct a project's lead to handle or follow up on something. Pass the exact project ID (from an @-selected project_ref or list_project_reports) and a concise, self-contained message. Never invent project IDs or claim the lead has already completed the request; this only delivers the message to the lead conversation.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "project": {"type": "string", "minLength": 1},
-          "message": {"type": "string", "minLength": 1}
-        },
-        "required": ["project", "message"],
-        "additionalProperties": false
-      },
-      "initial": true,
-      "read_only": false,
-      "discussion_allowed": true,
-      "display": {"label": "Message project lead"}
-    },
-    {
-      "name": "propose_meeting_minutes",
-      "description": "Record concise meeting minutes and proposed follow-up todos for this group chat discussion so the owner can review and explicitly confirm which todos to add to the board. Call once when ending a meeting or asked to summarize meeting minutes. NEVER creates board tasks directly—all proposed todos wait for owner confirmation. Pass only real project IDs and valid team/role owner keys confirmed in the discussion; omit project or owner when uncertain.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "title": {"type": "string", "minLength": 1},
-          "summary": {"type": "string", "minLength": 1},
-          "decisions": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
-          "todos": {
-            "type": "array",
-            "maxItems": 20,
-            "items": {
-              "type": "object",
-              "properties": {
-                "title": {"type": "string", "minLength": 1},
-                "description": {"type": "string"},
-                "acceptance_criteria": {"type": "string"},
-                "project": {"type": "string"},
-                "owner": {"type": "string"}
-              },
-              "required": ["title"],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": ["title", "summary"],
-        "additionalProperties": false
-      },
-      "initial": true,
-      "read_only": true,
-      "discussion_allowed": true,
-      "display": {"label": "Propose meeting minutes"}
     },
     {
       "name": "list_triage_items",

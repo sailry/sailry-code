@@ -1,10 +1,8 @@
 package assistant
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -82,36 +80,7 @@ func validGroupMembers(members []GroupMember) bool {
 	return true
 }
 
-// CreateGroup saves a named recipient without creating a session or project binding.
-// Duplicate names are valid; neither lookup nor history uses the display name.
-func (s *Store) CreateGroup(draft GroupDraft) (Group, error) {
-	name := strings.TrimSpace(draft.Name)
-	if name == "" {
-		return Group{}, errors.New("group name is required")
-	}
-	members := slices.Clone(draft.Members)
-	if !validGroupMembers(members) {
-		return Group{}, errors.New("select one or more distinct team or role members")
-	}
-
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return Group{}, err
-	}
-	group := Group{Name: name, Members: members}
-	for {
-		var value [16]byte
-		rand.Read(value[:])
-		group.ID = GroupID(hex.EncodeToString(value[:]))
-		if value != [16]byte{} && !slices.ContainsFunc(data.Groups, func(g Group) bool { return g.ID == group.ID }) {
-			break
-		}
-	}
-	data.Groups = append(data.Groups, group)
-	if err := s.save(data); err != nil {
-		return Group{}, err
-	}
-	return group, nil
+// CreateGroup rejects the legacy Work group editor on every profile.
+func (*Store) CreateGroup(GroupDraft) (Group, error) {
+	return Group{}, errors.New("historical group chats are read-only")
 }

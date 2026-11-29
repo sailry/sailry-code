@@ -7,10 +7,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 )
 
-const (
-	assistantBotNameKey = "assistant_bot"
-	leadRemovedNameKey  = "assistant_lead_removed"
-)
+const assistantBotNameKey = "assistant_bot"
 
 func (r recipientRow) displayName(c *ui.Context) string {
 	if c != nil && r.nameKey != "" {

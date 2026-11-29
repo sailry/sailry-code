@@ -198,7 +198,7 @@ type Draft struct {
 
 const (
 	storeFilename = "assistant-work-items.json"
-	storeVersion  = 4
+	storeVersion  = 5
 )
 
 // ErrRevisionConflict indicates that an item has changed since it was read.
@@ -259,6 +259,7 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
+	WorkMigration       uint64               `json:"work_migration,omitempty"`
 	Version             int                  `json:"version"`
 	Items               []Item               `json:"items"`
 	Bindings            []Binding            `json:"conversations,omitempty"`
@@ -872,11 +873,6 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 			usage[u.Project] = u.Count
 		}
 	}
-	minutes := make([]MeetingMinutes, len(data.Minutes))
-	for i, m := range data.Minutes {
-		minutes[i] = cloneMeetingMinutes(m)
-	}
-	sortMeetingMinutes(minutes)
 	sources := make([]ProjectSource, len(data.Sources))
 	for i, src := range data.Sources {
 		sources[i] = cloneProjectSource(src)
@@ -890,13 +886,13 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 		Bots:         data.botsWithDefault(),
 		Items:        data.Items,
 		Bindings:     data.Bindings,
-		Groups:       data.Groups,
+		Groups:       nil,
 		Charters:     data.Charters,
 		Reports:      data.Reports,
 		Inbox:        data.Inbox,
 		DigestConfig: cfg,
 		WakeUsage:    usage,
-		Minutes:      minutes,
+		Minutes:      nil,
 		Sources:      sources,
 		TriageItems:  triage,
 	}, nil

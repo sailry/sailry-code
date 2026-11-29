@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -10,7 +11,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type projectReportsUIState struct {
@@ -32,19 +32,8 @@ func renderProjectTitle(c *ui.Context, s screen, a screenActions) {
 		if s.Charter != nil && s.Charter.Health != service.HealthUnknown {
 			kit.Badge(c.Key("health"), healthLabel(c, s.Charter.Health), healthBadgeTone(s.Charter.Health)).Shrink(0)
 		}
-		if s.Charter != nil {
-			kit.Tags(c.Key("lead"), s.ProjectLead.displayName(c)).Shrink(0)
-		}
-		if s.LeadSessionWaiting {
-			dot := ui.Box(c.Key("wait")).Size(m.dot, m.dot).Radius(m.dot / 2).Background(p.Warning).Shrink(0)
-			kit.Tooltip(c, dot, i18n.T(c, "assistant_waiting_badge"))
-		}
-		issues := i18n.T(c, "assistant_project_tab_triage")
-		if s.OpenTriageCount > 0 {
-			issues = i18n.T(c, "assistant_project_tab_triage_count", "count", fmt.Sprint(s.OpenTriageCount))
-		}
-		tabs := []projectTab{projectTabLead, projectTabBoard, projectTabTriage, projectTabReports}
-		labels := []string{i18n.T(c, "assistant_project_tab_lead"), i18n.T(c, "assistant_project_tab_board"), issues, i18n.T(c, "assistant_project_tab_reports")}
+		tabs := []projectTab{projectTabBoard, projectTabActivity}
+		labels := []string{i18n.T(c, "assistant_project_tab_board"), i18n.T(c, "assistant_project_tab_activity")}
 		selected := max(0, slices.Index(tabs, s.ProjectTab))
 		seg := kit.Segmented(c, "project-tabs", &selected, labels, kit.SegmentedProps{}).Shrink(0)
 		if seg.Changed() && selected >= 0 && selected < len(tabs) && a.SelectProjectTab != nil {
@@ -55,22 +44,15 @@ func renderProjectTitle(c *ui.Context, s screen, a screenActions) {
 
 // renderProjectHeader fills the Shell header's trailing slot with the
 // current tab's controls and the project's sources and settings.
-func renderProjectHeader(c *ui.Context, p *workbench, scope service.Scope, s screen, a screenActions) {
+func renderProjectHeader(c *ui.Context, s screen, a screenActions) {
 	m := metricsOf(c)
 	ui.Row(c.Key("project-header")).Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		switch s.ProjectTab {
-		case projectTabLead:
-			if header := s.Conversation.Header; header != nil && p.active && p.visible() && p.view == viewProject && p.projectTab == projectTabLead {
-				header(c.Key(scope), "")
-			}
-		case projectTabBoard:
+		if s.ProjectTab == projectTabBoard {
 			from := s
 			from.Project = s.SelectedProject.String()
 			renderNewTaskButton(c, s, a, from)
-		case projectTabTriage:
-			renderTriageHeader(c, s, a)
 		}
-		if s.Charter != nil && a.OpenCharterDialog != nil {
+		if a.OpenCharterDialog != nil {
 			kit.IconButton(c.Key("project-settings"), icons.Settings2, i18n.T(c, "assistant_project_settings"), m.control, false).
 				Disabled(!s.CanWrite).OnClick(func() {
 				a.OpenCharterDialog(s.SelectedProject)
@@ -79,56 +61,8 @@ func renderProjectHeader(c *ui.Context, p *workbench, scope service.Scope, s scr
 	})
 }
 
-// renderProjectReports is the reports timeline, newest first and grouped by
-// day. The latest report starts open; a click on any one toggles it.
-func renderProjectReports(c *ui.Context, s screen, a screenActions) {
-	m := metricsOf(c)
-	root := ui.Column(c.Key("project-reports")).FillWidth().Grow(1).Basis(0).MinHeight(0).MinWidth(0)
-	state := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
-		return projectReportsUIState{expanded: make(map[string]bool)}
-	})
-	root.Children(func() {
-		if len(s.ProjectReports) == 0 {
-			ui.Column(c.Key("empty")).FillWidth().Grow(1).Justify(ui.Center).Padding(m.pane).Children(func() {
-				kit.Result(c, kit.ResultProps{
-					Icon:     iconReports,
-					Title:    i18n.T(c, "assistant_reports_empty"),
-					SubTitle: i18n.T(c, "assistant_reports_empty_hint"),
-				})
-			})
-			return
-		}
-		latest := reportKey(s.ProjectReports[0])
-		ui.Scroll(c.Key("list")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c.Key("inner")).FillWidth().Padding(m.inset).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("col")).FillWidth().MaxWidth(c.Theme().Space(220)).Gap(m.section).Children(func() {
-					for _, day := range groupByDay(c, s.ProjectReports, func(r service.Report) int64 { return r.At }) {
-						day := day
-						ui.Column(c.Key(day.key)).FillWidth().Children(func() {
-							kit.ListHeading(c, day.label)
-							kit.ListGroup(c, "rows", func() {
-								for _, i := range day.rows {
-									report := s.ProjectReports[i]
-									key := reportKey(report)
-									toggled, ok := state.expanded[key]
-									expanded := key == latest
-									if ok {
-										expanded = toggled
-									}
-									renderProjectReportRow(c, s, a, report, expanded, func() {
-										if state.expanded == nil {
-											state.expanded = make(map[string]bool)
-										}
-										state.expanded[key] = !expanded
-									})
-								}
-							})
-						})
-					}
-				})
-			})
-		})
-	})
+func renderProjectActivity(c *ui.Context, s screen, a screenActions) {
+	renderWorkFeed(c, s, a, inboxAll, boardAllProjects, true)
 }
 
 // reportKey tells reports apart across projects in the global view.

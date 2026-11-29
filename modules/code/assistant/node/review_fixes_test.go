@@ -109,7 +109,7 @@ func TestReview1DeleteRecreateCharterDistinctSessionAndRosterCheck(t *testing.T)
 		t.Fatal(err)
 	}
 	c2, err := store.SaveCharter(assistant.Charter{
-		Project: proj, Lead: "role:" + roleID.String(), Autonomy: assistant.AutonomyAct, LeadChangedAt: now.UnixMilli(),
+		Project: proj, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyAct, LeadChangedAt: now.UnixMilli(),
 	}, 0)
 	if err != nil || c2.LeadGeneration != 2 {
 		t.Fatalf("recreated charter = (%+v, %v); want LeadGeneration=2", c2, err)
@@ -127,7 +127,7 @@ func TestReview1DeleteRecreateCharterDistinctSessionAndRosterCheck(t *testing.T)
 	projMismatch := protocol.ProjectID{0x12, 0x02}
 	host.projects[projMismatch] = "Beta"
 	cMis, err := store.SaveCharter(assistant.Charter{
-		Project: projMismatch, Lead: "role:" + roleID.String(), Autonomy: assistant.AutonomyAct,
+		Project: projMismatch, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyAct,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +139,8 @@ func TestReview1DeleteRecreateCharterDistinctSessionAndRosterCheck(t *testing.T)
 		CreationOrder: 100,
 		Association:   &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: protocol.ProjectLeadAssociationKind, ID: "project:" + projMismatch.String()},
 	}
-	badSess.Roles.Execution = protocol.ConversationExecutionModel
+	badSess.Roles.Execution = protocol.ConversationExecutionTeam
+	badSess.Roles.Profiles = []protocol.RoleProfile{{ID: roleID, Revision: 1}}
 	host.storedSessions[badSessID] = badSess
 	cMisBound, err := store.BindCharterSession(projMismatch, badSessID)
 	if err != nil {
@@ -190,7 +191,7 @@ func TestReview1DeleteRecreateCharterDistinctSessionAndRosterCheck(t *testing.T)
 	projCollide := protocol.ProjectID{0x12, 0x03}
 	host.projects[projCollide] = "Gamma"
 	cCol, err := store.SaveCharter(assistant.Charter{
-		Project: projCollide, Lead: "role:" + roleID.String(), Autonomy: assistant.AutonomyPropose,
+		Project: projCollide, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -547,18 +548,11 @@ func TestReviewHeartbeatSelfGeneratedBlockedNoExtraTurn(t *testing.T) {
 
 func TestStepBNonLocalToolsAndBotVisibility(t *testing.T) {
 	alpha := protocol.ProjectID{0xb1}
-	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha"})
-
 	owner := protocol.User{ID: protocol.UserID{1}, Local: true, State: "active"}
 	remote := protocol.User{ID: protocol.UserID{2}, Local: false, State: "active"}
-
+	privBot := assistant.Bot{ID: "private", Revision: 1, Name: "Private Bot", Owner: owner.ID, Visibility: protocol.ProjectVisibilityPrivate}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha"}, privBot)
 	host.user = owner
-	privBot, err := store.SaveBot(assistant.Bot{
-		Name: "Private Bot", Owner: owner.ID, Visibility: protocol.ProjectVisibilityPrivate,
-	}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := store.SaveCharter(assistant.Charter{
 		Project: alpha, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyAct,
 	}, 0); err != nil {
@@ -634,96 +628,6 @@ func TestStepBNonLocalToolsAndBotVisibility(t *testing.T) {
 	}
 }
 
-func TestStepBOwnerBotTaskBoardScopeAndPrepare(t *testing.T) {
-	alpha, beta := protocol.ProjectID{0xd1}, protocol.ProjectID{0xd2}
-	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha", beta: "Beta"})
-
-	bot, err := store.SaveBot(assistant.Bot{Name: "Alpha Bot"}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.SaveCharter(assistant.Charter{
-		Project: alpha, Lead: assistant.BotLead(bot.ID), Autonomy: assistant.AutonomyAct,
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
-	betaItem, err := store.Create(assistant.Draft{
-		Node: host.nodeID, Project: beta, Title: "Beta work", Owner: "self",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	alphaItem, err := store.Create(assistant.Draft{
-		Node: host.nodeID, Project: alpha, Title: "Alpha work", Owner: "self",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	board := taskBoard{svc: svc, scope: botProjectScope(svc, bot.ID)}
-	if _, err := board.ReadProject(context.Background(), native.ProjectTaskBoardScope{
-		Node: host.nodeID, Project: beta, ProfileDir: svc.profileDir,
-	}, protocol.ReadProjectTaskInput{}); err == nil {
-		t.Fatal("expected out-of-scope ReadProject on beta to fail")
-	}
-	work := protocol.ProjectTaskWork{
-		ID: protocol.RequestID{0xd5}, Project: alpha,
-		Role: &protocol.RoleReference{ID: [16]byte{1}, Revision: 1},
-		Session: new(protocol.SessionID{0xd6}),
-		Title: "Alpha work", Message: "Do it", State: protocol.ProjectTaskWorkQueued, Revision: 1,
-	}
-	if _, err := board.BindCardStart(context.Background(), native.ProjectTaskBoardScope{
-		Node: host.nodeID, Project: beta, ProfileDir: svc.profileDir,
-	}, betaItem.ID, betaItem.Revision, work); err == nil {
-		t.Fatal("expected out-of-scope BindCardStart on beta to fail")
-	}
-
-	changed, err := board.BindCardStart(context.Background(), native.ProjectTaskBoardScope{
-		Node: host.nodeID, Project: alpha, ProfileDir: svc.profileDir,
-	}, alphaItem.ID, alphaItem.Revision, work)
-	if err != nil || !changed {
-		t.Fatalf("first BindCardStart = (%v, %v), want (true, nil)", changed, err)
-	}
-	changed2, err := board.BindCardStart(context.Background(), native.ProjectTaskBoardScope{
-		Node: host.nodeID, Project: alpha, ProfileDir: svc.profileDir,
-	}, alphaItem.ID, alphaItem.Revision, work)
-	if err != nil || changed2 {
-		t.Fatalf("idempotent BindCardStart replay = (%v, %v), want (false, nil)", changed2, err)
-	}
-
-	// Verify dispatch prepare guard in owner Bot chat.
-	prep := prepareScopeDispatchArgs(botProjectScope(svc, bot.ID))
-	if _, err := prep(context.Background(), json.RawMessage(`{"project":"`+beta.String()+`","title":"x","message":"y"}`)); err == nil {
-		t.Fatal("expected dispatch prepare to reject unled project beta")
-	}
-	rawAlpha := json.RawMessage(`{"project":"` + alpha.String() + `","title":"x","message":"y"}`)
-	gotRaw, err := prep(context.Background(), rawAlpha)
-	if err != nil || string(gotRaw) != string(rawAlpha) {
-		t.Fatalf("dispatch prepare on led alpha = (%s, %v)", gotRaw, err)
-	}
-
-	botInv := &native.AgentInvocation{}
-	botInv.Session.ID = protocol.SessionID{0xd7}
-	botInv.Session.Roles.Execution = protocol.ConversationExecutionModel
-	botInv.Session.Association = &protocol.ConversationAssociation{
-		Namespace: "sailry-code", Kind: BotAssociationKind, ID: "bot:" + bot.ID,
-	}
-	host.scopedConfigs = nil
-	if _, err := (module{}).ToolsForTurn(context.Background(), host, botInv); err != nil {
-		t.Fatal(err)
-	}
-	var startCfg *native.ScopedToolConfig
-	for i := range host.scopedConfigs {
-		if host.scopedConfigs[i].Spec.Operation == protocol.ToolOperationStartProjectTask {
-			startCfg = &host.scopedConfigs[i]
-			break
-		}
-	}
-	if startCfg == nil || startCfg.PrepareArgs == nil {
-		t.Fatalf("expected dispatch_project_task ScopedToolConfig with PrepareArgs in owner bot chat, got %+v", startCfg)
-	}
-}
-
 func TestStepBAnswerTaskQuestionPrepareValidation(t *testing.T) {
 	alpha, beta := protocol.ProjectID{0xe1}, protocol.ProjectID{0xe2}
 	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha", beta: "Beta"})
@@ -739,7 +643,7 @@ func TestStepBAnswerTaskQuestionPrepareValidation(t *testing.T) {
 
 	inv := &native.AgentInvocation{}
 	inv.Run.Turn = protocol.TurnID{0xe4}
-	tool, err := buildAnswerTaskQuestionTool(catalogSpec(t, "answer_task_question"), host, svc, inv, alpha, nil, true)
+	tool, err := buildAnswerTaskQuestionTool(catalogSpec(t, "answer_task_question"), host, svc, inv, alpha, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +675,12 @@ func TestStepBAnswerTaskQuestionPrepareValidation(t *testing.T) {
 
 func TestStepBReadOnlyRPCGuardAndCommandCenterIndex(t *testing.T) {
 	alpha, beta := protocol.ProjectID{0xf1}, protocol.ProjectID{0xf2}
-	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha"})
+	owner := protocol.User{ID: protocol.UserID{1}, Local: true, State: "active"}
+	other := protocol.User{ID: protocol.UserID{2}, Local: false, State: "active"}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha"},
+		assistant.Bot{ID: "private", Revision: 1, Name: "Private Bot", Owner: owner.ID, Visibility: protocol.ProjectVisibilityPrivate},
+		assistant.Bot{ID: "shared", Revision: 2, Name: "Shared Bot", Owner: owner.ID},
+	)
 	ctx := sdktest.WithModuleCallEnvironment(context.Background(), host, "")
 
 	for _, action := range []string{"card_create", "charter_save", "source_poll_now"} {
@@ -785,13 +694,6 @@ func TestStepBReadOnlyRPCGuardAndCommandCenterIndex(t *testing.T) {
 		}
 	}
 
-	owner := protocol.User{ID: protocol.UserID{1}, Local: true, State: "active"}
-	other := protocol.User{ID: protocol.UserID{2}, Local: false, State: "active"}
-	if _, err := store.SaveBot(assistant.Bot{
-		Name: "Private Bot", Owner: owner.ID, Visibility: protocol.ProjectVisibilityPrivate,
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := store.SaveCharter(assistant.Charter{Project: alpha, Lead: assistant.LeadBot}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -823,9 +725,10 @@ func TestStepBReadOnlyRPCGuardAndCommandCenterIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	var idx struct {
-		Bots      []assistant.Bot       `json:"bots"`
-		Charters  []assistant.Charter   `json:"charters"`
-		OpenInbox []assistant.InboxItem `json:"open_inbox"`
+		Bots      []assistant.Bot                            `json:"bots"`
+		History   map[string]assistant.HistoricalBotIdentity `json:"history_bots"`
+		Charters  []assistant.Charter                        `json:"charters"`
+		OpenInbox []assistant.InboxItem                      `json:"open_inbox"`
 	}
 	if err := json.Unmarshal(raw, &idx); err != nil {
 		t.Fatal(err)
@@ -836,10 +739,8 @@ func TestStepBReadOnlyRPCGuardAndCommandCenterIndex(t *testing.T) {
 	if len(idx.OpenInbox) != 1 || idx.OpenInbox[0].ID != openItem.ID {
 		t.Fatalf("unexpected open inbox in command_center_index: %+v", idx.OpenInbox)
 	}
-	for _, b := range idx.Bots {
-		if b.Visibility == protocol.ProjectVisibilityPrivate {
-			t.Fatalf("non-owner saw private bot in command_center_index: %+v", b)
-		}
+	if len(idx.Bots) != 1 || idx.Bots[0].ID != assistant.DefaultBotID || len(idx.History) != 1 || idx.History["shared"].Name != "Shared Bot" {
+		t.Fatalf("unexpected visible Work roster and historical identities: %+v, %+v", idx.Bots, idx.History)
 	}
 }
 

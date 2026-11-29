@@ -58,7 +58,12 @@ func TestAssistantChangesOwnerOnExistingBoardWithoutDispatch(t *testing.T) {
 	update := nodetest.Step{ID: "change-owner", Tool: assign, Arguments: nodetest.Arguments(input)}
 	bot.Reset(update, nodetest.Step{})
 	edited := submitAssistantTurn(t, owner, read.Session, "Change the owner of this task in Target to me. Do not start it.")
-	assistantAwaitTurn(t, owner, edited, nil)
+	assistantAwaitTurn(t, owner, edited, func(a protocol.ConversationApproval) string {
+		if a.CanRemember || a.Source != protocol.ConversationApprovalSourceUser {
+			t.Fatalf("unexpected owner approval %+v", a)
+		}
+		return "approve"
+	})
 	result := readAssistantToolResult[assistant.ProjectTaskCard](t, owner, edited, update.ID, assign)
 	if result.Item != task.ID || result.Owner != "self" || result.Revision != task.Revision+1 || result.Status != assistant.Todo || result.Executor != "" {
 		t.Fatalf("owner tool changed something other than the primary owner: %+v", result)
@@ -72,7 +77,7 @@ func TestAssistantChangesOwnerOnExistingBoardWithoutDispatch(t *testing.T) {
 	invalid := nodetest.Step{ID: "other-project-owner", Tool: assign, Arguments: nodetest.Arguments(input)}
 	bot.Reset(invalid, nodetest.Step{})
 	rejected := submitAssistantTurn(t, owner, read.Session, "Update the owner of the selected task in Target only.")
-	assistantAwaitTurn(t, owner, rejected, nil)
+	assistantAwaitTurn(t, owner, rejected, func(protocol.ConversationApproval) string { return "approve" })
 	response := detachedToolResponses(t, owner, rejected.Session, rejected.ID)[invalid.ID]
 	if response == nil || response.Status == sdktest.ToolSuccess {
 		t.Fatalf("scope mismatch did not fail: %+v", response)

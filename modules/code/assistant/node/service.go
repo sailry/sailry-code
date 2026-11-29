@@ -48,7 +48,11 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 		svc.notices = assistant.NewFeedbackDispatcher(nodeNoticeSink{host: host})
 		svc.RegisterChannelAdapter(newGitHubSourceAdapter(host, svc.store))
 		svc.RegisterChannelAdapter(newSentrySourceAdapter(host, svc.store))
-		migrateLegacyLeads(ctx, host, svc.store)
+		if err := svc.store.MigrateWork(ctx, host); err != nil {
+			// Old identities and their reserved role IDs survive an unavailable
+			// provider or storage failure and are retried at the next startup.
+			slog.Error("assistant Work migration is incomplete", "err", err)
+		}
 		if err := reconcileAllAssistantSchedules(ctx, host, svc.store); err != nil {
 			slog.Warn("assistant wake: startup schedule reconcile failed", "err", err)
 		}
@@ -219,7 +223,7 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 func isReadOnlyAssistantAction(action string) bool {
 	switch action {
 	case "board_list", "board_history", "command_center_list", "command_center_index",
-		"report_list", "inbox_list", "digest_config_get", "minutes_list", "source_accounts":
+		"report_list", "inbox_list", "digest_config_get", "source_accounts":
 		return true
 	default:
 		return false
@@ -296,9 +300,16 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		return item, nil
 	}
 
+	historyBots := func() (map[string]assistant.HistoricalBotIdentity, error) {
+		if projectScoped {
+			return nil, nil
+		}
+		return s.store.HistoricalBotIdentities(user.ID)
+	}
+
 	switch call.Action {
 	case "board_list":
-		items, _, groups, err := s.store.ReadWithGroups()
+		items, _, err := s.store.Read()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -319,14 +330,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 			filtered = append(filtered, it)
 		}
-		visibleGroups := groups
-		if !user.Local || projectScoped {
-			visibleGroups = nil
-		}
 		return encodeJSON(struct {
-			Items  []assistant.Item  `json:"items"`
-			Groups []assistant.Group `json:"groups"`
-		}{filtered, visibleGroups}, nil)
+			Items []assistant.Item `json:"items"`
+		}{filtered}, nil)
 
 	case "board_history":
 		var req struct {
@@ -730,21 +736,26 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				bots = append(bots, b)
 			}
 		}
+		history, err := historyBots()
+		if err != nil {
+			return nil, nil, err
+		}
 		return encodeJSON(struct {
-			Bots           []assistant.Bot              `json:"bots"`
-			Items          []assistant.Item             `json:"items"`
-			Bindings       []assistant.Binding          `json:"bindings,omitempty"`
-			Groups         []assistant.Group            `json:"groups"`
-			Charters       []assistant.Charter          `json:"charters"`
-			Reports        []assistant.Report           `json:"reports"`
-			Inbox          []assistant.InboxItem        `json:"inbox"`
-			DigestConfig   *assistant.OwnerDigestConfig `json:"digest_config,omitempty"`
-			WakeUsage      map[protocol.ProjectID]int   `json:"wake_usage,omitempty"`
-			Minutes        []assistant.MeetingMinutes   `json:"minutes,omitempty"`
-			Sources        []assistant.ProjectSource    `json:"sources,omitempty"`
-			Triage         []assistant.TriageItem       `json:"triage,omitempty"`
-			StandingGrants []protocol.StandingApproval  `json:"standing_grants,omitempty"`
-		}{bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, visibleDigest, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
+			HistoryBots    map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
+			Bots           []assistant.Bot                            `json:"bots"`
+			Items          []assistant.Item                           `json:"items"`
+			Bindings       []assistant.Binding                        `json:"bindings,omitempty"`
+			Groups         []assistant.Group                          `json:"groups"`
+			Charters       []assistant.Charter                        `json:"charters"`
+			Reports        []assistant.Report                         `json:"reports"`
+			Inbox          []assistant.InboxItem                      `json:"inbox"`
+			DigestConfig   *assistant.OwnerDigestConfig               `json:"digest_config,omitempty"`
+			WakeUsage      map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
+			Minutes        []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
+			Sources        []assistant.ProjectSource                  `json:"sources,omitempty"`
+			Triage         []assistant.TriageItem                     `json:"triage,omitempty"`
+			StandingGrants []protocol.StandingApproval                `json:"standing_grants,omitempty"`
+		}{history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, visibleDigest, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
 
 	case "command_center_index":
 		projectVisible := func(id protocol.ProjectID) bool {
@@ -788,84 +799,16 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 		}
 		slices.SortStableFunc(openInbox, compareInboxOpenNewestFirst)
-		return encodeJSON(struct {
-			Bots      []assistant.Bot       `json:"bots"`
-			Charters  []assistant.Charter   `json:"charters"`
-			OpenInbox []assistant.InboxItem `json:"open_inbox"`
-		}{bots, charters, openInbox}, nil)
-
-	case "bot_save":
-		var req struct {
-			Bot              assistant.Bot `json:"bot"`
-			ExpectedRevision uint64        `json:"expected_revision"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil {
-			return nil, nil, invalidCall("invalid bot_save payload")
-		}
-		if projectScoped {
-			return nil, nil, permissionDenied("bots are managed in profile scope")
-		}
-		draft := req.Bot
-		if draft.ID == "" {
-			// Any user may create a Bot; its creator owns it.
-			draft.Owner = user.ID
-		} else {
-			current, found, err := s.store.ReadBot(draft.ID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !found || !current.VisibleTo(user.ID) {
-				return nil, nil, mapStoreErr(assistant.ErrBotNotFound)
-			}
-			if !current.EditableBy(user.ID, user.Local) {
-				return nil, nil, permissionDenied("only the bot's owner can edit it")
-			}
-			draft.Owner = current.Owner
-			if draft.Visibility == "" {
-				draft.Visibility = current.Visibility
-			}
-			if draft.Visibility != current.Visibility && !botOwnedBy(current, user) {
-				return nil, nil, permissionDenied("only the bot's owner can change its visibility")
-			}
-		}
-		if draft.Visibility == protocol.ProjectVisibilityPrivate && draft.ID != "" {
-			if err := checkPrivateBotLeads(ctx, host, s.store, draft); err != nil {
-				return nil, nil, err
-			}
-		}
-		saved, err := s.store.SaveBot(draft, req.ExpectedRevision)
-		if err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		return encodeJSON(saved, changedEvents(true))
-
-	case "bot_delete":
-		var req struct {
-			ID               string `json:"id"`
-			ExpectedRevision uint64 `json:"expected_revision"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == "" || req.ExpectedRevision == 0 {
-			return nil, nil, invalidCall("invalid bot_delete payload")
-		}
-		if projectScoped {
-			return nil, nil, permissionDenied("bots are managed in profile scope")
-		}
-		current, found, err := s.store.ReadBot(req.ID)
+		history, err := historyBots()
 		if err != nil {
 			return nil, nil, err
 		}
-		if !found || !current.VisibleTo(user.ID) {
-			return nil, nil, mapStoreErr(assistant.ErrBotNotFound)
-		}
-		if !current.EditableBy(user.ID, user.Local) {
-			return nil, nil, permissionDenied("only the bot's owner can delete it")
-		}
-		if err := s.store.DeleteBot(req.ID, req.ExpectedRevision); err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
 		return encodeJSON(struct {
-			Deleted bool `json:"deleted"`
-		}{true}, changedEvents(true))
+			HistoryBots map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
+			Bots        []assistant.Bot                            `json:"bots"`
+			Charters    []assistant.Charter                        `json:"charters"`
+			OpenInbox   []assistant.InboxItem                      `json:"open_inbox"`
+		}{history, bots, charters, openInbox}, nil)
 
 	case "charter_save":
 		var req struct {
@@ -902,14 +845,8 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				existingCharter, hasExisting = existing, true
 			}
 		}
-		leadRev, err := validateLeadCatalog(ctx, host, s.store, req.Lead, existingCharter.Lead)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !hasExisting || strings.TrimSpace(req.Lead) != existingCharter.Lead {
-			if err := checkLeadBotVisible(ctx, host, s.store, user, req.Lead, req.Project); err != nil {
-				return nil, nil, err
-			}
+		if req.Lead != "" && req.Lead != assistant.LeadBot {
+			return nil, nil, invalidCall("Sailry manages every project")
 		}
 		if !executorModelSet && hasExisting {
 			executorModel = existingCharter.ExecutorModel
@@ -920,7 +857,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			dailyWakeLimit = existingCharter.DailyWakeLimit
 		}
 		var minOrder uint64
-		if req.ExpectedRevision == 0 || (hasExisting && strings.TrimSpace(req.Lead) != existingCharter.Lead) {
+		if req.ExpectedRevision == 0 || (hasExisting && existingCharter.Lead != assistant.LeadBot) {
 			watermark, wmErr := host.SessionCreationWatermark(ctx)
 			if wmErr != nil {
 				return nil, nil, wmErr
@@ -934,8 +871,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		saved, err := s.store.SaveCharter(assistant.Charter{
 			Project:              req.Project,
-			Lead:                 req.Lead,
-			LeadRevision:         leadRev,
+			Lead:                 assistant.LeadBot,
 			LeadChangedAt:        nowOrWall(host).UnixMilli(),
 			LeadMinCreationOrder: minOrder,
 			Goal:                 req.Goal,
@@ -1218,23 +1154,6 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Resolved []assistant.InboxItem `json:"resolved"`
 		}{resolved}, changedEvents(len(resolved) > 0))
 
-	case "group_create":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("creating assistant groups requires local profile scope")
-		}
-		var draft assistant.GroupDraft
-		if err := json.Unmarshal(call.Input, &draft); err != nil {
-			return nil, nil, invalidCall("invalid group_create payload")
-		}
-		if err := validateGroupMembersCatalog(ctx, host, draft.Members); err != nil {
-			return nil, nil, err
-		}
-		group, err := s.store.CreateGroup(draft)
-		if err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		return encodeJSON(group, changedEvents(true))
-
 	case "digest_config_get":
 		if projectScoped || !user.Local {
 			return nil, nil, permissionDenied("owner digest settings require local profile scope")
@@ -1274,185 +1193,6 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			slog.Warn("assistant wake: owner digest schedule reconcile failed", "err", err)
 		}
 		return encodeJSON(saved, changedEvents(true))
-
-	case "group_end_meeting":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("ending a group meeting requires local profile scope")
-		}
-		var req struct {
-			Session  protocol.SessionID `json:"session"`
-			GroupKey string             `json:"group_key,omitempty"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Session == (protocol.SessionID{}) {
-			return nil, nil, invalidCall("invalid group_end_meeting payload")
-		}
-		if err := host.CheckSessionAccess(ctx, req.Session); err != nil {
-			return nil, nil, err
-		}
-		groupKey := strings.TrimSpace(req.GroupKey)
-		if groupKey == "" {
-			return nil, nil, invalidCall("group_key is required for end meeting")
-		}
-		// A meeting is a named group chat. The built-in Bot chat and owner
-		// Bot chats are continuous offices with no meeting to end.
-		if !assistant.IsGroupKey(groupKey) {
-			return nil, nil, invalidCall("end meeting is only supported for named group chats")
-		}
-		_, bindings, groups, charters, _, _, err := s.store.ReadCommandCenter()
-		if err != nil {
-			return nil, nil, err
-		}
-		if !slices.ContainsFunc(groups, func(g assistant.Group) bool { return g.Key() == groupKey }) {
-			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "group chat not found"}
-		}
-		if sess, err := host.ReadSession(ctx, req.Session); err != nil {
-			return nil, nil, err
-		} else if !isNamedGroupChatAssociation(sess.Association) || sess.Association.ID != groupKey {
-			return nil, nil, invalidCall("end meeting is only supported for named group chats")
-		}
-		// Reject known project lead sessions and non-group DM bindings.
-		for _, c := range charters {
-			if c.Session == req.Session {
-				return nil, nil, invalidCall("end meeting is only supported for group chats")
-			}
-		}
-		for _, b := range bindings {
-			if b.Session == req.Session && b.Target != "sailry" && !assistant.IsGroupKey(b.Target) {
-				return nil, nil, invalidCall("end meeting is only supported for group chats")
-			}
-		}
-		input := protocol.DefaultConversationInput()
-		input.Text = endMeetingPrompt()
-		var idemKey string
-		if requestID != (protocol.RequestID{}) {
-			idemKey = truncateUTF8("end-meeting:"+req.Session.String()+":"+requestID.String(), 256)
-		}
-		turnID, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
-			Session:        req.Session,
-			Message:        input,
-			Origin:         endMeetingOrigin(),
-			IdempotencyKey: idemKey,
-			AutoStart:      true,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return encodeJSON(struct {
-			OK      bool               `json:"ok"`
-			Session protocol.SessionID `json:"session"`
-			Turn    protocol.TurnID    `json:"turn"`
-		}{true, req.Session, turnID}, nil)
-
-	case "minutes_list":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("meeting minutes require local profile scope")
-		}
-		var req struct {
-			Session       string `json:"session,omitempty"`
-			IncludeClosed bool   `json:"include_closed,omitempty"`
-		}
-		if len(call.Input) > 0 {
-			if err := json.Unmarshal(call.Input, &req); err != nil {
-				return nil, nil, invalidCall("invalid minutes_list payload")
-			}
-		}
-		var sessionID protocol.SessionID
-		if raw := strings.TrimSpace(req.Session); raw != "" {
-			if err := sessionID.UnmarshalText([]byte(raw)); err != nil || sessionID == (protocol.SessionID{}) {
-				return nil, nil, invalidCall("invalid minutes_list session")
-			}
-			if err := host.CheckSessionAccess(ctx, sessionID); err != nil {
-				return nil, nil, err
-			}
-		}
-		minutes, err := s.store.ListMeetingMinutes(sessionID, req.IncludeClosed)
-		if err != nil {
-			return nil, nil, err
-		}
-		return encodeJSON(struct {
-			Minutes []assistant.MeetingMinutes `json:"minutes"`
-		}{minutes}, nil)
-
-	case "minutes_confirm":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("confirming meeting minutes requires local profile scope")
-		}
-		var req struct {
-			ID             uint64   `json:"id"`
-			TodoIDs        []uint64 `json:"todo_ids,omitempty"`
-			DefaultProject string   `json:"default_project,omitempty"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
-			return nil, nil, invalidCall("invalid minutes_confirm payload")
-		}
-		var defaultProject protocol.ProjectID
-		if raw := strings.TrimSpace(req.DefaultProject); raw != "" {
-			parsed, err := protocol.ParseProjectID(raw)
-			if err != nil || parsed == (protocol.ProjectID{}) {
-				return nil, nil, invalidCall("invalid default project ID")
-			}
-			defaultProject = parsed
-		}
-		if defaultProject != (protocol.ProjectID{}) {
-			if err := requireProject(defaultProject, true); err != nil {
-				return nil, nil, err
-			}
-		}
-		existing, found, err := s.store.ReadMeetingMinutes(req.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !found {
-			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrMeetingMinutesNotFound.Error()}
-		}
-		selected := make(map[uint64]bool, len(req.TodoIDs))
-		for _, tid := range req.TodoIDs {
-			selected[tid] = true
-		}
-		for _, td := range existing.Todos {
-			if !selected[td.ID] {
-				continue
-			}
-			proj := td.Project
-			if proj == (protocol.ProjectID{}) {
-				proj = defaultProject
-			}
-			if err := requireProject(proj, true); err != nil {
-				return nil, nil, err
-			}
-			if err := validateOwnerCatalog(ctx, host, td.Owner, ""); err != nil {
-				return nil, nil, err
-			}
-		}
-		confirmed, created, err := s.store.ConfirmMeetingMinutes(req.ID, nodeID, req.TodoIDs, defaultProject, user.ID.String())
-		if err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		for _, item := range created {
-			if item.Owner != "" {
-				s.emitFeedback(ctx, item, protocol.TaskFeedbackAssigned, "Assigned", "", false)
-			}
-		}
-		return encodeJSON(struct {
-			Minutes assistant.MeetingMinutes `json:"minutes"`
-			Created []assistant.Item         `json:"created"`
-		}{confirmed, created}, changedEvents(true))
-
-	case "minutes_dismiss":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("dismissing meeting minutes requires local profile scope")
-		}
-		var req struct {
-			ID uint64 `json:"id"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
-			return nil, nil, invalidCall("invalid minutes_dismiss payload")
-		}
-		dismissed, err := s.store.DismissMeetingMinutes(req.ID)
-		if err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		return encodeJSON(dismissed, changedEvents(true))
 
 	case "source_accounts":
 		if !user.Local {
@@ -1642,59 +1382,6 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 	}
 }
 
-// validateLeadCatalog accepts a Bot of this Node as a project lead. A legacy
-// team or role lead is kept only while it is unchanged, until the Node
-// migrates it to a Bot.
-func validateLeadCatalog(ctx context.Context, host native.Host, store *assistant.Store, lead, previous string) (uint64, error) {
-	lead = strings.TrimSpace(lead)
-	if botID, ok := assistant.LeadBotID(lead); ok {
-		if botID == assistant.DefaultBotID {
-			return 0, nil
-		}
-		bot, found, err := store.ReadBot(botID)
-		if err != nil {
-			return 0, err
-		}
-		if !found {
-			return 0, invalidCall("selected project lead bot is unavailable")
-		}
-		return bot.Revision, nil
-	}
-	if lead != previous {
-		return 0, invalidCall("a project lead must be a bot")
-	}
-	kind, id, ok := strings.Cut(lead, ":")
-	if !ok || id == "" {
-		return 0, invalidCall("invalid project lead")
-	}
-	switch kind {
-	case "team":
-		teams, err := host.ListTeams(ctx)
-		if err != nil {
-			return 0, err
-		}
-		for _, t := range teams {
-			if t.ID.String() == id {
-				return t.Revision, nil
-			}
-		}
-		return 0, invalidCall("selected project lead team is unavailable")
-	case "role":
-		roles, err := host.ListRoles(ctx)
-		if err != nil {
-			return 0, err
-		}
-		for _, r := range roles {
-			if r.ID.String() == id {
-				return r.Revision, nil
-			}
-		}
-		return 0, invalidCall("selected project lead role is unavailable")
-	default:
-		return 0, invalidCall("invalid project lead")
-	}
-}
-
 func validateOwnerCatalog(ctx context.Context, host native.Host, owner, previous string) error {
 	owner = strings.TrimSpace(owner)
 	if owner == "" || owner == "self" || owner == previous {
@@ -1730,43 +1417,6 @@ func validateOwnerCatalog(ctx context.Context, host native.Host, owner, previous
 	default:
 		return invalidCall("invalid work item owner")
 	}
-}
-
-func validateGroupMembersCatalog(ctx context.Context, host native.Host, members []assistant.GroupMember) error {
-	if len(members) == 0 {
-		return nil
-	}
-	teams, err := host.ListTeams(ctx)
-	if err != nil {
-		return err
-	}
-	roles, err := host.ListRoles(ctx)
-	if err != nil {
-		return err
-	}
-	teamIDs := make(map[string]bool, len(teams))
-	for _, t := range teams {
-		teamIDs[t.ID.String()] = true
-	}
-	roleIDs := make(map[string]bool, len(roles))
-	for _, r := range roles {
-		roleIDs[r.ID.String()] = true
-	}
-	for _, m := range members {
-		switch m.Kind {
-		case assistant.GroupMemberTeam:
-			if !teamIDs[m.ID] {
-				return invalidCall("selected group team member is unavailable")
-			}
-		case assistant.GroupMemberRole:
-			if !roleIDs[m.ID] {
-				return invalidCall("selected group role member is unavailable")
-			}
-		default:
-			return invalidCall("invalid group member kind")
-		}
-	}
-	return nil
 }
 
 type authorizedProjectsLookup interface {
@@ -1810,13 +1460,12 @@ func mapStoreErr(err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, assistant.ErrCharterNotFound), errors.Is(err, assistant.ErrMeetingMinutesNotFound), errors.Is(err, assistant.ErrBotNotFound),
+	case errors.Is(err, assistant.ErrCharterNotFound), errors.Is(err, assistant.ErrBotNotFound),
 		errors.Is(err, assistant.ErrSourceNotFound), errors.Is(err, assistant.ErrTriageItemNotFound):
 		return &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: err.Error()}
 	case errors.Is(err, assistant.ErrSourceLimitExceeded):
 		return &protocol.Fault{Code: protocol.ErrorCodeLimitExceeded, Message: err.Error()}
-	case errors.Is(err, assistant.ErrRevisionConflict), errors.Is(err, assistant.ErrAssignmentConflict), errors.Is(err, assistant.ErrExecutionProjectLocked),
-		errors.Is(err, assistant.ErrBotLeadsProjects):
+	case errors.Is(err, assistant.ErrRevisionConflict), errors.Is(err, assistant.ErrAssignmentConflict), errors.Is(err, assistant.ErrExecutionProjectLocked):
 		return &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: err.Error()}
 	default:
 		return &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: err.Error()}

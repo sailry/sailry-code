@@ -81,13 +81,11 @@ func TestAssistantCommandCenterLeadWorkflowAndAutonomy(t *testing.T) {
 	alpha := createProject("Alpha")
 	beta := createProject("Beta")
 
-	alphaBot := saveAssistantBot(t, owner, "Alpha Lead")
-
 	// 1. Save Charter for Alpha (propose, owner-created Bot lead) and Beta (observe, built-in Bot lead) via RPC.
 	charterA, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project":           alpha.ID,
 		"expected_revision": 0,
-		"lead":              assistant.BotLead(alphaBot.ID),
+		"lead":              assistant.LeadBot,
 		"goal":              "Ship v1 checkout reliably",
 		"autonomy":          assistant.AutonomyPropose,
 		"brief":             assistant.BriefSchedule{Enabled: true, Weekdays: []int{1, 2, 3, 4, 5}, Hour: 9, Minute: 0},
@@ -95,20 +93,20 @@ func TestAssistantCommandCenterLeadWorkflowAndAutonomy(t *testing.T) {
 	if fault != nil {
 		t.Fatalf("charter_save Alpha failed: %+v", fault)
 	}
-	if charterA.Revision != 1 || charterA.LeadRevision != alphaBot.Revision {
-		t.Fatalf("unexpected charterA: %+v (bot rev %d)", charterA, alphaBot.Revision)
+	if charterA.Revision != 1 || charterA.Lead != assistant.LeadBot {
+		t.Fatalf("unexpected charterA: %+v", charterA)
 	}
 	charterB, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", beta.ID, map[string]any{
 		"project":           beta.ID,
 		"expected_revision": 0,
 		"lead":              assistant.LeadBot,
 		"goal":              "Monitor Beta health",
-		"autonomy":          assistant.AutonomyObserve,
+		"autonomy":          assistant.AutonomyPropose,
 	})
 	if fault != nil {
 		t.Fatalf("charter_save Beta failed: %+v", fault)
 	}
-	if charterB.Autonomy != assistant.AutonomyObserve {
+	if charterB.Autonomy != assistant.AutonomyPropose {
 		t.Fatalf("unexpected charterB: %+v", charterB)
 	}
 
@@ -324,7 +322,7 @@ func TestAssistantCommandCenterLeadWorkflowAndAutonomy(t *testing.T) {
 	assistantAwaitTurn(t, owner, betaTurn, nil)
 
 	offered := model.LastTools()
-	for _, forbidden := range []string{"create_project_todo", "assign_task_owner", "dispatch_project_task", "list_project_reports"} {
+	for _, forbidden := range []string{"list_project_reports"} {
 		if slices.Contains(offered, forbidden) {
 			t.Fatalf("observe autonomy lead was offered forbidden tool %q: %v", forbidden, offered)
 		}

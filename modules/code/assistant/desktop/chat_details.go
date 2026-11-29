@@ -9,7 +9,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/desktop/view"
 )
 
 // revealChat unfolds the details inspector once when entering chat mode so
@@ -19,8 +18,7 @@ func (p *workbench) revealChat() {
 	if p.revealed {
 		return
 	}
-	show := (p.view == viewRecipient && p.projection.Identity.Key != "") ||
-		(p.view == viewProject && p.projectTab == projectTabLead && p.projection.Inspector != nil)
+	show := p.view == viewRecipient && p.projection.Identity.Key != ""
 	if !show {
 		return
 	}
@@ -46,20 +44,17 @@ func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
 }
 
-// renderChatHeaderActions fills the main header's trailing slot for an active
-// chat: optional End meeting action (group chats only), activity menu, plus
-// the native conversation's new-session and history controls (omitted on legacy
-// team and role chats so Assistant never creates new team/role conversations).
+// The continuous chat shares its header with activity, history and daily report settings.
 func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, a screenActions) {
 	s, m := p.projection, metricsOf(c)
-	hideSessionControls := s.HideNewChat || isLegacyTeamOrRoleChat(scope.Target, s.Identity, view.Session{})
 	ui.Row(c.Key("chat-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-		if _, bot := botID(scope.Target); !bot {
-			renderEndMeetingButton(c, s, a)
-			renderActivityMenu(c, s, a)
-		}
-		if header := s.Conversation.Header; header != nil && !hideSessionControls && p.active && p.visible() && p.view == viewRecipient && p.scope() == scope {
+		renderActivityMenu(c, s, a)
+		if header := s.Conversation.Header; header != nil && p.active && p.visible() && p.view == viewRecipient && p.scope() == scope {
 			header(c.Key(scope), "")
+		}
+		if a.OpenDigestDialog != nil {
+			kit.IconButton(c.Key("digest-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), m.control, false).
+				OnClick(a.OpenDigestDialog)
 		}
 	})
 }

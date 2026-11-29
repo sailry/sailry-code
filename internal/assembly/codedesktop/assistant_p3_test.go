@@ -156,13 +156,13 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Await("project settings did not open", func() bool { return sourcesDialog().W > 0 })
 
 	// 2. External sources -> Add source -> fill Owner/Repo + enable Close on Done -> Save source.
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_settings_sources"))
+	w.Click(awaitAssistantTaskControl(w, sourcesDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
 
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_source_add"))
-	ownerInput := awaitAssistantTaskControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
+	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_add")))
+	ownerInput := scrollToAssistantControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
 	w.Click(ownerInput)
 	w.Tester.Type("sailry")
-	repoInput := awaitAssistantTaskControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_repo"))
+	repoInput := scrollToAssistantControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_repo"))
 	w.Click(repoInput)
 	w.Tester.Type("harbor")
 
@@ -190,26 +190,19 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 			assistantColumnText(w, sourcesDialog(), "sailry/harbor")
 	})
 
-	// 3. Click Sync now inside Sources dialog -> polls #123 & PR #45 -> close dialog -> Triage tab shows badge "Triage (2)"!
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_source_sync_now"))
-	triageTwoLabel := assistantTaskCatalog.In("en", "assistant_project_tab_triage_count", "count", "2")
+	// 3. Click Sync now inside Sources dialog -> polls #123 & PR #45 -> close dialog -> verify both records are stored.
+	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
 	w.Await("sync now did not populate 2 open triage items", func() bool {
 		items, err := store.ListTriageItems(proj.ID, false)
 		return err == nil && len(items) == 2
 	})
 	w.Tester.KeyDown(ui.KeyEscape)
 	w.Tester.KeyUp(ui.KeyEscape)
-	w.Await("sources dialog did not close and show Triage (2) tab", func() bool {
-		if sourcesDialog().W > 0 {
-			return false
-		}
-		_, found := assistantColumnControl(w, assistantHeader(w), ui.RoleRadio, triageTwoLabel)
-		return found
-	})
+	w.Await("sources dialog did not close", func() bool { return sourcesDialog().W == 0 })
 
-	// 4. Open Triage tab -> verify #123 and PR #45 render -> Create task on #123 -> Dismiss PR #45!
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, triageTwoLabel))
-	w.Await("triage items did not render in Triage tab", func() bool {
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_issues")))
+	w.Await("triage items did not render in the Issues filter", func() bool {
 		main := assistantMain(w)
 		return assistantColumnText(w, main, "Fix webhook signature check") &&
 			assistantColumnText(w, main, "#123") &&
@@ -221,10 +214,9 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	focusAssistantRow(w, "Bump Go toolchain")
 	dismissBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_dismiss"))
 	w.Click(dismissBtn)
-	triageOneLabel := assistantTaskCatalog.In("en", "assistant_project_tab_triage_count", "count", "1")
-	w.Await("dismissing PR #45 did not reduce open triage count to 1", func() bool {
-		_, found := assistantColumnControl(w, assistantHeader(w), ui.RoleRadio, triageOneLabel)
-		return found
+	w.Await("dismissing the pull request did not remove it from the open issues", func() bool {
+		items, err := store.ListTriageItems(proj.ID, false)
+		return err == nil && len(items) == 1 && !assistantColumnText(w, assistantMain(w), "Bump Go toolchain")
 	})
 
 	// Click Create task on #123 -> promotes into board card with ExternalRef!
@@ -237,8 +229,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	})
 
 	// 5. Switch to Project Board tab -> verify compact #123 chip renders on card -> open Task Modal -> verify External links!
-	boardTabLabel := assistantTaskCatalog.In("en", "assistant_project_tab_board")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, boardTabLabel))
+	w.Click(awaitAssistantButton(w, proj.Name, true))
 	w.Await("promoted card and #123 chip did not render on project board", func() bool {
 		main := assistantMain(w)
 		return assistantColumnText(w, main, "Fix webhook signature check") &&
@@ -282,9 +273,39 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	mu.Unlock()
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, settingsLabel))
 	w.Await("project settings did not reopen", func() bool { return sourcesDialog().W > 0 })
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_settings_sources"))
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_source_sync_now"))
+	w.Click(awaitAssistantTaskControl(w, sourcesDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
+	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
 	w.Await("failed Sync now did not surface HTTP 401 error in Sources dialog", func() bool {
-		return assistantColumnText(w, sourcesDialog(), "GitHub issues API returned HTTP 401: Bad credentials")
+		rect := sourcesDialog()
+		if assistantColumnText(w, rect, "GitHub issues API returned HTTP 401: Bad credentials") {
+			return true
+		}
+		w.Tester.Scroll(rect.X+rect.W*2/3, rect.Y+rect.H/2, 0, 80)
+		return false
 	})
+}
+
+// Advanced settings share one scroll pane with the basic project fields.
+func scrollToAssistantControl(w *support.Window, bounds func() ui.Rect, role ui.Role, label string) ui.AccessInfo {
+	w.T.Helper()
+	var previous ui.AccessInfo
+	w.Await("no visible control "+label, func() bool {
+		rect := bounds()
+		row, ok := assistantColumnControl(w, rect, role, label)
+		if ok && !row.Disabled && row.Bounds.Y+row.Bounds.H/2 > rect.Y+48 && row.Bounds.Y+row.Bounds.H/2 < rect.Y+rect.H-50 {
+			settled := row.Bounds == previous.Bounds
+			previous = row
+			return settled
+		}
+		var dy float32 = 80
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == role && entry.Name == label && entry.Bounds.Y < rect.Y+48 {
+				dy = -80
+				break
+			}
+		}
+		w.Tester.Scroll(rect.X+rect.W*2/3, rect.Y+rect.H/2, 0, dy)
+		return false
+	})
+	return previous
 }

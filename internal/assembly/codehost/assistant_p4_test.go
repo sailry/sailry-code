@@ -54,13 +54,17 @@ func (m *p4UsageScriptModel) Stream(_ context.Context, call fantasy.Call) (fanta
 		names = append(names, tool.GetName())
 	}
 
-	m.mu.Lock()
-	m.prompts = append(m.prompts, b.String())
-	m.tools = append(m.tools, names)
+	// Independent project workers can run while the manager prepares the
+	// next dispatch. Only a manager conversation consumes its scripted calls.
 	var step nodetest.Step
-	if m.index < len(m.steps) {
-		step = m.steps[m.index]
-		m.index++
+	m.mu.Lock()
+	if slices.Contains(names, dispatchProjectTask) {
+		m.prompts = append(m.prompts, b.String())
+		m.tools = append(m.tools, names)
+		if m.index < len(m.steps) {
+			step = m.steps[m.index]
+			m.index++
+		}
 	}
 	usage := m.usage
 	m.mu.Unlock()

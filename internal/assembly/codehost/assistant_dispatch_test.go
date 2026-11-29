@@ -85,8 +85,7 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 		t.Helper()
 		return nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
 			"title": "Bot discussion", "config": config, "use_explicit_config": true, "message": message, "execution": "model",
-			"association": map[string]any{"namespace": "sailry-code", "kind": "named_group_chat",
-				"id": "group:00112233445566778899aabbccddeeff", "members": struct{}{}},
+			"association": map[string]any{"namespace": "sailry-code", "kind": "group_chat", "id": "sailry"},
 		}))
 	}
 	discussion := startBot(protocol.ConversationInput{

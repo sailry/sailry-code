@@ -3,8 +3,10 @@ package assistant
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -173,6 +175,7 @@ func (s *Store) AdvanceOwnerDigestCursor(lastReportID, lastInboxID uint64, at in
 
 // OwnerDigestSummary captures the Go-only pre-check result for the "digest" wake.
 type OwnerDigestSummary struct {
+	Body           string
 	HasChanges     bool
 	ProjectCount   int
 	NewReportCount int
@@ -182,7 +185,7 @@ type OwnerDigestSummary struct {
 	MaxInboxID     uint64
 }
 
-// CheckOwnerDigestChanges inspects chartered authorized projects for any new
+// CheckOwnerDigestChanges inspects authorized projects for any new
 // reports or new open inbox items since the saved digest cursor.
 func (s *Store) CheckOwnerDigestChanges(allowedProjects map[protocol.ProjectID]string) (OwnerDigestSummary, error) {
 	s.lock()
@@ -195,29 +198,24 @@ func (s *Store) CheckOwnerDigestChanges(allowedProjects map[protocol.ProjectID]s
 	if data.DigestConfig != nil {
 		cfg = *data.DigestConfig
 	}
-	chartered := make(map[protocol.ProjectID]bool, len(data.Charters))
-	for _, c := range data.Charters {
-		if c.Lead == "" {
-			continue
+	projects := allowedProjects
+	if projects == nil {
+		projects = map[protocol.ProjectID]string{}
+		for _, c := range data.Charters {
+			projects[c.Project] = c.Project.String()
 		}
-		if allowedProjects != nil {
-			if _, ok := allowedProjects[c.Project]; !ok {
-				continue
-			}
-		}
-		chartered[c.Project] = true
 	}
 	summary := OwnerDigestSummary{
-		ProjectCount: len(chartered),
-		MaxReportID:  cfg.LastReportID,
-		MaxInboxID:   cfg.LastInboxID,
+		ProjectCount: len(projects), MaxReportID: cfg.LastReportID, MaxInboxID: cfg.LastInboxID,
 	}
-	if len(chartered) == 0 {
-		return summary, nil
-	}
+	latest := make(map[protocol.ProjectID]Report)
+	open := make(map[protocol.ProjectID]int)
 	for _, r := range data.Reports {
-		if !chartered[r.Project] {
+		if _, visible := projects[r.Project]; !visible {
 			continue
+		}
+		if latest[r.Project].ID < r.ID {
+			latest[r.Project] = r
 		}
 		if r.ID > summary.MaxReportID {
 			summary.MaxReportID = r.ID
@@ -227,9 +225,10 @@ func (s *Store) CheckOwnerDigestChanges(allowedProjects map[protocol.ProjectID]s
 		}
 	}
 	for _, it := range data.Inbox {
-		if it.State != InboxOpen || !chartered[it.Project] {
+		if _, visible := projects[it.Project]; !visible || it.State != InboxOpen {
 			continue
 		}
+		open[it.Project]++
 		summary.OpenInboxCount++
 		if it.ID > summary.MaxInboxID {
 			summary.MaxInboxID = it.ID
@@ -238,6 +237,26 @@ func (s *Store) CheckOwnerDigestChanges(allowedProjects map[protocol.ProjectID]s
 			summary.NewInboxCount++
 		}
 	}
+	var lines strings.Builder
+	fmt.Fprintf(&lines, "%d projects · %d new reports · %d open items", len(projects), summary.NewReportCount, summary.OpenInboxCount)
+	ids := slices.Collect(maps.Keys(projects))
+	slices.SortFunc(ids, func(a, b protocol.ProjectID) int {
+		if c := strings.Compare(projects[a], projects[b]); c != 0 {
+			return c
+		}
+		return strings.Compare(a.String(), b.String())
+	})
+	for _, id := range ids {
+		r := latest[id]
+		fmt.Fprintf(&lines, "\n%s: %d open", projects[id], open[id])
+		if r.Summary != "" {
+			fmt.Fprintf(&lines, " · %s", sanitizeSingleLine(r.Summary))
+		}
+		if lines.Len() >= maxInboxBodyBytes {
+			break
+		}
+	}
+	summary.Body = truncateUTF8Bytes(lines.String(), maxInboxBodyBytes)
 	summary.HasChanges = summary.NewReportCount > 0 || summary.NewInboxCount > 0
 	return summary, nil
 }

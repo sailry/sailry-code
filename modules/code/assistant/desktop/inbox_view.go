@@ -1,9 +1,11 @@
 package desktop
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -13,8 +15,17 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
+type inboxTab string
+
+const (
+	inboxAll     inboxTab = ""
+	inboxPending inboxTab = "pending"
+	inboxIssues  inboxTab = "issues"
+	inboxReports inboxTab = "reports"
+)
+
 type inboxFilterState struct {
-	kind    service.InboxKind
+	kind    inboxTab
 	project string // "" or boardAllProjects means all projects
 }
 
@@ -37,17 +48,11 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 // segmented control; the navigation already names the page and its count.
 func renderInboxTitle(c *ui.Context, s screen) {
 	filter := inboxFilterOf(c)
-	kinds := []service.InboxKind{"", service.InboxDecision, service.InboxReview, service.InboxBlocked, service.InboxBrief, service.InboxApproval}
-	labels := make([]string, len(kinds))
-	for i, kind := range kinds {
-		labels[i] = i18n.T(c, "assistant_inbox_filter_all")
-		if kind != "" {
-			labels[i] = inboxKindLabel(c, kind)
-		}
-	}
+	kinds := []inboxTab{inboxAll, inboxPending, inboxIssues, inboxReports}
+	labels := []string{i18n.T(c, "assistant_inbox_filter_all"), i18n.T(c, "assistant_inbox_filter_pending"), i18n.T(c, "assistant_issues"), i18n.T(c, "assistant_reports")}
 	selected := max(0, slices.Index(kinds, filter.kind))
 	seg := kit.Segmented(c, "inbox-tabs", &selected, labels, kit.SegmentedProps{}).Shrink(0)
-	if seg.Changed() && selected < len(kinds) {
+	if seg.Changed() && selected >= 0 && selected < len(kinds) {
 		filter.kind = kinds[selected]
 	}
 }
@@ -66,63 +71,190 @@ func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 
 // renderInboxHeader fills the Shell header's trailing slot with the
 // project filter.
-func renderInboxHeader(c *ui.Context, s screen) {
+func renderInboxHeader(c *ui.Context, s screen, a screenActions) {
 	filter := inboxFilterOf(c)
 	normalizeInboxProjectFilter(filter, s)
-	if len(s.AvailableProjects) < 2 {
-		return
-	}
-	rows := append([]projectRow{{Key: boardAllProjects}}, s.AvailableProjects...)
-	headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) { filter.project = key })
+	ui.Row(c.Key("inbox-controls")).Shrink(0).AlignItems(ui.Center).Gap(metricsOf(c).item).Children(func() {
+		if filter.kind == inboxIssues {
+			s.Project = filter.project
+			renderTriageHeader(c, s, a)
+		}
+		if len(s.AvailableProjects) >= 2 {
+			rows := append([]projectRow{{Key: boardAllProjects}}, s.AvailableProjects...)
+			headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) { filter.project = key })
+		}
+	})
 }
 
 func renderInboxView(c *ui.Context, s screen, a screenActions) {
-	m := metricsOf(c)
-	root := ui.Column(c.Key("inbox-view")).FillWidth().Grow(1).Basis(0).MinHeight(0).MinWidth(0)
 	filter := inboxFilterOf(c)
 	normalizeInboxProjectFilter(filter, s)
+	renderWorkFeed(c, s, a, filter.kind, filter.project, false)
+}
 
-	var filtered []inboxRow
-	for _, row := range s.Inbox {
-		if filter.project != "" && filter.project != boardAllProjects && row.Project.String() != filter.project {
-			continue
+type workFeedEntry struct {
+	at      int64
+	project string
+	kind    inboxTab
+	index   int
+	inbox   bool
+}
+
+func buildWorkFeed(s screen) []workFeedEntry {
+	var entries []workFeedEntry
+	if s.View == viewInbox {
+		for i, row := range s.Inbox {
+			kind := inboxPending
+			if row.Kind == service.InboxBrief {
+				kind = inboxReports
+			}
+			entries = append(entries, workFeedEntry{row.CreatedAt, row.Project.String(), kind, i, true})
 		}
-		if filter.kind != "" && row.Kind != filter.kind {
-			continue
+		for i, issue := range s.ProjectTriage {
+			entries = append(entries, workFeedEntry{issue.UpdatedAt, issue.Project.String(), inboxIssues, i, false})
 		}
-		filtered = append(filtered, row)
+	} else if s.ProjectActivity != nil {
+		for i, event := range s.ProjectActivity.Timeline {
+			entries = append(entries, workFeedEntry{event.Record.At, event.Item.Project.String(), inboxAll, i, false})
+		}
 	}
+	for i, report := range s.ProjectReports {
+		entries = append(entries, workFeedEntry{report.At, report.Project.String(), inboxReports, i, false})
+	}
+	slices.SortStableFunc(entries, func(a, b workFeedEntry) int { return cmp.Compare(b.at, a.at) })
+	return entries
+}
 
-	root.Children(func() {
+type workFeedGroup struct {
+	day, label string
+	part       int
+	rows       []workFeedEntry
+}
 
-		if len(filtered) == 0 {
-			ui.Column(c.Key("empty")).FillWidth().Grow(1).Justify(ui.Center).Padding(m.pane).Children(func() {
-				kit.Result(c, kit.ResultProps{
-					Icon:     icons.Inbox,
-					Title:    i18n.T(c, "assistant_inbox_empty"),
-					SubTitle: i18n.T(c, "assistant_inbox_empty_hint"),
-				})
+type workFeedLayout struct {
+	first  *workFeedEntry
+	groups []workFeedGroup
+	list   ui.ListState
+}
+
+func (f *workFeedLayout) update(c *ui.Context, s screen, tab inboxTab, project string, closed bool) {
+	var first *workFeedEntry
+	if len(s.Feed) > 0 {
+		first = &s.Feed[0]
+	}
+	if first == f.first {
+		return
+	}
+	f.first, f.groups = first, nil
+	var visible []workFeedEntry
+	for _, entry := range s.Feed {
+		if (tab != inboxAll && tab != entry.kind) || (project != "" && project != boardAllProjects && project != entry.project) {
+			continue
+		}
+		if entry.kind == inboxIssues && s.ProjectTriage[entry.index].Status != service.TriageOpen && (tab != inboxIssues || !closed) {
+			continue
+		}
+		visible = append(visible, entry)
+	}
+	// A busy day can contain hundreds of records. Bound the work for one
+	// virtual list item while retaining the day heading above its records.
+	const rowsPerGroup = 16
+	for _, day := range groupByDay(c, visible, func(row workFeedEntry) int64 { return row.at }) {
+		for start := 0; start < len(day.rows); start += rowsPerGroup {
+			begin := day.rows[start]
+			end := begin + min(rowsPerGroup, len(day.rows)-start)
+			g := workFeedGroup{day: day.key, part: start, rows: visible[begin:end]}
+			if start == 0 {
+				g.label = day.label
+			}
+			f.groups = append(f.groups, g)
+		}
+	}
+}
+
+func renderWorkFeed(c *ui.Context, s screen, a screenActions, tab inboxTab, project string, activity bool) {
+	m := metricsOf(c)
+	s.Project = project
+	triage := projectTriageUIOf(c)
+	triage.syncHost(s.Host)
+	triage.sync(triageTargetProject(s), s.PageLifetime)
+	tasks := taskUIOf(c)
+	reports := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
+		return projectReportsUIState{expanded: make(map[string]bool)}
+	})
+	year, month, day := time.Now().Date()
+	filterKey := struct {
+		tab             inboxTab
+		project, locale string
+		closed          bool
+		year, day       int
+		month           time.Month
+	}{tab, project, c.Locale(), triage.showClosed, year, day, month}
+	body := ui.Column(c.Key(filterKey)).Fill().MinHeight(0)
+	layout := ui.Local(body, "feed", func() workFeedLayout { return workFeedLayout{} })
+	layout.update(c, s, tab, project, triage.showClosed)
+	body.Children(func() {
+		if len(layout.groups) == 0 {
+			title := "assistant_inbox_empty"
+			if activity {
+				title = "assistant_project_activity_empty"
+			}
+			ui.Column(c.Key("empty")).Fill().Center().Padding(m.pane).Children(func() {
+				kit.Result(c, kit.ResultProps{Icon: icons.Inbox, Title: i18n.T(c, title)})
 			})
 			return
 		}
-
-		ui.Scroll(c.Key("list")).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c.Key("inner")).FillWidth().Padding(m.inset).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("col")).FillWidth().MaxWidth(c.Theme().Space(220)).Gap(m.section).Children(func() {
-					for _, day := range groupByDay(c, filtered, func(r inboxRow) int64 { return r.CreatedAt }) {
-						day := day
-						ui.Column(c.Key(day.key)).FillWidth().Children(func() {
-							kit.ListHeading(c, day.label)
-							kit.ListGroup(c, "rows", func() {
-								for _, i := range day.rows {
-									renderInboxListRow(c, s, a, filtered[i])
-								}
+		renderGroup := func(i int) {
+			group := layout.groups[i]
+			ui.Column(c.Key(struct {
+				day  string
+				part int
+			}{group.day, group.part})).FillWidth().Children(func() {
+				if group.label != "" {
+					kit.ListHeading(c, group.label)
+				}
+				kit.ListGroup(c, "rows", func() {
+					for _, entry := range group.rows {
+						switch {
+						case entry.inbox:
+							renderInboxListRow(c, s, a, s.Inbox[entry.index])
+						case entry.kind == inboxIssues:
+							renderTriageListRow(c, s, a, triage, tasks, s.ProjectTriage[entry.index])
+						case entry.kind == inboxReports:
+							report := s.ProjectReports[entry.index]
+							key := reportKey(report)
+							open := reports.expanded[key]
+							renderProjectReportRow(c, s, a, report, open, func() { reports.expanded[key] = !open })
+						default:
+							event := s.ProjectActivity.Timeline[entry.index]
+							kit.ListRow(c, fmt.Sprintf("event-%d-%d", event.Item.ID, event.Record.Revision), kit.ListRowProps{
+								Title: event.Item.Title, Description: taskRecordTitle(c, event.Record, s),
+								Meta: clockStamp(event.Record.At), Leading: func() { renderTaskRecordNode(c, event.Record, s, m.mark) },
+								Open: func() {
+									if a.OpenTaskByID != nil {
+										a.OpenTaskByID(event.Item.ID)
+									}
+								},
 							})
-						})
+						}
 					}
 				})
 			})
-		})
+		}
+		container := func(rows func()) {
+			ui.Column(c.Key("inner")).FillWidth().Padding(m.inset).AlignItems(ui.Center).Children(func() {
+				ui.Column(c.Key("rows")).FillWidth().MaxWidth(c.Theme().Space(220)).Gap(m.section).Children(rows)
+			})
+		}
+		if len(layout.groups) == 1 {
+			ui.Scroll(c.Key("work-feed")).Fill().MinHeight(0).Children(func() {
+				container(func() { renderGroup(0) })
+			})
+			return
+		}
+		ui.List(c.Key("work-feed"), &layout.list, len(layout.groups), func(i int) {
+			container(func() { renderGroup(i) })
+		}).Fill().MinHeight(0)
 	})
 }
 

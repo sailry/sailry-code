@@ -11,12 +11,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
-
-// botInspectorKind marks the details of a Bot's own chat: the built-in one's
-// or an owner Bot's. A Bot has no members; it shows what it leads instead.
-const botInspectorKind = "bot"
 
 // botInspectorWaiting is how many waiting items the inspector lists; View
 // all opens the Inbox for the rest.
@@ -24,40 +19,16 @@ const botInspectorWaiting = 5
 
 // botInfo is what a Bot's inspector shows.
 type botInfo struct {
-	Bot      service.Bot
-	Builtin  bool
 	Projects []projectNavRow
 	Waiting  []inboxRow // every open item in scope, newest first
 	Total    int
 }
 
-// botID is the Bot a chat target names: "sailry" is the built-in one.
-func botID(target string) (string, bool) {
-	if target == sailry {
-		return service.DefaultBotID, true
-	}
-	return service.LeadBotID(target)
-}
-
-// buildBotInfo scopes the projects and waiting items to the Bot: every
-// chartered project for the built-in one, the projects it leads otherwise.
-func buildBotInfo(s screen, id string) *botInfo {
-	info := &botInfo{Bot: service.Bot{ID: id}, Builtin: id == service.DefaultBotID}
-	for _, b := range s.Bots {
-		if b.ID == id {
-			info.Bot = b
-		}
-	}
-	lead := service.BotLead(id)
-	inScope := map[protocol.ProjectID]bool{}
-	for _, row := range s.CharterProjects {
-		if info.Builtin || row.Charter.Lead == lead {
-			info.Projects = append(info.Projects, row)
-			inScope[row.ProjectID] = true
-		}
-	}
+// buildBotInfo projects the local projects and open decisions in Sailry's inspector.
+func buildBotInfo(s screen) *botInfo {
+	info := &botInfo{Projects: s.CharterProjects}
 	for _, row := range s.Inbox {
-		if row.remote() || !info.Builtin && !inScope[row.Project] {
+		if row.remote() {
 			continue
 		}
 		info.Total++
@@ -77,40 +48,9 @@ func renderBotInspector(c *ui.Context, s screen, info recipientInfo, a screenAct
 	if bot == nil {
 		return
 	}
-	p := theme.Of(c)
-	desc := bot.Bot.Instructions
-	if desc == "" && bot.Builtin {
-		desc = i18n.T(c, "assistant_inspector_sailry_desc")
-	}
 	head := inspectorSummary{
-		Avatar:  func() { renderAvatarMoving(c, info.Identity, 40, kit.BotIdle) },
-		Name:    info.Identity.displayName(c),
-		Pill:    i18n.T(c, "assistant_bot_custom"),
-		Summary: desc,
-	}
-	if bot.Builtin {
-		head.Pill, head.Tone = i18n.T(c, "assistant_bot_default"), p.Primary
-	}
-	model := i18n.T(c, "assistant_bot_model_default")
-	if bot.Bot.Model != nil && bot.Bot.Model.Model != "" {
-		model = bot.Bot.Model.Model
-	}
-	head.Meta = append(head.Meta, inspectorMeta{Icon: icons.Flash, Text: model})
-	vis := i18n.T(c, "assistant_bot_visibility_shared")
-	if bot.Bot.Visibility == protocol.ProjectVisibilityPrivate {
-		vis = i18n.T(c, "assistant_bot_visibility_private")
-	}
-	head.Meta = append(head.Meta, inspectorMeta{Icon: icons.User, Text: vis})
-	if s.multiHost() {
-		if host := s.hostTag(s.Host); host != "" {
-			head.Meta = append(head.Meta, inspectorMeta{Icon: icons.Network, Text: host})
-		}
-	}
-	if a.OpenBotDialog != nil {
-		head.Action = func() {
-			kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "assistant_bot_settings"), 28, false).
-				Disabled(!s.CanWrite).OnClick(func() { a.OpenBotDialog(bot.Bot.ID) })
-		}
+		Avatar: func() { renderAvatarMoving(c, info.Identity, 40, kit.BotIdle) },
+		Name:   i18n.T(c, assistantBotNameKey), Summary: i18n.T(c, "assistant_inspector_sailry_desc"),
 	}
 
 	ui.Column(c.Key("bot-inspector")).FillWidth().MinWidth(0).Children(func() {
@@ -123,13 +63,7 @@ func renderBotInspector(c *ui.Context, s screen, info recipientInfo, a screenAct
 
 func renderBotProjects(c *ui.Context, s screen, bot *botInfo, a screenActions) {
 	p := theme.Of(c)
-	var assign func()
-	if a.OpenCharterDialog != nil && !bot.Builtin && hasUncharteredProject(s) && s.CanWrite {
-		assign = func() {
-			inspectorLink(c, "assign", i18n.T(c, "assistant_bot_assign_lead"), func() { a.OpenCharterDialog(protocol.ProjectID{}) })
-		}
-	}
-	inspectorSection(c, "projects", i18n.T(c, "assistant_bot_projects"), len(bot.Projects), assign, func() {
+	inspectorSection(c, "projects", i18n.T(c, "assistant_projects"), len(bot.Projects), nil, func() {
 		if len(bot.Projects) == 0 {
 			inspectorEmpty(c, i18n.T(c, "assistant_bot_projects_empty"))
 			return

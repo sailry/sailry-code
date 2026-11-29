@@ -274,10 +274,6 @@ func TestP2NeedsInputRoutingAndLeadEventTriage(t *testing.T) {
 	if _, err := store.SaveCharter(assistant.Charter{Project: projPropose, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveCharter(assistant.Charter{Project: projObserve, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyObserve}, 0); err != nil {
-		t.Fatal(err)
-	}
-
 	role := protocol.RoleReference{ID: [16]byte{5}, Revision: 1}
 	child1 := protocol.SessionID{21}
 	work1 := protocol.ProjectTaskWork{
@@ -323,7 +319,7 @@ func TestP2NeedsInputRoutingAndLeadEventTriage(t *testing.T) {
 		t.Fatalf("expected blocked inbox item after 30m, got %+v", inb)
 	}
 
-	// 4. Observe project creates blocked inbox item directly without publishing lead.event.
+	// A project without a charter never starts a project wake.
 	child2 := protocol.SessionID{22}
 	work2 := protocol.ProjectTaskWork{
 		ID: protocol.RequestID{32}, Project: projObserve, Worktree: protocol.WorktreeID{42}, Role: &role,
@@ -334,10 +330,6 @@ func TestP2NeedsInputRoutingAndLeadEventTriage(t *testing.T) {
 	svc.OnProjectTaskWorkReported(context.Background(), work2)
 	if len(host.publishedWakes) != wakesBefore {
 		t.Fatalf("observe project unexpectedly published lead.event: %+v", host.publishedWakes[wakesBefore:])
-	}
-	inbObs, _ := store.ListInbox(projObserve, false)
-	if len(inbObs) != 1 || inbObs[0].Kind != assistant.InboxBlocked {
-		t.Fatalf("expected direct blocked inbox item for observe project, got %+v", inbObs)
 	}
 
 	// 5. Delivery keeps automatic review inbox item AND publishes lead.event; if accepted before OnWake -> 0 turns.
@@ -418,6 +410,14 @@ func TestP2OwnerDigestWakePrecheckAndSchedule(t *testing.T) {
 		t.Fatalf("unexpected digest schedule: %+v", host.schedules)
 	}
 
+	retired, active := protocol.SessionID{70}, protocol.SessionID{71}
+	old := protocol.Session{ID: retired, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: BotAssociationKind, ID: "bot:legacy"}}
+	current := protocol.Session{ID: active, Association: buildOwnerDigestSessionStart().Association}
+	current.Roles.Execution = protocol.ConversationExecutionModel
+	host.storedSessions = map[protocol.SessionID]protocol.Session{retired: old, active: current}
+	if _, err := store.BindOwnerDigestSession(protocol.SessionID{}, retired); err != nil {
+		t.Fatal(err)
+	}
 	// Enabled with new report => queues Owner digest turn into main Bot session and advances cursor.
 	evID := testEventID()
 	if err := handleOwnerDigestWake(context.Background(), host, native.WakeEvent{
@@ -425,7 +425,7 @@ func TestP2OwnerDigestWakePrecheckAndSchedule(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(host.turns) != 1 || host.turns[0].Origin.Label != "Owner digest" ||
+	if len(host.sessions) != 0 || len(host.turns) != 1 || host.turns[0].Session != active || host.turns[0].Origin.Label != "Owner digest" ||
 		host.turns[0].IdempotencyKey != evID.String() || !strings.Contains(host.turns[0].Message.Text, "list_project_reports") {
 		t.Fatalf("unexpected owner digest turn: %+v", host.turns)
 	}
@@ -438,105 +438,5 @@ func TestP2OwnerDigestWakePrecheckAndSchedule(t *testing.T) {
 	}
 	if len(host.turns) != 1 {
 		t.Fatalf("second no-change digest spent an extra turn: %d", len(host.turns))
-	}
-}
-
-func TestP2ProposeMeetingMinutesToolAndEndMeetingGating(t *testing.T) {
-	store := assistant.NewStore(t.TempDir())
-	nodeID := protocol.NodeID{1}
-	proj := protocol.ProjectID{7}
-	groupSess := protocol.SessionID{9}
-	host := &p2FakeHost{
-		fakeCommandCenterHost: fakeCommandCenterHost{
-			nodeID:   nodeID,
-			now:      time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
-			projects: map[protocol.ProjectID]string{proj: "Alpha"},
-		},
-	}
-	svc := &BoardService{host: host, store: store}
-	host.svc = svc
-
-	catalog, err := loadCatalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var spec native.ToolSpec
-	for _, s := range catalog.Tools {
-		if s.Name == "propose_meeting_minutes" {
-			spec = s
-			break
-		}
-	}
-	if spec.Name == "" {
-		t.Fatal("propose_meeting_minutes missing from tools.json")
-	}
-
-	// Non-group chat (team DM) must be rejected.
-	dmInv := &native.AgentInvocation{
-		Session: protocol.Session{
-			ID:          protocol.SessionID{88},
-			Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "assistant", ID: "team:00000000-0000-4000-8000-000000000001"},
-		},
-	}
-	if isGroupChatAssociation(dmInv.Session.Association) {
-		t.Fatal("team DM misclassified as group chat")
-	}
-
-	// The built-in Bot chat is a continuous office, not a meeting.
-	botInv := &native.AgentInvocation{
-		Session: protocol.Session{
-			ID:          protocol.SessionID{89},
-			Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "group_chat", ID: "sailry"},
-		},
-	}
-	botTool, err := buildProposeMeetingMinutesTool(spec, host, svc, botInv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res := botTool.Execute(context.Background(), native.ToolRequest{ID: "m0", Name: "propose_meeting_minutes",
-		Arguments: json.RawMessage(`{"title":"x","summary":"y"}`)}); res.Failure == nil || res.Failure.Code != protocol.ErrorCodePermissionDenied {
-		t.Fatalf("minutes in the built-in Bot chat = %+v, want permission denied", res.Failure)
-	}
-
-	groupInv := &native.AgentInvocation{
-		Session: protocol.Session{
-			ID: groupSess,
-			Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: "named_group_chat",
-				ID: "group:00112233445566778899aabbccddeeff", Members: &protocol.GroupChatMembers{}},
-		},
-	}
-	tool, err := buildProposeMeetingMinutesTool(spec, host, svc, groupInv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !tool.ReadOnly || tool.Binding == nil || !tool.Binding.DiscussionAllowed {
-		t.Fatalf("propose_meeting_minutes must be ReadOnly + DiscussionAllowed: %+v", tool.Binding)
-	}
-	res := tool.Execute(context.Background(), native.ToolRequest{
-		ID:   "m1",
-		Name: "propose_meeting_minutes",
-		Arguments: json.RawMessage(`{
-			"title":"Architecture sync",
-			"summary":"Agreed on v3 schema.",
-			"decisions":["Keep v1/v2 migration lossless"],
-			"todos":[{"title":"Add migration tests","project":"` + proj.String() + `","owner":"self"}]
-		}`),
-	})
-	if res.Failure != nil {
-		t.Fatalf("propose_meeting_minutes failed: %+v", res.Failure)
-	}
-	// Board MUST still have 0 items until owner confirms!
-	if items, _ := store.List(); len(items) != 0 {
-		t.Fatalf("propose_meeting_minutes auto-created board items: %+v", items)
-	}
-	if mins, _ := store.ListMeetingMinutes(groupSess, false); len(mins) != 1 || len(mins[0].Todos) != 1 {
-		t.Fatalf("expected 1 pending meeting minutes entry, got %+v", mins)
-	}
-
-	// Verify End meeting turn detection.
-	endInv := *groupInv
-	endInv.Run.TurnOrigin = &protocol.TurnOrigin{Module: "assistant", Label: endMeetingOriginLabel}
-	if !isEndMeetingTurn(&endInv) {
-		t.Fatal("isEndMeetingTurn returned false for End meeting turn")
 	}
 }

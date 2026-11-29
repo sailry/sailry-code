@@ -82,6 +82,11 @@ func TestConnectionTools(t *testing.T) {
 		t.Fatalf("saved SSH connection = %#v", output)
 	}
 
+	for _, key := range []string{"inspector", "reviewer"} {
+		nodetest.Command(t, node, nodetest.DecodeCommand(t, "put_role", map[string]any{"expected_revision": 0, "role": map[string]any{
+			"id": protocol.NewRoleID(), "revision": 0, "key": key, "name": key, "description": "", "read_only": true, "skills": []string{}, "instructions": "",
+		}}))
+	}
 	session := nodetest.Command(t, node, protocol.Command{Kind: "create_session", Data: protocol.CommandCreateSessionPayload{Project: &project.ID, Config: &config}}).Data.(protocol.Session)
 	nodetest.Command(t, node, protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{Session: session.ID, ExpectedRevision: session.Revision, Message: protocol.ConversationInput{Text: "Inspect the database"}}})
 	select {

@@ -389,7 +389,7 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 		taskFact(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
 			if edit != nil {
 				renderTaskEditPicker(c, "assistant-task-edit-owner", &d.edit.Owner, i18n.T(c, "assistant_task_owner"),
-					taskOwnerSelectOptions(c, s, true, item.Owner), edit.locked)
+					taskOwnerSelectOptions(c, s, true), edit.locked)
 				return
 			}
 			if s.CanWrite && !d.busy && a.EditTask != nil {
@@ -397,7 +397,7 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 				el, changed := kit.SelectField(c.Key("select"), "assistant-task-inline-owner", &next, kit.SelectProps{
 					Label:       i18n.T(c, "assistant_task_owner"),
 					Placeholder: i18n.T(c, "assistant_task_owner_none"),
-					Options:     taskOwnerSelectOptions(c, s, true, item.Owner),
+					Options:     taskOwnerSelectOptions(c, s, true),
 				})
 				el.Value(taskOwnerName(c, s, item.Owner)).Grow(1).Shrink(1).MinWidth(0)
 				if changed && next != item.Owner {

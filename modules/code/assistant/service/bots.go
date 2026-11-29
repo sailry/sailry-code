@@ -1,27 +1,23 @@
 package assistant
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// A Bot is a manager agent of this Node: the built-in Assistant or one the
-// owner created. It leads projects and hosts group chats; teams and roles
-// execute. A Bot has no skills, tools or members: its session kind decides
-// its tools, and it supplies identity, model and instructions.
+// Bot is the legacy Work identity retained for migration and historical speakers.
 type Bot struct {
-	ID       string `json:"id"`
-	Revision uint64 `json:"revision"`
-	Name     string `json:"name"`
+	ID       string          `json:"id"`
+	RoleID   protocol.RoleID `json:"migrated_role,omitzero"`
+	Migrated bool            `json:"migrated,omitempty"`
+	Revision uint64          `json:"revision"`
+	Name     string          `json:"name"`
 	// Avatar is an avatar key (icons.Avatar); "" draws one from the name.
 	Avatar string `json:"avatar,omitempty"`
 	// Model starts the Bot's sessions on this model; nil uses the Node's
@@ -45,29 +41,17 @@ func (b Bot) VisibleTo(user protocol.UserID) bool {
 	return b.Visibility != protocol.ProjectVisibilityPrivate || b.Owner != (protocol.UserID{}) && b.Owner == user
 }
 
-// EditableBy reports whether user may edit or delete the Bot: its owner, or
-// the host's local user. A Bot without an owner is the local user's.
-func (b Bot) EditableBy(user protocol.UserID, local bool) bool {
-	return local || b.Owner != (protocol.UserID{}) && b.Owner == user
-}
-
 const (
 	// DefaultBotID is the built-in Assistant. It is always listed, cannot be
 	// deleted, and its lead is stored as LeadBot for compatibility.
 	DefaultBotID = "default"
 
-	maxBots                = 64
-	maxBotsPerNonLocalUser = 16
 	maxBotNameBytes        = 64
 	maxBotAvatarBytes      = 64
 	maxBotInstructionBytes = 4096
 )
 
-var (
-	ErrBotNotFound = errors.New("bot not found")
-	// ErrBotLeadsProjects refuses deleting a Bot that still leads projects.
-	ErrBotLeadsProjects = errors.New("bot still leads projects")
-)
+var ErrBotNotFound = errors.New("bot not found")
 
 // BotLead is the charter lead naming bot id.
 func BotLead(id string) string {
@@ -151,21 +135,12 @@ func (data *storeData) botIndex(id string) int {
 	return slices.IndexFunc(data.Bots, func(b Bot) bool { return b.ID == id })
 }
 
-// botsWithDefault lists the stored Bots with the built-in one first, as
-// stored or as its zero record when never edited.
+// botsWithDefault returns the one active Work identity.
 func (data *storeData) botsWithDefault() []Bot {
-	out := make([]Bot, 0, len(data.Bots)+1)
 	if i := data.botIndex(DefaultBotID); i >= 0 {
-		out = append(out, cloneBot(data.Bots[i]))
-	} else {
-		out = append(out, Bot{ID: DefaultBotID, Visibility: protocol.ProjectVisibilityShared})
+		return []Bot{cloneBot(data.Bots[i])}
 	}
-	for _, b := range data.Bots {
-		if b.ID != DefaultBotID {
-			out = append(out, cloneBot(b))
-		}
-	}
-	return out
+	return []Bot{{ID: DefaultBotID, Visibility: protocol.ProjectVisibilityShared}}
 }
 
 // validateBots drops invalid stored Bots, which a hand edit could leave, and
@@ -191,7 +166,39 @@ func (data *storeData) validateBots() bool {
 	return dropped
 }
 
-// ListBots returns the built-in Bot first, then the owner's in creation order.
+// HistoricalBotIdentity preserves the speaker captured by Work even after
+// the corresponding shared Bot is renamed or removed in Settings.
+type HistoricalBotIdentity struct {
+	Name   string          `json:"name"`
+	Avatar string          `json:"avatar,omitempty"`
+	Role   protocol.RoleID `json:"role,omitzero"`
+}
+
+func (data *storeData) historicalBotIdentities(user protocol.UserID) map[string]HistoricalBotIdentity {
+	var identities map[string]HistoricalBotIdentity
+	for _, bot := range data.Bots {
+		if bot.ID == DefaultBotID || !bot.VisibleTo(user) {
+			continue
+		}
+		if identities == nil {
+			identities = make(map[string]HistoricalBotIdentity)
+		}
+		identities[bot.ID] = HistoricalBotIdentity{Name: bot.Name, Avatar: bot.Avatar, Role: bot.RoleID}
+	}
+	return identities
+}
+
+func (s *Store) HistoricalBotIdentities(user protocol.UserID) (map[string]HistoricalBotIdentity, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	return data.historicalBotIdentities(user), nil
+}
+
+// ListBots returns the Work manager. Historical Bots remain addressable by ID.
 func (s *Store) ListBots() ([]Bot, error) {
 	s.lock()
 	defer s.unlock()
@@ -210,165 +217,22 @@ func (s *Store) ReadBot(id string) (Bot, bool, error) {
 	if err != nil {
 		return Bot{}, false, err
 	}
-	for _, b := range data.botsWithDefault() {
-		if b.ID == id {
-			return b, true, nil
-		}
+	if idx := data.botIndex(id); idx >= 0 {
+		return cloneBot(data.Bots[idx]), true, nil
+	}
+	if id == DefaultBotID {
+		return data.botsWithDefault()[0], true, nil
 	}
 	return Bot{}, false, nil
 }
 
-// SaveBot creates a Bot (empty ID, expectedRevision 0) or updates one at
-// expectedRevision. The built-in Bot is created on its first edit.
-func (s *Store) SaveBot(draft Bot, expectedRevision uint64) (Bot, error) {
-	if draft.ID != "" && !validBotID(draft.ID) {
-		return Bot{}, errors.New("invalid bot id")
-	}
-	normalized, err := normalizeBot(draft)
-	if err != nil {
-		return Bot{}, err
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return Bot{}, err
-	}
-	now := time.Now().UnixMilli()
-	idx := -1
-	if normalized.ID != "" {
-		idx = data.botIndex(normalized.ID)
-	}
-	switch {
-	case idx >= 0:
-		current := data.Bots[idx]
-		if current.Revision != expectedRevision {
-			return Bot{}, ErrRevisionConflict
-		}
-		if normalized.Owner != current.Owner {
-			return Bot{}, errors.New("a bot's owner cannot change")
-		}
-		normalized.Revision = current.Revision + 1
-		normalized.CreatedAt = current.CreatedAt
-		normalized.UpdatedAt = now
-		data.Bots[idx] = normalized
-	case normalized.ID == DefaultBotID:
-		if expectedRevision != 0 {
-			return Bot{}, ErrRevisionConflict
-		}
-		normalized.Revision, normalized.CreatedAt, normalized.UpdatedAt = 1, now, now
-		data.Bots = append([]Bot{normalized}, data.Bots...)
-	case normalized.ID != "":
-		return Bot{}, ErrBotNotFound
-	default:
-		if expectedRevision != 0 {
-			return Bot{}, ErrRevisionConflict
-		}
-		if len(data.Bots) >= maxBots {
-			return Bot{}, fmt.Errorf("at most %d bots", maxBots)
-		}
-		if normalized.Owner != (protocol.UserID{}) {
-			owned := 0
-			for _, b := range data.Bots {
-				if b.Owner == normalized.Owner {
-					owned++
-				}
-			}
-			if owned >= maxBotsPerNonLocalUser {
-				return Bot{}, fmt.Errorf("at most %d bots per user", maxBotsPerNonLocalUser)
-			}
-		}
-		normalized.ID = newBotID()
-		normalized.Revision, normalized.CreatedAt, normalized.UpdatedAt = 1, now, now
-		data.Bots = append(data.Bots, normalized)
-	}
-	if err := s.save(data); err != nil {
-		return Bot{}, err
-	}
-	return cloneBot(normalized), nil
+// SaveBot rejects the legacy Work edit API on every profile. The shared
+// Harness roster owns Bot creation and edits.
+func (*Store) SaveBot(Bot, uint64) (Bot, error) {
+	return Bot{}, errors.New("manage Bots in the Harness roster")
 }
 
-// DeleteBot removes an owner-created Bot that leads no project.
-func (s *Store) DeleteBot(id string, expectedRevision uint64) error {
-	if id == DefaultBotID {
-		return errors.New("the built-in bot cannot be deleted")
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	idx := data.botIndex(id)
-	if idx < 0 {
-		return ErrBotNotFound
-	}
-	if data.Bots[idx].Revision != expectedRevision {
-		return ErrRevisionConflict
-	}
-	lead := BotLead(id)
-	for _, c := range data.Charters {
-		if c.Lead == lead {
-			return ErrBotLeadsProjects
-		}
-	}
-	data.Bots = slices.Delete(data.Bots, idx, idx+1)
-	return s.save(data)
-}
-
-// newBotID is a random 128-bit hex ID.
-func newBotID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-// MigrateLegacyLead moves a project led by the legacy team or role lead
-// legacy to a new Bot in one write: the Bot is created and the charter's
-// lead changes as an owner edit would, retiring the old lead session. It
-// reports false, changing nothing, when the charter no longer has that lead.
-func (s *Store) MigrateLegacyLead(project protocol.ProjectID, legacy string, bot Bot, minCreationOrder uint64) (Charter, bool, error) {
-	if _, ok := LeadBotID(legacy); ok || !ValidLead(legacy) {
-		return Charter{}, false, errors.New("not a legacy project lead")
-	}
-	bot.ID, bot.Owner, bot.Visibility = "", protocol.UserID{}, protocol.ProjectVisibilityShared
-	normalized, err := normalizeBot(bot)
-	if err != nil {
-		return Charter{}, false, err
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return Charter{}, false, err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 || data.Charters[idx].Lead != legacy {
-		return Charter{}, false, nil
-	}
-	if len(data.Bots) >= maxBots {
-		return Charter{}, false, fmt.Errorf("at most %d bots", maxBots)
-	}
-	now := time.Now().UnixMilli()
-	normalized.ID = newBotID()
-	normalized.Revision, normalized.CreatedAt, normalized.UpdatedAt = 1, now, now
-	data.Bots = append(data.Bots, normalized)
-
-	c := cloneCharter(data.Charters[idx])
-	gen := max(c.LeadGeneration, data.leadGenerationFor(project), 1)
-	c.Lead = BotLead(normalized.ID)
-	c.LeadRevision = normalized.Revision
-	c.Revision++
-	c.UpdatedAt = max(c.UpdatedAt, now)
-	c.RetiredSessions = appendRetiredSession(c.RetiredSessions, c.Session)
-	c.Session = protocol.SessionID{}
-	c.LeadGeneration = gen + 1
-	c.LeadChangedAt = max(c.LeadChangedAt+1, now)
-	c.LeadMinCreationOrder = max(c.LeadMinCreationOrder, minCreationOrder)
-	data.recordLeadGeneration(project, c.LeadGeneration)
-	data.Charters[idx] = c
-	if err := s.save(data); err != nil {
-		return Charter{}, false, err
-	}
-	return cloneCharter(c), true, nil
+// DeleteBot preserves historical identities for existing transcripts.
+func (*Store) DeleteBot(string, uint64) error {
+	return errors.New("historical Bots are read-only")
 }

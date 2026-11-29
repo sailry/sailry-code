@@ -143,7 +143,7 @@ func TestStoreIsolatesProfiles(t *testing.T) {
 
 func TestStoreRejectsUnknownFormatWithoutOverwriting(t *testing.T) {
 	for _, tc := range []struct{ name, data string }{
-		{"version", `{"version":5,"items":[]}`},
+		{"version", `{"version":999,"items":[]}`},
 		{"version zero", `{"version":0,"items":[]}`},
 		{"unknown field", `{"version":1,"items":[],"future":true}`},
 		{"missing items", `{"version":1}`},

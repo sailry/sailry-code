@@ -2,7 +2,6 @@ package codehost_test
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,7 +47,7 @@ func (m *toolCapturingScriptModel) LastOfferedTools() []string {
 	return slices.Clone(m.offeredSet[len(m.offeredSet)-1])
 }
 
-func TestAssistantP2HeartbeatBudgetLeadEventDigestAndGroupMinutes(t *testing.T) {
+func TestAssistantP2HeartbeatBudgetLeadEventAndDailyReport(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	// Saturday 2026-11-28 09:00 UTC.
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -325,109 +324,13 @@ func TestAssistantP2HeartbeatBudgetLeadEventDigestAndGroupMinutes(t *testing.T) 
 		t.Fatalf("no-change owner digest spent model calls: before=%d after=%d", callsBeforeQuietDigest, model.CallCount())
 	}
 
-	// 7. Group-chat End meeting RPC: queues "End meeting" turn, withholds board write tools, proposes minutes without auto-creating board items!
-	// Reject missing group_key and reject lead session even with group_key="sailry".
-	if _, fault := callAssistantBoard[map[string]any](t, owner, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-		"session": afterDigest.Session,
-	}); fault == nil {
-		t.Fatal("expected group_end_meeting to require group_key")
-	}
-	if _, fault := callAssistantBoard[map[string]any](t, owner, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-		"session":   updatedCharter.Session,
-		"group_key": "sailry",
-	}); fault == nil {
-		t.Fatal("expected group_end_meeting to reject project lead session")
-	}
-
-	// End meeting is for named group chats only; the built-in Bot chat that
-	// received the digest is refused.
-	if _, fault := callAssistantBoard[map[string]any](t, owner, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-		"session": afterDigest.Session, "group_key": "sailry",
-	}); fault == nil {
-		t.Fatal("expected group_end_meeting to reject the built-in Bot chat")
-	}
-	groupSession, groupKey := startNamedGroupMeeting(t, spy.Host(), store, "p2-group-meeting")
-
-	script.Reset(
-		nodetest.Step{
-			ID:   "end-meeting-propose",
-			Tool: "propose_meeting_minutes",
-			Arguments: nodetest.Arguments(map[string]any{
-				"title":     "Reliability Review",
-				"summary":   "Reviewed Alpha delivery and agreed on two follow-ups.",
-				"decisions": []string{"Keep daily wake cap at 2"},
-				"todos": []map[string]any{
-					{"title": "Add alert dashboard", "project": alpha.ID.String(), "owner": "self"},
-					{"title": "Trim stale logs", "project": alpha.ID.String()},
-				},
-			}),
-		},
-		nodetest.Step{},
-	)
-	itemsBeforeMeeting, _ := store.List()
-	endRes, fault := callAssistantBoard[struct {
-		OK      bool               `json:"ok"`
-		Session protocol.SessionID `json:"session"`
-		Turn    protocol.TurnID    `json:"turn"`
-	}](t, owner, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-		"session":   groupSession,
-		"group_key": groupKey,
-	})
-	if fault != nil || !endRes.OK || endRes.Turn == (protocol.TurnID{}) {
-		t.Fatalf("group_end_meeting failed: res=%+v fault=%+v", endRes, fault)
-	}
-	var pendingMinutes assistant.MeetingMinutes
-	waitP1b(t, 12*time.Second, "propose_meeting_minutes persisted", func() bool {
-		mins, err := store.ListMeetingMinutes(groupSession, false)
-		if err != nil || len(mins) != 1 {
-			return false
-		}
-		pendingMinutes = mins[0]
-		return true
-	})
-
-	// Verify structural tool gating: End meeting turn MUST NOT offer board-mutating or dispatch tools!
-	offered := model.LastOfferedTools()
-	for _, forbidden := range []string{"create_project_todo", "assign_task_owner", "dispatch_project_task", "message_project_lead"} {
-		if slices.Contains(offered, forbidden) {
-			t.Fatalf("End meeting turn offered forbidden write tool %q: %v", forbidden, offered)
-		}
-	}
-	if !slices.Contains(offered, "propose_meeting_minutes") {
-		t.Fatalf("End meeting turn did not offer propose_meeting_minutes: %v", offered)
-	}
-
-	// Verify ZERO board items were auto-created before confirmation!
-	itemsAfterPropose, _ := store.List()
-	if len(itemsAfterPropose) != len(itemsBeforeMeeting) {
-		t.Fatalf("End meeting auto-created board items! before=%d after=%d", len(itemsBeforeMeeting), len(itemsAfterPropose))
-	}
-
-	// Confirm ONLY todo #1 -> creates exactly 1 board item!
-	confirmRes, fault := callAssistantBoard[struct {
-		Minutes assistant.MeetingMinutes `json:"minutes"`
-		Created []assistant.Item         `json:"created"`
-	}](t, owner, "minutes_confirm", protocol.ProjectID{}, map[string]any{
-		"id":       pendingMinutes.ID,
-		"todo_ids": []uint64{1},
-	})
-	if fault != nil || confirmRes.Minutes.State != assistant.MeetingMinutesConfirmed ||
-		len(confirmRes.Created) != 1 || confirmRes.Created[0].Title != "Add alert dashboard" {
-		t.Fatalf("minutes_confirm failed: res=%+v fault=%+v", confirmRes, fault)
-	}
-
-	// Also verify command_center_list surfaces wake_usage, digest_config, and minutes cleanly.
-	ccRes, fault := callAssistantBoard[struct {
+	cc, fault := callAssistantBoard[struct {
+		Inbox        []assistant.InboxItem        `json:"inbox"`
 		DigestConfig *assistant.OwnerDigestConfig `json:"digest_config"`
-		WakeUsage    map[protocol.ProjectID]int   `json:"wake_usage"`
-		Minutes      []assistant.MeetingMinutes   `json:"minutes"`
 	}](t, owner, "command_center_list", protocol.ProjectID{}, nil)
-	if fault != nil || ccRes.DigestConfig == nil || !ccRes.DigestConfig.Enabled || len(ccRes.Minutes) != 1 {
-		t.Fatalf("command_center_list missing P2 fields: res=%+v fault=%+v", ccRes, fault)
-	}
-	// Verify JSON does not accidentally omit fields or corrupt strings.
-	raw, _ := json.Marshal(ccRes)
-	if !strings.Contains(string(raw), "Reliability Review") {
-		t.Fatalf("command_center_list missing minutes title: %s", raw)
+	if fault != nil || cc.DigestConfig == nil || !cc.DigestConfig.Enabled || !slices.ContainsFunc(cc.Inbox, func(it assistant.InboxItem) bool {
+		return it.Kind == assistant.InboxBrief && it.Project == (protocol.ProjectID{}) && it.Session == cc.DigestConfig.Session && strings.Contains(it.Body, alpha.Name)
+	}) {
+		t.Fatalf("daily report missing from the inbox for Sailry session: %+v, %+v", cc, fault)
 	}
 }

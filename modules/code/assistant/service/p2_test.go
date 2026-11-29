@@ -186,10 +186,10 @@ func TestOwnerDigestConfigAndChangePrecheck(t *testing.T) {
 		t.Fatal("accepted invalid hour 24")
 	}
 
-	// No chartered projects => HasChanges == false.
+	// Authorized projects appear even before their first charter or report.
 	allowed := map[protocol.ProjectID]string{projA: "Alpha"}
 	summary, err := store.CheckOwnerDigestChanges(allowed)
-	if err != nil || summary.HasChanges || summary.ProjectCount != 0 {
+	if err != nil || summary.HasChanges || summary.ProjectCount != 1 {
 		t.Fatalf("empty summary = %+v, %v", summary, err)
 	}
 
@@ -241,67 +241,33 @@ func TestOwnerDigestConfigAndChangePrecheck(t *testing.T) {
 	}
 }
 
-func TestMeetingMinutesSaveConfirmAndDismiss(t *testing.T) {
+func TestHistoricalMeetingMinutesAreReadOnly(t *testing.T) {
 	store := NewStore(t.TempDir())
-	node := protocol.NodeID{1}
-	proj := protocol.ProjectID{2}
-	sess := protocol.SessionID{3}
-
-	// 1. Saving meeting minutes NEVER auto-creates board items.
-	saved, err := store.SaveMeetingMinutes(MeetingMinutes{
-		Session:   sess,
-		GroupKey:  "sailry",
-		Title:     "Q4 Launch Sync",
-		Summary:   "Aligned on API freeze and load testing.",
-		Decisions: []string{"Freeze schema Friday"},
-		Todos: []ProposedTodo{
-			{Title: "Run load test", Description: "Verify 1k RPS", Project: proj, Owner: "self"},
-			{Title: "Write rollout doc", Description: "Include rollback steps"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	project := protocol.ProjectID{2}
+	session := protocol.SessionID{3}
+	minutes := MeetingMinutes{
+		ID: 7, Session: session, GroupKey: "sailry", State: MeetingMinutesPending,
+		Title: "Q4 Launch Sync", Summary: "Aligned on load testing.", Decisions: []string{"Freeze schema Friday"},
+		Todos: []ProposedTodo{{ID: 1, Title: "Run load test", Project: project}},
 	}
-	if saved.ID != 1 || saved.State != MeetingMinutesPending || len(saved.Todos) != 2 || saved.Todos[0].ID != 1 || saved.Todos[1].ID != 2 {
-		t.Fatalf("unexpected saved minutes: %+v", saved)
+	seedLegacyWork(t, store, storeData{Minutes: []MeetingMinutes{minutes}, NextMinutesID: 8})
+	if _, err := store.SaveMeetingMinutes(minutes); !errors.Is(err, errHistoricalMinutes) {
+		t.Fatalf("new group minutes were accepted: %v", err)
+	}
+	if _, _, err := store.ConfirmMeetingMinutes(minutes.ID, protocol.NodeID{1}, []uint64{1}, project, "local-user"); !errors.Is(err, errHistoricalMinutes) {
+		t.Fatalf("confirmed read-only group minutes: %v", err)
+	}
+	if _, err := store.DismissMeetingMinutes(minutes.ID); !errors.Is(err, errHistoricalMinutes) {
+		t.Fatalf("dismissed read-only group minutes: %v", err)
+	}
+	records, err := store.ListMeetingMinutes(session, true)
+	if err != nil || len(records) != 1 || records[0].State != MeetingMinutesPending || records[0].Title != minutes.Title ||
+		len(records[0].Todos) != 1 || records[0].Todos[0] != minutes.Todos[0] {
+		t.Fatalf("historical minutes %+v, %v", records, err)
 	}
 	items, err := store.List()
 	if err != nil || len(items) != 0 {
-		t.Fatalf("SaveMeetingMinutes must NOT auto-create board items, got %+v (%v)", items, err)
-	}
-
-	// 2. Confirming ONLY todo #2 creates exactly 1 board item using defaultProject.
-	confirmed, created, err := store.ConfirmMeetingMinutes(saved.ID, node, []uint64{2}, proj, "local-user")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if confirmed.State != MeetingMinutesConfirmed || len(created) != 1 || created[0].Title != "Write rollout doc" ||
-		created[0].Project != proj || created[0].Session != sess || confirmed.Todos[1].CreatedItemID != created[0].ID ||
-		confirmed.Todos[0].CreatedItemID != 0 {
-		t.Fatalf("unexpected confirm result: minutes=%+v created=%+v", confirmed, created)
-	}
-	// Second confirm fails with ErrRevisionConflict.
-	if _, _, err := store.ConfirmMeetingMinutes(saved.ID, node, []uint64{1}, proj, "local-user"); !errors.Is(err, ErrRevisionConflict) {
-		t.Fatalf("re-confirm err = %v; want ErrRevisionConflict", err)
-	}
-
-	// 3. Dismissing marks dismissed without creating any board items.
-	saved2, err := store.SaveMeetingMinutes(MeetingMinutes{
-		Session: sess,
-		Title:   "Brainstorm",
-		Summary: "No action needed.",
-		Todos:   []ProposedTodo{{Title: "Optional idea"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dismissed, err := store.DismissMeetingMinutes(saved2.ID)
-	if err != nil || dismissed.State != MeetingMinutesDismissed {
-		t.Fatalf("dismissed = %+v, %v", dismissed, err)
-	}
-	items, err = store.List()
-	if err != nil || len(items) != 1 {
-		t.Fatalf("dismiss created unexpected items: %+v (%v)", items, err)
+		t.Fatalf("retired proposal created board cards %+v, %v", items, err)
 	}
 }
 

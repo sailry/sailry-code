@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"errors"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -153,4 +155,10 @@ func taskFormOf(item service.Item) taskForm {
 }
 
 // taskMessage is a validation message inside a task form.
-func taskMessage(c *ui.Context, key, text string) { groupMessage(c, key, text) }
+func taskMessage(c *ui.Context, key, text string) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Row(c.Key(key)).FillWidth().Gap(m.tight).AlignItems(ui.Start).Role(ui.RoleAlert).Label(text).Children(func() {
+		ui.Icon(c, icons.CircleX).FontSize(m.mark).TextColor(p.Danger).Shrink(0)
+		ui.Text(c, text).FontSize(m.title).TextColor(p.Danger).MaxLines(3).Shrink(1).MinWidth(0)
+	})
+}

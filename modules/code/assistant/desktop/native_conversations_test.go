@@ -88,20 +88,13 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 
 	p.selectRecipient(groupKey)
 	p.projectScreen()
-	if len(mounts) != 2 {
-		t.Fatalf("mounts after selecting group chat = %d, want 2", len(mounts))
-	}
-	groupMount := mounts[1]
-	if groupMount.Draft.Project != empty.Project || groupMount.SelectWorkspaceProject != nil || !groupMount.ProjectMentions || !groupMount.CanSend() || bot.CanSend() {
-		t.Fatal("named group mount did not stay projectless or suspend the group draft")
-	}
-	if got := groupMount.Draft.Association; got == nil || got.Namespace != assistantNamespace || got.Kind != view.NamedGroupChatAssociationKind || got.ID != groupKey {
-		t.Fatalf("group chat association = %+v", got)
+	if len(mounts) != 1 || p.selected != sailry || !bot.CanSend() {
+		t.Fatal("a retired group changed the active Sailry conversation")
 	}
 	p.selectProject(second.String())
 	p.projectScreen()
-	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !groupMount.CanSend() || groupMount.Draft.Project != empty.Project {
-		t.Fatal("filtering the visible board should change its cards, not the open group conversation")
+	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !bot.CanSend() || bot.Draft.Project != empty.Project {
+		t.Fatal("filtering the board changed the Sailry draft")
 	}
 	p.showBoard()
 	p.selectProject(second.String())
@@ -117,7 +110,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 
 	p.selectRecipient(sailry)
 	p.projectScreen()
-	if len(mounts) != 2 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
+	if len(mounts) != 1 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
 		t.Fatal("switching recipients or projects moved or replaced the bot draft")
 	}
 }
@@ -266,7 +259,7 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			var selected, unavailable protocol.SessionID
 			var openedOutside bool
 			p := workbench{
-				active: true, visible: func() bool { return true }, loaded: true, selected: target,
+				active: true, visible: func() bool { return true }, loaded: true, selected: sailry,
 				boardFilter: project.String(), store: service.NewStore(t.TempDir()),
 				conversations: make(map[service.Scope]view.Conversation),
 				bindings:      []service.Binding{{Scope: legacyScope, Session: bound.ID, Ready: true}},
@@ -299,15 +292,15 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			}
 			p.data = readCatalog(p.services, p.bindings)
 			p.projectScreen()
-			if p.projection.Session != (protocol.SessionID{}) || spec.CanSend() {
-				t.Fatal("project history became a recipient default or legacy team/role draft allowed new chat creation")
+			if p.projection.Session != (protocol.SessionID{}) || !spec.CanSend() {
+				t.Fatal("project history displaced the writable Sailry draft")
 			}
 			p.openSession(node, associated.ID)
 			p.projectScreen()
 			if p.projection.Session != associated.ID || !spec.ReadOnlyHistory(associated) || spec.Match(associated) || spec.CanSend() {
 				t.Fatalf("associated history was not opened by exact ID as read-only: %+v", p.projection)
 			}
-			p.openActivity(itemActivityKey(1))
+			p.openSession(node, bound.ID)
 			p.projectScreen()
 			if p.projection.Session != bound.ID || !spec.ReadOnlyHistory(bound) || spec.Match(bound) || spec.CanSend() || p.projection.CanLink || !p.projection.ReadOnly || p.boardFilter != project.String() {
 				t.Fatalf("bound history did not retain its original project or stay separate from the board filter: %+v", p.projection)
@@ -330,8 +323,8 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			if !openedOutside || selected != bound.ID {
 				t.Fatal("ordinary project chat was claimed by its matching role or team")
 			}
-			if admitted := chat(8, target, nil); !spec.Match(admitted) || spec.ReadOnlyHistory(admitted) {
-				t.Fatal("recipient mount could not adopt a new projectless session")
+			if admitted := chat(8, target, nil); spec.Match(admitted) || !spec.ReadOnlyHistory(admitted) {
+				t.Fatal("retired projectless conversation entered the writable scope")
 			}
 		})
 	}
@@ -396,7 +389,7 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 		})
 	}, 400, 300)
 	for _, tc := range []struct{ locale, nav, group, bot string }{
-		{"en", "Bot", "Bot", "Bot"}, {"zh-CN", "助手", "助手", "助手"},
+		{"en", "Sailry", "Sailry", "Sailry"}, {"zh-CN", "Sailry", "Sailry", "Sailry"},
 	} {
 		tester.SetLocale(tc.locale)
 		selected = protocol.SessionID{}
@@ -448,5 +441,66 @@ func TestRecipientsDoNotRecoverProjectBoundLegacyCreation(t *testing.T) {
 				t.Fatalf("project-bound request was changed: %+v, %v", bindings, err)
 			}
 		})
+	}
+}
+
+func TestMigratedBotKeepsHistoricalSpeakerAfterRosterChanges(t *testing.T) {
+	node := protocol.NodeID{1}
+	old := view.Session{ID: protocol.SessionID{2}, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: botAssociationKind, ID: service.BotLead(testBotID),
+	}}
+	current := managerTestSession(3)
+	group := view.Session{ID: protocol.SessionID{4}, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: view.NamedGroupChatAssociationKind,
+		ID: "group:009dc909904e4f93959d514e03e56228", Members: &view.GroupChatMembers{},
+	}}
+	role := protocol.RoleProfile{ID: protocol.RoleID{5}, Name: "Renamed in Settings"}
+	snap := testprotocol.Snapshot{Roles: []protocol.RoleProfile{role}, Sessions: []view.Session{old, current, group}}
+	var spec view.ConversationSpec
+	var selected protocol.SessionID
+	p := workbench{
+		active: true, visible: func() bool { return true }, loaded: true, selected: sailry,
+		store:         service.NewStore(t.TempDir()),
+		historyBots:   map[string]service.HistoricalBotIdentity{testBotID: {Name: "Original manager", Avatar: "bot-cat-coral", Role: role.ID}},
+		conversations: make(map[service.Scope]view.Conversation),
+		services: view.Services{Node: node, Connected: func() bool { return true },
+			Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
+		},
+	}
+	p.services.MountConversation = func(s view.ConversationSpec) view.Conversation {
+		spec = s
+		return view.Conversation{Render: func(*ui.Context) {}, Close: func() {},
+			SelectedSession: func() protocol.SessionID { return selected },
+			FocusSession: func(id protocol.SessionID) bool {
+				selected = id
+				return true
+			},
+			ResumeConversation: func() { selected = current.ID },
+		}
+	}
+	p.data = readCatalog(p.services, nil)
+	for _, legacy := range []view.Session{old, group} {
+		p.openSession(node, legacy.ID)
+		p.projectScreen()
+		if selected != legacy.ID || !p.projection.ReadOnly || !spec.ReadOnlyHistory(legacy) || spec.Match(legacy) || spec.CanSend() {
+			t.Fatalf("archived identity acquired a writable conversation: %+v", legacy.Association)
+		}
+		want := "Sailry"
+		if legacy.ID == old.ID {
+			want = "Original manager"
+		}
+		if got := spec.DefaultSpeaker().Name; got != want {
+			t.Fatalf("historical default speaker = %q, want %q", got, want)
+		}
+	}
+	foreign := old
+	foreign.Association = &view.ConversationAssociation{Namespace: "another-product", Kind: botAssociationKind, ID: old.Association.ID}
+	if spec.Match(foreign) || spec.ReadOnlyHistory(foreign) {
+		t.Fatal("Work claimed another product's transcript")
+	}
+	p.selectRecipient(sailry)
+	p.projectScreen()
+	if len(p.conversations) != 1 || p.projection.Session != current.ID || p.projection.ReadOnly || !spec.CanSend() {
+		t.Fatal("reopening Sailry did not resume the writable conversation")
 	}
 }

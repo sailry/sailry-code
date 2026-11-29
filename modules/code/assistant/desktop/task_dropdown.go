@@ -51,7 +51,7 @@ func renderProjectIconAt(c *ui.Context, projectKey string, size float32) {
 	})
 }
 
-func taskOwnerSelectOptions(c *ui.Context, s screen, unassigned bool, current string) []kit.SelectOption {
+func taskOwnerSelectOptions(c *ui.Context, s screen, unassigned bool) []kit.SelectOption {
 	var options []kit.SelectOption
 	if unassigned {
 		options = append(options, kit.SelectOption{
@@ -72,12 +72,7 @@ func taskOwnerSelectOptions(c *ui.Context, s screen, unassigned bool, current st
 			Label: r.displayName(c),
 		})
 	}
-	if current == service.OwnerModel {
-		options = append(options, kit.SelectOption{
-			Value: service.OwnerModel,
-			Label: i18n.T(c, "assistant_task_owner_model"),
-		})
-	}
+	options = append(options, kit.SelectOption{Value: service.OwnerModel, Label: i18n.T(c, "assistant_task_owner_model")})
 	return options
 }
 

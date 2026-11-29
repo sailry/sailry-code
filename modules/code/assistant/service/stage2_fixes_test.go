@@ -454,8 +454,8 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 		t.Fatalf("owner save after runtime updates failed: %+v, %v", c5, err)
 	}
 
-	// Lead change A -> B -> A increments LeadGeneration 1 -> 2 -> 3 and retires old sessions!
-	cB, err := store.SaveCharter(Charter{Project: proj, Lead: "role:reviewer", Goal: "v2"}, c5.Revision)
+	// Replacing a stale session twice retires each binding and advances its generation.
+	cB, err := store.BumpCharterLeadGeneration(proj, s1, 41)
 	if err != nil || cB.LeadGeneration != 2 || cB.Session != (protocol.SessionID{}) {
 		t.Fatalf("A -> B lead change = %+v, %v", cB, err)
 	}
@@ -465,7 +465,7 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 	if _, err := store.BindCharterSession(proj, s2); err != nil {
 		t.Fatal(err)
 	}
-	cA2, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, Goal: "v2"}, cB.Revision)
+	cA2, err := store.BumpCharterLeadGeneration(proj, s2, 42)
 	if err != nil || cA2.LeadGeneration != 3 || cA2.Session != (protocol.SessionID{}) {
 		t.Fatalf("B -> A lead change = %+v, %v", cA2, err)
 	}

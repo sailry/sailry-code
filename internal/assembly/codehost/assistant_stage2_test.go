@@ -3,7 +3,6 @@ package codehost_test
 import (
 	"context"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -418,16 +417,6 @@ func TestAssistantStage2L5L10LeadChangeSessionRetirementReportThenSaveAndDelete(
 	alpha := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
 		Name: "Alpha", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
-	botB := saveAssistantBot(t, owner, "Lead Reviewer")
-	roleID := protocol.NewRoleID()
-	nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{
-		"expected_revision": 0,
-		"role": map[string]any{
-			"id": roleID, "key": "reviewer", "name": "Reviewer", "revision": 0,
-			"description": "Reviews Alpha", "read_only": false, "skills": []string{}, "instructions": "",
-		},
-	}))
-
 	// 1. Create charter (Gen 1, Bot) and start lead session S1 posting a report.
 	c1, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0, "lead": assistant.LeadBot,
@@ -463,117 +452,10 @@ func TestAssistantStage2L5L10LeadChangeSessionRetirementReportThenSaveAndDelete(
 		t.Fatalf("report-then-save conflicted or lost session: charter=%+v fault=%+v", c1Updated, fault)
 	}
 
-	// 2. Lead change A (built-in Bot) -> B (owner Bot) -> A: S1 gets ZERO command-center tools and cannot bind!
-	cB, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
-		"project": alpha.ID, "expected_revision": c1Updated.Revision, "lead": assistant.BotLead(botB.ID),
-		"goal": "Gen 2 bot", "autonomy": assistant.AutonomyPropose, "heartbeat": 30,
-	})
-	if fault != nil || cB.LeadGeneration != 2 || cB.Session != (protocol.SessionID{}) || cB.LeadRevision != botB.Revision {
-		t.Fatalf("A->B lead change = (%+v, %+v)", cB, fault)
-	}
-
-	// Old session S1 cannot bind to charter B (retired + mismatched roster).
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_bind_session", alpha.ID, map[string]any{
-		"project": alpha.ID, "session": s1,
-	}); fault == nil {
-		t.Fatal("charter_bind_session unexpectedly accepted old session S1 after lead change")
-	}
-
-	// Create a mismatched-roster session (role session while a Bot lead expects model execution) -> cannot bind!
-	script.Reset(nodetest.Step{})
-	wrongRosterTurn := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"title": "Wrong Roster", "config": cfg, "use_explicit_config": true,
-		"execution": "team", "role": map[string]any{"id": roleID, "revision": 1},
-		"message":     protocol.ConversationInput{Text: "Hello."},
-		"association": map[string]any{"namespace": "sailry-code", "kind": nativeprotocol.ProjectLeadAssociationKind, "id": "project:" + alpha.ID.String()},
-	}))
-	assistantAwaitTurn(t, owner, wrongRosterTurn, nil)
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_bind_session", alpha.ID, map[string]any{
-		"project": alpha.ID, "session": wrongRosterTurn.Session,
-	}); fault == nil {
-		t.Fatal("charter_bind_session unexpectedly accepted mismatched roster session")
-	}
-
-	// Start Gen 2 Bot lead session S2 via Bot message_project_lead!
-	script.Reset(
-		nodetest.Step{
-			ID:   "bot-msg-s2",
-			Tool: "message_project_lead",
-			Arguments: nodetest.Arguments(map[string]any{
-				"project": alpha.ID.String(), "message": "Ping Gen 2 lead.",
-			}),
-		},
-		nodetest.Step{},
-		nodetest.Step{},
-	)
-	botSess := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
-		"title": "Sailry Bot", "config": cfg, "use_explicit_config": true, "execution": "model",
-		"message":     protocol.ConversationInput{Text: "Ping Alpha lead."},
-		"association": map[string]any{"namespace": "sailry-code", "kind": "group_chat", "id": "sailry"},
-	}))
-	assistantAwaitTurn(t, owner, botSess, nil)
-	resS2 := readAssistantToolResult[struct {
-		Session protocol.SessionID `json:"session"`
-		Turn    protocol.TurnID    `json:"turn"`
-	}](t, owner, botSess, "bot-msg-s2", "message_project_lead")
-	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: resS2.Turn, Session: resS2.Session}, nil)
-	s2 := resS2.Session
-	if s2 == (protocol.SessionID{}) || s2 == s1 {
-		t.Fatalf("Gen 2 did not create distinct session: s1=%s s2=%s", s1, s2)
-	}
-
-	// Switch back B (owner Bot) -> A (built-in Bot) -> Gen 3!
-	cA2, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
-		"project": alpha.ID, "expected_revision": cB.Revision, "lead": assistant.LeadBot,
-		"goal": "Gen 3 back to bot", "autonomy": assistant.AutonomyPropose, "heartbeat": 30,
-	})
-	if fault != nil || cA2.LeadGeneration != 3 || cA2.Session != (protocol.SessionID{}) {
-		t.Fatalf("B->A lead change = (%+v, %+v)", cA2, fault)
-	}
-
-	// L5: Old Bot session S1 STILL gets ZERO command-center tools and cannot bind even though Lead is Bot again!
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_bind_session", alpha.ID, map[string]any{
-		"project": alpha.ID, "session": s1,
-	}); fault == nil {
-		t.Fatal("charter_bind_session allowed retired S1 to rebind after A->B->A")
-	}
-	script.Reset(nodetest.Step{})
-	oldTurn := submitAssistantTurn(t, owner, s1, "Do I still have lead tools?")
-	assistantAwaitTurn(t, owner, oldTurn, nil)
-	for _, forbidden := range []string{"post_project_report", "escalate_to_owner", "resolve_escalation", "dispatch_project_task", "list_project_tasks"} {
-		if slices.Contains(model.LastOfferedTools(), forbidden) {
-			t.Fatalf("retired lead session S1 still received tool %q: %v", forbidden, model.LastOfferedTools())
-		}
-	}
-
-	// L10: Bot messaging Gen 3 creates a 3rd distinct session S3 (A -> B -> A = 3 distinct sessions)!
-	script.Reset(
-		nodetest.Step{
-			ID:   "bot-msg-s3",
-			Tool: "message_project_lead",
-			Arguments: nodetest.Arguments(map[string]any{
-				"project": alpha.ID.String(), "message": "Ping Gen 3 lead.",
-			}),
-		},
-		nodetest.Step{},
-		nodetest.Step{},
-	)
-	botTurn2 := submitAssistantTurn(t, owner, botSess.Session, "Ping Alpha Gen 3.")
-	assistantAwaitTurn(t, owner, botTurn2, nil)
-	resS3 := readAssistantToolResult[struct {
-		Session protocol.SessionID `json:"session"`
-		Turn    protocol.TurnID    `json:"turn"`
-	}](t, owner, botTurn2, "bot-msg-s3", "message_project_lead")
-	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: resS3.Turn, Session: resS3.Session}, nil)
-	s3 := resS3.Session
-	if s3 == (protocol.SessionID{}) || s3 == s1 || s3 == s2 {
-		t.Fatalf("A->B->A did not produce 3 distinct sessions: s1=%s s2=%s s3=%s", s1, s2, s3)
-	}
-
 	// Have S3 raise an escalation so we can verify charter_delete dismisses open inbox items and resolves H3 notices.
 	script.Reset(
 		nodetest.Step{
-			ID:   "s3-esc",
+			ID:   "s1-esc",
 			Tool: "escalate_to_owner",
 			Arguments: nodetest.Arguments(map[string]any{
 				"kind": "decision", "key": "before-delete", "title": "Open before delete",
@@ -581,17 +463,17 @@ func TestAssistantStage2L5L10LeadChangeSessionRetirementReportThenSaveAndDelete(
 		},
 		nodetest.Step{},
 	)
-	escTurn := submitAssistantTurn(t, owner, s3, "Raise before-delete decision.")
+	escTurn := submitAssistantTurn(t, owner, s1, "Raise before-delete decision.")
 	assistantAwaitTurn(t, owner, escTurn, nil)
 
 	// L10: Delete charter clears schedules and dismisses open inbox items (resolving H3 notice) while keeping reports!
-	escKey := assistant.EscalationInboxKey(alpha.ID, s3, "before-delete")
+	escKey := assistant.EscalationInboxKey(alpha.ID, s1, "before-delete")
 	waitP1b(t, 5*time.Second, "escalation notice open before delete", func() bool {
 		_, found := findNoticeByKey(nodetest.Snapshot(t, owner), escKey)
 		return found
 	})
 	if _, fault := callAssistantBoard[map[string]any](t, owner, "charter_delete", alpha.ID, map[string]any{
-		"project": alpha.ID, "expected_revision": cA2.Revision,
+		"project": alpha.ID, "expected_revision": c1Updated.Revision,
 	}); fault != nil {
 		t.Fatalf("charter_delete failed: %+v", fault)
 	}

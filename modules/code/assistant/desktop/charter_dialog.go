@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -23,7 +22,6 @@ type charterDialogState struct {
 	lastHost         protocol.NodeID
 	projectKey       string
 	expectedRevision uint64
-	lead, savedLead  string
 	goal             string
 	autonomy         service.Autonomy
 	briefDays        [7]bool // index 0 = Mon (1) .. 6 = Sun (7)
@@ -34,7 +32,7 @@ type charterDialogState struct {
 	heartbeat        int
 	dailyWakeLimit   int
 	executorModel    *protocol.RoleModel
-	section          settingsSection
+	advanced         bool
 	initial          string // the draft the dialog opened with
 	busy             bool
 	problem          string
@@ -122,10 +120,7 @@ func (f *charterDialogState) syncRequest(s screen) {
 	f.busy = false
 	f.problem = ""
 	f.attempt++
-	f.section = s.CharterDialog.section
-	if f.section == "" {
-		f.section = settingsBasics
-	}
+	f.advanced = s.CharterDialog.advanced
 	defer func() { f.initial = charterDraftKey(f.draft()) }()
 
 	if s.CharterDialog.project != (protocol.ProjectID{}) {
@@ -134,10 +129,9 @@ func (f *charterDialogState) syncRequest(s screen) {
 				f.editing = true
 				f.projectKey = c.Project.String()
 				f.expectedRevision = c.Revision
-				f.lead, f.savedLead = c.Lead, c.Lead
 				f.goal = c.Goal
 				f.autonomy = c.Autonomy
-				if f.autonomy == "" {
+				if f.autonomy != service.AutonomyAct {
 					f.autonomy = service.AutonomyPropose
 				}
 				f.loadBrief(c.Brief)
@@ -170,8 +164,6 @@ func (f *charterDialogState) syncRequest(s screen) {
 			}
 		}
 	}
-	f.lead = service.LeadBot
-	f.savedLead = ""
 	f.goal = ""
 	f.autonomy = service.AutonomyPropose
 	f.briefDays = [7]bool{true, true, true, true, true, false, false}
@@ -228,47 +220,12 @@ func charterProjectSelectOptions(s screen, editing bool) []kit.SelectOption {
 	return options
 }
 
-// charterLeadNewBot is the lead picker's last entry, which opens the Bot
-// editor instead of choosing a lead.
-const charterLeadNewBot = "\x00new-bot"
-
-// charterLeadSelectOptions lists the Bots, the built-in one first. A legacy
-// team or role lead stays listed while it is the saved lead, since Node
-// accepts it only unchanged.
-func charterLeadSelectOptions(c *ui.Context, s screen, current string) []kit.SelectOption {
-	options := []kit.SelectOption{{Value: service.LeadBot, Label: i18n.T(c, assistantBotNameKey)}}
-	for _, r := range s.Recipients {
-		switch {
-		case r.Key == sailry && r.nameKey == "":
-			options[0].Label = r.Name
-		case r.Group == botRecipientKind:
-			options = append(options, kit.SelectOption{Value: r.Key, Label: r.displayName(c)})
-		case r.Key == current && (r.Group == "team" || r.Group == "role"):
-			options = append(options, kit.SelectOption{Value: r.Key, Label: r.displayName(c)})
-		}
-	}
-	return append(options, kit.SelectOption{Value: charterLeadNewBot, Label: i18n.T(c, "assistant_bot_new_option")})
-}
-
-// settingsSection is one section of the project settings dialog.
-type settingsSection string
-
-const (
-	settingsBasics   settingsSection = "basics"
-	settingsLead     settingsSection = "lead"
-	settingsSchedule settingsSection = "schedule"
-	settingsSources  settingsSection = "sources"
-	settingsExecute  settingsSection = "execute"
-)
-
-var settingsSections = []settingsSection{settingsBasics, settingsLead, settingsSchedule, settingsSources, settingsExecute}
-
 // charterDraft is what Save writes; the dialog compares it with the one it
 // opened with, so Save stays off until something changed.
 func (f *charterDialogState) draft() service.Charter {
 	pid, _ := protocol.ParseProjectID(strings.TrimSpace(f.projectKey))
 	return service.Charter{
-		Project: pid, Lead: strings.TrimSpace(f.lead), Goal: strings.TrimSpace(f.goal), Autonomy: f.autonomy,
+		Project: pid, Lead: service.LeadBot, Goal: strings.TrimSpace(f.goal), Autonomy: f.autonomy,
 		Brief: f.buildBrief(), Heartbeat: f.heartbeat, DailyWakeLimit: f.dailyWakeLimit, ExecutorModel: f.executorModel,
 	}
 }
@@ -305,10 +262,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	}
 	p, m := theme.Of(c), metricsOf(c)
 	tasks := taskUIOf(c)
-	heading := i18n.T(c, "assistant_project_lead_setup")
-	if f.editing {
-		heading = i18n.T(c, "assistant_project_settings")
-	}
+	heading := i18n.T(c, "assistant_project_settings")
 	locked := f.busy || !s.CanWrite
 	changed := charterDraftKey(f.draft()) != f.initial
 	saveDisabled := locked || (f.editing && !changed) || f.projectKey == ""
@@ -339,11 +293,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 		}
 		draft := f.draft()
 		if draft.Project == (protocol.ProjectID{}) {
-			f.problem, f.section = i18n.T(c, "assistant_charter_project_required"), settingsBasics
-			return
-		}
-		if !service.ValidLead(draft.Lead) {
-			f.problem, f.section = i18n.T(c, "assistant_charter_lead_required"), settingsLead
+			f.problem = i18n.T(c, "assistant_charter_project_required")
 			return
 		}
 		f.busy, f.problem = true, ""
@@ -370,7 +320,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	panel := kit.Dialog(c.Key("charter-dialog"), &open, func() {
 		frame := ui.Column(c.Key("frame")).Width(width).Height(height).Shrink(1).MinHeight(0).Gap(m.section)
 		frame.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-			if src := sourcesUIOf(c); f.section == settingsSources && f.editing && src.sourceFormOpen() {
+			if src := sourcesUIOf(c); f.advanced && f.editing && src.sourceFormOpen() {
 				return
 			}
 			submit()
@@ -384,47 +334,27 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 					kit.Tags(c.Key("project"), projectLabel).Shrink(0)
 				}
 			})
-			ui.Row(c.Key("body")).FillWidth().Grow(1).MinHeight(0).Gap(m.section).AlignItems(ui.Start).Children(func() {
-				ui.Column(c.Key("sections")).Width(c.Theme().Space(36)).Shrink(0).Gap(m.hair).Children(func() {
-					for _, sec := range settingsSections {
-						sec := sec
-						label := i18n.T(c, "assistant_settings_"+string(sec))
-						on := f.section == sec
-						b := kit.Ghost(c.Key(string(sec)), label, on).AccessSelected(on).FillWidth().Justify(ui.Start).
-							Height(m.control).PaddingX(m.item).FocusRingColor(p.Ring).OnClick(func() {
-							prev := f.section
-							f.section = sec
-							if prev != settingsSources && sec == settingsSources && a.RefreshSourceAccounts != nil {
-								a.RefreshSourceAccounts()
-							}
-						})
-						ink := p.MutedForeground
-						if on || b.Hovered() {
-							ink = p.Foreground
-						}
-						b.Children(func() {
-							ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine()
-						})
+			ui.Scroll(c.Key("body")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c.Key("fields")).FillWidth().PaddingEnd(m.item).Gap(m.inset).Children(func() {
+					renderAutonomy(c, f, locked)
+					taskStackField(c, "goal", i18n.T(c, "assistant_charter_goal"), func() {
+						taskTextArea(c, "goal-input", &f.goal, i18n.T(c, "assistant_charter_goal"), i18n.T(c, "assistant_charter_goal_placeholder"), locked)
+					})
+					parts := ui.CollapsibleBase(c, &f.advanced)
+					parts.Trigger.Label(i18n.T(c, "assistant_charter_advanced")).Gap(m.tight).AlignItems(ui.Center).Cursor(ui.CursorPointer).Children(func() {
+						ui.Icon(c, icons.ChevronDown).FontSize(m.caption).Rotate(-90 * (1 - parts.Progress()))
+						ui.Text(c, i18n.T(c, "assistant_charter_advanced")).FontSize(kit.RowFont)
+					})
+					if parts.Trigger.Changed() && f.advanced && a.RefreshSourceAccounts != nil {
+						a.RefreshSourceAccounts()
 					}
-				})
-				ui.Scroll(c.Key("pane")).Grow(1).Shrink(1).FillHeight().MinWidth(0).MinHeight(0).Children(func() {
-					ui.Column(c.Key(string(f.section))).FillWidth().Gap(m.inset).PaddingEnd(m.item).Children(func() {
-						switch f.section {
-						case settingsLead:
-							renderSettingsLead(c, s, a, f, locked)
-						case settingsSchedule:
+					parts.Panel(func() {
+						ui.Column(c.Key("advanced-fields")).FillWidth().Gap(m.inset).Children(func() {
 							renderSettingsSchedule(c, s, f, locked, pid)
-						case settingsSources:
-							if !f.editing || pid == (protocol.ProjectID{}) {
-								ui.Text(c.Key("later"), i18n.T(c, "assistant_settings_sources_later")).FontSize(kit.RowFont).TextColor(p.Description())
-							} else {
+							if f.editing {
 								renderSourcesPane(c, s, a, pid)
 							}
-						case settingsExecute:
-							renderSettingsExecute(c, s, f, locked)
-						default:
-							renderSettingsBasics(c, s, f, locked)
-						}
+						})
 					})
 				})
 			})
@@ -434,7 +364,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				} else {
 					ui.Box(c.Key("gap")).Grow(1)
 				}
-				if src := sourcesUIOf(c); f.section == settingsSources && f.editing && src.sourceFormOpen() {
+				if src := sourcesUIOf(c); f.advanced && f.editing && src.sourceFormOpen() {
 					renderSourceFormActions(c, src)
 					return
 				}
@@ -449,59 +379,14 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	}
 }
 
-func renderSettingsBasics(c *ui.Context, s screen, f *charterDialogState, locked bool) {
-	taskStackField(c, "project", i18n.T(c, "assistant_project"), func() {
-		el, changed := kit.SelectField(c.Key("project-dd"), "assistant-charter-project", &f.projectKey, kit.SelectProps{
-			Label:       i18n.T(c, "assistant_project"),
-			Placeholder: i18n.T(c, "assistant_charter_choose_project"),
-			Options:     charterProjectSelectOptions(s, f.editing),
-			Disabled:    locked || f.editing,
-		})
-		el.FillWidth()
-		if changed {
-			f.problem = ""
-		}
-	})
-	taskStackField(c, "goal", i18n.T(c, "assistant_charter_goal"), func() {
-		taskTextArea(c, "goal-input", &f.goal, i18n.T(c, "assistant_charter_goal"), i18n.T(c, "assistant_charter_goal_placeholder"), locked)
-	})
-}
-
-func renderSettingsLead(c *ui.Context, s screen, a screenActions, f *charterDialogState, locked bool) {
+func renderAutonomy(c *ui.Context, f *charterDialogState, locked bool) {
 	p, m := theme.Of(c), metricsOf(c)
-	taskStackField(c, "lead", i18n.T(c, "assistant_charter_lead"), func() {
-		ui.Row(c.Key("lead-row")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
-			previousLead := f.lead
-			el, changed := kit.SelectField(c.Key("lead-dd"), "assistant-charter-lead", &f.lead, kit.SelectProps{
-				Label:       i18n.T(c, "assistant_charter_lead"),
-				Placeholder: i18n.T(c, "assistant_charter_choose_lead"),
-				Options:     charterLeadSelectOptions(c, s, f.savedLead),
-				Disabled:    locked,
-			})
-			el.Grow(1).MinWidth(0)
-			if changed && f.lead == charterLeadNewBot {
-				f.lead = previousLead
-				if a.OpenBotDialog != nil {
-					a.OpenBotDialog("")
-				}
-			}
-			if changed {
-				f.problem = ""
-			}
-			if id, ok := service.LeadBotID(f.lead); ok && a.OpenBotDialog != nil {
-				label := i18n.T(c, "assistant_bot_settings")
-				kit.IconButton(c.Key("edit-bot"), icons.Settings2, label, m.control, false).Disabled(locked).
-					OnClick(func() { a.OpenBotDialog(id) })
-			}
-		})
-		ui.Text(c.Key("hint"), i18n.T(c, "assistant_charter_lead_hint")).FontSize(kit.RowFont).TextColor(p.Description())
-	})
 	taskStackField(c, "autonomy", i18n.T(c, "assistant_charter_autonomy"), func() {
-		for _, choice := range []service.Autonomy{service.AutonomyObserve, service.AutonomyPropose, service.AutonomyAct} {
+		for _, choice := range []service.Autonomy{service.AutonomyPropose, service.AutonomyAct} {
 			choice := choice
 			on := f.autonomy == choice
 			title := autonomyLabel(c, choice)
-			row := kit.Ghost(c.Key(string(choice)), title, on).AccessSelected(on).FillWidth().Justify(ui.Start).
+			row := kit.Ghost(c.Key(string(choice)), title, on).Role(ui.RoleRadio).AccessSelected(on).FillWidth().Justify(ui.Start).
 				Padding(m.item, m.cardInset).FocusRingColor(p.Ring).Disabled(locked).OnClick(func() { f.autonomy = choice })
 			row.Children(func() {
 				ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
@@ -510,14 +395,7 @@ func renderSettingsLead(c *ui.Context, s screen, a screenActions, f *charterDial
 				})
 			})
 		}
-		if f.autonomy == service.AutonomyAct {
-			pid, _ := protocol.ParseProjectID(strings.TrimSpace(f.projectKey))
-			nowMs := s.StandingGrantsNowMs
-			if nowMs == 0 {
-				nowMs = time.Now().UnixMilli()
-			}
-			renderCharterStandingGrantStatus(c, matchingStandingDispatchGrants(s.StandingGrants, pid, nowMs))
-		}
+
 	})
 }
 
@@ -548,17 +426,8 @@ func renderSettingsSchedule(c *ui.Context, s screen, f *charterDialogState, lock
 				}
 			}
 		})
-		advanced := ui.Local(c.Root(), "charter-advanced", func() bool { return false })
-		parts := ui.CollapsibleBase(c, advanced)
-		parts.Trigger.Label(i18n.T(c, "assistant_charter_advanced")).Gap(m.tight).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).TextColor(p.MutedForeground).Children(func() {
-			ui.Icon(c, icons.ChevronDown).FontSize(m.caption).Rotate(-90 * (1 - parts.Progress()))
-			ui.Text(c, i18n.T(c, "assistant_charter_advanced")).FontSize(kit.RowFont)
-		})
-		parts.Panel(func() {
-			ui.TextInput(c.Key("brief-tz"), &f.briefTimezone).Label(i18n.T(c, "assistant_digest_timezone")).
-				Placeholder(i18n.T(c, "assistant_digest_timezone_placeholder")).FillWidth().Disabled(locked)
-		})
+		ui.TextInput(c.Key("brief-tz"), &f.briefTimezone).Label(i18n.T(c, "assistant_digest_timezone")).
+			Placeholder(i18n.T(c, "assistant_digest_timezone_placeholder")).FillWidth().Disabled(locked)
 	}
 	if f.scheduleError != "" {
 		ui.Text(c.Key("schedule-error"), f.scheduleError).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
@@ -607,62 +476,5 @@ func renderSettingsSchedule(c *ui.Context, s screen, f *charterDialogState, lock
 		}
 		ui.Text(c.Key("usage"), i18n.T(c, "assistant_charter_wake_usage", "used", fmt.Sprint(s.WakeUsage[pid]), "limit", fmt.Sprint(cur))).
 			FontSize(kit.RowFont).TextColor(p.Description())
-	})
-}
-
-// renderSettingsExecute is the project's default executor model: dispatched
-// work whose team or role has no model of its own runs on it.
-func renderSettingsExecute(c *ui.Context, s screen, f *charterDialogState, locked bool) {
-	p := theme.Of(c)
-	taskStackField(c, "executor", i18n.T(c, "assistant_charter_executor_model"), func() {
-		var models []kit.ModelOption
-		if s.ModelOptions != nil {
-			for _, o := range s.ModelOptions() {
-				o.Efforts, o.DefaultEffort = nil, ""
-				models = append(models, o)
-			}
-		}
-		chosen := ""
-		if f.executorModel != nil {
-			chosen = f.executorModel.Provider.String() + "/" + f.executorModel.Model
-		}
-		label := i18n.T(c, "assistant_charter_executor_model")
-		kit.ModelSelect(c.Key("model"), kit.ModelSelectProps{
-			Label: label, None: i18n.T(c, "assistant_charter_executor_follow"), Models: models, Model: chosen, Disabled: locked,
-			OnChange: func(id, _ string) {
-				f.executorModel = nil
-				provider, model, ok := strings.Cut(id, "/")
-				if !ok || model == "" {
-					return
-				}
-				chosen := &protocol.RoleModel{Model: model}
-				if chosen.Provider.UnmarshalText([]byte(provider)) != nil {
-					return
-				}
-				f.executorModel = chosen
-			},
-		}).FillWidth()
-		ui.Text(c.Key("hint"), i18n.T(c, "assistant_charter_executor_hint")).FontSize(kit.RowFont).TextColor(p.Description())
-	})
-}
-
-func renderCharterStandingGrantStatus(c *ui.Context, grants []protocol.StandingApproval) {
-	p, m := theme.Of(c), metricsOf(c)
-	if len(grants) > 0 {
-		ui.Column(c.Key("standing-grant-status")).FillWidth().Padding(m.item, m.cardInset).Gap(kit.TitleGap).
-			Radius(p.Radius).Background(subtleSurfaceFill(p)).Border(1, p.Border).Children(func() {
-			ui.Row(c.Key("head")).FillWidth().AlignItems(ui.Center).Children(func() {
-				kit.Badge(c.Key("status"), i18n.T(c, "assistant_charter_grant_active"), kit.Positive)
-			})
-			kit.Tags(c.Key("detail"), standingGrantSummaryTags(c, grants[0], len(grants)-1)...)
-		})
-		return
-	}
-	ui.Column(c.Key("standing-grant-status")).FillWidth().Padding(m.item, m.cardInset).Gap(kit.TitleGap).
-		Radius(p.Radius).Background(subtleSurfaceFill(p)).Border(1, p.Border).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().AlignItems(ui.Center).Children(func() {
-			kit.Badge(c.Key("status"), i18n.T(c, "assistant_charter_grant_inactive"), kit.Caution)
-		})
-		ui.Text(c.Key("detail"), i18n.T(c, "assistant_charter_grant_hint")).FillWidth().FontSize(kit.RowFont).TextColor(p.MutedForeground)
 	})
 }

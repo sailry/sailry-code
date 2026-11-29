@@ -81,9 +81,12 @@ func decodeTaskStart(raw string, key nodeWorkKey, project protocol.ProjectID) (*
 		return nil, "", errors.New("prepared task start does not match the work item")
 	}
 	owner, err := nodeWorkOwner(input.Team, input.Role)
-	if err != nil || owner == "" || input.Team != nil && (input.Team.Revision == nil || *input.Team.Revision == 0) ||
+	if err != nil || input.Team != nil && (input.Team.Revision == nil || *input.Team.Revision == 0) ||
 		input.Role != nil && input.Role.Revision == 0 {
 		return nil, "", errors.New("prepared task start requires a revision-bound team or role")
+	}
+	if owner == "" {
+		owner = OwnerModel
 	}
 	return input, owner, nil
 }
@@ -422,7 +425,10 @@ func matchesTaskStart(input *protocol.StartProjectTaskInput, work protocol.Proje
 	if input.Role != nil {
 		return work.Team == nil && work.Role != nil && *input.Role == *work.Role
 	}
-	return input.Team != nil && work.Role == nil && work.Team != nil && input.Team.ID == work.Team.ID &&
+	if input.Team == nil {
+		return work.ModelExecutor && work.Team == nil && work.Role == nil
+	}
+	return work.Role == nil && work.Team != nil && input.Team.ID == work.Team.ID &&
 		input.Team.Revision != nil && work.Team.Revision != nil && *input.Team.Revision == *work.Team.Revision
 }
 

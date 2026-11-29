@@ -2,7 +2,6 @@ package codehost_test
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
-	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
@@ -78,20 +76,9 @@ func TestAssistantWorkSessionsEndMeetingAndProjectSettings(t *testing.T) {
 		t.Fatal("end meeting was accepted in the built-in Bot chat")
 	}
 
-	// A Bot records its creator; the project's executor model round-trips.
-	bot := saveAssistantBot(t, owner, "Frontend lead")
-	var localUser string
-	if err := sdktest.Inspect(owner).Store().Node.Read(t.Context(), func(db *sql.Conn) error {
-		return db.QueryRowContext(t.Context(), "SELECT id FROM users WHERE local=1").Scan(&localUser)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if bot.Owner.String() != localUser || bot.Visibility != nativeprotocol.ProjectVisibilityShared {
-		t.Fatalf("saved bot = %+v, want shared and owned by %s", bot, localUser)
-	}
 	executor := map[string]any{"provider": config.Provider, "model": config.Model}
 	charter, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
-		"project": alpha.ID, "expected_revision": 0, "lead": assistant.BotLead(bot.ID), "executor_model": executor,
+		"project": alpha.ID, "expected_revision": 0, "executor_model": executor,
 	})
 	if fault != nil {
 		t.Fatalf("charter_save: %+v", fault)
@@ -99,26 +86,4 @@ func TestAssistantWorkSessionsEndMeetingAndProjectSettings(t *testing.T) {
 	if charter.ExecutorModel == nil || charter.ExecutorModel.Model != config.Model {
 		t.Fatalf("charter executor model = %+v", charter.ExecutorModel)
 	}
-}
-
-// startNamedGroupMeeting saves a group chat and starts its model-only
-// session without a turn, as the Work page does before a meeting.
-func startNamedGroupMeeting(t *testing.T, host node.Host, store *assistant.Store, idempotencyKey string) (protocol.SessionID, string) {
-	t.Helper()
-	group, err := store.CreateGroup(assistant.GroupDraft{Name: "Review meeting",
-		Members: []assistant.GroupMember{{Kind: assistant.GroupMemberTeam, ID: nativeprotocol.TeamID{1}.String()}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := nativeprotocol.DefaultConversationStart()
-	start.Title = group.Name
-	start.Execution = nativeprotocol.ConversationExecutionModel
-	start.Association = &nativeprotocol.ConversationAssociation{Namespace: "sailry-code", Kind: "named_group_chat",
-		ID: group.Key(), Members: &nativeprotocol.GroupChatMembers{}}
-	start.Message = nativeprotocol.DefaultConversationInput()
-	session, err := host.StartModuleSession(t.Context(), node.ModuleSessionStart{Start: start, IdempotencyKey: idempotencyKey})
-	if err != nil {
-		t.Fatalf("start named group chat: %v", err)
-	}
-	return session, group.Key()
 }

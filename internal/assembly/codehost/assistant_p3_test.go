@@ -2,14 +2,12 @@ package codehost_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,10 +204,6 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 	alpha := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
 		Name: "Atlas", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
-	obsProj := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
-		Name: "ObserveOnly", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
-	}})
-
 	// Pre-seed an existing card carrying GitHub #50 so polling links it instead of duplicating.
 	existingCard, fault := callAssistantBoard[assistant.Item](t, owner, "card_create", alpha.ID, map[string]any{
 		"title": "Already linked issue", "project": alpha.ID, "owner": "self",
@@ -222,20 +216,13 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("card_create existing failed: %+v", fault)
 	}
 
-	// Save charters: Alpha (propose + heartbeat=30m) and ObserveOnly (observe + heartbeat=30m).
+	// Allow the scheduled Atlas triage to promote its source items directly.
 	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0, "lead": assistant.LeadBot,
-		"goal": "Triage Atlas sources", "autonomy": assistant.AutonomyPropose, "heartbeat": 30,
+		"goal": "Triage Atlas sources", "autonomy": assistant.AutonomyAct, "heartbeat": 30,
 	}); fault != nil {
 		t.Fatalf("charter_save alpha failed: %+v", fault)
 	}
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", obsProj.ID, map[string]any{
-		"project": obsProj.ID, "expected_revision": 0, "lead": assistant.LeadBot,
-		"goal": "Observe only", "autonomy": assistant.AutonomyObserve, "heartbeat": 30,
-	}); fault != nil {
-		t.Fatalf("charter_save observe failed: %+v", fault)
-	}
-
 	// Save GitHub and Sentry sources via source_save RPC.
 	ghSrc, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0,
@@ -335,31 +322,6 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("304 unchanged heartbeat spent model turns: before=%d after=%d", callsBefore304, model.CallCount())
 	}
 
-	// 3. Observe autonomy gating: create an unowned todo in ObserveOnly -> heartbeat turn must offer list_triage_items but NOT triage_external_item!
-	if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_create", obsProj.ID, map[string]any{
-		"title": "Observe check", "project": obsProj.ID,
-	}); fault != nil {
-		t.Fatalf("card_create observe failed: %+v", fault)
-	}
-	script.Reset(nodetest.Step{})
-	clock.Advance(31 * time.Minute)
-	owner.CheckSchedules()
-	waitP1b(t, 10*time.Second, "observe heartbeat turn", func() bool {
-		c, ok, _ := store.ReadCharter(obsProj.ID)
-		if !ok || c.Session == (protocol.SessionID{}) {
-			return false
-		}
-		h := readP1bConversation(t, owner, c.Session)
-		return len(h.Page.Runs) >= 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
-	})
-	obsTools := model.LastOfferedTools()
-	if !slices.Contains(obsTools, "list_triage_items") {
-		t.Fatalf("observe lead should have read-only list_triage_items, got %v", obsTools)
-	}
-	if slices.Contains(obsTools, "triage_external_item") {
-		t.Fatalf("observe lead MUST NOT be offered triage_external_item, got %v", obsTools)
-	}
-
 	// 4. Two-way sync via card_deliver + card_accept on promoted GitHub issue #101!
 	cards, _ := store.List()
 	var gh101Card assistant.Item
@@ -449,24 +411,4 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("command_center_list missing sources/triage: sources=%d triage=%d fault=%+v", len(ccRes.Sources), len(ccRes.Triage), fault)
 	}
 
-	// 7. End meeting turn in a named group chat must structurally withhold triage_external_item!
-	groupSessionID, groupKey := startNamedGroupMeeting(t, spy.Host(), store, "p3-group-end-meeting")
-	script.Reset(nodetest.Step{})
-	if _, fault := callAssistantBoard[json.RawMessage](t, owner, "group_end_meeting", protocol.ProjectID{}, map[string]any{
-		"session": groupSessionID, "group_key": groupKey,
-	}); fault != nil {
-		t.Fatalf("group_end_meeting failed: %+v", fault)
-	}
-	waitP1b(t, 10*time.Second, "end meeting turn completion", func() bool {
-		h := readP1bConversation(t, owner, groupSessionID)
-		return len(h.Page.Runs) == 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
-	})
-	endMeetingTools := model.LastOfferedTools()
-	if slices.Contains(endMeetingTools, "triage_external_item") {
-		t.Fatalf("End meeting turn MUST withhold triage_external_item, got %v", endMeetingTools)
-	}
-	// Triage tools belong to Bot chats; a meeting writes minutes instead.
-	if !slices.Contains(endMeetingTools, "propose_meeting_minutes") {
-		t.Fatalf("End meeting turn should offer propose_meeting_minutes, got %v", endMeetingTools)
-	}
 }

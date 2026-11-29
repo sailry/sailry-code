@@ -58,8 +58,8 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 	// Create with default autonomy and unsorted weekdays.
 	created, err := store.SaveCharter(Charter{
 		Project:      project,
-		Lead:         "team:alpha",
-		LeadRevision: 3,
+		Lead:         LeadBot,
+		LeadRevision: 0,
 		Goal:         "  Keep CI green  ",
 		Brief: BriefSchedule{
 			Enabled:  true,
@@ -74,7 +74,7 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	if created.Revision != 1 || created.Autonomy != AutonomyPropose || created.Goal != "Keep CI green" ||
-		created.Lead != "team:alpha" || created.LeadRevision != 3 || created.UpdatedAt <= 0 ||
+		created.Lead != LeadBot || created.LeadRevision != 0 || created.UpdatedAt <= 0 ||
 		!slices.Equal(created.Brief.Weekdays, []int{1, 2, 3, 4, 5}) {
 		t.Fatalf("created charter = %+v", created)
 	}
@@ -126,10 +126,10 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 	// Update goal/autonomy with SAME lead using pre-report Revision (no conflict!) preserves status fields.
 	updated, err := store.SaveCharter(Charter{
 		Project:      project,
-		Lead:         "team:alpha",
-		LeadRevision: 4,
+		Lead:         LeadBot,
+		LeadRevision: 0,
 		Goal:         "Ship v1",
-		Autonomy:     AutonomyObserve,
+		Autonomy:     AutonomyAct,
 		Brief:        BriefSchedule{Enabled: false},
 		Heartbeat:    0,
 	}, created.Revision)
@@ -137,41 +137,29 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Now stale revision update fails.
-	if _, err := store.SaveCharter(Charter{Project: project, Lead: "team:alpha", Goal: "Stale"}, created.Revision); !errors.Is(err, ErrRevisionConflict) {
+	if _, err := store.SaveCharter(Charter{Project: project, Lead: LeadBot, Goal: "Stale"}, created.Revision); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("stale update err = %v; want ErrRevisionConflict", err)
 	}
 	if updated.Revision != afterReport.Revision+1 || updated.Session != s1 ||
 		updated.Health != HealthOnTrack || updated.Status != "All systems nominal" ||
 		updated.StatusAt != afterReport.StatusAt || updated.Cursor != 1 ||
-		updated.Autonomy != AutonomyObserve || updated.Brief.Enabled {
+		updated.Autonomy != AutonomyAct || updated.Brief.Enabled {
 		t.Fatalf("same-lead update = %+v", updated)
 	}
 
-	// Changing Lead clears Session while preserving Health/Status/StatusAt/Cursor.
-	leadChanged := updated
-	leadChanged.Lead = "role:release"
-	leadChanged.LeadRevision = 7
-	reassigned, err := store.SaveCharter(leadChanged, updated.Revision)
-	if err != nil {
-		t.Fatal(err)
+	rejected := updated
+	rejected.Lead = "role:release"
+	if _, err := store.SaveCharter(rejected, updated.Revision); err == nil {
+		t.Fatal("a user-selected project manager was accepted")
 	}
-	if reassigned.Session != (protocol.SessionID{}) {
-		t.Fatalf("changing lead retained old session: %+v", reassigned.Session)
-	}
-	if reassigned.Lead != "role:release" || reassigned.LeadRevision != 7 ||
-		reassigned.Health != HealthOnTrack || reassigned.Status != "All systems nominal" ||
-		reassigned.StatusAt != afterReport.StatusAt || reassigned.Cursor != 1 {
-		t.Fatalf("lead change lost preserved fields: %+v", reassigned)
-	}
-
 	// Reload from fresh handle and verify ListCharters/ReadCharter.
 	reloaded := NewStore(profile)
 	list, err := reloaded.ListCharters()
-	if err != nil || len(list) != 1 || list[0].Project != project || list[0].Lead != "role:release" {
+	if err != nil || len(list) != 1 || list[0].Project != project || list[0].Lead != LeadBot {
 		t.Fatalf("reloaded charters = %+v, %v", list, err)
 	}
 	got, ok, err := reloaded.ReadCharter(project)
-	if err != nil || !ok || got.Revision != reassigned.Revision {
+	if err != nil || !ok || got.Revision != updated.Revision {
 		t.Fatalf("ReadCharter = %+v, %v, %v", got, ok, err)
 	}
 
@@ -179,10 +167,10 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 	if err := store.DeleteCharter(project, 0); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("delete rev 0 err = %v; want ErrRevisionConflict", err)
 	}
-	if err := store.DeleteCharter(project, reassigned.Revision-1); !errors.Is(err, ErrRevisionConflict) {
+	if err := store.DeleteCharter(project, updated.Revision-1); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("delete stale rev err = %v; want ErrRevisionConflict", err)
 	}
-	if err := store.DeleteCharter(project, reassigned.Revision); err != nil {
+	if err := store.DeleteCharter(project, updated.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := reloaded.ReadCharter(project); err != nil || ok {

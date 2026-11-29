@@ -28,7 +28,7 @@ const (
 )
 
 func (a Autonomy) valid() bool {
-	return a == AutonomyObserve || a == AutonomyPropose || a == AutonomyAct
+	return a == AutonomyPropose || a == AutonomyAct
 }
 
 // Health summarizes a project's current condition from its lead's reports.
@@ -117,23 +117,23 @@ func validateStoredBriefSchedule(b BriefSchedule) error {
 // LeadMinCreationOrder, retires the previous Session, and clears Session so the
 // new lead starts a fresh conversation while previous sessions remain history.
 type Charter struct {
-	Project              protocol.ProjectID   `json:"project"`
-	Revision             uint64               `json:"revision"`
-	Lead                 string               `json:"lead"`
-	LeadRevision         uint64               `json:"lead_revision,omitempty"`
-	LeadGeneration       uint64               `json:"lead_generation,omitempty"`
-	LeadChangedAt        int64                `json:"lead_changed_at,omitempty"`
-	LeadMinCreationOrder uint64               `json:"lead_min_creation_order,omitempty"`
-	RetiredSessions      []protocol.SessionID `json:"retired_sessions,omitempty"`
-	Session              protocol.SessionID   `json:"session,omitzero"`
-	Goal                 string               `json:"goal,omitempty"`
-	Autonomy             Autonomy             `json:"autonomy"`
-	Brief                BriefSchedule        `json:"brief,omitzero"`
-	Heartbeat            int                  `json:"heartbeat,omitempty"`
-	DailyWakeLimit       int                  `json:"daily_wake_limit,omitempty"`
-	Health               Health               `json:"health,omitempty"`
-	Status               string               `json:"status,omitempty"`
-	StatusAt             int64                `json:"status_at,omitempty"`
+	Project               protocol.ProjectID   `json:"project"`
+	Revision              uint64               `json:"revision"`
+	Lead                  string               `json:"lead"`
+	LeadRevision          uint64               `json:"lead_revision,omitempty"`
+	LeadGeneration        uint64               `json:"lead_generation,omitempty"`
+	LeadChangedAt         int64                `json:"lead_changed_at,omitempty"`
+	LeadMinCreationOrder  uint64               `json:"lead_min_creation_order,omitempty"`
+	RetiredSessions       []protocol.SessionID `json:"retired_sessions,omitempty"`
+	Session               protocol.SessionID   `json:"session,omitzero"`
+	Goal                  string               `json:"goal,omitempty"`
+	Autonomy              Autonomy             `json:"autonomy"`
+	Brief                 BriefSchedule        `json:"brief,omitzero"`
+	Heartbeat             int                  `json:"heartbeat,omitempty"`
+	DailyWakeLimit        int                  `json:"daily_wake_limit,omitempty"`
+	Health                Health               `json:"health,omitempty"`
+	Status                string               `json:"status,omitempty"`
+	StatusAt              int64                `json:"status_at,omitempty"`
 	Cursor                uint64               `json:"cursor,omitempty"`
 	InboxCursor           uint64               `json:"inbox_cursor,omitempty"`
 	HeartbeatCursor       uint64               `json:"heartbeat_cursor,omitempty"`
@@ -212,10 +212,10 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 		return Charter{}, errors.New("charter project is required")
 	}
 	draft.Lead = strings.TrimSpace(draft.Lead)
-	if draft.Lead == "bot:default" {
+	if draft.Lead == "" || draft.Lead == "bot:default" {
 		draft.Lead = LeadBot
 	}
-	if !ValidLead(draft.Lead) {
+	if draft.Lead != LeadBot {
 		return Charter{}, fmt.Errorf("invalid project lead %q", draft.Lead)
 	}
 	draft.Goal = strings.TrimSpace(draft.Goal)
@@ -255,7 +255,7 @@ func validateStoredCharter(c Charter) error {
 	if c.Project == (protocol.ProjectID{}) || c.Revision == 0 || !ValidLead(c.Lead) {
 		return errors.New("invalid project charter")
 	}
-	if len(c.Goal) > maxCharterGoalBytes || !c.Autonomy.valid() || !c.Health.valid() || len(c.Status) > maxCharterStatusBytes {
+	if len(c.Goal) > maxCharterGoalBytes || (!c.Autonomy.valid() && c.Autonomy != AutonomyObserve) || !c.Health.valid() || len(c.Status) > maxCharterStatusBytes {
 		return errors.New("invalid project charter")
 	}
 	if c.Heartbeat < 0 || c.Heartbeat > maxCharterHeartbeat {
@@ -326,6 +326,9 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 			slog.Warn("assistant store: dropping invalid project charter", "project", c.Project.String(), "err", err)
 			dropped = true
 			continue
+		}
+		if c.Autonomy == AutonomyObserve {
+			c.Autonomy = AutonomyPropose
 		}
 		seenCharters[c.Project] = true
 		keptCharters = append(keptCharters, c)

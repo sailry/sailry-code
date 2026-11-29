@@ -55,7 +55,6 @@ func buildListProjectSessionsTool(
 	host native.Host,
 	svc *BoardService,
 	leadProject protocol.ProjectID,
-	scope projectScope,
 ) (native.Tool, error) {
 	spec.ReadOnly = true
 	spec.Concurrent = true
@@ -86,7 +85,7 @@ func buildListProjectSessionsTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		projects, err := sessionProjects(allowed, leadProject, scope, req.Project)
+		projects, err := sessionProjects(allowed, leadProject, req.Project)
 		if err != nil {
 			return toolFaultResult(err)
 		}
@@ -126,7 +125,7 @@ func buildListProjectSessionsTool(
 }
 
 // sessionProjects resolves which projects a list covers, sorted by ID.
-func sessionProjects(allowed map[protocol.ProjectID]string, leadProject protocol.ProjectID, scope projectScope, raw string) ([]protocol.ProjectID, error) {
+func sessionProjects(allowed map[protocol.ProjectID]string, leadProject protocol.ProjectID, raw string) ([]protocol.ProjectID, error) {
 	var filter protocol.ProjectID
 	if raw = strings.TrimSpace(raw); raw != "" {
 		parsed, err := protocol.ParseProjectID(raw)
@@ -144,7 +143,7 @@ func sessionProjects(allowed map[protocol.ProjectID]string, leadProject protocol
 		}
 		return []protocol.ProjectID{leadProject}, nil
 	}
-	inScope := scope.filter(allowed)
+	inScope := allowed
 	if filter != (protocol.ProjectID{}) {
 		if _, ok := inScope[filter]; !ok {
 			return nil, permissionDenied("project is outside this Bot's scope")
@@ -231,7 +230,6 @@ func buildAnswerTaskQuestionTool(
 	svc *BoardService,
 	inv *native.AgentInvocation,
 	leadProject protocol.ProjectID,
-	scope projectScope,
 	allowStanding bool,
 ) (native.Tool, error) {
 	spec.ReadOnly = false
@@ -262,7 +260,7 @@ func buildAnswerTaskQuestionTool(
 		if len(answer) > maxTaskAnswerBytes {
 			return protocol.SessionID{}, "", assistant.Item{}, invalidCall(fmt.Sprintf("answer exceeds %d bytes", maxTaskAnswerBytes))
 		}
-		item, err := answerableTask(svc, host.LocalNodeID(), sessionID, leadProject, scope)
+		item, err := answerableTask(svc, host.LocalNodeID(), sessionID, leadProject)
 		if err != nil {
 			return protocol.SessionID{}, "", assistant.Item{}, err
 		}
@@ -326,7 +324,7 @@ func buildAnswerTaskQuestionTool(
 
 // answerableTask finds the board card whose execution is session, in scope
 // and waiting on a reported question.
-func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID, scope projectScope) (assistant.Item, error) {
+func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID) (assistant.Item, error) {
 	tasks, err := linkedTasks(svc, node)
 	if err != nil {
 		return assistant.Item{}, err
@@ -335,7 +333,7 @@ func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.Se
 	if !ok || item.Project == (protocol.ProjectID{}) {
 		return assistant.Item{}, permissionDenied("session is not linked to a board task")
 	}
-	if leadProject != (protocol.ProjectID{}) && item.Project != leadProject || !scope.allows(item.Project) {
+	if leadProject != (protocol.ProjectID{}) && item.Project != leadProject {
 		return assistant.Item{}, permissionDenied("the task belongs to a project outside this scope")
 	}
 	if item.NeedsInput == "" || item.Status == assistant.Done || item.Status == assistant.InReview {

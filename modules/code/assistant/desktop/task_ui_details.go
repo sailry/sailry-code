@@ -671,7 +671,7 @@ func renderTaskStop(c *ui.Context, s screen, stop func()) {
 func taskHasExecution(item service.Item) bool { return item.Assignment != (protocol.SessionID{}) }
 
 func taskAgentOwner(owner string) bool {
-	return strings.HasPrefix(owner, "team:") || strings.HasPrefix(owner, "role:")
+	return owner == service.OwnerModel || strings.HasPrefix(owner, "team:") || strings.HasPrefix(owner, "role:")
 }
 
 // taskStartable: a To do task without work starts; so does one dragged into
@@ -770,7 +770,7 @@ func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s scr
 				kit.SelectField(c.Key("owner"), "assistant-task-start-owner", &d.start.Owner, kit.SelectProps{
 					Label:       i18n.T(c, "assistant_task_owner"),
 					Placeholder: i18n.T(c, "assistant_task_owner_choose"),
-					Options:     taskOwnerSelectOptions(c, s, false, d.start.Owner),
+					Options:     taskOwnerSelectOptions(c, s, false),
 					Disabled:    locked,
 				})
 				kit.SelectField(c.Key("project"), "assistant-task-start-project", &d.start.Project, kit.SelectProps{

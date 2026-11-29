@@ -1,120 +1,158 @@
 package assistant
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func TestBotsLifecycle(t *testing.T) {
-	store := NewStore(t.TempDir())
-	bots, err := store.ListBots()
-	if err != nil || len(bots) != 1 || bots[0].ID != DefaultBotID || bots[0].Revision != 0 {
-		t.Fatalf("a new store lists %+v, %v; want the built-in bot alone", bots, err)
+// seedLegacyWork writes the on-disk format of an existing Work installation.
+func seedLegacyWork(t *testing.T, store *Store, data storeData) {
+	t.Helper()
+	data.Version = 4
+	if data.Items == nil {
+		data.Items = []Item{}
 	}
-
-	created, err := store.SaveBot(Bot{Name: "  Frontend lead  ", Instructions: "Prefer small PRs."}, 0)
+	raw, err := json.Marshal(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.ID == "" || created.Name != "Frontend lead" || created.Revision != 1 {
-		t.Fatalf("created %+v", created)
-	}
-	if _, err := store.SaveBot(Bot{}, 0); err == nil {
-		t.Fatal("a bot without a name was saved")
-	}
-	created.Name = "Web lead"
-	if _, err := store.SaveBot(created, 0); !errors.Is(err, ErrRevisionConflict) {
-		t.Fatalf("stale save err = %v", err)
-	}
-	updated, err := store.SaveBot(created, 1)
-	if err != nil || updated.Revision != 2 || updated.Name != "Web lead" {
-		t.Fatalf("update = %+v, %v", updated, err)
-	}
-
-	// The built-in bot is edited in place and listed first.
-	def, err := store.SaveBot(Bot{ID: DefaultBotID, Instructions: "Be brief."}, 0)
-	if err != nil || def.Revision != 1 {
-		t.Fatalf("default edit = %+v, %v", def, err)
-	}
-	bots, _ = store.ListBots()
-	if len(bots) != 2 || bots[0].ID != DefaultBotID || bots[0].Instructions != "Be brief." || bots[1].ID != created.ID {
-		t.Fatalf("bots = %+v", bots)
-	}
-	if err := store.DeleteBot(DefaultBotID, 1); err == nil {
-		t.Fatal("the built-in bot was deleted")
-	}
-
-	// A bot that leads a project is not deleted until the project moves on.
-	project := protocol.ProjectID{1}
-	if _, err := store.SaveCharter(Charter{Project: project, Lead: BotLead(created.ID)}, 0); err != nil {
+	if err := os.WriteFile(store.path, raw, 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if err := store.DeleteBot(created.ID, 2); !errors.Is(err, ErrBotLeadsProjects) {
-		t.Fatalf("delete of a leading bot err = %v", err)
-	}
-	charter, _, _ := store.ReadCharter(project)
-	charter.Lead = LeadBot
-	if _, err := store.SaveCharter(charter, charter.Revision); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.DeleteBot(created.ID, 2); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, _ := store.ReadBot(created.ID); ok {
-		t.Fatal("the deleted bot is still readable")
 	}
 }
 
-func TestLeadBotID(t *testing.T) {
-	for lead, want := range map[string]string{"bot": DefaultBotID, "bot:abc": "abc", "team:x": "", "role:y": "", "bot:": "", "bot:a:b": ""} {
-		got, ok := LeadBotID(lead)
-		if got != want || ok != (want != "") {
-			t.Errorf("LeadBotID(%q) = %q, %v", lead, got, ok)
-		}
-	}
-	if BotLead(DefaultBotID) != LeadBot || BotLead("abc") != "bot:abc" {
-		t.Fatal("BotLead does not round-trip")
-	}
-	for _, lead := range []string{"bot", "bot:abc", "team:x", "role:y"} {
-		if !ValidLead(lead) {
-			t.Errorf("ValidLead(%q) = false", lead)
-		}
-	}
-}
-
-func TestMigrateLegacyLead(t *testing.T) {
-	store := NewStore(t.TempDir())
-	project := protocol.ProjectID{2}
-	created, err := store.SaveCharter(Charter{Project: project, Lead: "role:maya"}, 0)
+// A previous Work release allowed any Bot, role or team to manage a project.
+// Write its on-disk fields without routing them through current draft validation.
+func seedLegacyCharter(t *testing.T, store *Store, c Charter) {
+	t.Helper()
+	store.lock()
+	defer store.unlock()
+	data, err := store.load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BindCharterSession(project, protocol.SessionID{9}); err != nil {
+	i := data.charterIndex(c.Project)
+	if i < 0 {
+		data.Charters = append(data.Charters, c)
+	} else {
+		data.Charters[i] = c
+	}
+	data.recordLeadGeneration(c.Project, c.LeadGeneration)
+	if err := store.save(data); err != nil {
 		t.Fatal(err)
 	}
-	migrated, ok, err := store.MigrateLegacyLead(project, "role:maya", Bot{Name: "Maya Chen"}, 42)
-	if err != nil || !ok {
-		t.Fatalf("migrate = %v, %v", ok, err)
+}
+
+type workMigrationFixture struct {
+	roles       []protocol.RoleProfile
+	puts        int
+	interrupt   bool
+	unavailable bool
+}
+
+func (f *workMigrationFixture) ListRoles(context.Context) ([]protocol.RoleProfile, error) {
+	if f.unavailable {
+		return nil, errors.New("catalog unavailable")
 	}
-	id, isBot := LeadBotID(migrated.Lead)
-	if !isBot || id == DefaultBotID {
-		t.Fatalf("lead after migration = %q", migrated.Lead)
+	return slices.Clone(f.roles), nil
+}
+
+func (f *workMigrationFixture) PutRole(_ context.Context, r protocol.RoleProfile, expected uint64) (protocol.RoleProfile, error) {
+	if expected != 0 || slices.ContainsFunc(f.roles, func(candidate protocol.RoleProfile) bool { return candidate.ID == r.ID || candidate.Key == r.Key }) {
+		return protocol.RoleProfile{}, ErrRevisionConflict
 	}
-	bot, found, _ := store.ReadBot(id)
-	if !found || bot.Name != "Maya Chen" {
-		t.Fatalf("migrated bot = %+v, %v", bot, found)
+	r.Revision = 1
+	f.roles = append(f.roles, r)
+	f.puts++
+	if f.interrupt {
+		f.interrupt, f.unavailable = false, true
+		return protocol.RoleProfile{}, errors.New("connection closed after write")
 	}
-	if migrated.Session != (protocol.SessionID{}) || migrated.LeadGeneration <= created.LeadGeneration ||
-		migrated.LeadMinCreationOrder != 42 || len(migrated.RetiredSessions) != 1 {
-		t.Fatalf("the old lead session was not retired: %+v", migrated)
+	return r, nil
+}
+
+func (*workMigrationFixture) SessionCreationWatermark(context.Context) (uint64, error) {
+	return 42, nil
+}
+
+func TestMigrateWorkResumesAfterRoleWriteAndPreservesHistory(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bot := Bot{ID: "reviewer", Revision: 2, Name: "Reviewer", Avatar: "old-shape", Instructions: "Review changes", Visibility: protocol.ProjectVisibilityPrivate, Owner: protocol.UserID{1}, Model: &protocol.RoleModel{Provider: [16]byte{1}, Model: "review"}}
+	seedLegacyWork(t, store, storeData{Bots: []Bot{bot}})
+	project, session := protocol.ProjectID{8}, protocol.SessionID{9}
+	seedLegacyCharter(t, store, Charter{Project: project, Lead: BotLead(bot.ID), LeadGeneration: 3, Revision: 5, Autonomy: AutonomyObserve, Goal: "Ship", Session: session, Status: "In review"})
+	original := protocol.DefaultRoleProfile()
+	original.ID, original.Key, original.Name = MigratedBotRoleID(bot.ID), "user-reviewer", bot.Name
+	host := &workMigrationFixture{roles: []protocol.RoleProfile{original}, interrupt: true}
+	if err := store.MigrateWork(t.Context(), host); err == nil {
+		t.Fatal("interrupted migration was marked complete")
 	}
-	// Running again finds no legacy lead and creates no second bot.
-	if _, ok, err := store.MigrateLegacyLead(project, "role:maya", Bot{Name: "Maya Chen"}, 42); ok || err != nil {
-		t.Fatalf("second migrate = %v, %v", ok, err)
+	old, found, err := store.ReadBot(bot.ID)
+	if err != nil || !found || old.Migrated || old.RoleID == original.ID || old.RoleID == (protocol.RoleID{}) {
+		t.Fatalf("reserved destination = %+v, %v", old, err)
 	}
-	if bots, _ := store.ListBots(); len(bots) != 2 {
-		t.Fatalf("bots after a repeated migration = %d", len(bots))
+	if _, err := store.SaveBot(Bot{Name: "During migration"}, 0); err == nil {
+		t.Fatal("incomplete migration allowed a new Work Bot")
+	}
+	edited := old
+	edited.Name = "During migration"
+	if _, err := store.SaveBot(edited, old.Revision); err == nil {
+		t.Fatal("incomplete migration allowed a historical identity to be changed")
+	}
+	if err := store.DeleteBot(old.ID, old.Revision); err == nil {
+		t.Fatal("incomplete migration allowed a historical identity to be removed")
+	}
+	host.unavailable = false
+	if err := store.MigrateWork(t.Context(), host); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := store.ReadCharter(project)
+	if err != nil || !ok || c.Lead != LeadBot || c.Goal != "Ship" || c.Status != "In review" || c.Autonomy != AutonomyPropose || c.Revision != 6 || c.LeadGeneration != 4 || c.LeadMinCreationOrder != 42 || c.Session != (protocol.SessionID{}) || !slices.Contains(c.RetiredSessions, session) {
+		t.Fatalf("migrated settings = %+v, %v", c, err)
+	}
+	old, found, err = store.ReadBot(bot.ID)
+	if err != nil || !found || !old.Migrated || old.Name != bot.Name || host.puts != 1 || len(host.roles) != 2 {
+		t.Fatalf("migrated Bot %+v; roles %+v; error %v", old, host.roles, err)
+	}
+	role := host.roles[1]
+	if !reflect.DeepEqual(host.roles[0], original) || role.ID != old.RoleID || role.Name != bot.Name || role.Instructions != bot.Instructions || !reflect.DeepEqual(role.Model, bot.Model) || role.ReadOnly || role.Appearance == nil || !protocol.ValidBotAvatar(role.Appearance.Icon) {
+		t.Fatalf("imported role %+v; original %+v", role, host.roles[0])
+	}
+	host.roles[1].Name = "Edited in Settings"
+	if err := store.MigrateWork(t.Context(), host); err != nil || host.roles[1].Name != "Edited in Settings" || host.puts != 1 {
+		t.Fatalf("second migration put %d times, %v", host.puts, err)
+	}
+	if bots, err := store.ListBots(); err != nil || len(bots) != 1 || bots[0].ID != DefaultBotID {
+		t.Fatalf("Work roster %+v, %v", bots, err)
+	}
+	if _, err := store.SaveBot(Bot{Name: "After migration"}, 0); err == nil {
+		t.Fatal("retired Work Bot creation succeeded")
+	}
+}
+
+func TestWorkMigrationRetriesAgainstConcurrentCharterEdit(t *testing.T) {
+	store := NewStore(t.TempDir())
+	project := protocol.ProjectID{5}
+	original := Charter{Project: project, Goal: "old", Lead: "role:reviewer", Revision: 2, LeadGeneration: 1, Autonomy: AutonomyPropose}
+	seedLegacyCharter(t, store, original)
+	attempts := 0
+	err := store.migrateCharter(t.Context(), project, 7, func(c Charter, expected uint64) (Charter, error) {
+		attempts++
+		if attempts == 1 {
+			original.Goal, original.Autonomy, original.Revision = "new goal", AutonomyAct, 3
+			seedLegacyCharter(t, store, original)
+		}
+		return store.SaveCharter(c, expected)
+	})
+	c, _, readErr := store.ReadCharter(project)
+	if err != nil || readErr != nil || attempts != 2 || c.Lead != LeadBot || c.Revision != 4 || c.Goal != "new goal" || c.Autonomy != AutonomyAct {
+		t.Fatalf("attempts=%d settings=%+v errors=%v %v", attempts, c, err, readErr)
 	}
 }

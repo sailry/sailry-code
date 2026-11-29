@@ -207,13 +207,13 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 		p.view, p.board = viewBoard, true
 		p.boardItem = payload.Item
 
-	case (payload.Kind == string(service.InboxBrief) || payload.Tab == string(projectTabReports)) && projectID != (protocol.ProjectID{}):
+	case (payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == string(projectTabActivity)) && projectID != (protocol.ProjectID{}):
 		if _, hasCharter := p.charterFor(projectID); hasCharter {
 			if p.selectedProject != projectID {
 				p.opened = nil
 			}
 			p.selectedProject = projectID
-			p.projectTab = projectTabReports
+			p.projectTab = projectTabActivity
 			p.view, p.board = viewProject, false
 			p.boardItem = 0
 			return

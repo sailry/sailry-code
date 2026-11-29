@@ -11,7 +11,6 @@ import (
 type taskBoard struct {
 	svc           *BoardService
 	leadProject   protocol.ProjectID
-	scope         projectScope
 	heartbeatTurn bool
 }
 
@@ -36,9 +35,6 @@ func (b taskBoard) syncHeartbeatCursors(store *assistant.Store, project protocol
 func (b taskBoard) checkScope(project protocol.ProjectID) error {
 	if b.leadProject != (protocol.ProjectID{}) && project != b.leadProject {
 		return permissionDenied("task project does not match the project lead scope")
-	}
-	if !b.scope.allows(project) {
-		return permissionDenied("this Bot does not lead that project")
 	}
 	return nil
 }
@@ -93,6 +89,23 @@ func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBo
 	return true, nil
 }
 
+func (b taskBoard) RecordStartedWork(ctx context.Context, scope native.ProjectTaskBoardScope, work protocol.ProjectTaskWork) (bool, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return false, err
+	}
+	if work.Project != scope.Project {
+		return false, permissionDenied("task belongs to a different project")
+	}
+	_, item, effect, err := b.storeFor(scope).ImportNodeWorkDetailed(scope.Node, work)
+	if err != nil {
+		return false, err
+	}
+	if effect.Started {
+		b.emit(ctx, item.ID, protocol.TaskFeedbackStarted, "Execution started", "")
+	}
+	return effect.Changed, nil
+}
+
 func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.CreateProjectTodoInput) (any, error) {
 	if err := b.checkScope(scope.Project); err != nil {
 		return nil, err
@@ -138,10 +151,24 @@ func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoar
 	if err != nil {
 		return nil, err
 	}
+	autonomy := assistant.AutonomyPropose
+	if charter, ok, err := b.storeFor(scope).ReadCharter(scope.Project); err != nil {
+		return nil, err
+	} else if ok {
+		autonomy = charter.Autonomy
+	}
 	return struct {
 		assistant.ProjectTaskCards
-		Teams []native.ProjectTaskOwnerChoice `json:"teams"`
-		Roles []native.ProjectTaskOwnerChoice `json:"roles"`
-		Human bool                            `json:"human"`
-	}{page, scope.Teams, scope.Roles, true}, nil
+		Autonomy assistant.Autonomy              `json:"autonomy"`
+		Teams    []native.ProjectTaskOwnerChoice `json:"teams"`
+		Roles    []native.ProjectTaskOwnerChoice `json:"roles"`
+		Human    bool                            `json:"human"`
+	}{page, autonomy, scope.Teams, scope.Roles, true}, nil
+}
+
+// directProjectTasks reads the latest owner choice for each specific task
+// admission. An unconfigured project uses the interactive default.
+func (s *BoardService) directProjectTasks(project protocol.ProjectID) (bool, error) {
+	c, ok, err := s.store.ReadCharter(project)
+	return err == nil && ok && c.Autonomy == assistant.AutonomyAct, err
 }

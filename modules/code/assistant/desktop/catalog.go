@@ -45,30 +45,29 @@ type roleMeta struct {
 }
 
 type catalog struct {
-	connected            bool
-	workCursor           uint64
-	standingApprovalsRev uint64
-	noticeKey            string
-	activityOnline       bool
-	assignments          map[protocol.SessionID]service.Assignment
-	recipients           []recipient
-	groups               map[string]service.Group
-	bots                 map[string]service.Bot
-	teamDetails          map[string]teamMeta
-	roleDetails          map[string]roleMeta
-	projects             []projectEntry
-	sessions             map[protocol.SessionID]view.Session
-	leadSessions         map[protocol.ProjectID][]view.Session
-	cardSessions         map[protocol.SessionID]*view.Session
-	associated           map[service.Scope]protocol.SessionID
-	previews             map[protocol.SessionID]previewKey
-	origins              map[protocol.SessionID]service.Scope
-	remoteAttention      []activityEntry
+	connected       bool
+	workCursor      uint64
+	noticeKey       string
+	activityOnline  bool
+	assignments     map[protocol.SessionID]service.Assignment
+	recipients      []recipient
+	groups          map[string]service.Group
+	bots            map[string]service.Bot
+	teamDetails     map[string]teamMeta
+	roleDetails     map[string]roleMeta
+	projects        []projectEntry
+	sessions        map[protocol.SessionID]view.Session
+	leadSessions    map[protocol.ProjectID][]view.Session
+	cardSessions    map[protocol.SessionID]*view.Session
+	associated      map[service.Scope]protocol.SessionID
+	previews        map[protocol.SessionID]previewKey
+	origins         map[protocol.SessionID]service.Scope
+	remoteAttention []activityEntry
 }
 
 func readCatalog(services view.Services, bindings []service.Binding, groups ...service.Group) catalog {
 	out := catalog{
-		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}}},
+		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", nameKey: assistantBotNameKey}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
 		leadSessions: make(map[protocol.ProjectID][]view.Session),
 		previews:     make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
@@ -77,9 +76,6 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 	for _, group := range groups {
 		key := group.Key()
 		out.groups[key] = group
-		out.recipients = append(out.recipients, recipient{recipientRow: recipientRow{
-			Key: key, ID: string(group.ID), Group: groupRecipientKind, Name: group.Name,
-		}})
 	}
 	firstLiveRecipient := len(out.recipients)
 	out.connected = services.Connected != nil && services.Connected()
@@ -91,7 +87,6 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 	out.roleDetails = make(map[string]roleMeta)
 	if ok && local != nil {
 		out.workCursor = local.ProjectTaskWorkCursor
-		out.standingApprovalsRev = local.StandingApprovalsRevision
 		out.noticeKey = assistantNoticesFingerprint(local.Notifications)
 		out.activityOnline = out.connected
 		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
@@ -149,7 +144,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				continue
 			}
 			out.sessions[session.ID] = *session
-			if pid, isLead := session.Association.ProjectLeadID(); isLead && session.Project == nil &&
+			if pid, isLead := session.Association.ProjectLeadID(); isLead && session.Association.Namespace == assistantNamespace && session.Project == nil &&
 				session.Config.Resource == nil && session.Config.Assistant == nil {
 				out.leadSessions[pid] = append(out.leadSessions[pid], *session)
 			}

@@ -168,7 +168,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 		return -1, false
 	}
 
-	// 2. Clicking Brief notice (with nil *ui.Context) routes via LinkPage to Atlas Reports tab!
+	// 2. Clicking Brief notice (with nil *ui.Context) routes via LinkPage to Atlas Activity tab.
 	w.App.Navigate(native.ConversationPage)
 	w.Await("failed to leave assistant page", func() bool { return w.App.Page == native.ConversationPage })
 	briefIdx, ok := findProjectedNotice(workitems.InboxBrief)
@@ -178,7 +178,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	if !w.App.OpenNoticeTarget(nil, w.App.Data.Notices[briefIdx]) {
 		t.Fatal("OpenNoticeTarget returned false for brief notice")
 	}
-	w.Await("brief notice deep link did not open Atlas Project Reports tab", func() bool {
+	w.Await("brief notice deep link did not open Atlas Activity tab", func() bool {
 		return w.App.Page == assistant.PageID &&
 			assistantColumnText(w, assistantHeader(w), atlas.Name) &&
 			assistantColumnText(w, assistantMain(w), "Morning brief ready")
@@ -198,7 +198,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	w.Tester.Key(0, ui.KeyEscape)
 	w.Await("task modal opened from review notice did not close", func() bool { return assistantTaskModal(w).W == 0 })
 
-	// 4. Clicking Decision notice routes via LinkPage to Atlas Project Lead tab, where the
+	// 4. Clicking Decision notice routes via LinkPage to the original read-only thread, where the
 	//    module-origin turn renders as a compact "Daily brief" system line (not a raw prompt bubble)!
 	w.App.Navigate(native.ConversationPage)
 	w.Await("failed to leave assistant page before decision deep link", func() bool { return w.App.Page == native.ConversationPage })
@@ -209,13 +209,13 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	if !w.App.OpenNoticeTarget(nil, w.App.Data.Notices[decisionIdx]) {
 		t.Fatal("OpenNoticeTarget returned false for decision notice")
 	}
-	w.Await("decision notice deep link did not open Atlas Lead chat with Daily brief system marker", func() bool {
+	w.Await("decision notice deep link did not open the read-only Daily brief thread", func() bool {
 		if w.App.Page != assistant.PageID {
 			return false
 		}
 		main := assistantMain(w)
-		_, hasComposer := assistantComposer(w, main)
-		if !hasComposer || !assistantColumnText(w, assistantHeader(w), atlas.Name) {
+		_, readOnly := assistantReadOnlyTranscript(w, main)
+		if !readOnly || !assistantColumnText(w, assistantHeader(w), assistantBotNavName) {
 			return false
 		}
 		sawDailyBriefMarker := false
