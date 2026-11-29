@@ -311,11 +311,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 				return view.ConversationIdentity{}
 			}
 			row := current.recipientRow
-			description := p.data.roleDetails[scope.Target].Description
-			if current.Group == "team" {
-				description = p.data.teamDetails[scope.Target].Description
-			}
-			return view.ConversationIdentity{Name: row.displayName(renderContext), Description: description, Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
+			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		DefaultSpeaker: func() view.ConversationIdentity {
 			var session view.Session
