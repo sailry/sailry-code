@@ -2,13 +2,14 @@ package desktop
 
 import (
 	"cmp"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sailry/sailry-code/modules/code/assistant/service"
+	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -207,9 +208,11 @@ func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID
 		node = p.services.Node
 	}
 	if pr.Host != "" {
-		if node.UnmarshalText([]byte(pr.Host)) != nil {
+		peer, parseErr := hex.DecodeString(pr.Host)
+		if parseErr != nil || len(peer) != len(node) {
 			return protocol.NodeID{}, protocol.ProjectID{}, false
 		}
+		copy(node[:], peer)
 	}
 	return node, project, err == nil
 }
