@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -16,23 +18,77 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-type inboxTab string
+// The Inbox is a list and the selected entry's detail beside it. The list
+// only browses; every action is taken in the detail. Pending lists what
+// needs the owner (open questions, blocks, reviews, approvals and issues);
+// All adds the updates that need nothing: reports, briefs, task progress
+// and handled issues.
+
+// inboxType is the Type filter's choice; inboxAnyType lists every type.
+type inboxType string
 
 const (
-	inboxAll      inboxTab = ""
-	inboxPending  inboxTab = "pending"
-	inboxIssues   inboxTab = "issues"
-	inboxReports  inboxTab = "reports"
-	inboxProgress inboxTab = "progress"
+	inboxAnyType   inboxType = ""
+	inboxDecisions inboxType = "decision"
+	inboxBlocked   inboxType = "blocked"
+	inboxReviews   inboxType = "review"
+	inboxApprovals inboxType = "approval"
+	inboxIssues    inboxType = "issues"
+	inboxReports   inboxType = "reports"
+	inboxProgress  inboxType = "progress"
+)
+
+var inboxTypes = []inboxType{inboxAnyType, inboxDecisions, inboxBlocked, inboxReviews, inboxApprovals, inboxIssues, inboxReports, inboxProgress}
+
+func inboxTypeLabel(c *ui.Context, t inboxType) string {
+	switch t {
+	case inboxDecisions:
+		return inboxKindLabel(c, service.InboxDecision)
+	case inboxBlocked:
+		return inboxKindLabel(c, service.InboxBlocked)
+	case inboxReviews:
+		return inboxKindLabel(c, service.InboxReview)
+	case inboxApprovals:
+		return inboxKindLabel(c, service.InboxApproval)
+	case inboxIssues:
+		return i18n.T(c, "assistant_issues")
+	case inboxReports:
+		return i18n.T(c, "assistant_reports")
+	case inboxProgress:
+		return i18n.T(c, "assistant_contact_progress")
+	}
+	return i18n.T(c, "assistant_inbox_all_types")
+}
+
+func inboxRowType(kind service.InboxKind) inboxType {
+	switch kind {
+	case service.InboxDecision:
+		return inboxDecisions
+	case service.InboxBlocked:
+		return inboxBlocked
+	case service.InboxReview:
+		return inboxReviews
+	case service.InboxApproval:
+		return inboxApprovals
+	}
+	return inboxReports
+}
+
+// inboxListMin and inboxDetailMin are the columns' widths: the list keeps
+// its width, and a main area narrower than both shows one at a time.
+const (
+	inboxListWidth = 360
+	inboxDetailMin = 360
 )
 
 type activityFocus struct {
 	seq     uint64
 	project string
-	kind    inboxTab
+	kind    inboxType
 }
 
-func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxTab) {
+// focusActivity opens the Inbox's All list on one type, for a project.
+func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxType) {
 	filter := boardAllProjects
 	if project != (protocol.ProjectID{}) {
 		filter = project.String()
@@ -42,10 +98,15 @@ func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxTab) {
 	p.invalidate()
 }
 
+// inboxFilterState is the page's list state: the segment, the filters, the
+// selected entry and, in a narrow area, whether its detail is open.
 type inboxFilterState struct {
 	focusSeq uint64
-	kind     inboxTab
+	all      bool
+	kind     inboxType
 	project  string // "" or boardAllProjects means all projects
+	selected string
+	detail   bool
 }
 
 type inboxFilterUIKey struct{}
@@ -66,23 +127,10 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 	})
 }
 
-// renderInboxTitle is the Shell header's title: the kind tabs alone, as a
-// segmented control; the navigation already names the page and its count.
-func renderInboxTitle(c *ui.Context, s screen) {
-	filter := inboxFilterOf(c)
-	normalizeInboxProjectFilter(filter, s)
-	kinds := []inboxTab{inboxAll, inboxPending, inboxIssues, inboxReports, inboxProgress}
-	labels := []string{i18n.T(c, "assistant_inbox_filter_all"), i18n.T(c, "assistant_inbox_filter_pending"), i18n.T(c, "assistant_issues"), i18n.T(c, "assistant_reports"), i18n.T(c, "assistant_contact_progress")}
-	selected := max(0, slices.Index(kinds, filter.kind))
-	seg := kit.Segmented(c, "inbox-tabs", &selected, labels, kit.SegmentedProps{}).Shrink(0)
-	if seg.Changed() && selected >= 0 && selected < len(kinds) {
-		filter.kind = kinds[selected]
-	}
-}
-
 func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 	if target := s.ActivityFocus; target.seq != 0 && target.seq != filter.focusSeq {
 		filter.focusSeq, filter.project, filter.kind = target.seq, target.project, target.kind
+		filter.all, filter.selected, filter.detail = true, "", false
 	}
 	if s.ActivityProject != "" {
 		filter.project = s.ActivityProject
@@ -98,46 +146,31 @@ func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 	filter.project = boardAllProjects
 }
 
-// renderInboxHeader fills the Shell header's trailing slot with the
-// project filter.
-func renderInboxHeader(c *ui.Context, s screen, a screenActions) {
-	filter := inboxFilterOf(c)
-	normalizeInboxProjectFilter(filter, s)
-	ui.Row(c.Key("inbox-controls")).Shrink(0).AlignItems(ui.Center).Gap(metricsOf(c).item).Children(func() {
-		if filter.kind == inboxIssues {
-			s.Project = filter.project
-			renderTriageHeader(c, s, a)
-		}
-		if len(s.AvailableProjects) > 0 {
-			rows := append([]projectRow{{Key: boardAllProjects}}, s.AvailableProjects...)
-			headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) {
-				filter.project = key
-				if a.FilterActivityProject != nil {
-					a.FilterActivityProject(key)
-				}
-			})
-		}
-		if a.OpenDigestDialog != nil {
-			kit.IconButton(c.Key("daily-report-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), metricsOf(c).control, false).OnClick(a.OpenDigestDialog)
-		}
-	})
+// renderInboxTitle is the Shell header's title: the page's name.
+func renderInboxTitle(c *ui.Context) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Text(c.Key("inbox-title"), i18n.T(c, "assistant_contact_activity")).FontSize(m.title).TextColor(p.Foreground).SingleLine().Shrink(0)
 }
 
-func renderInboxView(c *ui.Context, s screen, a screenActions) {
-	filter := inboxFilterOf(c)
-	normalizeInboxProjectFilter(filter, s)
-	renderWorkFeed(c, s, a, filter.kind, filter.project, false)
+// renderInboxHeader fills the Shell header's trailing slot with the daily
+// report settings.
+func renderInboxHeader(c *ui.Context, a screenActions) {
+	if a.OpenDigestDialog != nil {
+		kit.IconButton(c.Key("daily-report-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), metricsOf(c).control, false).OnClick(a.OpenDigestDialog)
+	}
 }
 
 type workFeedEntry struct {
 	at      int64
 	project string
-	kind    inboxTab
+	kind    inboxType
 	index   int
 	inbox   bool
 	receipt *inboxRow
 }
 
+// buildWorkFeed lists the Inbox's sources newest first. A brief's open
+// notice is its report's receipt, not a second entry.
 func buildWorkFeed(s screen) []workFeedEntry {
 	var entries []workFeedEntry
 	briefs := make(map[reportReference]int)
@@ -150,7 +183,6 @@ func buildWorkFeed(s screen) []workFeedEntry {
 	if s.View == viewInbox {
 		for i := range s.Inbox {
 			row := &s.Inbox[i]
-			kind := inboxPending
 			if row.Kind == service.InboxBrief {
 				host := row.Node
 				if host == (protocol.NodeID{}) {
@@ -160,9 +192,8 @@ func buildWorkFeed(s screen) []workFeedEntry {
 					entries[report].receipt = row
 					continue
 				}
-				kind = inboxReports
 			}
-			entries = append(entries, workFeedEntry{at: row.CreatedAt, project: row.Project.String(), kind: kind, index: i, inbox: true})
+			entries = append(entries, workFeedEntry{at: row.CreatedAt, project: row.Project.String(), kind: inboxRowType(row.Kind), index: i, inbox: true})
 		}
 		for i, issue := range s.ProjectTriage {
 			entries = append(entries, workFeedEntry{at: issue.UpdatedAt, project: issue.Project.String(), kind: inboxIssues, index: i})
@@ -177,228 +208,777 @@ func buildWorkFeed(s screen) []workFeedEntry {
 	return entries
 }
 
-type workFeedGroup struct {
-	day, label string
-	part       int
-	rows       []workFeedEntry
+// pending reports whether the entry needs the owner: what the navigation
+// counts. Reports, briefs and task progress never do.
+func (e workFeedEntry) pending(s screen) bool {
+	switch {
+	case e.inbox:
+		return e.kind != inboxReports
+	case e.kind == inboxIssues:
+		return s.ProjectTriage[e.index].Status == service.TriageOpen
+	}
+	return false
 }
 
-type workFeedLayout struct {
-	first  *workFeedEntry
-	groups []workFeedGroup
-	list   ui.ListState
+// inboxEntry is one list row: a feed entry and, for task progress, the
+// consecutive events of the same task it collapses (newest first).
+type inboxEntry struct {
+	key     string
+	feed    workFeedEntry
+	events  []int
+	pending bool
 }
 
-func (f *workFeedLayout) update(c *ui.Context, s screen, tab inboxTab, project string, closed bool) {
+func inboxEntryKey(s screen, e workFeedEntry) string {
+	switch {
+	case e.inbox:
+		row := s.Inbox[e.index]
+		return row.Node.String() + "/" + inboxRowKey(row)
+	case e.kind == inboxIssues:
+		issue := s.ProjectTriage[e.index]
+		return fmt.Sprintf("issue-%s-%d", issue.Project, issue.ID)
+	case e.kind == inboxReports:
+		report := s.ProjectReports[e.index]
+		return fmt.Sprintf("report-%s-%d", report.Project, report.ID)
+	}
+	event := s.ProjectActivity.Timeline[e.index]
+	return fmt.Sprintf("task-%d-%d", event.Item.ID, event.Record.Revision)
+}
+
+// inboxLayout is the filtered list, rebuilt when the feed or a filter
+// changes: the pending entries, then the updates under All.
+type inboxLayout struct {
+	first    *workFeedEntry
+	size     int
+	pending  []inboxEntry
+	updates  []inboxEntry
+	waiting  int
+	list     ui.ListState
+	rowCount int
+}
+
+func (f *inboxLayout) update(s screen, all bool, kind inboxType, project string) {
 	var first *workFeedEntry
 	if len(s.Feed) > 0 {
 		first = &s.Feed[0]
 	}
-	if first == f.first {
+	if first == f.first && len(s.Feed) == f.size {
 		return
 	}
-	f.first, f.groups = first, nil
-	var visible []workFeedEntry
+	f.first, f.size, f.pending, f.updates, f.waiting = first, len(s.Feed), nil, nil, 0
 	for _, entry := range s.Feed {
-		pendingIssue := tab == inboxPending && entry.kind == inboxIssues && s.ProjectTriage[entry.index].Status == service.TriageOpen
-		if (tab != inboxAll && tab != entry.kind && !pendingIssue) || (project != "" && project != boardAllProjects && project != entry.project) {
+		if (kind != inboxAnyType && kind != entry.kind) || (project != "" && project != boardAllProjects && project != entry.project) {
 			continue
 		}
-		if entry.kind == inboxIssues && s.ProjectTriage[entry.index].Status != service.TriageOpen && (tab != inboxIssues || !closed) {
+		row := inboxEntry{feed: entry, pending: entry.pending(s)}
+		if row.pending {
+			f.waiting++
+			row.key = inboxEntryKey(s, entry)
+			f.pending = append(f.pending, row)
 			continue
 		}
-		visible = append(visible, entry)
-	}
-	// A busy day can contain hundreds of records. Bound the work for one
-	// virtual list item while retaining the day heading above its records.
-	const rowsPerGroup = 16
-	for _, day := range groupByDay(c, visible, func(row workFeedEntry) int64 { return row.at }) {
-		for start := 0; start < len(day.rows); start += rowsPerGroup {
-			begin := day.rows[start]
-			end := begin + min(rowsPerGroup, len(day.rows)-start)
-			g := workFeedGroup{day: day.key, part: start, rows: visible[begin:end]}
-			if start == 0 {
-				g.label = day.label
+		if !all {
+			continue
+		}
+		if entry.kind == inboxProgress {
+			// Consecutive changes of one task read as its latest state.
+			if n := len(f.updates); n > 0 && f.updates[n-1].feed.kind == inboxProgress &&
+				s.ProjectActivity.Timeline[f.updates[n-1].feed.index].Item.ID == s.ProjectActivity.Timeline[entry.index].Item.ID {
+				f.updates[n-1].events = append(f.updates[n-1].events, entry.index)
+				continue
 			}
-			f.groups = append(f.groups, g)
+			row.events = []int{entry.index}
 		}
+		row.key = inboxEntryKey(s, entry)
+		f.updates = append(f.updates, row)
 	}
+	// Live approvals lead the pending entries, as they block a running turn.
+	slices.SortStableFunc(f.pending, func(a, b inboxEntry) int {
+		la := a.feed.inbox && s.Inbox[a.feed.index].LiveApproval
+		lb := b.feed.inbox && s.Inbox[b.feed.index].LiveApproval
+		switch {
+		case la == lb:
+			return 0
+		case la:
+			return -1
+		}
+		return 1
+	})
 }
 
-func renderWorkFeed(c *ui.Context, s screen, a screenActions, tab inboxTab, project string, activity bool) {
-	m := metricsOf(c)
-	s.Project = project
+// rows are the entries in list order.
+func (f *inboxLayout) rows() []inboxEntry {
+	return append(slices.Clip(f.pending), f.updates...)
+}
+
+func renderInboxView(c *ui.Context, s screen, a screenActions) {
+	filter := inboxFilterOf(c)
+	normalizeInboxProjectFilter(filter, s)
+	s.Project = filter.project
 	triage := projectTriageUIOf(c)
 	triage.syncHost(s.Host)
 	triage.sync(triageTargetProject(s), s.PageLifetime)
-	tasks := taskUIOf(c)
-	reports := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
-		return projectReportsUIState{expanded: make(map[reportReference]bool)}
-	})
 	year, month, day := time.Now().Date()
 	filterKey := struct {
-		tab             inboxTab
+		all             bool
+		kind            inboxType
 		project, locale string
-		closed          bool
 		year, day       int
 		month           time.Month
-	}{tab, project, c.Locale(), triage.showClosed, year, day, month}
-	body := ui.Column(c.Key(filterKey)).Fill().MinHeight(0)
-	layout := ui.Local(body, "feed", func() workFeedLayout { return workFeedLayout{} })
-	layout.update(c, s, tab, project, triage.showClosed)
-	body.Children(func() {
-		if len(layout.groups) == 0 {
-			title := "assistant_inbox_empty"
-			if activity {
-				title = "assistant_project_activity_empty"
+	}{filter.all, filter.kind, filter.project, c.Locale(), year, day, month}
+	root := ui.Row(c.Key("inbox")).Fill().MinHeight(0).MinWidth(0).AlignItems(ui.Stretch)
+	layout := ui.Local(root, filterKey, func() inboxLayout { return inboxLayout{} })
+	layout.update(s, filter.all, filter.kind, filter.project)
+	rows := layout.rows()
+	selected := slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == filter.selected })
+	width := root.Bounds().W
+	narrow := width > 0 && width < inboxListWidth+inboxDetailMin
+	if selected < 0 {
+		filter.detail = false
+		if !narrow && len(rows) > 0 {
+			selected = 0
+			filter.selected = rows[0].key
+		}
+	}
+	showDetail := !narrow || filter.detail && selected >= 0
+	move := func(i int) {
+		if i >= 0 && i < len(rows) {
+			filter.selected, filter.detail = rows[i].key, true
+		}
+	}
+	root.Children(func() {
+		if !narrow || !showDetail {
+			list := ui.Column(c.Key("list")).FillHeight().MinHeight(0).MinWidth(0)
+			if narrow {
+				list.Grow(1)
+			} else {
+				list.Width(inboxListWidth).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(theme.Of(c).Border)
 			}
-			ui.Column(c.Key("empty")).Fill().Center().Padding(m.pane).Children(func() {
-				kit.Result(c, kit.ResultProps{Icon: icons.Inbox, Title: i18n.T(c, title)})
+			list.Children(func() {
+				renderInboxFilters(c, s, a, filter, layout.waiting)
+				renderInboxList(c, s, filter, layout, rows, selected, move)
 			})
-			return
 		}
-		renderGroup := func(i int) {
-			group := layout.groups[i]
-			ui.Column(c.Key(struct {
-				day  string
-				part int
-			}{group.day, group.part})).FillWidth().Children(func() {
-				if group.label != "" {
-					kit.ListHeading(c, group.label)
+		if showDetail {
+			ui.Column(c.Key("detail")).Grow(1).Basis(0).FillHeight().MinHeight(0).MinWidth(0).Children(func() {
+				if selected < 0 {
+					inboxEmpty(c, "assistant_inbox_select", "")
+					return
 				}
-				kit.ListGroup(c, "rows", func() {
-					for _, entry := range group.rows {
-						switch {
-						case entry.inbox:
-							renderInboxListRow(c, s, a, s.Inbox[entry.index])
-						case entry.kind == inboxIssues:
-							renderTriageListRow(c, s, a, triage, tasks, s.ProjectTriage[entry.index])
-						case entry.kind == inboxReports:
-							report := s.ProjectReports[entry.index]
-							key := reportReference{s.Host, report.Project, report.ID}
-							open := reports.expanded[key]
-							renderProjectReportRow(c, s, a, report, entry.receipt, open, func() { reports.expanded[key] = !open })
-						default:
-							event := s.ProjectActivity.Timeline[entry.index]
-							kit.ListRow(c, fmt.Sprintf("event-%d-%d", event.Item.ID, event.Record.Revision), kit.ListRowProps{
-								Title: event.Item.Title, Description: taskRecordTitle(c, event.Record, s),
-								Meta: clockStamp(event.Record.At), Leading: func() { renderTaskRecordNode(c, event.Record, s, m.mark) },
-								Open: func() {
-									if a.OpenTaskByID != nil {
-										a.OpenTaskByID(event.Item.ID)
-									}
-								},
-							})
-						}
-					}
-				})
+				renderInboxDetail(c, s, a, triage, rows, selected, narrow, move, func() { filter.detail = false })
 			})
 		}
-		container := func(rows func()) {
-			ui.Column(c.Key("inner")).FillWidth().Padding(m.inset).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("rows")).FillWidth().MaxWidth(c.Theme().Space(220)).Gap(m.section).Children(rows)
-			})
-		}
-		if len(layout.groups) == 1 {
-			ui.Scroll(c.Key("work-feed")).Fill().MinHeight(0).Children(func() {
-				container(func() { renderGroup(0) })
-			})
-			return
-		}
-		ui.List(c.Key("work-feed"), &layout.list, len(layout.groups), func(i int) {
-			container(func() { renderGroup(i) })
-		}).Fill().MinHeight(0)
 	})
 }
 
-// renderInboxListRow is one inbox item: its kind's mark, the title with
-// project and task tags and the time, the body under it, a decision's
-// options below, and Handled / Dismiss on hover.
-func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) {
+// renderInboxFilters is the list's one control row: Pending or All, then
+// the project and type menus.
+func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, waiting int) {
+	m := metricsOf(c)
+	pending := i18n.T(c, "assistant_inbox_filter_pending")
+	if waiting > 0 {
+		pending = i18n.T(c, "assistant_inbox_filter_pending_count", "count", strconv.Itoa(waiting))
+	}
+	ui.Row(c.Key("filters")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.tight, m.inset, m.item, m.inset).AlignItems(ui.Center).Children(func() {
+		selected := 0
+		if filter.all {
+			selected = 1
+		}
+		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{Size: kit.SizeSmall}).Shrink(0)
+		if seg.Changed() {
+			filter.all, filter.selected, filter.detail = selected == 1, "", false
+		}
+		ui.Box(c.Key("gap")).Grow(1)
+		if len(s.AvailableProjects) > 0 {
+			options := []inboxMenuOption{{key: boardAllProjects, label: i18n.T(c, "assistant_all_projects")}}
+			for _, pr := range s.AvailableProjects {
+				options = append(options, inboxMenuOption{key: pr.Key, label: cmp.Or(pr.Name, i18n.T(c, "assistant_no_project"))})
+			}
+			inboxFilterMenu(c, "assistant-inbox-project", i18n.T(c, "assistant_project"), options, cmp.Or(filter.project, boardAllProjects), boardAllProjects, func(key string) {
+				filter.project, filter.selected, filter.detail = key, "", false
+				if a.FilterActivityProject != nil {
+					a.FilterActivityProject(key)
+				}
+			})
+		}
+		var types []inboxMenuOption
+		for _, t := range inboxTypes {
+			types = append(types, inboxMenuOption{key: string(t), label: inboxTypeLabel(c, t)})
+		}
+		inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
+			filter.kind, filter.selected, filter.detail = inboxType(key), "", false
+		})
+	})
+}
+
+type inboxMenuOption struct{ key, label string }
+
+// inboxFilterMenu is a compact filter menu: it names its filter until an
+// option other than any is chosen, then the option.
+func inboxFilterMenu(c *ui.Context, id, name string, options []inboxMenuOption, selected, any string, pick func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
-	var tags []string
-	if row.ProjectName != "" {
-		tags = append(tags, row.ProjectName)
-	}
-	if row.Item != 0 {
-		tags = append(tags, itemNumber(row.Item))
-	}
-	if s.multiHost() {
-		host := row.Host
-		if !row.remote() {
-			host = s.hostTag(s.Host)
-		}
-		if host != "" {
-			tags = append(tags, host)
+	shown := name
+	for _, o := range options {
+		if o.key == selected && o.key != any {
+			shown = o.label
 		}
 	}
+	kit.MenuButton(c.Key(id), id, func(b ui.Element) {
+		open := kit.MenuOpen(c, id)
+		kit.GhostLook(c, b.Label(name).Value(shown), open).MinWidth(0).Shrink(1).MaxWidth(c.Theme().Space(32)).
+			MinHeight(m.control).PaddingX(m.item).Gap(m.tight).AlignItems(ui.Center).FocusRingColor(p.Ring)
+		ink := p.MutedForeground
+		if open || b.Hovered() || b.FocusVisible() || selected != any {
+			ink = p.Foreground
+		}
+		b.Children(func() {
+			ui.Text(c, shown).FontSize(m.caption).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Icon(c, icons.ChevronDown).FontSize(m.caption).TextColor(ink).Shrink(0)
+		})
+	}, func(menu *kit.Menu) {
+		for _, o := range options {
+			if menu.Item(o.label).Checked(o.key == selected).Chosen() && o.key != selected {
+				pick(o.key)
+			}
+		}
+	}, kit.MenuOptions{Fill: true, MaxHeight: 320, At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+}
+
+// inboxListItem is one line of the virtual list: a section heading or a row.
+type inboxListItem struct {
+	heading string
+	row     int
+}
+
+func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *inboxLayout, rows []inboxEntry, selected int, move func(int)) {
+	m := metricsOf(c)
+	if len(rows) == 0 {
+		switch {
+		case !filter.all && filter.kind == inboxAnyType:
+			inboxEmpty(c, "assistant_inbox_empty", "assistant_inbox_empty_hint")
+		default:
+			inboxEmpty(c, "assistant_inbox_nothing", "")
+		}
+		return
+	}
+	var items []inboxListItem
+	for i := range rows {
+		if filter.all && i == 0 && len(layout.pending) > 0 {
+			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_pending")})
+		}
+		if filter.all && i == len(layout.pending) {
+			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_updates") + " · " + i18n.T(c, "assistant_inbox_section_updates_note")})
+		}
+		items = append(items, inboxListItem{row: i})
+	}
+	ui.List(c.Key("inbox-list"), &layout.list, len(items), func(i int) {
+		item := items[i]
+		ui.Column(c.Key(i)).FillWidth().MinWidth(0).Padding(0, m.item).Children(func() {
+			if item.heading != "" {
+				p := theme.Of(c)
+				ui.Text(c.Key("heading"), item.heading).FontSize(m.caption).TextColor(p.Description()).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
+				return
+			}
+			renderInboxListRow(c, s, rows[item.row], item.row == selected, func() { move(item.row) })
+		})
+	}).Fill().MinHeight(0)
+}
+
+// inboxMark is an entry's 7 DIP status dot: its kind's or its report's
+// health tone, a ring for task progress.
+func inboxMark(c *ui.Context, s screen, e inboxEntry) {
+	p := theme.Of(c)
+	const size = 7
+	dot := ui.Box(c.Key("dot")).Size(size, size).Radius(size / 2).Shrink(0)
+	switch e.feed.kind {
+	case inboxProgress:
+		dot.Size(size+1, size+1).Radius((size+1)/2).Border(1.5, p.MutedForeground)
+	case inboxReports:
+		tone := p.Description()
+		if !e.feed.inbox {
+			if h := s.ProjectReports[e.feed.index].Health; h == service.HealthAtRisk || h == service.HealthOffTrack {
+				tone = p.Warning
+			}
+		}
+		dot.Background(tone)
+	case inboxIssues:
+		tone := p.Description()
+		if e.pending {
+			tone = p.Primary
+		}
+		dot.Background(tone)
+	default:
+		dot.Background(inboxKindTone(p, s.Inbox[e.feed.index].Kind))
+	}
+}
+
+// inboxEntryText is an entry's title, its kind label and its project.
+func inboxEntryText(c *ui.Context, s screen, e inboxEntry) (title, kind, project string) {
+	switch {
+	case e.feed.inbox:
+		row := s.Inbox[e.feed.index]
+		return row.Title, inboxKindLabel(c, row.Kind), row.ProjectName
+	case e.feed.kind == inboxIssues:
+		issue := s.ProjectTriage[e.feed.index]
+		return issue.Title, i18n.T(c, "assistant_issues"), screenProjectName(s, issue.Project)
+	case e.feed.kind == inboxReports:
+		report := s.ProjectReports[e.feed.index]
+		kind = i18n.T(c, "assistant_report_kind_update")
+		if report.Kind == service.ReportKindBrief {
+			kind = i18n.T(c, "assistant_report_kind_brief")
+		}
+		return report.Summary, kind, screenProjectName(s, report.Project)
+	}
+	event := s.ProjectActivity.Timeline[e.events[0]]
+	return event.Item.Title, taskRecordTitle(c, event.Record, s), screenProjectName(s, event.Item.Project)
+}
+
+// inboxEntryMeta is a row's muted line: kind, project, task, host and,
+// for task progress, its count of changes.
+func inboxEntryMeta(c *ui.Context, s screen, e inboxEntry) string {
+	_, kind, project := inboxEntryText(c, s, e)
+	parts := []string{kind}
+	if project != "" {
+		parts = append(parts, project)
+	}
+	switch {
+	case e.feed.inbox:
+		row := s.Inbox[e.feed.index]
+		if row.Item != 0 {
+			parts = append(parts, itemNumber(row.Item))
+		}
+		if s.multiHost() {
+			host := row.Host
+			if !row.remote() {
+				host = s.hostTag(s.Host)
+			}
+			if host != "" {
+				parts = append(parts, host)
+			}
+		}
+	case e.feed.kind == inboxIssues:
+		parts = append(parts, externalRefChipLabel(s.ProjectTriage[e.feed.index].Ref))
+	case e.feed.kind == inboxReports:
+		if h := s.ProjectReports[e.feed.index].Health; h != service.HealthUnknown {
+			parts = append(parts, healthLabel(c, h))
+		}
+	case e.feed.kind == inboxProgress:
+		parts = append(parts, itemNumber(s.ProjectActivity.Timeline[e.events[0]].Item.ID))
+		if n := len(e.events); n > 1 {
+			parts = append(parts, i18n.T(c, "assistant_inbox_changes", "count", strconv.Itoa(n)))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// inboxStamp is a row's time: the clock today, else the day.
+func inboxStamp(c *ui.Context, ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return taskStamp(c, ms, time.Now().UnixMilli())
+}
+
+// renderInboxListRow is one row: the dot, the title over the muted meta
+// line, and the time. It selects the entry; its actions are the detail's.
+func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, open func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	title, _, _ := inboxEntryText(c, s, e)
+	b := ui.ButtonBase(c.Key(e.key)).Label(title).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(open).
+		FillWidth().MinWidth(0).Padding(m.item+m.hair, m.item+m.hair).Radius(p.Radius).Gap(m.item + m.hair).AlignItems(ui.Start)
+	switch {
+	case selected:
+		b.Background(p.Selected())
+	case b.Hovered():
+		b.Background(p.Hover)
+	}
+	b.Children(func() {
+		ui.Box(c.Key("mark")).Size(14, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
+		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
+			ui.Row(c.Key("line")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+				t := ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				if e.pending {
+					t.FontWeight(500)
+				}
+				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
+			})
+			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+		})
+	})
+}
+
+func inboxEmpty(c *ui.Context, title, hint string) {
+	m := metricsOf(c)
+	props := kit.ResultProps{Icon: icons.Inbox, Title: i18n.T(c, title)}
+	if hint != "" {
+		props.SubTitle = i18n.T(c, hint)
+	}
+	ui.Column(c.Key("empty")).Fill().Center().Padding(m.pane).Children(func() { kit.Result(c, props) })
+}
+
+// inboxResolvable is the open notice that Mark as handled closes, if any:
+// a stored item of this host, or a brief's receipt.
+func inboxResolvable(s screen, e inboxEntry) uint64 {
+	switch {
+	case e.feed.inbox:
+		row := s.Inbox[e.feed.index]
+		if !row.LiveApproval && !row.remote() {
+			return row.ID
+		}
+	case e.feed.receipt != nil && !e.feed.receipt.remote():
+		return e.feed.receipt.ID
+	}
+	return 0
+}
+
+// inboxTask is the one task an entry is about, if any.
+func inboxTask(s screen, e inboxEntry) uint64 {
+	switch {
+	case e.feed.inbox:
+		if row := s.Inbox[e.feed.index]; !row.remote() {
+			return row.Item
+		}
+	case e.feed.kind == inboxIssues:
+		if issue := s.ProjectTriage[e.feed.index]; issue.Status == service.TriagePromoted {
+			return issue.CardID
+		}
+	case e.feed.kind == inboxReports:
+		if items := s.ProjectReports[e.feed.index].Items; len(items) == 1 {
+			return items[0]
+		}
+	case e.feed.kind == inboxProgress:
+		return s.ProjectActivity.Timeline[e.events[0]].Item.ID
+	}
+	return 0
+}
+
+func screenItem(s screen, id uint64) (service.Item, bool) {
+	for _, items := range [][]service.Item{s.ProjectItems, s.Items} {
+		if i := slices.IndexFunc(items, func(it service.Item) bool { return it.ID == id }); i >= 0 {
+			return items[i], true
+		}
+	}
+	return service.Item{}, false
+}
+
+// renderInboxDetail is the selected entry: the toolbar, then its kind,
+// title, facts, body and the actions of its type.
+func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, rows []inboxEntry, index int, narrow bool, move func(int), back func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	e := rows[index]
+	resolve := inboxResolvable(s, e)
+	task := inboxTask(s, e)
+	handle := func() {
+		if a.ResolveInbox == nil || resolve == 0 || !s.CanWrite {
+			return
+		}
+		a.ResolveInbox(resolve, service.InboxResolved)
+		// The next entry takes the handled one's place.
+		switch {
+		case index+1 < len(rows):
+			move(index + 1)
+		case index > 0:
+			move(index - 1)
+		}
+	}
+	frame := ui.Column(c.Key("frame")).Fill().MinHeight(0).MinWidth(0)
+	if resolve != 0 && a.ResolveInbox != nil {
+		frame.OnShortcut(0, ui.KeyE, handle)
+	}
+	frame.Children(func() {
+		ui.Row(c.Key("toolbar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.hair, m.inset).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+			if narrow {
+				kit.IconButton(c.Key("back"), iconArrowLeft, i18n.T(c, "assistant_inbox_back"), m.control, false).OnClick(back)
+			}
+			kit.IconButton(c.Key("previous"), iconArrowUp, i18n.T(c, "assistant_inbox_previous"), m.control, false).
+				Disabled(index == 0).OnClick(func() { move(index - 1) })
+			kit.IconButton(c.Key("next"), iconArrowDown, i18n.T(c, "assistant_inbox_next"), m.control, false).
+				Disabled(index+1 >= len(rows)).OnClick(func() { move(index + 1) })
+			ui.Text(c.Key("position"), i18n.T(c, "assistant_inbox_position", "index", strconv.Itoa(index+1), "count", strconv.Itoa(len(rows)))).
+				FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0).Padding(0, m.tight)
+			ui.Box(c.Key("gap")).Grow(1)
+			if task != 0 && a.OpenTaskByID != nil {
+				inboxToolbarButton(c, "open-task", i18n.T(c, "assistant_inbox_open_task"), "", false, func() { a.OpenTaskByID(task) })
+			}
+			if resolve != 0 && a.ResolveInbox != nil {
+				inboxToolbarButton(c, "resolve", i18n.T(c, "assistant_inbox_resolve"), "E", !s.CanWrite, handle)
+			}
+		})
+		ui.Scroll(c.Key("body")).Fill().MinHeight(0).Children(func() {
+			ui.Column(c.Key("content")).FillWidth().MaxWidth(720).MinWidth(0).Padding(m.pane+m.tight, m.pane+m.item).Gap(m.section + m.hair).Children(func() {
+				renderInboxDetailBody(c, s, a, triage, e, resolve)
+			})
+		})
+	})
+}
+
+// inboxToolbarButton is a quiet text action of the detail's toolbar, with
+// its key hint after the label.
+func inboxToolbarButton(c *ui.Context, key, label, hint string, disabled bool, run func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	b := kit.Ghost(c.Key(key), label, false).Height(m.control).PaddingX(m.item).Gap(m.tight + m.hair).Shrink(0).Disabled(disabled).OnClick(run)
+	ink := p.MutedForeground
+	if b.Hovered() && !disabled {
+		ink = p.Foreground
+	}
+	b.Children(func() {
+		ui.Text(c.Key("label"), label).FontSize(m.caption).TextColor(ink).SingleLine()
+		if hint != "" {
+			ui.Text(c.Key("hint"), hint).FontSize(11).Font("monospace").TextColor(p.Description()).SingleLine().
+				Padding(0, 4).Radius(4).Border(1, p.Border)
+		}
+	})
+}
+
+func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, e inboxEntry, resolve uint64) {
+	p, m := theme.Of(c), metricsOf(c)
+	title, kind, project := inboxEntryText(c, s, e)
+	if e.feed.kind == inboxProgress {
+		kind = i18n.T(c, "assistant_contact_progress")
+	}
+	ui.Row(c.Key("kind")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+		inboxMark(c, s, e)
+		line := kind
+		if project != "" {
+			line += " · " + project
+		}
+		if e.feed.inbox && s.multiHost() {
+			if row := s.Inbox[e.feed.index]; row.remote() && row.Host != "" {
+				line += " · " + row.Host
+			}
+		}
+		ui.Text(c.Key("text"), line).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+	})
+	ui.Text(c.Key("title"), title).FillWidth().FontSize(c.Theme().Rem(20.0 / 14)).FontWeight(600).LineHeight(1.35).TextColor(p.Foreground).Selectable()
+	inboxFacts(c, s, e)
+	tasks := taskUIOf(c)
+	switch {
+	case e.feed.inbox:
+		renderInboxItemDetail(c, s, a, tasks, s.Inbox[e.feed.index], resolve)
+	case e.feed.kind == inboxIssues:
+		renderInboxIssueDetail(c, s, a, triage, tasks, s.ProjectTriage[e.feed.index])
+	case e.feed.kind == inboxReports:
+		renderInboxReportDetail(c, s, a, s.ProjectReports[e.feed.index], e.feed.receipt)
+	default:
+		records := make([]service.TaskRecord, 0, len(e.events))
+		for _, i := range e.events {
+			records = append(records, s.ProjectActivity.Timeline[i].Record)
+		}
+		renderTaskTimeline(c, i18n.T(c, "assistant_task_history"), records, s)
+	}
+}
+
+// inboxFacts is the detail's muted line: the task the entry is about and
+// when it arrived.
+func inboxFacts(c *ui.Context, s screen, e inboxEntry) {
+	p, m := theme.Of(c), metricsOf(c)
+	var facts []string
+	if id := inboxTask(s, e); id != 0 && e.feed.kind != inboxProgress {
+		fact := itemNumber(id)
+		if item, ok := screenItem(s, id); ok {
+			fact += " " + item.Title
+		}
+		facts = append(facts, fact)
+	}
+	if e.feed.at > 0 {
+		facts = append(facts, time.UnixMilli(e.feed.at).Local().Format(i18n.T(c, "assistant_card_date")))
+	}
+	if len(facts) == 0 {
+		return
+	}
+	ui.Row(c.Key("facts")).FillWidth().MinWidth(0).Wrap().Gap(m.section).Children(func() {
+		for i, fact := range facts {
+			ui.Text(c.Key(i), fact).FontSize(m.caption).TextColor(p.Description()).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		}
+	})
+}
+
+func inboxBodyText(c *ui.Context, text string) {
+	if text = strings.TrimSpace(text); text == "" {
+		return
+	}
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Text(c.Key("body-text"), text).FillWidth().FontSize(m.title).LineHeight(1.7).TextColor(p.Foreground).Selectable()
+}
+
+func inboxActions(c *ui.Context, actions func()) {
+	ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(metricsOf(c).item).AlignItems(ui.Center).Children(actions)
+}
+
+func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *taskBoardUI, row inboxRow, resolve uint64) {
 	body := row.Body
 	if row.LiveApproval && body == "" {
 		body = i18n.T(c, "assistant_activity_approval")
+	}
+	inboxBodyText(c, body)
+	if row.remote() {
+		// Another host's item is handled there: opening it switches hosts.
+		if a.OpenInboxOn != nil {
+			inboxActions(c, func() {
+				kit.Primary(c.Key("open-on"), i18n.T(c, "assistant_inbox_open_on", "host", row.Host), false).OnClick(func() { a.OpenInboxOn(row.Node) })
+			})
+		}
+		return
 	}
 	open := func() {
 		if a.OpenInboxItem != nil {
 			a.OpenInboxItem(row)
 		}
 	}
-	props := kit.ListRowProps{
-		Title: row.Title, Tags: tags, Description: body, Open: open,
-		Leading: func() { kindMark(c, inboxKindIcon(row.Kind), inboxKindTone(p, row.Kind)) },
-	}
-	if row.CreatedAt > 0 {
-		props.Meta = clockStamp(row.CreatedAt)
-	}
-	if row.Proposal != "" {
-		if a.OpenInboxItem != nil {
-			props.Actions = []kit.ListRowAction{{Icon: icons.Check, Label: i18n.T(c, "assistant_contact_review"), Run: open}}
-		}
-		kit.ListRow(c, fmt.Sprintf("%s-%s", row.Node, inboxRowKey(row)), props)
-		return
-	}
-	if row.remote() {
-		// Another host's item is handled there: opening it switches hosts.
-		props.Open = nil
-		if a.OpenInboxOn != nil {
-			props.Open = func() { a.OpenInboxOn(row.Node) }
-		}
-		kit.ListRow(c, fmt.Sprintf("%s-%s", row.Node, inboxRowKey(row)), props)
-		return
-	}
-	if !row.LiveApproval {
-		props.Actions = inboxResolutionActions(c, s, a, row.ID)
-	}
 	if row.Kind == service.InboxDecision && len(row.Options) > 0 {
-		tasks := taskUIOf(c)
-		unavailableMsg := i18n.T(c, "assistant_inbox_decision_unavailable")
-		props.Below = func() {
-			ui.Row(c.Key("options")).Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
-				for optIdx, opt := range row.Options {
-					opt := opt
-					ctxReply := formatDecisionOptionContext(c, row.Title, opt)
-					kit.Secondary(c.Key(optIdx), opt).Disabled(!s.CanWrite || a.ReplyInboxOption == nil).OnClick(func() {
-						a.ReplyInboxOption(row, opt, ctxReply, func(err error) {
-							switch {
-							case err == nil:
-							case errors.Is(err, errInboxDecisionUnavailable):
-								tasks.finish(c, errors.New(unavailableMsg), "")
-							default:
-								tasks.finish(c, err, "")
-							}
-						})
-					})
+		renderInboxOptions(c, s, a, tasks, row)
+	}
+	inboxActions(c, func() {
+		switch row.Kind {
+		case service.InboxReview:
+			item, found := screenItem(s, row.Item)
+			if found && item.Status == service.InReview && a.AcceptTask != nil {
+				kit.Primary(c.Key("accept"), i18n.T(c, "assistant_task_accept"), !s.CanWrite).OnClick(func() {
+					a.AcceptTask(item, func(err error) { tasks.finish(c, err, i18n.T(c, "assistant_task_accepted")) })
+				})
+			}
+			if row.Item != 0 && a.OpenTaskByID != nil {
+				// Returning asks for a note, which the task's own view takes.
+				kit.Secondary(c.Key("return"), i18n.T(c, "assistant_inbox_return")).OnClick(func() { a.OpenTaskByID(row.Item) })
+			}
+		case service.InboxApproval:
+			if a.OpenInboxItem != nil {
+				kit.Primary(c.Key("review"), i18n.T(c, "assistant_contact_review"), false).OnClick(open)
+			}
+		default:
+			if a.OpenInboxItem != nil && (row.Session != (protocol.SessionID{}) || row.Project != (protocol.ProjectID{})) {
+				label := i18n.T(c, "assistant_inbox_open_conversation")
+				if row.Kind == service.InboxBlocked {
+					kit.Primary(c.Key("open"), label, false).OnClick(open)
+				} else {
+					kit.Secondary(c.Key("open"), label).OnClick(open)
 				}
+			}
+		}
+		if resolve != 0 && a.ResolveInbox != nil {
+			kit.Secondary(c.Key("dismiss"), i18n.T(c, "assistant_inbox_dismiss")).Disabled(!s.CanWrite).OnClick(func() {
+				a.ResolveInbox(resolve, service.InboxDismissed)
 			})
 		}
-	}
-	kit.ListRow(c, inboxRowKey(row), props)
+	})
 }
 
-func inboxResolutionActions(c *ui.Context, s screen, a screenActions, id uint64) []kit.ListRowAction {
-	if a.ResolveInbox == nil || id == 0 {
-		return nil
+// renderInboxOptions are a decision's options as cards; choosing one
+// answers in Sailry's conversation and handles the decision.
+func renderInboxOptions(c *ui.Context, s screen, a screenActions, tasks *taskBoardUI, row inboxRow) {
+	p, m := theme.Of(c), metricsOf(c)
+	unavailable := i18n.T(c, "assistant_inbox_decision_unavailable")
+	disabled := !s.CanWrite || a.ReplyInboxOption == nil
+	ui.Column(c.Key("options")).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
+		for i, option := range row.Options {
+			reply := formatDecisionOptionContext(c, row.Title, option)
+			b := ui.ButtonBase(c.Key(i)).Label(option).Disabled(disabled).FocusRingColor(p.Ring).FillWidth().MinWidth(0).
+				Padding(m.item+m.tight, m.inset-m.hair).Radius(p.RadiusLg).Border(1, p.Border).Gap(m.edge).AlignItems(ui.Center)
+			if !disabled {
+				b.Cursor(ui.CursorPointer).OnClick(func() {
+					a.ReplyInboxOption(row, option, reply, func(err error) {
+						switch {
+						case err == nil:
+						case errors.Is(err, errInboxDecisionUnavailable):
+							tasks.finish(c, errors.New(unavailable), "")
+						default:
+							tasks.finish(c, err, "")
+						}
+					})
+				})
+				if b.Hovered() {
+					b.Background(p.Hover)
+				}
+			}
+			b.Children(func() {
+				ui.Box(c.Key("radio")).Size(14, 14).Radius(7).Border(1.5, p.MutedForeground).Shrink(0)
+				ui.Text(c.Key("text"), option).FontSize(m.title).TextColor(p.Foreground).Grow(1).Shrink(1).MinWidth(0)
+			})
+		}
+	})
+}
+
+func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
+	inboxBodyText(c, strings.Join(strings.Fields(item.Summary), " "))
+	locked := !s.CanWrite || st.busyID != 0
+	link := safeExternalLink(item.Ref.URL)
+	inboxActions(c, func() {
+		switch item.Status {
+		case service.TriageOpen:
+			if a.PromoteTriageItem != nil {
+				kit.Primary(c.Key("promote"), i18n.T(c, "assistant_triage_create_task"), locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.PromoteTriageItem(item.Project, item.ID, func(card service.Item, err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
+					})
+				})
+			}
+			if a.DismissTriageItem != nil {
+				kit.Secondary(c.Key("dismiss"), i18n.T(c, "assistant_triage_dismiss")).Disabled(locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.DismissTriageItem(item.Project, item.ID, func(err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_toast"))
+					})
+				})
+			}
+		case service.TriagePromoted:
+			label := i18n.T(c, "assistant_triage_promoted")
+			if item.CardID != 0 {
+				label += " " + itemNumber(item.CardID)
+			}
+			kit.Badge(c.Key("promoted"), label, kit.Positive)
+		case service.TriageDismissed:
+			kit.Badge(c.Key("dismissed"), i18n.T(c, "assistant_triage_dismissed"), kit.Neutral)
+		}
+		if link {
+			kit.SecondaryIcon(c.Key("link"), iconExternal, i18n.T(c, "assistant_triage_open_link")).OnClick(func() { c.OpenURL(item.Ref.URL) })
+		}
+	})
+}
+
+func renderInboxReportDetail(c *ui.Context, s screen, a screenActions, report service.Report, receipt *inboxRow) {
+	m := metricsOf(c)
+	ui.Column(c.Key("report")).FillWidth().MinWidth(0).Gap(m.section).Children(func() {
+		renderReportBulletSection(c, "done", i18n.T(c, "assistant_report_done"), report.Done)
+		renderReportBulletSection(c, "doing", i18n.T(c, "assistant_report_doing"), report.Doing)
+		renderReportBulletSection(c, "risks", i18n.T(c, "assistant_report_risks"), report.Risks)
+		renderReportBulletSection(c, "next", i18n.T(c, "assistant_report_next"), report.Next)
+	})
+	source := report.Session
+	if source == (protocol.SessionID{}) && receipt != nil {
+		source = receipt.Session
 	}
-	return []kit.ListRowAction{
-		{Icon: icons.Check, Label: i18n.T(c, "assistant_inbox_resolve"), Disabled: !s.CanWrite, Run: func() { a.ResolveInbox(id, service.InboxResolved) }},
-		{Icon: iconX, Label: i18n.T(c, "assistant_inbox_dismiss"), Disabled: !s.CanWrite, Run: func() { a.ResolveInbox(id, service.InboxDismissed) }},
-	}
+	inboxActions(c, func() {
+		if a.OpenTaskByID != nil && len(report.Items) > 1 {
+			for _, id := range report.Items {
+				kit.Secondary(c.Key(id), itemNumber(id)).OnClick(func() { a.OpenTaskByID(id) })
+			}
+		}
+		if source != (protocol.SessionID{}) && a.OpenInboxItem != nil {
+			kit.Secondary(c.Key("source"), i18n.T(c, "assistant_task_source")).OnClick(func() {
+				a.OpenInboxItem(inboxRow{InboxItem: service.InboxItem{Project: report.Project, Session: source}})
+			})
+		}
+	})
 }

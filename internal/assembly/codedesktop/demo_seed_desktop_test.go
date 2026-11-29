@@ -89,7 +89,7 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			if len(openBefore) != 4 {
 				t.Fatalf("seeded open inbox items = %d, want 4", len(openBefore))
 			}
-			// Activity's count leaves out briefs, as the navigation does.
+			// The Inbox count leaves out briefs, as the navigation does.
 			pending := func(items []workitems.InboxItem) string {
 				n := 0
 				for _, it := range items {
@@ -148,9 +148,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return assistantSidebar(mainBounds())
 			}
 
-			// Board and Activity open the navigation, then Sailry heads the
+			// Board and Inbox open the navigation, then Sailry heads the
 			// Bots, and the seeded projects follow.
-			w.Await("Work navigation did not render the seeded projects and Activity badge", func() bool {
+			w.Await("Work navigation did not render the seeded projects and Inbox badge", func() bool {
 				sb := sidebarBounds()
 				if sb.W <= 0 {
 					return false
@@ -189,24 +189,24 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				}
 			}
 
-			// Open Activity and confirm every open item renders.
-			activity, ok := assistantColumnControl(w, sb, ui.RoleButton, asstLabel("assistant_contact_activity"))
+			// Open the Inbox and confirm every pending item is listed.
+			inbox, ok := assistantColumnControl(w, sb, ui.RoleButton, asstLabel("assistant_contact_activity"))
 			if !ok {
-				t.Fatal("missing Activity nav button")
+				t.Fatal("missing Inbox nav button")
 			}
-			w.Click(activity)
-			w.Await("Activity did not show every open item", func() bool {
+			w.Click(inbox)
+			w.Await("the Inbox did not list every pending item", func() bool {
 				main := mainBounds()
 				for _, it := range openBefore {
-					if it.Kind != workitems.InboxBrief && !assistantColumnText(w, main, it.Title) {
+					if _, listed := assistantColumnControl(w, main, ui.RoleButton, it.Title); it.Kind != workitems.InboxBrief && !listed {
 						return false
 					}
 				}
-				_, hasOption := assistantColumnControl(w, main, ui.RoleButton, tc.wantOption)
-				return hasOption
+				return true
 			})
 
-			// Answer the decision in Sailry and verify it closes.
+			// Answer the decision from its detail in Sailry and verify it closes.
+			w.Click(awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, decisionItem.Title))
 			reqsBefore := len(script.Requests())
 			optBtn := awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, tc.wantOption)
 			w.Click(optBtn)
@@ -223,7 +223,7 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 						return false
 					}
 				}
-				// The page has no title count; the navigation's Activity carries it.
+				// The navigation's Inbox row carries the count.
 				main := mainBounds()
 				return navCount(w, asstLabel("assistant_contact_activity")) == pending(openNow) &&
 					!assistantColumnText(w, main, decisionItem.Title)

@@ -149,7 +149,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	})
 	w.App.Navigate(native.ConversationPage)
 	inboxLabel := assistantTaskCatalog.In("en", "assistant_contact_activity")
-	w.Await("Activity did not count the two items awaiting action", func() bool {
+	w.Await("the Inbox did not count the two items awaiting action", func() bool {
 		btn := awaitAssistantButton(w, inboxLabel, true)
 		return assistantColumnText(w, btn.Bounds, "2")
 	})
@@ -168,7 +168,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 		return -1, false
 	}
 
-	// Brief links open Reports in Activity, scoped to the original project.
+	// Brief links open Reports in the Inbox, scoped to the original project.
 	w.App.Navigate(native.ConversationPage)
 	w.Await("failed to leave assistant page", func() bool { return w.App.Page == native.ConversationPage })
 	briefIdx, ok := findProjectedNotice(workitems.InboxBrief)
@@ -178,11 +178,13 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	if !w.App.OpenNoticeTarget(nil, w.App.Data.Notices[briefIdx]) {
 		t.Fatal("OpenNoticeTarget returned false for brief notice")
 	}
-	w.Await("brief notice did not open Reports for Atlas in Activity", func() bool {
-		reports, found := assistantColumnControl(w, assistantHeader(w), ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_reports"))
-		return w.App.Page == assistant.PageID && found && (reports.Selected || reports.Checked) &&
-			assistantColumnText(w, assistantHeader(w), atlas.Name) &&
-			assistantColumnText(w, assistantMain(w), "Morning brief ready")
+	w.Await("brief notice did not open Reports for Atlas in the Inbox", func() bool {
+		main := assistantMain(w)
+		kind, typed := assistantColumnControl(w, main, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_inbox_type"))
+		project, scoped := assistantColumnControl(w, main, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_project"))
+		return w.App.Page == assistant.PageID && typed && scoped &&
+			kind.Value == assistantTaskCatalog.In("en", "assistant_reports") && project.Value == atlas.Name &&
+			assistantColumnText(w, main, "Morning brief ready")
 	})
 
 	// 3. Clicking Review notice routes via LinkPage to Task Detail modal for #T-1!
@@ -256,7 +258,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 			"id": it.ID, "state": workitems.InboxResolved,
 		})
 	}
-	w.Await("resolving all inbox items did not clear Client Unread(page:code-assistant) and the Activity badge", func() bool {
+	w.Await("resolving all inbox items did not clear Client Unread(page:code-assistant) and the Inbox badge", func() bool {
 		if w.Controller.Unread(string(assistant.PageID)) != 0 {
 			return false
 		}

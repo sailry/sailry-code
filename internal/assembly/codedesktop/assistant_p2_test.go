@@ -57,12 +57,9 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("owner digest dialog did not open", func() bool { return digestDialog().W > 0 })
-	for _, key := range []string{
-		"assistant_weekday_1", "assistant_weekday_2", "assistant_weekday_3", "assistant_weekday_4",
-		"assistant_weekday_5", "assistant_weekday_6", "assistant_weekday_7",
-	} {
-		clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", key))
-	}
+	// Turning the report on starts from weekdays; Every day adds the weekend.
+	clickAssistantNamed(w, digestDialog, assistantTaskCatalog.In("en", "assistant_digest_enable"))
+	clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", "assistant_digest_everyday"))
 	clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 	w.Await("owner digest dialog did not close and save", func() bool {
 		if digestDialog().W > 0 {
@@ -80,7 +77,9 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("charter setup dialog did not open", func() bool { return charterDialog().W > 0 })
-	w.Click(awaitAssistantTaskControl(w, charterDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
+	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_automation"))
+	// Turning the check on starts at every 30 minutes.
+	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
 	chooseSchedule := func(key, current, option string) {
 		t.Helper()
 		label := assistantTaskCatalog.In("en", key)
@@ -108,7 +107,6 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		})
 		w.Click(choice)
 	}
-	chooseSchedule("assistant_charter_heartbeat", assistantTaskCatalog.In("en", "assistant_heartbeat_off"), assistantTaskCatalog.In("en", "assistant_heartbeat_minutes", "count", "30"))
 	chooseSchedule("assistant_charter_wake_budget", assistantTaskCatalog.In("en", "assistant_charter_wake_cap", "count", "12"), assistantTaskCatalog.In("en", "assistant_charter_wake_cap", "count", "24"))
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 
@@ -117,4 +115,21 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		c, ok, err := store.ReadCharter(proj.ID)
 		return charterDialog().W == 0 && ok && err == nil && c.Heartbeat == 30 && c.DailyWakeLimit == 24
 	})
+}
+
+// clickAssistantNamed clicks the control named name inside form, whatever
+// its role (a switch row or a segment).
+func clickAssistantNamed(w *support.Window, form func() ui.Rect, name string) {
+	w.T.Helper()
+	var found ui.AccessInfo
+	w.Await("no control named "+name, func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Name == name && !entry.Offscreen && entry.Role != ui.RoleText && inAssistantColumn(form(), entry.Bounds) {
+				found = entry
+				return true
+			}
+		}
+		return false
+	})
+	w.Click(found)
 }

@@ -61,7 +61,7 @@ func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 		return out
 	}
 	// Sailry heads the Bots list even before any other Bot exists.
-	if got := titles(sections[0]); !slices.Equal(got, []string{"Board", "Activity"}) {
+	if got := titles(sections[0]); !slices.Equal(got, []string{"Board", "Inbox"}) {
 		t.Fatalf("navigation rows %q", got)
 	}
 	if got := titles(sections[1]); !slices.Equal(got, []string{"Sailry"}) || sections[1].Title != "Bots" {

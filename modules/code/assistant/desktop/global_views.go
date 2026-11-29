@@ -7,23 +7,15 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// The inbox includes sources, issues and reports from projects on this host.
+// The inbox includes issues and reports from projects on this host.
 func (p *workbench) projectGlobalLists(s *screen) {
 	keep := func(id protocol.ProjectID) bool {
 		_, ok := p.projectByKey(id.String())
 		return ok
 	}
-	for _, src := range p.sources {
-		if keep(src.Project) {
-			s.ProjectSources = append(s.ProjectSources, src)
-		}
-	}
 	for _, it := range p.triage {
 		if keep(it.Project) {
 			s.ProjectTriage = append(s.ProjectTriage, it)
-			if it.Status == service.TriageOpen {
-				s.OpenTriageCount++
-			}
 		}
 	}
 	for _, rep := range p.reports {
@@ -45,7 +37,6 @@ func (p *workbench) projectGlobalLists(s *screen) {
 		}
 		return 0
 	})
-	s.GlobalList = true
 }
 
 // Open issues contribute to the inbox badge.

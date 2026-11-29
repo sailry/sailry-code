@@ -1,8 +1,8 @@
 package desktop
 
 import (
-	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -91,6 +91,9 @@ func (f *digestDialogState) buildConfig() service.OwnerDigestConfig {
 	}
 }
 
+// renderDigestDialog is the daily report: a switch, then while it is on
+// the days with Weekdays and Every day presets, the time and zone, and
+// when the next report goes out.
 func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 	f := digestUIOf(c)
 	f.syncRequest(s)
@@ -130,7 +133,7 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 	}
 
 	w, _ := c.Size()
-	width := min(w-40-2*taskDialogInset, c.Theme().Space(120))
+	width := min(w-40-2*taskDialogInset, c.Theme().Space(130))
 	open := true
 	panel := kit.Dialog(c.Key("digest-dialog"), &open, func() {
 		frame := ui.Column(c.Key("frame")).Width(width).Shrink(1).MinHeight(0).Gap(m.section)
@@ -143,53 +146,32 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 			})
 			ui.Column(c.Key("fields")).FillWidth().Gap(m.inset).Children(func() {
 				enabled := len(selectedWeekdays(f.days)) > 0
-				taskStackField(c, "schedule", i18n.T(c, "assistant_digest_schedule"), func() {
-					renderWeekdayToggles(c, "digest-days", &f.days, locked, func() { f.problem = "" })
-					if enabled {
-						ui.Row(c.Key("time-row")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-							hourVal := fmt.Sprintf("%02d", f.hour)
-							hourEl, hourChanged := kit.SelectField(c.Key("digest-hour"), "assistant-digest-hour", &hourVal, kit.SelectProps{
-								Label:       i18n.T(c, "assistant_brief_hour"),
-								Placeholder: "09",
-								Options:     briefHourSelectOptions(),
-								Disabled:    locked,
-							})
-							hourEl.MinWidth(c.Theme().Space(20))
-							if hourChanged {
-								var h int
-								if _, err := fmt.Sscanf(hourVal, "%d", &h); err == nil && h >= 0 && h <= 23 {
-									f.hour = h
-								}
-							}
-							ui.Text(c.Key("colon"), ":").FontSize(kit.RowFont).TextColor(p.MutedForeground).Shrink(0)
-							minVal := fmt.Sprintf("%02d", f.minute)
-							minEl, minChanged := kit.SelectField(c.Key("digest-min"), "assistant-digest-min", &minVal, kit.SelectProps{
-								Label:       i18n.T(c, "assistant_brief_minute"),
-								Placeholder: "00",
-								Options:     briefMinuteSelectOptions(),
-								Disabled:    locked,
-							})
-							minEl.MinWidth(c.Theme().Space(20))
-							if minChanged {
-								var mm int
-								if _, err := fmt.Sscanf(minVal, "%d", &mm); err == nil && mm >= 0 && mm <= 59 {
-									f.minute = mm
-								}
-							}
-						})
+				kit.Card(c, func() {
+					if kit.SwitchRow(c, "enabled", i18n.T(c, "assistant_digest_enable"), i18n.T(c, "assistant_digest_hint"), &enabled) && !locked {
+						f.days = [7]bool{}
+						if enabled {
+							f.days = [7]bool{true, true, true, true, true, false, false}
+						}
+						f.problem = ""
 					}
-					ui.Text(c.Key("hint"), i18n.T(c, "assistant_digest_hint")).FontSize(kit.RowFont).TextColor(p.Description())
-				})
-
-				if enabled {
-					taskStackField(c, "timezone", i18n.T(c, "assistant_digest_timezone"), func() {
-						ui.TextInput(c.Key("tz-input"), &f.timezone).
-							Label(i18n.T(c, "assistant_digest_timezone")).
-							Placeholder(i18n.T(c, "assistant_digest_timezone_placeholder")).
-							FillWidth().Disabled(locked).OnSubmit(submit)
+					if !enabled {
+						return
+					}
+					scheduleBlock(c, "when", func() {
+						scheduleRow(c, "days", i18n.T(c, "assistant_schedule_days"), func() {
+							renderWeekdayToggles(c, "digest-days", &f.days, locked, func() { f.problem = "" })
+							renderDayPresets(c, &f.days, locked)
+						})
+						scheduleRow(c, "time", i18n.T(c, "assistant_schedule_time"), func() {
+							renderScheduleTime(c, "digest-at", &f.hour, &f.minute, locked)
+							renderScheduleTimezone(c, "digest-tz", &f.timezone, locked)
+						})
 					})
+				})
+				if at, ok := nextScheduled(f.days, f.hour, f.minute, f.timezone, time.Now()); enabled && ok {
+					ui.Text(c.Key("next"), i18n.T(c, "assistant_digest_next", "when", scheduledLabel(c, at, f.timezone))).
+						FillWidth().FontSize(m.caption).TextColor(p.Description())
 				}
-
 				if f.problem != "" {
 					ui.Text(c.Key("problem"), f.problem).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
 				}
@@ -204,22 +186,4 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 	if !open {
 		cancel()
 	}
-}
-
-func briefHourSelectOptions() []kit.SelectOption {
-	out := make([]kit.SelectOption, 24)
-	for h := range 24 {
-		v := fmt.Sprintf("%02d", h)
-		out[h] = kit.SelectOption{Value: v, Label: v}
-	}
-	return out
-}
-
-func briefMinuteSelectOptions() []kit.SelectOption {
-	var out []kit.SelectOption
-	for _, mm := range []int{0, 15, 30, 45} {
-		v := fmt.Sprintf("%02d", mm)
-		out = append(out, kit.SelectOption{Value: v, Label: v})
-	}
-	return out
 }

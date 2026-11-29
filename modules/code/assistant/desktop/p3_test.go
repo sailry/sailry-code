@@ -103,37 +103,30 @@ func TestTriageAndSourcesUIStateLifetimeAndProjectReset(t *testing.T) {
 	projA := protocol.ProjectID{1}
 	projB := protocol.ProjectID{2}
 
-	// 1. projectTriageUIState resets transient busy/polling flags on page hide
-	// (pageLifetime advance) and clears showClosed/busy/polling on project switch.
+	// 1. projectTriageUIState clears a stuck issue action and invalidates
+	// its callback on page hide (pageLifetime advance) and project switch.
 	st := projectTriageUIState{}
 	st.sync(projA, 1)
-	st.showClosed = true
 	st.busyID = 42
-	st.polling = true
-	genA, pollA := st.actionGen, st.pollGen
+	genA := st.actionGen
 
 	// Same project + same lifetime preserves state.
 	st.sync(projA, 1)
-	if !st.showClosed || st.busyID != 42 || !st.polling || st.actionGen != genA || st.pollGen != pollA {
+	if st.busyID != 42 || st.actionGen != genA {
 		t.Fatalf("same project/lifetime unexpectedly reset state: %+v", st)
 	}
 
-	// Page hide advances pageLifetime -> clears busyID & polling and invalidates in-flight callbacks!
+	// Page hide advances pageLifetime -> clears busyID and invalidates in-flight callbacks!
 	st.sync(projA, 2)
-	if st.busyID != 0 || st.polling || st.actionGen == genA || st.pollGen == pollA {
-		t.Fatalf("page hide did not clear stuck triage busy/polling flags: %+v", st)
-	}
-	if !st.showClosed {
-		t.Fatalf("page hide unexpectedly cleared showClosed on same project")
+	if st.busyID != 0 || st.actionGen == genA {
+		t.Fatalf("page hide did not clear a stuck triage action: %+v", st)
 	}
 
-	// Project switch clears showClosed, busyID, polling, and invalidates callbacks.
+	// Project switch clears busyID and invalidates callbacks.
 	st.busyID = 7
-	st.polling = true
-	genBeforeSwitch, pollBeforeSwitch := st.actionGen, st.pollGen
+	genBeforeSwitch := st.actionGen
 	st.sync(projB, 2)
-	if st.project != projB || st.showClosed || st.busyID != 0 || st.polling ||
-		st.actionGen == genBeforeSwitch || st.pollGen == pollBeforeSwitch {
+	if st.project != projB || st.busyID != 0 || st.actionGen == genBeforeSwitch {
 		t.Fatalf("project switch leaked triage UI state: %+v", st)
 	}
 

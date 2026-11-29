@@ -192,14 +192,14 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 				})
 			})
 			ui.Column(c.Key("main")).Grow(1).FillHeight().Children(func() {
-				renderInboxTitle(c.Key("inbox-title"), p.projection)
+				renderInboxTitle(c.Key("inbox-title"))
 				renderInboxView(c.Key("inbox-body"), p.projection, screenActions{})
 			})
 		})
 	}, 900, 600)
 	tester.SetLocale("en")
 	tester.Frame()
-	inboxNav, ok := tester.AccessByRole(ui.RoleButton, "Activity")
+	inboxNav, ok := tester.AccessByRole(ui.RoleButton, "Inbox")
 	if !ok {
 		t.Fatal("missing Inbox nav row")
 	}
@@ -364,7 +364,7 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		theme.Apply(c, "", theme.Light)
 		renderCharterDialog(c.Key("dlg"), screen{
 			CanWrite:      true,
-			CharterDialog: charterDialogRequest{seq: 2, project: projA, advanced: true},
+			CharterDialog: charterDialogRequest{seq: 2, project: projA},
 			Charters:      []service.Charter{editCharter},
 			AvailableProjects: []projectRow{
 				{Key: projA.String(), Name: "Atlas"},
@@ -410,7 +410,8 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 	cat := i18n.New(Locales)
 
-	// 1. Expanded report shows summary ONCE and health uses Positive/Caution/Negative tones.
+	// 1. A selected report shows its summary once as the detail's title,
+	// with its sections; health uses Positive/Caution/Negative tones.
 	if healthBadgeTone(service.HealthOnTrack) != kit.Positive ||
 		healthBadgeTone(service.HealthAtRisk) != kit.Caution ||
 		healthBadgeTone(service.HealthOffTrack) != kit.Negative {
@@ -428,35 +429,31 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 	reportTester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		st := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
-			return projectReportsUIState{expanded: map[reportReference]bool{}}
-		})
-		st.expanded[reportReference{project: rep.Project, id: rep.ID}] = true
-		ui.Column(c.Key("root")).Width(720).Height(500).Children(func() {
+		filter := inboxFilterOf(c)
+		filter.all, filter.kind = true, inboxReports
+		ui.Column(c.Key("root")).Width(900).Height(500).Children(func() {
 			s := screen{View: viewInbox, ProjectReports: []service.Report{rep}}
 			s.Feed = buildWorkFeed(s)
-			renderWorkFeed(c.Key("reports"), s, screenActions{}, inboxReports, boardAllProjects, false)
+			renderInboxView(c.Key("reports"), s, screenActions{})
 		})
-	}, 740, 520)
+	}, 920, 520)
 	reportTester.SetLocale("en")
 	reportTester.Frame()
-	// The toggle header button has Label(reportSummary) plus one rendered text node;
-	// verify no second summary text node appears inside the expanded body.
-	headBtn, ok := reportTester.AccessByRole(ui.RoleButton, reportSummary)
+	row, ok := reportTester.AccessByRole(ui.RoleButton, reportSummary)
 	if !ok {
-		t.Fatal("report header toggle button missing")
+		t.Fatal("report row missing")
 	}
-	bodySummaries := 0
+	summaries := 0
 	for _, entry := range reportTester.AccessAll() {
-		if entry.Name == reportSummary && entry.Role != ui.RoleButton && entry.Bounds.Y >= headBtn.Bounds.Y+headBtn.Bounds.H {
-			bodySummaries++
+		if entry.Name == reportSummary && entry.Role != ui.RoleButton && entry.Bounds.X >= row.Bounds.X+row.Bounds.W {
+			summaries++
 		}
 	}
-	if bodySummaries != 0 {
-		t.Fatalf("expanded report duplicated summary %d times below header", bodySummaries)
+	if summaries != 1 {
+		t.Fatalf("report detail showed its summary %d times", summaries)
 	}
-	if !reportTester.HasText("Added index") || !reportTester.HasText("Pool saturation") {
-		t.Fatal("expanded report body bullets did not render")
+	if !reportTester.HasText("Added index") || !reportTester.HasText("Pool saturation") || !reportTester.HasText("Brief · At risk") {
+		t.Fatalf("report detail did not render its sections: %q", reportTester.Texts())
 	}
 
 	// 2. Sources dialog: delete asks confirmation (kit.Confirm) & dialog cannot close while busy.
@@ -471,10 +468,9 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		srcState = sourcesUIOf(c)
 		renderSourcesPane(c.Key("sources"), screen{
-			CanWrite:       true,
-			PageLifetime:   1,
-			Sources:        []service.ProjectSource{src},
-			ProjectSources: []service.ProjectSource{src},
+			CanWrite:     true,
+			PageLifetime: 1,
+			Sources:      []service.ProjectSource{src},
 		}, screenActions{
 			DeleteProjectSource: func(protocol.ProjectID, string, uint64, func(error)) {
 				t.Fatal("delete fired without confirmation")
@@ -495,11 +491,6 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 	srcTester.Frame()
 	if !srcState.deleteAsk || srcState.deleteTarget.ID != src.ID {
 		t.Fatalf("clicking Delete did not trigger confirmation state: ask=%v target=%+v", srcState.deleteAsk, srcState.deleteTarget)
-	}
-
-	// 3. Triage CI badge tone follows state.
-	if ciStateTone("success") != kit.Positive || ciStateTone("pending") != kit.Caution || ciStateTone("failure") != kit.Negative {
-		t.Fatal("unexpected ciStateTone mapping")
 	}
 
 	// 5. Heartbeat off uses its own assistant_heartbeat_off locale key.
@@ -572,24 +563,6 @@ func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
 	if got := countText(srcTester.Texts(), cat.In("en", "assistant_source_add")); got != 2 {
 		t.Fatalf("sources add primary button occurrences = %d, want 2 (1 accessible label + 1 visible text)", got)
 	}
-
-	// 3. Triage empty-state "Configure sources" primary button.
-	triageTester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("root")).Width(720).Height(420).Children(func() {
-			renderProjectTriage(c.Key("triage"), screen{
-				CanWrite: true,
-				Project:  projA.String(),
-			}, screenActions{OpenSourcesDialog: func(protocol.ProjectID) {}})
-		})
-	}, 760, 440)
-	triageTester.SetLocale("en")
-	triageTester.Frame()
-	if got := countText(triageTester.Texts(), cat.In("en", "assistant_sources_configure")); got != 2 {
-		t.Fatalf("triage setup-sources primary button occurrences = %d, want 2 (1 accessible label + 1 visible text)", got)
-	}
-
 }
 
 func managerTestSession(id byte) view.Session {

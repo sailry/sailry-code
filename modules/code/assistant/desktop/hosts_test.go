@@ -81,28 +81,6 @@ func TestHostServicesRouteCommandsAndMountsToThePeer(t *testing.T) {
 	}
 }
 
-func TestGroupByDayLabelsTodayYesterdayAndDates(t *testing.T) {
-	cat := i18n.New(Locales)
-	now := time.Now()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
-	rows := []int64{
-		today.UnixMilli(), today.Add(-time.Hour).UnixMilli(),
-		today.AddDate(0, 0, -1).UnixMilli(),
-		0,
-	}
-	var groups []dayGroup
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		groups = groupByDay(c, rows, func(ms int64) int64 { return ms })
-	}, 100, 100)
-	tester.SetLocale("zh-CN")
-	tester.Frame()
-	if len(groups) != 3 || groups[0].label != "今天" || len(groups[0].rows) != 2 ||
-		groups[1].label != "昨天" || groups[2].label != "更早" {
-		t.Fatalf("groups = %+v", groups)
-	}
-}
-
 func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	cat := i18n.New(Locales)
 	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
@@ -130,7 +108,7 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	}, 920, 620)
 	tester.SetLocale("en")
 	tester.Frame()
-	for _, text := range []string{"Local block", "Peer review", "Mac", "Studio"} {
+	for _, text := range []string{"Local block", "Peer review", "Blocked · Mac", "Awaiting review · Studio"} {
 		if !tester.HasText(text) {
 			t.Fatalf("missing %q in %q", text, tester.Texts())
 		}
@@ -141,33 +119,50 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	}
 	tester.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
 	tester.Frame()
+	if len(opened) != 0 || len(resolved) != 0 {
+		t.Fatalf("selecting a row acted on it: opened %v, resolved %v", opened, resolved)
+	}
+	if _, local := tester.AccessByRole(ui.RoleButton, "Mark as handled"); local {
+		t.Fatal("another host's item offered to be handled here")
+	}
+	open, ok := tester.AccessByRole(ui.RoleButton, "Open on Studio")
+	if !ok {
+		t.Fatalf("the peer item has no way to its host: %q", tester.Texts())
+	}
+	tester.ClickAt(open.Bounds.X+open.Bounds.W/2, open.Bounds.Y+open.Bounds.H/2)
+	tester.Frame()
 	if len(opened) != 1 || opened[0] != peer || len(resolved) != 0 {
 		t.Fatalf("opened %v, resolved %v", opened, resolved)
 	}
 }
 
-func TestLargeWorkFeedKeepsReportActionsAndBuildsOnlyVisibleGroups(t *testing.T) {
+func TestLargeInboxBuildsOnlyVisibleRowsAndShowsTheSelectedReport(t *testing.T) {
 	s := screen{CanWrite: true, View: viewInbox}
 	for id := 512; id > 0; id-- {
-		s.ProjectReports = append(s.ProjectReports, service.Report{ID: uint64(id), At: int64(id), Summary: fmt.Sprintf("Report %03d", id), Done: []string{"Verified evidence"}})
+		s.ProjectReports = append(s.ProjectReports, service.Report{ID: uint64(id), At: int64(id), Summary: fmt.Sprintf("Report %03d", id), Done: []string{fmt.Sprintf("Verified evidence %03d", id)}})
 	}
 	s.Feed = buildWorkFeed(s)
 	cat := i18n.New(Locales)
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
+		filter := inboxFilterOf(c)
+		filter.all = true
 		renderInboxView(c, s, screenActions{})
 	}, 820, 500)
 	tester.SetLocale("en")
 	tester.Frame()
 	tester.Frame()
-	button, found := tester.AccessByRole(ui.RoleButton, "Report 512")
+	button, found := tester.AccessByRole(ui.RoleButton, "Report 511")
 	if !found || tester.HasText("Report 001") {
-		t.Fatal("long feed did not keep the newest report in the viewport")
+		t.Fatal("long inbox did not keep the newest reports in the viewport")
+	}
+	if !tester.HasText("Verified evidence 512") {
+		t.Fatal("the first report was not selected")
 	}
 	tester.ClickAt(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
 	tester.Frame()
-	if !tester.HasText("Verified evidence") {
-		t.Fatal("virtual report lost its detail toggle")
+	if !tester.HasText("Verified evidence 511") || tester.HasText("Verified evidence 512") {
+		t.Fatal("selecting a report did not show it")
 	}
 }

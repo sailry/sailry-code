@@ -9,7 +9,6 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -32,7 +31,8 @@ type charterDialogState struct {
 	heartbeat        int
 	dailyWakeLimit   int
 	executorModel    *protocol.RoleModel
-	advanced         bool
+	tab              int    // charterGeneral, charterAutomation or charterSources
+	sourcesRead      bool   // source accounts were refreshed for this opening
 	initial          string // the draft the dialog opened with
 	busy             bool
 	problem          string
@@ -72,23 +72,28 @@ func weekdaysArray(days []int) [7]bool {
 	return out
 }
 
+// renderWeekdayToggles is a week of day squares; chosen days are tinted
+// with the focus color, the others only outlined.
 func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled bool, onChange func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key(key)).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key(key)).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
 		for day := 1; day <= 7; day++ {
 			idx := day - 1
 			selected := days[idx]
 			label := weekdayShortLabel(c, day)
-			btn := kit.Ghost(c.Key(fmt.Sprintf("day-%d", day)), label, selected).AccessSelected(selected).
-				Height(m.control + m.hair).PaddingX(m.item + m.tight).Radius(p.Radius).
-				AlignItems(ui.Center).FocusRingColor(p.Ring).Disabled(disabled).OnClick(func() {
+			border, fill, ink := p.Border, ui.Color{}, p.MutedForeground
+			if selected {
+				border, fill, ink = p.Ring.Alpha(0.5), p.Ring.Alpha(0.14), p.Foreground
+			}
+			btn := ui.ButtonBase(c.Key(fmt.Sprintf("day-%d", day))).Label(label).AccessSelected(selected).
+				MinWidth(m.control+m.hair).Height(m.control+m.hair).PaddingX(m.tight).Radius(p.Radius).Border(1, border).Background(fill).
+				Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Disabled(disabled).OnClick(func() {
 				days[idx] = !days[idx]
 				if onChange != nil {
 					onChange()
 				}
 			})
-			ink := p.MutedForeground
-			if selected || btn.Hovered() {
+			if !selected && btn.Hovered() {
 				ink = p.Foreground
 			}
 			btn.Children(func() {
@@ -126,7 +131,10 @@ func (f *charterDialogState) syncRequest(s screen) {
 	f.busy = false
 	f.problem = ""
 	f.attempt++
-	f.advanced = s.CharterDialog.advanced
+	f.tab, f.sourcesRead = charterGeneral, false
+	if s.CharterDialog.advanced {
+		f.tab = charterSources
+	}
 	defer func() { f.initial = charterDraftKey(f.draft()) }()
 
 	if s.CharterDialog.project != (protocol.ProjectID{}) {
@@ -142,6 +150,10 @@ func (f *charterDialogState) syncRequest(s screen) {
 				}
 				f.loadBrief(c.Brief)
 				f.scheduleError = c.ScheduleError
+				if f.scheduleError != "" && f.tab == charterGeneral {
+					// A schedule the Node could not apply opens where it is fixed.
+					f.tab = charterAutomation
+				}
 				f.heartbeat = c.Heartbeat
 				f.dailyWakeLimit = c.EffectiveDailyWakeLimit()
 				f.executorModel = c.ExecutorModel
@@ -257,9 +269,17 @@ func briefTimeSelectOptions() []kit.SelectOption {
 	return out
 }
 
-// renderCharterDialog is project settings: a section list on the left and
-// the chosen section's settings on the right, saved together. External
-// sources save on their own, so they work once the project has a lead.
+// Project settings' tabs. Sources exist only for a saved project.
+const (
+	charterGeneral = iota
+	charterAutomation
+	charterSources
+)
+
+// renderCharterDialog is project settings: the project's name and health
+// above three tabs, General (goal and autonomy), Automation (briefs, checks
+// and their wake limit) and Sources, saved together except sources, which
+// save on their own.
 func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	f := charterUIOf(c)
 	f.syncRequest(s)
@@ -282,6 +302,22 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				break
 			}
 		}
+	}
+	var health service.Health
+	for _, ch := range s.Charters {
+		if ch.Project == pid {
+			health = ch.Health
+		}
+	}
+	tabs := []string{i18n.T(c, "assistant_charter_tab_general"), i18n.T(c, "assistant_charter_tab_automation")}
+	if f.editing {
+		tabs = append(tabs, i18n.T(c, "assistant_charter_tab_sources"))
+	}
+	f.tab = min(f.tab, len(tabs)-1)
+	sourceForm := f.tab == charterSources && sourcesUIOf(c).sourceFormOpen()
+	if f.tab == charterSources && !f.sourcesRead && a.RefreshSourceAccounts != nil {
+		f.sourcesRead = true
+		a.RefreshSourceAccounts()
 	}
 
 	cancel := func() {
@@ -325,52 +361,56 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	panel := kit.Dialog(c.Key("charter-dialog"), &open, func() {
 		frame := ui.Column(c.Key("frame")).Width(width).Height(height).Shrink(1).MinHeight(0).Gap(m.section)
 		frame.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-			if src := sourcesUIOf(c); f.advanced && f.editing && src.sourceFormOpen() {
-				return
+			if !sourceForm {
+				submit()
 			}
-			submit()
 		})
 		frame.Children(func() {
 			ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).
 				Padding(0, taskDialogClear-taskDialogInset+m.item, 0, 0).Gap(m.item).Children(func() {
-				ui.Text(c.Key("title"), heading).FontSize(m.heading).TextColor(p.PopoverForeground).
-					SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				title, sub := heading, ""
 				if f.editing && projectLabel != "" {
-					kit.Tags(c.Key("project"), projectLabel).Shrink(0)
+					title, sub = projectLabel, heading
+				}
+				ui.Column(c.Key("names")).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
+					ui.Text(c.Key("title"), title).FontSize(m.heading).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").MinWidth(0)
+					if sub != "" {
+						ui.Text(c.Key("sub"), sub).FontSize(m.caption).TextColor(p.Description()).SingleLine()
+					}
+				})
+				if f.editing && health != "" && health != service.HealthUnknown {
+					inspectorPill(c, "health", healthLabel(c, health), healthTone(p, health))
 				}
 			})
+			if len(tabs) > 1 {
+				kit.Segmented(c.Key("tabs"), "charter-tabs", &f.tab, tabs, kit.SegmentedProps{}).Label(heading).Shrink(0)
+			}
 			ui.Scroll(c.Key("body")).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("fields")).FillWidth().PaddingEnd(m.item).Gap(m.inset).Children(func() {
-					renderAutonomy(c, f, locked)
-					taskStackField(c, "goal", i18n.T(c, "assistant_charter_goal"), func() {
-						taskTextArea(c, "goal-input", &f.goal, i18n.T(c, "assistant_charter_goal"), i18n.T(c, "assistant_charter_goal_placeholder"), locked)
-					})
-					parts := ui.CollapsibleBase(c, &f.advanced)
-					parts.Trigger.Label(i18n.T(c, "assistant_charter_advanced")).Gap(m.tight).AlignItems(ui.Center).Cursor(ui.CursorPointer).Children(func() {
-						ui.Icon(c, icons.ChevronDown).FontSize(m.caption).Rotate(-90 * (1 - parts.Progress()))
-						ui.Text(c, i18n.T(c, "assistant_charter_advanced")).FontSize(kit.RowFont)
-					})
-					if parts.Trigger.Changed() && f.advanced && a.RefreshSourceAccounts != nil {
-						a.RefreshSourceAccounts()
-					}
-					parts.Panel(func() {
-						ui.Column(c.Key("advanced-fields")).FillWidth().Gap(m.inset).Children(func() {
-							renderSettingsSchedule(c, s, f, locked, pid)
-							if f.editing {
-								renderSourcesPane(c, s, a, pid)
-							}
+					switch f.tab {
+					case charterGeneral:
+						taskStackField(c, "goal", i18n.T(c, "assistant_charter_goal"), func() {
+							taskTextArea(c, "goal-input", &f.goal, i18n.T(c, "assistant_charter_goal"), i18n.T(c, "assistant_charter_goal_placeholder"), locked)
 						})
-					})
+						renderAutonomy(c, f, locked)
+					case charterAutomation:
+						renderCharterAutomation(c, s, f, locked, pid)
+					case charterSources:
+						renderSourcesPane(c, s, a, pid)
+					}
 				})
 			})
 			ui.Row(c.Key("actions")).FillWidth().Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-				if f.problem != "" {
+				switch {
+				case f.problem != "":
 					ui.Text(c.Key("problem"), f.problem).FontSize(kit.RowFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
-				} else {
+				case f.editing && changed:
+					ui.Text(c.Key("unsaved"), i18n.T(c, "assistant_charter_unsaved")).FontSize(m.caption).TextColor(p.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				default:
 					ui.Box(c.Key("gap")).Grow(1)
 				}
-				if src := sourcesUIOf(c); f.advanced && f.editing && src.sourceFormOpen() {
-					renderSourceFormActions(c, src)
+				if sourceForm {
+					renderSourceFormActions(c, sourcesUIOf(c))
 					return
 				}
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(cancel)
@@ -384,102 +424,128 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	}
 }
 
+// renderAutonomy is the two autonomy choices side by side, the chosen one
+// ringed and tinted.
 func renderAutonomy(c *ui.Context, f *charterDialogState, locked bool) {
 	p, m := theme.Of(c), metricsOf(c)
 	taskStackField(c, "autonomy", i18n.T(c, "assistant_charter_autonomy"), func() {
-		for _, choice := range []service.Autonomy{service.AutonomyPropose, service.AutonomyAct} {
-			choice := choice
-			on := f.autonomy == choice
-			title := autonomyLabel(c, choice)
-			row := kit.Ghost(c.Key(string(choice)), title, on).Role(ui.RoleRadio).AccessSelected(on).FillWidth().Justify(ui.Start).
-				Padding(m.item, m.cardInset).FocusRingColor(p.Ring).Disabled(locked).OnClick(func() { f.autonomy = choice })
-			row.Children(func() {
-				ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
-					ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine()
-					ui.Text(c.Key("desc"), i18n.T(c, "assistant_autonomy_"+string(choice)+"_hint")).FontSize(kit.RowFont).TextColor(p.Description())
+		ui.Row(c.Key("choices")).FillWidth().Gap(m.item).AlignItems(ui.Stretch).Children(func() {
+			for _, choice := range []service.Autonomy{service.AutonomyPropose, service.AutonomyAct} {
+				choice := choice
+				on := f.autonomy == choice
+				title := autonomyLabel(c, choice)
+				border, fill := p.Border, ui.Color{}
+				if on {
+					border, fill = p.Ring, p.Ring.Alpha(0.12)
+				}
+				row := ui.ButtonBase(c.Key(string(choice))).Label(title).Role(ui.RoleRadio).AccessSelected(on).
+					Grow(1).Basis(0).MinWidth(0).Padding(m.item+2, m.cardInset).Gap(m.item).AlignItems(ui.Start).
+					Radius(10).Border(1, border).Background(fill).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Disabled(locked).
+					OnClick(func() { f.autonomy = choice })
+				if !on && row.Hovered() {
+					row.Background(p.Hover)
+				}
+				row.Children(func() {
+					dot := ui.Box(c.Key("dot")).Size(14, 14).Radius(7).Shrink(0).Margin(3, 0, 0, 0)
+					if on {
+						dot.Border(4, p.Ring)
+					} else {
+						dot.Border(1.5, p.MutedForeground)
+					}
+					ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
+						ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine()
+						ui.Text(c.Key("desc"), i18n.T(c, "assistant_autonomy_"+string(choice)+"_hint")).FontSize(m.caption).TextColor(p.Description())
+					})
 				})
-			})
-		}
-
+			}
+		})
 	})
 }
 
-func renderSettingsSchedule(c *ui.Context, s screen, f *charterDialogState, locked bool, pid protocol.ProjectID) {
-	p, m := theme.Of(c), metricsOf(c)
-	on := len(selectedWeekdays(f.briefDays)) > 0
+// renderCharterAutomation is one card: the brief and the check, each a
+// switch with its settings indented under it while on, then the daily wake
+// limit they share.
+func renderCharterAutomation(c *ui.Context, s screen, f *charterDialogState, locked bool, pid protocol.ProjectID) {
+	p := theme.Of(c)
+	brief := len(selectedWeekdays(f.briefDays)) > 0
+	check := f.heartbeat > 0
 	kit.Card(c, func() {
-		if kit.SwitchRow(c, "brief", i18n.T(c, "assistant_charter_brief"), i18n.T(c, "assistant_charter_brief_hint"), &on) && !locked {
-			if on {
+		if kit.SwitchRow(c, "brief", i18n.T(c, "assistant_charter_brief"), i18n.T(c, "assistant_charter_brief_hint"), &brief) && !locked {
+			if brief {
 				f.briefDays = [7]bool{true, true, true, true, true, false, false}
 			} else {
 				f.briefDays = [7]bool{}
 			}
 		}
-	})
-	if on {
-		ui.Row(c.Key("brief-when")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
-			renderWeekdayToggles(c, "brief-days", &f.briefDays, locked, func() { f.problem = "" })
-			at := fmt.Sprintf("%02d:%02d", f.briefHour, f.briefMinute)
-			el, changed := kit.SelectField(c.Key("brief-at"), "assistant-charter-brief-at", &at, kit.SelectProps{
-				Label: i18n.T(c, "assistant_brief_hour"), Options: briefTimeSelectOptions(), Disabled: locked,
-			})
-			el.MinWidth(c.Theme().Space(24))
-			if changed {
-				var hh, mm int
-				if _, err := fmt.Sscanf(at, "%d:%d", &hh, &mm); err == nil {
-					f.briefHour, f.briefMinute = hh, mm
+		if brief {
+			scheduleBlock(c, "brief-when", func() {
+				scheduleRow(c, "days", i18n.T(c, "assistant_schedule_days"), func() {
+					renderWeekdayToggles(c, "brief-days", &f.briefDays, locked, func() { f.problem = "" })
+				})
+				scheduleRow(c, "time", i18n.T(c, "assistant_schedule_time"), func() {
+					renderScheduleTime(c, "brief-at", &f.briefHour, &f.briefMinute, locked)
+					renderScheduleTimezone(c, "brief-tz", &f.briefTimezone, locked)
+				})
+				if f.scheduleError != "" {
+					ui.Text(c.Key("schedule-error"), f.scheduleError).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
 				}
+			})
+		}
+		if kit.SwitchRow(c, "heartbeat", i18n.T(c, "assistant_charter_heartbeat"), i18n.T(c, "assistant_charter_heartbeat_hint"), &check) && !locked {
+			f.heartbeat = 0
+			if check {
+				f.heartbeat = 30
+			}
+		}
+		if check {
+			scheduleBlock(c, "heartbeat-when", func() {
+				scheduleRow(c, "interval", i18n.T(c, "assistant_schedule_interval"), func() {
+					intervals := []int{15, 30, 60, 120}
+					if !slices.Contains(intervals, f.heartbeat) {
+						intervals = append(intervals, f.heartbeat)
+						slices.Sort(intervals)
+					}
+					options := make([]kit.SelectOption, len(intervals))
+					for i, mins := range intervals {
+						options[i] = kit.SelectOption{Value: fmt.Sprint(mins), Label: heartbeatIntervalLabel(c, mins)}
+					}
+					value := fmt.Sprint(f.heartbeat)
+					el, changed := kit.SelectField(c.Key("heartbeat-dd"), "assistant-charter-heartbeat", &value, kit.SelectProps{
+						Label: i18n.T(c, "assistant_charter_heartbeat"), Options: options, Disabled: locked,
+					})
+					el.Width(c.Theme().Space(32))
+					if changed {
+						fmt.Sscanf(value, "%d", &f.heartbeat)
+					}
+				})
+			})
+		}
+		kit.WideRow(c, "wake-budget", i18n.T(c, "assistant_charter_wake_budget"), i18n.T(c, "assistant_charter_wake_usage", "used", fmt.Sprint(s.WakeUsage[pid]), "limit", fmt.Sprint(f.wakeLimit())), func() {
+			limits := []int{6, 12, 24, 48}
+			cur := f.wakeLimit()
+			if !slices.Contains(limits, cur) {
+				limits = append(limits, cur)
+				slices.Sort(limits)
+			}
+			options := make([]kit.SelectOption, len(limits))
+			for i, n := range limits {
+				options[i] = kit.SelectOption{Value: fmt.Sprint(n), Label: i18n.T(c, "assistant_charter_wake_cap", "count", fmt.Sprint(n))}
+			}
+			value := fmt.Sprint(cur)
+			el, changed := kit.SelectField(c.Key("budget-dd"), "assistant-charter-budget", &value, kit.SelectProps{
+				Label: i18n.T(c, "assistant_charter_wake_budget"), Options: options, Disabled: locked,
+			})
+			el.Width(c.Theme().Space(32))
+			if changed {
+				fmt.Sscanf(value, "%d", &f.dailyWakeLimit)
 			}
 		})
-		ui.TextInput(c.Key("brief-tz"), &f.briefTimezone).Label(i18n.T(c, "assistant_digest_timezone")).
-			Placeholder(i18n.T(c, "assistant_digest_timezone_placeholder")).FillWidth().Disabled(locked)
-	}
-	if f.scheduleError != "" {
-		ui.Text(c.Key("schedule-error"), f.scheduleError).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
-	}
-	taskStackField(c, "heartbeat", i18n.T(c, "assistant_charter_heartbeat"), func() {
-		intervals := []int{0, 15, 30, 60, 120}
-		if f.heartbeat > 0 && !slices.Contains(intervals, f.heartbeat) {
-			intervals = append(intervals, f.heartbeat)
-			slices.Sort(intervals)
-		}
-		options := make([]kit.SelectOption, len(intervals))
-		for i, mins := range intervals {
-			options[i] = kit.SelectOption{Value: fmt.Sprint(mins), Label: heartbeatIntervalLabel(c, mins)}
-		}
-		value := fmt.Sprint(f.heartbeat)
-		el, changed := kit.SelectField(c.Key("heartbeat-dd"), "assistant-charter-heartbeat", &value, kit.SelectProps{
-			Label: i18n.T(c, "assistant_charter_heartbeat"), Options: options, Disabled: locked,
-		})
-		el.FillWidth()
-		if changed {
-			fmt.Sscanf(value, "%d", &f.heartbeat)
-		}
-		ui.Text(c.Key("hint"), i18n.T(c, "assistant_charter_heartbeat_hint")).FontSize(kit.RowFont).TextColor(p.Description())
 	})
-	taskStackField(c, "wake-budget", i18n.T(c, "assistant_charter_wake_budget"), func() {
-		limits := []int{6, 12, 24, 48}
-		cur := f.dailyWakeLimit
-		if cur <= 0 {
-			cur = service.DefaultProjectDailyWakeLimit
-		}
-		if !slices.Contains(limits, cur) {
-			limits = append(limits, cur)
-			slices.Sort(limits)
-		}
-		options := make([]kit.SelectOption, len(limits))
-		for i, n := range limits {
-			options[i] = kit.SelectOption{Value: fmt.Sprint(n), Label: i18n.T(c, "assistant_charter_wake_cap", "count", fmt.Sprint(n))}
-		}
-		value := fmt.Sprint(cur)
-		el, changed := kit.SelectField(c.Key("budget-dd"), "assistant-charter-budget", &value, kit.SelectProps{
-			Label: i18n.T(c, "assistant_charter_wake_budget"), Options: options, Disabled: locked,
-		})
-		el.FillWidth()
-		if changed {
-			fmt.Sscanf(value, "%d", &f.dailyWakeLimit)
-		}
-		ui.Text(c.Key("usage"), i18n.T(c, "assistant_charter_wake_usage", "used", fmt.Sprint(s.WakeUsage[pid]), "limit", fmt.Sprint(cur))).
-			FontSize(kit.RowFont).TextColor(p.Description())
-	})
+}
+
+func (f *charterDialogState) wakeLimit() int {
+	if f.dailyWakeLimit <= 0 {
+		return service.DefaultProjectDailyWakeLimit
+	}
+	return f.dailyWakeLimit
 }

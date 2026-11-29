@@ -1010,6 +1010,80 @@ func chooseAssistantProjectFilter(w *support.Window, label string) {
 	})
 }
 
+// chooseAssistantInboxFilter picks label from the Inbox list's filter menu
+// named name (Project or Type).
+func chooseAssistantInboxFilter(w *support.Window, name, label string) {
+	w.T.Helper()
+	main := func() ui.Rect { return assistantMain(w) }
+	awaitAssistantTaskControl(w, main, ui.RoleMenuButton, name)
+	// The keyboard drives the menu: a toast's lane across the window's top
+	// takes pointer input over the list's filters while it shows.
+	focused := func(role ui.Role, n string) bool {
+		for _, e := range w.Tester.AccessAll() {
+			if e.Focused && e.Role == role && e.Name == n {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < 200 && !focused(ui.RoleMenuButton, name); i++ {
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
+	}
+	if !focused(ui.RoleMenuButton, name) {
+		w.T.Fatalf("Tab never reached the Inbox %s filter", name)
+	}
+	w.Tester.Key(0, ui.KeyEnter)
+	w.Tester.Advance(200 * time.Millisecond)
+	w.Tester.Frame()
+	w.Await("no Inbox "+name+" option "+label, func() bool {
+		_, ok := assistantMenuOption(w, label)
+		return ok
+	})
+	for i := 0; i < 20 && !focused(ui.RoleMenuItemCheckBox, label) && !focused(ui.RoleMenuItem, label); i++ {
+		w.Tester.Key(0, ui.KeyDown)
+		w.Tester.Frame()
+	}
+	if !focused(ui.RoleMenuItemCheckBox, label) && !focused(ui.RoleMenuItem, label) {
+		w.T.Fatalf("the Inbox %s menu never focused %q", name, label)
+	}
+	w.Tester.Key(0, ui.KeyEnter)
+	w.Await("the Inbox was not filtered by "+label, func() bool {
+		entry, ok := assistantColumnControl(w, main(), ui.RoleMenuButton, name)
+		return ok && !entry.Expanded && (entry.Value == label || strings.HasPrefix(label, "All"))
+	})
+}
+
+// chooseAssistantInboxSegment shows the Inbox's All or Pending list.
+func chooseAssistantInboxSegment(w *support.Window, all bool) {
+	w.T.Helper()
+	pending := assistantTaskCatalog.In("en", "assistant_inbox_filter_pending")
+	allLabel := assistantTaskCatalog.In("en", "assistant_inbox_filter_all")
+	var segment ui.AccessInfo
+	w.Await("the Inbox segment was unavailable", func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role != ui.RoleRadio || entry.Offscreen || !inAssistantColumn(assistantMain(w), entry.Bounds) {
+				continue
+			}
+			if all && entry.Name == allLabel || !all && strings.HasPrefix(entry.Name, pending) {
+				segment = entry
+				return true
+			}
+		}
+		return false
+	})
+	if !segment.Checked && !segment.Selected {
+		w.Click(segment)
+	}
+}
+
+// selectAssistantInboxRow selects the Inbox row titled title, showing it in
+// the detail.
+func selectAssistantInboxRow(w *support.Window, title string) {
+	w.T.Helper()
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, title))
+}
+
 func clickAssistantProjectOption(w *support.Window, picker ui.AccessInfo, label string) {
 	w.T.Helper()
 	w.Click(picker)

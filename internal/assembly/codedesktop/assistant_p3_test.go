@@ -151,7 +151,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Await("project settings did not open", func() bool { return sourcesDialog().W > 0 })
 
 	// 2. External sources -> Add source -> fill Owner/Repo + enable Close on Done -> Save source.
-	w.Click(awaitAssistantTaskControl(w, sourcesDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
+	clickAssistantNamed(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_sources"))
 
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_add")))
 	ownerInput := scrollToAssistantControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
@@ -196,17 +196,15 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Await("sources dialog did not close", func() bool { return sourcesDialog().W == 0 })
 
 	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_issues")))
+	chooseAssistantInboxFilter(w, assistantTaskCatalog.In("en", "assistant_inbox_type"), assistantTaskCatalog.In("en", "assistant_issues"))
 	w.Await("triage items did not render in the Issues filter", func() bool {
 		main := assistantMain(w)
 		return assistantColumnText(w, main, "Fix webhook signature check") &&
-			assistantColumnText(w, main, "#123") &&
-			assistantColumnText(w, main, "PR #45")
+			assistantColumnText(w, main, "Bump Go toolchain")
 	})
 
-	// Click Dismiss on PR #45 (which sorts first because UpdatedAt 09:55 > 09:50).
-	// A row's actions show on hover or keyboard focus.
-	focusAssistantRow(w, "Bump Go toolchain")
+	// Dismiss PR #45 from its detail; selecting a row shows its actions.
+	selectAssistantInboxRow(w, "Bump Go toolchain")
 	dismissBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_dismiss"))
 	w.Click(dismissBtn)
 	w.Await("dismissing the pull request did not remove it from the open issues", func() bool {
@@ -214,8 +212,8 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 		return err == nil && len(items) == 1 && !assistantColumnText(w, assistantMain(w), "Bump Go toolchain")
 	})
 
-	// Click Create task on #123 -> promotes into board card with ExternalRef!
-	focusAssistantRow(w, "Fix webhook signature check")
+	// Create a task from #123 in its detail -> promotes into board card with ExternalRef!
+	selectAssistantInboxRow(w, "Fix webhook signature check")
 	createBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_create_task"))
 	w.Click(createBtn)
 	w.Await("promoting #123 did not create board card with ExternalRef", func() bool {
@@ -269,7 +267,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	mu.Unlock()
 	openAssistantProjectSettings(w, proj.Name)
 	w.Await("project settings did not reopen", func() bool { return sourcesDialog().W > 0 })
-	w.Click(awaitAssistantTaskControl(w, sourcesDialog, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_charter_advanced")))
+	clickAssistantNamed(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_sources"))
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
 	w.Await("failed Sync now did not surface HTTP 401 error in Sources dialog", func() bool {
 		rect := sourcesDialog()

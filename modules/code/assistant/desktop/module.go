@@ -69,10 +69,7 @@ type screen struct {
 	ProjectActivity             *recipientInfo
 	ProjectReports              []service.Report
 	Sources                     []service.ProjectSource
-	ProjectSources              []service.ProjectSource
 	ProjectTriage               []service.TriageItem
-	OpenTriageCount             int
-	GlobalList                  bool // Issues or Reports across projects; rows carry a project tag
 	PageLifetime                uint64
 	SourcePackages              []string
 	SourceAccounts              []protocol.ConnectorAccountSummary
@@ -317,8 +314,8 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				slots.Header = func(c *ui.Context) { renderHeader(c, s, actions) }
 				return slots
 			case viewInbox:
-				slots.Title = func(c *ui.Context) { renderInboxTitle(c, s) }
-				slots.Header = func(c *ui.Context) { renderInboxHeader(c, s, actions) }
+				slots.Title = renderInboxTitle
+				slots.Header = func(c *ui.Context) { renderInboxHeader(c, actions) }
 				return slots
 			}
 			if activity := s.ActivityView; activity != nil {
