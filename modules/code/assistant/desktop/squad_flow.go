@@ -101,7 +101,7 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 		ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
 			if intent := flow.Pending; flow.Status == protocol.TeamFlowAwaitingDecision && intent != nil && intent.Step == index && flow.CanControlStep(index, intent.Action) {
 				label := i18n.T(c, "assistant_flow_confirm_"+intent.Action, "bot", taskOwnerName(c, s, "role:"+intent.Role.String()))
-				kit.Primary(c.Key("suggestion"), label).Disabled(disabled).OnClick(func() {
+				kit.Primary(c.Key("suggestion"), label, disabled).OnClick(func() {
 					var role *protocol.RoleID
 					if intent.Action == "reassign" {
 						role = &intent.Role
