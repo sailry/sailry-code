@@ -2,13 +2,13 @@ package desktop
 
 import (
 	"cmp"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 const inspectorMaxTimeline = 100
@@ -47,7 +47,7 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 		info.Notebooks = []contactNotebook{{ID: s.Identity.ID, UpdatedAt: info.Role.MemoryUpdatedAt}}
 	}
 	for _, item := range p.items {
-		if item.Node != p.services.Node || item.Owner != s.Identity.Key {
+		if item.Node != p.services.Node || item.ContactExecutor() != s.Identity.Key {
 			continue
 		}
 		if item.Status == service.Done {

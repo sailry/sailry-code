@@ -80,16 +80,18 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 func (p *workbench) sidebarContacts() []contactRow {
 	running, waiting := make(map[string]bool), make(map[string]bool)
 	for _, item := range p.items {
-		if item.Node == p.services.Node {
-			switch item.Status {
-			case service.InProgress:
-				running[item.Owner] = true
-			case service.InReview:
-				waiting[item.Owner] = true
-			}
-			if item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
-				waiting[item.Owner] = true
-			}
+		executor := item.ContactExecutor()
+		if item.Node != p.services.Node || executor == "" {
+			continue
+		}
+		switch item.Status {
+		case service.InProgress:
+			running[executor] = true
+		case service.InReview:
+			waiting[executor] = true
+		}
+		if item.Status != service.Done && item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
+			waiting[executor] = true
 		}
 	}
 	rows := slices.Concat(p.data.contacts, p.data.remoteContacts)

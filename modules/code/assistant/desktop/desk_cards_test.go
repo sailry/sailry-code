@@ -109,3 +109,32 @@ func TestBoardCardKeepsAnArchivedContactSource(t *testing.T) {
 		t.Fatal("source link did not mount the authorized contact history")
 	}
 }
+
+func TestContactTaskReceiptKeepsItsLinkAfterReassignment(t *testing.T) {
+	node, project := protocol.NodeID{1}, protocol.ProjectID{2}
+	const builder, reviewer = "role:builder", "role:reviewer"
+	item := service.Item{ID: 7, Node: node, Project: project, Title: "Fix the route", Owner: reviewer, Status: service.Todo}
+	p := workbench{services: view.Services{Node: node}, items: []service.Item{item}, projection: screen{CanWrite: true}}
+	catalog := i18n.New(Locales)
+	window := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		p.renderDeskTaskCard(c, service.Scope{Node: node, Target: builder}, deskTaskReference{Item: item.ID, Project: project}, false)
+	}, 600, 240)
+	window.SetLocale("en")
+	window.Frame()
+	if _, start := window.AccessByRole(ui.RoleButton, "Confirm start"); start {
+		t.Fatal("a contact offered to dispatch a task reassigned to another Bot")
+	}
+	if err := window.Click("Open"); err != nil {
+		t.Fatal(err)
+	}
+	if p.boardItem != item.ID {
+		t.Fatalf("historical task opened %d", p.boardItem)
+	}
+	p.items[0].Status, p.items[0].WorkExecutor = service.InReview, builder
+	window.Frame()
+	if _, accept := window.AccessByRole(ui.RoleButton, "Accept"); !accept {
+		t.Fatal("the contact lost its executed task after its board owner changed")
+	}
+}

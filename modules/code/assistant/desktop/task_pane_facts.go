@@ -33,9 +33,7 @@ func (p *workbench) taskPaneFacts(item service.Item) taskPaneFacts {
 			facts.SourceSession, facts.SourceName = source.ID, strings.TrimSpace(source.Activity.Title)
 		}
 	}
-	if item.Assignment != (protocol.SessionID{}) {
-		facts.Executor = item.WorkExecutor
-	}
+	facts.Executor = item.WorkExecutor
 	execution := p.cardSource(item)
 	if !matchesTaskExecution(item, execution) {
 		return facts

@@ -165,10 +165,10 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 				p.openItem(current)
 			}
 		})
-		if readonly {
+		if readonly || scope.Target != sailry && item.ContactExecutor() != scope.Target {
 			return
 		}
-		if taskStartable(item) && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {
+		if taskStartable(item) && item.WorkExecutor == "" && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {
 			kit.Primary(c.Key("start"), i18n.T(c, "assistant_contact_confirm_start"), !p.projection.CanWrite).OnClick(func() {
 				state := taskUIOf(c)
 				msg := i18n.T(c, "assistant_task_started")

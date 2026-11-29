@@ -1,14 +1,14 @@
 package desktop
 
 import (
-	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -128,5 +128,35 @@ func TestOrdinaryConversationKeepsOnlyTheContactSidebarMounted(t *testing.T) {
 	p.projectScreen()
 	if p.projection.BoardActiveCount != 1 || p.projection.ProjectActivity != nil || p.projection.Items != nil || p.projection.Conversation.Render != nil {
 		t.Fatalf("sidebar unexpectedly projected page content: %+v", p.projection)
+	}
+}
+
+func TestContactWorkFollowsTheExecutorAcrossBoardReassignment(t *testing.T) {
+	node := protocol.NodeID{1}
+	builder := recipientRow{Key: "role:builder", Group: "role", Name: "Builder"}
+	squad := recipientRow{Key: "team:release", Group: "team", Name: "Release"}
+	p := workbench{
+		services: view.Services{Node: node}, view: viewRecipient,
+		data: catalog{contacts: []contactRow{{recipientRow: builder, Node: node}, {recipientRow: squad, Node: node}}},
+		items: []service.Item{
+			{ID: 1, Node: node, Owner: builder.Key, WorkExecutor: squad.Key, Assignment: protocol.SessionID{1}, Status: service.InProgress},
+			{ID: 2, Node: node, Owner: builder.Key, WorkExecutor: squad.Key, Assignment: protocol.SessionID{2}, Status: service.InReview},
+			{ID: 3, Node: node, Owner: builder.Key, WorkExecutor: squad.Key, Assignment: protocol.SessionID{3}, Status: service.Done},
+			{ID: 4, Node: node, Owner: builder.Key, Assignment: protocol.SessionID{4}, Status: service.InProgress},
+			{ID: 5, Node: node, Owner: builder.Key, Status: service.Todo},
+			{ID: 6, Node: node, Owner: builder.Key, Status: service.Done, Flow: &protocol.TeamFlowRun{Status: protocol.TeamFlowAwaitingDecision}},
+		},
+	}
+	rows := p.sidebarContacts()
+	if len(rows) != 2 || rows[0].Key != builder.Key || rows[0].Running || rows[0].Waiting || rows[1].Key != squad.Key || !rows[1].Running || !rows[1].Waiting {
+		t.Fatalf("reassigned and legacy work gave the wrong contact a badge: %+v", rows)
+	}
+	info := p.buildRecipientInfo(screen{Identity: squad}).Contact
+	if len(info.Active) != 2 || info.Active[0].ID != 1 || info.Active[1].ID != 2 || len(info.Done) != 1 || info.Done[0].ID != 3 {
+		t.Fatalf("the original squad lost its work: %+v", info)
+	}
+	other := p.buildRecipientInfo(screen{Identity: builder}).Contact
+	if len(other.Active) != 1 || other.Active[0].ID != 5 || len(other.Done) != 1 || other.Done[0].ID != 6 {
+		t.Fatalf("the reassigned owner received execution history: %+v", other)
 	}
 }
