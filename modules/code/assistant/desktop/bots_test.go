@@ -193,3 +193,45 @@ func TestContactWorkFollowsTheExecutorAcrossBoardReassignment(t *testing.T) {
 		t.Fatalf("the reassigned owner received execution history: %+v", other)
 	}
 }
+
+func TestGroupInspectorIsolatesTasksBySourceGroupAndExcludesMemberDM(t *testing.T) {
+	node := protocol.NodeID{1}
+	proj := protocol.ProjectID{2}
+	alice := recipientRow{Key: "role:alice", Group: "role", Name: "Alice"}
+	groupA := recipientRow{Key: "team:alpha", Group: "team", Name: "Alpha Group"}
+	groupB := recipientRow{Key: "team:beta", Group: "team", Name: "Beta Group"}
+
+	p := workbench{
+		services: view.Services{Node: node}, view: viewRecipient,
+		data: catalog{contacts: []contactRow{
+			{recipientRow: alice, Node: node},
+			{recipientRow: groupA, Node: node},
+			{recipientRow: groupB, Node: node},
+		}},
+		items: []service.Item{
+			{ID: 1, Node: node, Project: proj, Title: "Alpha task by Alice", Owner: groupA.Key, WorkExecutor: alice.Key, SourceGroup: groupA.Key, Assignment: protocol.SessionID{1}, Status: service.InProgress},
+			{ID: 2, Node: node, Project: proj, Title: "Beta task by Alice", Owner: groupB.Key, WorkExecutor: alice.Key, SourceGroup: groupB.Key, Assignment: protocol.SessionID{2}, Status: service.InProgress},
+			{ID: 3, Node: node, Project: proj, Title: "Alice private DM", Owner: alice.Key, WorkExecutor: alice.Key, Assignment: protocol.SessionID{3}, Status: service.InProgress},
+		},
+	}
+
+	s := screen{
+		Identity:   groupA,
+		Recipients: []recipientRow{alice, groupA, groupB},
+	}
+	infoA := p.buildRecipientInfo(s).Contact
+	if len(infoA.Active) != 1 || infoA.Active[0].ID != 1 {
+		t.Fatalf("Group A inspector active = %+v, want only ID 1 (excluding Beta and DM)", infoA.Active)
+	}
+	if got := groupTaskAssigneeName(nil, s, infoA, infoA.Active[0]); got != "Alice" {
+		t.Fatalf("groupTaskAssigneeName = %q, want Alice", got)
+	}
+	infoB := p.buildRecipientInfo(screen{Identity: groupB, Recipients: s.Recipients}).Contact
+	if len(infoB.Active) != 1 || infoB.Active[0].ID != 2 {
+		t.Fatalf("Group B inspector active = %+v, want only ID 2", infoB.Active)
+	}
+	infoDM := p.buildRecipientInfo(screen{Identity: alice, Recipients: s.Recipients}).Contact
+	if len(infoDM.Active) != 3 {
+		t.Fatalf("Alice executor active count = %d, want 3 executed tasks", len(infoDM.Active))
+	}
+}

@@ -70,6 +70,9 @@ type Item struct {
 	WorkExecutor        string             `json:"work_executor,omitempty"`
 	WorkTurn            protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
 	WorkDeliveryTurn    protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
+	SourceTurn          protocol.TurnID    `json:"source_turn,omitzero"`        // Originating discussion turn, if dispatched from a chat.
+	SourceGroup         string             `json:"source_group,omitempty"`      // Originating or assigned group ("team:<id>"), separate from member executor.
+	ParentTask          protocol.RequestID `json:"parent_task,omitzero"`        // Optional parent task ID when split into subtasks.
 	DeliveryVersion     uint64             `json:"delivery_version,omitempty"`  // Monotonic formal delivery sequence (Node or manual Deliver).
 	NeedsInput          string             `json:"needs_input,omitempty"`
 	PendingStart        string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.

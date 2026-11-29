@@ -213,9 +213,25 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	if work.Revision <= item.WorkRevision {
 		// Backfill metadata for the exact bound execution without replaying
 		// the observation or adding a task history entry.
+		changed := false
 		if work.Revision == item.WorkRevision && child != (protocol.SessionID{}) &&
 			item.Assignment == child && item.WorkExecutor == "" && owner != "" {
 			item.WorkExecutor = owner
+			changed = true
+		}
+		if item.SourceTurn == (protocol.TurnID{}) && work.SourceTurn != nil && *work.SourceTurn != (protocol.TurnID{}) {
+			item.SourceTurn = *work.SourceTurn
+			changed = true
+		}
+		if item.SourceGroup == "" && work.SourceGroup != nil && *work.SourceGroup != (protocol.TeamID{}) {
+			item.SourceGroup = "team:" + work.SourceGroup.String()
+			changed = true
+		}
+		if item.ParentTask == (protocol.RequestID{}) && work.ParentTask != nil && *work.ParentTask != (protocol.RequestID{}) {
+			item.ParentTask = *work.ParentTask
+			changed = true
+		}
+		if changed {
 			return before, *item, NodeWorkEffect{Changed: true}, nil
 		}
 		return before, *item, NodeWorkEffect{}, nil
@@ -247,6 +263,19 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	item.Session, item.Assignment = parent, child
 	if child != (protocol.SessionID{}) && (old.Assignment != child || old.WorkExecutor == "") {
 		item.WorkExecutor = owner
+	}
+	if item.SourceTurn == (protocol.TurnID{}) && work.SourceTurn != nil && *work.SourceTurn != (protocol.TurnID{}) {
+		item.SourceTurn = *work.SourceTurn
+	}
+	if item.SourceGroup == "" {
+		if work.SourceGroup != nil && *work.SourceGroup != (protocol.TeamID{}) {
+			item.SourceGroup = "team:" + work.SourceGroup.String()
+		} else if child != (protocol.SessionID{}) && strings.HasPrefix(old.Owner, "team:") {
+			item.SourceGroup = old.Owner
+		}
+	}
+	if item.ParentTask == (protocol.RequestID{}) && work.ParentTask != nil && *work.ParentTask != (protocol.RequestID{}) {
+		item.ParentTask = *work.ParentTask
 	}
 	if work.Turn != nil {
 		item.WorkTurn = *work.Turn

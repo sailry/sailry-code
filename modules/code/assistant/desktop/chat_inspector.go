@@ -48,7 +48,14 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 	}
 	tasks, projects := map[uint64]bool{}, map[protocol.ProjectID]bool{}
 	for _, item := range p.items {
-		if item.Node != p.services.Node || item.ContactExecutor() != s.Identity.Key {
+		if item.Node != p.services.Node {
+			continue
+		}
+		if s.Identity.Group == "team" {
+			if !item.BelongsToGroup(s.Identity.Key) {
+				continue
+			}
+		} else if item.ContactExecutor() != s.Identity.Key {
 			continue
 		}
 		tasks[item.ID], projects[item.Project] = true, true

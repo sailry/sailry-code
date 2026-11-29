@@ -122,6 +122,13 @@ func renderDeskCard(c *ui.Context, project, title, status, step string, actions 
 	})
 }
 
+func deskItemMatchesTarget(item service.Item, target string) bool {
+	if strings.HasPrefix(target, "team:") {
+		return item.BelongsToGroup(target)
+	}
+	return item.ContactExecutor() == target
+}
+
 func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref deskTaskReference, readonly bool) {
 	if scope.Node != p.services.Node {
 		return
@@ -153,7 +160,7 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 				p.openItem(current)
 			}
 		})
-		if readonly || scope.Target != sailry && item.ContactExecutor() != scope.Target {
+		if readonly || scope.Target != sailry && !deskItemMatchesTarget(item, scope.Target) {
 			return
 		}
 		if taskStartable(item) && item.WorkExecutor == "" && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {

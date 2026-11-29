@@ -32,6 +32,10 @@ type fakeCommandCenterHost struct {
 	standingGrantsErr error
 	projectSessions   map[protocol.ProjectID][]native.ProjectSession
 	listedProjects    []protocol.ProjectID
+	teams             []protocol.TeamProfile
+	roles             []protocol.RoleProfile
+	directorySessions map[string]protocol.SessionID
+	deliveries        []native.TaskDeliveryPost
 }
 
 func (h *fakeCommandCenterHost) ListProjectSessions(_ context.Context, project protocol.ProjectID, limit int) ([]native.ProjectSession, error) {
@@ -96,10 +100,22 @@ func (h *fakeCommandCenterHost) projectName(project protocol.ProjectID) string {
 	return h.projects[project]
 }
 func (h *fakeCommandCenterHost) ListTeams(_ context.Context) ([]protocol.TeamProfile, error) {
-	return nil, nil
+	return slices.Clone(h.teams), nil
 }
 func (h *fakeCommandCenterHost) ListRoles(_ context.Context) ([]protocol.RoleProfile, error) {
-	return nil, nil
+	return slices.Clone(h.roles), nil
+}
+func (h *fakeCommandCenterHost) LatestDirectorySession(_ context.Context, _, _, identity string) (protocol.SessionID, error) {
+	return h.directorySessions[identity], nil
+}
+func (h *fakeCommandCenterHost) PostTaskDelivery(_ context.Context, post native.TaskDeliveryPost) (bool, error) {
+	for _, existing := range h.deliveries {
+		if existing.Session == post.Session && existing.DedupKey == post.DedupKey {
+			return false, nil
+		}
+	}
+	h.deliveries = append(h.deliveries, post)
+	return true, nil
 }
 func (h *fakeCommandCenterHost) PublishNotification(_ context.Context, draft protocol.NotificationDraft) (protocol.NotificationNotice, error) {
 	h.published = append(h.published, draft)

@@ -2,6 +2,7 @@ package assistantnode
 
 import (
 	"context"
+	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -63,7 +64,13 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 		return false, err
 	}
 	if b.contact != "" {
-		page, err := b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+		var page assistant.ProjectTaskCards
+		var err error
+		if strings.HasPrefix(b.contact, "team:") {
+			page, err = b.storeFor(scope).ReadGroupCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+		} else {
+			page, err = b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+		}
 		if err != nil {
 			return false, err
 		}
@@ -83,7 +90,13 @@ func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskB
 		if err != nil {
 			return protocol.RequestID{}, err
 		}
-		if !ok || card.Node != scope.Node || card.Project != scope.Project || card.ContactExecutor() != b.contact {
+		matched := ok && card.Node == scope.Node && card.Project == scope.Project
+		if strings.HasPrefix(b.contact, "team:") {
+			matched = matched && (card.BelongsToGroup(b.contact) || card.Owner == b.contact)
+		} else {
+			matched = matched && card.ContactExecutor() == b.contact
+		}
+		if !matched {
 			return protocol.RequestID{}, permissionDenied("the task is outside this contact's assignments")
 		}
 	}

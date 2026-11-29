@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -162,7 +163,12 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				if err != nil {
 					return toolFaultResult(err)
 				}
-				page, err := svc.store.ReadContactCards(ctx, host.LocalNodeID(), current, projects, input)
+				var page assistant.ProjectTaskCards
+				if strings.HasPrefix(current, "team:") {
+					page, err = svc.store.ReadGroupCards(ctx, host.LocalNodeID(), current, projects, input)
+				} else {
+					page, err = svc.store.ReadContactCards(ctx, host.LocalNodeID(), current, projects, input)
+				}
 				if err != nil {
 					return toolFaultResult(err)
 				}

@@ -323,7 +323,17 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 					if a.OpenTaskByID != nil {
 						open = func() { a.OpenTaskByID(item.ID) }
 					}
-					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Detail: screenProjectName(s, item.Project), Open: open,
+					detail := screenProjectName(s, item.Project)
+					if row.Group == "team" {
+						if assignee := groupTaskAssigneeName(c, s, contact, item); assignee != "" {
+							if detail != "" {
+								detail += " · " + assignee
+							} else {
+								detail = assignee
+							}
+						}
+					}
+					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Detail: detail, Open: open,
 						Trailing: func() { statusPill(c, item.Status) }})
 				}
 			})
@@ -356,4 +366,27 @@ func renderContactMembers(c *ui.Context, members []contactMember) {
 			}
 		})
 	})
+}
+
+func groupTaskAssigneeName(c *ui.Context, s screen, contact *contactInfo, item service.Item) string {
+	exec := strings.TrimSpace(item.WorkExecutor)
+	if exec == "" {
+		exec = strings.TrimSpace(item.Owner)
+	}
+	if exec == "" || strings.HasPrefix(exec, "team:") {
+		return ""
+	}
+	for _, r := range s.Recipients {
+		if r.Key == exec {
+			return r.displayName(c)
+		}
+	}
+	if contact != nil {
+		for _, m := range contact.Members {
+			if m.Row.Key == exec {
+				return m.Row.displayName(c)
+			}
+		}
+	}
+	return ""
 }

@@ -42,6 +42,8 @@ type ProjectTaskCard struct {
 	PendingDelivery    string                 `json:"pending_delivery,omitempty"`
 	Work               protocol.RequestID     `json:"work_id,omitzero"`
 	Executor           string                 `json:"work_executor,omitempty"`
+	SourceGroup        string                 `json:"source_group,omitempty"`
+	ParentTask         protocol.RequestID     `json:"parent_task,omitzero"`
 	ExternalRefs       []protocol.ExternalRef `json:"external_refs,omitempty"`
 }
 
@@ -51,7 +53,8 @@ func taskCard(item Item) ProjectTaskCard {
 		Message: item.Description, AcceptanceCriteria: item.AcceptanceCriteria, Owner: item.Owner,
 		Status: item.Status, Progress: item.Progress, NeedsInput: item.NeedsInput,
 		Delivery: item.Delivery, PendingDelivery: item.PendingDelivery,
-		Work: item.WorkID, Executor: item.WorkExecutor, ExternalRefs: item.ExternalRefs.Slice(),
+		Work: item.WorkID, Executor: item.WorkExecutor, SourceGroup: item.SourceGroup,
+		ParentTask: item.ParentTask, ExternalRefs: item.ExternalRefs.Slice(),
 	}
 }
 
@@ -146,6 +149,18 @@ func (item Item) ContactExecutor() string {
 	return item.Owner
 }
 
+// BelongsToGroup reports whether item originated from or is assigned to
+// groupKey ("team:<id>"). A member Bot's private DM tasks never match a group.
+func (item Item) BelongsToGroup(groupKey string) bool {
+	if !strings.HasPrefix(groupKey, "team:") {
+		return false
+	}
+	if item.SourceGroup != "" {
+		return item.SourceGroup == groupKey
+	}
+	return item.ContactExecutor() == groupKey
+}
+
 func (s *Store) ReadContactCards(ctx context.Context, node protocol.NodeID, owner string, projects map[protocol.ProjectID]string, input protocol.ReadProjectTaskInput) (ProjectTaskCards, error) {
 	if err := ctx.Err(); err != nil {
 		return ProjectTaskCards{}, err
@@ -153,6 +168,18 @@ func (s *Store) ReadContactCards(ctx context.Context, node protocol.NodeID, owne
 	return s.readMatchingCards(input, func(item Item) bool {
 		_, visible := projects[item.Project]
 		return visible && owner != "" && item.Node == node && item.ContactExecutor() == owner &&
+			(input.Project == nil || *input.Project == item.Project) && (input.Task == nil || *input.Task == item.WorkID) && (input.Session == nil || *input.Session == item.Assignment)
+	})
+}
+
+// ReadGroupCards returns deduplicated cards originated from or assigned to groupKey ("team:<id>").
+func (s *Store) ReadGroupCards(ctx context.Context, node protocol.NodeID, groupKey string, projects map[protocol.ProjectID]string, input protocol.ReadProjectTaskInput) (ProjectTaskCards, error) {
+	if err := ctx.Err(); err != nil {
+		return ProjectTaskCards{}, err
+	}
+	return s.readMatchingCards(input, func(item Item) bool {
+		_, visible := projects[item.Project]
+		return visible && item.Node == node && item.BelongsToGroup(groupKey) &&
 			(input.Project == nil || *input.Project == item.Project) && (input.Task == nil || *input.Task == item.WorkID) && (input.Session == nil || *input.Session == item.Assignment)
 	})
 }
@@ -355,7 +382,14 @@ func (s *Store) ReadOwnerTaskSummary(node protocol.NodeID, owner string, allowed
 	total := 0
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
-		if item.Node != node || item.Owner != owner {
+		if item.Node != node {
+			continue
+		}
+		if strings.HasPrefix(owner, "team:") {
+			if !item.BelongsToGroup(owner) && item.Owner != owner {
+				continue
+			}
+		} else if item.Owner != owner {
 			continue
 		}
 		if item.Status == Done && item.PendingDelivery == "" {

@@ -151,8 +151,10 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedProgress {
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackProgress, "Progress updated", after.Progress, false)
+		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
 	}
 	if effect.AppliedNeedsInput {
+		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
 		body := strings.TrimSpace(after.NeedsInput)
 		if body == "" {
 			body = strings.TrimSpace(work.Detail)
@@ -196,6 +198,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedLateDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackLateDelivery, "New delivery, not yet accepted", after.PendingDelivery, false)
+		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
 		s.maybePublishDeliveryLeadEvent(ctx, after)
 		// Never fall back to Harness's generic "Ready for review" heading for a
 		// late delivery after manual Done.
@@ -203,6 +206,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackDelivered, "Ready for review", after.Delivery, false)
+		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 		s.maybePublishDeliveryLeadEvent(ctx, after)
 		return true
 	}
@@ -224,6 +228,120 @@ func (s *BoardService) maybePublishDeliveryLeadEvent(ctx context.Context, item a
 		ver = item.Revision
 	}
 	_ = publishLeadEventWake(ctx, s.host, item.Project, "delivery", item.ID, ver)
+}
+
+func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, detail string) {
+	if s == nil || s.host == nil || item.ID == 0 {
+		return
+	}
+	body := strings.TrimSpace(detail)
+	if body == "" {
+		return
+	}
+	var targets []protocol.SessionID
+	addTarget := func(id protocol.SessionID) {
+		if id != (protocol.SessionID{}) && !slices.Contains(targets, id) {
+			targets = append(targets, id)
+		}
+	}
+	if item.Session != (protocol.SessionID{}) {
+		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
+			if sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation {
+				addTarget(item.Session)
+			}
+		}
+	}
+	groupKey := strings.TrimSpace(item.SourceGroup)
+	if groupKey == "" && strings.HasPrefix(item.Owner, "team:") {
+		groupKey = item.Owner
+	}
+	if strings.HasPrefix(groupKey, "team:") {
+		teamID := strings.TrimPrefix(groupKey, "team:")
+		if groupSess, err := s.host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID); err == nil && groupSess != (protocol.SessionID{}) {
+			addTarget(groupSess)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	speaker, speakerRole := s.resolveTaskSpeaker(ctx, item)
+	workRev := item.WorkRevision
+	if workRev == 0 {
+		workRev = item.Revision
+	}
+	text := body
+	if title := strings.TrimSpace(item.Title); title != "" {
+		text = "**" + title + "**\n\n" + body
+	}
+	for _, target := range targets {
+		key := fmt.Sprintf("item:%d:%s:w%d:%s", item.ID, kind, workRev, target.String())
+		_, _ = s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+			Session:     target,
+			DedupKey:    key,
+			Speaker:     speaker,
+			SpeakerRole: speakerRole,
+			Text:        text,
+		})
+	}
+}
+
+func (s *BoardService) resolveTaskSpeaker(ctx context.Context, item assistant.Item) (string, *protocol.RoleID) {
+	executor := strings.TrimSpace(item.WorkExecutor)
+	if executor == "" {
+		executor = strings.TrimSpace(item.Owner)
+	}
+	roles, _ := s.host.ListRoles(ctx)
+	var captured []protocol.RoleProfile
+	if item.Assignment != (protocol.SessionID{}) {
+		if execSess, err := s.host.ReadSession(ctx, item.Assignment); err == nil {
+			captured = execSess.Roles.Profiles
+		}
+	}
+	lookupRole := func(id protocol.RoleID) (string, *protocol.RoleID) {
+		for _, r := range roles {
+			if r.ID == id {
+				copied := id
+				return r.Name, &copied
+			}
+		}
+		for _, r := range captured {
+			if r.ID == id {
+				copied := id
+				return r.Name, &copied
+			}
+		}
+		copied := id
+		return "Bot", &copied
+	}
+	if rawID, ok := strings.CutPrefix(executor, "role:"); ok && rawID != "" {
+		for _, r := range captured {
+			if r.ID.String() == rawID {
+				copied := r.ID
+				return r.Name, &copied
+			}
+		}
+		for _, r := range roles {
+			if r.ID.String() == rawID {
+				copied := r.ID
+				return r.Name, &copied
+			}
+		}
+		return "Bot", nil
+	}
+	if rawTeamID, ok := strings.CutPrefix(executor, "team:"); ok {
+		teams, _ := s.host.ListTeams(ctx)
+		for _, team := range teams {
+			if team.ID.String() != rawTeamID {
+				continue
+			}
+			if team.Lead != nil && *team.Lead != (protocol.RoleID{}) {
+				return lookupRole(*team.Lead)
+			}
+			return team.Name, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, requestID protocol.RequestID, call protocol.NativeModuleCall) (json.RawMessage, error) {
