@@ -1,6 +1,9 @@
 package desktop
 
 import (
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -26,31 +29,66 @@ func TestOwnerBotLeadMatchesModelLeadSessions(t *testing.T) {
 
 }
 
-func TestChatSidebarShowsOnlySailry(t *testing.T) {
-	p := &workbench{}
+func TestChatSidebarContactsAndEmptyRosterActions(t *testing.T) {
+	node := protocol.NodeID{1}
+	var editors []string
+	p := &workbench{loaded: true, services: view.Services{Node: node, OpenRosterEditor: func(n protocol.NodeID, kind, id string) bool {
+		if n != node || id != "" {
+			t.Errorf("wrong editor target: %v %s", n, id)
+		}
+		editors = append(editors, kind)
+		return true
+	}}}
 	p.data = readCatalog(p.services, nil)
 	p.data.addBots([]service.Bot{{ID: testBotID, Name: "Retired"}})
-	if _, found := p.data.recipient(service.BotLead(testBotID)); found {
-		t.Fatal("retired Bot became a chat recipient")
-	}
-	var opened string
+	p.projection = screen{Selected: sailry, View: viewRecipient, Host: node, BoardActiveCount: 2, OpenInboxCount: 3}
+	var sections []native.SidebarSection
 	cat := i18n.New(Locales)
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
-		sections := p.chatSidebarSections(c, screenActions{Select: func(target string) { opened = target }})
-		if len(sections) != 1 || sections[0].Add != nil || len(sections[0].Rows) != 1 {
-			t.Fatalf("unexpected sidebar: %+v", sections)
-		}
-		row := sections[0].Rows[0]
-		if row.Key != sailry || row.Title != "Sailry" {
-			t.Fatalf("sidebar identity: %+v", row)
-		}
-		row.Open()
-	}, 320, 240)
+		theme.Apply(c, "", theme.Light)
+		sections = p.chatSidebarSections(c, screenActions{})
+		ui.Column(c).Fill().Children(func() { sections[1].Empty(c) })
+	}, 320, 280)
+	tester.SetLocale("en")
 	tester.Frame()
-	p.loaded = true
+	if len(sections) != 2 || !sections[0].Top || sections[1].Top || len(sections[1].Rows) != 0 || len(sections[1].AddMenu) != 3 {
+		t.Fatalf("unexpected sections %+v", sections)
+	}
+	var titles []string
+	for _, row := range sections[0].Rows {
+		titles = append(titles, row.Title)
+	}
+	if !slices.Equal(titles, []string{"Sailry", "Board", "Activity"}) || !tester.HasText("Your AI teammates") {
+		t.Fatalf("heading and empty state: %q %q", titles, tester.Texts())
+	}
+	for _, entry := range sections[1].AddMenu {
+		entry.Run()
+	}
+	if err := tester.Click("Create from template"); err != nil {
+		t.Fatal(err)
+	}
 	tester.Frame()
-	if opened != sailry {
-		t.Fatalf("sidebar opened %q", opened)
+	if !slices.Equal(editors, []string{"bot", "squad", "templates", "templates"}) {
+		t.Fatalf("roster editors = %v", editors)
+	}
+}
+
+func TestChatSidebarOrdersContactActivityAndProjectsWorkStatus(t *testing.T) {
+	node := protocol.NodeID{1}
+	roles := []protocol.RoleProfile{{ID: protocol.RoleID{2}, Name: "Zulu"}, {ID: protocol.RoleID{3}, Name: "Alpha"}, {ID: protocol.RoleID{4}, Name: "Recent"}}
+	desk := view.Session{ID: protocol.SessionID{1}, Association: &view.ConversationAssociation{Namespace: assistantNamespace, Kind: service.BotDeskAssociation, ID: roles[2].ID.String()}}
+	desk.Roles.Profiles = roles[2:]
+	at := int64(1000)
+	desk.Activity.Run = &protocol.ConversationRun{StartedMs: &at}
+	p := &workbench{services: view.Services{Node: node}, data: catalog{roleDetails: make(map[string]roleMeta), teamDetails: make(map[string]teamMeta)}}
+	p.data.addRoster(roles, nil)
+	p.data.contacts = projectContacts(node, p.data.recipients, []view.Session{desk})
+	for _, status := range []service.Status{service.InProgress, service.InReview} {
+		p.items = append(p.items, service.Item{Node: node, Owner: "role:" + roles[2].ID.String(), Status: status})
+	}
+	rows := p.sidebarContacts()
+	if len(rows) != 3 || rows[0].Name != "Recent" || rows[1].Name != "Alpha" || rows[2].Name != "Zulu" || rows[0].LastActivity != at || !rows[0].Waiting || !rows[0].Running || rows[1].Chatted {
+		t.Fatalf("sidebar projection = %+v", rows)
 	}
 }

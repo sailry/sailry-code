@@ -62,6 +62,8 @@ type catalog struct {
 	associated      map[service.Scope]protocol.SessionID
 	previews        map[protocol.SessionID]previewKey
 	origins         map[protocol.SessionID]service.Scope
+	contacts        []contactRow
+	remoteContacts  []contactRow
 	remoteAttention []activityEntry
 }
 
@@ -90,44 +92,8 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		out.noticeKey = assistantNoticesFingerprint(local.Notifications)
 		out.activityOnline = out.connected
 		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
-		for _, team := range local.Teams {
-			key := "team:" + team.ID.String()
-			row := recipientRow{Key: key, ID: team.ID.String(), Group: "team", Name: team.Name}
-			if team.Appearance != nil {
-				row.Icon = team.Appearance.Icon
-			}
-			out.teamDetails[key] = teamMeta{
-				Key:          team.Key,
-				Description:  team.Description,
-				Instructions: team.Instructions,
-				Members:      slices.Clone(team.Members),
-			}
-			if team.Model != nil {
-				meta := out.teamDetails[key]
-				meta.Model = team.Model.Model
-				out.teamDetails[key] = meta
-			}
-			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Team: team.ID}})
-		}
-		for _, role := range local.Roles {
-			key := "role:" + role.ID.String()
-			row := recipientRow{Key: key, ID: role.ID.String(), Group: "role", Name: role.Name}
-			if role.Appearance != nil {
-				row.Icon = role.Appearance.Icon
-			}
-			out.roleDetails[key] = roleMeta{
-				Key:          role.Key,
-				Description:  role.Description,
-				Instructions: role.Instructions,
-				ReadOnly:     role.ReadOnly,
-			}
-			if role.Model != nil {
-				meta := out.roleDetails[key]
-				meta.Model = role.Model.Model
-				out.roleDetails[key] = meta
-			}
-			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Role: role.ID}})
-		}
+		out.addRoster(local.Roles, local.Teams)
+		out.contacts = projectContacts(services.Node, out.recipients, local.Sessions)
 		for _, project := range local.Projects {
 			out.projects = append(out.projects, projectEntry{projectRow{Key: project.ID.String(), Name: project.Name}, project.ID})
 		}
@@ -183,6 +149,9 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				continue
 			}
 			out.activityOnline = true
+			remote := catalog{teamDetails: make(map[string]teamMeta), roleDetails: make(map[string]roleMeta)}
+			remote.addRoster(snap.Roles, snap.Teams)
+			out.remoteContacts = append(out.remoteContacts, projectContacts(node.ID, remote.recipients, snap.Sessions)...)
 			source := node.Label
 			if services.NodeLabel != nil {
 				source = services.NodeLabel(node.ID)
@@ -194,6 +163,47 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		return cmp.Or(cmp.Compare(a.Group, b.Group)*-1, cmp.Compare(a.Name, b.Name), cmp.Compare(a.Key, b.Key))
 	})
 	return out
+}
+
+func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.TeamProfile) {
+	for _, team := range teams {
+		key := "team:" + team.ID.String()
+		row := recipientRow{Key: key, ID: team.ID.String(), Group: "team", Name: team.Name}
+		if team.Appearance != nil {
+			row.Icon = team.Appearance.Icon
+		}
+		out.teamDetails[key] = teamMeta{
+			Key:          team.Key,
+			Description:  team.Description,
+			Instructions: team.Instructions,
+			Members:      slices.Clone(team.Members),
+		}
+		if team.Model != nil {
+			meta := out.teamDetails[key]
+			meta.Model = team.Model.Model
+			out.teamDetails[key] = meta
+		}
+		out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Team: team.ID}})
+	}
+	for _, role := range roles {
+		key := "role:" + role.ID.String()
+		row := recipientRow{Key: key, ID: role.ID.String(), Group: "role", Name: role.Name}
+		if role.Appearance != nil {
+			row.Icon = role.Appearance.Icon
+		}
+		out.roleDetails[key] = roleMeta{
+			Key:          role.Key,
+			Description:  role.Description,
+			Instructions: role.Instructions,
+			ReadOnly:     role.ReadOnly,
+		}
+		if role.Model != nil {
+			meta := out.roleDetails[key]
+			meta.Model = role.Model.Model
+			out.roleDetails[key] = meta
+		}
+		out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Role: role.ID}})
+	}
 }
 
 // Prefer an existing group chat without removing ordinary Bot history.

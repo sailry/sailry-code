@@ -1,10 +1,29 @@
 package desktop
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/modules/code/assistant/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+type contactRow struct {
+	recipientRow
+	Node             protocol.NodeID
+	LastActivity     int64
+	Chatted, Running bool
+}
 
 func sailryRow(s screen) recipientRow {
 	for _, row := range s.Recipients {
@@ -16,15 +35,213 @@ func sailryRow(s screen) recipientRow {
 	return recipientRow{Key: sailry, Name: "Sailry", nameKey: assistantBotNameKey}
 }
 
+func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.Session) []contactRow {
+	current := make(map[string]view.Session)
+	for _, session := range sessions {
+		key := deskRecipient(session)
+		if key == "" || session.Archived {
+			continue
+		}
+		if old, found := current[key]; !found || preferConversation(session, old) {
+			current[key] = session
+		}
+	}
+	var rows []contactRow
+	for _, r := range roster {
+		if r.Group != "role" && r.Group != "team" {
+			continue
+		}
+		row := contactRow{recipientRow: r.recipientRow, Node: node}
+		if session, found := current[r.Key]; found {
+			row.Chatted, row.Waiting = true, session.Activity.Waiting != nil
+			if run := session.Activity.Run; run != nil {
+				if run.StartedMs != nil {
+					row.LastActivity = *run.StartedMs
+				}
+				if run.FinishedMs != nil {
+					row.LastActivity = max(row.LastActivity, *run.FinishedMs)
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func (p *workbench) sidebarContacts() []contactRow {
+	running, waiting := make(map[string]bool), make(map[string]bool)
+	for _, item := range p.items {
+		if item.Node == p.services.Node {
+			switch item.Status {
+			case service.InProgress:
+				running[item.Owner] = true
+			case service.InReview:
+				waiting[item.Owner] = true
+			}
+			if item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
+				waiting[item.Owner] = true
+			}
+		}
+	}
+	rows := slices.Concat(p.data.contacts, p.data.remoteContacts)
+	for i := range rows {
+		row := &rows[i]
+		if row.Node == p.services.Node {
+			row.Running, row.Waiting = running[row.Key], row.Waiting || waiting[row.Key]
+		} else {
+			index := p.hosts.index[row.Node]
+			row.Running = slices.Contains(index.RunningOwners, row.Key)
+			row.Waiting = row.Waiting || slices.Contains(index.WaitingOwners, row.Key)
+		}
+	}
+	slices.SortFunc(rows, func(a, b contactRow) int {
+		if a.Chatted != b.Chatted {
+			if a.Chatted {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(b.LastActivity, a.LastActivity), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.Key, b.Key), strings.Compare(a.Node.String(), b.Node.String()))
+	})
+	return rows
+}
+
+func contactTime(c *ui.Context, at int64) string {
+	age := time.Since(time.UnixMilli(at))
+	switch {
+	case at == 0:
+		return ""
+	case age < time.Minute:
+		return i18n.T(c, "assistant_contact_now")
+	case age < time.Hour:
+		return i18n.T(c, "assistant_contact_minutes", "n", int(age.Minutes()))
+	case age < 24*time.Hour:
+		return i18n.T(c, "assistant_contact_hours", "n", int(age.Hours()))
+	default:
+		return time.UnixMilli(at).Format("2006-01-02")
+	}
+}
+
 func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native.SidebarSection {
-	row := sailryRow(p.projection)
-	return []native.SidebarSection{{
-		Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"),
-		Rows: []native.SidebarSectionRow{{
-			Key: sailry, Title: row.displayName(c),
-			Selected: p.active && p.activeView() == viewRecipient,
-			Leading:  func(c *ui.Context) { navGlyph(c, row, metricsOf(c).mark) },
-			Open:     func() { a.Select(sailry) },
+	s := p.projection
+	row := sailryRow(s)
+	count := func(n int) func(*ui.Context) {
+		if n == 0 {
+			return nil
+		}
+		return func(c *ui.Context) { kit.Badge(c.Key("count"), fmt.Sprint(n), kit.Neutral) }
+	}
+	top := native.SidebarSection{Key: "assistant-navigation", Top: true, Rows: []native.SidebarSectionRow{
+		{Key: sailry, Title: row.displayName(c), Selected: s.View == viewRecipient && s.Selected == sailry, Leading: func(c *ui.Context) { renderAvatarAt(c, row, 16) }, Open: func() {
+			if a.Select != nil {
+				a.Select(sailry)
+			}
 		}},
+		{Key: "board", Title: i18n.T(c, "assistant_board"), Selected: s.View == viewBoard, Leading: func(c *ui.Context) { ui.Icon(c, boardNavIcon).FontSize(16) }, Trailing: count(s.BoardActiveCount), Open: a.ShowBoard},
+		{Key: "activity", Title: i18n.T(c, "assistant_contact_activity"), Selected: s.View == viewInbox, Leading: func(c *ui.Context) { ui.Icon(c, icons.Inbox).FontSize(16) }, Trailing: count(s.OpenInboxCount), Open: a.ShowInbox},
+	}}
+	open := func(kind string) func() {
+		return func() {
+			if p.services.OpenRosterEditor != nil {
+				p.services.OpenRosterEditor(p.services.Node, kind, "")
+			}
+		}
+	}
+	entries := []native.SidebarMenuEntry{
+		{Label: i18n.T(c, "assistant_contact_new_bot"), Run: open("bot")},
+		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("squad")},
+		{Label: i18n.T(c, "assistant_contact_template"), Run: open("templates")},
+	}
+	section := native.SidebarSection{Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"), AddLabel: i18n.T(c, "assistant_contact_add"), AddMenu: entries,
+		Empty: func(c *ui.Context) {
+			if !p.loaded && !p.data.connected {
+				return
+			}
+			ui.Column(c.Key("contacts-empty")).FillWidth().Padding(10).Gap(6).Radius(10).Background(theme.Of(c).Secondary).Children(func() {
+				kit.BotAvatar(c, kit.BotAvatarFor("welcome"), 32)
+				ui.Text(c, i18n.T(c, "assistant_contact_empty")).FontSize(14).FontWeight(600)
+				kit.Secondary(c.Key("new"), entries[0].Label).OnClick(entries[0].Run)
+				kit.Secondary(c.Key("templates"), entries[2].Label).OnClick(entries[2].Run)
+			})
+		},
+	}
+	for _, contact := range s.Contacts {
+		section.Rows = append(section.Rows, native.SidebarSectionRow{
+			Key: contact.Node.String() + "/" + contact.Key, Title: contact.Name,
+			Selected: s.View == viewRecipient && s.Host == contact.Node && s.Selected == contact.Key,
+			Leading:  func(c *ui.Context) { renderAvatarAt(c, contact.recipientRow, 16) },
+			Trailing: func(c *ui.Context) {
+				pal := theme.Of(c)
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+					if contact.Running || contact.Waiting {
+						tone := pal.Success
+						label := "assistant_flow_running"
+						if contact.Waiting {
+							tone = pal.Warning
+							label = "assistant_waiting_badge"
+						}
+						dot := ui.Box(c.Key("status")).Size(6, 6).Radius(3).Background(tone)
+						kit.Tooltip(c, dot, i18n.T(c, label))
+					}
+					if label := s.hostTag(contact.Node); label != "" {
+						ui.Text(c.Key("host"), label).FontSize(12).TextColor(pal.Description()).SingleLine()
+					}
+					if label := contactTime(c, contact.LastActivity); label != "" {
+						ui.Text(c.Key("time"), label).FontSize(12).TextColor(pal.Description()).SingleLine()
+					}
+				})
+			},
+			Open: func() { p.switchHost(contact.Node, func() { p.selectRecipient(contact.Key) }) },
+		})
+	}
+	return []native.SidebarSection{top, section}
+}
+
+func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID, protocol.ProjectID, bool) {
+	if pr == nil {
+		return protocol.NodeID{}, protocol.ProjectID{}, false
+	}
+	project, err := protocol.ParseProjectID(pr.ID)
+	node := p.hosts.base.Node
+	if node == (protocol.NodeID{}) {
+		node = p.services.Node
+	}
+	if pr.Host != "" {
+		if node.UnmarshalText([]byte(pr.Host)) != nil {
+			return protocol.NodeID{}, protocol.ProjectID{}, false
+		}
+	}
+	return node, project, err == nil
+}
+
+func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject) {
+	node, project, valid := p.projectOwner(pr)
+	if !valid {
+		return
+	}
+	health := service.HealthUnknown
+	if node == p.services.Node {
+		if charter, found := p.charterFor(project); found {
+			health = charter.Health
+		}
+	} else {
+		for _, row := range p.hosts.index[node].Projects {
+			if row.ID == project {
+				health = row.Charter.Health
+				break
+			}
+		}
+	}
+	dot := ui.Box(c.Key("health")).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
+	kit.Tooltip(c, dot, healthLabel(c, health))
+}
+
+func (p *workbench) projectSettingsEntry(c *ui.Context, pr *native.ProjectMenuProject) native.SidebarMenuEntry {
+	node, project, valid := p.projectOwner(pr)
+	if !valid || pr.Offline {
+		return native.SidebarMenuEntry{}
+	}
+	return native.SidebarMenuEntry{Label: i18n.T(c, "assistant_project_settings") + "…", Run: func() {
+		p.switchHost(node, func() { p.openCharterDialog(project) })
 	}}
 }

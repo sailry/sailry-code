@@ -32,7 +32,8 @@ func Module(store *service.Store) native.Module {
 		router.register(assembly)
 		assembly.WorkspacePages = append(assembly.WorkspacePages, native.NativePage{
 			Page:       PageID,
-			Feature:    native.Feature{ID: string(PageID), Icon: assistantIcon, Label: "code-assistant", DefaultPinned: true},
+			HideRail:   true,
+			Feature:    native.Feature{ID: string(PageID), Icon: assistantIcon, Label: "code-assistant"},
 			BindWindow: func(binding native.WindowContext) native.WindowBinding { return bindWindow(binding, store, router) },
 		})
 		assembly.Locales = append(assembly.Locales, Locales)
@@ -55,6 +56,7 @@ type screen struct {
 	Board                       bool
 	LockedProject               bool
 	Recipients                  []recipientRow
+	Contacts                    []contactRow
 	Identity                    recipientRow
 	Selected, Error             string
 	Projects                    []projectRow
@@ -142,6 +144,8 @@ type screenActions struct {
 type workbench struct {
 	ctx            context.Context
 	visible        func() bool
+	sidebarVisible func() bool
+	showing        bool
 	services       view.Services
 	store          *service.Store
 	unsubscribe    func()
@@ -227,7 +231,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		return native.WindowBinding{}
 	}
 	p := &workbench{
-		ctx: binding.Context, visible: binding.Visible, services: s, store: store, router: router,
+		ctx: binding.Context, visible: binding.Visible, sidebarVisible: binding.SidebarVisible, services: s, store: store, router: router,
 		linkNode:      s.Node,
 		view:          viewBoard,
 		selected:      sailry,
@@ -257,7 +261,9 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,
-		SidebarSections: func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
+		SidebarSections:   func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
+		ProjectRowLeading: p.projectLeading,
+		ProjectMenuEntry:  p.projectSettingsEntry,
 		// The main area switches between the full-width work board, Inbox,
 		// independent conversation.
 		Render: func(c *ui.Context) {
@@ -338,11 +344,23 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 }
 
 func (p *workbench) sync() {
-	if p.closed || p.ctx.Err() != nil || !p.visible() {
+	visible := p.visible()
+	if p.closed || p.ctx.Err() != nil || (!visible && (p.sidebarVisible == nil || !p.sidebarVisible())) {
 		if p.active {
 			p.hide()
 		}
 		return
+	}
+	if p.showing != visible {
+		p.showing = visible
+		p.dirty.Store(true)
+		if !visible {
+			p.pruneConversations(service.Scope{}, false)
+			p.revealed = false
+			p.openedActivity = activityTarget{}
+			p.boardItem = 0
+			p.pageLifetime++
+		}
 	}
 	if !p.active {
 		p.active = true
@@ -556,6 +574,7 @@ func (p *workbench) projectScreen() {
 		ActivityOnline:        p.data.activityOnline,
 	}
 	p.projectRemoteRows(&s)
+	s.Contacts = p.sidebarContacts()
 	// Preserve the board's project filter across switches between views.
 	var filter projectEntry
 	var filtered bool
@@ -616,7 +635,7 @@ func (p *workbench) projectScreen() {
 		} else if sess, ok := p.conversationSession(scope); ok {
 			s.Session = sess.ID
 		}
-		mount := validRecipient && p.loaded
+		mount := validRecipient && p.loaded && (p.visible == nil || p.visible())
 		if mount {
 			s.Conversation = p.mountConversation(scope, r, s.Session)
 			activeScope, hasActiveMount = scope, true
@@ -744,7 +763,9 @@ func (p *workbench) projectScreen() {
 	p.stageHandoff()
 	p.refreshTaskHistory()
 	p.refreshInspectorHistory()
-	p.revealChat()
+	if p.visible == nil || p.visible() {
+		p.revealChat()
+	}
 }
 
 func (p *workbench) importAssignments() {

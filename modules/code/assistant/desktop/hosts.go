@@ -28,10 +28,11 @@ type hostInfo struct {
 // hostIndex is what the navigation needs from a host that is not open: its
 // led projects and its Bots. The open host's come from the full board read.
 type hostIndex struct {
-	Projects []hostProject
-	Bots     []service.Bot
-	Inbox    int
-	Items    []inboxRow // open items of led projects, newest first
+	Projects                     []hostProject
+	Bots                         []service.Bot
+	Inbox                        int
+	RunningOwners, WaitingOwners []string
+	Items                        []inboxRow // open items of led projects, newest first
 }
 
 type hostProject struct {
@@ -157,9 +158,11 @@ func compareInboxRows(a, b inboxRow) int {
 }
 
 type hostCommandCenterIndex struct {
-	Bots      []service.Bot       `json:"bots"`
-	Charters  []service.Charter   `json:"charters"`
-	OpenInbox []service.InboxItem `json:"open_inbox"`
+	Bots          []service.Bot       `json:"bots"`
+	Charters      []service.Charter   `json:"charters"`
+	OpenInbox     []service.InboxItem `json:"open_inbox"`
+	RunningOwners []string            `json:"running_owners"`
+	WaitingOwners []string            `json:"waiting_owners"`
 }
 
 func peerLeadSession(sessions []view.Session, charter service.Charter) (view.Session, bool) {
@@ -293,6 +296,7 @@ func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID
 	slices.SortFunc(out.Projects, func(a, b hostProject) int {
 		return strings.Compare(a.Name, b.Name)
 	})
+	out.RunningOwners, out.WaitingOwners = res.RunningOwners, res.WaitingOwners
 	return out, nil
 }
 
