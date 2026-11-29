@@ -383,12 +383,11 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
 	p.runAfter(func() error {
 		if useNode {
-			_, err := callNodeBoard[service.ProjectSource](services, ctx, "source_save", draft.Project, map[string]any{
+			input := map[string]any{
 				"id":                draft.ID,
 				"project":           draft.Project,
 				"expected_revision": expectedRev,
 				"kind":              draft.Kind,
-				"account":           draft.Account,
 				"target":            draft.Target, "package_id": draft.PackageID, "feishu_app_id": draft.FeishuAppID, "feishu_owner": draft.FeishuOwner,
 				"enabled":        draft.Enabled,
 				"owner":          draft.Owner,
@@ -402,7 +401,11 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"sentry_project": draft.SentryProject,
 				"sentry_query":   draft.SentryQuery,
 				"two_way":        draft.TwoWay,
-			})
+			}
+			if draft.Kind.Polled() {
+				input["account"] = draft.Account
+			}
+			_, err := callNodeBoard[service.ProjectSource](services, ctx, "source_save", draft.Project, input)
 			return err
 		}
 		if store == nil {

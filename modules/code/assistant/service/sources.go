@@ -93,15 +93,14 @@ type DismissedTriageRef struct {
 	At       int64              `json:"at"`
 }
 
-// ProjectSource binds an external GitHub repository or Sentry project (through a
-// Harness connector account) to a Sailry project for heartbeat polling and
-// optional two-way sync.
+// ProjectSource binds one external feed to a Work project. Polled sources use
+// a connector account. Push sources retain their own authenticated binding.
 type ProjectSource struct {
 	ID            string                      `json:"id"`
 	Project       protocol.ProjectID          `json:"project"`
 	Revision      uint64                      `json:"revision"`
 	Kind          SourceKind                  `json:"kind"`
-	Account       protocol.ConnectorAccountID `json:"account"`
+	Account       protocol.ConnectorAccountID `json:"account,omitzero"`
 	Enabled       bool                        `json:"enabled"`
 	PackageID     string                      `json:"package_id,omitempty"`
 	Target        string                      `json:"target,omitempty"`
