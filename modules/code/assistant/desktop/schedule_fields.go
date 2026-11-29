@@ -116,8 +116,8 @@ func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
 }
 
 // scheduleChip is a day or preset toggle as high as the selects beside
-// it. A chosen day is filled in the brand color; a matching preset, which
-// only describes the days, has the brand tint.
+// it. A chosen day uses high-contrast inverted colors; a matching preset,
+// which only describes the days, uses the neutral selected fill.
 func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bool, toggle func()) ui.Element {
 	p, m := theme.Of(c), metricsOf(c)
 	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
@@ -126,11 +126,11 @@ func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bo
 	ink := p.MutedForeground
 	switch {
 	case selected && solid:
-		b.Background(p.Primary).Border(1, p.Primary)
-		ink = p.PrimaryForeground
+		b.Background(p.Foreground).Border(1, p.Foreground)
+		ink = p.Background
 	case selected:
-		b.Background(p.Primary.Alpha(0.12)).Border(1, p.Primary.Alpha(0.12))
-		ink = p.Primary
+		b.Background(p.Selected()).Border(1, p.Border)
+		ink = p.Foreground
 	default:
 		b.Border(1, p.Border)
 		if b.Hovered() && !disabled {

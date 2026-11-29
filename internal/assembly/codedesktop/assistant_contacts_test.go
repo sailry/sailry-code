@@ -158,13 +158,13 @@ func TestSquadSidebarActionOpensOverTheCurrentConversation(t *testing.T) {
 	project := w.CreateProject("Review", t.TempDir())
 	session := w.OpenProjectSession(project.ID)
 	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_new_squad"), true))
-	modal := awaitAssistantTaskControl(w, w.Bounds, ui.RoleDialog, "New group chat")
+	modal := awaitAssistantTaskControl(w, w.Bounds, ui.RoleDialog, "New group")
 	if w.App.Page != native.ConversationPage || w.App.Sidebar.Selected != session.ID.String() {
 		t.Fatalf("the group editor replaced the originating session on %q", w.App.Page)
 	}
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return modal.Bounds }, ui.RoleButton, "Cancel"))
 	w.Await("cancelling the group editor did not return to the same conversation", func() bool {
-		_, open := w.Tester.AccessByRole(ui.RoleDialog, "New group chat")
+		_, open := w.Tester.AccessByRole(ui.RoleDialog, "New group")
 		return !open && w.App.Page == native.ConversationPage && w.App.Sidebar.Selected == session.ID.String()
 	})
 }

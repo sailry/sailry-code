@@ -95,11 +95,9 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	})
 	w.Tester.Key(ui.Cmd|ui.Shift, ui.KeyM)
 	w.Await("model settings did not expose the execution selector", func() bool {
-		for _, name := range []string{support.Label("composer_execution_model"), support.Label("team_default")} {
-			if entry, found := assistantColumnControl(w, w.Bounds(), ui.RoleButton, name); found && !entry.Disabled {
-				teamMenu = entry
-				return true
-			}
+		if entry, found := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("composer_switch_execution")); found && !entry.Disabled {
+			teamMenu = entry
+			return true
 		}
 		return false
 	})
@@ -113,9 +111,9 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	w.Await("the ordinary project session did not capture the selected team roster", func() bool {
 		var selected bool
 		settings, selected = modelControl(team)
-		lead, shown := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("composer_team_lead"))
-		if !selected || !shown || lead.Disabled || !lead.Checked {
-			return false // The settings panel locks the lead while the team/config write is pending.
+		memberBtn, shown := assistantColumnControl(w, w.Bounds(), ui.RoleButton, member)
+		if !selected || !shown || memberBtn.Disabled {
+			return false
 		}
 		for _, session := range w.Controller.Snapshot().Sessions {
 			roster := session.Roles

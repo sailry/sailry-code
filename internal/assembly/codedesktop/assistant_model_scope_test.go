@@ -275,13 +275,22 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 		}{
 			{"Node defaults", before.Defaults, after.Defaults},
 			{"provider catalog", before.Providers, after.Providers},
-			{"role catalog", before.Roles, after.Roles},
 			{"team catalog", before.Teams, after.Teams},
 			{"remembered Desktop defaults", defaultComposer, string(mustJSON(w.Preferences.Data.Composer))},
 		} {
 			if !reflect.DeepEqual(check.before, check.after) {
 				t.Errorf("editing Sailry changed the %s", check.name)
 			}
+		}
+		// Editing a Bot's model in its chat persists to that Bot's saved RoleProfile.
+		var persisted bool
+		for _, role := range after.Roles {
+			if role.ID == roleID && role.Model != nil && role.Model.Model == alternative.ID {
+				persisted = true
+			}
+		}
+		if !persisted {
+			t.Errorf("editing Bot model did not persist to role %s: %+v", roleID, after.Roles)
 		}
 	}
 	associated := func(s protocol.Session, recipient string) bool {

@@ -107,7 +107,7 @@ func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
 	}, 320, 200)
 	tester.SetLocale("en")
 	tester.Frame()
-	if len(sections) != 3 || sections[2].Title != "Group chats" || sections[2].Add == nil {
+	if len(sections) != 3 || sections[2].Title != "Groups" || sections[2].Add == nil {
 		t.Fatalf("sections = %+v", sections)
 	}
 	if bots, squads := sections[1].Rows, sections[2].Rows; len(bots) != 1 || bots[0].Title != "Ada" || len(squads) != 1 || squads[0].Title != "Ship" {
