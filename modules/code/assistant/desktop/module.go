@@ -523,13 +523,11 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 }
 
 func (p *workbench) projectScreen() {
-	if p.selected != sailry && p.activeView() == viewRecipient && p.loaded {
+	if p.opened != nil && deskRecipient(p.data.sessions[*p.opened]) == p.selected && p.selected != "" && p.activeView() == viewRecipient && p.loaded {
 		if _, exists := p.data.recipient(p.selected); !exists {
 			// A deleted contact remains readable through the selected transcript.
 			p.selected = sailry
-			if p.opened != nil {
-				p.focusConversation(*p.opened)
-			}
+			p.focusConversation(*p.opened)
 		}
 	}
 	activeView := p.activeView()
