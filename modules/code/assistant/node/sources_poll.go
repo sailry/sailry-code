@@ -638,6 +638,9 @@ func pollProjectSources(
 	onlySourceID = strings.TrimSpace(onlySourceID)
 	targets := make([]assistant.ProjectSource, 0, len(sources))
 	for _, src := range sources {
+		if !src.Kind.Polled() {
+			continue
+		}
 		if onlySourceID != "" {
 			if src.ID == onlySourceID {
 				targets = append(targets, src)

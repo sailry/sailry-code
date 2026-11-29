@@ -76,6 +76,7 @@ type screen struct {
 	OpenTriageCount             int
 	GlobalList                  bool // Issues or Reports across projects; rows carry a project tag
 	PageLifetime                uint64
+	SourcePackages              []string
 	SourceAccounts              []protocol.ConnectorAccountSummary
 	SourceAccountsLoading       bool
 	SourceAccountsError         string
@@ -161,6 +162,7 @@ type workbench struct {
 	pendingFocus             protocol.SessionID
 	charterDialogSeq         uint64
 	charterDialogReq         charterDialogRequest
+	sourcePackages           []string
 	sourceAccounts           []protocol.ConnectorAccountSummary
 	sourceAccountsGen        uint64
 	sourceAccountsBusy       bool
@@ -527,6 +529,7 @@ func (p *workbench) projectScreen() {
 		CharterProjects:       charterProjects,
 		Sources:               p.sources,
 		PageLifetime:          p.pageLifetime,
+		SourcePackages:        p.sourcePackages,
 		SourceAccounts:        p.sourceAccounts,
 		SourceAccountsLoading: p.sourceAccountsBusy,
 		SourceAccountsError:   p.sourceAccountsErr,

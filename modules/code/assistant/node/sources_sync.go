@@ -3,6 +3,7 @@ package assistantnode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ const wakeTopicSourceSyncBack = "source.sync_back"
 
 type sourceSyncBackPayload struct {
 	Project    string               `json:"project"`
+	SourceRev  uint64               `json:"source_revision,omitempty"`
 	SourceID   string               `json:"source_id"`
 	Provider   string               `json:"provider"`
 	EventKey   string               `json:"event_key"`
@@ -56,6 +58,9 @@ func newSentrySourceAdapter(host native.Host, store *assistant.Store) native.Cha
 func (a *sourceChannelAdapter) Provider() string { return a.provider }
 
 func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFeedbackEvent) error {
+	return a.emit(ctx, ev, "", 0)
+}
+func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbackEvent, capturedID string, capturedRevision uint64) error {
 	if a == nil || a.host == nil || a.store == nil {
 		return nil
 	}
@@ -76,11 +81,11 @@ func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol
 	}
 	sources, err := a.store.ListProjectSources(ev.Project)
 	if err != nil || len(sources) == 0 {
-		return nil
+		return err
 	}
 	var delivery, reviewNote string
 	if ev.Item != 0 {
-		if item, found, itemErr := a.store.Item(ev.Item); itemErr == nil && found {
+		if item, found, itemErr := a.store.Item(ev.Item); itemErr == nil && found && item.Revision == ev.Revision {
 			delivery = strings.TrimSpace(item.Delivery)
 			reviewNote = strings.TrimSpace(item.ReviewNote)
 		}
@@ -90,7 +95,9 @@ func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol
 	if a.provider == "sentry" {
 		for _, ref := range matchingRefs {
 			if org, proj, _, ok := parseSentryRefTarget(ref); ok && org == "" && proj == "" {
-				if accounts, accErr := a.host.ListConnectorAccounts(ctx); accErr == nil {
+				if accounts, accErr := a.host.ListConnectorAccounts(ctx); accErr != nil {
+					return accErr
+				} else {
 					accountByID = make(map[protocol.ConnectorAccountID]native.ConnectorAccountSummary, len(accounts))
 					for _, acc := range accounts {
 						accountByID[acc.ID] = acc
@@ -104,7 +111,7 @@ func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol
 	var joined error
 	for _, ref := range matchingRefs {
 		src, ok := matchEnabledSourceForRef(sources, a.provider, ref, accountByID)
-		if !ok {
+		if !ok || capturedID != "" && (src.ID != capturedID || src.Revision != capturedRevision) {
 			continue
 		}
 		if !twoWayActionNeeded(src, ref, ev.Kind) {
@@ -113,6 +120,7 @@ func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol
 		payload := sourceSyncBackPayload{
 			Project:    ev.Project.String(),
 			SourceID:   src.ID,
+			SourceRev:  src.Revision,
 			Provider:   a.provider,
 			EventKey:   ev.Key,
 			EventKind:  string(ev.Kind),
@@ -288,7 +296,7 @@ func twoWayActionNeeded(src assistant.ProjectSource, ref protocol.ExternalRef, k
 		if ref.Kind != "issue" {
 			return false
 		}
-		return kind == protocol.TaskFeedbackAccepted && src.TwoWay.CloseIssueOnDone
+		return kind == protocol.TaskFeedbackAccepted && (src.TwoWay.CloseIssueOnDone || src.TwoWay.CommentOnDone) || kind == protocol.TaskFeedbackDelivered && src.TwoWay.CommentOnDelivered
 	}
 	return false
 }
@@ -367,9 +375,66 @@ func headerEqualsTrimmed(headers http.Header, name, want string) bool {
 }
 
 func sourceSyncStepKey(eventKey, sourceID, refID, step string) string {
-	return truncateUTF8(fmt.Sprintf("%s:%s:%s:%s", eventKey, sourceID, refID, step), 256)
+	raw, _ := json.Marshal([]string{eventKey, sourceID, refID, step})
+	return truncateUTF8(strings.Join([]string{eventKey, sourceID, refID, step}, ":"), 256) + "\x00" + fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
+// Read the original target after an ambiguous result. Absence of a matching
+// receipt is inconclusive: a request can still be completing on the provider.
+func observedSync(ctx context.Context, host native.Host, src assistant.ProjectSource, req native.HTTPRequest, marker string) bool {
+	get := func(endpoint string, out any) bool {
+		resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: map[string]string{"Accept": "application/json"}})
+		return err == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(resp.Body, out) == nil
+	}
+	switch req.Method {
+	case http.MethodPost:
+		var comments []struct {
+			Body string `json:"body"`
+			Data struct {
+				Text string `json:"text"`
+			} `json:"data"`
+		}
+		endpoint := req.URL
+		if src.Kind == assistant.SourceKindGitHubRepo {
+			endpoint += "?per_page=100"
+		}
+		if !get(endpoint, &comments) {
+			return false
+		}
+		for _, c := range comments {
+			if strings.Contains(c.Body, marker) || strings.Contains(c.Data.Text, marker) {
+				return true
+			}
+		}
+	case http.MethodPatch:
+		var issue struct {
+			State string `json:"state"`
+		}
+		return get(req.URL, &issue) && issue.State == "closed"
+	case http.MethodPut:
+		u, err := url.Parse(req.URL)
+		if err != nil {
+			return false
+		}
+		id := u.Query().Get("id")
+		if !allDigits(id) {
+			return false
+		}
+		u.Path = "/api/0/organizations/" + src.SentryOrg + "/issues/" + id + "/"
+		u.RawQuery = ""
+		var issue struct {
+			Status  string `json:"status"`
+			Details struct {
+				Next bool `json:"inNextRelease"`
+			} `json:"statusDetails"`
+			Project struct {
+				Slug string `json:"slug"`
+			} `json:"project"`
+		}
+		return get(u.String(), &issue) && issue.Project.Slug == src.SentryProject && (issue.Status == "resolved" || issue.Details.Next)
+	}
+	return false
+}
 func runSyncHTTP(
 	ctx context.Context,
 	host native.Host,
@@ -378,29 +443,66 @@ func runSyncHTTP(
 	stepKey, errLabel string,
 	req native.HTTPRequest,
 ) (retryErr error, stop bool) {
-	if done, _ := store.HasWakeHandled(stepKey, wakeHandledKindSourceSync); done {
+	legacy, key, _ := strings.Cut(stepKey, "\x00")
+	if done, err := store.HasWakeHandled(legacy, wakeHandledKindSourceSync); err != nil {
+		return err, true
+	} else if done {
 		return nil, false
+	}
+	stepKey = key
+	marker := "<!-- sailry-work:" + key + " -->"
+	if req.Method == http.MethodPost {
+		var body map[string]string
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			return err, true
+		}
+		field := "body"
+		if src.Kind == assistant.SourceKindSentryProject {
+			field = "text"
+		}
+		body[field] += "\n\n" + marker
+		req.Body, _ = json.Marshal(body)
+	}
+	state, err := store.ReserveSync(stepKey)
+	if err != nil {
+		return err, true
+	}
+	switch state {
+	case "succeeded":
+		return nil, false
+	case "reserved", "unknown":
+		if observedSync(ctx, host, src, req, marker) {
+			err := store.FinishSync(stepKey, "succeeded")
+			return err, err != nil
+		}
+		recordSyncError(store, src, fmt.Errorf("%s outcome is unknown; inspect the original remote issue before retrying", errLabel))
+		return nil, true
+	case "failed":
+		return nil, true
 	}
 	resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, req)
 	if err != nil {
-		recordSyncError(store, src, err)
-		if isRetryableConnectorHTTP(0, nil, err) {
-			return err, true
-		}
-		return nil, true
+		recordSyncError(store, src, fmt.Errorf("%s outcome is unknown; inspect the original remote issue", errLabel))
+		return errors.Join(fmt.Errorf("%s requires remote inspection", errLabel), store.FinishSync(stepKey, "unknown")), true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := fmt.Errorf("%s returned HTTP %d", errLabel, resp.StatusCode)
-		if detail := extractAPIMessage(resp.Body); detail != "" {
-			apiErr = fmt.Errorf("%s: %s", apiErr.Error(), detail)
-		}
 		recordSyncError(store, src, apiErr)
-		if isRetryableConnectorHTTP(resp.StatusCode, resp.Headers, nil) {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden && headerEqualsTrimmed(resp.Headers, "X-RateLimit-Remaining", "0") {
+			if err := store.FinishSync(stepKey, "retry"); err != nil {
+				return err, true
+			}
 			return apiErr, true
 		}
-		return nil, true
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			recordSyncError(store, src, fmt.Errorf("%s outcome is unknown after HTTP %d; inspect the original remote issue", errLabel, resp.StatusCode))
+			return errors.Join(apiErr, store.FinishSync(stepKey, "unknown")), true
+		}
+		return store.FinishSync(stepKey, "failed"), true
 	}
-	_, _ = store.RecordWakeHandled(stepKey, wakeHandledKindSourceSync, nowOrWall(host))
+	if err := store.FinishSync(stepKey, "succeeded"); err != nil {
+		return err, true
+	}
 	return nil, false
 }
 
@@ -421,7 +523,7 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 	}
 	svc, ok := boardServiceFor(host)
 	if !ok || svc.store == nil {
-		return nil
+		return errors.New("Work service is unavailable for source delivery")
 	}
 	if !hasProjectAccess(ctx, host, projectID) {
 		return nil
@@ -430,7 +532,7 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 	if err != nil {
 		return err
 	}
-	if !found || !src.Enabled {
+	if !found || !src.Enabled || payload.SourceRev != 0 && payload.SourceRev != src.Revision {
 		return nil
 	}
 	kind := protocol.TaskFeedbackKind(payload.EventKind)
@@ -529,18 +631,42 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 		if proj != "" && !strings.EqualFold(proj, src.SentryProject) {
 			return nil
 		}
-		resolveStepKey := sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "resolve")
-		endpoint := fmt.Sprintf("%s/api/0/issues/%s/", base, url.PathEscape(issueID))
-		if retryErr, stop := runSyncHTTP(ctx, host, svc.store, src, resolveStepKey, "Sentry issue resolve", native.HTTPRequest{
-			Method: http.MethodPut,
-			URL:    endpoint,
-			Headers: map[string]string{
-				"Accept":       "application/json",
-				"Content-Type": "application/json",
-			},
-			Body: []byte(`{"status":"resolved"}`),
-		}); stop {
-			return retryErr
+		headers := map[string]string{"Accept": "application/json", "Content-Type": "application/json"}
+		comment := (kind == protocol.TaskFeedbackAccepted && src.TwoWay.CommentOnDone) || (kind == protocol.TaskFeedbackDelivered && src.TwoWay.CommentOnDelivered)
+		if comment {
+			issueURL := fmt.Sprintf("%s/api/0/organizations/%s/issues/%s/", base, url.PathEscape(src.SentryOrg), url.PathEscape(issueID))
+			var target struct {
+				ID      string `json:"id"`
+				Project struct {
+					Slug string `json:"slug"`
+				} `json:"project"`
+			}
+			res, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{Method: http.MethodGet, URL: issueURL, Headers: headers})
+			if err != nil {
+				return err
+			}
+			if res.StatusCode != http.StatusOK {
+				recordSyncError(svc.store, src, fmt.Errorf("Sentry issue lookup returned HTTP %d", res.StatusCode))
+				if isRetryableConnectorHTTP(res.StatusCode, res.Headers, nil) {
+					return fmt.Errorf("Sentry issue lookup unavailable")
+				}
+				return nil
+			}
+			if json.Unmarshal(res.Body, &target) != nil || target.ID != issueID || target.Project.Slug != src.SentryProject {
+				recordSyncError(svc.store, src, errors.New("Sentry issue does not belong to the bound project"))
+				return nil
+			}
+			body, _ := json.Marshal(map[string]string{"text": formatGitHubSyncComment(payload)})
+			noteURL := fmt.Sprintf("%s/api/0/organizations/%s/issues/%s/comments/", base, url.PathEscape(src.SentryOrg), url.PathEscape(issueID))
+			if err, stop := runSyncHTTP(ctx, host, svc.store, src, sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "note"), "Sentry issue note", native.HTTPRequest{Method: http.MethodPost, URL: noteURL, Headers: headers, Body: body}); stop {
+				return err
+			}
+		}
+		if kind == protocol.TaskFeedbackAccepted && src.TwoWay.CloseIssueOnDone {
+			endpoint := fmt.Sprintf("%s/api/0/projects/%s/%s/issues/?id=%s", base, url.PathEscape(src.SentryOrg), url.PathEscape(src.SentryProject), url.QueryEscape(issueID))
+			if err, stop := runSyncHTTP(ctx, host, svc.store, src, sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "resolve"), "Sentry resolution in next release", native.HTTPRequest{Method: http.MethodPut, URL: endpoint, Headers: headers, Body: []byte(`{"status":"resolvedInNextRelease"}`)}); stop {
+				return err
+			}
 		}
 	default:
 		return nil

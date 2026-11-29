@@ -270,6 +270,9 @@ func TestP3TwoWaySyncBackGitHubAndSentry(t *testing.T) {
 	}
 	host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
 		calls = append(calls, req)
+		if req.Method == http.MethodGet && strings.HasSuffix(req.URL, "/api/0/organizations/acme/issues/9988/") {
+			return native.HTTPResponse{StatusCode: 200, Body: []byte(`{"id":"9988","project":{"slug":"atlas-api"}}`)}, nil
+		}
 		return native.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{}`)}, nil
 	}
 
@@ -288,7 +291,7 @@ func TestP3TwoWaySyncBackGitHubAndSentry(t *testing.T) {
 	if _, err := store.SaveProjectSource(assistant.ProjectSource{
 		Project: proj, Kind: assistant.SourceKindSentryProject, Account: sentryAcct, Enabled: true,
 		SentryOrg: "acme", SentryProject: "atlas-api",
-		TwoWay: assistant.SourceTwoWay{CloseIssueOnDone: true},
+		TwoWay: assistant.SourceTwoWay{CommentOnDone: true, CloseIssueOnDone: true},
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -330,21 +333,23 @@ func TestP3TwoWaySyncBackGitHubAndSentry(t *testing.T) {
 			t.Fatalf("handleSourceSyncBack failed: %v", err)
 		}
 	}
-	if len(calls) != 3 {
-		t.Fatalf("expected 3 ConnectorHTTP calls (GH comment, GH close, Sentry resolve), got %d: %+v", len(calls), calls)
+	if len(calls) != 5 {
+		t.Fatalf("expected five calls for both trackers, got %d: %+v", len(calls), calls)
 	}
-	var gotGHComment, gotGHClose, gotSentryResolve bool
+	var gotGHComment, gotGHClose, gotSentryNote, gotSentryResolve bool
 	for _, c := range calls {
 		switch {
 		case c.Method == http.MethodPost && strings.HasSuffix(c.URL, "/repos/acme/atlas/issues/77/comments"):
 			gotGHComment = true
 		case c.Method == http.MethodPatch && strings.HasSuffix(c.URL, "/repos/acme/atlas/issues/77") && strings.Contains(string(c.Body), `"closed"`):
 			gotGHClose = true
-		case c.Method == http.MethodPut && strings.HasSuffix(c.URL, "/api/0/issues/9988/") && strings.Contains(string(c.Body), `"resolved"`):
+		case c.Method == http.MethodPost && strings.HasSuffix(c.URL, "/api/0/organizations/acme/issues/9988/comments/") && strings.Contains(string(c.Body), `"text"`):
+			gotSentryNote = true
+		case c.Method == http.MethodPut && strings.HasSuffix(c.URL, "/api/0/projects/acme/atlas-api/issues/?id=9988") && strings.Contains(string(c.Body), `"resolvedInNextRelease"`):
 			gotSentryResolve = true
 		}
 	}
-	if !gotGHComment || !gotGHClose || !gotSentryResolve {
+	if !gotGHComment || !gotGHClose || !gotSentryNote || !gotSentryResolve {
 		t.Fatalf("missing sync-back calls: comment=%v close=%v sentry=%v (calls=%+v)", gotGHComment, gotGHClose, gotSentryResolve, calls)
 	}
 }
@@ -503,5 +508,54 @@ func TestP3ConcurrentSyncErrorAndTargetEditCursorSafety(t *testing.T) {
 	if afterSyncErr.Cursor.ETag != `W/"fresh-new-repo"` || afterSyncErr.Cursor.UpdatedSince != "2026-11-28T12:00:00Z" ||
 		afterSyncErr.Cursor.LastPolledAt != now.UnixMilli() || afterSyncErr.Cursor.LastError != "HTTP 403 forbidden" {
 		t.Fatalf("recordSyncError clobbered fresh poll cursor: %+v", afterSyncErr.Cursor)
+	}
+}
+
+func TestSourceSyncInspectsAnUncertainCommentWithoutResending(t *testing.T) {
+	profile := t.TempDir()
+	store := assistant.NewStore(profile)
+	src, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project: protocol.ProjectID{1}, Kind: assistant.SourceKindGitHubRepo,
+		Account: protocol.ConnectorAccountID{2}, Owner: "acme", Repo: "demo", IncludeIssues: true, Enabled: true,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://api.github.com/repos/acme/demo/issues/73/comments"
+	var comment map[string]string
+	writes, reads := 0, 0
+	host := &p3FakeHost{}
+	host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, r native.HTTPRequest) (native.HTTPResponse, error) {
+		switch r.Method {
+		case http.MethodPost:
+			writes++
+			if err := json.Unmarshal(r.Body, &comment); err != nil || !strings.Contains(comment["body"], "<!-- sailry-work:") {
+				t.Fatalf("missing inspection marker: %s", r.Body)
+			}
+			return native.HTTPResponse{StatusCode: http.StatusBadGateway}, nil
+		case http.MethodGet:
+			reads++
+			if r.URL != endpoint+"?per_page=100" {
+				t.Fatalf("unexpected inspection URL %s", r.URL)
+			}
+			b, _ := json.Marshal([]any{comment})
+			return native.HTTPResponse{StatusCode: http.StatusOK, Body: b}, nil
+		default:
+			t.Fatalf("unexpected HTTP method %s", r.Method)
+			return native.HTTPResponse{}, nil
+		}
+	}
+	key := sourceSyncStepKey("accept-1", src.ID, "acme/demo#73", "comment")
+	req := native.HTTPRequest{Method: http.MethodPost, URL: endpoint, Body: []byte(`{"body":"Accepted"}`)}
+	if err, stop := runSyncHTTP(context.Background(), host, store, src, key, "comment", req); err == nil || !stop {
+		t.Fatalf("unconfirmed write did not schedule inspection: %v %t", err, stop)
+	}
+	for range 2 {
+		if err, stop := runSyncHTTP(context.Background(), host, assistant.NewStore(profile), src, key, "comment", req); err != nil || stop {
+			t.Fatalf("did not reconcile confirmed write: %v %t", err, stop)
+		}
+	}
+	if writes != 1 || reads != 1 {
+		t.Fatalf("observed %d mutations and %d inspections", writes, reads)
 	}
 }

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -14,35 +15,36 @@ import (
 )
 
 type sourcesDialogState struct {
-	open               bool
-	pageLifetime       uint64
-	project            protocol.ProjectID
-	editingForm        bool
-	sourceID           string
-	expectedRevision   uint64
-	kind               service.SourceKind
-	accountKey         string
-	enabled            bool
-	owner              string
-	repo               string
-	branch             string
-	labelsText         string
-	includeIssues      bool
-	includePRs         bool
-	includeCI          bool
-	sentryOrg          string
-	sentryProject      string
-	sentryQuery        string
-	commentOnDone      bool
-	closeIssueOnDone   bool
-	commentOnDelivered bool
-	deleteAsk          bool
-	deleteTarget       service.ProjectSource
-	busy               bool
-	polling            bool
-	problem            string
-	attempt            int
-	pollAttempt        int
+	open                                      bool
+	pageLifetime                              uint64
+	project                                   protocol.ProjectID
+	editingForm                               bool
+	sourceID                                  string
+	expectedRevision                          uint64
+	kind                                      service.SourceKind
+	accountKey                                string
+	enabled                                   bool
+	target, packageID, feishuApp, feishuOwner string
+	owner                                     string
+	repo                                      string
+	branch                                    string
+	labelsText                                string
+	includeIssues                             bool
+	includePRs                                bool
+	includeCI                                 bool
+	sentryOrg                                 string
+	sentryProject                             string
+	sentryQuery                               string
+	commentOnDone                             bool
+	closeIssueOnDone                          bool
+	commentOnDelivered                        bool
+	deleteAsk                                 bool
+	deleteTarget                              service.ProjectSource
+	busy                                      bool
+	polling                                   bool
+	problem                                   string
+	attempt                                   int
+	pollAttempt                               int
 	// The open form's Cancel and Save, drawn in the settings' footer in
 	// place of their own; set each frame the form is drawn.
 	formCancel, formSubmit func()
@@ -76,6 +78,7 @@ func (f *sourcesDialogState) startAdd(s screen) {
 	f.kind = service.SourceKindGitHubRepo
 	f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
 	f.enabled = true
+	f.target, f.packageID, f.feishuApp, f.feishuOwner = "", "", "", ""
 	f.owner = ""
 	f.repo = ""
 	f.branch = ""
@@ -101,6 +104,7 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.kind = src.Kind
 	f.accountKey = src.Account.String()
 	f.enabled = src.Enabled
+	f.target, f.packageID, f.feishuApp, f.feishuOwner = src.Target, src.PackageID, src.FeishuAppID, src.FeishuOwner
 	f.owner = src.Owner
 	f.repo = src.Repo
 	f.branch = src.Branch
@@ -193,6 +197,10 @@ func sourceDisplayTarget(src service.ProjectSource) string {
 		return target
 	case service.SourceKindSentryProject:
 		return src.SentryOrg + "/" + src.SentryProject
+	case service.SourceKindPlugin:
+		return src.PackageID + " / " + src.Target
+	case service.SourceKindFeishu:
+		return src.Target
 	default:
 		return src.ID
 	}
@@ -204,6 +212,10 @@ func sourceKindLabel(c *ui.Context, kind service.SourceKind) string {
 		return i18n.T(c, "assistant_source_kind_github")
 	case service.SourceKindSentryProject:
 		return i18n.T(c, "assistant_source_kind_sentry")
+	case service.SourceKindFeishu:
+		return i18n.T(c, "assistant_source_feishu")
+	case service.SourceKindPlugin:
+		return i18n.T(c, "assistant_source_plugin")
 	default:
 		return string(kind)
 	}
@@ -276,12 +288,13 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			return
 		}
 		acctID, err := protocol.ParseConnectorAccountID(strings.TrimSpace(f.accountKey))
-		if err != nil || acctID == (protocol.ConnectorAccountID{}) {
+		if f.kind.Polled() && (err != nil || acctID == (protocol.ConnectorAccountID{})) {
 			f.problem = i18n.T(c, "assistant_source_account_required")
 			return
 		}
 		draft := service.ProjectSource{
 			ID: f.sourceID, Project: f.project, Kind: f.kind, Account: acctID, Enabled: f.enabled,
+			Target: strings.TrimSpace(f.target), PackageID: f.packageID, FeishuAppID: strings.TrimSpace(f.feishuApp), FeishuOwner: strings.TrimSpace(f.feishuOwner),
 			Owner: strings.TrimSpace(f.owner), Repo: strings.TrimSpace(f.repo), Branch: strings.TrimSpace(f.branch),
 			IncludeIssues: f.includeIssues, IncludePRs: f.includePRs, IncludeCI: f.includeCI,
 			Labels:    parseLabelsCSV(f.labelsText),
@@ -331,7 +344,7 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 	pane.Children(func() {
 		if !f.editingForm {
 			ui.Row(c.Key("actions")).FillWidth().Gap(m.item).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				if len(projectSources) > 0 && a.PollProjectSources != nil {
+				if slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool { return src.Kind.Polled() && src.Enabled }) && a.PollProjectSources != nil {
 					kit.Secondary(c.Key("sync-all"), i18n.T(c, "assistant_source_sync_now")).
 						Disabled(locked).OnClick(func() { pollNow("") })
 				}
@@ -415,7 +428,7 @@ func renderSourcesList(
 				if !src.Enabled {
 					kit.Badge(c.Key("paused"), i18n.T(c, "assistant_source_disabled"), kit.Neutral).Shrink(0)
 				}
-				if a.PollProjectSources != nil {
+				if src.Kind.Polled() && a.PollProjectSources != nil {
 					kit.IconButton(c.Key("sync"), icons.RotateCw, i18n.T(c, "assistant_source_sync_now"), m.control, false).
 						Disabled(locked || f.polling).OnClick(func() { pollNow(src.ID) })
 				}
@@ -449,9 +462,9 @@ func renderSourcesList(
 			} else if src.SentryQuery != "" {
 				meta = append(meta, src.SentryQuery)
 			}
-			if src.Cursor.LastPolledAt > 0 {
+			if src.Kind.Polled() && src.Cursor.LastPolledAt > 0 {
 				meta = append(meta, i18n.T(c, "assistant_source_last_synced", "time", taskStamp(c, src.Cursor.LastPolledAt, 0)))
-			} else {
+			} else if src.Kind.Polled() {
 				meta = append(meta, i18n.T(c, "assistant_source_never_synced"))
 			}
 			kit.Tags(c.Key("meta"), meta...)
@@ -474,10 +487,10 @@ func renderSourceEditForm(
 	p, m := theme.Of(c), metricsOf(c)
 
 	taskStackField(c, "kind", i18n.T(c, "assistant_source_kind"), func() {
-		kinds := []service.SourceKind{service.SourceKindGitHubRepo, service.SourceKindSentryProject}
+		kinds := []service.SourceKind{service.SourceKindGitHubRepo, service.SourceKindSentryProject, service.SourceKindFeishu, service.SourceKindPlugin}
 		labels := []string{
 			sourceKindLabel(c, service.SourceKindGitHubRepo),
-			sourceKindLabel(c, service.SourceKindSentryProject),
+			sourceKindLabel(c, service.SourceKindSentryProject), sourceKindLabel(c, service.SourceKindFeishu), sourceKindLabel(c, service.SourceKindPlugin),
 		}
 		kindIdx := 0
 		for i, k := range kinds {
@@ -495,38 +508,70 @@ func renderSourceEditForm(
 		}
 	})
 
-	taskStackField(c, "account", i18n.T(c, "assistant_source_account"), func() {
-		options := sourceAccountSelectOptions(s.SourceAccounts, f.kind)
-		ui.Row(c.Key("acct-row")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			ui.Box(c.Key("dd")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				el, changed := kit.SelectField(c.Key("account-dd"), "assistant-source-account", &f.accountKey, kit.SelectProps{
-					Label:       i18n.T(c, "assistant_source_account"),
-					Placeholder: i18n.T(c, "assistant_source_choose_account"),
-					Options:     options,
-					Disabled:    locked,
+	if f.kind.Polled() {
+		taskStackField(c, "account", i18n.T(c, "assistant_source_account"), func() {
+			options := sourceAccountSelectOptions(s.SourceAccounts, f.kind)
+			ui.Row(c.Key("acct-row")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+				ui.Box(c.Key("dd")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					el, changed := kit.SelectField(c.Key("account-dd"), "assistant-source-account", &f.accountKey, kit.SelectProps{
+						Label:       i18n.T(c, "assistant_source_account"),
+						Placeholder: i18n.T(c, "assistant_source_choose_account"),
+						Options:     options,
+						Disabled:    locked,
+					})
+					el.FillWidth()
+					if changed {
+						f.problem = ""
+					}
 				})
-				el.FillWidth()
-				if changed {
-					f.problem = ""
+				if a.RefreshSourceAccounts != nil {
+					kit.IconButton(c.Key("refresh"), icons.RotateCw, i18n.T(c, "assistant_source_refresh_accounts"), m.control, false).
+						Disabled(s.SourceAccountsLoading).OnClick(a.RefreshSourceAccounts)
 				}
 			})
-			if a.RefreshSourceAccounts != nil {
-				kit.IconButton(c.Key("refresh"), icons.RotateCw, i18n.T(c, "assistant_source_refresh_accounts"), m.control, false).
-					Disabled(s.SourceAccountsLoading).OnClick(a.RefreshSourceAccounts)
+			if len(options) == 0 {
+				hint := i18n.T(c, "assistant_source_no_accounts")
+				if s.SourceAccountsError != "" {
+					hint = s.SourceAccountsError
+				}
+				ui.Text(c.Key("no-acct"), hint).FontSize(kit.RowFont).TextColor(p.Description())
 			}
 		})
-		if len(options) == 0 {
-			hint := i18n.T(c, "assistant_source_no_accounts")
-			if s.SourceAccountsError != "" {
-				hint = s.SourceAccountsError
-			}
-			ui.Text(c.Key("no-acct"), hint).FontSize(kit.RowFont).TextColor(p.Description())
-		}
-	})
 
+	}
 	sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
 
 	switch f.kind {
+	case service.SourceKindFeishu, service.SourceKindPlugin:
+		field := func(key string, value *string, readOnly bool) {
+			label := i18n.T(c, key)
+			taskField(c, key, label, func() {
+				ui.TextInput(c.Key(key+"-input"), value).Label(label).FillWidth().Disabled(locked || readOnly).OnSubmit(submit)
+			})
+		}
+		existing := f.expectedRevision > 0
+		if f.kind == service.SourceKindFeishu {
+			field("assistant_source_app_id", &f.feishuApp, existing)
+			field("assistant_source_group_id", &f.target, existing)
+			field("assistant_source_owner_open", &f.feishuOwner, false)
+			app := strings.ToUpper(strings.TrimSpace(f.feishuApp))
+			if app == "" {
+				app = "CLI_<APP_ID>"
+			}
+			ui.Text(c.Key("secret-hint"), i18n.T(c, "assistant_source_secret_env", "key", "SAILRY_FEISHU_APP_SECRET_FILE_"+app)).FontSize(kit.RowFont).TextColor(p.Description())
+		} else {
+			opts := make([]kit.SelectOption, 0, len(s.SourcePackages))
+			for _, name := range s.SourcePackages {
+				opts = append(opts, kit.SelectOption{Value: name, Label: name})
+			}
+			taskField(c, "plugin", i18n.T(c, "assistant_source_plugin"), func() {
+				el, _ := kit.SelectField(c.Key("plugin-field"), "source-plugin", &f.packageID, kit.SelectProps{Options: opts, Label: i18n.T(c, "assistant_source_plugin"), Disabled: locked || existing})
+				el.FillWidth()
+			})
+			field("assistant_source_target", &f.target, existing)
+			sourceSwitchRow(c, "plugin-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
+			sourceSwitchRow(c, "plugin-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
+		}
 	case service.SourceKindGitHubRepo:
 		ui.Row(c.Key("gh-repo-row")).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
 			taskField(c, "owner", i18n.T(c, "assistant_source_owner"), func() {
@@ -586,6 +631,8 @@ func renderSourceEditForm(
 				Placeholder("is:unresolved").FillWidth().Disabled(locked).OnSubmit(submit)
 		})
 		taskStackField(c, "two-way", i18n.T(c, "assistant_source_two_way"), func() {
+			sourceSwitchRow(c, "note-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
+			sourceSwitchRow(c, "note-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
 			sourceSwitchRow(c, "resolve-done", i18n.T(c, "assistant_source_resolve_on_done"), &f.closeIssueOnDone, locked)
 		})
 	}

@@ -241,7 +241,7 @@ assistant_source_two_way: "Two-way sync"
 assistant_source_comment_on_done: "Comment on Done"
 assistant_source_close_on_done: "Close issue on Done"
 assistant_source_comment_on_delivered: "Comment on Delivered"
-assistant_source_resolve_on_done: "Resolve issue on Done"
+assistant_source_resolve_on_done: "Resolve in the next release after acceptance"
 assistant_source_sync_now: "Sync now"
 assistant_source_delete: "Delete source"
 assistant_source_delete_title: "Delete source"
@@ -317,3 +317,11 @@ assistant_flow_retry: Retry step
 assistant_flow_skip: Skip step
 assistant_flow_reassign: Change Bot
 assistant_flow_updated: Step updated
+
+assistant_source_feishu: "Feishu"
+assistant_source_plugin: "Plugin"
+assistant_source_app_id: "App ID"
+assistant_source_group_id: "Group chat ID"
+assistant_source_owner_open: "Your Feishu open ID"
+assistant_source_secret_env: "Set %{key} to the private secret file path on the Node."
+assistant_source_target: "External target"

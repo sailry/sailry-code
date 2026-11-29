@@ -172,7 +172,7 @@ func buildLeadTurnContext(
 			if len(openInbox) > 0 {
 				b.WriteString("Open inbox items for this project:\n")
 				for _, it := range openInbox {
-					fmt.Fprintf(&b, "- #%d [%s] %s", it.ID, it.Kind, compactLine(it.Title, 120))
+					fmt.Fprintf(&b, "- #%d [%s] %s", it.ID, it.Kind, it.PromptTitle(compactLine(it.Title, 120)))
 					if it.Key != "" {
 						fmt.Fprintf(&b, " (key=%s)", compactLine(it.Key, 256))
 					}

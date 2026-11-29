@@ -1356,12 +1356,16 @@ func queueOwnerDigestTurn(
 	origin native.TurnOrigin,
 	idempotencyKey string,
 ) (protocol.SessionID, protocol.TurnID, error) {
+	input := protocol.DefaultConversationInput()
+	input.Text = text
+	return queueSailryInput(ctx, host, svc, cfg, input, origin, idempotencyKey)
+}
+
+func queueSailryInput(ctx context.Context, host native.Host, svc *BoardService, cfg assistant.OwnerDigestConfig, input protocol.ConversationInput, origin native.TurnOrigin, idempotencyKey string) (protocol.SessionID, protocol.TurnID, error) {
 	sessionID, err := ensureOwnerDigestSession(ctx, host, svc, cfg)
 	if err != nil {
 		return protocol.SessionID{}, protocol.TurnID{}, err
 	}
-	input := protocol.DefaultConversationInput()
-	input.Text = text
 	turnID, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
 		Session:        sessionID,
 		Message:        input,

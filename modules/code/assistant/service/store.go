@@ -199,7 +199,7 @@ type Draft struct {
 
 const (
 	storeFilename = "assistant-work-items.json"
-	storeVersion  = 5
+	storeVersion  = 6
 )
 
 // ErrRevisionConflict indicates that an item has changed since it was read.
@@ -260,31 +260,34 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
-	WorkMigration       uint64               `json:"work_migration,omitempty"`
-	Version             int                  `json:"version"`
-	Items               []Item               `json:"items"`
-	Bindings            []Binding            `json:"conversations,omitempty"`
-	Groups              []Group              `json:"groups,omitempty"`
-	Records             []TaskRecord         `json:"task_history,omitempty"`
-	Charters            []Charter            `json:"charters,omitempty"`
-	Bots                []Bot                `json:"bots,omitempty"`
-	RetiredBotSessions  []retiredBotSession  `json:"retired_bot_sessions,omitempty"`
-	LeadGenerations     map[string]uint64    `json:"lead_generations,omitempty"`
-	Reports             []Report             `json:"reports,omitempty"`
-	Inbox               []InboxItem          `json:"inbox,omitempty"`
-	NextReportID        uint64               `json:"next_report_id,omitempty"`
-	NextInboxID         uint64               `json:"next_inbox_id,omitempty"`
-	DigestConfig        *OwnerDigestConfig   `json:"digest_config,omitempty"`
-	WakeUsage           []ProjectWakeUsage   `json:"wake_usage,omitempty"`
-	WakeHandled         []WakeHandled        `json:"wake_handled,omitempty"`
-	PendingBriefWakes   []PendingBriefWake   `json:"pending_brief_wakes,omitempty"`
-	Minutes             []MeetingMinutes     `json:"minutes,omitempty"`
-	NextMinutesID       uint64               `json:"next_minutes_id,omitempty"`
-	Sources             []ProjectSource      `json:"sources,omitempty"`
-	TriageItems         []TriageItem         `json:"triage_items,omitempty"`
-	NextTriageID        uint64               `json:"next_triage_id,omitempty"`
-	NextTriageSeq       uint64               `json:"next_triage_seq,omitempty"`
-	DismissedTriageRefs []DismissedTriageRef `json:"dismissed_triage_refs,omitempty"`
+	WorkMigration       uint64                   `json:"work_migration,omitempty"`
+	Version             int                      `json:"version"`
+	Items               []Item                   `json:"items"`
+	Bindings            []Binding                `json:"conversations,omitempty"`
+	Groups              []Group                  `json:"groups,omitempty"`
+	Records             []TaskRecord             `json:"task_history,omitempty"`
+	Charters            []Charter                `json:"charters,omitempty"`
+	Bots                []Bot                    `json:"bots,omitempty"`
+	RetiredBotSessions  []retiredBotSession      `json:"retired_bot_sessions,omitempty"`
+	LeadGenerations     map[string]uint64        `json:"lead_generations,omitempty"`
+	Reports             []Report                 `json:"reports,omitempty"`
+	Inbox               []InboxItem              `json:"inbox,omitempty"`
+	NextReportID        uint64                   `json:"next_report_id,omitempty"`
+	NextInboxID         uint64                   `json:"next_inbox_id,omitempty"`
+	DigestConfig        *OwnerDigestConfig       `json:"digest_config,omitempty"`
+	WakeUsage           []ProjectWakeUsage       `json:"wake_usage,omitempty"`
+	WakeHandled         []WakeHandled            `json:"wake_handled,omitempty"`
+	PendingBriefWakes   []PendingBriefWake       `json:"pending_brief_wakes,omitempty"`
+	Minutes             []MeetingMinutes         `json:"minutes,omitempty"`
+	NextMinutesID       uint64                   `json:"next_minutes_id,omitempty"`
+	SourceWakes         map[string]SourceWake    `json:"source_wakes,omitempty"`
+	SourceEvents        map[string]SourceReceipt `json:"source_events,omitempty"`
+	SourceEffects       map[string]SourceEffect  `json:"source_effects,omitempty"`
+	Sources             []ProjectSource          `json:"sources,omitempty"`
+	TriageItems         []TriageItem             `json:"triage_items,omitempty"`
+	NextTriageID        uint64                   `json:"next_triage_id,omitempty"`
+	NextTriageSeq       uint64                   `json:"next_triage_seq,omitempty"`
+	DismissedTriageRefs []DismissedTriageRef     `json:"dismissed_triage_refs,omitempty"`
 
 	assignments map[assignmentKey]uint64 // Current and historical assignment owners, rebuilt on load.
 	workIDs     map[nodeWorkKey]uint64   // Node work IDs and pending start reservations, rebuilt on load.
@@ -296,6 +299,15 @@ func cloneStoreData(d storeData) storeData {
 	for i := range out.Items {
 		out.Items[i].Flow = cloneTeamFlow(out.Items[i].Flow)
 	}
+	if d.SourceWakes != nil {
+		out.SourceWakes = make(map[string]SourceWake, len(d.SourceWakes))
+		for id, w := range d.SourceWakes {
+			w.Event.ExternalRefs = slices.Clone(w.Event.ExternalRefs)
+			out.SourceWakes[id] = w
+		}
+	}
+	out.SourceEvents = maps.Clone(d.SourceEvents)
+	out.SourceEffects = maps.Clone(d.SourceEffects)
 	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)
 	out.Bindings = slices.Clone(d.Bindings)
 	if d.Groups != nil {

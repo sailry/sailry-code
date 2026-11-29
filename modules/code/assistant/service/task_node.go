@@ -311,6 +311,9 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	if err := data.recordChange(item, record); err != nil {
 		return before, before, NodeWorkEffect{}, err
 	}
+	if effect.AppliedDelivery {
+		data.recordSourceFeedback(*item, protocol.TaskFeedbackDelivered, item.Delivery)
+	}
 	if resumedFlow || effect.AppliedDelivery || effect.AppliedLateDelivery {
 		effect.InboxDelta.OpenedReviews, effect.InboxDelta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
 	}

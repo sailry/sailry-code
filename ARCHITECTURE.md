@@ -72,6 +72,8 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 - **Profiles**: Default Desktop and foreground Host profile is `~/.sailry-code`; `just desktop dev` uses `~/.sailry-code-dev`; `just desktop <name>` uses `.runtime/profiles/<name>`.
 - **Crash-safe legacy adoption**: With `LegacyProfile = "~/.sailry"`, starting Desktop without `--data-dir` when `~/.sailry-code` is absent and `~/.sailry` is stopped runs Harness's journaled migration (`~/..sailry-code.legacy-profile/`), relocating stored profile paths, keeping database backups, and repairing linked Git worktree metadata.
 
+Project source bindings and result receipts belong to the Code Node. GitHub and Sentry write through scoped connector accounts. Feishu routes authenticated events from the configured application and group. Installed source plugins report external requests and claim durable work results through the Harness package capability. [Work source setup and plugin contract](docs/work-sources.md).
+
 ## Mobile architecture (`apps/mobile`)
 
 - Package `sailry_code_mobile` (`0.3.1+33`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.

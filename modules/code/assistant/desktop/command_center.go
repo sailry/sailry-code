@@ -338,6 +338,16 @@ func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
 
 func (p *workbench) refreshSourceAccounts() {
 	services := p.services
+	p.sourcePackages = nil
+	if services.Snapshot != nil {
+		if snapshot, ok := services.Snapshot(services.Node); ok && snapshot != nil {
+			for _, pkg := range snapshot.Plugins {
+				if pkg.Enabled {
+					p.sourcePackages = append(p.sourcePackages, pkg.Name)
+				}
+			}
+		}
+	}
 	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
 		p.sourceAccountsBusy = false
 		return
@@ -386,18 +396,19 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"expected_revision": expectedRev,
 				"kind":              draft.Kind,
 				"account":           draft.Account,
-				"enabled":           draft.Enabled,
-				"owner":             draft.Owner,
-				"repo":              draft.Repo,
-				"branch":            draft.Branch,
-				"include_issues":    draft.IncludeIssues,
-				"include_prs":       draft.IncludePRs,
-				"include_ci":        draft.IncludeCI,
-				"labels":            draft.Labels,
-				"sentry_org":        draft.SentryOrg,
-				"sentry_project":    draft.SentryProject,
-				"sentry_query":      draft.SentryQuery,
-				"two_way":           draft.TwoWay,
+				"target":            draft.Target, "package_id": draft.PackageID, "feishu_app_id": draft.FeishuAppID, "feishu_owner": draft.FeishuOwner,
+				"enabled":        draft.Enabled,
+				"owner":          draft.Owner,
+				"repo":           draft.Repo,
+				"branch":         draft.Branch,
+				"include_issues": draft.IncludeIssues,
+				"include_prs":    draft.IncludePRs,
+				"include_ci":     draft.IncludeCI,
+				"labels":         draft.Labels,
+				"sentry_org":     draft.SentryOrg,
+				"sentry_project": draft.SentryProject,
+				"sentry_query":   draft.SentryQuery,
+				"two_way":        draft.TwoWay,
 			})
 			return err
 		}

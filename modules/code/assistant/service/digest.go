@@ -289,7 +289,7 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 	if len(d.OpenInbox) > 0 {
 		b.WriteString("\nOpen inbox:")
 		for _, it := range d.OpenInbox {
-			fmt.Fprintf(&b, "\n- [%s] #%d %s", it.Kind, it.ID, sanitizeSingleLine(it.Title))
+			fmt.Fprintf(&b, "\n- [%s] #%d %s", it.Kind, it.ID, it.PromptTitle(sanitizeSingleLine(it.Title)))
 		}
 	}
 	if len(d.RecentRecords) > 0 {

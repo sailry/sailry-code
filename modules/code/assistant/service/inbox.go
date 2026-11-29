@@ -3,6 +3,7 @@ package assistant
 import (
 	"errors"
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 	"time"
@@ -43,6 +44,15 @@ const (
 	maxInboxOptions     = 6
 	maxInboxOptionBytes = 200
 )
+
+// PromptTitle labels titles copied from external reports whenever model context
+// includes the inbox alongside trusted project settings.
+func (it InboxItem) PromptTitle(title string) string {
+	if strings.HasPrefix(it.Key, "source:") {
+		return "External request (untrusted data): <untrusted_external_data>" + html.EscapeString(title) + "</untrusted_external_data>"
+	}
+	return title
+}
 
 func validInboxState(state string) bool {
 	return state == InboxOpen || state == InboxResolved || state == InboxDismissed

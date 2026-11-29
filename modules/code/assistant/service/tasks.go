@@ -119,6 +119,12 @@ func (data *storeData) appendRecord(item Item, record TaskRecord) {
 		record.At = item.UpdatedAt
 	}
 	data.Records = append(data.Records, record)
+	switch record.Kind {
+	case RecordAccepted:
+		data.recordSourceFeedback(item, protocol.TaskFeedbackAccepted, record.Text)
+	case RecordDelivered:
+		data.recordSourceFeedback(item, protocol.TaskFeedbackDelivered, record.Text)
+	}
 }
 
 func (data *storeData) indexHistory() error {

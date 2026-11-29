@@ -827,7 +827,7 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 			closeCalls++
 			if syncFailureOnce {
 				syncFailureOnce = false
-				return native.HTTPResponse{StatusCode: http.StatusInternalServerError, Body: []byte(`{"message":"upstream down"}`)}, nil
+				return native.HTTPResponse{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"message":"rate limited"}`)}, nil
 			}
 			return native.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{}`)}, nil
 		}

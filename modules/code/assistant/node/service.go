@@ -26,6 +26,7 @@ type BoardService struct {
 	store           *assistant.Store
 	channels        *assistant.FeedbackDispatcher
 	notices         *assistant.FeedbackDispatcher
+	sourceRuntime   *sourceSupervisor
 	sourcePollMu    sync.Mutex
 	sourcePollLocks map[string]*sync.Mutex
 }
@@ -46,13 +47,12 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 	}
 	if host != nil {
 		svc.notices = assistant.NewFeedbackDispatcher(nodeNoticeSink{host: host})
-		svc.RegisterChannelAdapter(newGitHubSourceAdapter(host, svc.store))
-		svc.RegisterChannelAdapter(newSentrySourceAdapter(host, svc.store))
 		if err := svc.store.MigrateWork(ctx, host); err != nil {
 			// Old identities and their reserved role IDs survive an unavailable
 			// provider or storage failure and are retried at the next startup.
 			slog.Error("assistant Work migration is incomplete", "err", err)
 		}
+		svc.sourceRuntime = newSourceSupervisor(svc)
 		if err := reconcileAllAssistantSchedules(ctx, host, svc.store); err != nil {
 			slog.Warn("assistant wake: startup schedule reconcile failed", "err", err)
 		}
@@ -88,7 +88,12 @@ func needsInputTriageKey(itemID, workRevision uint64) string {
 }
 
 func (s *BoardService) AllowProfileScope() bool { return true }
-func (s *BoardService) Close() error            { return nil }
+func (s *BoardService) Close() error {
+	if s.sourceRuntime != nil {
+		s.sourceRuntime.close()
+	}
+	return nil
+}
 
 // RegisterChannelAdapter attaches an external channel or issue-tracker adapter
 // (for example Feishu Bot or GitHub Issues) to receive canonical deduplicated
@@ -109,6 +114,9 @@ func (s *BoardService) emitFeedback(ctx context.Context, item assistant.Item, ki
 		at = s.host.Now().UnixMilli()
 	}
 	ev := assistant.BuildFeedbackEvent(item, kind, summary, detail, at)
+	if s.sourceRuntime != nil && (kind == protocol.TaskFeedbackAccepted || kind == protocol.TaskFeedbackDelivered) {
+		s.sourceRuntime.refresh()
+	}
 	if s.channels != nil {
 		_ = s.channels.Emit(ctx, ev)
 	}
@@ -1218,6 +1226,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Project          protocol.ProjectID          `json:"project"`
 			ExpectedRevision uint64                      `json:"expected_revision"`
 			Kind             assistant.SourceKind        `json:"kind"`
+			PackageID        string                      `json:"package_id,omitempty"`
+			Target           string                      `json:"target,omitempty"`
+			FeishuAppID      string                      `json:"feishu_app_id,omitempty"`
+			FeishuOwner      string                      `json:"feishu_owner,omitempty"`
 			Account          protocol.ConnectorAccountID `json:"account"`
 			Enabled          bool                        `json:"enabled"`
 			Owner            string                      `json:"owner,omitempty"`
@@ -1238,7 +1250,16 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
-		if req.Enabled || req.ExpectedRevision == 0 {
+		if req.Kind == assistant.SourceKindPlugin && (req.Enabled || req.ExpectedRevision == 0) {
+			installed, enabled, err := host.PluginInstalled(ctx, req.PackageID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !installed || !enabled {
+				return nil, nil, invalidCall("select an installed and enabled source plugin")
+			}
+		}
+		if req.Kind.Polled() && (req.Enabled || req.ExpectedRevision == 0) {
 			accounts, err := host.ListConnectorAccounts(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -1258,9 +1279,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 		}
 		saved, err := s.store.SaveProjectSource(assistant.ProjectSource{
-			ID:            req.ID,
-			Project:       req.Project,
-			Kind:          req.Kind,
+			ID:        req.ID,
+			Project:   req.Project,
+			Kind:      req.Kind,
+			PackageID: req.PackageID, Target: req.Target, FeishuAppID: req.FeishuAppID, FeishuOwner: req.FeishuOwner,
 			Account:       req.Account,
 			Enabled:       req.Enabled,
 			Owner:         req.Owner,
@@ -1278,6 +1300,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
+		if s.sourceRuntime != nil {
+			s.sourceRuntime.refresh()
+		}
 		return encodeJSON(saved, changedEvents(true))
 
 	case "source_delete":
@@ -1294,6 +1319,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		if err := s.store.DeleteProjectSource(req.Project, req.ID, req.ExpectedRevision); err != nil {
 			return nil, nil, mapStoreErr(err)
+		}
+		if s.sourceRuntime != nil {
+			s.sourceRuntime.refresh()
 		}
 		return encodeJSON(struct {
 			Deleted bool `json:"deleted"`

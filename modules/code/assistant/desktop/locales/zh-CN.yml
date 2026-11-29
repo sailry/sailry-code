@@ -241,7 +241,7 @@ assistant_source_two_way: "双向同步"
 assistant_source_comment_on_done: "完成时评论"
 assistant_source_close_on_done: "完成时关闭 Issue"
 assistant_source_comment_on_delivered: "交付时评论"
-assistant_source_resolve_on_done: "完成时标记已解决"
+assistant_source_resolve_on_done: "验收后在下次发布时标记为已解决"
 assistant_source_sync_now: "立即同步"
 assistant_source_delete: "删除数据源"
 assistant_source_delete_title: "删除数据源"
@@ -317,3 +317,11 @@ assistant_flow_retry: 重试此步
 assistant_flow_skip: 跳过此步
 assistant_flow_reassign: 换人
 assistant_flow_updated: 步骤已更新
+
+assistant_source_feishu: "飞书"
+assistant_source_plugin: "插件"
+assistant_source_app_id: "应用 ID"
+assistant_source_group_id: "群聊 ID"
+assistant_source_owner_open: "你的飞书 open ID"
+assistant_source_secret_env: "在 Node 上将 %{key} 指向私有密钥文件。"
+assistant_source_target: "外部目标"

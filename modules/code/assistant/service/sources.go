@@ -18,12 +18,16 @@ type SourceKind string
 
 const (
 	SourceKindGitHubRepo    SourceKind = "github_repo"
+	SourceKindFeishu        SourceKind = "feishu"
+	SourceKindPlugin        SourceKind = "plugin"
 	SourceKindSentryProject SourceKind = "sentry_project"
 )
 
 func (k SourceKind) valid() bool {
-	return k == SourceKindGitHubRepo || k == SourceKindSentryProject
+	return k.Polled() || k == SourceKindFeishu || k == SourceKindPlugin
 }
+
+func (k SourceKind) Polled() bool { return k == SourceKindGitHubRepo || k == SourceKindSentryProject }
 
 const (
 	TriageOpen      = "open"
@@ -99,6 +103,11 @@ type ProjectSource struct {
 	Kind          SourceKind                  `json:"kind"`
 	Account       protocol.ConnectorAccountID `json:"account"`
 	Enabled       bool                        `json:"enabled"`
+	PackageID     string                      `json:"package_id,omitempty"`
+	Target        string                      `json:"target,omitempty"`
+	FeishuAppID   string                      `json:"feishu_app_id,omitempty"`
+	FeishuOwner   string                      `json:"feishu_owner,omitempty"`
+	Binding       string                      `json:"binding,omitempty"`
 	Owner         string                      `json:"owner,omitempty"`
 	Repo          string                      `json:"repo,omitempty"`
 	Branch        string                      `json:"branch,omitempty"`
@@ -233,7 +242,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 	if !draft.Kind.valid() {
 		return ProjectSource{}, fmt.Errorf("invalid source kind %q", draft.Kind)
 	}
-	if draft.Account == (protocol.ConnectorAccountID{}) {
+	if draft.Kind.Polled() && draft.Account == (protocol.ConnectorAccountID{}) {
 		return ProjectSource{}, errors.New("source connector account is required")
 	}
 	draft.ID = strings.TrimSpace(draft.ID)
@@ -241,6 +250,9 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		return ProjectSource{}, errors.New("invalid project source ID")
 	}
 
+	if draft.Kind.Polled() {
+		draft.PackageID, draft.Target, draft.FeishuAppID, draft.FeishuOwner, draft.Binding = "", "", "", "", ""
+	}
 	switch draft.Kind {
 	case SourceKindGitHubRepo:
 		draft.Owner = strings.TrimSpace(draft.Owner)
@@ -286,8 +298,20 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		draft.IncludePRs = false
 		draft.IncludeCI = false
 		draft.Labels = nil
-		draft.TwoWay.CommentOnDone = false
-		draft.TwoWay.CommentOnDelivered = false
+	case SourceKindPlugin, SourceKindFeishu:
+		if err := validatePushBinding(draft); err != nil {
+			return ProjectSource{}, err
+		}
+		if draft.Kind == SourceKindPlugin {
+			draft.FeishuAppID, draft.FeishuOwner = "", ""
+		} else {
+			draft.PackageID = ""
+			draft.TwoWay = SourceTwoWay{}
+		}
+		draft.Account = protocol.ConnectorAccountID{}
+		draft.Owner, draft.Repo, draft.Branch, draft.SentryOrg, draft.SentryProject, draft.SentryQuery = "", "", "", "", "", ""
+		draft.Labels = nil
+		draft.IncludeIssues, draft.IncludePRs, draft.IncludeCI = false, false, false
 	}
 
 	draft.Cursor = sanitizeSourceCursor(draft.Cursor)
@@ -295,10 +319,17 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 }
 
 func validateStoredProjectSource(src ProjectSource) error {
-	if !validSourceID(src.ID) || src.Project == (protocol.ProjectID{}) || src.Revision == 0 || !src.Kind.valid() || src.Account == (protocol.ConnectorAccountID{}) {
+	if !validSourceID(src.ID) || src.Project == (protocol.ProjectID{}) || src.Revision == 0 || !src.Kind.valid() || src.Kind.Polled() && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
 	}
 	switch src.Kind {
+	case SourceKindPlugin, SourceKindFeishu:
+		if src.Binding == "" {
+			return errors.New("missing push source binding")
+		}
+		if err := validatePushBinding(src); err != nil {
+			return err
+		}
 	case SourceKindGitHubRepo:
 		if !validPathSegmentToken(src.Owner, maxSourceTokenBytes) || !validPathSegmentToken(src.Repo, maxSourceTokenBytes) {
 			return errors.New("invalid GitHub project source")
@@ -491,6 +522,8 @@ func sourceTargetChanged(a, b ProjectSource) bool {
 			a.IncludePRs != b.IncludePRs ||
 			a.IncludeCI != b.IncludeCI ||
 			!sameNormalizedLabels(a.Labels, b.Labels)
+	case SourceKindFeishu, SourceKindPlugin:
+		return a.Binding != b.Binding
 	case SourceKindSentryProject:
 		return !strings.EqualFold(a.SentryOrg, b.SentryOrg) ||
 			!strings.EqualFold(a.SentryProject, b.SentryProject) ||
@@ -555,7 +588,17 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 	now := time.Now().UnixMilli()
 
+	if normalized.Kind == SourceKindFeishu {
+		for _, other := range data.Sources {
+			if other.ID != normalized.ID && other.Kind == normalized.Kind && other.FeishuAppID == normalized.FeishuAppID && other.Target == normalized.Target {
+				return ProjectSource{}, errors.New("Feishu group already has a project binding")
+			}
+		}
+	}
 	if expectedRevision == 0 {
+		if !normalized.Kind.Polled() {
+			normalized.Binding = protocol.NewRequestID().String()
+		}
 		count := 0
 		for _, existing := range data.Sources {
 			if existing.Project == normalized.Project {
@@ -598,6 +641,10 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 
 	next := normalized
+	next.Binding = existing.Binding
+	if (!existing.Kind.Polled() || !next.Kind.Polled()) && (next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID) {
+		return ProjectSource{}, errors.New("create a new source to change this binding")
+	}
 	next.Revision = existing.Revision + 1
 	next.CreatedAt = existing.CreatedAt
 	if next.CreatedAt == 0 {
@@ -1127,6 +1174,14 @@ func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.Project
 		return nil, err
 	}
 
+	changed, mutated, err := data.upsertTriage(node, project, normalized, nowMs)
+	if err != nil || !mutated {
+		return changed, err
+	}
+	return changed, s.save(data)
+}
+
+func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.ProjectID, normalized []TriageItem, nowMs int64) ([]TriageItem, bool, error) {
 	boardRefs := data.boardCardRefsByProject(node, project)
 	triageIdx := make(map[string]int, len(data.TriageItems))
 	for i, existing := range data.TriageItems {
@@ -1213,7 +1268,7 @@ func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.Project
 		// Brand new triage entry.
 		id, err := data.allocTriageID()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		incoming.ID = id
 		incoming.FirstSeenAt = nowMs
@@ -1231,15 +1286,11 @@ func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.Project
 		mutated = true
 	}
 
-	if !mutated {
-		return nil, nil
-	}
-	data.pruneProjectTriage(project)
-	if err := s.save(data); err != nil {
-		return nil, err
+	if mutated {
+		data.pruneProjectTriage(project)
 	}
 	sortTriageItems(newOrChanged)
-	return newOrChanged, nil
+	return newOrChanged, mutated, nil
 }
 
 func defaultTriageTaskDescription(it TriageItem) string {
