@@ -140,7 +140,7 @@ func (s *Store) ReadProjectTaskCards(ctx context.Context, node protocol.NodeID, 
 // selected owner of an unstarted one. A reassigned board label cannot transfer
 // access to another contact's execution conversation.
 func (item Item) ContactExecutor() string {
-	if item.WorkExecutor != "" {
+	if item.Assignment != (protocol.SessionID{}) || item.WorkExecutor != "" {
 		return item.WorkExecutor
 	}
 	return item.Owner

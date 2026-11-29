@@ -44,6 +44,8 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			desk := &observedContactModel{Script: nodetest.NewScript(nodetest.Step{})}
 			var primary protocol.SessionID
 			var lock sync.Mutex
+			var holdWork bool
+			held := &nodetest.HeldModel{LanguageModel: nodetest.NewScript(nodetest.Step{}), Started: make(chan struct{}), Release: make(chan struct{})}
 			owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: func(_ context.Context, b sdktest.Binding) (fantasy.LanguageModel, error) {
 				lock.Lock()
 				defer lock.Unlock()
@@ -52,6 +54,9 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 				}
 				if primary == b.Session {
 					return desk, nil
+				}
+				if holdWork {
+					return held, nil
 				}
 				return nodetest.NewScript(nodetest.Step{}), nil
 			}})
@@ -94,14 +99,12 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			hello := start("Hello")
 			assistantAwaitTurn(t, owner, hello, nil)
 			_, offered := desk.Observation("")
+			if len(offered) != 4 {
+				t.Fatalf("unexpected model tool surface for a contact: %v", offered)
+			}
 			for _, name := range []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "answer_task_question"} {
 				if !slices.Contains(offered, name) {
 					t.Errorf("desk does not offer %s: %v", name, offered)
-				}
-			}
-			for _, name := range []string{"assign_task_owner", "list_project_reports", "post_project_report", "escalate_to_owner", "resolve_escalation", "list_project_sessions", "list_triage_items", "triage_external_item", "spawn_agent"} {
-				if slices.Contains(offered, name) {
-					t.Errorf("desk offered %s", name)
 				}
 			}
 			desk.mu.Lock()
@@ -110,7 +113,7 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if bytes.Count(prompt, []byte("Notebook/designer")) != 1 || bytes.Contains(prompt, []byte("Notebook/reviewer")) {
 				t.Fatalf("wrong notebook in contact model request")
 			}
-			if !bytes.Contains(prompt, []byte(mine.Instructions)) || bytes.Contains(prompt, []byte(other.Instructions)) || kind == assistant.SquadDeskAssociation && !bytes.Contains(prompt, []byte(squad.Instructions)) {
+			if !bytes.Contains(prompt, []byte("This is your own discussion with the owner")) || !bytes.Contains(prompt, []byte(mine.Instructions)) || bytes.Contains(prompt, []byte(other.Instructions)) || kind == assistant.SquadDeskAssociation && !bytes.Contains(prompt, []byte(squad.Instructions)) {
 				t.Fatal("the contact did not use its own instructions")
 			}
 			dispatch := func(id string, p protocol.Project, extra map[string]any) nodetest.Step {
@@ -231,10 +234,43 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if err != nil || !ok || created.Project != second.ID || created.Owner != executor || saved.Assignment != (protocol.SessionID{}) {
 				t.Fatalf("todo was not bound to this contact: %+v", created)
 			}
+			// Keep already admitted project execution running while another
+			// project's draft still waits on the contact's owner.
+			lock.Lock()
+			holdWork = true
+			lock.Unlock()
+			desk.Reset(dispatch("independent", first, nil), dispatch("removed-draft", second, nil), nodetest.Step{})
+			session = readAssistantSession(t, owner, hello.Session)
+			last := nodetest.Do[protocol.QueuedTurn](t, owner, protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{Session: hello.Session, ExpectedRevision: session.Revision, Message: message}})
+			var pending nativeprotocol.ConversationApproval
+			waitP1b(t, nodetest.Wait, "contact proposal and independent project worker", func() bool {
+				select {
+				case <-held.Started:
+					var ok bool
+					pending, ok = findPendingApproval(t, owner, hello.Session)
+					return ok && pending.Turn == last.ID
+				default:
+					return false
+				}
+			})
+			active := readAssistantToolResult[nativeprotocol.ProjectTaskProgress](t, owner, last, "independent", dispatchProjectTask)
 			if kind == assistant.BotDeskAssociation {
 				nodetest.Command(t, owner, nodetest.DecodeCommand(t, "remove_role", map[string]any{"role": mine.ID, "expected_revision": mine.Revision}))
 			} else {
 				nodetest.Command(t, owner, nodetest.DecodeCommand(t, "remove_team", map[string]any{"team": squad.ID, "expected_revision": squad.Revision}))
+			}
+			close(held.Release)
+			assistantAwaitTurn(t, owner, protocol.QueuedTurn{Session: active.Session, ID: active.Turn}, nil)
+			assistantAwaitTurnStatus(t, owner, last, nil, func(run protocol.ConversationRun) {
+				if run.Status != protocol.ConversationStatusCancelled {
+					t.Fatalf("removed contact kept its unfinished proposal turn: %+v", run)
+				}
+			})
+			_, late := nodetest.Call[protocol.ConversationApproval](t, owner, protocol.Command{Kind: "resolve_approval", Data: protocol.CommandResolveApprovalPayload{
+				Session: hello.Session, Approval: pending.ID, Decision: protocol.ConversationDecision{Kind: "approve"},
+			}})
+			if late == nil || late.Code != nativeprotocol.ErrorCodeConflict {
+				t.Fatalf("removed contact's old proposal accepted: %v", late)
 			}
 			history := readAssistantSession(t, owner, hello.Session)
 			if !history.Archived {
@@ -249,7 +285,7 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 				t.Fatalf("private notes leaked into persisted conversation: %v", err)
 			}
 			items, err = board.List()
-			if err != nil || len(items) != 4 || items[0].Assignment == (protocol.SessionID{}) {
+			if err != nil || len(items) != 5 || items[0].Assignment == (protocol.SessionID{}) {
 				t.Fatalf("deletion lost historical cards: %+v %v", items, err)
 			}
 		})

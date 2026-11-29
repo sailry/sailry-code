@@ -142,3 +142,21 @@ func hasTaskBoardFault(err error, code protocol.ErrorCode) bool {
 	var fault *protocol.Fault
 	return errors.As(err, &fault) && fault.Code == code
 }
+
+func TestContactExecutorUsesConfirmedDispatchIdentity(t *testing.T) {
+	owner, executor := "role:current-owner", "team:original-executor"
+	for _, tc := range []struct {
+		item Item
+		want string
+	}{
+		{Item{Owner: owner}, owner},
+		{Item{Owner: owner, Assignment: protocol.SessionID{1}, WorkExecutor: executor}, executor},
+		// Linked legacy conversations can lack a confirmed executor. The owner
+		// label may already have changed since dispatch.
+		{Item{Owner: owner, Assignment: protocol.SessionID{1}}, ""},
+	} {
+		if got := tc.item.ContactExecutor(); got != tc.want {
+			t.Errorf("contact for %+v = %q, want %q", tc.item, got, tc.want)
+		}
+	}
+}
