@@ -86,6 +86,7 @@ type screen struct {
 	OpenInboxCount              int
 	BoardActiveCount            int
 	ActivityFocus               activityFocus
+	ActivityProject             string
 	CharterDialog               charterDialogRequest
 	ModelOptions                func() []kit.ModelOption // the open host's models
 	Hosts                       []hostInfo
@@ -115,6 +116,7 @@ type screen struct {
 type screenActions struct {
 	taskActions
 	Select, SelectProject func(string)
+	FilterActivityProject func(string)
 	Mention               func(recipientRow)
 	ShowBoard             func()
 	ShowInbox             func()
@@ -165,6 +167,7 @@ type workbench struct {
 	selectedProject          protocol.ProjectID
 	pendingFocus             protocol.SessionID
 	activityFocus            activityFocus
+	activityProject          string
 	charterDialogSeq         uint64
 	charterDialogReq         charterDialogRequest
 	sourcePackages           []string
@@ -250,6 +253,12 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		taskActions: p.taskActions(),
 		Select:      p.selectRecipient, SelectProject: p.selectProject, Mention: p.mentionRecipient,
 		ShowBoard: p.showBoard, ShowInbox: p.showInbox, OpenInboxOn: p.openInboxOn,
+		FilterActivityProject: func(project string) {
+			if p.activityProject != project {
+				p.activityProject = project
+				p.invalidate()
+			}
+		},
 		OpenProject:       p.openProject,
 		OpenCharterDialog: p.openCharterDialog, SaveCharter: p.saveCharter,
 		OpenProjectOn:     p.openProjectOn,
@@ -472,6 +481,7 @@ func (p *workbench) hide() {
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
 	p.sourceAccountsGen++
 	p.proposals = nil
+	p.activityProject = ""
 	p.pendingDeskSession = protocol.SessionID{}
 }
 
@@ -572,6 +582,12 @@ func (p *workbench) projectScreen() {
 		LinkProject:           scope.Project,
 		ActivityOnline:        p.data.activityOnline,
 	}
+	if p.activityProject != "" && p.activityProject != boardAllProjects {
+		if _, found := p.projectByKey(p.activityProject); !found {
+			p.activityProject = boardAllProjects
+		}
+	}
+	s.ActivityProject = p.activityProject
 	p.projectRemoteRows(&s)
 	s.Contacts = p.sidebarContacts()
 	// Preserve the board's project filter across switches between views.
@@ -686,7 +702,7 @@ func (p *workbench) projectScreen() {
 			}
 			s.AvailableLinks[item.ID] = true
 		}
-		if activeView == viewInbox {
+		if activeView == viewInbox && (p.activityProject == "" || p.activityProject == boardAllProjects || p.activityProject == item.Project.String()) {
 			s.ProjectItems = append(s.ProjectItems, item)
 		}
 		shown := !filtered || item.Project == filter.id

@@ -240,7 +240,15 @@ func (p *workbench) speakerRow(session view.Session) (recipientRow, bool) {
 		if team, found := p.data.recipient(target); found {
 			return team.recipientRow, true
 		}
-		return recipientRow{Key: target, ID: strings.TrimPrefix(target, "team:"), Group: "team", nameKey: "assistant_deleted_squad"}, true
+		row := recipientRow{Key: target, ID: strings.TrimPrefix(target, "team:"), Group: "team", nameKey: "assistant_deleted_squad"}
+		for _, member := range session.Roles.Profiles {
+			icon := protocol.BotAvatarFor(member.ID.String())
+			if member.Appearance != nil && member.Appearance.Icon != "" {
+				icon = member.Appearance.Icon
+			}
+			row.MemberAvatars = append(row.MemberAvatars, icon)
+		}
+		return row, true
 	case strings.HasPrefix(target, "role:"):
 		if len(session.Roles.Profiles) == 1 {
 			role := session.Roles.Profiles[0]

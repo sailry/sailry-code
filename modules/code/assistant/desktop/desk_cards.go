@@ -131,11 +131,17 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 	if found {
 		title = item.Title
 		status = statusLabel(c, item.Status)
+		if p.projection.CardMeta[item.ID].WorkState == cardWorkAwaitingApproval {
+			status = i18n.T(c, "assistant_contact_awaiting")
+		}
 		if flow := item.Flow; flow != nil && flow.Status != protocol.TeamFlowCompleted {
 			if flow.Current < 0 {
 				step = i18n.T(c, "assistant_flow_lead")
 			} else if flow.Current < len(flow.Steps) {
 				step = i18n.T(c, "assistant_flow_"+string(flow.Steps[flow.Current].Kind))
+			}
+			if flow.Status == protocol.TeamFlowRunning && flow.QueuePaused {
+				status = i18n.T(c, "assistant_contact_paused")
 			}
 			if flow.Status == protocol.TeamFlowAwaitingDecision || item.NeedsInput != "" {
 				status = i18n.T(c, "assistant_contact_awaiting")
@@ -162,13 +168,19 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 		if readonly {
 			return
 		}
-		if item.Status == service.InReview && (item.Flow == nil || item.Flow.Status != protocol.TeamFlowAwaitingDecision) {
+		if taskStartable(item) && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {
+			kit.Primary(c.Key("start"), i18n.T(c, "assistant_contact_confirm_start"), !p.projection.CanWrite).OnClick(func() {
+				state := taskUIOf(c)
+				msg := i18n.T(c, "assistant_task_started")
+				p.startTask(item, taskFormOf(item), func(err error) { state.finish(c, err, msg) })
+			})
+		} else if item.Status == service.InReview && (item.Flow == nil || item.Flow.Status != protocol.TeamFlowAwaitingDecision) {
 			kit.Primary(c.Key("accept"), i18n.T(c, "assistant_task_accept"), !p.projection.CanWrite).OnClick(func() {
 				success := i18n.T(c, "assistant_task_accepted")
 				uiState := taskUIOf(c)
 				p.acceptTask(item, func(err error) { uiState.finish(c, err, success) })
 			})
-		} else if item.NeedsInput != "" || item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
+		} else if p.projection.CardMeta[item.ID].WorkState == cardWorkAwaitingApproval || item.NeedsInput != "" || item.Flow != nil && item.Flow.Status == protocol.TeamFlowAwaitingDecision {
 			kit.Primary(c.Key("review"), i18n.T(c, "assistant_contact_review"), false).OnClick(func() { p.openItem(item) })
 		}
 	})

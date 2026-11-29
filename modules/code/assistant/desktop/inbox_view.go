@@ -37,6 +37,7 @@ func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxTab) {
 	if project != (protocol.ProjectID{}) {
 		filter = project.String()
 	}
+	p.activityProject = filter
 	p.activityFocus = activityFocus{seq: p.activityFocus.seq + 1, project: filter, kind: kind}
 	p.invalidate()
 }
@@ -83,6 +84,9 @@ func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 	if target := s.ActivityFocus; target.seq != 0 && target.seq != filter.focusSeq {
 		filter.focusSeq, filter.project, filter.kind = target.seq, target.project, target.kind
 	}
+	if s.ActivityProject != "" {
+		filter.project = s.ActivityProject
+	}
 	if filter.project == "" || filter.project == boardAllProjects {
 		return
 	}
@@ -106,7 +110,12 @@ func renderInboxHeader(c *ui.Context, s screen, a screenActions) {
 		}
 		if len(s.AvailableProjects) > 0 {
 			rows := append([]projectRow{{Key: boardAllProjects}}, s.AvailableProjects...)
-			headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) { filter.project = key })
+			headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) {
+				filter.project = key
+				if a.FilterActivityProject != nil {
+					a.FilterActivityProject(key)
+				}
+			})
 		}
 		if a.OpenDigestDialog != nil {
 			kit.IconButton(c.Key("daily-report-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), metricsOf(c).control, false).OnClick(a.OpenDigestDialog)
