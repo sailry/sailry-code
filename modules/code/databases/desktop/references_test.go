@@ -1,0 +1,59 @@
+package desktop_test
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
+	databases "github.com/sailry/sailry-code/modules/code/databases/desktop"
+	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+)
+
+func TestDatabasesComposerMentionFollowsAssembly(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []struct {
+		name               string
+		assembly           native.Assembly
+		wantDatabases, ssh bool
+	}{
+		{name: "omitted", assembly: native.Assembly{}},
+		{name: "databases only", assembly: native.Assemble(databases.Register), wantDatabases: true},
+		{name: "databases and ssh", assembly: native.Assemble(databases.Register, ssh.Register), wantDatabases: true, ssh: true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			t.Parallel()
+			w := support.Open(t, databaseHost(), variant.assembly)
+			project := w.CreateProject("Mentions fixture", t.TempDir())
+			w.OpenProjectSession(project.ID)
+
+			w.Await("composer did not take focus", func() bool {
+				if w.Tester.Focused(support.Label("composer")) {
+					return true
+				}
+				if composer, ok := w.Tester.AccessByRole(ui.RoleTextField, support.Label("composer")); ok {
+					w.Click(composer)
+				}
+				return false
+			})
+			w.Tester.Type("@")
+			w.Await("the @ mention picker did not open", func() bool {
+				_, found := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_context"))
+				return found
+			})
+
+			_, hasDatabases := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_databases"))
+			_, hasSSH := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_ssh"))
+			hasConnectionsGroup := w.Tester.HasText(support.Label("reference_group_connections"))
+			if hasDatabases != variant.wantDatabases {
+				t.Fatalf("databases option = %v, want %v (texts: %q)", hasDatabases, variant.wantDatabases, w.Tester.Texts())
+			}
+			if hasSSH != variant.ssh {
+				t.Fatalf("ssh option = %v, want %v (texts: %q)", hasSSH, variant.ssh, w.Tester.Texts())
+			}
+			if hasConnectionsGroup != (variant.wantDatabases || variant.ssh) {
+				t.Fatalf("connections group heading = %v, want %v (texts: %q)", hasConnectionsGroup, variant.wantDatabases || variant.ssh, w.Tester.Texts())
+			}
+		})
+	}
+}

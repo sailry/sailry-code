@@ -50,6 +50,7 @@ var builtins = map[string][]string{
 func Register(assembly *native.Assembly) {
 	assembly.WorkspacePages = append(assembly.WorkspacePages, Page())
 	assembly.Locales = append(assembly.Locales, workspaceLocales)
+	assembly.RegisterComposerReference(native.ComposerReferenceDatabases)
 	registerLinks(assembly)
 }
 
