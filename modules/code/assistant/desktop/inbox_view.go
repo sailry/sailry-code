@@ -19,10 +19,11 @@ import (
 type inboxTab string
 
 const (
-	inboxAll     inboxTab = ""
-	inboxPending inboxTab = "pending"
-	inboxIssues  inboxTab = "issues"
-	inboxReports inboxTab = "reports"
+	inboxAll      inboxTab = ""
+	inboxPending  inboxTab = "pending"
+	inboxIssues   inboxTab = "issues"
+	inboxReports  inboxTab = "reports"
+	inboxProgress inboxTab = "progress"
 )
 
 type activityFocus struct {
@@ -66,8 +67,8 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 func renderInboxTitle(c *ui.Context, s screen) {
 	filter := inboxFilterOf(c)
 	normalizeInboxProjectFilter(filter, s)
-	kinds := []inboxTab{inboxAll, inboxPending, inboxIssues, inboxReports}
-	labels := []string{i18n.T(c, "assistant_inbox_filter_all"), i18n.T(c, "assistant_inbox_filter_pending"), i18n.T(c, "assistant_issues"), i18n.T(c, "assistant_reports")}
+	kinds := []inboxTab{inboxAll, inboxPending, inboxIssues, inboxReports, inboxProgress}
+	labels := []string{i18n.T(c, "assistant_inbox_filter_all"), i18n.T(c, "assistant_inbox_filter_pending"), i18n.T(c, "assistant_issues"), i18n.T(c, "assistant_reports"), i18n.T(c, "assistant_contact_progress")}
 	selected := max(0, slices.Index(kinds, filter.kind))
 	seg := kit.Segmented(c, "inbox-tabs", &selected, labels, kit.SegmentedProps{}).Shrink(0)
 	if seg.Changed() && selected >= 0 && selected < len(kinds) {
@@ -100,9 +101,12 @@ func renderInboxHeader(c *ui.Context, s screen, a screenActions) {
 			s.Project = filter.project
 			renderTriageHeader(c, s, a)
 		}
-		if len(s.AvailableProjects) >= 2 {
+		if len(s.AvailableProjects) > 0 {
 			rows := append([]projectRow{{Key: boardAllProjects}}, s.AvailableProjects...)
 			headerProjectPicker(c, "assistant-inbox-project", rows, filter.project, func(key string) { filter.project = key })
+		}
+		if a.OpenDigestDialog != nil {
+			kit.IconButton(c.Key("daily-report-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), metricsOf(c).control, false).OnClick(a.OpenDigestDialog)
 		}
 	})
 }
@@ -134,9 +138,10 @@ func buildWorkFeed(s screen) []workFeedEntry {
 		for i, issue := range s.ProjectTriage {
 			entries = append(entries, workFeedEntry{issue.UpdatedAt, issue.Project.String(), inboxIssues, i, false})
 		}
-	} else if s.ProjectActivity != nil {
+	}
+	if s.ProjectActivity != nil {
 		for i, event := range s.ProjectActivity.Timeline {
-			entries = append(entries, workFeedEntry{event.Record.At, event.Item.Project.String(), inboxAll, i, false})
+			entries = append(entries, workFeedEntry{event.Record.At, event.Item.Project.String(), inboxProgress, i, false})
 		}
 	}
 	for i, report := range s.ProjectReports {
@@ -169,7 +174,8 @@ func (f *workFeedLayout) update(c *ui.Context, s screen, tab inboxTab, project s
 	f.first, f.groups = first, nil
 	var visible []workFeedEntry
 	for _, entry := range s.Feed {
-		if (tab != inboxAll && tab != entry.kind) || (project != "" && project != boardAllProjects && project != entry.project) {
+		pendingIssue := tab == inboxPending && entry.kind == inboxIssues && s.ProjectTriage[entry.index].Status == service.TriageOpen
+		if (tab != inboxAll && tab != entry.kind && !pendingIssue) || (project != "" && project != boardAllProjects && project != entry.project) {
 			continue
 		}
 		if entry.kind == inboxIssues && s.ProjectTriage[entry.index].Status != service.TriageOpen && (tab != inboxIssues || !closed) {

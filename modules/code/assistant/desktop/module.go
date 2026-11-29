@@ -547,7 +547,7 @@ func (p *workbench) projectScreen() {
 		SourceAccountsLoading: p.sourceAccountsBusy,
 		SourceAccountsError:   p.sourceAccountsErr,
 		Inbox:                 openInbox,
-		OpenInboxCount:        len(openInbox) + p.openIssueCount(),
+		OpenInboxCount:        pendingInboxCount(openInbox) + p.openIssueCount(),
 		CharterDialog:         p.charterDialogReq,
 		Hosts:                 p.hosts.list,
 		Host:                  p.services.Node,

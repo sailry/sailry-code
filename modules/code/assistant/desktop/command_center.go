@@ -792,6 +792,16 @@ func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply strin
 	}
 }
 
+func pendingInboxCount(rows []inboxRow) int {
+	count := 0
+	for _, row := range rows {
+		if row.Kind != service.InboxBrief {
+			count++
+		}
+	}
+	return count
+}
+
 func (p *workbench) buildCommandCenterInbox() []inboxRow {
 	var out []inboxRow
 	// Live approvals are read from the current conversation on this host.
@@ -813,8 +823,10 @@ func (p *workbench) buildCommandCenterInbox() []inboxRow {
 				LiveApproval: true, ProjectName: p.projectNameFor(project), WaitingKind: "approval",
 			})
 		}
-		if current, ok := p.conversationSession(p.scopeFor(sailry)); ok {
-			addApproval(current, protocol.ProjectID{}, "Sailry")
+		for _, contact := range p.data.recipients {
+			if current, ok := p.conversationSession(p.scopeFor(contact.Key)); ok {
+				addApproval(current, protocol.ProjectID{}, contact.Name)
+			}
 		}
 		for _, charter := range p.charters {
 			if current, ok := p.leadSessionFor(charter); ok {
@@ -930,7 +942,7 @@ func (p *workbench) projectActivityHistory(s screen) *recipientInfo {
 	info := &recipientInfo{}
 	byID := make(map[uint64]service.Item, len(s.ProjectItems))
 	var key strings.Builder
-	key.WriteString(s.SelectedProject.String())
+	key.WriteString(s.Host.String())
 	for _, item := range s.ProjectItems {
 		byID[item.ID] = item
 		info.taskIDs = append(info.taskIDs, item.ID)

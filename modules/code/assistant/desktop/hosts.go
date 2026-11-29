@@ -462,7 +462,7 @@ func (p *workbench) projectRemoteRows(s *screen) {
 			item.Host = host.Label
 			s.Inbox = append(s.Inbox, item)
 		}
-		s.OpenInboxCount += len(idx.Items)
+		s.OpenInboxCount += pendingInboxCount(idx.Items)
 	}
 	if len(s.Inbox) > 0 && s.multiHost() {
 		// One list across hosts, newest first; live approvals stay on top.
