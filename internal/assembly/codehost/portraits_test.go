@@ -2,6 +2,7 @@ package codehost_test
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
@@ -13,7 +14,7 @@ import (
 
 func TestStoredContactPortraitSurvivesRestartAndProfileEdit(t *testing.T) {
 	const original = "ow-sailry"
-	profile := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "profile")
 	start := func() *node.Node {
 		return nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly()})
 	}
