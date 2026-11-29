@@ -43,6 +43,7 @@ In `plugin.json`, declare `work.sources` in `extensions["dev.sailry.platform"].a
 
 ```json
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "example-helpdesk",
   "version": "1.0.0",
   "extensions": {
