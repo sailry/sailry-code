@@ -587,12 +587,9 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, op
 	title, _, _ := inboxEntryText(c, s, e)
 	b := ui.ButtonBase(c.Key(e.key)).Label(title).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(open).
 		FillWidth().MinWidth(0).Padding(m.item+m.hair, m.item+m.hair).Radius(p.Radius).Gap(m.item + m.hair).AlignItems(ui.Start)
-	switch {
-	case selected:
-		b.Background(p.Selected())
-	case b.Hovered():
-		b.Background(p.Hover)
-	}
+	// The sidebar's selection and hover fills, so a chosen entry reads as a
+	// chosen conversation does.
+	b.Background(p.SidebarItem(selected, b.Hovered()))
 	b.Children(func() {
 		ui.Box(c.Key("mark")).Size(14, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
 		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
