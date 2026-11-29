@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -160,17 +161,21 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 					if !enabled {
 						return
 					}
-					scheduleBlock(c, "when", func() {
-						scheduleRow(c, "bot", i18n.T(c, "assistant_digest_bot"), func() {
+					ui.Divider(c.Key("sep")).Background(p.Border)
+					ui.Column(c.Key("when")).FillWidth().Gap(m.inset).Padding(m.item, m.cardInset, m.cardInset, m.cardInset).Children(func() {
+						digestFormField(c, "bot", i18n.T(c, "assistant_digest_bot"), nil, func() {
 							renderDigestBotPicker(c, "digest-bot", s, &f.bot, locked)
 						})
-						scheduleRow(c, "days", i18n.T(c, "assistant_schedule_days"), func() {
-							renderWeekdayToggles(c, "digest-days", &f.days, locked, func() { f.problem = "" })
+						digestFormField(c, "days", i18n.T(c, "assistant_schedule_days"), func() {
 							renderDayPresets(c, &f.days, locked)
+						}, func() {
+							renderDigestWeekdays(c, &f.days, locked, func() { f.problem = "" })
 						})
-						scheduleRow(c, "time", i18n.T(c, "assistant_schedule_time"), func() {
-							renderScheduleTime(c, "digest-at", &f.hour, &f.minute, locked)
-							renderScheduleTimezone(c, "digest-tz", &f.timezone, locked)
+						digestFormField(c, "time", i18n.T(c, "assistant_schedule_time"), nil, func() {
+							ui.Row(c.Key("time-row")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+								renderScheduleTime(c, "digest-at", &f.hour, &f.minute, locked)
+								renderScheduleTimezone(c, "digest-tz", &f.timezone, locked)
+							})
 						})
 					})
 				})
@@ -211,8 +216,36 @@ func renderDigestBotPicker(c *ui.Context, id string, s screen, bot *string, lock
 	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &current, kit.SelectProps{
 		Label: i18n.T(c, "assistant_digest_bot"), Options: options, Disabled: locked,
 	})
-	el.Width(c.Theme().Space(56)).Shrink(1).MinWidth(0)
+	el.FillWidth()
 	if changed {
 		*bot = current
 	}
+}
+
+func digestFormField(c *ui.Context, key, label string, trailing, control func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Column(c.Key(key)).FillWidth().Gap(m.tight).Children(func() {
+		ui.Row(c.Key("head")).FillWidth().MinHeight(24).Gap(m.item).AlignItems(ui.Center).Children(func() {
+			ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.Description()).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if trailing != nil {
+				trailing()
+			}
+		})
+		control()
+	})
+}
+
+func renderDigestWeekdays(c *ui.Context, days *[7]bool, disabled bool, onChange func()) {
+	m := metricsOf(c)
+	ui.Row(c.Key("digest-days")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+		for day := 1; day <= 7; day++ {
+			idx := day - 1
+			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], true, disabled, func() {
+				days[idx] = !days[idx]
+				if onChange != nil {
+					onChange()
+				}
+			}).Grow(1).MinWidth(0)
+		}
+	})
 }

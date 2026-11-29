@@ -19,8 +19,8 @@ import (
 // scheduleRow is one labeled line of a schedule.
 func scheduleRow(c *ui.Context, key, label string, controls func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Row(c.Key(key)).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Text(c.Key("label"), label).Width(44).Shrink(0).FontSize(kit.RowFont).TextColor(p.Description()).TextAlign(ui.Start).SingleLine()
+	ui.Row(c.Key(key)).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Start).Children(func() {
+		ui.Text(c.Key("label"), label).Width(72).Shrink(0).Padding(6, 0, 0, 0).FontSize(kit.RowFont).TextColor(p.Description()).TextAlign(ui.Start).SingleLine()
 		ui.Row(c.Key("controls")).Grow(1).Shrink(1).MinWidth(0).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(controls)
 	})
 }
@@ -43,7 +43,7 @@ func renderScheduleTime(c *ui.Context, id string, hour, minute *int, locked bool
 	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &at, kit.SelectProps{
 		Label: i18n.T(c, "assistant_schedule_time"), Options: options, Disabled: locked,
 	})
-	el.Width(c.Theme().Space(24))
+	el.Width(c.Theme().Space(28)).Shrink(0)
 	if changed {
 		var hh, mm int
 		if _, err := fmt.Sscanf(at, "%d:%d", &hh, &mm); err == nil {
@@ -76,7 +76,7 @@ func renderScheduleTimezone(c *ui.Context, id string, zone *string, locked bool)
 	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &current, kit.SelectProps{
 		Label: i18n.T(c, "assistant_digest_timezone"), Options: options, Disabled: locked,
 	})
-	el.Width(c.Theme().Space(56)).Shrink(1).MinWidth(0)
+	el.Grow(1).Shrink(1).MinWidth(0)
 	if changed {
 		*zone = current
 	}
@@ -118,10 +118,10 @@ func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
 // scheduleChip is a day or preset toggle as high as the selects beside
 // it. A chosen day is filled in the brand color; a matching preset, which
 // only describes the days, has the brand tint.
-func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bool, toggle func()) {
+func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bool, toggle func()) ui.Element {
 	p, m := theme.Of(c), metricsOf(c)
 	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
-		MinWidth(c.Theme().Space(10)).Height(c.Theme().Space(8)).PaddingX(m.item).Radius(p.Radius).
+		Height(c.Theme().Space(8)).PaddingX(m.item).Radius(p.Radius).
 		Center().Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(toggle)
 	ink := p.MutedForeground
 	switch {
@@ -139,12 +139,12 @@ func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bo
 		}
 	}
 	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine() })
+	return b
 }
 
-// renderDayPresets offers Weekdays and Every day for a day set, set off
-// from the days by a rule.
+// renderDayPresets offers Weekdays and Every day presets alongside day selectors.
 func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
-	p, m := theme.Of(c), metricsOf(c)
+	m := metricsOf(c)
 	presets := []struct {
 		key  string
 		days [7]bool
@@ -153,7 +153,6 @@ func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
 		{"assistant_digest_everyday", [7]bool{true, true, true, true, true, true, true}},
 	}
 	ui.Row(c.Key("presets")).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-		ui.Box(c.Key("rule")).Size(1, 16).Background(p.Border).Margin(0, m.tight)
 		for _, preset := range presets {
 			scheduleChip(c, preset.key, i18n.T(c, preset.key), *days == preset.days, false, locked, func() { *days = preset.days })
 		}

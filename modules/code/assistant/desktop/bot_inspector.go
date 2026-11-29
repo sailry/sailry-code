@@ -339,13 +339,13 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 			})
 		})
 	}
+	if len(contact.Members) > 0 {
+		renderContactMembers(c, contact.Members)
+	}
 	tasks("assistant_contact_active", contact.Active, true)
 	renderBotWaiting(c, &contact.Work, a)
 	if len(contact.Work.Projects) > 0 {
 		renderBotProjects(c, contact.Work.Projects, a)
-	}
-	if len(contact.Members) > 0 {
-		renderContactMembers(c, contact.Members)
 	}
 	tasks("assistant_contact_done", contact.Done, false)
 	renderContactMemory(c, s, info, a)

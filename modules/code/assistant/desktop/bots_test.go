@@ -144,11 +144,12 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 	node := protocol.NodeID{8}
 	cat := i18n.New(Locales)
 	for _, tc := range []struct {
-		name string
-		row  recipientRow
+		name    string
+		row     recipientRow
+		members []contactMember
 	}{
-		{"bot", recipientRow{Key: "role:ada", Group: "role", Name: "Ada"}},
-		{"group", recipientRow{Key: "team:eng", Group: "team", Name: "Engineering"}},
+		{"bot", recipientRow{Key: "role:ada", Group: "role", Name: "Ada"}, nil},
+		{"group", recipientRow{Key: "team:eng", Group: "team", Name: "Engineering"}, []contactMember{{Row: recipientRow{Key: "role:ada", Group: "role", Name: "Ada"}, Description: "Builds things"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := workbench{services: view.Services{Node: node}, view: viewRecipient}
@@ -157,6 +158,7 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 			if info == nil || info.Contact == nil || info.Contact.Work.Total != 0 {
 				t.Fatalf("expected empty waiting info, got %+v", info)
 			}
+			info.Contact.Members = tc.members
 			s.Inspector = info
 			tester := ui.NewTester(func(c *ui.Context) {
 				i18n.Bind(c, cat)
@@ -170,6 +172,14 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 			}
 			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting_empty")) {
 				t.Fatalf("missing empty waiting message in %q", tester.Texts())
+			}
+			if len(tc.members) > 0 {
+				membersBounds, okM := tester.Find(cat.In("zh-CN", "assistant_contact_members"))
+				activeBounds, okA := tester.Find(cat.In("zh-CN", "assistant_contact_active"))
+				waitingBounds, okW := tester.Find(cat.In("zh-CN", "assistant_bot_waiting"))
+				if !okM || !okA || !okW || membersBounds.Y >= activeBounds.Y || membersBounds.Y >= waitingBounds.Y {
+					t.Fatalf("expected members (%+v) above active (%+v) and waiting (%+v)", membersBounds, activeBounds, waitingBounds)
+				}
 			}
 		})
 	}
