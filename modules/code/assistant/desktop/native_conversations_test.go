@@ -77,20 +77,28 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		t.Fatal("bot should offer project references, not a project picker")
 	}
 
-	// Team and role recipients cannot be opened as new chats from navigation.
-	p.selectRecipient(role)
-	p.projectScreen()
-	p.selectRecipient(team)
-	p.projectScreen()
-	if len(mounts) != 1 || p.selected != sailry || !bot.CanSend() {
-		t.Fatalf("team/role selectRecipient unexpectedly created a mount or changed selection: mounts=%d selected=%q", len(mounts), p.selected)
+	for _, cc := range []struct {
+		target, kind, id string
+	}{
+		{role, service.BotDeskAssociation, roleDraft.Role.String()},
+		{team, service.SquadDeskAssociation, teamDraft.Team.String()},
+	} {
+		p.selectRecipient(cc.target)
+		p.projectScreen()
+		desk := mounts[len(mounts)-1]
+		if p.selected != cc.target || !desk.CanSend() || desk.Draft.Project != (protocol.ProjectID{}) ||
+			desk.Draft.Association.Kind != cc.kind || desk.Draft.Association.ID != cc.id ||
+			!desk.ProjectMentions || !desk.HideWelcomeShortcuts || !desk.HideNewSession || !desk.ExecutorMentions || bot.CanSend() {
+			t.Fatalf("incorrect contact desk %s: %+v", cc.target, desk.Draft)
+		}
 	}
-
 	p.selectRecipient(groupKey)
 	p.projectScreen()
-	if len(mounts) != 1 || p.selected != sailry || !bot.CanSend() {
-		t.Fatal("a retired group changed the active Sailry conversation")
+	if len(mounts) != 3 || p.selected != team {
+		t.Fatal("a retired group changed the active desk")
 	}
+	p.selectRecipient(sailry)
+	p.projectScreen()
 	p.selectProject(second.String())
 	p.projectScreen()
 	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !bot.CanSend() || bot.Draft.Project != empty.Project {
@@ -110,7 +118,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 
 	p.selectRecipient(sailry)
 	p.projectScreen()
-	if len(mounts) != 1 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
+	if len(mounts) != 3 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
 		t.Fatal("switching recipients or projects moved or replaced the bot draft")
 	}
 }
@@ -527,5 +535,47 @@ func TestArchivedBotAndGroupKeepReadOnlyHistoryAndOriginalSpeaker(t *testing.T) 
 	}
 	if got := spec.DefaultSpeaker().Name; got != "Sailry" {
 		t.Fatalf("live manager name = %q", got)
+	}
+}
+
+func TestContactHistoryUsesTheOriginalSessionAfterDeletion(t *testing.T) {
+	node := protocol.NodeID{1}
+	role := protocol.RoleProfile{ID: protocol.RoleID{2}, Name: "Review"}
+	key := "role:" + role.ID.String()
+	session := view.Session{ID: protocol.SessionID{3}, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: service.BotDeskAssociation, ID: role.ID.String(),
+	}}
+	session.Roles.Profiles = []protocol.RoleProfile{role}
+	snap := testprotocol.Snapshot{Roles: []protocol.RoleProfile{role}, Sessions: []view.Session{session}}
+	var selected protocol.SessionID
+	var spec view.ConversationSpec
+	p := workbench{active: true, loaded: true, visible: func() bool { return true }, selected: key,
+		conversations: make(map[service.Scope]view.Conversation),
+		services: view.Services{Node: node, Connected: func() bool { return true },
+			Snapshot: func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
+			MountConversation: func(s view.ConversationSpec) view.Conversation {
+				spec = s
+				return view.Conversation{Render: func(*ui.Context) {}, Close: func() {},
+					FocusSession:    func(id protocol.SessionID) bool { selected = id; return true },
+					SelectedSession: func() protocol.SessionID { return selected },
+				}
+			},
+		},
+	}
+	p.data = readCatalog(p.services, nil)
+	p.selectRecipient(key)
+	p.projectScreen()
+	if selected != session.ID || !spec.Match(session) || !spec.CanSend() {
+		t.Fatal("returning to the contact did not resume its own conversation")
+	}
+	snap.Roles = nil
+	p.data = readCatalog(p.services, nil)
+	p.openSession(node, session.ID)
+	p.projectScreen()
+	if selected != session.ID || !p.projection.ReadOnly || !spec.ReadOnlyHistory(session) || spec.CanSend() || spec.Match(session) {
+		t.Fatal("a link to a deleted contact did not open the original read-only conversation")
+	}
+	if got := spec.DefaultSpeaker(); got.Name != role.Name {
+		t.Fatalf("the deleted contact's historical name = %q", got.Name)
 	}
 }

@@ -514,6 +514,15 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 }
 
 func (p *workbench) projectScreen() {
+	if p.selected != sailry && p.activeView() == viewRecipient && p.loaded {
+		if _, exists := p.data.recipient(p.selected); !exists {
+			// A deleted contact remains readable through the selected transcript.
+			p.selected = sailry
+			if p.opened != nil {
+				p.focusConversation(*p.opened)
+			}
+		}
+	}
 	activeView := p.activeView()
 	p.view = activeView
 	p.board = activeView == viewBoard
@@ -793,10 +802,10 @@ func (p *workbench) syncMountedSession(sessionOut *protocol.SessionID, mounted v
 }
 
 func (p *workbench) selectRecipient(key string) {
-	if key != sailry {
-		return
-	}
-	if _, ok := p.data.recipient(key); ok {
+	if current, ok := p.data.recipient(key); ok {
+		if deskAssociation(current) == nil {
+			return
+		}
 		if mounted := p.conversations[p.scopeFor(key)]; mounted.ResumeConversation != nil {
 			mounted.ResumeConversation()
 		}
@@ -907,7 +916,8 @@ func (p *workbench) openSession(node protocol.NodeID, id protocol.SessionID) {
 		if !ok {
 			return
 		}
-		if p.matchesProjectHistory(p.scopeFor(sailry), session) {
+		target := deskRecipient(session)
+		if p.matchesProjectHistory(p.scopeFor(sailry), session) || target != "" && p.matchesProjectHistory(p.scopeFor(target), session) {
 			p.focusConversation(id)
 			return
 		}

@@ -19,12 +19,50 @@ func isSailryGroupChat(session view.Session) bool {
 		a.ID == sailry && inProject(session, protocol.ProjectID{})
 }
 
+// A desk belongs to a saved contact and has no working directory of its own.
+// Check its captured executor as well as the association before opening it.
+func deskRecipient(session view.Session) string {
+	a := session.Association
+	if a == nil || a.Namespace != assistantNamespace || a.Members != nil || session.Project != nil ||
+		session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
+		return ""
+	}
+	switch a.Kind {
+	case service.BotDeskAssociation:
+		if len(session.Roles.Profiles) == 1 && session.Roles.Team == nil && session.Roles.Profiles[0].ID.String() == a.ID {
+			return "role:" + a.ID
+		}
+	case service.SquadDeskAssociation:
+		if session.Roles.Team != nil && session.Roles.Team.ID.String() == a.ID {
+			return "team:" + a.ID
+		}
+	}
+	return ""
+}
+
+func deskAssociation(r recipient) *view.ConversationAssociation {
+	a := &view.ConversationAssociation{Namespace: assistantNamespace}
+	switch {
+	case r.Key == sailry:
+		a.Kind, a.ID = view.GroupChatAssociationKind, sailry
+	case r.Group == "role" && r.draft.Role != (protocol.RoleID{}):
+		a.Kind, a.ID = service.BotDeskAssociation, r.draft.Role.String()
+	case r.Group == "team" && r.draft.Team != (protocol.TeamID{}):
+		a.Kind, a.ID = service.SquadDeskAssociation, r.draft.Team.String()
+	default:
+		return nil
+	}
+	return a
+}
+
 func associatedRecipient(session view.Session) string {
 	a := session.Association
 	if a == nil || a.Namespace != assistantNamespace {
 		return ""
 	}
 	switch a.Kind {
+	case service.BotDeskAssociation, service.SquadDeskAssociation:
+		return deskRecipient(session)
 	case assistantAssociation:
 		if !service.IsGroupKey(a.ID) {
 			return a.ID
@@ -59,6 +97,16 @@ func (p *workbench) matchesProjectHistory(scope service.Scope, session view.Sess
 	if scope.Node != p.services.Node || session.ID == (protocol.SessionID{}) || session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
 		return false
 	}
+	if target := deskRecipient(session); target != "" {
+		_, exists := p.data.recipient(target)
+		if !exists {
+			return scope.Target == sailry || scope.Target == target
+		}
+		return scope.Target == target && (session.Archived || p.data.associated[scope] != session.ID)
+	}
+	if scope.Target != sailry {
+		return false
+	}
 	if project, ok := session.Association.ProjectLeadID(); ok {
 		return isProjectLeadSession(session, project)
 	}
@@ -90,9 +138,16 @@ func (p *workbench) ownsConversation(scope service.Scope, session view.Session) 
 }
 
 func (p *workbench) matchesConversation(scope service.Scope, session view.Session, recipient recipient) bool {
-	if scope.Node != p.services.Node || scope.Target != sailry || session.ID == (protocol.SessionID{}) || session.Archived || session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil ||
+	if scope.Node != p.services.Node || session.ID == (protocol.SessionID{}) || session.Archived || session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil ||
 		!inProject(session, scope.Project) || !configured(session, recipient) {
 		return false
+	}
+	if scope.Target != sailry {
+		if _, exists := p.data.recipient(scope.Target); !exists || deskRecipient(session) != scope.Target {
+			return false
+		}
+		current := p.data.associated[scope]
+		return current == (protocol.SessionID{}) || current == session.ID
 	}
 	if session.Association != nil {
 		return associatedRecipient(session) == scope.Target
@@ -121,18 +176,24 @@ func (p *workbench) sessionInScope(scope service.Scope, id protocol.SessionID) (
 }
 
 func (p *workbench) focusConversation(id protocol.SessionID) {
-	r, ok := p.data.recipient(sailry)
+	target := sailry
+	if key := deskRecipient(p.data.sessions[id]); key != "" {
+		if _, exists := p.data.recipient(key); exists {
+			target = key
+		}
+	}
+	r, ok := p.data.recipient(target)
 	if !ok || !p.loaded {
 		return
 	}
 	// Activity can point to an older snapshot. Keep the current view if the
 	// native mount cannot focus this exact session.
-	mounted := p.mountConversation(p.scopeFor(sailry), r, protocol.SessionID{})
+	mounted := p.mountConversation(p.scopeFor(target), r, protocol.SessionID{})
 	if mounted.FocusSession == nil || !mounted.FocusSession(id) {
 		p.invalidate()
 		return
 	}
-	p.selected, p.view, p.board = sailry, viewRecipient, false
+	p.selected, p.view, p.board = target, viewRecipient, false
 	p.opened = &id
 	if mounted.SelectedSession != nil && mounted.SelectedSession() == id {
 		p.pendingFocus = protocol.SessionID{}
@@ -176,8 +237,10 @@ func (p *workbench) speakerRow(session view.Session) (recipientRow, bool) {
 		history, found := p.historyBots[id]
 		return botRecipientRow(service.Bot{ID: id, Name: history.Name, Avatar: history.Avatar}), found
 	case strings.HasPrefix(target, "team:"):
-		team, found := p.data.recipient(target)
-		return team.recipientRow, found
+		if team, found := p.data.recipient(target); found {
+			return team.recipientRow, true
+		}
+		return recipientRow{Key: target, ID: strings.TrimPrefix(target, "team:"), Group: "team", nameKey: "assistant_deleted_squad"}, true
 	case strings.HasPrefix(target, "role:"):
 		if len(session.Roles.Profiles) == 1 {
 			role := session.Roles.Profiles[0]
@@ -210,12 +273,13 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 	if mounted, ok := p.conversations[scope]; ok {
 		return mounted
 	}
-	if scope.Target != sailry || p.services.MountConversation == nil {
+	association := deskAssociation(recipient)
+	if association == nil || p.services.MountConversation == nil {
 		return view.Conversation{}
 	}
 	draft := recipient.draft
 	draft.Project = protocol.ProjectID{}
-	draft.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: view.GroupChatAssociationKind, ID: sailry}
+	draft.Association = association
 	var renderContext *ui.Context
 	spec := view.ConversationSpec{
 		Match:                func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
@@ -226,7 +290,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		HideWelcomeShortcuts: true,
 		// Sailry retains one continuous, projectless conversation.
 		HideNewSession: true,
-		Prompts:        chatPrompts(func() *ui.Context { return renderContext }),
+		Prompts:        chatPrompts(func() *ui.Context { return renderContext }, scope.Target),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,
 		// Mentions select execution targets while Sailry remains the speaker.
@@ -237,12 +301,19 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 				return view.ConversationIdentity{}
 			}
 			row := current.recipientRow
-			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
+			description := p.data.roleDetails[scope.Target].Description
+			if current.Group == "team" {
+				description = p.data.teamDetails[scope.Target].Description
+			}
+			return view.ConversationIdentity{Name: row.displayName(renderContext), Description: description, Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		DefaultSpeaker: func() view.ConversationIdentity {
 			var session view.Session
 			if selected := p.conversations[scope].SelectedSession; selected != nil {
 				session = p.data.sessions[selected()]
+			}
+			if scope.Target != sailry && session.ID == (protocol.SessionID{}) {
+				return view.ConversationIdentity{Name: recipient.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, recipient.recipientRow, size, kit.BotIdle) }}
 			}
 			row, ok := p.speakerRow(session)
 			if !ok {
@@ -251,7 +322,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		CanSend: func() bool {
-			if !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
+			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
 			selected := p.conversations[scope].SelectedSession

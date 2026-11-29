@@ -7,8 +7,11 @@ import (
 )
 
 // Prompt selection fills Sailry's composer without sending.
-func chatPrompts(ctx func() *ui.Context) func() []view.ConversationPrompt {
+func chatPrompts(ctx func() *ui.Context, target string) func() []view.ConversationPrompt {
 	keys := []string{"assistant_prompt_today", "assistant_prompt_waiting", "assistant_prompt_assign", "assistant_prompt_week"}
+	if target != sailry {
+		keys = []string{"assistant_contact_prompt_ability", "assistant_contact_prompt_project"}
+	}
 	return func() []view.ConversationPrompt {
 		c := ctx()
 		if c == nil {
