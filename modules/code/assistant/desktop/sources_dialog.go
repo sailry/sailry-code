@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -471,6 +472,10 @@ func renderSourcesList(
 
 			if src.Cursor.LastError != "" {
 				ui.Text(c.Key("err"), src.Cursor.LastError).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger).MaxLines(2).Ellipsis("…")
+			}
+			for _, id := range slices.Sorted(maps.Keys(src.UnconfirmedWrites)) {
+				detail := i18n.T(c, "assistant_source_inspect_write", "target", src.UnconfirmedWrites[id])
+				ui.Text(c.Key("unconfirmed-"+id), detail).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
 			}
 		})
 	}

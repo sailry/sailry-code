@@ -374,9 +374,19 @@ func headerEqualsTrimmed(headers http.Header, name, want string) bool {
 	return false
 }
 
-func sourceSyncStepKey(eventKey, sourceID, refID, step string) string {
+type syncStep struct {
+	legacy string
+	id     string
+	target string
+}
+
+func sourceSyncStepKey(eventKey, sourceID, refID, step string) syncStep {
 	raw, _ := json.Marshal([]string{eventKey, sourceID, refID, step})
-	return truncateUTF8(strings.Join([]string{eventKey, sourceID, refID, step}, ":"), 256) + "\x00" + fmt.Sprintf("%x", sha256.Sum256(raw))
+	return syncStep{
+		legacy: truncateUTF8(strings.Join([]string{eventKey, sourceID, refID, step}, ":"), 256),
+		id:     fmt.Sprintf("%x", sha256.Sum256(raw)),
+		target: refID,
+	}
 }
 
 // Read the original target after an ambiguous result. Absence of a matching
@@ -440,17 +450,16 @@ func runSyncHTTP(
 	host native.Host,
 	store *assistant.Store,
 	src assistant.ProjectSource,
-	stepKey, errLabel string,
+	step syncStep, errLabel string,
 	req native.HTTPRequest,
 ) (retryErr error, stop bool) {
-	legacy, key, _ := strings.Cut(stepKey, "\x00")
-	if done, err := store.HasWakeHandled(legacy, wakeHandledKindSourceSync); err != nil {
+	if done, err := store.HasWakeHandled(step.legacy, wakeHandledKindSourceSync); err != nil {
 		return err, true
 	} else if done {
 		return nil, false
 	}
-	stepKey = key
-	marker := "<!-- sailry-work:" + key + " -->"
+	target := errLabel + " (" + step.target + ")"
+	marker := "<!-- sailry-work:" + step.id + " -->"
 	if req.Method == http.MethodPost {
 		var body map[string]string
 		if err := json.Unmarshal(req.Body, &body); err != nil {
@@ -463,7 +472,7 @@ func runSyncHTTP(
 		body[field] += "\n\n" + marker
 		req.Body, _ = json.Marshal(body)
 	}
-	state, err := store.ReserveSync(stepKey)
+	state, err := store.ReserveSync(step.id)
 	if err != nil {
 		return err, true
 	}
@@ -472,35 +481,32 @@ func runSyncHTTP(
 		return nil, false
 	case "reserved", "unknown":
 		if observedSync(ctx, host, src, req, marker) {
-			err := store.FinishSync(stepKey, "succeeded")
+			err := store.FinishSync(src, step.id, "succeeded", target)
 			return err, err != nil
 		}
-		recordSyncError(store, src, fmt.Errorf("%s outcome is unknown; inspect the original remote issue before retrying", errLabel))
-		return nil, true
+		return store.FinishSync(src, step.id, "unknown", target), true
 	case "failed":
 		return nil, true
 	}
 	resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, req)
 	if err != nil {
-		recordSyncError(store, src, fmt.Errorf("%s outcome is unknown; inspect the original remote issue", errLabel))
-		return errors.Join(fmt.Errorf("%s requires remote inspection", errLabel), store.FinishSync(stepKey, "unknown")), true
+		return errors.Join(fmt.Errorf("%s requires remote inspection", errLabel), store.FinishSync(src, step.id, "unknown", target)), true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := fmt.Errorf("%s returned HTTP %d", errLabel, resp.StatusCode)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			return errors.Join(apiErr, store.FinishSync(src, step.id, "unknown", target)), true
+		}
 		recordSyncError(store, src, apiErr)
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden && headerEqualsTrimmed(resp.Headers, "X-RateLimit-Remaining", "0") {
-			if err := store.FinishSync(stepKey, "retry"); err != nil {
+			if err := store.FinishSync(src, step.id, "retry", target); err != nil {
 				return err, true
 			}
 			return apiErr, true
 		}
-		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
-			recordSyncError(store, src, fmt.Errorf("%s outcome is unknown after HTTP %d; inspect the original remote issue", errLabel, resp.StatusCode))
-			return errors.Join(apiErr, store.FinishSync(stepKey, "unknown")), true
-		}
-		return store.FinishSync(stepKey, "failed"), true
+		return store.FinishSync(src, step.id, "failed", target), true
 	}
-	if err := store.FinishSync(stepKey, "succeeded"); err != nil {
+	if err := store.FinishSync(src, step.id, "succeeded", target); err != nil {
 		return err, true
 	}
 	return nil, false

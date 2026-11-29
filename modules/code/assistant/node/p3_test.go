@@ -550,10 +550,21 @@ func TestSourceSyncInspectsAnUncertainCommentWithoutResending(t *testing.T) {
 	if err, stop := runSyncHTTP(context.Background(), host, store, src, key, "comment", req); err == nil || !stop {
 		t.Fatalf("unconfirmed write did not schedule inspection: %v %t", err, stop)
 	}
+	if _, applied, err := store.ApplyProjectSourcePollCursor(src, assistant.SourceCursor{ETag: `"new"`}); err != nil || !applied {
+		t.Fatalf("poll cursor: applied=%v %v", applied, err)
+	}
+	cur, _, err := assistant.NewStore(profile).ReadProjectSource(src.Project, src.ID)
+	if err != nil || len(cur.UnconfirmedWrites) != 1 || cur.UnconfirmedWrites["native:"+key.id] != "comment (acme/demo#73)" {
+		t.Fatalf("poll cleared the original target from inspection: %+v, %v", cur.UnconfirmedWrites, err)
+	}
 	for range 2 {
 		if err, stop := runSyncHTTP(context.Background(), host, assistant.NewStore(profile), src, key, "comment", req); err != nil || stop {
 			t.Fatalf("did not reconcile confirmed write: %v %t", err, stop)
 		}
+	}
+	cur, _, err = store.ReadProjectSource(src.Project, src.ID)
+	if err != nil || len(cur.UnconfirmedWrites) != 0 {
+		t.Fatalf("confirmed write still marked uncertain: %+v, %v", cur.UnconfirmedWrites, err)
 	}
 	if writes != 1 || reads != 1 {
 		t.Fatalf("observed %d mutations and %d inspections", writes, reads)

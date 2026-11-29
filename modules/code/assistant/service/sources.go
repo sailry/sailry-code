@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -121,6 +122,9 @@ type ProjectSource struct {
 	Cursor        SourceCursor                `json:"cursor,omitzero"`
 	CreatedAt     int64                       `json:"created_at,omitempty"`
 	UpdatedAt     int64                       `json:"updated_at,omitempty"`
+
+	// UnconfirmedWrites records original targets that need inspection independently of polling.
+	UnconfirmedWrites map[string]string `json:"unconfirmed_writes,omitempty"`
 }
 
 // TriageItem represents a polled external item (GitHub issue/PR/CI failure or
@@ -226,6 +230,7 @@ func sanitizeSourceCursor(c SourceCursor) SourceCursor {
 
 func cloneProjectSource(src ProjectSource) ProjectSource {
 	src.Labels = slices.Clone(src.Labels)
+	src.UnconfirmedWrites = maps.Clone(src.UnconfirmedWrites)
 	return src
 }
 
@@ -615,6 +620,7 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 		}
 		normalized.Revision = 1
 		normalized.Cursor = SourceCursor{}
+		normalized.UnconfirmedWrites = nil
 		normalized.CreatedAt = now
 		normalized.UpdatedAt = now
 		data.Sources = append(data.Sources, normalized)
@@ -640,6 +646,7 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 
 	next := normalized
+	next.UnconfirmedWrites = existing.UnconfirmedWrites
 	next.Binding = existing.Binding
 	if (!existing.Kind.Polled() || !next.Kind.Polled()) && (next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID) {
 		return ProjectSource{}, errors.New("create a new source to change this binding")

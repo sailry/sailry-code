@@ -326,7 +326,7 @@ func (s *Store) ReserveSync(key string) (string, error) {
 	data.SourceEffects[key] = SourceEffect{ID: key, State: "reserved"}
 	return "new", s.save(data)
 }
-func (s *Store) FinishSync(key, state string) error {
+func (s *Store) FinishSync(src ProjectSource, key, state, target string) error {
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
@@ -340,6 +340,17 @@ func (s *Store) FinishSync(key, state string) error {
 	}
 	if e.State == "succeeded" {
 		return nil
+	}
+	if i := data.sourceIndex(src.Project, src.ID); i >= 0 {
+		source := &data.Sources[i]
+		if state == "unknown" {
+			if source.UnconfirmedWrites == nil {
+				source.UnconfirmedWrites = map[string]string{}
+			}
+			source.UnconfirmedWrites[key] = truncateUTF8Bytes(sanitizeSingleLine(target), maxSourceErrorBytes)
+		} else {
+			delete(source.UnconfirmedWrites, key)
+		}
 	}
 	if state == "retry" {
 		delete(data.SourceEffects, key)
