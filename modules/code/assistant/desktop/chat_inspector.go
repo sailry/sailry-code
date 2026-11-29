@@ -1,13 +1,13 @@
 package desktop
 
 import (
+	"cmp"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
-	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
@@ -21,6 +21,7 @@ type inspectorEvent struct {
 type recipientInfo struct {
 	Identity   recipientRow
 	Bot        *botInfo
+	Contact    *contactInfo
 	Timeline   []inspectorEvent
 	historyKey string
 	taskIDs    []uint64
@@ -31,7 +32,23 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 	if v != viewRecipient || s.Identity.Key == "" {
 		return nil
 	}
-	return &recipientInfo{Identity: s.Identity, Bot: buildBotInfo(s)}
+	if s.Identity.Key == sailry {
+		return &recipientInfo{Identity: s.Identity, Bot: buildBotInfo(s)}
+	}
+	info := contactInfo{Role: p.data.roleDetails[s.Identity.Key], Team: p.data.teamDetails[s.Identity.Key]}
+	for _, item := range p.items {
+		if item.Node != p.services.Node || item.Owner != s.Identity.Key {
+			continue
+		}
+		if item.Status == service.Done {
+			info.Done = append(info.Done, item)
+		} else {
+			info.Active = append(info.Active, item)
+		}
+	}
+	slices.SortStableFunc(info.Done, func(a, b service.Item) int { return cmp.Compare(b.UpdatedAt, a.UpdatedAt) })
+	info.Done = info.Done[:min(5, len(info.Done))]
+	return &recipientInfo{Identity: s.Identity, Contact: &info}
 }
 
 func (p *workbench) refreshInspectorHistory() {
@@ -80,7 +97,7 @@ func (p *workbench) refreshInspectorHistory() {
 }
 
 func renderInspectorHeader(c *ui.Context, info recipientInfo) {
-	ui.Text(c, i18n.T(c, assistantBotNameKey)).FontSize(kit.RowFont).TextColor(theme.Of(c).Foreground).SingleLine()
+	ui.Text(c, info.Identity.displayName(c)).FontSize(kit.RowFont).TextColor(theme.Of(c).Foreground).SingleLine()
 }
 
 func renderChatInspector(c *ui.Context, s screen, a screenActions) {
@@ -88,8 +105,12 @@ func renderChatInspector(c *ui.Context, s screen, a screenActions) {
 		return
 	}
 	ui.Scroll(c.Key("inspector-scroll")).Fill().MinWidth(0).Children(func() {
-		ui.Column(c.Key(sailry)).FillWidth().MinWidth(0).Padding(0, 0, 8, 0).Children(func() {
-			renderBotInspector(c, s, *s.Inspector, a)
+		ui.Column(c.Key(s.Identity.Key)).FillWidth().MinWidth(0).Padding(0, 0, 8, 0).Children(func() {
+			if s.Inspector.Contact != nil {
+				renderContactInspector(c, s, *s.Inspector, a)
+			} else {
+				renderBotInspector(c, s, *s.Inspector, a)
+			}
 		})
 	})
 }

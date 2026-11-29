@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -276,6 +277,73 @@ func avatarStack(c *ui.Context, rows []recipientRow, size float32) {
 						ui.Text(c.Key("n"), "+"+strconv.Itoa(more)).FontSize(inspCaption).TextColor(p.MutedForeground).SingleLine()
 					})
 				})
+		}
+	})
+}
+
+type contactInfo struct {
+	Role         roleMeta
+	Team         teamMeta
+	Active, Done []service.Item
+}
+
+func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a screenActions) {
+	contact, row := info.Contact, info.Identity
+	model, summary := contact.Role.Model, contact.Role.Description
+	if row.Group == "team" {
+		model, summary = contact.Team.Model, contact.Team.Description
+	}
+	if model == "" {
+		model = i18n.T(c, "assistant_contact_default_model")
+	}
+	renderInspectorSummary(c, inspectorSummary{
+		Name: row.displayName(c), Summary: summary, Meta: []inspectorMeta{{Text: model}},
+		Avatar: func() { renderAvatarMoving(c, row, 40, kit.BotIdle) },
+	})
+	tasks := func(key string, items []service.Item) {
+		inspectorSection(c, key, i18n.T(c, key), len(items), nil, func() {
+			if len(items) == 0 {
+				inspectorEmpty(c, i18n.T(c, "assistant_contact_no_tasks"))
+				return
+			}
+			inspectorGroup(c, "cards", func() {
+				for i, item := range items {
+					var open func()
+					if a.OpenTaskByID != nil {
+						open = func() { a.OpenTaskByID(item.ID) }
+					}
+					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Detail: screenProjectName(s, item.Project), Open: open,
+						Trailing: func() { kit.Tag(c, statusLabel(c, item.Status)) }})
+				}
+			})
+		})
+	}
+	tasks("assistant_contact_active", contact.Active)
+	tasks("assistant_contact_done", contact.Done)
+	if row.Group == "team" {
+		inspectorSection(c, "members", i18n.T(c, "assistant_contact_members"), len(contact.Team.Members), nil, func() {
+			for _, id := range contact.Team.Members {
+				name := taskOwnerName(c, s, "role:"+id.String())
+				if id == contact.Team.Lead {
+					name = i18n.T(c, "assistant_contact_lead", "name", name)
+				}
+				ui.Text(c.Key(id), name).FontSize(inspText)
+			}
+			if flow := contact.Team.Flow; flow != nil {
+				for i, step := range flow.Steps {
+					name := i18n.T(c, "assistant_flow_"+string(step.Kind)) + " · " + taskOwnerName(c, s, "role:"+step.Role.String())
+					ui.Text(c.Key(i), name).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+				}
+			}
+		})
+		return
+	}
+	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), 0, nil, func() {
+		if at := contact.Role.MemoryUpdatedAt; at > 0 {
+			ui.Text(c, i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(at).Local().Format("2006-01-02 15:04"))).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+		}
+		if a.OpenContactEditor != nil {
+			kit.Secondary(c.Key("open"), i18n.T(c, "assistant_contact_open_memory")).OnClick(func() { a.OpenContactEditor("memory", row.ID) })
 		}
 	})
 }

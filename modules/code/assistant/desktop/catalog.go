@@ -33,15 +33,18 @@ type teamMeta struct {
 	Description  string
 	Instructions string
 	Members      []protocol.RoleID
+	Lead         protocol.RoleID
+	Flow         *protocol.TeamFlow
 	Model        string // the bound model's name; empty follows the default
 }
 
 type roleMeta struct {
-	Key          string
-	Description  string
-	Instructions string
-	ReadOnly     bool
-	Model        string // the bound model's name; empty follows the default
+	Key             string
+	Description     string
+	Instructions    string
+	ReadOnly        bool
+	MemoryUpdatedAt int64
+	Model           string // the bound model's name; empty follows the default
 }
 
 type catalog struct {
@@ -177,6 +180,7 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			Description:  team.Description,
 			Instructions: team.Instructions,
 			Members:      slices.Clone(team.Members),
+			Lead:         team.EffectiveLead(), Flow: team.Flow,
 		}
 		if team.Model != nil {
 			meta := out.teamDetails[key]
@@ -195,7 +199,7 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			Key:          role.Key,
 			Description:  role.Description,
 			Instructions: role.Instructions,
-			ReadOnly:     role.ReadOnly,
+			ReadOnly:     role.ReadOnly, MemoryUpdatedAt: role.MemoryUpdatedAt,
 		}
 		if role.Model != nil {
 			meta := out.roleDetails[key]

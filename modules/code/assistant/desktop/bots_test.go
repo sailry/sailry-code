@@ -92,3 +92,17 @@ func TestChatSidebarOrdersContactActivityAndProjectsWorkStatus(t *testing.T) {
 		t.Fatalf("sidebar projection = %+v", rows)
 	}
 }
+
+func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
+	node := protocol.NodeID{8}
+	bot := recipientRow{Key: "role:active", Group: "role", Name: "Active"}
+	p := workbench{services: view.Services{Node: node}, view: viewRecipient, data: catalog{roleDetails: map[string]roleMeta{bot.Key: {Model: "preferred", Description: "Checks work", MemoryUpdatedAt: 2000}}}}
+	for i := 1; i <= 8; i++ {
+		p.items = append(p.items, service.Item{ID: uint64(i), Node: node, Owner: bot.Key, Status: service.Done, UpdatedAt: int64(i)})
+	}
+	p.items = append(p.items, service.Item{ID: 12, Node: node, Owner: bot.Key, Status: service.InReview}, service.Item{ID: 13, Node: node, Owner: "role:elsewhere", Status: service.InProgress})
+	info := p.buildRecipientInfo(screen{Identity: bot}).Contact
+	if info == nil || len(info.Active) != 1 || info.Active[0].ID != 12 || len(info.Done) != 5 || info.Done[0].ID != 8 || info.Done[4].ID != 4 || info.Role.Model != "preferred" || info.Role.MemoryUpdatedAt != 2000 {
+		t.Fatalf("inspector = %+v", info)
+	}
+}

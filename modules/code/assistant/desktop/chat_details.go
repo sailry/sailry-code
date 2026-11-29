@@ -52,7 +52,13 @@ func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, 
 		if header := s.Conversation.Header; header != nil && p.active && p.visible() && p.view == viewRecipient && p.scope() == scope {
 			header(c.Key(scope), "")
 		}
-		if a.OpenDigestDialog != nil {
+		if scope.Target != sailry && a.OpenContactEditor != nil && !s.ReadOnly {
+			kind := "bot"
+			if s.Identity.Group == "team" {
+				kind = "squad"
+			}
+			kit.IconButton(c.Key("contact-settings"), icons.Settings2, i18n.T(c, "assistant_contact_settings"), m.control, false).OnClick(func() { a.OpenContactEditor(kind, s.Identity.ID) })
+		} else if scope.Target == sailry && a.OpenDigestDialog != nil {
 			kit.IconButton(c.Key("digest-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), m.control, false).
 				OnClick(a.OpenDigestDialog)
 		}
