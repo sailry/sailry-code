@@ -14,6 +14,7 @@ import (
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/node"
+	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
@@ -98,6 +99,10 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		return false
 	})
 
+	const draft = "Keep this draft for Explore."
+	w.Click(awaitAssistantWorkspaceComposer(w, false))
+	w.Tester.Type(draft)
+	awaitAssistantRecipientDraft(w, draft)
 	add := awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add"))
 	w.Click(add)
 	for _, action := range []string{"assistant_contact_new_bot", "assistant_contact_new_squad", "assistant_contact_template"} {
@@ -109,6 +114,9 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		return d.Bounds
 	}
 	fillAssistantTaskField(w, dialog, "Name", "Release reviewer")
+	if w.App.Page != assistant.PageID {
+		t.Fatalf("creating a Bot left its originating conversation for %q", w.App.Page)
+	}
 	fillAssistantTaskField(w, dialog, "Identifier", "release-reviewer")
 	clickAssistantTaskFormButton(w, dialog, "Save")
 	w.Await("the new Bot did not reach the Node role library", func() bool {
@@ -120,6 +128,10 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		return false
 	})
 
+	awaitAssistantRecipientDraft(w, draft)
+	if w.App.Page != assistant.PageID {
+		t.Fatalf("saving the Bot left the conversation for %q", w.App.Page)
+	}
 	openAssistantSidebar(w, "Release reviewer")
 	awaitAssistantWorkspaceComposer(w, true)
 	w.Click(awaitAssistantButton(w, "Explore", true))
@@ -128,5 +140,31 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		transcript, ok := assistantColumnControl(w, assistantMain(w), ui.RoleLog, "")
 		_, observed := w.Controller.Conversation(desk)
 		return observed && ok && assistantColumnText(w, transcript.Bounds, message) && len(state.Sessions) == 2 && len(model.Requests()) == 1
+	})
+}
+
+func TestSquadSidebarActionOpensOverTheCurrentConversation(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	owner := nodetest.Start(t, profile, nodetest.NewScript(), node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
+	role := assistantTaskFixtureRole(t, owner, "Reviewer")
+	w := n.Connect(codedesktop.ForProfile(profile))
+	team := nativeprotocol.DefaultTeamProfile()
+	team.ID, team.Key, team.Name = nativeprotocol.NewTeamID(), "review", "Review team"
+	team.Members = []protocol.RoleID{role}
+	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{"expected_revision": 0, "team": team}))
+
+	project := w.CreateProject("Review", t.TempDir())
+	session := w.OpenProjectSession(project.ID)
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_new_squad"), true))
+	modal := awaitAssistantTaskControl(w, w.Bounds, ui.RoleDialog, "New squad")
+	if w.App.Page != native.ConversationPage || w.App.Sidebar.Selected != session.ID.String() {
+		t.Fatalf("the squad editor replaced the originating session on %q", w.App.Page)
+	}
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return modal.Bounds }, ui.RoleButton, "Cancel"))
+	w.Await("cancelling the squad editor did not return to the same conversation", func() bool {
+		_, open := w.Tester.AccessByRole(ui.RoleDialog, "New squad")
+		return !open && w.App.Page == native.ConversationPage && w.App.Sidebar.Selected == session.ID.String()
 	})
 }

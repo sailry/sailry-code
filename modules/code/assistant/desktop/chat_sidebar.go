@@ -165,7 +165,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		}}},
 	}
 	// Squads list apart from Bots, under their own heading, once one exists.
-	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run}
+	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run, AddInPlace: true}
 	for _, contact := range s.Contacts {
 		into := &section
 		if contact.Group == "team" {
