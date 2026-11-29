@@ -72,32 +72,18 @@ func weekdaysArray(days []int) [7]bool {
 	return out
 }
 
-// renderWeekdayToggles is a week of day squares; chosen days are tinted
-// with the focus color, the others only outlined.
+// renderWeekdayToggles is a week of day chips; chosen days are filled in
+// the brand color.
 func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled bool, onChange func()) {
-	p, m := theme.Of(c), metricsOf(c)
+	m := metricsOf(c)
 	ui.Row(c.Key(key)).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
 		for day := 1; day <= 7; day++ {
 			idx := day - 1
-			selected := days[idx]
-			label := weekdayShortLabel(c, day)
-			border, fill, ink := p.Border, ui.Color{}, p.MutedForeground
-			if selected {
-				border, fill, ink = p.Ring.Alpha(0.5), p.Ring.Alpha(0.14), p.Foreground
-			}
-			btn := ui.ButtonBase(c.Key(fmt.Sprintf("day-%d", day))).Label(label).AccessSelected(selected).
-				MinWidth(m.control+m.hair).Height(m.control+m.hair).PaddingX(m.tight).Radius(p.Radius).Border(1, border).Background(fill).
-				Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Disabled(disabled).OnClick(func() {
+			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], true, disabled, func() {
 				days[idx] = !days[idx]
 				if onChange != nil {
 					onChange()
 				}
-			})
-			if !selected && btn.Hovered() {
-				ink = p.Foreground
-			}
-			btn.Children(func() {
-				ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine()
 			})
 		}
 	})

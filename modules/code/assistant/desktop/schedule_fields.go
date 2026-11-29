@@ -20,7 +20,7 @@ import (
 func scheduleRow(c *ui.Context, key, label string, controls func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Row(c.Key(key)).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Text(c.Key("label"), label).Width(44).Shrink(0).FontSize(kit.RowFont).TextColor(p.Description()).SingleLine()
+		ui.Text(c.Key("label"), label).Width(44).Shrink(0).FontSize(kit.RowFont).TextColor(p.Description()).TextAlign(ui.Start).SingleLine()
 		ui.Row(c.Key("controls")).Grow(1).Shrink(1).MinWidth(0).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(controls)
 	})
 }
@@ -115,7 +115,34 @@ func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
 	return label
 }
 
-// renderDayPresets offers Weekdays and Every day for a day set.
+// scheduleChip is a day or preset toggle as high as the selects beside
+// it. A chosen day is filled in the brand color; a matching preset, which
+// only describes the days, has the brand tint.
+func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bool, toggle func()) {
+	p, m := theme.Of(c), metricsOf(c)
+	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
+		MinWidth(c.Theme().Space(10)).Height(c.Theme().Space(8)).PaddingX(m.item).Radius(p.Radius).
+		Center().Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(toggle)
+	ink := p.MutedForeground
+	switch {
+	case selected && solid:
+		b.Background(p.Primary).Border(1, p.Primary)
+		ink = p.PrimaryForeground
+	case selected:
+		b.Background(p.Primary.Alpha(0.12)).Border(1, p.Primary.Alpha(0.12))
+		ink = p.Primary
+	default:
+		b.Border(1, p.Border)
+		if b.Hovered() && !disabled {
+			b.Background(p.Hover)
+			ink = p.Foreground
+		}
+	}
+	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine() })
+}
+
+// renderDayPresets offers Weekdays and Every day for a day set, set off
+// from the days by a rule.
 func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
 	p, m := theme.Of(c), metricsOf(c)
 	presets := []struct {
@@ -126,16 +153,9 @@ func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
 		{"assistant_digest_everyday", [7]bool{true, true, true, true, true, true, true}},
 	}
 	ui.Row(c.Key("presets")).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+		ui.Box(c.Key("rule")).Size(1, 16).Background(p.Border).Margin(0, m.tight)
 		for _, preset := range presets {
-			on := *days == preset.days
-			label := i18n.T(c, preset.key)
-			b := kit.Ghost(c.Key(preset.key), label, on).AccessSelected(on).Height(m.control).PaddingX(m.item).
-				Radius(p.Radius).FocusRingColor(p.Ring).Disabled(locked).OnClick(func() { *days = preset.days })
-			ink := p.MutedForeground
-			if on || b.Hovered() {
-				ink = p.Foreground
-			}
-			b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine() })
+			scheduleChip(c, preset.key, i18n.T(c, preset.key), *days == preset.days, false, locked, func() { *days = preset.days })
 		}
 	})
 }
