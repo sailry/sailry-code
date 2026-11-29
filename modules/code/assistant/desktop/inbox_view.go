@@ -346,6 +346,20 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 			filter.selected, filter.detail = rows[i].key, true
 		}
 	}
+	var handle func()
+	if selected >= 0 && s.CanWrite && a.ResolveInbox != nil {
+		if id := inboxResolvable(s, rows[selected]); id != 0 {
+			handle = func() {
+				a.ResolveInbox(id, service.InboxResolved)
+				if selected+1 < len(rows) {
+					move(selected + 1)
+				} else if selected > 0 {
+					move(selected - 1)
+				}
+			}
+			root.OnShortcut(0, ui.KeyE, handle)
+		}
+	}
 	root.Children(func() {
 		if !narrow || !showDetail {
 			list := ui.Column(c.Key("list")).FillHeight().MinHeight(0).MinWidth(0)
@@ -365,7 +379,7 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 					inboxEmpty(c, "assistant_inbox_select", "")
 					return
 				}
-				renderInboxDetail(c, s, a, triage, rows, selected, narrow, move, func() { filter.detail = false })
+				renderInboxDetail(c, s, a, triage, rows, selected, narrow, move, func() { filter.detail = false }, handle)
 			})
 		}
 	})
@@ -661,29 +675,12 @@ func screenItem(s screen, id uint64) (service.Item, bool) {
 
 // renderInboxDetail is the selected entry: the toolbar, then its kind,
 // title, facts, body and the actions of its type.
-func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, rows []inboxEntry, index int, narrow bool, move func(int), back func()) {
+func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, rows []inboxEntry, index int, narrow bool, move func(int), back, handle func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	e := rows[index]
 	resolve := inboxResolvable(s, e)
 	task := inboxTask(s, e)
-	handle := func() {
-		if a.ResolveInbox == nil || resolve == 0 || !s.CanWrite {
-			return
-		}
-		a.ResolveInbox(resolve, service.InboxResolved)
-		// The next entry takes the handled one's place.
-		switch {
-		case index+1 < len(rows):
-			move(index + 1)
-		case index > 0:
-			move(index - 1)
-		}
-	}
-	frame := ui.Column(c.Key("frame")).Fill().MinHeight(0).MinWidth(0)
-	if resolve != 0 && a.ResolveInbox != nil {
-		frame.OnShortcut(0, ui.KeyE, handle)
-	}
-	frame.Children(func() {
+	ui.Column(c.Key("frame")).Fill().MinHeight(0).MinWidth(0).Children(func() {
 		ui.Row(c.Key("toolbar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.hair, m.inset).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
 			if narrow {

@@ -99,7 +99,7 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("root")).Width(900).Height(600).Children(func() {
+		ui.Column(c.Key("root")).Fill().Children(func() {
 			renderInboxView(c.Key("inbox"), s, screenActions{
 				ResolveInbox: func(id uint64, _ string) { resolved = append(resolved, id) },
 				OpenInboxOn:  func(n protocol.NodeID) { opened = append(opened, n) },
@@ -133,6 +133,45 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	tester.Frame()
 	if len(opened) != 1 || opened[0] != peer || len(resolved) != 0 {
 		t.Fatalf("opened %v, resolved %v", opened, resolved)
+	}
+	if err := tester.Click("Peer review"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(0, ui.KeyE)
+	if len(resolved) != 0 {
+		t.Fatal("the shortcut handled a remote item on the local host")
+	}
+	if err := tester.Click("Local block"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(0, ui.KeyE)
+	tester.Frame()
+	if len(resolved) != 1 || resolved[0] != 1 || !tester.HasText("Open on Studio") {
+		t.Fatalf("handling from the list resolved %v and did not advance to the peer item", resolved)
+	}
+	s.CanWrite = false
+	tester.Frame()
+	if err := tester.Click("Local block"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(0, ui.KeyE)
+	if len(resolved) != 1 {
+		t.Fatal("the shortcut handled an item in a read-only inbox")
+	}
+	s.CanWrite = true
+	tester.SetSize(480, 620)
+	tester.Frame()
+	back, ok := tester.AccessByRole(ui.RoleButton, "Back to Inbox")
+	if !ok {
+		t.Fatalf("the narrow detail has no back action: %q", tester.Texts())
+	}
+	tester.ClickAt(back.Bounds.X+back.Bounds.W/2, back.Bounds.Y+back.Bounds.H/2)
+	tester.Frame()
+	tester.Key(0, ui.KeyTab)
+	tester.Key(0, ui.KeyE)
+	tester.Frame()
+	if len(resolved) != 2 || resolved[1] != 1 || !tester.HasText("Open on Studio") {
+		t.Fatalf("handling from the narrow list resolved %v and did not advance", resolved)
 	}
 }
 
