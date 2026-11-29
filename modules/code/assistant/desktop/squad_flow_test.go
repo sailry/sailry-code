@@ -138,3 +138,39 @@ func TestSquadStepControlsStayDisabledUntilReply(t *testing.T) {
 		t.Fatalf("step did not reopen after completion: %d requests", calls)
 	}
 }
+
+func TestPausedSquadSuggestsThePreviouslyRequestedChange(t *testing.T) {
+	member, other := protocol.RoleID{2}, protocol.RoleID{3}
+	card := service.Item{ID: 1, Status: service.InReview, Flow: &protocol.TeamFlowRun{
+		Turn: protocol.TurnID{1}, Status: protocol.TeamFlowAwaitingDecision, Current: 0, Revision: 14,
+		Members: []protocol.RoleReference{{ID: member}, {ID: other}},
+		Steps:   []protocol.TeamFlowStep{{Kind: protocol.TeamFlowImplement, Role: member}},
+		Pending: &protocol.TeamFlowControl{Step: 0, Action: "reassign", Role: other},
+	}}
+	var calls int
+	cat := i18n.New(Locales)
+	window := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderFlowSteps(c, card, screen{CanWrite: true, Recipients: []recipientRow{{Key: "role:" + other.String(), Name: "Morgan"}}},
+			taskActions{ControlStep: func(it service.Item, index int, action string, role *protocol.RoleID, done func(error)) {
+				if it.Flow.Revision != 14 || index != 0 || action != "reassign" || role == nil || *role != other {
+					t.Fatalf("wrong confirmation: %v %v %v", index, action, role)
+				}
+				calls++
+				done(nil)
+			}})
+	}, 700, 350)
+	window.SetLocale("en")
+	window.Frame()
+	if calls != 0 {
+		t.Fatal("suggested operation was issued without confirmation")
+	}
+	if err := window.Click("Confirm reassignment to Morgan"); err != nil {
+		t.Fatal(err, window.Texts())
+	}
+	window.Frame()
+	if calls != 1 {
+		t.Fatalf("sent %d confirmations", calls)
+	}
+}

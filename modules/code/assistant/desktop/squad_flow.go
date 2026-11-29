@@ -73,7 +73,7 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 				ui.Text(c.Key(i), attempt.Result).Wrap().Selectable().FontSize(m.caption).TextColor(pal.Description())
 			}
 		}
-		if intent := flow.Pending; intent != nil && intent.Step == index {
+		if intent := flow.Pending; flow.Status == protocol.TeamFlowRunning && intent != nil && intent.Step == index {
 			message := i18n.T(c, "assistant_flow_queued_"+intent.Action, "bot", taskOwnerName(c, s, "role:"+intent.Role.String()))
 			ui.Text(c.Key("queued"), message).Wrap().FontSize(m.caption).TextColor(pal.Description())
 		}
@@ -99,6 +99,16 @@ func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, i
 			})
 		}
 		ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+			if intent := flow.Pending; flow.Status == protocol.TeamFlowAwaitingDecision && intent != nil && intent.Step == index && flow.CanControlStep(index, intent.Action) {
+				label := i18n.T(c, "assistant_flow_confirm_"+intent.Action, "bot", taskOwnerName(c, s, "role:"+intent.Role.String()))
+				kit.Primary(c.Key("suggestion"), label).Disabled(disabled).OnClick(func() {
+					var role *protocol.RoleID
+					if intent.Action == "reassign" {
+						role = &intent.Role
+					}
+					run(intent.Action, role)
+				})
+			}
 			if retry {
 				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_flow_retry")).Disabled(disabled).OnClick(func() { run("retry", nil) })
 			}
