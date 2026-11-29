@@ -1,0 +1,132 @@
+package codedesktop_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
+	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
+	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
+)
+
+func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	model := nodetest.NewScript(nodetest.Step{})
+	owner := nodetest.Start(t, profile, model, node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
+	w := n.Connect(codedesktop.ForProfile(profile))
+	w.Tester.SetSize(1640, 940)
+
+	project := w.CreateProject("Release", t.TempDir())
+	ordinary := w.OpenProjectSession(project.ID)
+	const title = "Release notes"
+	w.Do(protocol.Command{Kind: "rename_session", Data: protocol.CommandRenameSessionPayload{
+		Session: ordinary.ID, ExpectedRevision: ordinary.Revision, Title: title,
+	}})
+	row := awaitAssistantButton(w, title, true)
+	w.Tester.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	w.Tester.Frame()
+	if err := w.Tester.ChooseMenuItem(support.Label("workspace_pin")); err != nil {
+		t.Fatal(err)
+	}
+
+	sidebar := func() ui.Rect { return assistantSidebar(assistantMain(w)) }
+	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
+	empty := label("assistant_contact_empty")
+	w.Await("the empty contact library did not appear below pinned chats in the native sidebar", func() bool {
+		last := float32(-1)
+		for _, name := range []string{support.Label("conversation"), assistantBotNavName, label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), support.Label("projects")} {
+			b, visible := assistantTextBounds(w, sidebar(), name)
+			if !visible || b.Y <= last {
+				return false
+			}
+			last = b.Y
+		}
+		return assistantColumnText(w, sidebar(), empty)
+	})
+	rail := ui.Rect{W: native.RailWidth, H: w.Bounds().H}
+	if entry, found := assistantColumnControl(w, rail, ui.RoleButton, label("code-assistant")); found {
+		t.Fatalf("the Chat rail still exposes a separate Work entry: %+v", entry)
+	}
+	awaitAssistantButton(w, label("assistant_contact_new_bot"), true)
+	w.Click(awaitAssistantButton(w, label("assistant_contact_template"), true))
+	template := awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, "Explore")
+	w.Click(template)
+	var explore protocol.RoleID
+	w.Await("installing the template did not persist the read-only Explore Bot", func() bool {
+		roles := w.Controller.Snapshot().Roles
+		if len(roles) != 1 {
+			return false
+		}
+		r := roles[0]
+		explore = r.ID
+		return r.Revision == 1 && r.Key == "explore" && r.Name == "Explore" && r.ReadOnly && r.Instructions != "" && r.MaxTurns != nil && *r.MaxTurns > 0
+	})
+
+	openAssistantSidebar(w, "Explore")
+	field := awaitAssistantWorkspaceComposer(w, true)
+	w.Await("the installed Bot's desk did not show its identity, description and prompts", func() bool {
+		main := assistantMain(w)
+		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Explore") &&
+			assistantColumnText(w, main, w.Controller.Snapshot().Roles[0].Description) &&
+			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && !assistantColumnText(w, sidebar(), empty)
+	})
+	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(model.Requests()) != 0 {
+		t.Fatal("opening the Bot admitted a conversation before its first message")
+	}
+	const message = "What can you help me explore?"
+	w.Click(field)
+	w.Tester.Type(message)
+	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
+	var desk protocol.SessionID
+	w.Await("the first Bot message did not create a projectless conversation owned by Explore", func() bool {
+		for _, s := range w.Controller.Snapshot().Sessions {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == workitems.BotDeskAssociation && a.ID == explore.String() && s.Project == nil {
+				desk = s.ID
+				return s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted && len(model.Requests()) == 1
+			}
+		}
+		return false
+	})
+
+	add := awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add"))
+	w.Click(add)
+	for _, action := range []string{"assistant_contact_new_bot", "assistant_contact_new_squad", "assistant_contact_template"} {
+		awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label(action))
+	}
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label("assistant_contact_new_bot")))
+	dialog := func() ui.Rect {
+		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, label("assistant_contact_new_bot"))
+		return d.Bounds
+	}
+	fillAssistantTaskField(w, dialog, "Name", "Release reviewer")
+	fillAssistantTaskField(w, dialog, "Identifier", "release-reviewer")
+	clickAssistantTaskFormButton(w, dialog, "Save")
+	w.Await("the new Bot did not reach the Node role library", func() bool {
+		for _, role := range w.Controller.Snapshot().Roles {
+			if role.Name == "Release reviewer" && role.Key == "release-reviewer" && role.ID != explore && role.Revision == 1 {
+				return true
+			}
+		}
+		return false
+	})
+
+	openAssistantSidebar(w, "Release reviewer")
+	awaitAssistantWorkspaceComposer(w, true)
+	w.Click(awaitAssistantButton(w, "Explore", true))
+	w.Await("returning to Explore did not recover the same Bot conversation", func() bool {
+		state := w.Controller.Snapshot()
+		transcript, ok := assistantColumnControl(w, assistantMain(w), ui.RoleLog, "")
+		_, observed := w.Controller.Conversation(desk)
+		return observed && ok && assistantColumnText(w, transcript.Bounds, message) && len(state.Sessions) == 2 && len(model.Requests()) == 1
+	})
+}
