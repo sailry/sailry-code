@@ -608,10 +608,7 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, op
 		ui.Box(c.Key("mark")).Size(14, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
 		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
 			ui.Row(c.Key("line")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-				t := ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				if e.pending {
-					t.FontWeight(500)
-				}
+				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
 			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
@@ -762,7 +759,7 @@ func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *pro
 		}
 		ui.Text(c.Key("text"), line).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
-	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).FontWeight(600).LineHeight(1.5).TextColor(p.Foreground).Selectable()
+	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).LineHeight(1.5).TextColor(p.Foreground).Selectable()
 	inboxFacts(c, s, e)
 	tasks := taskUIOf(c)
 	switch {
