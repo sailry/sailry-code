@@ -282,9 +282,6 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				break
 			}
 		}
-		if projectLabel == "" && s.SelectedProject == pid {
-			projectLabel = s.ProjectName
-		}
 	}
 
 	cancel := func() {

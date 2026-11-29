@@ -60,9 +60,6 @@ func (st *projectTriageUIState) sync(project protocol.ProjectID, pageLifetime ui
 }
 
 func triageTargetProject(s screen) protocol.ProjectID {
-	if !s.GlobalList {
-		return s.SelectedProject
-	}
 	if s.Project != "" && s.Project != boardAllProjects {
 		if pid, err := protocol.ParseProjectID(s.Project); err == nil {
 			return pid

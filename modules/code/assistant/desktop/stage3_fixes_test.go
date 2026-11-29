@@ -381,22 +381,21 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		t.Fatal("Charter.ScheduleError was not rendered in charter dialog")
 	}
 
-	// Saving an edited charter for the currently open project keeps the current projectTab.
+	// Saving a project charter from Activity keeps Activity open.
 	store := service.NewStore(t.TempDir())
 	saved, err := store.SaveCharter(service.Charter{Project: projA, Lead: service.LeadBot, Goal: "v1"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &workbench{
-		ctx:             t.Context(),
-		active:          true,
-		loaded:          true,
-		visible:         func() bool { return true },
-		store:           store,
-		view:            viewInbox,
-		selectedProject: projA,
-		charters:        []service.Charter{saved},
-		projection:      screen{CanWrite: true},
+		ctx:        t.Context(),
+		active:     true,
+		loaded:     true,
+		visible:    func() bool { return true },
+		store:      store,
+		view:       viewInbox,
+		charters:   []service.Charter{saved},
+		projection: screen{CanWrite: true},
 		services: view.Services{
 			Async: func(fn func()) bool { fn(); return true },
 			Post:  func(fn func(*ui.Context)) bool { fn(nil); return true },
@@ -580,8 +579,8 @@ func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		ui.Column(c.Key("root")).Width(720).Height(420).Children(func() {
 			renderProjectTriage(c.Key("triage"), screen{
-				CanWrite:        true,
-				SelectedProject: projA,
+				CanWrite: true,
+				Project:  projA.String(),
 			}, screenActions{OpenSourcesDialog: func(protocol.ProjectID) {}})
 		})
 	}, 760, 440)

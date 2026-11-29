@@ -186,7 +186,6 @@ func (p *workbench) openProject(projectID protocol.ProjectID) {
 		return
 	}
 	p.showBoard()
-	p.selectedProject = projectID
 	p.boardFilter = projectID.String()
 	p.ensureDefaultCharter(projectID)
 	p.invalidate()

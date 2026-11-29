@@ -63,8 +63,6 @@ type screen struct {
 	Projects                    []projectRow
 	AvailableProjects           []projectRow
 	Project                     string
-	SelectedProject             protocol.ProjectID
-	ProjectName                 string
 	Charter                     *service.Charter
 	Charters                    []service.Charter
 	CharterProjects             []projectNavRow
@@ -125,7 +123,6 @@ type screenActions struct {
 	OpenCharterDialog     func(protocol.ProjectID)
 	SaveCharter           func(protocol.NodeID, service.Charter, uint64, func(error))
 	CloseCharterDialog    func(uint64)
-	OpenProjectOn         func(protocol.NodeID, protocol.ProjectID)
 	OpenSourcesDialog     func(protocol.ProjectID)
 	RefreshSourceAccounts func()
 	SaveProjectSource     func(service.ProjectSource, uint64, func(error))
@@ -165,7 +162,6 @@ type workbench struct {
 	board                    bool
 	boardFilter              string
 	boardItem                uint64
-	selectedProject          protocol.ProjectID
 	pendingFocus             protocol.SessionID
 	activityFocus            activityFocus
 	activityProject          string
@@ -262,7 +258,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		},
 		OpenProject:       p.openProject,
 		OpenCharterDialog: p.openCharterDialog, CloseCharterDialog: p.closeCharterDialog, SaveCharter: p.saveCharter,
-		OpenProjectOn:     p.openProjectOn,
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
 		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem,
@@ -566,7 +561,6 @@ func (p *workbench) projectScreen() {
 		ActivityFocus:         p.activityFocus,
 		Board:                 activeView == viewBoard,
 		Selected:              p.selected,
-		SelectedProject:       p.selectedProject,
 		Charters:              p.charters,
 		CharterProjects:       charterProjects,
 		Sources:               p.sources,

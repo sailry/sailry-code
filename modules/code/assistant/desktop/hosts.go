@@ -433,17 +433,12 @@ func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 	}
 	h.gen++
 	h.reading, h.dirty = false, true
-	p.selectedProject, p.selected, p.opened = protocol.ProjectID{}, sailry, nil
+	p.selected, p.opened = sailry, nil
 	p.view, p.board, p.boardFilter, p.boardItem = viewBoard, true, boardAllProjects, 0
 	if then != nil {
 		then()
 	}
 	p.invalidate()
-}
-
-// openOnHost opens a project or a Bot chat of node.
-func (p *workbench) openProjectOn(node protocol.NodeID, project protocol.ProjectID) {
-	p.switchHost(node, func() { p.openProject(project) })
 }
 
 type remoteProject struct {
