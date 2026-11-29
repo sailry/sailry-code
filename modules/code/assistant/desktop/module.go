@@ -419,8 +419,10 @@ func (p *workbench) sync() {
 			}
 		}
 		p.refreshNodeWork()
-		p.refreshPreviews()
-		p.recoverLegacyBinding()
+		if visible {
+			p.refreshPreviews()
+			p.recoverLegacyBinding()
+		}
 		return
 	}
 	if !p.reloading && !p.mutating && p.storeDirty.Swap(false) {
@@ -590,6 +592,16 @@ func (p *workbench) projectScreen() {
 	s.ActivityProject = p.activityProject
 	p.projectRemoteRows(&s)
 	s.Contacts = p.sidebarContacts()
+	if p.visible != nil && !p.visible() {
+		// Only navigation is mounted while an ordinary conversation is open.
+		for _, item := range p.items {
+			if item.Node == s.Host && item.Status == service.InProgress {
+				s.BoardActiveCount++
+			}
+		}
+		p.projection = s
+		return
+	}
 	// Preserve the board's project filter across switches between views.
 	var filter projectEntry
 	var filtered bool

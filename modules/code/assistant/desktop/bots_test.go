@@ -106,3 +106,27 @@ func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 		t.Fatalf("inspector = %+v", info)
 	}
 }
+
+func TestArchivedContactActivityKeepsItsDateAndClearsWaiting(t *testing.T) {
+	role := protocol.RoleProfile{ID: protocol.RoleID{7}, Name: "Old contact"}
+	last := int64(450)
+	seen := view.Session{Archived: true, ID: protocol.SessionID{9}, Association: &view.ConversationAssociation{
+		Namespace: assistantNamespace, Kind: service.BotDeskAssociation, ID: role.ID.String()}}
+	seen.Roles.Profiles = []protocol.RoleProfile{role}
+	seen.Activity.Run = &protocol.ConversationRun{FinishedMs: &last}
+	wait := protocol.ActivityWaitingApproval
+	seen.Activity.Waiting = &wait
+	rows := projectContacts(protocol.NodeID{1}, []recipient{{recipientRow: recipientRow{Key: "role:" + role.ID.String(), Group: "role"}}}, []view.Session{seen})
+	if len(rows) != 1 || !rows[0].Chatted || rows[0].LastActivity != last || rows[0].Waiting {
+		t.Fatalf("archived activity = %+v", rows)
+	}
+}
+
+func TestOrdinaryConversationKeepsOnlyTheContactSidebarMounted(t *testing.T) {
+	node := protocol.NodeID{2}
+	p := workbench{view: viewInbox, loaded: true, visible: func() bool { return false }, services: view.Services{Node: node}, items: []service.Item{{Node: node, ID: 1, Status: service.InProgress}}}
+	p.projectScreen()
+	if p.projection.BoardActiveCount != 1 || p.projection.ProjectActivity != nil || p.projection.Items != nil || p.projection.Conversation.Render != nil {
+		t.Fatalf("sidebar unexpectedly projected page content: %+v", p.projection)
+	}
+}

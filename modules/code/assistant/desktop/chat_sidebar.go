@@ -37,15 +37,30 @@ func sailryRow(s screen) recipientRow {
 }
 
 func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.Session) []contactRow {
-	current := make(map[string]view.Session)
-	for _, session := range sessions {
-		key := deskRecipient(session)
-		if key == "" || session.Archived {
+	type activity struct {
+		last    int64
+		current *view.Session
+	}
+	desks := make(map[string]activity)
+	for i := range sessions {
+		session := &sessions[i]
+		key := deskRecipient(*session)
+		if key == "" {
 			continue
 		}
-		if old, found := current[key]; !found || preferConversation(session, old) {
-			current[key] = session
+		info := desks[key]
+		if !session.Archived && (info.current == nil || preferConversation(*session, *info.current)) {
+			info.current = session
 		}
+		if run := session.Activity.Run; run != nil {
+			if run.StartedMs != nil {
+				info.last = max(info.last, *run.StartedMs)
+			}
+			if run.FinishedMs != nil {
+				info.last = max(info.last, *run.FinishedMs)
+			}
+		}
+		desks[key] = info
 	}
 	var rows []contactRow
 	for _, r := range roster {
@@ -53,16 +68,9 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 			continue
 		}
 		row := contactRow{recipientRow: r.recipientRow, Node: node}
-		if session, found := current[r.Key]; found {
-			row.Chatted, row.Waiting = true, session.Activity.Waiting != nil
-			if run := session.Activity.Run; run != nil {
-				if run.StartedMs != nil {
-					row.LastActivity = *run.StartedMs
-				}
-				if run.FinishedMs != nil {
-					row.LastActivity = max(row.LastActivity, *run.FinishedMs)
-				}
-			}
+		if desk, found := desks[r.Key]; found {
+			row.Chatted, row.LastActivity = true, desk.last
+			row.Waiting = desk.current != nil && desk.current.Activity.Waiting != nil
 		}
 		rows = append(rows, row)
 	}
