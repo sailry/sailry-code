@@ -476,10 +476,30 @@ func TestAssistantProjectReviewNoticesAndScheduleRemoval(t *testing.T) {
 		t.Fatalf("card_deliver failed: %+v", fault)
 	}
 	reviewKey := assistant.ReviewInboxKey(gamma.ID, delivered.ID, delivered.Revision)
-	waitP1b(t, 5*time.Second, "review H3 notice after card_deliver", func() bool {
-		n, found := findNoticeByKey(nodetest.Snapshot(t, owner), reviewKey)
-		return found && n.Content.Target != nil && n.Content.Target.Page == "page:code-assistant"
+	var review nativeprotocol.NotificationNotice
+	waitP1b(t, 5*time.Second, "review notice after card_deliver", func() bool {
+		var found bool
+		review, found = findNoticeByKey(nodetest.Snapshot(t, owner), reviewKey)
+		return found
 	})
+	target := review.Content.Target
+	if target == nil || target.Page != "page:code-assistant" {
+		t.Fatalf("review did not target the Code route: %+v", target)
+	}
+	var payload assistant.NoticePayload
+	if err := json.Unmarshal(target.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := assistant.NewStore(profile).ListInbox(gamma.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.Kind != string(assistant.InboxReview) || payload.Project != gamma.ID.String() ||
+		payload.Item != delivered.ID || !slices.ContainsFunc(inbox, func(item assistant.InboxItem) bool {
+		return item.ID == payload.InboxID && item.Key == reviewKey && item.Item == delivered.ID
+	}) {
+		t.Fatalf("review link does not identify the delivered card and pending Activity item: %+v", payload)
+	}
 	if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_accept", gamma.ID, map[string]any{
 		"item": delivered.ID, "revision": delivered.Revision, "note": "Approved.",
 	}); fault != nil {
