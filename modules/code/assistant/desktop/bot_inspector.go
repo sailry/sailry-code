@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -278,14 +277,6 @@ func avatarStack(c *ui.Context, rows []recipientRow, size float32) {
 	})
 }
 
-// contactNotebook is one Bot's notes: the contact's own, or a squad
-// member's with that member's row.
-type contactNotebook struct {
-	ID        string
-	Member    *recipientRow
-	UpdatedAt int64
-}
-
 // contactMember is a squad member with the flow steps it takes.
 type contactMember struct {
 	Row   recipientRow
@@ -294,7 +285,7 @@ type contactMember struct {
 }
 
 type contactInfo struct {
-	Notebooks    []contactNotebook
+	Memory       *contactMemoryRead
 	Role         roleMeta
 	Team         teamMeta
 	Members      []contactMember
@@ -350,7 +341,7 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 		renderContactMembers(c, contact.Members)
 	}
 	tasks("assistant_contact_done", contact.Done, false)
-	renderContactMemory(c, contact.Notebooks, a)
+	renderContactMemory(c, s, info, a)
 }
 
 // renderContactMembers lists a squad's members with their avatars, the
@@ -372,33 +363,6 @@ func renderContactMembers(c *ui.Context, members []contactMember) {
 						}
 					},
 				})
-			}
-		})
-	})
-}
-
-// renderContactMemory lists the notebooks behind a contact: its own, or
-// each squad member's, with when they last changed; a row opens its editor.
-func renderContactMemory(c *ui.Context, notes []contactNotebook, a screenActions) {
-	if len(notes) == 0 {
-		return
-	}
-	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), nil, func() {
-		inspectorGroup(c, "notes", func() {
-			for i, note := range notes {
-				var open func()
-				if a.OpenContactEditor != nil {
-					open = func() { a.OpenContactEditor("memory", note.ID) }
-				}
-				title, detail := i18n.T(c, "assistant_contact_notebook"), i18n.T(c, "assistant_contact_memory_none")
-				if note.UpdatedAt > 0 {
-					detail = i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(note.UpdatedAt).Local().Format("2006-01-02 15:04"))
-				}
-				r := inspectorRow{Title: title, Detail: detail, Open: open}
-				if m := note.Member; m != nil {
-					r.Title, r.Leading = m.displayName(c), func() { renderAvatarAt(c, *m, 24) }
-				}
-				renderInspectorRow(c, note.ID, i == 0, r)
 			}
 		})
 	})

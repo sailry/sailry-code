@@ -153,11 +153,12 @@ func inspectorMaterialTone(p *theme.Palette) ui.Color { return p.Surface.Over(p.
 // muted line, trailing facts. first omits the rule above it. A nil open
 // draws it inert.
 type inspectorRow struct {
-	Leading  func()
-	Title    string
-	Detail   string
-	Trailing func()
-	Open     func()
+	Leading     func()
+	TitlePrefix func()
+	Title       string
+	Detail      string
+	Trailing    func()
+	Open        func()
 }
 
 func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
@@ -171,7 +172,14 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 			ui.Row(c.Key("lead")).Shrink(0).AlignItems(ui.Center).Children(r.Leading)
 		}
 		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c.Key("title"), r.Title).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
+			title := func() {
+				ui.Text(c.Key("title"), r.Title).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
+			}
+			if r.TitlePrefix != nil {
+				ui.Row(c.Key("title-line")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() { r.TitlePrefix(); title() })
+			} else {
+				title()
+			}
 			if r.Detail != "" {
 				ui.Text(c.Key("detail"), r.Detail).FontSize(metricsOf(c).caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
 			}

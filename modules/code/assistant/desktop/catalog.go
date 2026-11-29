@@ -40,16 +40,17 @@ type teamMeta struct {
 }
 
 type roleMeta struct {
-	Key             string
-	Description     string
-	Instructions    string
-	ReadOnly        bool
-	MemoryUpdatedAt int64
-	Model           string // the bound model's name; empty follows the default
+	Key          string
+	Description  string
+	Instructions string
+	ReadOnly     bool
+	Model        string // the bound model's name; empty follows the default
 }
 
 type catalog struct {
 	connected       bool
+	memoryRevision  uint64
+	user            protocol.UserID
 	workCursor      uint64
 	noticeKey       string
 	deskApprovals   string
@@ -93,6 +94,10 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 	out.teamDetails = make(map[string]teamMeta)
 	out.roleDetails = make(map[string]roleMeta)
 	if ok && local != nil {
+		out.memoryRevision = local.MemoryRevision
+		if local.User != nil {
+			out.user = local.User.ID
+		}
 		out.workCursor = local.ProjectTaskWorkCursor
 		out.noticeKey = assistantNoticesFingerprint(local.Notifications)
 		out.activityOnline = out.connected
@@ -219,7 +224,7 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			Key:          role.Key,
 			Description:  role.Description,
 			Instructions: role.Instructions,
-			ReadOnly:     role.ReadOnly, MemoryUpdatedAt: role.MemoryUpdatedAt,
+			ReadOnly:     role.ReadOnly,
 		}
 		if role.Model != nil {
 			meta := out.roleDetails[key]
