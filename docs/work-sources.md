@@ -1,6 +1,6 @@
 # Work sources
 
-In Work, open a project's settings and select **Sources**. Each source belongs to one project on its execution Node. Enable the incoming feeds and the individual write-back actions you want. External requests appear in Work for triage. Promoting a request creates a linked card.
+In the conversation sidebar, right-click a project, open **Project settings** and select **Sources**. Each source belongs to one project on its execution Node. Enable the incoming feeds and the individual write-back actions you want. External requests appear in **Activity** for triage. Promoting a request creates a linked card.
 
 ## GitHub and Sentry
 
