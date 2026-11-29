@@ -75,23 +75,19 @@ func TestContactMemoryReadsTrackHostUserRecipientAndRevision(t *testing.T) {
 		t.Fatal("a superseded revision still issued a read")
 	}
 	jobs[3]()
+	deliveries[2](nil)
+	if !alone.Inspector.Contact.Memory.done {
+		t.Fatal("the current revision did not load")
+	}
 	squad := makeContact("squad", "team", "alex", "lin")
 	p.projectContactMemories(&squad)
-	deliveries[2](nil)
-	jobs[4]()
-	deliveries[3](nil)
-	group := squad.Inspector.Contact.Memory
-	if !group.done || group.counts["alex"] != 8 || group.counts["lin"] != 8 || len(group.entries) != 0 {
-		t.Fatalf("incorrect squad counts: %+v", group)
+	if len(jobs) != 4 || squad.Inspector.Contact.Memory != nil || p.contactMemories != nil {
+		t.Fatal("a squad read memories of its own")
 	}
-	squad.Inspector.Contact.Members = squad.Inspector.Contact.Members[:1]
-	p.projectContactMemories(&squad)
-	if len(jobs) != 6 || squad.Inspector.Contact.Memory == group {
-		t.Fatal("changed squad membership reused old counts")
-	}
+	p.projectContactMemories(&alone)
 	p.projectContactMemories(&screen{})
-	jobs[5]()
-	if p.contactMemories != nil || reads != 5 {
+	jobs[4]()
+	if p.contactMemories != nil || reads != 3 {
 		t.Fatal("leaving the inspector retained or issued a read")
 	}
 }
@@ -105,19 +101,15 @@ func TestContactMemoryInspectorOpensScopedSettings(t *testing.T) {
 	type request struct {
 		node       protocol.NodeID
 		bot, entry string
-		create     bool
 	}
 	var calls []request
-	open := func(create bool) func(protocol.NodeID, view.MemoryFilter) bool {
-		return func(node protocol.NodeID, f view.MemoryFilter) bool {
-			if f.Bot == nil || f.Project != nil || f.Limit != 0 {
-				t.Fatalf("unexpected settings scope: %+v", f)
-			}
-			calls = append(calls, request{node, *f.Bot, f.Entry, create})
-			return true
+	actions := screenActions{OpenMemory: func(node protocol.NodeID, f view.MemoryFilter) bool {
+		if f.Bot == nil || f.Project != nil || f.Limit != 0 {
+			t.Fatalf("unexpected settings scope: %+v", f)
 		}
-	}
-	actions := screenActions{OpenMemory: open(false), NewMemory: open(true)}
+		calls = append(calls, request{node, *f.Bot, f.Entry})
+		return true
+	}}
 	catalog := i18n.New(Locales)
 	window := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, catalog)
@@ -137,22 +129,27 @@ func TestContactMemoryInspectorOpensScopedSettings(t *testing.T) {
 			t.Fatalf("click %q produced %+v, want %+v", label, calls, want)
 		}
 	}
-	if !window.HasText(catalog.In("en", "assistant_contact_memory_empty")) {
+	title := catalog.In("en", "assistant_contact_memory")
+	// Without memories, while loading or after a failed read the section is absent.
+	for _, read := range []*contactMemoryRead{nil, {}, {done: true}, {done: true, failed: true}} {
+		info.Contact.Memory = read
+		window.Frame()
+		if window.HasText(title) {
+			t.Fatalf("memory section shown for %+v: %q", read, window.Texts())
+		}
+	}
+	info.Contact.Memory = &contactMemoryRead{done: true, entries: []view.MemorySummary{{ID: "note", Kind: "reference", Title: "Design tokens", Project: &project, UpdatedAtMs: 1234}}}
+	window.Frame()
+	if !window.HasText(title) || window.HasText("Add") {
 		t.Fatal(window.Texts())
 	}
-	click("Add", request{node: host, bot: "alex", create: true})
-	info.Contact.Memory.entries = []view.MemorySummary{{ID: "note", Kind: "reference", Title: "Design tokens", Project: &project, UpdatedAtMs: 1234}}
-	window.Frame()
 	click("Design tokens", request{node: host, bot: "alex", entry: "note"})
 	click("View all", request{node: host, bot: "alex"})
-	click("Add", request{node: host, bot: "alex", create: true})
+	// A squad has no memory of its own.
 	info.Identity = recipientRow{Key: "team:studio", ID: "studio", Group: "team"}
-	info.Contact.Members = []contactMember{{Row: bot}, {Row: recipientRow{Key: "role:lin", ID: "lin", Name: "Lin", Group: "role"}}}
-	info.Contact.Memory = &contactMemoryRead{done: true, counts: map[string]int{"alex": 6, "lin": 0}}
+	info.Contact.Members = []contactMember{{Row: bot}}
 	window.Frame()
-	if !window.HasText("6 memories") || !window.HasText("0 memories") || window.HasText("Add") {
+	if window.HasText(title) {
 		t.Fatal(window.Texts())
 	}
-	click("Alex", request{node: host, bot: "alex"})
-	click("Lin", request{node: host, bot: "lin"})
 }

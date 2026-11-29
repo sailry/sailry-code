@@ -149,10 +149,8 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
 	details := func() ui.Rect { return assistantDetails(w) }
 	openAssistantSidebar(w, "Maya")
-	w.Await("the new contact did not expose an empty memory section", func() bool {
-		_, add := assistantColumnControl(w, details(), ui.RoleButton, label("assistant_contact_memory_add"))
-		_, all := assistantColumnControl(w, details(), ui.RoleButton, label("assistant_contact_memory_all"))
-		return add && !all && assistantColumnText(w, details(), label("assistant_contact_memory_empty"))
+	w.Await("a Bot without memories showed a memory section", func() bool {
+		return assistantColumnText(w, details(), "Maya reviews changes.") && !assistantColumnText(w, details(), label("assistant_contact_memory"))
 	})
 	onMemorySettings := func(role protocol.RoleID) bool {
 		return w.App.Settings.Section == "settings_memory" && w.App.Settings.ManagedNode == owner.ID().String() && w.App.Settings.MemorySettings.Bot == role.String()
@@ -165,13 +163,6 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 			return !found
 		})
 	}
-	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, label("assistant_contact_memory_add")))
-	w.Await("Add did not open the empty memory editor", func() bool {
-		title, found := w.Tester.AccessByRole(ui.RoleTextField, support.Label("memory_title"))
-		return onMemorySettings(maya) && found && title.Value == "" && w.Tester.HasText(support.Label("memory_create"))
-	})
-	closeEditor()
-	openAssistantSidebar(w, "Maya")
 	put := func(role protocol.RoleID, title string, project *string) protocol.MemorySummary {
 		t.Helper()
 		id := role.String()
@@ -226,16 +217,9 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 		return onMemorySettings(maya) && w.Tester.HasText(titles[0]) && w.Tester.HasText(titles[5]) && !w.Tester.HasText("Private API rules")
 	})
 	openAssistantSidebar(w, "Studio")
-	w.Await("the squad did not show the complete counts for its two members", func() bool {
+	w.Await("the squad showed a memory section of its own", func() bool {
 		left := details()
-		_, maya := assistantColumnControl(w, left, ui.RoleButton, "Maya")
-		_, kai := assistantColumnControl(w, left, ui.RoleButton, "Kai")
-		_, add := assistantColumnControl(w, left, ui.RoleButton, label("assistant_contact_memory_add"))
-		return maya && kai && !add && assistantColumnText(w, left, "Maya reviews changes.") && assistantColumnText(w, left, "Kai reviews changes.") &&
-			assistantColumnText(w, left, "6 memories") && assistantColumnText(w, left, "1 memory")
-	})
-	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, "Kai"))
-	w.Await("the squad member did not open its own memory catalog", func() bool {
-		return onMemorySettings(kai) && w.Tester.HasText("Private API rules") && !w.Tester.HasText(titles[0])
+		return assistantColumnText(w, left, "Maya reviews changes.") && assistantColumnText(w, left, "Kai reviews changes.") &&
+			!assistantColumnText(w, left, label("assistant_contact_memory"))
 	})
 }

@@ -129,7 +129,7 @@ type screenActions struct {
 	PromoteTriageItem     func(protocol.ProjectID, uint64, func(service.Item, error))
 	DismissTriageItem     func(protocol.ProjectID, uint64, func(error))
 	OpenContactEditor     func(kind, id string)
-	OpenMemory, NewMemory func(protocol.NodeID, view.MemoryFilter) bool
+	OpenMemory            func(protocol.NodeID, view.MemoryFilter) bool
 	OpenDigestDialog      func()
 	SaveDigestConfig      func(service.OwnerDigestConfig, uint64, func(error))
 	ResolveInbox          func(uint64, string)
@@ -266,7 +266,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				p.services.OpenRosterEditor(p.services.Node, kind, id)
 			}
 		},
-		OpenMemory: s.OpenMemory, NewMemory: s.NewMemory,
+		OpenMemory:       s.OpenMemory,
 		OpenDigestDialog: p.openDigestDialog, SaveDigestConfig: p.saveDigestConfig,
 		ResolveInbox: p.resolveInbox, OpenInboxItem: p.openInboxItem, ReplyInboxOption: p.replyInboxOption,
 		OpenTaskByID: p.openTaskByID,
