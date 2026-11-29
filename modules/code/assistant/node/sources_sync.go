@@ -408,13 +408,19 @@ func observedSync(ctx context.Context, host native.Host, src assistant.ProjectSo
 		if src.Kind == assistant.SourceKindGitHubRepo {
 			endpoint += "?per_page=100"
 		}
-		if !get(endpoint, &comments) {
-			return false
-		}
-		for _, c := range comments {
-			if strings.Contains(c.Body, marker) || strings.Contains(c.Data.Text, marker) {
-				return true
+		for page := 1; ctx.Err() == nil; page++ {
+			if !get(endpoint, &comments) {
+				return false
 			}
+			for _, c := range comments {
+				if strings.Contains(c.Body, marker) || strings.Contains(c.Data.Text, marker) {
+					return true
+				}
+			}
+			if src.Kind != assistant.SourceKindGitHubRepo || len(comments) < 100 {
+				return false
+			}
+			endpoint = fmt.Sprintf("%s?per_page=100&page=%d", req.URL, page+1)
 		}
 	case http.MethodPatch:
 		var issue struct {

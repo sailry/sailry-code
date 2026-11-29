@@ -570,3 +570,37 @@ func TestSourceSyncInspectsAnUncertainCommentWithoutResending(t *testing.T) {
 		t.Fatalf("observed %d mutations and %d inspections", writes, reads)
 	}
 }
+
+func TestObserveWritebackFindsCommentOnLaterPage(t *testing.T) {
+	const endpoint = "https://api.github.com/repos/acme/demo/issues/73/comments"
+	const marker = "<!-- sailry-work:original -->"
+	const next = endpoint + "?per_page=100&page=2"
+	host := &p3FakeHost{}
+	host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+		if req.Method != http.MethodGet {
+			t.Fatalf("inspection issued %s", req.Method)
+		}
+		switch req.URL {
+		case endpoint + "?per_page=100":
+			replies := make([]map[string]string, 100)
+			for i := range replies {
+				replies[i] = map[string]string{"body": "another comment"}
+			}
+			body, err := json.Marshal(replies)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return native.HTTPResponse{StatusCode: 200, Body: body, Headers: http.Header{"Link": {"<" + next + ">; rel=\"next\""}}}, nil
+		case next:
+			body, _ := json.Marshal([]map[string]string{{"body": "Applied " + marker}})
+			return native.HTTPResponse{StatusCode: 200, Body: body}, nil
+		default:
+			t.Fatalf("unexpected page %s", req.URL)
+			return native.HTTPResponse{}, nil
+		}
+	}
+	src := assistant.ProjectSource{Kind: assistant.SourceKindGitHubRepo}
+	if !observedSync(t.Context(), host, src, native.HTTPRequest{Method: http.MethodPost, URL: endpoint}, marker) || len(host.requests) != 2 {
+		t.Fatalf("could not reconcile original comment after %d requests", len(host.requests))
+	}
+}
