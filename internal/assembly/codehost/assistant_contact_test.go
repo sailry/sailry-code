@@ -298,7 +298,7 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 	var first protocol.QueuedTurn
 	start := func(namespace, kind, directory string) protocol.Command {
 		return nodetest.DecodeCommand(t, "start_session", map[string]any{
-			"association": nativeprotocol.ConversationAssociation{Namespace: namespace, Kind: kind, ID: recipient.String(), Directory: directory},
+			"association": nativeprotocol.ConversationAssociation{Namespace: namespace, Kind: kind, ID: recipient.String(), RequestedDirectory: directory},
 			"message":     protocol.ConversationInput{Text: "Talk to the writer."},
 		})
 	}
@@ -316,6 +316,12 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 		nodetest.RequireFault(t, "unregistered namespace", f, protocol.ErrorCodeNotConfigured, "the native discussion provider is unavailable")
 		first = nodetest.Do[protocol.QueuedTurn](t, owner, start("sailry-code", assistant.BotDeskAssociation, ""))
 		assistantAwaitTurn(t, owner, first, nil)
+		model.Reset(nodetest.Step{})
+		current := nodetest.Do[protocol.QueuedTurn](t, owner, start("sailry-code", assistant.BotDeskAssociation, node.DirectoryRole))
+		assistantAwaitTurn(t, owner, current, nil)
+		if current.Session != first.Session || current.ID == first.ID {
+			t.Fatalf("new and earlier controllers did not reach the same contact: %v, %v", current, first)
+		}
 		for _, command := range []protocol.Command{
 			start("another-native-product", assistant.BotDeskAssociation, ""),
 			start("sailry-code", "issue", ""),
@@ -342,8 +348,23 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 	if history.Association == nil || history.Association.Namespace != "sailry-code" || history.Association.ID != recipient.String() || history.Association.Kind != assistant.BotDeskAssociation {
 		t.Fatalf("host without the module lost the original association: %+v", history.Association)
 	}
+	legacy := struct {
+		Namespace string `json:"namespace"`
+		Kind      string `json:"kind"`
+		ID        string `json:"id"`
+	}{}
+	body, err := json.Marshal(history.Association)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&legacy); err != nil || legacy.Namespace != "sailry-code" || legacy.Kind != assistant.BotDeskAssociation || legacy.ID != recipient.String() {
+		t.Fatalf("older controller cannot decode the contact: %s, %v", body, err)
+	}
 	for _, command := range []protocol.Command{
 		start("sailry-code", assistant.BotDeskAssociation, ""),
+		start("sailry-code", assistant.BotDeskAssociation, node.DirectoryRole),
 		{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{Session: first.Session, ExpectedRevision: history.Revision, Message: protocol.ConversationInput{Text: "Use the workspace."}}},
 	} {
 		_, f := nodetest.Call[protocol.QueuedTurn](t, other, command)

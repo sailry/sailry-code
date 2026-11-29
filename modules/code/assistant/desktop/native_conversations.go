@@ -46,9 +46,9 @@ func deskAssociation(r recipient) *view.ConversationAssociation {
 	case r.Key == sailry:
 		a.Kind, a.ID = view.GroupChatAssociationKind, sailry
 	case r.Group == "role" && r.draft.Role != (protocol.RoleID{}):
-		a.Kind, a.ID, a.Directory = service.BotDeskAssociation, r.draft.Role.String(), "role"
+		a.Kind, a.ID, a.RequestedDirectory = service.BotDeskAssociation, r.draft.Role.String(), "role"
 	case r.Group == "team" && r.draft.Team != (protocol.TeamID{}):
-		a.Kind, a.ID, a.Directory = service.SquadDeskAssociation, r.draft.Team.String(), "team"
+		a.Kind, a.ID, a.RequestedDirectory = service.SquadDeskAssociation, r.draft.Team.String(), "team"
 	default:
 		return nil
 	}
