@@ -70,9 +70,10 @@ func inspectorSection(c *ui.Context, key, title string, trailing, body func()) {
 			b := ui.ButtonBase(c.Key("fold")).Label(title).Expanded(!*folded).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
 				Shrink(1).MinWidth(0).Gap(4).Padding(2, 4).Margin(0, 0, 0, -4).Radius(p.Radius).AlignItems(ui.Center).
 				OnClick(func() { *folded = !*folded })
-			ink := p.MutedForeground
+			// The sidebar's group headings' ink, so both sides' headings match.
+			ink := inspectorHeadingInk(p)
 			if b.Hovered() {
-				ink = p.Foreground
+				ink = p.MutedForeground
 			}
 			b.Children(func() {
 				ui.Text(c.Key("title"), title).FontSize(metricsOf(c).title).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
@@ -94,6 +95,10 @@ func inspectorSection(c *ui.Context, key, title string, trailing, body func()) {
 		}
 	})
 }
+
+// inspectorHeadingInk is a section title's color: the conversation
+// sidebar's group headings (Bots, Squads, Projects) use the same.
+func inspectorHeadingInk(p *theme.Palette) ui.Color { return p.MutedForeground.Alpha(.7) }
 
 // inspectorEmpty is a section's empty state: its line centered in a
 // dashed card, as the board's empty lanes.
@@ -226,7 +231,7 @@ func inspectorFactRow(c *ui.Context, key string, first bool, label, value string
 func inspectorLink(c *ui.Context, key, label string, run func()) {
 	p := theme.Of(c)
 	b := ui.ButtonBase(c.Key(key)).Label(label).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Padding(2, 4).Radius(p.Radius).OnClick(run)
-	ink := p.MutedForeground
+	ink := inspectorHeadingInk(p)
 	if b.Hovered() {
 		ink = p.Foreground
 	}
