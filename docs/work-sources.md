@@ -20,7 +20,7 @@ The Node authenticates to Feishu, obtains the bot's open ID and connects to the 
 
 ## Plugin source contract
 
-Install and enable the plugin. In Sources, choose **Plugin**, select the installed package, enter its external target, and enable the desired delivery and acceptance updates. A new binding is required to change its package or external target. The package owns its external connection.
+Install and enable the plugin. In Sources, choose **Plugin**, select an enabled package that declares the `work.sources` action, enter its external target, and enable the desired delivery and acceptance updates. A new binding is required to change its package or external target. The package owns its external connection.
 
 The host SDK exposes `workSources` to authorized project-scoped Node plugin callbacks. The runtime supplies the installed package identity and project. The owner chooses bindings in project settings. All four operations reject access to another package's binding or project.
 

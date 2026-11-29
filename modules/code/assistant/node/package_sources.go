@@ -13,6 +13,8 @@ import (
 
 var _ native.PackageSourceProvider = module{}
 
+const sourcePackageAction = "work.sources"
+
 func decodeSourceInput(raw json.RawMessage, out any) error {
 	if len(raw) > 8192 {
 		return invalidCall("source payload is too large")
@@ -28,8 +30,9 @@ func decodeSourceInput(raw json.RawMessage, out any) error {
 	return nil
 }
 
-// CallPackageSource is invoked only by the package-runtime bridge. The owner
-// and project come from the authorized invocation, outside plugin-controlled JSON.
+// CallPackageSource is invoked only by the package-runtime bridge. The bridge verifies the
+// enabled package and its work.sources grant. The owner and project come from
+// that authorized invocation, outside plugin-controlled JSON.
 func (module) CallPackageSource(ctx context.Context, host native.Host, pkg string, project protocol.ProjectID, op string, raw json.RawMessage) (json.RawMessage, error) {
 	if host == nil || project == (protocol.ProjectID{}) || pkg == "" {
 		return nil, permissionDenied("project plugin invocation required")
@@ -43,13 +46,6 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 	}
 	if err := host.CheckProjectAccess(ctx, project, op != "bindings"); err != nil {
 		return nil, err
-	}
-	installed, enabled, err := host.PluginInstalled(ctx, pkg)
-	if err != nil {
-		return nil, err
-	}
-	if !installed || !enabled {
-		return nil, permissionDenied("source plugin is unavailable")
 	}
 	svc, ok := boardServiceFor(host)
 	if !ok || svc.store == nil {

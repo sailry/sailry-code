@@ -1216,9 +1216,17 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if accounts == nil {
 			accounts = []native.ConnectorAccountSummary{}
 		}
+		packages, err := host.EnabledPackageNamesForAction(ctx, sourcePackageAction)
+		if err != nil {
+			return nil, nil, err
+		}
+		if packages == nil {
+			packages = []string{}
+		}
 		return encodeJSON(struct {
 			Accounts []native.ConnectorAccountSummary `json:"accounts"`
-		}{accounts}, nil)
+			Packages []string                         `json:"packages"`
+		}{accounts, packages}, nil)
 
 	case "source_save":
 		var req struct {
@@ -1251,12 +1259,12 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, err
 		}
 		if req.Kind == assistant.SourceKindPlugin && (req.Enabled || req.ExpectedRevision == 0) {
-			installed, enabled, err := host.PluginInstalled(ctx, req.PackageID)
+			packages, err := host.EnabledPackageNamesForAction(ctx, sourcePackageAction)
 			if err != nil {
 				return nil, nil, err
 			}
-			if !installed || !enabled {
-				return nil, nil, invalidCall("select an installed and enabled source plugin")
+			if !slices.Contains(packages, req.PackageID) {
+				return nil, nil, invalidCall("select an enabled plugin with the work.sources action")
 			}
 		}
 		if req.Kind.Polled() && (req.Enabled || req.ExpectedRevision == 0) {

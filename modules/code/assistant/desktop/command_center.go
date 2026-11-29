@@ -339,15 +339,6 @@ func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
 func (p *workbench) refreshSourceAccounts() {
 	services := p.services
 	p.sourcePackages = nil
-	if services.Snapshot != nil {
-		if snapshot, ok := services.Snapshot(services.Node); ok && snapshot != nil {
-			for _, pkg := range snapshot.Plugins {
-				if pkg.Enabled {
-					p.sourcePackages = append(p.sourcePackages, pkg.Name)
-				}
-			}
-		}
-	}
 	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
 		p.sourceAccountsBusy = false
 		return
@@ -361,6 +352,7 @@ func (p *workbench) refreshSourceAccounts() {
 	if !services.Async(func() {
 		res, err := callNodeBoard[struct {
 			Accounts []protocol.ConnectorAccountSummary `json:"accounts"`
+			Packages []string                           `json:"packages"`
 		}](services, readCtx, "source_accounts", protocol.ProjectID{}, nil)
 		services.Post(func(*ui.Context) {
 			if p.closed || !p.active || p.sourceAccountsGen != gen {
@@ -371,6 +363,7 @@ func (p *workbench) refreshSourceAccounts() {
 				p.sourceAccountsErr = err.Error()
 			} else {
 				p.sourceAccounts = res.Accounts
+				p.sourcePackages = res.Packages
 				p.sourceAccountsErr = ""
 			}
 			p.invalidate()

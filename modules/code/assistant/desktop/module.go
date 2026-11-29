@@ -452,7 +452,7 @@ func (p *workbench) hide() {
 	p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox, p.loaded = nil, nil, nil, nil, nil, nil, false
 	p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
 	p.sources, p.triage = nil, nil
-	p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, false, ""
+	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
 	p.sourceAccountsGen++
 }
 
