@@ -16,7 +16,7 @@ import (
 )
 
 func (p *workbench) taskActions() taskActions {
-	return taskActions{CreateTask: p.createTask, EditTask: p.editTask, StartTask: p.startTask, MoveOwned: p.moveOwned, DeliverTask: p.deliverTask, ReturnTask: p.returnTask, AcceptTask: p.acceptTask}
+	return taskActions{EditTask: p.editTask, StartTask: p.startTask, MoveOwned: p.moveOwned, DeliverTask: p.deliverTask, ReturnTask: p.returnTask, AcceptTask: p.acceptTask}
 }
 
 func (p *workbench) taskFields(f taskForm, prev service.Item) (service.Draft, error) {
@@ -161,44 +161,6 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 		return boardSnapshot{}, err
 	}
 	return boardSnapshot{CommandCenterState: state}, nil
-}
-
-func (p *workbench) createTask(f taskForm, done func(error)) {
-	if !p.writableTask(service.Item{}, done) {
-		return
-	}
-	draft, err := p.taskFields(f, service.Item{})
-	if err != nil {
-		done(err)
-		return
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	var item service.Item
-	p.runAfter(func() error {
-		var err error
-		if useNode {
-			item, err = callNodeBoard[service.Item](services, ctx, "card_create", draft.Project, map[string]any{
-				"title":               draft.Title,
-				"project":             draft.Project,
-				"description":         draft.Description,
-				"acceptance_criteria": draft.AcceptanceCriteria,
-				"owner":               draft.Owner,
-			})
-			return err
-		}
-		if store == nil {
-			return errors.New("assistant workspace unavailable")
-		}
-		item, err = store.Create(draft)
-		return err
-	}, func(err error) {
-		if err == nil && p.board {
-			p.openItem(item)
-		}
-		if done != nil {
-			done(err)
-		}
-	})
 }
 
 func (p *workbench) editTask(i service.Item, f taskForm, done func(error)) {

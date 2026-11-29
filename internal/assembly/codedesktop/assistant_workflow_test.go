@@ -180,47 +180,14 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	}
 
 	const title, description, acceptance = "Verify packaging", "Check the installed application.", "Installation succeeds offline."
-	newTask := assistantTaskLabel("new")
-	// New task is the board header's + button, not a navigation row.
-	newButton := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask)
-	if _, inNav := assistantColumnControl(w, assistantSidebar(assistantMain(w)), ui.RoleButton, newTask); inNav {
-		t.Fatal("New task is still in the navigation")
-	}
-	create := func() ui.Rect {
-		dialog, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, newTask)
-		return dialog.Bounds
-	}
-	w.Click(newButton)
-	fillAssistantTaskField(w, create, assistantTaskLabel("title"), "Discard this task")
-	fillAssistantTaskField(w, create, assistantTaskLabel("description"), "This draft must not be saved.")
-	chooseAssistantTaskFormOption(w, create, "Project", other.Name)
-	clickAssistantTaskFormButton(w, create, assistantTaskCatalog.In("en", "assistant_group_cancel"))
-	w.Await("Cancel did not close New task and return to the board", func() bool {
-		main, _ := assistantColumns(w)
-		return create().W == 0 && assistantTaskModal(w).W == 0 && assistantBoardVisible(w, main)
+	// Tasks come from Sailry's conversations; the board has no form of its
+	// own, so the task is saved the way Sailry's card tool saves one.
+	created, err := store.Create(workitems.Draft{
+		Node: w.Owner.ID(), Project: project.ID, Title: title, Description: description, AcceptanceCriteria: acceptance,
 	})
-	if items, err := store.List(); err != nil || !slices.Equal(items, before) {
-		t.Fatalf("cancelling New task changed the saved tasks: %+v (%v)", items, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	assertNoExecution()
-
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask))
-	for _, key := range []string{"title", "description", "acceptance"} {
-		label := assistantTaskLabel(key)
-		if field := awaitAssistantTaskControl(w, create, ui.RoleTextField, label); field.Value != "" {
-			t.Fatalf("reopening New task retained the cancelled %s: %q", label, field.Value)
-		}
-	}
-	picker := awaitAssistantTaskControl(w, create, ui.RoleMenuButton, "Project")
-	if picker.Value != "No project" && !assistantColumnText(w, picker.Bounds, "No project") {
-		t.Fatal("reopening New task retained the cancelled project")
-	}
-	fillAssistantTaskField(w, create, assistantTaskLabel("title"), title)
-	fillAssistantTaskField(w, create, assistantTaskLabel("description"), description)
-	fillAssistantTaskField(w, create, assistantTaskLabel("acceptance"), acceptance)
-	chooseAssistantTaskFormOption(w, create, "Project", project.Name)
-	snap("04-new-task")
-	clickAssistantTaskFormButton(w, create, "Create")
 	var item workitems.Item
 	awaitSaved := func(expected workitems.Item) {
 		t.Helper()
@@ -260,13 +227,9 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		}
 		assertNoExecution()
 	}
-	// Comparing the entire item also checks that creation did not link or
-	// admit a conversation, and that all other work items stayed untouched.
-	awaitSaved(workitems.Item{
-		ID: uint64(len(before)) + 1, Revision: 1, Node: w.Owner.ID(), Project: project.ID, Status: workitems.Todo,
-		Title: title, Description: description, AcceptanceCriteria: acceptance,
-	})
-	w.Await("Create did not close the New task dialog", func() bool { return create().W == 0 })
+	item = created
+	awaitAssistantCardInLane(w, item, "To do")
+	w.Click(awaitAssistantItemAction(w, item, title, false))
 	awaitAssistantUnlinkedTaskDetails(w, item)
 	awaitAssistantDetailsButton(w, assistantTaskLabel("edit"))
 	w.Await("task details did not show the entered description and acceptance criteria", func() bool {

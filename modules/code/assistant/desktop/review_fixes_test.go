@@ -480,16 +480,15 @@ func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 	tb := taskBoardUI{
 		pageLifetime: 1,
 		lastHost:     hostA,
-		create:       taskCreateForm{open: true, busy: true, attempt: 1},
 		pick:         taskOwnerPick{item: service.Item{ID: 1}, busy: true, attempt: 1},
 		detail:       taskDetailUI{node: hostA, item: 1, busy: true, attempt: 1, edit: taskForm{Title: "draft"}},
 	}
 	tb.syncScope(screen{Host: hostA, PageLifetime: 2})
-	if tb.create.busy || tb.pick.busy || tb.detail.busy {
+	if tb.pick.busy || tb.detail.busy {
 		t.Fatalf("taskBoardUI PageLifetime did not clear busy flags: %+v", tb)
 	}
 	tb.syncScope(screen{Host: hostB, PageLifetime: 2})
-	if tb.create.open || tb.pick.item.ID != 0 || tb.detail.item != 0 {
+	if tb.pick.item.ID != 0 || tb.detail.item != 0 {
 		t.Fatalf("taskBoardUI Host reset failed: %+v", tb)
 	}
 

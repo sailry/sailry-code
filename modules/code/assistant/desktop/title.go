@@ -29,25 +29,7 @@ func renderTitle(c *ui.Context, s screen, a screenActions) {
 func renderHeader(c *ui.Context, s screen, a screenActions) {
 	ui.Row(c.Key("board-header")).Shrink(0).Gap(metricsOf(c).item).AlignItems(ui.Center).Children(func() {
 		renderProjectPicker(c, s, a)
-		renderNewTaskButton(c, s, a, s)
 	})
-}
-
-// renderNewTaskButton opens the New task dialog over a board, for the
-// board's project (from) when it has one. Focus comes back to it when the
-// dialog closes.
-func renderNewTaskButton(c *ui.Context, s screen, a screenActions, from screen) {
-	if a.CreateTask == nil {
-		return
-	}
-	state := taskUIOf(c)
-	label := i18n.T(c, "assistant_task_new")
-	b := kit.IconButtonHint(c.Key("task-new"), icons.Plus, label, i18n.T(c, "assistant_task_new_hint"), metricsOf(c).control, false).
-		Disabled(!s.CanWrite).OnClick(func() { state.create.start(from) })
-	if state.create.refocus {
-		state.create.refocus = false
-		b.Focus()
-	}
 }
 
 // renderProjectPicker filters board cards from the header's trailing slot.

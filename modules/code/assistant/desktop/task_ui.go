@@ -28,7 +28,6 @@ type taskForm struct {
 // reports its outcome once through done; the UI keeps its draft until done
 // reports success.
 type taskActions struct {
-	CreateTask              func(taskForm, func(error))
 	EditTask, StartTask     func(service.Item, taskForm, func(error))
 	MoveOwned               func(service.Item, service.Status, string, func(error))
 	DeliverTask, ReturnTask func(service.Item, string, func(error))
@@ -42,7 +41,6 @@ type taskBoardUI struct {
 	pageLifetime uint64
 	flowChanging bool
 	lastHost     protocol.NodeID
-	create       taskCreateForm
 	pick         taskOwnerPick
 	detail       taskDetailUI
 	toasts       []taskToast
@@ -54,17 +52,12 @@ func (state *taskBoardUI) syncScope(s screen) {
 	if state.lastHost != s.Host {
 		state.flowChanging = false
 		state.lastHost = s.Host
-		state.create.reset()
 		state.pick.reset()
 		state.detail = taskDetailUI{attempt: state.detail.attempt + 1}
 	}
 	if state.pageLifetime != s.PageLifetime {
 		state.flowChanging = false
 		state.pageLifetime = s.PageLifetime
-		if state.create.busy {
-			state.create.busy = false
-			state.create.attempt++
-		}
 		if state.pick.busy {
 			state.pick.busy = false
 			state.pick.attempt++
@@ -108,14 +101,6 @@ func (state *taskBoardUI) finish(c *ui.Context, err error, success string) bool 
 	}
 	state.toasts = append(state.toasts, taskToast{outcome, err.Error()})
 	return false
-}
-
-// taskInheritedProject is the board filter's project, or none on All projects.
-func taskInheritedProject(s screen) string {
-	if s.Project == boardAllProjects {
-		return ""
-	}
-	return s.Project
 }
 
 func taskOwnerRow(s screen, owner string) (recipientRow, bool) {

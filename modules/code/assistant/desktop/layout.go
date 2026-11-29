@@ -188,3 +188,9 @@ func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.
 func sailryBotAvatar(c *ui.Context, size float32) ui.Element {
 	return kit.BotAvatar(c, product.SailryPortrait, size)
 }
+
+// Kit's inset Dialog pads its content 20 DIP inside a 1 DIP edge, and its
+// close button is 28 DIP square, 12 from the top and the right. These are
+// Kit's DIPs, not multiples of the theme's spacing; the SDK does not export
+// Kit's dialog header and footer.
+const taskDialogInset, taskDialogClear = 21, 32
