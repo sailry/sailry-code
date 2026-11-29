@@ -239,7 +239,7 @@ func renderBotRoster(c *ui.Context, s screen) {
 				}
 				rows := kind.rows
 				renderInspectorRow(c, kind.key, first, inspectorRow{
-					Title:    i18n.T(c, kind.label) + " " + strconv.Itoa(len(rows)),
+					Title:    i18n.T(c, kind.label),
 					Detail:   strings.Join(names, i18n.T(c, "assistant_bot_roster_sep")),
 					Trailing: func() { avatarStack(c, rows, 24) },
 				})

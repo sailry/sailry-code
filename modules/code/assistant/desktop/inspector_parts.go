@@ -7,9 +7,10 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// The chat inspector's parts. Text, titles included, is the theme's body
-// size (metrics.title, 14 DIP) at regular weight; only pills and
-// timestamps use the 12 DIP caption (metrics.caption). A summary block opens the pane: the avatar
+// The chat inspector's parts. Names, titles and values are the theme's
+// body size (metrics.title, 14 DIP) at regular weight; descriptions, empty
+// hints, pills and timestamps use the 12 DIP caption (metrics.caption).
+// A summary block opens the pane: the avatar
 // beside the name and description. Each section after it is set apart by
 // space alone, opens with a muted title that folds it, and holds bordered
 // groups of rows, cards or a timeline.
@@ -45,7 +46,7 @@ func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
 					}
 				})
 				if h.Summary != "" {
-					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(metricsOf(c).title).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
+					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(metricsOf(c).caption).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
 				}
 			})
 			if h.Action != nil {
@@ -105,7 +106,7 @@ func inspectorHeadingInk(p *theme.Palette) ui.Color { return p.MutedForeground.A
 func inspectorEmpty(c *ui.Context, text string) {
 	p := theme.Of(c)
 	ui.Column(c.Key("empty")).FillWidth().Padding(14, 12).Radius(10).Border(1, p.Border).BorderStyle(ui.BorderDashed).Center().Children(func() {
-		ui.Text(c.Key("text"), text).FontSize(metricsOf(c).title).TextColor(p.Description()).TextAlign(ui.Center)
+		ui.Text(c.Key("text"), text).FontSize(metricsOf(c).caption).TextColor(p.Description()).TextAlign(ui.Center)
 	})
 }
 
