@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -171,7 +172,14 @@ func (s *Store) migrateBot(ctx context.Context, host migrationHost, id string) e
 			appearance := protocol.DefaultProjectsAppearance()
 			appearance.Icon = icon
 			role.Appearance = &appearance
-			if _, err := host.PutRole(ctx, role, 0); err != nil {
+			_, err = host.PutRole(ctx, role, 0)
+			var fault *protocol.Fault
+			if role.Model != nil && errors.As(err, &fault) && fault.Code == protocol.ErrorCodeNotConfigured {
+				slog.Warn("migrating Bot with the default model", "bot", bot.ID, "provider", role.Model.Provider.String(), "model", role.Model.Model)
+				role.Model = nil
+				_, err = host.PutRole(ctx, role, 0)
+			}
+			if err != nil {
 				// A concurrent startup can have committed Harness before marking
 				// the local record. Inspect its reserved ID; never update by name.
 				current, readErr := host.ListRoles(ctx)

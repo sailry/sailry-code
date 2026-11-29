@@ -178,3 +178,47 @@ func TestWorkMigrationRetriesAgainstConcurrentCharterEdit(t *testing.T) {
 		t.Fatalf("attributed a stale project manager after conflict: %+v, %v", history, err)
 	}
 }
+
+type rejectingMigrationModel struct {
+	workMigrationFixture
+	failure  error
+	attempts int
+}
+
+func (h *rejectingMigrationModel) PutRole(ctx context.Context, role protocol.RoleProfile, expected uint64) (protocol.RoleProfile, error) {
+	h.attempts++
+	if role.Model != nil {
+		return protocol.RoleProfile{}, h.failure
+	}
+	return h.workMigrationFixture.PutRole(ctx, role, expected)
+}
+
+func TestMigrateWorkFallsBackOnlyForUnavailableRoleModel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failure  error
+		fallback bool
+	}{
+		{"removed model", &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "role model is unavailable"}, true},
+		{"write failure", errors.New("storage unavailable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			bot := Bot{ID: "review", Name: "Reviewer", Revision: 1, Owner: protocol.UserID{1}, Visibility: protocol.ProjectVisibilityPrivate, Model: &protocol.RoleModel{Provider: [16]byte{1}, Model: "retired-model"}}
+			seedLegacyWork(t, store, storeData{Bots: []Bot{bot}})
+			host := &rejectingMigrationModel{failure: tc.failure}
+			err := store.MigrateWork(t.Context(), host)
+			data, readErr := store.load()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.fallback {
+				if err != nil || host.attempts != 2 || len(host.roles) != 1 || host.roles[0].Model != nil || data.WorkMigration != workMigrationVersion || !data.Bots[0].Migrated {
+					t.Fatalf("migration = %v, attempts = %d, roles = %+v, version = %d", err, host.attempts, host.roles, data.WorkMigration)
+				}
+			} else if !errors.Is(err, tc.failure) || host.attempts != 1 || data.WorkMigration != 0 || data.Bots[0].Migrated {
+				t.Fatalf("write error = %v, attempts = %d, version = %d", err, host.attempts, data.WorkMigration)
+			}
+		})
+	}
+}
