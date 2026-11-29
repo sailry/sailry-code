@@ -82,7 +82,7 @@ func TestWorkShowsQueuedStepControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	window.Frame()
-	if target != 0 || !window.HasText("Retry after the current step finishes.") || !window.HasText("Review / Builder (Skip this round)") {
+	if target != 0 || !window.HasText("Retry after the current step finishes.") || !window.HasText("Review / Builder (Will skip)") {
 		t.Fatalf("queued controls: step %d, texts %q", target, window.Texts())
 	}
 }

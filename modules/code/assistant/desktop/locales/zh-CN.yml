@@ -313,7 +313,7 @@ assistant_flow_rejected: 需要修改
 assistant_flow_failed: 已中断
 assistant_flow_skipped: 已跳过
 assistant_flow_lead: "队长拆解任务"
-assistant_flow_will_skip: "本轮将跳过"
+assistant_flow_will_skip: "将跳过"
 assistant_flow_queued_retry: "当前步骤结束后重试。"
 assistant_flow_queued_skip: "当前步骤结束后跳过。"
 assistant_flow_queued_reassign: "当前步骤结束后，交给 %{bot} 执行。"

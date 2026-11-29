@@ -313,7 +313,7 @@ assistant_flow_rejected: Changes needed
 assistant_flow_failed: Interrupted
 assistant_flow_skipped: Skipped
 assistant_flow_lead: "Plan the handoffs"
-assistant_flow_will_skip: "Skip this round"
+assistant_flow_will_skip: "Will skip"
 assistant_flow_queued_retry: "Retry after the current step finishes."
 assistant_flow_queued_skip: "Skip after the current step finishes."
 assistant_flow_queued_reassign: "%{bot} will take over after the current step finishes."
