@@ -157,9 +157,9 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 	return kit.BotAvatarFor("bot:" + id)
 }
 
-// Members overlap inside the same leading square, each card on its own
-// rounded square. Additional members get a
-// readable count alongside it even at the sidebar's smallest avatar size.
+// Members overlap inside the same leading square, each on its own circle.
+// Additional members get a readable count alongside it even at the
+// sidebar's smallest avatar size.
 func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
 	count := len(entry.MemberAvatars)
 	if count == 0 {
