@@ -157,7 +157,8 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 	return kit.BotAvatarFor("bot:" + id)
 }
 
-// Members overlap inside the same leading square. Additional members get a
+// Members overlap inside the same leading square, each card on its own
+// rounded square. Additional members get a
 // readable count alongside it even at the sidebar's smallest avatar size.
 func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
 	count := len(entry.MemberAvatars)
@@ -183,7 +184,7 @@ func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion
 		ui.Box(c.Key("members")).Size(size, size).Shrink(0).Children(func() {
 			for i, id := range entry.MemberAvatars[:min(count, 3)] {
 				pos := positions[i]
-				ui.Box(c.Key(i)).Absolute().Left(pos.X).Top(pos.Y).Size(memberSize, memberSize).Radius(memberSize / 2).Clip().Background(theme.Of(c).Background).Children(func() { kit.BotAvatarMoving(c, id, memberSize, motion) })
+				ui.Box(c.Key(i)).Absolute().Left(pos.X).Top(pos.Y).Size(memberSize, memberSize).Radius(kit.BotAvatarRadius(memberSize)).Clip().Background(theme.Of(c).Background).Children(func() { kit.BotAvatarMoving(c, id, memberSize, motion) })
 			}
 		})
 		if count > 3 {
