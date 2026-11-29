@@ -174,10 +174,14 @@ func (s *Store) migrateBot(ctx context.Context, host migrationHost, id string) e
 			role.Appearance = &appearance
 			_, err = host.PutRole(ctx, role, 0)
 			var fault *protocol.Fault
-			if role.Model != nil && errors.As(err, &fault) && fault.Code == protocol.ErrorCodeNotConfigured {
-				slog.Warn("migrating Bot with the default model", "bot", bot.ID, "provider", role.Model.Provider.String(), "model", role.Model.Model)
+			if model := role.Model; model != nil && errors.As(err, &fault) &&
+				(fault.Code == protocol.ErrorCodeNotConfigured || fault.Code == protocol.ErrorCodeInvalidRequest) {
+				// The same role must pass validation with only its saved model removed.
 				role.Model = nil
 				_, err = host.PutRole(ctx, role, 0)
+				if err == nil {
+					slog.Warn("migrating Bot with the default model", "bot", bot.ID, "provider", model.Provider.String(), "model", model.Model)
+				}
 			}
 			if err != nil {
 				// A concurrent startup can have committed Harness before marking
