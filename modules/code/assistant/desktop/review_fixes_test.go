@@ -448,9 +448,16 @@ func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 	hostA, hostB := protocol.NodeID{1}, protocol.NodeID{2}
 
 	// charterDialogState: Host change closes; PageLifetime clears busy.
-	cd := charterDialogState{open: true, busy: true, lastHost: hostA, lastLifetime: 1, attempt: 1}
-	cd.syncRequest(screen{Host: hostA, PageLifetime: 2})
-	if cd.busy || cd.attempt != 2 || !cd.open {
+	var cd charterDialogState
+	request := charterDialogRequest{seq: 1, project: protocol.ProjectID{4}}
+	cd.syncRequest(screen{Host: hostA, PageLifetime: 1, CharterDialog: request})
+	if !cd.open {
+		t.Fatal("the initial project request did not open on its host")
+	}
+	cd.busy, cd.goal = true, "Keep my draft"
+	attempt := cd.attempt
+	cd.syncRequest(screen{Host: hostA, PageLifetime: 2, CharterDialog: request})
+	if cd.busy || cd.attempt != attempt+1 || !cd.open || cd.goal != "Keep my draft" {
 		t.Fatalf("charterDialogState PageLifetime reset failed: %+v", cd)
 	}
 	cd.syncRequest(screen{Host: hostB, PageLifetime: 2})
