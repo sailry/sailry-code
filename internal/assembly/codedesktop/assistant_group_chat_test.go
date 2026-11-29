@@ -40,8 +40,7 @@ func TestSailryProjectAndSquadMentionsShareOneReply(t *testing.T) {
 		"team": map[string]any{"id": teamID, "key": "release", "name": teamName, "revision": 0,
 			"description": "", "instructions": "Coordinate release work.", "members": []protocol.RoleID{roleID}},
 	}))
-	w.App.Navigate(assistant.PageID)
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_bot"), true))
+	openAssistantSidebar(w, assistantBotNavName)
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
 	assertSailryModelControls(w)
 	editor := awaitAssistantWorkspaceComposer(w, true, project.Name)
@@ -186,8 +185,7 @@ func TestSailryLegacyProjectConversationStaysInReadOnlyHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.App.Navigate(assistant.PageID)
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_bot"), true))
+	openAssistantSidebar(w, assistantBotNavName)
 	editor := awaitAssistantWorkspaceComposer(w, true, project.Name)
 	selection, focus := w.App.Sidebar.Selected, w.App.FocusedConversation()
 	w.Click(editor)

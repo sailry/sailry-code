@@ -14,7 +14,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -50,11 +49,7 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 	w.Tester.SetSize(1600, 920)
 
 	proj := w.CreateProject("Orion", t.TempDir())
-	w.App.Navigate(assistant.PageID)
-	awaitAssistantBoardOnly(w)
-
-	// The digest is configured from Sailry’s conversation.
-	w.Click(awaitAssistantButton(w, assistantBotNavName, true))
+	openAssistantSidebar(w, assistantTaskCatalog.In("en", "assistant_contact_activity"))
 	digestLabel := assistantTaskCatalog.In("en", "assistant_digest_settings")
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, digestLabel))
 	digestDialog := func() ui.Rect {
@@ -77,12 +72,9 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		return got.Enabled && len(got.Weekdays) == 7
 	})
 
-	// 3. Open Charter setup dialog -> set Heartbeat=30m and Daily Wake Budget=24/day -> save.
-	// The project is listed in the default mode; opening it keeps that as its
-	// charter, and its settings set the schedule.
-	w.Click(awaitAssistantButton(w, proj.Name, true))
+	// The project’s own context menu edits its schedule while Activity remains selected.
+	openAssistantProjectSettings(w, proj.Name)
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, setupLabel))
 	charterDialog := func() ui.Rect {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, setupLabel)
 		return d.Bounds

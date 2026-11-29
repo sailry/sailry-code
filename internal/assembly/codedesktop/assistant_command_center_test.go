@@ -12,7 +12,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
@@ -57,13 +56,12 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	awaitAssistantBoardOnly(w)
 
 	// The native project is listed immediately and saves its own goal.
-	w.Click(awaitAssistantButton(w, projAlpha.Name, true))
+	openAssistantProjectSettings(w, projAlpha.Name)
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, setupLabel))
 	charterDialog := func() ui.Rect {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, setupLabel)
 		return d.Bounds
@@ -72,10 +70,10 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	fillAssistantTaskField(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_goal"), "Keep P99 under 50ms")
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 
-	w.Await("project settings did not save the goal and return to the project board", func() bool {
+	w.Await("project settings did not save the goal and close over the board", func() bool {
 		c, ok, err := store.ReadCharter(projAlpha.ID)
 		return err == nil && ok && c.Goal == "Keep P99 under 50ms" && charterDialog().W == 0 &&
-			assistantBoardVisible(w, assistantMain(w)) && assistantColumnText(w, assistantHeader(w), projAlpha.Name)
+			assistantBoardVisible(w, assistantMain(w))
 	})
 
 	const reportTitle = "API latency above target"
@@ -83,6 +81,16 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 		Project: projAlpha.ID, Kind: workitems.ReportKindBrief, Health: workitems.HealthAtRisk, Summary: reportTitle,
 		Done: []string{"Added benchmarks"}, Doing: []string{"Caching queries"}, Risks: []string{"DB pool saturation"},
 		Next: []string{"Roll out pool fix"}, Items: []uint64{taskAlpha.ID},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	callDesktopBoard[workitems.Charter](t, w, "charter_save", projBeta.ID, map[string]any{
+		"project": projBeta.ID, "expected_revision": 0, "lead": workitems.LeadBot,
+		"goal": "Prepare the launch", "autonomy": workitems.AutonomyPropose,
+	})
+	const otherReport = "Beacon launch is on track"
+	if _, _, _, err := store.PostReport(workitems.Report{
+		Project: projBeta.ID, Kind: workitems.ReportKindBrief, Health: workitems.HealthOnTrack, Summary: otherReport,
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -95,22 +103,41 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	}
 	header := func() ui.Rect { return assistantHeader(w) }
 	main := func() ui.Rect { return assistantMain(w) }
-	// Opening Inbox reloads the independently recorded report. Its health badge
-	// moves the project tabs, so wait for that revision before clicking Activity.
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+	// The global Activity feed reloads the independently recorded report and decision.
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
 	w.Await("the new report and decision were not projected", func() bool {
-		return assistantColumnText(w, main(), reportTitle) && assistantColumnText(w, main(), question)
+		return assistantColumnText(w, main(), reportTitle) && assistantColumnText(w, main(), otherReport) && assistantColumnText(w, main(), question)
 	})
-	w.Click(awaitAssistantButton(w, projAlpha.Name, true))
-	w.Await("the project header did not reflect the report's health", func() bool {
-		return assistantBoardVisible(w, main()) && assistantColumnText(w, header(), assistantTaskCatalog.In("en", "assistant_health_at_risk"))
+	alpha := awaitAssistantTaskControl(w, func() ui.Rect { return assistantSidebar(assistantMain(w)) }, ui.RoleDisclosure, projAlpha.Name)
+	w.Await("the native Atlas project row did not reflect its reported health", func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Description == assistantTaskCatalog.In("en", "assistant_health_at_risk") && !entry.Offscreen && inAssistantColumn(alpha.Bounds, entry.Bounds) {
+				return true
+			}
+		}
+		return false
+	})
+	chooseAssistantProjectFilter(w, projAlpha.Name)
+	w.Await("Activity did not filter reports to the chosen project", func() bool {
+		return assistantColumnText(w, main(), reportTitle) && !assistantColumnText(w, main(), otherReport)
 	})
 	tab := func(key string) {
 		w.Click(awaitAssistantTaskControl(w, header, ui.RoleRadio, assistantTaskCatalog.In("en", key)))
 	}
 
-	tab("assistant_project_tab_activity")
-	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, reportTitle))
+	tab("assistant_reports")
+	var report ui.AccessInfo
+	w.Await("the report did not show its health in the Reports feed", func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == ui.RoleButton && entry.Name == reportTitle && !entry.Offscreen && inAssistantColumn(main(), entry.Bounds) &&
+				assistantColumnText(w, entry.Bounds, assistantTaskCatalog.In("en", "assistant_health_at_risk")) {
+				report = entry
+				return true
+			}
+		}
+		return false
+	})
+	w.Click(report)
 	w.Await("expanded project report did not show its evidence and task", func() bool {
 		return assistantColumnText(w, main(), "Added benchmarks") && assistantColumnText(w, main(), "DB pool saturation") && assistantColumnText(w, main(), assistantItemNumber(taskAlpha))
 	})
@@ -118,18 +145,24 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	awaitAssistantTaskDetails(w, taskAlpha)
 	w.Tester.Key(0, ui.KeyEscape)
 	w.Await("task modal did not close", func() bool { return assistantTaskModal(w).W == 0 })
-	boardTab := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_project_tab_board"))
-	w.Click(boardTab)
-	w.Await("project Board tab did not lock to Atlas API", func() bool {
+	w.Click(awaitAssistantButton(w, "Board", true))
+	chooseAssistantProjectFilter(w, projAlpha.Name)
+	w.Await("the board did not filter cards to Atlas API", func() bool {
 		main, _ := assistantColumns(w)
 		return assistantBoardVisible(w, main) &&
 			assistantColumnText(w, main, taskAlpha.Title) &&
 			!assistantColumnText(w, main, taskBeta.Title)
 	})
 
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
+	tab("assistant_inbox_filter_all")
 	w.Await("All did not include the decision, review, and report", func() bool {
 		return assistantColumnText(w, main(), question) && assistantColumnText(w, main(), taskAlpha.Title) && assistantColumnText(w, main(), reportTitle)
+	})
+	tab("assistant_contact_progress")
+	w.Await("project task progress did not isolate the selected project's timeline", func() bool {
+		return assistantColumnText(w, main(), taskAlpha.Title) && !assistantColumnText(w, main(), taskBeta.Title) &&
+			!assistantColumnText(w, main(), question) && !assistantColumnText(w, main(), reportTitle)
 	})
 	tab("assistant_inbox_filter_pending")
 	w.Await("pending feed did not show the review and decision", func() bool {
@@ -264,9 +297,9 @@ func TestAssistantHistoricalWorkSessionsOpenByID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	for _, tc := range threads {
-		w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+		w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
 		w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, tc.title))
 		w.Await("did not open read-only "+tc.title+" by ID", func() bool {
 			log, readOnly := assistantReadOnlyTranscript(w, assistantMain(w))

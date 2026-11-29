@@ -14,7 +14,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	taskprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -47,7 +46,7 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	awaitAssistantCardInLane(w, seed, "To do")
 	w.Await("the card did not show the selected primary owner", func() bool {
 		main, _ := assistantColumns(w)
@@ -211,7 +210,7 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	w.Click(awaitAssistantItemAction(w, seed, title, false))
 	awaitAssistantUnlinkedTaskDetails(w, seed)
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("start")))

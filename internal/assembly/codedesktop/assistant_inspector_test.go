@@ -10,7 +10,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -77,9 +76,7 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w.App.Navigate(assistant.PageID)
-	awaitAssistantBoardOnly(w)
-	w.Click(awaitAssistantButton(w, assistantBotNavName, true))
+	openAssistantSidebar(w, assistantBotNavName)
 	awaitAssistantWorkspaceComposer(w, true, project.Name)
 	detailsLabel := assistantTaskCatalog.In("en", "code-assistant-details")
 	w.Await("Sailry's inspector did not show the project, executors and pending review", func() bool {

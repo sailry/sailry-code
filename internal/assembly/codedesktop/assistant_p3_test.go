@@ -21,7 +21,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -142,13 +141,9 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 		"goal": "Ship Harbor cleanly", "autonomy": workitems.AutonomyPropose,
 	})
 
-	// 1. Navigate to Assistant and open Harbor project view.
-	w.App.Navigate(assistant.PageID)
-	awaitAssistantBoardOnly(w)
-	w.Click(awaitAssistantButton(w, "Harbor", true))
-	// Sources live in the project's settings, under External sources.
+	// Open Harbor settings in its native project menu.
+	openAssistantProjectSettings(w, proj.Name)
 	settingsLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, settingsLabel))
 	sourcesDialog := func() ui.Rect {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
 		return d.Bounds
@@ -200,7 +195,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Tester.KeyUp(ui.KeyEscape)
 	w.Await("sources dialog did not close", func() bool { return sourcesDialog().W == 0 })
 
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_inbox"), true))
+	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_issues")))
 	w.Await("triage items did not render in the Issues filter", func() bool {
 		main := assistantMain(w)
@@ -229,7 +224,8 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	})
 
 	// 5. Switch to Project Board tab -> verify compact #123 chip renders on card -> open Task Modal -> verify External links!
-	w.Click(awaitAssistantButton(w, proj.Name, true))
+	w.Click(awaitAssistantButton(w, "Board", true))
+	chooseAssistantProjectFilter(w, proj.Name)
 	w.Await("promoted card and #123 chip did not render on project board", func() bool {
 		main := assistantMain(w)
 		return assistantColumnText(w, main, "Fix webhook signature check") &&

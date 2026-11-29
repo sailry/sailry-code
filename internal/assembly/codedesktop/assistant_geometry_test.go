@@ -8,7 +8,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 )
@@ -26,7 +25,7 @@ func TestAssistantBoardResizesLanesWithoutScalingActions(t *testing.T) {
 	const wideWidth = 1760
 	w.Tester.SetScale(1)
 	w.Tester.SetSize(wideWidth, 910)
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	// Click the draggable card surface, not its title button: a press that
 	// does not move still selects the task.
 	var grip ui.Rect

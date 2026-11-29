@@ -18,7 +18,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
@@ -324,7 +323,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 	}
 
 	w.Tester.SetSize(1568, 910)
-	w.App.Navigate(assistant.PageID)
+	w.App.Navigate(native.ConversationPage)
 	open(assistantBotNavName)
 	noButtons(roleName, teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
 	chooseAlternate()

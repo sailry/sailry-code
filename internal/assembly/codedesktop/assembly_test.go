@@ -20,6 +20,9 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	var pages []native.Page
 	for _, page := range assembly.WorkspacePages {
 		pages = append(pages, page.Page)
+		if page.Page == assistant.PageID && !page.HideRail {
+			t.Fatal("Code contacts exposed a second rail entry")
+		}
 	}
 	base := harness.Assembly()
 	want := []native.Page{assistant.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage}
@@ -51,11 +54,7 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		want := map[string]string{"en": "Work", "zh-CN": "工作"}[language]
-		if got := catalog.In(language, "code-assistant"); got != want {
-			t.Errorf("%s Work rail entry = %q, want %q", language, got, want)
-		}
-		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "code-assistant", "assistant_board", "assistant_bot"} {
+		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "assistant_board", "assistant_bot", "assistant_contact_activity", "assistant_bots"} {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)
 			}

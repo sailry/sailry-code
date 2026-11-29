@@ -41,7 +41,7 @@ func TestAssistantTaskModalFitsContentAndScrollsOverflow(t *testing.T) {
 	}
 
 	w.Tester.SetSize(1760, 1000)
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	history, closeLabel := assistantTaskLabel("history"), support.Label("close")
 	open := func(item workitems.Item) ui.Rect {
 		t.Helper()

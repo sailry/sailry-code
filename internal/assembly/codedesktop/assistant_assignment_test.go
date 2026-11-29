@@ -14,7 +14,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -123,8 +122,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	})
 
 	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, assistantBotNavName, true)) }
-	w.App.Navigate(assistant.PageID)
-	selectRecipient()
+	openAssistantSidebar(w, assistantBotNavName)
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	w.Tester.Type(message)
 	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
@@ -227,7 +225,6 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 
 	w.App.Navigate(native.ConversationPage)
 	w.Tester.Frame()
-	w.App.Navigate(assistant.PageID)
 	selectRecipient()
 	awaitDiscussion := func() {
 		t.Helper()

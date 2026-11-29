@@ -154,7 +154,7 @@ func TestAssistantManualTaskWorkflowKeepsTaskSeparateFromConversation(t *testing
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1760, 910)
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	exerciseAssistantManualWorkflow(w, workitems.NewStore(profile), func() {
 		state := nodetest.Snapshot(t, owner)
 		if calls := bindings.Load(); len(state.Sessions) != 0 || len(state.Turns) != 0 || calls != 0 {
@@ -429,7 +429,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		name string
 		show bool
 	}{{other.Name, false}, {project.Name, true}, {"No project", false}, {"All projects", true}} {
-		chooseAssistantBoardProject(w, filter.name)
+		chooseAssistantProjectFilter(w, filter.name)
 		w.Await("wrong manual-task visibility under "+filter.name, func() bool {
 			main, _ := assistantColumns(w)
 			return assistantBoardVisible(w, main) && assistantColumnText(w, main, title) == filter.show

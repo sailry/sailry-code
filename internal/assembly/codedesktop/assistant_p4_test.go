@@ -12,7 +12,6 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -51,11 +50,8 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		"goal": "Ship Atlas P4", "autonomy": workitems.AutonomyPropose,
 	})
 	store := workitems.NewStore(profile)
-	w.App.Navigate(assistant.PageID)
-	awaitAssistantBoardOnly(w)
-	w.Click(awaitAssistantButton(w, atlas.Name, true))
+	openAssistantProjectSettings(w, atlas.Name)
 	settingsLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, settingsLabel))
 	charterDialog := func() ui.Rect {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
 		return d.Bounds

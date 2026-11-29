@@ -57,6 +57,10 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	w.Tester.SetSize(1760, 910)
 	project := w.CreateProject("Assistant fixture", t.TempDir())
 	ordinary := w.OpenProjectSession(project.ID)
+	const ordinaryTitle = "Release planning"
+	w.Do(protocol.Command{Kind: "rename_session", Data: protocol.CommandRenameSessionPayload{
+		Session: ordinary.ID, ExpectedRevision: ordinary.Revision, Title: ordinaryTitle,
+	}})
 	put := func(kind, data string) {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"kind": kind, "data": json.RawMessage(data)})
@@ -76,7 +80,7 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
 		"goal": "Coordinate release work.", "autonomy": workitems.AutonomyPropose,
 	})
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	button := func(name string, sidebar bool) ui.AccessInfo { return awaitAssistantButton(w, name, sidebar) }
 	awaitItem := func(status workitems.Status, session protocol.SessionID) {
 		t.Helper()
@@ -99,12 +103,9 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	if w.App.Page != assistant.PageID {
 		t.Fatalf("board escaped the assistant workspace: %q", w.App.Page)
 	}
-	// Teams and Roles sections must not exist in navigation.
-	sidebar := assistantSidebar(assistantMain(w))
-	for _, absent := range []string{"Release team", "Release reviewer"} {
-		if _, found := assistantColumnControl(w, sidebar, ui.RoleButton, absent); found {
-			t.Fatalf("removed recipient %q still appeared in sidebar navigation", absent)
-		}
+	// The same Chat sidebar contains native project conversations and both kinds of contact.
+	for _, name := range []string{"Release team", "Release reviewer"} {
+		awaitAssistantButton(w, name, true)
 	}
 	w.Click(button(assistantBotNavName, true))
 	composer := func(welcome bool) ui.AccessInfo { return awaitAssistantWorkspaceComposer(w, welcome, project.Name) }
@@ -207,21 +208,23 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 	for range 3 {
 		w.App.Navigate(native.ConversationPage)
 		w.Tester.Frame()
-		w.App.Navigate(assistant.PageID)
+		w.Click(button(assistantBotNavName, true))
 		awaitAssistantLinkedConversation(w, item, firstMessage)
 		awaitAssistantRecipientDraft(w, legacyDraft)
 		assertHistorySize(2, 1)
 	}
 	closeAssistantRecipientDetails(w)
 	awaitCard()
-	w.Click(button(project.Name, true))
-	awaitAssistantBoardOnly(w)
+	w.Click(button(ordinaryTitle, true))
+	w.Await("the project's ordinary conversation did not open from the shared sidebar", func() bool {
+		return w.App.Page == native.ConversationPage && w.App.FocusedConversation() == ordinary.ID.String() && assistantShowsConversation(w, assistantMain(w))
+	})
 	w.Click(button(assistantBotNavName, true))
 	awaitAssistantRecipientDraft(w, legacyDraft)
 	// Folding the project list keeps the current transcript and unsent draft.
 	for _, expanded := range []bool{false, true} {
 		w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantSidebar(assistantMain(w)) },
-			ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_projects")))
+			ui.RoleDisclosure, support.Label("projects")))
 		awaitAssistantProjectSection(w, project.Name, expanded)
 		awaitAssistantLinkedConversation(w, item, firstMessage)
 		awaitAssistantRecipientDraft(w, legacyDraft)
@@ -243,8 +246,7 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1568, 910)
-	w.App.Navigate(assistant.PageID)
-	w.Click(awaitAssistantButton(w, assistantBotNavName, true))
+	openAssistantSidebar(w, assistantBotNavName)
 	welcome := support.Label("welcome_title")
 	awaitGap := func(anchor string, transcript bool, maxGap float32) ui.AccessInfo {
 		t.Helper()
@@ -430,10 +432,28 @@ func awaitAssistantProjectSection(w *support.Window, project string, expanded bo
 	w.T.Helper()
 	w.Await(fmt.Sprintf("project disclosure did not settle to %v", expanded), func() bool {
 		sidebar := assistantSidebar(assistantMain(w))
-		trigger, shown := assistantColumnControl(w, sidebar, ui.RoleDisclosure, assistantTaskCatalog.In("en", "assistant_projects"))
-		_, row := assistantColumnControl(w, sidebar, ui.RoleButton, project)
+		trigger, shown := assistantColumnControl(w, sidebar, ui.RoleDisclosure, support.Label("projects"))
+		_, row := assistantColumnControl(w, sidebar, ui.RoleDisclosure, project)
 		return shown && !trigger.Disabled && trigger.Expanded == expanded && row == expanded
 	})
+}
+
+// openAssistantSidebar enters a Code surface through its ordinary Chat sidebar row.
+func openAssistantSidebar(w *support.Window, name string) {
+	w.T.Helper()
+	w.App.Navigate(native.ConversationPage)
+	w.Click(awaitAssistantButton(w, name, true))
+}
+
+func openAssistantProjectSettings(w *support.Window, project string) {
+	w.T.Helper()
+	label := assistantTaskCatalog.In("en", "assistant_project_settings") + "…"
+	if menu := w.ProjectMenu(project); !slices.Contains(menu, label) {
+		w.T.Fatalf("project %q has no %q action in %v", project, label, menu)
+	}
+	if err := w.Tester.ChooseMenuItem(label); err != nil {
+		w.T.Fatal(err)
+	}
 }
 
 func awaitAssistantButton(w *support.Window, name string, sidebar bool) ui.AccessInfo {
@@ -965,16 +985,16 @@ func awaitAssistantLinkedConversation(w *support.Window, item workitems.Item, me
 	})
 }
 
-func chooseAssistantBoardProject(w *support.Window, label string) {
+func chooseAssistantProjectFilter(w *support.Window, label string) {
 	w.T.Helper()
 	var filter ui.AccessInfo
-	w.Await("assistant board filter was unavailable", func() bool {
+	w.Await("the project filter was unavailable", func() bool {
 		entry, ok := assistantBoardProjectPicker(w)
 		filter = entry
 		return ok && !entry.Disabled
 	})
 	clickAssistantProjectOption(w, filter, label)
-	w.Await("assistant board was not filtered by "+label, func() bool {
+	w.Await("the current view was not filtered by "+label, func() bool {
 		return assistantBoardProjectShown(w, label)
 	})
 }
@@ -1087,7 +1107,7 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 	sidebarButton := func(name string) ui.AccessInfo { return awaitAssistantButton(w, name, true) }
 	chooseProject := func(label string) {
 		t.Helper()
-		chooseAssistantBoardProject(w, label)
+		chooseAssistantProjectFilter(w, label)
 	}
 	awaitBoard := func(filter string, showAtlas, showBeacon, showUnassigned bool) {
 		t.Helper()
@@ -1102,7 +1122,7 @@ func TestAssistantBoardDefaultsToAllProjectsAndFiltersCards(t *testing.T) {
 				showsCard(unassigned.Title) == showUnassigned && !showsCard(foreign.Title)
 		})
 	}
-	w.App.Navigate(assistant.PageID)
+	openAssistantSidebar(w, "Board")
 	awaitBoard("All projects", true, true, true)
 	assertAssistantBoardWithoutSelection(w)
 	unchanged := func(reason string) {

@@ -143,15 +143,15 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	clock.Advance(6 * time.Minute)
 	owner.CheckSchedules()
 
-	// 1. Wait for Client Unread("page:code-assistant") == 3 (review + brief + decision) and nav badge == "3".
+	// The client has three unread notices. Only the review and decision require action.
 	w.Await("Client Unread(page:code-assistant) did not reach 3", func() bool {
 		return w.Controller.Unread(string(assistant.PageID)) == 3 && len(w.App.Data.Notices) >= 3
 	})
-	w.App.Navigate(assistant.PageID)
-	inboxLabel := assistantTaskCatalog.In("en", "assistant_inbox")
-	w.Await("Inbox nav row did not show Client Unread badge 3", func() bool {
+	w.App.Navigate(native.ConversationPage)
+	inboxLabel := assistantTaskCatalog.In("en", "assistant_contact_activity")
+	w.Await("Activity did not count the two items awaiting action", func() bool {
 		btn := awaitAssistantButton(w, inboxLabel, true)
-		return assistantColumnText(w, btn.Bounds, "3")
+		return assistantColumnText(w, btn.Bounds, "2")
 	})
 
 	// Helper to locate a projected viewmodel.Notice targeting page:code-assistant by NoticePayload.Kind.
@@ -168,7 +168,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 		return -1, false
 	}
 
-	// 2. Clicking Brief notice (with nil *ui.Context) routes via LinkPage to Atlas Activity tab.
+	// Brief links open Reports in Activity, scoped to the original project.
 	w.App.Navigate(native.ConversationPage)
 	w.Await("failed to leave assistant page", func() bool { return w.App.Page == native.ConversationPage })
 	briefIdx, ok := findProjectedNotice(workitems.InboxBrief)
@@ -178,8 +178,9 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 	if !w.App.OpenNoticeTarget(nil, w.App.Data.Notices[briefIdx]) {
 		t.Fatal("OpenNoticeTarget returned false for brief notice")
 	}
-	w.Await("brief notice deep link did not open Atlas Activity tab", func() bool {
-		return w.App.Page == assistant.PageID &&
+	w.Await("brief notice did not open Reports for Atlas in Activity", func() bool {
+		reports, found := assistantColumnControl(w, assistantHeader(w), ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_reports"))
+		return w.App.Page == assistant.PageID && found && (reports.Selected || reports.Checked) &&
 			assistantColumnText(w, assistantHeader(w), atlas.Name) &&
 			assistantColumnText(w, assistantMain(w), "Morning brief ready")
 	})
@@ -255,7 +256,7 @@ func TestAssistantP1bNoticesUnreadBadgeDeepLinksAndOriginTurn(t *testing.T) {
 			"id": it.ID, "state": workitems.InboxResolved,
 		})
 	}
-	w.Await("resolving all inbox items did not clear Client Unread(page:code-assistant) and Inbox badge", func() bool {
+	w.Await("resolving all inbox items did not clear Client Unread(page:code-assistant) and the Activity badge", func() bool {
 		if w.Controller.Unread(string(assistant.PageID)) != 0 {
 			return false
 		}
