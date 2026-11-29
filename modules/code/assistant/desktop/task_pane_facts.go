@@ -29,7 +29,7 @@ func (p *workbench) taskPaneFacts(item service.Item) taskPaneFacts {
 	if item.Session != (protocol.SessionID{}) && item.Session != item.Assignment && p.data.connected {
 		// The local Node's readable catalog, not the saved reference or a
 		// recipient's current conversation, establishes an available source.
-		if source := p.data.cardSessions[item.Session]; source != nil && source.ID == item.Session && !source.Archived && source.Delegation == nil {
+		if source := p.data.cardSessions[item.Session]; source != nil && source.ID == item.Session && source.Delegation == nil && (!source.Archived || deskRecipient(*source) != "" || p.matchesProjectHistory(p.scopeFor(sailry), *source)) {
 			facts.SourceSession, facts.SourceName = source.ID, strings.TrimSpace(source.Activity.Title)
 		}
 	}
