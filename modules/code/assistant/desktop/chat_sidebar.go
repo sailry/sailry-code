@@ -224,7 +224,7 @@ func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID
 	return node, project, err == nil
 }
 
-func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject) string {
+func (p *workbench) projectBadge(c *ui.Context, pr *native.ProjectMenuProject) string {
 	node, project, valid := p.projectOwner(pr)
 	if !valid {
 		return ""
@@ -241,6 +241,11 @@ func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject)
 				break
 			}
 		}
+	}
+	// Only a project that needs a look is marked, so a mark stands out; on
+	// track and not yet judged leave the row plain.
+	if health != service.HealthAtRisk && health != service.HealthOffTrack {
+		return ""
 	}
 	label := healthLabel(c, health)
 	dot := ui.Box(c).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))

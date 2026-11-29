@@ -88,8 +88,8 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 			for _, owner := range []protocol.NodeID{local, peer} {
 				row := kit.SidebarProjectRow{
 					Key: owner.String() + "/" + project.String(), Title: "Atlas",
-					Leading: func() string {
-						return p.projectLeading(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
+					Badge: func() string {
+						return p.projectBadge(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
 					},
 				}
 				row.Draw(c, func() {})
@@ -102,13 +102,17 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 	for _, row := range window.AccessAll() {
 		if row.Role == ui.RoleDisclosure && row.Name == "Atlas" {
 			statuses = append(statuses, row.Description)
+			if row.Description == "" {
+				continue
+			}
 			dot, ok := window.Find(row.Description)
 			if !ok || dot.W != 6 || dot.H != 6 || dot.Y < row.Bounds.Y || dot.Y+dot.H > row.Bounds.Y+row.Bounds.H {
 				t.Fatalf("project row %q has an invalid health mark %+v", row.Description, dot)
 			}
 		}
 	}
-	if !slices.Equal(statuses, []string{"At risk", "On track"}) {
+	// On track is left unmarked; only a project needing a look has a dot.
+	if !slices.Equal(statuses, []string{"At risk", ""}) {
 		t.Fatalf("project health by host = %q", statuses)
 	}
 }

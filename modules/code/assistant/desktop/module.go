@@ -274,9 +274,9 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,
-		SidebarSections:   func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
-		ProjectRowLeading: p.projectLeading,
-		ProjectMenuEntry:  p.projectSettingsEntry,
+		SidebarSections:  func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
+		ProjectRowBadge:  p.projectBadge,
+		ProjectMenuEntry: p.projectSettingsEntry,
 		// The main area switches between the full-width work board, Inbox,
 		// independent conversation.
 		Render: func(c *ui.Context) {

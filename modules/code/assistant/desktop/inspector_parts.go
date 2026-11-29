@@ -227,15 +227,17 @@ func inspectorFactRow(c *ui.Context, key string, first bool, label, value string
 	})
 }
 
-// inspectorLink is a section's trailing text action.
+// inspectorLink is a section's trailing action: an arrow named by label.
 func inspectorLink(c *ui.Context, key, label string, run func()) {
 	p := theme.Of(c)
-	b := ui.ButtonBase(c.Key(key)).Label(label).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Padding(2, 4).Radius(p.Radius).OnClick(run)
+	b := ui.ButtonBase(c.Key(key)).Label(label).Tooltip(label).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+		Size(22, 22).Radius(p.Radius).AlignItems(ui.Center).Justify(ui.Center).OnClick(run)
 	ink := inspectorHeadingInk(p)
 	if b.Hovered() {
 		ink = p.Foreground
+		b.Background(p.Hover)
 	}
-	b.Children(func() { ui.Text(c.Key("text"), label).FontSize(metricsOf(c).title).TextColor(ink).SingleLine() })
+	b.Children(func() { ui.Icon(c.Key("icon"), icons.ChevronRight).FontSize(16).TextColor(ink) })
 }
 
 // inspectorProse is read-only text in a quiet well.
