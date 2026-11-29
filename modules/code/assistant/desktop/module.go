@@ -123,7 +123,8 @@ type screenActions struct {
 	OpenInboxOn           func(protocol.NodeID)
 	OpenProject           func(protocol.ProjectID)
 	OpenCharterDialog     func(protocol.ProjectID)
-	SaveCharter           func(service.Charter, uint64, func(error))
+	SaveCharter           func(protocol.NodeID, service.Charter, uint64, func(error))
+	CloseCharterDialog    func(uint64)
 	OpenProjectOn         func(protocol.NodeID, protocol.ProjectID)
 	OpenSourcesDialog     func(protocol.ProjectID)
 	RefreshSourceAccounts func()
@@ -260,7 +261,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 			}
 		},
 		OpenProject:       p.openProject,
-		OpenCharterDialog: p.openCharterDialog, SaveCharter: p.saveCharter,
+		OpenCharterDialog: p.openCharterDialog, CloseCharterDialog: p.closeCharterDialog, SaveCharter: p.saveCharter,
 		OpenProjectOn:     p.openProjectOn,
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
@@ -354,6 +355,7 @@ func (p *workbench) sync() {
 		p.showing = visible
 		p.dirty.Store(true)
 		if !visible {
+			p.charterDialogReq = charterDialogRequest{}
 			p.pruneConversations(service.Scope{}, false)
 			p.revealed = false
 			p.openedActivity = activityTarget{}
@@ -450,6 +452,7 @@ func (p *workbench) hide() {
 	p.hosts.gen++
 	p.hosts.reading = false
 	p.autoChartered = nil
+	p.charterDialogReq = charterDialogRequest{}
 	if p.unsubscribe != nil {
 		p.unsubscribe()
 		p.unsubscribe = nil
@@ -1033,6 +1036,7 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 		rgen = p.reloadGen
 	}
 	gen := p.workGen
+	charterRequest := p.charterDialogReq.seq
 	p.invalidate()
 	if !services.Async(func() {
 		var err error
@@ -1056,6 +1060,9 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 			}
 			p.loaded = p.active && readErr == nil
 			if p.loaded {
+				if p.charterDialogReq.seq == charterRequest {
+					p.charterDialogReq.refreshing = false
+				}
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = state.Items, state.Bindings, state.Groups, state.Charters, state.Reports, state.Inbox
 				p.bots = state.Bots
 				p.setHistoryBots(state.HistoryBots)

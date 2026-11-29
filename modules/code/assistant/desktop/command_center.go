@@ -72,9 +72,10 @@ type projectNavRow struct {
 }
 
 type charterDialogRequest struct {
-	seq      uint64
-	project  protocol.ProjectID
-	advanced bool
+	seq        uint64
+	project    protocol.ProjectID
+	advanced   bool
+	refreshing bool
 }
 
 func (p *workbench) charterFor(project protocol.ProjectID) (service.Charter, bool) {
@@ -192,7 +193,7 @@ func (p *workbench) openProject(projectID protocol.ProjectID) {
 }
 
 func (p *workbench) ensureDefaultCharter(projectID protocol.ProjectID) {
-	if projectID == (protocol.ProjectID{}) || !p.loaded || !p.projection.CanWrite {
+	if projectID == (protocol.ProjectID{}) || !p.loaded || !p.projection.CanWrite || p.charterDialogReq.seq != 0 && p.charterDialogReq.project == projectID {
 		return
 	}
 	if _, ok := p.charterFor(projectID); ok {
@@ -208,7 +209,7 @@ func (p *workbench) ensureDefaultCharter(projectID protocol.ProjectID) {
 		p.autoChartered = make(map[protocol.ProjectID]bool)
 	}
 	p.autoChartered[projectID] = true
-	p.saveCharter(defaultCharter(projectID), 0, nil)
+	p.saveCharter(p.services.Node, defaultCharter(projectID), 0, nil)
 }
 
 func leadSessionsFingerprint(byProject map[protocol.ProjectID][]view.Session) string {
@@ -297,8 +298,18 @@ func (p *workbench) openCharterDialog(projectID protocol.ProjectID) {
 // openCharterDialogAt opens project settings at one of its sections.
 func (p *workbench) openCharterDialogAt(projectID protocol.ProjectID, advanced bool) {
 	p.charterDialogSeq++
-	p.charterDialogReq = charterDialogRequest{seq: p.charterDialogSeq, project: projectID, advanced: advanced}
+	p.charterDialogReq = charterDialogRequest{seq: p.charterDialogSeq, project: projectID, advanced: advanced, refreshing: true}
+	// A project menu is available even before the page loads. Only a read
+	// started for this request can seed its editable revision.
+	p.storeDirty.Store(true)
 	p.invalidate()
+}
+
+func (p *workbench) closeCharterDialog(seq uint64) {
+	if p.charterDialogReq.seq == seq {
+		p.charterDialogReq = charterDialogRequest{}
+		p.invalidate()
+	}
 }
 
 func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
@@ -567,8 +578,8 @@ func (p *workbench) dismissTriageItem(project protocol.ProjectID, id uint64, don
 	}, done)
 }
 
-func (p *workbench) saveCharter(draft service.Charter, expectedRev uint64, done func(error)) {
-	if !p.projection.CanWrite {
+func (p *workbench) saveCharter(node protocol.NodeID, draft service.Charter, expectedRev uint64, done func(error)) {
+	if node != p.services.Node || !p.projection.CanWrite {
 		if done != nil {
 			done(errors.New("assistant workspace unavailable"))
 		}

@@ -112,7 +112,13 @@ func (f *charterDialogState) syncRequest(s screen) {
 			f.attempt++
 		}
 	}
-	if s.CharterDialog.seq == 0 || s.CharterDialog.seq == f.lastSeq {
+	if s.CharterDialog.seq == 0 || s.CharterDialog.refreshing {
+		if f.open {
+			f.close()
+		}
+		return
+	}
+	if s.CharterDialog.seq == f.lastSeq {
 		return
 	}
 	f.lastSeq = s.CharterDialog.seq
@@ -285,6 +291,9 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 		if !f.busy {
 			f.close()
 			sourcesUIOf(c).close()
+			if a.CloseCharterDialog != nil {
+				a.CloseCharterDialog(s.CharterDialog.seq)
+			}
 		}
 	}
 	submit := func() {
@@ -298,7 +307,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 		}
 		f.busy, f.problem = true, ""
 		attempt := f.attempt
-		a.SaveCharter(draft, f.expectedRevision, func(err error) {
+		a.SaveCharter(s.Host, draft, f.expectedRevision, func(err error) {
 			if f.attempt != attempt {
 				return
 			}
@@ -308,8 +317,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				return
 			}
 			tasks.finish(c, nil, i18n.T(c, "assistant_charter_saved"))
-			f.close()
-			sourcesUIOf(c).close()
+			cancel()
 		})
 	}
 

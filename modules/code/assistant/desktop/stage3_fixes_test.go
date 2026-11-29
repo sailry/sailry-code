@@ -402,7 +402,7 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 			Post:  func(fn func(*ui.Context)) bool { fn(nil); return true },
 		},
 	}
-	p.saveCharter(service.Charter{Project: projA, Lead: service.LeadBot, Goal: "v2"}, saved.Revision, nil)
+	p.saveCharter(p.services.Node, service.Charter{Project: projA, Lead: service.LeadBot, Goal: "v2"}, saved.Revision, nil)
 	if p.view != viewInbox {
 		t.Fatalf("saving the charter left Activity for %v", p.view)
 	}

@@ -424,6 +424,7 @@ func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 			delete(p.conversations, key)
 		}
 	}
+	p.charterDialogReq = charterDialogRequest{}
 	p.services = hostServices(h.base, node)
 	p.setCurrentNode(node)
 	p.store = nil
