@@ -5,8 +5,10 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/product"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 // Team and role rows draw the shared Kit avatar for their bare ID and saved
@@ -53,8 +55,16 @@ func avatarPixels(mode theme.Mode, draw func(*ui.Context)) []byte {
 }
 
 func TestSailryKeepsItsFixedOneWorksPortrait(t *testing.T) {
+	product.RegisterPortraits()
+	if !protocol.ValidBotAvatar("ow-sailry") || protocol.ValidBotAvatar("ow-invented") {
+		t.Fatal("Code does not recognize its stored portrait identifier")
+	}
 	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
-		want := avatarPixels(mode, func(c *ui.Context) { kit.BotAvatar(c, "ow-sailry", 28) })
+		want := avatarPixels(mode, func(c *ui.Context) { kit.BotAvatar(c, "ow-bear-red-panda", 28) })
+		legacy := avatarPixels(mode, func(c *ui.Context) { kit.RoleAvatar(c, "stored", "ow-sailry", 28) })
+		if !bytes.Equal(legacy, want) {
+			t.Fatal("stored Code portrait differs from its gallery card")
+		}
 		for _, old := range []string{"", "bot-cat-apricot", "avatar-fox"} {
 			got := avatarPixels(mode, func(c *ui.Context) { renderAvatarAt(c, recipientRow{Key: sailry, Icon: old}, 28) })
 			if !bytes.Equal(got, want) {

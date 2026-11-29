@@ -2,6 +2,7 @@
 package codedesktop
 
 import (
+	"github.com/sailry/sailry-code/internal/product"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	databases "github.com/sailry/sailry-code/modules/code/databases/desktop"
@@ -20,6 +21,7 @@ func Assembly() desktop.Assembly {
 
 // ForProfile assembles the same pages with the live desktop's local work-item store.
 func ForProfile(profile string) desktop.Assembly {
+	product.RegisterPortraits()
 	var items *workitems.Store
 	if profile != "" {
 		items = workitems.NewStore(profile)

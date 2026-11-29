@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/product"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -116,12 +117,6 @@ func statusMarkAt(c *ui.Context, status service.Status, size float32) {
 	}
 }
 
-// The Desktop icon SDK does not expose a group chat glyph. Use two speech
-// bubbles for the global room, separate from the historical Bot's face.
-
-// The built-in contact has a dedicated OneWorks red panda.
-const defaultBotAvatar = "ow-sailry"
-
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	renderAvatarMoving(c, entry, size, kit.BotStill)
 }
@@ -149,7 +144,7 @@ func renderAvatarMoving(c *ui.Context, entry recipientRow, size float32, motion 
 
 func botAvatarValue(builtin bool, id, avatar string) string {
 	if builtin {
-		return defaultBotAvatar
+		return product.SailryPortrait
 	}
 	if avatar != "" {
 		return avatar
@@ -175,5 +170,5 @@ func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.
 // sailryBotAvatar is the built-in Bot's default picture, for the model as
 // an owner where no Bot record is at hand.
 func sailryBotAvatar(c *ui.Context, size float32) ui.Element {
-	return kit.BotAvatar(c, defaultBotAvatar, size)
+	return kit.BotAvatar(c, product.SailryPortrait, size)
 }

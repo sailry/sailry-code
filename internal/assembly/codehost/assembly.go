@@ -2,6 +2,7 @@ package codehost
 
 import (
 	_ "embed"
+	"github.com/sailry/sailry-code/internal/product"
 
 	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
 	databasesnode "github.com/sailry/sailry-code/modules/code/databases/node"
@@ -16,6 +17,7 @@ import (
 var systemPrompt string
 
 func Assembly() node.Assembly {
+	product.RegisterPortraits()
 	assembly := node.HarnessAssembly()
 	assembly.SystemPrompt = systemPrompt
 	assembly.BundledDefaults = defaultPlugins()
