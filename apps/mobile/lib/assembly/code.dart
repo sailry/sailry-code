@@ -15,6 +15,7 @@ const codeMobileTagPrefix = 'mobile-v';
 
 final codeAssembly = MobileAssembly(
   displayName: 'Sailry Code',
+  legacyBotPortraits: const {'ow-sailry': 'ow-bear-red-panda'},
   pages: harnessPages,
   defaultRoute: chatRoute,
   resources: const [

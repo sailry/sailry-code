@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sailry_code_mobile/assembly/code.dart';
 import 'package:sailry_code_mobile/features/resources/files/contribution.dart';
@@ -13,6 +14,7 @@ import 'package:sailry_mobile/l10n/strings.dart';
 import 'package:sailry_mobile/runtime/json.dart';
 import 'package:sailry_mobile/runtime/session.dart';
 import 'package:sailry_mobile/shell/assembly.dart';
+import 'package:sailry_mobile/ui/identity_avatar.dart';
 import 'package:sailry_mobile/ui/package_assets.dart';
 
 void main() {
@@ -32,6 +34,57 @@ void main() {
       portsResource,
     ]);
   });
+
+  testWidgets(
+    'a saved Sailry portrait loads its original card from the Harness package',
+    (tester) async {
+      final assets = PackageAssetBundle('sailry_mobile');
+      final session = AppSession.test(
+        initialize: () async => fail('Opened native Client'),
+      );
+      final assembly = MobileAssembly(
+        defaultRoute: chatRoute,
+        legacyBotPortraits: codeAssembly.legacyBotPortraits,
+        pages: [
+          MobilePage(
+            id: chatRoute,
+            icon: 'chat',
+            label: 'chat',
+            build: (_) => const IdentityAvatar(
+              fallback: 'bot',
+              identity: {
+                'id': 'saved-role',
+                'appearance': {'icon': 'ow-sailry'},
+              },
+            ),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        SailryApp(assembly: assembly, assets: assets, session: session),
+      );
+      await tester.pumpAndSettle();
+      final avatar = find.byType(IdentityAvatar);
+      final image = tester.widget<Image>(
+        find.descendant(of: avatar, matching: find.byType(Image)),
+      );
+      final portrait = image.image as ExactAssetImage;
+      const card = 'assets/icons/ow-bear-red-panda.png';
+      expect(portrait.assetName, card);
+      expect(portrait.bundle, same(assets));
+      final packaged = await rootBundle.load('packages/sailry_mobile/$card');
+      final rendered = await portrait.bundle!.load(card);
+      expect(
+        Uint8List.sublistView(rendered),
+        orderedEquals(Uint8List.sublistView(packaged)),
+      );
+      expect((rendered.getUint32(16), rendered.getUint32(20)), (512, 512));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await session.close();
+      session.dispose();
+    },
+  );
 
   testWidgets('Code owns developer choices in the unchanged common draft', (
     tester,
