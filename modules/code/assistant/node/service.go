@@ -233,7 +233,7 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 
 func isReadOnlyAssistantAction(action string) bool {
 	switch action {
-	case "board_list", "board_history", "command_center_list", "command_center_index",
+	case "board_list", "board_history", "command_center_list", "command_center_index", "desk_proposals",
 		"report_list", "inbox_list", "digest_config_get", "source_accounts":
 		return true
 	default:
@@ -311,6 +311,17 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		return item, nil
 	}
 
+	projectVisible := func(id protocol.ProjectID) bool {
+		if projectScoped && id != pinnedProject {
+			return false
+		}
+		if id == (protocol.ProjectID{}) {
+			return user.Local
+		}
+		_, ok := allowed[id]
+		return ok
+	}
+
 	historyBots := func() (map[string]assistant.HistoricalBotIdentity, error) {
 		if projectScoped {
 			return nil, nil
@@ -319,6 +330,15 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 	}
 
 	switch call.Action {
+	case "desk_proposals":
+		proposals, err := deskProposals(ctx, host, pinnedProject, projectVisible)
+		if err != nil {
+			return nil, nil, err
+		}
+		return encodeJSON(struct {
+			Proposals []protocol.ProjectTaskProposal `json:"proposals"`
+		}{proposals}, nil)
+
 	case "board_list":
 		items, _, err := s.store.Read()
 		if err != nil {
@@ -662,16 +682,6 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
-		projectVisible := func(id protocol.ProjectID) bool {
-			if projectScoped && id != pinnedProject {
-				return false
-			}
-			if id == (protocol.ProjectID{}) {
-				return user.Local
-			}
-			_, ok := allowed[id]
-			return ok
-		}
 		filteredItems := make([]assistant.Item, 0, len(state.Items))
 		for _, it := range state.Items {
 			if it.Node != nodeID || !projectVisible(it.Project) {
@@ -751,7 +761,12 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
+		proposals, err := deskProposals(ctx, host, pinnedProject, projectVisible)
+		if err != nil {
+			return nil, nil, err
+		}
 		return encodeJSON(struct {
+			Proposals      []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
 			HistoryBots    map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
 			Bots           []assistant.Bot                            `json:"bots"`
 			Items          []assistant.Item                           `json:"items"`
@@ -766,19 +781,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Sources        []assistant.ProjectSource                  `json:"sources,omitempty"`
 			Triage         []assistant.TriageItem                     `json:"triage,omitempty"`
 			StandingGrants []protocol.StandingApproval                `json:"standing_grants,omitempty"`
-		}{history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, visibleDigest, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
+		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, visibleDigest, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
 
 	case "command_center_index":
-		projectVisible := func(id protocol.ProjectID) bool {
-			if projectScoped && id != pinnedProject {
-				return false
-			}
-			if id == (protocol.ProjectID{}) {
-				return user.Local
-			}
-			_, ok := allowed[id]
-			return ok
-		}
 		allBots, err := s.store.ListBots()
 		if err != nil {
 			return nil, nil, err
@@ -789,7 +794,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				bots = append(bots, b)
 			}
 		}
-		allCharters, err := s.store.ListCharters()
+		items, _, _, allCharters, _, allInbox, err := s.store.ReadCommandCenter()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -799,13 +804,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				charters = append(charters, c)
 			}
 		}
-		allInbox, err := s.store.ListInbox(protocol.ProjectID{}, false)
-		if err != nil {
-			return nil, nil, err
-		}
+		running, waiting := activeTaskOwners(items, nodeID, projectVisible)
 		openInbox := make([]assistant.InboxItem, 0, len(allInbox))
 		for _, it := range allInbox {
-			if projectVisible(it.Project) {
+			if it.State == assistant.InboxOpen && projectVisible(it.Project) {
 				openInbox = append(openInbox, it)
 			}
 		}
@@ -814,12 +816,19 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
+		proposals, err := deskProposals(ctx, host, pinnedProject, projectVisible)
+		if err != nil {
+			return nil, nil, err
+		}
 		return encodeJSON(struct {
-			HistoryBots map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
-			Bots        []assistant.Bot                            `json:"bots"`
-			Charters    []assistant.Charter                        `json:"charters"`
-			OpenInbox   []assistant.InboxItem                      `json:"open_inbox"`
-		}{history, bots, charters, openInbox}, nil)
+			Proposals     []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
+			RunningOwners []string                                   `json:"running_owners,omitempty"`
+			WaitingOwners []string                                   `json:"waiting_owners,omitempty"`
+			HistoryBots   map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
+			Bots          []assistant.Bot                            `json:"bots"`
+			Charters      []assistant.Charter                        `json:"charters"`
+			OpenInbox     []assistant.InboxItem                      `json:"open_inbox"`
+		}{proposals, running, waiting, history, bots, charters, openInbox}, nil)
 
 	case "charter_save":
 		var req struct {
