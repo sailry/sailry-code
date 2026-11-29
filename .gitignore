@@ -8,6 +8,8 @@ go.work
 go.work.sum
 /benchmarks/
 /cmd/sailry-code-desktop/resources/*-*/
+/plans/
+/docs/plans/
 .env
 .env.*
 .npmrc
