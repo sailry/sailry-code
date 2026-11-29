@@ -467,7 +467,7 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_pending")})
 		}
 		if filter.all && i == len(layout.pending) {
-			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_updates") + " · " + i18n.T(c, "assistant_inbox_section_updates_note")})
+			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_handled")})
 		}
 		items = append(items, inboxListItem{row: i})
 	}
@@ -763,7 +763,7 @@ func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *pro
 				line += " · " + row.Host
 			}
 		}
-		ui.Text(c.Key("text"), line).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c.Key("text"), line).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).FontWeight(600).LineHeight(1.5).TextColor(p.Foreground).Selectable()
 	inboxFacts(c, s, e)
@@ -804,7 +804,7 @@ func inboxFacts(c *ui.Context, s screen, e inboxEntry) {
 	}
 	ui.Row(c.Key("facts")).FillWidth().MinWidth(0).Wrap().Gap(m.section).Children(func() {
 		for i, fact := range facts {
-			ui.Text(c.Key(i), fact).FontSize(m.caption).TextColor(p.Description()).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c.Key(i), fact).FontSize(m.title).TextColor(p.Description()).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
 	})
 }

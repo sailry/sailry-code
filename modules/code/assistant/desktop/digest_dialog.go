@@ -170,7 +170,7 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 				})
 				if at, ok := nextScheduled(f.days, f.hour, f.minute, f.timezone, time.Now()); enabled && ok {
 					ui.Text(c.Key("next"), i18n.T(c, "assistant_digest_next", "when", scheduledLabel(c, at, f.timezone))).
-						FillWidth().FontSize(m.caption).TextColor(p.Description())
+						FillWidth().FontSize(m.title).TextColor(p.Description())
 				}
 				if f.problem != "" {
 					ui.Text(c.Key("problem"), f.problem).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)

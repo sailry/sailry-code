@@ -123,7 +123,7 @@ func renderBoardProgress(c *ui.Context, n service.LaneCounts) {
 			}
 		})
 		ui.Text(c.Key("count"), i18n.T(c, "assistant_bot_progress", "done", n.Done, "total", total)).
-			FontSize(metricsOf(c).caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
+			FontSize(metricsOf(c).title).TextColor(p.MutedForeground).SingleLine().Shrink(0)
 	})
 }
 
@@ -160,8 +160,8 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 					fill = p.Hover
 				}
 				b.Background(fill).Children(func() {
-					ui.Text(c.Key("label"), label).FontSize(metricsOf(c).caption).TextColor(ink).SingleLine()
-					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(metricsOf(c).caption).TextColor(p.Foreground).SingleLine()
+					ui.Text(c.Key("label"), label).FontSize(metricsOf(c).title).TextColor(ink).SingleLine()
+					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine()
 				})
 			}
 			chip("all", "", i18n.T(c, "assistant_inbox_filter_all"), bot.Total)

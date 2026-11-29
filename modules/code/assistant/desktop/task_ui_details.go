@@ -329,7 +329,7 @@ func renderTaskTurnTime(c *ui.Context, facts taskPaneFacts) {
 	default:
 		return
 	}
-	value := ui.Text(c.Key("turn"), text).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
+	value := ui.Text(c.Key("turn"), text).FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0)
 	kit.Tooltip(c, value, tip)
 }
 

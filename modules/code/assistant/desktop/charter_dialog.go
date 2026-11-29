@@ -361,7 +361,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				ui.Column(c.Key("names")).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 					ui.Text(c.Key("title"), title).FontSize(m.heading).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").MinWidth(0)
 					if sub != "" {
-						ui.Text(c.Key("sub"), sub).FontSize(m.caption).TextColor(p.Description()).SingleLine()
+						ui.Text(c.Key("sub"), sub).FontSize(m.title).TextColor(p.Description()).SingleLine()
 					}
 				})
 				if f.editing && health != "" && health != service.HealthUnknown {
@@ -391,7 +391,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				case f.problem != "":
 					ui.Text(c.Key("problem"), f.problem).FontSize(kit.RowFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
 				case f.editing && changed:
-					ui.Text(c.Key("unsaved"), i18n.T(c, "assistant_charter_unsaved")).FontSize(m.caption).TextColor(p.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+					ui.Text(c.Key("unsaved"), i18n.T(c, "assistant_charter_unsaved")).FontSize(m.title).TextColor(p.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 				default:
 					ui.Box(c.Key("gap")).Grow(1)
 				}
@@ -440,7 +440,7 @@ func renderAutonomy(c *ui.Context, f *charterDialogState, locked bool) {
 					}
 					ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 						ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine()
-						ui.Text(c.Key("desc"), i18n.T(c, "assistant_autonomy_"+string(choice)+"_hint")).FontSize(m.caption).TextColor(p.Description())
+						ui.Text(c.Key("desc"), i18n.T(c, "assistant_autonomy_"+string(choice)+"_hint")).FontSize(m.title).TextColor(p.Description())
 					})
 				})
 			}
