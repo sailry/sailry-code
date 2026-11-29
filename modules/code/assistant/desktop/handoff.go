@@ -15,11 +15,12 @@ import (
 )
 
 type handoffDraft struct {
-	node        protocol.NodeID
-	project     protocol.ProjectID
-	session     protocol.SessionID
-	intro, text string
-	reading     bool
+	node                  protocol.NodeID
+	project               protocol.ProjectID
+	session               protocol.SessionID
+	intro, text           string
+	userLabel, replyLabel string
+	reading               bool
 }
 
 func (p *workbench) sessionMenuEntry(c *ui.Context, target native.SessionMenuTarget) native.SessionMenuEntry {
@@ -44,12 +45,15 @@ func (p *workbench) sessionMenuEntry(c *ui.Context, target native.SessionMenuTar
 	}) {
 		return native.SessionMenuEntry{}
 	}
-	d := &handoffDraft{node: node, project: project, session: session, intro: i18n.T(c, "assistant_handoff_draft",
-		"project", target.ProjectName, "project_id", project.String(), "title", target.Title, "session", session.String())}
+	d := &handoffDraft{node: node, project: project, session: session,
+		userLabel: i18n.T(c, "assistant_handoff_user"), replyLabel: i18n.T(c, "assistant_handoff_reply"), intro: i18n.T(c, "assistant_handoff_draft",
+			"project", target.ProjectName, "project_id", project.String(), "title", target.Title, "session", session.String())}
 	return native.SessionMenuEntry{Label: i18n.T(c, "assistant_handoff"), Run: func() {
 		p.switchHost(node, func() {
 			p.boardItem = 0
-			p.handoffs = append(p.handoffs, d)
+			if !slices.ContainsFunc(p.handoffs, func(pending *handoffDraft) bool { return pending.node == node && pending.session == session }) {
+				p.handoffs = append(p.handoffs, d)
+			}
 			p.selectRecipient(sailry)
 		})
 	}}
@@ -92,7 +96,7 @@ func (p *workbench) stageHandoff() {
 	}
 	d.reading = true
 	if !services.Async(func() {
-		text, err := handoffSummary(ctx, services, d.session)
+		text, err := handoffSummary(ctx, services, d)
 		services.Post(func(*ui.Context) {
 			d.reading = false
 			if p.closed {
@@ -115,7 +119,8 @@ func (p *workbench) stageHandoff() {
 	}
 }
 
-func handoffSummary(ctx context.Context, services view.Services, session protocol.SessionID) (string, error) {
+func handoffSummary(ctx context.Context, services view.Services, draft *handoffDraft) (string, error) {
+	session := draft.session
 	out, err := services.Execute(ctx, services.Prepare(protocol.Command{Kind: "read_conversation", Data: &protocol.CommandReadConversationPayload{Session: session, Limit: 8}}))
 	if err != nil {
 		return "", err
@@ -159,7 +164,11 @@ func handoffSummary(ctx context.Context, services view.Services, session protoco
 		if len(text) > 1000 {
 			text = append(text[:999], '…')
 		}
-		excerpts = append(excerpts, string(text))
+		label := draft.userLabel
+		if entry.Author == "assistant" {
+			label = draft.replyLabel
+		}
+		excerpts = append(excerpts, label+"\n"+string(text))
 		seen[entry.Author] = true
 		if len(seen) == 2 {
 			break

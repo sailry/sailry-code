@@ -55,3 +55,34 @@ func TestWorkAndInboxExposeTheSamePausedSquadStep(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkShowsQueuedStepControls(t *testing.T) {
+	member := protocol.RoleID{10}
+	card := service.Item{ID: 1, Status: service.InProgress, Flow: &protocol.TeamFlowRun{
+		Status: protocol.TeamFlowRunning, Round: 1, MaxRounds: 2, Current: 0,
+		Steps:     []protocol.TeamFlowStep{{Kind: protocol.TeamFlowImplement, Role: member}, {Kind: protocol.TeamFlowReview, Role: member}},
+		Attempts:  []protocol.TeamFlowAttempt{{Step: 0, Round: 1, Role: member, Status: "running"}},
+		SkipSteps: []int{1},
+	}}
+	target := -2
+	a := taskActions{ControlStep: func(_ service.Item, step int, action string, _ *protocol.RoleID, _ func(error)) {
+		target = step
+		card.Flow.Pending = &protocol.TeamFlowControl{Step: step, Action: action}
+	}}
+	cat := i18n.New(Locales)
+	s := screen{CanWrite: true, Recipients: []recipientRow{{Key: "role:" + member.String(), Name: "Builder"}}}
+	window := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderFlowSteps(c, card, s, a)
+	}, 700, 580)
+	window.SetLocale("en")
+	window.Frame()
+	if err := window.Click("Retry step"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if target != 0 || !window.HasText("Retry after the current step finishes.") || !window.HasText("Review / Builder (Skip this round)") {
+		t.Fatalf("queued controls: step %d, texts %q", target, window.Texts())
+	}
+}

@@ -300,6 +300,8 @@ assistant_inbox_filter_pending: "待确认"
 assistant_project_tab_activity: "动态"
 assistant_project_activity_empty: "暂无项目动态"
 assistant_handoff: 交给 Sailry…
+assistant_handoff_user: 你的请求
+assistant_handoff_reply: 助手回复
 assistant_handoff_draft: "请根据会话「%{title}」（%{session}），为项目「%{project}」（%{project_id}）创建任务。"
 assistant_squad_flow: 小队流程
 assistant_flow_round: "第 %{round} 轮，共 %{max} 轮"
@@ -313,6 +315,11 @@ assistant_flow_passed: 已通过
 assistant_flow_rejected: 需要修改
 assistant_flow_failed: 已中断
 assistant_flow_skipped: 已跳过
+assistant_flow_lead: "队长拆解任务"
+assistant_flow_will_skip: "本轮将跳过"
+assistant_flow_queued_retry: "当前步骤结束后重试。"
+assistant_flow_queued_skip: "当前步骤结束后跳过。"
+assistant_flow_queued_reassign: "当前步骤结束后，交给 %{bot} 执行。"
 assistant_flow_retry: 重试此步
 assistant_flow_skip: 跳过此步
 assistant_flow_reassign: 换人

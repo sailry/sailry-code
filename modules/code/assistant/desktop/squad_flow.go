@@ -3,6 +3,7 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -44,60 +45,74 @@ func renderFlowSteps(c *ui.Context, item service.Item, s screen, a taskActions) 
 			caption = "assistant_flow_decision"
 		}
 		ui.Text(c, i18n.T(c, caption, "round", fmt.Sprint(flow.Round), "max", fmt.Sprint(flow.MaxRounds))).FontSize(m.title).TextColor(pal.Foreground)
-		for i, step := range flow.Steps {
-			ui.Column(c.Key(i)).FillWidth().Gap(m.tight).Children(func() {
-				row := i18n.T(c, "assistant_flow_"+string(step.Kind)) + " / " + taskOwnerName(c, s, "role:"+step.Role.String())
-				status := "pending"
-				for _, attempt := range flow.Attempts {
-					if attempt.Round == flow.Round && attempt.Step == i {
-						status = attempt.Status
-					}
-				}
-				ui.Text(c, row+" ("+i18n.T(c, "assistant_flow_"+status)+")").FontSize(m.title).TextColor(pal.Foreground)
-				for attemptIndex, attempt := range flow.Attempts {
-					if attempt.Step == i && attempt.Round == flow.Round && attempt.Result != "" {
-						ui.Text(c.Key(attemptIndex), attempt.Result).Wrap().Selectable().FontSize(m.caption).TextColor(pal.Description())
-					}
-				}
-				if !s.CanWrite || a.ControlStep == nil || item.Status == service.Done {
-					return
-				}
-				running := flow.Status == protocol.TeamFlowRunning
-				awaiting := flow.Status == protocol.TeamFlowAwaitingDecision
-				changeMember := awaiting || running && i > flow.Current
-				if running && !changeMember {
-					return
-				}
-				run := func(action string, role *protocol.RoleID) {
-					a.ControlStep(item, i, action, role, func(err error) { taskUIOf(c).finish(c, err, i18n.T(c, "assistant_flow_updated")) })
-				}
-				ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-					if !running {
-						kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_flow_retry")).OnClick(func() { run("retry", nil) })
-					}
-					if awaiting && (flow.Current < 0 || flow.Current == i) {
-						kit.Secondary(c.Key("skip"), i18n.T(c, "assistant_flow_skip")).OnClick(func() { run("skip", nil) })
-					}
-					if changeMember && len(flow.Members) > 1 {
-						var options []kit.SelectOption
-						for _, member := range flow.Members {
-							id := member.ID.String()
-							if member.ID != step.Role {
-								options = append(options, kit.SelectOption{Value: id, Label: taskOwnerName(c, s, "role:"+id)})
-							}
-						}
-						selected := ""
-						id := fmt.Sprintf("squad-step-%d-%s-%d", s.View, flow.Turn.String(), i)
-						_, changed := kit.SelectField(c.Key("member"), id, &selected, kit.SelectProps{Label: i18n.T(c, "assistant_flow_reassign"), Placeholder: i18n.T(c, "assistant_flow_reassign"), Options: options})
-						if changed {
-							var assigned protocol.RoleID
-							if assigned.UnmarshalText([]byte(selected)) == nil {
-								run("reassign", &assigned)
-							}
-						}
-					}
-				})
-			})
+		if flow.Current < 0 {
+			renderFlowStep(c.Key("lead"), item, s, a, -1, flow.Lead, i18n.T(c, "assistant_flow_lead"))
 		}
+		for i, step := range flow.Steps {
+			renderFlowStep(c.Key(i), item, s, a, i, step.Role, i18n.T(c, "assistant_flow_"+string(step.Kind)))
+		}
+	})
+}
+
+func renderFlowStep(c *ui.Context, item service.Item, s screen, a taskActions, index int, member protocol.RoleID, label string) {
+	flow, m, pal := item.Flow, metricsOf(c), theme.Of(c)
+	ui.Column(c).FillWidth().Gap(m.tight).Children(func() {
+		status := "pending"
+		for _, attempt := range flow.Attempts {
+			if attempt.Round == flow.Round && attempt.Step == index {
+				status = attempt.Status
+			}
+		}
+		if slices.Contains(flow.SkipSteps, index) {
+			status = "will_skip"
+		}
+		name := taskOwnerName(c, s, "role:"+member.String())
+		ui.Text(c.Key("title"), label+" / "+name+" ("+i18n.T(c, "assistant_flow_"+status)+")").FontSize(m.title).TextColor(pal.Foreground)
+		for i, attempt := range flow.Attempts {
+			if attempt.Step == index && attempt.Round == flow.Round && attempt.Result != "" {
+				ui.Text(c.Key(i), attempt.Result).Wrap().Selectable().FontSize(m.caption).TextColor(pal.Description())
+			}
+		}
+		if intent := flow.Pending; intent != nil && intent.Step == index {
+			message := i18n.T(c, "assistant_flow_queued_"+intent.Action, "bot", taskOwnerName(c, s, "role:"+intent.Role.String()))
+			ui.Text(c.Key("queued"), message).Wrap().FontSize(m.caption).TextColor(pal.Description())
+		}
+		if !s.CanWrite || a.ControlStep == nil || item.Status == service.Done {
+			return
+		}
+		retry, skip := flow.CanControlStep(index, "retry"), flow.CanControlStep(index, "skip")
+		reassign := len(flow.Members) > 1 && flow.CanControlStep(index, "reassign")
+		if !retry && !skip && !reassign {
+			return
+		}
+		run := func(action string, role *protocol.RoleID) {
+			a.ControlStep(item, index, action, role, func(err error) { taskUIOf(c).finish(c, err, i18n.T(c, "assistant_flow_updated")) })
+		}
+		ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+			if retry {
+				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_flow_retry")).OnClick(func() { run("retry", nil) })
+			}
+			if skip {
+				kit.Secondary(c.Key("skip"), i18n.T(c, "assistant_flow_skip")).OnClick(func() { run("skip", nil) })
+			}
+			if reassign {
+				var options []kit.SelectOption
+				for _, other := range flow.Members {
+					if other.ID != member {
+						id := other.ID.String()
+						options = append(options, kit.SelectOption{Value: id, Label: taskOwnerName(c, s, "role:"+id)})
+					}
+				}
+				selected := ""
+				fieldID := fmt.Sprintf("squad-step-%d-%s-%d", s.View, flow.Turn.String(), index)
+				_, changed := kit.SelectField(c.Key("member"), fieldID, &selected, kit.SelectProps{Label: i18n.T(c, "assistant_flow_reassign"), Placeholder: i18n.T(c, "assistant_flow_reassign"), Options: options})
+				if changed {
+					var assigned protocol.RoleID
+					if assigned.UnmarshalText([]byte(selected)) == nil {
+						run("reassign", &assigned)
+					}
+				}
+			}
+		})
 	})
 }

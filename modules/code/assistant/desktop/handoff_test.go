@@ -54,6 +54,7 @@ func TestProjectSessionMenuStagesOneEditableSailryHandoff(t *testing.T) {
 		t.Fatalf("ordinary menu: %+v", action)
 	}
 	action.Run()
+	action.Run()
 	if calls != 0 || p.view != viewRecipient || p.selected != sailry || len(p.handoffs) != 1 {
 		t.Fatal("menu must only open Sailry and prepare a draft")
 	}
@@ -77,7 +78,7 @@ func TestProjectSessionMenuStagesOneEditableSailryHandoff(t *testing.T) {
 	if calls != 1 || len(p.handoffs) != 0 {
 		t.Fatalf("reads=%d, pending=%d", calls, len(p.handoffs))
 	}
-	for _, want := range []string{"Atlas", "Export bug", project.String(), session.String(), "Fix the export", "The empty file reproduces it."} {
+	for _, want := range []string{"Atlas", "Export bug", project.String(), session.String(), "Your request\nFix the export", "Assistant reply\nThe empty file reproduces it."} {
 		if !strings.Contains(staged, want) {
 			t.Fatalf("draft missing %q: %s", want, staged)
 		}

@@ -458,6 +458,7 @@ func (p *workbench) hide() {
 
 func (p *workbench) close() {
 	p.closed = true
+	p.handoffs = nil
 	p.workGen++
 	p.reloadGen++
 	p.mutateGen++

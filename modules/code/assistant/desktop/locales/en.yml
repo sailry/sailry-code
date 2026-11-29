@@ -300,6 +300,8 @@ assistant_inbox_filter_pending: "Awaiting confirmation"
 assistant_project_tab_activity: "Activity"
 assistant_project_activity_empty: "No project activity yet"
 assistant_handoff: Hand off to Sailry…
+assistant_handoff_user: Your request
+assistant_handoff_reply: Assistant reply
 assistant_handoff_draft: "Create a task for %{project} (%{project_id}) from the conversation “%{title}” (%{session})."
 assistant_squad_flow: Squad workflow
 assistant_flow_round: "Round %{round} of %{max}"
@@ -313,6 +315,11 @@ assistant_flow_passed: Passed
 assistant_flow_rejected: Changes needed
 assistant_flow_failed: Interrupted
 assistant_flow_skipped: Skipped
+assistant_flow_lead: "Plan the handoffs"
+assistant_flow_will_skip: "Skip this round"
+assistant_flow_queued_retry: "Retry after the current step finishes."
+assistant_flow_queued_skip: "Skip after the current step finishes."
+assistant_flow_queued_reassign: "%{bot} will take over after the current step finishes."
 assistant_flow_retry: Retry step
 assistant_flow_skip: Skip step
 assistant_flow_reassign: Change Bot
