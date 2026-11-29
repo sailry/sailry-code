@@ -244,7 +244,7 @@ func (p *workbench) projectLeading(c *ui.Context, pr *native.ProjectMenuProject)
 		}
 	}
 	label := healthLabel(c, health)
-	dot := ui.Box(c.Key("health")).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
+	dot := ui.Box(c).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
 	kit.Tooltip(c, dot, label)
 }
 

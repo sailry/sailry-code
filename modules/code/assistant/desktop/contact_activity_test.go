@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
@@ -83,9 +84,16 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 	window := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
-		ui.Row(c).Children(func() {
-			p.projectLeading(c.Key("local"), &native.ProjectMenuProject{ID: project.String(), Host: local.String()})
-			p.projectLeading(c.Key("peer"), &native.ProjectMenuProject{ID: project.String(), Host: peer.String()})
+		ui.Column(c).Children(func() {
+			for _, owner := range []protocol.NodeID{local, peer} {
+				row := kit.SidebarProjectRow{
+					Key: owner.String() + "/" + project.String(), Title: "Atlas",
+					Leading: func() {
+						p.projectLeading(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
+					},
+				}
+				row.Draw(c, func() {})
+			}
 		})
 	}, 180, 60)
 	window.SetLocale("en")
