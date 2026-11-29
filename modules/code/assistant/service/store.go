@@ -864,6 +864,9 @@ func (s *Store) ReadCommandCenter() (items []Item, bindings []Binding, groups []
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
 	}
+	for i, c := range data.Charters {
+		data.Charters[i] = c.forOwner()
+	}
 	return data.Items, data.Bindings, data.Groups, data.Charters, data.Reports, data.Inbox, nil
 }
 
@@ -900,6 +903,9 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 		triage[i] = cloneTriageItem(it)
 	}
 	sortTriageItems(triage)
+	for i, c := range data.Charters {
+		data.Charters[i] = c.forOwner()
+	}
 	return CommandCenterState{
 		Bots:         data.botsWithDefault(),
 		Items:        data.Items,

@@ -11,7 +11,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-const workMigrationVersion = 1
+const workMigrationVersion = 2
 
 // MigratedBotRoleID identifies the Harness Bot imported from a Work identity.
 // The namespace separates old Code IDs from independently created Harness IDs.
@@ -82,7 +82,7 @@ func (s *Store) MigrateWork(ctx context.Context, host migrationHost) error {
 		}
 	}
 	for _, c := range data.Charters {
-		if c.Lead != LeadBot {
+		if c.Lead != LeadBot || c.Autonomy == AutonomyObserve {
 			return errors.New("project settings changed during Work migration")
 		}
 	}
@@ -95,7 +95,7 @@ func (s *Store) migrateCharter(ctx context.Context, project protocol.ProjectID, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		c, found, err := s.ReadCharter(project)
+		c, found, err := s.readStoredCharter(project)
 		if err != nil || !found || c.Lead == LeadBot && c.Autonomy != AutonomyObserve {
 			return err
 		}

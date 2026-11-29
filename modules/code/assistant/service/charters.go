@@ -163,6 +163,15 @@ func (c Charter) EffectiveDailyWakeLimit() int {
 	return c.DailyWakeLimit
 }
 
+// forOwner presents legacy autonomy consistently while migration still has access
+// to the saved value and its revision.
+func (c Charter) forOwner() Charter {
+	if c.Autonomy == AutonomyObserve {
+		c.Autonomy = AutonomyPropose
+	}
+	return c
+}
+
 func cloneCharter(c Charter) Charter {
 	c.Brief.Weekdays = slices.Clone(c.Brief.Weekdays)
 	c.RetiredSessions = slices.Clone(c.RetiredSessions)
@@ -327,9 +336,6 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 			dropped = true
 			continue
 		}
-		if c.Autonomy == AutonomyObserve {
-			c.Autonomy = AutonomyPropose
-		}
 		seenCharters[c.Project] = true
 		keptCharters = append(keptCharters, c)
 		data.recordLeadGeneration(c.Project, max(c.LeadGeneration, 1))
@@ -400,7 +406,7 @@ func (s *Store) ListChartersMap() (map[protocol.ProjectID]Charter, error) {
 	}
 	out := make(map[protocol.ProjectID]Charter, len(data.Charters))
 	for _, c := range data.Charters {
-		out[c.Project] = cloneCharter(c)
+		out[c.Project] = cloneCharter(c.forOwner())
 	}
 	return out, nil
 }
@@ -415,13 +421,18 @@ func (s *Store) ListCharters() ([]Charter, error) {
 	}
 	out := make([]Charter, len(data.Charters))
 	for i, c := range data.Charters {
-		out[i] = cloneCharter(c)
+		out[i] = cloneCharter(c.forOwner())
 	}
 	return out, nil
 }
 
 // ReadCharter returns the charter for project, if one exists.
 func (s *Store) ReadCharter(project protocol.ProjectID) (Charter, bool, error) {
+	c, found, err := s.readStoredCharter(project)
+	return c.forOwner(), found, err
+}
+
+func (s *Store) readStoredCharter(project protocol.ProjectID) (Charter, bool, error) {
 	if project == (protocol.ProjectID{}) {
 		return Charter{}, false, nil
 	}

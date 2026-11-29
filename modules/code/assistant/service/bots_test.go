@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -218,6 +219,37 @@ func TestMigrateWorkFallsBackOnlyForUnavailableRoleModel(t *testing.T) {
 				}
 			} else if !errors.Is(err, tc.failure) || host.attempts != 1 || data.WorkMigration != 0 || data.Bots[0].Migrated {
 				t.Fatalf("write error = %v, attempts = %d, version = %d", err, host.attempts, data.WorkMigration)
+			}
+		})
+	}
+}
+
+func TestWorkMigrationPersistsObservedCharterWithCurrentLead(t *testing.T) {
+	for _, version := range []uint64{0, 1} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			charter := Charter{Project: protocol.ProjectID{3}, Revision: 4, Lead: LeadBot, Autonomy: AutonomyObserve, Goal: "Keep settings", Session: protocol.SessionID{9}}
+			seedLegacyWork(t, store, storeData{WorkMigration: version, Charters: []Charter{charter}})
+			host := &workMigrationFixture{}
+			for range 2 {
+				if err := store.MigrateWork(t.Context(), host); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err := os.ReadFile(store.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved storeData
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if saved.WorkMigration != workMigrationVersion || len(saved.Charters) != 1 {
+				t.Fatalf("invalid migrated data: %+v", saved)
+			}
+			got := saved.Charters[0]
+			if got.Autonomy != AutonomyPropose || got.Revision != 5 || got.Goal != charter.Goal || got.Session != charter.Session {
+				t.Fatalf("stored charter after migration: %+v", got)
 			}
 		})
 	}
