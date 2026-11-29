@@ -120,6 +120,10 @@ func (data *storeData) appendRecord(item Item, record TaskRecord) {
 	}
 	data.Records = append(data.Records, record)
 	switch record.Kind {
+	case RecordMoved:
+		if record.PreviousStatus != Done && record.Status == Done {
+			data.recordSourceFeedback(item, protocol.TaskFeedbackAccepted, item.ReviewNote)
+		}
 	case RecordAccepted:
 		data.recordSourceFeedback(item, protocol.TaskFeedbackAccepted, record.Text)
 	case RecordDelivered:

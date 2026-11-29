@@ -38,11 +38,25 @@ func TestSquadFlowDecisionFollowsTheFrozenWork(t *testing.T) {
 		}
 		return items
 	}
-	apply(protocol.ProjectTaskWorkInProgress, protocol.TeamFlowRunning, "")
+	active := apply(protocol.ProjectTaskWorkInProgress, protocol.TeamFlowRunning, "")
+	_, err := store.SaveProjectSource(ProjectSource{
+		Project: work.Project, Kind: SourceKindGitHubRepo, Account: protocol.ConnectorAccountID{3},
+		Owner: "release", Repo: "docs", Enabled: true, IncludeIssues: true, TwoWay: SourceTwoWay{CommentOnDelivered: true, CommentOnDone: true},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.AttachExternalRef(active.ID, active.Revision, protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "release/docs#10"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	item := apply(protocol.ProjectTaskWorkSubmitted, protocol.TeamFlowAwaitingDecision, "The checks still fail.")
 	first := inbox()
 	if item.Status != InReview || len(first) != 1 || !first[0].FlowDecision || first[0].Kind != InboxDecision || first[0].Item != item.ID {
 		t.Fatalf("pause: item=%+v inbox=%+v", item, first)
+	}
+	if wakes, err := store.PendingSourceWakes(); err != nil || len(wakes) != 0 {
+		t.Fatalf("a waiting squad published a source delivery: %+v, %v", wakes, err)
 	}
 	if _, _, effect, err := store.ImportNodeWorkDetailed(node, work); err != nil || effect.Changed {
 		t.Fatalf("repeated pause: %+v, %v", effect, err)
@@ -65,5 +79,8 @@ func TestSquadFlowDecisionFollowsTheFrozenWork(t *testing.T) {
 	done := inbox()
 	if len(done) != 1 || done[0].Kind != InboxReview || done[0].FlowDecision {
 		t.Fatalf("finished run should open normal acceptance: %+v", done)
+	}
+	if wakes, err := store.PendingSourceWakes(); err != nil || len(wakes) != 1 || wakes[0].Event.Kind != protocol.TaskFeedbackDelivered || wakes[0].Event.Detail != "Checks passed." {
+		t.Fatalf("expected one source delivery after the completed workflow: %+v, %v", wakes, err)
 	}
 }

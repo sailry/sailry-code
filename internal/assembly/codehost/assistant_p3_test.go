@@ -146,9 +146,9 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 				{"id":"998877","shortId":"ATLAS-42","title":"panic: nil pointer in handler","culprit":"api/handler.go","permalink":"https://sentry.io/organizations/acme/issues/998877/","level":"error","count":"14","lastSeen":"2026-11-28T08:45:00Z"}
 			]`))
 
-		case r.Method == http.MethodPut && r.URL.Path == "/api/0/issues/998877/":
+		case r.Method == http.MethodPut && r.URL.Path == "/api/0/projects/acme/atlas-api/issues/" && r.URL.Query().Get("id") == "998877":
 			mu.Lock()
-			sentryResolved = append(sentryResolved, r.URL.Path+"|"+string(body))
+			sentryResolved = append(sentryResolved, string(body))
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"998877","status":"resolved"}`))
@@ -394,7 +394,7 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 	waitP1b(t, 8*time.Second, "sentry resolve sync_back", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(sentryResolved) == 1 && strings.Contains(sentryResolved[0], `"resolved"`)
+		return len(sentryResolved) == 1 && sentryResolved[0] == `{"status":"resolvedInNextRelease"}`
 	})
 
 	// 6. Dismiss PR #102 via RPC and verify command_center_list includes sources & triage.
