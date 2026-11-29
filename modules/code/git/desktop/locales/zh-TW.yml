@@ -1,1 +1,6 @@
 git_page: "Git"
+git_badge_added: 新增
+git_badge_removed: 刪除
+git_badge_partial: 僅顯示部分結果
+git_detached: 分離 HEAD
+git_fork_from_branch: 從分支派生

@@ -1,1 +1,6 @@
 git_page: "Git"
+git_badge_added: Añadido
+git_badge_removed: Eliminado
+git_badge_partial: Resultados parciales
+git_detached: HEAD separado
+git_fork_from_branch: Crear desde rama

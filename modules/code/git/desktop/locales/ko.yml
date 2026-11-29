@@ -1,1 +1,6 @@
 git_page: "Git"
+git_badge_added: 추가됨
+git_badge_removed: 삭제됨
+git_badge_partial: 일부 결과
+git_detached: 분리된 HEAD
+git_fork_from_branch: 브랜치에서 분기

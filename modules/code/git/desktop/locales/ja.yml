@@ -1,1 +1,6 @@
 git_page: "Git"
+git_badge_added: 追加
+git_badge_removed: 削除
+git_badge_partial: 一部の結果
+git_detached: 分離 HEAD
+git_fork_from_branch: ブランチから分岐
