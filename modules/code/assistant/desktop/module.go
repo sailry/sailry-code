@@ -20,12 +20,10 @@ const PageID native.Page = "page:code-assistant"
 
 const boardAllProjects = "all-projects"
 
-// assistantIcon is the Work page's rail mark: Lucide's briefcase-business
-// (ISC, see NOTICE). The Bot keeps its own head inside the page, so the rail
-// and the Bot row no longer share one picture.
+// assistantIcon identifies the workspace using Lucide's briefcase-business icon (ISC, see NOTICE).
 var assistantIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12h.01"/><path d="M16 6V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><path d="M22 13a18.15 18.15 0 0 1-20 0"/><rect width="20" height="14" x="2" y="6" rx="2"/></svg>`))
 
-// Module registers one rail entry. The Shell owns its navigation and details columns.
+// Module registers the workspace opened from the conversation sidebar and its deep links.
 func Module(store *service.Store) native.Module {
 	return func(assembly *native.Assembly) {
 		router := &assistantLinkRouter{}
