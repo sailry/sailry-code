@@ -20,7 +20,7 @@ func TestRecipientAvatarsMatchSharedControls(t *testing.T) {
 			shared      func(*ui.Context)
 		}{
 			{"team", avatar, func(c *ui.Context) { kit.TeamAvatar(c, id, avatar, avatarSize) }},
-			{"team", "", func(c *ui.Context) { kit.BotAvatar(c, kit.BotAvatarFor(id), avatarSize) }},
+			{"team", "", func(c *ui.Context) { kit.SquadAvatar(c, id, "", nil, avatarSize) }},
 			{"role", avatar, func(c *ui.Context) { kit.RoleAvatar(c, id, avatar, avatarSize) }},
 			{"role", "", func(c *ui.Context) { kit.RoleAvatar(c, id, "", avatarSize) }},
 		} {

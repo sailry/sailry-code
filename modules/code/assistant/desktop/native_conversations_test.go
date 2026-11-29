@@ -388,7 +388,7 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		ui.Row(c).Fill().Children(func() {
 			ui.Column(c.Key("sidebar")).Width(180).FillHeight().Children(func() {
-				row := p.chatSidebarSections(c, screenActions{})[0].Rows[0]
+				row := p.chatSidebarSections(c, screenActions{})[1].Rows[0]
 				ui.ButtonBase(c.Key("sailry")).Label(row.Title)
 			})
 			ui.Column(c.Key("main")).Grow(1).Children(func() {

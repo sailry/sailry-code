@@ -184,7 +184,7 @@ func TestStage3U2InboxFocusOptionSubmitCountsLiveRowsAndKeys(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		ui.Row(c.Key("root")).Fill().Children(func() {
 			ui.Column(c.Key("nav")).Width(220).FillHeight().Children(func() {
-				row := p.chatSidebarSections(c, screenActions{})[0].Rows[2]
+				row := p.chatSidebarSections(c, screenActions{})[0].Rows[1]
 				ui.ButtonBase(c.Key("activity")).Label(row.Title).Children(func() {
 					if row.Trailing != nil {
 						row.Trailing(c)

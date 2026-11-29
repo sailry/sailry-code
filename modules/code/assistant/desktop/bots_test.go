@@ -29,7 +29,7 @@ func TestOwnerBotLeadMatchesModelLeadSessions(t *testing.T) {
 
 }
 
-func TestChatSidebarContactsAndEmptyRosterActions(t *testing.T) {
+func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 	node := protocol.NodeID{1}
 	var editors []string
 	p := &workbench{loaded: true, services: view.Services{Node: node, OpenRosterEditor: func(n protocol.NodeID, kind, id string) bool {
@@ -48,28 +48,29 @@ func TestChatSidebarContactsAndEmptyRosterActions(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		sections = p.chatSidebarSections(c, screenActions{})
-		ui.Column(c).Fill().Children(func() { sections[1].Empty(c) })
 	}, 320, 280)
 	tester.SetLocale("en")
 	tester.Frame()
-	if len(sections) != 2 || !sections[0].Top || sections[1].Top || len(sections[1].Rows) != 0 || len(sections[1].AddMenu) != 3 {
+	if len(sections) != 2 || !sections[0].Top || sections[1].Top || sections[1].Empty != nil || len(sections[1].AddMenu) != 3 {
 		t.Fatalf("unexpected sections %+v", sections)
 	}
-	var titles []string
-	for _, row := range sections[0].Rows {
-		titles = append(titles, row.Title)
+	titles := func(sec native.SidebarSection) (out []string) {
+		for _, row := range sec.Rows {
+			out = append(out, row.Title)
+		}
+		return out
 	}
-	if !slices.Equal(titles, []string{"Sailry", "Board", "Activity"}) || !tester.HasText("Your AI teammates") {
-		t.Fatalf("heading and empty state: %q %q", titles, tester.Texts())
+	// Sailry heads the Bots list even before any other Bot exists.
+	if got := titles(sections[0]); !slices.Equal(got, []string{"Board", "Activity"}) {
+		t.Fatalf("navigation rows %q", got)
+	}
+	if got := titles(sections[1]); !slices.Equal(got, []string{"Sailry"}) || sections[1].Title != "Bots" {
+		t.Fatalf("Bots section %q %q", sections[1].Title, got)
 	}
 	for _, entry := range sections[1].AddMenu {
 		entry.Run()
 	}
-	if err := tester.Click("Create from template"); err != nil {
-		t.Fatal(err)
-	}
-	tester.Frame()
-	if !slices.Equal(editors, []string{"bot", "squad", "templates", "templates"}) {
+	if !slices.Equal(editors, []string{"bot", "squad", "templates"}) {
 		t.Fatalf("roster editors = %v", editors)
 	}
 }

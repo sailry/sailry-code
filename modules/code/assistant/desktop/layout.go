@@ -157,39 +157,18 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 	return kit.BotAvatarFor("bot:" + id)
 }
 
-// Members overlap inside the same leading square, each on its own circle.
-// Additional members get a readable count alongside it even at the
-// sidebar's smallest avatar size.
-func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
+// renderSquadPortrait is the shared squad avatar (kit.SquadAvatar), with
+// a readable count of members past the first three even at the sidebar's
+// smallest avatar size.
+func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.BotMotion) {
 	count := len(entry.MemberAvatars)
-	if count == 0 {
-		if entry.Icon != "" {
-			kit.TeamAvatar(c, entry.ID, entry.Icon, size)
-		} else {
-			kit.BotAvatar(c, kit.BotAvatarFor(entry.ID), size)
-		}
+	if count <= 3 {
+		kit.SquadAvatar(c, entry.ID, entry.Icon, entry.MemberAvatars, size)
 		return
-	}
-	if count == 1 {
-		kit.BotAvatarMoving(c, entry.MemberAvatars[0], size, motion)
-		return
-	}
-	memberSize := size * .66
-	offset := size - memberSize
-	positions := [3]ui.Point{{X: 0, Y: 0}, {X: offset, Y: offset}}
-	if count > 2 {
-		positions = [3]ui.Point{{X: offset / 2, Y: 0}, {X: 0, Y: offset}, {X: offset, Y: offset}}
 	}
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-		ui.Box(c.Key("members")).Size(size, size).Shrink(0).Children(func() {
-			for i, id := range entry.MemberAvatars[:min(count, 3)] {
-				pos := positions[i]
-				ui.Box(c.Key(i)).Absolute().Left(pos.X).Top(pos.Y).Size(memberSize, memberSize).Radius(kit.BotAvatarRadius(memberSize)).Clip().Background(theme.Of(c).Background).Children(func() { kit.BotAvatarMoving(c, id, memberSize, motion) })
-			}
-		})
-		if count > 3 {
-			ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(12).SingleLine().TextColor(theme.Of(c).Description())
-		}
+		kit.SquadAvatar(c.Key("members"), entry.ID, entry.Icon, entry.MemberAvatars, size)
+		ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(12).SingleLine().TextColor(theme.Of(c).Description())
 	})
 }
 

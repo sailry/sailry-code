@@ -143,11 +143,6 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		return func(c *ui.Context) { kit.Badge(c.Key("count"), fmt.Sprint(n), kit.Neutral) }
 	}
 	top := native.SidebarSection{Key: "assistant-navigation", Top: true, Rows: []native.SidebarSectionRow{
-		{Key: sailry, Title: row.displayName(c), Selected: s.View == viewRecipient && s.Selected == sailry, Leading: func(c *ui.Context) { renderAvatarAt(c, row, 16) }, Open: func() {
-			if a.Select != nil {
-				a.Select(sailry)
-			}
-		}},
 		{Key: "board", Title: i18n.T(c, "assistant_board"), Selected: s.View == viewBoard, Leading: func(c *ui.Context) { ui.Icon(c, boardNavIcon).FontSize(16) }, Trailing: count(s.BoardActiveCount), Open: a.ShowBoard},
 		{Key: "activity", Title: i18n.T(c, "assistant_contact_activity"), Selected: s.View == viewInbox, Leading: func(c *ui.Context) { ui.Icon(c, icons.Inbox).FontSize(16) }, Trailing: count(s.OpenInboxCount), Open: a.ShowInbox},
 	}}
@@ -163,18 +158,14 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("squad")},
 		{Label: i18n.T(c, "assistant_contact_template"), Run: open("templates")},
 	}
+	// Sailry is the built-in Bot: always first, never removable, so the
+	// section always has a row and needs no empty state.
 	section := native.SidebarSection{Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"), AddLabel: i18n.T(c, "assistant_contact_add"), AddMenu: entries,
-		Empty: func(c *ui.Context) {
-			if !p.loaded && !p.data.connected {
-				return
+		Rows: []native.SidebarSectionRow{{Key: sailry, Title: row.displayName(c), Selected: s.View == viewRecipient && s.Selected == sailry, Leading: func(c *ui.Context) { renderAvatarAt(c, row, 16) }, Open: func() {
+			if a.Select != nil {
+				a.Select(sailry)
 			}
-			ui.Column(c.Key("contacts-empty")).FillWidth().Padding(10).Gap(6).Radius(10).Background(theme.Of(c).Secondary).Children(func() {
-				kit.BotAvatar(c, kit.BotAvatarFor("welcome"), 32)
-				ui.Text(c, i18n.T(c, "assistant_contact_empty")).FontSize(14).FontWeight(600)
-				kit.Secondary(c.Key("new"), entries[0].Label).OnClick(entries[0].Run)
-				kit.Secondary(c.Key("templates"), entries[2].Label).OnClick(entries[2].Run)
-			})
-		},
+		}}},
 	}
 	for _, contact := range s.Contacts {
 		section.Rows = append(section.Rows, native.SidebarSectionRow{
