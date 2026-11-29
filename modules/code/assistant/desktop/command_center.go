@@ -99,7 +99,7 @@ func (p *workbench) projectNameFor(id protocol.ProjectID) string {
 }
 
 func isProjectLeadSession(session view.Session, project protocol.ProjectID) bool {
-	if session.ID == (protocol.SessionID{}) || session.Archived || session.Delegation != nil ||
+	if session.ID == (protocol.SessionID{}) || session.Delegation != nil ||
 		session.Project != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
 		return false
 	}
@@ -127,6 +127,9 @@ func matchesLeadRoster(session view.Session, lead string) bool {
 }
 
 func isCurrentLeadSession(session view.Session, charter service.Charter) bool {
+	if session.Archived {
+		return false
+	}
 	if !isProjectLeadSession(session, charter.Project) || !matchesLeadRoster(session, charter.Lead) {
 		return false
 	}

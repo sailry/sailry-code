@@ -56,7 +56,7 @@ func sessionScope(node protocol.NodeID, session view.Session, target string) ser
 
 // Archived Work workflows keep their original association and captured roster.
 func (p *workbench) matchesProjectHistory(scope service.Scope, session view.Session) bool {
-	if scope.Node != p.services.Node || session.ID == (protocol.SessionID{}) || session.Archived || session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
+	if scope.Node != p.services.Node || session.ID == (protocol.SessionID{}) || session.Delegation != nil || session.Config.Resource != nil || session.Config.Assistant != nil {
 		return false
 	}
 	if project, ok := session.Association.ProjectLeadID(); ok {

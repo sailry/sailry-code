@@ -182,7 +182,7 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 		t.Fatal("an old ready binding became a project-scoped default")
 	}
 
-	for _, history := range []view.Session{associated, bound} {
+	for _, history := range []view.Session{archived, associated, bound} {
 		p.openSession(node, history.ID)
 		p.projectScreen()
 		if p.selected != sailry || p.boardFilter != workspace.String() || p.projection.Session != history.ID || !p.projection.ReadOnly || p.projection.CanLink || spec.CanSend() {
@@ -199,7 +199,7 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	wrongProject.Project = &workspace
 	foreignAssociation := bound
 	foreignAssociation.Association = &view.ConversationAssociation{Namespace: "other", Kind: assistantAssociation, ID: sailry}
-	for _, session := range []view.Session{global, group, unrelated, archived, delegated, wrongProject, foreignAssociation} {
+	for _, session := range []view.Session{global, group, unrelated, delegated, wrongProject, foreignAssociation} {
 		if spec.ReadOnlyHistory(session) {
 			t.Fatalf("unrelated or unavailable session %v matched legacy history", session.ID)
 		}
@@ -444,13 +444,13 @@ func TestRecipientsDoNotRecoverProjectBoundLegacyCreation(t *testing.T) {
 	}
 }
 
-func TestMigratedBotKeepsHistoricalSpeakerAfterRosterChanges(t *testing.T) {
+func TestArchivedBotAndGroupKeepReadOnlyHistoryAndOriginalSpeaker(t *testing.T) {
 	node := protocol.NodeID{1}
-	old := view.Session{ID: protocol.SessionID{2}, Association: &view.ConversationAssociation{
+	old := view.Session{ID: protocol.SessionID{2}, Archived: true, Association: &view.ConversationAssociation{
 		Namespace: assistantNamespace, Kind: botAssociationKind, ID: service.BotLead(testBotID),
 	}}
 	current := managerTestSession(3)
-	group := view.Session{ID: protocol.SessionID{4}, Association: &view.ConversationAssociation{
+	group := view.Session{ID: protocol.SessionID{4}, Archived: true, Association: &view.ConversationAssociation{
 		Namespace: assistantNamespace, Kind: view.NamedGroupChatAssociationKind,
 		ID: "group:009dc909904e4f93959d514e03e56228", Members: &view.GroupChatMembers{},
 	}}

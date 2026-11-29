@@ -140,10 +140,13 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 			}
 			target := associatedRecipient(*session)
 			scope := sessionScope(services.Node, *session, target)
-			if session.Archived || session.Delegation != nil {
+			if session.Delegation != nil {
 				continue
 			}
 			out.sessions[session.ID] = *session
+			if session.Archived {
+				continue
+			}
 			if pid, isLead := session.Association.ProjectLeadID(); isLead && session.Association.Namespace == assistantNamespace && session.Project == nil &&
 				session.Config.Resource == nil && session.Config.Assistant == nil {
 				out.leadSessions[pid] = append(out.leadSessions[pid], *session)
