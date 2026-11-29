@@ -135,29 +135,43 @@ type workFeedEntry struct {
 	kind    inboxTab
 	index   int
 	inbox   bool
+	receipt *inboxRow
 }
 
 func buildWorkFeed(s screen) []workFeedEntry {
 	var entries []workFeedEntry
+	briefs := make(map[reportReference]int)
+	for i, report := range s.ProjectReports {
+		if report.ID != 0 && report.Kind == service.ReportKindBrief {
+			briefs[reportReference{s.Host, report.Project, report.ID}] = len(entries)
+		}
+		entries = append(entries, workFeedEntry{at: report.At, project: report.Project.String(), kind: inboxReports, index: i})
+	}
 	if s.View == viewInbox {
-		for i, row := range s.Inbox {
+		for i := range s.Inbox {
+			row := &s.Inbox[i]
 			kind := inboxPending
 			if row.Kind == service.InboxBrief {
+				host := row.Node
+				if host == (protocol.NodeID{}) {
+					host = s.Host
+				}
+				if report, exists := briefs[reportReference{host, row.Project, row.Report}]; exists && entries[report].receipt == nil {
+					entries[report].receipt = row
+					continue
+				}
 				kind = inboxReports
 			}
-			entries = append(entries, workFeedEntry{row.CreatedAt, row.Project.String(), kind, i, true})
+			entries = append(entries, workFeedEntry{at: row.CreatedAt, project: row.Project.String(), kind: kind, index: i, inbox: true})
 		}
 		for i, issue := range s.ProjectTriage {
-			entries = append(entries, workFeedEntry{issue.UpdatedAt, issue.Project.String(), inboxIssues, i, false})
+			entries = append(entries, workFeedEntry{at: issue.UpdatedAt, project: issue.Project.String(), kind: inboxIssues, index: i})
 		}
 	}
 	if s.ProjectActivity != nil {
 		for i, event := range s.ProjectActivity.Timeline {
-			entries = append(entries, workFeedEntry{event.Record.At, event.Item.Project.String(), inboxProgress, i, false})
+			entries = append(entries, workFeedEntry{at: event.Record.At, project: event.Item.Project.String(), kind: inboxProgress, index: i})
 		}
-	}
-	for i, report := range s.ProjectReports {
-		entries = append(entries, workFeedEntry{report.At, report.Project.String(), inboxReports, i, false})
 	}
 	slices.SortStableFunc(entries, func(a, b workFeedEntry) int { return cmp.Compare(b.at, a.at) })
 	return entries
@@ -219,7 +233,7 @@ func renderWorkFeed(c *ui.Context, s screen, a screenActions, tab inboxTab, proj
 	triage.sync(triageTargetProject(s), s.PageLifetime)
 	tasks := taskUIOf(c)
 	reports := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
-		return projectReportsUIState{expanded: make(map[string]bool)}
+		return projectReportsUIState{expanded: make(map[reportReference]bool)}
 	})
 	year, month, day := time.Now().Date()
 	filterKey := struct {
@@ -261,9 +275,9 @@ func renderWorkFeed(c *ui.Context, s screen, a screenActions, tab inboxTab, proj
 							renderTriageListRow(c, s, a, triage, tasks, s.ProjectTriage[entry.index])
 						case entry.kind == inboxReports:
 							report := s.ProjectReports[entry.index]
-							key := reportKey(report)
+							key := reportReference{s.Host, report.Project, report.ID}
 							open := reports.expanded[key]
-							renderProjectReportRow(c, s, a, report, open, func() { reports.expanded[key] = !open })
+							renderProjectReportRow(c, s, a, report, entry.receipt, open, func() { reports.expanded[key] = !open })
 						default:
 							event := s.ProjectActivity.Timeline[entry.index]
 							kit.ListRow(c, fmt.Sprintf("event-%d-%d", event.Item.ID, event.Record.Revision), kit.ListRowProps{
@@ -350,12 +364,8 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) 
 		kit.ListRow(c, fmt.Sprintf("%s-%s", row.Node, inboxRowKey(row)), props)
 		return
 	}
-	if !row.LiveApproval && a.ResolveInbox != nil {
-		locked := !s.CanWrite
-		props.Actions = []kit.ListRowAction{
-			{Icon: icons.Check, Label: i18n.T(c, "assistant_inbox_resolve"), Disabled: locked, Run: func() { a.ResolveInbox(row.ID, service.InboxResolved) }},
-			{Icon: iconX, Label: i18n.T(c, "assistant_inbox_dismiss"), Disabled: locked, Run: func() { a.ResolveInbox(row.ID, service.InboxDismissed) }},
-		}
+	if !row.LiveApproval {
+		props.Actions = inboxResolutionActions(c, s, a, row.ID)
 	}
 	if row.FlowTask != nil {
 		props.Below = func() { renderFlowSteps(c, *row.FlowTask, s, a.taskActions) }
@@ -383,4 +393,14 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, row inboxRow) 
 		}
 	}
 	kit.ListRow(c, inboxRowKey(row), props)
+}
+
+func inboxResolutionActions(c *ui.Context, s screen, a screenActions, id uint64) []kit.ListRowAction {
+	if a.ResolveInbox == nil || id == 0 {
+		return nil
+	}
+	return []kit.ListRowAction{
+		{Icon: icons.Check, Label: i18n.T(c, "assistant_inbox_resolve"), Disabled: !s.CanWrite, Run: func() { a.ResolveInbox(id, service.InboxResolved) }},
+		{Icon: iconX, Label: i18n.T(c, "assistant_inbox_dismiss"), Disabled: !s.CanWrite, Run: func() { a.ResolveInbox(id, service.InboxDismissed) }},
+	}
 }

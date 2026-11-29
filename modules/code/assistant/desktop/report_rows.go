@@ -1,29 +1,31 @@
 package desktop
 
 import (
-	"fmt"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
-
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type projectReportsUIState struct {
-	expanded map[string]bool // toggled reports; absent follows the default
+	expanded map[reportReference]bool // toggled reports; absent follows the default
 }
 
 type projectReportsUIKey struct{}
 
-// reportKey tells reports apart across projects in the global view.
-func reportKey(r service.Report) string { return fmt.Sprintf("%s-%d", r.Project, r.ID) }
+type reportReference struct {
+	node    protocol.NodeID
+	project protocol.ProjectID
+	id      uint64
+}
 
 // renderProjectReportRow is one report: the health-toned mark, the summary
 // with its kind (and project, across projects), and when open the done,
 // doing, risks and next sections with the tasks it names.
-func renderProjectReportRow(c *ui.Context, s screen, a screenActions, report service.Report, expanded bool, onToggle func()) {
+func renderProjectReportRow(c *ui.Context, s screen, a screenActions, report service.Report, receipt *inboxRow, expanded bool, onToggle func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	kindLabel := i18n.T(c, "assistant_report_kind_update")
 	if report.Kind == service.ReportKindBrief {
@@ -45,6 +47,21 @@ func renderProjectReportRow(c *ui.Context, s screen, a screenActions, report ser
 	props := kit.ListRowProps{
 		Title: report.Summary, Tags: tags, Open: onToggle, Selected: false,
 		Leading: func() { kindMark(c, iconFileText, tone) },
+	}
+	source := report.Session
+	if receipt != nil {
+		props.Actions = inboxResolutionActions(c, s, a, receipt.ID)
+		if source == (protocol.SessionID{}) {
+			source = receipt.Session
+		}
+	}
+	if source != (protocol.SessionID{}) && a.OpenInboxItem != nil {
+		props.Actions = append(props.Actions, kit.ListRowAction{
+			Icon: icons.Maximize, Label: i18n.T(c, "assistant_task_source"),
+			Run: func() {
+				a.OpenInboxItem(inboxRow{InboxItem: service.InboxItem{Project: report.Project, Session: source}})
+			},
+		})
 	}
 	if report.At > 0 {
 		props.Meta = clockStamp(report.At)
@@ -72,7 +89,7 @@ func renderProjectReportRow(c *ui.Context, s screen, a screenActions, report ser
 			})
 		}
 	}
-	kit.ListRow(c, reportKey(report), props)
+	kit.ListRow(c, reportReference{s.Host, report.Project, report.ID}, props)
 }
 
 // screenProjectName is a chartered project's name.

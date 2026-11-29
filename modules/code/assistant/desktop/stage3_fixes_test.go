@@ -430,9 +430,9 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		st := ui.Local(c.Root(), projectReportsUIKey{}, func() projectReportsUIState {
-			return projectReportsUIState{expanded: map[string]bool{}}
+			return projectReportsUIState{expanded: map[reportReference]bool{}}
 		})
-		st.expanded[reportKey(rep)] = true
+		st.expanded[reportReference{project: rep.Project, id: rep.ID}] = true
 		ui.Column(c.Key("root")).Width(720).Height(500).Children(func() {
 			s := screen{View: viewInbox, ProjectReports: []service.Report{rep}}
 			s.Feed = buildWorkFeed(s)

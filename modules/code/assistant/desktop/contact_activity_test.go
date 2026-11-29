@@ -112,3 +112,37 @@ func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
 		t.Fatalf("project health by host = %q", statuses)
 	}
 }
+
+func TestActivityKeepsOneBriefWithItsOwnHostAndProjectReceipt(t *testing.T) {
+	node, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	project, other := protocol.ProjectID{1}, protocol.ProjectID{2}
+	report := service.Report{ID: 7, Project: project, Kind: service.ReportKindBrief, Summary: "Release brief", At: 400}
+	local := service.InboxItem{ID: 12, Report: report.ID, Project: project, Kind: service.InboxBrief, CreatedAt: report.At, Session: protocol.SessionID{9}}
+	remote := local
+	remote.ID = 13
+	another := local
+	another.ID, another.Project = 14, other
+	s := screen{Host: node, View: viewInbox, ProjectReports: []service.Report{report}, Inbox: []inboxRow{
+		{Node: peer, InboxItem: remote}, {InboxItem: another}, {InboxItem: local},
+	}}
+	feed := buildWorkFeed(s)
+	if len(feed) != 3 {
+		t.Fatalf("one report plus two unrelated notifications produced %d activity rows", len(feed))
+	}
+	var unmatched []uint64
+	for _, entry := range feed {
+		if entry.inbox {
+			unmatched = append(unmatched, s.Inbox[entry.index].ID)
+		} else if entry.kind != inboxReports || entry.receipt == nil || entry.receipt.ID != local.ID || entry.receipt.Session != local.Session {
+			t.Fatalf("report lost its original acknowledgment or source conversation: %+v", entry)
+		}
+	}
+	if !slices.Equal(unmatched, []uint64{remote.ID, another.ID}) {
+		t.Fatalf("receipt identity crossed host or project: %v", unmatched)
+	}
+	s.Inbox = nil
+	after := buildWorkFeed(s)
+	if len(after) != 1 || after[0].inbox || after[0].receipt != nil || s.ProjectReports[after[0].index].Summary != report.Summary {
+		t.Fatalf("resolving the inbox item removed its report: %+v", after)
+	}
+}
