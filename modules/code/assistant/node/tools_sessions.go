@@ -260,7 +260,15 @@ func buildAnswerTaskQuestionTool(
 		if len(answer) > maxTaskAnswerBytes {
 			return protocol.SessionID{}, "", assistant.Item{}, invalidCall(fmt.Sprintf("answer exceeds %d bytes", maxTaskAnswerBytes))
 		}
-		item, err := answerableTask(svc, host.LocalNodeID(), sessionID, leadProject)
+		var contact string
+		if inv != nil && inv.Session.Association.IsCatalogContact() {
+			var err error
+			contact, err = liveContact(ctx, host, inv)
+			if err != nil {
+				return protocol.SessionID{}, "", assistant.Item{}, err
+			}
+		}
+		item, err := answerableTask(svc, host.LocalNodeID(), sessionID, leadProject, contact)
 		if err != nil {
 			return protocol.SessionID{}, "", assistant.Item{}, err
 		}
@@ -324,12 +332,15 @@ func buildAnswerTaskQuestionTool(
 
 // answerableTask finds the board card whose execution is session, in scope
 // and waiting on a reported question.
-func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID) (assistant.Item, error) {
+func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID, contact string) (assistant.Item, error) {
 	tasks, err := linkedTasks(svc, node)
 	if err != nil {
 		return assistant.Item{}, err
 	}
 	item, ok := tasks[session]
+	if contact != "" && (!ok || item.ContactExecutor() != contact) {
+		return assistant.Item{}, permissionDenied("the task is outside this contact's assignments")
+	}
 	if !ok || item.Project == (protocol.ProjectID{}) {
 		return assistant.Item{}, permissionDenied("session is not linked to a board task")
 	}

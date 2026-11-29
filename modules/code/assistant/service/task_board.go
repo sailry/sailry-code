@@ -133,13 +133,39 @@ func (s *Store) ReadProjectTaskCards(ctx context.Context, node protocol.NodeID, 
 		return page, invalidTaskBoard("a project is required")
 	}
 	scope := projectTaskScope{node, *input.Project}
+	return s.readMatchingCards(input, scope.matches)
+}
+
+// ContactExecutor is the actual execution identity of a started card and the
+// selected owner of an unstarted one. A reassigned board label cannot transfer
+// access to another contact's execution conversation.
+func (item Item) ContactExecutor() string {
+	if item.WorkExecutor != "" {
+		return item.WorkExecutor
+	}
+	return item.Owner
+}
+
+func (s *Store) ReadContactCards(ctx context.Context, node protocol.NodeID, owner string, projects map[protocol.ProjectID]string, input protocol.ReadProjectTaskInput) (ProjectTaskCards, error) {
+	if err := ctx.Err(); err != nil {
+		return ProjectTaskCards{}, err
+	}
+	return s.readMatchingCards(input, func(item Item) bool {
+		_, visible := projects[item.Project]
+		return visible && owner != "" && item.Node == node && item.ContactExecutor() == owner &&
+			(input.Project == nil || *input.Project == item.Project) && (input.Task == nil || *input.Task == item.WorkID) && (input.Session == nil || *input.Session == item.Assignment)
+	})
+}
+
+func (s *Store) readMatchingCards(input protocol.ReadProjectTaskInput, matches func(Item) bool) (ProjectTaskCards, error) {
+	page := ProjectTaskCards{Tasks: []ProjectTaskCard{}}
 	items, err := s.List()
 	if err != nil {
 		return page, err
 	}
 	if input.Item != nil {
 		id := *input.Item
-		if id == 0 || id > uint64(len(items)) || !scope.matches(items[id-1]) {
+		if id == 0 || id > uint64(len(items)) || !matches(items[id-1]) {
 			return page, errProjectTaskUnavailable
 		}
 		page.Tasks = append(page.Tasks, taskCard(items[id-1]))
@@ -161,7 +187,7 @@ func (s *Store) ReadProjectTaskCards(ctx context.Context, node protocol.NodeID, 
 	}
 	for id := upper; id > 0; id-- {
 		item := items[id-1]
-		if scope.matches(item) {
+		if matches(item) {
 			if len(page.Tasks) == limit {
 				cursor := strconv.FormatUint(page.Tasks[len(page.Tasks)-1].Item, 10)
 				page.NextBefore = &cursor

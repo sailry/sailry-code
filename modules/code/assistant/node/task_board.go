@@ -12,6 +12,7 @@ type taskBoard struct {
 	svc           *BoardService
 	leadProject   protocol.ProjectID
 	heartbeatTurn bool
+	contact       string
 }
 
 func (b taskBoard) snapshotHeartbeatCursors(store *assistant.Store, project protocol.ProjectID) (uint64, uint64, bool) {
@@ -61,12 +62,30 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 	if err := b.checkScope(scope.Project); err != nil {
 		return false, err
 	}
+	if b.contact != "" {
+		page, err := b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+		if err != nil {
+			return false, err
+		}
+		if len(page.Tasks) == 0 {
+			return false, permissionDenied("the task is outside this contact's assignments")
+		}
+	}
 	return b.storeFor(scope).CheckProjectTaskStart(ctx, scope.Node, scope.Project, task)
 }
 
 func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, task *protocol.RequestID) (protocol.RequestID, error) {
 	if err := b.checkScope(scope.Project); err != nil {
 		return protocol.RequestID{}, err
+	}
+	if b.contact != "" {
+		card, ok, err := b.storeFor(scope).Item(item)
+		if err != nil {
+			return protocol.RequestID{}, err
+		}
+		if !ok || card.Node != scope.Node || card.Project != scope.Project || card.ContactExecutor() != b.contact {
+			return protocol.RequestID{}, permissionDenied("the task is outside this contact's assignments")
+		}
 	}
 	return b.storeFor(scope).CheckProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, task)
 }
