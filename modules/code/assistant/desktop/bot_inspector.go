@@ -87,7 +87,7 @@ func renderBotProjects(c *ui.Context, projects []projectNavRow, a screenActions)
 				ui.Column(c.Key("body")).FillWidth().MinWidth(0).Gap(8).Children(func() {
 					ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Folder).FontSize(16).TextColor(p.MutedForeground).Shrink(0)
-						ui.Text(c.Key("name"), row.Name).FontSize(inspText).FontWeight(600).TextColor(p.Foreground).
+						ui.Text(c.Key("name"), row.Name).FontSize(metricsOf(c).title).TextColor(p.Foreground).
 							SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 						if row.Charter.Health != service.HealthUnknown {
 							inspectorPill(c, "health", healthLabel(c, row.Charter.Health), healthTone(p, row.Charter.Health))
@@ -97,7 +97,7 @@ func renderBotProjects(c *ui.Context, projects []projectNavRow, a screenActions)
 					if status == "" {
 						status, ink = i18n.T(c, "assistant_overview_no_status"), p.Description()
 					}
-					ui.Text(c.Key("status"), status).FillWidth().FontSize(inspSmall).TextColor(ink).SingleLine().Ellipsis("…")
+					ui.Text(c.Key("status"), status).FillWidth().FontSize(metricsOf(c).title).TextColor(ink).SingleLine().Ellipsis("…")
 					renderBoardProgress(c, row.Counts)
 				})
 			})
@@ -124,7 +124,7 @@ func renderBoardProgress(c *ui.Context, n service.LaneCounts) {
 			}
 		})
 		ui.Text(c.Key("count"), i18n.T(c, "assistant_bot_progress", "done", n.Done, "total", total)).
-			FontSize(inspCaption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
+			FontSize(metricsOf(c).caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
 	})
 }
 
@@ -161,8 +161,8 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 					fill = p.Hover
 				}
 				b.Background(fill).Children(func() {
-					ui.Text(c.Key("label"), label).FontSize(inspCaption).TextColor(ink).SingleLine()
-					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(inspCaption).FontWeight(600).TextColor(p.Foreground).SingleLine()
+					ui.Text(c.Key("label"), label).FontSize(metricsOf(c).caption).TextColor(ink).SingleLine()
+					ui.Text(c.Key("n"), fmt.Sprint(n)).FontSize(metricsOf(c).caption).TextColor(p.Foreground).SingleLine()
 				})
 			}
 			chip("all", "", i18n.T(c, "assistant_inbox_filter_all"), bot.Total)
@@ -194,7 +194,7 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 					Title: row.Title, Detail: detail, Open: open,
 					Trailing: func() {
 						if row.CreatedAt > 0 {
-							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(inspCaption).TextColor(p.Description()).SingleLine()
+							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(metricsOf(c).caption).TextColor(p.Description()).SingleLine()
 						}
 					},
 				})
@@ -271,7 +271,7 @@ func avatarStack(c *ui.Context, rows []recipientRow, size float32) {
 			ui.Box(c.Key("more")).Size(size+4, size+4).Radius((size+4)/2).Background(ring).Margin(0, 0, 0, overlap).Center().Shrink(0).
 				Children(func() {
 					ui.Box(c.Key("count")).Size(size, size).Radius(size / 2).Background(p.Secondary).Center().Children(func() {
-						ui.Text(c.Key("n"), "+"+strconv.Itoa(more)).FontSize(inspCaption).TextColor(p.MutedForeground).SingleLine()
+						ui.Text(c.Key("n"), "+"+strconv.Itoa(more)).FontSize(metricsOf(c).caption).TextColor(p.MutedForeground).SingleLine()
 					})
 				})
 		}
@@ -310,15 +310,12 @@ type contactInfo struct {
 // its memory. Sections without content stay out.
 func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a screenActions) {
 	contact, row := info.Contact, info.Identity
-	model, summary := contact.Role.Model, contact.Role.Description
+	summary := contact.Role.Description
 	if row.Group == "team" {
-		model, summary = contact.Team.Model, contact.Team.Description
-	}
-	if model == "" {
-		model = i18n.T(c, "assistant_contact_default_model")
+		summary = contact.Team.Description
 	}
 	renderInspectorSummary(c, inspectorSummary{
-		Name: row.displayName(c), Summary: summary, Meta: []inspectorMeta{{Text: model}},
+		Name: row.displayName(c), Summary: summary,
 		Avatar: func() { renderAvatarMoving(c, row, 40, kit.BotIdle) },
 	})
 	tasks := func(key string, items []service.Item, empty bool) {

@@ -7,39 +7,24 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// The chat inspector's parts. Text is 14 DIP, secondary lines and facts 12
-// to 13 DIP and never smaller. A summary block opens the pane: the avatar
+// The chat inspector's parts. Text, titles included, is the theme's body
+// size (metrics.title, 14 DIP) at regular weight; only pills and
+// timestamps use the 12 DIP caption (metrics.caption). A summary block opens the pane: the avatar
 // beside the name and description. Each section after it is set apart by
 // space alone, opens with a muted title that folds it, and holds bordered
 // groups of rows, cards or a timeline.
 
-// The inspector's type scale.
-const (
-	inspText    = 14
-	inspSmall   = 13
-	inspCaption = 12
-	inspName    = 16
-)
-
 // inspectorSummary is the pane's head: the avatar, the name with an
-// optional pill, a muted meta line, an optional action at the end, a
-// description, and whatever Extra draws under them.
+// optional pill, an optional action at the end, a description, and
+// whatever Extra draws under them.
 type inspectorSummary struct {
 	Avatar  func()
 	Name    string
 	Pill    string
 	Tone    ui.Color // the pill's color; zero is muted
-	Meta    []inspectorMeta
 	Action  func()
 	Summary string
 	Extra   func()
-}
-
-// inspectorMeta is one fact of the summary's meta line, with an optional
-// leading icon.
-type inspectorMeta struct {
-	Icon *ui.SVG
-	Text string
 }
 
 func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
@@ -53,27 +38,14 @@ func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
 			}
 			ui.Column(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 				ui.Row(c.Key("title")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c.Key("name"), h.Name).FontSize(inspName).FontWeight(600).TextColor(p.Foreground).
+					ui.Text(c.Key("name"), h.Name).FontSize(metricsOf(c).title).TextColor(p.Foreground).
 						SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 					if h.Pill != "" {
 						inspectorPill(c, "pill", h.Pill, h.Tone)
 					}
 				})
-				if len(h.Meta) > 0 {
-					ui.Row(c.Key("meta")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
-						for i, m := range h.Meta {
-							ui.Row(c.Key(i)).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
-								if m.Icon != nil {
-									ui.Icon(c, m.Icon).FontSize(13).TextColor(p.MutedForeground).Shrink(0)
-								}
-								ui.Text(c.Key("text"), m.Text).FontSize(inspCaption).TextColor(p.MutedForeground).
-									SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-							})
-						}
-					})
-				}
 				if h.Summary != "" {
-					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(inspSmall).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
+					ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(metricsOf(c).title).LineHeight(1.5).TextColor(p.MutedForeground).Margin(2, 0, 0, 0)
 				}
 			})
 			if h.Action != nil {
@@ -103,7 +75,7 @@ func inspectorSection(c *ui.Context, key, title string, trailing, body func()) {
 				ink = p.Foreground
 			}
 			b.Children(func() {
-				ui.Text(c.Key("title"), title).FontSize(inspSmall).FontWeight(600).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c.Key("title"), title).FontSize(metricsOf(c).title).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
 				if b.Hovered() || *folded {
 					chevron := icons.ChevronDown
 					if *folded {
@@ -123,9 +95,13 @@ func inspectorSection(c *ui.Context, key, title string, trailing, body func()) {
 	})
 }
 
-// inspectorEmpty is a section's quiet empty line.
+// inspectorEmpty is a section's empty state: its line centered in a
+// dashed card, as the board's empty lanes.
 func inspectorEmpty(c *ui.Context, text string) {
-	ui.Text(c.Key("empty"), text).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+	p := theme.Of(c)
+	ui.Column(c.Key("empty")).FillWidth().Padding(14, 12).Radius(10).Border(1, p.Border).BorderStyle(ui.BorderDashed).Center().Children(func() {
+		ui.Text(c.Key("text"), text).FontSize(metricsOf(c).title).TextColor(p.Description()).TextAlign(ui.Center)
+	})
 }
 
 // inspectorPill is a rounded label on its color's tint; a zero tone is a
@@ -136,14 +112,14 @@ func inspectorPill(c *ui.Context, key, text string, tone ui.Color) ui.Element {
 	if tone != (ui.Color{}) {
 		fill, ink = tone.Alpha(0.14), tone
 	}
-	return ui.Text(c.Key(key), text).FontSize(inspCaption).SingleLine().Padding(2, 8).Radius(999).
+	return ui.Text(c.Key(key), text).FontSize(metricsOf(c).caption).SingleLine().Padding(2, 8).Radius(999).
 		Background(fill).TextColor(ink).Shrink(0)
 }
 
 // inspectorTag is a task number in the monospace tag look.
 func inspectorTag(c *ui.Context, key, text string) {
 	p := theme.Of(c)
-	ui.Text(c.Key(key), text).FontSize(inspCaption).Font("monospace").SingleLine().Padding(1, 6).Radius(5).
+	ui.Text(c.Key(key), text).FontSize(metricsOf(c).caption).Font("monospace").SingleLine().Padding(1, 6).Radius(5).
 		Background(p.Secondary).TextColor(p.MutedForeground).Shrink(0)
 }
 
@@ -195,9 +171,9 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 			ui.Row(c.Key("lead")).Shrink(0).AlignItems(ui.Center).Children(r.Leading)
 		}
 		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c.Key("title"), r.Title).FontSize(inspText).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Text(c.Key("title"), r.Title).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
 			if r.Detail != "" {
-				ui.Text(c.Key("detail"), r.Detail).FontSize(inspCaption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+				ui.Text(c.Key("detail"), r.Detail).FontSize(metricsOf(c).caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
 			}
 		})
 		if r.Trailing != nil {
@@ -228,12 +204,12 @@ func inspectorFactRow(c *ui.Context, key string, first bool, label, value string
 		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
 	}
 	row.Children(func() {
-		ui.Text(c.Key("label"), label).Width(96).Shrink(0).FontSize(inspText).TextColor(p.MutedForeground).SingleLine().Ellipsis("…")
+		ui.Text(c.Key("label"), label).Width(96).Shrink(0).FontSize(metricsOf(c).title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…")
 		ui.Row(c.Key("value")).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
 			if dot != nil {
 				inspectorDot(c, "dot", 8, *dot)
 			}
-			ui.Text(c.Key("text"), value).FontSize(inspText).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c.Key("text"), value).FontSize(metricsOf(c).title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		})
 	})
 }
@@ -246,13 +222,13 @@ func inspectorLink(c *ui.Context, key, label string, run func()) {
 	if b.Hovered() {
 		ink = p.Foreground
 	}
-	b.Children(func() { ui.Text(c.Key("text"), label).FontSize(inspSmall).TextColor(ink).SingleLine() })
+	b.Children(func() { ui.Text(c.Key("text"), label).FontSize(metricsOf(c).title).TextColor(ink).SingleLine() })
 }
 
 // inspectorProse is read-only text in a quiet well.
 func inspectorProse(c *ui.Context, key, text string, lines int) {
 	p := theme.Of(c)
 	inspectorMaterial(c, ui.Box(c.Key(key)).FillWidth().Radius(10).Border(1, p.Border).Padding(10, 12)).Children(func() {
-		ui.Text(c.Key("text"), text).FillWidth().FontSize(inspText).LineHeight(1.55).TextColor(p.Foreground).MaxLines(lines).Ellipsis("…")
+		ui.Text(c.Key("text"), text).FillWidth().FontSize(metricsOf(c).title).LineHeight(1.55).TextColor(p.Foreground).MaxLines(lines).Ellipsis("…")
 	})
 }
