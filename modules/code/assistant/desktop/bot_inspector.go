@@ -281,7 +281,13 @@ func avatarStack(c *ui.Context, rows []recipientRow, size float32) {
 	})
 }
 
+type contactNotebook struct {
+	ID, Name  string
+	UpdatedAt int64
+}
+
 type contactInfo struct {
+	Notebooks    []contactNotebook
 	Role         roleMeta
 	Team         teamMeta
 	Active, Done []service.Item
@@ -336,14 +342,26 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 				}
 			}
 		})
+	}
+	if len(contact.Notebooks) == 0 {
 		return
 	}
 	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), 0, nil, func() {
-		if at := contact.Role.MemoryUpdatedAt; at > 0 {
-			ui.Text(c, i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(at).Local().Format("2006-01-02 15:04"))).FontSize(inspSmall).TextColor(theme.Of(c).Description())
-		}
-		if a.OpenContactEditor != nil {
-			kit.Secondary(c.Key("open"), i18n.T(c, "assistant_contact_open_memory")).OnClick(func() { a.OpenContactEditor("memory", row.ID) })
+		for _, note := range contact.Notebooks {
+			ui.Column(c.Key(note.ID)).FillWidth().Gap(4).Children(func() {
+				var open func()
+				if a.OpenContactEditor != nil {
+					open = func() { a.OpenContactEditor("memory", note.ID) }
+				}
+				if note.Name != "" {
+					renderInspectorRow(c, "member", true, inspectorRow{Title: note.Name, Open: open})
+				} else if open != nil {
+					kit.Secondary(c.Key("open"), i18n.T(c, "assistant_contact_open_memory")).OnClick(open)
+				}
+				if note.UpdatedAt > 0 {
+					ui.Text(c, i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(note.UpdatedAt).Local().Format("2006-01-02 15:04"))).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+				}
+			})
 		}
 	})
 }

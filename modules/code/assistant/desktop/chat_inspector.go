@@ -36,6 +36,16 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 		return &recipientInfo{Identity: s.Identity, Bot: buildBotInfo(s)}
 	}
 	info := contactInfo{Role: p.data.roleDetails[s.Identity.Key], Team: p.data.teamDetails[s.Identity.Key]}
+	if s.Identity.Group == "team" {
+		for _, id := range info.Team.Members {
+			key := "role:" + id.String()
+			if member, found := p.data.recipient(key); found {
+				info.Notebooks = append(info.Notebooks, contactNotebook{ID: id.String(), Name: member.Name, UpdatedAt: p.data.roleDetails[key].MemoryUpdatedAt})
+			}
+		}
+	} else {
+		info.Notebooks = []contactNotebook{{ID: s.Identity.ID, UpdatedAt: info.Role.MemoryUpdatedAt}}
+	}
 	for _, item := range p.items {
 		if item.Node != p.services.Node || item.Owner != s.Identity.Key {
 			continue

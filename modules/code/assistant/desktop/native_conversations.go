@@ -102,7 +102,8 @@ func (p *workbench) matchesProjectHistory(scope service.Scope, session view.Sess
 		if !exists {
 			return scope.Target == sailry || scope.Target == target
 		}
-		return scope.Target == target && (session.Archived || p.data.associated[scope] != session.ID)
+		current := p.data.associated[scope]
+		return scope.Target == target && (session.Archived || current != (protocol.SessionID{}) && current != session.ID)
 	}
 	if scope.Target != sailry {
 		return false
