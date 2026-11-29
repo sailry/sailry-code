@@ -39,10 +39,15 @@ func discussionOrigins(node protocol.NodeID, sessions []view.Session, bindings [
 			continue
 		}
 		scope := sessionScope(node, s, associatedRecipient(s))
+		if scope.Target == "" && s.Association != nil && s.Project == nil {
+			if pid, isLead := s.Association.ProjectLeadID(); isLead {
+				scope.Target = "project:" + pid.String()
+			}
+		}
 		if s.Association == nil {
 			scope.Target = legacy[legacyKey{scope.Project, s.ID}]
 		}
-		if validAssignmentRecipient(scope.Target) {
+		if validAssignmentRecipient(scope.Target) || isProjectLeadOrigin(scope.Target) {
 			origins[s.ID] = scope
 		}
 	}
@@ -117,4 +122,26 @@ func validAssignmentRecipient(key string) bool {
 		return draft.Team.UnmarshalText([]byte(id)) == nil && draft.Team != (view.ConversationDraft{}).Team && draft.Team.String() == id
 	}
 	return false
+}
+
+func isProjectLeadOrigin(key string) bool {
+	id, ok := strings.CutPrefix(key, "project:")
+	if !ok {
+		return false
+	}
+	parsed, err := protocol.ParseProjectID(id)
+	return err == nil && parsed != (protocol.ProjectID{}) && parsed.String() == id
+}
+
+func projectLeadPersonKey(s *view.Session) string {
+	if s == nil {
+		return sailry
+	}
+	if s.Roles.Team != nil {
+		return "team:" + s.Roles.Team.ID.String()
+	}
+	if len(s.Roles.Profiles) == 1 {
+		return "role:" + s.Roles.Profiles[0].ID.String()
+	}
+	return sailry
 }

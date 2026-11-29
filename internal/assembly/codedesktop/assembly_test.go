@@ -51,10 +51,11 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		if got := catalog.In(language, "code-assistant"); got != "Bot" {
-			t.Errorf("%s Bot rail entry = %q", language, got)
+		want := map[string]string{"en": "Work", "zh-CN": "工作"}[language]
+		if got := catalog.In(language, "code-assistant"); got != want {
+			t.Errorf("%s Work rail entry = %q, want %q", language, got, want)
 		}
-		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "code-assistant", "assistant_board", "assistant_no_messages"} {
+		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "code-assistant", "assistant_board", "assistant_bot"} {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)
 			}

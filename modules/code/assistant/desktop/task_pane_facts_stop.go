@@ -25,7 +25,7 @@ func (p *workbench) stopTaskTurn(task boardTask) {
 	current := p.projection.Task
 	if !p.active || p.closed || p.visible == nil || !p.visible() || p.ctx == nil || p.ctx.Err() != nil ||
 		!task.facts.CanStop || target == (taskStopTarget{}) || target.session != task.session ||
-		!p.taskStopAvailable() || !p.projection.CanWrite || p.projection.ReadOnly ||
+		!p.taskStopAvailable() || !p.projection.CanWrite || p.projection.BoardReadOnly || ((p.board || p.projection.View == viewBoard) && p.projection.ReadOnly) ||
 		current == nil || p.boardItem != task.item.ID || !sameTaskExecution(task.item, current.item) || current.session != target.session {
 		return
 	}
@@ -43,28 +43,28 @@ func (p *workbench) stopTaskTurn(task boardTask) {
 	}
 	p.taskStopInFlight[target] = true
 	p.taskStopMu.Unlock()
+	services, store, useNode, ctx := p.services, p.store, p.useNodeBoard(), p.ctx
 	if !inspect {
-		req = p.services.Prepare(protocol.Command{Kind: "stop_turn", Data: &protocol.CommandStopTurnPayload{Turn: target.turn}})
+		req = services.Prepare(protocol.Command{Kind: "stop_turn", Data: &protocol.CommandStopTurnPayload{Turn: target.turn}})
 		if req.ID == (protocol.RequestID{}) || req.Target != task.item.Node || req.Plugin != nil {
 			p.finishTaskStop(target, req, nil, false)
 			return
 		}
 	}
 	p.invalidate()
-	ctx := p.ctx
-	if !p.services.Async(func() {
+	if !services.Async(func() {
 		err := ctx.Err()
 		if err == nil {
-			err = p.checkTaskStop(task.item, target)
+			err = checkTaskStop(ctx, services, store, useNode, task.item, target)
 		}
 		checked := err == nil
 		if checked {
-			err = settleTaskStop(ctx, p.services, req, inspect)
+			err = settleTaskStop(ctx, services, req, inspect)
 		}
 		// Releasing the target and storing any uncertain receipt cannot depend
 		// on a queued UI callback surviving window cancellation.
 		p.finishTaskStop(target, req, err, checked)
-		p.services.Post(func(c *ui.Context) {
+		services.Post(func(c *ui.Context) {
 			if c == nil || p.closed || !p.active || ctx.Err() != nil {
 				return
 			}
@@ -131,18 +131,35 @@ func sameTaskExecution(a, b service.Item) bool {
 		a.Assignment == b.Assignment && a.WorkID == b.WorkID && a.WorkTurn == b.WorkTurn
 }
 
-func (p *workbench) checkTaskStop(item service.Item, target taskStopTarget) error {
+func checkTaskStop(ctx context.Context, services view.Services, store *service.Store, useNode bool, item service.Item, target taskStopTarget) error {
 	// Check both the persisted link and latest authenticated Node projection
 	// again after scheduling. A late race still addresses only the original turn.
-	items, err := p.store.List()
+	var items []service.Item
+	var err error
+	if store != nil {
+		items, err = store.List()
+	} else if useNode {
+		var res struct {
+			Items []service.Item `json:"items"`
+		}
+		res, err = callNodeBoard[struct {
+			Items []service.Item `json:"items"`
+		}](services, ctx, "board_list", item.Project, nil)
+		items = res.Items
+	} else {
+		return errTaskStopChanged
+	}
 	if err != nil {
 		return err
 	}
 	if !slices.ContainsFunc(items, func(current service.Item) bool { return sameTaskExecution(current, item) }) {
 		return errTaskStopChanged
 	}
-	snapshot, ok := p.services.Snapshot(item.Node)
-	if !ok || snapshot == nil || snapshot.Node != item.Node || !p.services.Connected() {
+	if services.Snapshot == nil || services.Connected == nil {
+		return errTaskStopChanged
+	}
+	snapshot, ok := services.Snapshot(item.Node)
+	if !ok || snapshot == nil || snapshot.Node != item.Node || !services.Connected() {
 		return errTaskStopChanged
 	}
 	for _, session := range snapshot.Sessions {

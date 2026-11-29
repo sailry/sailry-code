@@ -22,6 +22,38 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
+// focusAssistantRow moves the keyboard focus to a list row of the main
+// column by Tab, so its actions show as they do on hover.
+func focusAssistantRow(w *support.Window, title string) {
+	w.T.Helper()
+	awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, title)
+	for range 200 {
+		for _, e := range w.Tester.AccessAll() {
+			if e.Focused && e.Role == ui.RoleButton && e.Name == title {
+				return
+			}
+		}
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
+	}
+	w.T.Fatalf("Tab never reached the %q row", title)
+}
+
+// revealAssistantRowAction moves the keyboard focus by Tab through the main
+// column's list rows until a row action labeled label shows, and returns it.
+func revealAssistantRowAction(w *support.Window, label string) ui.AccessInfo {
+	w.T.Helper()
+	for range 200 {
+		if entry, ok := assistantColumnControl(w, assistantMain(w), ui.RoleButton, label); ok && !entry.Disabled {
+			return entry
+		}
+		w.Tester.Key(0, ui.KeyTab)
+		w.Tester.Frame()
+	}
+	w.T.Fatalf("Tab never showed the row action %q", label)
+	return ui.AccessInfo{}
+}
+
 func awaitAssistantTaskControl(w *support.Window, column func() ui.Rect, role ui.Role, label string) ui.AccessInfo {
 	w.T.Helper()
 	var control ui.AccessInfo
@@ -149,13 +181,10 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 
 	const title, description, acceptance = "Verify packaging", "Check the installed application.", "Installation succeeds offline."
 	newTask := assistantTaskLabel("new")
-	newButton := awaitAssistantButton(w, newTask, true)
-	board := awaitAssistantButton(w, "Board", true)
-	if newButton.Bounds.Y+newButton.Bounds.H > board.Bounds.Y || newButton.Bounds.W < board.Bounds.W*0.8 {
-		t.Fatalf("expected a full navigation-row New task above Board: new=%v board=%v", newButton.Bounds, board.Bounds)
-	}
-	if _, duplicate := assistantColumnControl(w, assistantHeader(w), ui.RoleButton, newTask); duplicate {
-		t.Fatal("New task is duplicated in the window header")
+	// New task is the board header's + button, not a navigation row.
+	newButton := awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask)
+	if _, inNav := assistantColumnControl(w, assistantSidebar(assistantMain(w)), ui.RoleButton, newTask); inNav {
+		t.Fatal("New task is still in the navigation")
 	}
 	create := func() ui.Rect {
 		dialog, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, newTask)
@@ -175,7 +204,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	}
 	assertNoExecution()
 
-	w.Click(awaitAssistantButton(w, newTask, true))
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, newTask))
 	for _, key := range []string{"title", "description", "acceptance"} {
 		label := assistantTaskLabel(key)
 		if field := awaitAssistantTaskControl(w, create, ui.RoleTextField, label); field.Value != "" {
@@ -208,7 +237,11 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 				return false
 			}
 			if item.ID == 0 {
+				if saved.CreatedBy == "" {
+					return false
+				}
 				expected.CreatedAt = saved.CreatedAt
+				expected.CreatedBy = saved.CreatedBy
 			}
 			expected.UpdatedAt = saved.UpdatedAt
 			if saved != expected {
@@ -346,7 +379,7 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 		}
 		clickAssistantTaskFormButton(w, deliveryForm, assistantTaskLabel("deliver"))
 		want := item
-		want.Status, want.Delivery, want.ReviewNote, want.Revision = workitems.InReview, text, "", item.Revision+1
+		want.Status, want.Delivery, want.ReviewNote, want.Revision, want.DeliveryVersion = workitems.InReview, text, "", item.Revision+1, item.DeliveryVersion+1
 		awaitSaved(want)
 		awaitAssistantSelectedTaskInLane(w, item, "In review")
 	}

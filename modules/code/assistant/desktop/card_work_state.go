@@ -114,7 +114,7 @@ func renderCardWorkState(c *ui.Context, state cardWorkState) {
 	dot := m.dot * 0.75
 	row := ui.Row(c).Role(ui.RoleGroup).Label(cardWorkStateLabel(c, state)).MinWidth(0).Shrink(1).Gap(m.tight).AlignItems(ui.Center).Children(func() {
 		ui.Box(c.Key("dot")).Size(dot, dot).Radius(dot / 2).Background(ink).Shrink(0)
-		ui.Text(c.Key("label"), i18n.T(c, key)).FontSize(m.caption).TextColor(p.MutedForeground).
+		ui.Text(c.Key("label"), i18n.T(c, key)).FontSize(m.title).TextColor(p.MutedForeground).
 			SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 	kit.Tooltip(c, row, cardWorkStateLabel(c, state))

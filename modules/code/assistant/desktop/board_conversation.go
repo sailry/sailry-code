@@ -28,7 +28,7 @@ func (p *workbench) renderTaskConversation(c *ui.Context, task boardTask) {
 		},
 		CanSend: func() bool {
 			selected := p.projection.Task
-			return p.active && p.board && p.boardItem == task.item.ID && p.data.connected &&
+			return p.active && p.boardItem == task.item.ID && p.data.connected &&
 				selected != nil && selected.session == task.session
 		},
 	})

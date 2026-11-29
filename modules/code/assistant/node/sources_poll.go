@@ -1,0 +1,812 @@
+package assistantnode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+const (
+	sourceRequestTimeout = 8 * time.Second
+	sourcePollMaxBudget  = 25 * time.Second
+	sourcePollWorkers    = 4
+	githubMaxIssuePages  = 3
+)
+
+func connectorHTTPWithTimeout(ctx context.Context, host native.Host, account protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, sourceRequestTimeout)
+	defer cancel()
+	return host.ConnectorHTTP(reqCtx, account, req)
+}
+
+func validSourcePathSegment(s string) bool {
+	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\?#%\x00") {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+}
+
+func parseNextLinkURL(linkHeader, baseURL string) string {
+	baseParsed, err := url.Parse(baseURL)
+	if err != nil || baseParsed.Hostname() == "" {
+		return ""
+	}
+	for _, part := range strings.Split(linkHeader, ",") {
+		seg := strings.TrimSpace(part)
+		start := strings.IndexByte(seg, '<')
+		end := strings.IndexByte(seg, '>')
+		if start < 0 || end <= start+1 {
+			continue
+		}
+		meta := seg[end+1:]
+		if !strings.Contains(meta, `rel="next"`) {
+			continue
+		}
+		target := strings.TrimSpace(seg[start+1 : end])
+		parsed, err := url.Parse(target)
+		if err != nil || parsed.Scheme != baseParsed.Scheme || !strings.EqualFold(parsed.Hostname(), baseParsed.Hostname()) || parsed.Port() != baseParsed.Port() {
+			continue
+		}
+		if baseParsed.Path != "" && baseParsed.Path != "/" && !strings.HasPrefix(parsed.Path, baseParsed.Path+"/") && parsed.Path != baseParsed.Path {
+			continue
+		}
+		return target
+	}
+	return ""
+}
+
+type pollSourcesResult struct {
+	Polled       int
+	NewOrChanged []assistant.TriageItem
+	Errors       map[string]string
+}
+
+func connectorKindForSource(kind assistant.SourceKind) protocol.ConnectorKind {
+	switch kind {
+	case assistant.SourceKindGitHubRepo:
+		return protocol.ConnectorKindGitHub
+	case assistant.SourceKindSentryProject:
+		return protocol.ConnectorKindSentry
+	default:
+		return ""
+	}
+}
+
+func connectorAccountMatchesSource(account native.ConnectorAccountSummary, kind assistant.SourceKind) bool {
+	want := connectorKindForSource(kind)
+	if want == "" {
+		return false
+	}
+	return strings.EqualFold(string(account.Kind), string(want))
+}
+
+func connectorAPIBase(account native.ConnectorAccountSummary, kind assistant.SourceKind) (string, error) {
+	host := ""
+	if len(account.AllowedHosts) > 0 {
+		host = strings.TrimSpace(account.AllowedHosts[0])
+	}
+	switch kind {
+	case assistant.SourceKindGitHubRepo:
+		if host == "" {
+			host = "api.github.com"
+		}
+		lower := strings.ToLower(host)
+		if lower == "api.github.com" || strings.HasPrefix(lower, "api.") {
+			return "https://" + host, nil
+		}
+		return "https://" + host + "/api/v3", nil
+	case assistant.SourceKindSentryProject:
+		if host == "" {
+			host = "sentry.io"
+		}
+		return "https://" + host, nil
+	default:
+		return "", errors.New("unsupported external source kind")
+	}
+}
+
+func sanitizeExternalError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var fault *protocol.Fault
+	var msg string
+	if errors.As(err, &fault) && fault != nil {
+		msg = fault.Message
+	} else {
+		msg = err.Error()
+	}
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg)
+	clean = strings.Join(strings.Fields(clean), " ")
+	// Defensively redact anything resembling a bearer/token credential.
+	for _, marker := range []string{"Bearer ", "bearer ", "token ", "Token ", "ghp_", "gho_", "github_pat_", "sntrys_", "sntryu_"} {
+		if idx := strings.Index(clean, marker); idx >= 0 {
+			clean = strings.TrimSpace(clean[:idx]) + " [redacted]"
+		}
+	}
+	if clean == "" {
+		clean = "external source request failed"
+	}
+	return truncateUTF8(clean, 512)
+}
+
+func safeHTTPURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return raw
+}
+
+func parseRFC3339Millis(raw string, fallback int64) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UnixMilli()
+		}
+	}
+	return fallback
+}
+
+func newerTimestampString(current, candidate string) string {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return current
+	}
+	if current == "" {
+		return candidate
+	}
+	curMs := parseRFC3339Millis(current, 0)
+	candMs := parseRFC3339Millis(candidate, 0)
+	if candMs > curMs {
+		return candidate
+	}
+	return current
+}
+
+func extractAPIMessage(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var payload struct {
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return ""
+	}
+	msg := strings.TrimSpace(payload.Message)
+	if msg == "" {
+		msg = strings.TrimSpace(payload.Detail)
+	}
+	if msg == "" {
+		return ""
+	}
+	return truncateUTF8(sanitizeExternalError(errors.New(msg)), 160)
+}
+
+type ghIssuePayload struct {
+	Number    int    `json:"number"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	State     string `json:"state"`
+	HTMLURL   string `json:"html_url"`
+	UpdatedAt string `json:"updated_at"`
+	User      *struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	PullRequest *struct {
+		URL     string `json:"url"`
+		HTMLURL string `json:"html_url"`
+	} `json:"pull_request"`
+}
+
+type ghActionsRunsPayload struct {
+	WorkflowRuns []struct {
+		ID           int64  `json:"id"`
+		Name         string `json:"name"`
+		DisplayTitle string `json:"display_title"`
+		HeadBranch   string `json:"head_branch"`
+		HeadSHA      string `json:"head_sha"`
+		Status       string `json:"status"`
+		Conclusion   string `json:"conclusion"`
+		HTMLURL      string `json:"html_url"`
+		UpdatedAt    string `json:"updated_at"`
+		Actor        *struct {
+			Login string `json:"login"`
+		} `json:"actor"`
+	} `json:"workflow_runs"`
+}
+
+type sentryIssuePayload struct {
+	ID        string `json:"id"`
+	ShortID   string `json:"shortId"`
+	Title     string `json:"title"`
+	Culprit   string `json:"culprit"`
+	Permalink string `json:"permalink"`
+	Status    string `json:"status"`
+	Level     string `json:"level"`
+	Count     string `json:"count"`
+	LastSeen  string `json:"lastSeen"`
+}
+
+func pollGitHubSource(
+	ctx context.Context,
+	host native.Host,
+	account native.ConnectorAccountSummary,
+	src assistant.ProjectSource,
+	now time.Time,
+) ([]assistant.TriageItem, assistant.SourceCursor, error) {
+	base, err := connectorAPIBase(account, assistant.SourceKindGitHubRepo)
+	if err != nil {
+		return nil, src.Cursor, err
+	}
+	nowMs := now.UnixMilli()
+	nextCursor := src.Cursor
+	var drafts []assistant.TriageItem
+	var partialErrs []error
+
+	if src.IncludeIssues || src.IncludePRs {
+		q := url.Values{}
+		q.Set("state", "open")
+		q.Set("sort", "updated")
+		if src.Cursor.UpdatedSince != "" {
+			q.Set("direction", "asc")
+			q.Set("since", src.Cursor.UpdatedSince)
+		} else {
+			q.Set("direction", "desc")
+		}
+		q.Set("per_page", "50")
+		if len(src.Labels) > 0 {
+			q.Set("labels", strings.Join(src.Labels, ","))
+		}
+		nextURL := fmt.Sprintf("%s/repos/%s/%s/issues?%s",
+			base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), q.Encode())
+		for page := 0; page < githubMaxIssuePages && nextURL != ""; page++ {
+			headers := map[string]string{
+				"Accept":               "application/vnd.github+json",
+				"X-GitHub-Api-Version": "2022-11-28",
+			}
+			if page == 0 && src.Cursor.ETag != "" {
+				headers["If-None-Match"] = src.Cursor.ETag
+			}
+			resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
+				Method:  http.MethodGet,
+				URL:     nextURL,
+				Headers: headers,
+			})
+			if err != nil {
+				partialErrs = append(partialErrs, err)
+				break
+			}
+			if resp.StatusCode == http.StatusNotModified {
+				// 304 Not Modified: keep ETag and UpdatedSince unchanged.
+				break
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				msg := fmt.Sprintf("GitHub issues API returned HTTP %d", resp.StatusCode)
+				if detail := extractAPIMessage(resp.Body); detail != "" {
+					msg += ": " + detail
+				}
+				partialErrs = append(partialErrs, errors.New(msg))
+				break
+			}
+			var issues []ghIssuePayload
+			if err := json.Unmarshal(resp.Body, &issues); err != nil {
+				partialErrs = append(partialErrs, errors.New("invalid GitHub issues response"))
+				break
+			}
+			if page == 0 {
+				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
+					nextCursor.ETag = etag
+				}
+			}
+			for _, issue := range issues {
+				if issue.Number <= 0 {
+					continue
+				}
+				nextCursor.UpdatedSince = newerTimestampString(nextCursor.UpdatedSince, issue.UpdatedAt)
+				isPR := issue.PullRequest != nil
+				if isPR && !src.IncludePRs {
+					continue
+				}
+				if !isPR && !src.IncludeIssues {
+					continue
+				}
+				kind := "issue"
+				key := fmt.Sprintf("#%d", issue.Number)
+				if isPR {
+					kind = "pull_request"
+					key = fmt.Sprintf("PR #%d", issue.Number)
+				}
+				rev := strings.TrimSpace(issue.UpdatedAt)
+				urlStr := safeHTTPURL(issue.HTMLURL)
+				if urlStr == "" && issue.PullRequest != nil {
+					urlStr = safeHTTPURL(issue.PullRequest.HTMLURL)
+				}
+				updatedMs := parseRFC3339Millis(issue.UpdatedAt, nowMs)
+				ref := protocol.ExternalRef{
+					Provider:  "github",
+					Kind:      kind,
+					ID:        fmt.Sprintf("%s/%s#%d", src.Owner, src.Repo, issue.Number),
+					Key:       key,
+					URL:       urlStr,
+					Revision:  truncateUTF8(rev, 128),
+					UpdatedAt: updatedMs,
+				}
+				var author string
+				if issue.User != nil {
+					author = strings.TrimSpace(issue.User.Login)
+				}
+				labels := make([]string, 0, len(issue.Labels))
+				for _, lbl := range issue.Labels {
+					if name := strings.TrimSpace(lbl.Name); name != "" {
+						labels = append(labels, name)
+					}
+				}
+				drafts = append(drafts, assistant.TriageItem{
+					Ref:       ref,
+					Title:     issue.Title,
+					Summary:   issue.Body,
+					Author:    author,
+					Labels:    labels,
+					UpdatedAt: updatedMs,
+				})
+			}
+			nextURL = parseNextLinkURL(resp.Headers.Get("Link"), base)
+		}
+	}
+
+	if src.IncludeCI {
+		q := url.Values{}
+		q.Set("status", "failure")
+		q.Set("per_page", "20")
+		if src.Branch != "" {
+			q.Set("branch", src.Branch)
+		}
+		endpoint := fmt.Sprintf("%s/repos/%s/%s/actions/runs?%s",
+			base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), q.Encode())
+		headers := map[string]string{
+			"Accept":               "application/vnd.github+json",
+			"X-GitHub-Api-Version": "2022-11-28",
+		}
+		if src.Cursor.ActionsETag != "" {
+			headers["If-None-Match"] = src.Cursor.ActionsETag
+		}
+		resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
+			Method:  http.MethodGet,
+			URL:     endpoint,
+			Headers: headers,
+		})
+		if err != nil {
+			partialErrs = append(partialErrs, err)
+		} else if resp.StatusCode == http.StatusNotModified {
+			// 304 Not Modified.
+		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			msg := fmt.Sprintf("GitHub Actions API returned HTTP %d", resp.StatusCode)
+			if detail := extractAPIMessage(resp.Body); detail != "" {
+				msg += ": " + detail
+			}
+			partialErrs = append(partialErrs, errors.New(msg))
+		} else {
+			var runs ghActionsRunsPayload
+			if err := json.Unmarshal(resp.Body, &runs); err != nil {
+				partialErrs = append(partialErrs, errors.New("invalid GitHub Actions response"))
+			} else {
+				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
+					nextCursor.ActionsETag = etag
+				}
+				for _, run := range runs.WorkflowRuns {
+					if run.ID <= 0 {
+						continue
+					}
+					sha := strings.TrimSpace(run.HeadSHA)
+					workflow := strings.TrimSpace(run.Name)
+					if workflow == "" {
+						workflow = "CI"
+					}
+					branch := strings.TrimSpace(run.HeadBranch)
+					if branch == "" {
+						branch = strings.TrimSpace(src.Branch)
+					}
+					if branch == "" {
+						branch = "default"
+					}
+					key := truncateUTF8(strings.TrimSpace(workflow+"/"+branch), 128)
+					updatedMs := parseRFC3339Millis(run.UpdatedAt, nowMs)
+					rev := sha
+					if rev == "" {
+						rev = strings.TrimSpace(run.UpdatedAt)
+					}
+					ref := protocol.ExternalRef{
+						Provider:  "github",
+						Kind:      "ci_run",
+						ID:        fmt.Sprintf("%s/%s@%d", src.Owner, src.Repo, run.ID),
+						Key:       key,
+						URL:       safeHTTPURL(run.HTMLURL),
+						Revision:  truncateUTF8(rev, 128),
+						UpdatedAt: updatedMs,
+					}
+					title := fmt.Sprintf("CI failed: %s on %s", workflow, branch)
+					if dt := strings.TrimSpace(run.DisplayTitle); dt != "" {
+						title = fmt.Sprintf("CI failed: %s (%s)", workflow, dt)
+					}
+					ciState := strings.TrimSpace(run.Conclusion)
+					if ciState == "" {
+						ciState = strings.TrimSpace(run.Status)
+					}
+					if ciState == "" {
+						ciState = "failure"
+					}
+					var author string
+					if run.Actor != nil {
+						author = strings.TrimSpace(run.Actor.Login)
+					}
+					var summaryParts []string
+					summaryParts = append(summaryParts, "workflow="+workflow, "branch="+branch)
+					if sha != "" {
+						shortSHA := sha
+						if len(shortSHA) > 12 {
+							shortSHA = shortSHA[:12]
+						}
+						summaryParts = append(summaryParts, "sha="+shortSHA)
+					}
+					drafts = append(drafts, assistant.TriageItem{
+						Ref:       ref,
+						Title:     title,
+						Summary:   strings.Join(summaryParts, " · "),
+						Author:    author,
+						CIState:   ciState,
+						UpdatedAt: updatedMs,
+					})
+				}
+			}
+		}
+	}
+
+	return drafts, nextCursor, errors.Join(partialErrs...)
+}
+
+func pollSentrySource(
+	ctx context.Context,
+	host native.Host,
+	account native.ConnectorAccountSummary,
+	src assistant.ProjectSource,
+	now time.Time,
+) ([]assistant.TriageItem, assistant.SourceCursor, error) {
+	base, err := connectorAPIBase(account, assistant.SourceKindSentryProject)
+	if err != nil {
+		return nil, src.Cursor, err
+	}
+	nowMs := now.UnixMilli()
+	nextCursor := src.Cursor
+
+	query := strings.TrimSpace(src.SentryQuery)
+	if query == "" {
+		query = "is:unresolved"
+	}
+	q := url.Values{}
+	q.Set("query", query)
+	q.Set("limit", "50")
+	endpoint := fmt.Sprintf("%s/api/0/projects/%s/%s/issues/?%s",
+		base, url.PathEscape(src.SentryOrg), url.PathEscape(src.SentryProject), q.Encode())
+	headers := map[string]string{
+		"Accept": "application/json",
+	}
+	if src.Cursor.ETag != "" {
+		headers["If-None-Match"] = src.Cursor.ETag
+	}
+	resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     endpoint,
+		Headers: headers,
+	})
+	if err != nil {
+		return nil, src.Cursor, err
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, nextCursor, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := fmt.Sprintf("Sentry API returned HTTP %d", resp.StatusCode)
+		if detail := extractAPIMessage(resp.Body); detail != "" {
+			msg += ": " + detail
+		}
+		return nil, src.Cursor, errors.New(msg)
+	}
+
+	var issues []sentryIssuePayload
+	if err := json.Unmarshal(resp.Body, &issues); err != nil {
+		return nil, src.Cursor, errors.New("invalid Sentry issues response")
+	}
+	if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
+		nextCursor.ETag = etag
+	}
+
+	drafts := make([]assistant.TriageItem, 0, len(issues))
+	for _, issue := range issues {
+		rawID := strings.TrimSpace(issue.ID)
+		if rawID != "" && !validSourcePathSegment(rawID) {
+			continue
+		}
+		shortID := strings.TrimSpace(issue.ShortID)
+		if shortID != "" && !validSourcePathSegment(shortID) {
+			continue
+		}
+		idTail := rawID
+		if idTail == "" {
+			idTail = shortID
+		}
+		if idTail == "" {
+			continue
+		}
+		key := shortID
+		if key == "" {
+			key = rawID
+		}
+		nextCursor.UpdatedSince = newerTimestampString(nextCursor.UpdatedSince, issue.LastSeen)
+		updatedMs := parseRFC3339Millis(issue.LastSeen, nowMs)
+		urlStr := safeHTTPURL(issue.Permalink)
+		if urlStr == "" && rawID != "" {
+			urlStr = safeHTTPURL(fmt.Sprintf("%s/organizations/%s/issues/%s/",
+				base, url.PathEscape(src.SentryOrg), url.PathEscape(rawID)))
+		}
+		ref := protocol.ExternalRef{
+			Provider:  "sentry",
+			Kind:      "issue",
+			ID:        fmt.Sprintf("%s/%s/%s", src.SentryOrg, src.SentryProject, idTail),
+			Key:       truncateUTF8(key, 128),
+			URL:       urlStr,
+			Revision:  truncateUTF8(strings.TrimSpace(issue.LastSeen), 128),
+			UpdatedAt: updatedMs,
+		}
+		var summaryParts []string
+		if lvl := strings.TrimSpace(issue.Level); lvl != "" {
+			summaryParts = append(summaryParts, "level="+lvl)
+		}
+		if cnt := strings.TrimSpace(issue.Count); cnt != "" {
+			summaryParts = append(summaryParts, cnt+" events")
+		}
+		if culprit := strings.TrimSpace(issue.Culprit); culprit != "" {
+			summaryParts = append(summaryParts, culprit)
+		}
+		var labels []string
+		if lvl := strings.TrimSpace(issue.Level); lvl != "" {
+			labels = append(labels, lvl)
+		}
+		title := strings.TrimSpace(issue.Title)
+		if title == "" {
+			title = key
+		}
+		drafts = append(drafts, assistant.TriageItem{
+			Ref:       ref,
+			Title:     title,
+			Summary:   strings.Join(summaryParts, " · "),
+			Labels:    labels,
+			UpdatedAt: updatedMs,
+		})
+	}
+	return drafts, nextCursor, nil
+}
+
+// pollProjectSources polls enabled external sources (or a single requested
+// sourceID) for projectID exclusively through host.ConnectorHTTP. Per-source
+// errors are captured as sanitized cursor.LastError without blocking other
+// sources or failing the caller's heartbeat.
+func pollProjectSources(
+	ctx context.Context,
+	host native.Host,
+	svc *BoardService,
+	projectID protocol.ProjectID,
+	now time.Time,
+	onlySourceID string,
+) pollSourcesResult {
+	var res pollSourcesResult
+	if host == nil || svc == nil || svc.store == nil || projectID == (protocol.ProjectID{}) {
+		return res
+	}
+	sources, err := svc.store.ListProjectSources(projectID)
+	if err != nil || len(sources) == 0 {
+		return res
+	}
+	onlySourceID = strings.TrimSpace(onlySourceID)
+	targets := make([]assistant.ProjectSource, 0, len(sources))
+	for _, src := range sources {
+		if onlySourceID != "" {
+			if src.ID == onlySourceID {
+				targets = append(targets, src)
+			}
+			continue
+		}
+		if src.Enabled {
+			targets = append(targets, src)
+		}
+	}
+	if len(targets) == 0 {
+		return res
+	}
+
+	nowMs := now.UnixMilli()
+	pollBudget := sourcePollMaxBudget
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl) / 2
+		if rem > 0 && rem < pollBudget {
+			pollBudget = rem
+		}
+	}
+	pollCtx, cancelPoll := context.WithTimeout(ctx, pollBudget)
+	defer cancelPoll()
+
+	accounts, accErr := host.ListConnectorAccounts(pollCtx)
+	accountByID := make(map[protocol.ConnectorAccountID]native.ConnectorAccountSummary, len(accounts))
+	for _, a := range accounts {
+		accountByID[a.ID] = a
+	}
+
+	recordErr := func(src assistant.ProjectSource, cursor assistant.SourceCursor, err error) (string, assistant.SourceCursor) {
+		msg := sanitizeExternalError(err)
+		cursor.LastPolledAt = nowMs
+		cursor.LastError = msg
+		_, _, _ = svc.store.ApplyProjectSourcePollCursor(src, cursor)
+		return msg, cursor
+	}
+
+	if accErr != nil {
+		for _, src := range targets {
+			res.Polled++
+			unlock := svc.lockSourcePoll(projectID, src.ID)
+			msg, _ := recordErr(src, src.Cursor, accErr)
+			unlock()
+			if res.Errors == nil {
+				res.Errors = make(map[string]string)
+			}
+			res.Errors[src.ID] = msg
+		}
+		return res
+	}
+
+	type sourcePollFetch struct {
+		src        assistant.ProjectSource
+		drafts     []assistant.TriageItem
+		nextCursor assistant.SourceCursor
+		preErr     error
+		pollErr    error
+	}
+	fetched := make([]sourcePollFetch, len(targets))
+	nodeID := host.LocalNodeID()
+
+	fetchOne := func(i int, src assistant.ProjectSource) {
+		unlock := svc.lockSourcePoll(projectID, src.ID)
+		defer unlock()
+
+		// Reload latest source state/cursor inside the per-source lock so
+		// concurrent target resets or prior polls are never overwritten.
+		if fresh, ok, err := svc.store.ReadProjectSource(projectID, src.ID); err == nil && ok {
+			src = fresh
+		}
+		out := sourcePollFetch{src: src, nextCursor: src.Cursor}
+		account, found := accountByID[src.Account]
+		switch {
+		case !found:
+			out.preErr = errors.New("connector account is unavailable")
+		case !account.Enabled:
+			out.preErr = errors.New("connector account is disabled")
+		case !connectorAccountMatchesSource(account, src.Kind):
+			out.preErr = errors.New("connector account kind does not match source")
+		default:
+			switch src.Kind {
+			case assistant.SourceKindGitHubRepo:
+				out.drafts, out.nextCursor, out.pollErr = pollGitHubSource(pollCtx, host, account, src, now)
+			case assistant.SourceKindSentryProject:
+				out.drafts, out.nextCursor, out.pollErr = pollSentrySource(pollCtx, host, account, src, now)
+			default:
+				out.pollErr = errors.New("unsupported source kind")
+			}
+		}
+		fetched[i] = out
+	}
+
+	if len(targets) == 1 {
+		fetchOne(0, targets[0])
+	} else {
+		sem := make(chan struct{}, min(sourcePollWorkers, len(targets)))
+		var wg sync.WaitGroup
+		for i, src := range targets {
+			wg.Add(1)
+			go func(idx int, source assistant.ProjectSource) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				fetchOne(idx, source)
+			}(i, src)
+		}
+		wg.Wait()
+	}
+
+	// Commit cursor updates and triage items sequentially in source order so
+	// triage item numbering is deterministic and SQLite writes never race across sources.
+	seen := make(map[uint64]bool)
+	appendChanged := func(changed []assistant.TriageItem) {
+		for _, it := range changed {
+			if !seen[it.ID] {
+				seen[it.ID] = true
+				res.NewOrChanged = append(res.NewOrChanged, it)
+			}
+		}
+	}
+	setErr := func(srcID, msg string) {
+		if res.Errors == nil {
+			res.Errors = make(map[string]string)
+		}
+		res.Errors[srcID] = msg
+	}
+
+	for _, f := range fetched {
+		res.Polled++
+		unlock := svc.lockSourcePoll(projectID, f.src.ID)
+		if f.preErr != nil {
+			msg, _ := recordErr(f.src, f.src.Cursor, f.preErr)
+			unlock()
+			setErr(f.src.ID, msg)
+			continue
+		}
+		if f.pollErr != nil {
+			if len(f.drafts) > 0 {
+				if _, applied, _ := svc.store.ApplyProjectSourcePollCursor(f.src, f.nextCursor); applied {
+					changed, _ := svc.store.UpsertTriageItems(nodeID, projectID, f.src.ID, f.drafts, nowMs)
+					appendChanged(changed)
+				}
+			}
+			msg, _ := recordErr(f.src, f.nextCursor, f.pollErr)
+			unlock()
+			setErr(f.src.ID, msg)
+			continue
+		}
+		f.nextCursor.LastPolledAt = nowMs
+		f.nextCursor.LastError = ""
+		_, applied, curErr := svc.store.ApplyProjectSourcePollCursor(f.src, f.nextCursor)
+		if curErr != nil || !applied {
+			// Skip stale-target drafts without clobbering a concurrently reset cursor.
+			unlock()
+			continue
+		}
+		if len(f.drafts) > 0 {
+			changed, upsertErr := svc.store.UpsertTriageItems(nodeID, projectID, f.src.ID, f.drafts, nowMs)
+			if upsertErr != nil {
+				msg, _ := recordErr(f.src, f.nextCursor, upsertErr)
+				unlock()
+				setErr(f.src.ID, msg)
+				continue
+			}
+			appendChanged(changed)
+		}
+		unlock()
+	}
+	return res
+}

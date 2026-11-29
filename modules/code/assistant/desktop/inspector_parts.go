@@ -1,0 +1,249 @@
+package desktop
+
+import (
+	"strconv"
+
+	"github.com/egoist/mygo/ui"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+)
+
+// The chat inspector's parts. Text is 14 DIP, secondary lines and facts 12
+// to 13 DIP and never smaller. A summary block opens the pane with a rule
+// under it; each section after it opens with a rule and a 14 DIP semibold
+// title, and holds bordered groups of rows, cards or a timeline.
+
+// The inspector's type scale.
+const (
+	inspText    = 14
+	inspSmall   = 13
+	inspCaption = 12
+	inspName    = 16
+)
+
+// inspectorSummary is the pane's head: the avatar, the name with an
+// optional pill, a muted meta line, an optional action at the end, a
+// description, and whatever Extra draws under them.
+type inspectorSummary struct {
+	Avatar  func()
+	Name    string
+	Pill    string
+	Tone    ui.Color // the pill's color; zero is muted
+	Meta    []inspectorMeta
+	Action  func()
+	Summary string
+	Extra   func()
+}
+
+// inspectorMeta is one fact of the summary's meta line, with an optional
+// leading icon.
+type inspectorMeta struct {
+	Icon *ui.SVG
+	Text string
+}
+
+func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
+	p := theme.Of(c)
+	ui.Column(c.Key("summary")).FillWidth().MinWidth(0).Gap(12).Padding(16).Children(func() {
+		ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
+			if h.Avatar != nil {
+				h.Avatar()
+			}
+			ui.Column(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+				ui.Row(c.Key("title")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c.Key("name"), h.Name).FontSize(inspName).FontWeight(600).TextColor(p.Foreground).
+						SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					if h.Pill != "" {
+						inspectorPill(c, "pill", h.Pill, h.Tone)
+					}
+				})
+				if len(h.Meta) > 0 {
+					ui.Row(c.Key("meta")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
+						for i, m := range h.Meta {
+							ui.Row(c.Key(i)).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
+								if m.Icon != nil {
+									ui.Icon(c, m.Icon).FontSize(13).TextColor(p.MutedForeground).Shrink(0)
+								}
+								ui.Text(c.Key("text"), m.Text).FontSize(inspCaption).TextColor(p.MutedForeground).
+									SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+							})
+						}
+					})
+				}
+			})
+			if h.Action != nil {
+				ui.Row(c.Key("action")).Shrink(0).AlignItems(ui.Center).Children(h.Action)
+			}
+		})
+		if h.Summary != "" {
+			ui.Text(c.Key("desc"), h.Summary).FillWidth().FontSize(inspText).LineHeight(1.6).TextColor(p.MutedForeground)
+		}
+		if h.Extra != nil {
+			h.Extra()
+		}
+	})
+}
+
+// inspectorSection is one titled part under the summary: a rule, the title
+// with its count, an optional trailing control, then the body.
+func inspectorSection(c *ui.Context, key, title string, count int, trailing, body func()) {
+	inspectorSectionWith(c, key, title, func() {
+		if count > 0 {
+			ui.Text(c.Key("count"), strconv.Itoa(count)).FontSize(inspSmall).TextColor(theme.Of(c).Description()).SingleLine().Shrink(0)
+		}
+	}, trailing, body)
+}
+
+// inspectorSectionWith is inspectorSection with its own mark after the title.
+func inspectorSectionWith(c *ui.Context, key, title string, mark, trailing, body func()) {
+	p := theme.Of(c)
+	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(10).Padding(14, 16).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+		ui.Row(c.Key("head")).FillWidth().MinHeight(24).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c.Key("title"), title).FontSize(inspText).FontWeight(600).TextColor(p.Foreground).SingleLine().Shrink(1).MinWidth(0)
+			if mark != nil {
+				mark()
+			}
+			ui.Box(c.Key("gap")).Grow(1)
+			if trailing != nil {
+				trailing()
+			}
+		})
+		if body != nil {
+			ui.Column(c.Key("body")).FillWidth().MinWidth(0).Gap(8).Children(body)
+		}
+	})
+}
+
+// inspectorEmpty is a section's quiet empty line.
+func inspectorEmpty(c *ui.Context, text string) {
+	ui.Text(c.Key("empty"), text).FontSize(inspSmall).TextColor(theme.Of(c).Description())
+}
+
+// inspectorPill is a rounded label on its color's tint; a zero tone is a
+// muted one.
+func inspectorPill(c *ui.Context, key, text string, tone ui.Color) ui.Element {
+	p := theme.Of(c)
+	fill, ink := p.Secondary, p.MutedForeground
+	if tone != (ui.Color{}) {
+		fill, ink = tone.Alpha(0.14), tone
+	}
+	return ui.Text(c.Key(key), text).FontSize(inspCaption).SingleLine().Padding(2, 8).Radius(999).
+		Background(fill).TextColor(ink).Shrink(0)
+}
+
+// inspectorTag is a task number in the monospace tag look.
+func inspectorTag(c *ui.Context, key, text string) {
+	p := theme.Of(c)
+	ui.Text(c.Key(key), text).FontSize(inspCaption).Font("monospace").SingleLine().Padding(1, 6).Radius(5).
+		Background(p.Secondary).TextColor(p.MutedForeground).Shrink(0)
+}
+
+// inspectorDot is a status dot.
+func inspectorDot(c *ui.Context, key string, size float32, tone ui.Color) {
+	ui.Box(c.Key(key)).Size(size, size).Radius(size / 2).Background(tone).Shrink(0)
+}
+
+// inspectorGroup is a bordered card whose rows are apart by rules.
+func inspectorGroup(c *ui.Context, key string, rows func()) {
+	p := theme.Of(c)
+	inspectorMaterial(c, ui.Column(c.Key(key)).FillWidth().MinWidth(0).Radius(10).Border(1, p.Border).Clip()).Children(rows)
+}
+
+// inspectorWell is the fill of small controls in the inspector, such as
+// filter chips, a step off the pane.
+func inspectorWell(p *theme.Palette) ui.Color { return p.Muted }
+
+// inspectorMaterial gives a group or card the settings cards' material
+// (Kit's Card): the surface frosted at CardTint, quieter than the muted
+// well in dark mode.
+func inspectorMaterial(c *ui.Context, el ui.Element) ui.Element {
+	return kit.Frost(c, el, theme.Of(c).Surface, kit.CardTint)
+}
+
+// inspectorMaterialTone is the material's opaque look over the pane, for
+// rings that cut out overlapping avatars.
+func inspectorMaterialTone(p *theme.Palette) ui.Color { return p.Surface.Over(p.Background) }
+
+// inspectorRow is a row of an inspectorGroup: leading, a title over a
+// muted line, trailing facts. first omits the rule above it. A nil open
+// draws it inert.
+type inspectorRow struct {
+	Leading  func()
+	Title    string
+	Detail   string
+	Trailing func()
+	Open     func()
+}
+
+func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
+	p := theme.Of(c)
+	row := inspectorRowBase(c, key, r.Title, r.Open)
+	if !first {
+		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+	}
+	row.FillWidth().MinWidth(0).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+		if r.Leading != nil {
+			ui.Row(c.Key("lead")).Shrink(0).AlignItems(ui.Center).Children(r.Leading)
+		}
+		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c.Key("title"), r.Title).FontSize(inspText).TextColor(p.Foreground).SingleLine().Ellipsis("…").MinWidth(0)
+			if r.Detail != "" {
+				ui.Text(c.Key("detail"), r.Detail).FontSize(inspCaption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+			}
+		})
+		if r.Trailing != nil {
+			ui.Row(c.Key("trail")).Shrink(0).Gap(8).AlignItems(ui.Center).Children(r.Trailing)
+		}
+	})
+}
+
+// inspectorRowBase is a row's surface: a button filled on hover when it
+// opens something, a plain row otherwise.
+func inspectorRowBase(c *ui.Context, key any, label string, open func()) ui.Element {
+	p := theme.Of(c)
+	if open == nil {
+		return ui.Row(c.Key(key))
+	}
+	b := ui.ButtonBase(c.Key(key)).Label(label).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(open)
+	if b.Hovered() {
+		b.Background(p.Hover)
+	}
+	return b
+}
+
+// inspectorFactRow is a label/value row of an inspectorGroup.
+func inspectorFactRow(c *ui.Context, key string, first bool, label, value string, dot *ui.Color) {
+	p := theme.Of(c)
+	row := ui.Row(c.Key(key)).FillWidth().MinWidth(0).Padding(10, 12).Gap(12).AlignItems(ui.Center)
+	if !first {
+		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+	}
+	row.Children(func() {
+		ui.Text(c.Key("label"), label).Width(96).Shrink(0).FontSize(inspText).TextColor(p.MutedForeground).SingleLine().Ellipsis("…")
+		ui.Row(c.Key("value")).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+			if dot != nil {
+				inspectorDot(c, "dot", 8, *dot)
+			}
+			ui.Text(c.Key("text"), value).FontSize(inspText).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		})
+	})
+}
+
+// inspectorLink is a section's trailing text action.
+func inspectorLink(c *ui.Context, key, label string, run func()) {
+	p := theme.Of(c)
+	b := ui.ButtonBase(c.Key(key)).Label(label).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).Padding(2, 4).Radius(p.Radius).OnClick(run)
+	ink := p.MutedForeground
+	if b.Hovered() {
+		ink = p.Foreground
+	}
+	b.Children(func() { ui.Text(c.Key("text"), label).FontSize(inspSmall).TextColor(ink).SingleLine() })
+}
+
+// inspectorProse is read-only text in a quiet well.
+func inspectorProse(c *ui.Context, key, text string, lines int) {
+	p := theme.Of(c)
+	inspectorMaterial(c, ui.Box(c.Key(key)).FillWidth().Radius(10).Border(1, p.Border).Padding(10, 12)).Children(func() {
+		ui.Text(c.Key("text"), text).FillWidth().FontSize(inspText).LineHeight(1.55).TextColor(p.Foreground).MaxLines(lines).Ellipsis("…")
+	})
+}

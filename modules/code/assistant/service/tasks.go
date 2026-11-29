@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -36,6 +37,11 @@ func normalizeTaskDraft(draft Draft) (Draft, error) {
 	}
 	draft.Description = strings.TrimSpace(draft.Description)
 	draft.AcceptanceCriteria = strings.TrimSpace(draft.AcceptanceCriteria)
+	draft.CreatedBy = strings.TrimSpace(draft.CreatedBy)
+	draft.Acceptor = strings.TrimSpace(draft.Acceptor)
+	if !validPrincipalToken(draft.CreatedBy) || !validPrincipalToken(draft.Acceptor) {
+		return Draft{}, errors.New("invalid work item principal identifier")
+	}
 	var err error
 	draft.Owner, err = normalizeOwner(draft.Owner)
 	return draft, err
@@ -156,8 +162,8 @@ func (data *storeData) indexRecord(record TaskRecord, latest []uint64) error {
 // History returns changes in revision order. Legacy revisions without recorded
 // actions are not synthesized.
 func (s *Store) History(id uint64) ([]TaskRecord, error) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return nil, err
@@ -170,6 +176,63 @@ func (s *Store) History(id uint64) ([]TaskRecord, error) {
 		if record.ItemID == id {
 			history = append(history, record)
 		}
+	}
+	return history, nil
+}
+
+// HistoryBatch returns recent task history records across the specified item IDs,
+// ordered newest first, capped at limit (default 20 when limit <= 0).
+func (s *Store) HistoryBatch(ids []uint64, limit int) ([]TaskRecord, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	want := make(map[uint64]bool, len(ids))
+	for _, id := range ids {
+		if id != 0 {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var history []TaskRecord
+	for _, record := range data.Records {
+		if want[record.ItemID] {
+			history = append(history, record)
+		}
+	}
+	slices.SortStableFunc(history, func(a, b TaskRecord) int {
+		if a.At != b.At {
+			if a.At > b.At {
+				return -1
+			}
+			return 1
+		}
+		if a.Revision != b.Revision {
+			if a.Revision > b.Revision {
+				return -1
+			}
+			return 1
+		}
+		if a.ItemID != b.ItemID {
+			if a.ItemID > b.ItemID {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	if len(history) > limit {
+		history = history[:limit]
 	}
 	return history, nil
 }
@@ -222,24 +285,36 @@ func (s *Store) Claim(id, revision uint64, project protocol.ProjectID) (Item, er
 // Entering InProgress manually requires an owner, but legacy work already
 // there can still be read and moved out without reassigning it first.
 func (s *Store) Move(id, revision uint64, status Status) (Item, error) {
-	return s.move(id, revision, status, nil)
+	item, _, err := s.moveWithDelta(id, revision, status, nil)
+	return item, err
+}
+
+// MoveWithDelta moves the work item and returns exact inbox delta transitions.
+func (s *Store) MoveWithDelta(id, revision uint64, status Status) (Item, InboxTransition, error) {
+	return s.moveWithDelta(id, revision, status, nil)
 }
 
 // MoveOwned updates status and primary owner together at the given revision.
 // An empty owner clears the field only when the resulting status allows it.
 func (s *Store) MoveOwned(id, revision uint64, status Status, owner string) (Item, error) {
-	owner, err := normalizeOwner(owner)
-	if err != nil {
-		return Item{}, err
-	}
-	return s.move(id, revision, status, &owner)
+	item, _, err := s.MoveOwnedWithDelta(id, revision, status, owner)
+	return item, err
 }
 
-func (s *Store) move(id, revision uint64, status Status, owner *string) (Item, error) {
-	if !status.valid() {
-		return Item{}, fmt.Errorf("invalid work item status %q", status)
+// MoveOwnedWithDelta updates status and primary owner together and returns inbox delta transitions.
+func (s *Store) MoveOwnedWithDelta(id, revision uint64, status Status, owner string) (Item, InboxTransition, error) {
+	owner, err := normalizeOwner(owner)
+	if err != nil {
+		return Item{}, InboxTransition{}, err
 	}
-	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+	return s.moveWithDelta(id, revision, status, &owner)
+}
+
+func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string) (Item, InboxTransition, error) {
+	if !status.valid() {
+		return Item{}, InboxTransition{}, fmt.Errorf("invalid work item status %q", status)
+	}
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
 		nextOwner := item.Owner
 		if owner != nil {
 			nextOwner = *owner
@@ -250,6 +325,8 @@ func (s *Store) move(id, revision uint64, status Status, owner *string) (Item, e
 		record := TaskRecord{Kind: RecordMoved, PreviousStatus: item.Status, Status: status, PreviousOwner: item.Owner, Owner: nextOwner}
 		if item.Status != status {
 			item.NeedsInput = ""
+			item.PendingDelivery = ""
+			item.PendingDeliveryTurn = protocol.TurnID{}
 		}
 		item.Status, item.Owner = status, nextOwner
 		return record, nil
@@ -288,38 +365,85 @@ func (s *Store) SetProgress(id, revision uint64, text string) (Item, error) {
 
 // Deliver explicitly submits work for review. A turn ending is not delivery.
 func (s *Store) Deliver(id, revision uint64, text string) (Item, error) {
+	item, _, err := s.DeliverWithDelta(id, revision, text)
+	return item, err
+}
+
+// DeliverWithDelta explicitly submits work for review and returns exact inbox delta transitions.
+func (s *Store) DeliverWithDelta(id, revision uint64, text string) (Item, InboxTransition, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return Item{}, errors.New("work item delivery is required")
+		return Item{}, InboxTransition{}, errors.New("work item delivery is required")
 	}
-	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if item.Status != InProgress && item.Status != InReview {
 			return TaskRecord{}, errors.New("work item is not ready for delivery")
 		}
-		item.Status, item.Delivery, item.ReviewNote, item.NeedsInput = InReview, text, "", ""
+		item.Status, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.ReviewNote, item.NeedsInput = InReview, text, "", protocol.TurnID{}, "", ""
+		item.DeliveryVersion++
 		return TaskRecord{Kind: RecordDelivered, Status: InReview, Text: text}, nil
 	})
 }
 
-// Return sends work under review back for work, retaining its last delivery.
+// Return sends work under review (or a late unaccepted delivery received after
+// manual Done) back for work, retaining its last delivery.
 func (s *Store) Return(id, revision uint64, note string) (Item, error) {
-	return s.review(id, revision, InProgress, RecordReturned, note)
+	item, _, err := s.reviewWithDelta(id, revision, InProgress, RecordReturned, note)
+	return item, err
 }
 
-// Accept completes work under review, retaining its accepted delivery.
+// ReturnWithDelta sends work back for revision and returns exact inbox delta transitions.
+func (s *Store) ReturnWithDelta(id, revision uint64, note string) (Item, InboxTransition, error) {
+	return s.reviewWithDelta(id, revision, InProgress, RecordReturned, note)
+}
+
+// Accept completes work under review (or formally accepts a late unaccepted
+// delivery received after manual Done), retaining its accepted delivery.
 func (s *Store) Accept(id, revision uint64, note string) (Item, error) {
-	return s.review(id, revision, Done, RecordAccepted, note)
+	item, _, err := s.reviewWithDelta(id, revision, Done, RecordAccepted, note)
+	return item, err
 }
 
-func (s *Store) review(id, revision uint64, status Status, kind TaskRecordKind, note string) (Item, error) {
-	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
-		if item.Status != InReview {
+// AcceptWithDelta completes work under review and returns exact inbox delta transitions.
+func (s *Store) AcceptWithDelta(id, revision uint64, note string) (Item, InboxTransition, error) {
+	return s.reviewWithDelta(id, revision, Done, RecordAccepted, note)
+}
+
+func (s *Store) reviewWithDelta(id, revision uint64, status Status, kind TaskRecordKind, note string) (Item, InboxTransition, error) {
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		latePending := item.Status == Done && item.PendingDelivery != ""
+		if item.Status != InReview && !latePending {
 			return TaskRecord{}, errors.New("work item is not in review")
 		}
 		if err := checkWorkOwner(*item, status, item.Owner); err != nil {
 			return TaskRecord{}, err
 		}
+		if latePending {
+			item.Delivery = item.PendingDelivery
+			if item.PendingDeliveryTurn != (protocol.TurnID{}) {
+				item.WorkDeliveryTurn = item.PendingDeliveryTurn
+			}
+			item.PendingDelivery = ""
+			item.PendingDeliveryTurn = protocol.TurnID{}
+		}
 		item.Status, item.ReviewNote, item.NeedsInput = status, strings.TrimSpace(note), ""
 		return TaskRecord{Kind: kind, Status: status, Text: item.ReviewNote}, nil
+	})
+}
+
+// AttachExternalRef upserts an external issue or channel reference by
+// (Provider, Kind, ID) on an existing work item without overwriting distinct
+// refs (so a card can retain both a Feishu thread and a GitHub/Linear issue).
+func (s *Store) AttachExternalRef(id, revision uint64, ref protocol.ExternalRef) (Item, error) {
+	if err := ref.Validate(); err != nil {
+		return Item{}, err
+	}
+	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		next, err := item.ExternalRefs.Upsert(ref)
+		if err != nil {
+			return TaskRecord{}, err
+		}
+		item.ExternalRefs = next
+		return TaskRecord{Kind: RecordEdited}, nil
 	})
 }

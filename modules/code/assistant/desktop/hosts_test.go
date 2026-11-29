@@ -1,0 +1,145 @@
+package desktop
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+func TestConnectedHostsListLocalFirstAndSkipOffline(t *testing.T) {
+	local, peer, gone := protocol.NodeID{1}, protocol.NodeID{2}, protocol.NodeID{3}
+	base := view.Services{
+		Node: local,
+		Nodes: func() []view.NodeInfo {
+			return []view.NodeInfo{
+				{ID: peer, Label: "studio", Connected: true},
+				{ID: gone, Label: "laptop"},
+				{ID: local, Label: "this mac", Local: true, Connected: true},
+			}
+		},
+		NodeLabel: func(id protocol.NodeID) string {
+			if id == peer {
+				return "Studio"
+			}
+			return ""
+		},
+	}
+	got := connectedHosts(base)
+	if len(got) != 2 || got[0].Node != local || !got[0].Local || got[1].Node != peer || got[1].Label != "Studio" {
+		t.Fatalf("hosts = %+v", got)
+	}
+	if only := connectedHosts(view.Services{Node: local}); len(only) != 1 || only[0].Node != local {
+		t.Fatalf("a window without peers lists %+v", only)
+	}
+}
+
+func TestHostServicesRouteCommandsAndMountsToThePeer(t *testing.T) {
+	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	var prepared, executed []protocol.NodeID
+	var mounted protocol.NodeID
+	base := view.Services{
+		Node:      local,
+		Connected: func() bool { return true },
+		Nodes: func() []view.NodeInfo {
+			return []view.NodeInfo{{ID: local, Local: true, Connected: true}, {ID: peer, Connected: true}}
+		},
+		PrepareOn: func(n protocol.NodeID, cmd protocol.Command) (protocol.Request, error) {
+			prepared = append(prepared, n)
+			return protocol.Request{Command: cmd}, nil
+		},
+		ExecuteOn: func(_ context.Context, n protocol.NodeID, _ protocol.Request) (protocol.Output, error) {
+			executed = append(executed, n)
+			return protocol.Output{}, nil
+		},
+		MountConversation: func(spec view.ConversationSpec) view.Conversation {
+			mounted = spec.Node
+			return view.Conversation{}
+		},
+	}
+	if s := hostServices(base, local); s.Prepare != nil {
+		t.Fatal("the window's own host was rebound")
+	}
+	s := hostServices(base, peer)
+	if s.Node != peer || !s.Connected() || s.Outcome != nil {
+		t.Fatalf("peer services: node %v, connected %v", s.Node, s.Connected())
+	}
+	req := s.Prepare(protocol.Command{Kind: "x"})
+	if _, err := s.Execute(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	s.MountConversation(view.ConversationSpec{})
+	if len(prepared) != 1 || prepared[0] != peer || len(executed) != 1 || executed[0] != peer || mounted != peer {
+		t.Fatalf("prepared %v, executed %v, mounted %v", prepared, executed, mounted)
+	}
+}
+
+func TestGroupByDayLabelsTodayYesterdayAndDates(t *testing.T) {
+	cat := i18n.New(Locales)
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+	rows := []int64{
+		today.UnixMilli(), today.Add(-time.Hour).UnixMilli(),
+		today.AddDate(0, 0, -1).UnixMilli(),
+		0,
+	}
+	var groups []dayGroup
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		groups = groupByDay(c, rows, func(ms int64) int64 { return ms })
+	}, 100, 100)
+	tester.SetLocale("zh-CN")
+	tester.Frame()
+	if len(groups) != 3 || groups[0].label != "今天" || len(groups[0].rows) != 2 ||
+		groups[1].label != "昨天" || groups[2].label != "更早" {
+		t.Fatalf("groups = %+v", groups)
+	}
+}
+
+func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
+	cat := i18n.New(Locales)
+	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	at := time.Now().UnixMilli()
+	s := screen{
+		CanWrite: true, View: viewInbox, Host: local,
+		Hosts: []hostInfo{{Node: local, Label: "Mac", Local: true}, {Node: peer, Label: "Studio"}},
+		Inbox: []inboxRow{
+			{InboxItem: service.InboxItem{ID: 1, Kind: service.InboxBlocked, Title: "Local block", CreatedAt: at}},
+			{InboxItem: service.InboxItem{ID: 1, Kind: service.InboxReview, Title: "Peer review", CreatedAt: at - 1}, Node: peer, Host: "Studio"},
+		},
+	}
+	var resolved []uint64
+	var opened []protocol.NodeID
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Column(c.Key("root")).Width(900).Height(600).Children(func() {
+			renderInboxView(c.Key("inbox"), s, screenActions{
+				ResolveInbox: func(id uint64, _ string) { resolved = append(resolved, id) },
+				OpenInboxOn:  func(n protocol.NodeID) { opened = append(opened, n) },
+			})
+		})
+	}, 920, 620)
+	tester.SetLocale("en")
+	tester.Frame()
+	for _, text := range []string{"Local block", "Peer review", "Mac", "Studio"} {
+		if !tester.HasText(text) {
+			t.Fatalf("missing %q in %q", text, tester.Texts())
+		}
+	}
+	row, ok := tester.AccessByRole(ui.RoleButton, "Peer review")
+	if !ok {
+		t.Fatal("the peer item is not a button")
+	}
+	tester.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	tester.Frame()
+	if len(opened) != 1 || opened[0] != peer || len(resolved) != 0 {
+		t.Fatalf("opened %v, resolved %v", opened, resolved)
+	}
+}

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"github.com/egoist/mygo/ui"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -11,15 +12,10 @@ func renderActivityHeader(c *ui.Context, activity activityEntry, close func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Row(c).Grow(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
 		label := i18n.T(c, "assistant_activity_back")
-		button := ui.ButtonBase(c.Key("back")).Label(label).Padding(m.tight, m.item).Radius(p.Radius).
-			Shrink(0).FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(close)
-		if button.Pressed() {
-			button.Background(p.Active)
-		} else if button.Hovered() {
-			button.Background(p.Hover)
-		}
-		button.Children(func() { ui.Text(c, label).FontSize(m.caption).TextColor(p.Foreground) })
-		ui.Text(c, activityTitle(c, activity.Title)).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).
+		button := kit.Ghost(c.Key("back"), label, false).Padding(m.tight, m.item).
+			Shrink(0).FocusRingColor(p.Ring).OnClick(close)
+		button.Children(func() { ui.Text(c, label).FontSize(m.title).TextColor(p.Foreground) })
+		ui.Text(c, activityTitle(c, activity.Title)).FontSize(m.title).TextColor(p.Foreground).
 			SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 	})
 }
@@ -44,7 +40,10 @@ func (p *workbench) renderActivityConversation(c *ui.Context, row activityEntry)
 	})
 	// Only the details pane owns this mount; the main discussion and its draft
 	// stay selected when the pane is opened, folded, or replaced.
-	body.OnUnmount(mounted.Close).Children(func() {
+	if mounted.Close != nil {
+		body.OnUnmount(mounted.Close)
+	}
+	body.Children(func() {
 		if mounted.Render == nil {
 			activityNotice(c, nil, i18n.T(c, "assistant_unavailable"))
 			return

@@ -2,6 +2,7 @@ package codedesktop_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -83,12 +85,27 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		return childModel, nil
 	}})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	// A Bot lead runs on the Node's default model, which dispatched work inherits.
+	defaults := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionAsk)
+	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
+		body, err := json.Marshal(defaults)
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1760, 910)
 	project := w.CreateProject("Release project", t.TempDir())
+	roleID, teamID := protocol.NewRoleID(), protocol.NewRoleID().String()
+	// The Bot lead dispatches the task to the Release team, which owns the card.
 	parentModel.Reset(nodetest.Step{ID: "assign", Tool: "dispatch_project_task", Arguments: nodetest.Arguments(map[string]any{
 		"project": project.ID, "title": title, "message": childTask,
+		"team": map[string]any{"id": teamID, "revision": 1},
 	})}, nodetest.Step{}, nodetest.Step{})
 	provider := protocol.DefaultConversationProvider()
 	provider.ID, provider.Name, provider.Enabled = protocol.NewProviderID(), "Assignment fixture", true
@@ -98,11 +115,14 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	provider.DefaultModel, provider.Models = model.ID, []protocol.ConversationModel{model}
 	secret := protocol.NewSecret("fixture-key")
 	w.Do(protocol.Command{Kind: "save_provider", Data: protocol.CommandSaveProviderPayload{Provider: provider, Secret: &secret}})
-	roleID, teamID := protocol.NewRoleID(), protocol.NewRoleID().String()
 	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":true,"skills":[],"instructions":""}}`)))
 	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","members":["`+roleID.String()+`"]}}`)))
+	callDesktopBoard[workitems.Charter](t, w, "charter_save", project.ID, map[string]any{
+		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
+		"goal": "Verify release checklist.", "autonomy": workitems.AutonomyPropose,
+	})
 
-	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, "Release team", true)) }
+	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, project.Name, true)) }
 	w.App.Navigate(assistant.PageID)
 	selectRecipient()
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
@@ -111,10 +131,10 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 
 	var parent, child protocol.SessionID
 	approved := false
-	w.Await("the team did not dispatch an independent project task", func() bool {
+	w.Await("the Bot lead did not dispatch an independent project task", func() bool {
 		sessions := w.Controller.Snapshot().Sessions
 		for _, s := range sessions {
-			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == "team:"+teamID && s.Project == nil && s.Roles.Team != nil && s.Roles.Team.ID.String() == teamID {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == view.ProjectLeadAssociationKind && a.ID == "project:"+project.ID.String() && s.Project == nil && s.Roles.Execution == protocol.ConversationExecutionModel && s.Roles.Team == nil {
 				parent = s.ID
 			}
 		}
@@ -164,8 +184,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		card = started
 		return true
 	})
-	awaitAssistantCardInLane(w, card, "In progress")
 	closeAssistantRecipientDetails(w)
+	awaitAssistantCardInLane(w, card, "In progress")
 	assertCard := func() {
 		t.Helper()
 		items, err := store.List()
@@ -213,34 +233,21 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		t.Helper()
 		w.Await("the issuing discussion and its project-task link did not reopen", func() bool {
 			main, details := assistantColumns(w)
-			field, mounted := assistantComposer(w, details)
-			log, shown := assistantColumnControl(w, details, ui.RoleLog, "")
+			field, mounted := assistantComposer(w, main)
+			log, shown := assistantColumnControl(w, main, ui.RoleLog, "")
 			_, observed := w.Controller.Conversation(parent)
-			return assistantBoardVisible(w, main) && mounted && !field.ReadOnly && !field.Disabled && shown && observed &&
+			return !assistantBoardVisible(w, main) && details.W > 0 && mounted && !field.ReadOnly && !field.Disabled && shown && observed &&
 				assistantColumnText(w, log.Bounds, message) && !assistantColumnText(w, log.Bounds, childReply)
 		})
 	}
 	awaitDiscussion()
-	const parentDraft = "Keep the team's follow-up draft."
+	const parentDraft = "Keep the lead's follow-up draft."
 	const executionDraft = "Keep the reviewer's working draft."
 	w.Click(awaitAssistantWorkspaceComposer(w, false, project.Name))
 	w.Tester.Type(parentDraft)
 	awaitAssistantRecipientDraft(w, parentDraft)
-	activityAnchor := openAssistantActivityMenu(w, 1)
-	w.Click(awaitAssistantActivityRow(w, activityAnchor, card.Title, project.Name+" · Release team"))
-	awaitAssistantActivityClosed(w, activityAnchor)
-	w.Await("activity did not open the exact assigned execution in details", func() bool {
-		main, details := assistantColumns(w)
-		composer, writable := assistantComposer(w, details)
-		log, shown := assistantColumnControl(w, details, ui.RoleLog, "")
-		_, observed := w.Controller.Conversation(child)
-		return assistantBoardVisible(w, main) && writable && !composer.Disabled && !composer.ReadOnly && composer.Value == "" && shown && observed &&
-			assistantColumnText(w, log.Bounds, childTask) && assistantColumnText(w, log.Bounds, childReply) &&
-			!assistantColumnText(w, log.Bounds, message)
-	})
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantRecipientHeader(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_activity_back")))
-	awaitDiscussion()
-	awaitAssistantRecipientDraft(w, parentDraft)
+	// The lead's chat has no activity menu: the execution opens from its
+	// board card below, and the inspector lists it among related tasks.
 	for _, keyboard := range []bool{false, true} {
 		board()
 		assertAssistantBoardWithoutSelection(w)

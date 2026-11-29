@@ -121,12 +121,20 @@ func (a *activityEntry) addItem(item service.Item) {
 	}
 }
 
+func (p *workbench) activityTarget() string {
+	if p.view == viewProject && p.selectedProject != (protocol.ProjectID{}) {
+		return "project:" + p.selectedProject.String()
+	}
+	return p.selected
+}
+
 // Activities span a recipient's admitted discussions, not the current draft or
 // history selection. Internal runs are shown only under the originating
 // discussion's owner, even when an individual role was asked to execute.
 func (p *workbench) projectActivities(current protocol.SessionID) []activityEntry {
 	var rows []activityEntry
-	if p.selected == sailry {
+	target := p.activityTarget()
+	if target == sailry {
 		rows = append(rows, p.data.remoteAttention...)
 	}
 	if p.data.connected {
@@ -145,7 +153,7 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 			if !owned && source.Association == nil && validAssignmentRecipient(item.Target) {
 				owner.Target = item.Target // The task's explicit recipient, not ownership of the discussion.
 			}
-			if item.Status != service.Done && owner.Target == p.selected {
+			if item.Status != service.Done && owner.Target == target {
 				linked[source.ID] = append(linked[source.ID], item)
 			}
 		}
@@ -169,10 +177,10 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 			}
 			items := linked[id]
 			origin, owned := p.data.origins[id]
-			if origin.Target != p.selected && len(items) == 0 {
+			if origin.Target != target && len(items) == 0 {
 				// Preserve workspace attention on the Sailry landing view without
 				// attributing unowned conversations to a Bot, team, or role.
-				if !owned && p.selected == sailry {
+				if !owned && target == sailry {
 					kind := activityKind(*session, false)
 					if kind != "" && (kind == "input" || kind == "approval" || inProject(*session, protocol.ProjectID{})) {
 						row := newActivity(p.services.Node, *session, kind, p.data.activityProject(session.Project))
@@ -189,8 +197,11 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 				continue
 			}
 			row := newActivity(p.services.Node, *session, kind, p.data.activityProject(session.Project))
-			row.Person, _ = p.data.cardPerson(p.selected, session)
-			row.Person = row.Person.forSession(session)
+			personKey := target
+			if isProjectLeadOrigin(personKey) {
+				personKey = projectLeadPersonKey(session)
+			}
+			row.Person, _ = p.data.cardPerson(personKey, session)
 			row.Selected = current == id
 			if kind != "" {
 				// Keep the conversation-level activity singular, even with
@@ -218,7 +229,7 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 
 func (p *workbench) discussionActivity(child view.Session, item service.Item) (activityEntry, bool) {
 	origin, responsible, ok := discussionChild(child, p.data.origins)
-	if !ok || origin.Target != p.selected {
+	if !ok || origin.Target != p.activityTarget() {
 		return activityEntry{}, false
 	}
 	kind := activityKind(child, true)
@@ -232,8 +243,11 @@ func (p *workbench) discussionActivity(child view.Session, item service.Item) (a
 	row.ContextKey = "assistant_activity_discussion_run"
 	row.target.parent = (*child.Delegation).Session
 	parent := p.data.cardSessions[row.target.parent]
-	row.Person, _ = p.data.cardPerson(responsible, &child, parent)
-	row.Person = row.Person.forSession(parent)
+	personKey := responsible
+	if isProjectLeadOrigin(personKey) {
+		personKey = projectLeadPersonKey(parent)
+	}
+	row.Person, _ = p.data.cardPerson(personKey, &child, parent)
 	if item.ID != 0 {
 		row.addItem(item)
 		row.Stage = item.Status
@@ -242,7 +256,7 @@ func (p *workbench) discussionActivity(child view.Session, item service.Item) (a
 }
 
 func (p *workbench) projectWorkActivity(work view.Session, assignment service.Assignment, item service.Item) (activityEntry, bool) {
-	if assignment.Node != p.services.Node || assignment.Target != p.selected {
+	if assignment.Node != p.services.Node || assignment.Target != p.activityTarget() {
 		return activityEntry{}, false
 	}
 	// A later conversation turn can need attention, but it is not the
@@ -259,8 +273,11 @@ func (p *workbench) projectWorkActivity(work view.Session, assignment service.As
 	row.ContextKey = "assistant_activity_project_work"
 	row.target.dispatch, row.target.sourceTurn, row.target.turn = task.Source, task.SourceTurn, task.Turn
 	source := p.data.cardSessions[assignment.Session]
-	row.Person, _ = p.data.cardPerson(assignment.Target, source)
-	row.Person = row.Person.forSession(source)
+	personKey := assignment.Target
+	if isProjectLeadOrigin(personKey) {
+		personKey = projectLeadPersonKey(source)
+	}
+	row.Person, _ = p.data.cardPerson(personKey, source)
 	if item.ID != 0 {
 		row.ItemID, row.Stage = item.ID, item.Status
 	}

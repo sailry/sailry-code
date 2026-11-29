@@ -94,8 +94,8 @@ func (s *Store) CreateGroup(draft GroupDraft) (Group, error) {
 		return Group{}, errors.New("select one or more distinct team or role members")
 	}
 
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return Group{}, err

@@ -124,7 +124,7 @@ func TestTaskStopRejectsStaleOrReadOnlyConfirmation(t *testing.T) {
 			p, snapshot, task := taskPaneFixture(t)
 			tc.change(p, snapshot)
 			p.stopTaskTurn(task)
-			if p.working || len(p.taskStopInFlight) != 0 || len(p.taskStopRequests) != 0 {
+			if p.mutating || len(p.taskStopInFlight) != 0 || len(p.taskStopRequests) != 0 {
 				t.Fatal("rejected stop left an admitted request")
 			}
 		})
@@ -142,7 +142,7 @@ func TestTaskStopInFlightOnlyBlocksTheConfirmedTurn(t *testing.T) {
 		return protocol.Output{}, context.Canceled
 	}
 	p.stopTaskTurn(task)
-	if p.working || !p.writableTask(task.item, nil) || !p.taskStopInFlight[task.facts.stop] || p.taskPaneFacts(task.item).CanStop {
+	if p.mutating || !p.writableTask(task.item, nil) || !p.taskStopInFlight[task.facts.stop] || p.taskPaneFacts(task.item).CanStop {
 		t.Fatal("a pending stop must only lock the stop control for the confirmed turn")
 	}
 	p.stopTaskTurn(task) // Stale confirmation while the first worker has not yet run.
@@ -158,12 +158,12 @@ func TestTaskStopInFlightOnlyBlocksTheConfirmedTurn(t *testing.T) {
 		t.Fatalf("the original stop blocked a distinct turn in the same session: %+v", facts)
 	}
 	p.data.cardSessions[task.session] = current
-	p.working = true // A separate task edit started while the stop was pending.
-	workers[0]()     // Cancellation, including an undeliverable UI callback, must still release the target.
-	if !p.working {
+	p.mutating = true // A separate task edit started while the stop was pending.
+	workers[0]()      // Cancellation, including an undeliverable UI callback, must still release the target.
+	if !p.mutating {
 		t.Fatal("stop completion cleared another operation's busy state")
 	}
-	p.working = false
+	p.mutating = false
 	if sends != 1 || len(p.taskStopInFlight) != 0 || !p.taskPaneFacts(task.item).CanStop {
 		t.Fatalf("canceled stop did not release the target: sends = %d, in flight = %v", sends, p.taskStopInFlight)
 	}

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -142,7 +143,8 @@ func TestStoreIsolatesProfiles(t *testing.T) {
 
 func TestStoreRejectsUnknownFormatWithoutOverwriting(t *testing.T) {
 	for _, tc := range []struct{ name, data string }{
-		{"version", `{"version":2,"items":[]}`},
+		{"version", `{"version":5,"items":[]}`},
+		{"version zero", `{"version":0,"items":[]}`},
 		{"unknown field", `{"version":1,"items":[],"future":true}`},
 		{"missing items", `{"version":1}`},
 		{"truncated", `{"version":1,"items":[`},
@@ -207,6 +209,110 @@ func TestStoreRequiresProfile(t *testing.T) {
 	}
 	if _, err := store.Link(1, 1, protocol.SessionID{1}); err == nil {
 		t.Fatal("linked an item without a profile")
+	}
+}
+
+func TestStoreMigratesV1ToV2Losslessly(t *testing.T) {
+	profile := t.TempDir()
+	path := filepath.Join(profile, storeFilename)
+	node := protocol.NodeID{1}
+	project := protocol.ProjectID{2}
+	session := protocol.SessionID{3}
+	teamID := protocol.TeamID{4}
+
+	v1 := storeData{
+		Version: 1,
+		Items: []Item{
+			{
+				ID: 1, Revision: 2, CreatedAt: 100, UpdatedAt: 200,
+				Title: "Legacy task", Status: InProgress, Node: node, Project: project,
+				Session: session, Owner: "self", Description: "Keep me",
+			},
+		},
+		Bindings: []Binding{
+			{Scope: Scope{Node: node, Project: project, Target: "bot"}, Session: session, Ready: true},
+		},
+		Groups: []Group{
+			{
+				ID:      GroupID("0123456789abcdef0123456789abcdef"),
+				Name:    "Core",
+				Members: []GroupMember{{Kind: GroupMemberTeam, ID: teamID.String()}},
+			},
+		},
+		Records: []TaskRecord{
+			{ItemID: 1, Revision: 1, At: 100, Kind: RecordCreated, Owner: "self", Status: Todo},
+			{ItemID: 1, Revision: 2, At: 200, Kind: RecordMoved, Owner: "self", PreviousStatus: Todo, Status: InProgress},
+		},
+	}
+	rawV1, err := json.Marshal(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, rawV1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewStore(profile)
+	items, bindings, groups, charters, reports, inbox, err := store.ReadCommandCenter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(items, v1.Items) {
+		t.Fatalf("items = %+v; want %+v", items, v1.Items)
+	}
+	if len(bindings) != 1 || bindings[0].Scope != v1.Bindings[0].Scope || bindings[0].Session != session || !bindings[0].Ready {
+		t.Fatalf("bindings = %+v; want %+v", bindings, v1.Bindings)
+	}
+	if len(groups) != 1 || groups[0].ID != v1.Groups[0].ID || groups[0].Name != "Core" || !slices.Equal(groups[0].Members, v1.Groups[0].Members) {
+		t.Fatalf("groups = %+v; want %+v", groups, v1.Groups)
+	}
+	if len(charters) != 0 || len(reports) != 0 || len(inbox) != 0 {
+		t.Fatalf("expected empty v2 slices on v1 load: charters=%d reports=%d inbox=%d", len(charters), len(reports), len(inbox))
+	}
+	history, err := store.History(1)
+	if err != nil || !slices.Equal(history, v1.Records) {
+		t.Fatalf("history = %+v, %v; want %+v", history, err, v1.Records)
+	}
+	pos, err := store.RecordPosition()
+	if err != nil || pos != 2 {
+		t.Fatalf("record position = %d, %v; want 2", pos, err)
+	}
+	// Read-only calls must NOT modify the v1 file on disk.
+	onDisk, err := os.ReadFile(path)
+	if err != nil || string(onDisk) != string(rawV1) {
+		t.Fatalf("read-only access modified v1 store on disk")
+	}
+
+	// Next write upgrades persisted file to v2 while preserving all v1 data.
+	charter, err := store.SaveCharter(Charter{Project: project, Lead: LeadBot, Goal: "Ship v2"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var header struct {
+		Version int `json:"version"`
+	}
+	upgraded, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(upgraded, &header); err != nil || header.Version != storeVersion {
+		t.Fatalf("persisted version = %d (err=%v); want %d", header.Version, err, storeVersion)
+	}
+
+	reloaded := NewStore(profile)
+	rItems, rBindings, rGroups, rCharters, rReports, rInbox, err := reloaded.ReadCommandCenter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rItems, v1.Items) || len(rBindings) != 1 || len(rGroups) != 1 {
+		t.Fatalf("v1 data lost after upgrade: items=%+v bindings=%+v groups=%+v", rItems, rBindings, rGroups)
+	}
+	if len(rCharters) != 1 || rCharters[0].Project != charter.Project || rCharters[0].Goal != "Ship v2" || len(rReports) != 0 || len(rInbox) != 0 {
+		t.Fatalf("v2 data mismatch after reload: charters=%+v reports=%+v inbox=%+v", rCharters, rReports, rInbox)
+	}
+	rHistory, err := reloaded.History(1)
+	if err != nil || !slices.Equal(rHistory, v1.Records) {
+		t.Fatalf("task history lost after upgrade: %+v, %v", rHistory, err)
 	}
 }
 

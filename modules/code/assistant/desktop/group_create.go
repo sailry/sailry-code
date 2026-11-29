@@ -110,9 +110,9 @@ func (f *groupCreateForm) submit(c *ui.Context, candidates []recipientRow, s scr
 	})
 }
 
-// renderGroupCreate is the inline form under the group chat heading. The
-// Harness SDK exposes no Kit dialog to modules and a page-local modal would
-// bypass Kit's frost, so it opens in place in the sidebar column.
+// renderGroupCreate opens an inline group-chat creation form directly in the
+// sidebar column so the owner can create a group chat in place without leaving
+// the current view.
 func renderGroupCreate(c *ui.Context, f *groupCreateForm, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	teams, roles := groupCandidates(s.Recipients)
@@ -139,9 +139,9 @@ func renderGroupCreate(c *ui.Context, f *groupCreateForm, s screen, a screenActi
 		ui.TextInput(c.Key("name"), &f.name).Label(label).Placeholder(placeholder).FillWidth().
 			Disabled(f.busy).FocusBind(&f.focus, groupNameField).OnSubmit(submit)
 		if len(candidates) == 0 {
-			ui.Column(c.Key("empty")).FillWidth().Gap(m.hair).Padding(m.tight, 0).Children(func() {
-				ui.Text(c, i18n.T(c, "assistant_group_members_empty")).FontSize(m.caption).FontWeight(500).TextColor(p.SidebarForeground)
-				ui.Text(c, i18n.T(c, "assistant_group_members_empty_hint")).FontSize(m.caption).TextColor(p.Description())
+			ui.Column(c.Key("empty")).FillWidth().Gap(kit.TitleGap).Padding(m.tight, 0).Children(func() {
+				ui.Text(c, i18n.T(c, "assistant_group_members_empty")).FontSize(m.title).TextColor(p.SidebarForeground)
+				ui.Text(c, i18n.T(c, "assistant_group_members_empty_hint")).FontSize(m.title).TextColor(p.Description())
 			})
 		} else {
 			groupMemberList(c, f, "teams", i18n.T(c, "assistant_teams"), teams, f.busy)
@@ -161,8 +161,8 @@ func renderGroupCreate(c *ui.Context, f *groupCreateForm, s screen, a screenActi
 func groupMessage(c *ui.Context, key, text string) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Row(c.Key(key)).FillWidth().Gap(m.tight).AlignItems(ui.Start).Role(ui.RoleAlert).Label(text).Children(func() {
-		ui.Icon(c, icons.CircleX).FontSize(m.caption).TextColor(p.Danger).Shrink(0)
-		ui.Text(c, text).FontSize(m.caption).TextColor(p.Danger).MaxLines(3).Shrink(1).MinWidth(0)
+		ui.Icon(c, icons.CircleX).FontSize(m.mark).TextColor(p.Danger).Shrink(0)
+		ui.Text(c, text).FontSize(m.title).TextColor(p.Danger).MaxLines(3).Shrink(1).MinWidth(0)
 	})
 }
 
@@ -179,20 +179,20 @@ func groupMemberList(c *ui.Context, f *groupCreateForm, key, title string, rows 
 			picked++
 		}
 	}
-	ui.Column(c.Key(key)).FillWidth().Gap(m.hair).Children(func() {
+	ui.Column(c.Key(key)).FillWidth().Gap(kit.TitleGap).Children(func() {
 		ui.Row(c.Key("lbl")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, title).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Shrink(1).MinWidth(0)
 			if picked > 0 {
-				ui.Text(c, i18n.T(c, "assistant_group_picked", "count", picked)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
+				ui.Text(c, i18n.T(c, "assistant_group_picked", "count", picked)).FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0)
 			}
 		})
 		for _, r := range rows {
 			name := r.displayName(c)
 			on := f.picked[r.Key]
 			ui.Row(c.Key(r.Key)).FillWidth().MinHeight(m.avatar).Gap(m.item).AlignItems(ui.Center).Children(func() {
-				ui.Checkbox(c.Key("check"), &on, "").Label(name).Disabled(locked).Shrink(0).OnChange(func() { f.toggle(r.Key, on) })
 				renderAvatarAt(c, r, m.cardAvatar)
 				ui.Text(c, name).FontSize(m.title).TextColor(p.SidebarForeground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				ui.Switch(c.Key("check"), &on).Label(name).Disabled(locked).Shrink(0).OnChange(func() { f.toggle(r.Key, on) })
 			})
 		}
 	})

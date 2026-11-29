@@ -81,6 +81,6 @@ func taskPaneRun(session *view.Session) (target taskStopTarget, started, finishe
 
 func (p *workbench) taskStopAvailable() bool {
 	s := p.services
-	return p.board && p.loaded && !p.working && p.store != nil && p.data.connected && s.Connected != nil && s.Connected() &&
+	return (p.board || p.boardItem != 0) && p.loaded && !p.mutating && (p.store != nil || p.useNodeBoard()) && p.data.connected && s.Connected != nil && s.Connected() &&
 		s.Snapshot != nil && s.Prepare != nil && s.Settle != nil && s.Resolve != nil && s.Async != nil && s.Post != nil
 }

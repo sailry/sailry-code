@@ -106,7 +106,11 @@ func (p *workbench) cardMetadata(item service.Item) cardMeta {
 		}
 	}
 	if assignment, ok := p.data.assignments[item.Assignment]; ok && matchesProjectWorkCard(item, assignment) {
-		add(assignment.Target)
+		if isProjectLeadOrigin(assignment.Target) {
+			add(projectLeadPersonKey(parent))
+		} else {
+			add(assignment.Target)
+		}
 	} else {
 		if parent != nil {
 			add(p.cardRecipient(*parent))

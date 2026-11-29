@@ -19,6 +19,8 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	var roleDraft, teamDraft view.ConversationDraft
 	roleDraft.Role[0], teamDraft.Team[0] = 4, 5
 	role, team := "role:"+roleDraft.Role.String(), "team:"+teamDraft.Team.String()
+	group := service.Group{ID: "009dc909904e4f93959d514e03e56228", Name: "Release Sync"}
+	groupKey := group.Key()
 	var mounts []view.ConversationSpec
 	p := workbench{
 		ctx: t.Context(), active: true, visible: func() bool { return true }, loaded: true,
@@ -34,9 +36,11 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		}},
 		data: catalog{
 			connected: true,
+			groups:    map[string]service.Group{groupKey: group},
 			projects:  []projectEntry{{}, {projectRow{Key: first.String()}, first}, {projectRow{Key: second.String()}, second}},
 			recipients: []recipient{
 				{recipientRow: recipientRow{Key: sailry}},
+				{recipientRow: recipientRow{Key: groupKey, Name: group.Name, Group: groupRecipientKind}},
 				{recipientRow{Key: role, Group: "role"}, roleDraft},
 				{recipientRow{Key: team, Group: "team"}, teamDraft},
 			},
@@ -73,40 +77,37 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		t.Fatal("bot should offer project references, not a project picker")
 	}
 
+	// Team and role recipients cannot be opened as new chats from navigation.
 	p.selectRecipient(role)
 	p.projectScreen()
+	p.selectRecipient(team)
+	p.projectScreen()
+	if len(mounts) != 1 || p.selected != sailry || !bot.CanSend() {
+		t.Fatalf("team/role selectRecipient unexpectedly created a mount or changed selection: mounts=%d selected=%q", len(mounts), p.selected)
+	}
+
+	p.selectRecipient(groupKey)
+	p.projectScreen()
 	if len(mounts) != 2 {
-		t.Fatalf("mounts after selecting role = %d, want 2", len(mounts))
+		t.Fatalf("mounts after selecting group chat = %d, want 2", len(mounts))
 	}
-	roleMount := mounts[1]
-	if roleMount.Draft.Role != roleDraft.Role || roleMount.Draft.Project != empty.Project || roleMount.SelectWorkspaceProject != nil || !roleMount.ProjectMentions || !roleMount.CanSend() || bot.CanSend() {
-		t.Fatal("role mount did not stay projectless or suspend the group draft")
+	groupMount := mounts[1]
+	if groupMount.Draft.Project != empty.Project || groupMount.SelectWorkspaceProject != nil || !groupMount.ProjectMentions || !groupMount.CanSend() || bot.CanSend() {
+		t.Fatal("named group mount did not stay projectless or suspend the group draft")
 	}
-	if got := roleMount.Draft.Association; got == nil || *got != (view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: role}) {
-		t.Fatalf("role chat association = %+v", got)
+	if got := groupMount.Draft.Association; got == nil || got.Namespace != assistantNamespace || got.Kind != view.NamedGroupChatAssociationKind || got.ID != groupKey {
+		t.Fatalf("group chat association = %+v", got)
 	}
 	p.selectProject(second.String())
 	p.projectScreen()
-	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !roleMount.CanSend() || roleMount.Draft.Project != empty.Project {
-		t.Fatal("filtering the visible board should change its cards, not the open role conversation")
+	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !groupMount.CanSend() || groupMount.Draft.Project != empty.Project {
+		t.Fatal("filtering the visible board should change its cards, not the open group conversation")
 	}
 	p.showBoard()
 	p.selectProject(second.String())
 	p.projectScreen()
 	if got := p.projection.Items; len(got) != 1 || got[0].ID != 2 {
 		t.Fatalf("second project filter = %+v", got)
-	}
-	p.selectRecipient(team)
-	p.projectScreen()
-	if len(mounts) != 3 {
-		t.Fatalf("mounts after selecting team = %d, want 3", len(mounts))
-	}
-	teamMount := mounts[2]
-	if teamMount.Draft.Team != teamDraft.Team || teamMount.Draft.Project != empty.Project || teamMount.SelectWorkspaceProject != nil || !teamMount.ProjectMentions || !teamMount.CanSend() {
-		t.Fatal("team mount did not stay projectless")
-	}
-	if got := teamMount.Draft.Association; got == nil || *got != (view.ConversationAssociation{Namespace: assistantNamespace, Kind: assistantAssociation, ID: team}) {
-		t.Fatalf("team chat association = %+v", got)
 	}
 	for i, mount := range mounts {
 		if !mount.HideModeControls {
@@ -116,7 +117,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 
 	p.selectRecipient(sailry)
 	p.projectScreen()
-	if len(mounts) != 3 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
+	if len(mounts) != 2 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
 		t.Fatal("switching recipients or projects moved or replaced the bot draft")
 	}
 }
@@ -218,12 +219,12 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	}
 	p.openSession(node, global.ID)
 	p.projectScreen()
-	if !spec.Match(global) || !spec.CanSend() || !p.projection.CanLink || p.projection.Identity.nameKey != sailryBotNameKey || global.Association.Kind != assistantAssociation {
+	if !spec.Match(global) || !spec.CanSend() || !p.projection.CanLink || p.projection.Identity.nameKey != assistantBotNameKey || global.Association.Kind != assistantAssociation {
 		t.Fatal("projectless Bot history lost its original type or write access")
 	}
 	p.openSession(node, group.ID)
 	p.projectScreen()
-	if selected != group.ID || p.boardFilter != workspace.String() || !spec.CanSend() || p.projection.Identity.nameKey != sailryGroupChatNameKey {
+	if selected != group.ID || p.boardFilter != workspace.String() || !spec.CanSend() || p.projection.Identity.nameKey != assistantBotNameKey {
 		t.Fatal("global group chat could not be opened by its exact activity ID")
 	}
 }
@@ -298,8 +299,8 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			}
 			p.data = readCatalog(p.services, p.bindings)
 			p.projectScreen()
-			if p.projection.Session != (protocol.SessionID{}) || !spec.CanSend() {
-				t.Fatal("project history became a recipient default")
+			if p.projection.Session != (protocol.SessionID{}) || spec.CanSend() {
+				t.Fatal("project history became a recipient default or legacy team/role draft allowed new chat creation")
 			}
 			p.openSession(node, associated.ID)
 			p.projectScreen()
@@ -394,20 +395,20 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	for _, tc := range []struct{ locale, group, bot string }{
-		{"en", "Sailry Group Chat", "Sailry Bot"}, {"zh-CN", "Sailry 群聊", "Sailry 助手"},
+	for _, tc := range []struct{ locale, nav, group, bot string }{
+		{"en", "Bot", "Bot", "Bot"}, {"zh-CN", "助手", "助手", "助手"},
 	} {
 		tester.SetLocale(tc.locale)
 		selected = protocol.SessionID{}
 		p.projectScreen()
 		tester.Frame()
-		if _, ok := tester.AccessByRole(ui.RoleButton, tc.group); !ok || welcome != tc.group {
-			t.Fatalf("%s: group navigation or welcome missing (welcome %q)", tc.locale, welcome)
+		if _, ok := tester.AccessByRole(ui.RoleButton, tc.nav); !ok || welcome != tc.group {
+			t.Fatalf("%s: Bot navigation or welcome missing (welcome %q)", tc.locale, welcome)
 		}
 		selected = legacy.ID
 		p.projectScreen()
 		tester.Frame()
-		if _, ok := tester.AccessByRole(ui.RoleButton, tc.group); !ok || welcome != tc.bot || !tester.HasText(tc.bot) {
+		if _, ok := tester.AccessByRole(ui.RoleButton, tc.nav); !ok || welcome != tc.bot || !tester.HasText(tc.bot) {
 			t.Fatalf("%s: private history changed the navigation title or lost its own title (welcome %q)", tc.locale, welcome)
 		}
 	}

@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -38,31 +43,141 @@ func (s Status) valid() bool {
 // WorkExecutor records the confirmed Node dispatch target, independent of Owner.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
-	ID                 uint64             `json:"id"`
-	Revision           uint64             `json:"revision"`
-	CreatedAt          int64              `json:"created_at,omitempty"`
-	UpdatedAt          int64              `json:"updated_at,omitempty"`
-	Title              string             `json:"title"`
-	Status             Status             `json:"status"`
-	Node               protocol.NodeID    `json:"node,omitzero"`
-	Project            protocol.ProjectID `json:"project,omitzero"`
-	Session            protocol.SessionID `json:"session,omitzero"`
-	Assignment         protocol.SessionID `json:"assignment,omitzero"`
-	Target             string             `json:"target"`
-	Description        string             `json:"description,omitempty"`
-	AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
-	Owner              string             `json:"owner,omitempty"`
-	ExecutionState     ExecutionState     `json:"execution_state,omitempty"`
-	Progress           string             `json:"progress,omitempty"`
-	Delivery           string             `json:"delivery,omitempty"`
-	ReviewNote         string             `json:"review_note,omitempty"`
-	WorkID             protocol.RequestID `json:"work_id,omitzero"`
-	WorkRevision       uint64             `json:"work_revision,omitempty"`
-	WorkExecutor       string             `json:"work_executor,omitempty"`
-	WorkTurn           protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
-	WorkDeliveryTurn   protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
-	NeedsInput         string             `json:"needs_input,omitempty"`
-	PendingStart       string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.
+	ID                  uint64             `json:"id"`
+	Revision            uint64             `json:"revision"`
+	CreatedAt           int64              `json:"created_at,omitempty"`
+	UpdatedAt           int64              `json:"updated_at,omitempty"`
+	CreatedBy           string             `json:"created_by,omitempty"` // Reserved principal ID for multi-user V2.
+	Acceptor            string             `json:"acceptor,omitempty"`   // Reserved designated acceptor principal ID for V2.
+	Title               string             `json:"title"`
+	Status              Status             `json:"status"`
+	Node                protocol.NodeID    `json:"node,omitzero"`
+	Project             protocol.ProjectID `json:"project,omitzero"`
+	Session             protocol.SessionID `json:"session,omitzero"`
+	Assignment          protocol.SessionID `json:"assignment,omitzero"`
+	Target              string             `json:"target"`
+	Description         string             `json:"description,omitempty"`
+	AcceptanceCriteria  string             `json:"acceptance_criteria,omitempty"`
+	Owner               string             `json:"owner,omitempty"`
+	ExecutionState      ExecutionState     `json:"execution_state,omitempty"`
+	Progress            string             `json:"progress,omitempty"`
+	Delivery            string             `json:"delivery,omitempty"`
+	PendingDelivery     string             `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
+	PendingDeliveryTurn protocol.TurnID    `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
+	ReviewNote          string             `json:"review_note,omitempty"`
+	WorkID              protocol.RequestID `json:"work_id,omitzero"`
+	WorkRevision        uint64             `json:"work_revision,omitempty"`
+	WorkExecutor        string             `json:"work_executor,omitempty"`
+	WorkTurn            protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
+	WorkDeliveryTurn    protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
+	DeliveryVersion     uint64             `json:"delivery_version,omitempty"`  // Monotonic formal delivery sequence (Node or manual Deliver).
+	NeedsInput          string             `json:"needs_input,omitempty"`
+	PendingStart        string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.
+	ExternalRefs        ExternalRefs       `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
+}
+
+const maxExternalRefs = 8
+
+// ExternalRefs is a JSON-array value container for bounded external issue and
+// channel references that keeps Item a comparable Go value type.
+type ExternalRefs struct {
+	n     uint8
+	items [maxExternalRefs]protocol.ExternalRef
+}
+
+func (r ExternalRefs) IsZero() bool { return r.n == 0 }
+func (r ExternalRefs) Len() int     { return int(r.n) }
+func (r ExternalRefs) At(i int) protocol.ExternalRef {
+	return r.items[i]
+}
+
+// Slice returns a copy of the stored external references.
+func (r ExternalRefs) Slice() []protocol.ExternalRef {
+	if r.n == 0 {
+		return nil
+	}
+	return append([]protocol.ExternalRef(nil), r.items[:r.n]...)
+}
+
+func (r ExternalRefs) Validate() error {
+	if int(r.n) > maxExternalRefs {
+		return fmt.Errorf("too many external references (max %d)", maxExternalRefs)
+	}
+	for i := 0; i < int(r.n); i++ {
+		if err := r.items[i].Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func externalRefsSameTarget(a, b protocol.ExternalRef) bool {
+	if !strings.EqualFold(a.Provider, b.Provider) || !strings.EqualFold(a.Kind, b.Kind) {
+		return false
+	}
+	if strings.EqualFold(a.Provider, "github") {
+		return strings.EqualFold(a.ID, b.ID)
+	}
+	return a.ID == b.ID
+}
+
+// Upsert inserts or updates ref by (Provider, Kind, ID) while retaining other
+// external links on the same card (e.g., Feishu chat + GitHub issue).
+func (r ExternalRefs) Upsert(ref protocol.ExternalRef) (ExternalRefs, error) {
+	if err := ref.Validate(); err != nil {
+		return ExternalRefs{}, err
+	}
+	for i := 0; i < int(r.n); i++ {
+		if externalRefsSameTarget(r.items[i], ref) {
+			r.items[i] = ref
+			return r, nil
+		}
+	}
+	if int(r.n) >= maxExternalRefs {
+		return ExternalRefs{}, fmt.Errorf("too many external references (max %d)", maxExternalRefs)
+	}
+	r.items[r.n] = ref
+	r.n++
+	return r, nil
+}
+
+func NewExternalRefs(refs []protocol.ExternalRef) (ExternalRefs, error) {
+	var out ExternalRefs
+	if len(refs) > maxExternalRefs {
+		return out, fmt.Errorf("too many external references (max %d)", maxExternalRefs)
+	}
+	var err error
+	for _, ref := range refs {
+		out, err = out.Upsert(ref)
+		if err != nil {
+			return ExternalRefs{}, err
+		}
+	}
+	return out, nil
+}
+
+func (r ExternalRefs) MarshalJSON() ([]byte, error) {
+	if r.n == 0 {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(r.items[:r.n])
+}
+
+func (r *ExternalRefs) UnmarshalJSON(data []byte) error {
+	var raw []protocol.ExternalRef
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	parsed, err := NewExternalRefs(raw)
+	if err != nil {
+		return err
+	}
+	*r = parsed
+	return nil
+}
+
+func validPrincipalToken(value string) bool {
+	return value == "" || (len(value) <= 128 && strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl))
 }
 
 // Draft supplies the initial fields of a new work item. If Session is set,
@@ -76,29 +191,256 @@ type Draft struct {
 	Description        string
 	AcceptanceCriteria string
 	Owner              string
+	CreatedBy          string
+	Acceptor           string
+	ExternalRefs       []protocol.ExternalRef
 }
 
 const (
 	storeFilename = "assistant-work-items.json"
-	storeVersion  = 1
+	storeVersion  = 4
 )
 
 // ErrRevisionConflict indicates that an item has changed since it was read.
 var ErrRevisionConflict = errors.New("work item revision conflict")
 
-// Serialize read-modify-write across Store handles in this process, even when
-// more than one handle opens the same profile.
-var storeMu sync.Mutex
+// Per-profile mutex and stat-validated snapshot cache so distinct Store handles
+// sharing one profile synchronize cleanly while independent profiles never block
+// each other, and read-only calls avoid re-parsing unchanged files.
+type storeLockEntry struct {
+	mu              sync.Mutex
+	pendingNotify   bool
+	hasCache        bool
+	fileInfo        fs.FileInfo
+	modTimeNano     int64
+	size            int64
+	data            storeData
+	corruptBackedUp bool
+	corruptModTime  int64
+	corruptSize     int64
+}
+
+var (
+	storeLocksMu sync.Mutex
+	storeLocks   = map[string]*storeLockEntry{}
+)
+
+func storeLockFor(path string) *storeLockEntry {
+	clean := ""
+	if strings.TrimSpace(path) != "" {
+		clean = filepath.Clean(path)
+	}
+	storeLocksMu.Lock()
+	defer storeLocksMu.Unlock()
+	entry := storeLocks[clean]
+	if entry == nil {
+		entry = &storeLockEntry{}
+		storeLocks[clean] = entry
+	}
+	return entry
+}
+
+func (s *Store) lockEntry() *storeLockEntry {
+	return storeLockFor(s.path)
+}
+
+func (s *Store) lock() {
+	s.lockEntry().mu.Lock()
+}
+
+func (s *Store) unlock() {
+	entry := s.lockEntry()
+	notify := entry.pendingNotify
+	entry.pendingNotify = false
+	entry.mu.Unlock()
+	if notify {
+		s.notifySubscribers()
+	}
+}
 
 type storeData struct {
-	Version  int          `json:"version"`
-	Items    []Item       `json:"items"`
-	Bindings []Binding    `json:"conversations,omitempty"`
-	Groups   []Group      `json:"groups,omitempty"`
-	Records  []TaskRecord `json:"task_history,omitempty"`
+	Version             int                  `json:"version"`
+	Items               []Item               `json:"items"`
+	Bindings            []Binding            `json:"conversations,omitempty"`
+	Groups              []Group              `json:"groups,omitempty"`
+	Records             []TaskRecord         `json:"task_history,omitempty"`
+	Charters            []Charter            `json:"charters,omitempty"`
+	Bots                []Bot                `json:"bots,omitempty"`
+	LeadGenerations     map[string]uint64    `json:"lead_generations,omitempty"`
+	Reports             []Report             `json:"reports,omitempty"`
+	Inbox               []InboxItem          `json:"inbox,omitempty"`
+	NextReportID        uint64               `json:"next_report_id,omitempty"`
+	NextInboxID         uint64               `json:"next_inbox_id,omitempty"`
+	DigestConfig        *OwnerDigestConfig   `json:"digest_config,omitempty"`
+	WakeUsage           []ProjectWakeUsage   `json:"wake_usage,omitempty"`
+	WakeHandled         []WakeHandled        `json:"wake_handled,omitempty"`
+	PendingBriefWakes   []PendingBriefWake   `json:"pending_brief_wakes,omitempty"`
+	Minutes             []MeetingMinutes     `json:"minutes,omitempty"`
+	NextMinutesID       uint64               `json:"next_minutes_id,omitempty"`
+	Sources             []ProjectSource      `json:"sources,omitempty"`
+	TriageItems         []TriageItem         `json:"triage_items,omitempty"`
+	NextTriageID        uint64               `json:"next_triage_id,omitempty"`
+	NextTriageSeq       uint64               `json:"next_triage_seq,omitempty"`
+	DismissedTriageRefs []DismissedTriageRef `json:"dismissed_triage_refs,omitempty"`
 
 	assignments map[assignmentKey]uint64 // Current and historical assignment owners, rebuilt on load.
 	workIDs     map[nodeWorkKey]uint64   // Node work IDs and pending start reservations, rebuilt on load.
+}
+
+func cloneStoreData(d storeData) storeData {
+	out := d
+	out.Items = slices.Clone(d.Items)
+	out.Bindings = slices.Clone(d.Bindings)
+	if d.Groups != nil {
+		out.Groups = make([]Group, len(d.Groups))
+		for i, g := range d.Groups {
+			g.Members = slices.Clone(g.Members)
+			out.Groups[i] = g
+		}
+	}
+	out.Records = slices.Clone(d.Records)
+	if d.Charters != nil {
+		out.Charters = make([]Charter, len(d.Charters))
+		for i, c := range d.Charters {
+			out.Charters[i] = cloneCharter(c)
+		}
+	}
+	if d.Bots != nil {
+		out.Bots = make([]Bot, len(d.Bots))
+		for i, b := range d.Bots {
+			out.Bots[i] = cloneBot(b)
+		}
+	}
+	out.LeadGenerations = maps.Clone(d.LeadGenerations)
+	if d.Reports != nil {
+		out.Reports = make([]Report, len(d.Reports))
+		for i, r := range d.Reports {
+			out.Reports[i] = cloneReport(r)
+		}
+	}
+	if d.Inbox != nil {
+		out.Inbox = make([]InboxItem, len(d.Inbox))
+		for i, it := range d.Inbox {
+			out.Inbox[i] = cloneInboxItem(it)
+		}
+	}
+	if d.DigestConfig != nil {
+		cfg := cloneOwnerDigestConfig(*d.DigestConfig)
+		out.DigestConfig = &cfg
+	}
+	out.WakeUsage = slices.Clone(d.WakeUsage)
+	out.WakeHandled = slices.Clone(d.WakeHandled)
+	out.PendingBriefWakes = slices.Clone(d.PendingBriefWakes)
+	if d.Minutes != nil {
+		out.Minutes = make([]MeetingMinutes, len(d.Minutes))
+		for i, m := range d.Minutes {
+			out.Minutes[i] = cloneMeetingMinutes(m)
+		}
+	}
+	if d.Sources != nil {
+		out.Sources = make([]ProjectSource, len(d.Sources))
+		for i, src := range d.Sources {
+			out.Sources[i] = cloneProjectSource(src)
+		}
+	}
+	if d.TriageItems != nil {
+		out.TriageItems = make([]TriageItem, len(d.TriageItems))
+		for i, it := range d.TriageItems {
+			out.TriageItems[i] = cloneTriageItem(it)
+		}
+	}
+	out.DismissedTriageRefs = slices.Clone(d.DismissedTriageRefs)
+	if d.assignments == nil {
+		out.assignments = make(map[assignmentKey]uint64)
+	} else {
+		out.assignments = maps.Clone(d.assignments)
+	}
+	if d.workIDs == nil {
+		out.workIDs = make(map[nodeWorkKey]uint64)
+	} else {
+		out.workIDs = maps.Clone(d.workIDs)
+	}
+	return out
+}
+
+func allocNextID[T any](nextPtr *uint64, items []T, idOf func(T) uint64, exhaustedMsg string) (uint64, error) {
+	next := *nextPtr
+	if next == 0 {
+		next = 1
+	}
+	for _, it := range items {
+		if id := idOf(it); id >= next {
+			if id == math.MaxUint64 {
+				return 0, errors.New(exhaustedMsg)
+			}
+			next = id + 1
+		}
+	}
+	if next == math.MaxUint64 {
+		return 0, errors.New(exhaustedMsg)
+	}
+	*nextPtr = next + 1
+	return next, nil
+}
+
+func normalizeWeeklySchedule(hour, minute int, tz string, weekdays []int, allowAllOnEmptyEnabled bool, label string) (string, []int, error) {
+	if hour < 0 || hour > 23 {
+		return "", nil, fmt.Errorf("invalid %s hour %d", label, hour)
+	}
+	if minute < 0 || minute > 59 {
+		return "", nil, fmt.Errorf("invalid %s minute %d", label, minute)
+	}
+	cleanTZ := strings.TrimSpace(tz)
+	if len(cleanTZ) > maxCharterTimezoneBytes || strings.ContainsFunc(cleanTZ, unicode.IsControl) {
+		return "", nil, fmt.Errorf("invalid %s timezone", label)
+	}
+	if cleanTZ != "" {
+		if _, err := time.LoadLocation(cleanTZ); err != nil {
+			return "", nil, fmt.Errorf("invalid %s timezone %q", label, cleanTZ)
+		}
+	}
+	if len(weekdays) == 0 {
+		if allowAllOnEmptyEnabled {
+			return cleanTZ, []int{1, 2, 3, 4, 5, 6, 7}, nil
+		}
+		return cleanTZ, nil, nil
+	}
+	var seen [8]bool
+	days := make([]int, 0, len(weekdays))
+	for _, d := range weekdays {
+		if d < 1 || d > 7 || seen[d] {
+			return "", nil, fmt.Errorf("invalid %s weekday %d", label, d)
+		}
+		seen[d] = true
+		days = append(days, d)
+	}
+	slices.Sort(days)
+	return cleanTZ, days, nil
+}
+
+func validateWeeklySchedule(enabled bool, hour, minute int, tz string, weekdays []int, label string) error {
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return fmt.Errorf("invalid %s time", label)
+	}
+	if len(tz) > maxCharterTimezoneBytes || strings.TrimSpace(tz) != tz || strings.ContainsFunc(tz, unicode.IsControl) {
+		return fmt.Errorf("invalid %s timezone", label)
+	}
+	if tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("invalid %s timezone", label)
+		}
+	}
+	if enabled && len(weekdays) == 0 {
+		return fmt.Errorf("enabled %s requires weekdays", label)
+	}
+	prev := 0
+	for _, d := range weekdays {
+		if d < 1 || d > 7 || d <= prev {
+			return fmt.Errorf("invalid %s weekdays", label)
+		}
+		prev = d
+	}
+	return nil
 }
 
 // Store reads and writes the Assistant data owned by a single profile.
@@ -119,10 +461,47 @@ func NewStore(profileDir string) *Store {
 
 // List returns work items in creation order.
 func (s *Store) List() ([]Item, error) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	return data.Items, err
+}
+
+// Item returns a single work item by ID without cloning the full board slice.
+func (s *Store) Item(id uint64) (Item, bool, error) {
+	if id == 0 {
+		return Item{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return Item{}, false, err
+	}
+	if id > uint64(len(data.Items)) {
+		return Item{}, false, nil
+	}
+	return data.Items[id-1], true, nil
+}
+
+// ItemsByIDs loads the requested work items under one store lock.
+func (s *Store) ItemsByIDs(ids []uint64) (map[uint64]Item, error) {
+	out := make(map[uint64]Item, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if id > 0 && id <= uint64(len(data.Items)) {
+			out[id] = data.Items[id-1]
+		}
+	}
+	return out, nil
 }
 
 // Create appends a work item in Todo, even if the draft includes a session.
@@ -138,8 +517,12 @@ func (s *Store) create(ctx context.Context, draft Draft, workID protocol.Request
 	if err := checkWorkOwner(Item{}, Todo, draft.Owner); err != nil {
 		return Item{}, err
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	refs, err := NewExternalRefs(draft.ExternalRefs)
+	if err != nil {
+		return Item{}, err
+	}
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return Item{}, err
@@ -149,7 +532,8 @@ func (s *Store) create(ctx context.Context, draft Draft, workID protocol.Request
 		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
 		Description: draft.Description, AcceptanceCriteria: draft.AcceptanceCriteria, Owner: draft.Owner,
-		CreatedAt: now, UpdatedAt: now, WorkID: workID,
+		CreatedBy: draft.CreatedBy, Acceptor: draft.Acceptor,
+		CreatedAt: now, UpdatedAt: now, WorkID: workID, ExternalRefs: refs,
 	}
 	if err := data.indexNodeWork(item); err != nil {
 		return Item{}, err
@@ -193,45 +577,116 @@ func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRe
 	return s.updateScoped(context.Background(), id, revision, nil, edit)
 }
 
+// InboxTransition captures exact inbox changes committed during a single
+// locked board operation so Node callers can reconcile H3 notifications without
+// unlocking and re-reading outside the lock.
+type InboxTransition struct {
+	OpenedReviews []InboxItem
+	ClosedReviews []InboxItem
+	ClosedBlocked []InboxItem
+}
+
 func (s *Store) updateScoped(ctx context.Context, id, revision uint64, scope *projectTaskScope, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	item, _, err := s.updateScopedWithDelta(ctx, id, revision, scope, edit)
+	return item, err
+}
+
+func (s *Store) updateScopedWithDelta(ctx context.Context, id, revision uint64, scope *projectTaskScope, edit func(*storeData, *Item) (TaskRecord, error)) (Item, InboxTransition, error) {
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
-		return Item{}, err
+		return Item{}, InboxTransition{}, err
 	}
 	item, err := data.item(id)
 	if scope != nil && (err != nil || !scope.matches(*item)) {
-		return Item{}, errProjectTaskUnavailable
+		return Item{}, InboxTransition{}, errProjectTaskUnavailable
 	}
 	if err != nil {
-		return Item{}, err
+		return Item{}, InboxTransition{}, err
 	}
 	if item.Revision != revision {
-		return Item{}, ErrRevisionConflict
+		return Item{}, InboxTransition{}, ErrRevisionConflict
 	}
 	previous := *item
 	record, err := edit(&data, item)
 	if err != nil {
-		return Item{}, err
+		return Item{}, InboxTransition{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Item{}, err
+		return Item{}, InboxTransition{}, err
 	}
 	if *item == previous {
-		return *item, nil
+		return *item, InboxTransition{}, nil
 	}
-	return s.commitItem(data, item, record)
+	return s.commitItemDelta(data, previous, item, record)
 }
 
-func (s *Store) commitItem(data storeData, item *Item, record TaskRecord) (Item, error) {
+func (s *Store) commitItem(data storeData, previous Item, item *Item, record TaskRecord) (Item, error) {
+	out, _, err := s.commitItemDelta(data, previous, item, record)
+	return out, err
+}
+
+func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, record TaskRecord) (Item, InboxTransition, error) {
+	var delta InboxTransition
 	if err := data.recordChange(item, record); err != nil {
-		return Item{}, err
+		return Item{}, delta, err
+	}
+	switch record.Kind {
+	case RecordDelivered:
+		delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
+	case RecordEdited:
+		if item.Status == InReview || (item.Status == Done && item.PendingDelivery != "") {
+			delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
+		}
+	case RecordReturned, RecordAccepted:
+		delta.ClosedReviews = data.resolveTaskReviewInboxDelta(item.ID, "", item.UpdatedAt)
+	case RecordMoved:
+		if record.PreviousStatus != InReview && item.Status == InReview {
+			delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
+		} else if record.PreviousStatus == InReview && item.Status != InReview {
+			delta.ClosedReviews = data.resolveTaskReviewInboxDelta(item.ID, "", item.UpdatedAt)
+		} else if record.PreviousStatus == Done && item.Status != Done {
+			delta.ClosedReviews = data.resolveTaskReviewInboxDelta(item.ID, "", item.UpdatedAt)
+		}
+	}
+	// Close task-linked blocked inbox items when work stops waiting or transitions
+	// to Delivered/Returned/Accepted/Done/InReview (WorkRevision updates are merged
+	// directly in task_node.go).
+	if record.Kind == RecordDelivered || record.Kind == RecordReturned || record.Kind == RecordAccepted ||
+		(previous.Status != Done && item.Status == Done) ||
+		(previous.Status != InReview && item.Status == InReview) ||
+		(previous.NeedsInput != "" && item.NeedsInput == "") {
+		delta.ClosedBlocked = data.resolveTaskBlockedInboxDelta(item.ID, "", item.UpdatedAt)
 	}
 	if err := s.save(data); err != nil {
-		return Item{}, err
+		return Item{}, InboxTransition{}, err
 	}
-	return *item, nil
+	return *item, delta, nil
+}
+
+// BackfillReviewInbox ensures every InReview card and every Done card with a
+// pending delivery has an up-to-date automatic review inbox item, saving once
+// when any inbox entry changed. Keys make repeated runs idempotent.
+func (s *Store) BackfillReviewInbox() error {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, item := range data.Items {
+		if item.Status == InReview || (item.Status == Done && item.PendingDelivery != "") {
+			if data.syncTaskReviewInbox(item, item.UpdatedAt) {
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.save(data)
 }
 
 func (data *storeData) recordChange(item *Item, record TaskRecord) error {
@@ -254,9 +709,22 @@ func (s *Store) load() (storeData, error) {
 	if s.path == "" {
 		return storeData{}, errors.New("assistant profile directory is required")
 	}
+	entry := s.lockEntry()
+	if info, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
+		entry.hasCache = false
+		entry.fileInfo = nil
+		data := storeData{Version: storeVersion, Items: []Item{}, assignments: make(map[assignmentKey]uint64), workIDs: make(map[nodeWorkKey]uint64)}
+		return data, nil
+	} else if statErr == nil && entry.hasCache && entry.fileInfo != nil &&
+		os.SameFile(entry.fileInfo, info) && info.ModTime().UnixNano() == entry.modTimeNano && info.Size() == entry.size {
+		return cloneStoreData(entry.data), nil
+	}
+
 	data := storeData{assignments: make(map[assignmentKey]uint64), workIDs: make(map[nodeWorkKey]uint64)}
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
+		entry.hasCache = false
+		entry.fileInfo = nil
 		data.Version = storeVersion
 		data.Items = []Item{}
 		return data, nil
@@ -264,6 +732,7 @@ func (s *Store) load() (storeData, error) {
 	if err != nil {
 		return storeData{}, err
 	}
+	info, _ := file.Stat()
 	defer file.Close()
 
 	decoder := json.NewDecoder(file)
@@ -271,15 +740,24 @@ func (s *Store) load() (storeData, error) {
 	if err := decoder.Decode(&data); err != nil {
 		return storeData{}, fmt.Errorf("read work item store: %w", err)
 	}
-	if data.Version != storeVersion {
+	if data.Version < 1 || data.Version > storeVersion {
 		return storeData{}, fmt.Errorf("unsupported work item store version %d", data.Version)
 	}
+	// Upgrade v1 stores in memory without modifying the file on read-only calls;
+	// the next write persists storeVersion.
+	data.Version = storeVersion
 	if err := decoder.Decode(new(any)); err != io.EOF || data.Items == nil {
 		return storeData{}, errors.New("invalid work item store")
 	}
 	for i, item := range data.Items {
 		if item.ID != uint64(i)+1 || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() || !validOwner(item.Owner) {
 			return storeData{}, fmt.Errorf("invalid work item at position %d", i+1)
+		}
+		if !validPrincipalToken(item.CreatedBy) || !validPrincipalToken(item.Acceptor) {
+			return storeData{}, fmt.Errorf("invalid principal metadata at work item %d", item.ID)
+		}
+		if (item.PendingDeliveryTurn != (protocol.TurnID{}) && item.PendingDelivery == "") || (item.PendingDelivery != "" && item.Status != Done) {
+			return storeData{}, fmt.Errorf("invalid pending delivery state at work item %d", item.ID)
 		}
 		if item.ExecutionState != "" && (!item.ExecutionState.valid() || item.Assignment == (protocol.SessionID{})) {
 			return storeData{}, fmt.Errorf("invalid execution state at work item %d", item.ID)
@@ -289,6 +767,9 @@ func (s *Store) load() (storeData, error) {
 		}
 		if err := data.indexNodeWork(item); err != nil {
 			return storeData{}, fmt.Errorf("invalid Node work at item %d: %w", item.ID, err)
+		}
+		if err := item.ExternalRefs.Validate(); err != nil {
+			return storeData{}, fmt.Errorf("invalid external refs at item %d: %w", item.ID, err)
 		}
 	}
 	if err := data.indexHistory(); err != nil {
@@ -308,10 +789,133 @@ func (s *Store) load() (storeData, error) {
 		}
 		groups[group.ID] = true
 	}
+	droppedBots := data.validateBots()
+	droppedCC, err := data.validateCommandCenter()
+	if err != nil {
+		return storeData{}, err
+	}
+	if (droppedBots || droppedCC) && info != nil {
+		if !entry.corruptBackedUp || entry.corruptModTime != info.ModTime().UnixNano() || entry.corruptSize != info.Size() {
+			if raw, readErr := os.ReadFile(s.path); readErr == nil {
+				_ = os.WriteFile(s.path+".corrupt."+strconv.FormatInt(time.Now().UnixMilli(), 10), raw, 0o600)
+			}
+			entry.corruptBackedUp = true
+			entry.corruptModTime = info.ModTime().UnixNano()
+			entry.corruptSize = info.Size()
+		}
+	}
+	if info != nil {
+		entry.data = cloneStoreData(data)
+		entry.hasCache = true
+		entry.fileInfo = info
+		entry.modTimeNano = info.ModTime().UnixNano()
+		entry.size = info.Size()
+	} else {
+		entry.hasCache = false
+		entry.fileInfo = nil
+	}
 	return data, nil
 }
 
+// CommandCenterState is a single consistent profile snapshot combining board
+// items, bindings, groups, charters, reports, inbox items, owner digest config,
+// today's per-project UTC wake usage, group-chat meeting minutes, external
+// project sources, and triage items.
+type CommandCenterState struct {
+	Bots         []Bot
+	Items        []Item
+	Bindings     []Binding
+	Groups       []Group
+	Charters     []Charter
+	Reports      []Report
+	Inbox        []InboxItem
+	DigestConfig OwnerDigestConfig
+	WakeUsage    map[protocol.ProjectID]int
+	Minutes      []MeetingMinutes
+	Sources      []ProjectSource
+	TriageItems  []TriageItem
+}
+
+// ReadCommandCenter returns one consistent snapshot of the board, conversation
+// bindings, groups, project charters, reports, and inbox items.
+func (s *Store) ReadCommandCenter() (items []Item, bindings []Binding, groups []Group, charters []Charter, reports []Report, inbox []InboxItem, err error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
+	return data.Items, data.Bindings, data.Groups, data.Charters, data.Reports, data.Inbox, nil
+}
+
+// ReadCommandCenterState returns one consistent snapshot including P2 owner
+// digest settings, UTC daily wake usage for now, meeting minutes, and P3
+// external project sources and triage items.
+func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return CommandCenterState{}, err
+	}
+	var cfg OwnerDigestConfig
+	if data.DigestConfig != nil {
+		cfg = cloneOwnerDigestConfig(*data.DigestConfig)
+	}
+	day := wakeUsageDay(now)
+	usage := make(map[protocol.ProjectID]int)
+	for _, u := range data.WakeUsage {
+		if u.Day == day && u.Count > 0 {
+			usage[u.Project] = u.Count
+		}
+	}
+	minutes := make([]MeetingMinutes, len(data.Minutes))
+	for i, m := range data.Minutes {
+		minutes[i] = cloneMeetingMinutes(m)
+	}
+	sortMeetingMinutes(minutes)
+	sources := make([]ProjectSource, len(data.Sources))
+	for i, src := range data.Sources {
+		sources[i] = cloneProjectSource(src)
+	}
+	triage := make([]TriageItem, len(data.TriageItems))
+	for i, it := range data.TriageItems {
+		triage[i] = cloneTriageItem(it)
+	}
+	sortTriageItems(triage)
+	return CommandCenterState{
+		Bots:         data.botsWithDefault(),
+		Items:        data.Items,
+		Bindings:     data.Bindings,
+		Groups:       data.Groups,
+		Charters:     data.Charters,
+		Reports:      data.Reports,
+		Inbox:        data.Inbox,
+		DigestConfig: cfg,
+		WakeUsage:    usage,
+		Minutes:      minutes,
+		Sources:      sources,
+		TriageItems:  triage,
+	}, nil
+}
+
+// RecordPosition returns the current 1-based task history cursor (total number
+// of recorded task history entries).
+func (s *Store) RecordPosition() (uint64, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return 0, err
+	}
+	return uint64(len(data.Records)), nil
+}
+
 func (s *Store) save(data storeData) error {
+	data.Version = storeVersion
 	file, err := os.CreateTemp(filepath.Dir(s.path), ".assistant-work-items-*.tmp")
 	if err != nil {
 		return err
@@ -333,6 +937,51 @@ func (s *Store) save(data storeData) error {
 	if err := os.Rename(name, s.path); err != nil {
 		return err
 	}
-	s.notifySubscribers()
+	if dir, dirErr := os.Open(filepath.Dir(s.path)); dirErr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	cached := cloneStoreData(data)
+	cached.rebuildIndexes()
+	entry := s.lockEntry()
+	if info, statErr := os.Stat(s.path); statErr == nil {
+		entry.data = cached
+		entry.hasCache = true
+		entry.fileInfo = info
+		entry.modTimeNano = info.ModTime().UnixNano()
+		entry.size = info.Size()
+	} else {
+		entry.hasCache = false
+		entry.fileInfo = nil
+	}
+	entry.pendingNotify = true
 	return nil
+}
+
+func (data *storeData) rebuildIndexes() {
+	data.assignments = make(map[assignmentKey]uint64, len(data.Items))
+	data.workIDs = make(map[nodeWorkKey]uint64, len(data.Items))
+	for _, item := range data.Items {
+		if item.Assignment != (protocol.SessionID{}) {
+			data.indexAssignment(item, item.Assignment, item.Session)
+		}
+		if item.WorkID != (protocol.RequestID{}) {
+			_ = data.indexNodeWork(item)
+		}
+	}
+	for _, record := range data.Records {
+		item, err := data.item(record.ItemID)
+		if err != nil {
+			continue
+		}
+		switch record.Kind {
+		case RecordExecutionLinked, RecordExecutionEvent, RecordNodeWork:
+			if record.Kind != RecordNodeWork || record.Assignment != (protocol.SessionID{}) {
+				data.indexAssignment(*item, record.Assignment, record.Session)
+			}
+			if record.PreviousAssignment != (protocol.SessionID{}) {
+				data.indexAssignment(*item, record.PreviousAssignment, record.PreviousSession)
+			}
+		}
+	}
 }

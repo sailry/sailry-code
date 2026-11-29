@@ -15,46 +15,52 @@ import (
 )
 
 // The empty To do lane explains where assignments come from once the board loads.
+// A transparent dashed frame reads clearly as an empty drop zone rather than a card.
 func laneEmpty(c *ui.Context, s screen, status service.Status) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key("empty")).FillWidth().Padding(m.section, m.item).Center().Children(func() {
+	ui.Column(c.Key("empty")).FillWidth().Padding(m.pane, m.cardInset).Radius(p.Radius).
+		Border(1, cardDivider(p)).BorderStyle(ui.BorderDashed).Center().Children(func() {
 		switch {
 		case !s.CanWrite && !s.ReadOnly && len(s.Items) == 0:
 			kit.Loader(c, m.mark+m.hair)
 		case status == service.Todo:
-			ui.Text(c, i18n.T(c, "assistant_assignments_empty")).FillWidth().FontSize(m.caption).TextColor(p.MutedForeground).TextAlign(ui.Center)
+			ui.Text(c, i18n.T(c, "assistant_assignments_empty")).FillWidth().FontSize(m.title).
+				TextColor(p.Description()).TextAlign(ui.Center)
 		default:
-			ui.Text(c, i18n.T(c, "assistant_column_empty")).FontSize(m.caption).TextColor(p.Description())
+			ui.Text(c, i18n.T(c, "assistant_column_empty")).FontSize(m.title).TextColor(p.Description())
 		}
 	})
 }
 
-// The title leads the card; identity, people, run state and time follow as
-// captions. The lane is the card's stage, so the card shows no stage control;
-// the whole card drags to another lane (boardMover).
+// Each card follows a calm three-zone layout: a tightly paired header (number,
+// project, live work state and conversation shortcut over the title), optional
+// waiting alert or preview, and a clean two-item footer (owner on the left,
+// compact timestamp on the right). The whole card drags across lanes.
 func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, mover boardMover) {
 	p, m := theme.Of(c), metricsOf(c)
 	meta := s.CardMeta[item.ID]
 	meta.WorkState = taskVisibleWorkState(meta.WorkState)
-	fill := cardFill(p)
-	card := ui.Column(c.Key(item.ID)).FillWidth().MinWidth(0).Shrink(0).Gap(m.cardLine).Padding(m.cardInset).Radius(p.Radius).
-		Background(fill).Border(1, p.Border).TextColor(p.SurfaceForeground)
+	fill := cardFill(c, false)
+	card := ui.Column(c.Key(item.ID)).FillWidth().MinWidth(0).Shrink(0).Gap(m.item + m.hair).Padding(m.cardInset).Radius(p.Radius).
+		Background(fill).TextColor(p.SurfaceForeground)
 	var open func()
+	hovered := false
 	if a.Open != nil {
 		open = func() { a.Open(item) }
 		// The card catches clicks on the surrounding content. MyGo sends the
 		// click only to the nearest target, so the separate buttons keep it;
 		// a press that moves into a drag clicks neither.
 		card.Cursor(ui.CursorPointer).OnClick(open)
-		if card.Hovered() {
-			card.Border(1, p.Ring.Alpha(0.5))
+		hovered = card.Hovered()
+		if hovered {
+			fill = cardFill(c, true)
+			card.Background(fill)
 		}
 	}
 	mover.source(c, card, item)
 	selected := s.Task != nil && s.Task.item.ID == item.ID
 	revealed := ui.Local(card, "assistant-item-reveal", func() bool { return false })
 	if selected {
-		card.Border(1, p.Ring)
 		if !*revealed {
 			*revealed = true
 			card.ScrollIntoView()
@@ -62,53 +68,103 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, move
 	} else {
 		*revealed = false
 	}
+	card.Border(1, cardBorder(p, selected))
 	card.Children(func() {
-		ui.Row(c.Key("headline")).FillWidth().Gap(m.tight).AlignItems(ui.Start).Children(func() {
-			// Center the first title line on the conversation target. The title
-			// remains the keyboard target for selecting the card.
-			var title ui.Element
-			if open != nil {
-				title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(cardDescription(c, item, meta, mover.enabled())).AccessSelected(selected).
-					FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
-				if tasks := taskUIOf(c); mover.focus(item) || tasks.refocus == item.ID {
-					tasks.refocus = 0
-					title.Focus()
+		// Header group: eyebrow hugs the title tightly so identity and title
+		// read as one cohesive unit rather than detached bands.
+		ui.Column(c.Key("head")).FillWidth().MinWidth(0).Gap(kit.TitleGap).Children(func() {
+			ui.Row(c.Key("eyebrow")).FillWidth().Gap(m.tight + m.hair).AlignItems(ui.Center).Children(func() {
+				statusMarkAt(c, item.Status, m.mark)
+				ui.Text(c, itemNumber(item.ID)).Font("monospace").FontSize(m.title).
+					TextColor(p.MutedForeground).SingleLine().Shrink(0)
+				ui.Box(c.Key("fill")).Grow(1)
+				if meta.WorkState != cardWorkNone {
+					renderCardWorkState(c.Key("activity"), meta.WorkState)
 				}
-			} else {
-				title = ui.Row(c.Key("select"))
-			}
-			title.Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Start).Justify(ui.Start).
-				Padding((m.control-m.title*1.4)/2, 0, 0, 0).Radius(p.Radius).Children(func() {
-				ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).FontWeight(600).
-					TextColor(p.SurfaceForeground).MaxLines(2).Ellipsis("…")
+				cardConversationAction(c, item, s, a)
 			})
-			cardConversationAction(c, item, s, a)
+			// Title remains the keyboard target for selecting the card and keeps
+			// a steady single-line height across lane resizes.
+			ui.Row(c.Key("headline")).FillWidth().AlignItems(ui.Start).Children(func() {
+				var title ui.Element
+				if open != nil {
+					title = ui.ButtonBase(c.Key("select")).Label(item.Title).Description(cardDescription(c, item, meta, mover.enabled())).AccessSelected(selected).
+						FocusRingColor(p.Ring).Cursor(ui.CursorPointer).OnClick(open)
+					if tasks := taskUIOf(c); mover.focus(item) || tasks.refocus == item.ID {
+						tasks.refocus = 0
+						title.Focus()
+					}
+				} else {
+					title = ui.Row(c.Key("select"))
+				}
+				title.Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Start).Justify(ui.Start).
+					Radius(p.Radius - 2).Children(func() {
+					ui.Text(c, item.Title).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).LineHeight(1.42).
+						TextColor(p.Foreground).MaxLines(2).Ellipsis("…")
+				})
+			})
 		})
 		// The Node's question outranks every other preview: it is what the
-		// task waits for.
+		// task waits for. A late delivery on a manually-Done card also surfaces
+		// a clear warning cue so it is never mistaken for an accepted Done card.
 		if item.NeedsInput != "" {
 			cardNeedsInput(c.Key("needs-input"), item.NeedsInput)
-		} else if preview := cardPreview(item, meta); preview != "" {
-			ui.Text(c.Key("message"), preview).FillWidth().MinWidth(0).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
-		}
-		// Avatars never shrink; the project and then the owner's name give way.
-		ui.Row(c.Key("meta")).FillWidth().MinHeight(m.cardAvatar + 2*m.avatarRing).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, itemNumber(item.ID)).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine().Shrink(0)
-			if s.Project == boardAllProjects {
-				// Muted rather than Description: the light description ink is
-				// too faint for a caption on the card.
-				ui.Text(c, itemProjectName(c, s, item.Project)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(2).MinWidth(0)
+		} else if item.Status == service.Done && item.PendingDelivery != "" {
+			summary := i18n.T(c, "assistant_task_late_delivery")
+			if text := strings.Join(strings.Fields(item.PendingDelivery), " "); text != "" {
+				summary += i18n.T(c, "assistant_colon") + text
 			}
+			cardNeedsInput(c.Key("late-delivery"), summary)
+		} else if preview := cardPreview(item, meta); preview != "" {
+			ui.Text(c.Key("message"), preview).FillWidth().MinWidth(0).FontSize(m.title).LineHeight(1.45).
+				TextColor(p.MutedForeground).MaxLines(2).Ellipsis("…")
+		}
+		// Compact Linear/Multica-style metadata tags: project pill and
+		// acceptance-criteria indicator when present on the task.
+		cardMetadataChips(c, item, s)
+		// Footer under a thin dashed rule: overlapping owner + executor avatar stack on the left,
+		// compact timestamp on the right.
+		ui.Row(c.Key("foot")).FillWidth().MinHeight(m.cardAvatar+2*m.avatarRing).Padding(m.item, 0, 0, 0).
+			BorderWidth(1, 0, 0, 0).BorderColor(cardDivider(p)).BorderStyle(ui.BorderDashed).Gap(m.item).AlignItems(ui.Center).Children(func() {
+			cardOwner(c.Key("owner"), item, s, meta, cardRing(p, fill))
 			ui.Box(c.Key("fill")).Grow(1)
-			cardOwner(c.Key("owner"), item, s, meta, fill)
+			if meta.UpdatedAt != 0 {
+				cardTimestamp(c.Key("updated"), meta.UpdatedAt)
+			}
 		})
-		if meta.WorkState != cardWorkNone || meta.UpdatedAt != 0 {
-			ui.Row(c.Key("foot")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
-				renderCardWorkState(c.Key("activity"), meta.WorkState)
-				ui.Box(c.Key("fill")).Grow(1)
-				if meta.UpdatedAt != 0 {
-					cardTimestamp(c.Key("updated"), meta.UpdatedAt)
-				}
+	})
+}
+
+func cardMetadataChips(c *ui.Context, item service.Item, s screen) {
+	m := metricsOf(c)
+	showProject := s.Project == boardAllProjects && item.Project != (protocol.ProjectID{})
+	showCriteria := strings.TrimSpace(item.AcceptanceCriteria) != ""
+	extCount := item.ExternalRefs.Len()
+	if !showProject && !showCriteria && extCount == 0 {
+		return
+	}
+	// Kit's neutral icon badge, the desktop's shared tag look.
+	chip := func(key string, icon *ui.SVG, text string, tone kit.Tone) {
+		ui.Box(c.Key(key)).Shrink(1).MinWidth(0).Children(func() {
+			kit.IconBadge(c, icon, text, tone)
+		})
+	}
+	ui.Row(c.Key("tags")).FillWidth().Wrap().Gap(m.tight + m.hair).AlignItems(ui.Center).Children(func() {
+		if showProject {
+			chip("project", icons.Folder, itemProjectName(c, s, item.Project), kit.Neutral)
+		}
+		if showCriteria {
+			chip("criteria", icons.Check, i18n.T(c, "assistant_task_acceptance"), kit.Neutral)
+		}
+		const maxExtChips = 2
+		shown := min(extCount, maxExtChips)
+		for i := 0; i < shown; i++ {
+			ref := item.ExternalRefs.At(i)
+			chip(fmt.Sprintf("ext-%d", i), externalRefIcon(ref), externalRefChipLabel(ref), externalRefTone(ref))
+		}
+		if extCount > maxExtChips {
+			ui.Box(c.Key("ext-more")).Shrink(0).Children(func() {
+				kit.Badge(c, fmt.Sprintf("+%d", extCount-maxExtChips), kit.Neutral)
 			})
 		}
 	})
@@ -122,6 +178,9 @@ func cardDescription(c *ui.Context, item service.Item, meta cardMeta, movable bo
 	if item.NeedsInput != "" {
 		parts = append(parts, i18n.T(c, "assistant_activity_input")+": "+item.NeedsInput)
 	}
+	if item.Status == service.Done && item.PendingDelivery != "" {
+		parts = append(parts, i18n.T(c, "assistant_task_late_delivery"))
+	}
 	if meta.WorkState != cardWorkNone {
 		parts = append(parts, cardWorkStateLabel(c, meta.WorkState))
 	}
@@ -131,8 +190,8 @@ func cardDescription(c *ui.Context, item service.Item, meta cardMeta, movable bo
 	return strings.Join(parts, ". ")
 }
 
-// cardPreview is the line under the title: the delivery once the task is
-// handed in, then the reported progress, then the brief, and only then the
+// cardPreview is the line under the title: the delivery once the task is handed
+// in, then the reported progress, then the brief, and only then the
 // conversation's latest message.
 func cardPreview(item service.Item, meta cardMeta) string {
 	if item.Status == service.InReview || item.Status == service.Done {
@@ -148,44 +207,67 @@ func cardPreview(item service.Item, meta cardMeta) string {
 	return ""
 }
 
-// cardOwner always names the task's owner. Executors the conversation
-// shows, other than the owner, follow as avatars; the discussion the task
-// came from never stands in for the owner.
+// cardOwner renders the owner's avatar stacked with any distinct executing
+// role/participants using a cutout ring in the card's fill, followed by the
+// owner name so every card carries immediate visual identity.
 func cardOwner(c *ui.Context, item service.Item, s screen, meta cardMeta, fill ui.Color) {
 	p, m := theme.Of(c), metricsOf(c)
-	var executors []recipientRow
+	var extra []string
+	seen := map[string]bool{}
+	if item.Owner != "" {
+		seen[item.Owner] = true
+	}
+	if item.WorkExecutor != "" && !seen[item.WorkExecutor] {
+		seen[item.WorkExecutor] = true
+		extra = append(extra, item.WorkExecutor)
+	}
 	for _, person := range meta.People {
-		if person.Key != item.Owner && (person.Group == "team" || person.Group == "role") {
-			executors = append(executors, person)
+		if person.Key != "" && !seen[person.Key] && (person.Group == "team" || person.Group == "role") {
+			seen[person.Key] = true
+			extra = append(extra, person.Key)
 		}
 	}
 	name := taskOwnerName(c, s, item.Owner)
-	ui.Row(c).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		owner := ui.Row(c.Key("owner")).Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_owner") + ": " + name).
-			Shrink(1).MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			if row, ok := taskOwnerAvatar(s, item.Owner); ok {
-				renderAvatarAt(c, row, m.cardAvatar)
+	tip := i18n.T(c, "assistant_task_owner") + ": " + name
+	var execNames []string
+	if len(extra) > 0 {
+		execNames = make([]string, len(extra))
+		for i, k := range extra {
+			execNames[i] = taskOwnerName(c, s, k)
+		}
+		tip += ", " + i18n.T(c, "assistant_task_executor") + ": " + strings.Join(execNames, ", ")
+	}
+	tile := m.cardAvatar + 2*m.avatarRing
+	overlap := m.cardAvatar * 0.34
+	owner := ui.Row(c).Role(ui.RoleGroup).Label(tip).Shrink(1).MinWidth(0).Gap(m.tight + m.hair).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("avatars")).Shrink(0).AlignItems(ui.Center).Children(func() {
+			ui.Box(c.Key("primary")).Size(tile, tile).Shrink(0).Radius(tile / 2).Background(fill).Center().Children(func() {
+				renderOwnerAvatarAt(c, s, item.Owner, m.cardAvatar)
+			})
+			const maxExtra = 2
+			for _, key := range extra[:min(len(extra), maxExtra)] {
+				ui.Box(c.Key("exec-"+key)).Size(tile, tile).Shrink(0).Radius(tile/2).Background(fill).Center().
+					Margin(0, 0, 0, -overlap).Children(func() {
+					renderOwnerAvatarAt(c, s, key, m.cardAvatar)
+				})
 			}
+			if len(extra) > maxExtra {
+				ui.Text(c.Key("more"), fmt.Sprintf("+%d", len(extra)-maxExtra)).PaddingX(m.tight).
+					FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Shrink(0)
+			}
+		})
+		if len(execNames) > 0 {
+			peopleTags := append([]string{name}, execNames...)
+			kit.Tags(c.Key("people-tags"), peopleTags...).Wrap()
+		} else {
 			ink := p.MutedForeground
 			if item.Owner != "" {
 				ink = p.SurfaceForeground
 			}
-			ui.Text(c, name).FontSize(m.caption).FontWeight(500).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		})
-		kit.Tooltip(c, owner, i18n.T(c, "assistant_task_owner")+": "+name)
-		if len(executors) != 0 {
-			names := make([]string, len(executors))
-			for i, r := range executors {
-				names[i] = r.displayName(c)
-			}
-			label := i18n.T(c, "assistant_task_executor") + ": " + strings.Join(names, ", ")
-			ui.Row(c.Key("executors")).Role(ui.RoleGroup).Label(label).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-				// A thin rule separates who runs the work from who owns it.
-				ui.Box(c.Key("rule")).Size(1, m.cardAvatar*0.7).Background(p.Separator()).Shrink(0)
-				cardPeople(c.Key("people"), executors, fill)
-			})
+			ui.Text(c, name).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
 	})
+	kit.Tooltip(c, owner, tip)
 }
 
 // taskOwnerAvatar resolves a team or role owner for its avatar, keeping the
@@ -201,15 +283,16 @@ func taskOwnerAvatar(s screen, owner string) (recipientRow, bool) {
 	return recipientRow{Key: owner, ID: id, Group: group, Name: id}, true
 }
 
-// cardNeedsInput is the Node's open question on the card, marked with the
-// waiting dot the navigation uses.
+// cardNeedsInput is the Node's open question on the card: a soft warning
+// tint and dot without an outline, so it does not nest a frame inside the
+// card's own border.
 func cardNeedsInput(c *ui.Context, question string) {
 	p, m := theme.Of(c), metricsOf(c)
 	dot := m.dot * 0.75
-	ui.Row(c).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.tight, m.item).Radius(p.Radius).Background(p.Warning.Alpha(0.12)).
-		AlignItems(ui.Start).Children(func() {
-		ui.Box(c.Key("dot")).Size(dot, dot).Margin((m.caption*1.4-dot)/2, 0, 0, 0).Radius(dot / 2).Background(p.Warning).Shrink(0)
-		ui.Text(c.Key("question"), question).FontSize(m.caption).TextColor(p.Foreground).MaxLines(3).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+	ui.Row(c).FillWidth().MinWidth(0).Gap(m.item).Padding(m.tight+m.hair, m.item+m.hair).Radius(p.Radius - 2).
+		Background(p.Muted).AlignItems(ui.Start).Children(func() {
+		ui.Box(c.Key("dot")).Size(dot, dot).Margin((m.title*1.42-dot)/2, 0, 0, 0).Radius(dot / 2).Background(p.Warning).Shrink(0)
+		ui.Text(c.Key("question"), question).FontSize(m.title).LineHeight(1.42).TextColor(p.Foreground).MaxLines(2).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 	})
 }
 
@@ -227,9 +310,8 @@ func cardConversationAction(c *ui.Context, item service.Item, s screen, a screen
 		action, glyph, label = a.Link, icons.Plus, i18n.T(c, "assistant_link")
 	}
 	if action != nil {
-		button := ui.ButtonBase(c.Key("conversation")).Shrink(0).MinWidth(m.control).MinHeight(m.control).FocusRingColor(p.Ring).
+		button := kit.IconButton(c.Key("conversation"), glyph, label, m.control, false).Shrink(0).FocusRingColor(p.Ring).
 			Description(itemNumber(item.ID) + " " + item.Title).OnClick(func() { action(item) })
-		kit.IconLook(c, button, glyph, label, "", m.control, false)
 		// Kit's ghost ink is full foreground; at rest the secondary action
 		// stays below the title in the card's hierarchy.
 		if !button.Hovered() && !button.FocusVisible() && !button.Pressed() {
@@ -241,38 +323,9 @@ func cardConversationAction(c *ui.Context, item service.Item, s screen, a screen
 func cardTimestamp(c *ui.Context, millis int64) {
 	p, m := theme.Of(c), metricsOf(c)
 	updated := time.UnixMilli(millis).Local()
-	date := updated.Format(i18n.T(c, "assistant_card_date"))
+	date := taskStamp(c, millis, time.Now().UnixMilli())
 	full := i18n.T(c, "assistant_card_updated", "time", updated.Format("2006-01-02 15:04:05 MST -07:00"))
-	stamp := ui.Row(c).Role(ui.RoleGroup).Label(full).MinWidth(0).Shrink(1).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icons.Clock).FontSize(m.caption).TextColor(p.Description()).Shrink(0)
-		ui.Text(c, date).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-	})
+	stamp := ui.Text(c, date).Role(ui.RoleGroup).Label(full).FontSize(m.title).TextColor(p.Description()).
+		SingleLine().Shrink(0)
 	kit.Tooltip(c, stamp, full)
-}
-
-func cardPeople(c *ui.Context, people []recipientRow, fill ui.Color) {
-	const maxVisible = 3
-	p, m := theme.Of(c), metricsOf(c)
-	tile := m.cardAvatar + 2*m.avatarRing
-	ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
-		for i, person := range people[:min(len(people), maxVisible)] {
-			// A circular ring of the card's own fill separates the overlapping
-			// round avatars.
-			avatar := ui.Box(c.Key(person.Key)).Size(tile, tile).Shrink(0).Radius(tile / 2).Background(fill).Center().Role(ui.RoleImage).Label(person.Name)
-			if i > 0 {
-				avatar.Margin(0, 0, 0, -m.avatarOverlap)
-			}
-			avatar.Children(func() { renderAvatarAt(c, person, m.cardAvatar) })
-			kit.Tooltip(c, avatar, person.Name)
-		}
-		if len(people) > maxVisible {
-			more := ui.Text(c.Key("more"), fmt.Sprintf("+%d", len(people)-maxVisible)).PaddingX(m.tight).
-				FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Shrink(0)
-			var names []string
-			for _, person := range people[maxVisible:] {
-				names = append(names, person.Name)
-			}
-			kit.Tooltip(c, more, strings.Join(names, ", "))
-		}
-	})
 }

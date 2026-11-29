@@ -19,7 +19,9 @@ import (
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
+	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -108,6 +110,21 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	putTeam(protocol.NewRoleID().String(), "other-team", otherTeam)
 
 	project := w.CreateProject("Existing project", t.TempDir())
+	leadProject := w.CreateProject("Scope project", t.TempDir())
+	leadTarget := "role:" + roleID.String()
+	if teamBot {
+		leadTarget = "team:" + teamID
+	}
+	// Project leads are Bots now; charter_save refuses a new team or role lead.
+	// This scenario covers a legacy team or role lead's fixed recipient model,
+	// so it seeds that lead directly in the local store after the Node opened
+	// (and ran its startup lead migration).
+	if _, err := workitems.NewStore(profile).SaveCharter(workitems.Charter{
+		Project: leadProject.ID, Lead: leadTarget,
+		Goal: "Check release scope.", Autonomy: workitems.AutonomyPropose,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
 	config := protocol.DefaultSessionConfig()
 	config.Provider, config.Model, config.Effort = provider.ID, global.ID, global.DefaultEffort
 	config.Mode, config.Permission = protocol.WorkModeCode, protocol.PermissionFull
@@ -138,12 +155,29 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 		modeLabel, support.Label("composer_mode_plan"), support.Label("composer_mode_flagship"),
 		permissionLabel, support.Label("composer_permission_ask"), support.Label("composer_permission_project"),
 	}
+	modelPrefix := support.Label("composer_model_settings") + ": "
+	settingsTrigger := func() (ui.AccessInfo, bool) {
+		column := assistantMain(w)
+		if entry, ok := assistantColumnControl(w, column, ui.RoleButton, settingsLabel); ok {
+			return entry, true
+		}
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == ui.RoleButton && !entry.Offscreen && inAssistantColumn(column, entry.Bounds) &&
+				strings.HasPrefix(entry.Name, modelPrefix) {
+				return entry, true
+			}
+		}
+		return ui.AccessInfo{}, false
+	}
 	settingsPanel := func() (ui.AccessInfo, bool) {
-		settings, _ := assistantColumnControl(w, assistantDetails(w), ui.RoleButton, settingsLabel)
+		settings, ok := settingsTrigger()
+		if !ok {
+			return ui.AccessInfo{}, false
+		}
 		return assistantPopoverAbove(w, settings)
 	}
 	find := func(role ui.Role, name string, popup bool) (ui.AccessInfo, bool) {
-		column := assistantDetails(w)
+		column := assistantMain(w)
 		if popup {
 			panel, open := settingsPanel()
 			if !open {
@@ -184,8 +218,15 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 		w.Await("the details header did not identify "+recipient, func() bool {
 			return assistantColumnText(w, assistantRecipientHeader(w), recipient)
 		})
-		assertNoModeControls(assistantDetails(w))
-		w.Click(await(ui.RoleButton, settingsLabel, false))
+		assertNoModeControls(assistantMain(w))
+		var trigger ui.AccessInfo
+		w.Await("no enabled composer model/settings trigger", func() bool {
+			entry, ok := settingsTrigger()
+			stable := entry.Bounds == trigger.Bounds
+			trigger = entry
+			return ok && !entry.Disabled && stable
+		})
+		w.Click(trigger)
 		button(leadName)
 		panel, _ := settingsPanel()
 		assertNoModeControls(panel.Bounds)
@@ -271,7 +312,7 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	}
 	associated := func(s protocol.Session, recipient string) bool {
 		a := s.Association
-		return a != nil && a.Namespace == "sailry-code" && a.Kind == "assistant" && a.ID == recipient
+		return a != nil && a.Namespace == "sailry-code" && a.Kind == view.ProjectLeadAssociationKind && a.ID == recipient
 	}
 	completed := func(s protocol.Session) bool {
 		return s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted
@@ -311,11 +352,11 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	w.App.Navigate(assistant.PageID)
 	leadLabel := support.Label("composer_team_lead")
 	if !teamBot {
-		open(roleName)
+		open(leadProject.Name)
 		noButtons(leadLabel, roleName, teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
 		chooseAlternate()
 		send("Check the release checklist directly.")
-		direct := awaitDiscussion("role:" + roleID.String())
+		direct := awaitDiscussion("project:" + leadProject.ID.String())
 		if direct.Roles.Team != nil || len(direct.Roles.Profiles) != 1 || direct.Roles.Profiles[0].ID != roleID {
 			t.Fatalf("the role discussion did not capture its standalone recipient: %+v", direct.Roles)
 		}
@@ -323,7 +364,7 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 		return
 	}
 
-	open(teamName)
+	open(leadProject.Name)
 	noButtons(teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
 	selected(leadLabel, true)
 	selected(roleName, false)
@@ -341,7 +382,7 @@ func testAssistantModelScope(t *testing.T, teamBot bool) {
 	selected(fastLabel, true)
 
 	send("Discuss the release checklist with the team.")
-	discussion := awaitDiscussion("team:" + teamID)
+	discussion := awaitDiscussion("project:" + leadProject.ID.String())
 	if discussion.Roles.Team == nil || discussion.Roles.Team.ID.String() != teamID {
 		t.Fatalf("the discussion escaped its workspace team: %+v", discussion.Roles)
 	}

@@ -9,14 +9,19 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 )
 
-// revealChat unfolds the details column once per opened chat, whichever path
-// opened it: a recipient row, an activity, another page's session link or a
-// new group chat.
+// revealChat unfolds the details inspector once when entering chat mode so
+// participant info, members and task timeline are visible by default. Folding
+// the details column afterward hides only the inspector and never closes chat.
 func (p *workbench) revealChat() {
-	if p.board || p.revealed || p.projection.Identity.Key == "" {
+	if p.revealed {
+		return
+	}
+	show := (p.view == viewRecipient && p.projection.Identity.Key != "") ||
+		(p.view == viewProject && p.projectTab == projectTabLead && p.projection.Inspector != nil)
+	if !show {
 		return
 	}
 	p.revealed = true
@@ -25,40 +30,8 @@ func (p *workbench) revealChat() {
 	}
 }
 
-// closeChat leaves the board alone in the workspace. The recipient stays the
-// choice for the next open; the next projection releases the idle mount
-// (drafts and unresolved admissions stay with the window) and the pinned
-// activity.
-func (p *workbench) closeChat() {
-	if p.closed || p.board {
-		return
-	}
-	p.board, p.revealed, p.opened = true, false, nil
-	p.chatLifetime++
-	p.openedActivity = activityTarget{}
-	p.checkedLegacy = protocol.RequestID{}
-	p.invalidate()
-}
-
-// renderDetailsFrame wraps whatever the details column shows for the chat.
-// The shell gives no fold notification, so the frame's unmount while the page
-// stays active and visible is the signal: folding the column, or a window too
-// narrow for it, closes the chat. Leaving the page unmounts it too; that keeps
-// the chat as the intent to restore (hide), and a frame from an earlier
-// lifetime never closes the chat opened after it. Switching recipients or
-// opening an activity keeps the same frame.
-func (p *workbench) renderDetailsFrame(c *ui.Context, draw func(*ui.Context)) {
-	frame := ui.Column(c.Key("assistant-chat")).Fill().MinWidth(0).MinHeight(0)
-	lifetime := ui.Local(frame, "chat-lifetime", func() uint64 { return p.chatLifetime })
-	frame.OnUnmount(func() {
-		if *lifetime == p.chatLifetime && p.active && !p.closed && p.visible() {
-			p.closeChat()
-		}
-	}).Children(func() { draw(c) })
-}
-
-// renderChat is the selected recipient's native conversation with the work
-// items linked to its session above it.
+// renderChat is the selected recipient's native conversation in the main area,
+// with the work items linked to its session shown as chips above it.
 func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 	s := p.projection
 	if s.Conversation.Render == nil {
@@ -73,18 +46,21 @@ func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
 }
 
-// renderChatHeader names the chat's recipient, then its activity menu and the
-// native conversation's own controls (new session, history).
-func (p *workbench) renderChatHeader(c *ui.Context, scope service.Scope, a screenActions) {
+// renderChatHeaderActions fills the main header's trailing slot for an active
+// chat: optional End meeting action (group chats only), activity menu, plus
+// the native conversation's new-session and history controls (omitted on legacy
+// team and role chats so Assistant never creates new team/role conversations).
+func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, a screenActions) {
 	s, m := p.projection, metricsOf(c)
-	ui.Row(c.Key("chat-head")).Grow(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		ui.Row(c.Key("who")).Grow(1).Shrink(1).MinWidth(0).Children(func() { renderTitle(c, s, a) })
-		ui.Row(c.Key("chat-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+	hideSessionControls := s.HideNewChat || isLegacyTeamOrRoleChat(scope.Target, s.Identity, view.Session{})
+	ui.Row(c.Key("chat-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+		if _, bot := botID(scope.Target); !bot {
+			renderEndMeetingButton(c, s, a)
 			renderActivityMenu(c, s, a)
-			if header := s.Conversation.Header; header != nil && p.active && p.visible() && !p.board && p.scope() == scope {
-				header(c.Key(scope), "")
-			}
-		})
+		}
+		if header := s.Conversation.Header; header != nil && !hideSessionControls && p.active && p.visible() && p.view == viewRecipient && p.scope() == scope {
+			header(c.Key(scope), "")
+		}
 	})
 }
 
@@ -105,25 +81,22 @@ func renderActivityMenu(c *ui.Context, s screen, a screenActions) {
 	p, m := theme.Of(c), metricsOf(c)
 	waiting := s.ActivityCounts[activityWaiting]
 	label := i18n.T(c, "assistant_activity_menu")
-	trigger := kit.MenuButton(c.Key("activity-menu"), "assistant-chat-activity", func(b ui.Element) {
-		b.Label(label).Description(fmt.Sprint(total)).MinHeight(m.control).PaddingX(m.tight).Gap(m.tight).
-			Radius(p.Radius).AlignItems(ui.Center).FocusRingColor(p.Ring).Cursor(ui.CursorPointer)
+	const activityMenuID = "assistant-chat-activity"
+	trigger := kit.MenuButton(c.Key("activity-menu"), activityMenuID, func(b ui.Element) {
+		open := kit.MenuOpen(c, activityMenuID)
+		kit.GhostLook(c, b.Label(label), open).Description(fmt.Sprint(total)).MinHeight(m.control).
+			PaddingX(m.tight).Gap(m.tight).FocusRingColor(p.Ring)
 		ink := p.MutedForeground
-		switch {
-		case b.Pressed():
-			b.Background(p.Active)
-			ink = p.Foreground
-		case b.Hovered() || b.FocusVisible():
-			b.Background(p.Hover)
+		if open || b.Pressed() || b.Hovered() || b.FocusVisible() {
 			ink = p.Foreground
 		}
 		b.Children(func() {
 			ui.Icon(c, icons.Inbox).FontSize(m.mark).TextColor(ink).Shrink(0)
-			pill := ui.Text(c.Key("count"), fmt.Sprint(total)).FontSize(m.caption).FontWeight(500).SingleLine().Shrink(0).
-				Padding(0, m.tight*1.5).Radius(m.control).Background(p.Muted).TextColor(p.MutedForeground)
+			tone := kit.Neutral
 			if waiting != 0 {
-				pill.Background(p.Warning.Alpha(0.18)).TextColor(p.Foreground)
+				tone = kit.Caution
 			}
+			kit.Badge(c.Key("count"), fmt.Sprint(total), tone).Shrink(0)
 		})
 	}, func(menu *kit.Menu) {
 		first := true
@@ -144,7 +117,7 @@ func renderActivityMenu(c *ui.Context, s screen, a screenActions) {
 					project = i18n.T(c, "assistant_no_project")
 				}
 				if act.Person.Key != "" {
-					project += " · " + act.Person.displayName(c)
+					project += ", " + act.Person.displayName(c)
 				}
 				disabled := !act.CanOpen || a.OpenActivity == nil
 				item := menu.Item(activityTitle(c, act.Title)).Trailing(activityStatus(c, act)).Description(project).Disabled(disabled)

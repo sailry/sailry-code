@@ -63,8 +63,8 @@ func (s *Store) Read() ([]Item, []Binding, error) {
 
 // ReadWithGroups also includes saved group definitions in creation order.
 func (s *Store) ReadWithGroups() ([]Item, []Binding, []Group, error) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	return data.Items, data.Bindings, data.Groups, err
 }
@@ -75,8 +75,8 @@ func (s *Store) SaveBinding(previous, next Binding) error {
 	if previous.Scope != next.Scope || !next.valid() {
 		return errors.New("invalid assistant conversation binding")
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err

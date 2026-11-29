@@ -91,8 +91,8 @@ func decodeTaskStart(raw string, key nodeWorkKey, project protocol.ProjectID) (*
 // ClearStart releases the exact pending request after the Node confirms a
 // failure. A transport error or an unknown result does not authorize clearing.
 func (s *Store) ClearStart(id uint64, pending string) error {
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err
@@ -104,14 +104,28 @@ func (s *Store) ClearStart(id uint64, pending string) error {
 	if pending == "" || item.PendingStart != pending {
 		return nil
 	}
+	previous := *item
 	record := TaskRecord{Kind: RecordStartFailed, Status: item.Status, WorkID: item.WorkID}
 	item.PendingStart = ""
 	// Keep an existing work ID, not one reserved solely for the failed start.
 	if item.WorkRevision == 0 && !data.hasCreatedWorkID(*item) {
 		item.WorkID = protocol.RequestID{}
 	}
-	_, err = s.commitItem(data, item, record)
+	_, err = s.commitItem(data, previous, item, record)
 	return err
+}
+
+// NodeWorkEffect describes the exact board transition applied while importing a
+// Node ProjectTaskWork snapshot so callers emit feedback only for transitions
+// that actually took effect.
+type NodeWorkEffect struct {
+	Changed             bool
+	Started             bool
+	AppliedProgress     bool
+	AppliedNeedsInput   bool
+	AppliedDelivery     bool
+	AppliedLateDelivery bool
+	InboxDelta          InboxTransition
 }
 
 // ImportNodeWork merges a batch by stable Node work ID, or by the exact active
@@ -124,19 +138,19 @@ func (s *Store) ImportNodeWork(node protocol.NodeID, rows []protocol.ProjectTask
 	if node == (protocol.NodeID{}) {
 		return errors.New("task Node is required")
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err
 	}
 	changed := false
 	for n, work := range rows {
-		merged, err := data.mergeNodeWork(node, work)
+		_, _, effect, err := data.mergeNodeWork(node, work)
 		if err != nil {
 			return fmt.Errorf("task work at position %d: %w", n+1, err)
 		}
-		changed = changed || merged
+		changed = changed || effect.Changed
 	}
 	if !changed {
 		return nil
@@ -144,17 +158,39 @@ func (s *Store) ImportNodeWork(node protocol.NodeID, rows []protocol.ProjectTask
 	return s.save(data)
 }
 
-func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.ProjectTaskWork) (bool, error) {
+// ImportNodeWorkDetailed merges a single Node ProjectTaskWork snapshot and
+// returns the before/after Item snapshots and exact applied transition effect.
+func (s *Store) ImportNodeWorkDetailed(node protocol.NodeID, work protocol.ProjectTaskWork) (before, after Item, effect NodeWorkEffect, err error) {
+	if node == (protocol.NodeID{}) {
+		return Item{}, Item{}, NodeWorkEffect{}, errors.New("task Node is required")
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return Item{}, Item{}, NodeWorkEffect{}, err
+	}
+	before, after, effect, err = data.mergeNodeWork(node, work)
+	if err != nil || !effect.Changed {
+		return before, after, effect, err
+	}
+	if err := s.save(data); err != nil {
+		return Item{}, Item{}, NodeWorkEffect{}, err
+	}
+	return before, after, effect, nil
+}
+
+func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.ProjectTaskWork) (before, after Item, effect NodeWorkEffect, err error) {
 	key := nodeWorkKey{node, work.ID}
 	parent, child, owner, err := readNodeWork(work)
 	if err != nil {
-		return false, err
+		return Item{}, Item{}, NodeWorkEffect{}, err
 	}
 	id := data.workIDs[key]
 	if assigned := data.assignments[assignmentKey{node, child}]; assigned != 0 {
 		item := &data.Items[assigned-1]
 		if (id != 0 && id != assigned) || item.Assignment != child || (item.WorkID != (protocol.RequestID{}) && item.WorkID != work.ID) {
-			return false, ErrAssignmentConflict
+			return Item{}, Item{}, NodeWorkEffect{}, ErrAssignmentConflict
 		}
 		id = assigned
 	}
@@ -164,10 +200,12 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 			ID: id, Node: node, Project: work.Project, Title: strings.TrimSpace(work.Title),
 			Description: work.Message, Status: Todo, CreatedAt: work.CreatedAt,
 		})
+	} else {
+		before = data.Items[id-1]
 	}
 	item := &data.Items[id-1]
 	if err := checkNodeWorkIdentity(*item, work, parent, child); err != nil {
-		return false, err
+		return before, before, NodeWorkEffect{}, err
 	}
 	if work.Revision <= item.WorkRevision {
 		// Backfill metadata for the exact bound execution without replaying
@@ -175,25 +213,27 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 		if work.Revision == item.WorkRevision && child != (protocol.SessionID{}) &&
 			item.Assignment == child && item.WorkExecutor == "" && owner != "" {
 			item.WorkExecutor = owner
-			return true, nil
+			return before, *item, NodeWorkEffect{Changed: true}, nil
 		}
-		return false, nil
+		return before, *item, NodeWorkEffect{}, nil
 	}
-	if item.PendingStart != "" {
+	hadPendingStart := item.PendingStart != ""
+	if hadPendingStart {
 		input, _, err := decodeTaskStart(item.PendingStart, key, item.Project)
 		if err != nil {
-			return false, err
+			return before, before, NodeWorkEffect{}, err
 		}
 		if child == (protocol.SessionID{}) || !matchesTaskStart(input, work) {
-			return false, ErrAssignmentConflict
+			return before, before, NodeWorkEffect{}, ErrAssignmentConflict
 		}
 		item.PendingStart = ""
 	}
 
 	old := *item
+	freshStart := old.Assignment == (protocol.SessionID{}) && child != (protocol.SessionID{})
 	manual := false
 	var decision TaskRecord
-	if old.Revision != 0 {
+	if old.Revision != 0 && (!freshStart || hadPendingStart) {
 		_, manual, decision = data.executionCursor(id)
 	}
 	item.WorkID, item.WorkRevision = work.ID, work.Revision
@@ -217,11 +257,33 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 			item.ExecutionState = ExecutionLinked
 		}
 	}
+	effect.Changed = true
+	effect.Started = freshStart
 	if !manual && item.Status != Done && item.Status != InReview {
 		applyNodeWork(item, work, owner)
+		switch work.State {
+		case protocol.ProjectTaskWorkInProgress:
+			if strings.TrimSpace(work.Detail) != "" && item.Progress != old.Progress {
+				effect.AppliedProgress = true
+			}
+		case protocol.ProjectTaskWorkNeedsInput:
+			if item.NeedsInput != "" {
+				effect.AppliedNeedsInput = true
+			}
+		case protocol.ProjectTaskWorkSubmitted:
+			if item.Status == InReview && item.Delivery != "" {
+				effect.AppliedDelivery = true
+			}
+		}
+	} else if item.Status == Done && work.State == protocol.ProjectTaskWorkSubmitted && data.enteredDoneManually(id) {
+		// Preserve the user's manual Done column while retaining a formal
+		// delivery that arrived without an explicit acceptance decision.
+		if recordLateDeliveryAfterDone(item, work) {
+			effect.AppliedLateDelivery = true
+		}
 	}
 	if child != (protocol.SessionID{}) && !data.indexAssignment(*item, child, parent) {
-		return false, ErrAssignmentConflict
+		return before, before, NodeWorkEffect{}, ErrAssignmentConflict
 	}
 	data.workIDs[key] = id
 	record := TaskRecord{
@@ -236,9 +298,25 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 		record.PreviousSession = old.Session
 	}
 	if err := data.recordChange(item, record); err != nil {
-		return false, err
+		return before, before, NodeWorkEffect{}, err
 	}
-	return true, nil
+	if effect.AppliedDelivery || effect.AppliedLateDelivery {
+		effect.InboxDelta.OpenedReviews, effect.InboxDelta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
+	}
+	switch {
+	case effect.AppliedDelivery || effect.AppliedLateDelivery ||
+		(old.Status != Done && item.Status == Done) ||
+		(old.Status != InReview && item.Status == InReview) ||
+		(old.NeedsInput != "" && item.NeedsInput == ""):
+		effect.InboxDelta.ClosedBlocked = data.resolveTaskBlockedInboxDelta(item.ID, "", item.UpdatedAt)
+	case item.WorkRevision != old.WorkRevision:
+		keepKey := ""
+		if item.NeedsInput != "" && item.WorkRevision != 0 {
+			keepKey = TaskBlockedInboxKey(item.Project, item.ID, item.WorkRevision)
+		}
+		effect.InboxDelta.ClosedBlocked = data.resolveStaleTaskBlockedInboxDelta(item.ID, item.Project, keepKey, item.UpdatedAt)
+	}
+	return before, *item, effect, nil
 }
 
 func readNodeWork(work protocol.ProjectTaskWork) (parent, child protocol.SessionID, owner string, err error) {
@@ -393,10 +471,35 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 			item.Progress = detail
 		}
 	case protocol.ProjectTaskWorkSubmitted:
-		item.Status, item.ExecutionState, item.Delivery, item.NeedsInput, item.ReviewNote = InReview, ExecutionDelivered, detail, "", ""
+		item.Status, item.ExecutionState, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.NeedsInput, item.ReviewNote = InReview, ExecutionDelivered, detail, "", protocol.TurnID{}, "", ""
 		item.WorkDeliveryTurn = item.WorkTurn
 		if work.ReportTurn != nil && *work.ReportTurn != (protocol.TurnID{}) {
 			item.WorkDeliveryTurn = *work.ReportTurn
 		}
+		item.DeliveryVersion++
 	}
+}
+
+func recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool {
+	detail := strings.TrimSpace(work.Detail)
+	if detail == "" {
+		return false
+	}
+	reportTurn := item.WorkTurn
+	if work.ReportTurn != nil && *work.ReportTurn != (protocol.TurnID{}) {
+		reportTurn = *work.ReportTurn
+	}
+	// Do not re-flag a delivery that was already explicitly accepted.
+	if item.Delivery == detail && item.WorkDeliveryTurn != (protocol.TurnID{}) && item.WorkDeliveryTurn == reportTurn {
+		return false
+	}
+	changed := item.PendingDelivery != detail || item.PendingDeliveryTurn != reportTurn
+	item.PendingDelivery = detail
+	item.PendingDeliveryTurn = reportTurn
+	item.ExecutionState = ExecutionDelivered
+	item.NeedsInput = ""
+	if changed {
+		item.DeliveryVersion++
+	}
+	return changed
 }

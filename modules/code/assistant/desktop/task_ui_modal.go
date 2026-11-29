@@ -29,7 +29,9 @@ import (
 func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 	pal, m := theme.Of(c), metricsOf(c)
 	s, a := p.projection, p.taskActions()
+	s.ReadOnly = s.BoardReadOnly
 	state := taskUIOf(c)
+	state.syncScope(s)
 	flushTaskToasts(c, state)
 	d := &state.detail
 	d.bind(task.item)
@@ -52,7 +54,12 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 	// close button is 28 DIP square, 12 from the top and the right. These
 	// are Kit's DIPs, not multiples of the theme's spacing.
 	const edge, closeAt, closeSize = 48, 12, 28
-	width := min(w-edge, t.Space(260))
+	// Details read best at a moderate measure; an open conversation takes
+	// the wider sheet it needs for its transcript.
+	width := min(w-edge, t.Space(220))
+	if conversation {
+		width = min(w-edge, t.Space(260))
+	}
 	inset := m.pane
 	if narrow {
 		width, inset = w-edge, m.inset
@@ -75,9 +82,12 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 	var first ui.Element // the first focus when no reply leads
 	panel := kit.Dialog(c.Key("task-modal"), &open, func() {
 		edit := taskEditorOf(c, state, task.item, s, a)
+		// 14 DIP top padding aligns the 24 DIP first row's center (y=26) with
+		// Kit's top-right close button (12 + 28/2 = 26) and the conversation head.
+		headTop := m.cardInset + m.hair
 		info := func(scroll ui.Element) {
 			scroll.Children(func() {
-				ui.Column(c.Key("body")).FillWidth().Padding(inset).Gap(m.pane).Children(func() {
+				ui.Column(c.Key("body")).FillWidth().Padding(headTop, inset, inset, inset).Gap(t.Space(5)).Children(func() {
 					renderTaskMain(c, state, task, s, a, pane, edit, mainClear)
 				})
 			})
@@ -95,11 +105,11 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 			})
 		}
 		side := func(box ui.Element) {
-			box.Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_properties")).Background(pal.Muted).Children(func() {
+			box.Role(ui.RoleGroup).Label(i18n.T(c, "assistant_task_properties")).Background(modalSideFill(pal)).Children(func() {
 				// Rows carry their own m.item inset so that a conversation
 				// button's hover fill reaches past the text it lines up with.
-				ui.Column(c.Key("groups")).FillWidth().Padding(inset, inset-m.item).Gap(m.inset).Children(func() {
-					renderTaskSide(c, d, task, s, links, edit, sideClear)
+				ui.Column(c.Key("groups")).FillWidth().Padding(headTop, inset-m.item, inset, inset-m.item).Gap(m.inset).Children(func() {
+					renderTaskSide(c, state, task, s, a, p.move, links, edit, sideClear)
 				})
 			})
 		}
@@ -141,8 +151,8 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 						Grow(1).MinHeight(0)
 					info(first)
 				})
-				side(ui.Scroll(c.Key("side")).Focusable().Width(t.Space(75)).Shrink(0).MinHeight(0).
-					BorderColor(pal.Border).BorderWidth(0, 0, 0, 1))
+				side(ui.Scroll(c.Key("side")).Focusable().Width(t.Space(72)).Shrink(0).MinHeight(0).
+					BorderColor(pal.Separator()).BorderWidth(0, 0, 0, 1))
 			})
 		})
 		// The first frame puts the focus on the reply when the task waits for
@@ -160,7 +170,9 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 		// The board gives the focus back to the card the modal came from.
 		// Drafts stay for a reopen; the conversation folds and the first
 		// focus is placed again.
-		state.refocus = task.item.ID
+		if p.board {
+			state.refocus = task.item.ID
+		}
 		d.focused, d.view, d.back, d.backFocus = false, taskViewNone, "", false
 		p.closeItem()
 	}
@@ -182,8 +194,12 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 func renderTaskWhere(c *ui.Context, s screen, item service.Item) {
 	pal, m := theme.Of(c), metricsOf(c)
 	ui.Row(c.Key("where")).Grow(1).Shrink(1).MinWidth(0).MinHeight(m.control).AlignItems(ui.Center).Children(func() {
-		ui.Text(c.Key("text"), itemProjectName(c, s, item.Project)+" · "+itemNumber(item.ID)).FontSize(m.caption).
-			TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+		// The project, then the number as a tag after it.
+		ui.Row(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+			ui.Text(c.Key("project"), itemProjectName(c, s, item.Project)).FontSize(m.title).
+				TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			kit.Badge(c.Key("number"), itemNumber(item.ID), kit.Neutral).Shrink(0)
+		})
 	})
 }
 
@@ -195,12 +211,12 @@ func renderTaskWhere(c *ui.Context, s screen, item service.Item) {
 func renderTaskMain(c *ui.Context, state *taskBoardUI, task boardTask, s screen, a taskActions, pane paneState, edit *taskEditor, clearance float32) {
 	pal, m := theme.Of(c), metricsOf(c)
 	d, item := &state.detail, task.item
-	ui.Column(c.Key("head")).FillWidth().Gap(m.tight).Children(func() {
+	ui.Column(c.Key("head")).FillWidth().Shrink(0).Gap(kit.TitleGap).Children(func() {
 		ui.Row(c.Key("where-line")).FillWidth().Padding(0, clearance, 0, 0).Children(func() { renderTaskWhere(c, s, item) })
 		if edit != nil {
 			renderTaskEditTitle(c, d, edit)
 		} else {
-			ui.Text(c.Key("title"), item.Title).FillWidth().FontSize(m.heading).FontWeight(600).
+			ui.Text(c.Key("title"), item.Title).FillWidth().FontSize(m.modalTitle).LineHeight(1.35).
 				TextColor(pal.Foreground).Selectable()
 		}
 	})
@@ -210,12 +226,17 @@ func renderTaskMain(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 	renderTaskHistory(c, d, item, s)
 }
 
-// taskSection is a titled passage of the left column.
+// taskSection is a titled passage of the left column. Section headers stay
+// restrained in caption weight/ink so prose and timeline entries lead visually.
 func taskSection(c *ui.Context, key, title string, action func(), body func()) {
 	pal, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(title).FillWidth().Gap(m.item).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinHeight(m.control).Gap(m.item).AlignItems(ui.Center).Children(func() {
-			ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…").
+	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(title).FillWidth().Shrink(0).Gap(m.item).Children(func() {
+		head := ui.Row(c.Key("head")).FillWidth().Gap(m.item).AlignItems(ui.Center)
+		if action != nil {
+			head.MinHeight(m.control)
+		}
+		head.Children(func() {
+			ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").
 				Grow(1).Shrink(1).MinWidth(0)
 			if action != nil {
 				action()
@@ -247,11 +268,12 @@ func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen
 		taskProse(c, "text", item.Description, empty)
 	})
 	if acceptance {
-		// The criteria stay the author's text in a light frame; no list is
-		// parsed out of it and nothing is marked met.
+		// The criteria stay the author's text in a soft borderless surface well
+		// so read-only prose never mimics a disabled input field.
 		taskSection(c, "acceptance", i18n.T(c, "assistant_task_acceptance"), nil, func() {
 			pal, m := theme.Of(c), metricsOf(c)
-			ui.Column(c.Key("frame")).FillWidth().Padding(m.item, m.cardInset).Radius(pal.Radius).Border(1, pal.Border).
+			ui.Column(c.Key("frame")).FillWidth().Padding(m.cardInset, m.cardInset+m.tight).Radius(pal.Radius).
+				Background(subtleSurfaceFill(pal)).
 				Children(func() { taskProse(c, "text", item.AcceptanceCriteria, "") })
 		})
 	}
@@ -269,8 +291,9 @@ func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen
 // its rows, the rows a tight step apart, and a rule between groups an inset
 // step from each. clearance keeps the first heading out from under the close
 // button.
-func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, links taskLinks, edit *taskEditor, clearance float32) {
+func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen, a taskActions, move func(service.Item, service.Status), links taskLinks, edit *taskEditor, clearance float32) {
 	pal, m := theme.Of(c), metricsOf(c)
+	d := &state.detail
 	item, facts := task.item, task.facts
 	first := true
 	group := func(key, label string, rows func()) {
@@ -279,12 +302,12 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 		if first {
 			right = max(right, clearance)
 		} else {
-			g.Padding(m.inset, 0, 0, 0).BorderColor(pal.Border).BorderWidth(1, 0, 0, 0)
+			g.Padding(m.inset, 0, 0, 0).BorderColor(pal.Separator()).BorderWidth(1, 0, 0, 0)
 		}
 		first = false
 		g.Children(func() {
 			ui.Row(c.Key("heading")).FillWidth().MinHeight(m.control).AlignItems(ui.Center).Padding(0, right, 0, m.item).Children(func() {
-				ui.Text(c.Key("label"), label).FontSize(m.title).FontWeight(600).TextColor(pal.Foreground).SingleLine().
+				ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(pal.MutedForeground).SingleLine().
 					Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 			})
 			ui.Column(c.Key("rows")).FillWidth().Gap(m.tight).Children(rows)
@@ -299,21 +322,55 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 			kit.Tooltip(c, value, taskFullStamp(ms))
 		})
 	}
+	quickSave := func(mutate func(*taskForm)) {
+		if a.EditTask == nil || d.busy || !s.CanWrite {
+			return
+		}
+		form := taskFormOf(item)
+		mutate(&form)
+		d.run(c, state, i18n.T(c, "assistant_task_saved"), func(done func(error)) { a.EditTask(item, form, done) }, nil)
+	}
 	group("properties", i18n.T(c, "assistant_task_properties"), func() {
 		taskFact(c, "project", i18n.T(c, "assistant_project"), func() {
 			if edit != nil && edit.project {
 				renderTaskEditPicker(c, "assistant-task-edit-project", &d.edit.Project, i18n.T(c, "assistant_project"),
-					taskProjectOptions(c, s), edit.locked)
+					taskProjectSelectOptions(c, s), edit.locked)
 				return
 			}
+			if edit == nil && s.CanWrite && !d.busy && taskProjectEditable(item) && a.EditTask != nil {
+				cur := taskProjectKey(item)
+				next := cur
+				el, changed := kit.SelectField(c.Key("select"), "assistant-task-inline-project", &next, kit.SelectProps{
+					Label:       i18n.T(c, "assistant_project"),
+					Placeholder: i18n.T(c, "assistant_no_project"),
+					Options:     taskProjectSelectOptions(c, s),
+				})
+				el.Value(itemProjectName(c, s, item.Project)).Grow(1).Shrink(1).MinWidth(0)
+				if changed && next != cur {
+					quickSave(func(f *taskForm) { f.Project = next })
+				}
+				return
+			}
+			renderProjectIconAt(c, taskProjectKey(item), m.cardAvatar)
 			taskFactText(c, "name", itemProjectName(c, s, item.Project), pal.Foreground)
 		})
 		taskFact(c, "stage", i18n.T(c, "assistant_task_stage"), func() {
-			ui.Row(c.Key("chip")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Padding(m.hair, m.item).Radius(m.control).
-				Background(taskStageTone(pal, item.Status).Alpha(0.14)).Children(func() {
-				statusMark(c, item.Status)
-				ui.Text(c, statusLabel(c, item.Status)).FontSize(m.title).TextColor(pal.Foreground).SingleLine()
+			canMove := edit == nil && s.CanWrite && !d.busy && move != nil
+			cur := string(item.Status)
+			el, changed := kit.SelectField(c.Key("stage-pick"), "assistant-task-inline-stage", &cur, kit.SelectProps{
+				Label:    i18n.T(c, "assistant_task_stage"),
+				Options:  taskStageSelectOptions(c),
+				Disabled: !canMove,
 			})
+			el.Value(statusLabel(c, item.Status)).Grow(1).Shrink(1).MinWidth(0)
+			if changed && service.Status(cur) != item.Status {
+				next := service.Status(cur)
+				if next == service.InProgress && item.Owner == "" {
+					state.pick.open(item)
+					return
+				}
+				move(item, next)
+			}
 		})
 		stamp("created", i18n.T(c, "assistant_task_created_at"), item.CreatedAt, 0)
 		if item.UpdatedAt != item.CreatedAt {
@@ -322,9 +379,7 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 	})
 	group("people", i18n.T(c, "assistant_task_people"), func() {
 		person := func(key string) {
-			if row, ok := taskOwnerRow(s, key); ok {
-				renderAvatarAt(c, row, m.cardAvatar)
-			}
+			renderOwnerAvatarAt(c, s, key, m.cardAvatar)
 			ink := pal.Foreground
 			if key == "" {
 				ink = pal.MutedForeground
@@ -334,14 +389,27 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 		taskFact(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
 			if edit != nil {
 				renderTaskEditPicker(c, "assistant-task-edit-owner", &d.edit.Owner, i18n.T(c, "assistant_task_owner"),
-					taskEditOwnerOptions(c, s.Recipients, item.Owner), edit.locked)
+					taskOwnerSelectOptions(c, s, true, item.Owner), edit.locked)
+				return
+			}
+			if s.CanWrite && !d.busy && a.EditTask != nil {
+				next := item.Owner
+				el, changed := kit.SelectField(c.Key("select"), "assistant-task-inline-owner", &next, kit.SelectProps{
+					Label:       i18n.T(c, "assistant_task_owner"),
+					Placeholder: i18n.T(c, "assistant_task_owner_none"),
+					Options:     taskOwnerSelectOptions(c, s, true, item.Owner),
+				})
+				el.Value(taskOwnerName(c, s, item.Owner)).Grow(1).Shrink(1).MinWidth(0)
+				if changed && next != item.Owner {
+					quickSave(func(f *taskForm) { f.Owner = next })
+				}
 				return
 			}
 			person(item.Owner)
 		})
 		if edit != nil && taskHasExecution(item) && d.edit.Owner != item.Owner {
 			ui.Text(c.Key("owner-note"), i18n.T(c, "assistant_task_owner_keeps_run")).FillWidth().PaddingX(m.item).
-				FontSize(m.caption).TextColor(pal.MutedForeground)
+				FontSize(m.title).TextColor(pal.MutedForeground)
 		}
 		// The executor is the one the workbench established; work recorded
 		// without one reads as unknown rather than taken for the owner.
@@ -350,7 +418,7 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 			case facts.Executor != "":
 				person(facts.Executor)
 				if facts.Executor == item.Owner {
-					ui.Text(c.Key("same"), i18n.T(c, "assistant_task_runner_owner")).FontSize(m.caption).TextColor(pal.MutedForeground).
+					ui.Text(c.Key("same"), i18n.T(c, "assistant_task_runner_owner")).FontSize(m.title).TextColor(pal.MutedForeground).
 						SingleLine().Shrink(0)
 				}
 			case taskHasExecution(item):
@@ -360,35 +428,68 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 			}
 		})
 	})
+	if item.ExternalRefs.Len() > 0 {
+		group("external-refs", i18n.T(c, "assistant_task_external_refs"), func() {
+			for i := 0; i < item.ExternalRefs.Len(); i++ {
+				ref := item.ExternalRefs.At(i)
+				label := externalRefChipLabel(ref)
+				sub := externalRefKindSubtitle(c, ref)
+				if safeExternalLink(ref.URL) {
+					btn := kit.Ghost(c.Key(i), label, false).FillWidth().Justify(ui.Start).AlignItems(ui.Center).
+						Gap(m.item).MinHeight(m.control+m.tight).Padding(m.tight, m.item).Description(ref.URL).OnClick(func() {
+						c.OpenURL(ref.URL)
+					})
+					btn.Children(func() {
+						ui.Icon(c, externalRefIcon(ref)).FontSize(m.mark).TextColor(pal.MutedForeground).Shrink(0)
+						ui.Text(c.Key("key"), label).FontSize(m.title).TextColor(pal.Foreground).SingleLine().Ellipsis("…").
+							Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c.Key("sub"), sub).FontSize(m.title).TextColor(pal.Description()).SingleLine().Shrink(0)
+					})
+					kit.Tooltip(c, btn, ref.URL)
+				} else {
+					ui.Row(c.Key(i)).FillWidth().AlignItems(ui.Center).Gap(m.item).MinHeight(m.control+m.tight).Padding(m.tight, m.item).Children(func() {
+						ui.Icon(c, externalRefIcon(ref)).FontSize(m.mark).TextColor(pal.MutedForeground).Shrink(0)
+						ui.Text(c.Key("key"), label).FontSize(m.title).TextColor(pal.Foreground).SingleLine().Ellipsis("…").
+							Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c.Key("sub"), sub).FontSize(m.title).TextColor(pal.Description()).SingleLine().Shrink(0)
+					})
+				}
+			}
+		})
+	}
 	recorded := item.Session != (protocol.SessionID{}) || item.Assignment != (protocol.SessionID{})
 	if !links.source && !links.execution && !recorded {
 		return
 	}
 	group("conversations", i18n.T(c, "assistant_task_conversations"), func() {
-		// One button per conversation, the whole row: its name over what it
-		// is. It opens the conversation in the left column in the details'
-		// place, switches to it from the other, and brings the details back
-		// when it is the open one. The accessible name is the conversation's
-		// kind, the description and tooltip its full name. Kit's ghost
-		// states color hover and the open row without changing type or size.
-		row := func(key, label, name, kind string, run bool, view taskView) {
+		// One compact single-line button per conversation, Linear style: a
+		// plain kind glyph, the conversation's name, and a quiet mode tag
+		// (read-only or replyable). It opens the conversation in the left
+		// column in the details' place, switches to it from the other, and
+		// brings the details back when it is the open one. The accessible
+		// name is the conversation's kind, the description and tooltip its
+		// full name and kind. Kit's ghost states color hover and the open row.
+		row := func(key, label, name, mode string, run bool, view taskView) {
 			if name == "" {
 				name = label
 			}
 			selected := d.view == view
+			full := name + " — " + label + " (" + mode + ")"
 			b := kit.Ghost(c.Key(key), label, selected).FillWidth().Justify(ui.Start).AlignItems(ui.Center).Gap(m.item).
-				Padding(m.item).Description(name).Expanded(selected)
+				MinHeight(m.control+m.tight).Padding(m.tight, m.item).Description(full).Expanded(selected)
 			b.Children(func() {
 				glyph := icons.Inbox
 				if run {
 					glyph = icons.Terminal
 				}
-				ui.Icon(c, glyph).FontSize(m.mark).TextColor(pal.MutedForeground).Shrink(0)
-				ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
-					taskFactText(c, "name", name, pal.Foreground)
-					ui.Text(c.Key("kind"), kind).FontSize(m.caption).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").
-						MinWidth(0)
-				})
+				ink := pal.MutedForeground
+				if selected {
+					ink = pal.Primary
+				}
+				ui.Icon(c, glyph).FontSize(m.mark).TextColor(ink).Shrink(0)
+				ui.Text(c.Key("name"), name).FontSize(m.title).TextColor(pal.Foreground).SingleLine().Ellipsis("…").
+					Grow(1).Shrink(1).MinWidth(0)
+				kit.Badge(c.Key("mode"), mode, kit.Neutral).Shrink(0)
 			})
 			b.OnClick(func() {
 				if d.view == view {
@@ -400,17 +501,16 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 			if d.takeBackFocus(key) {
 				b.Focus()
 			}
-			kit.Tooltip(c, b, name)
+			kit.Tooltip(c, b, full)
 		}
-		kind := func(label, mode string) string { return label + " · " + i18n.T(c, mode) }
 		if links.source {
 			label := i18n.T(c, "assistant_task_source")
-			row(taskTriggerSource, label, facts.SourceName, kind(label, "assistant_task_source_read_only"), false, taskViewSource)
+			row(taskTriggerSource, label, facts.SourceName, i18n.T(c, "assistant_task_source_read_only"), false, taskViewSource)
 		}
 		switch {
 		case links.execution && taskHasExecution(item):
 			label := i18n.T(c, "assistant_task_execution")
-			row(taskTriggerExecution, label, facts.ExecutionName, kind(label, "assistant_task_replyable"), true, taskViewExecution)
+			row(taskTriggerExecution, label, facts.ExecutionName, i18n.T(c, "assistant_task_replyable"), true, taskViewExecution)
 		case links.execution:
 			// A legacy card's discussion is linked, not an independent
 			// execution, and its source row is suppressed by taskLinksOf.
@@ -419,7 +519,7 @@ func renderTaskSide(c *ui.Context, d *taskDetailUI, task boardTask, s screen, li
 				name = facts.SourceName
 			}
 			label := i18n.T(c, "assistant_task_linked")
-			row(taskTriggerLinked, label, name, kind(label, "assistant_task_replyable"), false, taskViewExecution)
+			row(taskTriggerLinked, label, name, i18n.T(c, "assistant_task_replyable"), false, taskViewExecution)
 		case recorded:
 			// A recorded conversation this window cannot open now.
 			taskFact(c, "unavailable", i18n.T(c, "assistant_task_conversation"), func() {

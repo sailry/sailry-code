@@ -1,14 +1,36 @@
 package desktop
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 const assistantNamespace = "sailry-code"
 const assistantAssociation = "assistant"
+
+func isLegacyTeamOrRoleKey(key string) bool {
+	return strings.HasPrefix(key, "team:") || strings.HasPrefix(key, "role:")
+}
+
+// isLegacyTeamOrRoleChat reports whether an active recipient view represents
+// a legacy team or role conversation opened by exact session ID.
+func isLegacyTeamOrRoleChat(target string, identity recipientRow, session view.Session) bool {
+	if identity.Group == "team" || identity.Group == "role" {
+		return true
+	}
+	if isLegacyTeamOrRoleKey(target) {
+		return true
+	}
+	if rec := associatedRecipient(session); isLegacyTeamOrRoleKey(rec) {
+		return true
+	}
+	return false
+}
 
 func isSailryGroupChat(session view.Session) bool {
 	a := session.Association
@@ -28,6 +50,10 @@ func associatedRecipient(session view.Session) string {
 		}
 	case view.GroupChatAssociationKind:
 		if isSailryGroupChat(session) {
+			return a.ID
+		}
+	case botAssociationKind:
+		if isOwnerBotSession(session) {
 			return a.ID
 		}
 	case view.NamedGroupChatAssociationKind:
@@ -100,8 +126,13 @@ func (p *workbench) focusConversation(target string, id protocol.SessionID) {
 		p.invalidate()
 		return
 	}
-	p.selected, p.board = target, false
+	p.selected, p.view, p.board = target, viewRecipient, false
 	p.opened = &id
+	if mounted.SelectedSession != nil && mounted.SelectedSession() == id {
+		p.pendingFocus = protocol.SessionID{}
+	} else {
+		p.pendingFocus = id
+	}
 	p.invalidate()
 }
 
@@ -118,10 +149,14 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 	// History retains its original association. In particular, ordinary
 	// Sailry Bot history does not acquire group chat behavior.
 	kind := assistantAssociation
+	_, ownerBot := p.data.bots[scope.Target]
+	ownerBot = ownerBot && recipient.Group == botRecipientKind
 	if scope.Target == sailry {
 		kind = view.GroupChatAssociationKind
 	} else if customGroup {
 		kind = view.NamedGroupChatAssociationKind
+	} else if ownerBot {
+		kind = botAssociationKind
 	}
 	draft.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: kind, ID: scope.Target}
 	var renderContext *ui.Context
@@ -132,25 +167,50 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Draft:                &draft,
 		ProjectMentions:      true,
 		HideWelcomeShortcuts: true,
+		// A Bot's own chat is one continuous office; meetings start afresh.
+		HideNewSession: isBotTarget(scope.Target),
+		Prompts:        chatPrompts(scope.Target, customGroup, func() *ui.Context { return renderContext }),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,
+		// Every chat is between the user and the Bot. Teams and roles are
+		// executors the Bot assigns, so an @mention never makes them reply.
+		ExecutorMentions: true,
 		Identity: func() view.ConversationIdentity {
 			current, ok := p.data.recipient(scope.Target)
 			if !ok {
 				return view.ConversationIdentity{}
 			}
 			row := current.recipientRow
-			if scope.Target == sailry {
-				if selected := p.conversations[scope].SelectedSession; selected != nil {
-					if session, ok := p.data.sessions[selected()]; ok {
-						row = row.forSession(&session)
-					}
+			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
+		},
+		DefaultSpeaker: func() view.ConversationIdentity {
+			if ownerBot {
+				current, ok := p.data.recipient(scope.Target)
+				if !ok {
+					return view.ConversationIdentity{}
 				}
+				row := current.recipientRow
+				return view.ConversationIdentity{Name: row.Name, Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 			}
-			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarAt(c, row, size) }}
+			if scope.Target == sailry || customGroup {
+				builtin, _ := p.data.bot(sailry)
+				name := builtin.Name
+				if name == "" {
+					name = "Sailry"
+				}
+				return view.ConversationIdentity{Name: name, Avatar: func(c *ui.Context, size float32) {
+					kit.BotAvatarMoving(c, botAvatarValue(true, "", builtin.Avatar), size, kit.BotIdle)
+				}}
+			}
+			current, ok := p.data.recipient(scope.Target)
+			if !ok {
+				return view.ConversationIdentity{}
+			}
+			row := current.recipientRow
+			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		CanSend: func() bool {
-			if !p.active || !p.visible() || p.board || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
+			if !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
 			selected := p.conversations[scope].SelectedSession
@@ -160,6 +220,10 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			if id := selected(); id != (protocol.SessionID{}) {
 				_, ok := p.sessionInScope(scope, id)
 				return ok
+			}
+			// Legacy team and role recipients never start new conversations.
+			if recipient.Group == "team" || recipient.Group == "role" || isLegacyTeamOrRoleKey(scope.Target) {
+				return false
 			}
 			return true
 		},
@@ -182,15 +246,14 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 	}
 	mounted := p.services.MountConversation(spec)
 	if mounted.Render != nil && mounted.Close != nil {
-		if scope.Target == sailry {
-			render := mounted.Render
-			mounted.Render = func(c *ui.Context) {
-				// The native renderer reads Identity synchronously in the welcome
-				// view; resolve translated copy without retaining the frame.
-				renderContext = c
-				defer func() { renderContext = nil }()
-				render(c)
-			}
+		render := mounted.Render
+		mounted.Render = func(c *ui.Context) {
+			// The native renderer reads Identity and Prompts synchronously
+			// while drawing; resolve translated copy without retaining the
+			// frame.
+			renderContext = c
+			defer func() { renderContext = nil }()
+			render(c)
 		}
 		p.conversations[scope] = mounted
 		if initial != (protocol.SessionID{}) && mounted.FocusSession != nil {
@@ -215,7 +278,8 @@ func (p *workbench) pruneConversations(keep service.Scope, hasActiveMount bool) 
 // Existing installations may have a pending request from the old explicit
 // creation flow. Only inspect that request; never reissue it on selection.
 func (p *workbench) recoverLegacyBinding() {
-	if p.board || !p.loaded || p.working || !p.data.connected || p.services.Resolve == nil {
+	services, store := p.services, p.store
+	if p.activeView() != viewRecipient || !p.loaded || p.reloading || p.mutating || store == nil || !p.data.connected || services.Resolve == nil {
 		return
 	}
 	b := p.binding(p.scope())
@@ -226,7 +290,7 @@ func (p *workbench) recoverLegacyBinding() {
 	p.checkedLegacy = b.Pending.ID
 	ctx := p.readContext
 	p.run(func() error {
-		_, _, err := resolveConversation(ctx, p.services, p.store, b, r)
+		_, _, err := resolveConversation(ctx, services, store, b, r)
 		return err
 	})
 }

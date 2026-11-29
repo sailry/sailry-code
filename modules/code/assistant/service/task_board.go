@@ -28,29 +28,56 @@ func (s projectTaskScope) matches(item Item) bool {
 // revision identify a board edit; Work identifies an independent dispatch.
 // Never expose a prepared start or its private execution payload here.
 type ProjectTaskCard struct {
-	Item               uint64             `json:"item"`
-	Revision           uint64             `json:"revision"`
-	Project            protocol.ProjectID `json:"project"`
-	Title              string             `json:"title"`
-	Message            string             `json:"message,omitempty"`
-	AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
-	Owner              string             `json:"owner,omitempty"`
-	Status             Status             `json:"status"`
-	Work               protocol.RequestID `json:"work_id,omitzero"`
-	Executor           string             `json:"work_executor,omitempty"`
+	Item               uint64                 `json:"item"`
+	Revision           uint64                 `json:"revision"`
+	Project            protocol.ProjectID     `json:"project"`
+	Title              string                 `json:"title"`
+	Message            string                 `json:"message,omitempty"`
+	AcceptanceCriteria string                 `json:"acceptance_criteria,omitempty"`
+	Owner              string                 `json:"owner,omitempty"`
+	Status             Status                 `json:"status"`
+	Progress           string                 `json:"progress,omitempty"`
+	NeedsInput         string                 `json:"needs_input,omitempty"`
+	Delivery           string                 `json:"delivery,omitempty"`
+	PendingDelivery    string                 `json:"pending_delivery,omitempty"`
+	Work               protocol.RequestID     `json:"work_id,omitzero"`
+	Executor           string                 `json:"work_executor,omitempty"`
+	ExternalRefs       []protocol.ExternalRef `json:"external_refs,omitempty"`
 }
 
 func taskCard(item Item) ProjectTaskCard {
 	return ProjectTaskCard{
 		Item: item.ID, Revision: item.Revision, Project: item.Project, Title: item.Title,
 		Message: item.Description, AcceptanceCriteria: item.AcceptanceCriteria, Owner: item.Owner,
-		Status: item.Status, Work: item.WorkID, Executor: item.WorkExecutor,
+		Status: item.Status, Progress: item.Progress, NeedsInput: item.NeedsInput,
+		Delivery: item.Delivery, PendingDelivery: item.PendingDelivery,
+		Work: item.WorkID, Executor: item.WorkExecutor, ExternalRefs: item.ExternalRefs.Slice(),
 	}
 }
 
 type ProjectTaskCards struct {
 	Tasks      []ProjectTaskCard `json:"tasks"`
 	NextBefore *string           `json:"next_before,omitempty"`
+}
+
+// OwnerTaskSummary is a compact read-only snapshot injected into an AI owner's
+// discussion context so assigned teams/roles know their responsibilities without
+// auto-starting execution sessions.
+type OwnerTaskSummary struct {
+	Item            uint64
+	Revision        uint64
+	Project         protocol.ProjectID
+	ProjectName     string
+	Title           string
+	Status          Status
+	Started         bool
+	PendingStart    bool
+	Executor        string
+	Progress        string
+	NeedsInput      string
+	Delivery        string
+	ReviewNote      string
+	PendingDelivery string
 }
 
 // CreateProjectTaskCard records a task on the Bot's authorized local board. A
@@ -163,8 +190,8 @@ func (s *Store) CheckProjectTaskStart(ctx context.Context, node protocol.NodeID,
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return false, err
@@ -187,6 +214,160 @@ func (s *Store) CheckProjectTaskStart(ctx context.Context, node protocol.NodeID,
 		return false, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task is no longer available to start"}
 	}
 	return true, nil
+}
+
+// CheckProjectTaskCardStart validates starting an existing board card by
+// (project, item, revision) without writing to the store, returning any work_id
+// already reserved on that card.
+func (s *Store) CheckProjectTaskCardStart(ctx context.Context, node protocol.NodeID, project protocol.ProjectID, itemID, revision uint64, task *protocol.RequestID) (protocol.RequestID, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.RequestID{}, err
+	}
+	scope := projectTaskScope{node, project}
+	if !scope.valid() || itemID == 0 || revision == 0 {
+		return protocol.RequestID{}, invalidTaskBoard("a project, item and current revision are required")
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return protocol.RequestID{}, err
+	}
+	item, err := data.item(itemID)
+	if err != nil || !scope.matches(*item) {
+		return protocol.RequestID{}, errProjectTaskUnavailable
+	}
+	if item.Revision != revision {
+		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task changed; read it again before starting it"}
+	}
+	if item.PendingStart != "" {
+		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task has a pending start; inspect that start instead"}
+	}
+	if item.Assignment != (protocol.SessionID{}) {
+		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task already has an execution session"}
+	}
+	if item.Status != Todo && item.Status != InProgress {
+		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task is no longer available to start"}
+	}
+	if task != nil {
+		if item.WorkID == (protocol.RequestID{}) || *task != item.WorkID {
+			return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task ID does not match the board card"}
+		}
+	}
+	return item.WorkID, nil
+}
+
+// BindProjectTaskCardStart attaches a committed Node ProjectTaskWork record to
+// an existing board card (including manually created cards that previously had
+// no work_id), preventing duplicate cards on Bot dispatch.
+func (s *Store) BindProjectTaskCardStart(ctx context.Context, node protocol.NodeID, project protocol.ProjectID, itemID, revision uint64, work protocol.ProjectTaskWork) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	scope := projectTaskScope{node, project}
+	if !scope.valid() || itemID == 0 || revision == 0 || work.ID == (protocol.RequestID{}) {
+		return false, invalidTaskBoard("invalid card start binding")
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return false, err
+	}
+	item, err := data.item(itemID)
+	if err != nil || !scope.matches(*item) {
+		return false, errProjectTaskUnavailable
+	}
+	// Idempotent replay: already bound to this exact work ID.
+	if item.WorkID == work.ID {
+		_, _, effect, err := data.mergeNodeWork(node, work)
+		if err != nil || !effect.Changed {
+			return false, err
+		}
+		if err := s.save(data); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// Because SQLite has already committed the execution session, allow binding
+	// whenever the card is still open without an execution/pending start, even if
+	// a non-execution metadata edit bumped Revision in the narrow window.
+	if item.Status == Done || item.Status == InReview || item.WorkID != (protocol.RequestID{}) || item.Assignment != (protocol.SessionID{}) || item.PendingStart != "" {
+		return false, ErrAssignmentConflict
+	}
+	key := nodeWorkKey{node, work.ID}
+	if existing := data.workIDs[key]; existing != 0 && existing != item.ID {
+		return false, ErrAssignmentConflict
+	}
+	item.WorkID = work.ID
+	data.workIDs[key] = item.ID
+	if _, _, _, err := data.mergeNodeWork(node, work); err != nil {
+		return false, err
+	}
+	if err := s.save(data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ReadOwnerTaskSummary returns concise open cards assigned to owner within the
+// caller's authorized projects (plus projectless cards only when includeProjectless
+// is true, i.e., for local users) along with the total matching count.
+func (s *Store) ReadOwnerTaskSummary(node protocol.NodeID, owner string, allowedProjects map[protocol.ProjectID]string, includeProjectless bool, limit int) ([]OwnerTaskSummary, int, error) {
+	owner = strings.TrimSpace(owner)
+	if node == (protocol.NodeID{}) || owner == "" {
+		return nil, 0, nil
+	}
+	if limit <= 0 || limit > 20 {
+		limit = 10
+	}
+	items, err := s.List()
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []OwnerTaskSummary
+	total := 0
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Node != node || item.Owner != owner {
+			continue
+		}
+		if item.Status == Done && item.PendingDelivery == "" {
+			continue
+		}
+		var projectName string
+		if item.Project == (protocol.ProjectID{}) {
+			if !includeProjectless {
+				continue
+			}
+		} else {
+			name, ok := allowedProjects[item.Project]
+			if !ok {
+				continue
+			}
+			projectName = name
+		}
+		total++
+		if len(out) < limit {
+			out = append(out, OwnerTaskSummary{
+				Item:            item.ID,
+				Revision:        item.Revision,
+				Project:         item.Project,
+				ProjectName:     projectName,
+				Title:           item.Title,
+				Status:          item.Status,
+				Started:         item.Assignment != (protocol.SessionID{}),
+				PendingStart:    item.PendingStart != "",
+				Executor:        item.WorkExecutor,
+				Progress:        item.Progress,
+				NeedsInput:      item.NeedsInput,
+				Delivery:        item.Delivery,
+				ReviewNote:      item.ReviewNote,
+				PendingDelivery: item.PendingDelivery,
+			})
+		}
+	}
+	return out, total, nil
 }
 
 func projectTaskOwner(owner protocol.ProjectTaskOwnerSelection) (string, error) {

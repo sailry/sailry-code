@@ -41,7 +41,7 @@ func newTaskCreateModalFixture(project string) *taskCreateModalFixture {
 			f.state.create.submit(c, f.state, f.screen, a)
 		}
 		ui.Column(c).Fill().Children(func() {
-			ui.Column(c.Key("navigation")).Width(220).Children(func() { navTaskNew(c, f.screen, a) })
+			ui.Row(c.Key("header")).Children(func() { renderNewTaskButton(c, f.screen, a, f.screen) })
 			renderTaskPanels(c, f.screen, a)
 		})
 	}, 1100, 800, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})

@@ -15,7 +15,7 @@ commands. Framework contracts and core runtime rules belong to upstream
 - The Go module is `github.com/sailry/sailry-code` and the Flutter package is
   `sailry_code_mobile`. Sailry Code owns its product identity (`internal/product`),
   Desktop/Host/Mobile assemblies (`internal/assembly/*`, `apps/mobile/lib/assembly/`),
-  and the six developer modules under `modules/code/`.
+  and the seven developer modules under `modules/code/`.
 - Depend one-way on `github.com/sailry/sailry-harness` solely through its public
   `sdk/*` Go facades and `apps/mobile` Dart packages (`sailry_mobile`, `sailry_bridge`).
   Never import Harness `internal/*` packages, fork Harness internals into this

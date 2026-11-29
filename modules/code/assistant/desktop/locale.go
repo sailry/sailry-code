@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	sailryGroupChatNameKey = "assistant_sailry_group_chat"
-	sailryBotNameKey       = "assistant_sailry_bot"
+	assistantBotNameKey = "assistant_bot"
+	leadRemovedNameKey  = "assistant_lead_removed"
 )
 
 func (r recipientRow) displayName(c *ui.Context) string {

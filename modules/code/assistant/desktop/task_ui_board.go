@@ -94,6 +94,7 @@ func (k *taskOwnerPick) reset() { *k = taskOwnerPick{attempt: k.attempt + 1} }
 // Kit dialog over the board, the owner pick in place above the lanes.
 func renderTaskPanels(c *ui.Context, s screen, a screenActions) {
 	state := taskUIOf(c)
+	state.syncScope(s)
 	flushTaskToasts(c, state)
 	if state.create.pending {
 		state.create.pending = false
@@ -120,11 +121,12 @@ func renderTaskPanels(c *ui.Context, s screen, a screenActions) {
 
 func taskPanel(c *ui.Context, key, label string, cancel func(), body func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	panel := ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Shrink(0).Padding(m.cardInset).Gap(m.item).
-		Radius(p.RadiusLg).Background(cardFill(p)).Border(1, p.Border)
+	// Kit's surface-card glass, as the settings cards.
+	panel := kit.Frost(c, ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Shrink(0).Padding(m.cardInset).Gap(m.item).
+		Radius(p.RadiusLg), p.Surface, kit.CardTint).Border(1, p.Border)
 	panel.OnShortcut(0, ui.KeyEscape, cancel)
 	panel.Children(func() {
-		ui.Text(c.Key("heading"), label).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine()
+		ui.Text(c.Key("heading"), label).FontSize(m.title).TextColor(p.Foreground).SingleLine()
 		body()
 	})
 }
@@ -134,7 +136,7 @@ func taskPanel(c *ui.Context, key, label string, cancel func(), body func()) {
 func taskField(c *ui.Context, key, label string, control func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(c.Theme().Space(40)).Gap(m.tight).Children(func() {
-		ui.Text(c.Key("label"), label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine()
+		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
 		control()
 	})
 }
@@ -145,7 +147,7 @@ func taskField(c *ui.Context, key, label string, control func()) {
 func taskStackField(c *ui.Context, key, label string, control func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key(key)).FillWidth().Shrink(0).Gap(m.tight).Children(func() {
-		ui.Text(c.Key("label"), label).FontSize(m.caption).FontWeight(500).TextColor(p.MutedForeground).SingleLine()
+		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
 		control()
 	})
 }
@@ -195,7 +197,7 @@ func renderTaskCreate(c *ui.Context, state *taskBoardUI, s screen, a screenActio
 		frame.Children(func() {
 			ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).
 				Padding(0, taskDialogClear-taskDialogInset+m.item, 0, 0).Children(func() {
-				ui.Text(c.Key("title"), heading).FontSize(m.heading).FontWeight(600).TextColor(p.PopoverForeground).
+				ui.Text(c.Key("title"), heading).FontSize(m.heading).TextColor(p.PopoverForeground).
 					SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			})
 			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
@@ -215,17 +217,21 @@ func renderTaskCreate(c *ui.Context, state *taskBoardUI, s screen, a screenActio
 					taskStackField(c, "acceptance", i18n.T(c, "assistant_task_acceptance"), func() {
 						taskTextArea(c, "input", &f.form.Acceptance, i18n.T(c, "assistant_task_acceptance"), i18n.T(c, "assistant_task_optional"), locked)
 					})
-					ui.Row(c.Key("choices")).FillWidth().Shrink(0).Wrap().Gap(m.inset).Children(func() {
-						taskField(c, "project", i18n.T(c, "assistant_project"), func() {
-							kit.SelectField(c.Key("select"), "assistant-task-create-project", &f.form.Project, kit.SelectProps{
-								Label: i18n.T(c, "assistant_project"), Options: taskProjectOptions(c, s), Disabled: locked,
-							})
+					ui.Row(c.Key("choices")).FillWidth().Shrink(0).Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
+						projEl, _ := kit.SelectField(c.Key("project"), "assistant-task-create-project", &f.form.Project, kit.SelectProps{
+							Label:       i18n.T(c, "assistant_project"),
+							Placeholder: i18n.T(c, "assistant_no_project"),
+							Options:     taskProjectSelectOptions(c, s),
+							Disabled:    locked,
 						})
-						taskField(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
-							kit.SelectField(c.Key("select"), "assistant-task-create-owner", &f.form.Owner, kit.SelectProps{
-								Label: i18n.T(c, "assistant_task_owner"), Options: taskOwnerOptions(c, s.Recipients, true), Disabled: locked,
-							})
+						projEl.Value(taskProjectLabel(c, s, f.form.Project))
+						ownerEl, _ := kit.SelectField(c.Key("owner"), "assistant-task-create-owner", &f.form.Owner, kit.SelectProps{
+							Label:       i18n.T(c, "assistant_task_owner"),
+							Placeholder: i18n.T(c, "assistant_task_owner_none"),
+							Options:     taskOwnerSelectOptions(c, s, true, f.form.Owner),
+							Disabled:    locked,
 						})
+						ownerEl.Value(taskOwnerName(c, s, f.form.Owner))
 					})
 				})
 			})
@@ -280,15 +286,16 @@ func renderOwnerPick(c *ui.Context, state *taskBoardUI, s screen, a screenAction
 		ui.Row(c.Key("target")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Clock).FontSize(m.mark).TextColor(p.Warning).Shrink(0)
 			ui.Text(c, i18n.T(c, "assistant_task_pick_owner_hint", "task", itemNumber(item.ID)+" "+item.Title,
-				"project", itemProjectName(c, s, item.Project))).FontSize(m.caption).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
+				"project", itemProjectName(c, s, item.Project))).FontSize(m.title).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
 		})
-		ui.Row(c.Key("choice")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.End).Children(func() {
-			taskField(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
-				kit.SelectField(c.Key("select"), "assistant-task-pick-owner", &k.owner, kit.SelectProps{
-					Label: i18n.T(c, "assistant_task_owner"), Placeholder: i18n.T(c, "assistant_task_owner_choose"),
-					Options: taskOwnerOptions(c, s.Recipients, false), Disabled: k.busy || !s.CanWrite,
-				})
+		ui.Row(c.Key("choice")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
+			kit.SelectField(c.Key("owner"), "assistant-task-pick-owner", &k.owner, kit.SelectProps{
+				Label:       i18n.T(c, "assistant_task_owner"),
+				Placeholder: i18n.T(c, "assistant_task_owner_choose"),
+				Options:     taskOwnerSelectOptions(c, s, false, k.owner),
+				Disabled:    k.busy || !s.CanWrite,
 			})
+			ui.Box(c.Key("space")).Grow(1)
 			ui.Row(c.Key("footer")).Gap(m.item).Shrink(0).Children(func() {
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(k.busy).OnClick(cancel)
 				label := i18n.T(c, "assistant_task_move_in_progress")

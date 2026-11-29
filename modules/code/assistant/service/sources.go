@@ -1,0 +1,1414 @@
+package assistant
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+// SourceKind identifies the external issue/CI tracker polled by a ProjectSource.
+type SourceKind string
+
+const (
+	SourceKindGitHubRepo    SourceKind = "github_repo"
+	SourceKindSentryProject SourceKind = "sentry_project"
+)
+
+func (k SourceKind) valid() bool {
+	return k == SourceKindGitHubRepo || k == SourceKindSentryProject
+}
+
+const (
+	TriageOpen      = "open"
+	TriagePromoted  = "promoted"
+	TriageDismissed = "dismissed"
+
+	MaxProjectSources     = 8
+	MaxProjectTriageItems = 500
+
+	maxSourceIDBytes      = 128
+	maxSourceTokenBytes   = 128
+	maxSourceBranchBytes  = 256
+	maxSourceQueryBytes   = 512
+	maxSourceLabels       = 20
+	maxSourceLabelBytes   = 64
+	maxSourceCursorBytes  = 256
+	maxSourceErrorBytes   = 512
+	maxTriageKeyBytes     = 384
+	maxTriageTitleBytes   = 256
+	maxTriageSummaryBytes = 2048
+	maxTriageAuthorBytes  = 128
+	maxTriageCIStateBytes = 64
+	maxTriageLabels       = 20
+	maxTriageLabelBytes   = 64
+)
+
+var (
+	// ErrSourceNotFound indicates that a project source does not exist.
+	ErrSourceNotFound = errors.New("project source not found")
+	// ErrSourceLimitExceeded indicates that a project already has the maximum number of sources.
+	ErrSourceLimitExceeded = fmt.Errorf("project already has the maximum of %d external sources", MaxProjectSources)
+	// ErrTriageItemNotFound indicates that a triage item does not exist.
+	ErrTriageItemNotFound = errors.New("triage item not found")
+)
+
+// SourceTwoWay configures automatic write-back actions when a linked task reaches
+// Done or Delivered.
+type SourceTwoWay struct {
+	CommentOnDone      bool `json:"comment_on_done,omitempty"`
+	CloseIssueOnDone   bool `json:"close_issue_on_done,omitempty"`
+	CommentOnDelivered bool `json:"comment_on_delivered,omitempty"`
+}
+
+// SourceCursor stores per-source polling state independently of ProjectSource
+// configuration revisions and Charter revisions so background polling never
+// conflicts with user edits.
+type SourceCursor struct {
+	UpdatedSince string `json:"updated_since,omitempty"`
+	ETag         string `json:"etag,omitempty"`
+	ActionsETag  string `json:"actions_etag,omitempty"`
+	LastPolledAt int64  `json:"last_polled_at,omitempty"`
+	LastError    string `json:"last_error,omitempty"`
+}
+
+const maxDismissedTriageRefs = 512
+
+// DismissedTriageRef records a tombstone for a pruned dismissed external
+// triage item so subsequent unchanged polls do not resurrect it.
+type DismissedTriageRef struct {
+	Project  protocol.ProjectID `json:"project"`
+	RefKey   string             `json:"ref_key"`
+	Revision string             `json:"revision,omitempty"`
+	At       int64              `json:"at"`
+}
+
+// ProjectSource binds an external GitHub repository or Sentry project (through a
+// Harness connector account) to a Sailry project for heartbeat polling and
+// optional two-way sync.
+type ProjectSource struct {
+	ID            string                      `json:"id"`
+	Project       protocol.ProjectID          `json:"project"`
+	Revision      uint64                      `json:"revision"`
+	Kind          SourceKind                  `json:"kind"`
+	Account       protocol.ConnectorAccountID `json:"account"`
+	Enabled       bool                        `json:"enabled"`
+	Owner         string                      `json:"owner,omitempty"`
+	Repo          string                      `json:"repo,omitempty"`
+	Branch        string                      `json:"branch,omitempty"`
+	IncludeIssues bool                        `json:"include_issues,omitempty"`
+	IncludePRs    bool                        `json:"include_prs,omitempty"`
+	IncludeCI     bool                        `json:"include_ci,omitempty"`
+	Labels        []string                    `json:"labels,omitempty"`
+	SentryOrg     string                      `json:"sentry_org,omitempty"`
+	SentryProject string                      `json:"sentry_project,omitempty"`
+	SentryQuery   string                      `json:"sentry_query,omitempty"`
+	TwoWay        SourceTwoWay                `json:"two_way,omitzero"`
+	Cursor        SourceCursor                `json:"cursor,omitzero"`
+	CreatedAt     int64                       `json:"created_at,omitempty"`
+	UpdatedAt     int64                       `json:"updated_at,omitempty"`
+}
+
+// TriageItem represents a polled external item (GitHub issue/PR/CI failure or
+// Sentry issue) awaiting owner or lead triage before becoming a board card.
+type TriageItem struct {
+	ID          uint64               `json:"id"`
+	Key         string               `json:"key"`
+	Project     protocol.ProjectID   `json:"project"`
+	SourceID    string               `json:"source_id"`
+	Ref         protocol.ExternalRef `json:"ref"`
+	Title       string               `json:"title"`
+	Summary     string               `json:"summary,omitempty"`
+	Author      string               `json:"author,omitempty"`
+	Labels      []string             `json:"labels,omitempty"`
+	Status      string               `json:"status"`
+	CIState     string               `json:"ci_state,omitempty"`
+	CardID      uint64               `json:"card_id,omitempty"`
+	FirstSeenAt int64                `json:"first_seen_at"`
+	UpdatedAt   int64                `json:"updated_at"`
+	UpdatedSeq  uint64               `json:"updated_seq,omitempty"`
+}
+
+// ExternalRefKey returns the canonical deduplication key "<provider>:<kind>:<id>".
+func ExternalRefKey(ref protocol.ExternalRef) string {
+	return ref.Provider + ":" + ref.Kind + ":" + ref.ID
+}
+
+func externalRefMatchKey(ref protocol.ExternalRef) string {
+	if ref.Provider == "github" {
+		return strings.ToLower(ExternalRefKey(ref))
+	}
+	return ExternalRefKey(ref)
+}
+
+func validTriageStatus(status string) bool {
+	return status == TriageOpen || status == TriagePromoted || status == TriageDismissed
+}
+
+func validPathSegmentToken(s string, maxBytes int) bool {
+	if s == "" || len(s) > maxBytes || strings.TrimSpace(s) != s {
+		return false
+	}
+	if s == "." || s == ".." || strings.Contains(s, "..") {
+		return false
+	}
+	if strings.ContainsAny(s, "/\\?#% \t\r\n") {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
+}
+
+func validSourceID(id string) bool {
+	return id != "" && len(id) <= maxSourceIDBytes && strings.TrimSpace(id) == id &&
+		!strings.ContainsFunc(id, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
+}
+
+func normalizeLabels(raw []string, maxCount, maxBytes int, truncate bool) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, min(len(raw), maxCount))
+	for _, entry := range raw {
+		clean := sanitizeSingleLine(entry)
+		if clean == "" {
+			continue
+		}
+		if len(clean) > maxBytes {
+			clean = truncateUTF8Bytes(clean, maxBytes)
+		}
+		if clean == "" {
+			continue
+		}
+		key := strings.ToLower(clean)
+		if seen[key] {
+			continue
+		}
+		if len(out) >= maxCount {
+			if truncate {
+				break
+			}
+			return nil, fmt.Errorf("too many labels (max %d)", maxCount)
+		}
+		seen[key] = true
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func sanitizeSourceCursor(c SourceCursor) SourceCursor {
+	c.UpdatedSince = truncateUTF8Bytes(sanitizeSingleLine(c.UpdatedSince), maxSourceCursorBytes)
+	c.ETag = truncateUTF8Bytes(sanitizeSingleLine(c.ETag), maxSourceCursorBytes)
+	c.ActionsETag = truncateUTF8Bytes(sanitizeSingleLine(c.ActionsETag), maxSourceCursorBytes)
+	c.LastError = truncateUTF8Bytes(sanitizeSingleLine(c.LastError), maxSourceErrorBytes)
+	if c.LastPolledAt < 0 {
+		c.LastPolledAt = 0
+	}
+	return c
+}
+
+func cloneProjectSource(src ProjectSource) ProjectSource {
+	src.Labels = slices.Clone(src.Labels)
+	return src
+}
+
+func cloneTriageItem(it TriageItem) TriageItem {
+	it.Labels = slices.Clone(it.Labels)
+	return it
+}
+
+func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
+	if draft.Project == (protocol.ProjectID{}) {
+		return ProjectSource{}, errors.New("source project is required")
+	}
+	if !draft.Kind.valid() {
+		return ProjectSource{}, fmt.Errorf("invalid source kind %q", draft.Kind)
+	}
+	if draft.Account == (protocol.ConnectorAccountID{}) {
+		return ProjectSource{}, errors.New("source connector account is required")
+	}
+	draft.ID = strings.TrimSpace(draft.ID)
+	if draft.ID != "" && !validSourceID(draft.ID) {
+		return ProjectSource{}, errors.New("invalid project source ID")
+	}
+
+	switch draft.Kind {
+	case SourceKindGitHubRepo:
+		draft.Owner = strings.TrimSpace(draft.Owner)
+		draft.Repo = strings.TrimSpace(draft.Repo)
+		if !validPathSegmentToken(draft.Owner, maxSourceTokenBytes) {
+			return ProjectSource{}, errors.New("valid GitHub owner is required")
+		}
+		if !validPathSegmentToken(draft.Repo, maxSourceTokenBytes) {
+			return ProjectSource{}, errors.New("valid GitHub repository name is required")
+		}
+		draft.Branch = strings.TrimSpace(draft.Branch)
+		if draft.Branch != "" {
+			if len(draft.Branch) > maxSourceBranchBytes || strings.ContainsFunc(draft.Branch, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+				return ProjectSource{}, errors.New("invalid GitHub branch name")
+			}
+		}
+		labels, err := normalizeLabels(draft.Labels, maxSourceLabels, maxSourceLabelBytes, false)
+		if err != nil {
+			return ProjectSource{}, err
+		}
+		draft.Labels = labels
+		draft.SentryOrg = ""
+		draft.SentryProject = ""
+		draft.SentryQuery = ""
+
+	case SourceKindSentryProject:
+		draft.SentryOrg = strings.TrimSpace(draft.SentryOrg)
+		draft.SentryProject = strings.TrimSpace(draft.SentryProject)
+		if !validPathSegmentToken(draft.SentryOrg, maxSourceTokenBytes) {
+			return ProjectSource{}, errors.New("valid Sentry organization slug is required")
+		}
+		if !validPathSegmentToken(draft.SentryProject, maxSourceTokenBytes) {
+			return ProjectSource{}, errors.New("valid Sentry project slug is required")
+		}
+		draft.SentryQuery = sanitizeSingleLine(draft.SentryQuery)
+		if len(draft.SentryQuery) > maxSourceQueryBytes {
+			return ProjectSource{}, fmt.Errorf("Sentry query exceeds %d bytes", maxSourceQueryBytes)
+		}
+		draft.Owner = ""
+		draft.Repo = ""
+		draft.Branch = ""
+		draft.IncludeIssues = false
+		draft.IncludePRs = false
+		draft.IncludeCI = false
+		draft.Labels = nil
+		draft.TwoWay.CommentOnDone = false
+		draft.TwoWay.CommentOnDelivered = false
+	}
+
+	draft.Cursor = sanitizeSourceCursor(draft.Cursor)
+	return draft, nil
+}
+
+func validateStoredProjectSource(src ProjectSource) error {
+	if !validSourceID(src.ID) || src.Project == (protocol.ProjectID{}) || src.Revision == 0 || !src.Kind.valid() || src.Account == (protocol.ConnectorAccountID{}) {
+		return errors.New("invalid project source")
+	}
+	switch src.Kind {
+	case SourceKindGitHubRepo:
+		if !validPathSegmentToken(src.Owner, maxSourceTokenBytes) || !validPathSegmentToken(src.Repo, maxSourceTokenBytes) {
+			return errors.New("invalid GitHub project source")
+		}
+		if len(src.Branch) > maxSourceBranchBytes || strings.ContainsFunc(src.Branch, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+			return errors.New("invalid GitHub project source branch")
+		}
+		if len(src.Labels) > maxSourceLabels {
+			return errors.New("invalid GitHub project source labels")
+		}
+		for _, lbl := range src.Labels {
+			if lbl == "" || len(lbl) > maxSourceLabelBytes || strings.ContainsFunc(lbl, unicode.IsControl) {
+				return errors.New("invalid GitHub project source label")
+			}
+		}
+	case SourceKindSentryProject:
+		if !validPathSegmentToken(src.SentryOrg, maxSourceTokenBytes) || !validPathSegmentToken(src.SentryProject, maxSourceTokenBytes) {
+			return errors.New("invalid Sentry project source")
+		}
+		if len(src.SentryQuery) > maxSourceQueryBytes || strings.ContainsFunc(src.SentryQuery, unicode.IsControl) {
+			return errors.New("invalid Sentry project source query")
+		}
+	}
+	if len(src.Cursor.UpdatedSince) > maxSourceCursorBytes || len(src.Cursor.ETag) > maxSourceCursorBytes ||
+		len(src.Cursor.ActionsETag) > maxSourceCursorBytes || len(src.Cursor.LastError) > maxSourceErrorBytes ||
+		src.Cursor.LastPolledAt < 0 {
+		return errors.New("invalid project source cursor")
+	}
+	return nil
+}
+
+func validateStoredTriageItem(it TriageItem) error {
+	if it.ID == 0 || it.Project == (protocol.ProjectID{}) || !validTriageStatus(it.Status) {
+		return errors.New("invalid triage item")
+	}
+	if err := it.Ref.Validate(); err != nil {
+		return fmt.Errorf("invalid triage item external ref: %w", err)
+	}
+	if it.Key == "" || len(it.Key) > maxTriageKeyBytes || it.Key != ExternalRefKey(it.Ref) {
+		return errors.New("invalid triage item key")
+	}
+	if strings.TrimSpace(it.Title) == "" || len(it.Title) > maxTriageTitleBytes || len(it.Summary) > maxTriageSummaryBytes ||
+		len(it.Author) > maxTriageAuthorBytes || len(it.CIState) > maxTriageCIStateBytes {
+		return errors.New("invalid triage item metadata")
+	}
+	if len(it.Labels) > maxTriageLabels {
+		return errors.New("invalid triage item labels")
+	}
+	for _, lbl := range it.Labels {
+		if lbl == "" || len(lbl) > maxTriageLabelBytes || strings.ContainsFunc(lbl, unicode.IsControl) {
+			return errors.New("invalid triage item label")
+		}
+	}
+	return nil
+}
+
+func (data *storeData) validateP3() (bool, error) {
+	dropped := false
+	seenSources := make(map[string]bool, len(data.Sources))
+	sourcesPerProject := make(map[protocol.ProjectID]int)
+	keptSources := data.Sources[:0]
+	for _, src := range data.Sources {
+		if seenSources[src.ID] {
+			slog.Warn("assistant store: dropping duplicate project source", "source_id", src.ID)
+			dropped = true
+			continue
+		}
+		if err := validateStoredProjectSource(src); err != nil {
+			slog.Warn("assistant store: dropping invalid project source", "source_id", src.ID, "err", err)
+			dropped = true
+			continue
+		}
+		if sourcesPerProject[src.Project] >= MaxProjectSources {
+			slog.Warn("assistant store: dropping project source over limit", "source_id", src.ID, "project", src.Project.String())
+			dropped = true
+			continue
+		}
+		seenSources[src.ID] = true
+		sourcesPerProject[src.Project]++
+		keptSources = append(keptSources, src)
+	}
+	data.Sources = keptSources
+
+	type triageKey struct {
+		project protocol.ProjectID
+		key     string
+	}
+	var maxTriageID, maxTriageSeq uint64
+	seenTriageID := make(map[uint64]bool, len(data.TriageItems))
+	seenTriageKey := make(map[triageKey]bool, len(data.TriageItems))
+	keptTriage := data.TriageItems[:0]
+	for _, it := range data.TriageItems {
+		if seenTriageID[it.ID] {
+			slog.Warn("assistant store: dropping duplicate triage item ID", "id", it.ID)
+			dropped = true
+			continue
+		}
+		if err := validateStoredTriageItem(it); err != nil {
+			slog.Warn("assistant store: dropping invalid triage item", "id", it.ID, "err", err)
+			dropped = true
+			continue
+		}
+		k := triageKey{project: it.Project, key: externalRefMatchKey(it.Ref)}
+		if seenTriageKey[k] {
+			slog.Warn("assistant store: dropping duplicate triage item key", "id", it.ID, "key", k.key)
+			dropped = true
+			continue
+		}
+		seenTriageID[it.ID] = true
+		seenTriageKey[k] = true
+		if it.ID > maxTriageID {
+			maxTriageID = it.ID
+		}
+		if it.UpdatedSeq > maxTriageSeq {
+			maxTriageSeq = it.UpdatedSeq
+		}
+		keptTriage = append(keptTriage, it)
+	}
+	data.TriageItems = keptTriage
+	if data.NextTriageID != 0 && data.NextTriageID <= maxTriageID {
+		slog.Warn("assistant store: repairing triage ID counter", "next", data.NextTriageID, "max", maxTriageID)
+		data.NextTriageID = maxTriageID + 1
+	}
+	if data.NextTriageSeq != 0 && data.NextTriageSeq <= maxTriageSeq {
+		data.NextTriageSeq = maxTriageSeq + 1
+	} else if data.NextTriageSeq == 0 && maxTriageSeq > 0 {
+		data.NextTriageSeq = maxTriageSeq + 1
+	}
+	if len(data.DismissedTriageRefs) > 0 {
+		seenTomb := make(map[triageKey]bool, len(data.DismissedTriageRefs))
+		keptTomb := data.DismissedTriageRefs[:0]
+		for _, tb := range data.DismissedTriageRefs {
+			if tb.Project == (protocol.ProjectID{}) || tb.RefKey == "" || len(tb.RefKey) > maxTriageKeyBytes || len(tb.Revision) > maxSourceCursorBytes || tb.At < 0 {
+				dropped = true
+				continue
+			}
+			k := triageKey{project: tb.Project, key: tb.RefKey}
+			if seenTomb[k] {
+				dropped = true
+				continue
+			}
+			seenTomb[k] = true
+			keptTomb = append(keptTomb, tb)
+		}
+		if len(keptTomb) > maxDismissedTriageRefs {
+			keptTomb = append([]DismissedTriageRef(nil), keptTomb[len(keptTomb)-maxDismissedTriageRefs:]...)
+		}
+		data.DismissedTriageRefs = keptTomb
+	}
+	return dropped, nil
+}
+
+func (data *storeData) allocTriageID() (uint64, error) {
+	return allocNextID(&data.NextTriageID, data.TriageItems, func(it TriageItem) uint64 { return it.ID }, "triage item ID space exhausted")
+}
+
+func (data *storeData) sourceIndex(project protocol.ProjectID, id string) int {
+	return slices.IndexFunc(data.Sources, func(s ProjectSource) bool {
+		return s.Project == project && s.ID == id
+	})
+}
+
+func sameNormalizedLabels(a, b []string) bool {
+	norm := func(in []string) []string {
+		if len(in) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(in))
+		for _, v := range in {
+			if clean := strings.ToLower(strings.TrimSpace(v)); clean != "" {
+				out = append(out, clean)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(norm(a), norm(b))
+}
+
+func sourceTargetChanged(a, b ProjectSource) bool {
+	if a.Kind != b.Kind || a.Account != b.Account {
+		return true
+	}
+	switch a.Kind {
+	case SourceKindGitHubRepo:
+		return !strings.EqualFold(a.Owner, b.Owner) ||
+			!strings.EqualFold(a.Repo, b.Repo) ||
+			a.Branch != b.Branch ||
+			a.IncludeIssues != b.IncludeIssues ||
+			a.IncludePRs != b.IncludePRs ||
+			a.IncludeCI != b.IncludeCI ||
+			!sameNormalizedLabels(a.Labels, b.Labels)
+	case SourceKindSentryProject:
+		return !strings.EqualFold(a.SentryOrg, b.SentryOrg) ||
+			!strings.EqualFold(a.SentryProject, b.SentryProject) ||
+			a.SentryQuery != b.SentryQuery
+	default:
+		return true
+	}
+}
+
+// ListProjectSources returns configured external sources for project (or all
+// projects when project is zero).
+func (s *Store) ListProjectSources(project protocol.ProjectID) ([]ProjectSource, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProjectSource, 0, len(data.Sources))
+	for _, src := range data.Sources {
+		if project != (protocol.ProjectID{}) && src.Project != project {
+			continue
+		}
+		out = append(out, cloneProjectSource(src))
+	}
+	return out, nil
+}
+
+// ReadProjectSource returns one configured source by project and ID.
+func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (ProjectSource, bool, error) {
+	id = strings.TrimSpace(id)
+	if project == (protocol.ProjectID{}) || id == "" {
+		return ProjectSource{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, false, err
+	}
+	idx := data.sourceIndex(project, id)
+	if idx < 0 {
+		return ProjectSource{}, false, nil
+	}
+	return cloneProjectSource(data.Sources[idx]), true, nil
+}
+
+// SaveProjectSource creates (expectedRevision == 0) or updates
+// (expectedRevision > 0) a project external source with revision checking.
+// Updating configuration preserves existing poll cursors unless the target
+// coordinates/filters changed.
+func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) (ProjectSource, error) {
+	normalized, err := normalizeProjectSourceDraft(draft)
+	if err != nil {
+		return ProjectSource{}, err
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, err
+	}
+	now := time.Now().UnixMilli()
+
+	if expectedRevision == 0 {
+		count := 0
+		for _, existing := range data.Sources {
+			if existing.Project == normalized.Project {
+				count++
+			}
+			if normalized.ID != "" && existing.ID == normalized.ID {
+				return ProjectSource{}, ErrRevisionConflict
+			}
+		}
+		if count >= MaxProjectSources {
+			return ProjectSource{}, ErrSourceLimitExceeded
+		}
+		if normalized.ID == "" {
+			normalized.ID = protocol.NewRequestID().String()
+		}
+		normalized.Revision = 1
+		normalized.Cursor = SourceCursor{}
+		normalized.CreatedAt = now
+		normalized.UpdatedAt = now
+		data.Sources = append(data.Sources, normalized)
+		if err := s.save(data); err != nil {
+			return ProjectSource{}, err
+		}
+		return cloneProjectSource(normalized), nil
+	}
+
+	if normalized.ID == "" {
+		return ProjectSource{}, errors.New("source ID is required to update")
+	}
+	idx := data.sourceIndex(normalized.Project, normalized.ID)
+	if idx < 0 {
+		return ProjectSource{}, ErrSourceNotFound
+	}
+	existing := data.Sources[idx]
+	if existing.Revision != expectedRevision {
+		return ProjectSource{}, ErrRevisionConflict
+	}
+	if existing.Revision == math.MaxUint64 {
+		return ProjectSource{}, errors.New("project source revision exhausted")
+	}
+
+	next := normalized
+	next.Revision = existing.Revision + 1
+	next.CreatedAt = existing.CreatedAt
+	if next.CreatedAt == 0 {
+		next.CreatedAt = now
+	}
+	next.UpdatedAt = max(existing.UpdatedAt, now)
+	if sourceTargetChanged(existing, next) {
+		next.Cursor = SourceCursor{}
+	} else {
+		next.Cursor = existing.Cursor
+	}
+	data.Sources[idx] = next
+	if err := s.save(data); err != nil {
+		return ProjectSource{}, err
+	}
+	return cloneProjectSource(next), nil
+}
+
+// UpdateProjectSourceCursor persists updated polling cursor metadata without
+// advancing the source's configuration Revision or Charter Revision, so
+// background heartbeat polls never conflict with user edits.
+func (s *Store) UpdateProjectSourceCursor(project protocol.ProjectID, id string, cursor SourceCursor) (ProjectSource, error) {
+	id = strings.TrimSpace(id)
+	if project == (protocol.ProjectID{}) || id == "" {
+		return ProjectSource{}, ErrSourceNotFound
+	}
+	cursor = sanitizeSourceCursor(cursor)
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, err
+	}
+	idx := data.sourceIndex(project, id)
+	if idx < 0 {
+		return ProjectSource{}, ErrSourceNotFound
+	}
+	if data.Sources[idx].Cursor == cursor {
+		return cloneProjectSource(data.Sources[idx]), nil
+	}
+	data.Sources[idx].Cursor = cursor
+	if err := s.save(data); err != nil {
+		return ProjectSource{}, err
+	}
+	return cloneProjectSource(data.Sources[idx]), nil
+}
+
+// ApplyProjectSourcePollCursor atomically persists cursor metadata produced by
+// polling polled, skipping the write (returning applied=false) if the source's
+// target coordinates or filters changed concurrently while the poll was in
+// flight, or if a newer poll has already committed fresher timestamps/cursors.
+func (s *Store) ApplyProjectSourcePollCursor(polled ProjectSource, cursor SourceCursor) (ProjectSource, bool, error) {
+	id := strings.TrimSpace(polled.ID)
+	if polled.Project == (protocol.ProjectID{}) || id == "" {
+		return ProjectSource{}, false, ErrSourceNotFound
+	}
+	cursor = sanitizeSourceCursor(cursor)
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, false, err
+	}
+	idx := data.sourceIndex(polled.Project, id)
+	if idx < 0 {
+		return ProjectSource{}, false, ErrSourceNotFound
+	}
+	if sourceTargetChanged(data.Sources[idx], polled) {
+		return cloneProjectSource(data.Sources[idx]), false, nil
+	}
+	cur := data.Sources[idx].Cursor
+	if cur.LastPolledAt > 0 && cursor.LastPolledAt > 0 && cursor.LastPolledAt < cur.LastPolledAt {
+		return cloneProjectSource(data.Sources[idx]), false, nil
+	}
+	merged := cursor
+	if cur.LastPolledAt > merged.LastPolledAt {
+		merged.LastPolledAt = cur.LastPolledAt
+	}
+	merged.UpdatedSince = newerRFC3339(cur.UpdatedSince, cursor.UpdatedSince)
+	if data.Sources[idx].Cursor == merged {
+		return cloneProjectSource(data.Sources[idx]), true, nil
+	}
+	data.Sources[idx].Cursor = merged
+	if err := s.save(data); err != nil {
+		return ProjectSource{}, false, err
+	}
+	return cloneProjectSource(data.Sources[idx]), true, nil
+}
+
+func newerRFC3339(a, b string) string {
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	switch {
+	case errA == nil && errB == nil:
+		if ta.After(tb) {
+			return a
+		}
+		return b
+	case errB != nil && a != "":
+		return a
+	default:
+		return b
+	}
+}
+
+// SetProjectSourceError atomically updates only Cursor.LastError under the
+// store lock, preserving ETag, ActionsETag, UpdatedSince, and LastPolledAt
+// written by concurrent polls or cleared by target edits.
+func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError string) (ProjectSource, error) {
+	id = strings.TrimSpace(id)
+	if project == (protocol.ProjectID{}) || id == "" {
+		return ProjectSource{}, ErrSourceNotFound
+	}
+	cleanErr := truncateUTF8Bytes(sanitizeSingleLine(lastError), maxSourceErrorBytes)
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, err
+	}
+	idx := data.sourceIndex(project, id)
+	if idx < 0 {
+		return ProjectSource{}, ErrSourceNotFound
+	}
+	if data.Sources[idx].Cursor.LastError == cleanErr {
+		return cloneProjectSource(data.Sources[idx]), nil
+	}
+	data.Sources[idx].Cursor.LastError = cleanErr
+	if err := s.save(data); err != nil {
+		return ProjectSource{}, err
+	}
+	return cloneProjectSource(data.Sources[idx]), nil
+}
+
+// DeleteProjectSource removes a project external source when expectedRevision matches.
+func (s *Store) DeleteProjectSource(project protocol.ProjectID, id string, expectedRevision uint64) error {
+	id = strings.TrimSpace(id)
+	if project == (protocol.ProjectID{}) || id == "" {
+		return ErrSourceNotFound
+	}
+	if expectedRevision == 0 {
+		return ErrRevisionConflict
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	idx := data.sourceIndex(project, id)
+	if idx < 0 {
+		return ErrSourceNotFound
+	}
+	if data.Sources[idx].Revision != expectedRevision {
+		return ErrRevisionConflict
+	}
+	data.Sources = slices.Delete(data.Sources, idx, idx+1)
+	return s.save(data)
+}
+
+func sortTriageItems(items []TriageItem) {
+	slices.SortStableFunc(items, func(a, b TriageItem) int {
+		aOpen := a.Status == TriageOpen
+		bOpen := b.Status == TriageOpen
+		if aOpen != bOpen {
+			if aOpen {
+				return -1
+			}
+			return 1
+		}
+		if a.UpdatedAt != b.UpdatedAt {
+			if a.UpdatedAt > b.UpdatedAt {
+				return -1
+			}
+			return 1
+		}
+		if a.ID != b.ID {
+			if a.ID > b.ID {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+}
+
+// MaxOpenTriageSeq returns the highest triage update sequence recorded for project.
+func (s *Store) MaxOpenTriageSeq(project protocol.ProjectID) (uint64, error) {
+	if project == (protocol.ProjectID{}) {
+		return 0, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return 0, err
+	}
+	return data.maxProjectTriageSeq(project), nil
+}
+
+// ListOpenTriageSince returns open triage items for project whose UpdatedSeq > sinceSeq
+// along with the highest observed sequence for project.
+func (s *Store) ListOpenTriageSince(project protocol.ProjectID, sinceSeq uint64) ([]TriageItem, uint64, error) {
+	if project == (protocol.ProjectID{}) {
+		return nil, sinceSeq, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, sinceSeq, err
+	}
+	maxSeq := data.maxProjectTriageSeq(project)
+	var out []TriageItem
+	for _, it := range data.TriageItems {
+		if it.Project == project && it.Status == TriageOpen && it.UpdatedSeq > sinceSeq {
+			out = append(out, cloneTriageItem(it))
+		}
+	}
+	sortTriageItems(out)
+	return out, max(sinceSeq, maxSeq), nil
+}
+
+func (data *storeData) maxProjectTriageSeq(project protocol.ProjectID) uint64 {
+	var maxSeq uint64
+	for _, it := range data.TriageItems {
+		if it.Project == project && it.UpdatedSeq > maxSeq {
+			maxSeq = it.UpdatedSeq
+		}
+	}
+	return maxSeq
+}
+
+// ListTriageItems returns triage items for project (or all projects when
+// project is zero), ordered open-first then newest-first.
+func (s *Store) ListTriageItems(project protocol.ProjectID, includeClosed bool) ([]TriageItem, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TriageItem, 0, len(data.TriageItems))
+	for _, it := range data.TriageItems {
+		if project != (protocol.ProjectID{}) && it.Project != project {
+			continue
+		}
+		if !includeClosed && it.Status != TriageOpen {
+			continue
+		}
+		out = append(out, cloneTriageItem(it))
+	}
+	sortTriageItems(out)
+	return out, nil
+}
+
+// ReadTriageItem returns a single triage item by ID.
+func (s *Store) ReadTriageItem(id uint64) (TriageItem, bool, error) {
+	if id == 0 {
+		return TriageItem{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return TriageItem{}, false, err
+	}
+	idx := slices.IndexFunc(data.TriageItems, func(it TriageItem) bool { return it.ID == id })
+	if idx < 0 {
+		return TriageItem{}, false, nil
+	}
+	return cloneTriageItem(data.TriageItems[idx]), true, nil
+}
+
+func normalizeTriageDraft(project protocol.ProjectID, sourceID string, draft TriageItem, nowMs int64) (TriageItem, error) {
+	if project == (protocol.ProjectID{}) {
+		return TriageItem{}, errors.New("triage project is required")
+	}
+	if err := draft.Ref.Validate(); err != nil {
+		return TriageItem{}, err
+	}
+	title := truncateUTF8Bytes(sanitizeSingleLine(draft.Title), maxTriageTitleBytes)
+	if title == "" {
+		title = truncateUTF8Bytes(sanitizeSingleLine(draft.Ref.Key), maxTriageTitleBytes)
+	}
+	if title == "" {
+		title = truncateUTF8Bytes(sanitizeSingleLine(draft.Ref.ID), maxTriageTitleBytes)
+	}
+	if title == "" {
+		return TriageItem{}, errors.New("triage item title is required")
+	}
+	summary := truncateUTF8Bytes(strings.TrimSpace(draft.Summary), maxTriageSummaryBytes)
+	author := truncateUTF8Bytes(sanitizeSingleLine(draft.Author), maxTriageAuthorBytes)
+	ciState := truncateUTF8Bytes(sanitizeSingleLine(draft.CIState), maxTriageCIStateBytes)
+	labels, _ := normalizeLabels(draft.Labels, maxTriageLabels, maxTriageLabelBytes, true)
+	key := ExternalRefKey(draft.Ref)
+	if len(key) > maxTriageKeyBytes {
+		return TriageItem{}, errors.New("triage item key exceeds limit")
+	}
+	updatedAt := draft.UpdatedAt
+	if updatedAt <= 0 {
+		updatedAt = draft.Ref.UpdatedAt
+	}
+	if updatedAt <= 0 {
+		updatedAt = nowMs
+	}
+	if updatedAt <= 0 {
+		updatedAt = time.Now().UnixMilli()
+	}
+	return TriageItem{
+		Key:       key,
+		Project:   project,
+		SourceID:  strings.TrimSpace(sourceID),
+		Ref:       draft.Ref,
+		Title:     title,
+		Summary:   summary,
+		Author:    author,
+		Labels:    labels,
+		Status:    TriageOpen,
+		CIState:   ciState,
+		UpdatedAt: updatedAt,
+	}, nil
+}
+
+func (data *storeData) findBoardCardByRef(node protocol.NodeID, project protocol.ProjectID, ref protocol.ExternalRef) (uint64, bool) {
+	wantMatch := externalRefMatchKey(ref)
+	for _, item := range data.Items {
+		if item.Project != project {
+			continue
+		}
+		if node != (protocol.NodeID{}) && item.Node != node {
+			continue
+		}
+		for i := 0; i < item.ExternalRefs.Len(); i++ {
+			existing := item.ExternalRefs.At(i)
+			if externalRefMatchKey(existing) == wantMatch {
+				return item.ID, true
+			}
+			// Match Sentry issues by short key within the same project if one
+			// ref used short_id and the other used numeric issue ID.
+			if ref.Provider == "sentry" && existing.Provider == "sentry" &&
+				ref.Kind == "issue" && existing.Kind == "issue" &&
+				ref.Key != "" && strings.EqualFold(existing.Key, ref.Key) {
+				return item.ID, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (data *storeData) boardCardRefsByProject(node protocol.NodeID, project protocol.ProjectID) map[string]uint64 {
+	out := make(map[string]uint64)
+	for _, item := range data.Items {
+		if item.Project != project {
+			continue
+		}
+		if node != (protocol.NodeID{}) && item.Node != node {
+			continue
+		}
+		for i := 0; i < item.ExternalRefs.Len(); i++ {
+			mk := externalRefMatchKey(item.ExternalRefs.At(i))
+			if _, exists := out[mk]; !exists {
+				out[mk] = item.ID
+			}
+		}
+	}
+	return out
+}
+
+func (data *storeData) recordDismissedTriageRef(project protocol.ProjectID, it TriageItem, at int64) {
+	key := externalRefMatchKey(it.Ref)
+	if project == (protocol.ProjectID{}) || key == "" {
+		return
+	}
+	if at <= 0 {
+		at = time.Now().UnixMilli()
+	}
+	for i := range data.DismissedTriageRefs {
+		tb := &data.DismissedTriageRefs[i]
+		if tb.Project == project && tb.RefKey == key {
+			tb.Revision = truncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes)
+			tb.At = max(tb.At, at)
+			return
+		}
+	}
+	data.DismissedTriageRefs = append(data.DismissedTriageRefs, DismissedTriageRef{
+		Project:  project,
+		RefKey:   key,
+		Revision: truncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes),
+		At:       at,
+	})
+	if len(data.DismissedTriageRefs) > maxDismissedTriageRefs {
+		data.DismissedTriageRefs = append([]DismissedTriageRef(nil), data.DismissedTriageRefs[len(data.DismissedTriageRefs)-maxDismissedTriageRefs:]...)
+	}
+}
+
+func (data *storeData) removeDismissedTriageRef(project protocol.ProjectID, key string) {
+	for i := range data.DismissedTriageRefs {
+		if data.DismissedTriageRefs[i].Project == project && data.DismissedTriageRefs[i].RefKey == key {
+			data.DismissedTriageRefs = slices.Delete(data.DismissedTriageRefs, i, i+1)
+			return
+		}
+	}
+}
+
+func (data *storeData) pruneProjectTriage(project protocol.ProjectID) {
+	total := 0
+	type pruneEntry struct {
+		idx       int
+		updatedAt int64
+		id        uint64
+		dismissed bool
+	}
+	var nonOpen, openEntries []pruneEntry
+	for i, it := range data.TriageItems {
+		if it.Project != project {
+			continue
+		}
+		total++
+		entry := pruneEntry{idx: i, updatedAt: it.UpdatedAt, id: it.ID, dismissed: it.Status == TriageDismissed}
+		if it.Status != TriageOpen {
+			nonOpen = append(nonOpen, entry)
+		} else {
+			openEntries = append(openEntries, entry)
+		}
+	}
+	excess := total - MaxProjectTriageItems
+	if excess <= 0 {
+		return
+	}
+	sortOldestFirst := func(entries []pruneEntry) {
+		slices.SortStableFunc(entries, func(a, b pruneEntry) int {
+			if a.updatedAt != b.updatedAt {
+				if a.updatedAt < b.updatedAt {
+					return -1
+				}
+				return 1
+			}
+			if a.id < b.id {
+				return -1
+			}
+			if a.id > b.id {
+				return 1
+			}
+			return 0
+		})
+	}
+	sortOldestFirst(nonOpen)
+	drop := make(map[int]bool, excess)
+	dropped := 0
+	for i := 0; i < len(nonOpen) && dropped < excess; i++ {
+		if nonOpen[i].dismissed {
+			it := data.TriageItems[nonOpen[i].idx]
+			data.recordDismissedTriageRef(project, it, it.UpdatedAt)
+		}
+		drop[nonOpen[i].idx] = true
+		dropped++
+	}
+	if dropped < excess {
+		sortOldestFirst(openEntries)
+		for i := 0; i < len(openEntries) && dropped < excess; i++ {
+			drop[openEntries[i].idx] = true
+			dropped++
+		}
+	}
+	if dropped == 0 {
+		return
+	}
+	kept := data.TriageItems[:0]
+	for i, it := range data.TriageItems {
+		if !drop[i] {
+			kept = append(kept, it)
+		}
+	}
+	data.TriageItems = kept
+}
+
+func triageContentChanged(existing, incoming TriageItem) bool {
+	return existing.Ref.Revision != incoming.Ref.Revision ||
+		existing.Ref.URL != incoming.Ref.URL ||
+		existing.Ref.Key != incoming.Ref.Key ||
+		existing.Title != incoming.Title ||
+		existing.Summary != incoming.Summary ||
+		existing.Author != incoming.Author ||
+		existing.CIState != incoming.CIState ||
+		!sameNormalizedLabels(existing.Labels, incoming.Labels)
+}
+
+// UpsertTriageItems atomically inserts or updates polled triage items for a
+// project source. Items matching an existing board card's ExternalRefs are
+// linked with CardID and marked promoted (never creating duplicate open triage
+// items). Returns only newly created or meaningfully changed OPEN triage items
+// so heartbeat callers can apply the zero-turn rule cleanly.
+func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.ProjectID, sourceID string, drafts []TriageItem, nowMs int64) ([]TriageItem, error) {
+	if project == (protocol.ProjectID{}) {
+		return nil, errors.New("triage project is required")
+	}
+	if len(drafts) == 0 {
+		return nil, nil
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	normalized := make([]TriageItem, 0, len(drafts))
+	seenInBatch := make(map[string]int, len(drafts))
+	for _, raw := range drafts {
+		item, err := normalizeTriageDraft(project, sourceID, raw, nowMs)
+		if err != nil {
+			continue
+		}
+		mk := externalRefMatchKey(item.Ref)
+		if prevIdx, dup := seenInBatch[mk]; dup {
+			normalized[prevIdx] = item
+			continue
+		}
+		seenInBatch[mk] = len(normalized)
+		normalized = append(normalized, item)
+	}
+	if len(normalized) == 0 {
+		return nil, nil
+	}
+
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+
+	boardRefs := data.boardCardRefsByProject(node, project)
+	triageIdx := make(map[string]int, len(data.TriageItems))
+	for i, existing := range data.TriageItems {
+		if existing.Project == project {
+			triageIdx[externalRefMatchKey(existing.Ref)] = i
+		}
+	}
+	tombstones := make(map[string]DismissedTriageRef)
+	for _, tb := range data.DismissedTriageRefs {
+		if tb.Project == project {
+			tombstones[tb.RefKey] = tb
+		}
+	}
+
+	var newOrChanged []TriageItem
+	mutated := false
+
+	for _, incoming := range normalized {
+		mk := externalRefMatchKey(incoming.Ref)
+		cardID, linkedOnBoard := boardRefs[mk]
+		idx, found := triageIdx[mk]
+
+		if found {
+			existing := &data.TriageItems[idx]
+			if linkedOnBoard {
+				if existing.Status != TriagePromoted || existing.CardID != cardID || triageContentChanged(*existing, incoming) {
+					existing.Ref = incoming.Ref
+					existing.Key = incoming.Key
+					existing.Title = incoming.Title
+					existing.Summary = incoming.Summary
+					existing.Author = incoming.Author
+					existing.Labels = slices.Clone(incoming.Labels)
+					existing.CIState = incoming.CIState
+					existing.Status = TriagePromoted
+					existing.CardID = cardID
+					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					mutated = true
+				}
+				continue
+			}
+			switch existing.Status {
+			case TriageOpen:
+				if triageContentChanged(*existing, incoming) {
+					data.NextTriageSeq++
+					existing.Ref = incoming.Ref
+					existing.Key = incoming.Key
+					existing.SourceID = incoming.SourceID
+					existing.Title = incoming.Title
+					existing.Summary = incoming.Summary
+					existing.Author = incoming.Author
+					existing.Labels = slices.Clone(incoming.Labels)
+					existing.CIState = incoming.CIState
+					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					existing.UpdatedSeq = data.NextTriageSeq
+					mutated = true
+					newOrChanged = append(newOrChanged, cloneTriageItem(*existing))
+				}
+			case TriagePromoted, TriageDismissed:
+				if triageContentChanged(*existing, incoming) {
+					existing.Ref = incoming.Ref
+					existing.Key = incoming.Key
+					existing.Title = incoming.Title
+					existing.Summary = incoming.Summary
+					existing.Author = incoming.Author
+					existing.Labels = slices.Clone(incoming.Labels)
+					existing.CIState = incoming.CIState
+					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					mutated = true
+				}
+			}
+			continue
+		}
+
+		if !linkedOnBoard {
+			if tb, dismissed := tombstones[mk]; dismissed {
+				if tb.Revision == "" || incoming.Ref.Revision == "" || tb.Revision == incoming.Ref.Revision {
+					continue
+				}
+				delete(tombstones, mk)
+				data.removeDismissedTriageRef(project, mk)
+			}
+		}
+
+		// Brand new triage entry.
+		id, err := data.allocTriageID()
+		if err != nil {
+			return nil, err
+		}
+		incoming.ID = id
+		incoming.FirstSeenAt = nowMs
+		if linkedOnBoard {
+			incoming.Status = TriagePromoted
+			incoming.CardID = cardID
+		} else {
+			data.NextTriageSeq++
+			incoming.Status = TriageOpen
+			incoming.UpdatedSeq = data.NextTriageSeq
+			newOrChanged = append(newOrChanged, cloneTriageItem(incoming))
+		}
+		triageIdx[mk] = len(data.TriageItems)
+		data.TriageItems = append(data.TriageItems, incoming)
+		mutated = true
+	}
+
+	if !mutated {
+		return nil, nil
+	}
+	data.pruneProjectTriage(project)
+	if err := s.save(data); err != nil {
+		return nil, err
+	}
+	sortTriageItems(newOrChanged)
+	return newOrChanged, nil
+}
+
+func defaultTriageTaskDescription(it TriageItem) string {
+	var parts []string
+	if strings.TrimSpace(it.Summary) != "" {
+		parts = append(parts, strings.TrimSpace(it.Summary))
+	}
+	var meta []string
+	if it.Ref.Key != "" {
+		meta = append(meta, it.Ref.Provider+"/"+it.Ref.Kind+": "+it.Ref.Key)
+	} else {
+		meta = append(meta, it.Ref.Provider+"/"+it.Ref.Kind+": "+it.Ref.ID)
+	}
+	if it.Author != "" {
+		meta = append(meta, "author: "+it.Author)
+	}
+	if it.CIState != "" {
+		meta = append(meta, "CI: "+it.CIState)
+	}
+	if len(meta) > 0 {
+		parts = append(parts, strings.Join(meta, " · "))
+	}
+	if it.Ref.URL != "" {
+		parts = append(parts, it.Ref.URL)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// PromoteTriageItem converts a triage item into a Todo board card carrying
+// ExternalRefs: []ExternalRef{item.Ref} and links CardID on the triage item.
+// If the triage item is already promoted (or an existing board card already
+// carries the same ExternalRef), it links and returns that card idempotently.
+func (s *Store) PromoteTriageItem(
+	project protocol.ProjectID,
+	triageID uint64,
+	node protocol.NodeID,
+	owner, createdBy, titleOverride, descOverride, criteriaOverride string,
+) (TriageItem, Item, error) {
+	if project == (protocol.ProjectID{}) || triageID == 0 {
+		return TriageItem{}, Item{}, ErrTriageItemNotFound
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	idx := slices.IndexFunc(data.TriageItems, func(it TriageItem) bool {
+		return it.ID == triageID && it.Project == project
+	})
+	if idx < 0 {
+		return TriageItem{}, Item{}, ErrTriageItemNotFound
+	}
+	triage := &data.TriageItems[idx]
+
+	if triage.Status == TriagePromoted && triage.CardID != 0 {
+		if existingCard, err := data.item(triage.CardID); err == nil {
+			return cloneTriageItem(*triage), *existingCard, nil
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	if existingID, found := data.findBoardCardByRef(node, project, triage.Ref); found {
+		if existingCard, err := data.item(existingID); err == nil {
+			triage.Status = TriagePromoted
+			triage.CardID = existingCard.ID
+			triage.UpdatedAt = max(triage.UpdatedAt, now)
+			result := cloneTriageItem(*triage)
+			data.pruneProjectTriage(project)
+			if err := s.save(data); err != nil {
+				return TriageItem{}, Item{}, err
+			}
+			return result, *existingCard, nil
+		}
+	}
+
+	title := strings.TrimSpace(titleOverride)
+	if title == "" {
+		title = triage.Title
+	}
+	desc := strings.TrimSpace(descOverride)
+	if desc == "" {
+		desc = defaultTriageTaskDescription(*triage)
+	}
+	draft, err := normalizeTaskDraft(Draft{
+		Title:              title,
+		Node:               node,
+		Project:            project,
+		Description:        desc,
+		AcceptanceCriteria: criteriaOverride,
+		Owner:              owner,
+		CreatedBy:          createdBy,
+		ExternalRefs:       []protocol.ExternalRef{triage.Ref},
+	})
+	if err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	if err := checkWorkOwner(Item{}, Todo, draft.Owner); err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	refs, err := NewExternalRefs(draft.ExternalRefs)
+	if err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	card := Item{
+		ID:                 uint64(len(data.Items)) + 1,
+		Revision:           1,
+		Title:              draft.Title,
+		Status:             Todo,
+		Node:               draft.Node,
+		Project:            draft.Project,
+		Description:        draft.Description,
+		AcceptanceCriteria: draft.AcceptanceCriteria,
+		Owner:              draft.Owner,
+		CreatedBy:          draft.CreatedBy,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		ExternalRefs:       refs,
+	}
+	if err := data.indexNodeWork(card); err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	data.Items = append(data.Items, card)
+	data.appendRecord(card, TaskRecord{Kind: RecordCreated, Owner: card.Owner, Status: Todo})
+
+	triage.Status = TriagePromoted
+	triage.CardID = card.ID
+	triage.UpdatedAt = max(triage.UpdatedAt, now)
+	result := cloneTriageItem(*triage)
+	data.pruneProjectTriage(project)
+
+	if err := s.save(data); err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	return result, card, nil
+}
+
+// DismissTriageItem marks an open triage item as dismissed so future unchanged
+// polls ignore it.
+func (s *Store) DismissTriageItem(project protocol.ProjectID, triageID uint64) (TriageItem, error) {
+	if project == (protocol.ProjectID{}) || triageID == 0 {
+		return TriageItem{}, ErrTriageItemNotFound
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return TriageItem{}, err
+	}
+	idx := slices.IndexFunc(data.TriageItems, func(it TriageItem) bool {
+		return it.ID == triageID && it.Project == project
+	})
+	if idx < 0 {
+		return TriageItem{}, ErrTriageItemNotFound
+	}
+	triage := &data.TriageItems[idx]
+	if triage.Status == TriagePromoted {
+		return TriageItem{}, fmt.Errorf("%w: promoted triage item is already linked to task #%d", ErrRevisionConflict, triage.CardID)
+	}
+	if triage.Status == TriageDismissed {
+		return cloneTriageItem(*triage), nil
+	}
+	triage.Status = TriageDismissed
+	triage.UpdatedAt = max(triage.UpdatedAt, time.Now().UnixMilli())
+	data.recordDismissedTriageRef(project, *triage, triage.UpdatedAt)
+	result := cloneTriageItem(*triage)
+	data.pruneProjectTriage(project)
+	if err := s.save(data); err != nil {
+		return TriageItem{}, err
+	}
+	return result, nil
+}

@@ -92,8 +92,8 @@ func (s *Store) ImportAssignments(assignments []Assignment) error {
 	if len(assignments) == 0 {
 		return nil
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err

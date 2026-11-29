@@ -55,18 +55,21 @@ func TestAssistantBoardStartsOwnedTaskAndAcceptsReportedDelivery(t *testing.T) {
 	})
 	w.Click(awaitAssistantItemAction(w, seed, title, false))
 	awaitAssistantUnlinkedTaskDetails(w, seed)
-	breadcrumb := project.Name + " · " + assistantItemNumber(seed)
-	numberAt100, shown := assistantTextBounds(w, assistantTaskModal(w), breadcrumb)
-	if !shown {
-		t.Fatal("the task number was not visible at normal text size")
+	projectAt100, hasProject := assistantTextBounds(w, assistantTaskModal(w), project.Name)
+	numberAt100, shown := assistantTextBounds(w, assistantTaskModal(w), assistantItemNumber(seed))
+	if !hasProject || !shown || numberAt100.X < projectAt100.X+projectAt100.W {
+		t.Fatalf("the project and task number tag were not visible at normal text size: project=%v(%t) number=%v(%t)", projectAt100, hasProject, numberAt100, shown)
 	}
 	w.Tester.SetSize(690, 910)
 	w.App.Settings.ViewZoom = 2 // 125%, constructing a narrower pane at a larger text size.
 	w.Await("the full task title did not wrap inside the narrow details pane at 125%", func() bool {
 		pane := assistantTaskModal(w)
 		heading, hasTitle := assistantTextBounds(w, pane, title)
-		number, hasNumber := assistantTextBounds(w, pane, breadcrumb)
-		return pane.W > 0 && pane.W <= w.Bounds().W && hasTitle && hasNumber && heading.H >= 2*number.H &&
+		projLine, hasProj := assistantTextBounds(w, pane, project.Name)
+		number, hasNumber := assistantTextBounds(w, pane, assistantItemNumber(seed))
+		return pane.W > 0 && pane.W <= w.Bounds().W && hasTitle && hasProj && hasNumber &&
+			number.X >= projLine.X+projLine.W &&
+			heading.H >= 2*projLine.H && projLine.H >= projectAt100.H*1.15 &&
 			number.H >= numberAt100.H*1.15
 	})
 	w.App.Settings.ViewZoom = 0
@@ -350,10 +353,12 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 		pane := assistantTaskModal(w)
 		people, peopleShown := assistantColumnControl(w, pane, ui.RoleGroup, assistantTaskLabel("people"))
 		ownerLabel, ownerShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("owner"))
+		ownerPicker, hasOwnerPicker := assistantColumnControl(w, people.Bounds, ui.RoleMenuButton, assistantTaskLabel("owner"))
 		executorLabel, executorShown := assistantTextBounds(w, people.Bounds, assistantTaskLabel("runner"))
 		ownerName, hasOwner := assistantTextBounds(w, people.Bounds, assistantTaskLabel("owner_human"))
 		executorName, hasExecutor := assistantTextBounds(w, people.Bounds, roleName)
-		return peopleShown && ownerShown && executorShown && hasOwner && hasExecutor && ownerLabel.Y < executorLabel.Y &&
+		return peopleShown && ownerShown && hasOwnerPicker && ownerPicker.Value == assistantTaskLabel("owner_human") &&
+			executorShown && hasOwner && hasExecutor && ownerLabel.Y < executorLabel.Y &&
 			ownerName.Y < executorLabel.Y && executorName.Y >= ownerLabel.Y+ownerLabel.H
 	})
 	requests := model.Requests()

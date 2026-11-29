@@ -52,8 +52,8 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 	if event.State == ExecutionDelivered && text == "" {
 		return errors.New("work item delivery is required")
 	}
-	storeMu.Lock()
-	defer storeMu.Unlock()
+	s.lock()
+	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err
@@ -70,6 +70,7 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 	if event.Sequence <= sequence {
 		return nil
 	}
+	delivered := false
 	item.ExecutionState = event.State
 	if !manual {
 		switch {
@@ -77,13 +78,20 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 			item.Status = InProgress
 		case event.State == ExecutionDelivered && (item.Status == Todo || item.Status == InProgress):
 			item.Status, item.Delivery, item.ReviewNote = InReview, text, ""
+			item.DeliveryVersion++
+			delivered = true
 		}
 	}
-	_, err = s.commitItem(data, item, TaskRecord{
+	if err := data.recordChange(item, TaskRecord{
 		Kind: RecordExecutionEvent, State: event.State, Sequence: event.Sequence, At: event.At,
 		Session: item.Session, Assignment: item.Assignment, Status: item.Status, Text: text,
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	if delivered {
+		data.syncTaskReviewInbox(*item, item.UpdatedAt)
+	}
+	return s.save(data)
 }
 
 // User decisions fence automatic workflow changes for the current execution.
@@ -92,8 +100,27 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 // start allows normal reports but does not authorize resuming returned work.
 func (data *storeData) executionCursor(id uint64) (sequence uint64, manual bool, decision TaskRecord) {
 	item := data.Items[id-1]
+	// Pre-start edits, moves, or owner reassignments happen before the current
+	// execution session is first bound onto the card. When Desktop recorded an
+	// active RecordStartIntent for item.WorkID, that record already bounds the
+	// scan (preserving manual decisions made while PendingStart was in flight
+	// across rev 1, 2, ...). For Bot-dispatched executions without an active
+	// RecordStartIntent, bound the scan at the first binding record for
+	// item.Assignment so pre-start backlog grooming never fences reports.
+	boundStart := -1
+	if item.Assignment != (protocol.SessionID{}) && !data.hasActiveStartIntent(item.ID, item.WorkID) {
+		for i, record := range data.Records {
+			if record.ItemID == item.ID && (record.Kind == RecordNodeWork || record.Kind == RecordExecutionLinked) && record.Assignment == item.Assignment {
+				boundStart = i
+				break
+			}
+		}
+	}
 	failedStart := false
 	for i := len(data.Records) - 1; i >= 0; i-- {
+		if boundStart >= 0 && i < boundStart {
+			break
+		}
 		record := data.Records[i]
 		if record.ItemID != item.ID {
 			continue
@@ -135,4 +162,48 @@ func (data *storeData) executionCursor(id uint64) (sequence uint64, manual bool,
 		}
 	}
 	return sequence, manual, decision
+}
+
+// enteredDoneManually reports whether the latest transition that moved this
+// card into Done was a manual column move (RecordMoved) rather than an explicit
+// formal acceptance (RecordAccepted), regardless of subsequent owner/title edits.
+func (data *storeData) enteredDoneManually(id uint64) bool {
+	for i := len(data.Records) - 1; i >= 0; i-- {
+		record := data.Records[i]
+		if record.ItemID != id || record.Status != Done {
+			continue
+		}
+		switch record.Kind {
+		case RecordAccepted:
+			return false
+		case RecordMoved:
+			if record.PreviousStatus != Done {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (data *storeData) hasActiveStartIntent(id uint64, workID protocol.RequestID) bool {
+	if workID == (protocol.RequestID{}) {
+		return false
+	}
+	failed := false
+	for i := len(data.Records) - 1; i >= 0; i-- {
+		record := data.Records[i]
+		if record.ItemID != id || record.WorkID != workID {
+			continue
+		}
+		switch record.Kind {
+		case RecordStartFailed:
+			failed = true
+		case RecordStartIntent:
+			if !failed {
+				return true
+			}
+			failed = false
+		}
+	}
+	return false
 }

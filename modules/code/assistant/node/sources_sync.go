@@ -1,0 +1,560 @@
+package assistantnode
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+const wakeTopicSourceSyncBack = "source.sync_back"
+
+type sourceSyncBackPayload struct {
+	Project    string               `json:"project"`
+	SourceID   string               `json:"source_id"`
+	Provider   string               `json:"provider"`
+	EventKey   string               `json:"event_key"`
+	EventKind  string               `json:"event_kind"`
+	ItemID     uint64               `json:"item_id"`
+	Title      string               `json:"title"`
+	Summary    string               `json:"summary,omitempty"`
+	Detail     string               `json:"detail,omitempty"`
+	Delivery   string               `json:"delivery,omitempty"`
+	ReviewNote string               `json:"review_note,omitempty"`
+	Ref        protocol.ExternalRef `json:"ref"`
+}
+
+// sourceChannelAdapter implements native.ChannelAdapter for built-in GitHub
+// and Sentry two-way sync. EmitTaskFeedback never performs blocking network
+// HTTP on the board RPC path; it publishes a deduped "source.sync_back" wake
+// event so Harness H1 executes it asynchronously with exponential retry.
+type sourceChannelAdapter struct {
+	provider string
+	host     native.Host
+	store    *assistant.Store
+}
+
+var _ native.ChannelAdapter = (*sourceChannelAdapter)(nil)
+
+func newGitHubSourceAdapter(host native.Host, store *assistant.Store) native.ChannelAdapter {
+	return &sourceChannelAdapter{provider: "github", host: host, store: store}
+}
+
+func newSentrySourceAdapter(host native.Host, store *assistant.Store) native.ChannelAdapter {
+	return &sourceChannelAdapter{provider: "sentry", host: host, store: store}
+}
+
+func (a *sourceChannelAdapter) Provider() string { return a.provider }
+
+func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFeedbackEvent) error {
+	if a == nil || a.host == nil || a.store == nil {
+		return nil
+	}
+	if ev.Kind != protocol.TaskFeedbackAccepted && ev.Kind != protocol.TaskFeedbackDelivered {
+		return nil
+	}
+	if ev.Project == (protocol.ProjectID{}) || len(ev.ExternalRefs) == 0 {
+		return nil
+	}
+	var matchingRefs []protocol.ExternalRef
+	for _, ref := range ev.ExternalRefs {
+		if strings.EqualFold(ref.Provider, a.provider) {
+			matchingRefs = append(matchingRefs, ref)
+		}
+	}
+	if len(matchingRefs) == 0 {
+		return nil
+	}
+	sources, err := a.store.ListProjectSources(ev.Project)
+	if err != nil || len(sources) == 0 {
+		return nil
+	}
+	var delivery, reviewNote string
+	if ev.Item != 0 {
+		if item, found, itemErr := a.store.Item(ev.Item); itemErr == nil && found {
+			delivery = strings.TrimSpace(item.Delivery)
+			reviewNote = strings.TrimSpace(item.ReviewNote)
+		}
+	}
+
+	var accountByID map[protocol.ConnectorAccountID]native.ConnectorAccountSummary
+	if a.provider == "sentry" {
+		for _, ref := range matchingRefs {
+			if org, proj, _, ok := parseSentryRefTarget(ref); ok && org == "" && proj == "" {
+				if accounts, accErr := a.host.ListConnectorAccounts(ctx); accErr == nil {
+					accountByID = make(map[protocol.ConnectorAccountID]native.ConnectorAccountSummary, len(accounts))
+					for _, acc := range accounts {
+						accountByID[acc.ID] = acc
+					}
+				}
+				break
+			}
+		}
+	}
+
+	var joined error
+	for _, ref := range matchingRefs {
+		src, ok := matchEnabledSourceForRef(sources, a.provider, ref, accountByID)
+		if !ok {
+			continue
+		}
+		if !twoWayActionNeeded(src, ref, ev.Kind) {
+			continue
+		}
+		payload := sourceSyncBackPayload{
+			Project:    ev.Project.String(),
+			SourceID:   src.ID,
+			Provider:   a.provider,
+			EventKey:   ev.Key,
+			EventKind:  string(ev.Kind),
+			ItemID:     ev.Item,
+			Title:      ev.Title,
+			Summary:    ev.Summary,
+			Detail:     ev.Detail,
+			Delivery:   truncateUTF8(delivery, 2048),
+			ReviewNote: truncateUTF8(reviewNote, 1024),
+			Ref:        ref,
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
+		dedupeKey := ev.Key
+		if len(ev.ExternalRefs) > 1 {
+			dedupeKey = truncateUTF8(fmt.Sprintf("%s:%s:%s:%s", ev.Key, a.provider, src.ID, ref.ID), 256)
+		}
+		if _, err := a.host.PublishWake(ctx, wakeTopicSourceSyncBack, raw, dedupeKey); err != nil {
+			joined = errors.Join(joined, err)
+		}
+	}
+	return joined
+}
+
+func parseGitHubRefTarget(ref protocol.ExternalRef) (owner, repo string, number int, ok bool) {
+	if !strings.EqualFold(ref.Provider, "github") || (ref.Kind != "issue" && ref.Kind != "pull_request") {
+		return "", "", 0, false
+	}
+	repoPart, numStr, found := strings.Cut(strings.TrimSpace(ref.ID), "#")
+	if !found || repoPart == "" || numStr == "" {
+		return "", "", 0, false
+	}
+	owner, repo, found = strings.Cut(repoPart, "/")
+	if !found || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return "", "", 0, false
+	}
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 {
+		return "", "", 0, false
+	}
+	return owner, repo, n, true
+}
+
+func parseSentryRefTarget(ref protocol.ExternalRef) (org, project, issueID string, ok bool) {
+	if !strings.EqualFold(ref.Provider, "sentry") || ref.Kind != "issue" {
+		return "", "", "", false
+	}
+	parts := strings.Split(strings.TrimSpace(ref.ID), "/")
+	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
+		org, project, issueID = parts[0], parts[1], parts[2]
+		if !allDigits(issueID) {
+			fromURL := sentryIssueIDFromURL(ref.URL)
+			if fromURL == "" {
+				return "", "", "", false
+			}
+			issueID = fromURL
+		}
+		return org, project, issueID, true
+	}
+	if fromURL := sentryIssueIDFromURL(ref.URL); fromURL != "" {
+		return "", "", fromURL, true
+	}
+	return "", "", "", false
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sentryIssueIDFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	segs := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	for i := 0; i < len(segs)-1; i++ {
+		if segs[i] == "issues" && allDigits(segs[i+1]) {
+			return segs[i+1]
+		}
+	}
+	return ""
+}
+
+func sentryURLMatchesSource(rawURL string, src assistant.ProjectSource, accountByID map[protocol.ConnectorAccountID]native.ConnectorAccountSummary) bool {
+	acct, ok := accountByID[src.Account]
+	if !ok {
+		return false
+	}
+	base, err := connectorAPIBase(acct, assistant.SourceKindSentryProject)
+	if err != nil {
+		return false
+	}
+	parsedBase, err := url.Parse(base)
+	if err != nil || parsedBase.Hostname() == "" {
+		return false
+	}
+	parsedURL, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || !strings.EqualFold(parsedURL.Hostname(), parsedBase.Hostname()) {
+		return false
+	}
+	segs := strings.Split(strings.Trim(parsedURL.Path, "/"), "/")
+	for i := 0; i < len(segs)-1; i++ {
+		if segs[i] == "organizations" && segs[i+1] != "" {
+			return strings.EqualFold(segs[i+1], src.SentryOrg)
+		}
+	}
+	return true
+}
+
+func matchEnabledSourceForRef(sources []assistant.ProjectSource, provider string, ref protocol.ExternalRef, accountByID map[protocol.ConnectorAccountID]native.ConnectorAccountSummary) (assistant.ProjectSource, bool) {
+	switch provider {
+	case "github":
+		owner, repo, _, ok := parseGitHubRefTarget(ref)
+		if !ok {
+			return assistant.ProjectSource{}, false
+		}
+		for _, src := range sources {
+			if src.Enabled && src.Kind == assistant.SourceKindGitHubRepo &&
+				strings.EqualFold(src.Owner, owner) && strings.EqualFold(src.Repo, repo) {
+				return src, true
+			}
+		}
+	case "sentry":
+		org, proj, _, ok := parseSentryRefTarget(ref)
+		if !ok {
+			return assistant.ProjectSource{}, false
+		}
+		for _, src := range sources {
+			if !src.Enabled || src.Kind != assistant.SourceKindSentryProject {
+				continue
+			}
+			if org == "" && proj == "" {
+				if sentryURLMatchesSource(ref.URL, src, accountByID) {
+					return src, true
+				}
+				continue
+			}
+			if strings.EqualFold(src.SentryOrg, org) && strings.EqualFold(src.SentryProject, proj) {
+				return src, true
+			}
+		}
+	}
+	return assistant.ProjectSource{}, false
+}
+
+func twoWayActionNeeded(src assistant.ProjectSource, ref protocol.ExternalRef, kind protocol.TaskFeedbackKind) bool {
+	if !src.Enabled {
+		return false
+	}
+	switch src.Kind {
+	case assistant.SourceKindGitHubRepo:
+		if ref.Kind != "issue" && ref.Kind != "pull_request" {
+			return false
+		}
+		switch kind {
+		case protocol.TaskFeedbackAccepted:
+			return src.TwoWay.CommentOnDone || (src.TwoWay.CloseIssueOnDone && ref.Kind == "issue")
+		case protocol.TaskFeedbackDelivered:
+			return src.TwoWay.CommentOnDelivered
+		}
+	case assistant.SourceKindSentryProject:
+		if ref.Kind != "issue" {
+			return false
+		}
+		return kind == protocol.TaskFeedbackAccepted && src.TwoWay.CloseIssueOnDone
+	}
+	return false
+}
+
+func formatGitHubSyncComment(p sourceSyncBackPayload) string {
+	var b strings.Builder
+	title := compactLine(p.Title, 200)
+	if title == "" {
+		title = "Task update"
+	}
+	if p.EventKind == string(protocol.TaskFeedbackDelivered) {
+		if p.ItemID > 0 {
+			fmt.Fprintf(&b, "Delivered for review in Sailry (#T-%d): %s", p.ItemID, title)
+		} else {
+			fmt.Fprintf(&b, "Delivered for review in Sailry: %s", title)
+		}
+	} else {
+		if p.ItemID > 0 {
+			fmt.Fprintf(&b, "Completed in Sailry (#T-%d): %s", p.ItemID, title)
+		} else {
+			fmt.Fprintf(&b, "Completed in Sailry: %s", title)
+		}
+	}
+	if delivery := strings.TrimSpace(p.Delivery); delivery != "" {
+		b.WriteString("\n\nDelivery:\n")
+		b.WriteString(truncateUTF8(delivery, 1800))
+	}
+	note := strings.TrimSpace(p.ReviewNote)
+	if note == "" && strings.TrimSpace(p.Detail) != "" && strings.TrimSpace(p.Detail) != strings.TrimSpace(p.Delivery) {
+		note = strings.TrimSpace(p.Detail)
+	}
+	if note != "" {
+		b.WriteString("\n\nNote:\n")
+		b.WriteString(truncateUTF8(note, 1000))
+	}
+	return truncateUTF8(strings.TrimSpace(b.String()), 4000)
+}
+
+func isRetryableConnectorHTTP(statusCode int, headers http.Header, err error) bool {
+	if err != nil {
+		if faultIs(err, protocol.ErrorCodeUnavailable) || faultIs(err, protocol.ErrorCodeCancelled) {
+			return true
+		}
+		var fault *protocol.Fault
+		if errors.As(err, &fault) {
+			return false
+		}
+		return true
+	}
+	if statusCode == http.StatusTooManyRequests || statusCode >= 500 {
+		return true
+	}
+	if statusCode == http.StatusForbidden && headerEqualsTrimmed(headers, "X-RateLimit-Remaining", "0") {
+		return true
+	}
+	return false
+}
+
+func headerEqualsTrimmed(headers http.Header, name, want string) bool {
+	if headers == nil {
+		return false
+	}
+	if strings.TrimSpace(headers.Get(name)) == want {
+		return true
+	}
+	for k, vals := range headers {
+		if strings.EqualFold(k, name) {
+			for _, v := range vals {
+				if strings.TrimSpace(v) == want {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func sourceSyncStepKey(eventKey, sourceID, refID, step string) string {
+	return truncateUTF8(fmt.Sprintf("%s:%s:%s:%s", eventKey, sourceID, refID, step), 256)
+}
+
+func runSyncHTTP(
+	ctx context.Context,
+	host native.Host,
+	store *assistant.Store,
+	src assistant.ProjectSource,
+	stepKey, errLabel string,
+	req native.HTTPRequest,
+) (retryErr error, stop bool) {
+	if done, _ := store.HasWakeHandled(stepKey, wakeHandledKindSourceSync); done {
+		return nil, false
+	}
+	resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, req)
+	if err != nil {
+		recordSyncError(store, src, err)
+		if isRetryableConnectorHTTP(0, nil, err) {
+			return err, true
+		}
+		return nil, true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		apiErr := fmt.Errorf("%s returned HTTP %d", errLabel, resp.StatusCode)
+		if detail := extractAPIMessage(resp.Body); detail != "" {
+			apiErr = fmt.Errorf("%s: %s", apiErr.Error(), detail)
+		}
+		recordSyncError(store, src, apiErr)
+		if isRetryableConnectorHTTP(resp.StatusCode, resp.Headers, nil) {
+			return apiErr, true
+		}
+		return nil, true
+	}
+	_, _ = store.RecordWakeHandled(stepKey, wakeHandledKindSourceSync, nowOrWall(host))
+	return nil, false
+}
+
+func handleSourceSyncBack(ctx context.Context, host native.Host, event native.WakeEvent) error {
+	if host == nil {
+		return nil
+	}
+	var payload sourceSyncBackPayload
+	if len(bytes.TrimSpace(event.Payload)) == 0 || json.Unmarshal(event.Payload, &payload) != nil {
+		return nil
+	}
+	projectID, err := protocol.ParseProjectID(strings.TrimSpace(payload.Project))
+	if err != nil || projectID == (protocol.ProjectID{}) || strings.TrimSpace(payload.SourceID) == "" {
+		return nil
+	}
+	if err := payload.Ref.Validate(); err != nil {
+		return nil
+	}
+	svc, ok := boardServiceFor(host)
+	if !ok || svc.store == nil {
+		return nil
+	}
+	if !hasProjectAccess(ctx, host, projectID) {
+		return nil
+	}
+	src, found, err := svc.store.ReadProjectSource(projectID, payload.SourceID)
+	if err != nil {
+		return err
+	}
+	if !found || !src.Enabled {
+		return nil
+	}
+	kind := protocol.TaskFeedbackKind(payload.EventKind)
+	if !twoWayActionNeeded(src, payload.Ref, kind) {
+		return nil
+	}
+
+	accounts, err := host.ListConnectorAccounts(ctx)
+	if err != nil {
+		recordSyncError(svc.store, src, err)
+		if isRetryableConnectorHTTP(0, nil, err) {
+			return err
+		}
+		return nil
+	}
+	var account native.ConnectorAccountSummary
+	var hasAccount bool
+	for _, a := range accounts {
+		if a.ID == src.Account {
+			account, hasAccount = a, true
+			break
+		}
+	}
+	if !hasAccount || !account.Enabled || !connectorAccountMatchesSource(account, src.Kind) {
+		recordSyncError(svc.store, src, errors.New("connector account is unavailable for two-way sync"))
+		return nil
+	}
+	base, err := connectorAPIBase(account, src.Kind)
+	if err != nil {
+		recordSyncError(svc.store, src, err)
+		return nil
+	}
+
+	switch src.Kind {
+	case assistant.SourceKindGitHubRepo:
+		owner, repo, number, ok := parseGitHubRefTarget(payload.Ref)
+		if !ok || !strings.EqualFold(owner, src.Owner) || !strings.EqualFold(repo, src.Repo) {
+			return nil
+		}
+		headers := map[string]string{
+			"Accept":               "application/vnd.github+json",
+			"X-GitHub-Api-Version": "2022-11-28",
+			"Content-Type":         "application/json",
+		}
+		wantComment := (kind == protocol.TaskFeedbackAccepted && src.TwoWay.CommentOnDone) ||
+			(kind == protocol.TaskFeedbackDelivered && src.TwoWay.CommentOnDelivered)
+		wantClose := kind == protocol.TaskFeedbackAccepted && src.TwoWay.CloseIssueOnDone && payload.Ref.Kind == "issue"
+
+		if wantComment {
+			commentStepKey := sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "comment")
+			body, err := json.Marshal(struct {
+				Body string `json:"body"`
+			}{Body: formatGitHubSyncComment(payload)})
+			if err != nil {
+				return nil
+			}
+			endpoint := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments",
+				base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), number)
+			if retryErr, stop := runSyncHTTP(ctx, host, svc.store, src, commentStepKey, "GitHub comment", native.HTTPRequest{
+				Method:  http.MethodPost,
+				URL:     endpoint,
+				Headers: headers,
+				Body:    body,
+			}); stop {
+				return retryErr
+			}
+		}
+
+		if wantClose {
+			closeStepKey := sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "close")
+			endpoint := fmt.Sprintf("%s/repos/%s/%s/issues/%d",
+				base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), number)
+			if retryErr, stop := runSyncHTTP(ctx, host, svc.store, src, closeStepKey, "GitHub issue close", native.HTTPRequest{
+				Method:  http.MethodPatch,
+				URL:     endpoint,
+				Headers: headers,
+				Body:    []byte(`{"state":"closed"}`),
+			}); stop {
+				return retryErr
+			}
+		}
+
+	case assistant.SourceKindSentryProject:
+		org, proj, issueID, ok := parseSentryRefTarget(payload.Ref)
+		if !ok || issueID == "" {
+			return nil
+		}
+		if org == "" && proj == "" {
+			if !sentryURLMatchesSource(payload.Ref.URL, src, map[protocol.ConnectorAccountID]native.ConnectorAccountSummary{account.ID: account}) {
+				return nil
+			}
+		}
+		if org != "" && !strings.EqualFold(org, src.SentryOrg) {
+			return nil
+		}
+		if proj != "" && !strings.EqualFold(proj, src.SentryProject) {
+			return nil
+		}
+		resolveStepKey := sourceSyncStepKey(payload.EventKey, src.ID, payload.Ref.ID, "resolve")
+		endpoint := fmt.Sprintf("%s/api/0/issues/%s/", base, url.PathEscape(issueID))
+		if retryErr, stop := runSyncHTTP(ctx, host, svc.store, src, resolveStepKey, "Sentry issue resolve", native.HTTPRequest{
+			Method: http.MethodPut,
+			URL:    endpoint,
+			Headers: map[string]string{
+				"Accept":       "application/json",
+				"Content-Type": "application/json",
+			},
+			Body: []byte(`{"status":"resolved"}`),
+		}); stop {
+			return retryErr
+		}
+	default:
+		return nil
+	}
+
+	if src.Cursor.LastError != "" {
+		_, _ = svc.store.SetProjectSourceError(src.Project, src.ID, "")
+	}
+	return nil
+}
+
+func recordSyncError(store *assistant.Store, src assistant.ProjectSource, err error) {
+	if store == nil || err == nil {
+		return
+	}
+	_, _ = store.SetProjectSourceError(src.Project, src.ID, sanitizeExternalError(err))
+}

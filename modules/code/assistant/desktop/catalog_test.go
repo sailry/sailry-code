@@ -61,7 +61,7 @@ func TestSailryCatalogKeepsGlobalGroupDefaultAndActivity(t *testing.T) {
 	for _, tc := range []struct {
 		session view.Session
 		nameKey string
-	}{{group, sailryGroupChatNameKey}, {ordinary, sailryBotNameKey}} {
+	}{{group, assistantBotNameKey}, {ordinary, assistantBotNameKey}} {
 		if !slices.ContainsFunc(rows, func(entry activityEntry) bool {
 			return entry.target.session == tc.session.ID && entry.Person.Key == sailry && entry.Person.nameKey == tc.nameKey
 		}) {

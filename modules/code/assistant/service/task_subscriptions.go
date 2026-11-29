@@ -1,39 +1,71 @@
 package assistant
 
-// Protected by storeMu, which serializes registration, notification and removal
-// with profile writes. Separate handles for the same path share an invalidation.
-var storeSubscribers = make(map[string]map[*storeSubscription]func())
+import "sync"
 
-type storeSubscription byte
+// Protected by subsMu, which serializes registration and removal independently
+// of profile store locks. Separate handles for the same path share an invalidation.
+var (
+	subsMu           sync.Mutex
+	storeSubscribers = make(map[string]map[*storeSubscription]struct{})
+)
 
-// Subscribe runs invalidate after successful writes to this profile, including
-// writes through other Store handles. The callback runs synchronously under
-// the Store lock and must only mark a projection stale, not call the Store or
-// unsubscribe. The returned function is safe to call more than once and waits
-// for any in-flight callback to finish before returning.
+type storeSubscription struct {
+	mu      sync.Mutex
+	fn      func()
+	removed bool
+}
+
+// Subscribe runs invalidate outside store locks after successful writes to this
+// profile, including writes through other Store handles. The returned function
+// is safe to call more than once and waits for any in-flight callback to finish
+// before returning.
 func (s *Store) Subscribe(invalidate func()) func() {
 	if s.path == "" || s.pathErr != nil || invalidate == nil {
 		return func() {}
 	}
-	path, token := s.path, new(storeSubscription)
-	storeMu.Lock()
+	path := s.path
+	sub := &storeSubscription{fn: invalidate}
+	subsMu.Lock()
 	if storeSubscribers[path] == nil {
-		storeSubscribers[path] = make(map[*storeSubscription]func())
+		storeSubscribers[path] = make(map[*storeSubscription]struct{})
 	}
-	storeSubscribers[path][token] = invalidate
-	storeMu.Unlock()
+	storeSubscribers[path][sub] = struct{}{}
+	subsMu.Unlock()
 	return func() {
-		storeMu.Lock()
-		defer storeMu.Unlock()
-		delete(storeSubscribers[path], token)
-		if len(storeSubscribers[path]) == 0 {
-			delete(storeSubscribers, path)
+		subsMu.Lock()
+		if subs := storeSubscribers[path]; subs != nil {
+			delete(subs, sub)
+			if len(subs) == 0 {
+				delete(storeSubscribers, path)
+			}
 		}
+		subsMu.Unlock()
+		sub.mu.Lock()
+		sub.removed = true
+		sub.mu.Unlock()
 	}
 }
 
 func (s *Store) notifySubscribers() {
-	for _, invalidate := range storeSubscribers[s.path] {
-		invalidate()
+	if s.path == "" {
+		return
+	}
+	subsMu.Lock()
+	subs := storeSubscribers[s.path]
+	if len(subs) == 0 {
+		subsMu.Unlock()
+		return
+	}
+	snapshot := make([]*storeSubscription, 0, len(subs))
+	for sub := range subs {
+		snapshot = append(snapshot, sub)
+	}
+	subsMu.Unlock()
+	for _, sub := range snapshot {
+		sub.mu.Lock()
+		if !sub.removed && sub.fn != nil {
+			sub.fn()
+		}
+		sub.mu.Unlock()
 	}
 }

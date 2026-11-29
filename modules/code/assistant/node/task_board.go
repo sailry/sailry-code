@@ -8,25 +8,133 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-type taskBoard struct{}
-
-func (taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoardScope, task protocol.RequestID) (bool, error) {
-	return assistant.NewStore(scope.ProfileDir).CheckProjectTaskStart(ctx, scope.Node, scope.Project, task)
+type taskBoard struct {
+	svc           *BoardService
+	leadProject   protocol.ProjectID
+	scope         projectScope
+	heartbeatTurn bool
 }
 
-func (taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.CreateProjectTodoInput) (any, error) {
+func (b taskBoard) snapshotHeartbeatCursors(store *assistant.Store, project protocol.ProjectID) (uint64, uint64, bool) {
+	if !b.heartbeatTurn || store == nil || project == (protocol.ProjectID{}) {
+		return 0, 0, false
+	}
+	rec, inb, err := store.ProjectChangeCursors(project)
+	if err != nil {
+		return 0, 0, false
+	}
+	return rec, inb, true
+}
+
+func (b taskBoard) syncHeartbeatCursors(store *assistant.Store, project protocol.ProjectID, beforeRec, beforeInb uint64, ok bool) {
+	if !ok || store == nil || project == (protocol.ProjectID{}) {
+		return
+	}
+	_ = store.SyncHeartbeatCursorAfterSelfMutation(project, beforeRec, beforeInb)
+}
+
+func (b taskBoard) checkScope(project protocol.ProjectID) error {
+	if b.leadProject != (protocol.ProjectID{}) && project != b.leadProject {
+		return permissionDenied("task project does not match the project lead scope")
+	}
+	if !b.scope.allows(project) {
+		return permissionDenied("this Bot does not lead that project")
+	}
+	return nil
+}
+
+func (b taskBoard) storeFor(scope native.ProjectTaskBoardScope) *assistant.Store {
+	if b.svc != nil && b.svc.store != nil {
+		return b.svc.store
+	}
+	return assistant.NewStore(scope.ProfileDir)
+}
+
+func (b taskBoard) emit(ctx context.Context, itemID uint64, kind protocol.TaskFeedbackKind, summary, detail string) {
+	if b.svc == nil || itemID == 0 {
+		return
+	}
+	item, ok, err := b.svc.store.Item(itemID)
+	if err != nil || !ok {
+		return
+	}
+	b.svc.emitFeedback(ctx, item, kind, summary, detail, false)
+}
+
+func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoardScope, task protocol.RequestID) (bool, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return false, err
+	}
+	return b.storeFor(scope).CheckProjectTaskStart(ctx, scope.Node, scope.Project, task)
+}
+
+func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, task *protocol.RequestID) (protocol.RequestID, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return protocol.RequestID{}, err
+	}
+	return b.storeFor(scope).CheckProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, task)
+}
+
+func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, work protocol.ProjectTaskWork) (bool, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return false, err
+	}
+	store := b.storeFor(scope)
+	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
+	changed, err := store.BindProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, work)
+	if err != nil {
+		return false, err
+	}
+	if !changed {
+		return false, nil
+	}
+	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
+	b.emit(ctx, item, protocol.TaskFeedbackStarted, "Execution started", "")
+	return true, nil
+}
+
+func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.CreateProjectTodoInput) (any, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return nil, err
+	}
 	input.Project = scope.Project
-	return assistant.NewStore(scope.ProfileDir).CreateProjectTaskCard(ctx, scope.Node, input)
+	store := b.storeFor(scope)
+	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
+	card, err := store.CreateProjectTaskCard(ctx, scope.Node, input)
+	if err != nil {
+		return nil, err
+	}
+	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
+	if card.Owner != "" {
+		b.emit(ctx, card.Item, protocol.TaskFeedbackAssigned, "Assigned", "")
+	}
+	return card, nil
 }
 
-func (taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.AssignProjectTaskOwnerInput) (any, error) {
+func (b taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.AssignProjectTaskOwnerInput) (any, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return nil, err
+	}
 	input.Project = scope.Project
-	return assistant.NewStore(scope.ProfileDir).AssignProjectTaskOwner(ctx, scope.Node, input)
+	store := b.storeFor(scope)
+	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
+	card, err := store.AssignProjectTaskOwner(ctx, scope.Node, input)
+	if err != nil {
+		return nil, err
+	}
+	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
+	if card.Owner != "" && card.Revision != input.Revision {
+		b.emit(ctx, card.Item, protocol.TaskFeedbackAssigned, "Owner updated", "")
+	}
+	return card, nil
 }
 
-func (taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.ReadProjectTaskInput) (any, error) {
+func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.ReadProjectTaskInput) (any, error) {
+	if err := b.checkScope(scope.Project); err != nil {
+		return nil, err
+	}
 	input.Project = &scope.Project
-	page, err := assistant.NewStore(scope.ProfileDir).ReadProjectTaskCards(ctx, scope.Node, input)
+	page, err := b.storeFor(scope).ReadProjectTaskCards(ctx, scope.Node, input)
 	if err != nil {
 		return nil, err
 	}

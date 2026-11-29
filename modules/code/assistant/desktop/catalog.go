@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -27,27 +28,50 @@ type previewKey struct {
 	attention    uint64
 }
 
+type teamMeta struct {
+	Key          string
+	Description  string
+	Instructions string
+	Members      []protocol.RoleID
+	Model        string // the bound model's name; empty follows the default
+}
+
+type roleMeta struct {
+	Key          string
+	Description  string
+	Instructions string
+	ReadOnly     bool
+	Model        string // the bound model's name; empty follows the default
+}
+
 type catalog struct {
-	connected       bool
-	workCursor      uint64
-	activityOnline  bool
-	assignments     map[protocol.SessionID]service.Assignment
-	recipients      []recipient
-	groups          map[string]service.Group
-	projects        []projectEntry
-	sessions        map[protocol.SessionID]view.Session
-	cardSessions    map[protocol.SessionID]*view.Session
-	associated      map[service.Scope]protocol.SessionID
-	previews        map[protocol.SessionID]previewKey
-	origins         map[protocol.SessionID]service.Scope
-	remoteAttention []activityEntry
+	connected            bool
+	workCursor           uint64
+	standingApprovalsRev uint64
+	noticeKey            string
+	activityOnline       bool
+	assignments          map[protocol.SessionID]service.Assignment
+	recipients           []recipient
+	groups               map[string]service.Group
+	bots                 map[string]service.Bot
+	teamDetails          map[string]teamMeta
+	roleDetails          map[string]roleMeta
+	projects             []projectEntry
+	sessions             map[protocol.SessionID]view.Session
+	leadSessions         map[protocol.ProjectID][]view.Session
+	cardSessions         map[protocol.SessionID]*view.Session
+	associated           map[service.Scope]protocol.SessionID
+	previews             map[protocol.SessionID]previewKey
+	origins              map[protocol.SessionID]service.Scope
+	remoteAttention      []activityEntry
 }
 
 func readCatalog(services view.Services, bindings []service.Binding, groups ...service.Group) catalog {
 	out := catalog{
-		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry Group Chat", nameKey: sailryGroupChatNameKey}}},
+		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Assistant", nameKey: assistantBotNameKey}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
-		previews: make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
+		leadSessions: make(map[protocol.ProjectID][]view.Session),
+		previews:     make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
 	}
 	out.groups = make(map[string]service.Group, len(groups))
 	for _, group := range groups {
@@ -63,21 +87,49 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		return out
 	}
 	local, ok := services.Snapshot(services.Node)
+	out.teamDetails = make(map[string]teamMeta)
+	out.roleDetails = make(map[string]roleMeta)
 	if ok && local != nil {
 		out.workCursor = local.ProjectTaskWorkCursor
+		out.standingApprovalsRev = local.StandingApprovalsRevision
+		out.noticeKey = assistantNoticesFingerprint(local.Notifications)
 		out.activityOnline = out.connected
 		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
 		for _, team := range local.Teams {
-			row := recipientRow{Key: "team:" + team.ID.String(), ID: team.ID.String(), Group: "team", Name: team.Name}
+			key := "team:" + team.ID.String()
+			row := recipientRow{Key: key, ID: team.ID.String(), Group: "team", Name: team.Name}
 			if team.Appearance != nil {
 				row.Icon = team.Appearance.Icon
+			}
+			out.teamDetails[key] = teamMeta{
+				Key:          team.Key,
+				Description:  team.Description,
+				Instructions: team.Instructions,
+				Members:      slices.Clone(team.Members),
+			}
+			if team.Model != nil {
+				meta := out.teamDetails[key]
+				meta.Model = team.Model.Model
+				out.teamDetails[key] = meta
 			}
 			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Team: team.ID}})
 		}
 		for _, role := range local.Roles {
-			row := recipientRow{Key: "role:" + role.ID.String(), ID: role.ID.String(), Group: "role", Name: role.Name}
+			key := "role:" + role.ID.String()
+			row := recipientRow{Key: key, ID: role.ID.String(), Group: "role", Name: role.Name}
 			if role.Appearance != nil {
 				row.Icon = role.Appearance.Icon
+			}
+			out.roleDetails[key] = roleMeta{
+				Key:          role.Key,
+				Description:  role.Description,
+				Instructions: role.Instructions,
+				ReadOnly:     role.ReadOnly,
+			}
+			if role.Model != nil {
+				meta := out.roleDetails[key]
+				meta.Model = role.Model.Model
+				out.roleDetails[key] = meta
 			}
 			out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Role: role.ID}})
 		}
@@ -97,6 +149,10 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				continue
 			}
 			out.sessions[session.ID] = *session
+			if pid, isLead := session.Association.ProjectLeadID(); isLead && session.Project == nil &&
+				session.Config.Resource == nil && session.Config.Assistant == nil {
+				out.leadSessions[pid] = append(out.leadSessions[pid], *session)
+			}
 			if target != "" {
 				// Project-bound sessions appear only as explicit history, never as defaults.
 				if row, found := out.recipient(target); found && scope.Project == (protocol.ProjectID{}) && configured(*session, row) {
@@ -106,11 +162,22 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 				}
 			}
 		}
+		for pid := range out.leadSessions {
+			slices.SortStableFunc(out.leadSessions[pid], func(a, b view.Session) int {
+				if a.CreationOrder != b.CreationOrder {
+					if a.CreationOrder > b.CreationOrder {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Compare(b.ID.String(), a.ID.String())
+			})
+		}
 		out.assignments = assignedWork(services.Node, local.Sessions, out.origins)
 	}
 	if services.Nodes != nil {
 		for _, node := range services.Nodes() {
-			if node.Local || node.ID == services.Node || !node.Connected {
+			if node.ID == services.Node || !node.Connected {
 				continue
 			}
 			snap, ok := services.Snapshot(node.ID)
@@ -139,13 +206,6 @@ func preferConversation(candidate, current view.Session) bool {
 	return candidate.CreationOrder > current.CreationOrder
 }
 
-func (r recipientRow) forSession(session *view.Session) recipientRow {
-	if r.Key == sailry && (session == nil || !isSailryGroupChat(*session)) {
-		r.Name, r.nameKey = "Sailry Bot", sailryBotNameKey
-	}
-	return r
-}
-
 func (c catalog) recipient(key string) (recipient, bool) {
 	for _, r := range c.recipients {
 		if r.Key == key {
@@ -160,4 +220,25 @@ func inProject(session view.Session, project protocol.ProjectID) bool {
 		return project == (protocol.ProjectID{})
 	}
 	return *session.Project == project
+}
+
+func assistantNoticesFingerprint(notices []protocol.NotificationNotice) string {
+	var count, readCount int
+	var maxSeq uint64
+	for _, n := range notices {
+		if n.Content.Target == nil || n.Content.Target.Page != string(PageID) {
+			continue
+		}
+		count++
+		if n.Read {
+			readCount++
+		}
+		if n.Sequence > maxSeq {
+			maxSeq = n.Sequence
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d", count, readCount, maxSeq)
 }

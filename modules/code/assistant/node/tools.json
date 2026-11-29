@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Request confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks the Bot to dispatch this work. A project mention only identifies a project; selecting a recipient, discussion, planning, and progress questions do not authorize dispatch. Pass the exact project ID and a self-contained task in message; omit worktree to use the project's main worktree. If the user selects a team or a role, pass its exact ID and revision. To start an existing card with a work_id, use that exact ID from list_project_tasks as task. If a card has no work_id, direct the user to start it from the board instead of creating duplicate work. Never invent or replace an ID to retry. The Node asks for confirmation; do not claim the work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Request one-time user confirmation to start an independent work conversation in a specific project. Call only when the user explicitly asks to start/dispatch work now. A project mention, @mention, recipient choice, discussion, plan selection, or progress question never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. If the user selects a team or role, pass its exact ID and revision. To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. The Node asks for confirmation; never claim work started unless this tool succeeds. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {"label": "Dispatch project task"}
     },
@@ -24,14 +24,14 @@
         "required": ["project", "title", "message"],
         "additionalProperties": false
       },
-      "description": "Add a card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title and a self-contained brief. If asked to set an owner, use the exact team or role ID and revision returned by list_project_tasks for that project, or human=true for the local human owner. Otherwise omit the owner. Never infer permission to create a task from a project mention, recipient selection, discussion, planning or a progress question. This does not dispatch or start work.",
+      "description": "Add a Todo card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title, a self-contained brief in message, and confirmed acceptance_criteria when specified (if creating from an agreed discussion plan card, snapshot the agreed goals, scope, deliverables and criteria here so later edits to the plan card never silently alter the task). If asked to set an owner, use the exact team or role ID and revision from list_project_tasks, or human=true for the local human owner; otherwise omit owner. Never infer permission to create a task from a project mention, recipient choice, discussion, or selecting a plan option alone. This does not dispatch or start work.",
       "initial": true,
       "display": {"label": "Add project todo"}
     },
     {
       "name": "assign_task_owner",
       "operation": "project_tasks.assign_owner",
-      "description": "Change the owner of an existing task card, without starting work or changing its executor. Call only when the user explicitly asks to change a specific card's owner in a specific project. Use list_project_tasks with that project to get the exact item number, current revision, and available team or role ID and revision. Set exactly one of team, role, or human=true for the local human owner. Ask if the project, card or owner is ambiguous; never guess IDs or select the discussion recipient as a default. This does not change the task's status, project, or executor.",
+      "description": "Change the primary owner of an existing task card, without starting work or changing its executor, stage, or execution session. Call only when the user explicitly asks to change a specific card's owner in a specific project. Use list_project_tasks with that project to get the exact item number, current revision, and available team or role ID and revision. Set exactly one of team, role, or human=true for the local human owner. Ask if the project, card or owner is ambiguous, or if it is unclear whether the user wants only to reassign ownership versus start execution now; never guess IDs or default to the current chat recipient. Report the exact outcome clearly.",
       "initial": true,
       "display": {"label": "Change task owner"}
     },
@@ -51,9 +51,212 @@
         },
         "additionalProperties": false
       },
-      "description": "Pass an exact project ID in project to read its task board and available owner selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits; work_id is a separate dispatch identifier. Without project, read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
+      "description": "In a project lead session, project is implicit (omit it to read this project's task board; foreign projects are rejected). In Bot or group discussions, pass an exact project ID (from an @-selected project_ref in the user's message) in project to read its task board, live progress/blockers/pending deliveries, and available owner selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits or starting an existing card without a work_id; work_id is a separate dispatch identifier. Without project (outside lead sessions), read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Never ask a human user to type a raw project ID (UUID); if no project is @mentioned and no matching conversation work exists, ask the user to @mention the project in the composer. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
       "initial": true,
       "display": {"label": "List project tasks"}
+    },
+    {
+      "name": "post_project_report",
+      "description": "Publish a structured brief or status update for this project. Call in a project lead conversation when asked for a status report, after completing a review/brief, or when summarizing meaningful project progress. Updates the project's health and one-line status, adds a brief item to the owner's Inbox (superseding any previous open brief) when kind is \"brief\", and advances the lead's digest cursors when posting a scheduled brief wake. Never invent task numbers, progress, or health; cite only verified facts and real task numbers from this project's board.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["brief", "update"]},
+          "health": {"type": "string", "enum": ["on_track", "at_risk", "off_track"]},
+          "summary": {"type": "string", "minLength": 1},
+          "done": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "doing": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "risks": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "next": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "items": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+        },
+        "required": ["kind", "summary"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {"label": "Post project report"}
+    },
+    {
+      "name": "escalate_to_owner",
+      "description": "Add a decision or blocked item to the owner's Inbox for this project, linked to this lead conversation and optional task number. Call only when the owner truly needs to decide between options or unblock work that the lead cannot resolve within its autonomy. Provide concrete, concise options (at most 6) for decision items and an optional key suffix when updating an existing open escalation; keys are namespaced per project and per session by the service, and re-escalating after an item is resolved creates a new open item. Never escalate routine updates or invent task numbers; a plain reply is never an inbox item.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["decision", "blocked"]},
+          "title": {"type": "string", "minLength": 1},
+          "body": {"type": "string"},
+          "options": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 6},
+          "item": {"type": "integer", "minimum": 1},
+          "key": {"type": "string"}
+        },
+        "required": ["kind", "title"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {"label": "Escalate to owner"}
+    },
+    {
+      "name": "resolve_escalation",
+      "description": "Mark an open decision or blocked inbox escalation belonging to this project as resolved after the owner has answered or the blocker is cleared. Pass the exact inbox item id or the escalation key (either the full service-namespaced key from your lead context or the per-project, per-session suffix you supplied). Leads can never resolve review or brief items or touch another project's items.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "key": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {"label": "Resolve escalation"}
+    },
+    {
+      "name": "list_project_reports",
+      "description": "Read saved project charters, latest lead reports, and open inbox counts across authorized projects (or one specific project ID when given). Call in Bot discussions when the user asks for a cross-project status overview, project health, or recent lead reports. Never invent project IDs; omit project to inspect all authorized projects. Read-only.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 20}
+        },
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "concurrent": true,
+      "discussion_allowed": true,
+      "display": {"label": "List project reports"}
+    },
+    {
+      "name": "message_project_lead",
+      "description": "Queue an instruction, question, or handoff message into a specific project's configured lead conversation without waiting for its reply. Call in Bot discussions when the user asks to tell, ask, or instruct a project's lead to handle or follow up on something. Pass the exact project ID (from an @-selected project_ref or list_project_reports) and a concise, self-contained message. Never invent project IDs or claim the lead has already completed the request; this only delivers the message to the lead conversation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string", "minLength": 1},
+          "message": {"type": "string", "minLength": 1}
+        },
+        "required": ["project", "message"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {"label": "Message project lead"}
+    },
+    {
+      "name": "propose_meeting_minutes",
+      "description": "Record concise meeting minutes and proposed follow-up todos for this group chat discussion so the owner can review and explicitly confirm which todos to add to the board. Call once when ending a meeting or asked to summarize meeting minutes. NEVER creates board tasks directly—all proposed todos wait for owner confirmation. Pass only real project IDs and valid team/role owner keys confirmed in the discussion; omit project or owner when uncertain.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "minLength": 1},
+          "summary": {"type": "string", "minLength": 1},
+          "decisions": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "todos": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string", "minLength": 1},
+                "description": {"type": "string"},
+                "acceptance_criteria": {"type": "string"},
+                "project": {"type": "string"},
+                "owner": {"type": "string"}
+              },
+              "required": ["title"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["title", "summary"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {"label": "Propose meeting minutes"}
+    },
+    {
+      "name": "list_triage_items",
+      "description": "List external triage items polled from configured GitHub repositories and Sentry projects (issues, pull requests, CI failures, Sentry issues). In a project lead conversation, the project is implicit and foreign projects are rejected; in Bot discussions, pass a project ID or omit it to inspect across authorized projects. Read-only.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string"},
+          "status": {"type": "string", "enum": ["open", "promoted", "dismissed", "all"]},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+        },
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "concurrent": true,
+      "discussion_allowed": true,
+      "display": {"label": "List triage items"}
+    },
+    {
+      "name": "triage_external_item",
+      "description": "Promote an open external triage item into a Todo board card (preserving its canonical ExternalRef for two-way sync) or dismiss it from triage. Pass the exact triage item id from list_triage_items or your lead context and action=\"promote\" or \"dismiss\". Optional title, description, acceptance_criteria, and owner apply only when promoting. Never invent triage IDs or target another project; this does not dispatch or start execution.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string"},
+          "id": {"type": "integer", "minimum": 1},
+          "action": {"type": "string", "enum": ["promote", "dismiss"]},
+          "title": {"type": "string"},
+          "description": {"type": "string"},
+          "acceptance_criteria": {"type": "string"},
+          "owner": {"type": "string"}
+        },
+        "required": ["id", "action"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {"label": "Triage external item"}
+    },
+    {
+      "name": "list_project_sessions",
+      "description": "List the conversations of the projects you manage (in a project lead conversation, only this project), newest first: session ID, title, project, status (running, waiting, idle, done), an excerpt of the latest reply, the pending question when waiting, and the linked board task if any. Call when the user asks what is happening in a project's conversations, which tasks are blocked, or before answering a task's question. Pass project to narrow to one project ID and status to filter. Read-only; it never opens, creates, archives or deletes a conversation (dispatch a task to start one).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {"type": "string"},
+          "status": {"type": "string", "enum": ["running", "waiting", "idle", "done", "all"]},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 30}
+        },
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "concurrent": true,
+      "discussion_allowed": true,
+      "display": {"label": "List project conversations"}
+    },
+    {
+      "name": "answer_task_question",
+      "description": "Reply to the question a dispatched task is waiting on, in that task's own conversation, so its executor can continue. Use only for a session that list_project_sessions shows as waiting with a linked board task in a project you manage. Pass the exact session ID and a self-contained answer limited to what the user or confirmed decisions settle; if the answer is not known, ask the user or escalate instead of guessing. The owner approves each reply unless a standing approval applies. Never claim the task continued unless this tool succeeds.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "minLength": 1},
+          "answer": {"type": "string", "minLength": 1}
+        },
+        "required": ["session", "answer"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {"label": "Answer task question"}
     }
   ]
 }

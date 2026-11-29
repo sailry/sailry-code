@@ -37,12 +37,38 @@ type taskActions struct {
 // button and the board body render in different shell slots, so the state
 // lives on the window root rather than on either element.
 type taskBoardUI struct {
-	create taskCreateForm
-	pick   taskOwnerPick
-	detail taskDetailUI
-	toasts []taskToast
+	pageLifetime uint64
+	lastHost     protocol.NodeID
+	create       taskCreateForm
+	pick         taskOwnerPick
+	detail       taskDetailUI
+	toasts       []taskToast
 	// refocus is the card whose modal closed; the board focuses it once.
 	refocus uint64
+}
+
+func (state *taskBoardUI) syncScope(s screen) {
+	if state.lastHost != s.Host {
+		state.lastHost = s.Host
+		state.create.reset()
+		state.pick.reset()
+		state.detail = taskDetailUI{attempt: state.detail.attempt + 1}
+	}
+	if state.pageLifetime != s.PageLifetime {
+		state.pageLifetime = s.PageLifetime
+		if state.create.busy {
+			state.create.busy = false
+			state.create.attempt++
+		}
+		if state.pick.busy {
+			state.pick.busy = false
+			state.pick.attempt++
+		}
+		if state.detail.busy {
+			state.detail.busy = false
+			state.detail.attempt++
+		}
+	}
 }
 
 type taskToast struct {
@@ -77,51 +103,6 @@ func (state *taskBoardUI) finish(c *ui.Context, err error, success string) bool 
 	}
 	state.toasts = append(state.toasts, taskToast{outcome, err.Error()})
 	return false
-}
-
-// taskOwnerOptions lists who can own a task: nobody, the person themselves,
-// then the configured teams and roles.
-func taskOwnerOptions(c *ui.Context, recipients []recipientRow, unassigned bool) []kit.SelectOption {
-	var options []kit.SelectOption
-	if unassigned {
-		options = append(options, kit.SelectOption{Value: "", Label: i18n.T(c, "assistant_task_owner_none")})
-	}
-	options = append(options, kit.SelectOption{Value: taskOwnerHuman, Label: i18n.T(c, "assistant_task_owner_human")})
-	for _, r := range recipients {
-		if r.Group == "team" || r.Group == "role" {
-			options = append(options, kit.SelectOption{Value: r.Key, Label: r.displayName(c)})
-		}
-	}
-	return options
-}
-
-// taskProjectOptions are the picker's projects without "All projects".
-func taskProjectOptions(c *ui.Context, s screen) []kit.SelectOption {
-	var options []kit.SelectOption
-	for _, row := range s.Projects {
-		switch {
-		case row.Key == boardAllProjects:
-		case row.Key == "" || row.Name == "":
-			options = append(options, kit.SelectOption{Value: row.Key, Label: i18n.T(c, "assistant_no_project")})
-		default:
-			options = append(options, kit.SelectOption{Value: row.Key, Label: row.Name})
-		}
-	}
-	if len(options) == 0 {
-		options = append(options, kit.SelectOption{Value: "", Label: i18n.T(c, "assistant_no_project")})
-	}
-	return options
-}
-
-// taskEditOwnerOptions keeps a model-led owner selectable as the current
-// value only: Node records it for its own execution, and it is never offered
-// as a target for other work.
-func taskEditOwnerOptions(c *ui.Context, recipients []recipientRow, current string) []kit.SelectOption {
-	options := taskOwnerOptions(c, recipients, true)
-	if current == service.OwnerModel {
-		options = append(options, kit.SelectOption{Value: service.OwnerModel, Label: i18n.T(c, "assistant_task_owner_model")})
-	}
-	return options
 }
 
 // taskInheritedProject is the board filter's project, or none on All projects.
