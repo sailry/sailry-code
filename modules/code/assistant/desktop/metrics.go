@@ -45,10 +45,9 @@ type metrics struct {
 	avatarRing    float32
 	avatarOverlap float32
 
-	modalTitle float32 // task detail modal hero title: 18 on a 14 base
-	heading    float32 // Kit's dialog title step above body: 16 on a 14 body
-	title      float32 // theme's standard body size (1rem = 14): cards, prose, inspector, timeline titles
-	caption    float32 // smallest secondary text (12 on a 14 base): eyebrows, section labels, timestamps, badges
+	heading float32 // Kit's dialog title step above body: 16 on a 14 body
+	title   float32 // theme's standard body size (1rem = 14): cards, prose, inspector, timeline titles
+	caption float32 // smallest secondary text (12 on a 14 base): eyebrows, section labels, timestamps, badges
 }
 
 func metricsOf(c *ui.Context) metrics {
@@ -79,10 +78,9 @@ func metricsOf(c *ui.Context) metrics {
 		avatarRing:    t.Space(0.5),
 		avatarOverlap: t.Space(1),
 
-		modalTitle: t.Rem(18.0 / 14),
-		heading:    t.Rem(16.0 / 14),
-		title:      t.Rem(1),
-		caption:    t.Rem(12.0 / 14),
+		heading: t.Rem(16.0 / 14),
+		title:   t.Rem(1),
+		caption: t.Rem(12.0 / 14),
 	}
 }
 

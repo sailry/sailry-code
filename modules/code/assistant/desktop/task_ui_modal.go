@@ -216,7 +216,7 @@ func renderTaskMain(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 		if edit != nil {
 			renderTaskEditTitle(c, d, edit)
 		} else {
-			ui.Text(c.Key("title"), item.Title).FillWidth().FontSize(m.modalTitle).LineHeight(1.35).
+			ui.Text(c.Key("title"), item.Title).FillWidth().FontSize(m.title).FontWeight(600).LineHeight(1.5).
 				TextColor(pal.Foreground).Selectable()
 		}
 	})

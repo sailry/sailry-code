@@ -768,7 +768,7 @@ func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *pro
 		}
 		ui.Text(c.Key("text"), line).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
-	ui.Text(c.Key("title"), title).FillWidth().FontSize(c.Theme().Rem(20.0 / 14)).FontWeight(600).LineHeight(1.35).TextColor(p.Foreground).Selectable()
+	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).FontWeight(600).LineHeight(1.5).TextColor(p.Foreground).Selectable()
 	inboxFacts(c, s, e)
 	tasks := taskUIOf(c)
 	switch {
