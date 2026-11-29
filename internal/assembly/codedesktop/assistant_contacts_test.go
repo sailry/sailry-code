@@ -41,24 +41,23 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 
 	sidebar := func() ui.Rect { return assistantSidebar(assistantMain(w)) }
 	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
-	empty := label("assistant_contact_empty")
-	w.Await("the empty contact library did not appear below pinned chats in the native sidebar", func() bool {
+	w.Await("the built-in Bot and project groups did not appear in sidebar order", func() bool {
 		last := float32(-1)
-		for _, name := range []string{support.Label("conversation"), assistantBotNavName, label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), support.Label("projects")} {
+		for _, name := range []string{support.Label("conversation"), label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), assistantBotNavName, support.Label("projects")} {
 			b, visible := assistantTextBounds(w, sidebar(), name)
 			if !visible || b.Y <= last {
 				return false
 			}
 			last = b.Y
 		}
-		return assistantColumnText(w, sidebar(), empty)
+		return true
 	})
 	rail := ui.Rect{W: native.RailWidth, H: w.Bounds().H}
 	if entry, found := assistantColumnControl(w, rail, ui.RoleButton, label("code-assistant")); found {
 		t.Fatalf("the Chat rail still exposes a separate Work entry: %+v", entry)
 	}
-	awaitAssistantButton(w, label("assistant_contact_new_bot"), true)
-	w.Click(awaitAssistantButton(w, label("assistant_contact_template"), true))
+	w.Click(awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add")))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label("assistant_contact_template")))
 	template := awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, "Explore")
 	w.Click(template)
 	var explore protocol.RoleID
@@ -78,7 +77,7 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		main := assistantMain(w)
 		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Explore") &&
 			assistantColumnText(w, main, w.Controller.Snapshot().Roles[0].Description) &&
-			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && !assistantColumnText(w, sidebar(), empty)
+			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && assistantColumnText(w, sidebar(), "Explore")
 	})
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(model.Requests()) != 0 {
 		t.Fatal("opening the Bot admitted a conversation before its first message")
