@@ -131,15 +131,15 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 
 	tab("assistant_reports")
 	var report ui.AccessInfo
-	w.Await("the Reports feed did not show the brief with its evidence", func() bool {
+	w.Await("the Reports feed did not place the brief's notice and evidence in one row", func() bool {
+		count := 0
 		for _, entry := range w.Tester.AccessAll() {
-			if entry.Role == ui.RoleButton && entry.Name == reportTitle && !entry.Offscreen && inAssistantColumn(main(), entry.Bounds) &&
-				assistantColumnText(w, entry.Bounds, assistantTaskCatalog.In("en", "assistant_report_kind_brief")) {
+			if entry.Role == ui.RoleButton && entry.Name == reportTitle && !entry.Offscreen && inAssistantColumn(main(), entry.Bounds) {
 				report = entry
-				return true
+				count++
 			}
 		}
-		return false
+		return count == 1 && assistantColumnText(w, report.Bounds, assistantTaskCatalog.In("en", "assistant_report_kind_brief"))
 	})
 	w.Click(report)
 	w.Await("expanded project report did not show its evidence and task", func() bool {
@@ -179,6 +179,14 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	tab("assistant_reports")
 	w.Await("report filter did not isolate reports", func() bool {
 		return assistantColumnText(w, main(), reportTitle) && !assistantColumnText(w, main(), question)
+	})
+	focusAssistantRow(w, reportTitle)
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_inbox_resolve")))
+	w.Await("handling the brief did not resolve its notice and retain its report", func() bool {
+		items, err := store.ListInbox(projAlpha.ID, true)
+		return err == nil && slices.ContainsFunc(items, func(item workitems.InboxItem) bool {
+			return item.Kind == workitems.InboxBrief && item.Title == reportTitle && item.State == workitems.InboxResolved
+		}) && assistantColumnText(w, main(), reportTitle)
 	})
 	tab("assistant_issues")
 	w.Await("empty Issues filter displayed unrelated rows", func() bool {
