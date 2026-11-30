@@ -30,6 +30,19 @@ final codeAssembly = MobileAssembly(
     key: ObjectKey(configuration.host),
     configuration: configuration,
   ),
+  groupChatAssociation: (team) {
+    final id = team['id'];
+    final lead = team['lead'];
+    if (id is! String || id.isEmpty || lead is! String || lead.isEmpty) {
+      return null;
+    }
+    return {
+      'namespace': 'sailry-code',
+      'kind': 'squad_desk',
+      'id': id,
+      'directory': 'team',
+    };
+  },
   createUpdates: () => AppUpdates(
     repository: codeReleaseRepository,
     tagPrefix: codeMobileTagPrefix,

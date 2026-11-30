@@ -320,9 +320,43 @@ func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
 	p.openCharterDialogAt(projectID, true)
 }
 
+type pluginLocalizedText struct {
+	Default   string            `json:"default"`
+	Localized map[string]string `json:"localized,omitempty"`
+}
+
+type pluginWorkSourceFieldView struct {
+	Key         string               `json:"key"`
+	Label       pluginLocalizedText  `json:"label"`
+	Placeholder *pluginLocalizedText `json:"placeholder,omitempty"`
+	Required    bool                 `json:"required,omitempty"`
+}
+
+type pluginWorkSourceDeclView struct {
+	Label  pluginLocalizedText         `json:"label"`
+	Fields []pluginWorkSourceFieldView `json:"fields,omitempty"`
+}
+
+type workSourcePluginView struct {
+	Package           string                    `json:"package"`
+	Declaration       *pluginWorkSourceDeclView `json:"declaration,omitempty"`
+	HasWebSocket      bool                      `json:"has_websocket,omitempty"`
+	AllowOwnerCommand bool                      `json:"allow_owner_command,omitempty"`
+}
+
+type pluginWSStatusView struct {
+	Package       string `json:"package"`
+	ConnectionKey string `json:"connection_key"`
+	Connected     bool   `json:"connected"`
+	LastError     string `json:"last_error,omitempty"`
+	UpdatedAt     int64  `json:"updated_at,omitempty"`
+}
+
 func (p *workbench) refreshSourceAccounts() {
 	services := p.services
 	p.sourcePackages = nil
+	p.sourcePlugins = nil
+	p.sourceWSStatuses = nil
 	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
 		p.sourceAccountsBusy = false
 		return
@@ -338,6 +372,10 @@ func (p *workbench) refreshSourceAccounts() {
 			Accounts []protocol.ConnectorAccountSummary `json:"accounts"`
 			Packages []string                           `json:"packages"`
 		}](services, readCtx, "source_accounts", protocol.ProjectID{}, nil)
+		pluginRes, _ := callNodeBoard[struct {
+			Plugins  []workSourcePluginView `json:"plugins"`
+			Statuses []pluginWSStatusView   `json:"statuses"`
+		}](services, readCtx, "source_plugins", protocol.ProjectID{}, nil)
 		services.Post(func(*ui.Context) {
 			if p.closed || !p.active || p.sourceAccountsGen != gen {
 				return
@@ -348,6 +386,8 @@ func (p *workbench) refreshSourceAccounts() {
 			} else {
 				p.sourceAccounts = res.Accounts
 				p.sourcePackages = res.Packages
+				p.sourcePlugins = pluginRes.Plugins
+				p.sourceWSStatuses = pluginRes.Statuses
 				p.sourceAccountsErr = ""
 			}
 			p.invalidate()
@@ -371,8 +411,15 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"id":                draft.ID,
 				"project":           draft.Project,
 				"expected_revision": expectedRev,
-				"kind":              draft.Kind,
-				"target":            draft.Target, "package_id": draft.PackageID, "feishu_app_id": draft.FeishuAppID, "feishu_owner": draft.FeishuOwner,
+				"kind":                 draft.Kind,
+				"target":               draft.Target,
+				"package_id":           draft.PackageID,
+				"target_recipient":     draft.TargetRecipient,
+				"allow_owner_commands": draft.AllowOwnerCommands,
+				"owner_external_id":    draft.OwnerExternalID,
+				"config":               draft.Config,
+				"feishu_app_id":        draft.FeishuAppID,
+				"feishu_owner":         draft.FeishuOwner,
 				"enabled":        draft.Enabled,
 				"owner":          draft.Owner,
 				"repo":           draft.Repo,
@@ -401,7 +448,7 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 }
 
 func (p *workbench) deleteProjectSource(project protocol.ProjectID, id string, expectedRev uint64, done func(error)) {
-	if !p.projection.CanWrite || project == (protocol.ProjectID{}) || id == "" {
+	if !p.projection.CanWrite || id == "" {
 		if done != nil {
 			done(errors.New("assistant workspace unavailable"))
 		}

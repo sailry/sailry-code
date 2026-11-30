@@ -88,18 +88,34 @@ func (c contactIdentity) ownsTask(item assistant.Item) bool {
 	}
 	if strings.HasPrefix(c.key, "team:") {
 		if c.isGroupLead {
-			return item.BelongsToGroup(c.key) || item.Owner == c.key
+			return item.BelongsToGroup(c.key)
 		}
 		return item.BelongsToGroup(c.key) && c.speaker != "" && item.ContactExecutor() == c.speaker
 	}
 	return item.ContactExecutor() == c.key
 }
 
+func externalChannelOrigin(pkg string) native.TurnOrigin {
+	label := "Channel"
+	if strings.TrimSpace(pkg) != "" {
+		label = "Channel:" + strings.TrimSpace(pkg)
+	}
+	return native.TurnOrigin{Label: label}
+}
+
+func isExternalChannelTurn(inv *native.AgentInvocation) bool {
+	if inv == nil || inv.Run.TurnOrigin == nil {
+		return false
+	}
+	return inv.Run.TurnOrigin.Module == assistantModuleID && strings.HasPrefix(inv.Run.TurnOrigin.Label, "Channel")
+}
+
 func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocation) (contactIdentity, error) {
 	s := inv.Session
 	a := s.Association
 	if host == nil || !codeContact(a) || a.Members != nil || a.Channel != nil ||
-		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil || inv.Run.TurnOrigin != nil ||
+		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil ||
+		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv)) ||
 		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
 		return contactIdentity{}, permissionDenied("a contact requires a private owner discussion")
 	}

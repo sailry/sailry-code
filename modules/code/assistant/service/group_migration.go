@@ -93,15 +93,19 @@ func (s *Store) migrateSingleMemberGroup(ctx context.Context, host groupMigratio
 		}
 		_, err = host.PutTeam(ctx, *team, team.Revision)
 		var fault *protocol.Fault
-		if seededOverride && errors.As(err, &fault) &&
+		if (seededOverride || team.Model != nil) && errors.As(err, &fault) &&
 			(fault.Code == protocol.ErrorCodeNotConfigured || fault.Code == protocol.ErrorCodeInvalidRequest) {
-			delete(team.MemberModels, lead)
-			if len(team.MemberModels) == 0 {
-				team.MemberModels = nil
+			staleModel := team.Model
+			if seededOverride {
+				delete(team.MemberModels, lead)
+				if len(team.MemberModels) == 0 {
+					team.MemberModels = nil
+				}
 			}
+			team.Model = nil
 			_, err = host.PutTeam(ctx, *team, team.Revision)
-			if err == nil {
-				slog.Warn("migrating single-member group without invalid model override", "team", team.ID.String(), "provider", team.Model.Provider.String(), "model", team.Model.Model)
+			if err == nil && staleModel != nil {
+				slog.Warn("migrating single-member group without invalid model override", "team", team.ID.String(), "provider", staleModel.Provider.String(), "model", staleModel.Model)
 			}
 		}
 		if errors.Is(err, ErrRevisionConflict) || (errors.As(err, &fault) && fault.Code == protocol.ErrorCodeRevisionConflict) {

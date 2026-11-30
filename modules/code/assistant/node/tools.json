@@ -192,7 +192,7 @@
     },
     {
       "name": "answer_task_question",
-      "description": "Reply to the question a dispatched task is waiting on, in that task's own conversation, so its executor can continue. Use only for a session that list_project_sessions shows as waiting with a linked board task in a project you manage. Pass the exact session ID and a self-contained answer limited to what the user or confirmed decisions settle; if the answer is not known, ask the user or escalate instead of guessing. The owner approves each reply unless a standing approval applies. Never claim the task continued unless this tool succeeds.",
+      "description": "Reply to the question a dispatched task is waiting on, in that task's own conversation, so its executor can continue. Use only for a session that list_project_tasks or list_project_sessions shows as waiting with a linked board task in scope. Pass the exact session ID and a self-contained answer limited to what the user or confirmed decisions settle; if the answer is not known, ask the user or escalate instead of guessing. The owner approves each reply unless a standing approval applies. Never claim the task continued unless this tool succeeds.",
       "parameters": {
         "type": "object",
         "properties": {

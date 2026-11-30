@@ -76,6 +76,8 @@ type screen struct {
 	ProjectTriage               []service.TriageItem
 	PageLifetime                uint64
 	SourcePackages              []string
+	SourcePlugins               []workSourcePluginView
+	SourceWSStatuses            []pluginWSStatusView
 	SourceAccounts              []protocol.ConnectorAccountSummary
 	SourceAccountsLoading       bool
 	SourceAccountsError         string
@@ -168,6 +170,8 @@ type workbench struct {
 	charterDialogSeq         uint64
 	charterDialogReq         charterDialogRequest
 	sourcePackages           []string
+	sourcePlugins            []workSourcePluginView
+	sourceWSStatuses         []pluginWSStatusView
 	sourceAccounts           []protocol.ConnectorAccountSummary
 	sourceAccountsGen        uint64
 	sourceAccountsBusy       bool
@@ -569,6 +573,8 @@ func (p *workbench) projectScreen() {
 		Sources:               p.sources,
 		PageLifetime:          p.pageLifetime,
 		SourcePackages:        p.sourcePackages,
+		SourcePlugins:         p.sourcePlugins,
+		SourceWSStatuses:      p.sourceWSStatuses,
 		SourceAccounts:        p.sourceAccounts,
 		SourceAccountsLoading: p.sourceAccountsBusy,
 		SourceAccountsError:   p.sourceAccountsErr,

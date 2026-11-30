@@ -26,8 +26,8 @@ func (f *groupMigrationFixture) PutTeam(_ context.Context, team protocol.TeamPro
 		f.conflictOnce = false
 		return protocol.TeamProfile{}, &protocol.Fault{Code: protocol.ErrorCodeRevisionConflict, Message: "conflict"}
 	}
-	if f.rejectModels && len(team.MemberModels) > 0 {
-		return protocol.TeamProfile{}, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "invalid model"}
+	if f.rejectModels && (team.Model != nil || len(team.MemberModels) > 0) {
+		return protocol.TeamProfile{}, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "role model is unavailable"}
 	}
 	if f.rejectForever {
 		return protocol.TeamProfile{}, errors.New("write failed")
@@ -120,8 +120,8 @@ func TestMigrateGroupsConflictRetryAndInvalidModelFallback(t *testing.T) {
 		if err := s.MigrateGroups(t.Context(), host); err != nil {
 			t.Fatalf("MigrateGroups with invalid model failed: %v", err)
 		}
-		if host.teams[0].Lead == nil || *host.teams[0].Lead != r1 || len(host.teams[0].MemberModels) != 0 {
-			t.Fatalf("expected lead set without invalid override: %+v", host.teams[0])
+		if host.teams[0].Lead == nil || *host.teams[0].Lead != r1 || host.teams[0].Model != nil || len(host.teams[0].MemberModels) != 0 {
+			t.Fatalf("expected lead set without invalid group/member model: %+v", host.teams[0])
 		}
 	})
 }

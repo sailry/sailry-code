@@ -139,7 +139,28 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 		return false
 	}
 	before, after, effect, err := s.store.ImportNodeWorkDetailed(s.host.LocalNodeID(), work)
-	if err != nil || !effect.Changed || after.ID == 0 {
+	if err != nil || after.ID == 0 {
+		return false
+	}
+	if !effect.Changed {
+		if after.WorkRevision == work.Revision && after.Status != assistant.Cancelled {
+			switch work.State {
+			case protocol.ProjectTaskWorkSubmitted:
+				if after.Status == assistant.InReview && after.Delivery != "" {
+					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
+				} else if after.Status == assistant.Done && after.PendingDelivery != "" {
+					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
+				}
+			case protocol.ProjectTaskWorkNeedsInput:
+				if after.NeedsInput != "" && after.Status != assistant.Done && after.Status != assistant.InReview {
+					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
+				}
+			case protocol.ProjectTaskWorkInProgress:
+				if after.Progress != "" && after.Status != assistant.Done && after.Status != assistant.InReview {
+					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
+				}
+			}
+		}
 		return false
 	}
 	reconcileInboxTransitionNotices(ctx, s.host, effect.InboxDelta, effect.AppliedLateDelivery)
@@ -252,8 +273,8 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 		}
 	}
 	groupKey := strings.TrimSpace(item.SourceGroup)
-	if groupKey == "" && strings.HasPrefix(item.Owner, "team:") {
-		groupKey = item.Owner
+	if groupKey == "" && item.Session == (protocol.SessionID{}) && strings.HasPrefix(item.ContactExecutor(), "team:") {
+		groupKey = item.ContactExecutor()
 	}
 	if strings.HasPrefix(groupKey, "team:") {
 		teamID := strings.TrimPrefix(groupKey, "team:")
@@ -276,13 +297,15 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	}
 	for _, target := range targets {
 		key := fmt.Sprintf("item:%d:%s:w%d:%s", item.ID, kind, workRev, target.String())
-		_, _ = s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
 			SpeakerRole: speakerRole,
 			Text:        text,
-		})
+		}); err != nil {
+			slog.Warn("assistant: signed task delivery post failed", "item", item.ID, "kind", kind, "session", target.String(), "err", err)
+		}
 	}
 }
 
@@ -1374,35 +1397,136 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Packages []string                         `json:"packages"`
 		}{accounts, packages}, nil)
 
+	case "source_plugins":
+		if !user.Local {
+			return nil, nil, permissionDenied("work source plugins are restricted to the local user")
+		}
+		var plugins []native.WorkSourcePlugin
+		var statuses []native.PluginWebSocketStatus
+		if wsHost, ok := host.(native.WorkSourcePluginHost); ok {
+			var err error
+			plugins, err = wsHost.EnabledWorkSourcePlugins(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			statuses = wsHost.PluginWebSocketStatuses()
+		} else {
+			names, err := host.EnabledPackageNamesForAction(ctx, sourcePackageAction)
+			if err != nil {
+				return nil, nil, err
+			}
+			ownerNames, _ := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
+			for _, name := range names {
+				plugins = append(plugins, native.WorkSourcePlugin{
+					Package:           name,
+					AllowOwnerCommand: slices.Contains(ownerNames, name),
+				})
+			}
+		}
+		if plugins == nil {
+			plugins = []native.WorkSourcePlugin{}
+		}
+		if statuses == nil {
+			statuses = []native.PluginWebSocketStatus{}
+		}
+		return encodeJSON(struct {
+			Plugins  []native.WorkSourcePlugin      `json:"plugins"`
+			Statuses []native.PluginWebSocketStatus `json:"statuses"`
+		}{plugins, statuses}, nil)
+
+	case "source_contact_list":
+		var req struct {
+			Recipient string `json:"recipient"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || strings.TrimSpace(req.Recipient) == "" {
+			return nil, nil, invalidCall("invalid source_contact_list payload")
+		}
+		sources, err := s.store.ListContactSources(req.Recipient)
+		if err != nil {
+			return nil, nil, err
+		}
+		if sources == nil {
+			sources = []assistant.ProjectSource{}
+		}
+		return encodeJSON(struct {
+			Sources []assistant.ProjectSource `json:"sources"`
+		}{sources}, nil)
+
 	case "source_save":
 		var req struct {
-			ID               string                      `json:"id,omitempty"`
-			Project          protocol.ProjectID          `json:"project"`
-			ExpectedRevision uint64                      `json:"expected_revision"`
-			Kind             assistant.SourceKind        `json:"kind"`
-			PackageID        string                      `json:"package_id,omitempty"`
-			Target           string                      `json:"target,omitempty"`
-			FeishuAppID      string                      `json:"feishu_app_id,omitempty"`
-			FeishuOwner      string                      `json:"feishu_owner,omitempty"`
-			Account          protocol.ConnectorAccountID `json:"account"`
-			Enabled          bool                        `json:"enabled"`
-			Owner            string                      `json:"owner,omitempty"`
-			Repo             string                      `json:"repo,omitempty"`
-			Branch           string                      `json:"branch,omitempty"`
-			IncludeIssues    bool                        `json:"include_issues,omitempty"`
-			IncludePRs       bool                        `json:"include_prs,omitempty"`
-			IncludeCI        bool                        `json:"include_ci,omitempty"`
-			Labels           []string                    `json:"labels,omitempty"`
-			SentryOrg        string                      `json:"sentry_org,omitempty"`
-			SentryProject    string                      `json:"sentry_project,omitempty"`
-			SentryQuery      string                      `json:"sentry_query,omitempty"`
-			TwoWay           assistant.SourceTwoWay      `json:"two_way,omitzero"`
+			ID                 string                      `json:"id,omitempty"`
+			Project            protocol.ProjectID          `json:"project"`
+			ExpectedRevision   uint64                      `json:"expected_revision"`
+			Kind               assistant.SourceKind        `json:"kind"`
+			PackageID          string                      `json:"package_id,omitempty"`
+			Target             string                      `json:"target,omitempty"`
+			TargetRecipient    string                      `json:"target_recipient,omitempty"`
+			AllowOwnerCommands bool                        `json:"allow_owner_commands,omitempty"`
+			OwnerExternalID    string                      `json:"owner_external_id,omitempty"`
+			Config             map[string]string           `json:"config,omitempty"`
+			FeishuAppID        string                      `json:"feishu_app_id,omitempty"`
+			FeishuOwner        string                      `json:"feishu_owner,omitempty"`
+			Account            protocol.ConnectorAccountID `json:"account"`
+			Enabled            bool                        `json:"enabled"`
+			Owner              string                      `json:"owner,omitempty"`
+			Repo               string                      `json:"repo,omitempty"`
+			Branch             string                      `json:"branch,omitempty"`
+			IncludeIssues      bool                        `json:"include_issues,omitempty"`
+			IncludePRs         bool                        `json:"include_prs,omitempty"`
+			IncludeCI          bool                        `json:"include_ci,omitempty"`
+			Labels             []string                    `json:"labels,omitempty"`
+			SentryOrg          string                      `json:"sentry_org,omitempty"`
+			SentryProject      string                      `json:"sentry_project,omitempty"`
+			SentryQuery        string                      `json:"sentry_query,omitempty"`
+			TwoWay             assistant.SourceTwoWay      `json:"two_way,omitzero"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) {
+		if err := json.Unmarshal(call.Input, &req); err != nil {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
-		if err := requireProject(req.Project, true); err != nil {
-			return nil, nil, err
+		targetRecipient := strings.TrimSpace(req.TargetRecipient)
+		if req.Project == (protocol.ProjectID{}) {
+			if req.Kind != assistant.SourceKindPlugin || targetRecipient == "" {
+				return nil, nil, invalidCall("invalid source_save payload")
+			}
+			if !user.Local {
+				return nil, nil, permissionDenied("contact-bound channel sources are restricted to the local user")
+			}
+		} else {
+			if err := requireProject(req.Project, true); err != nil {
+				return nil, nil, err
+			}
+		}
+		if targetRecipient != "" {
+			switch {
+			case strings.HasPrefix(targetRecipient, "role:"):
+				roleIDText := strings.TrimSpace(strings.TrimPrefix(targetRecipient, "role:"))
+				var roleID protocol.RoleID
+				if err := roleID.UnmarshalText([]byte(roleIDText)); err != nil {
+					return nil, nil, invalidCall("invalid target bot ID")
+				}
+				roles, err := host.ListRoles(ctx)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !slices.ContainsFunc(roles, func(r protocol.RoleProfile) bool { return r.ID == roleID }) {
+					return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "selected target bot does not exist"}
+				}
+			case strings.HasPrefix(targetRecipient, "team:"):
+				teamIDText := strings.TrimSpace(strings.TrimPrefix(targetRecipient, "team:"))
+				var teamID protocol.TeamID
+				if err := teamID.UnmarshalText([]byte(teamIDText)); err != nil {
+					return nil, nil, invalidCall("invalid target group ID")
+				}
+				teams, err := host.ListTeams(ctx)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !slices.ContainsFunc(teams, func(t protocol.TeamProfile) bool { return t.ID == teamID }) {
+					return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "selected target group does not exist"}
+				}
+			default:
+				return nil, nil, invalidCall("target_recipient must start with role: or team:")
+			}
 		}
 		if req.Kind == assistant.SourceKindPlugin && (req.Enabled || req.ExpectedRevision == 0) {
 			packages, err := host.EnabledPackageNamesForAction(ctx, sourcePackageAction)
@@ -1411,6 +1535,15 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 			if !slices.Contains(packages, req.PackageID) {
 				return nil, nil, invalidCall("select an enabled plugin with the work.sources action")
+			}
+			if req.AllowOwnerCommands {
+				ownerPackages, err := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !slices.Contains(ownerPackages, req.PackageID) {
+					return nil, nil, invalidCall("selected plugin does not grant work.sources.owner_command")
+				}
 			}
 		}
 		if req.Kind.Polled() && (req.Enabled || req.ExpectedRevision == 0) {
@@ -1433,23 +1566,30 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 		}
 		saved, err := s.store.SaveProjectSource(assistant.ProjectSource{
-			ID:        req.ID,
-			Project:   req.Project,
-			Kind:      req.Kind,
-			PackageID: req.PackageID, Target: req.Target, FeishuAppID: req.FeishuAppID, FeishuOwner: req.FeishuOwner,
-			Account:       req.Account,
-			Enabled:       req.Enabled,
-			Owner:         req.Owner,
-			Repo:          req.Repo,
-			Branch:        req.Branch,
-			IncludeIssues: req.IncludeIssues,
-			IncludePRs:    req.IncludePRs,
-			IncludeCI:     req.IncludeCI,
-			Labels:        req.Labels,
-			SentryOrg:     req.SentryOrg,
-			SentryProject: req.SentryProject,
-			SentryQuery:   req.SentryQuery,
-			TwoWay:        req.TwoWay,
+			ID:                 req.ID,
+			Project:            req.Project,
+			Kind:               req.Kind,
+			PackageID:          req.PackageID,
+			Target:             req.Target,
+			TargetRecipient:    targetRecipient,
+			AllowOwnerCommands: req.AllowOwnerCommands,
+			OwnerExternalID:    req.OwnerExternalID,
+			Config:             req.Config,
+			FeishuAppID:        req.FeishuAppID,
+			FeishuOwner:        req.FeishuOwner,
+			Account:            req.Account,
+			Enabled:            req.Enabled,
+			Owner:              req.Owner,
+			Repo:               req.Repo,
+			Branch:             req.Branch,
+			IncludeIssues:      req.IncludeIssues,
+			IncludePRs:         req.IncludePRs,
+			IncludeCI:          req.IncludeCI,
+			Labels:             req.Labels,
+			SentryOrg:          req.SentryOrg,
+			SentryProject:      req.SentryProject,
+			SentryQuery:        req.SentryQuery,
+			TwoWay:             req.TwoWay,
 		}, req.ExpectedRevision)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
@@ -1465,11 +1605,17 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			ID               string             `json:"id"`
 			ExpectedRevision uint64             `json:"expected_revision"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || strings.TrimSpace(req.ID) == "" || req.ExpectedRevision == 0 {
+		if err := json.Unmarshal(call.Input, &req); err != nil || strings.TrimSpace(req.ID) == "" || req.ExpectedRevision == 0 {
 			return nil, nil, invalidCall("invalid source_delete payload")
 		}
-		if err := requireProject(req.Project, true); err != nil {
-			return nil, nil, err
+		if req.Project == (protocol.ProjectID{}) {
+			if !user.Local {
+				return nil, nil, permissionDenied("contact-bound channel sources are restricted to the local user")
+			}
+		} else {
+			if err := requireProject(req.Project, true); err != nil {
+				return nil, nil, err
+			}
 		}
 		if err := s.store.DeleteProjectSource(req.Project, req.ID, req.ExpectedRevision); err != nil {
 			return nil, nil, mapStoreErr(err)

@@ -97,15 +97,19 @@ type DismissedTriageRef struct {
 // ProjectSource binds one external feed to a Work project. Polled sources use
 // a connector account. Push sources retain their own authenticated binding.
 type ProjectSource struct {
-	ID            string                      `json:"id"`
-	Project       protocol.ProjectID          `json:"project"`
-	Revision      uint64                      `json:"revision"`
-	Kind          SourceKind                  `json:"kind"`
-	Account       protocol.ConnectorAccountID `json:"account,omitzero"`
-	Enabled       bool                        `json:"enabled"`
-	PackageID     string                      `json:"package_id,omitempty"`
-	Target        string                      `json:"target,omitempty"`
-	FeishuAppID   string                      `json:"feishu_app_id,omitempty"`
+	ID                 string                      `json:"id"`
+	Project            protocol.ProjectID          `json:"project,omitzero"`
+	Revision           uint64                      `json:"revision"`
+	Kind               SourceKind                  `json:"kind"`
+	Account            protocol.ConnectorAccountID `json:"account,omitzero"`
+	Enabled            bool                        `json:"enabled"`
+	PackageID          string                      `json:"package_id,omitempty"`
+	Target             string                      `json:"target,omitempty"`
+	TargetRecipient    string                      `json:"target_recipient,omitempty"`
+	AllowOwnerCommands bool                        `json:"allow_owner_commands,omitempty"`
+	OwnerExternalID    string                      `json:"owner_external_id,omitempty"`
+	Config             map[string]string           `json:"config,omitempty"`
+	FeishuAppID        string                      `json:"feishu_app_id,omitempty"`
 	FeishuOwner   string                      `json:"feishu_owner,omitempty"`
 	Binding       string                      `json:"binding,omitempty"`
 	Owner         string                      `json:"owner,omitempty"`
@@ -230,6 +234,7 @@ func sanitizeSourceCursor(c SourceCursor) SourceCursor {
 
 func cloneProjectSource(src ProjectSource) ProjectSource {
 	src.Labels = slices.Clone(src.Labels)
+	src.Config = maps.Clone(src.Config)
 	src.UnconfirmedWrites = maps.Clone(src.UnconfirmedWrites)
 	return src
 }
@@ -239,12 +244,48 @@ func cloneTriageItem(it TriageItem) TriageItem {
 	return it
 }
 
-func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
-	if draft.Project == (protocol.ProjectID{}) {
-		return ProjectSource{}, errors.New("source project is required")
+func normalizeSourceConfig(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
 	}
+	if len(raw) > 16 {
+		return nil, errors.New("too many source configuration fields (max 16)")
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || len(key) > 64 || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz0123456789_.-") != "" {
+			return nil, fmt.Errorf("invalid source configuration key %q", k)
+		}
+		if len(val) > 512 || strings.ContainsFunc(val, unicode.IsControl) {
+			return nil, fmt.Errorf("invalid source configuration value for %q", key)
+		}
+		if val != "" {
+			out[key] = val
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func validSourceRecipient(recipient string) bool {
+	if recipient == "" {
+		return true
+	}
+	return (strings.HasPrefix(recipient, "role:") || strings.HasPrefix(recipient, "team:")) && validOwner(recipient)
+}
+
+func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
+	draft.TargetRecipient = strings.TrimSpace(draft.TargetRecipient)
+	draft.OwnerExternalID = strings.TrimSpace(draft.OwnerExternalID)
 	if !draft.Kind.valid() {
 		return ProjectSource{}, fmt.Errorf("invalid source kind %q", draft.Kind)
+	}
+	if draft.Project == (protocol.ProjectID{}) && !(draft.Kind == SourceKindPlugin && draft.TargetRecipient != "") {
+		return ProjectSource{}, errors.New("source project is required")
 	}
 	if draft.Kind.Polled() && draft.Account == (protocol.ConnectorAccountID{}) {
 		return ProjectSource{}, errors.New("source connector account is required")
@@ -256,6 +297,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 
 	if draft.Kind.Polled() {
 		draft.PackageID, draft.Target, draft.FeishuAppID, draft.FeishuOwner, draft.Binding = "", "", "", "", ""
+		draft.TargetRecipient, draft.AllowOwnerCommands, draft.OwnerExternalID, draft.Config = "", false, "", nil
 	}
 	switch draft.Kind {
 	case SourceKindGitHubRepo:
@@ -308,8 +350,23 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		}
 		if draft.Kind == SourceKindPlugin {
 			draft.FeishuAppID, draft.FeishuOwner = "", ""
+			if !validSourceRecipient(draft.TargetRecipient) {
+				return ProjectSource{}, errors.New("invalid target Bot or group for source")
+			}
+			if draft.AllowOwnerCommands && !validSourceValue(draft.OwnerExternalID, 128) {
+				return ProjectSource{}, errors.New("owner external ID is required when owner commands are enabled")
+			}
+			if !draft.AllowOwnerCommands && draft.OwnerExternalID != "" && !validSourceValue(draft.OwnerExternalID, 128) {
+				return ProjectSource{}, errors.New("invalid owner external ID")
+			}
+			cfg, err := normalizeSourceConfig(draft.Config)
+			if err != nil {
+				return ProjectSource{}, err
+			}
+			draft.Config = cfg
 		} else {
 			draft.PackageID = ""
+			draft.TargetRecipient, draft.AllowOwnerCommands, draft.OwnerExternalID, draft.Config = "", false, "", nil
 			draft.TwoWay = SourceTwoWay{}
 		}
 		draft.Account = protocol.ConnectorAccountID{}
@@ -323,7 +380,8 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 }
 
 func validateStoredProjectSource(src ProjectSource) error {
-	if !validSourceID(src.ID) || src.Project == (protocol.ProjectID{}) || src.Revision == 0 || !src.Kind.valid() || src.Kind.Polled() && src.Account == (protocol.ConnectorAccountID{}) {
+	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind == SourceKindPlugin && src.TargetRecipient != "")
+	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.Polled() && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
 	}
 	switch src.Kind {
@@ -556,6 +614,48 @@ func (s *Store) ListProjectSources(project protocol.ProjectID) ([]ProjectSource,
 	return out, nil
 }
 
+// ReadSourceByID returns one configured source by ID regardless of project scope.
+func (s *Store) ReadSourceByID(id string) (ProjectSource, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ProjectSource{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, false, err
+	}
+	for _, src := range data.Sources {
+		if src.ID == id {
+			return cloneProjectSource(src), true, nil
+		}
+	}
+	return ProjectSource{}, false, nil
+}
+
+// ListContactSources returns configured plugin channel sources targeting recipient
+// ("role:<id>" or "team:<id>").
+func (s *Store) ListContactSources(recipient string) ([]ProjectSource, error) {
+	recipient = strings.TrimSpace(recipient)
+	if recipient == "" {
+		return nil, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var out []ProjectSource
+	for _, src := range data.Sources {
+		if src.TargetRecipient == recipient {
+			out = append(out, cloneProjectSource(src))
+		}
+	}
+	return out, nil
+}
+
 // ReadProjectSource returns one configured source by project and ID.
 func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (ProjectSource, bool, error) {
 	id = strings.TrimSpace(id)
@@ -650,6 +750,9 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	next.Binding = existing.Binding
 	if (!existing.Kind.Polled() || !next.Kind.Polled()) && (next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID) {
 		return ProjectSource{}, errors.New("create a new source to change this binding")
+	}
+	if existing.Kind == SourceKindPlugin && (existing.TargetRecipient != next.TargetRecipient || existing.OwnerExternalID != next.OwnerExternalID) {
+		next.Binding = protocol.NewRequestID().String()
 	}
 	next.Revision = existing.Revision + 1
 	next.CreatedAt = existing.CreatedAt
@@ -785,10 +888,10 @@ func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError 
 	return cloneProjectSource(data.Sources[idx]), nil
 }
 
-// DeleteProjectSource removes a project external source when expectedRevision matches.
+// DeleteProjectSource removes a project or contact external source when expectedRevision matches.
 func (s *Store) DeleteProjectSource(project protocol.ProjectID, id string, expectedRevision uint64) error {
 	id = strings.TrimSpace(id)
-	if project == (protocol.ProjectID{}) || id == "" {
+	if id == "" {
 		return ErrSourceNotFound
 	}
 	if expectedRevision == 0 {

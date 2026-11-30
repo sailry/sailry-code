@@ -55,6 +55,8 @@ type SourceReport struct {
 type SourceReceipt struct {
 	FirstSeenAt  int64           `json:"first_seen_at"`
 	Fingerprint  string          `json:"fingerprint"`
+	Binding      string          `json:"binding,omitempty"`
+	ExternalID   string          `json:"external_id,omitempty"`
 	Triage       uint64          `json:"triage_id,omitempty"`
 	Inbox        uint64          `json:"inbox_id,omitempty"`
 	Turn         protocol.TurnID `json:"turn,omitzero"`
@@ -90,13 +92,21 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 // IngestSourceReport commits the original event receipt and resulting inbox and
 // triage rows together. Only an authenticated native channel may set ownerMessage.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
-	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && source.Kind != SourceKindFeishu {
+	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind == SourceKindPlugin && source.AllowOwnerCommands)
+	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
 		return SourceReceipt{}, errors.New("invalid source event")
 	}
-	ref := protocol.ExternalRef{Provider: string(source.Kind), Kind: "request", ID: source.Binding + ":" + report.ExternalID, Key: report.ExternalID, URL: report.URL, Revision: report.Revision}
-	in, err := normalizeTriageDraft(source.Project, source.ID, TriageItem{Ref: ref, Title: report.Title, Summary: report.Body}, now)
-	if err != nil {
-		return SourceReceipt{}, err
+	if !ownerMessage && source.Project == (protocol.ProjectID{}) {
+		return SourceReceipt{}, errors.New("project is required for triage reports")
+	}
+	var in TriageItem
+	if !ownerMessage {
+		ref := protocol.ExternalRef{Provider: string(source.Kind), Kind: "request", ID: source.Binding + ":" + report.ExternalID, Key: report.ExternalID, URL: report.URL, Revision: report.Revision}
+		var err error
+		in, err = normalizeTriageDraft(source.Project, source.ID, TriageItem{Ref: ref, Title: report.Title, Summary: report.Body}, now)
+		if err != nil {
+			return SourceReceipt{}, err
+		}
 	}
 	key := sourceHash(source.Binding, report.EventID)
 	raw, _ := json.Marshal(report)
@@ -116,7 +126,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 		return prev, nil
 	}
-	receipt := SourceReceipt{FirstSeenAt: now, Fingerprint: fingerprint, OwnerMessage: ownerMessage}
+	receipt := SourceReceipt{FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage}
 	if !ownerMessage {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
 			return SourceReceipt{}, err
@@ -164,6 +174,75 @@ func (s *Store) RecordSourceTurn(source ProjectSource, event string, turn protoc
 	r.Turn = turn
 	data.SourceEvents[key] = r
 	return s.save(data)
+}
+
+// FindSourceReceiptByTurn locates the enabled plugin source and receipt that
+// originated turn (so a completed Bot/Group reply can be written back to the channel).
+func (s *Store) FindSourceReceiptByTurn(turn protocol.TurnID) (ProjectSource, SourceReceipt, bool, error) {
+	if turn == (protocol.TurnID{}) {
+		return ProjectSource{}, SourceReceipt{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return ProjectSource{}, SourceReceipt{}, false, err
+	}
+	var matchedReceipt SourceReceipt
+	foundReceipt := false
+	for _, r := range data.SourceEvents {
+		if r.OwnerMessage && r.Turn == turn && r.Binding != "" {
+			matchedReceipt = r
+			foundReceipt = true
+			break
+		}
+	}
+	if !foundReceipt {
+		return ProjectSource{}, SourceReceipt{}, false, nil
+	}
+	for _, src := range data.Sources {
+		if src.Enabled && src.Kind == SourceKindPlugin && src.Binding == matchedReceipt.Binding {
+			return cloneProjectSource(src), matchedReceipt, true, nil
+		}
+	}
+	return ProjectSource{}, SourceReceipt{}, false, nil
+}
+
+// QueueTurnReplyEffect records an idempotent outbound "turn_reply" SourceEffect
+// for a completed turn that was originated by an external channel owner message.
+func (s *Store) QueueTurnReplyEffect(source ProjectSource, externalID string, turn protocol.TurnID, replyText string) (SourceEffect, bool, error) {
+	replyText = strings.TrimSpace(replyText)
+	if source.Kind != SourceKindPlugin || source.Binding == "" || turn == (protocol.TurnID{}) || replyText == "" {
+		return SourceEffect{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return SourceEffect{}, false, err
+	}
+	if err := data.checkPushBinding(source); err != nil {
+		return SourceEffect{}, false, err
+	}
+	key := sourceHash(source.Binding, "turn_reply", turn.String())
+	if existing, ok := data.SourceEffects[key]; ok {
+		return existing, false, nil
+	}
+	if data.SourceEffects == nil {
+		data.SourceEffects = make(map[string]SourceEffect)
+	}
+	eff := SourceEffect{
+		ID:         key,
+		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
+		Binding:    source.Binding,
+		ExternalID: externalID,
+		Event:      "turn_reply",
+		Title:      "Reply",
+		Summary:    truncateUTF8Bytes(replyText, 4096),
+		State:      "pending",
+	}
+	data.SourceEffects[key] = eff
+	return eff, true, s.save(data)
 }
 
 // SourceWake is the original task result and the source configuration that

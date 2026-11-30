@@ -26,14 +26,55 @@ The host SDK exposes `workSources` to authorized project-scoped Node plugin call
 
 | Method | Input | Result |
 | --- | --- | --- |
-| `bindings()` | No input | `{bindings: [{source_id, target}]}` for enabled bindings |
+| `bindings()` | No input | `{bindings: [{source_id, target, project?, target_recipient?, allow_owner_commands?, owner_external_id?, config?}]}` for enabled bindings |
 | `report(input)` | `{source_id, event_id, external_id, title, body?, url?, revision?}` | `{triage_id, inbox_id}` |
+| `reportOwnerMessage(input)` | `{source_id, event_id, external_id, sender_id, text, mentioned_bot?, direct?}` | `{turn, session, target_recipient}` |
 | `claim(input)` | `{source_id, claim_id}` | `{delivery, can_send}` |
 | `ack(input)` | `{source_id, claim_id, delivery_id, outcome, receipt?}` | `{id, outcome}` |
 
 Supply the upstream event identity as `event_id` and its issue or request identity as `external_id`. Each may contain up to 128 bytes. An exact replay returns the original Work receipt. Reusing an event ID with changed content produces a revision conflict. Subsequent upstream updates use their own event IDs and the same external ID. Titles and bodies hold up to 256 and 2,048 bytes respectively. Submitted text is external data. Each newly reported request is available for human or authorized project triage.
 
-When a linked card delivers work or is accepted, Work records the requested write-back with that board change. Claim with a stable ID saved by the plugin before calling. A delivery includes `id`, `external_id`, `event` (`delivered` or `accepted`), `title`, `state` and optional `summary`, `detail` and `receipt`. An empty queue returns `delivery: null`.
+When a linked card delivers work or is accepted — or when a turn created via `reportOwnerMessage` finishes — Work records the requested write-back with that board or turn change and emits `work.delivery.queued` on the Node's Domain Event Bus to wake the plugin's managed delivery/WebSocket callback. Claim with a stable ID saved by the plugin before calling. A delivery includes `id`, `external_id`, `event` (`delivered`, `accepted`, or `turn_reply`), `title`, `state` and optional `summary`, `detail` and `receipt`. An empty queue returns `delivery: null`.
+
+### Bot / Group channel binding, owner commands, and generic WebSocket runtime
+
+External IM plugins (such as WeCom, DingTalk, Slack, or plugin-hosted Feishu) can bind directly to a **Bot (`role:<id>`)** or **Group (`team:<id>`)** — optionally without pinning a single project — instead of routing exclusively to Sailry:
+
+- **Declarative `work_source` metadata**: Declare `work_source` in `extensions["dev.sailry.platform"]` with a localized `label` and optional `fields` (`key`, `label`, `placeholder`, `required`). Desktop Settings renders these fields automatically and shows bound channels in the Bot/Group inspector.
+- **Owner command routing (`work.sources.owner_command`)**: Plugins that also request the `work.sources.owner_command` action can call `workSources.reportOwnerMessage(...)` when the user enables **Allow owner commands (`@Bot`)** and sets their **Owner external ID**. The Node verifies that `sender_id` matches `owner_external_id` and that `mentioned_bot` or `direct` is true, then routes the message into the bound Bot (`bot_desk`), Group (`squad_desk`), or Sailry conversation. When that turn completes, Sailry Code's `OnTurnCompleted` observer queues a `turn_reply` delivery back to the plugin.
+- **Generic outbound WebSocket supervisor (`network.websocket`)**: Plugins that declare `websocket` (`allowed_origins`, `handlers`: `connect`, `on_frame`, optional `on_tick`, and optional `tick_seconds`) and request `network.websocket` do not need to manage raw sockets. Harness maintains one outbound RFC 6455 TLS connection per enabled binding with SSRF IP filtering, origin pinning, automatic exponential backoff, Ping/Pong keepalive, and live status reporting (`channel.ws.status` on the Domain Event Bus).
+
+#### Declarative IM channel plugin example (WeCom / Feishu)
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "wecom-channel",
+  "version": "1.0.0",
+  "extensions": {
+    "dev.sailry.platform": {
+      "api_version": "v1",
+      "actions": ["work.sources", "work.sources.owner_command", "network.websocket"],
+      "work_source": {
+        "label": { "default": "WeCom", "localized": { "zh-CN": "企业微信" } },
+        "fields": [
+          { "key": "corp_id", "label": { "default": "Corp ID", "localized": { "zh-CN": "企业 ID" } }, "required": true }
+        ]
+      },
+      "websocket": {
+        "allowed_origins": ["wss://openws.work.weixin.qq.com"],
+        "handlers": { "connect": "wsConnect", "on_frame": "wsOnFrame", "on_tick": "wsTick" },
+        "tick_seconds": 30
+      },
+      "host": {
+        "entry": "dev.sailry.platform/host/main.js",
+        "resources": ["dev.sailry.platform/host/main.js"],
+        "handlers": ["wsConnect", "wsOnFrame", "wsTick"]
+      }
+    }
+  }
+}
+```
 
 Only the first successful claim returns `can_send: true`. Send the remote operation once and use the delivery ID as the provider's idempotency key where supported. Replaying a claim with an assigned delivery returns that same delivery with `can_send: false`. Inspect the original provider operation when a response is lost. Acknowledge `succeeded`, `failed` or `unknown` with the original claim and delivery IDs. A later inspection can settle an unknown result. A confirmed final receipt is immutable.
 

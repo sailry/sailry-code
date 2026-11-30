@@ -321,8 +321,8 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Prompts:        chatPrompts(func() *ui.Context { return renderContext }, scope.Target),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,
-		// Mentions select execution targets while Sailry remains the speaker.
-		ExecutorMentions: true,
+		// Mentions in Sailry and Bot DMs stay plain text; group chats route @member mentions.
+		ExecutorMentions: association.Kind != service.SquadDeskAssociation,
 		Identity: func() view.ConversationIdentity {
 			current, ok := p.data.recipient(scope.Target)
 			if !ok {

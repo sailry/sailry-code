@@ -204,14 +204,10 @@ func TestReadOwnerTaskSummaryMultiExternalRefsAndPerSinkDedup(t *testing.T) {
 		t.Fatalf("attach external ref = %+v, %v", attached.ExternalRefs.Slice(), err)
 	}
 
-	// Local caller includes projectless tasks; non-local caller excludes projectless tasks.
-	summaries, total, err := store.ReadOwnerTaskSummary(node, owner, map[protocol.ProjectID]string{pAllowed: "Beacon"}, true, 10)
-	if err != nil || total != 2 || len(summaries) != 2 {
-		t.Fatalf("local owner summaries = %+v total=%d err=%v", summaries, total, err)
-	}
-	remoteSummaries, remoteTotal, err := store.ReadOwnerTaskSummary(node, owner, map[protocol.ProjectID]string{pAllowed: "Beacon"}, false, 10)
-	if err != nil || remoteTotal != 1 || len(remoteSummaries) != 1 || remoteSummaries[0].Project != pAllowed {
-		t.Fatalf("remote owner summaries leaked projectless/hidden card = %+v total=%d err=%v", remoteSummaries, remoteTotal, err)
+	// ReadContactCards scopes strictly to authorized projects and excludes hidden/projectless cards.
+	cards, err := store.ReadContactCards(context.Background(), node, owner, map[protocol.ProjectID]string{pAllowed: "Beacon"}, protocol.ReadProjectTaskInput{})
+	if err != nil || len(cards.Tasks) != 1 || cards.Tasks[0].Project != pAllowed || len(cards.Tasks[0].ExternalRefs) != 2 {
+		t.Fatalf("ReadContactCards = %+v err=%v", cards, err)
 	}
 
 	// Per-sink deduplication: transient error on sink2 must NOT suppress retry,

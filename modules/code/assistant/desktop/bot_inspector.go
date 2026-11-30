@@ -348,7 +348,53 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 		renderBotProjects(c, contact.Work.Projects, a)
 	}
 	tasks("assistant_contact_done", contact.Done, false)
+	renderContactChannels(c, s, row.Key)
 	renderContactMemory(c, s, info, a)
+}
+
+func renderContactChannels(c *ui.Context, s screen, recipientKey string) {
+	if recipientKey == "" {
+		return
+	}
+	var bound []service.ProjectSource
+	for _, src := range s.Sources {
+		if src.Kind == service.SourceKindPlugin && src.TargetRecipient == recipientKey {
+			bound = append(bound, src)
+		}
+	}
+	if len(bound) == 0 {
+		return
+	}
+	pluginLabels := map[string]string{}
+	for _, pl := range s.SourcePlugins {
+		if pl.Declaration != nil {
+			if loc := localizedPluginText(c, pl.Declaration.Label); loc != "" {
+				pluginLabels[pl.Package] = loc
+			}
+		}
+	}
+	inspectorSection(c, "channels", i18n.T(c, "assistant_contact_channels"), nil, func() {
+		inspectorGroup(c, "channel-rows", func() {
+			for i, src := range bound {
+				title := src.PackageID
+				if label, ok := pluginLabels[src.PackageID]; ok {
+					title = label
+				}
+				detail := src.Target
+				if proj := screenProjectName(s, src.Project); proj != "" {
+					if detail != "" {
+						detail += " · " + proj
+					} else {
+						detail = proj
+					}
+				}
+				renderInspectorRow(c, src.ID, i == 0, inspectorRow{
+					Title:  title,
+					Detail: detail,
+				})
+			}
+		})
+	})
 }
 
 // renderContactMembers lists a squad's members with their avatars and the

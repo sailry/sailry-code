@@ -26,6 +26,10 @@ type sourcesDialogState struct {
 	accountKey                                string
 	enabled                                   bool
 	target, packageID, feishuApp, feishuOwner string
+	targetRecipient                           string
+	allowOwnerCommands                        bool
+	ownerExternalID                           string
+	pluginConfig                              map[string]string
 	owner                                     string
 	repo                                      string
 	branch                                    string
@@ -80,6 +84,7 @@ func (f *sourcesDialogState) startAdd(s screen) {
 	f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
 	f.enabled = true
 	f.target, f.packageID, f.feishuApp, f.feishuOwner = "", "", "", ""
+	f.targetRecipient, f.allowOwnerCommands, f.ownerExternalID, f.pluginConfig = "", false, "", map[string]string{}
 	f.owner = ""
 	f.repo = ""
 	f.branch = ""
@@ -106,6 +111,13 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.accountKey = src.Account.String()
 	f.enabled = src.Enabled
 	f.target, f.packageID, f.feishuApp, f.feishuOwner = src.Target, src.PackageID, src.FeishuAppID, src.FeishuOwner
+	f.targetRecipient = src.TargetRecipient
+	f.allowOwnerCommands = src.AllowOwnerCommands
+	f.ownerExternalID = src.OwnerExternalID
+	f.pluginConfig = maps.Clone(src.Config)
+	if f.pluginConfig == nil {
+		f.pluginConfig = map[string]string{}
+	}
 	f.owner = src.Owner
 	f.repo = src.Repo
 	f.branch = src.Branch
@@ -293,9 +305,24 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			f.problem = i18n.T(c, "assistant_source_account_required")
 			return
 		}
+		var cleanCfg map[string]string
+		if f.kind == service.SourceKindPlugin && len(f.pluginConfig) > 0 {
+			cleanCfg = map[string]string{}
+			for k, v := range f.pluginConfig {
+				if kt, vt := strings.TrimSpace(k), strings.TrimSpace(v); kt != "" && vt != "" {
+					cleanCfg[kt] = vt
+				}
+			}
+			if len(cleanCfg) == 0 {
+				cleanCfg = nil
+			}
+		}
 		draft := service.ProjectSource{
 			ID: f.sourceID, Project: f.project, Kind: f.kind, Account: acctID, Enabled: f.enabled,
-			Target: strings.TrimSpace(f.target), PackageID: f.packageID, FeishuAppID: strings.TrimSpace(f.feishuApp), FeishuOwner: strings.TrimSpace(f.feishuOwner),
+			Target: strings.TrimSpace(f.target), PackageID: f.packageID,
+			TargetRecipient: strings.TrimSpace(f.targetRecipient), AllowOwnerCommands: f.allowOwnerCommands,
+			OwnerExternalID: strings.TrimSpace(f.ownerExternalID), Config: cleanCfg,
+			FeishuAppID: strings.TrimSpace(f.feishuApp), FeishuOwner: strings.TrimSpace(f.feishuOwner),
 			Owner: strings.TrimSpace(f.owner), Repo: strings.TrimSpace(f.repo), Branch: strings.TrimSpace(f.branch),
 			IncludeIssues: f.includeIssues, IncludePRs: f.includePRs, IncludeCI: f.includeCI,
 			Labels:    parseLabelsCSV(f.labelsText),
@@ -565,15 +592,83 @@ func renderSourceEditForm(
 			}
 			ui.Text(c.Key("secret-hint"), i18n.T(c, "assistant_source_secret_env", "key", "SAILRY_FEISHU_APP_SECRET_FILE_"+app)).FontSize(kit.RowFont).TextColor(p.Description())
 		} else {
+			pluginMap := map[string]workSourcePluginView{}
+			for _, pl := range s.SourcePlugins {
+				pluginMap[pl.Package] = pl
+			}
 			opts := make([]kit.SelectOption, 0, len(s.SourcePackages))
 			for _, name := range s.SourcePackages {
-				opts = append(opts, kit.SelectOption{Value: name, Label: name})
+				label := name
+				if pl, ok := pluginMap[name]; ok && pl.Declaration != nil {
+					if loc := localizedPluginText(c, pl.Declaration.Label); loc != "" {
+						label = loc
+					}
+				}
+				opts = append(opts, kit.SelectOption{Value: name, Label: label})
 			}
 			taskField(c, "plugin", i18n.T(c, "assistant_source_plugin"), func() {
 				el, _ := kit.SelectField(c.Key("plugin-field"), "source-plugin", &f.packageID, kit.SelectProps{Options: opts, Label: i18n.T(c, "assistant_source_plugin"), Disabled: locked || existing})
 				el.FillWidth()
 			})
+			selectedPlugin, hasMeta := pluginMap[f.packageID]
+			if hasMeta && selectedPlugin.HasWebSocket {
+				wsConnected := false
+				wsErr := ""
+				for _, st := range s.SourceWSStatuses {
+					if st.Package == f.packageID && (f.sourceID == "" || st.ConnectionKey == f.sourceID) {
+						wsConnected = st.Connected
+						wsErr = st.LastError
+						if st.Connected {
+							break
+						}
+					}
+				}
+				statusKey := "assistant_source_ws_disconnected"
+				statusColor := p.Description()
+				if wsConnected {
+					statusKey = "assistant_source_ws_connected"
+					statusColor = p.Success
+				}
+				statusText := i18n.T(c, statusKey)
+				if wsErr != "" {
+					statusText += " · " + wsErr
+				}
+				ui.Text(c.Key("ws-status"), statusText).FontSize(kit.RowFont).TextColor(statusColor)
+			}
 			field("assistant_source_target", &f.target, existing)
+			taskField(c, "target-recipient", i18n.T(c, "assistant_source_target_recipient"), func() {
+				renderSourceRecipientPicker(c, s, &f.targetRecipient, locked)
+			})
+			if hasMeta && selectedPlugin.Declaration != nil && len(selectedPlugin.Declaration.Fields) > 0 {
+				if f.pluginConfig == nil {
+					f.pluginConfig = map[string]string{}
+				}
+				for _, fld := range selectedPlugin.Declaration.Fields {
+					fk := fld.Key
+					flabel := localizedPluginText(c, fld.Label)
+					if flabel == "" {
+						flabel = fk
+					}
+					fplaceholder := ""
+					if fld.Placeholder != nil {
+						fplaceholder = localizedPluginText(c, *fld.Placeholder)
+					}
+					val := f.pluginConfig[fk]
+					taskField(c, "cfg-"+fk, flabel, func() {
+						ui.TextInput(c.Key("cfg-in-"+fk), &val).
+							Label(flabel).
+							Placeholder(fplaceholder).
+							FillWidth().Disabled(locked).OnSubmit(submit)
+					})
+					f.pluginConfig[fk] = val
+				}
+			}
+			if !hasMeta || selectedPlugin.AllowOwnerCommand {
+				sourceSwitchRow(c, "plugin-owner-cmd", i18n.T(c, "assistant_source_allow_owner_commands"), &f.allowOwnerCommands, locked)
+				if f.allowOwnerCommands {
+					field("assistant_source_owner_external_id", &f.ownerExternalID, false)
+				}
+			}
 			sourceSwitchRow(c, "plugin-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
 			sourceSwitchRow(c, "plugin-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
 		}
@@ -641,4 +736,73 @@ func renderSourceEditForm(
 			sourceSwitchRow(c, "resolve-done", i18n.T(c, "assistant_source_resolve_on_done"), &f.closeIssueOnDone, locked)
 		})
 	}
+}
+
+func localizedPluginText(c *ui.Context, nav pluginLocalizedText) string {
+	if i18n.T(c, "assistant_source_plugin") != "Plugin" {
+		if v := strings.TrimSpace(nav.Localized["zh-CN"]); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(nav.Localized["zh"]); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(nav.Default)
+}
+
+func renderSourceRecipientPicker(c *ui.Context, s screen, value *string, disabled bool) {
+	p, m := theme.Of(c), metricsOf(c)
+	current := strings.TrimSpace(*value)
+	var selected *recipientRow
+	var contacts []recipientRow
+	for i := range s.Contacts {
+		row := s.Contacts[i].recipientRow
+		if row.Group != "role" && row.Group != "team" {
+			continue
+		}
+		contacts = append(contacts, row)
+		if row.Key == current {
+			copied := row
+			selected = &copied
+		}
+	}
+	menuID := "assistant-source-recipient"
+	kit.MenuButton(c.Key("source-recipient-menu"), menuID, func(b ui.Element) {
+		open := kit.MenuOpen(c, menuID)
+		b.Label(i18n.T(c, "assistant_source_target_recipient")).FillWidth().Height(36).PaddingX(12).Gap(8).Radius(p.Radius).
+			Border(1, p.Border).Background(p.Surface).AlignItems(ui.Center).Disabled(disabled)
+		if !disabled && (open || b.Hovered() || b.Pressed()) {
+			b.Background(p.Hover)
+		}
+		b.Children(func() {
+			switch {
+			case selected != nil:
+				renderAvatarAt(c, *selected, 18)
+				ui.Text(c, selected.displayName(c)).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			case current != "":
+				ui.Text(c, current).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			default:
+				ui.Text(c, i18n.T(c, "assistant_source_recipient_default")).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			}
+			ui.Icon(c, icons.ChevronDown).FontSize(14).Shrink(0).TextColor(p.MutedForeground)
+		})
+	}, func(menu *kit.Menu) {
+		if menu.Item(i18n.T(c, "assistant_source_recipient_default")).Checked(current == "").Chosen() {
+			*value = ""
+		}
+		if len(contacts) > 0 || (current != "" && selected == nil) {
+			menu.Separator()
+		}
+		for _, row := range contacts {
+			r := row
+			if menu.Item(r.displayName(c)).Mark(func() { renderAvatarAt(c, r, 16) }).Checked(r.Key == current).Chosen() {
+				*value = r.Key
+			}
+		}
+		if current != "" && selected == nil {
+			if menu.Item(current).Checked(true).Chosen() {
+				*value = current
+			}
+		}
+	}, kit.MenuOptions{MaxHeight: 320, Match: true})
 }

@@ -270,7 +270,7 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	if item.SourceGroup == "" {
 		if work.SourceGroup != nil && *work.SourceGroup != (protocol.TeamID{}) {
 			item.SourceGroup = "team:" + work.SourceGroup.String()
-		} else if child != (protocol.SessionID{}) && strings.HasPrefix(old.Owner, "team:") {
+		} else if freshStart && strings.HasPrefix(old.Owner, "team:") {
 			item.SourceGroup = old.Owner
 		}
 	}

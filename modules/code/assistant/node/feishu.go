@@ -64,6 +64,7 @@ func (r *sourceSupervisor) run() {
 					go r.connect(ctx, app)
 				}
 			}
+			r.reconcilePluginWebSockets(sources)
 		}
 		var retry <-chan time.Time
 		if err != nil || r.flush() != nil {
@@ -76,6 +77,60 @@ func (r *sourceSupervisor) run() {
 		case <-retry:
 		}
 	}
+}
+
+func (r *sourceSupervisor) reconcilePluginWebSockets(sources []assistant.ProjectSource) {
+	wsHost, ok := r.svc.host.(native.WorkSourcePluginHost)
+	if !ok {
+		return
+	}
+	plugins, err := wsHost.EnabledWorkSourcePlugins(r.ctx)
+	if err != nil {
+		return
+	}
+	hasWS := map[string]bool{}
+	for _, p := range plugins {
+		if p.HasWebSocket {
+			hasWS[p.Package] = true
+		}
+	}
+	type groupKey struct {
+		pkg  string
+		conn string
+	}
+	grouped := map[groupKey][]map[string]any{}
+	for _, s := range sources {
+		if !s.Enabled || s.Kind != assistant.SourceKindPlugin || !hasWS[s.PackageID] {
+			continue
+		}
+		connKey := s.Target
+		for _, candidate := range []string{"app_id", "corp_id", "connection_key"} {
+			if v := strings.TrimSpace(s.Config[candidate]); v != "" {
+				connKey = v
+				break
+			}
+		}
+		if connKey == "" {
+			connKey = s.ID
+		}
+		k := groupKey{pkg: s.PackageID, conn: connKey}
+		grouped[k] = append(grouped[k], map[string]any{
+			"source_id":        s.ID,
+			"target":           s.Target,
+			"target_recipient": s.TargetRecipient,
+			"config":           s.Config,
+		})
+	}
+	specs := make([]native.PluginWebSocketSpec, 0, len(grouped))
+	for k, bindings := range grouped {
+		raw, _ := json.Marshal(map[string]any{"bindings": bindings})
+		specs = append(specs, native.PluginWebSocketSpec{
+			Package:       k.pkg,
+			ConnectionKey: k.conn,
+			Input:         raw,
+		})
+	}
+	_ = wsHost.ReconcilePluginWebSockets(r.ctx, specs)
 }
 
 func (r *sourceSupervisor) flush() error {

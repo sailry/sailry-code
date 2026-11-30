@@ -41,6 +41,7 @@ type ProjectTaskCard struct {
 	Delivery           string                 `json:"delivery,omitempty"`
 	PendingDelivery    string                 `json:"pending_delivery,omitempty"`
 	Work               protocol.RequestID     `json:"work_id,omitzero"`
+	Session            protocol.SessionID     `json:"session,omitzero"`
 	Executor           string                 `json:"work_executor,omitempty"`
 	SourceGroup        string                 `json:"source_group,omitempty"`
 	ParentTask         protocol.RequestID     `json:"parent_task,omitzero"`
@@ -53,7 +54,7 @@ func taskCard(item Item) ProjectTaskCard {
 		Message: item.Description, AcceptanceCriteria: item.AcceptanceCriteria, Owner: item.Owner,
 		Status: item.Status, Progress: item.Progress, NeedsInput: item.NeedsInput,
 		Delivery: item.Delivery, PendingDelivery: item.PendingDelivery,
-		Work: item.WorkID, Executor: item.WorkExecutor, SourceGroup: item.SourceGroup,
+		Work: item.WorkID, Session: item.Assignment, Executor: item.WorkExecutor, SourceGroup: item.SourceGroup,
 		ParentTask: item.ParentTask, ExternalRefs: item.ExternalRefs.Slice(),
 	}
 }
@@ -61,26 +62,6 @@ func taskCard(item Item) ProjectTaskCard {
 type ProjectTaskCards struct {
 	Tasks      []ProjectTaskCard `json:"tasks"`
 	NextBefore *string           `json:"next_before,omitempty"`
-}
-
-// OwnerTaskSummary is a compact read-only snapshot injected into an AI owner's
-// discussion context so assigned teams/roles know their responsibilities without
-// auto-starting execution sessions.
-type OwnerTaskSummary struct {
-	Item            uint64
-	Revision        uint64
-	Project         protocol.ProjectID
-	ProjectName     string
-	Title           string
-	Status          Status
-	Started         bool
-	PendingStart    bool
-	Executor        string
-	Progress        string
-	NeedsInput      string
-	Delivery        string
-	ReviewNote      string
-	PendingDelivery string
 }
 
 // CreateProjectTaskCard records a task on the Bot's authorized local board. A
@@ -367,73 +348,6 @@ func (s *Store) BindProjectTaskCardStart(ctx context.Context, node protocol.Node
 		return false, err
 	}
 	return true, nil
-}
-
-// ReadOwnerTaskSummary returns concise open cards assigned to owner within the
-// caller's authorized projects (plus projectless cards only when includeProjectless
-// is true, i.e., for local users) along with the total matching count.
-func (s *Store) ReadOwnerTaskSummary(node protocol.NodeID, owner string, allowedProjects map[protocol.ProjectID]string, includeProjectless bool, limit int) ([]OwnerTaskSummary, int, error) {
-	owner = strings.TrimSpace(owner)
-	if node == (protocol.NodeID{}) || owner == "" {
-		return nil, 0, nil
-	}
-	if limit <= 0 || limit > 20 {
-		limit = 10
-	}
-	items, err := s.List()
-	if err != nil {
-		return nil, 0, err
-	}
-	var out []OwnerTaskSummary
-	total := 0
-	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		if item.Node != node {
-			continue
-		}
-		if strings.HasPrefix(owner, "team:") {
-			if !item.BelongsToGroup(owner) && item.Owner != owner {
-				continue
-			}
-		} else if item.Owner != owner {
-			continue
-		}
-		if item.Status == Cancelled || (item.Status == Done && item.PendingDelivery == "") {
-			continue
-		}
-		var projectName string
-		if item.Project == (protocol.ProjectID{}) {
-			if !includeProjectless {
-				continue
-			}
-		} else {
-			name, ok := allowedProjects[item.Project]
-			if !ok {
-				continue
-			}
-			projectName = name
-		}
-		total++
-		if len(out) < limit {
-			out = append(out, OwnerTaskSummary{
-				Item:            item.ID,
-				Revision:        item.Revision,
-				Project:         item.Project,
-				ProjectName:     projectName,
-				Title:           item.Title,
-				Status:          item.Status,
-				Started:         item.Assignment != (protocol.SessionID{}),
-				PendingStart:    item.PendingStart != "",
-				Executor:        item.WorkExecutor,
-				Progress:        item.Progress,
-				NeedsInput:      item.NeedsInput,
-				Delivery:        item.Delivery,
-				ReviewNote:      item.ReviewNote,
-				PendingDelivery: item.PendingDelivery,
-			})
-		}
-	}
-	return out, total, nil
 }
 
 func projectTaskOwner(owner protocol.ProjectTaskOwnerSelection) (string, error) {

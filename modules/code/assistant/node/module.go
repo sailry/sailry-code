@@ -38,6 +38,43 @@ func ModuleWithAdapters(adapters ...native.ChannelAdapter) native.Module {
 const assistantModuleID = "assistant"
 
 var _ native.DiscussionToolProvider = module{}
+var _ native.TurnCompletionObserver = module{}
+
+func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
+	if host == nil || ev.Turn == (protocol.TurnID{}) || strings.TrimSpace(ev.ReplyText) == "" {
+		return
+	}
+	svc, ok := boardServiceFor(host)
+	if !ok || svc.store == nil {
+		return
+	}
+	src, receipt, found, err := svc.store.FindSourceReceiptByTurn(ev.Turn)
+	if err != nil || !found {
+		return
+	}
+	eff, queued, err := svc.store.QueueTurnReplyEffect(src, receipt.ExternalID, ev.Turn, ev.ReplyText)
+	if err != nil || !queued {
+		return
+	}
+	emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+}
+
+func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID, event, externalID string) {
+	wsHost, ok := host.(native.WorkSourcePluginHost)
+	if !ok || pkg == "" || sourceID == "" {
+		return
+	}
+	if bus := wsHost.Events(); bus != nil {
+		_ = bus.Emit(ctx, native.EventWorkDeliveryQueued, native.WorkDeliveryEvent{
+			Package:    pkg,
+			SourceID:   sourceID,
+			Event:      event,
+			ExternalID: externalID,
+		})
+		return
+	}
+	_ = wsHost.NotifyPluginWorkSourceDelivery(ctx, pkg, sourceID)
+}
 
 func (module) ID() string                    { return assistantModuleID }
 func (module) ReplacesPlugins() []string     { return nil }

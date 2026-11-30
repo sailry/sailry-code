@@ -114,10 +114,10 @@ func TestCancelledTaskIgnoresLateNodeWorkAndClosesBlockedInbox(t *testing.T) {
 		}
 	}
 
-	// Cancelled cards are excluded from owner summaries and reject edits/reassignments.
-	summary, total, err := store.ReadOwnerTaskSummary(node, "role:"+role.ID.String(), map[protocol.ProjectID]string{project: "Alpha"}, false, 10)
-	if err != nil || total != 0 || len(summary) != 0 {
-		t.Fatalf("ReadOwnerTaskSummary leaked cancelled task: total=%d summary=%+v err=%v", total, summary, err)
+	// Cancelled cards retain Cancelled status in contact card reads and reject edits/reassignments.
+	cards, err := store.ReadContactCards(t.Context(), node, "role:"+role.ID.String(), map[protocol.ProjectID]string{project: "Alpha"}, protocol.ReadProjectTaskInput{})
+	if err != nil || len(cards.Tasks) != 1 || cards.Tasks[0].Status != Cancelled || cards.Tasks[0].Session != cancelled.Assignment {
+		t.Fatalf("ReadContactCards for cancelled task: cards=%+v err=%v", cards, err)
 	}
 	if _, err := store.Edit(cancelled.ID, cancelled.Revision, Draft{Project: project, Title: "Edited"}); err == nil {
 		t.Fatal("Edit on cancelled task should fail")
