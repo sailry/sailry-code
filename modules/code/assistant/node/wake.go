@@ -963,6 +963,35 @@ func boardStore(svc *BoardService) *assistant.Store {
 	return svc.store
 }
 
+func fallbackLeadSessionConfig(ctx context.Context, host native.Host, lead string) *protocol.SessionConfig {
+	if host == nil {
+		return nil
+	}
+	var kind, idStr string
+	switch {
+	case strings.HasPrefix(lead, "team:"):
+		kind = assistant.SquadDeskAssociation
+		idStr = strings.TrimPrefix(lead, "team:")
+	case strings.HasPrefix(lead, "role:"):
+		kind = assistant.BotDeskAssociation
+		idStr = strings.TrimPrefix(lead, "role:")
+	default:
+		return nil
+	}
+	sid, err := host.LatestDirectorySession(ctx, "sailry-code", kind, idStr)
+	if err != nil || sid == (protocol.SessionID{}) {
+		return nil
+	}
+	sess, err := host.ReadSession(ctx, sid)
+	if err != nil || sess.Config.Provider == (protocol.SessionConfig{}).Provider || strings.TrimSpace(sess.Config.Model) == "" {
+		return nil
+	}
+	cfg := sess.Config
+	cfg.Resource = nil
+	cfg.Assistant = nil
+	return &cfg
+}
+
 func buildLeadSessionStart(ctx context.Context, host native.Host, store *assistant.Store, charter assistant.Charter) (protocol.ConversationStart, error) {
 	start := protocol.DefaultConversationStart()
 	start.Project = nil
@@ -1041,6 +1070,9 @@ func buildLeadSessionStart(ctx context.Context, host native.Host, store *assista
 		start.Role = &protocol.RoleReference{ID: found.ID, Revision: found.Revision}
 	default:
 		return protocol.ConversationStart{}, invalidCall("invalid project lead")
+	}
+	if start.Config == nil && start.Model == nil {
+		start.Config = fallbackLeadSessionConfig(ctx, host, lead)
 	}
 	return start, nil
 }

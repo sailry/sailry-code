@@ -452,40 +452,47 @@ func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxF
 	if filter.segment == inboxFeedbackSegment {
 		issues = openInboxIssues(s, layout.rows)
 	}
-	ui.Row(c.Key("filters")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.tight, m.inset, m.item, m.inset).AlignItems(ui.Center).Children(func() {
-		selected := int(filter.segment)
-		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, feedback, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{}).Shrink(0)
-		if seg.Changed() {
-			filter.segment, filter.selected, filter.detail = inboxSegment(selected), "", false
-			if !slices.Contains(segmentTypes(filter.segment), filter.kind) {
-				filter.kind = inboxAnyType
+	kinds := segmentTypes(filter.segment)
+	hasFilters := len(s.AvailableProjects) > 0 || len(kinds) > 0
+	ui.Column(c.Key("filters")).FillWidth().MinWidth(0).Gap(m.item).Padding(m.item+m.tight, m.inset, m.item, m.inset).Children(func() {
+		ui.Row(c.Key("segments")).FillWidth().MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+			selected := int(filter.segment)
+			seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, feedback, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{Block: true}).Grow(1).Shrink(1).MinWidth(0)
+			if seg.Changed() {
+				filter.segment, filter.selected, filter.detail = inboxSegment(selected), "", false
+				if !slices.Contains(segmentTypes(filter.segment), filter.kind) {
+					filter.kind = inboxAnyType
+				}
 			}
-		}
-		ui.Box(c.Key("gap")).Grow(1)
-		if len(s.AvailableProjects) > 0 {
-			options := []inboxMenuOption{{key: boardAllProjects, label: i18n.T(c, "assistant_all_projects")}}
-			for _, pr := range s.AvailableProjects {
-				options = append(options, inboxMenuOption{key: pr.Key, label: cmp.Or(pr.Name, i18n.T(c, "assistant_no_project"))})
+			if len(issues) > 0 && s.CanWrite && a.DismissTriageItems != nil {
+				kit.IconButton(c.Key("dismiss-issues"), icons.CircleX, i18n.T(c, "assistant_triage_dismiss_all"), inboxControl(c), false).
+					Disabled(filter.dismissing).OnClick(func() { filter.dismissAsk = true })
 			}
-			inboxFilterMenu(c, "assistant-inbox-project", i18n.T(c, "assistant_project"), options, cmp.Or(filter.project, boardAllProjects), boardAllProjects, func(key string) {
-				filter.project, filter.selected, filter.detail = key, "", false
-				if a.FilterActivityProject != nil {
-					a.FilterActivityProject(key)
+		})
+		if hasFilters {
+			ui.Row(c.Key("menus")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+				if len(s.AvailableProjects) > 0 {
+					options := []inboxMenuOption{{key: boardAllProjects, label: i18n.T(c, "assistant_all_projects")}}
+					for _, pr := range s.AvailableProjects {
+						options = append(options, inboxMenuOption{key: pr.Key, label: cmp.Or(pr.Name, i18n.T(c, "assistant_no_project"))})
+					}
+					inboxFilterMenu(c, "assistant-inbox-project", i18n.T(c, "assistant_project"), options, cmp.Or(filter.project, boardAllProjects), boardAllProjects, func(key string) {
+						filter.project, filter.selected, filter.detail = key, "", false
+						if a.FilterActivityProject != nil {
+							a.FilterActivityProject(key)
+						}
+					})
+				}
+				if len(kinds) > 0 {
+					types := make([]inboxMenuOption, 0, len(kinds))
+					for _, t := range kinds {
+						types = append(types, inboxMenuOption{key: string(t), label: inboxTypeLabel(c, t)})
+					}
+					inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
+						filter.kind, filter.selected, filter.detail = inboxType(key), "", false
+					})
 				}
 			})
-		}
-		if kinds := segmentTypes(filter.segment); len(kinds) > 0 {
-			types := make([]inboxMenuOption, 0, len(kinds))
-			for _, t := range kinds {
-				types = append(types, inboxMenuOption{key: string(t), label: inboxTypeLabel(c, t)})
-			}
-			inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
-				filter.kind, filter.selected, filter.detail = inboxType(key), "", false
-			})
-		}
-		if len(issues) > 0 && s.CanWrite && a.DismissTriageItems != nil {
-			kit.IconButton(c.Key("dismiss-issues"), icons.CircleX, i18n.T(c, "assistant_triage_dismiss_all"), inboxControl(c), false).
-				Disabled(filter.dismissing).OnClick(func() { filter.dismissAsk = true })
 		}
 	})
 	if filter.dismissAsk {
@@ -757,8 +764,21 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, scope inboxTagSco
 				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
-			if tags := inboxEntryTags(c, s, e, scope); len(tags) > 0 {
-				kit.Tags(c.Key("meta"), tags...).FillWidth().Clip()
+			tags := inboxEntryTags(c, s, e, scope)
+			leadRow, hasLead := projectLeadRow(s, inboxEntryProject(s, e))
+			if len(tags) > 0 || hasLead {
+				ui.Row(c.Key("meta-row")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+					if len(tags) > 0 {
+						kit.Tags(c.Key("meta"), tags...).Grow(1).Shrink(1).MinWidth(0).Clip()
+					} else {
+						ui.Box(c.Key("meta-spacer")).Grow(1)
+					}
+					if hasLead {
+						ui.Box(c.Key("lead-avatar")).Shrink(0).Children(func() {
+							renderAvatarAt(c, leadRow, 18)
+						})
+					}
+				})
 			}
 		})
 	})
@@ -838,6 +858,9 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 			headerLine += " · " + row.Host
 		}
 	}
+	entryProject := inboxEntryProject(s, e)
+	leadRow, hasLead := projectLeadRow(s, entryProject)
+	tasks := taskUIOf(c)
 	ui.Column(c.Key("frame")).Fill().MinHeight(0).MinWidth(0).Children(func() {
 		ui.Row(c.Key("toolbar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.hair, m.inset).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
@@ -847,7 +870,16 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 			ui.Row(c.Key("kind")).Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
 				inboxMark(c, s, e)
 				ui.Text(c.Key("text"), headerLine).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				if hasLead {
+					ui.Row(c.Key("lead")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+						renderAvatarAt(c, leadRow, 18)
+						ui.Text(c.Key("lead-name"), leadRow.displayName(c)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine()
+					})
+				}
 			})
+			if e.feed.kind == inboxIssues {
+				renderInboxIssueToolbarActions(c, s, a, triage, tasks, s.ProjectTriage[e.feed.index])
+			}
 			if task != 0 && a.OpenTaskByID != nil {
 				kit.IconButton(c.Key("open-task"), icons.Tasks, i18n.T(c, "assistant_inbox_open_task"), inboxControl(c), false).
 					OnClick(func() { a.OpenTaskByID(task) })
@@ -866,7 +898,7 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 			}
 		})
 		ui.Scroll(c.Key("body")).Fill().MinHeight(0).Children(func() {
-			ui.Column(c.Key("content")).FillWidth().MaxWidth(720).MinWidth(0).Padding(m.pane+m.tight, m.pane+m.item).Gap(m.section + m.hair).Children(func() {
+			ui.Column(c.Key("content")).FillWidth().MaxWidth(1040).MinWidth(0).Padding(m.pane, m.pane+m.item).Gap(m.section + m.hair).Children(func() {
 				renderInboxDetailBody(c, s, a, triage, e, resolve)
 			})
 		})
@@ -896,7 +928,7 @@ func inboxButton(c *ui.Context, key any, icon *ui.SVG, label string, primary, di
 func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, e inboxEntry, resolve uint64) {
 	p, m := theme.Of(c), metricsOf(c)
 	title, _, _ := inboxEntryText(c, s, e)
-	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).LineHeight(1.5).TextColor(p.Foreground).Selectable()
+	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.heading).FontWeight(600).LineHeight(1.4).TextColor(p.Foreground).Selectable()
 	inboxFacts(c, s, e)
 	tasks := taskUIOf(c)
 	switch {
@@ -1233,7 +1265,7 @@ func renderInboxTriageSection(c *ui.Context, idx int, section service.TriageDeta
 			if len(section.Items) > 0 {
 				kit.Card(c.Key("kv"), func() {
 					for i, kv := range section.Items {
-						ui.Row(c.Key(i)).FillWidth().MinWidth(0).Padding(m.item, m.inset).Gap(m.inset).AlignItems(ui.Start).Children(func() {
+						ui.Row(c.Key(i)).FillWidth().MinWidth(0).Padding(m.tight+2, m.item+4).Gap(m.inset).AlignItems(ui.Start).Children(func() {
 							ui.Text(c.Key("k"), kv.Key).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).Width(132).Shrink(0).SingleLine().Ellipsis("…")
 							ui.Text(c.Key("v"), kv.Value).FontSize(kit.CaptionFont).TextColor(p.Foreground).Grow(1).Shrink(1).MinWidth(0).Selectable()
 						})
@@ -1270,22 +1302,134 @@ func renderInboxTriageSection(c *ui.Context, idx int, section service.TriageDeta
 	})
 }
 
-// projectLeadName names the project's lead, "" when it has none.
-func projectLeadName(c *ui.Context, s screen, project protocol.ProjectID) string {
+func inboxEntryProject(s screen, e inboxEntry) protocol.ProjectID {
+	switch {
+	case e.feed.inbox:
+		return s.Inbox[e.feed.index].Project
+	case e.feed.kind == inboxIssues:
+		return s.ProjectTriage[e.feed.index].Project
+	case e.feed.kind == inboxReports:
+		return s.ProjectReports[e.feed.index].Project
+	case e.feed.kind == inboxProgress && len(e.events) > 0:
+		return s.ProjectActivity.Timeline[e.events[0]].Item.Project
+	}
+	return protocol.ProjectID{}
+}
+
+func projectLeadRow(s screen, project protocol.ProjectID) (recipientRow, bool) {
+	if project == (protocol.ProjectID{}) {
+		return recipientRow{}, false
+	}
 	for _, ch := range s.Charters {
 		if ch.Project != project || ch.Lead == "" {
 			continue
 		}
 		if ch.Lead == service.LeadBot {
-			return sailryRow(s).displayName(c)
+			return sailryRow(s), true
 		}
 		for _, r := range s.Recipients {
 			if r.Key == ch.Lead {
-				return r.displayName(c)
+				return r, true
 			}
 		}
 	}
+	return recipientRow{}, false
+}
+
+// projectLeadName names the project's lead, "" when it has none.
+func projectLeadName(c *ui.Context, s screen, project protocol.ProjectID) string {
+	if row, ok := projectLeadRow(s, project); ok {
+		return row.displayName(c)
+	}
 	return ""
+}
+
+func inboxToolbarButton(c *ui.Context, key any, icon *ui.SVG, label string, primary, disabled bool) ui.Element {
+	var b ui.Element
+	if primary {
+		b = kit.Primary(c.Key(key), label, disabled)
+	} else {
+		b = kit.SecondaryLook(c, ui.ButtonBase(c.Key(key)).Label(label)).Disabled(disabled)
+	}
+	return b.Height(inboxControl(c)).Padding(0, 10).Gap(6).Children(func() {
+		ui.Icon(c, icon).FontSize(14).PassThrough()
+		ui.Text(c, label).FontSize(kit.CaptionFont).SingleLine()
+	})
+}
+
+func renderInboxIssueToolbarActions(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
+	locked := !s.CanWrite || st.busyID != 0
+	link := safeExternalLink(item.Ref.URL)
+	ui.Row(c.Key("issue-actions")).Shrink(0).Gap(metricsOf(c).tight).AlignItems(ui.Center).Children(func() {
+		switch item.Status {
+		case service.TriageOpen:
+			if a.PromoteTriageItem != nil {
+				inboxToolbarButton(c, "promote", icons.Plus, i18n.T(c, "assistant_triage_create_task"), true, locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.PromoteTriageItem(item.Project, item.ID, func(card service.Item, err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
+					})
+				})
+			}
+			if lead := projectLeadName(c, s, item.Project); lead != "" && a.HandoffTriageItem != nil {
+				inboxToolbarButton(c, "handoff", iconSend, i18n.T(c, "assistant_triage_handoff"), false, locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.HandoffTriageItem(item.Project, item.ID, func(err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_handoff_toast", "lead", lead))
+					})
+				})
+			}
+			if a.DismissTriageItem != nil {
+				inboxToolbarButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_triage_dismiss"), false, locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.DismissTriageItem(item.Project, item.ID, func(err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_toast"))
+					})
+				})
+			}
+		case service.TriagePromoted:
+			label := i18n.T(c, "assistant_triage_promoted")
+			if item.CardID != 0 {
+				label += " " + itemNumber(item.CardID)
+			}
+			kit.Badge(c.Key("promoted"), label, kit.Positive)
+		case service.TriageDismissed:
+			kit.Badge(c.Key("dismissed"), i18n.T(c, "assistant_triage_dismissed"), kit.Neutral)
+		}
+		if link {
+			inboxToolbarButton(c, "link", iconExternal, i18n.T(c, "assistant_triage_open_link"), false, false).OnClick(func() { c.OpenURL(item.Ref.URL) })
+		}
+	})
 }
 
 func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
@@ -1327,28 +1471,35 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 		detail = entry.detail
 	}
 
-	if len(item.Labels) > 0 {
-		ui.Row(c.Key("labels")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
+	seenLabel := make(map[string]bool, len(item.Labels))
+	var uniqueFacts []service.TriageDetailFact
+	for _, label := range item.Labels {
+		if text := strings.ToLower(strings.TrimSpace(label)); text != "" {
+			seenLabel[text] = true
+		}
+	}
+	for _, fact := range detail.Facts {
+		val := strings.TrimSpace(fact.Value)
+		if val == "" || seenLabel[strings.ToLower(val)] {
+			continue
+		}
+		uniqueFacts = append(uniqueFacts, fact)
+	}
+	if len(item.Labels) > 0 || len(uniqueFacts) > 0 {
+		ui.Row(c.Key("meta-badges")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
 			for i, label := range item.Labels {
 				text := strings.TrimSpace(label)
 				if text == "" {
 					continue
 				}
-				kit.Badge(c.Key(i), text, inboxLabelTone(text))
+				kit.Badge(c.Key("lbl-"+strconv.Itoa(i)), text, inboxLabelTone(text))
 			}
-		})
-	}
-	if len(detail.Facts) > 0 {
-		ui.Row(c.Key("detail-facts")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
-			for i, fact := range detail.Facts {
+			for i, fact := range uniqueFacts {
 				text := strings.TrimSpace(fact.Value)
-				if text == "" {
-					continue
-				}
 				if lbl := strings.TrimSpace(fact.Label); lbl != "" {
 					text = lbl + ": " + text
 				}
-				kit.Badge(c.Key(i), text, inboxDetailTone(fact.Tone))
+				kit.Badge(c.Key("fact-"+strconv.Itoa(i)), text, inboxDetailTone(fact.Tone))
 			}
 		})
 	}
@@ -1373,78 +1524,6 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 	for i, sec := range detail.Sections {
 		renderInboxTriageSection(c, i, sec)
 	}
-	locked := !s.CanWrite || st.busyID != 0
-	link := safeExternalLink(item.Ref.URL)
-	inboxActions(c, func() {
-		switch item.Status {
-		case service.TriageOpen:
-			if a.PromoteTriageItem != nil {
-				inboxButton(c, "promote", icons.Plus, i18n.T(c, "assistant_triage_create_task"), true, locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.PromoteTriageItem(item.Project, item.ID, func(card service.Item, err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
-					})
-				})
-			}
-			if lead := projectLeadName(c, s, item.Project); lead != "" && a.HandoffTriageItem != nil {
-				inboxButton(c, "handoff", iconSend, i18n.T(c, "assistant_triage_handoff"), false, locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.HandoffTriageItem(item.Project, item.ID, func(err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_handoff_toast", "lead", lead))
-					})
-				})
-			}
-			if a.DismissTriageItem != nil {
-				inboxButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_triage_dismiss"), false, locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.DismissTriageItem(item.Project, item.ID, func(err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_toast"))
-					})
-				})
-			}
-		case service.TriagePromoted:
-			label := i18n.T(c, "assistant_triage_promoted")
-			if item.CardID != 0 {
-				label += " " + itemNumber(item.CardID)
-			}
-			kit.Badge(c.Key("promoted"), label, kit.Positive)
-		case service.TriageDismissed:
-			kit.Badge(c.Key("dismissed"), i18n.T(c, "assistant_triage_dismissed"), kit.Neutral)
-		}
-		if link {
-			inboxButton(c, "link", iconExternal, i18n.T(c, "assistant_triage_open_link"), false, false).OnClick(func() { c.OpenURL(item.Ref.URL) })
-		}
-	})
 }
 
 func renderInboxReportDetail(c *ui.Context, s screen, a screenActions, report service.Report, receipt *inboxRow) {

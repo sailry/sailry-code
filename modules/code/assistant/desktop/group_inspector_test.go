@@ -408,6 +408,13 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 	}
 	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
 	settle()
+	if !tester.HasText(cat.In("en", "assistant_source_choose_kind")) {
+		t.Fatalf("drill-down source picker missing heading in %q", tester.Texts())
+	}
+	if err := tester.Click("GitHub"); err != nil {
+		t.Fatalf("failed to pick GitHub source kind: %v (%q)", err, tester.Texts())
+	}
+	settle()
 	for _, want := range []string{
 		cat.In("en", "assistant_source_enabled"),
 		cat.In("en", "assistant_source_include_issues"),
@@ -611,5 +618,88 @@ func TestInboxIssueDetailRendersUnifiedSectionsAndRetry(t *testing.T) {
 	tester.Frame()
 	if calls != 2 || !tester.HasText("Refreshed body") {
 		t.Fatalf("expected retry to refresh detail: calls=%d texts=%q", calls, tester.Texts())
+	}
+}
+
+func TestInboxFiltersToolbarActionsAndOwnerAvatars(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{14}
+	teamKey := "team:dev"
+	s := screen{
+		PageLifetime:      1,
+		CanWrite:          true,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		Charters:          []service.Charter{{Project: project, Lead: teamKey}},
+		Recipients: []recipientRow{{
+			Key:           teamKey,
+			ID:            "dev",
+			Name:          "Dev Squad",
+			Group:         "team",
+			MemberAvatars: []string{"bot:a", "bot:b"},
+		}},
+		ProjectTriage: []service.TriageItem{
+			{
+				ID:        9,
+				Project:   project,
+				SourceID:  "src-sentry",
+				Status:    service.TriageOpen,
+				Title:     "desktop.inspect_git:busy",
+				Summary:   "summary text",
+				Labels:    []string{"SailryError", "error", "native"},
+				UpdatedAt: 1796045400000,
+				Ref: protocol.ExternalRef{
+					Provider: "sentry",
+					Kind:     "issue",
+					ID:       "sailry/sailry-harness/778899",
+					Key:      "SAILRY-HARNESS-77",
+					URL:      "https://sentry.io/organizations/sailry/issues/778899/",
+					Revision: "rev-9",
+				},
+			},
+		},
+	}
+	actions := screenActions{
+		PromoteTriageItem: func(protocol.ProjectID, uint64, func(service.Item, error)) {},
+		HandoffTriageItem: func(protocol.ProjectID, uint64, func(error)) {},
+		DismissTriageItem: func(protocol.ProjectID, uint64, func(error)) {},
+		ReadTriageDetail: func(_ protocol.ProjectID, id uint64, _ bool, done func(service.TriageDetail, string, error)) {
+			done(service.TriageDetail{
+				ItemID: id,
+				Live:   true,
+				Facts: []service.TriageDetailFact{
+					{Label: "Level", Value: "error"},
+					{Label: "Platform", Value: "native"},
+					{Label: "Environment", Value: "beta"},
+				},
+			}, "", nil)
+		},
+	}
+	rows := []inboxEntry{{key: "triage-9", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
+	}, 1100, 720)
+	tester.SetLocale("en")
+	tester.Frame()
+	tester.Frame()
+	texts := tester.Texts()
+	for _, want := range []string{
+		"Dev Squad",
+		cat.In("en", "assistant_triage_create_task"),
+		cat.In("en", "assistant_triage_handoff"),
+		cat.In("en", "assistant_triage_dismiss"),
+		cat.In("en", "assistant_triage_open_link"),
+		"Environment: beta",
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("inbox detail toolbar/meta missing %q in %q", want, texts)
+		}
+	}
+	// Duplicate facts whose values already appear in item.Labels ("error", "native") must be omitted.
+	for _, dup := range []string{"Level: error", "Platform: native"} {
+		if tester.HasText(dup) {
+			t.Fatalf("inbox detail should deduplicate %q in %q", dup, texts)
+		}
 	}
 }
