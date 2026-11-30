@@ -28,6 +28,7 @@ func Module(store *service.Store) native.Module {
 	return func(assembly *native.Assembly) {
 		router := &assistantLinkRouter{}
 		router.register(assembly)
+		registerChatTaskExtensions(assembly, router)
 		assembly.WorkspacePages = append(assembly.WorkspacePages, native.NativePage{
 			Page:       PageID,
 			HideRail:   true,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -43,6 +44,77 @@ type assistantLinkRouter struct {
 
 func (r *assistantLinkRouter) register(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkPage, Name: string(PageID)}, r.handle)
+	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-task"}, r.handleTaskScheme)
+	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkReference, Name: "entity"}, r.handleEntityReference)
+}
+
+func (r *assistantLinkRouter) workbenchFor(node protocol.NodeID) *workbench {
+	if r == nil {
+		return nil
+	}
+	var recipient *workbench
+	r.mu.Lock()
+	for i := len(r.workbenches) - 1; i >= 0; i-- {
+		wb := r.workbenches[i]
+		if wb == nil {
+			continue
+		}
+		if node != (protocol.NodeID{}) && wb.currentNode() == node {
+			recipient = wb
+			break
+		}
+		if recipient == nil {
+			recipient = wb
+		}
+	}
+	r.mu.Unlock()
+	return recipient
+}
+
+func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, project string) {
+	if itemID == 0 {
+		return
+	}
+	wb := r.workbenchFor(node)
+	if wb != nil && wb.active && wb.visible() && (node == (protocol.NodeID{}) || wb.services.Node == node) {
+		for _, item := range wb.items {
+			if item.ID == itemID {
+				wb.openItem(item)
+				return
+			}
+		}
+	}
+	dl := assistantDeepLink{node: node, payload: service.NoticePayload{Item: itemID, Project: project}}
+	if wb != nil {
+		wb.queueDeepLink(dl)
+		return
+	}
+	r.mu.Lock()
+	copyDL := dl
+	r.pending = &copyDL
+	r.mu.Unlock()
+}
+
+func (r *assistantLinkRouter) handleTaskScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	id, ok := parseTaskSchemeID(target.URL)
+	if !ok {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task link"}
+	}
+	r.openTaskItem(target.Node, id, "")
+	return nil
+}
+
+func (r *assistantLinkRouter) handleEntityReference(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	payload, ok := protocol.DataAs[protocol.ConversationReferenceTargetEntityPayload](target.Reference.Target.Data)
+	if !ok || payload.Type != "task" {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unsupported entity reference"}
+	}
+	id, err := strconv.ParseUint(strings.TrimSpace(payload.ID), 10, 64)
+	if err != nil || id == 0 {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task reference"}
+	}
+	r.openTaskItem(target.Node, id, payload.Project)
+	return nil
 }
 
 func (r *assistantLinkRouter) attach(p *workbench) {
@@ -200,6 +272,13 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 	case payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == "activity":
 		p.showInbox()
 		p.focusActivity(projectID, inboxReports)
+
+	case payload.Item != 0 && payload.Session == "":
+		p.showBoard()
+		if projectID != (protocol.ProjectID{}) {
+			p.boardFilter = projectID.String()
+		}
+		p.boardItem = payload.Item
 
 	case projectID != (protocol.ProjectID{}):
 		if charter, hasCharter := p.charterFor(projectID); hasCharter {

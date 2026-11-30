@@ -2,13 +2,12 @@ package desktop
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -91,35 +90,19 @@ func (p *workbench) deskTools(scope service.Scope) *view.ConversationToolObserve
 				if scope.Node != p.services.Node {
 					return
 				}
-				renderDeskCard(c, p.projectNameFor(args.Project), title, i18n.T(c, "assistant_contact_awaiting"), "", func() {
-					label := i18n.T(c, "assistant_contact_confirm_dispatch")
-					kit.Primary(c.Key("confirm"), label, confirm == nil).OnClick(confirm)
-					kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(cancel == nil).OnClick(cancel)
-				})
+				(view.ActionCard{
+					Badge:      p.projectNameFor(args.Project),
+					Title:      title,
+					Status:     i18n.T(c, "assistant_contact_awaiting"),
+					StatusTone: view.CardToneWarning,
+					Buttons: []view.CardButton{
+						{Label: i18n.T(c, "assistant_contact_confirm_dispatch"), Primary: true, Disabled: confirm == nil, Run: confirm},
+						{Label: i18n.T(c, "assistant_group_cancel"), Disabled: cancel == nil, Run: cancel},
+					},
+				}).Render(c)
 			}}
 		},
 	}
-}
-
-func renderDeskCard(c *ui.Context, project, title, status, step string, actions func()) {
-	pal, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key("card")).FillWidth().MinWidth(0).Padding(12).Gap(6).Radius(10).Border(1, pal.Border).Background(pal.Surface).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if project != "" {
-				kit.Badge(c.Key("project"), project, kit.Neutral)
-			}
-			ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-			if status != "" {
-				kit.Tag(c.Key("status"), status)
-			}
-		})
-		if step != "" {
-			ui.Text(c.Key("step"), step).FontSize(m.title).TextColor(pal.Description())
-		}
-		if actions != nil {
-			ui.Row(c.Key("actions")).Wrap().Gap(6).Children(actions)
-		}
-	})
 }
 
 func deskItemMatchesTarget(item service.Item, target string) bool {
@@ -134,22 +117,15 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 		return
 	}
 	item, found := p.deskTask(scope, ref)
-	title, status, step := ref.Title, "", ""
-	if found {
-		title = item.Title
-		status = statusLabel(c, item.Status)
-		if p.projection.CardMeta[item.ID].WorkState == cardWorkAwaitingApproval {
-			status = i18n.T(c, "assistant_contact_awaiting")
-		}
-		if item.NeedsInput != "" {
-			status = i18n.T(c, "assistant_contact_awaiting")
-		}
+	card := view.ActionCard{
+		Badge: p.projectNameFor(ref.Project),
+		Title: ref.Title,
 	}
-	renderDeskCard(c, p.projectNameFor(ref.Project), title, status, step, func() {
-		if !found {
-			return
-		}
-		kit.Secondary(c.Key("open"), i18n.T(c, "assistant_contact_open")).OnClick(func() {
+	if found {
+		card.Code = "#T-" + strconv.FormatUint(item.ID, 10)
+		card.Title = item.Title
+		card.Status, card.StatusTone = taskCardStatus(c, item, p.projection.CardMeta[item.ID])
+		open := func() {
 			current, ok := p.deskTask(scope, ref)
 			if !ok {
 				return
@@ -159,24 +135,40 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 			} else {
 				p.openItem(current)
 			}
-		})
-		if readonly || scope.Target != sailry && !deskItemMatchesTarget(item, scope.Target) {
-			return
 		}
-		if taskStartable(item) && item.WorkExecutor == "" && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {
-			kit.Primary(c.Key("start"), i18n.T(c, "assistant_contact_confirm_start"), !p.projection.CanWrite).OnClick(func() {
-				state := taskUIOf(c)
-				msg := i18n.T(c, "assistant_task_started")
-				p.startTask(item, taskFormOf(item), func(err error) { state.finish(c, err, msg) })
-			})
-		} else if item.Status == service.InReview {
-			kit.Primary(c.Key("accept"), i18n.T(c, "assistant_task_accept"), !p.projection.CanWrite).OnClick(func() {
-				success := i18n.T(c, "assistant_task_accepted")
-				uiState := taskUIOf(c)
-				p.acceptTask(item, func(err error) { uiState.finish(c, err, success) })
-			})
-		} else if p.projection.CardMeta[item.ID].WorkState == cardWorkAwaitingApproval || item.NeedsInput != "" {
-			kit.Primary(c.Key("review"), i18n.T(c, "assistant_contact_review"), false).OnClick(func() { p.openItem(item) })
+		card.Open = open
+		card.Buttons = append(card.Buttons, view.CardButton{Label: i18n.T(c, "assistant_contact_open"), Run: open})
+		if !readonly && (scope.Target == sailry || deskItemMatchesTarget(item, scope.Target)) {
+			if taskStartable(item) && item.WorkExecutor == "" && item.Project != (protocol.ProjectID{}) && taskAgentOwner(item.Owner) {
+				card.Buttons = append(card.Buttons, view.CardButton{
+					Label:    i18n.T(c, "assistant_contact_confirm_start"),
+					Primary:  true,
+					Disabled: !p.projection.CanWrite,
+					Run: func() {
+						state := taskUIOf(c)
+						msg := i18n.T(c, "assistant_task_started")
+						p.startTask(item, taskFormOf(item), func(err error) { state.finish(c, err, msg) })
+					},
+				})
+			} else if item.Status == service.InReview {
+				card.Buttons = append(card.Buttons, view.CardButton{
+					Label:    i18n.T(c, "assistant_task_accept"),
+					Primary:  true,
+					Disabled: !p.projection.CanWrite,
+					Run: func() {
+						success := i18n.T(c, "assistant_task_accepted")
+						uiState := taskUIOf(c)
+						p.acceptTask(item, func(err error) { uiState.finish(c, err, success) })
+					},
+				})
+			} else if p.projection.CardMeta[item.ID].WorkState == cardWorkAwaitingApproval || item.NeedsInput != "" {
+				card.Buttons = append(card.Buttons, view.CardButton{
+					Label:   i18n.T(c, "assistant_contact_review"),
+					Primary: true,
+					Run:     func() { p.openItem(item) },
+				})
+			}
 		}
-	})
+	}
+	card.Render(c)
 }
