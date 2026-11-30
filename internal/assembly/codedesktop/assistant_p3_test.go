@@ -153,30 +153,47 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	// 2. External sources -> Add source -> fill Owner/Repo + enable Close on Done -> Save source.
 	clickAssistantNamed(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_sources"))
 
-	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_add")))
-	ownerInput := scrollToAssistantControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
+	addLabel := assistantTaskCatalog.In("en", "assistant_source_add")
+	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, addLabel))
+	// The source opens in its own dialog over the project settings.
+	sourceForm := func() ui.Rect {
+		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, addLabel)
+		return d.Bounds
+	}
+	w.Await("the source form did not open", func() bool { return sourceForm().W > 0 })
+	ownerInput := scrollToAssistantControl(w, sourceForm, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
 	w.Click(ownerInput)
 	w.Tester.Type("sailry")
-	repoInput := scrollToAssistantControl(w, sourcesDialog, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_repo"))
+	repoInput := scrollToAssistantControl(w, sourceForm, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_repo"))
 	w.Click(repoInput)
 	w.Tester.Type("harbor")
 
-	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleSwitch, assistantTaskCatalog.In("en", "assistant_source_comment_on_done")))
-	closeLabel := assistantTaskCatalog.In("en", "assistant_source_close_on_done")
-	// The switch is at the form's end: scroll the settings pane to it.
-	var closeCB ui.AccessInfo
-	w.Await("the Close issue on Done switch did not scroll into view", func() bool {
-		var ok bool
-		if closeCB, ok = assistantColumnControl(w, sourcesDialog(), ui.RoleSwitch, closeLabel); ok {
-			return true
-		}
-		d := sourcesDialog()
-		w.Tester.Scroll(d.X+d.W*2/3, d.Y+d.H/2, 0, 120)
-		w.Tester.Frame()
-		return false
-	})
-	w.Click(closeCB)
-	clickAssistantTaskFormButton(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_source_save"))
+	// The write-back switches are at the form's end: scroll the form to each.
+	turnOn := func(label string) {
+		t.Helper()
+		var sw ui.AccessInfo
+		lastY := float32(-1)
+		w.Await("the "+label+" switch did not scroll into view", func() bool {
+			var ok bool
+			d := sourceForm()
+			// Scroll it clear of the dialog's action row, or as far as the form goes.
+			if sw, ok = assistantColumnControl(w, d, ui.RoleSwitch, label); ok && (sw.Bounds.Y+sw.Bounds.H < d.Y+d.H-96 || sw.Bounds.Y == lastY) {
+				return true
+			}
+			lastY = sw.Bounds.Y
+			w.Tester.Scroll(d.X+d.W*2/3, d.Y+d.H/2, 0, 120)
+			w.Tester.Frame()
+			return false
+		})
+		w.Click(sw)
+		w.Await("the "+label+" switch did not turn on", func() bool {
+			sw, ok := assistantColumnControl(w, sourceForm(), ui.RoleSwitch, label)
+			return ok && sw.Checked
+		})
+	}
+	turnOn(assistantTaskCatalog.In("en", "assistant_source_comment_on_done"))
+	turnOn(assistantTaskCatalog.In("en", "assistant_source_close_on_done"))
+	clickAssistantTaskFormButton(w, sourceForm, assistantTaskCatalog.In("en", "assistant_task_save"))
 
 	store := workitems.NewStore(profile)
 	w.Await("source did not save and show in sources list", func() bool {

@@ -107,7 +107,15 @@ func TestBotProjectMentionKeepsSingleConversationAndSavesReference(t *testing.T)
 
 func assertSailryModelControls(w *support.Window) {
 	w.T.Helper()
+	if assistantHasGroupChatOverrides(w, assistantMain(w), support.Label) {
+		w.T.Fatal("the chat exposed a mode, permission, or execution identity switch")
+	}
+	// A wide composer shows its controls inline; a narrow one folds them
+	// into settings, which must hold no such switch either.
 	settings := support.Label("composer_settings")
+	if _, compact := assistantColumnControl(w, assistantMain(w), ui.RoleButton, settings); !compact {
+		return
+	}
 	w.Click(awaitAssistantRecipientButton(w, settings))
 	w.Await("the group chat's compact settings did not open", func() bool {
 		main := assistantMain(w)

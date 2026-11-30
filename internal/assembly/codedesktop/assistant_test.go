@@ -489,7 +489,27 @@ func openAssistantProjectSettings(w *support.Window, project string) string {
 		bind := awaitAssistantTaskControl(w, details, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_group_bind_project"))
 		clickAssistantProjectOption(w, bind, project)
 	}
-	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, project))
+	// A bound project's row opens its settings from the row's more menu.
+	more := assistantTaskCatalog.In("en", "assistant_task_more")
+	var menu ui.AccessInfo
+	w.Await("no more menu on the project row "+project, func() bool {
+		entries := w.Tester.AccessAll()
+		for _, title := range entries {
+			if title.Name != project || title.Role != ui.RoleText || !inAssistantColumn(details(), title.Bounds) {
+				continue
+			}
+			mid := title.Bounds.Y + title.Bounds.H/2
+			for _, e := range entries {
+				if e.Role == ui.RoleMenuButton && e.Name == more && !e.Disabled && inAssistantColumn(details(), e.Bounds) &&
+					e.Bounds.Y <= mid && mid <= e.Bounds.Y+e.Bounds.H {
+					menu = e
+					return true
+				}
+			}
+		}
+		return false
+	})
+	clickAssistantProjectOption(w, menu, assistantTaskCatalog.In("en", "assistant_contact_configure"))
 	return "team:" + teamID.String()
 }
 

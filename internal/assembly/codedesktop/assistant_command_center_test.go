@@ -59,7 +59,7 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	openAssistantSidebar(w, "Board")
 	awaitAssistantBoardOnly(w)
 
-	// The native project is listed immediately and saves its own goal.
+	// The native project is listed immediately and saves its own checks.
 	group := openAssistantProjectSettings(w, projAlpha.Name)
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
 	charterDialog := func() ui.Rect {
@@ -67,12 +67,12 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("charter setup dialog did not open", func() bool { return charterDialog().W > 0 })
-	fillAssistantTaskField(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_goal"), "Keep P99 under 50ms")
+	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 
-	w.Await("project settings did not save the goal and preserve its responsible group", func() bool {
+	w.Await("project settings did not save the heartbeat and preserve its responsible group", func() bool {
 		c, ok, err := store.ReadCharter(projAlpha.ID)
-		return err == nil && ok && c.Goal == "Keep P99 under 50ms" && c.Lead == group && charterDialog().W == 0
+		return err == nil && ok && c.Heartbeat == 30 && c.Lead == group && charterDialog().W == 0
 	})
 
 	const reportTitle = "API latency above target"
