@@ -399,9 +399,12 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 				if item.Owner == "" {
 					ink = pal.MutedForeground
 				}
-				taskInlineMenu(c, "assistant-task-inline-owner", i18n.T(c, "assistant_task_owner"), taskOwnerSelectOptions(c, s, true), item.Owner,
-					taskOwnerName(c, s, item.Owner), ink, func() { renderOwnerAvatarAt(c, s, item.Owner, m.cardAvatar) }, func(next string) {
-						quickSave(func(f *taskForm) { f.Owner = next })
+				taskInlineCustomMenu(c, "assistant-task-inline-owner", i18n.T(c, "assistant_task_owner"),
+					taskOwnerName(c, s, item.Owner), ink, func() { renderOwnerAvatarAt(c, s, item.Owner, m.cardAvatar) },
+					func(menu *kit.Menu) {
+						fillOwnerMenu(c, s, menu, item.Owner, true, func(next string) {
+							quickSave(func(f *taskForm) { f.Owner = next })
+						})
 					})
 				return
 			}
@@ -530,6 +533,16 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 // on hover, on a quiet button opening a menu of options. Choosing another
 // calls pick.
 func taskInlineMenu(c *ui.Context, id, name string, options []kit.SelectOption, selected, shown string, ink ui.Color, leading func(), pick func(string)) {
+	taskInlineCustomMenu(c, id, name, shown, ink, leading, func(menu *kit.Menu) {
+		for _, o := range options {
+			if menu.Item(o.Label).Checked(o.Value == selected).Disabled(o.Disabled).Chosen() && o.Value != selected {
+				pick(o.Value)
+			}
+		}
+	})
+}
+
+func taskInlineCustomMenu(c *ui.Context, id, name, shown string, ink ui.Color, leading func(), build func(*kit.Menu)) {
 	p, m := theme.Of(c), metricsOf(c)
 	kit.MenuButton(c.Key(id), id, func(b ui.Element) {
 		open := kit.MenuOpen(c, id)
@@ -546,11 +559,5 @@ func taskInlineMenu(c *ui.Context, id, name string, options []kit.SelectOption, 
 			ui.Text(c.Key("value"), shown).FontSize(m.title).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Icon(c.Key("chevron"), icons.ChevronDown).FontSize(m.title).TextColor(chevron).Shrink(0)
 		})
-	}, func(menu *kit.Menu) {
-		for _, o := range options {
-			if menu.Item(o.Label).Checked(o.Value == selected).Disabled(o.Disabled).Chosen() && o.Value != selected {
-				pick(o.Value)
-			}
-		}
-	}, kit.MenuOptions{MaxHeight: 320})
+	}, build, kit.MenuOptions{MaxHeight: 320})
 }

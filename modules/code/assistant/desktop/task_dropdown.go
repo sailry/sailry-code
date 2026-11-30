@@ -58,17 +58,52 @@ func taskOwnerSelectOptions(c *ui.Context, s screen, unassigned bool) []kit.Sele
 		Value: taskOwnerHuman,
 		Label: i18n.T(c, "assistant_task_owner_human"),
 	})
-	for _, r := range s.Recipients {
-		if r.Group != "team" && r.Group != "role" {
+	seen := map[string]bool{}
+	for _, group := range []string{"team", "role"} {
+		for _, r := range s.Recipients {
+			if r.Group != group || seen[r.Key] {
+				continue
+			}
+			seen[r.Key] = true
+			options = append(options, kit.SelectOption{
+				Value: r.Key,
+				Label: r.displayName(c),
+			})
+		}
+	}
+	return options
+}
+
+// fillOwnerMenu populates a Kit menu with avatar-led owner entries separated
+// into unassigned/self, groups, and Bots (omitting model-only fallback).
+func fillOwnerMenu(c *ui.Context, s screen, menu *kit.Menu, selected string, unassigned bool, pick func(string)) {
+	add := func(key, label string) {
+		k := key
+		if menu.Item(label).Mark(func() { renderOwnerAvatarAt(c, s, k, 16) }).Checked(k == selected).Chosen() && k != selected {
+			pick(k)
+		}
+	}
+	if unassigned {
+		add("", i18n.T(c, "assistant_task_owner_none"))
+	}
+	add(taskOwnerHuman, i18n.T(c, "assistant_task_owner_human"))
+	seen := map[string]bool{}
+	for _, group := range []string{"team", "role"} {
+		var rows []recipientRow
+		for _, r := range s.Recipients {
+			if r.Group == group && !seen[r.Key] {
+				seen[r.Key] = true
+				rows = append(rows, r)
+			}
+		}
+		if len(rows) == 0 {
 			continue
 		}
-		options = append(options, kit.SelectOption{
-			Value: r.Key,
-			Label: r.displayName(c),
-		})
+		menu.Separator()
+		for _, r := range rows {
+			add(r.Key, r.displayName(c))
+		}
 	}
-	options = append(options, kit.SelectOption{Value: service.OwnerModel, Label: i18n.T(c, "assistant_task_owner_model")})
-	return options
 }
 
 func taskProjectSelectOptions(c *ui.Context, s screen) []kit.SelectOption {
