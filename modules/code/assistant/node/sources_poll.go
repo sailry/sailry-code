@@ -72,19 +72,11 @@ type pollSourcesResult struct {
 	Errors       map[string]string
 }
 
-func connectorKindForSource(kind assistant.SourceKind) protocol.ConnectorKind {
-	switch kind {
-	case assistant.SourceKindGitHubRepo:
-		return protocol.ConnectorKindGitHub
-	case assistant.SourceKindSentryProject:
-		return protocol.ConnectorKindSentry
-	default:
-		return ""
-	}
-}
-
 func connectorAccountMatchesSource(account native.ConnectorAccountSummary, kind assistant.SourceKind) bool {
-	want := connectorKindForSource(kind)
+	if kind == assistant.SourceKindRSSFeed {
+		return true
+	}
+	want := kind.ConnectorKind()
 	if want == "" {
 		return false
 	}
@@ -92,6 +84,9 @@ func connectorAccountMatchesSource(account native.ConnectorAccountSummary, kind 
 }
 
 func connectorAPIBase(account native.ConnectorAccountSummary, kind assistant.SourceKind) (string, error) {
+	if account.BaseURL != "" {
+		return strings.TrimRight(account.BaseURL, "/"), nil
+	}
 	host := ""
 	if len(account.AllowedHosts) > 0 {
 		host = strings.TrimSpace(account.AllowedHosts[0])
@@ -111,6 +106,31 @@ func connectorAPIBase(account native.ConnectorAccountSummary, kind assistant.Sou
 			host = "sentry.io"
 		}
 		return "https://" + host, nil
+	case assistant.SourceKindGiteeRepo:
+		if host == "" {
+			host = "gitee.com"
+		}
+		return "https://" + host + "/api/v5", nil
+	case assistant.SourceKindBitbucketRepo:
+		if host == "" {
+			host = "api.bitbucket.org"
+		}
+		return "https://" + host + "/2.0", nil
+	case assistant.SourceKindGitLabProject:
+		if host == "" {
+			host = "gitlab.com"
+		}
+		return "https://" + host, nil
+	case assistant.SourceKindLinearTeam:
+		if host == "" {
+			host = "api.linear.app"
+		}
+		return "https://" + host + "/graphql", nil
+	case assistant.SourceKindGiteaRepo, assistant.SourceKindJiraProject:
+		if host != "" {
+			return "https://" + host, nil
+		}
+		return "", errors.New("connector API base is required")
 	default:
 		return "", errors.New("unsupported external source kind")
 	}
@@ -293,6 +313,9 @@ func pollGitHubSource(
 				"Accept":               "application/vnd.github+json",
 				"X-GitHub-Api-Version": "2022-11-28",
 			}
+			if page == 0 && src.Cursor.LastModified != "" {
+				headers["If-Modified-Since"] = src.Cursor.LastModified
+			}
 			if page == 0 && src.Cursor.ETag != "" {
 				headers["If-None-Match"] = src.Cursor.ETag
 			}
@@ -323,6 +346,7 @@ func pollGitHubSource(
 				break
 			}
 			if page == 0 {
+				nextCursor.LastModified = resp.Headers.Get("Last-Modified")
 				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
 					nextCursor.ETag = etag
 				}
@@ -396,6 +420,9 @@ func pollGitHubSource(
 			"Accept":               "application/vnd.github+json",
 			"X-GitHub-Api-Version": "2022-11-28",
 		}
+		if src.Cursor.ActionsLastModified != "" {
+			headers["If-Modified-Since"] = src.Cursor.ActionsLastModified
+		}
 		if src.Cursor.ActionsETag != "" {
 			headers["If-None-Match"] = src.Cursor.ActionsETag
 		}
@@ -422,6 +449,7 @@ func pollGitHubSource(
 				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
 					nextCursor.ActionsETag = etag
 				}
+				nextCursor.ActionsLastModified = resp.Headers.Get("Last-Modified")
 				for _, run := range runs.WorkflowRuns {
 					if run.ID <= 0 {
 						continue
@@ -519,6 +547,9 @@ func pollSentrySource(
 	headers := map[string]string{
 		"Accept": "application/json",
 	}
+	if src.Cursor.LastModified != "" {
+		headers["If-Modified-Since"] = src.Cursor.LastModified
+	}
 	if src.Cursor.ETag != "" {
 		headers["If-None-Match"] = src.Cursor.ETag
 	}
@@ -545,6 +576,7 @@ func pollSentrySource(
 	if err := json.Unmarshal(resp.Body, &issues); err != nil {
 		return nil, src.Cursor, errors.New("invalid Sentry issues response")
 	}
+	nextCursor.LastModified = resp.Headers.Get("Last-Modified")
 	if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
 		nextCursor.ETag = etag
 	}
@@ -616,7 +648,7 @@ func pollSentrySource(
 }
 
 // pollProjectSources polls enabled external sources (or a single requested
-// sourceID) for projectID exclusively through host.ConnectorHTTP. Per-source
+// sourceID) for projectID. Authenticated reads use host.ConnectorHTTP. Per-source
 // errors are captured as sanitized cursor.LastError without blocking other
 // sources or failing the caller's heartbeat.
 func pollProjectSources(
@@ -672,28 +704,6 @@ func pollProjectSources(
 		accountByID[a.ID] = a
 	}
 
-	recordErr := func(src assistant.ProjectSource, cursor assistant.SourceCursor, err error) (string, assistant.SourceCursor) {
-		msg := sanitizeExternalError(err)
-		cursor.LastPolledAt = nowMs
-		cursor.LastError = msg
-		_, _, _ = svc.store.ApplyProjectSourcePollCursor(src, cursor)
-		return msg, cursor
-	}
-
-	if accErr != nil {
-		for _, src := range targets {
-			res.Polled++
-			unlock := svc.lockSourcePoll(projectID, src.ID)
-			msg, _ := recordErr(src, src.Cursor, accErr)
-			unlock()
-			if res.Errors == nil {
-				res.Errors = make(map[string]string)
-			}
-			res.Errors[src.ID] = msg
-		}
-		return res
-	}
-
 	type sourcePollFetch struct {
 		src        assistant.ProjectSource
 		drafts     []assistant.TriageItem
@@ -716,6 +726,10 @@ func pollProjectSources(
 		out := sourcePollFetch{src: src, nextCursor: src.Cursor}
 		account, found := accountByID[src.Account]
 		switch {
+		case src.Kind == assistant.SourceKindRSSFeed && src.Account == (protocol.ConnectorAccountID{}):
+			out.drafts, out.nextCursor, out.pollErr = pollFeed(pollCtx, host, src, now)
+		case accErr != nil:
+			out.preErr = accErr
 		case !found:
 			out.preErr = errors.New("connector account is unavailable")
 		case !account.Enabled:
@@ -729,7 +743,7 @@ func pollProjectSources(
 			case assistant.SourceKindSentryProject:
 				out.drafts, out.nextCursor, out.pollErr = pollSentrySource(pollCtx, host, account, src, now)
 			default:
-				out.pollErr = errors.New("unsupported source kind")
+				out.drafts, out.nextCursor, out.pollErr = pollEngineeringSource(pollCtx, host, account, src, now)
 			}
 		}
 		fetched[i] = out
@@ -753,7 +767,7 @@ func pollProjectSources(
 	}
 
 	// Commit cursor updates and triage items sequentially in source order so
-	// triage item numbering is deterministic and SQLite writes never race across sources.
+	// triage item numbering is deterministic across concurrent network reads.
 	seen := make(map[uint64]bool)
 	appendChanged := func(changed []assistant.TriageItem) {
 		for _, it := range changed {
@@ -772,44 +786,21 @@ func pollProjectSources(
 
 	for _, f := range fetched {
 		res.Polled++
-		unlock := svc.lockSourcePoll(projectID, f.src.ID)
-		if f.preErr != nil {
-			msg, _ := recordErr(f.src, f.src.Cursor, f.preErr)
-			unlock()
-			setErr(f.src.ID, msg)
-			continue
-		}
-		if f.pollErr != nil {
-			if len(f.drafts) > 0 {
-				if _, applied, _ := svc.store.ApplyProjectSourcePollCursor(f.src, f.nextCursor); applied {
-					changed, _ := svc.store.UpsertTriageItems(nodeID, projectID, f.src.ID, f.drafts, nowMs)
-					appendChanged(changed)
-				}
-			}
-			msg, _ := recordErr(f.src, f.nextCursor, f.pollErr)
-			unlock()
-			setErr(f.src.ID, msg)
-			continue
-		}
+		pollErr := errors.Join(f.preErr, f.pollErr)
 		f.nextCursor.LastPolledAt = nowMs
-		f.nextCursor.LastError = ""
-		_, applied, curErr := svc.store.ApplyProjectSourcePollCursor(f.src, f.nextCursor)
-		if curErr != nil || !applied {
-			// Skip stale-target drafts without clobbering a concurrently reset cursor.
-			unlock()
+		f.nextCursor.LastError = sanitizeExternalError(pollErr)
+		changed, applied, err := svc.store.ApplyProjectSourcePollResult(nodeID, f.src, f.nextCursor, f.drafts, nowMs)
+		if err != nil {
+			setErr(f.src.ID, sanitizeExternalError(err))
 			continue
 		}
-		if len(f.drafts) > 0 {
-			changed, upsertErr := svc.store.UpsertTriageItems(nodeID, projectID, f.src.ID, f.drafts, nowMs)
-			if upsertErr != nil {
-				msg, _ := recordErr(f.src, f.nextCursor, upsertErr)
-				unlock()
-				setErr(f.src.ID, msg)
-				continue
-			}
-			appendChanged(changed)
+		if !applied {
+			continue
 		}
-		unlock()
+		appendChanged(changed)
+		if pollErr != nil {
+			setErr(f.src.ID, f.nextCursor.LastError)
+		}
 	}
 	return res
 }

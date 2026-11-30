@@ -273,6 +273,14 @@ func matchEnabledSourceForRef(sources []assistant.ProjectSource, provider string
 				return src, true
 			}
 		}
+	default:
+		for _, src := range sources {
+			if src.Enabled && src.Kind.Provider() == provider && ref.Provider == provider {
+				if _, ok := engineeringIssueID(src, ref); ok {
+					return src, true
+				}
+			}
+		}
 	}
 	return assistant.ProjectSource{}, false
 }
@@ -292,7 +300,7 @@ func twoWayActionNeeded(src assistant.ProjectSource, ref protocol.ExternalRef, k
 		case protocol.TaskFeedbackDelivered:
 			return src.TwoWay.CommentOnDelivered
 		}
-	case assistant.SourceKindSentryProject:
+	case assistant.SourceKindSentryProject, assistant.SourceKindGiteeRepo, assistant.SourceKindGiteaRepo, assistant.SourceKindGitLabProject, assistant.SourceKindBitbucketRepo, assistant.SourceKindLinearTeam, assistant.SourceKindJiraProject:
 		if ref.Kind != "issue" {
 			return false
 		}
@@ -396,6 +404,9 @@ func observedSync(ctx context.Context, host native.Host, src assistant.ProjectSo
 		resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: map[string]string{"Accept": "application/json"}})
 		return err == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(resp.Body, out) == nil
 	}
+	if src.Kind != assistant.SourceKindGitHubRepo && src.Kind != assistant.SourceKindSentryProject {
+		return observeEngineeringWrite(ctx, host, src, req, marker)
+	}
 	switch req.Method {
 	case http.MethodPost:
 		var comments []struct {
@@ -466,7 +477,7 @@ func runSyncHTTP(
 	}
 	target := errLabel + " (" + step.target + ")"
 	marker := "<!-- sailry-work:" + step.id + " -->"
-	if req.Method == http.MethodPost {
+	if req.Method == http.MethodPost && (src.Kind == assistant.SourceKindGitHubRepo || src.Kind == assistant.SourceKindSentryProject) {
 		var body map[string]string
 		if err := json.Unmarshal(req.Body, &body); err != nil {
 			return err, true
@@ -511,6 +522,9 @@ func runSyncHTTP(
 			return apiErr, true
 		}
 		return store.FinishSync(src, step.id, "failed", target), true
+	}
+	if src.Kind == assistant.SourceKindLinearTeam && !linearMutationOK(resp.Body) {
+		return errors.Join(errors.New("Linear mutation requires remote inspection"), store.FinishSync(src, step.id, "unknown", target)), true
 	}
 	if err := store.FinishSync(src, step.id, "succeeded", target); err != nil {
 		return err, true
@@ -681,7 +695,7 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 			}
 		}
 	default:
-		return nil
+		return writeEngineeringFeedback(ctx, host, svc.store, src, base, payload, kind)
 	}
 
 	if src.Cursor.LastError != "" {
