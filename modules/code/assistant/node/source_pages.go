@@ -174,6 +174,7 @@ func readSourcePages(ctx context.Context, h native.Host, s assistant.ProjectSour
 	for n := 0; n < limit; n++ {
 		if *page != "" {
 			if err := applySourcePage(s.Kind, &req, *page); err != nil {
+				*page, *etag, *modified = "", "", ""
 				return err
 			}
 		}
@@ -189,6 +190,9 @@ func readSourcePages(ctx context.Context, h native.Host, s assistant.ProjectSour
 			return nil
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if *page != "" && (resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 410 || resp.StatusCode == 422) {
+				*page, *etag, *modified = "", "", ""
+			}
 			if s.Kind == assistant.SourceKindBitbucketRepo && strings.HasPrefix(req.URL, "https://api.bitbucket.org/") && strings.Contains(req.URL, "/issues?") && (resp.StatusCode == 404 || resp.StatusCode == 410) {
 				return errors.New("Bitbucket Cloud retired its native issue tracker; configure Jira for issues")
 			}
@@ -199,6 +203,9 @@ func readSourcePages(ctx context.Context, h native.Host, s assistant.ProjectSour
 			return errors.New(message)
 		}
 		if err := consume(resp.Body); err != nil {
+			if *page != "" {
+				*page, *etag, *modified = "", "", ""
+			}
 			return err
 		}
 		next, err := nextSourcePage(s.Kind, req, resp)
@@ -212,6 +219,7 @@ func readSourcePages(ctx context.Context, h native.Host, s assistant.ProjectSour
 			*etag, *modified = "", ""
 		}
 		if next != "" && *page == next {
+			*page, *etag, *modified = "", "", ""
 			return errors.New("feedback pagination repeated its cursor")
 		}
 		*page = next

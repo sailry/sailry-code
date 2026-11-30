@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 )
 
@@ -81,11 +82,35 @@ func (d *slackDriver) Run(ctx context.Context, c *imConnection) error {
 	stop := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stop()
 	ws.SetReadLimit(2 << 20)
+	_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(45 * time.Second))
+	})
+	pingCtx, stopPing := context.WithCancel(ctx)
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-ticker.C:
+				if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					_ = ws.Close()
+					return
+				}
+			}
+		}
+	}()
+	defer func() { stopPing(); _ = ws.Close(); <-pingDone }()
 	for {
 		var env slackEnvelope
 		if err := ws.ReadJSON(&env); err != nil {
 			return err
 		}
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
 		if env.Type == "hello" {
 			c.Connected()
 		}
@@ -131,7 +156,8 @@ func receiveSlack(ctx context.Context, c *imConnection, env slackEnvelope, bot s
 	if profile.Name == "" {
 		profile.Name = profile.Real
 	}
-	if !strings.HasPrefix(profile.Avatar, "https://") {
+	profile.Name = truncateUTF8(compactLine(profile.Name, 128), 128)
+	if !assistant.ValidSenderAvatar(profile.Avatar) {
 		profile.Avatar = ""
 	}
 	thread := e.Thread
@@ -139,7 +165,7 @@ func receiveSlack(ctx context.Context, c *imConnection, env slackEnvelope, bot s
 		thread = e.Ts
 	}
 	return c.Receive(ctx, e.Channel, imMessage{EventID: e.Ts, MessageID: e.Ts, SenderID: e.User, Name: profile.Name, AvatarURL: profile.Avatar,
-		Text: text, ThreadID: thread, ReplyTo: e.Ts, Mentioned: strings.Contains(e.Text, mention), Direct: e.ChannelType == "im" || strings.HasPrefix(e.Channel, "D")})
+		Text: truncateUTF8(text, 65536), ThreadID: thread, ReplyTo: e.Ts, Mentioned: strings.Contains(e.Text, mention), Direct: e.ChannelType == "im" || strings.HasPrefix(e.Channel, "D")})
 }
 
 var slackTimestamp = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)

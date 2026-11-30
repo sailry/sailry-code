@@ -94,6 +94,11 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		bindings := []pluginSourceBinding{}
 		for _, s := range all {
 			if s.Kind == assistant.SourceKindPlugin && s.PackageID == pkg && s.Enabled {
+				if project == (protocol.ProjectID{}) && s.Project != (protocol.ProjectID{}) {
+					if err := host.CheckProjectAccess(ctx, s.Project, false); err != nil {
+						continue
+					}
+				}
 				bindings = append(bindings, pluginBinding(s))
 			}
 		}

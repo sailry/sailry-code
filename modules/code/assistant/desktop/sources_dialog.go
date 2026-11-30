@@ -352,8 +352,8 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			FeishuAppID: strings.TrimSpace(f.feishuApp), FeishuOwner: strings.TrimSpace(f.feishuOwner),
 			Owner: strings.TrimSpace(f.owner), Repo: strings.TrimSpace(f.repo), Branch: strings.TrimSpace(f.branch),
 			IncludeIssues: f.includeIssues, IncludePRs: f.includePRs, IncludeCI: f.includeCI,
-			GitLabProjectPath: f.gitlabPath, LinearTeamKey: f.linearTeam, LinearStates: parseLabelsCSV(f.linearStates),
-			JiraProjectKey: f.jiraKey, JiraJQL: f.jiraJQL, FeedURL: f.feedURL,
+			GitLabProjectPath: strings.TrimSpace(f.gitlabPath), LinearTeamKey: strings.TrimSpace(f.linearTeam), LinearStates: parseLabelsCSV(f.linearStates),
+			JiraProjectKey: strings.TrimSpace(f.jiraKey), JiraJQL: strings.TrimSpace(f.jiraJQL), FeedURL: strings.TrimSpace(f.feedURL),
 			Labels:    parseLabelsCSV(f.labelsText),
 			SentryOrg: strings.TrimSpace(f.sentryOrg), SentryProject: strings.TrimSpace(f.sentryProject), SentryQuery: strings.TrimSpace(f.sentryQuery),
 			TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CloseIssueOnDone: f.closeIssueOnDone, CommentOnDelivered: f.commentOnDelivered},
@@ -505,7 +505,8 @@ func renderSourcesList(
 			})
 
 			var meta []string
-			if src.Kind == service.SourceKindGitHubRepo {
+			switch src.Kind {
+			case service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindBitbucketRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo:
 				if src.IncludeIssues {
 					meta = append(meta, i18n.T(c, "assistant_source_include_issues"))
 				}
@@ -515,8 +516,10 @@ func renderSourcesList(
 				if src.IncludeCI {
 					meta = append(meta, i18n.T(c, "assistant_source_include_ci"))
 				}
-			} else if src.SentryQuery != "" {
-				meta = append(meta, src.SentryQuery)
+			default:
+				if src.SentryQuery != "" {
+					meta = append(meta, src.SentryQuery)
+				}
 			}
 			if src.Kind.Polled() && src.Cursor.LastPolledAt > 0 {
 				meta = append(meta, i18n.T(c, "assistant_source_last_synced", "time", taskStamp(c, src.Cursor.LastPolledAt, 0)))
@@ -592,7 +595,7 @@ func renderSourceEditForm(
 				if s.SourceAccountsError != "" {
 					hint = s.SourceAccountsError
 				}
-				ui.Text(c.Key("no-acct"), hint).FontSize(kit.RowFont).TextColor(p.Description())
+				ui.Text(c.Key("no-acct"), hint).FontSize(kit.CaptionFont).TextColor(p.Description())
 			}
 		})
 
@@ -627,9 +630,12 @@ func renderSourceEditForm(
 		field("assistant_source_feed_url", &f.feedURL, "https://")
 		opts := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_feed_anonymous")}}
 		for _, acct := range s.SourceAccounts {
-			if acct.Enabled && service.FeedAccountAllowsURL(f.feedURL, acct.AllowedHosts) {
+			if acct.Enabled && service.FeedAccountAllowsURL(strings.TrimSpace(f.feedURL), acct.AllowedHosts) {
 				opts = append(opts, kit.SelectOption{Value: acct.ID.String(), Label: acct.Label})
 			}
+		}
+		if f.accountKey != "" && !slices.ContainsFunc(opts, func(opt kit.SelectOption) bool { return opt.Value == f.accountKey }) {
+			f.accountKey = ""
 		}
 		label := i18n.T(c, "assistant_source_account")
 		taskStackField(c, "feed-account", label, func() {
@@ -644,9 +650,7 @@ func renderSourceEditForm(
 	switch f.kind {
 	case service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindBitbucketRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo:
 		taskStackField(c, "feeds", i18n.T(c, "assistant_source_feeds"), func() {
-			if f.kind != service.SourceKindBitbucketRepo || f.includeIssues {
-				sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), &f.includeIssues, locked)
-			}
+			sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), &f.includeIssues, locked)
 			sourceSwitchRow(c, "prs", i18n.T(c, "assistant_source_include_prs"), &f.includePRs, locked)
 			if f.kind != service.SourceKindGiteeRepo && f.kind != service.SourceKindGiteaRepo {
 				sourceSwitchRow(c, "ci", i18n.T(c, "assistant_source_include_ci"), &f.includeCI, locked)
@@ -656,7 +660,7 @@ func renderSourceEditForm(
 	if f.kind.Polled() {
 		ui.Text(c.Key("readonly"), i18n.T(c, "assistant_source_read_only")).FontSize(kit.CaptionFont).TextColor(p.Description())
 	}
-	if f.kind != service.SourceKindRSSFeed && (f.kind != service.SourceKindBitbucketRepo || f.includeIssues || f.commentOnDone || f.closeIssueOnDone || f.commentOnDelivered) {
+	if f.kind != service.SourceKindRSSFeed {
 		taskStackField(c, "two-way", i18n.T(c, "assistant_source_two_way"), func() {
 			sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
 			sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)

@@ -357,6 +357,12 @@ func queueProjectWakeTurn(
 			// Respect Harness's daily module turn budget without failing or retrying.
 			return false, nil
 		}
+		if faultIs(err, protocol.ErrorCodeNotFound) {
+			if svc != nil && svc.store != nil {
+				_, _ = svc.store.SetCharterScheduleError(charter.Project, sanitizeExternalError(err))
+			}
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil
@@ -437,6 +443,10 @@ func handleBriefWake(ctx context.Context, host native.Host, event native.WakeEve
 		}
 		if wakeID != "" {
 			_ = svc.store.DeletePendingBriefWake(projectID, wakeID)
+		}
+		if faultIs(err, protocol.ErrorCodeNotFound) {
+			_, _ = svc.store.SetCharterScheduleError(charter.Project, sanitizeExternalError(err))
+			return nil
 		}
 		return err
 	}

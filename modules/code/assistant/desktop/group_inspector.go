@@ -111,9 +111,19 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 						tags = append(tags, name)
 					}
 				}
-				edit := func() { d.edit(s, row.Key, src) }
+				if !src.Enabled {
+					tags = append(tags, i18n.T(c, "assistant_source_disabled"))
+				}
+				edit := func() {
+					d.edit(s, row.Key, src)
+					if a.RefreshSourceAccounts != nil {
+						a.RefreshSourceAccounts()
+					}
+				}
 				renderGroupRow(c, src.ID, channelLabel(c, s, src), tags, nil, func() {
-					renderChannelStatus(c, s, src)
+					if src.Enabled {
+						renderChannelStatus(c, s, src)
+					}
 					sourceMoreMenu(c, src.ID, !s.CanWrite, func(m *kit.Menu) {
 						if m.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
 							edit()
@@ -135,7 +145,12 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 			Message: i18n.T(c, "assistant_source_delete_message", "source", sourceDisplayTarget(*src)),
 			Buttons: []string{i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_source_delete_confirm")}, Cancel: 0, Default: 0, Destructive: []int{1}})
 		if choice == 1 && s.CanWrite && a.DeleteProjectSource != nil {
-			a.DeleteProjectSource(src.Project, src.ID, src.Revision, func(err error) { tasks.finish(c, err, i18n.T(c, "assistant_source_deleted")) })
+			a.DeleteProjectSource(src.Project, src.ID, src.Revision, func(err error) {
+				if err == nil && a.RefreshSourceAccounts != nil {
+					a.RefreshSourceAccounts()
+				}
+				tasks.finish(c, err, i18n.T(c, "assistant_source_deleted"))
+			})
 		}
 		if choice >= 0 || !open {
 			d.deleting = nil
@@ -155,7 +170,7 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 	inspectorSection(c, "responsible-projects", i18n.T(c, "assistant_group_projects"), func() {
 		label := i18n.T(c, "assistant_group_bind_project")
 		kit.MenuButton(c.Key("bind"), "assistant-bind-"+row.Key, func(b ui.Element) {
-			b.Label(label).Disabled(!s.CanWrite || !slices.ContainsFunc(s.CharterProjects, func(p projectNavRow) bool { return p.Charter.Lead != row.Key })).Padding(4, 8).Cursor(ui.CursorPointer).Children(func() {
+			kit.SecondaryLook(c, b.Label(label)).Disabled(!s.CanWrite || !slices.ContainsFunc(s.CharterProjects, func(p projectNavRow) bool { return p.Charter.Lead != row.Key })).Children(func() {
 				ui.Text(c, label).FontSize(kit.CaptionFont).TextColor(theme.Of(c).Foreground).SingleLine()
 			})
 		}, func(m *kit.Menu) {
@@ -164,7 +179,7 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 					save(p.Charter, row.Key)
 				}
 			}
-		}, kit.MenuOptions{Match: true, MaxHeight: 320})
+		}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, MaxHeight: 320})
 	}, func() {
 		found := false
 		for _, p := range s.CharterProjects {

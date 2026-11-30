@@ -150,6 +150,7 @@ type inspectorRow struct {
 	TitlePrefix func()
 	Title       string
 	Detail      string
+	Tags        []string
 	Trailing    func()
 	Open        func()
 }
@@ -161,9 +162,26 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
 	}
 	row.FillWidth().MinWidth(0).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		kit.Meta(c.Key("texts"), kit.MetaProps{
-			Leading: r.Leading, BeforeTitle: r.TitlePrefix, Title: r.Title, Description: r.Detail, DescriptionLines: 1,
-		}).Grow(1).TextColor(p.Foreground)
+		if len(r.Tags) > 0 {
+			if r.Leading != nil {
+				r.Leading()
+			}
+			ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+				if r.TitlePrefix != nil {
+					ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+						r.TitlePrefix()
+						ui.Text(c.Key("title"), r.Title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+					})
+				} else {
+					ui.Text(c.Key("title"), r.Title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").FillWidth()
+				}
+				kit.Tags(c.Key("tags"), r.Tags...)
+			})
+		} else {
+			kit.Meta(c.Key("texts"), kit.MetaProps{
+				Leading: r.Leading, BeforeTitle: r.TitlePrefix, Title: r.Title, Description: r.Detail, DescriptionLines: 1,
+			}).Grow(1).TextColor(p.Foreground)
+		}
 		if r.Trailing != nil {
 			ui.Row(c.Key("trail")).Shrink(0).Gap(8).AlignItems(ui.Center).Children(r.Trailing)
 		}

@@ -107,8 +107,10 @@ func (s ProjectSource) IMAccountKey() string {
 		id = s.Config["bot_id"]
 	case "telegram":
 		id, _, _ = strings.Cut(s.Config["bot_token"], ":")
-	case "discord", "slack":
+	case "discord":
 		id = s.Config["bot_token"]
+	case "slack":
+		id = s.Config["app_token"]
 	}
 	return sourceHash(s.Driver, id)
 }

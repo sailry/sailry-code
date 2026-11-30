@@ -480,7 +480,9 @@ func validateStoredProjectSource(src ProjectSource) error {
 	}
 	if len(src.Cursor.Page) > MaxSourcePageBytes || len(src.Cursor.PullsPage) > MaxSourcePageBytes || len(src.Cursor.ActionsPage) > MaxSourcePageBytes ||
 		len(src.Cursor.UpdatedSince) > maxSourceCursorBytes || len(src.Cursor.ETag) > maxSourceCursorBytes ||
-		len(src.Cursor.ActionsETag) > maxSourceCursorBytes || len(src.Cursor.LastError) > maxSourceErrorBytes ||
+		len(src.Cursor.PullsETag) > maxSourceCursorBytes || len(src.Cursor.ActionsETag) > maxSourceCursorBytes ||
+		len(src.Cursor.LastModified) > maxSourceCursorBytes || len(src.Cursor.PullsLastModified) > maxSourceCursorBytes ||
+		len(src.Cursor.ActionsLastModified) > maxSourceCursorBytes || len(src.Cursor.LastError) > maxSourceErrorBytes ||
 		src.Cursor.LastPolledAt < 0 {
 		return errors.New("invalid project source cursor")
 	}

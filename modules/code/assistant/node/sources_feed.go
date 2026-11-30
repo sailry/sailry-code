@@ -19,6 +19,27 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+var feedBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+func isFeedBlockedIP(ip netip.Addr) bool {
+	for _, p := range feedBlockedPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve and dial the same address. An explicitly entered LAN address may use
 // HTTP. DNS answers for other feeds must remain public on each new connection.
 func dialFeed(ctx context.Context, network, address string) (net.Conn, error) {
@@ -33,7 +54,7 @@ func dialFeed(ctx context.Context, network, address string) (net.Conn, error) {
 	literal, _ := netip.ParseAddr(host)
 	for _, ip := range addrs {
 		ip = ip.Unmap()
-		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() && ip != literal.Unmap() {
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || isFeedBlockedIP(ip) || (ip.IsPrivate() && ip != literal.Unmap()) {
 			return nil, errors.New("feed destination address is not permitted")
 		}
 	}

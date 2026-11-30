@@ -275,7 +275,7 @@ func observeEngineeringWrite(ctx context.Context, h native.Host, s assistant.Pro
 			}
 		}
 		r, err := connectorHTTPWithTimeout(ctx, h, s.Account, native.HTTPRequest{Method: http.MethodPost, URL: endpoint, Body: body, Headers: map[string]string{"Content-Type": "application/json"}})
-		if err != nil || r.StatusCode != 200 || json.Unmarshal(r.Body, &observed) != nil || len(observed.Errors) > 0 || observed.Data.Issue.ID != id || observed.Data.Issue.Team.Key != s.LinearTeamKey {
+		if err != nil || r.StatusCode != 200 || json.Unmarshal(r.Body, &observed) != nil || len(observed.Errors) > 0 || observed.Data.Issue.ID != id || !strings.EqualFold(observed.Data.Issue.Team.Key, s.LinearTeamKey) {
 			return false
 		}
 		if mutation.Variables.Input.StateID != "" {
@@ -298,6 +298,22 @@ func observeEngineeringWrite(ctx context.Context, h native.Host, s assistant.Pro
 			return false
 		}
 		endpoint = endpoint[:i] + "/" + url.PathEscape(s.Repo) + endpoint[i:]
+	}
+	if req.Method == http.MethodPost {
+		sep := "?"
+		if strings.Contains(endpoint, "?") {
+			sep = "&"
+		}
+		switch s.Kind {
+		case assistant.SourceKindGiteeRepo:
+			endpoint += sep + "order=desc&per_page=100"
+		case assistant.SourceKindBitbucketRepo:
+			endpoint += sep + "sort=-created_on&pagelen=100"
+		case assistant.SourceKindJiraProject:
+			endpoint += sep + "orderBy=-created&maxResults=100"
+		case assistant.SourceKindGitLabProject:
+			endpoint += sep + "sort=desc&per_page=100"
+		}
 	}
 	r, err := connectorHTTPWithTimeout(ctx, h, s.Account, native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: map[string]string{"Accept": "application/json"}})
 	if err != nil || r.StatusCode != 200 {

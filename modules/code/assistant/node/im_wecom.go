@@ -174,6 +174,7 @@ func (d *weComDriver) Run(ctx context.Context, c *imConnection) error {
 	done := make(chan struct{})
 	go func() { defer close(done); s.heartbeat(ctx) }()
 	defer func() {
+		c.Disconnected()
 		d.mu.Lock()
 		if d.session == s {
 			d.session = nil
@@ -234,20 +235,29 @@ func (d *weComDriver) Send(ctx context.Context, c *imConnection, source assistan
 	s := d.session
 	d.mu.Unlock()
 	if s == nil {
-		return "", errors.New("WeCom has no authenticated connection")
+		return "", errIMNotConnected
 	}
 	text := strings.TrimSpace(imDeliveryText(e))
 	if text == "" || source.Target == "" {
 		return "", errors.New("missing WeCom destination or text")
 	}
-	cmd, id := "aibot_send_msg", "send."+rand.Text()
-	var body any = map[string]any{"chatid": source.Target, "msgtype": "markdown", "markdown": map[string]string{"content": truncateUTF8(text, 2048)}}
+	sendDirect := func() (string, error) {
+		id := "send." + rand.Text()
+		body := map[string]any{"chatid": source.Target, "msgtype": "markdown", "markdown": map[string]string{"content": truncateUTF8(text, 2048)}}
+		if err := s.request(ctx, "aibot_send_msg", id, body); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
 	if request := s.replyHandle(source.Target, e.ExternalID); e.Event == "turn_reply" && request != "" {
-		cmd, id = "aibot_respond_msg", request
-		body = map[string]any{"msgtype": "stream", "stream": map[string]any{"id": "reply." + rand.Text(), "content": truncateUTF8(text, 20480), "finish": true}}
+		body := map[string]any{"msgtype": "stream", "stream": map[string]any{"id": "reply." + rand.Text(), "content": truncateUTF8(text, 20480), "finish": true}}
+		if err := s.request(ctx, "aibot_respond_msg", request, body); err == nil {
+			return request, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return sendDirect()
 	}
-	if err := s.request(ctx, cmd, id, body); err != nil {
-		return "", err
-	}
-	return id, nil
+	return sendDirect()
 }

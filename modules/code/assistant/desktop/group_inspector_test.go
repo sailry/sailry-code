@@ -107,7 +107,7 @@ func TestGroupChannelStatusUsesSharedPluginConnection(t *testing.T) {
 	}
 	for _, target := range []string{"room-a", "room-b"} {
 		s.Sources = append(s.Sources, service.ProjectSource{ID: "source-" + target, Target: target, PackageID: "test.chat", Kind: service.SourceKindPlugin,
-			TargetRecipient: group.Key, Config: map[string]string{"app_id": "app-123"}})
+			Enabled: true, TargetRecipient: group.Key, Config: map[string]string{"app_id": "app-123"}})
 	}
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)

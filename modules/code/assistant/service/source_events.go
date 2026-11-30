@@ -27,7 +27,7 @@ func validatePushBinding(s ProjectSource) error {
 	case SourceKindChannel:
 		return validateBuiltinChannel(s)
 	case SourceKindPlugin:
-		if !validSourceValue(s.PackageID, 128) || !validSourceValue(s.Target, 128) {
+		if !validSourceValue(s.PackageID, 128) || strings.HasPrefix(s.PackageID, "builtin:") || !validSourceValue(s.Target, 128) {
 			return errors.New("select a plugin and an external source target")
 		}
 	case SourceKindFeishu:
@@ -409,7 +409,7 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 			continue
 		}
 		if !source.Enabled || !source.Kind.Channel() || source.Project != item.Project ||
-			event == "accepted" && !source.TwoWay.CommentOnDone || event == "delivered" && !source.TwoWay.CommentOnDelivered {
+			!(event == "accepted" && source.TwoWay.CommentOnDone || event == "delivered" && source.TwoWay.CommentOnDelivered) {
 			continue
 		}
 		for i := 0; i < item.ExternalRefs.Len(); i++ {
@@ -492,6 +492,30 @@ func (s *Store) AckSourceEffect(src ProjectSource, claim, id, state, receipt str
 	e.State, e.Receipt = state, receipt
 	data.SourceEffects[id] = e
 	return e, s.save(data)
+}
+
+// ReleaseSourceEffect returns a claimed effect to pending when delivery failed
+// cleanly before transmission (for example, on a local disconnect race).
+func (s *Store) ReleaseSourceEffect(src ProjectSource, claim, id string) error {
+	if !validSourceValue(claim, 128) {
+		return errors.New("invalid claim ID")
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	if err := data.checkPushBinding(src); err != nil {
+		return err
+	}
+	e, ok := data.SourceEffects[id]
+	if !ok || e.Claim != claim || e.Binding != src.Binding || e.State != "claimed" {
+		return nil
+	}
+	e.State, e.Claim = "pending", ""
+	data.SourceEffects[id] = e
+	return s.save(data)
 }
 
 // ReserveSync persists an intent before any remote mutation. A crash or

@@ -187,9 +187,9 @@ func renderBotWaiting(c *ui.Context, s screen, bot *botInfo, a screenActions) {
 					shown++
 					continue
 				}
-				detail := inboxKindLabel(c, row.Kind)
+				tags := []string{inboxKindLabel(c, row.Kind)}
 				if row.ProjectName != "" {
-					detail += " · " + row.ProjectName
+					tags = append(tags, row.ProjectName)
 				}
 				var open func()
 				if a.OpenInboxItem != nil {
@@ -199,10 +199,10 @@ func renderBotWaiting(c *ui.Context, s screen, bot *botInfo, a screenActions) {
 					Leading: func() {
 						ui.Box(c.Key("sev")).Width(4).Height(32).Radius(2).Background(inboxKindTone(p, row.Kind))
 					},
-					Title: row.Title, Detail: detail, Open: open,
+					Title: row.Title, Tags: tags, Open: open,
 					Trailing: func() {
 						if row.CreatedAt > 0 {
-							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(metricsOf(c).title).TextColor(p.Description()).SingleLine()
+							ui.Text(c.Key("at"), clockStamp(row.CreatedAt)).FontSize(kit.CaptionFont).TextColor(p.Description()).SingleLine()
 						}
 					},
 				})
@@ -335,17 +335,16 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 					if a.OpenTaskByID != nil {
 						open = func() { a.OpenTaskByID(item.ID) }
 					}
-					detail := screenProjectName(s, item.Project)
+					var tags []string
+					if name := screenProjectName(s, item.Project); name != "" {
+						tags = append(tags, name)
+					}
 					if row.Group == "team" {
 						if assignee := groupTaskAssigneeName(c, s, contact, item); assignee != "" {
-							if detail != "" {
-								detail += " · " + assignee
-							} else {
-								detail = assignee
-							}
+							tags = append(tags, assignee)
 						}
 					}
-					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Detail: detail, Open: open,
+					renderInspectorRow(c, fmt.Sprint(item.ID), i == 0, inspectorRow{Title: item.Title, Tags: tags, Open: open,
 						Trailing: func() { statusPill(c, item.Status) }})
 				}
 			})

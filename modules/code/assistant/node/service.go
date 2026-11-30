@@ -880,7 +880,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if !user.Local {
 				src.Config, src.ExternalMembers, src.OwnerExternalID = nil, nil, ""
 			}
-			filteredSources = append(filteredSources, src.PublicChannel())
+			filteredSources = append(filteredSources, src)
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
@@ -1026,7 +1026,11 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if !strings.HasPrefix(lead, "team:") {
 				return nil, nil, invalidCall("select a group to lead the project")
 			}
-			if err := validateOwnerCatalog(ctx, host, lead, ""); err != nil {
+			previousLead := ""
+			if req.Lead == nil && hasExisting {
+				previousLead = existingCharter.Lead
+			}
+			if err := validateOwnerCatalog(ctx, host, lead, previousLead); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -1480,7 +1484,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return encodeJSON(struct {
 			Sources []assistant.ProjectSource `json:"sources"`
-		}{publicChannelSources(sources)}, nil)
+		}{redactNonLocalSources(sources, user.Local)}, nil)
 
 	case "source_save":
 		var req struct {
@@ -1578,7 +1582,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				}
 			}
 		}
-		if req.Kind.Polled() && (req.Account != (protocol.ConnectorAccountID{}) || req.Kind != assistant.SourceKindRSSFeed) && (req.Enabled || req.ExpectedRevision == 0) {
+		if req.Kind.Polled() && (req.Account != (protocol.ConnectorAccountID{}) || req.Kind != assistant.SourceKindRSSFeed) && (req.Enabled || req.ExpectedRevision == 0 || req.Kind == assistant.SourceKindRSSFeed) {
 			accounts, err := host.ListConnectorAccounts(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -1608,7 +1612,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if s.sourceRuntime != nil {
 			s.sourceRuntime.refresh()
 		}
-		return encodeJSON(saved.PublicChannel(), changedEvents(true))
+		return encodeJSON(saved, changedEvents(true))
 
 	case "source_delete":
 		var req struct {
@@ -1661,7 +1665,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}{
 			Polled:       pollRes.Polled,
 			NewOrChanged: len(pollRes.NewOrChanged),
-			Sources:      publicChannelSources(slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !user.Local && src.TargetRecipient != "" })),
+			Sources:      redactNonLocalSources(slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !user.Local && src.TargetRecipient != "" }), user.Local),
 			Triage:       triage,
 			Errors:       pollRes.Errors,
 		}, changedEvents(pollRes.Polled > 0))
@@ -1859,9 +1863,12 @@ func (s nodeNoticeSink) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFe
 	return err
 }
 
-func publicChannelSources(sources []assistant.ProjectSource) []assistant.ProjectSource {
+func redactNonLocalSources(sources []assistant.ProjectSource, local bool) []assistant.ProjectSource {
+	if local {
+		return sources
+	}
 	for i := range sources {
-		sources[i] = sources[i].PublicChannel()
+		sources[i].Config, sources[i].ExternalMembers, sources[i].OwnerExternalID = nil, nil, ""
 	}
 	return sources
 }

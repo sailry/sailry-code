@@ -2,6 +2,8 @@ package assistantnode
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync"
@@ -62,6 +64,11 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 			return
 		}
 		first := sources[0]
+		for _, candidate := range sources[1:] {
+			if candidate.Revision > first.Revision {
+				first = candidate
+			}
+		}
 		factory := imDriverFactories[first.Driver]
 		if factory == nil {
 			continue
@@ -72,14 +79,18 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 		c.readCursor = func() (string, error) { return r.svc.store.IMCursor(key) }
 		c.saveCursor = func(cursor string) error { return r.svc.store.SaveIMCursor(first, key, cursor) }
 		c.onConnect = func() { r.setIMState(w, true, ""); w.notify() }
+		c.onDisconnect = func() { r.setIMState(w, false, "") }
 		c.OnReceive = func(ctx context.Context, target string, msg imMessage) error {
+			var errs []error
 			for _, src := range sources {
 				if src.Target != target {
 					continue
 				}
-				return r.receiveIM(ctx, src, msg)
+				if err := r.receiveIM(ctx, src, msg); err != nil {
+					errs = append(errs, err)
+				}
 			}
-			return nil
+			return errors.Join(errs...)
 		}
 		r.imMu.Lock()
 		r.im[key] = w
@@ -111,7 +122,19 @@ func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectS
 		}
 	}
 	driver, _ := assistant.BuiltinChannelDriver(src.Driver)
+	msg.Name = truncateUTF8(compactLine(msg.Name, 128), 128)
+	if !assistant.ValidSenderAvatar(msg.AvatarURL) {
+		msg.AvatarURL = ""
+	}
+	msg.Text = truncateUTF8(msg.Text, 65536)
 	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
+	if err != nil {
+		var fault *protocol.Fault
+		if errors.As(err, &fault) && (fault.Code == protocol.ErrorCodeInvalidRequest || fault.Code == protocol.ErrorCodePermissionDenied || fault.Code == protocol.ErrorCodeNotFound || fault.Code == protocol.ErrorCodeRevisionConflict) {
+			slog.Warn("dropping rejected channel message", "driver", src.Driver, "source", src.ID, "event", msg.EventID, "err", err)
+			return nil
+		}
+	}
 	if err == nil {
 		r.publishIMChange(ctx)
 	}
@@ -227,6 +250,10 @@ func (r *sourceSupervisor) drainIM(w *imWorker, src assistant.ProjectSource) {
 		ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
 		receipt, sendErr := w.driver.Send(ctx, w.conn, src, *e)
 		cancel()
+		if sendErr != nil && (errors.Is(sendErr, errIMNotConnected) || w.ctx.Err() != nil) {
+			_ = r.svc.store.ReleaseSourceEffect(src, claim, e.ID)
+			return
+		}
 		state := "succeeded"
 		if sendErr != nil {
 			state, receipt = "unknown", ""

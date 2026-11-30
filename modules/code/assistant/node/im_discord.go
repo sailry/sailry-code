@@ -73,6 +73,7 @@ func (d *discordDriver) Run(ctx context.Context, c *imConnection) error {
 	}
 	ws, err := c.Dial(ctx, strings.TrimRight(base, "/")+"/?v=10&encoding=json")
 	if err != nil {
+		d.resume = ""
 		return err
 	}
 	ws.SetReadLimit(2 << 20)
@@ -158,6 +159,9 @@ func (d *discordDriver) Run(ctx context.Context, c *imConnection) error {
 					return err
 				}
 				waiting = true
+				if interval > 0 {
+					tick.Reset(interval)
+				}
 			case 7:
 				return errors.New("Discord requested a reconnect")
 			case 9:
@@ -184,7 +188,7 @@ func (d *discordDriver) remember(c *imConnection, ch discordChannel) {
 		return
 	}
 	if c.HasTarget(ch.Parent) && (ch.Type == 10 || ch.Type == 11 || ch.Type == 12) {
-		if d.parents == nil {
+		if d.parents == nil || len(d.parents) > 2048 {
 			d.parents = map[string]string{}
 		}
 		d.parents[ch.ID] = ch.Parent
@@ -250,8 +254,13 @@ func (d *discordDriver) dispatch(ctx context.Context, c *imConnection, f discord
 		if msg.Name == "" {
 			msg.Name = m.Author.Username
 		}
+		msg.Name = truncateUTF8(compactLine(msg.Name, 128), 128)
+		msg.Text = truncateUTF8(msg.Text, 65536)
 		if discordAvatar.MatchString(m.Author.Avatar) {
-			msg.AvatarURL = "https://cdn.discordapp.com/avatars/" + m.Author.ID + "/" + m.Author.Avatar + ".png"
+			avatar := "https://cdn.discordapp.com/avatars/" + m.Author.ID + "/" + m.Author.Avatar + ".png"
+			if assistant.ValidSenderAvatar(avatar) {
+				msg.AvatarURL = avatar
+			}
 		}
 		for _, mention := range m.Mentions {
 			if mention.ID == d.bot {
@@ -303,7 +312,7 @@ func (d *discordDriver) Send(ctx context.Context, c *imConnection, s assistant.P
 		Channel string `json:"channel_id"`
 	}
 	body := map[string]any{"embeds": embeds, "allowed_mentions": map[string]any{"parse": []string{}, "replied_user": false},
-		"message_reference": map[string]any{"message_id": reply, "channel_id": channel, "fail_if_not_exists": true}, "nonce": e.ID[:min(len(e.ID), 25)], "enforce_nonce": true}
+		"message_reference": map[string]any{"message_id": reply, "channel_id": channel, "fail_if_not_exists": false}, "nonce": e.ID[:min(len(e.ID), 25)], "enforce_nonce": true}
 	if err := callDiscord(ctx, c, http.MethodPost, "/channels/"+channel+"/messages", body, &sent); err != nil {
 		return "", err
 	}

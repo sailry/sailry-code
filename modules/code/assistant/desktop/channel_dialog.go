@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -148,10 +147,7 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 		}
 		value := f.pluginConfig[key]
 		taskStackField(c, "cfg-"+key, label, func() {
-			input := ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
-			if fld.Secret {
-				input.Password()
-			}
+			ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
 		})
 		f.pluginConfig[key] = value
 	}
@@ -205,7 +201,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 	tasks := taskUIOf(c)
 	locked := !s.CanWrite || f.busy
 	submit := func() {
-		if locked || a.SaveProjectSource == nil {
+		if locked || a.SaveProjectSource == nil || f.packageID == "" || strings.TrimSpace(f.target) == "" {
 			return
 		}
 		driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
@@ -225,15 +221,32 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			return
 		}
 		project, _ := protocol.ParseProjectID(d.projectKey)
+		cfg := make(map[string]string, len(f.pluginConfig))
+		for k, v := range f.pluginConfig {
+			if tv := strings.TrimSpace(v); tv != "" {
+				cfg[k] = tv
+			}
+		}
+		members := make([]service.ExternalMember, 0, len(d.members))
+		for _, m := range d.members {
+			m.ExternalID = strings.TrimSpace(m.ExternalID)
+			m.Name = strings.TrimSpace(m.Name)
+			m.AvatarURL = strings.TrimSpace(m.AvatarURL)
+			if m.ExternalID == "" && m.Name == "" {
+				continue
+			}
+			members = append(members, m)
+		}
 		src := service.ProjectSource{ID: f.sourceID, Enabled: f.enabled, Target: strings.TrimSpace(f.target),
-			Config: maps.Clone(f.pluginConfig), Project: project, TargetRecipient: f.targetRecipient, OwnerExternalID: strings.TrimSpace(f.ownerExternalID), AllowOwnerCommands: f.allowOwnerCommands,
-			ExternalMembers: slices.Clone(d.members), TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CommentOnDelivered: f.commentOnDelivered}}
+			Config: cfg, Project: project, TargetRecipient: f.targetRecipient, OwnerExternalID: strings.TrimSpace(f.ownerExternalID), AllowOwnerCommands: f.allowOwnerCommands,
+			ExternalMembers: members, TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CommentOnDelivered: f.commentOnDelivered}}
 		if builtin {
 			src.Kind, src.Driver = service.SourceKindChannel, driverID
 		} else {
 			src.Kind, src.PackageID = service.SourceKindPlugin, f.packageID
 		}
-		f.busy = true
+		f.busy, f.problem = true, ""
+		f.attempt++
 		attempt := f.attempt
 		a.SaveProjectSource(src, f.expectedRevision, func(err error) {
 			if f.attempt != attempt {
@@ -243,6 +256,9 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			if err != nil {
 				f.problem = err.Error()
 				return
+			}
+			if a.RefreshSourceAccounts != nil {
+				a.RefreshSourceAccounts()
 			}
 			tasks.finish(c, nil, i18n.T(c, "assistant_source_saved"))
 			f.close()

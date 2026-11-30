@@ -126,7 +126,7 @@ func sanitizeExternalError(err error) string {
 	}, msg)
 	clean = strings.Join(strings.Fields(clean), " ")
 	// Defensively redact anything resembling a bearer/token credential.
-	for _, marker := range []string{"Bearer ", "bearer ", "token ", "Token ", "ghp_", "gho_", "github_pat_", "sntrys_", "sntryu_"} {
+	for _, marker := range []string{"Bearer ", "bearer ", "token ", "Token ", "ghp_", "gho_", "github_pat_", "glpat-", "lin_api_", "ATATT3", "ATBB", "access_token=", "sntrys_", "sntryu_"} {
 		if idx := strings.Index(clean, marker); idx >= 0 {
 			clean = strings.TrimSpace(clean[:idx]) + " [redacted]"
 		}
@@ -623,6 +623,8 @@ func pollProjectSources(
 			out.preErr = errors.New("connector account is disabled")
 		case !connectorAccountMatchesSource(account, src.Kind):
 			out.preErr = errors.New("connector account kind does not match source")
+		case src.Kind == assistant.SourceKindRSSFeed && !assistant.FeedAccountAllowsURL(src.FeedURL, account.AllowedHosts):
+			out.preErr = errors.New("connector account does not allow this feed URL")
 		default:
 			switch src.Kind {
 			case assistant.SourceKindGitHubRepo:

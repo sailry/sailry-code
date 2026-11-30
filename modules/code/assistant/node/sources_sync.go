@@ -695,7 +695,9 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 			}
 		}
 	default:
-		return writeEngineeringFeedback(ctx, host, svc.store, src, base, payload, kind)
+		if err := writeEngineeringFeedback(ctx, host, svc.store, src, base, payload, kind); err != nil {
+			return err
+		}
 	}
 
 	if src.Cursor.LastError != "" {

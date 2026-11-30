@@ -158,7 +158,7 @@ func engineeringQueries(base string, s assistant.ProjectSource, c *assistant.Sou
 		if len(s.LinearStates) > 0 {
 			state = map[string]any{"name": map[string]any{"in": s.LinearStates}}
 		}
-		filter := map[string]any{"team": map[string]any{"key": map[string]string{"eq": s.LinearTeamKey}}, "state": state}
+		filter := map[string]any{"team": map[string]any{"key": map[string]string{"eqIgnoreCase": s.LinearTeamKey}}, "state": state}
 		body := graphRequest("query($filter:IssueFilter!,$after:String){issues(first:100,after:$after,filter:$filter,orderBy:updatedAt){pageInfo{hasNextPage endCursor} nodes{id identifier title description url updatedAt creator{name}}}}", map[string]any{"filter": filter})
 		out = append(out, pollQuery{http.MethodPost, base, body, decodeLinear, &c.ETag, &c.LastModified, &c.Page})
 	case assistant.SourceKindJiraProject:
@@ -249,9 +249,17 @@ func decodeBitbucket(kind string) func([]byte) ([]engineeringItem, error) {
 				UUID, Title string
 				Updated     string `json:"updated_on"`
 				Completed   string `json:"completed_on"`
+				Description string
 				Content     struct{ Raw string }
+				Summary     struct{ Raw string }
 				Links       struct{ HTML struct{ Href string } }
 				Author      struct {
+					Display string `json:"display_name"`
+				}
+				Reporter struct {
+					Display string `json:"display_name"`
+				}
+				Creator struct {
 					Display string `json:"display_name"`
 				}
 				State json.RawMessage
@@ -263,18 +271,41 @@ func decodeBitbucket(kind string) func([]byte) ([]engineeringItem, error) {
 		var items []engineeringItem
 		for _, r := range *page.Values {
 			id := strconv.FormatInt(r.ID, 10)
-			if kind == "ci_run" {
+			key := "#" + id
+			summary := r.Content.Raw
+			author := r.Author.Display
+			switch kind {
+			case "ci_run":
 				var state struct{ Result struct{ Name string } }
 				if json.Unmarshal(r.State, &state) != nil || state.Result.Name != "FAILED" {
 					continue
 				}
 				id = r.UUID
+				key = fmt.Sprintf("#%d", r.Number)
 				r.Title = fmt.Sprintf("Pipeline #%d failed", r.Number)
 				r.Updated = r.Completed
-			} else if r.ID <= 0 {
-				continue
+				if author == "" {
+					author = r.Creator.Display
+				}
+			case "issue":
+				if r.ID <= 0 {
+					continue
+				}
+				if author == "" {
+					author = r.Reporter.Display
+				}
+			default:
+				if r.ID <= 0 {
+					continue
+				}
+				if summary == "" {
+					summary = r.Description
+				}
+				if summary == "" {
+					summary = r.Summary.Raw
+				}
 			}
-			items = append(items, engineeringItem{id: id, key: "#" + id, kind: kind, title: r.Title, summary: r.Content.Raw, link: r.Links.HTML.Href, updated: r.Updated, author: r.Author.Display})
+			items = append(items, engineeringItem{id: id, key: key, kind: kind, title: r.Title, summary: summary, link: r.Links.HTML.Href, updated: r.Updated, author: author})
 		}
 		return items, nil
 	}

@@ -28,16 +28,19 @@ type imMessage struct {
 	Mentioned, Direct                                                      bool
 }
 
+var errIMNotConnected = errors.New("channel has no authenticated connection")
+
 type imConnection struct {
-	Driver     string
-	Config     map[string]string
-	Bindings   []assistant.ProjectSource
-	HTTPClient *http.Client
-	DialSocket func(context.Context, string) (*websocket.Conn, error)
-	OnReceive  func(context.Context, string, imMessage) error
-	onConnect  func()
-	readCursor func() (string, error)
-	saveCursor func(string) error
+	Driver       string
+	Config       map[string]string
+	Bindings     []assistant.ProjectSource
+	HTTPClient   *http.Client
+	DialSocket   func(context.Context, string) (*websocket.Conn, error)
+	OnReceive    func(context.Context, string, imMessage) error
+	onConnect    func()
+	onDisconnect func()
+	readCursor   func() (string, error)
+	saveCursor   func(string) error
 }
 
 func (c *imConnection) HasTarget(target string) bool {
@@ -52,6 +55,12 @@ func (c *imConnection) HasTarget(target string) bool {
 func (c *imConnection) Connected() {
 	if c.onConnect != nil {
 		c.onConnect()
+	}
+}
+
+func (c *imConnection) Disconnected() {
+	if c.onDisconnect != nil {
+		c.onDisconnect()
 	}
 }
 

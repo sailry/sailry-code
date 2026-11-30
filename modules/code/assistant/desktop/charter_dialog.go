@@ -273,6 +273,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	f := charterUIOf(c)
 	f.syncRequest(s)
 	if !f.open {
+		sourcesUIOf(c).close()
 		return
 	}
 	p, m := theme.Of(c), metricsOf(c)

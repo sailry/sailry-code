@@ -53,7 +53,10 @@ func (s ProjectSource) ExternalMemberByID(id string) (ExternalMember, bool) {
 }
 
 func ValidSenderAvatar(raw string) bool {
-	return (protocol.ConversationExternalSender{AvatarURL: raw}).Validate() == nil
+	if raw == "" {
+		return true
+	}
+	return (protocol.ConversationExternalSender{ExternalID: "avatar", AvatarURL: raw}).Validate() == nil
 }
 
 func validateExternalMembers(s ProjectSource) error {
@@ -83,7 +86,61 @@ func FeedAccountAllowsURL(rawURL string, allowedHosts []string) bool {
 		return false
 	}
 	host := strings.TrimSuffix(u.Host, ":443")
-	return slices.ContainsFunc(allowedHosts, func(allowed string) bool { return strings.EqualFold(allowed, host) })
+	return slices.ContainsFunc(allowedHosts, func(allowed string) bool {
+		return strings.EqualFold(strings.TrimSuffix(allowed, ":443"), host)
+	})
+}
+
+func validJiraJQLFragment(jql string) bool {
+	if len(jql) > maxSourceQueryBytes || strings.ContainsFunc(jql, unicode.IsControl) {
+		return false
+	}
+	depth := 0
+	var quote rune
+	escaped := false
+	var unquoted strings.Builder
+	for _, r := range jql {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			unquoted.WriteByte(' ')
+		case '(':
+			depth++
+			unquoted.WriteRune(r)
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+			unquoted.WriteRune(r)
+		default:
+			unquoted.WriteRune(r)
+		}
+	}
+	if depth != 0 || quote != 0 {
+		return false
+	}
+	tokens := strings.Fields(strings.ToUpper(unquoted.String()))
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i] == "ORDER" && tokens[i+1] == "BY" {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeFeedbackFields(s *ProjectSource) error {
@@ -144,7 +201,8 @@ func normalizeFeedbackFields(s *ProjectSource) error {
 		return err
 	case SourceKindJiraProject:
 		s.JiraProjectKey = strings.TrimSpace(s.JiraProjectKey)
-		if !issueProjectKey.MatchString(s.JiraProjectKey) || len(s.JiraJQL) > maxSourceQueryBytes || strings.ContainsFunc(s.JiraJQL, unicode.IsControl) {
+		s.JiraJQL = strings.TrimSpace(s.JiraJQL)
+		if !issueProjectKey.MatchString(s.JiraProjectKey) || !validJiraJQLFragment(s.JiraJQL) {
 			return errors.New("invalid Jira project key or filter")
 		}
 		return nil

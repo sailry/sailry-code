@@ -847,6 +847,7 @@ func (p *workbench) selectRecipient(key string) {
 		}
 		p.selected, p.view, p.board = key, viewRecipient, false
 		p.openedActivity = activityTarget{}
+		p.charterDialogReq = charterDialogRequest{}
 		p.checkedLegacy = protocol.RequestID{}
 		p.invalidate()
 		return
@@ -856,6 +857,7 @@ func (p *workbench) selectRecipient(key string) {
 		// Bot's chat opens once the read lands.
 		p.pendingFocus, p.opened, p.revealed = protocol.SessionID{}, nil, false
 		p.selected, p.view, p.board = key, viewRecipient, false
+		p.charterDialogReq = charterDialogRequest{}
 		p.invalidate()
 	}
 }
