@@ -214,17 +214,73 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			managers := 0
+			managers, botDesks, groupDesks := 0, 0, 0
+			var firstBotDesk protocol.SessionID
 			for _, session := range snap.Sessions {
 				if a := session.Association; a != nil {
-					if a.Namespace != "sailry-code" || a.Kind != protocol.GroupChatAssociationKind || a.ID != "sailry" || session.ID != briefReport.Session {
+					if a.Namespace != "sailry-code" {
+						t.Fatalf("unexpected seeded conversation namespace: %+v", a)
+					}
+					switch a.Kind {
+					case protocol.GroupChatAssociationKind:
+						if a.ID != "sailry" || session.ID != briefReport.Session {
+							t.Fatalf("unexpected Sailry conversation association: %+v", a)
+						}
+						managers++
+					case workitems.BotDeskAssociation:
+						if firstBotDesk == (protocol.SessionID{}) {
+							firstBotDesk = session.ID
+						}
+						botDesks++
+					case workitems.SquadDeskAssociation:
+						groupDesks++
+					default:
 						t.Fatalf("unexpected seeded conversation association: %+v", a)
 					}
-					managers++
 				}
 			}
-			if managers != 1 || len(snap.Sessions) != 4 {
-				t.Fatalf("seeded Sailry conversations = %d, total conversations = %d, want 1 and 4", managers, len(snap.Sessions))
+			if managers != 1 || botDesks != 2 || groupDesks != 1 || len(snap.Sessions) != 7 {
+				t.Fatalf("seeded conversations: sailry=%d botDesks=%d groupDesks=%d total=%d, want 1/2/1/7",
+					managers, botDesks, groupDesks, len(snap.Sessions))
+			}
+			// Verify Bot desk session retains @ entity task reference and ```tasks / ```card demo blocks.
+			deskHistOut, err := workspace.Do(t.Context(), protocol.Command{
+				Kind: "read_conversation",
+				Data: protocol.CommandReadConversationPayload{Session: firstBotDesk, Limit: 20},
+			})
+			if err != nil {
+				t.Fatalf("read seeded bot desk conversation: %v", err)
+			}
+			deskHistory := deskHistOut.Data.(protocol.ConversationHistory)
+			var sawEntityRef, sawTasksBlock, sawCardBlock bool
+			for _, run := range deskHistory.Page.Runs {
+				if run.Input != nil {
+					for _, ref := range run.Input.Message.References {
+						if ref.Target.Kind == "entity" {
+							sawEntityRef = true
+						}
+					}
+				}
+			}
+			for _, entry := range deskHistory.Page.Entries {
+				for _, part := range entry.Parts {
+					if part.Kind == "reference" {
+						if ref, ok := protocol.DataAs[protocol.ConversationReference](part.Data); ok && ref.Target.Kind == "entity" {
+							sawEntityRef = true
+						}
+					}
+					if text, ok := part.Data.(string); ok {
+						if strings.Contains(text, "```tasks") {
+							sawTasksBlock = true
+						}
+						if strings.Contains(text, "```card") {
+							sawCardBlock = true
+						}
+					}
+				}
+			}
+			if !sawEntityRef || !sawTasksBlock || !sawCardBlock {
+				t.Fatalf("bot desk demo missing features: entityRef=%v tasksBlock=%v cardBlock=%v", sawEntityRef, sawTasksBlock, sawCardBlock)
 			}
 			if needsInputItem.ID == 0 || needsInputItem.Session == (protocol.SessionID{}) || needsInputItem.Assignment == (protocol.SessionID{}) || needsInputItem.WorkExecutor == "" {
 				t.Fatalf("#T-2 needs-input card missing links: %+v", needsInputItem)
@@ -391,8 +447,8 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Sessions) != 4 || len(snap.Notifications) != 2 {
-		t.Fatalf("sessions=%d (want 4), notifications=%d (want 2)", len(snap.Sessions), len(snap.Notifications))
+	if len(snap.Sessions) != 7 || len(snap.Notifications) != 2 {
+		t.Fatalf("sessions=%d (want 7), notifications=%d (want 2)", len(snap.Sessions), len(snap.Notifications))
 	}
 	workOut, err := workspace.Do(t.Context(), protocol.Command{
 		Kind: "list_project_task_work",
