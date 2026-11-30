@@ -1408,6 +1408,16 @@ func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.Project
 	return changed, s.save(data)
 }
 
+func resolvedTriageUpdatedAt(existing, incoming TriageItem) int64 {
+	if incoming.Ref.UpdatedAt > 0 {
+		return incoming.Ref.UpdatedAt
+	}
+	if incoming.UpdatedAt > 0 {
+		return incoming.UpdatedAt
+	}
+	return existing.UpdatedAt
+}
+
 func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.ProjectID, normalized []TriageItem, nowMs int64) ([]TriageItem, bool, error) {
 	boardRefs := data.boardCardRefsByProject(node, project)
 	triageIdx := make(map[string]int, len(data.TriageItems))
@@ -1444,7 +1454,10 @@ func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.Proje
 					existing.CIState = incoming.CIState
 					existing.Status = TriagePromoted
 					existing.CardID = cardID
-					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					existing.UpdatedAt = resolvedTriageUpdatedAt(*existing, incoming)
+					mutated = true
+				} else if incoming.Ref.UpdatedAt > 0 && existing.UpdatedAt != incoming.Ref.UpdatedAt {
+					existing.UpdatedAt = incoming.Ref.UpdatedAt
 					mutated = true
 				}
 				continue
@@ -1461,10 +1474,13 @@ func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.Proje
 					existing.Author = incoming.Author
 					existing.Labels = slices.Clone(incoming.Labels)
 					existing.CIState = incoming.CIState
-					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					existing.UpdatedAt = resolvedTriageUpdatedAt(*existing, incoming)
 					existing.UpdatedSeq = data.NextTriageSeq
 					mutated = true
 					newOrChanged = append(newOrChanged, cloneTriageItem(*existing))
+				} else if incoming.Ref.UpdatedAt > 0 && existing.UpdatedAt != incoming.Ref.UpdatedAt {
+					existing.UpdatedAt = incoming.Ref.UpdatedAt
+					mutated = true
 				}
 			case TriagePromoted, TriageDismissed:
 				if triageContentChanged(*existing, incoming) {
@@ -1475,7 +1491,10 @@ func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.Proje
 					existing.Author = incoming.Author
 					existing.Labels = slices.Clone(incoming.Labels)
 					existing.CIState = incoming.CIState
-					existing.UpdatedAt = max(existing.UpdatedAt, incoming.UpdatedAt, nowMs)
+					existing.UpdatedAt = resolvedTriageUpdatedAt(*existing, incoming)
+					mutated = true
+				} else if incoming.Ref.UpdatedAt > 0 && existing.UpdatedAt != incoming.Ref.UpdatedAt {
+					existing.UpdatedAt = incoming.Ref.UpdatedAt
 					mutated = true
 				}
 			}

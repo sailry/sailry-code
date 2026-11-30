@@ -678,22 +678,32 @@ func TestInboxFiltersToolbarActionsAndOwnerAvatars(t *testing.T) {
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
+		ui.Column(c.Key("wrap")).Fill().Children(func() {
+			renderInboxHeader(c, s, actions)
+			renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
+		})
 	}, 1100, 720)
 	tester.SetLocale("en")
 	tester.Frame()
 	tester.Frame()
 	texts := tester.Texts()
 	for _, want := range []string{
+		cat.In("en", "assistant_project"),
 		"Dev Squad",
+		"Environment: beta",
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("inbox header/detail missing %q in %q", want, texts)
+		}
+	}
+	for _, label := range []string{
 		cat.In("en", "assistant_triage_create_task"),
 		cat.In("en", "assistant_triage_handoff"),
 		cat.In("en", "assistant_triage_dismiss"),
 		cat.In("en", "assistant_triage_open_link"),
-		"Environment: beta",
 	} {
-		if !tester.HasText(want) {
-			t.Fatalf("inbox detail toolbar/meta missing %q in %q", want, texts)
+		if _, ok := tester.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("inbox detail toolbar missing icon button %q", label)
 		}
 	}
 	// Duplicate facts whose values already appear in item.Labels ("error", "native") must be omitted.

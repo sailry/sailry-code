@@ -171,7 +171,7 @@ func (s *BoardService) ReadTriageDetail(
 	detail.Revision = key.revision
 	detail.FetchedAt = now.UnixMilli()
 	detail.Live = true
-	if strings.TrimSpace(detail.BodyMarkdown) == "" {
+	if strings.TrimSpace(detail.BodyMarkdown) == "" && len(detail.Facts) == 0 && len(detail.Sections) == 0 {
 		detail.BodyMarkdown = fallback.BodyMarkdown
 	}
 	cache.put(key, detail, now)

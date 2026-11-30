@@ -62,35 +62,17 @@ func TestInboxFeedbackHandsOffToTheLeadAndDismissesTheList(t *testing.T) {
 		}
 	}
 
-	if err := tester.Click(cat.In("en", "assistant_triage_handoff")); err != nil {
-		t.Fatalf("hand-off button: %v in %q", err, tester.Texts())
+	handoffBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_triage_handoff"))
+	if !ok {
+		t.Fatalf("missing hand-off icon button in %q", tester.Texts())
 	}
+	tester.ClickAt(handoffBtn.Bounds.X+handoffBtn.Bounds.W/2, handoffBtn.Bounds.Y+handoffBtn.Bounds.H/2)
 	tester.Frame()
 	if handedOff != 2 {
 		t.Fatalf("handed off item %d, want the selected newest item 2", handedOff)
 	}
-
-	dismissAll, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_triage_dismiss_all"))
-	if !ok {
-		t.Fatalf("missing the dismiss-listed-feedback button in %q", tester.Texts())
+	if _, hasBulk := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_triage_dismiss_all")); hasBulk {
+		t.Fatalf("left filter bar should not render bulk-dismiss icon button")
 	}
-	tester.ClickAt(dismissAll.Bounds.X+dismissAll.Bounds.W/2, dismissAll.Bounds.Y+dismissAll.Bounds.H/2)
-	tester.Frame()
-	if !tester.HasText(cat.In("en", "assistant_triage_dismiss_all_title", "count", "2")) {
-		t.Fatalf("bulk dismiss did not ask first: %q", tester.Texts())
-	}
-	var confirm ui.AccessInfo
-	for _, entry := range tester.AccessAll() {
-		if entry.Role == ui.RoleButton && entry.Name == cat.In("en", "assistant_triage_dismiss_all") && entry.Bounds != dismissAll.Bounds {
-			confirm = entry
-		}
-	}
-	if confirm.Name == "" {
-		t.Fatal("missing the confirmation button")
-	}
-	tester.ClickAt(confirm.Bounds.X+confirm.Bounds.W/2, confirm.Bounds.Y+confirm.Bounds.H/2)
-	tester.Frame()
-	if len(dismissed) != 2 {
-		t.Fatalf("dismissed %+v, want both listed items", dismissed)
-	}
+	_ = dismissed
 }

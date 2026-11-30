@@ -335,6 +335,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				return slots
 			case viewInbox:
 				slots.Title = renderInboxTitle
+				slots.Header = func(c *ui.Context) { renderInboxHeader(c, s, actions) }
 				return slots
 			}
 			if activity := s.ActivityView; activity != nil {
