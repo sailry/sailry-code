@@ -379,7 +379,7 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 					inboxEmpty(c, "assistant_inbox_select", "")
 					return
 				}
-				renderInboxDetail(c, s, a, triage, rows, selected, narrow, move, func() { filter.detail = false }, handle)
+				renderInboxDetail(c, s, a, triage, rows, selected, narrow, func() { filter.detail = false }, handle)
 			})
 		}
 	})
@@ -670,26 +670,36 @@ func screenItem(s screen, id uint64) (service.Item, bool) {
 	return service.Item{}, false
 }
 
-// renderInboxDetail is the selected entry: the toolbar, then its kind,
-// title, facts, body and the actions of its type.
-func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, rows []inboxEntry, index int, narrow bool, move func(int), back, handle func()) {
+// renderInboxDetail is the selected entry: the toolbar with its kind/project
+// header and actions, then the title, facts, body and the actions of its type.
+func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, rows []inboxEntry, index int, narrow bool, back, handle func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	e := rows[index]
 	resolve := inboxResolvable(s, e)
 	task := inboxTask(s, e)
+	_, kind, project := inboxEntryText(c, s, e)
+	if e.feed.kind == inboxProgress {
+		kind = i18n.T(c, "assistant_contact_progress")
+	}
+	headerLine := kind
+	if project != "" {
+		headerLine += " · " + project
+	}
+	if e.feed.inbox && s.multiHost() {
+		if row := s.Inbox[e.feed.index]; row.remote() && row.Host != "" {
+			headerLine += " · " + row.Host
+		}
+	}
 	ui.Column(c.Key("frame")).Fill().MinHeight(0).MinWidth(0).Children(func() {
 		ui.Row(c.Key("toolbar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.hair, m.inset).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
 			if narrow {
 				kit.IconButton(c.Key("back"), iconArrowLeft, i18n.T(c, "assistant_inbox_back"), inboxControl(c), false).OnClick(back)
 			}
-			kit.IconButton(c.Key("previous"), iconArrowUp, i18n.T(c, "assistant_inbox_previous"), inboxControl(c), false).
-				Disabled(index == 0).OnClick(func() { move(index - 1) })
-			kit.IconButton(c.Key("next"), iconArrowDown, i18n.T(c, "assistant_inbox_next"), inboxControl(c), false).
-				Disabled(index+1 >= len(rows)).OnClick(func() { move(index + 1) })
-			ui.Text(c.Key("position"), i18n.T(c, "assistant_inbox_position", "index", strconv.Itoa(index+1), "count", strconv.Itoa(len(rows)))).
-				FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0).Padding(0, m.tight)
-			ui.Box(c.Key("gap")).Grow(1)
+			ui.Row(c.Key("kind")).Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+				inboxMark(c, s, e)
+				ui.Text(c.Key("text"), headerLine).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			})
 			if task != 0 && a.OpenTaskByID != nil {
 				kit.IconButton(c.Key("open-task"), icons.Tasks, i18n.T(c, "assistant_inbox_open_task"), inboxControl(c), false).
 					OnClick(func() { a.OpenTaskByID(task) })
@@ -737,23 +747,7 @@ func inboxButton(c *ui.Context, key any, icon *ui.SVG, label string, primary, di
 
 func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *projectTriageUIState, e inboxEntry, resolve uint64) {
 	p, m := theme.Of(c), metricsOf(c)
-	title, kind, project := inboxEntryText(c, s, e)
-	if e.feed.kind == inboxProgress {
-		kind = i18n.T(c, "assistant_contact_progress")
-	}
-	ui.Row(c.Key("kind")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-		inboxMark(c, s, e)
-		line := kind
-		if project != "" {
-			line += " · " + project
-		}
-		if e.feed.inbox && s.multiHost() {
-			if row := s.Inbox[e.feed.index]; row.remote() && row.Host != "" {
-				line += " · " + row.Host
-			}
-		}
-		ui.Text(c.Key("text"), line).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-	})
+	title, _, _ := inboxEntryText(c, s, e)
 	ui.Text(c.Key("title"), title).FillWidth().FontSize(m.title).LineHeight(1.5).TextColor(p.Foreground).Selectable()
 	inboxFacts(c, s, e)
 	tasks := taskUIOf(c)

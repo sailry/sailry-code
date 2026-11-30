@@ -72,11 +72,11 @@ func weekdaysArray(days []int) [7]bool {
 	return out
 }
 
-// renderWeekdayToggles is a week of day chips; chosen days are filled in
-// the brand color.
+// renderWeekdayToggles is a week of day cells inside a unified inset track.
 func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled bool, onChange func()) {
-	m := metricsOf(c)
-	ui.Row(c.Key(key)).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+	p := theme.Of(c)
+	ui.Row(c.Key(key)).FillWidth().Padding(3).Gap(3).Radius(p.RadiusLg).
+		Background(p.Surface).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
 		for day := 1; day <= 7; day++ {
 			idx := day - 1
 			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], disabled, func() {
@@ -84,7 +84,7 @@ func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled boo
 				if onChange != nil {
 					onChange()
 				}
-			})
+			}).Grow(1).Basis(0).MinWidth(0)
 		}
 	})
 }

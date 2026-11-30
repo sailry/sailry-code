@@ -259,8 +259,8 @@ func renderDigestBotPicker(c *ui.Context, id string, s screen, bot *string, lock
 
 func digestFormField(c *ui.Context, key, label string, trailing, control func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key(key)).FillWidth().Gap(m.tight).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().MinHeight(24).Gap(m.item).AlignItems(ui.Center).Children(func() {
+	ui.Column(c.Key(key)).FillWidth().Gap(m.item).Children(func() {
+		ui.Row(c.Key("head")).FillWidth().MinHeight(28).Gap(m.item).AlignItems(ui.Center).Children(func() {
 			ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.Description()).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if trailing != nil {
 				trailing()
@@ -271,8 +271,9 @@ func digestFormField(c *ui.Context, key, label string, trailing, control func())
 }
 
 func renderDigestWeekdays(c *ui.Context, days *[7]bool, disabled bool, onChange func()) {
-	m := metricsOf(c)
-	ui.Row(c.Key("digest-days")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
+	p := theme.Of(c)
+	ui.Row(c.Key("digest-days")).FillWidth().Padding(3).Gap(3).Radius(p.RadiusLg).
+		Background(p.Surface).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
 		for day := 1; day <= 7; day++ {
 			idx := day - 1
 			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], disabled, func() {

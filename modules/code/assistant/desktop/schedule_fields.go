@@ -115,33 +115,36 @@ func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
 	return label
 }
 
-// scheduleChip is a weekday toggle matching the selects beside it. Chosen days
-// use the theme's primary button surface without an extra border; unselected
-// days stay quiet on the secondary surface.
+// scheduleChip is a compact weekday cell nested inside a unified track. Chosen
+// days elevate on the active tab surface with a subtle border; unselected days
+// stay quiet on the track until hovered.
 func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, toggle func()) ui.Element {
 	p, m := theme.Of(c), metricsOf(c)
+	radius := max(p.Radius-2, 6)
 	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
-		Height(c.Theme().Space(8)).PaddingX(m.item).Radius(p.Radius).
+		Height(28).PaddingX(m.item).Radius(radius).
 		Center().Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(toggle)
 	ink := p.MutedForeground
+	weight := 400
 	if selected {
-		bg := p.ButtonPrimary
+		bg := p.TabActive
 		switch {
 		case b.Pressed() && !disabled:
-			bg = p.ButtonPrimaryActive
+			bg = p.Active
 		case b.Hovered() && !disabled:
-			bg = p.ButtonPrimaryHi
+			bg = p.SecondaryHover
 		}
-		b.Background(bg).Border(1, ui.Transparent)
-		ink = p.OnPrimary
+		b.Background(bg).Border(1, p.Border)
+		ink = p.Foreground
+		weight = 600
 	} else {
-		b.Background(p.ButtonSecondary).Border(1, p.Border)
+		b.Background(ui.Transparent).Border(1, ui.Transparent)
 		if b.Hovered() && !disabled {
 			b.Background(p.Hover)
 			ink = p.Foreground
 		}
 	}
-	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).FontWeight(500).TextColor(ink).SingleLine() })
+	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).FontWeight(weight).TextColor(ink).SingleLine() })
 	return b
 }
 

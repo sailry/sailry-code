@@ -75,4 +75,8 @@ func TestDigestDialogRendersAlignedChineseFormWithoutTruncation(t *testing.T) {
 	if !ok1 || !ok7 || mon.Y != sun.Y {
 		t.Fatalf("expected all 7 weekdays on one aligned row: mon=%+v sun=%+v", mon, sun)
 	}
+	daysLbl, okLbl := tt.Find(cat.In("zh-CN", "assistant_schedule_days"))
+	if !okLbl || mon.Y-(daysLbl.Y+daysLbl.H) < 8 {
+		t.Fatalf("expected >=8px vertical spacing between days label and weekday strip: label=%+v mon=%+v", daysLbl, mon)
+	}
 }
