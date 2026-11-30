@@ -53,7 +53,7 @@ The plugin must authenticate the upstream sender before submitting the platform 
 - An **observer** can post to the transcript. Member and observer posts are stored as display-only messages and consume no model turn.
 - Unknown senders cannot submit channel messages. A plugin can route ordinary feedback through `report` for triage.
 
-Turn replies retain the incoming `thread_id` and `reply_to`. When a reply target is omitted the delivery uses the original external message ID.
+Turn replies retain the incoming `thread_id` and `reply_to`. When a reply target is omitted the turn reply uses the original external message ID. A task created from a channel report retains its source binding. Enable delivery or acceptance notifications in that channel to send the corresponding task event to the original report thread. Ordinary local chat messages and unrelated project tasks stay local.
 
 - **Generic outbound WebSocket supervisor (`network.websocket`)**: Plugins that declare `websocket` (`allowed_origins`, `handlers`: `connect`, `on_frame`, optional `on_tick`, and optional `tick_seconds`) and request `network.websocket` do not need to manage raw sockets. Harness maintains one outbound RFC 6455 TLS connection per plugin connection key, shared across its enabled bindings with SSRF IP filtering, origin pinning, automatic exponential backoff, Ping/Pong keepalive, and live status reporting (`channel.ws.status` on the Domain Event Bus).
 

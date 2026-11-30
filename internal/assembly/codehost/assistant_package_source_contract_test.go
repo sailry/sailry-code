@@ -125,7 +125,7 @@ export async function exchange({operation, data}) {
 		t.Fatal("package without work.sources read project bindings")
 	}
 	const title = "Publish the release notes"
-	report := map[string]any{"source_id": release.ID, "event_id": "evt-27", "external_id": "request-8", "title": title, "body": "Include the customer-facing change."}
+	report := map[string]any{"source_id": release.ID, "event_id": "evt-27", "external_id": "request-8", "thread_id": "thread-4", "reply_to": "message-9", "title": title, "body": "Include the customer-facing change."}
 	foreignScopes := []struct {
 		pkg protocol.PluginInfo
 		p   protocol.Project
@@ -179,6 +179,8 @@ export async function exchange({operation, data}) {
 		Delivery *struct {
 			ID         string `json:"id"`
 			ExternalID string `json:"external_id"`
+			ThreadID   string `json:"thread_id"`
+			ReplyTo    string `json:"reply_to"`
 			Event      string `json:"event"`
 			Detail     string `json:"detail"`
 			State      string `json:"state"`
@@ -189,6 +191,9 @@ export async function exchange({operation, data}) {
 	var owned, repeat claimResult
 	if err := exchange(provider, alpha, "claim", claim, &owned); err != "" || !owned.CanSend || owned.Delivery == nil || owned.Delivery.ID == "" || owned.Delivery.ExternalID != "request-8" || owned.Delivery.Event != "delivered" || owned.Delivery.Detail != delivery {
 		t.Fatalf("callback did not receive the delivery: %+v, %s", owned, err)
+	}
+	if owned.Delivery.ThreadID != "thread-4" || owned.Delivery.ReplyTo != "message-9" {
+		t.Fatalf("task delivery lost its original route: %+v", owned.Delivery)
 	}
 	if err := exchange(provider, alpha, "claim", claim, &repeat); err != "" || repeat.CanSend || repeat.Delivery == nil || repeat.Delivery.ID != owned.Delivery.ID {
 		t.Fatalf("retry obtained a second send: %+v, %s", repeat, err)

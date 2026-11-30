@@ -58,6 +58,7 @@ type SourceReport struct {
 }
 
 type SourceReceipt struct {
+	Order        int                `json:"order,omitempty"`
 	Posted       bool               `json:"posted,omitempty"`
 	ThreadID     string             `json:"thread_id,omitempty"`
 	ReplyTo      string             `json:"reply_to,omitempty"`
@@ -177,7 +178,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 		return prev, nil
 	}
-	receipt := SourceReceipt{FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
+	receipt := SourceReceipt{Order: len(data.SourceEvents) + 1, FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
 	if pending && source.Project != (protocol.ProjectID{}) {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
 			return SourceReceipt{}, err
@@ -366,6 +367,22 @@ func (s *Store) FinishSourceWake(id string) error {
 	return s.save(data)
 }
 
+// A ticket may receive later updates from other threads. Its first reported
+// route remains the destination for delivery and acceptance notifications.
+func (data *storeData) sourceTaskRoute(binding, externalID string) (string, string) {
+	var first SourceReceipt
+	var firstKey string
+	for key, r := range data.SourceEvents {
+		if r.Binding != binding || r.ExternalID != externalID || r.OwnerMessage || r.Triage == 0 {
+			continue
+		}
+		if firstKey == "" || r.Order < first.Order || r.Order == first.Order && (r.FirstSeenAt < first.FirstSeenAt || r.FirstSeenAt == first.FirstSeenAt && key < firstKey) {
+			first, firstKey = r, key
+		}
+	}
+	return first.ThreadID, first.ReplyTo
+}
+
 // The external intent shares the board transition's durable write. Rebuilding
 // the wake after a restart uses the originally captured issue reference.
 func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbackKind, detail string) {
@@ -403,7 +420,12 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 			if data.SourceEffects == nil {
 				data.SourceEffects = make(map[string]SourceEffect)
 			}
-			data.SourceEffects[key] = SourceEffect{ID: key, Sequence: len(data.Records), Binding: source.Binding, ExternalID: ext, Event: event, Title: item.Title, Summary: truncateUTF8Bytes(detail, 512), Detail: truncateUTF8Bytes(item.Delivery, 2048), State: "pending"}
+			thread, replyTo := data.sourceTaskRoute(source.Binding, ext)
+			data.SourceEffects[key] = SourceEffect{
+				ID: key, Sequence: len(data.Records), Binding: source.Binding, ExternalID: ext,
+				ThreadID: thread, ReplyTo: replyTo, Event: event, Title: item.Title,
+				Summary: truncateUTF8Bytes(detail, 512), Detail: truncateUTF8Bytes(item.Delivery, 2048), State: "pending",
+			}
 		}
 	}
 }
