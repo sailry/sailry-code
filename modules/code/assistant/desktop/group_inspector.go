@@ -20,26 +20,30 @@ func sourceMoreMenu(c *ui.Context, id string, disabled bool, items func(*kit.Men
 	}, items, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 }
 
-func renderGroupRow(c *ui.Context, key, title string, tags []string, open func(), actions func()) {
-	p := theme.Of(c)
-	ui.Row(c.Key(key)).FillWidth().Padding(8, 10).AlignItems(ui.Center).Gap(6).Children(func() {
-		inspectorRowBase(c, "body", title, open).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Column(c.Key("content")).FillWidth().Gap(4).MinWidth(0).Children(func() {
-				ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").FillWidth()
-				kit.Tags(c.Key("tags"), tags...)
-			})
-		})
-		if actions != nil {
-			actions()
-		}
-	})
-}
-
 func channelLabel(c *ui.Context, s screen, src service.ProjectSource) string {
 	if src.Kind == service.SourceKindChannel {
 		return i18n.T(c, "assistant_channel_driver_"+src.Driver)
 	}
 	return pluginLabel(c, s, src.PackageID)
+}
+
+func channelBotName(s screen, src service.ProjectSource) string {
+	if name := strings.TrimSpace(src.Name); name != "" {
+		return name
+	}
+	connection := src.ID
+	if src.Kind == service.SourceKindPlugin {
+		connection = src.WebSocketConnectionKey()
+	}
+	for _, status := range s.SourceWSStatuses {
+		if status.Package == src.ChannelKey() && status.ConnectionKey == connection {
+			if name := strings.TrimSpace(status.BotName); name != "" {
+				return name
+			}
+			break
+		}
+	}
+	return ""
 }
 
 func renderChannelStatus(c *ui.Context, s screen, src service.ProjectSource) {
@@ -80,7 +84,7 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 		}
 	}
 	inspectorSection(c, "channels", i18n.T(c, "assistant_contact_channels"), func() {
-		kit.Secondary(c.Key("add"), i18n.T(c, "assistant_channel_add")).Disabled(!s.CanWrite).OnClick(func() {
+		kit.IconButton(c.Key("add"), icons.Plus, i18n.T(c, "assistant_channel_add"), 20, false).TextColor(theme.Of(c).MutedForeground).Disabled(!s.CanWrite).OnClick(func() {
 			d.edit(s, row.Key, service.ProjectSource{})
 			if a.RefreshSourceAccounts != nil {
 				a.RefreshSourceAccounts()
@@ -104,17 +108,15 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 			return
 		}
 		inspectorGroup(c, "channels", func() {
-			for _, src := range bound {
+			for i, src := range bound {
+				src := src
+				channelName := channelLabel(c, s, src)
+				botName := channelBotName(s, src)
+				title := channelName
 				var tags []string
-				if src.Target != "" {
-					tags = append(tags, src.Target)
-				} else {
-					for _, k := range []string{"bot_id", "app_id"} {
-						if id := strings.TrimSpace(src.Config[k]); id != "" {
-							tags = append(tags, id)
-							break
-						}
-					}
+				if botName != "" {
+					title = botName
+					tags = append(tags, channelName)
 				}
 				if src.Project != (protocol.ProjectID{}) {
 					if name := screenProjectName(s, src.Project); name != "" {
@@ -130,21 +132,24 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 						a.RefreshSourceAccounts()
 					}
 				}
-				renderGroupRow(c, src.ID, channelLabel(c, s, src), tags, nil, func() {
-					if src.Enabled {
-						renderChannelStatus(c, s, src)
-					}
-					sourceMoreMenu(c, src.ID, !s.CanWrite, func(m *kit.Menu) {
-						if m.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
-							edit()
+				renderInspectorRow(c, src.ID, i == 0, inspectorRow{
+					Title: title, Tags: tags,
+					Trailing: func() {
+						if src.Enabled {
+							renderChannelStatus(c, s, src)
 						}
-						m.Separator()
-						if m.Item(i18n.T(c, "assistant_source_delete")).Chosen() {
-							target := src
-							d.host, d.lifetime = s.Host, s.PageLifetime
-							d.deleting = &target
-						}
-					})
+						sourceMoreMenu(c, src.ID, !s.CanWrite, func(m *kit.Menu) {
+							if m.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
+								edit()
+							}
+							m.Separator()
+							if m.Item(i18n.T(c, "assistant_source_delete")).Chosen() {
+								target := src
+								d.host, d.lifetime = s.Host, s.PageLifetime
+								d.deleting = &target
+							}
+						})
+					},
 				})
 			}
 		})
@@ -179,10 +184,9 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 	}
 	inspectorSection(c, "responsible-projects", i18n.T(c, "assistant_group_projects"), func() {
 		label := i18n.T(c, "assistant_group_bind_project")
+		disabled := !s.CanWrite || !slices.ContainsFunc(s.CharterProjects, func(p projectNavRow) bool { return p.Charter.Lead != row.Key })
 		kit.MenuButton(c.Key("bind"), "assistant-bind-"+row.Key, func(b ui.Element) {
-			kit.SecondaryLook(c, b.Label(label)).Disabled(!s.CanWrite || !slices.ContainsFunc(s.CharterProjects, func(p projectNavRow) bool { return p.Charter.Lead != row.Key })).Children(func() {
-				ui.Text(c, label).FontSize(kit.CaptionFont).TextColor(theme.Of(c).Foreground).SingleLine()
-			})
+			kit.IconLook(c, b.Disabled(disabled).TextColor(theme.Of(c).MutedForeground), icons.Plus, label, "", 20, false)
 		}, func(m *kit.Menu) {
 			for _, p := range s.CharterProjects {
 				if p.Charter.Lead != row.Key && m.Item(p.Name).Chosen() {
@@ -191,52 +195,60 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 			}
 		}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, MaxHeight: 320})
 	}, func() {
-		found := false
+		var assigned []projectNavRow
 		for _, p := range s.CharterProjects {
-			if p.Charter.Lead != row.Key {
-				continue
+			if p.Charter.Lead == row.Key {
+				assigned = append(assigned, p)
 			}
-			found = true
-			tags := []string{}
-			for _, src := range s.Sources {
-				if src.Project == p.ProjectID && src.Enabled && src.TargetRecipient == "" {
-					label := sourceKindLabel(c, src.Kind)
-					if src.Kind == service.SourceKindPlugin {
-						label = pluginLabel(c, s, src.PackageID)
-					}
-					if !slices.Contains(tags, label) {
-						tags = append(tags, label)
-					}
-				}
-			}
-			state := "assistant_group_checks_off"
-			if p.Charter.HeartbeatEnabled() {
-				state = "assistant_group_checks_on"
-			}
-			tags = append(tags, i18n.T(c, state))
-			open := func() {
-				if a.OpenCharterDialog != nil {
-					a.OpenCharterDialog(p.ProjectID)
-				}
-			}
-			renderGroupRow(c, p.ProjectID.String(), p.Name, tags, open, func() {
-				sourceMoreMenu(c, p.ProjectID.String(), false, func(m *kit.Menu) {
-					if m.Item(i18n.T(c, "assistant_project_settings")).Chosen() {
-						open()
-					}
-					if m.Item(i18n.T(c, "assistant_group_sources")).Chosen() && a.OpenSourcesDialog != nil {
-						a.OpenSourcesDialog(p.ProjectID)
-					}
-					m.Separator()
-					if m.Item(i18n.T(c, "assistant_group_unbind")).Disabled(!s.CanWrite).Chosen() {
-						save(p.Charter, service.LeadBot)
-					}
-				})
-			})
 		}
-		if !found {
+		if len(assigned) == 0 {
 			inspectorEmpty(c, i18n.T(c, "assistant_group_no_projects"))
+			return
 		}
+		inspectorGroup(c, "projects", func() {
+			for i, p := range assigned {
+				p := p
+				tags := []string{}
+				for _, src := range s.Sources {
+					if src.Project == p.ProjectID && src.Enabled && src.TargetRecipient == "" {
+						label := sourceKindLabel(c, src.Kind)
+						if src.Kind == service.SourceKindPlugin {
+							label = pluginLabel(c, s, src.PackageID)
+						}
+						if !slices.Contains(tags, label) {
+							tags = append(tags, label)
+						}
+					}
+				}
+				state := "assistant_group_checks_off"
+				if p.Charter.HeartbeatEnabled() {
+					state = "assistant_group_checks_on"
+				}
+				tags = append(tags, i18n.T(c, state))
+				open := func() {
+					if a.OpenCharterDialog != nil {
+						a.OpenCharterDialog(p.ProjectID)
+					}
+				}
+				renderInspectorRow(c, p.ProjectID.String(), i == 0, inspectorRow{
+					Title: p.Name, Tags: tags, Open: open,
+					Trailing: func() {
+						sourceMoreMenu(c, p.ProjectID.String(), false, func(m *kit.Menu) {
+							if m.Item(i18n.T(c, "assistant_project_settings")).Chosen() {
+								open()
+							}
+							if m.Item(i18n.T(c, "assistant_group_sources")).Chosen() && a.OpenSourcesDialog != nil {
+								a.OpenSourcesDialog(p.ProjectID)
+							}
+							m.Separator()
+							if m.Item(i18n.T(c, "assistant_group_unbind")).Disabled(!s.CanWrite).Chosen() {
+								save(p.Charter, service.LeadBot)
+							}
+						})
+					},
+				})
+			}
+		})
 	})
 }
 

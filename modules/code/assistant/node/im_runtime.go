@@ -26,6 +26,7 @@ type imWorker struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	ready     bool
+	botName   string
 	lastError string
 	updated   int64
 	wake      chan struct{}
@@ -81,13 +82,14 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 		c.saveCursor = func(cursor string) error { return r.svc.store.SaveIMCursor(first, key, cursor) }
 		c.onConnect = func() { r.setIMState(w, true, ""); w.notify() }
 		c.onDisconnect = func() { r.setIMState(w, false, "") }
+		c.onBotName = func(name string) { r.setIMBotName(w, name) }
 		c.OnReceive = func(ctx context.Context, target string, msg imMessage) error {
 			var errs []error
 			for _, src := range sources {
 				if src.Target != "" && src.Target != target {
 					continue
 				}
-				if err := r.receiveIM(ctx, src, target, msg); err != nil {
+				if err := r.receiveIM(ctx, w, src, target, msg); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -101,7 +103,7 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 	}
 }
 
-func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectSource, target string, msg imMessage) error {
+func (r *sourceSupervisor) receiveIM(ctx context.Context, w *imWorker, src assistant.ProjectSource, target string, msg imMessage) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -137,13 +139,19 @@ func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectS
 	msg.Text = truncateUTF8(msg.Text, 65536)
 	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, Target: target, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
 	if err != nil {
+		if w != nil {
+			r.setIMState(w, true, sanitizeExternalError(err))
+		}
 		var fault *protocol.Fault
-		if errors.As(err, &fault) && (fault.Code == protocol.ErrorCodeInvalidRequest || fault.Code == protocol.ErrorCodePermissionDenied || fault.Code == protocol.ErrorCodeNotFound || fault.Code == protocol.ErrorCodeRevisionConflict) {
+		if errors.As(err, &fault) && (fault.Code == protocol.ErrorCodeInvalidRequest || fault.Code == protocol.ErrorCodePermissionDenied || fault.Code == protocol.ErrorCodeNotFound || fault.Code == protocol.ErrorCodeRevisionConflict || fault.Code == protocol.ErrorCodeNotConfigured) {
 			slog.Warn("dropping rejected channel message", "driver", src.Driver, "source", src.ID, "event", msg.EventID, "err", err)
 			return nil
 		}
 	}
 	if err == nil {
+		if w != nil {
+			r.setIMState(w, true, "")
+		}
 		r.publishIMChange(ctx)
 	}
 	return err
@@ -173,13 +181,32 @@ func (r *sourceSupervisor) setIMState(w *imWorker, ready bool, detail string) {
 	r.publishIMChange(w.ctx)
 }
 
-func (r *sourceSupervisor) imStatuses() []native.PluginWebSocketStatus {
+func (r *sourceSupervisor) setIMBotName(w *imWorker, name string) {
+	r.imMu.Lock()
+	if w.ctx.Err() != nil || w.botName == name {
+		r.imMu.Unlock()
+		return
+	}
+	w.botName = name
+	r.imMu.Unlock()
+	r.publishIMChange(w.ctx)
+}
+
+type sourceWSStatus struct {
+	native.PluginWebSocketStatus
+	BotName string `json:"bot_name,omitempty"`
+}
+
+func (r *sourceSupervisor) imStatuses() []sourceWSStatus {
 	r.imMu.Lock()
 	defer r.imMu.Unlock()
-	var result []native.PluginWebSocketStatus
+	var result []sourceWSStatus
 	for _, w := range r.im {
 		for _, src := range w.conn.Bindings {
-			result = append(result, native.PluginWebSocketStatus{Package: src.ChannelKey(), ConnectionKey: src.ID, Connected: w.ready, LastError: w.lastError, UpdatedAt: w.updated})
+			result = append(result, sourceWSStatus{
+				PluginWebSocketStatus: native.PluginWebSocketStatus{Package: src.ChannelKey(), ConnectionKey: src.ID, Connected: w.ready, LastError: w.lastError, UpdatedAt: w.updated},
+				BotName:               w.botName,
+			})
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ConnectionKey < result[j].ConnectionKey })

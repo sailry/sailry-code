@@ -63,13 +63,23 @@ func callSlack(ctx context.Context, c *imConnection, method, path, token string,
 
 func (d *slackDriver) Run(ctx context.Context, c *imConnection) error {
 	botToken := c.Config["bot_token"]
-	me, err := callSlack(ctx, c, http.MethodPost, "auth.test", botToken, struct{}{})
-	if err != nil {
+	var me struct {
+		OK     bool   `json:"ok"`
+		Error  string `json:"error"`
+		Team   string `json:"team_id"`
+		UserID string `json:"user_id"`
+		User   string `json:"user"`
+	}
+	if err := c.JSON(ctx, http.MethodPost, "https://slack.com/api/auth.test", map[string]string{"Authorization": "Bearer " + botToken}, struct{}{}, &me); err != nil {
 		return err
+	}
+	if !me.OK {
+		return fmt.Errorf("Slack API rejected the request (%s)", compactLine(me.Error, 80))
 	}
 	if me.UserID == "" || me.Team == "" {
 		return errors.New("Slack bot identity unavailable")
 	}
+	c.SetBotName(me.User)
 	socket, err := callSlack(ctx, c, http.MethodPost, "apps.connections.open", c.Config["app_token"], struct{}{})
 	if err != nil {
 		return err

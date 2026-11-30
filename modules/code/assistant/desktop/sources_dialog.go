@@ -25,7 +25,7 @@ type sourcesDialogState struct {
 	kind                                                            service.SourceKind
 	accountKey                                                      string
 	enabled                                                         bool
-	target, packageID, feishuApp, feishuOwner                       string
+	target, packageID, feishuApp, feishuOwner, channelName          string
 	targetRecipient                                                 string
 	allowOwnerCommands                                              bool
 	ownerExternalID                                                 string
@@ -84,7 +84,7 @@ func (f *sourcesDialogState) startAdd(s screen) {
 	f.kind = service.SourceKindGitHubRepo
 	f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
 	f.enabled = true
-	f.target, f.packageID, f.feishuApp, f.feishuOwner = "", "", "", ""
+	f.target, f.packageID, f.feishuApp, f.feishuOwner, f.channelName = "", "", "", "", ""
 	f.targetRecipient, f.allowOwnerCommands, f.ownerExternalID, f.pluginConfig = "", false, "", map[string]string{}
 	f.gitlabPath, f.linearTeam, f.linearStates, f.jiraKey, f.jiraJQL, f.feedURL = "", "", "", "", "", ""
 	f.owner = ""
@@ -115,7 +115,7 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 		f.accountKey = src.Account.String()
 	}
 	f.enabled = src.Enabled
-	f.target, f.packageID, f.feishuApp, f.feishuOwner = src.Target, src.PackageID, src.FeishuAppID, src.FeishuOwner
+	f.target, f.packageID, f.feishuApp, f.feishuOwner, f.channelName = src.Target, src.PackageID, src.FeishuAppID, src.FeishuOwner, src.Name
 	f.targetRecipient = src.TargetRecipient
 	f.allowOwnerCommands = src.AllowOwnerCommands
 	f.ownerExternalID = src.OwnerExternalID
@@ -219,18 +219,19 @@ func sourceDisplayTarget(src service.ProjectSource) string {
 	case service.SourceKindSentryProject:
 		return src.SentryOrg + "/" + src.SentryProject
 	case service.SourceKindPlugin:
+		if name := strings.TrimSpace(src.Name); name != "" {
+			return name
+		}
 		if src.Target != "" {
 			return src.PackageID + " / " + src.Target
 		}
 		return src.PackageID
 	case service.SourceKindFeishu, service.SourceKindChannel:
+		if name := strings.TrimSpace(src.Name); name != "" {
+			return name
+		}
 		if src.Target != "" {
 			return src.Target
-		}
-		for _, k := range []string{"bot_id", "app_id"} {
-			if id := strings.TrimSpace(src.Config[k]); id != "" {
-				return id
-			}
 		}
 		if d, ok := service.BuiltinChannelDriver(src.Driver); ok {
 			return d.Label

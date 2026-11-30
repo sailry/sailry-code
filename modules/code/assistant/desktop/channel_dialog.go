@@ -109,6 +109,10 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 		} else if f.packageID != "" {
 			kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_plugin"), nil)
 		}
+		nameLabel := i18n.T(c, "assistant_channel_name")
+		taskStackField(c, "name", nameLabel, func() {
+			ui.TextInput(c.Key("name-in"), &f.channelName).Label(nameLabel).Placeholder(i18n.T(c, "assistant_channel_name_placeholder")).FillWidth().Disabled(locked).OnSubmit(submit)
+		})
 	} else {
 		label := i18n.T(c, "assistant_source_target")
 		taskStackField(c, "target", label, func() {
@@ -232,7 +236,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			}
 			members = append(members, m)
 		}
-		src := service.ProjectSource{ID: f.sourceID, Enabled: f.enabled, Target: strings.TrimSpace(f.target),
+		src := service.ProjectSource{ID: f.sourceID, Name: strings.TrimSpace(f.channelName), Enabled: f.enabled, Target: strings.TrimSpace(f.target),
 			Config: cfg, Project: project, TargetRecipient: f.targetRecipient, OwnerExternalID: strings.TrimSpace(f.ownerExternalID), AllowOwnerCommands: f.allowOwnerCommands,
 			ExternalMembers: members, TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CommentOnDelivered: f.commentOnDelivered}}
 		if builtin {

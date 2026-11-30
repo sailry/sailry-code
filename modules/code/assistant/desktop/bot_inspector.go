@@ -179,11 +179,14 @@ func renderBotWaiting(c *ui.Context, s screen, bot *botInfo, a screenActions) {
 				}
 				row := row
 				if row.FeedbackKey != "" {
-					renderGroupRow(c, row.FeedbackKey, row.Title, groupFeedbackTags(c, s, row), func() {
-						if a.OpenFeedback != nil {
-							a.OpenFeedback(row.Project, row.FeedbackKey)
-						}
-					}, nil)
+					renderInspectorRow(c, row.FeedbackKey, shown == 0, inspectorRow{
+						Title: row.Title, Tags: groupFeedbackTags(c, s, row),
+						Open: func() {
+							if a.OpenFeedback != nil {
+								a.OpenFeedback(row.Project, row.FeedbackKey)
+							}
+						},
+					})
 					shown++
 					continue
 				}

@@ -1455,14 +1455,18 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		for _, d := range assistant.ChannelDrivers {
 			builtinIDs = append(builtinIDs, d.ID)
 		}
+		wsStatuses := make([]sourceWSStatus, 0, len(statuses))
+		for _, st := range statuses {
+			wsStatuses = append(wsStatuses, sourceWSStatus{PluginWebSocketStatus: st})
+		}
 		if s.sourceRuntime != nil {
-			statuses = append(statuses, s.sourceRuntime.imStatuses()...)
+			wsStatuses = append(wsStatuses, s.sourceRuntime.imStatuses()...)
 		}
 		return encodeJSON(struct {
-			Builtin  []string                       `json:"builtin_drivers"`
-			Plugins  []native.WorkSourcePlugin      `json:"plugins"`
-			Statuses []native.PluginWebSocketStatus `json:"statuses"`
-		}{builtinIDs, plugins, statuses}, nil)
+			Builtin  []string                  `json:"builtin_drivers"`
+			Plugins  []native.WorkSourcePlugin `json:"plugins"`
+			Statuses []sourceWSStatus          `json:"statuses"`
+		}{builtinIDs, plugins, wsStatuses}, nil)
 
 	case "source_contact_list":
 		if !user.Local {

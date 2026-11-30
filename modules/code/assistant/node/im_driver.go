@@ -39,6 +39,7 @@ type imConnection struct {
 	OnReceive    func(context.Context, string, imMessage) error
 	onConnect    func()
 	onDisconnect func()
+	onBotName    func(string)
 	readCursor   func() (string, error)
 	saveCursor   func(string) error
 }
@@ -68,6 +69,16 @@ func (c *imConnection) Connected() {
 func (c *imConnection) Disconnected() {
 	if c.onDisconnect != nil {
 		c.onDisconnect()
+	}
+}
+
+func (c *imConnection) SetBotName(name string) {
+	if c.onBotName == nil {
+		return
+	}
+	name = strings.TrimSpace(compactLine(name, 128))
+	if name != "" {
+		c.onBotName(name)
 	}
 }
 

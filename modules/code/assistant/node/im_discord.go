@@ -209,6 +209,11 @@ func (d *discordDriver) dispatch(ctx context.Context, c *imConnection, f discord
 			return errors.New("invalid Discord Ready event")
 		}
 		d.bot, d.resume, d.session = r.User.ID, r.Resume, r.Session
+		if name := strings.TrimSpace(r.User.Name); name != "" {
+			c.SetBotName(name)
+		} else {
+			c.SetBotName(r.User.Username)
+		}
 		c.Connected()
 	case "RESUMED":
 		c.Connected()

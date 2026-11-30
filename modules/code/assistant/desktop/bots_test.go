@@ -216,10 +216,16 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting_empty")) {
 				t.Fatalf("missing empty waiting message in %q", tester.Texts())
 			}
-			for _, key := range []string{"assistant_group_projects", "assistant_contact_channels", "assistant_group_bind_project", "assistant_channel_add", "assistant_channel_plugins_empty"} {
+			for _, key := range []string{"assistant_group_projects", "assistant_contact_channels", "assistant_channel_plugins_empty"} {
 				if shown := tester.HasText(cat.In("zh-CN", key)); shown != (tc.row.Group == "team") {
 					t.Errorf("group control %s visible in %s = %t", key, tc.name, shown)
 				}
+			}
+			if _, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "assistant_channel_add")); ok != (tc.row.Group == "team") {
+				t.Errorf("group channel add button visible in %s = %t", tc.name, ok)
+			}
+			if _, ok := tester.AccessByRole(ui.RoleMenuButton, cat.In("zh-CN", "assistant_group_bind_project")); ok != (tc.row.Group == "team") {
+				t.Errorf("group project add button visible in %s = %t", tc.name, ok)
 			}
 			if len(tc.members) > 0 {
 				membersBounds, okM := tester.Find(cat.In("zh-CN", "assistant_contact_members"))

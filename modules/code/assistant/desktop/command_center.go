@@ -350,6 +350,7 @@ type pluginWSStatusView struct {
 	Package       string `json:"package"`
 	ConnectionKey string `json:"connection_key"`
 	Connected     bool   `json:"connected"`
+	BotName       string `json:"bot_name,omitempty"`
 	LastError     string `json:"last_error,omitempty"`
 	UpdatedAt     int64  `json:"updated_at,omitempty"`
 }
@@ -413,6 +414,7 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 		if useNode {
 			input := map[string]any{
 				"id":                   draft.ID,
+				"name":                 draft.Name,
 				"expected_revision":    expectedRev,
 				"kind":                 draft.Kind,
 				"target":               draft.Target,

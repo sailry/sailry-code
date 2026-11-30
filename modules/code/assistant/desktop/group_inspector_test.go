@@ -273,7 +273,7 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	}
 	dialog.form.pluginConfig = map[string]string{"app_id": "app", "app_secret": "test-secret"}
 	settle()
-	click(ui.RoleButton, "Save source")
+	click(ui.RoleButton, "Save")
 	if saved == nil || saved.Driver != "feishu" || saved.PackageID != "" || saved.Kind != service.SourceKindChannel || saved.TargetRecipient != group.Key || saved.Config["app_secret"] != "test-secret" {
 		t.Fatal("built-in channel was not submitted to the selected group")
 	}
@@ -288,13 +288,13 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	dialog.form.pluginConfig["app_id"] = "another"
 	saved = nil
 	settle()
-	click(ui.RoleButton, "Save source")
+	click(ui.RoleButton, "Save")
 	if saved != nil || dialog.form.problem == "" {
 		t.Fatal("changing the bot identity reused a previous secret")
 	}
 	dialog.form.pluginConfig["app_id"] = "app"
 	settle()
-	click(ui.RoleButton, "Save source")
+	click(ui.RoleButton, "Save")
 	if saved == nil || saved.Driver != "feishu" || saved.Config["app_secret"] != "" {
 		t.Fatal("editing an existing channel should retain secrets on the Node")
 	}

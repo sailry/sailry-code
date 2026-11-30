@@ -44,12 +44,12 @@ func TestBuiltinGroupChannelRoutesThroughSharedAdmissionAndOutbox(t *testing.T) 
 	}
 	r := &sourceSupervisor{svc: svc}
 	message := imMessage{EventID: "event", MessageID: "message", ThreadID: "thread", ReplyTo: "message", SenderID: "admin", Text: "Please check"}
-	if err := r.receiveIM(t.Context(), src, src.Target, message); err != nil || len(host.turns) != 0 {
+	if err := r.receiveIM(t.Context(), nil, src, src.Target, message); err != nil || len(host.turns) != 0 {
 		t.Fatalf("unaddressed message triggered a turn: %v", err)
 	}
 	message.Mentioned = true
 	for range 2 {
-		if err := r.receiveIM(t.Context(), src, src.Target, message); err != nil {
+		if err := r.receiveIM(t.Context(), nil, src, src.Target, message); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -136,7 +136,7 @@ func TestZeroConfigOpenGroupChannelAutoRoutesAndReplies(t *testing.T) {
 		t.Fatal("empty target binding should match any incoming chat")
 	}
 	r := &sourceSupervisor{svc: svc}
-	if err := r.receiveIM(t.Context(), src, "wr_chat_99", imMessage{
+	if err := r.receiveIM(t.Context(), nil, src, "wr_chat_99", imMessage{
 		EventID: "ev-1", MessageID: "msg-1", SenderID: "u_any", Name: "Lix", Text: "hello group", Mentioned: true,
 	}); err != nil {
 		t.Fatal(err)

@@ -151,6 +151,11 @@ func (telegramDriver) Run(ctx context.Context, c *imConnection) error {
 	if !me.Bot || me.ID <= 0 || strconv.FormatInt(me.ID, 10) != prefix {
 		return errors.New("unexpected Telegram bot identity")
 	}
+	if name := strings.TrimSpace(me.FirstName); name != "" {
+		c.SetBotName(name)
+	} else {
+		c.SetBotName(me.Username)
+	}
 	saved, err := c.Cursor()
 	if err != nil {
 		return err

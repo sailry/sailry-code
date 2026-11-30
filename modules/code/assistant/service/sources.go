@@ -131,6 +131,7 @@ type ProjectSource struct {
 	Project            protocol.ProjectID          `json:"project,omitzero"`
 	Revision           uint64                      `json:"revision"`
 	Kind               SourceKind                  `json:"kind"`
+	Name               string                      `json:"name,omitempty"`
 	Account            protocol.ConnectorAccountID `json:"account,omitzero"`
 	Enabled            bool                        `json:"enabled"`
 	Driver             string                      `json:"driver,omitempty"`
@@ -332,6 +333,10 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 	if draft.Kind != SourceKindChannel {
 		draft.Driver = ""
 	}
+	draft.Name = strings.TrimSpace(draft.Name)
+	if len(draft.Name) > maxSourceTokenBytes || strings.ContainsFunc(draft.Name, unicode.IsControl) {
+		return ProjectSource{}, errors.New("invalid source name")
+	}
 	draft.TargetRecipient = strings.TrimSpace(draft.TargetRecipient)
 	draft.OwnerExternalID = strings.TrimSpace(draft.OwnerExternalID)
 	if !draft.Kind.valid() {
@@ -439,6 +444,9 @@ func validateStoredProjectSource(src ProjectSource) error {
 	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind.Channel() && src.TargetRecipient != "")
 	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
+	}
+	if len(src.Name) > maxSourceTokenBytes || strings.ContainsFunc(src.Name, unicode.IsControl) {
+		return errors.New("invalid project source name")
 	}
 	switch src.Kind {
 	case SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
