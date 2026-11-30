@@ -137,6 +137,7 @@ type screenActions struct {
 	PollProjectSources    func(protocol.ProjectID, string, func(int, error))
 	PromoteTriageItem     func(protocol.ProjectID, uint64, func(service.Item, error))
 	DismissTriageItem     func(protocol.ProjectID, uint64, func(error))
+	ReadTriageDetail      func(protocol.ProjectID, uint64, bool, func(service.TriageDetail, string, error))
 	OpenContactEditor     func(kind, id string)
 	OpenMemory            func(protocol.NodeID, view.MemoryFilter) bool
 	OpenDigestDialog      func()
@@ -280,7 +281,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
 		StartChannelQR: p.startChannelQR, PollChannelQR: p.pollChannelQR,
-		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem,
+		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem, ReadTriageDetail: p.readTriageDetail,
 		OpenContactEditor: func(kind, id string) {
 			if p.services.OpenRosterEditor != nil {
 				p.services.OpenRosterEditor(p.services.Node, kind, id)

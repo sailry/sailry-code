@@ -1,0 +1,263 @@
+package assistantnode
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+func TestReadTriageDetailSentryLiveAndCache(t *testing.T) {
+	store := assistant.NewStore(t.TempDir())
+
+	nodeID := protocol.NodeID{1}
+	proj := protocol.ProjectID{2}
+	sentryAcct := protocol.ConnectorAccountID{3}
+	now := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+
+	src, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project: proj, Kind: assistant.SourceKindSentryProject, Account: sentryAcct, Enabled: true,
+		SentryOrg: "sailry", SentryProject: "sailry-harness",
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.UpsertTriageItems(nodeID, proj, src.ID, []assistant.TriageItem{{
+		Ref: protocol.ExternalRef{
+			Provider: "sentry", Kind: "issue", ID: "sailry/sailry-harness/778899",
+			Key: "SAILRY-HARNESS-77", Revision: "2026-11-30T21:40:00Z",
+		},
+		Title:     "SailryError: desktop.inspect_git:busy",
+		Summary:   "level=error · 4 events",
+		UpdatedAt: now.UnixMilli(),
+	}}, now.UnixMilli())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("seed triage item: %v (%+v)", err, items)
+	}
+
+	var calls atomic.Int32
+	host := &p3FakeHost{
+		p2FakeHost: p2FakeHost{
+			fakeCommandCenterHost: fakeCommandCenterHost{
+				nodeID: nodeID,
+				now:    now,
+			},
+		},
+		accounts: []native.ConnectorAccountSummary{{
+			ID: sentryAcct, Kind: protocol.ConnectorKindSentry, Enabled: true, AllowedHosts: []string{"sentry.io"},
+		}},
+		httpFn: func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+			calls.Add(1)
+			if !strings.HasSuffix(req.URL, "/api/0/issues/778899/events/latest/") {
+				t.Fatalf("unexpected Sentry detail URL: %s", req.URL)
+			}
+			return native.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body: []byte(`{
+					"eventID": "abcdef1234567890",
+					"dateCreated": "2026-11-30T21:40:00Z",
+					"platform": "go",
+					"culprit": "(*Control).Record",
+					"release": {"version": "v1.4.2"},
+					"user": {"email": "dev@sailry.io"},
+					"tags": [
+						{"key": "level", "value": "error"},
+						{"key": "environment", "value": "production"},
+						{"key": "os.name", "value": "macOS"}
+					],
+					"entries": [
+						{
+							"type": "exception",
+							"data": {
+								"values": [{
+									"type": "SailryError",
+									"value": "desktop.inspect_git:busy: git status timed out",
+									"stacktrace": {
+										"frames": [
+											{"filename": "runtime/proc.go", "function": "main", "lineNo": 250, "inApp": false},
+											{"filename": "internal/desktop/git/control.go", "function": "(*Control).Record", "lineNo": 88, "contextLine": "return c.runStatus(ctx)", "inApp": true}
+										]
+									}
+								}]
+							}
+						},
+						{
+							"type": "request",
+							"data": {"method": "POST", "url": "https://api.sailry.io/v1/git/inspect"}
+						},
+						{
+							"type": "breadcrumbs",
+							"data": {
+								"values": [
+									{"timestamp": "2026-11-30T21:39:58Z", "category": "git", "level": "info", "message": "started git status"}
+								]
+							}
+						}
+					]
+				}`),
+			}, nil
+		},
+	}
+
+	svc := &BoardService{host: host, store: store}
+	detail, warning, err := svc.ReadTriageDetail(t.Context(), host, proj, items[0].ID, false)
+	if err != nil || warning != "" {
+		t.Fatalf("ReadTriageDetail: err=%v warning=%q", err, warning)
+	}
+	if !detail.Live || !strings.Contains(detail.BodyMarkdown, "desktop.inspect_git:busy: git status timed out") {
+		t.Fatalf("unexpected detail body: %+v", detail)
+	}
+	if len(detail.Facts) == 0 {
+		t.Fatal("expected normalized facts")
+	}
+	byID := map[string]assistant.TriageDetailSection{}
+	for _, sec := range detail.Sections {
+		byID[sec.ID] = sec
+	}
+	if sec := byID["stacktrace"]; sec.Kind != assistant.TriageDetailSectionCode || !strings.Contains(sec.Code, "internal/desktop/git/control.go:88") {
+		t.Fatalf("unexpected stacktrace section: %+v", sec)
+	}
+	if sec := byID["context"]; sec.Kind != assistant.TriageDetailSectionKV || len(sec.Items) == 0 {
+		t.Fatalf("unexpected context section: %+v", sec)
+	}
+	if sec := byID["request"]; sec.Kind != assistant.TriageDetailSectionKV || len(sec.Items) == 0 {
+		t.Fatalf("unexpected request section: %+v", sec)
+	}
+	if sec := byID["breadcrumbs"]; sec.Kind != assistant.TriageDetailSectionTimeline || len(sec.Events) != 1 {
+		t.Fatalf("unexpected breadcrumbs section: %+v", sec)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 HTTP call, got %d", calls.Load())
+	}
+
+	// Second call hits cache without another HTTP request.
+	if _, _, err := svc.ReadTriageDetail(t.Context(), host, proj, items[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected cache hit (1 HTTP call), got %d", calls.Load())
+	}
+
+	// Explicit refresh bypasses cache.
+	if _, _, err := svc.ReadTriageDetail(t.Context(), host, proj, items[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected refresh to refetch (2 HTTP calls), got %d", calls.Load())
+	}
+}
+
+func TestReadTriageDetailGitHubIssueCIAndFallback(t *testing.T) {
+	store := assistant.NewStore(t.TempDir())
+
+	nodeID := protocol.NodeID{1}
+	proj := protocol.ProjectID{4}
+	ghAcct := protocol.ConnectorAccountID{5}
+	now := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+
+	src, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project: proj, Kind: assistant.SourceKindGitHubRepo, Account: ghAcct, Enabled: true,
+		Owner: "acme", Repo: "app", IncludeIssues: true, IncludeCI: true,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.UpsertTriageItems(nodeID, proj, src.ID, []assistant.TriageItem{
+		{
+			Ref:       protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/app#42", Key: "#42", Revision: "rev-1"},
+			Title:     "Fix crash on startup",
+			Summary:   "short summary",
+			UpdatedAt: now.UnixMilli(),
+		},
+		{
+			Ref:       protocol.ExternalRef{Provider: "github", Kind: "ci_run", ID: "acme/app@9001", Key: "CI/main", Revision: "abcdef1234567890"},
+			Title:     "CI failed: test on main",
+			Summary:   "workflow=test · branch=main",
+			CIState:   "failure",
+			UpdatedAt: now.UnixMilli(),
+		},
+	}, now.UnixMilli())
+	if err != nil || len(items) != 2 {
+		t.Fatalf("seed github items: %v (%+v)", err, items)
+	}
+	var issueItem, ciItem assistant.TriageItem
+	for _, it := range items {
+		if it.Ref.Kind == "ci_run" {
+			ciItem = it
+		} else {
+			issueItem = it
+		}
+	}
+
+	var failRequests bool
+	host := &p3FakeHost{
+		p2FakeHost: p2FakeHost{
+			fakeCommandCenterHost: fakeCommandCenterHost{
+				nodeID: nodeID,
+				now:    now,
+			},
+		},
+		accounts: []native.ConnectorAccountSummary{{
+			ID: ghAcct, Kind: protocol.ConnectorKindGitHub, Enabled: true, AllowedHosts: []string{"api.github.com"},
+		}},
+		httpFn: func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+			if failRequests {
+				return native.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+			}
+			switch {
+			case strings.HasSuffix(req.URL, "/repos/acme/app/issues/42"):
+				return native.HTTPResponse{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"number":42,"state":"open","comments":1,"body":"## Steps\n1. Open app\n2. Crash","assignees":[{"login":"alice"}]}`),
+				}, nil
+			case strings.Contains(req.URL, "/repos/acme/app/issues/42/comments"):
+				return native.HTTPResponse{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`[{"body":"Reproduced on macOS","created_at":"2026-11-30T21:50:00Z","user":{"login":"bob"}}]`),
+				}, nil
+			case strings.Contains(req.URL, "/repos/acme/app/actions/runs/9001/jobs"):
+				return native.HTTPResponse{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"jobs":[{"name":"unit-tests","status":"completed","conclusion":"failure","completed_at":"2026-11-30T21:55:00Z","steps":[{"name":"Run go test","conclusion":"failure"}]}]}`),
+				}, nil
+			default:
+				return native.HTTPResponse{StatusCode: http.StatusNotFound}, nil
+			}
+		},
+	}
+
+	svc := &BoardService{host: host, store: store}
+	issueDetail, warn, err := svc.ReadTriageDetail(t.Context(), host, proj, issueItem.ID, false)
+	if err != nil || warn != "" || !issueDetail.Live {
+		t.Fatalf("github issue detail: err=%v warn=%q live=%v", err, warn, issueDetail.Live)
+	}
+	if !strings.Contains(issueDetail.BodyMarkdown, "## Steps") {
+		t.Fatalf("expected full markdown body, got %q", issueDetail.BodyMarkdown)
+	}
+	if len(issueDetail.Sections) != 1 || issueDetail.Sections[0].ID != "comments" || len(issueDetail.Sections[0].Events) != 1 {
+		t.Fatalf("unexpected comments sections: %+v", issueDetail.Sections)
+	}
+
+	ciDetail, warn, err := svc.ReadTriageDetail(t.Context(), host, proj, ciItem.ID, false)
+	if err != nil || warn != "" || !ciDetail.Live {
+		t.Fatalf("github ci detail: err=%v warn=%q live=%v", err, warn, ciDetail.Live)
+	}
+	if len(ciDetail.Sections) != 1 || ciDetail.Sections[0].ID != "jobs" || !strings.Contains(ciDetail.Sections[0].Events[0].Body, "Run go test") {
+		t.Fatalf("unexpected ci jobs section: %+v", ciDetail.Sections)
+	}
+
+	failRequests = true
+	fallback, warn, err := svc.ReadTriageDetail(t.Context(), host, proj, issueItem.ID, true)
+	if err != nil {
+		t.Fatalf("fallback should not return hard error: %v", err)
+	}
+	if fallback.Live || warn == "" || fallback.BodyMarkdown != "short summary" {
+		t.Fatalf("unexpected fallback result: detail=%+v warn=%q", fallback, warn)
+	}
+}

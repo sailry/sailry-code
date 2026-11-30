@@ -29,6 +29,8 @@ type BoardService struct {
 	sourceRuntime    *sourceSupervisor
 	channelAdmission sync.Mutex
 	sourcePollMu     sync.Mutex
+	detailCacheOnce  sync.Once
+	detailCache      *triageDetailCache
 	sourcePollLocks  map[string]*sync.Mutex
 }
 
@@ -376,7 +378,7 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 func isReadOnlyAssistantAction(action string) bool {
 	switch action {
 	case "board_list", "board_history", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "digest_config_get", "source_accounts", "source_plugins", "source_contact_list":
+		"report_list", "inbox_list", "digest_config_get", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
 		return true
 	default:
 		return false
@@ -1765,6 +1767,27 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, mapStoreErr(err)
 		}
 		return encodeJSON(dismissed, changedEvents(true))
+
+	case "triage_detail":
+		var req struct {
+			Project protocol.ProjectID `json:"project"`
+			ID      uint64             `json:"id"`
+			Refresh bool               `json:"refresh,omitempty"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
+			return nil, nil, invalidCall("invalid triage_detail payload")
+		}
+		if err := requireProject(req.Project, false); err != nil {
+			return nil, nil, err
+		}
+		detail, warning, err := s.ReadTriageDetail(ctx, host, req.Project, req.ID, req.Refresh)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		return encodeJSON(struct {
+			Detail  assistant.TriageDetail `json:"detail"`
+			Warning string                 `json:"warning,omitempty"`
+		}{Detail: detail, Warning: warning}, nil)
 
 	default:
 		return nil, nil, invalidCall(fmt.Sprintf("unsupported assistant action %q", call.Action))

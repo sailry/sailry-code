@@ -560,6 +560,50 @@ func (p *workbench) deleteProjectSource(project protocol.ProjectID, id string, e
 	}, done)
 }
 
+func (p *workbench) readTriageDetail(project protocol.ProjectID, id uint64, refresh bool, done func(service.TriageDetail, string, error)) {
+	if done == nil || id == 0 {
+		return
+	}
+	localFallback := func() service.TriageDetail {
+		for _, it := range p.triage {
+			if it.ID == id && (project == (protocol.ProjectID{}) || it.Project == project) {
+				return service.FallbackTriageDetail(it)
+			}
+		}
+		return service.TriageDetail{ItemID: id}
+	}
+	services := p.services
+	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
+		done(localFallback(), "", nil)
+		return
+	}
+	readCtx := p.readContext
+	fallback := localFallback()
+	if !services.Async(func() {
+		res, err := callNodeBoard[struct {
+			Detail  service.TriageDetail `json:"detail"`
+			Warning string               `json:"warning,omitempty"`
+		}](services, readCtx, "triage_detail", project, map[string]any{
+			"project": project,
+			"id":      id,
+			"refresh": refresh,
+		})
+		services.Post(func(*ui.Context) {
+			if p.closed || !p.active {
+				return
+			}
+			if err != nil {
+				done(fallback, err.Error(), nil)
+			} else {
+				done(res.Detail, res.Warning, nil)
+			}
+			p.invalidate()
+		})
+	}) {
+		done(fallback, "", nil)
+	}
+}
+
 func (p *workbench) pollProjectSources(project protocol.ProjectID, sourceID string, done func(int, error)) {
 	if !p.projection.CanWrite {
 		if done != nil {

@@ -502,9 +502,27 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 				return
 			}
 			renderInboxListRow(c, s, rows[item.row], item.row == selected, func() { move(item.row) })
+			// A rule between neighboring rows starts at the text column, so
+			// the dots stand apart. Beside a selected fill it turns clear
+			// rather than going, so selecting moves no row.
+			if i+1 < len(items) && items[i+1].heading == "" {
+				rule := ui.Transparent
+				if item.row != selected && item.row+1 != selected {
+					rule = theme.Of(c).Border
+				}
+				ui.Box(c.Key("rule")).Height(1).Margin(2, m.item+m.hair, 0, rowTextInset(m)).Background(rule)
+			}
 		})
 	}).Fill().MinHeight(0)
 }
+
+// rowTextInset is where a row's texts start: its padding, the mark's
+// column and the gap after it.
+func rowTextInset(m metrics) float32 {
+	return (m.item+m.hair)*2 + inboxMarkWidth
+}
+
+const inboxMarkWidth = 14
 
 // inboxMark is an entry's 7 DIP status dot: its kind's or its report's
 // health tone, a ring for task progress.
@@ -593,16 +611,16 @@ func inboxEntryMeta(c *ui.Context, s screen, e inboxEntry) string {
 	return strings.Join(parts, " · ")
 }
 
-// inboxStamp is a row's time: the clock today, else the day.
+// inboxStamp is a row's age: just now, then minutes, hours or days ago.
 func inboxStamp(c *ui.Context, ms int64) string {
 	if ms <= 0 {
 		return ""
 	}
-	return taskStamp(c, ms, time.Now().UnixMilli())
+	return i18n.Ago(c, time.UnixMilli(ms), c.Now())
 }
 
 // renderInboxListRow is one row: the dot, the title over the muted meta
-// line, and the time. It selects the entry; its actions are the detail's.
+// line, and the relative time. It selects the entry; its actions are the detail's.
 func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, open func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	title, _, _ := inboxEntryText(c, s, e)
@@ -612,13 +630,13 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, op
 	// chosen conversation does.
 	b.Background(p.SidebarItem(selected, b.Hovered()))
 	b.Children(func() {
-		ui.Box(c.Key("mark")).Size(14, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
-		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.hair).Children(func() {
+		ui.Box(c.Key("mark")).Size(inboxMarkWidth, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
+		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.tight).Children(func() {
 			ui.Row(c.Key("line")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
 				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0)
+				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
-			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
 		})
 	})
 }
@@ -1018,9 +1036,157 @@ func renderInboxOptions(c *ui.Context, s screen, a screenActions, row inboxRow, 
 	})
 }
 
+type inboxDetailStateKey struct{}
+
+type inboxDetailEntry struct {
+	revision string
+	loading  bool
+	loaded   bool
+	detail   service.TriageDetail
+	warning  string
+	attempt  int
+}
+
+type inboxDetailState struct {
+	host     protocol.NodeID
+	lifetime uint64
+	entries  map[uint64]*inboxDetailEntry
+}
+
+func inboxDetailStateOf(c *ui.Context, s screen) *inboxDetailState {
+	st := ui.Local(c.Root(), inboxDetailStateKey{}, func() inboxDetailState {
+		return inboxDetailState{entries: map[uint64]*inboxDetailEntry{}}
+	})
+	if st.host != s.Host || st.lifetime != s.PageLifetime {
+		st.host, st.lifetime = s.Host, s.PageLifetime
+		st.entries = map[uint64]*inboxDetailEntry{}
+	}
+	if st.entries == nil {
+		st.entries = map[uint64]*inboxDetailEntry{}
+	}
+	return st
+}
+
+func inboxDetailTone(t service.TriageDetailTone) kit.Tone {
+	switch t {
+	case service.TriageDetailTonePositive:
+		return kit.Positive
+	case service.TriageDetailToneInfo:
+		return kit.Info
+	case service.TriageDetailToneCaution:
+		return kit.Caution
+	case service.TriageDetailToneNegative:
+		return kit.Negative
+	default:
+		return kit.Neutral
+	}
+}
+
+func renderInboxTriageSection(c *ui.Context, idx int, section service.TriageDetailSection) {
+	p, m := theme.Of(c), metricsOf(c)
+	key := section.ID
+	if key == "" {
+		key = strconv.Itoa(idx)
+	}
+	ui.Column(c.Key("sec-"+key)).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
+		if title := strings.TrimSpace(section.Title); title != "" {
+			ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).FillWidth().MinWidth(0)
+		}
+		switch section.Kind {
+		case service.TriageDetailSectionMarkdown:
+			if md := strings.TrimSpace(section.Markdown); md != "" {
+				kit.Markdown(c.Key("md"), md, kit.MarkdownProps{Variant: kit.MarkdownDocument}).FillWidth().MinWidth(0)
+			}
+		case service.TriageDetailSectionCode:
+			if codeText := strings.TrimSpace(section.Code); codeText != "" {
+				fence := "```"
+				if strings.Contains(codeText, "```") {
+					fence = "````"
+				}
+				md := fence + strings.TrimSpace(section.Language) + "\n" + codeText + "\n" + fence
+				kit.Markdown(c.Key("code"), md, kit.MarkdownProps{Variant: kit.MarkdownDocument}).FillWidth().MinWidth(0)
+			}
+		case service.TriageDetailSectionKV:
+			if len(section.Items) > 0 {
+				kit.Card(c.Key("kv"), func() {
+					for i, kv := range section.Items {
+						ui.Row(c.Key(i)).FillWidth().MinWidth(0).Padding(m.item, m.inset).Gap(m.inset).AlignItems(ui.Start).Children(func() {
+							ui.Text(c.Key("k"), kv.Key).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).Width(132).Shrink(0).SingleLine().Ellipsis("…")
+							ui.Text(c.Key("v"), kv.Value).FontSize(kit.CaptionFont).TextColor(p.Foreground).Grow(1).Shrink(1).MinWidth(0).Selectable()
+						})
+					}
+				})
+			}
+		case service.TriageDetailSectionTimeline:
+			if len(section.Events) > 0 {
+				kit.Card(c.Key("timeline"), func() {
+					for i, ev := range section.Events {
+						ui.Column(c.Key(i)).FillWidth().MinWidth(0).Padding(m.item, m.inset).Gap(m.tight).Children(func() {
+							ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
+								if ev.Title != "" {
+									ui.Text(c.Key("title"), ev.Title).FontSize(kit.CaptionFont).FontWeight(500).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+								}
+								if ev.Author != "" {
+									ui.Text(c.Key("author"), ev.Author).FontSize(kit.CaptionFont).FontWeight(500).TextColor(p.Foreground).SingleLine().Shrink(0)
+								}
+								if ev.Kind != "" {
+									kit.Badge(c.Key("kind"), ev.Kind, inboxDetailTone(ev.Tone))
+								}
+								if ev.Time != "" {
+									ui.Text(c.Key("time"), ev.Time).FontSize(kit.CaptionFont).TextColor(p.Description()).SingleLine().Shrink(0)
+								}
+							})
+							if body := strings.TrimSpace(ev.Body); body != "" {
+								ui.Text(c.Key("body"), body).FontSize(kit.CaptionFont).LineHeight(1.5).TextColor(p.Foreground).FillWidth().MinWidth(0).Selectable()
+							}
+						})
+					}
+				})
+			}
+		}
+	})
+}
+
 func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
+	p, m := theme.Of(c), metricsOf(c)
+	detailState := inboxDetailStateOf(c, s)
+	rev := strings.TrimSpace(item.Ref.Revision)
+	entry := detailState.entries[item.ID]
+	if entry == nil || entry.revision != rev {
+		entry = &inboxDetailEntry{revision: rev}
+		detailState.entries[item.ID] = entry
+	}
+	requestDetail := func(refresh bool) {
+		if a.ReadTriageDetail == nil {
+			return
+		}
+		entry.loading = true
+		entry.attempt++
+		attempt := entry.attempt
+		a.ReadTriageDetail(item.Project, item.ID, refresh, func(detail service.TriageDetail, warning string, err error) {
+			if entry.attempt != attempt {
+				return
+			}
+			entry.loading = false
+			entry.loaded = true
+			if err != nil {
+				entry.warning = err.Error()
+				return
+			}
+			entry.detail = detail
+			entry.warning = strings.TrimSpace(warning)
+		})
+	}
+	if !entry.loaded && !entry.loading && a.ReadTriageDetail != nil {
+		requestDetail(false)
+	}
+
+	detail := service.FallbackTriageDetail(item)
+	if entry.loaded {
+		detail = entry.detail
+	}
+
 	if len(item.Labels) > 0 {
-		m := metricsOf(c)
 		ui.Row(c.Key("labels")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
 			for i, label := range item.Labels {
 				text := strings.TrimSpace(label)
@@ -1031,8 +1197,41 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 			}
 		})
 	}
-	body := strings.TrimSpace(strings.ReplaceAll(item.Summary, "\r\n", "\n"))
-	inboxBodyText(c, body)
+	if len(detail.Facts) > 0 {
+		ui.Row(c.Key("detail-facts")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
+			for i, fact := range detail.Facts {
+				text := strings.TrimSpace(fact.Value)
+				if text == "" {
+					continue
+				}
+				if lbl := strings.TrimSpace(fact.Label); lbl != "" {
+					text = lbl + ": " + text
+				}
+				kit.Badge(c.Key(i), text, inboxDetailTone(fact.Tone))
+			}
+		})
+	}
+	if entry.loading {
+		ui.Row(c.Key("detail-loading")).FillWidth().MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
+			kit.Loader(c.Key("spin"), 14)
+			ui.Text(c.Key("text"), i18n.T(c, "assistant_triage_detail_loading")).FontSize(kit.CaptionFont).TextColor(p.Description())
+		})
+	} else if entry.warning != "" {
+		msg := i18n.T(c, "assistant_triage_detail_partial") + " · " + entry.warning
+		kit.Alert(c, "detail-warning", kit.Caution, msg, func() {
+			if a.ReadTriageDetail != nil {
+				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_triage_detail_retry")).OnClick(func() {
+					requestDetail(true)
+				})
+			}
+		})
+	}
+	if md := strings.TrimSpace(detail.BodyMarkdown); md != "" {
+		kit.Markdown(c.Key("body-md"), md, kit.MarkdownProps{Variant: kit.MarkdownDocument}).FillWidth().MinWidth(0)
+	}
+	for i, sec := range detail.Sections {
+		renderInboxTriageSection(c, i, sec)
+	}
 	locked := !s.CanWrite || st.busyID != 0
 	link := safeExternalLink(item.Ref.URL)
 	inboxActions(c, func() {

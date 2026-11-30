@@ -14,40 +14,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func TestGroupWaitingScopesAndOpensEachFeedbackOnce(t *testing.T) {
-	project, other := protocol.ProjectID{1}, protocol.ProjectID{2}
-	s := screen{
-		Identity: recipientRow{Key: "team:engineering", Group: "team"},
-		Charters: []service.Charter{{Project: project, Lead: "team:engineering"}, {Project: other, Lead: "team:design"}},
-		ProjectTriage: []service.TriageItem{
-			{ID: 1, Title: "Unresolved incident", Project: project, SourceID: "errors", Status: service.TriageOpen, UpdatedAt: 40, Ref: protocol.ExternalRef{Provider: "sentry"}},
-			{ID: 2, Project: other, Status: service.TriageOpen},
-			{ID: 3, Project: project, Status: service.TriageDismissed},
-		},
-		Inbox: []inboxRow{
-			{InboxItem: service.InboxItem{ID: 1, Title: "Unresolved incident", SourceID: "errors", Project: project, TriageID: 1}},
-			{InboxItem: service.InboxItem{ID: 2, Title: "A channel request", SourceID: "im", Recipient: "team:engineering", CreatedAt: 30}},
-			{InboxItem: service.InboxItem{ID: 3, SourceID: "im", Recipient: "team:design"}},
-			{InboxItem: service.InboxItem{ID: 4, SourceID: "im", Project: other}},
-			{InboxItem: service.InboxItem{ID: 5, SourceID: "im", Project: project}, Node: protocol.NodeID{7}},
-			{InboxItem: service.InboxItem{ID: 6, Title: "Review this task", Item: 123, CreatedAt: 20}},
-		},
-	}
-	p := workbench{triage: s.ProjectTriage}
-	rows := p.groupWaiting(s, map[uint64]bool{123: true})
-	if len(rows) != 3 || rows[0].Title != "Unresolved incident" || rows[0].FeedbackProvider != "sentry" || rows[1].Title != "A channel request" || rows[2].Title != "Review this task" {
-		t.Fatalf("group waiting rows = %+v", rows)
-	}
-	for i, entry := range []workFeedEntry{{kind: inboxIssues, index: 0}, {inbox: true, index: 1}} {
-		if rows[i].FeedbackKey != inboxEntryKey(s, entry) {
-			t.Fatalf("detail key %q cannot open inbox entry %q", rows[i].FeedbackKey, inboxEntryKey(s, entry))
-		}
-	}
-	if rows[2].FeedbackKey != "" {
-		t.Fatal("task review should open the task detail")
-	}
-}
-
 func TestChannelEditorPreservesMembersOnFailedSaveAndDiscardsRetiredDraft(t *testing.T) {
 	cat := i18n.New(Locales)
 	s := screen{CanWrite: true, Host: protocol.NodeID{1}, PageLifetime: 2, View: viewRecipient, Identity: recipientRow{Group: "team", Key: "team:engineering"},
@@ -556,9 +522,94 @@ func TestInboxIssueDetailPreservesMultilineSummaryAndMetadata(t *testing.T) {
 	tester.SetLocale("en")
 	tester.Frame()
 	texts := tester.Texts()
-	for _, want := range []string{"Sentry", "SAILRY-HARNESS-77", "Alice", "error", "high", "go", summary} {
+	for _, want := range []string{"Sentry", "SAILRY-HARNESS-77", "Alice", "error", "high", "go"} {
 		if !slices.Contains(texts, want) {
 			t.Fatalf("inbox issue detail missing %q in %q", want, texts)
 		}
+	}
+	if !tester.HasText("desktop.inspect_git:busy: git status timed out") {
+		t.Fatalf("inbox issue detail missing summary body in %q", texts)
+	}
+}
+
+func TestInboxIssueDetailRendersUnifiedSectionsAndRetry(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{13}
+	s := screen{
+		PageLifetime:      1,
+		CanWrite:          true,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		ProjectTriage: []service.TriageItem{
+			{
+				ID:        7,
+				Project:   project,
+				SourceID:  "src-sentry",
+				Status:    service.TriageOpen,
+				Title:     "SailryError: desktop.inspect_git:busy",
+				Summary:   "fallback summary",
+				UpdatedAt: 1796045400000,
+				Ref: protocol.ExternalRef{
+					Provider: "sentry",
+					Kind:     "issue",
+					ID:       "sailry/sailry-harness/778899",
+					Key:      "SAILRY-HARNESS-77",
+					Revision: "rev-7",
+				},
+			},
+		},
+	}
+	calls := 0
+	actions := screenActions{
+		ReadTriageDetail: func(_ protocol.ProjectID, id uint64, refresh bool, done func(service.TriageDetail, string, error)) {
+			calls++
+			if !refresh {
+				done(service.TriageDetail{
+					ItemID:       id,
+					Live:         true,
+					Facts:        []service.TriageDetailFact{{Label: "Environment", Value: "production", Tone: service.TriageDetailToneInfo}},
+					BodyMarkdown: "**SailryError**: git status timed out",
+					Sections: []service.TriageDetailSection{
+						{ID: "stack", Kind: service.TriageDetailSectionCode, Title: "Stack trace", Language: "go", Code: "control.go:88 (*Control).Record"},
+						{ID: "ctx", Kind: service.TriageDetailSectionKV, Title: "Context & Tags", Items: []service.TriageDetailKV{{Key: "os.name", Value: "macOS"}}},
+						{ID: "bc", Kind: service.TriageDetailSectionTimeline, Title: "Breadcrumbs", Events: []service.TriageDetailEvent{{Kind: "git", Time: "2026-11-30 21:39 UTC", Body: "started git status"}}},
+					},
+				}, "partial warning", nil)
+				return
+			}
+			done(service.TriageDetail{ItemID: id, Live: true, BodyMarkdown: "Refreshed body"}, "", nil)
+		},
+	}
+	rows := []inboxEntry{{key: "triage-7", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
+	}, 960, 760)
+	tester.SetLocale("en")
+	tester.Frame()
+	tester.Frame()
+	if calls != 1 {
+		t.Fatalf("expected 1 ReadTriageDetail call, got %d", calls)
+	}
+	for _, want := range []string{
+		"Environment: production",
+		"Stack trace",
+		"Context & Tags",
+		"os.name",
+		"macOS",
+		"Breadcrumbs",
+		"started git status",
+		cat.In("en", "assistant_triage_detail_retry"),
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("unified inbox detail missing %q in %q", want, tester.Texts())
+		}
+	}
+	if err := tester.Click(cat.In("en", "assistant_triage_detail_retry")); err != nil {
+		t.Fatalf("click Retry: %v", err)
+	}
+	tester.Frame()
+	if calls != 2 || !tester.HasText("Refreshed body") {
+		t.Fatalf("expected retry to refresh detail: calls=%d texts=%q", calls, tester.Texts())
 	}
 }

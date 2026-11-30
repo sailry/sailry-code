@@ -1,0 +1,876 @@
+package assistantnode
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+const (
+	triageDetailCacheMaxEntries = 128
+	triageDetailCacheTTL        = 5 * time.Minute
+	triageDetailFetchTimeout    = 15 * time.Second
+	triageDetailMaxCodeBytes    = 16 * 1024
+	triageDetailMaxCommentBytes = 4096
+)
+
+type triageDetailCacheKey struct {
+	project  protocol.ProjectID
+	itemID   uint64
+	revision string
+}
+
+type triageDetailCacheEntry struct {
+	detail    assistant.TriageDetail
+	expiresAt time.Time
+	touchedAt time.Time
+}
+
+type triageDetailCache struct {
+	mu      sync.Mutex
+	entries map[triageDetailCacheKey]triageDetailCacheEntry
+}
+
+func (c *triageDetailCache) get(key triageDetailCacheKey, now time.Time) (assistant.TriageDetail, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return assistant.TriageDetail{}, false
+	}
+	ent, ok := c.entries[key]
+	if !ok {
+		return assistant.TriageDetail{}, false
+	}
+	if !ent.expiresAt.IsZero() && now.After(ent.expiresAt) {
+		delete(c.entries, key)
+		return assistant.TriageDetail{}, false
+	}
+	ent.touchedAt = now
+	c.entries[key] = ent
+	return ent.detail, true
+}
+
+func (c *triageDetailCache) put(key triageDetailCacheKey, detail assistant.TriageDetail, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[triageDetailCacheKey]triageDetailCacheEntry)
+	}
+	if len(c.entries) >= triageDetailCacheMaxEntries {
+		var oldestKey triageDetailCacheKey
+		var oldestTime time.Time
+		first := true
+		for k, v := range c.entries {
+			if first || v.touchedAt.Before(oldestTime) {
+				oldestKey, oldestTime, first = k, v.touchedAt, false
+			}
+		}
+		if !first {
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = triageDetailCacheEntry{
+		detail:    detail,
+		expiresAt: now.Add(triageDetailCacheTTL),
+		touchedAt: now,
+	}
+}
+
+func (s *BoardService) triageDetails() *triageDetailCache {
+	s.detailCacheOnce.Do(func() {
+		s.detailCache = &triageDetailCache{}
+	})
+	return s.detailCache
+}
+
+// ReadTriageDetail resolves the normalized TriageDetail for a triage item,
+// consulting the bounded in-memory cache first and falling back cleanly to the
+// stored summary if live fetching is unavailable or fails.
+func (s *BoardService) ReadTriageDetail(
+	ctx context.Context,
+	host native.Host,
+	project protocol.ProjectID,
+	itemID uint64,
+	refresh bool,
+) (assistant.TriageDetail, string, error) {
+	if s == nil || s.store == nil {
+		return assistant.TriageDetail{}, "", assistant.ErrTriageItemNotFound
+	}
+	item, ok, err := s.store.ReadTriageItem(itemID)
+	if err != nil {
+		return assistant.TriageDetail{}, "", err
+	}
+	if !ok || item.Project != project {
+		return assistant.TriageDetail{}, "", assistant.ErrTriageItemNotFound
+	}
+	fallback := assistant.FallbackTriageDetail(item)
+	now := nowOrWall(host)
+	key := triageDetailCacheKey{
+		project:  project,
+		itemID:   item.ID,
+		revision: strings.TrimSpace(item.Ref.Revision),
+	}
+	cache := s.triageDetails()
+	if !refresh {
+		if cached, hit := cache.get(key, now); hit {
+			return cached, "", nil
+		}
+	}
+	if host == nil || strings.TrimSpace(item.SourceID) == "" {
+		return fallback, "", nil
+	}
+	src, found, err := s.store.ReadProjectSource(project, item.SourceID)
+	if err != nil || !found || !src.Kind.Polled() {
+		return fallback, "", nil
+	}
+	if !sourceSupportsLiveDetail(src.Kind) {
+		return fallback, "", nil
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, triageDetailFetchTimeout)
+	defer cancel()
+	accounts, err := host.ListConnectorAccounts(fetchCtx)
+	if err != nil {
+		return fallback, sanitizeExternalError(err), nil
+	}
+	var account native.ConnectorAccountSummary
+	var hasAccount bool
+	for _, acct := range accounts {
+		if acct.ID == src.Account {
+			account = acct
+			hasAccount = true
+			break
+		}
+	}
+	if !hasAccount {
+		return fallback, "connector account is unavailable", nil
+	}
+	if !account.Enabled {
+		return fallback, "connector account is disabled", nil
+	}
+	if !connectorAccountMatchesSource(account, src.Kind) {
+		return fallback, "connector account kind does not match source", nil
+	}
+	detail, fetchErr := fetchTriageDetail(fetchCtx, host, account, src, item, now)
+	if fetchErr != nil {
+		return fallback, sanitizeExternalError(fetchErr), nil
+	}
+	detail.ItemID = item.ID
+	detail.Revision = key.revision
+	detail.FetchedAt = now.UnixMilli()
+	detail.Live = true
+	if strings.TrimSpace(detail.BodyMarkdown) == "" {
+		detail.BodyMarkdown = fallback.BodyMarkdown
+	}
+	cache.put(key, detail, now)
+	return detail, "", nil
+}
+
+func sourceSupportsLiveDetail(kind assistant.SourceKind) bool {
+	switch kind {
+	case assistant.SourceKindSentryProject, assistant.SourceKindGitHubRepo:
+		return true
+	default:
+		return false
+	}
+}
+
+func fetchTriageDetail(
+	ctx context.Context,
+	host native.Host,
+	account native.ConnectorAccountSummary,
+	src assistant.ProjectSource,
+	item assistant.TriageItem,
+	now time.Time,
+) (assistant.TriageDetail, error) {
+	switch src.Kind {
+	case assistant.SourceKindSentryProject:
+		return fetchSentryTriageDetail(ctx, host, account, src, item, now)
+	case assistant.SourceKindGitHubRepo:
+		return fetchGitHubTriageDetail(ctx, host, account, src, item, now)
+	default:
+		return assistant.FallbackTriageDetail(item), nil
+	}
+}
+
+func fetchDetailJSON(ctx context.Context, host native.Host, src assistant.ProjectSource, req native.HTTPRequest) ([]byte, error) {
+	resp, err := host.ConnectorHTTP(ctx, src.Account, req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := extractAPIMessage(resp.Body)
+		if msg != "" {
+			return nil, fmt.Errorf("external API returned HTTP %d: %s", resp.StatusCode, msg)
+		}
+		return nil, fmt.Errorf("external API returned HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
+// --- Sentry adapter ---
+
+type sentryLatestEventPayload struct {
+	EventID     string `json:"eventID"`
+	DateCreated string `json:"dateCreated"`
+	Title       string `json:"title"`
+	Message     string `json:"message"`
+	Platform    string `json:"platform"`
+	Culprit     string `json:"culprit"`
+	Release     *struct {
+		Version string `json:"version"`
+	} `json:"release"`
+	User *struct {
+		Email     string `json:"email"`
+		Username  string `json:"username"`
+		ID        string `json:"id"`
+		IPAddress string `json:"ip_address"`
+	} `json:"user"`
+	Tags []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	} `json:"tags"`
+	Entries []struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	} `json:"entries"`
+}
+
+type sentryExceptionEntry struct {
+	Values []struct {
+		Type      string `json:"type"`
+		Value     string `json:"value"`
+		Mechanism *struct {
+			Handled *bool `json:"handled"`
+		} `json:"mechanism"`
+		Stacktrace *struct {
+			Frames []struct {
+				Filename    string `json:"filename"`
+				AbsPath     string `json:"absPath"`
+				Function    string `json:"function"`
+				LineNo      int    `json:"lineNo"`
+				ColNo       int    `json:"colNo"`
+				ContextLine string `json:"contextLine"`
+				InApp       bool   `json:"inApp"`
+			} `json:"frames"`
+		} `json:"stacktrace"`
+	} `json:"values"`
+}
+
+type sentryMessageEntry struct {
+	Formatted string `json:"formatted"`
+	Message   string `json:"message"`
+}
+
+type sentryRequestEntry struct {
+	Method      string `json:"method"`
+	URL         string `json:"url"`
+	QueryString any    `json:"query_string"`
+}
+
+type sentryBreadcrumbsEntry struct {
+	Values []struct {
+		Timestamp string `json:"timestamp"`
+		Type      string `json:"type"`
+		Category  string `json:"category"`
+		Level     string `json:"level"`
+		Message   string `json:"message"`
+	} `json:"values"`
+}
+
+func sentryIssueIDFromRef(ref protocol.ExternalRef) string {
+	id := strings.TrimSpace(ref.ID)
+	if idx := strings.LastIndex(id, "/"); idx >= 0 {
+		id = id[idx+1:]
+	}
+	if !validSourcePathSegment(id) {
+		return ""
+	}
+	return id
+}
+
+func sentryCodeLanguage(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "go", "golang":
+		return "go"
+	case "python":
+		return "python"
+	case "javascript", "node":
+		return "javascript"
+	case "typescript":
+		return "typescript"
+	case "java", "kotlin":
+		return "java"
+	case "rust":
+		return "rust"
+	case "swift", "cocoa":
+		return "swift"
+	case "ruby":
+		return "ruby"
+	case "php":
+		return "php"
+	case "csharp", "dotnet":
+		return "csharp"
+	default:
+		return "text"
+	}
+}
+
+func sentryLevelTone(level string) assistant.TriageDetailTone {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "fatal", "error":
+		return assistant.TriageDetailToneNegative
+	case "warning", "warn":
+		return assistant.TriageDetailToneCaution
+	case "info":
+		return assistant.TriageDetailToneInfo
+	default:
+		return assistant.TriageDetailToneNeutral
+	}
+}
+
+func fetchSentryTriageDetail(
+	ctx context.Context,
+	host native.Host,
+	account native.ConnectorAccountSummary,
+	src assistant.ProjectSource,
+	item assistant.TriageItem,
+	_ time.Time,
+) (assistant.TriageDetail, error) {
+	base, err := connectorAPIBase(account, assistant.SourceKindSentryProject)
+	if err != nil {
+		return assistant.TriageDetail{}, err
+	}
+	issueID := sentryIssueIDFromRef(item.Ref)
+	if issueID == "" {
+		return assistant.TriageDetail{}, errors.New("missing Sentry issue ID")
+	}
+	endpoint := fmt.Sprintf("%s/api/0/issues/%s/events/latest/", base, url.PathEscape(issueID))
+	body, err := fetchDetailJSON(ctx, host, src, native.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     endpoint,
+		Headers: map[string]string{"Accept": "application/json"},
+	})
+	if err != nil {
+		return assistant.TriageDetail{}, err
+	}
+	var ev sentryLatestEventPayload
+	if err := json.Unmarshal(body, &ev); err != nil {
+		return assistant.TriageDetail{}, errors.New("invalid Sentry event response")
+	}
+
+	tagMap := make(map[string]string, len(ev.Tags))
+	for _, t := range ev.Tags {
+		k, v := strings.TrimSpace(t.Key), strings.TrimSpace(t.Value)
+		if k != "" && v != "" {
+			tagMap[strings.ToLower(k)] = v
+		}
+	}
+
+	var facts []assistant.TriageDetailFact
+	if lvl := tagMap["level"]; lvl != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Level", Value: lvl, Tone: sentryLevelTone(lvl)})
+	}
+	if env := tagMap["environment"]; env != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Environment", Value: env, Tone: assistant.TriageDetailToneInfo})
+	}
+	release := ""
+	if ev.Release != nil {
+		release = strings.TrimSpace(ev.Release.Version)
+	}
+	if release == "" {
+		release = tagMap["release"]
+	}
+	if release != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Release", Value: release})
+	}
+	if platform := strings.TrimSpace(ev.Platform); platform != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Platform", Value: platform})
+	}
+	if tx := tagMap["transaction"]; tx != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Transaction", Value: tx})
+	} else if culprit := strings.TrimSpace(ev.Culprit); culprit != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Location", Value: culprit})
+	}
+	if eid := strings.TrimSpace(ev.EventID); eid != "" {
+		if len(eid) > 12 {
+			eid = eid[:12]
+		}
+		facts = append(facts, assistant.TriageDetailFact{Label: "Event", Value: eid})
+	}
+
+	var bodyParts []string
+	var stackLines []string
+	var reqItems []assistant.TriageDetailKV
+	var breadcrumbs []assistant.TriageDetailEvent
+
+	for _, entry := range ev.Entries {
+		switch strings.ToLower(strings.TrimSpace(entry.Type)) {
+		case "exception":
+			var exc sentryExceptionEntry
+			if json.Unmarshal(entry.Data, &exc) != nil {
+				continue
+			}
+			for _, val := range exc.Values {
+				typ, msg := strings.TrimSpace(val.Type), strings.TrimSpace(val.Value)
+				switch {
+				case typ != "" && msg != "":
+					bodyParts = append(bodyParts, fmt.Sprintf("**%s**: %s", typ, msg))
+				case msg != "":
+					bodyParts = append(bodyParts, msg)
+				case typ != "":
+					bodyParts = append(bodyParts, fmt.Sprintf("**%s**", typ))
+				}
+				if val.Stacktrace == nil || len(val.Stacktrace.Frames) == 0 {
+					continue
+				}
+				frames := val.Stacktrace.Frames
+				if len(frames) > 40 {
+					frames = frames[len(frames)-40:]
+				}
+				if typ != "" || msg != "" {
+					header := strings.TrimSpace(typ + ": " + msg)
+					if len(stackLines) > 0 {
+						stackLines = append(stackLines, "")
+					}
+					stackLines = append(stackLines, header)
+				}
+				for i := len(frames) - 1; i >= 0; i-- {
+					fr := frames[i]
+					file := strings.TrimSpace(fr.Filename)
+					if file == "" {
+						file = strings.TrimSpace(fr.AbsPath)
+					}
+					if file == "" {
+						file = "<unknown>"
+					}
+					fn := strings.TrimSpace(fr.Function)
+					if fn == "" {
+						fn = "<anonymous>"
+					}
+					marker := "  "
+					if fr.InApp {
+						marker = "* "
+					}
+					loc := file
+					if fr.LineNo > 0 {
+						loc = fmt.Sprintf("%s:%d", file, fr.LineNo)
+						if fr.ColNo > 0 {
+							loc = fmt.Sprintf("%s:%d", loc, fr.ColNo)
+						}
+					}
+					stackLines = append(stackLines, fmt.Sprintf("%s%s (%s)", marker, fn, loc))
+					if ctxLine := strings.TrimSpace(fr.ContextLine); ctxLine != "" {
+						stackLines = append(stackLines, "    "+ctxLine)
+					}
+				}
+			}
+		case "message":
+			var msg sentryMessageEntry
+			if json.Unmarshal(entry.Data, &msg) != nil {
+				continue
+			}
+			if text := strings.TrimSpace(msg.Formatted); text != "" {
+				bodyParts = append(bodyParts, text)
+			} else if text := strings.TrimSpace(msg.Message); text != "" {
+				bodyParts = append(bodyParts, text)
+			}
+		case "request":
+			var r sentryRequestEntry
+			if json.Unmarshal(entry.Data, &r) != nil {
+				continue
+			}
+			if m := strings.TrimSpace(r.Method); m != "" {
+				reqItems = append(reqItems, assistant.TriageDetailKV{Key: "Method", Value: m})
+			}
+			if u := strings.TrimSpace(r.URL); u != "" {
+				reqItems = append(reqItems, assistant.TriageDetailKV{Key: "URL", Value: u})
+			}
+			if qs, ok := r.QueryString.(string); ok && strings.TrimSpace(qs) != "" {
+				reqItems = append(reqItems, assistant.TriageDetailKV{Key: "Query", Value: strings.TrimSpace(qs)})
+			}
+		case "breadcrumbs":
+			var bc sentryBreadcrumbsEntry
+			if json.Unmarshal(entry.Data, &bc) != nil {
+				continue
+			}
+			vals := bc.Values
+			if len(vals) > 15 {
+				vals = vals[len(vals)-15:]
+			}
+			for _, b := range vals {
+				msg := strings.TrimSpace(b.Message)
+				cat := strings.TrimSpace(b.Category)
+				if cat == "" {
+					cat = strings.TrimSpace(b.Type)
+				}
+				if msg == "" && cat == "" {
+					continue
+				}
+				breadcrumbs = append(breadcrumbs, assistant.TriageDetailEvent{
+					Time: formatSentryTimestamp(b.Timestamp),
+					Kind: cat,
+					Body: truncateUTF8(msg, 512),
+					Tone: sentryLevelTone(b.Level),
+				})
+			}
+		}
+	}
+
+	if len(bodyParts) == 0 {
+		if msg := strings.TrimSpace(ev.Message); msg != "" {
+			bodyParts = append(bodyParts, msg)
+		} else if summary := strings.TrimSpace(item.Summary); summary != "" {
+			bodyParts = append(bodyParts, summary)
+		}
+	}
+
+	var sections []assistant.TriageDetailSection
+	if len(stackLines) > 0 {
+		sections = append(sections, assistant.TriageDetailSection{
+			ID:       "stacktrace",
+			Kind:     assistant.TriageDetailSectionCode,
+			Title:    "Stack trace",
+			Language: sentryCodeLanguage(ev.Platform),
+			Code:     truncateUTF8(strings.Join(stackLines, "\n"), triageDetailMaxCodeBytes),
+		})
+	}
+
+	var contextItems []assistant.TriageDetailKV
+	seenKV := make(map[string]bool)
+	addKV := func(k, v string) {
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if k == "" || v == "" || seenKV[strings.ToLower(k)] || len(contextItems) >= 24 {
+			return
+		}
+		seenKV[strings.ToLower(k)] = true
+		contextItems = append(contextItems, assistant.TriageDetailKV{Key: k, Value: v})
+	}
+	if ev.User != nil {
+		u := strings.TrimSpace(ev.User.Email)
+		if u == "" {
+			u = strings.TrimSpace(ev.User.Username)
+		}
+		if u == "" {
+			u = strings.TrimSpace(ev.User.ID)
+		}
+		if u == "" {
+			u = strings.TrimSpace(ev.User.IPAddress)
+		}
+		addKV("User", u)
+	}
+	if created := formatSentryTimestamp(ev.DateCreated); created != "" {
+		addKV("Event time", created)
+	}
+	for _, k := range []string{"os", "os.name", "runtime", "runtime.name", "browser", "browser.name", "server_name", "url"} {
+		if v := tagMap[k]; v != "" {
+			addKV(k, v)
+		}
+	}
+	var sortedTagKeys []string
+	for k := range tagMap {
+		if !seenKV[k] {
+			sortedTagKeys = append(sortedTagKeys, k)
+		}
+	}
+	slices.Sort(sortedTagKeys)
+	for _, k := range sortedTagKeys {
+		addKV(k, tagMap[k])
+	}
+	if len(contextItems) > 0 {
+		sections = append(sections, assistant.TriageDetailSection{
+			ID:    "context",
+			Kind:  assistant.TriageDetailSectionKV,
+			Title: "Context & Tags",
+			Items: contextItems,
+		})
+	}
+	if len(reqItems) > 0 {
+		sections = append(sections, assistant.TriageDetailSection{
+			ID:    "request",
+			Kind:  assistant.TriageDetailSectionKV,
+			Title: "Request",
+			Items: reqItems,
+		})
+	}
+	if len(breadcrumbs) > 0 {
+		sections = append(sections, assistant.TriageDetailSection{
+			ID:     "breadcrumbs",
+			Kind:   assistant.TriageDetailSectionTimeline,
+			Title:  "Breadcrumbs",
+			Events: breadcrumbs,
+		})
+	}
+
+	return assistant.TriageDetail{
+		Facts:        facts,
+		BodyMarkdown: strings.Join(bodyParts, "\n\n"),
+		Sections:     sections,
+	}, nil
+}
+
+// --- GitHub adapter ---
+
+type ghIssueDetailPayload struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason"`
+	Comments    int    `json:"comments"`
+	Assignees   []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
+	Milestone *struct {
+		Title string `json:"title"`
+	} `json:"milestone"`
+}
+
+type ghCommentPayload struct {
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
+	User      *struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+type ghJobsPayload struct {
+	Jobs []struct {
+		Name        string `json:"name"`
+		Status      string `json:"status"`
+		Conclusion  string `json:"conclusion"`
+		CompletedAt string `json:"completed_at"`
+		StartedAt   string `json:"started_at"`
+		Steps       []struct {
+			Name       string `json:"name"`
+			Conclusion string `json:"conclusion"`
+		} `json:"steps"`
+	} `json:"jobs"`
+}
+
+func githubHeaders() map[string]string {
+	return map[string]string{
+		"Accept":               "application/vnd.github+json",
+		"X-GitHub-Api-Version": "2022-11-28",
+	}
+}
+
+func fetchGitHubTriageDetail(
+	ctx context.Context,
+	host native.Host,
+	account native.ConnectorAccountSummary,
+	src assistant.ProjectSource,
+	item assistant.TriageItem,
+	_ time.Time,
+) (assistant.TriageDetail, error) {
+	base, err := connectorAPIBase(account, assistant.SourceKindGitHubRepo)
+	if err != nil {
+		return assistant.TriageDetail{}, err
+	}
+	if item.Ref.Kind == "ci_run" {
+		return fetchGitHubCIDetail(ctx, host, base, src, item)
+	}
+	_, numStr, ok := strings.Cut(strings.TrimSpace(item.Ref.ID), "#")
+	num, convErr := strconv.Atoi(strings.TrimSpace(numStr))
+	if !ok || convErr != nil || num <= 0 {
+		return assistant.TriageDetail{}, errors.New("missing GitHub issue number")
+	}
+	issueURL := fmt.Sprintf("%s/repos/%s/%s/issues/%d",
+		base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), num)
+	issueBody, err := fetchDetailJSON(ctx, host, src, native.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     issueURL,
+		Headers: githubHeaders(),
+	})
+	if err != nil {
+		return assistant.TriageDetail{}, err
+	}
+	var issue ghIssueDetailPayload
+	if err := json.Unmarshal(issueBody, &issue); err != nil {
+		return assistant.TriageDetail{}, errors.New("invalid GitHub issue response")
+	}
+
+	var facts []assistant.TriageDetailFact
+	if st := strings.TrimSpace(issue.State); st != "" {
+		tone := assistant.TriageDetailToneNeutral
+		if strings.EqualFold(st, "open") {
+			tone = assistant.TriageDetailTonePositive
+		}
+		facts = append(facts, assistant.TriageDetailFact{Label: "State", Value: st, Tone: tone})
+	}
+	if reason := strings.TrimSpace(issue.StateReason); reason != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Reason", Value: reason})
+	}
+	if len(issue.Assignees) > 0 {
+		names := make([]string, 0, len(issue.Assignees))
+		for _, a := range issue.Assignees {
+			if login := strings.TrimSpace(a.Login); login != "" {
+				names = append(names, "@"+login)
+			}
+		}
+		if len(names) > 0 {
+			facts = append(facts, assistant.TriageDetailFact{Label: "Assignees", Value: strings.Join(names, ", ")})
+		}
+	}
+	if issue.Milestone != nil && strings.TrimSpace(issue.Milestone.Title) != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Milestone", Value: strings.TrimSpace(issue.Milestone.Title)})
+	}
+	if issue.Comments > 0 {
+		facts = append(facts, assistant.TriageDetailFact{Label: "Comments", Value: strconv.Itoa(issue.Comments)})
+	}
+
+	var sections []assistant.TriageDetailSection
+	if issue.Comments > 0 {
+		commentsURL := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments?per_page=20",
+			base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), num)
+		if rawComments, cErr := fetchDetailJSON(ctx, host, src, native.HTTPRequest{
+			Method:  http.MethodGet,
+			URL:     commentsURL,
+			Headers: githubHeaders(),
+		}); cErr == nil {
+			var comments []ghCommentPayload
+			if json.Unmarshal(rawComments, &comments) == nil && len(comments) > 0 {
+				events := make([]assistant.TriageDetailEvent, 0, len(comments))
+				for _, cm := range comments {
+					text := strings.TrimSpace(strings.ReplaceAll(cm.Body, "\r\n", "\n"))
+					if text == "" {
+						continue
+					}
+					author := ""
+					if cm.User != nil {
+						author = strings.TrimSpace(cm.User.Login)
+					}
+					events = append(events, assistant.TriageDetailEvent{
+						Time:   formatSentryTimestamp(cm.CreatedAt),
+						Author: author,
+						Body:   truncateUTF8(text, triageDetailMaxCommentBytes),
+					})
+				}
+				if len(events) > 0 {
+					sections = append(sections, assistant.TriageDetailSection{
+						ID:     "comments",
+						Kind:   assistant.TriageDetailSectionTimeline,
+						Title:  "Comments",
+						Events: events,
+					})
+				}
+			}
+		}
+	}
+
+	return assistant.TriageDetail{
+		Facts:        facts,
+		BodyMarkdown: strings.TrimSpace(strings.ReplaceAll(issue.Body, "\r\n", "\n")),
+		Sections:     sections,
+	}, nil
+}
+
+func fetchGitHubCIDetail(
+	ctx context.Context,
+	host native.Host,
+	base string,
+	src assistant.ProjectSource,
+	item assistant.TriageItem,
+) (assistant.TriageDetail, error) {
+	_, runStr, ok := strings.Cut(strings.TrimSpace(item.Ref.ID), "@")
+	runID, convErr := strconv.ParseInt(strings.TrimSpace(runStr), 10, 64)
+	if !ok || convErr != nil || runID <= 0 {
+		return assistant.TriageDetail{}, errors.New("missing GitHub workflow run ID")
+	}
+	jobsURL := fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/jobs?per_page=30",
+		base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), runID)
+	rawJobs, err := fetchDetailJSON(ctx, host, src, native.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     jobsURL,
+		Headers: githubHeaders(),
+	})
+	if err != nil {
+		return assistant.TriageDetail{}, err
+	}
+	var payload ghJobsPayload
+	if err := json.Unmarshal(rawJobs, &payload); err != nil {
+		return assistant.TriageDetail{}, errors.New("invalid GitHub jobs response")
+	}
+
+	var facts []assistant.TriageDetailFact
+	if ci := strings.TrimSpace(item.CIState); ci != "" {
+		tone := assistant.TriageDetailToneNegative
+		if strings.EqualFold(ci, "success") {
+			tone = assistant.TriageDetailTonePositive
+		}
+		facts = append(facts, assistant.TriageDetailFact{Label: "Status", Value: ci, Tone: tone})
+	}
+	if rev := strings.TrimSpace(item.Ref.Revision); rev != "" {
+		if len(rev) > 12 {
+			rev = rev[:12]
+		}
+		facts = append(facts, assistant.TriageDetailFact{Label: "Commit", Value: rev})
+	}
+
+	events := make([]assistant.TriageDetailEvent, 0, len(payload.Jobs))
+	for _, job := range payload.Jobs {
+		state := strings.TrimSpace(job.Conclusion)
+		if state == "" {
+			state = strings.TrimSpace(job.Status)
+		}
+		tone := assistant.TriageDetailToneNeutral
+		switch strings.ToLower(state) {
+		case "failure", "timed_out":
+			tone = assistant.TriageDetailToneNegative
+		case "success":
+			tone = assistant.TriageDetailTonePositive
+		case "cancelled", "skipped":
+			tone = assistant.TriageDetailToneCaution
+		}
+		var failedSteps []string
+		for _, step := range job.Steps {
+			if strings.EqualFold(strings.TrimSpace(step.Conclusion), "failure") {
+				if name := strings.TrimSpace(step.Name); name != "" {
+					failedSteps = append(failedSteps, name)
+				}
+			}
+		}
+		body := ""
+		if len(failedSteps) > 0 {
+			body = "Failed steps: " + strings.Join(failedSteps, ", ")
+		}
+		ts := formatSentryTimestamp(job.CompletedAt)
+		if ts == "" {
+			ts = formatSentryTimestamp(job.StartedAt)
+		}
+		events = append(events, assistant.TriageDetailEvent{
+			Time:  ts,
+			Kind:  state,
+			Title: strings.TrimSpace(job.Name),
+			Body:  body,
+			Tone:  tone,
+		})
+	}
+
+	var sections []assistant.TriageDetailSection
+	if len(events) > 0 {
+		sections = append(sections, assistant.TriageDetailSection{
+			ID:     "jobs",
+			Kind:   assistant.TriageDetailSectionTimeline,
+			Title:  "Jobs",
+			Events: events,
+		})
+	}
+
+	return assistant.TriageDetail{
+		Facts:        facts,
+		BodyMarkdown: strings.TrimSpace(strings.ReplaceAll(item.Summary, "\r\n", "\n")),
+		Sections:     sections,
+	}, nil
+}
