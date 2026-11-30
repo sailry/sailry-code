@@ -329,7 +329,18 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 				return view.ConversationIdentity{}
 			}
 			row := current.recipientRow
-			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
+			var desc string
+			switch row.Group {
+			case "team":
+				desc = strings.TrimSpace(p.data.teamDetails[row.ID].Description)
+			case "role":
+				desc = strings.TrimSpace(p.data.roleDetails[row.ID].Description)
+			}
+			return view.ConversationIdentity{
+				Name:        row.displayName(renderContext),
+				Description: desc,
+				Avatar:      func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) },
+			}
 		},
 		DefaultSpeaker: func() view.ConversationIdentity {
 			var session view.Session

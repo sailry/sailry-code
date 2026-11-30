@@ -302,7 +302,10 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 	contact, row := info.Contact, info.Identity
 	summary := contact.Role.Description
 	if row.Group == "team" {
-		summary = contact.Team.Description
+		summary = strings.TrimSpace(contact.Team.Description)
+		if summary == "" {
+			summary = i18n.T(c, "assistant_squad_no_description")
+		}
 	}
 	renderInspectorSummary(c, inspectorSummary{
 		Name: row.displayName(c), Summary: summary,

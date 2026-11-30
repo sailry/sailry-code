@@ -121,6 +121,49 @@ func TestChatSidebarListsSquadsApartFromBots(t *testing.T) {
 	}
 }
 
+func TestChatSidebarContextMenuAndEmptyGroupDescription(t *testing.T) {
+	node := protocol.NodeID{1}
+	var opened []string
+	p := &workbench{loaded: true, services: view.Services{Node: node, OpenRosterEditor: func(n protocol.NodeID, kind, id string) bool {
+		if n != node {
+			t.Errorf("unexpected node %v", n)
+		}
+		opened = append(opened, kind+":"+id)
+		return true
+	}}}
+	p.projection = screen{Contacts: []contactRow{
+		{Node: node, recipientRow: recipientRow{Key: "role:ada", ID: "ada", Name: "Ada", Group: "role"}},
+		{Node: node, recipientRow: recipientRow{Key: "team:ship", ID: "ship", Name: "Ship", Group: "team"}},
+	}}
+	var sections []native.SidebarSection
+	cat := i18n.New(Locales)
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		sections = p.chatSidebarSections(c, screenActions{})
+		renderContactInspector(c, p.projection, recipientInfo{
+			Identity: recipientRow{Key: "team:ship", ID: "ship", Name: "Ship", Group: "team"},
+			Contact:  &contactInfo{},
+		}, screenActions{})
+	}, 420, 320)
+	tester.SetLocale("zh-CN")
+	tester.Frame()
+	if !tester.HasText("暂无该群组描述") {
+		t.Fatalf("expected fallback group description, got %q", tester.Texts())
+	}
+	botMenu := sections[1].Rows[0].Menu
+	groupMenu := sections[2].Rows[0].Menu
+	if len(botMenu) != 2 || len(groupMenu) != 2 || !botMenu[1].Danger || !groupMenu[1].Danger {
+		t.Fatalf("unexpected context menus: bot=%+v group=%+v", botMenu, groupMenu)
+	}
+	for _, entry := range append(botMenu, groupMenu...) {
+		entry.Run()
+	}
+	if !slices.Equal(opened, []string{"bot:ada", "delete-bot:ada", "group:ship", "delete-group:ship"}) {
+		t.Fatalf("context menu actions = %v", opened)
+	}
+}
+
 func TestContactInspectorScopesWorkAndShowsRecentCompletions(t *testing.T) {
 	node := protocol.NodeID{8}
 	bot := recipientRow{Key: "role:active", Group: "role", Name: "Active"}

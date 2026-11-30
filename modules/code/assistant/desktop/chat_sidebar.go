@@ -173,6 +173,18 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		if contact.Group == "team" {
 			into = &squads
 		}
+		var menu []native.SidebarMenuEntry
+		if contact.ID != "" && p.services.OpenRosterEditor != nil {
+			node, id := contact.Node, contact.ID
+			editKind, deleteKind := "bot", "delete-bot"
+			if contact.Group == "team" {
+				editKind, deleteKind = "group", "delete-group"
+			}
+			menu = []native.SidebarMenuEntry{
+				{Label: i18n.T(c, "assistant_contact_edit"), Run: func() { p.services.OpenRosterEditor(node, editKind, id) }},
+				{Label: i18n.T(c, "assistant_contact_delete"), Danger: true, Run: func() { p.services.OpenRosterEditor(node, deleteKind, id) }},
+			}
+		}
 		into.Rows = append(into.Rows, native.SidebarSectionRow{
 			Key: contact.Node.String() + "/" + contact.Key, Title: contact.Name,
 			Selected: s.View == viewRecipient && s.Host == contact.Node && s.Selected == contact.Key,
@@ -199,6 +211,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 				})
 			},
 			Open: func() { p.switchHost(contact.Node, func() { p.selectRecipient(contact.Key) }) },
+			Menu: menu,
 		})
 	}
 	return []native.SidebarSection{top, section, squads}
