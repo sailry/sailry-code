@@ -138,7 +138,7 @@ func linearIssueTarget(ctx context.Context, h native.Host, s assistant.ProjectSo
 
 func writeEngineeringFeedback(ctx context.Context, h native.Host, store *assistant.Store, s assistant.ProjectSource, base string, p sourceSyncBackPayload, kind protocol.TaskFeedbackKind) error {
 	id, ok := engineeringIssueID(s, p.Ref)
-	if !ok {
+	if !ok || !twoWayActionNeeded(s, p.Ref, kind) {
 		return nil
 	}
 	repo := url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo)

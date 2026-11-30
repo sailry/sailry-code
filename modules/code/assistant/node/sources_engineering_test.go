@@ -3,7 +3,10 @@ package assistantnode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +216,23 @@ func TestEngineeringIssueWritebackUsesOriginalReceipt(t *testing.T) {
 				}
 				return native.HTTPResponse{StatusCode: 200, Body: []byte(reply)}, nil
 			}
+			for _, edit := range []func(*assistant.ProjectSource){
+				func(s *assistant.ProjectSource) { s.ID += "other" },
+				func(s *assistant.ProjectSource) { s.Project = protocol.ProjectID{4} },
+				func(s *assistant.ProjectSource) { s.Account = protocol.ConnectorAccountID{4} },
+				func(s *assistant.ProjectSource) { s.Enabled = false },
+				func(s *assistant.ProjectSource) { s.TwoWay = assistant.SourceTwoWay{} },
+			} {
+				other := s
+				edit(&other)
+				noHTTP := &p3FakeHost{httpFn: func(context.Context, protocol.ConnectorAccountID, native.HTTPRequest) (native.HTTPResponse, error) {
+					t.Fatal("feedback escaped its original enabled binding")
+					return native.HTTPResponse{}, nil
+				}}
+				if err := writeEngineeringFeedback(t.Context(), noHTTP, store, other, "https://dev.example", p, protocol.TaskFeedbackAccepted); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for i := 0; i < 2; i++ {
 				if err := writeEngineeringFeedback(t.Context(), host, store, s, "https://dev.example", p, protocol.TaskFeedbackAccepted); err != nil {
 					t.Fatal(err)
@@ -247,8 +267,9 @@ func TestEngineeringPartialPageRetryAndJiraServerSearch(t *testing.T) {
 		t.Fatalf("partial response = %+v %+v %v", rows, c, err)
 	}
 	bad = false
+	src.Cursor = c
 	rows, c, err = pollEngineeringSource(t.Context(), host, account, src, time.Now())
-	if len(rows) != 2 || err != nil || c.ETag != "first" {
+	if len(rows) != 1 || rows[0].Title != "second" || err != nil || c.ETag != "" || c.Page != "" {
 		t.Fatalf("complete response = %+v %+v %v", rows, c, err)
 	}
 	src = assistant.ProjectSource{Kind: assistant.SourceKindJiraProject, JiraProjectKey: "ENG", JiraJQL: "priority = High"}
@@ -264,5 +285,165 @@ func TestEngineeringPartialPageRetryAndJiraServerSearch(t *testing.T) {
 	rows, _, err = pollEngineeringSource(t.Context(), host, account, src, time.Now())
 	if len(rows) != 1 || err != nil {
 		t.Fatalf("Server/DC = %+v %v", rows, err)
+	}
+}
+
+func TestEngineeringPollResumesPastFifthPageAndRechecksDeepChanges(t *testing.T) {
+	for _, kind := range []assistant.SourceKind{assistant.SourceKindGitLabProject, assistant.SourceKindLinearTeam, assistant.SourceKindJiraProject} {
+		t.Run(string(kind), func(t *testing.T) {
+			dir := t.TempDir()
+			store := assistant.NewStore(dir)
+			s, err := store.SaveProjectSource(assistant.ProjectSource{
+				Kind: kind, Project: protocol.ProjectID{1}, Account: protocol.ConnectorAccountID{1}, Enabled: true,
+				GitLabProjectPath: "dev/kit", LinearTeamKey: "DEV", JiraProjectKey: "DEV", IncludeIssues: true,
+			}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			account := native.ConnectorAccountSummary{BaseURL: "https://dev.example"}
+			deepTitle := "six"
+			var pages []int
+			host := &p3FakeHost{}
+			host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+				var body string
+				page := 1
+				u, err := url.Parse(req.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := http.Header{}
+				h.Set("ETag", "unchanging-first-page")
+				if req.Headers["If-None-Match"] != "" {
+					return native.HTTPResponse{StatusCode: 304}, nil
+				}
+				switch kind {
+				case assistant.SourceKindGitLabProject:
+					if n := u.Query().Get("page"); n != "" {
+						page, _ = strconv.Atoi(n)
+					}
+					if page < 6 {
+						h.Set("X-Next-Page", strconv.Itoa(page+1))
+					}
+					body = fmt.Sprintf(`[{"iid":%d,"title":"ROW"}]`, page)
+				case assistant.SourceKindLinearTeam:
+					var gql struct{ Variables struct{ After string } }
+					if err := json.Unmarshal(req.Body, &gql); err != nil {
+						t.Fatal(err)
+					}
+					if gql.Variables.After != "" {
+						page, _ = strconv.Atoi(gql.Variables.After)
+					}
+					body = fmt.Sprintf(`{"data":{"issues":{"nodes":[{"id":"%d","identifier":"DEV-%d","title":"ROW"}],"pageInfo":{"hasNextPage":%t,"endCursor":"%d"}}}}`, page, page, page < 6, page+1)
+				case assistant.SourceKindJiraProject:
+					if strings.Contains(u.Path, "/rest/api/3/") {
+						return native.HTTPResponse{StatusCode: 404}, nil
+					}
+					offset, _ := strconv.Atoi(u.Query().Get("startAt"))
+					page = offset + 1
+					body = fmt.Sprintf(`{"startAt":%d,"maxResults":1,"total":6,"issues":[{"key":"DEV-%d","fields":{"summary":"ROW","project":{"key":"DEV"}}}]}`, offset, page)
+				}
+				pages = append(pages, page)
+				title := "regular"
+				if page == 6 {
+					title = deepTitle
+				}
+				return native.HTTPResponse{StatusCode: 200, Headers: h, Body: []byte(strings.Replace(body, "ROW", title, 1))}, nil
+			}
+			for i := 0; i < 4; i++ {
+				// Reopen on each pass so page six also exercises durable recovery.
+				store = assistant.NewStore(dir)
+				s, _, err = store.ReadProjectSource(s.Project, s.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 2 {
+					deepTitle = "six updated"
+				}
+				rows, c, err := pollEngineeringSource(t.Context(), host, account, s, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i%2 == 0 {
+					if len(rows) != 5 || c.Page == "" || c.ETag != "" {
+						t.Fatalf("before page six: rows=%d cursor=%+v", len(rows), c)
+					}
+				} else if len(rows) != 1 || rows[0].Title != deepTitle || c.Page != "" || c.ETag != "" {
+					t.Fatalf("last page: rows=%+v cursor=%+v", rows, c)
+				}
+				if _, ok, err := store.ApplyProjectSourcePollResult(protocol.NodeID{1}, s, c, rows, time.Now().UnixMilli()); err != nil || !ok {
+					t.Fatalf("save cursor: %v, %v", ok, err)
+				}
+			}
+			if fmt.Sprint(pages) != "[1 2 3 4 5 6 1 2 3 4 5 6]" {
+				t.Fatalf("pages=%v", pages)
+			}
+		})
+	}
+}
+
+func TestGitHubAndSentryResumeWithOriginalFilters(t *testing.T) {
+	for _, kind := range []assistant.SourceKind{assistant.SourceKindGitHubRepo, assistant.SourceKindSentryProject} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := assistant.ProjectSource{Kind: kind, Owner: "dev", Repo: "kit", IncludeIssues: true, IncludeCI: true, SentryOrg: "dev", SentryProject: "kit"}
+			account := native.ConnectorAccountSummary{BaseURL: "https://dev.example"}
+			host := &p3FakeHost{}
+			seen := map[string][]int{}
+			host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+				u, err := url.Parse(req.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := u.Query()
+				if req.Headers["If-None-Match"] != "" {
+					t.Fatal("first-page validator on a multipage listing")
+				}
+				h := http.Header{}
+				h.Set("ETag", "stable")
+				key := "page"
+				if kind == assistant.SourceKindSentryProject {
+					key = "cursor"
+				}
+				page, _ := strconv.Atoi(q.Get(key))
+				if page == 0 {
+					page = 1
+				}
+				seen[u.Path] = append(seen[u.Path], page)
+				if page < 6 {
+					h.Set("Link", fmt.Sprintf(`<?%s=%d>; rel="next"; results="true"`, key, page+1))
+				} else if kind == assistant.SourceKindSentryProject {
+					h.Set("Link", `<?cursor=7>; rel="next"; results="false"`)
+				}
+				body := fmt.Sprintf(`[{"id":"%d","title":"error"}]`, page)
+				switch {
+				case strings.HasSuffix(u.Path, "/issues"):
+					if q.Get("direction") != "desc" || q.Get("since") != "" {
+						t.Fatalf("GitHub lower bound changed mid-scan: %s", u)
+					}
+					body = fmt.Sprintf(`[{"number":%d,"title":"issue","updated_at":"2026-07-02T00:00:00Z"}]`, page)
+				case strings.HasSuffix(u.Path, "/actions/runs"):
+					body = fmt.Sprintf(`{"workflow_runs":[{"id":%d,"name":"build","conclusion":"failure"}]}`, page)
+				}
+				return native.HTTPResponse{StatusCode: 200, Headers: h, Body: []byte(body)}, nil
+			}
+			for i := 0; i < 2; i++ {
+				poll := pollGitHubSource
+				if kind == assistant.SourceKindSentryProject {
+					poll = pollSentrySource
+				}
+				_, c, err := poll(t.Context(), host, account, s, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (i == 0) != (c.Page != "") || (kind == assistant.SourceKindGitHubRepo && (i == 0) != (c.ActionsPage != "")) {
+					t.Fatal(c)
+				}
+				s.Cursor = c
+			}
+			for path, pages := range seen {
+				if fmt.Sprint(pages) != "[1 2 3 4 5 6]" {
+					t.Fatalf("%s pages %v", path, pages)
+				}
+			}
+		})
 	}
 }

@@ -37,35 +37,6 @@ func validSourcePathSegment(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
-func parseNextLinkURL(linkHeader, baseURL string) string {
-	baseParsed, err := url.Parse(baseURL)
-	if err != nil || baseParsed.Hostname() == "" {
-		return ""
-	}
-	for _, part := range strings.Split(linkHeader, ",") {
-		seg := strings.TrimSpace(part)
-		start := strings.IndexByte(seg, '<')
-		end := strings.IndexByte(seg, '>')
-		if start < 0 || end <= start+1 {
-			continue
-		}
-		meta := seg[end+1:]
-		if !strings.Contains(meta, `rel="next"`) {
-			continue
-		}
-		target := strings.TrimSpace(seg[start+1 : end])
-		parsed, err := url.Parse(target)
-		if err != nil || parsed.Scheme != baseParsed.Scheme || !strings.EqualFold(parsed.Hostname(), baseParsed.Hostname()) || parsed.Port() != baseParsed.Port() {
-			continue
-		}
-		if baseParsed.Path != "" && baseParsed.Path != "/" && !strings.HasPrefix(parsed.Path, baseParsed.Path+"/") && parsed.Path != baseParsed.Path {
-			continue
-		}
-		return target
-	}
-	return ""
-}
-
 type pollSourcesResult struct {
 	Polled       int
 	NewOrChanged []assistant.TriageItem
@@ -308,48 +279,13 @@ func pollGitHubSource(
 		}
 		nextURL := fmt.Sprintf("%s/repos/%s/%s/issues?%s",
 			base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), q.Encode())
-		for page := 0; page < githubMaxIssuePages && nextURL != ""; page++ {
-			headers := map[string]string{
-				"Accept":               "application/vnd.github+json",
-				"X-GitHub-Api-Version": "2022-11-28",
-			}
-			if page == 0 && src.Cursor.LastModified != "" {
-				headers["If-Modified-Since"] = src.Cursor.LastModified
-			}
-			if page == 0 && src.Cursor.ETag != "" {
-				headers["If-None-Match"] = src.Cursor.ETag
-			}
-			resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
-				Method:  http.MethodGet,
-				URL:     nextURL,
-				Headers: headers,
-			})
-			if err != nil {
-				partialErrs = append(partialErrs, err)
-				break
-			}
-			if resp.StatusCode == http.StatusNotModified {
-				// 304 Not Modified: keep ETag and UpdatedSince unchanged.
-				break
-			}
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				msg := fmt.Sprintf("GitHub issues API returned HTTP %d", resp.StatusCode)
-				if detail := extractAPIMessage(resp.Body); detail != "" {
-					msg += ": " + detail
-				}
-				partialErrs = append(partialErrs, errors.New(msg))
-				break
-			}
+		headers := conditionalHeaders(src.Cursor.ETag, src.Cursor.LastModified, "application/vnd.github+json")
+		headers["X-GitHub-Api-Version"] = "2022-11-28"
+		req := native.HTTPRequest{Method: http.MethodGet, URL: nextURL, Headers: headers}
+		err := readSourcePages(ctx, host, src, req, githubMaxIssuePages, &nextCursor.ETag, &nextCursor.LastModified, &nextCursor.Page, func(body []byte) error {
 			var issues []ghIssuePayload
-			if err := json.Unmarshal(resp.Body, &issues); err != nil {
-				partialErrs = append(partialErrs, errors.New("invalid GitHub issues response"))
-				break
-			}
-			if page == 0 {
-				nextCursor.LastModified = resp.Headers.Get("Last-Modified")
-				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
-					nextCursor.ETag = etag
-				}
+			if err := json.Unmarshal(body, &issues); err != nil {
+				return errors.New("invalid GitHub issues response")
 			}
 			for _, issue := range issues {
 				if issue.Number <= 0 {
@@ -403,7 +339,10 @@ func pollGitHubSource(
 					UpdatedAt: updatedMs,
 				})
 			}
-			nextURL = parseNextLinkURL(resp.Headers.Get("Link"), base)
+			return nil
+		})
+		if err != nil {
+			partialErrs = append(partialErrs, err)
 		}
 	}
 
@@ -416,108 +355,85 @@ func pollGitHubSource(
 		}
 		endpoint := fmt.Sprintf("%s/repos/%s/%s/actions/runs?%s",
 			base, url.PathEscape(src.Owner), url.PathEscape(src.Repo), q.Encode())
-		headers := map[string]string{
-			"Accept":               "application/vnd.github+json",
-			"X-GitHub-Api-Version": "2022-11-28",
-		}
-		if src.Cursor.ActionsLastModified != "" {
-			headers["If-Modified-Since"] = src.Cursor.ActionsLastModified
-		}
-		if src.Cursor.ActionsETag != "" {
-			headers["If-None-Match"] = src.Cursor.ActionsETag
-		}
-		resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
-			Method:  http.MethodGet,
-			URL:     endpoint,
-			Headers: headers,
+		headers := conditionalHeaders(src.Cursor.ActionsETag, src.Cursor.ActionsLastModified, "application/vnd.github+json")
+		headers["X-GitHub-Api-Version"] = "2022-11-28"
+		req := native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: headers}
+		err := readSourcePages(ctx, host, src, req, githubMaxIssuePages, &nextCursor.ActionsETag, &nextCursor.ActionsLastModified, &nextCursor.ActionsPage, func(body []byte) error {
+			var runs ghActionsRunsPayload
+			if err := json.Unmarshal(body, &runs); err != nil {
+				return errors.New("invalid GitHub Actions response")
+			}
+			for _, run := range runs.WorkflowRuns {
+				if run.ID <= 0 {
+					continue
+				}
+				sha := strings.TrimSpace(run.HeadSHA)
+				workflow := strings.TrimSpace(run.Name)
+				if workflow == "" {
+					workflow = "CI"
+				}
+				branch := strings.TrimSpace(run.HeadBranch)
+				if branch == "" {
+					branch = strings.TrimSpace(src.Branch)
+				}
+				if branch == "" {
+					branch = "default"
+				}
+				key := truncateUTF8(strings.TrimSpace(workflow+"/"+branch), 128)
+				updatedMs := parseRFC3339Millis(run.UpdatedAt, nowMs)
+				rev := sha
+				if rev == "" {
+					rev = strings.TrimSpace(run.UpdatedAt)
+				}
+				ref := protocol.ExternalRef{
+					Provider:  "github",
+					Kind:      "ci_run",
+					ID:        fmt.Sprintf("%s/%s@%d", src.Owner, src.Repo, run.ID),
+					Key:       key,
+					URL:       safeHTTPURL(run.HTMLURL),
+					Revision:  truncateUTF8(rev, 128),
+					UpdatedAt: updatedMs,
+				}
+				title := fmt.Sprintf("CI failed: %s on %s", workflow, branch)
+				if dt := strings.TrimSpace(run.DisplayTitle); dt != "" {
+					title = fmt.Sprintf("CI failed: %s (%s)", workflow, dt)
+				}
+				ciState := strings.TrimSpace(run.Conclusion)
+				if ciState == "" {
+					ciState = strings.TrimSpace(run.Status)
+				}
+				if ciState == "" {
+					ciState = "failure"
+				}
+				var author string
+				if run.Actor != nil {
+					author = strings.TrimSpace(run.Actor.Login)
+				}
+				var summaryParts []string
+				summaryParts = append(summaryParts, "workflow="+workflow, "branch="+branch)
+				if sha != "" {
+					shortSHA := sha
+					if len(shortSHA) > 12 {
+						shortSHA = shortSHA[:12]
+					}
+					summaryParts = append(summaryParts, "sha="+shortSHA)
+				}
+				drafts = append(drafts, assistant.TriageItem{
+					Ref:       ref,
+					Title:     title,
+					Summary:   strings.Join(summaryParts, " · "),
+					Author:    author,
+					CIState:   ciState,
+					UpdatedAt: updatedMs,
+				})
+			}
+
+			return nil
 		})
 		if err != nil {
 			partialErrs = append(partialErrs, err)
-		} else if resp.StatusCode == http.StatusNotModified {
-			// 304 Not Modified.
-		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			msg := fmt.Sprintf("GitHub Actions API returned HTTP %d", resp.StatusCode)
-			if detail := extractAPIMessage(resp.Body); detail != "" {
-				msg += ": " + detail
-			}
-			partialErrs = append(partialErrs, errors.New(msg))
-		} else {
-			var runs ghActionsRunsPayload
-			if err := json.Unmarshal(resp.Body, &runs); err != nil {
-				partialErrs = append(partialErrs, errors.New("invalid GitHub Actions response"))
-			} else {
-				if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
-					nextCursor.ActionsETag = etag
-				}
-				nextCursor.ActionsLastModified = resp.Headers.Get("Last-Modified")
-				for _, run := range runs.WorkflowRuns {
-					if run.ID <= 0 {
-						continue
-					}
-					sha := strings.TrimSpace(run.HeadSHA)
-					workflow := strings.TrimSpace(run.Name)
-					if workflow == "" {
-						workflow = "CI"
-					}
-					branch := strings.TrimSpace(run.HeadBranch)
-					if branch == "" {
-						branch = strings.TrimSpace(src.Branch)
-					}
-					if branch == "" {
-						branch = "default"
-					}
-					key := truncateUTF8(strings.TrimSpace(workflow+"/"+branch), 128)
-					updatedMs := parseRFC3339Millis(run.UpdatedAt, nowMs)
-					rev := sha
-					if rev == "" {
-						rev = strings.TrimSpace(run.UpdatedAt)
-					}
-					ref := protocol.ExternalRef{
-						Provider:  "github",
-						Kind:      "ci_run",
-						ID:        fmt.Sprintf("%s/%s@%d", src.Owner, src.Repo, run.ID),
-						Key:       key,
-						URL:       safeHTTPURL(run.HTMLURL),
-						Revision:  truncateUTF8(rev, 128),
-						UpdatedAt: updatedMs,
-					}
-					title := fmt.Sprintf("CI failed: %s on %s", workflow, branch)
-					if dt := strings.TrimSpace(run.DisplayTitle); dt != "" {
-						title = fmt.Sprintf("CI failed: %s (%s)", workflow, dt)
-					}
-					ciState := strings.TrimSpace(run.Conclusion)
-					if ciState == "" {
-						ciState = strings.TrimSpace(run.Status)
-					}
-					if ciState == "" {
-						ciState = "failure"
-					}
-					var author string
-					if run.Actor != nil {
-						author = strings.TrimSpace(run.Actor.Login)
-					}
-					var summaryParts []string
-					summaryParts = append(summaryParts, "workflow="+workflow, "branch="+branch)
-					if sha != "" {
-						shortSHA := sha
-						if len(shortSHA) > 12 {
-							shortSHA = shortSHA[:12]
-						}
-						summaryParts = append(summaryParts, "sha="+shortSHA)
-					}
-					drafts = append(drafts, assistant.TriageItem{
-						Ref:       ref,
-						Title:     title,
-						Summary:   strings.Join(summaryParts, " · "),
-						Author:    author,
-						CIState:   ciState,
-						UpdatedAt: updatedMs,
-					})
-				}
-			}
 		}
 	}
-
 	return drafts, nextCursor, errors.Join(partialErrs...)
 }
 
@@ -544,107 +460,78 @@ func pollSentrySource(
 	q.Set("limit", "50")
 	endpoint := fmt.Sprintf("%s/api/0/projects/%s/%s/issues/?%s",
 		base, url.PathEscape(src.SentryOrg), url.PathEscape(src.SentryProject), q.Encode())
-	headers := map[string]string{
-		"Accept": "application/json",
-	}
-	if src.Cursor.LastModified != "" {
-		headers["If-Modified-Since"] = src.Cursor.LastModified
-	}
-	if src.Cursor.ETag != "" {
-		headers["If-None-Match"] = src.Cursor.ETag
-	}
-	resp, err := connectorHTTPWithTimeout(ctx, host, src.Account, native.HTTPRequest{
-		Method:  http.MethodGet,
-		URL:     endpoint,
-		Headers: headers,
+	req := native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: conditionalHeaders(src.Cursor.ETag, src.Cursor.LastModified, "application/json")}
+	var drafts []assistant.TriageItem
+	err = readSourcePages(ctx, host, src, req, 5, &nextCursor.ETag, &nextCursor.LastModified, &nextCursor.Page, func(body []byte) error {
+		var issues []sentryIssuePayload
+		if err := json.Unmarshal(body, &issues); err != nil {
+			return errors.New("invalid Sentry issues response")
+		}
+		for _, issue := range issues {
+			rawID := strings.TrimSpace(issue.ID)
+			if rawID != "" && !validSourcePathSegment(rawID) {
+				continue
+			}
+			shortID := strings.TrimSpace(issue.ShortID)
+			if shortID != "" && !validSourcePathSegment(shortID) {
+				continue
+			}
+			idTail := rawID
+			if idTail == "" {
+				idTail = shortID
+			}
+			if idTail == "" {
+				continue
+			}
+			key := shortID
+			if key == "" {
+				key = rawID
+			}
+			nextCursor.UpdatedSince = newerTimestampString(nextCursor.UpdatedSince, issue.LastSeen)
+			updatedMs := parseRFC3339Millis(issue.LastSeen, nowMs)
+			urlStr := safeHTTPURL(issue.Permalink)
+			if urlStr == "" && rawID != "" {
+				urlStr = safeHTTPURL(fmt.Sprintf("%s/organizations/%s/issues/%s/",
+					base, url.PathEscape(src.SentryOrg), url.PathEscape(rawID)))
+			}
+			ref := protocol.ExternalRef{
+				Provider:  "sentry",
+				Kind:      "issue",
+				ID:        fmt.Sprintf("%s/%s/%s", src.SentryOrg, src.SentryProject, idTail),
+				Key:       truncateUTF8(key, 128),
+				URL:       urlStr,
+				Revision:  truncateUTF8(strings.TrimSpace(issue.LastSeen), 128),
+				UpdatedAt: updatedMs,
+			}
+			var summaryParts []string
+			if lvl := strings.TrimSpace(issue.Level); lvl != "" {
+				summaryParts = append(summaryParts, "level="+lvl)
+			}
+			if cnt := strings.TrimSpace(issue.Count); cnt != "" {
+				summaryParts = append(summaryParts, cnt+" events")
+			}
+			if culprit := strings.TrimSpace(issue.Culprit); culprit != "" {
+				summaryParts = append(summaryParts, culprit)
+			}
+			var labels []string
+			if lvl := strings.TrimSpace(issue.Level); lvl != "" {
+				labels = append(labels, lvl)
+			}
+			title := strings.TrimSpace(issue.Title)
+			if title == "" {
+				title = key
+			}
+			drafts = append(drafts, assistant.TriageItem{
+				Ref:       ref,
+				Title:     title,
+				Summary:   strings.Join(summaryParts, " · "),
+				Labels:    labels,
+				UpdatedAt: updatedMs,
+			})
+		}
+		return nil
 	})
-	if err != nil {
-		return nil, src.Cursor, err
-	}
-	if resp.StatusCode == http.StatusNotModified {
-		return nil, nextCursor, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := fmt.Sprintf("Sentry API returned HTTP %d", resp.StatusCode)
-		if detail := extractAPIMessage(resp.Body); detail != "" {
-			msg += ": " + detail
-		}
-		return nil, src.Cursor, errors.New(msg)
-	}
-
-	var issues []sentryIssuePayload
-	if err := json.Unmarshal(resp.Body, &issues); err != nil {
-		return nil, src.Cursor, errors.New("invalid Sentry issues response")
-	}
-	nextCursor.LastModified = resp.Headers.Get("Last-Modified")
-	if etag := strings.TrimSpace(resp.Headers.Get("ETag")); etag != "" {
-		nextCursor.ETag = etag
-	}
-
-	drafts := make([]assistant.TriageItem, 0, len(issues))
-	for _, issue := range issues {
-		rawID := strings.TrimSpace(issue.ID)
-		if rawID != "" && !validSourcePathSegment(rawID) {
-			continue
-		}
-		shortID := strings.TrimSpace(issue.ShortID)
-		if shortID != "" && !validSourcePathSegment(shortID) {
-			continue
-		}
-		idTail := rawID
-		if idTail == "" {
-			idTail = shortID
-		}
-		if idTail == "" {
-			continue
-		}
-		key := shortID
-		if key == "" {
-			key = rawID
-		}
-		nextCursor.UpdatedSince = newerTimestampString(nextCursor.UpdatedSince, issue.LastSeen)
-		updatedMs := parseRFC3339Millis(issue.LastSeen, nowMs)
-		urlStr := safeHTTPURL(issue.Permalink)
-		if urlStr == "" && rawID != "" {
-			urlStr = safeHTTPURL(fmt.Sprintf("%s/organizations/%s/issues/%s/",
-				base, url.PathEscape(src.SentryOrg), url.PathEscape(rawID)))
-		}
-		ref := protocol.ExternalRef{
-			Provider:  "sentry",
-			Kind:      "issue",
-			ID:        fmt.Sprintf("%s/%s/%s", src.SentryOrg, src.SentryProject, idTail),
-			Key:       truncateUTF8(key, 128),
-			URL:       urlStr,
-			Revision:  truncateUTF8(strings.TrimSpace(issue.LastSeen), 128),
-			UpdatedAt: updatedMs,
-		}
-		var summaryParts []string
-		if lvl := strings.TrimSpace(issue.Level); lvl != "" {
-			summaryParts = append(summaryParts, "level="+lvl)
-		}
-		if cnt := strings.TrimSpace(issue.Count); cnt != "" {
-			summaryParts = append(summaryParts, cnt+" events")
-		}
-		if culprit := strings.TrimSpace(issue.Culprit); culprit != "" {
-			summaryParts = append(summaryParts, culprit)
-		}
-		var labels []string
-		if lvl := strings.TrimSpace(issue.Level); lvl != "" {
-			labels = append(labels, lvl)
-		}
-		title := strings.TrimSpace(issue.Title)
-		if title == "" {
-			title = key
-		}
-		drafts = append(drafts, assistant.TriageItem{
-			Ref:       ref,
-			Title:     title,
-			Summary:   strings.Join(summaryParts, " · "),
-			Labels:    labels,
-			UpdatedAt: updatedMs,
-		})
-	}
-	return drafts, nextCursor, nil
+	return drafts, nextCursor, err
 }
 
 // pollProjectSources polls enabled external sources (or a single requested

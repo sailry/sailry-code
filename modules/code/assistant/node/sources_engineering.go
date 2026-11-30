@@ -17,10 +17,10 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// Include the connector and its configured project in the reference so identical
+// Include the binding, connector and configured project in the reference so identical
 // issue numbers on two installations cannot dispatch writes to each other.
 func engineeringRefPrefix(src assistant.ProjectSource) string {
-	h := sha256.Sum256([]byte(strings.Join([]string{src.Account.String(), src.Owner, src.Repo, src.GitLabProjectPath, src.LinearTeamKey, src.JiraProjectKey, src.FeedURL}, "\x00")))
+	h := sha256.Sum256([]byte(strings.Join([]string{src.Project.String(), src.ID, src.Account.String(), src.Owner, src.Repo, src.GitLabProjectPath, src.LinearTeamKey, src.JiraProjectKey, src.FeedURL}, "\x00")))
 	return fmt.Sprintf("%x#", h[:16])
 }
 
@@ -43,10 +43,10 @@ func (e engineeringItem) triage(src assistant.ProjectSource, now time.Time) (ass
 }
 
 type pollQuery struct {
-	method, endpoint string
-	body             []byte
-	decode           func([]byte) ([]engineeringItem, error)
-	etag, modified   *string
+	method, endpoint     string
+	body                 []byte
+	decode               func([]byte) ([]engineeringItem, error)
+	etag, modified, page *string
 }
 
 func conditionalHeaders(etag, modified, accept string) map[string]string {
@@ -89,141 +89,33 @@ func pollEngineeringPages(ctx context.Context, h native.Host, src assistant.Proj
 	}
 	req := native.HTTPRequest{Method: q.method, URL: q.endpoint, Headers: headers, Body: q.body}
 	var items []assistant.TriageItem
-	var etag, modified string
-	for page := 1; page <= 5; page++ {
-		resp, err := connectorHTTPWithTimeout(ctx, h, src.Account, req)
-		if err == nil && page == 1 && src.Kind == assistant.SourceKindJiraProject && (resp.StatusCode == 404 || resp.StatusCode == 405) {
-			req.URL = strings.Replace(req.URL, "/rest/api/3/search/jql?", "/rest/api/2/search?", 1)
-			resp, err = connectorHTTPWithTimeout(ctx, h, src.Account, req)
-		}
+	err := readSourcePages(ctx, h, src, req, 5, q.etag, q.modified, q.page, func(body []byte) error {
+		rows, err := q.decode(body)
 		if err != nil {
-			return items, err
-		}
-		if resp.StatusCode == 304 && page == 1 {
-			return nil, nil
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if src.Kind == assistant.SourceKindBitbucketRepo && strings.HasPrefix(req.URL, "https://api.bitbucket.org/") && strings.Contains(req.URL, "/issues?") && (resp.StatusCode == 404 || resp.StatusCode == 410) {
-				return items, errors.New("Bitbucket Cloud retired its native issue tracker; configure Jira for issues")
-			}
-			return items, fmt.Errorf("%s poll returned HTTP %d", src.Kind.Provider(), resp.StatusCode)
-		}
-		rows, err := q.decode(resp.Body)
-		if err != nil {
-			return items, fmt.Errorf("invalid %s response: %w", src.Kind.Provider(), err)
+			return fmt.Errorf("invalid %s response: %w", src.Kind.Provider(), err)
 		}
 		for _, r := range rows {
 			if it, ok := r.triage(src, now); ok {
 				items = append(items, it)
 			}
 		}
-		if page == 1 {
-			etag, modified = resp.Headers.Get("ETag"), resp.Headers.Get("Last-Modified")
-		}
-		if page == 5 || !advanceEngineeringPage(src.Kind, resp, &req, page) {
-			break
-		}
-		delete(req.Headers, "If-None-Match")
-		delete(req.Headers, "If-Modified-Since")
-	}
-	*q.etag, *q.modified = etag, modified
-	return items, nil
-}
-
-// Pagination only changes the token/offset on the request we constructed.
-// Bitbucket and Link headers can include absolute URLs supplied by the server.
-func advanceEngineeringPage(kind assistant.SourceKind, resp native.HTTPResponse, req *native.HTTPRequest, page int) bool {
-	u, err := url.Parse(req.URL)
-	if err != nil {
-		return false
-	}
-	q := u.Query()
-	var nextURL string
-	switch kind {
-	case assistant.SourceKindLinearTeam:
-		var data struct {
-			Data struct {
-				Issues struct {
-					PageInfo struct {
-						HasNextPage bool
-						EndCursor   string
-					}
-				}
-			}
-		}
-		if json.Unmarshal(resp.Body, &data) != nil {
-			return false
-		}
-		info := data.Data.Issues.PageInfo
-		if !info.HasNextPage || info.EndCursor == "" {
-			return false
-		}
-		var gql struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		if json.Unmarshal(req.Body, &gql) != nil || gql.Variables == nil || gql.Variables["after"] == info.EndCursor {
-			return false
-		}
-		gql.Variables["after"] = info.EndCursor
-		req.Body = graphRequest(gql.Query, gql.Variables)
-		return true
-	case assistant.SourceKindJiraProject:
-		var data struct {
-			NextPageToken              string
-			Total, StartAt, MaxResults int
-		}
-		if json.Unmarshal(resp.Body, &data) != nil {
-			return false
-		}
-		if data.NextPageToken != "" && data.NextPageToken != q.Get("nextPageToken") {
-			q.Set("nextPageToken", data.NextPageToken)
-		} else if strings.Contains(u.Path, "/rest/api/2/") && data.MaxResults > 0 && data.StartAt+data.MaxResults < data.Total {
-			q.Set("startAt", strconv.Itoa(data.StartAt+data.MaxResults))
-		} else {
-			return false
-		}
-	case assistant.SourceKindBitbucketRepo:
-		var data struct{ Next string }
-		if json.Unmarshal(resp.Body, &data) != nil || data.Next == "" {
-			return false
-		}
-		nextURL = data.Next
-	default:
-		nextURL = parseNextLinkURL(resp.Headers.Get("Link"), u.Scheme+"://"+u.Host)
-		if nextURL == "" {
-			n, _ := strconv.Atoi(resp.Headers.Get("X-Next-Page"))
-			if n <= page {
-				return false
-			}
-			q.Set("page", strconv.Itoa(n))
-		}
-	}
-	if nextURL != "" {
-		next, err := url.Parse(nextURL)
-		if err != nil || next.User != nil || next.Fragment != "" || next.Scheme != u.Scheme || !strings.EqualFold(next.Host, u.Host) || next.EscapedPath() != u.EscapedPath() || next.RawQuery == u.RawQuery {
-			return false
-		}
-		req.URL = next.String()
-		return true
-	}
-	u.RawQuery = q.Encode()
-	req.URL = u.String()
-	return true
+		return nil
+	})
+	return items, err
 }
 
 func engineeringQueries(base string, s assistant.ProjectSource, c *assistant.SourceCursor) []pollQuery {
 	repo := url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo)
 	var out []pollQuery
 	add := func(endpoint, kind string, decode func([]byte) ([]engineeringItem, error)) {
-		etag, modified := &c.ETag, &c.LastModified
+		etag, modified, page := &c.ETag, &c.LastModified, &c.Page
 		if kind == "pull_request" {
-			etag, modified = &c.PullsETag, &c.PullsLastModified
+			etag, modified, page = &c.PullsETag, &c.PullsLastModified, &c.PullsPage
 		}
 		if kind == "ci_run" {
-			etag, modified = &c.ActionsETag, &c.ActionsLastModified
+			etag, modified, page = &c.ActionsETag, &c.ActionsLastModified, &c.ActionsPage
 		}
-		out = append(out, pollQuery{http.MethodGet, base + endpoint, nil, decode, etag, modified})
+		out = append(out, pollQuery{http.MethodGet, base + endpoint, nil, decode, etag, modified, page})
 	}
 	switch s.Kind {
 	case assistant.SourceKindGiteaRepo, assistant.SourceKindGiteeRepo:
@@ -268,7 +160,7 @@ func engineeringQueries(base string, s assistant.ProjectSource, c *assistant.Sou
 		}
 		filter := map[string]any{"team": map[string]any{"key": map[string]string{"eq": s.LinearTeamKey}}, "state": state}
 		body := graphRequest("query($filter:IssueFilter!,$after:String){issues(first:100,after:$after,filter:$filter,orderBy:updatedAt){pageInfo{hasNextPage endCursor} nodes{id identifier title description url updatedAt creator{name}}}}", map[string]any{"filter": filter})
-		out = append(out, pollQuery{http.MethodPost, base, body, decodeLinear, &c.ETag, &c.LastModified})
+		out = append(out, pollQuery{http.MethodPost, base, body, decodeLinear, &c.ETag, &c.LastModified, &c.Page})
 	case assistant.SourceKindJiraProject:
 		jql := "project = " + strconv.Quote(s.JiraProjectKey)
 		if s.JiraJQL != "" {
