@@ -59,24 +59,27 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if err != nil || !queued {
 		return
 	}
-	emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+	if svc.sourceRuntime != nil {
+		svc.sourceRuntime.refresh()
+	} else {
+		_ = emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+	}
 }
 
-func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID, event, externalID string) {
+func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID, event, externalID string) error {
 	wsHost, ok := host.(native.WorkSourcePluginHost)
 	if !ok || pkg == "" || sourceID == "" {
-		return
+		return nil
 	}
 	if bus := wsHost.Events(); bus != nil {
-		_ = bus.Emit(ctx, native.EventWorkDeliveryQueued, native.WorkDeliveryEvent{
+		return bus.Emit(ctx, native.EventWorkDeliveryQueued, native.WorkDeliveryEvent{
 			Package:    pkg,
 			SourceID:   sourceID,
 			Event:      event,
 			ExternalID: externalID,
 		})
-		return
 	}
-	_ = wsHost.NotifyPluginWorkSourceDelivery(ctx, pkg, sourceID)
+	return wsHost.NotifyPluginWorkSourceDelivery(ctx, pkg, sourceID)
 }
 
 func (module) ID() string                    { return assistantModuleID }

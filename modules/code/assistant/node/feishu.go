@@ -67,7 +67,8 @@ func (r *sourceSupervisor) run() {
 			r.reconcilePluginWebSockets(sources)
 		}
 		var retry <-chan time.Time
-		if err != nil || r.flush() != nil {
+		pending, deliveryErr := r.notifyPluginDeliveries()
+		if err != nil || r.flush() != nil || deliveryErr != nil || pending {
 			retry = time.After(30 * time.Second)
 		}
 		select {
@@ -116,6 +117,28 @@ func (r *sourceSupervisor) reconcilePluginWebSockets(sources []assistant.Project
 		})
 	}
 	_ = wsHost.ReconcilePluginWebSockets(r.ctx, specs)
+}
+
+// A plugin callback runs asynchronously. Pending deliveries remain eligible
+// after startup or a failed callback until a plugin claims them.
+func (r *sourceSupervisor) notifyPluginDeliveries() (bool, error) {
+	if _, ok := r.svc.host.(native.WorkSourcePluginHost); !ok {
+		return false, nil
+	}
+	wakes, err := r.svc.store.PendingPluginDeliveryWakes()
+	if err != nil {
+		return false, err
+	}
+	var failures []error
+	for _, wake := range wakes {
+		if err := r.ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := emitPluginWorkDelivery(r.ctx, r.svc.host, wake.PackageID, wake.SourceID, wake.Event, wake.ExternalID); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return len(wakes) > 0, errors.Join(failures...)
 }
 
 func (r *sourceSupervisor) flush() error {
