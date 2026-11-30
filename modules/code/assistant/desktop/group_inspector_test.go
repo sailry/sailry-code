@@ -126,3 +126,112 @@ func TestGroupChannelStatusUsesSharedPluginConnection(t *testing.T) {
 		t.Fatalf("%d of %d channel rows reflect their shared connection", connected, len(s.Sources))
 	}
 }
+
+func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
+	cat := i18n.New(Locales)
+	store := service.NewStore(t.TempDir())
+	project := protocol.ProjectID{3}
+	group := recipientRow{Group: "team", Key: "team:" + protocol.TeamID{4}.String()}
+	s := screen{
+		Host: protocol.NodeID{1}, CanWrite: true, View: viewRecipient, Identity: group,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "Release"}},
+		SourcePlugins:     []workSourcePluginView{{Package: "test.chat"}},
+	}
+	src, err := store.SaveProjectSource(service.ProjectSource{
+		Kind: service.SourceKindPlugin, PackageID: "test.chat", Enabled: true, Target: "release-room", TargetRecipient: group.Key,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var form *channelDialogState
+	var pending func(error)
+	var submitted service.ProjectSource
+	a := screenActions{SaveProjectSource: func(draft service.ProjectSource, revision uint64, done func(error)) {
+		if revision != src.Revision {
+			t.Fatalf("save revision = %d, want %d", revision, src.Revision)
+		}
+		submitted, pending = draft, done
+	}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		if form == nil {
+			form = channelUIOf(c)
+			form.edit(s, group.Key, src)
+		}
+		renderChannelDialog(c, s, a)
+	}, 720, 1150)
+	tester.SetScale(0.25)
+	tester.SetLocale("en")
+	settle := func() { tester.Frame(); tester.Advance(200 * time.Millisecond); tester.Frame() }
+	click := func(role ui.Role, label string) {
+		t.Helper()
+		entry, ok := tester.AccessByRole(role, label)
+		if !ok || entry.Disabled || entry.Offscreen {
+			t.Fatalf("missing enabled %s in %q", label, tester.Texts())
+		}
+		tester.ClickAt(entry.Bounds.X+entry.Bounds.W/2, entry.Bounds.Y+entry.Bounds.H/2)
+		settle()
+	}
+	label := func(key string) string { return cat.In("en", key) }
+	delivered, done := label("assistant_channel_notify_delivered"), label("assistant_channel_notify_done")
+	assertSwitches := func(visible, checked bool) {
+		t.Helper()
+		for _, name := range []string{delivered, done} {
+			entry, ok := tester.AccessByRole(ui.RoleSwitch, name)
+			if ok != visible || ok && entry.Checked != checked {
+				t.Fatalf("%s visible=%t checked=%t, want %t/%t", name, ok, entry.Checked, visible, checked)
+			}
+		}
+	}
+	settle()
+	assertSwitches(false, false)
+	click(ui.RoleMenuButton, label("assistant_channel_project"))
+	click(ui.RoleMenuItem, "Release")
+	assertSwitches(true, false)
+	if !tester.HasText(label("assistant_channel_notify_scope")) {
+		t.Fatal("channel notification scope is missing")
+	}
+	click(ui.RoleSwitch, delivered)
+	click(ui.RoleSwitch, done)
+	assertSwitches(true, true)
+	click(ui.RoleButton, label("assistant_source_save"))
+	if pending == nil || !submitted.TwoWay.CommentOnDelivered || !submitted.TwoWay.CommentOnDone || submitted.Project != project {
+		t.Fatalf("submitted channel = %+v", submitted)
+	}
+	pending(errors.New("save failed"))
+	settle()
+	assertSwitches(true, true)
+	if !tester.HasText("save failed") {
+		t.Fatal("channel editor did not surface the save failure")
+	}
+	pending = nil
+	click(ui.RoleButton, label("assistant_source_save"))
+	if pending == nil {
+		t.Fatal("retry did not submit")
+	}
+	saved, err := store.SaveProjectSource(submitted, src.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending(nil)
+	settle()
+	if form.form.open {
+		t.Fatal("successful save did not close the editor")
+	}
+	got, exists, err := store.ReadProjectSource(project, saved.ID)
+	if err != nil || !exists || got.TargetRecipient != group.Key || got.TwoWay != (service.SourceTwoWay{CommentOnDelivered: true, CommentOnDone: true}) {
+		t.Fatalf("saved channel = %+v, found=%t, error=%v", got, exists, err)
+	}
+
+	// Older projectless bindings may have saved notification preferences.
+	// Both switches remain editable even after the last one is switched off.
+	got.Project = protocol.ProjectID{}
+	form.edit(s, group.Key, got)
+	settle()
+	assertSwitches(true, true)
+	click(ui.RoleSwitch, delivered)
+	click(ui.RoleSwitch, done)
+	assertSwitches(true, false)
+}

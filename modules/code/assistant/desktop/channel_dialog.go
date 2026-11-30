@@ -16,12 +16,13 @@ import (
 )
 
 type channelDialogState struct {
-	form       sourcesDialogState
-	members    []service.ExternalMember
-	deleting   *service.ProjectSource
-	projectKey string
-	host       protocol.NodeID
-	lifetime   uint64
+	form                 sourcesDialogState
+	members              []service.ExternalMember
+	deleting             *service.ProjectSource
+	projectKey           string
+	hadTaskNotifications bool
+	host                 protocol.NodeID
+	lifetime             uint64
 }
 type channelDialogKey struct{}
 
@@ -33,6 +34,7 @@ func (d *channelDialogState) edit(s screen, recipient string, src service.Projec
 	d.form.close()
 	d.host, d.lifetime = s.Host, s.PageLifetime
 	d.members = slices.Clone(src.ExternalMembers)
+	d.hadTaskNotifications = src.TwoWay.CommentOnDelivered || src.TwoWay.CommentOnDone
 	d.projectKey = ""
 	if src.Project != (protocol.ProjectID{}) {
 		d.projectKey = src.Project.String()
@@ -209,6 +211,11 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 						el, _ := kit.SelectField(c.Key("project"), "channel-project", &d.projectKey, kit.SelectProps{Options: opts, Label: label, Disabled: locked})
 						el.FillWidth()
 					})
+					if d.projectKey != "" || d.hadTaskNotifications || f.commentOnDelivered || f.commentOnDone {
+						sourceSwitchRow(c, "notify-delivered", i18n.T(c, "assistant_channel_notify_delivered"), &f.commentOnDelivered, locked)
+						sourceSwitchRow(c, "notify-done", i18n.T(c, "assistant_channel_notify_done"), &f.commentOnDone, locked)
+						ui.Text(c.Key("notify-scope"), i18n.T(c, "assistant_channel_notify_scope")).FillWidth().FontSize(kit.CaptionFont).TextColor(theme.Of(c).Description())
+					}
 					sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
 					renderExternalMembers(c, d, locked)
 				})
