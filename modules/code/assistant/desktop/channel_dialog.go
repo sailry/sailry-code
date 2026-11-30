@@ -126,7 +126,7 @@ func renderPluginFields(c *ui.Context, s screen, a screenActions, f *sourcesDial
 		} else if f.packageID != "" {
 			kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_plugin"), nil)
 		}
-		nameLabel := i18n.T(c, "assistant_channel_name")
+		nameLabel := i18n.T(c, "assistant_channel_name") + " *"
 		taskStackField(c, "name", nameLabel, func() {
 			ui.TextInput(c.Key("name-in"), &f.channelName).Label(nameLabel).Placeholder(i18n.T(c, "assistant_channel_name_placeholder")).FillWidth().Disabled(locked).OnSubmit(submit)
 		})
@@ -202,7 +202,7 @@ func missingPluginField(c *ui.Context, s screen, f *sourcesDialogState) string {
 }
 
 func renderChannelQRLogin(c *ui.Context, a screenActions, d *channelDialogState, f *sourcesDialogState, driverID string, locked bool) {
-	p, m := theme.Of(c), metricsOf(c)
+	p := theme.Of(c)
 	if d.qrToken != "" && (d.qrStatus == "wait" || d.qrStatus == "scaned") && !d.qrBusy && a.PollChannelQR != nil {
 		d.qrBusy = true
 		attempt := d.qrAttempt
@@ -260,31 +260,31 @@ func renderChannelQRLogin(c *ui.Context, a screenActions, d *channelDialogState,
 			d.qrToken, d.qrURL, d.qrStatus, d.qrErr = qrToken, qrURL, "wait", ""
 		})
 	}
-	ui.Column(c.Key("qr-login")).FillWidth().Gap(m.item).Padding(m.item+2, m.cardInset).Radius(p.Radius).Border(1, p.Border).Background(p.Surface).Children(func() {
-		ui.Row(c.Key("qr-head")).FillWidth().AlignItems(ui.Center).Gap(m.item).Children(func() {
-			ui.Text(c.Key("qr-title"), i18n.T(c, "assistant_channel_qr_login")).FontSize(kit.RowFont).TextColor(p.Foreground).Grow(1)
-			kit.Secondary(c.Key("qr-btn"), btnLabel).Disabled(locked || d.qrStatus == "loading" || a.StartChannelQR == nil).OnClick(startQR)
-		})
-		if d.qrStatus == "loading" {
-			ui.Text(c.Key("qr-loading"), i18n.T(c, "assistant_channel_qr_loading")).FontSize(kit.CaptionFont).TextColor(p.Description())
-		}
-		if d.qrURL != "" && d.qrStatus != "confirmed" {
-			ui.Column(c.Key("qr-body")).FillWidth().AlignItems(ui.Center).Gap(m.item).Padding(m.item, 0).Children(func() {
-				kit.QRCode(c, "qr-img", d.qrURL, 180)
-				switch d.qrStatus {
-				case "wait":
-					ui.Text(c.Key("qr-wait"), i18n.T(c, "assistant_channel_qr_wait")).FontSize(kit.CaptionFont).TextColor(p.Description())
-				case "scaned":
-					ui.Text(c.Key("qr-scaned"), i18n.T(c, "assistant_channel_qr_scaned")).FontSize(kit.CaptionFont).TextColor(p.Info)
-				case "expired":
-					ui.Text(c.Key("qr-expired"), i18n.T(c, "assistant_channel_qr_expired")).FontSize(kit.CaptionFont).TextColor(p.Warning)
+	ui.Column(c.Key("qr-login")).FillWidth().Gap(10).Padding(12, 14).Radius(p.Radius).Border(1, p.Primary.Alpha(0.24)).Background(p.Background.Mix(p.Primary, 0.06)).Children(func() {
+		ui.Row(c.Key("qr-head")).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Column(c.Key("qr-meta")).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c.Key("qr-title"), i18n.T(c, "assistant_channel_qr_login")).FontSize(kit.RowFont).FontWeight(500).TextColor(p.Foreground)
+				switch {
+				case d.qrErr != "":
+					ui.Text(c.Key("qr-err"), d.qrErr).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Danger)
+				case d.qrStatus == "loading":
+					ui.Text(c.Key("qr-loading"), i18n.T(c, "assistant_channel_qr_loading")).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Description())
+				case d.qrStatus == "wait":
+					ui.Text(c.Key("qr-wait"), i18n.T(c, "assistant_channel_qr_wait")).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Description())
+				case d.qrStatus == "scaned":
+					ui.Text(c.Key("qr-scaned"), i18n.T(c, "assistant_channel_qr_scaned")).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Info)
+				case d.qrStatus == "expired":
+					ui.Text(c.Key("qr-expired"), i18n.T(c, "assistant_channel_qr_expired")).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Warning)
+				case d.qrStatus == "confirmed":
+					ui.Text(c.Key("qr-ok"), i18n.T(c, "assistant_channel_qr_confirmed")).FontSize(kit.RowFont).LineHeight(20.0 / 14).TextColor(p.Success)
 				}
 			})
-		} else if d.qrStatus == "confirmed" {
-			ui.Text(c.Key("qr-ok"), i18n.T(c, "assistant_channel_qr_confirmed")).FontSize(kit.CaptionFont).TextColor(p.Success)
-		}
-		if d.qrErr != "" {
-			ui.Text(c.Key("qr-err"), d.qrErr).FontSize(kit.CaptionFont).TextColor(p.Danger)
+			kit.Secondary(c.Key("qr-btn"), btnLabel).Shrink(0).Disabled(locked || d.qrStatus == "loading" || a.StartChannelQR == nil).OnClick(startQR)
+		})
+		if d.qrURL != "" && d.qrStatus != "confirmed" {
+			ui.Column(c.Key("qr-body")).FillWidth().AlignItems(ui.Center).Padding(4, 0).Children(func() {
+				kit.QRCode(c, "qr-img", d.qrURL, 180)
+			})
 		}
 	})
 }
@@ -311,6 +311,10 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 	locked := !s.CanWrite || f.busy
 	submit := func() {
 		if locked || a.SaveProjectSource == nil || f.packageID == "" {
+			return
+		}
+		if strings.TrimSpace(f.channelName) == "" {
+			f.problem = i18n.T(c, "assistant_source_required_field", "field", i18n.T(c, "assistant_channel_name"))
 			return
 		}
 		driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")

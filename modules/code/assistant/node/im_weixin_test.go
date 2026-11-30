@@ -3,6 +3,7 @@ package assistantnode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -114,7 +115,7 @@ func TestWeixinLongPollReceivesAndRepliesWithContextToken(t *testing.T) {
 	drv := newWeixinDriver()
 	_ = drv.Run(ctx, c)
 
-	if connected != 1 || len(received) != 1 || received[0].Text != "你好 ClawBot" || !received[0].Direct {
+	if connected != 1 || len(received) != 1 || received[0].Text != "你好 ClawBot" || !received[0].Direct || received[0].Name != "" || received[0].SenderID != "user_a@im.wechat" {
 		t.Fatalf("connected=%d received=%+v", connected, received)
 	}
 	if !strings.Contains(savedCursor, "buf_2") || !strings.Contains(savedCursor, "ctx_tok_99") {
@@ -132,5 +133,47 @@ func TestWeixinLongPollReceivesAndRepliesWithContextToken(t *testing.T) {
 	msgObj := sentPayloads[0]["msg"].(map[string]any)
 	if msgObj["to_user_id"] != "user_a@im.wechat" || msgObj["context_token"] != "ctx_tok_99" {
 		t.Fatalf("sendmessage payload missing target or context_token: %+v", msgObj)
+	}
+}
+
+func TestWeixinLongPollTimeoutAndTransientRetryStayConnected(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	pollNum := 0
+	client := &http.Client{Transport: weixinRoundTrip(func(r *http.Request) (*http.Response, error) {
+		pollNum++
+		switch pollNum {
+		case 1:
+			// First poll times out cleanly on idle long-poll: should mark connected and continue.
+			return nil, context.DeadlineExceeded
+		case 2:
+			// Single transient network glitch while connected: should retry in-place without disconnecting.
+			return nil, errors.New("temporary reset")
+		case 3:
+			// Recovery succeeds.
+			return chatFixtureResponse(`{"ret":0,"get_updates_buf":"buf_3","msgs":[]}`)
+		default:
+			// Session expired (-14) should disconnect immediately.
+			return chatFixtureResponse(`{"ret":-14}`)
+		}
+	})}
+
+	connected, disconnected := 0, 0
+	c := &imConnection{
+		Driver:       "weixin",
+		Config:       map[string]string{"bot_token": "tok_1"},
+		HTTPClient:   client,
+		readCursor:   func() (string, error) { return "", nil },
+		saveCursor:   func(string) error { return nil },
+		onConnect:    func() { connected++ },
+		onDisconnect: func() { disconnected++ },
+	}
+	err := newWeixinDriver().Run(ctx, c)
+	if err == nil || !strings.Contains(err.Error(), "session expired") {
+		t.Fatalf("Run err = %v, want session expired", err)
+	}
+	if pollNum != 4 || connected != 1 || disconnected != 1 {
+		t.Fatalf("pollNum=%d connected=%d disconnected=%d, want 4, 1, 1", pollNum, connected, disconnected)
 	}
 }

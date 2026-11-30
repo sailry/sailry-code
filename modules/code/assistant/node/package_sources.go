@@ -245,7 +245,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	if sender.Name == "" {
 		sender.Name = member.Name
 	}
-	if sender.Name == "" {
+	if sender.Name == "" && !strings.HasSuffix(strings.ToLower(in.SenderID), "@im.wechat") {
 		sender.Name = in.SenderID
 	}
 	if sender.AvatarURL == "" {

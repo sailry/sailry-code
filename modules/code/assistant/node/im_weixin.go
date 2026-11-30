@@ -1,6 +1,7 @@
 package assistantnode
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +20,16 @@ import (
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 )
+
+var errWeixinPollTimeout = errors.New("WeChat ClawBot long-poll timed out")
+
+type weixinHTTPStatusError struct {
+	statusCode int
+}
+
+func (e weixinHTTPStatusError) Error() string {
+	return fmt.Sprintf("WeChat ClawBot API returned HTTP %d", e.statusCode)
+}
 
 const (
 	defaultWeixinBaseURL   = "https://ilinkai.weixin.qq.com"
@@ -251,6 +263,61 @@ func (d *weixinDriver) contextToken(user string) string {
 	return d.ctxTokens[user]
 }
 
+func weixinPollPost(ctx context.Context, c *imConnection, endpoint string, headers map[string]string, input, out any, timeout time.Duration) error {
+	if !imEndpoint(endpoint, "https", imHTTPHosts["weixin"]) {
+		return errors.New("invalid WeChat ClawBot API endpoint")
+	}
+	b, err := json.Marshal(input)
+	if err != nil {
+		return errors.New("invalid WeChat ClawBot request")
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pollCtx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return errors.New("invalid WeChat ClawBot request")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	hc := http.Client{Timeout: timeout + 10*time.Second}
+	if c.HTTPClient != nil {
+		hc = *c.HTTPClient
+	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || pollCtx.Err() == context.DeadlineExceeded || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return errWeixinPollTimeout
+		}
+		return errors.New("WeChat ClawBot connection failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return weixinHTTPStatusError{statusCode: resp.StatusCode}
+	}
+	const limit = 2 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || pollCtx.Err() == context.DeadlineExceeded || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return errWeixinPollTimeout
+		}
+		return errors.New("failed to read WeChat ClawBot response")
+	}
+	if len(raw) > limit || json.Unmarshal(raw, out) != nil {
+		return errors.New("invalid WeChat ClawBot response")
+	}
+	return nil
+}
+
 func (d *weixinDriver) Run(ctx context.Context, c *imConnection) error {
 	token := strings.TrimSpace(c.Config["bot_token"])
 	if token == "" {
@@ -275,27 +342,98 @@ func (d *weixinDriver) Run(ctx context.Context, c *imConnection) error {
 		}
 	}
 
+	var connectMu sync.Mutex
 	connected := false
+	markConnected := func() {
+		connectMu.Lock()
+		if connected || ctx.Err() != nil {
+			connectMu.Unlock()
+			return
+		}
+		connected = true
+		connectMu.Unlock()
+		c.Connected()
+	}
+	isConnected := func() bool {
+		connectMu.Lock()
+		defer connectMu.Unlock()
+		return connected
+	}
 	defer func() {
-		if connected {
+		if isConnected() {
 			c.Disconnected()
 		}
 	}()
 
+	pollTimeout := 45 * time.Second
+	consecutiveErrs := 0
+
 	for ctx.Err() == nil {
 		var resp struct {
-			Ret           int                 `json:"ret"`
-			ErrCode       int                 `json:"errcode"`
-			ErrMsg        string              `json:"errmsg"`
-			Msgs          []weixinIncomingMsg `json:"msgs"`
-			GetUpdatesBuf string              `json:"get_updates_buf"`
+			Ret                  int                 `json:"ret"`
+			ErrCode              int                 `json:"errcode"`
+			ErrMsg               string              `json:"errmsg"`
+			Msgs                 []weixinIncomingMsg `json:"msgs"`
+			GetUpdatesBuf        string              `json:"get_updates_buf"`
+			LongpollingTimeoutMs int                 `json:"longpolling_timeout_ms"`
 		}
 		reqBody := map[string]any{
 			"get_updates_buf": cursor.Buf,
 			"base_info":       weixinBaseInfo{ChannelVersion: weixinChannelVersion},
 		}
-		if err := c.JSON(ctx, http.MethodPost, base+"/ilink/bot/getupdates", weixinHeaders(token), reqBody, &resp); err != nil {
-			return err
+		// Tencent's iLink getupdates rejects invalid tokens immediately and holds
+		// authenticated long-polls open for ~35s. Mark connected if the first poll
+		// stays open cleanly for 1.5s so status does not remain dark for 35s.
+		var pollDone bool
+		var readyTimer *time.Timer
+		if !isConnected() {
+			readyTimer = time.AfterFunc(1500*time.Millisecond, func() {
+				connectMu.Lock()
+				stillPolling := !pollDone && !connected && ctx.Err() == nil
+				if stillPolling {
+					connected = true
+				}
+				connectMu.Unlock()
+				if stillPolling {
+					c.Connected()
+				}
+			})
+		}
+		pollErr := weixinPollPost(ctx, c, base+"/ilink/bot/getupdates", weixinHeaders(token), reqBody, &resp, pollTimeout)
+		if readyTimer != nil {
+			connectMu.Lock()
+			pollDone = true
+			connectMu.Unlock()
+			readyTimer.Stop()
+		}
+		if pollErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(pollErr, errWeixinPollTimeout) {
+				consecutiveErrs = 0
+				markConnected()
+				continue
+			}
+			var statusErr weixinHTTPStatusError
+			if errors.As(pollErr, &statusErr) && (statusErr.statusCode == http.StatusUnauthorized || statusErr.statusCode == http.StatusForbidden) {
+				return pollErr
+			}
+			if !isConnected() {
+				return pollErr
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= 3 {
+				return pollErr
+			}
+			backoff := time.NewTimer(time.Duration(consecutiveErrs) * time.Second)
+			select {
+			case <-ctx.Done():
+				backoff.Stop()
+				return ctx.Err()
+			case <-backoff.C:
+			}
+			continue
 		}
 		code := resp.Ret
 		if code == 0 {
@@ -307,9 +445,11 @@ func (d *weixinDriver) Run(ctx context.Context, c *imConnection) error {
 		if code != 0 {
 			return fmt.Errorf("WeChat ClawBot getupdates failed (%d)", code)
 		}
-		if !connected {
-			connected = true
-			c.Connected()
+		consecutiveErrs = 0
+		markConnected()
+		if resp.LongpollingTimeoutMs > 0 {
+			next := time.Duration(resp.LongpollingTimeoutMs)*time.Millisecond + 10*time.Second
+			pollTimeout = min(max(next, 30*time.Second), 90*time.Second)
 		}
 		cursorDirty := false
 		if resp.GetUpdatesBuf != "" && resp.GetUpdatesBuf != cursor.Buf {
@@ -352,7 +492,7 @@ func (d *weixinDriver) Run(ctx context.Context, c *imConnection) error {
 				EventID:   eventID,
 				MessageID: eventID,
 				SenderID:  from,
-				Name:      from,
+				Name:      "",
 				Text:      text,
 				ReplyTo:   eventID,
 				Direct:    true,

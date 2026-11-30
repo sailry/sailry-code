@@ -50,7 +50,7 @@ func TestChannelEditorPreservesMembersOnFailedSaveAndDiscardsRetiredDraft(t *tes
 	cat := i18n.New(Locales)
 	s := screen{CanWrite: true, Host: protocol.NodeID{1}, PageLifetime: 2, View: viewRecipient, Identity: recipientRow{Group: "team", Key: "team:engineering"},
 		SourcePlugins: []workSourcePluginView{{Package: "test.chat", AllowOwnerCommand: true}}}
-	src := service.ProjectSource{ID: "channel", Target: "room", Enabled: true, Revision: 4, Kind: service.SourceKindPlugin, PackageID: "test.chat", TargetRecipient: s.Identity.Key,
+	src := service.ProjectSource{ID: "channel", Name: "Team Bot", Target: "room", Enabled: true, Revision: 4, Kind: service.SourceKindPlugin, PackageID: "test.chat", TargetRecipient: s.Identity.Key,
 		Config: map[string]string{"tenant": "demo"}, ExternalMembers: []service.ExternalMember{{ExternalID: "alice", Name: "Alice", Role: service.ExternalMemberObserver}}}
 	var form *channelDialogState
 	var saved service.ProjectSource
@@ -184,7 +184,13 @@ func TestChannelDialogMinimalFormSaveAndRetry(t *testing.T) {
 	form.form.pluginConfig = map[string]string{"bot_id": "bot-1", "secret": "sec-1"}
 	settle()
 	click(ui.RoleButton, label("assistant_source_save"))
-	if pending == nil || submitted.Kind != service.SourceKindChannel || submitted.Driver != "wecom" || submitted.Target != "" || submitted.Config["bot_id"] != "bot-1" || submitted.Config["secret"] != "sec-1" {
+	if pending != nil || form.form.problem == "" {
+		t.Fatal("channel dialog should require a non-empty name")
+	}
+	form.form.channelName = "Ops WeCom"
+	settle()
+	click(ui.RoleButton, label("assistant_source_save"))
+	if pending == nil || submitted.Kind != service.SourceKindChannel || submitted.Driver != "wecom" || submitted.Name != "Ops WeCom" || submitted.Target != "" || submitted.Config["bot_id"] != "bot-1" || submitted.Config["secret"] != "sec-1" {
 		t.Fatalf("submitted channel = %+v", submitted)
 	}
 	pending(errors.New("save failed"))
@@ -271,10 +277,11 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	if !tester.HasText(cat.In("en", "assistant_channel_guide_feishu")) {
 		t.Fatal("Feishu channel guide alert was not shown")
 	}
+	dialog.form.channelName = "Feishu Ops"
 	dialog.form.pluginConfig = map[string]string{"app_id": "app", "app_secret": "test-secret"}
 	settle()
 	click(ui.RoleButton, "Save")
-	if saved == nil || saved.Driver != "feishu" || saved.PackageID != "" || saved.Kind != service.SourceKindChannel || saved.TargetRecipient != group.Key || saved.Config["app_secret"] != "test-secret" {
+	if saved == nil || saved.Driver != "feishu" || saved.Name != "Feishu Ops" || saved.PackageID != "" || saved.Kind != service.SourceKindChannel || saved.TargetRecipient != group.Key || saved.Config["app_secret"] != "test-secret" {
 		t.Fatal("built-in channel was not submitted to the selected group")
 	}
 
@@ -385,8 +392,10 @@ func TestWeixinChannelDialogQRLoginAndSave(t *testing.T) {
 	if !tester.HasText(cat.In("en", "assistant_channel_qr_confirmed")) {
 		t.Fatalf("expected QR confirmed message: %q", tester.Texts())
 	}
+	form.form.channelName = "My ClawBot"
+	settle()
 	click(ui.RoleButton, cat.In("en", "assistant_source_save"))
-	if saved == nil || saved.Driver != "weixin" || saved.Config["bot_token"] != "tok_qr_1" || saved.Config["bot_id"] != "bot_qr@im.bot" || saved.Config["base_url"] != "https://ilinkai.weixin.qq.com" {
+	if saved == nil || saved.Driver != "weixin" || saved.Name != "My ClawBot" || saved.Config["bot_token"] != "tok_qr_1" || saved.Config["bot_id"] != "bot_qr@im.bot" || saved.Config["base_url"] != "https://ilinkai.weixin.qq.com" {
 		t.Fatalf("unexpected saved weixin source: %+v", saved)
 	}
 }
