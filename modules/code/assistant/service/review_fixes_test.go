@@ -27,10 +27,11 @@ func TestReview1DeleteRecreateCharterMonotonicLeadGeneration(t *testing.T) {
 	if err != nil || c1.LeadGeneration != 1 {
 		t.Fatalf("create charter 1 = (%+v, %v); want LeadGeneration=1", c1, err)
 	}
-	if _, err := store.BindCharterSession(proj, s1); err != nil {
+	c1, err = store.BindCharterSession(proj, s1, c1.LeadGeneration)
+	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := store.BumpCharterLeadGeneration(proj, s1, 41)
+	c2, err := store.BumpCharterLeadGeneration(c1, s1, 41)
 	if err != nil || c2.LeadGeneration != 2 {
 		t.Fatalf("lead change = (%+v, %v); want LeadGeneration=2", c2, err)
 	}
@@ -53,10 +54,11 @@ func TestReview1DeleteRecreateCharterMonotonicLeadGeneration(t *testing.T) {
 
 	// BumpCharterLeadGeneration strictly increments LeadGeneration, retires bad session,
 	// clears Session, and preserves owner-config Revision.
-	if _, err := reopened.BindCharterSession(proj, sBad); err != nil {
+	c3, err = reopened.BindCharterSession(proj, sBad, c3.LeadGeneration)
+	if err != nil {
 		t.Fatal(err)
 	}
-	bumped, err := reopened.BumpCharterLeadGeneration(proj, sBad, 42)
+	bumped, err := reopened.BumpCharterLeadGeneration(c3, sBad, 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +621,7 @@ func TestStepAServiceHardeningInvariants(t *testing.T) {
 			t.Fatalf("create did not strip runtime fields / normalize bot:default: %+v", c)
 		}
 		s1 := protocol.SessionID{1}
-		if _, err := store.BindCharterSession(proj, s1); err != nil {
+		if _, err := store.BindCharterSession(proj, s1, c.LeadGeneration); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, err := store.PostReport(Report{Project: proj, Kind: ReportKindUpdate, Health: HealthOnTrack, Summary: "OK", Session: s1}, true); err != nil {

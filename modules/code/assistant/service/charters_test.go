@@ -89,19 +89,19 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 
 	// Bind session idempotently without bumping config Revision, and reject conflicting session.
 	s1 := protocol.SessionID{10}
-	bound, err := store.BindCharterSession(project, s1)
+	bound, err := store.BindCharterSession(project, s1, created.LeadGeneration)
 	if err != nil || bound.Session != s1 || bound.Revision != created.Revision {
 		t.Fatalf("bind session = %+v, %v", bound, err)
 	}
 	notifsAfterBind := notifications.Load()
-	sameBind, err := store.BindCharterSession(project, s1)
+	sameBind, err := store.BindCharterSession(project, s1, created.LeadGeneration)
 	if err != nil || sameBind.Session != s1 || sameBind.Revision != bound.Revision {
 		t.Fatalf("idempotent bind = %+v, %v", sameBind, err)
 	}
 	if notifications.Load() != notifsAfterBind {
 		t.Fatalf("idempotent bind triggered notification")
 	}
-	if _, err := store.BindCharterSession(project, protocol.SessionID{11}); !errors.Is(err, ErrRevisionConflict) {
+	if _, err := store.BindCharterSession(project, protocol.SessionID{11}, created.LeadGeneration); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("conflicting bind err = %v; want ErrRevisionConflict", err)
 	}
 
@@ -247,5 +247,49 @@ func TestGroupCharterBindingSurvivesMigrationAndUnbind(t *testing.T) {
 	reset, err := store.SaveCharter(persisted, persisted.Revision)
 	if err != nil || reset.Lead != LeadBot || reset.Goal != saved.Goal || reset.Heartbeat != 30 {
 		t.Fatalf("unbind %+v, %v", reset, err)
+	}
+}
+
+func TestLeadSessionMutationsRequireCapturedGeneration(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	project := protocol.ProjectID{1}
+	initial, err := store.SaveCharter(Charter{Project: project, Lead: LeadBot}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NewStore(dir)
+	next := initial
+	next.Lead = "team:" + protocol.NewTeamID().String()
+	current, err := other.SaveCharter(next, initial.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := protocol.SessionID{1}, protocol.SessionID{2}
+	if _, err := store.BindCharterSession(project, first, initial.LeadGeneration); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale bind: %v", err)
+	}
+	got, _, err := other.ReadCharter(project)
+	if err != nil || got.Session != (protocol.SessionID{}) {
+		t.Fatalf("stale bind changed project: %+v, %v", got, err)
+	}
+	if _, err := other.BindCharterSession(project, second, current.LeadGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BindCharterSession(project, second, initial.LeadGeneration); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale idempotent bind: %v", err)
+	}
+	if _, err := store.RebindCharterSession(project, second, first, initial.LeadGeneration); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale rebind: %v", err)
+	}
+	if _, err := store.BumpCharterLeadGeneration(initial, second, 22); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale recovery: %v", err)
+	}
+	if _, err := store.BumpCharterLeadGeneration(current, first, 23); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("superseded recovery within generation: %v", err)
+	}
+	got, _, err = other.ReadCharter(project)
+	if err != nil || got.Session != second || got.LeadGeneration != current.LeadGeneration || len(got.RetiredSessions) != 0 {
+		t.Fatalf("stale rebind or recovery changed project: %+v, %v", got, err)
 	}
 }

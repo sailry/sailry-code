@@ -1103,7 +1103,7 @@ func ensureLeadSession(
 		sess, readErr := host.ReadSession(ctx, charter.Session)
 		if readErr == nil && !sessionMatchesLeadRoster(sess, charter.Lead) {
 			if svc != nil && svc.store != nil {
-				bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter.Project, charter.Session, sess.CreationOrder)
+				bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter, charter.Session, sess.CreationOrder)
 				if bumpErr != nil {
 					return protocol.SessionID{}, charter, bumpErr
 				}
@@ -1139,7 +1139,7 @@ func ensureLeadSession(
 					minOrder = sess.CreationOrder
 				}
 				if svc != nil && svc.store != nil {
-					bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter.Project, sessionID, minOrder)
+					bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter, sessionID, minOrder)
 					if bumpErr != nil {
 						return protocol.SessionID{}, charter, bumpErr
 					}
@@ -1172,15 +1172,15 @@ func bindOrReadCurrentLeadSession(
 		bindErr error
 	)
 	if retired == (protocol.SessionID{}) {
-		bound, bindErr = svc.store.BindCharterSession(charter.Project, sessionID)
+		bound, bindErr = svc.store.BindCharterSession(charter.Project, sessionID, charter.LeadGeneration)
 	} else {
-		bound, bindErr = svc.store.RebindCharterSession(charter.Project, retired, sessionID)
+		bound, bindErr = svc.store.RebindCharterSession(charter.Project, retired, sessionID, charter.LeadGeneration)
 	}
 	if bindErr == nil {
 		return sessionID, bound, nil
 	}
 	if current, ok, readErr := svc.store.ReadCharter(charter.Project); readErr == nil && ok &&
-		current.Session != (protocol.SessionID{}) && (retired == (protocol.SessionID{}) || current.Session != retired) {
+		current.LeadGeneration == charter.LeadGeneration && current.Session != (protocol.SessionID{}) && (retired == (protocol.SessionID{}) || current.Session != retired) {
 		if currSess, currReadErr := host.ReadSession(ctx, current.Session); currReadErr == nil && !sessionMatchesLeadRoster(currSess, current.Lead) {
 			return protocol.SessionID{}, current, permissionDenied("lead session roster does not match project lead")
 		}
@@ -1216,7 +1216,7 @@ func recreateLeadSession(
 		if sess, readErr := host.ReadSession(ctx, sessionID); readErr == nil && !sessionMatchesLeadRoster(sess, charter.Lead) {
 			if attempt == 0 {
 				if svc != nil && svc.store != nil {
-					bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter.Project, sessionID, sess.CreationOrder)
+					bumped, bumpErr := svc.store.BumpCharterLeadGeneration(charter, sessionID, sess.CreationOrder)
 					if bumpErr != nil {
 						return protocol.SessionID{}, charter, bumpErr
 					}

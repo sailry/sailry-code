@@ -87,7 +87,7 @@ func TestStage2L2AllowStandingApprovalGatingAndL8ToolAvailabilityTable(t *testin
 		if _, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: lead, Autonomy: aut}, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.BindCharterSession(proj, sess); err != nil {
+		if _, err := store.BindCharterSession(proj, sess, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -434,10 +434,11 @@ func TestStage2L5OldLeadSessionAndMismatchedRosterCannotBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BindCharterSession(proj, oldSessID); err != nil {
+	bound, err := store.BindCharterSession(proj, oldSessID, 1)
+	if err != nil {
 		t.Fatal(err)
 	}
-	c3, err := store.BumpCharterLeadGeneration(proj, oldSessID, 3)
+	c3, err := store.BumpCharterLeadGeneration(bound, oldSessID, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,11 +754,15 @@ func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedulesAndScheduleError(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	cGen2, err := store.BumpCharterLeadGeneration(proj, s1, 2)
+	bound, _, err := store.ReadCharter(proj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cGen3, err := store.BumpCharterLeadGeneration(proj, protocol.SessionID{}, 3)
+	cGen2, err := store.BumpCharterLeadGeneration(bound, s1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cGen3, err := store.BumpCharterLeadGeneration(cGen2, protocol.SessionID{}, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

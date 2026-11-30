@@ -142,7 +142,7 @@ func TestReview1DeleteRecreateCharterDistinctSessionAndRosterCheck(t *testing.T)
 	badSess.Roles.Execution = protocol.ConversationExecutionTeam
 	badSess.Roles.Profiles = []protocol.RoleProfile{{ID: roleID, Revision: 1}}
 	host.storedSessions[badSessID] = badSess
-	cMisBound, err := store.BindCharterSession(projMismatch, badSessID)
+	cMisBound, err := store.BindCharterSession(projMismatch, badSessID, cMis.LeadGeneration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func TestStepBNonLocalToolsAndBotVisibility(t *testing.T) {
 
 	// Once local caller binds leadSess, non-local caller receives NO write or custom side-effect tools.
 	host.user = owner
-	if _, err := store.BindCharterSession(alpha, leadSess); err != nil {
+	if _, err := store.BindCharterSession(alpha, leadSess, 1); err != nil {
 		t.Fatal(err)
 	}
 	host.user = remote

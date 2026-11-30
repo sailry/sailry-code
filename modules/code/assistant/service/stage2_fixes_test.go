@@ -431,7 +431,7 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 		t.Fatalf("create charter = %+v, %v", c0, err)
 	}
 	// Runtime mutations (Bind, PostReport, ScheduleError, HeartbeatCursor) NEVER bump Revision.
-	c1, err := store.BindCharterSession(proj, s1)
+	c1, err := store.BindCharterSession(proj, s1, c0.LeadGeneration)
 	if err != nil || c1.Revision != 1 {
 		t.Fatalf("bind bumped revision: %+v, %v", c1, err)
 	}
@@ -455,17 +455,18 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 	}
 
 	// Replacing a stale session twice retires each binding and advances its generation.
-	cB, err := store.BumpCharterLeadGeneration(proj, s1, 41)
+	cB, err := store.BumpCharterLeadGeneration(c1, s1, 41)
 	if err != nil || cB.LeadGeneration != 2 || cB.Session != (protocol.SessionID{}) {
 		t.Fatalf("A -> B lead change = %+v, %v", cB, err)
 	}
-	if _, err := store.BindCharterSession(proj, s1); !errors.Is(err, ErrRevisionConflict) {
+	if _, err := store.BindCharterSession(proj, s1, cB.LeadGeneration); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("retired session s1 allowed to rebind: %v", err)
 	}
-	if _, err := store.BindCharterSession(proj, s2); err != nil {
+	cB, err = store.BindCharterSession(proj, s2, cB.LeadGeneration)
+	if err != nil {
 		t.Fatal(err)
 	}
-	cA2, err := store.BumpCharterLeadGeneration(proj, s2, 42)
+	cA2, err := store.BumpCharterLeadGeneration(cB, s2, 42)
 	if err != nil || cA2.LeadGeneration != 3 || cA2.Session != (protocol.SessionID{}) {
 		t.Fatalf("B -> A lead change = %+v, %v", cA2, err)
 	}

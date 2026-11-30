@@ -567,46 +567,15 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 // BindCharterSession binds session to a project's charter if no session is
 // currently bound, or succeeds idempotently if already bound to the same ID.
 // Binding updates runtime state only without bumping owner-config Revision.
-func (s *Store) BindCharterSession(project protocol.ProjectID, session protocol.SessionID) (Charter, error) {
-	if project == (protocol.ProjectID{}) {
-		return Charter{}, errors.New("charter project is required")
-	}
-	if session == (protocol.SessionID{}) {
-		return Charter{}, errors.New("charter session ID is required")
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return Charter{}, err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 {
-		return Charter{}, ErrCharterNotFound
-	}
-	existing := &data.Charters[idx]
-	if existing.Session == session {
-		return cloneCharter(*existing), nil
-	}
-	if slices.Contains(existing.RetiredSessions, session) {
-		return Charter{}, fmt.Errorf("%w: session belongs to a retired project lead", ErrRevisionConflict)
-	}
-	if existing.Session != (protocol.SessionID{}) {
-		return Charter{}, fmt.Errorf("%w: charter already bound to another session", ErrRevisionConflict)
-	}
-	existing.Session = session
-	existing.UpdatedAt = max(existing.UpdatedAt, time.Now().UnixMilli())
-	if err := s.save(data); err != nil {
-		return Charter{}, err
-	}
-	return cloneCharter(*existing), nil
+func (s *Store) BindCharterSession(project protocol.ProjectID, session protocol.SessionID, expectedGeneration uint64) (Charter, error) {
+	return s.RebindCharterSession(project, protocol.SessionID{}, session, expectedGeneration)
 }
 
 // RebindCharterSession atomically replaces a charter's bound session when it
 // currently matches previous (for example after an earlier lead session was
 // archived or deleted), or succeeds idempotently when already bound to next.
 // Rebinding updates runtime state only without bumping owner-config Revision.
-func (s *Store) RebindCharterSession(project protocol.ProjectID, previous, next protocol.SessionID) (Charter, error) {
+func (s *Store) RebindCharterSession(project protocol.ProjectID, previous, next protocol.SessionID, expectedGeneration uint64) (Charter, error) {
 	if project == (protocol.ProjectID{}) {
 		return Charter{}, errors.New("charter project is required")
 	}
@@ -624,6 +593,9 @@ func (s *Store) RebindCharterSession(project protocol.ProjectID, previous, next 
 		return Charter{}, ErrCharterNotFound
 	}
 	existing := &data.Charters[idx]
+	if existing.LeadGeneration != expectedGeneration {
+		return Charter{}, fmt.Errorf("%w: project lead changed", ErrRevisionConflict)
+	}
 	if existing.Session == next {
 		return cloneCharter(*existing), nil
 	}
@@ -645,7 +617,8 @@ func (s *Store) RebindCharterSession(project protocol.ProjectID, previous, next 
 // BumpCharterLeadGeneration monotonically increments a charter's LeadGeneration,
 // retires any mismatched bound or returned session, clears Session, and updates
 // LeadChangedAt / LeadMinCreationOrder without bumping owner-config Revision.
-func (s *Store) BumpCharterLeadGeneration(project protocol.ProjectID, retireSession protocol.SessionID, minCreationOrder uint64) (Charter, error) {
+func (s *Store) BumpCharterLeadGeneration(expected Charter, retireSession protocol.SessionID, minCreationOrder uint64) (Charter, error) {
+	project := expected.Project
 	if project == (protocol.ProjectID{}) {
 		return Charter{}, errors.New("charter project is required")
 	}
@@ -660,6 +633,9 @@ func (s *Store) BumpCharterLeadGeneration(project protocol.ProjectID, retireSess
 		return Charter{}, ErrCharterNotFound
 	}
 	existing := &data.Charters[idx]
+	if existing.LeadGeneration != expected.LeadGeneration || existing.Session != expected.Session {
+		return Charter{}, fmt.Errorf("%w: project lead changed", ErrRevisionConflict)
+	}
 	baseGen := max(existing.LeadGeneration, data.leadGenerationFor(project))
 	if baseGen == math.MaxUint64 {
 		return Charter{}, errors.New("charter lead generation exhausted")

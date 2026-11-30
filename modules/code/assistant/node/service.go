@@ -1096,7 +1096,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				return nil, nil, err
 			}
 		}
-		saved, err := s.store.BindCharterSession(req.Project, req.Session)
+		saved, err := s.store.BindCharterSession(req.Project, req.Session, charter.LeadGeneration)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}

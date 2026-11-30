@@ -48,11 +48,14 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if !ok || svc.store == nil {
 		return
 	}
+	// A fast completion may arrive before QueueModuleTurn returns to the channel.
+	svc.channelAdmission.Lock()
 	src, receipt, found, err := svc.store.FindSourceReceiptByTurn(ev.Turn)
+	svc.channelAdmission.Unlock()
 	if err != nil || !found {
 		return
 	}
-	eff, queued, err := svc.store.QueueTurnReplyEffect(src, receipt.ExternalID, ev.Turn, ev.ReplyText)
+	eff, queued, err := svc.store.QueueTurnReplyEffect(src, receipt, ev.Turn, ev.ReplyText)
 	if err != nil || !queued {
 		return
 	}
@@ -144,7 +147,11 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			return nil, nil
 		}
 		charter, hasCharter, err := svc.store.ReadCharter(leadProj)
-		if err != nil || !hasCharter || charter.Lead != assistant.LeadBot {
+		expectedLead := assistant.LeadBot
+		if team := inv.Turn.Roles.Team; team != nil {
+			expectedLead = "team:" + team.ID.String()
+		}
+		if err != nil || !hasCharter || charter.Lead != expectedLead {
 			// No active charter for this project: treat project_lead session as
 			// read-only history with no command-center tools.
 			return nil, nil
@@ -168,13 +175,11 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if err := sessionEligibleForCharterBind(inv.Session, charter); err != nil {
 				return nil, nil
 			}
-			if bound, bindErr := svc.store.BindCharterSession(leadProj, inv.Session.ID); bindErr == nil {
-				charter = bound
-			} else if latest, ok, readErr := svc.store.ReadCharter(leadProj); readErr == nil && ok && latest.Session == inv.Session.ID {
-				charter = latest
-			} else {
+			bound, err := svc.store.BindCharterSession(leadProj, inv.Session.ID, charter.LeadGeneration)
+			if err != nil {
 				return nil, nil
 			}
+			charter = bound
 		default:
 			return nil, nil
 		}
@@ -561,7 +566,7 @@ func (module) ReadOnlyConversation(a protocol.ConversationAssociation) bool {
 }
 
 func botConversation(inv *native.AgentInvocation) bool {
-	if inv == nil || inv.Turn.Roles.ReplySpeaker != "" || inv.Turn.Roles.Team != nil || len(inv.Turn.Roles.Profiles) > 0 {
+	if inv == nil || inv.ProjectTask != nil {
 		return false
 	}
 	s := inv.Session
@@ -570,8 +575,22 @@ func botConversation(inv *native.AgentInvocation) bool {
 		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
 		return false
 	}
-	if _, ok := a.ProjectLeadID(); ok {
-		return s.Roles.Execution == protocol.ConversationExecutionModel && s.Roles.Team == nil && len(s.Roles.Profiles) == 0
+	roles := inv.Turn.Roles
+	// Project wakes run as the group itself. Addressed members and delegated
+	// roles execute with a separate identity and cannot inherit its tools.
+	if roles.ReplySpeaker != "" || roles.SelectedRole != (protocol.RoleID{}) {
+		return false
+	}
+	_, lead := a.ProjectLeadID()
+	if lead && s.Roles.Team != nil {
+		return s.Roles.Execution == protocol.ConversationExecutionTeam &&
+			roles.Execution == protocol.ConversationExecutionTeam && roles.Team != nil && *roles.Team == *s.Roles.Team
+	}
+	if roles.Team != nil || len(roles.Profiles) > 0 {
+		return false
+	}
+	if lead {
+		return sessionMatchesLeadRoster(s, assistant.LeadBot)
 	}
 	return activeSailryDiscussion(s)
 }
