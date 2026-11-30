@@ -133,13 +133,13 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 					}
 				}
 				renderInspectorRow(c, src.ID, i == 0, inspectorRow{
-					Title: title, Tags: tags,
+					Title: title, Tags: tags, InlineTags: true,
 					Trailing: func() {
 						if src.Enabled {
 							renderChannelStatus(c, s, src)
 						}
 						sourceMoreMenu(c, src.ID, !s.CanWrite, func(m *kit.Menu) {
-							if m.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
+							if m.Item(i18n.T(c, "assistant_contact_configure")).Chosen() {
 								edit()
 							}
 							m.Separator()
@@ -220,25 +220,23 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 						}
 					}
 				}
-				state := "assistant_group_checks_off"
 				if p.Charter.HeartbeatEnabled() {
-					state = "assistant_group_checks_on"
+					tags = append(tags, i18n.T(c, "assistant_group_tag_checks"))
 				}
-				tags = append(tags, i18n.T(c, state))
+				if p.Charter.Brief.Enabled {
+					tags = append(tags, i18n.T(c, "assistant_group_tag_brief"))
+				}
 				open := func() {
 					if a.OpenCharterDialog != nil {
 						a.OpenCharterDialog(p.ProjectID)
 					}
 				}
 				renderInspectorRow(c, p.ProjectID.String(), i == 0, inspectorRow{
-					Title: p.Name, Tags: tags, Open: open,
+					Title: p.Name, Tags: tags, InlineTags: true,
 					Trailing: func() {
 						sourceMoreMenu(c, p.ProjectID.String(), false, func(m *kit.Menu) {
-							if m.Item(i18n.T(c, "assistant_project_settings")).Chosen() {
+							if m.Item(i18n.T(c, "assistant_contact_configure")).Chosen() {
 								open()
-							}
-							if m.Item(i18n.T(c, "assistant_group_sources")).Chosen() && a.OpenSourcesDialog != nil {
-								a.OpenSourcesDialog(p.ProjectID)
 							}
 							m.Separator()
 							if m.Item(i18n.T(c, "assistant_group_unbind")).Disabled(!s.CanWrite).Chosen() {

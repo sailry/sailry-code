@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -397,5 +398,57 @@ func TestWeixinChannelDialogQRLoginAndSave(t *testing.T) {
 	click(ui.RoleButton, cat.In("en", "assistant_source_save"))
 	if saved == nil || saved.Driver != "weixin" || saved.Name != "My ClawBot" || saved.Config["bot_token"] != "tok_qr_1" || saved.Config["bot_id"] != "bot_qr@im.bot" || saved.Config["base_url"] != "https://ilinkai.weixin.qq.com" {
 		t.Fatalf("unexpected saved weixin source: %+v", saved)
+	}
+}
+
+func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
+	cat := i18n.New(Locales)
+	pid := protocol.ProjectID{9}
+	s := screen{
+		Host:              protocol.NodeID{1},
+		CanWrite:          true,
+		CharterDialog:     charterDialogRequest{seq: 1, project: pid},
+		Charters:          []service.Charter{{Project: pid, Revision: 1, Lead: "team:dev"}},
+		AvailableProjects: []projectRow{{Key: pid.String(), Name: "sailry-go"}},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderCharterDialog(c.Key("dlg"), s, screenActions{})
+	}, 900, 760)
+	tester.SetLocale("en")
+	settle := func() { tester.Frame(); tester.Advance(200 * time.Millisecond); tester.Frame() }
+	settle()
+
+	if !tester.HasText("sailry-go") || !tester.HasText(cat.In("en", "assistant_charter_tab_settings")) || !tester.HasText(cat.In("en", "assistant_charter_tab_sources")) {
+		t.Fatalf("missing project title or tabs in %q", tester.Texts())
+	}
+	for _, hidden := range []string{
+		cat.In("en", "assistant_charter_autonomy"),
+		cat.In("en", "assistant_charter_goal"),
+	} {
+		if slices.Contains(tester.Texts(), hidden) {
+			t.Fatalf("project settings should not render %q in %q", hidden, tester.Texts())
+		}
+	}
+	if err := tester.Click(cat.In("en", "assistant_charter_tab_sources")); err != nil {
+		t.Fatalf("failed to click Sources tab: %v (%q)", err, tester.Texts())
+	}
+	settle()
+	addBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_source_add"))
+	if !ok {
+		t.Fatalf("missing Add source button in %q", tester.Texts())
+	}
+	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
+	settle()
+	for _, want := range []string{
+		cat.In("en", "assistant_source_enabled"),
+		cat.In("en", "assistant_source_include_issues"),
+		cat.In("en", "assistant_source_include_prs"),
+		cat.In("en", "assistant_source_two_way"),
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("stacked source edit modal missing %q in %q", want, tester.Texts())
+		}
 	}
 }

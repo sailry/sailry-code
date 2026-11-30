@@ -29,13 +29,25 @@ type inspectorSummary struct {
 }
 
 func renderInspectorSummary(c *ui.Context, h inspectorSummary) {
+	p := theme.Of(c)
 	ui.Column(c.Key("summary")).FillWidth().MinWidth(0).Gap(12).Padding(16, 16, 8, 16).Children(func() {
 		ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Start).Children(func() {
-			label := kit.MetaProps{Leading: h.Avatar, Title: h.Name, Description: h.Summary}
-			if h.Pill != "" {
-				label.AfterTitle = func() { inspectorPill(c, "pill", h.Pill, h.Tone) }
-			}
-			kit.Meta(c.Key("names"), label).Grow(1).AlignItems(ui.Start).TextColor(theme.Of(c).Foreground)
+			ui.Row(c.Key("names")).Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Start).Children(func() {
+				if h.Avatar != nil {
+					ui.Box(c.Key("lead")).Shrink(0).Children(h.Avatar)
+				}
+				ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
+					ui.Row(c.Key("title-row")).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c.Key("title"), h.Name).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						if h.Pill != "" {
+							inspectorPill(c, "pill", h.Pill, h.Tone)
+						}
+					})
+					if h.Summary != "" {
+						ui.Text(c.Key("desc"), h.Summary).FontSize(kit.RowFont).TextColor(headingInk(p)).FillWidth()
+					}
+				})
+			})
 			if h.Action != nil {
 				ui.Row(c.Key("action")).Shrink(0).AlignItems(ui.Center).Children(h.Action)
 			}
@@ -93,7 +105,7 @@ func headingInk(p *theme.Palette) ui.Color { return p.MutedForeground.Alpha(.7) 
 func inspectorEmpty(c *ui.Context, text string) {
 	p := theme.Of(c)
 	ui.Column(c.Key("empty")).FillWidth().Padding(14, 12).Radius(10).Border(1, p.Border).BorderStyle(ui.BorderDashed).Center().Children(func() {
-		ui.Text(c.Key("text"), text).FontSize(metricsOf(c).title).TextColor(p.Description()).TextAlign(ui.Center)
+		ui.Text(c.Key("text"), text).FontSize(metricsOf(c).title).TextColor(headingInk(p)).TextAlign(ui.Center)
 	})
 }
 
@@ -151,6 +163,7 @@ type inspectorRow struct {
 	Title       string
 	Detail      string
 	Tags        []string
+	InlineTags  bool
 	Trailing    func()
 	Open        func()
 }
@@ -162,10 +175,20 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 		row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
 	}
 	row.FillWidth().MinWidth(0).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		if len(r.Tags) > 0 {
-			if r.Leading != nil {
-				r.Leading()
-			}
+		if r.Leading != nil {
+			ui.Box(c.Key("lead")).Shrink(0).Children(r.Leading)
+		}
+		if r.InlineTags {
+			ui.Row(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				if r.TitlePrefix != nil {
+					r.TitlePrefix()
+				}
+				ui.Text(c.Key("title"), r.Title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				if len(r.Tags) > 0 {
+					kit.Tags(c.Key("tags"), r.Tags...)
+				}
+			})
+		} else {
 			ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 				if r.TitlePrefix != nil {
 					ui.Row(c.Key("head")).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -175,12 +198,12 @@ func renderInspectorRow(c *ui.Context, key any, first bool, r inspectorRow) {
 				} else {
 					ui.Text(c.Key("title"), r.Title).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…").FillWidth()
 				}
-				kit.Tags(c.Key("tags"), r.Tags...)
+				if len(r.Tags) > 0 {
+					kit.Tags(c.Key("tags"), r.Tags...)
+				} else if r.Detail != "" {
+					ui.Text(c.Key("desc"), r.Detail).FontSize(kit.RowFont).TextColor(headingInk(p)).SingleLine().Ellipsis("…").FillWidth()
+				}
 			})
-		} else {
-			kit.Meta(c.Key("texts"), kit.MetaProps{
-				Leading: r.Leading, BeforeTitle: r.TitlePrefix, Title: r.Title, Description: r.Detail, DescriptionLines: 1,
-			}).Grow(1).TextColor(p.Foreground)
 		}
 		if r.Trailing != nil {
 			ui.Row(c.Key("trail")).Shrink(0).Gap(8).AlignItems(ui.Center).Children(r.Trailing)
