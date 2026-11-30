@@ -1,8 +1,24 @@
 # Work sources
 
-In the conversation sidebar, right-click a project, open **Project settings** and select **Sources**. Each source belongs to one project on its execution Node. Enable the incoming feeds and the individual write-back actions you want. External requests appear in **Activity** for triage. Promoting a request creates a linked card.
+Open a group conversation and bind a project under **Responsible projects**. Open the project's menu to edit its charter, automation or engineering sources. A project has one lead group. Unbinding returns it to Sailry. The group can receive channel messages without a project and can still mention other accessible projects.
 
-## GitHub and Sentry
+## Engineering sources
+
+Each engineering source polls into its project's pending triage. The group inspector shows pending feedback for its responsible projects. Promoting a request creates a linked card. Write-back requires selecting the corresponding actions and granting the connector account the necessary permissions.
+
+| Source | Configuration | Incoming feedback |
+| --- | --- | --- |
+| GitHub | Repository owner and name | Issues, pull requests and failed Actions runs |
+| GitLab | Full project path, including subgroups | Issues, merge requests and failed pipelines |
+| Gitee | Owner and repository | Issues and pull requests |
+| Gitea / Forgejo | Instance, owner and repository | Issues and pull requests |
+| Bitbucket Cloud | Workspace and repository | Pull requests and failed pipelines |
+| Sentry | Organization, project and issue query | Error groups |
+| Linear | Team key and optional states | Team issues |
+| Jira | Project key and optional JQL filter | Project issues |
+| RSS / Atom | Feed URL and optional matching HTTPS connector | Feed entries, read-only |
+
+Bitbucket Cloud removed its native issue tracker on August 20, 2026. Configure a Jira source for issues managed in Jira. [Bitbucket Cloud changelog](https://developer.atlassian.com/cloud/bitbucket/changelog/).
 
 Choose a connected account in the source editor. The Node uses that account's credentials and allowed HTTPS origins. GitHub sources can collect repository issues, pull requests and failed Actions runs. Delivery or acceptance can add an issue comment. Acceptance can close a linked issue. The account needs read access to the selected feeds and issue write access for write-back. [GitHub issue comments](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) and [issue updates](https://docs.github.com/en/rest/issues/issues#update-an-issue).
 
@@ -10,25 +26,17 @@ For Sentry, enter the organization and project slugs and an issue search query. 
 
 The Node records a write intent before each remote request. Rate-limited requests can be retried. An interrupted request or ambiguous server response leaves the effect reserved. On redelivery, the Node reads the original issue or searches its comments for the recorded marker. An unverified outcome stays visible in the source's error detail and never creates a second comment or close request.
 
-## Feishu
+## Group channels and project plugins
 
-1. Create and publish a tenant app with a bot. Subscribe to `im.message.receive_v1` using a long connection and add the bot to the group. Grant permission to receive all group messages, `im:message.group_msg`, for requests from group members. [Feishu message events](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive) and [group permissions](https://open.feishu.cn/document/develop-robots/add-bot-to-external-group).
-2. On the execution Node, set `SAILRY_FEISHU_APP_SECRET_FILE_<UPPERCASE_APP_ID>` to the path of an app-secret file mounted by the service manager. The file must be readable by the Node and private to its account (for example mode 0400 on Unix). For App ID `cli_a1b2`, the variable is `SAILRY_FEISHU_APP_SECRET_FILE_CLI_A1B2`. Restart the Node after changing its environment. The project settings store the app ID, group chat ID and the local owner's app-scoped Feishu open ID.
-3. Select **Feishu** in Sources. Enter the `cli_…` app ID, `oc_…` chat ID and your `ou_…` open ID for this application. Save and enable the source. A group has one project binding per application.
+Use **External channels** in the group inspector to select an installed IM plugin, configure its external target and optionally choose a project. Existing native Feishu bindings can still be listed and removed. New Feishu bindings use an installed channel plugin. Project settings also support plugin-provided engineering feeds.
 
-The Node authenticates to Feishu, obtains the bot's open ID and connects to the TLS WebSocket endpoint Feishu provides. The platform event's application and group must match the binding. A text message enters the continuous Sailry conversation with a project reference when its authenticated sender is the configured user and its structured mentions contain the bot. Other messages in that group enter the project's inbox. Each message ID has a durable receipt across reconnects. [Feishu WebSocket protocol and acknowledgments](https://github.com/larksuite/oapi-sdk-go/tree/v3_main/ws).
-
-## Plugin source contract
-
-Install and enable the plugin. In Sources, choose **Plugin**, select an enabled package that declares the `work.sources` action, enter its external target, and enable the desired delivery and acceptance updates. A new binding is required to change its package or external target. The package owns its external connection.
-
-The host SDK exposes `workSources` to authorized project-scoped Node plugin callbacks. The runtime supplies the installed package identity and project. The owner chooses bindings in project settings. All four operations reject access to another package's binding or project.
+The Node derives the installed package identity and callback scope. Each exchange requires an enabled binding owned by that package. An unscoped Node callback can enumerate the package's enabled bindings across groups. A project-scoped callback can access only its own project.
 
 | Method | Input | Result |
 | --- | --- | --- |
-| `bindings()` | No input | `{bindings: [{source_id, target, project?, target_recipient?, allow_owner_commands?, owner_external_id?, config?}]}` for enabled bindings |
+| `bindings()` | No input | `{bindings: [{source_id, target, project?, target_recipient?, allow_owner_commands?, owner_external_id?, external_members?, config?}]}` for enabled bindings |
 | `report(input)` | `{source_id, event_id, external_id, title, body?, url?, revision?}` | `{triage_id, inbox_id}` |
-| `reportOwnerMessage(input)` | `{source_id, event_id, external_id, sender_id, text, mentioned_bot?, direct?}` | `{turn, session, target_recipient}` |
+| `reportOwnerMessage(input)` | `{source_id, event_id, external_id, sender_id, text, sender_name?, sender_avatar?, channel_name?, thread_id?, reply_to?, mentioned_bot?, direct?}` | `{session, target_recipient, turn?, triage_id?, inbox_id?}` |
 | `claim(input)` | `{source_id, claim_id}` | `{delivery, can_send}` |
 | `ack(input)` | `{source_id, claim_id, delivery_id, outcome, receipt?}` | `{id, outcome}` |
 
@@ -36,12 +44,17 @@ Supply the upstream event identity as `event_id` and its issue or request identi
 
 When a linked card delivers work or is accepted — or when a turn created via `reportOwnerMessage` finishes — Work records the requested write-back with that board or turn change and emits `work.delivery.queued` on the Node's Domain Event Bus to wake the plugin's managed delivery/WebSocket callback. Claim with a stable ID saved by the plugin before calling. A delivery includes `id`, `external_id`, `event` (`delivered`, `accepted`, or `turn_reply`), `title`, `state` and optional `summary`, `detail` and `receipt`. An empty queue returns `delivery: null`.
 
-### Bot / Group channel binding, owner commands, and generic WebSocket runtime
+### External members and replies
 
-External IM plugins (such as WeCom, DingTalk, Slack, or plugin-hosted Feishu) can bind directly to a **Bot (`role:<id>`)** or **Group (`team:<id>`)** — optionally without pinning a single project — instead of routing exclusively to Sailry:
+The plugin must authenticate the upstream sender before submitting the platform user ID. The Node checks that ID against the binding. The sender name, HTTPS avatar and channel label are display fields.
 
-- **Declarative `work_source` metadata**: Declare `work_source` in `extensions["dev.sailry.platform"]` with a localized `label` and optional `fields` (`key`, `label`, `placeholder`, `required`). Desktop Settings renders these fields automatically and shows bound channels in the Bot/Group inspector.
-- **Owner command routing (`work.sources.owner_command`)**: Plugins that also request the `work.sources.owner_command` action can call `workSources.reportOwnerMessage(...)` when the user enables **Allow owner commands (`@Bot`)** and sets their **Owner external ID**. The Node verifies that `sender_id` matches `owner_external_id` and that `mentioned_bot` or `direct` is true, then routes the message into the bound Bot (`bot_desk`), Group (`squad_desk`), or Sailry conversation. When that turn completes, Sailry Code's `OnTurnCompleted` observer queues a `turn_reply` delivery back to the plugin.
+- An **owner** can start a turn when the binding enables owner commands, the plugin holds `work.sources.owner_command`, and the message directly addresses or mentions the bot. The legacy owner ID remains valid.
+- A **member** can post to the group transcript. Requests also appear in the inbox for confirmation. A project binding adds a project triage item.
+- An **observer** can post to the transcript. Member and observer posts are stored as display-only messages and consume no model turn.
+- Unknown senders cannot submit channel messages. A plugin can route ordinary feedback through `report` for triage.
+
+Turn replies retain the incoming `thread_id` and `reply_to`. When a reply target is omitted the delivery uses the original external message ID.
+
 - **Generic outbound WebSocket supervisor (`network.websocket`)**: Plugins that declare `websocket` (`allowed_origins`, `handlers`: `connect`, `on_frame`, optional `on_tick`, and optional `tick_seconds`) and request `network.websocket` do not need to manage raw sockets. Harness maintains one outbound RFC 6455 TLS connection per enabled binding with SSRF IP filtering, origin pinning, automatic exponential backoff, Ping/Pong keepalive, and live status reporting (`channel.ws.status` on the Domain Event Bus).
 
 #### Declarative IM channel plugin example (WeCom / Feishu)

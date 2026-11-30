@@ -6,10 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"charm.land/fantasy"
+
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
+	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
@@ -17,26 +20,29 @@ import (
 func TestInstalledWorkSourceReportsAndReceivesTaskFeedback(t *testing.T) {
 	t.Parallel()
 	profile := filepath.Join(t.TempDir(), "profile")
-	owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly()})
+	owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: func(context.Context, sdktest.Binding) (fantasy.LanguageModel, error) {
+		return nodetest.NewScript(nodetest.Step{}), nil
+	}})
 	t.Cleanup(func() {
 		if err := owner.Stop(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
-	install := func(name string, permitted bool) protocol.PluginInfo {
+	install := func(name string, permissions ...string) protocol.PluginInfo {
 		t.Helper()
-		actions := "[]"
-		if permitted {
-			actions = `["work.sources"]`
+		actions, err := json.Marshal(append([]string{}, permissions...))
+		if err != nil {
+			t.Fatal(err)
 		}
 		const entry = "dev.sailry.platform/host/main.js"
 		return nodetest.InstallPlugin(t, owner, name, map[string]string{
-			"plugin.json": `{"$schema":"` + sdktest.ManifestSchema + `","name":"` + name + `","version":"1.0.0","extensions":{"dev.sailry.platform":{"api_version":"v1","actions":` + actions + `,"host":{"entry":"` + entry + `","resources":["` + entry + `"],"handlers":["exchange"]}}}}`,
+			"plugin.json": `{"$schema":"` + sdktest.ManifestSchema + `","name":"` + name + `","version":"1.0.0","extensions":{"dev.sailry.platform":{"api_version":"v1","actions":` + string(actions) + `,"host":{"entry":"` + entry + `","resources":["` + entry + `"],"handlers":["exchange"]}}}}`,
 			entry: `import {workSources} from 'sailry/sdk';
 export async function exchange({operation, data}) {
   try {
     switch (operation) {
       case "bindings": return {value: await workSources.bindings()};
+      case "message": return {value: await workSources.reportOwnerMessage(data)};
       case "report": return {value: await workSources.report(data)};
       case "claim": return {value: await workSources.claim(data)};
       case "ack": return {value: await workSources.ack(data)};
@@ -48,9 +54,9 @@ export async function exchange({operation, data}) {
 }`,
 		})
 	}
-	provider := install("fixture-service-desk", true)
-	other := install("fixture-other-desk", true)
-	undeclared := install("fixture-undeclared-desk", false)
+	provider := install("fixture-service-desk", "work.sources")
+	other := install("fixture-other-desk", "work.sources")
+	undeclared := install("fixture-undeclared-desk")
 	project := func(name string) protocol.Project {
 		t.Helper()
 		return nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{Name: name, Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()}})
@@ -74,8 +80,10 @@ export async function exchange({operation, data}) {
 		t.Helper()
 		scope := protocol.DefaultPluginContext()
 		scope.Package = sdktest.PackageReference(pkg)
-		tree := nodetest.MainWorktree(t, owner, p.ID)
-		scope.Worktree = &tree
+		if p.ID != (protocol.ProjectID{}) {
+			tree := nodetest.MainWorktree(t, owner, p.ID)
+			scope.Worktree = &tree
+		}
 		req := protocol.NewRequest(owner.ID(), nodetest.DecodeCommand(t, "call_plugin", map[string]any{"handler": "exchange", "input": map[string]any{"operation": operation, "data": data}}))
 		req.Plugin = &scope
 		result, fault := nodetest.Request[struct {
@@ -211,5 +219,79 @@ export async function exchange({operation, data}) {
 	var next claimResult
 	if err := exchange(provider, alpha, "claim", map[string]any{"source_id": release.ID, "claim_id": "worker-19"}, &next); err != "" || next.CanSend || next.Delivery != nil {
 		t.Fatalf("acknowledged event was offered again: %+v, %s", next, err)
+	}
+
+	// Invoke the installed package through its ordinary SDK and read the durable
+	// conversation. A member may submit feedback with only the work.sources grant.
+	seedP1bNodeDefaults(t, owner, nodetest.SessionConfig(t, owner, 200000, protocol.PermissionAsk))
+	role := nativeprotocol.DefaultRoleProfile()
+	role.ID, role.Name, role.Key = nativeprotocol.NewRoleID(), "Reviewer", "reviewer"
+	nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": role, "expected_revision": 0}))
+	team := nativeprotocol.DefaultTeamProfile()
+	team.ID, team.Key, team.Name = nativeprotocol.NewTeamID(), "release", "Release"
+	team.Members = []nativeprotocol.RoleID{role.ID}
+	nodetest.Do[nativeprotocol.TeamProfile](t, owner, nodetest.DecodeCommand(t, "put_team", map[string]any{"team": team, "expected_revision": 0}))
+	channel, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", alpha.ID, map[string]any{
+		"project": alpha.ID, "kind": "plugin", "package_id": provider.Summary.Name, "target": "release-room", "enabled": true,
+		"target_recipient": "team:" + team.ID.String(), "external_members": []assistant.ExternalMember{{ExternalID: "person-8", Role: assistant.ExternalMemberMember}},
+	})
+	if fault != nil {
+		t.Fatal(fault)
+	}
+	message := map[string]any{"source_id": channel.ID, "event_id": "room-event-3", "external_id": "message-3", "sender_id": "person-8", "sender_name": "River", "channel_name": "Release Desk", "thread_id": "release-2026", "text": "Please review the release."}
+	var memberResult struct {
+		Session protocol.SessionID `json:"session"`
+		Turn    *protocol.TurnID   `json:"turn"`
+		Inbox   uint64             `json:"inbox_id"`
+		Triage  uint64             `json:"triage_id"`
+	}
+	for range 2 {
+		if err := exchange(provider, alpha, "message", message, &memberResult); err != "" || memberResult.Session == (protocol.SessionID{}) || memberResult.Turn != nil || memberResult.Triage == 0 || memberResult.Inbox == 0 {
+			t.Fatalf("member report: %+v, %s", memberResult, err)
+		}
+	}
+	history := readP1bConversation(t, owner, memberResult.Session)
+	if len(history.Page.Entries) != 1 || history.Page.Entries[0].Author != "user" {
+		t.Fatalf("replayed channel history: %+v", history.Page.Entries)
+	}
+	sender := history.Page.Entries[0].ExternalSender
+	if sender == nil || sender.ExternalID != "person-8" || sender.Name != "River" || sender.Channel != "Release Desk" {
+		t.Fatalf("channel sender: %+v", sender)
+	}
+
+	channelPlugin := install("fixture-owner-channel", "work.sources", "work.sources.owner_command")
+	channel, fault = callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", protocol.ProjectID{}, map[string]any{
+		"kind": "plugin", "package_id": channelPlugin.Summary.Name, "target": "release-channel", "enabled": true,
+		"target_recipient": "team:" + team.ID.String(), "owner_external_id": "maintainer", "allow_owner_commands": true,
+	})
+	if fault != nil {
+		t.Fatal(fault)
+	}
+	message = map[string]any{"source_id": channel.ID, "event_id": "owner-event", "external_id": "owner-message", "sender_id": "maintainer", "mentioned_bot": true, "thread_id": "release-topic", "reply_to": "parent-message", "text": "Report the status."}
+	type ownerReceipt struct {
+		Session protocol.SessionID `json:"session"`
+		Turn    protocol.TurnID    `json:"turn"`
+	}
+	var admitted ownerReceipt
+	if err := exchange(channelPlugin, protocol.Project{}, "message", message, &admitted); err != "" || admitted.Session != memberResult.Session || admitted.Turn == (protocol.TurnID{}) {
+		t.Fatalf("group owner admission: %+v, %s", admitted, err)
+	}
+	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: admitted.Turn, Session: admitted.Session}, nil)
+	var duplicate ownerReceipt
+	if err := exchange(channelPlugin, protocol.Project{}, "message", message, &duplicate); err != "" || duplicate.Turn != admitted.Turn {
+		t.Fatalf("owner replay: %+v, %s", duplicate, err)
+	}
+	var response struct {
+		CanSend  bool                    `json:"can_send"`
+		Delivery *assistant.SourceEffect `json:"delivery"`
+	}
+	waitP1b(t, nodetest.Wait, "owner thread reply", func() bool {
+		if err := exchange(channelPlugin, protocol.Project{}, "claim", map[string]any{"source_id": channel.ID, "claim_id": "thread-worker"}, &response); err != "" {
+			t.Fatal(err)
+		}
+		return response.Delivery != nil
+	})
+	if !response.CanSend || response.Delivery.Event != "turn_reply" || response.Delivery.Summary != "Done" || response.Delivery.ThreadID != "release-topic" || response.Delivery.ReplyTo != "parent-message" {
+		t.Fatalf("group owner reply: %+v", response.Delivery)
 	}
 }

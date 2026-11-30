@@ -25,6 +25,7 @@ type pluginChannelTestHost struct {
 	wsStatuses    []native.PluginWebSocketStatus
 	wsPlugins     []native.WorkSourcePlugin
 	reconciled    []native.PluginWebSocketSpec
+	posts         []native.TaskDeliveryPost
 }
 
 func newPluginChannelTestHost(t *testing.T, projects map[protocol.ProjectID]string) (*pluginChannelTestHost, *BoardService, *assistant.Store) {
@@ -39,6 +40,11 @@ func newPluginChannelTestHost(t *testing.T, projects map[protocol.ProjectID]stri
 	}
 	svc.host = h
 	return h, svc, store
+}
+
+func (h *pluginChannelTestHost) PostTaskDelivery(_ context.Context, post native.TaskDeliveryPost) (bool, error) {
+	h.posts = append(h.posts, post)
+	return true, nil
 }
 
 func (h *pluginChannelTestHost) ListRoles(context.Context) ([]protocol.RoleProfile, error) {
@@ -388,5 +394,72 @@ func TestPluginChannelOwnerMessageSecurityGuards(t *testing.T) {
 	}
 	if len(host.turns) != 0 {
 		t.Fatalf("unauthorized messages queued %d turns", len(host.turns))
+	}
+}
+
+func TestExternalChannelMembersAndReplyRouting(t *testing.T) {
+	host, _, store := newPluginChannelTestHost(t, nil)
+	pkg := "channel"
+	team := protocol.NewTeamID()
+	host.teams = []protocol.TeamProfile{{ID: team, Name: "Team", Revision: 1}}
+	host.actionPkgs[sourceOwnerCommandAction] = []string{pkg}
+	source, err := store.SaveProjectSource(assistant.ProjectSource{Kind: assistant.SourceKindPlugin, TargetRecipient: "team:" + team.String(), PackageID: pkg, Target: "room", Enabled: true, AllowOwnerCommands: true, ExternalMembers: []assistant.ExternalMember{
+		{ExternalID: "member", Name: "Collaborator", Role: assistant.ExternalMemberMember},
+		{ExternalID: "watcher", Role: assistant.ExternalMemberObserver},
+		{ExternalID: "admin", Role: assistant.ExternalMemberOwner},
+	}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(sender, event string, extra map[string]any) (map[string]any, error) {
+		args := map[string]any{"source_id": source.ID, "event_id": event, "external_id": "msg-" + event, "sender_id": sender, "text": "Hello", "direct": true}
+		for k, v := range extra {
+			args[k] = v
+		}
+		raw, _ := json.Marshal(args)
+		out, err := (module{}).CallPackageSource(t.Context(), host, pkg, protocol.ProjectID{}, "report_owner_message", raw)
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]any
+		err = json.Unmarshal(out, &result)
+		return result, err
+	}
+	if _, err := call("stranger", "x", nil); err == nil {
+		t.Fatal("unknown sender admitted")
+	}
+	if _, err := call("member", "bad", map[string]any{"sender_avatar": "http://example.com/avatar"}); err == nil {
+		t.Fatal("invalid avatar accepted")
+	}
+	for i := 0; i < 2; i++ {
+		out, err := call("member", "a", nil)
+		if err != nil || out["turn"] != nil || out["inbox_id"].(float64) == 0 {
+			t.Fatalf("member returned %v, %v", out, err)
+		}
+	}
+	if len(host.posts) != 1 || host.posts[0].ExternalSender.Name != "Collaborator" || host.posts[0].ExternalSender.Channel != pkg {
+		t.Fatalf("member posts: %+v", host.posts)
+	}
+	out, err := call("watcher", "b", nil)
+	if err != nil || out["inbox_id"] != float64(0) || len(host.posts) != 2 || len(host.turns) != 0 {
+		t.Fatalf("observer returned %v, %v", out, err)
+	}
+	out, err = call("admin", "c", map[string]any{"sender_name": "Owner", "channel_name": "IM", "thread_id": "thread", "reply_to": "original"})
+	if err != nil || len(host.turns) != 1 {
+		t.Fatalf("no owner turn %v, %v", out, err)
+	}
+	message := host.turns[0].Message
+	if message.ExternalSender.Name != "Owner" || message.ExternalSender.Channel != "IM" || message.ThreadID != "thread" {
+		t.Fatal(message)
+	}
+	var turn protocol.TurnID
+	err = turn.UnmarshalText([]byte(out["turn"].(string)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module{}.OnTurnCompleted(t.Context(), host, native.TurnCompletionEvent{Turn: turn, ReplyText: "Done"})
+	delivery, canSend, err := store.ClaimSourceEffect(source, "claim")
+	if err != nil || !canSend || delivery.ThreadID != "thread" || delivery.ReplyTo != "original" {
+		t.Fatalf("reply routing: %+v %v", delivery, err)
 	}
 }

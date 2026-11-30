@@ -43,27 +43,38 @@ func sourceHash(parts ...string) string {
 }
 
 type SourceReport struct {
-	SourceID   string `json:"source_id"`
-	EventID    string `json:"event_id"`
-	ExternalID string `json:"external_id"`
-	Title      string `json:"title"`
-	Body       string `json:"body,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Revision   string `json:"revision,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
+	ReplyTo  string `json:"reply_to,omitempty"`
+	// Channel identity comes from the authenticated message path.
+	Sender     *protocol.ConversationExternalSender `json:"-"`
+	Role       ExternalMemberRole                   `json:"-"`
+	SourceID   string                               `json:"source_id"`
+	EventID    string                               `json:"event_id"`
+	ExternalID string                               `json:"external_id"`
+	Title      string                               `json:"title"`
+	Body       string                               `json:"body,omitempty"`
+	URL        string                               `json:"url,omitempty"`
+	Revision   string                               `json:"revision,omitempty"`
 }
 
 type SourceReceipt struct {
-	FirstSeenAt  int64           `json:"first_seen_at"`
-	Fingerprint  string          `json:"fingerprint"`
-	Binding      string          `json:"binding,omitempty"`
-	ExternalID   string          `json:"external_id,omitempty"`
-	Triage       uint64          `json:"triage_id,omitempty"`
-	Inbox        uint64          `json:"inbox_id,omitempty"`
-	Turn         protocol.TurnID `json:"turn,omitzero"`
-	OwnerMessage bool            `json:"owner_message,omitempty"`
+	Posted       bool               `json:"posted,omitempty"`
+	ThreadID     string             `json:"thread_id,omitempty"`
+	ReplyTo      string             `json:"reply_to,omitempty"`
+	Session      protocol.SessionID `json:"session,omitzero"`
+	FirstSeenAt  int64              `json:"first_seen_at"`
+	Fingerprint  string             `json:"fingerprint"`
+	Binding      string             `json:"binding,omitempty"`
+	ExternalID   string             `json:"external_id,omitempty"`
+	Triage       uint64             `json:"triage_id,omitempty"`
+	Inbox        uint64             `json:"inbox_id,omitempty"`
+	Turn         protocol.TurnID    `json:"turn,omitzero"`
+	OwnerMessage bool               `json:"owner_message,omitempty"`
 }
 
 type SourceEffect struct {
+	ThreadID   string `json:"thread_id,omitempty"`
+	ReplyTo    string `json:"reply_to,omitempty"`
 	ID         string `json:"id"`
 	Sequence   int    `json:"sequence,omitempty"`
 	Binding    string `json:"binding,omitempty"`
@@ -75,6 +86,38 @@ type SourceEffect struct {
 	Claim      string `json:"claim,omitempty"`
 	State      string `json:"state"`
 	Receipt    string `json:"receipt,omitempty"`
+}
+
+// Older push reports linked inbox and triage only in the event receipt.
+// Restore those links in memory so a subsequent write can persist them.
+func (data *storeData) restoreSourceInboxLinks() {
+	var missing map[uint64]*InboxItem
+	for i := range data.Inbox {
+		row := &data.Inbox[i]
+		if row.TriageID == 0 && row.SourceID == "" && strings.HasPrefix(row.Key, "source:") {
+			if missing == nil {
+				missing = make(map[uint64]*InboxItem)
+			}
+			missing[row.ID] = row
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	sources := make(map[string]ProjectSource, len(data.Sources))
+	for _, source := range data.Sources {
+		sources[source.Binding] = source
+	}
+	for _, receipt := range data.SourceEvents {
+		row := missing[receipt.Inbox]
+		if row == nil || receipt.Triage == 0 {
+			continue
+		}
+		row.TriageID = receipt.Triage
+		if source, ok := sources[receipt.Binding]; ok && source.Project == row.Project {
+			row.SourceID, row.Recipient = source.ID, source.TargetRecipient
+		}
+	}
 }
 
 func (data *storeData) checkPushBinding(expected ProjectSource) error {
@@ -90,17 +133,21 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 }
 
 // IngestSourceReport commits the original event receipt and resulting inbox and
-// triage rows together. Only an authenticated native channel may set ownerMessage.
+// triage rows together. The channel adapter checks the sender before admitting a message.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
 	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind == SourceKindPlugin && source.AllowOwnerCommands)
-	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
+	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && report.Sender == nil && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
 		return SourceReceipt{}, errors.New("invalid source event")
 	}
-	if !ownerMessage && source.Project == (protocol.ProjectID{}) {
+	if report.ThreadID != "" && !validSourceValue(report.ThreadID, 128) || report.ReplyTo != "" && !validSourceValue(report.ReplyTo, 128) {
+		return SourceReceipt{}, errors.New("invalid external message routing")
+	}
+	if !ownerMessage && source.Project == (protocol.ProjectID{}) && !strings.HasPrefix(source.TargetRecipient, "team:") {
 		return SourceReceipt{}, errors.New("project is required for triage reports")
 	}
+	pending := !ownerMessage && report.Role != ExternalMemberObserver
 	var in TriageItem
-	if !ownerMessage {
+	if pending && source.Project != (protocol.ProjectID{}) {
 		ref := protocol.ExternalRef{Provider: string(source.Kind), Kind: "request", ID: source.Binding + ":" + report.ExternalID, Key: report.ExternalID, URL: report.URL, Revision: report.Revision}
 		var err error
 		in, err = normalizeTriageDraft(source.Project, source.ID, TriageItem{Ref: ref, Title: report.Title, Summary: report.Body}, now)
@@ -111,6 +158,9 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 	key := sourceHash(source.Binding, report.EventID)
 	raw, _ := json.Marshal(report)
 	fingerprint := sourceHash(string(raw))
+	if report.Sender != nil {
+		fingerprint = sourceHash(fingerprint, report.Sender.ExternalID, string(report.Role))
+	}
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
@@ -121,13 +171,14 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		return SourceReceipt{}, err
 	}
 	if prev, ok := data.SourceEvents[key]; ok {
-		if prev.Fingerprint != fingerprint {
+		legacyOwnerReplay := prev.OwnerMessage && ownerMessage && prev.Fingerprint == sourceHash(string(raw)) && report.Sender != nil && report.Sender.ExternalID == source.OwnerExternalID
+		if prev.OwnerMessage != ownerMessage || prev.Fingerprint != fingerprint && !legacyOwnerReplay {
 			return SourceReceipt{}, ErrRevisionConflict
 		}
 		return prev, nil
 	}
-	receipt := SourceReceipt{FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage}
-	if !ownerMessage {
+	receipt := SourceReceipt{FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
+	if pending && source.Project != (protocol.ProjectID{}) {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
 			return SourceReceipt{}, err
 		}
@@ -137,17 +188,17 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 				break
 			}
 		}
-		if receipt.Triage != 0 {
-			draft, err := normalizeInboxDraft(InboxItem{Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: truncateUTF8Bytes(in.Title, maxInboxTitleBytes), Body: in.Summary, CreatedAt: now})
-			if err != nil {
-				return SourceReceipt{}, err
-			}
-			inbox, _, _, err := data.upsertInboxItem(draft, now, false)
-			if err != nil {
-				return SourceReceipt{}, err
-			}
-			receipt.Inbox = inbox.ID
+	}
+	if pending && (receipt.Triage != 0 || source.Project == (protocol.ProjectID{})) {
+		draft, err := normalizeInboxDraft(InboxItem{SourceID: source.ID, TriageID: receipt.Triage, Recipient: source.TargetRecipient, Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: truncateUTF8Bytes(report.Title, maxInboxTitleBytes), Body: truncateUTF8Bytes(report.Body, maxTriageSummaryBytes), CreatedAt: now})
+		if err != nil {
+			return SourceReceipt{}, err
 		}
+		inbox, _, _, err := data.upsertInboxItem(draft, now, false)
+		if err != nil {
+			return SourceReceipt{}, err
+		}
+		receipt.Inbox = inbox.ID
 	}
 	if data.SourceEvents == nil {
 		data.SourceEvents = make(map[string]SourceReceipt)
@@ -156,7 +207,32 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 	return receipt, s.save(data)
 }
 
-func (s *Store) RecordSourceTurn(source ProjectSource, event string, turn protocol.TurnID) error {
+// RecordChannelSession pins retries to the original conversation even after the group is reopened.
+func (s *Store) RecordChannelSession(source ProjectSource, event string, session protocol.SessionID, posted bool) error {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	if err := data.checkPushBinding(source); err != nil {
+		return err
+	}
+	key := sourceHash(source.Binding, event)
+	r, ok := data.SourceEvents[key]
+	if !ok || session == (protocol.SessionID{}) || r.Session != (protocol.SessionID{}) && r.Session != session {
+		return ErrRevisionConflict
+	}
+	if r.Session == session && (!posted || r.Posted) {
+		return nil
+	}
+	r.Session = session
+	r.Posted = posted
+	data.SourceEvents[key] = r
+	return s.save(data)
+}
+
+func (s *Store) RecordSourceTurn(source ProjectSource, event string, turn protocol.TurnID, sessions ...protocol.SessionID) error {
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
@@ -172,6 +248,9 @@ func (s *Store) RecordSourceTurn(source ProjectSource, event string, turn protoc
 		return nil
 	}
 	r.Turn = turn
+	if len(sessions) > 0 {
+		r.Session = sessions[0]
+	}
 	data.SourceEvents[key] = r
 	return s.save(data)
 }
@@ -210,7 +289,7 @@ func (s *Store) FindSourceReceiptByTurn(turn protocol.TurnID) (ProjectSource, So
 
 // QueueTurnReplyEffect records an idempotent outbound "turn_reply" SourceEffect
 // for a completed turn that was originated by an external channel owner message.
-func (s *Store) QueueTurnReplyEffect(source ProjectSource, externalID string, turn protocol.TurnID, replyText string) (SourceEffect, bool, error) {
+func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt, turn protocol.TurnID, replyText string) (SourceEffect, bool, error) {
 	replyText = strings.TrimSpace(replyText)
 	if source.Kind != SourceKindPlugin || source.Binding == "" || turn == (protocol.TurnID{}) || replyText == "" {
 		return SourceEffect{}, false, nil
@@ -235,11 +314,16 @@ func (s *Store) QueueTurnReplyEffect(source ProjectSource, externalID string, tu
 		ID:         key,
 		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
 		Binding:    source.Binding,
-		ExternalID: externalID,
+		ExternalID: receipt.ExternalID,
+		ThreadID:   receipt.ThreadID,
+		ReplyTo:    receipt.ReplyTo,
 		Event:      "turn_reply",
 		Title:      "Reply",
 		Summary:    truncateUTF8Bytes(replyText, 4096),
 		State:      "pending",
+	}
+	if eff.ReplyTo == "" {
+		eff.ReplyTo = receipt.ExternalID
 	}
 	data.SourceEffects[key] = eff
 	return eff, true, s.save(data)
@@ -291,9 +375,9 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 	event := string(kind)
 	for _, source := range data.Sources {
 		if source.Enabled && source.Project == item.Project && source.Kind.Polled() {
-			provider := "github"
-			if source.Kind == SourceKindSentryProject {
-				provider = "sentry"
+			provider := source.Kind.Provider()
+			if source.Kind == SourceKindRSSFeed || source.TwoWay == (SourceTwoWay{}) {
+				continue
 			}
 			if slices.ContainsFunc(item.ExternalRefs.Slice(), func(r protocol.ExternalRef) bool { return r.Provider == provider }) {
 				captured := BuildFeedbackEvent(item, kind, item.Title, detail, item.UpdatedAt)

@@ -63,9 +63,16 @@ const (
 	maxRetiredLeadSessions  = 64
 )
 
-// ValidLead reports whether lead is a valid stored project lead: a Bot
-// ("bot" for the built-in one, "bot:<id>"), or a legacy "team:<id>" or
-// "role:<id>" lead that the Node migrates to a Bot.
+func currentGroupLead(lead string) bool {
+	raw, ok := strings.CutPrefix(lead, "team:")
+	if !ok {
+		return false
+	}
+	var id protocol.TeamID
+	return id.UnmarshalText([]byte(raw)) == nil && id != (protocol.TeamID{}) && id.String() == raw
+}
+
+// ValidLead also recognizes historical role and Bot identities in stored charters.
 func ValidLead(lead string) bool {
 	if _, ok := LeadBotID(lead); ok {
 		return true
@@ -224,7 +231,7 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 	if draft.Lead == "" || draft.Lead == "bot:default" {
 		draft.Lead = LeadBot
 	}
-	if draft.Lead != LeadBot {
+	if draft.Lead != LeadBot && !currentGroupLead(draft.Lead) {
 		return Charter{}, fmt.Errorf("invalid project lead %q", draft.Lead)
 	}
 	draft.Goal = strings.TrimSpace(draft.Goal)

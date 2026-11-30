@@ -21,14 +21,15 @@ import (
 // Bot tools, and future third-party channel/issue adapters (Feishu, GitHub,
 // Linear) all converge on this single service boundary.
 type BoardService struct {
-	profileDir      string
-	host            native.Host
-	store           *assistant.Store
-	channels        *assistant.FeedbackDispatcher
-	notices         *assistant.FeedbackDispatcher
-	sourceRuntime   *sourceSupervisor
-	sourcePollMu    sync.Mutex
-	sourcePollLocks map[string]*sync.Mutex
+	profileDir       string
+	host             native.Host
+	store            *assistant.Store
+	channels         *assistant.FeedbackDispatcher
+	notices          *assistant.FeedbackDispatcher
+	sourceRuntime    *sourceSupervisor
+	channelAdmission sync.Mutex
+	sourcePollMu     sync.Mutex
+	sourcePollLocks  map[string]*sync.Mutex
 }
 
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
@@ -375,7 +376,7 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 func isReadOnlyAssistantAction(action string) bool {
 	switch action {
 	case "board_list", "board_history", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "digest_config_get", "source_accounts":
+		"report_list", "inbox_list", "digest_config_get", "source_accounts", "source_plugins", "source_contact_list":
 		return true
 	default:
 		return false
@@ -873,7 +874,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		filteredSources := make([]assistant.ProjectSource, 0, len(state.Sources))
 		for _, src := range state.Sources {
-			if projectVisible(src.Project) {
+			if projectVisible(src.Project) && (src.TargetRecipient == "" || user.Local) {
 				filteredSources = append(filteredSources, src)
 			}
 		}
@@ -978,7 +979,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		var req struct {
 			Project          protocol.ProjectID      `json:"project"`
 			ExpectedRevision uint64                  `json:"expected_revision"`
-			Lead             string                  `json:"lead"`
+			Lead             *string                 `json:"lead,omitempty"`
 			Goal             string                  `json:"goal,omitempty"`
 			Autonomy         assistant.Autonomy      `json:"autonomy,omitempty"`
 			Brief            assistant.BriefSchedule `json:"brief,omitzero"`
@@ -1009,8 +1010,21 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				existingCharter, hasExisting = existing, true
 			}
 		}
-		if req.Lead != "" && req.Lead != assistant.LeadBot {
-			return nil, nil, invalidCall("Sailry manages every project")
+		lead := assistant.LeadBot
+		if req.Lead != nil {
+			if value := strings.TrimSpace(*req.Lead); value != "" {
+				lead = value
+			}
+		} else if hasExisting {
+			lead = existingCharter.Lead
+		}
+		if lead != assistant.LeadBot {
+			if !strings.HasPrefix(lead, "team:") {
+				return nil, nil, invalidCall("select a group to lead the project")
+			}
+			if err := validateOwnerCatalog(ctx, host, lead, ""); err != nil {
+				return nil, nil, err
+			}
 		}
 		if !executorModelSet && hasExisting {
 			executorModel = existingCharter.ExecutorModel
@@ -1021,7 +1035,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			dailyWakeLimit = existingCharter.DailyWakeLimit
 		}
 		var minOrder uint64
-		if req.ExpectedRevision == 0 || (hasExisting && existingCharter.Lead != assistant.LeadBot) {
+		if req.ExpectedRevision == 0 || (hasExisting && existingCharter.Lead != lead) {
 			watermark, wmErr := host.SessionCreationWatermark(ctx)
 			if wmErr != nil {
 				return nil, nil, wmErr
@@ -1035,7 +1049,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		saved, err := s.store.SaveCharter(assistant.Charter{
 			Project:              req.Project,
-			Lead:                 assistant.LeadBot,
+			Lead:                 lead,
 			LeadChangedAt:        nowOrWall(host).UnixMilli(),
 			LeadMinCreationOrder: minOrder,
 			Goal:                 req.Goal,
@@ -1435,6 +1449,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}{plugins, statuses}, nil)
 
 	case "source_contact_list":
+		if !user.Local {
+			return nil, nil, permissionDenied("channel bindings are restricted to the local user")
+		}
 		var req struct {
 			Recipient string `json:"recipient"`
 		}
@@ -1445,6 +1462,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
+		sources = slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !projectVisible(src.Project) })
 		if sources == nil {
 			sources = []assistant.ProjectSource{}
 		}
@@ -1454,46 +1472,37 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 
 	case "source_save":
 		var req struct {
-			ID                 string                      `json:"id,omitempty"`
-			Project            protocol.ProjectID          `json:"project"`
-			ExpectedRevision   uint64                      `json:"expected_revision"`
-			Kind               assistant.SourceKind        `json:"kind"`
-			PackageID          string                      `json:"package_id,omitempty"`
-			Target             string                      `json:"target,omitempty"`
-			TargetRecipient    string                      `json:"target_recipient,omitempty"`
-			AllowOwnerCommands bool                        `json:"allow_owner_commands,omitempty"`
-			OwnerExternalID    string                      `json:"owner_external_id,omitempty"`
-			Config             map[string]string           `json:"config,omitempty"`
-			FeishuAppID        string                      `json:"feishu_app_id,omitempty"`
-			FeishuOwner        string                      `json:"feishu_owner,omitempty"`
-			Account            protocol.ConnectorAccountID `json:"account"`
-			Enabled            bool                        `json:"enabled"`
-			Owner              string                      `json:"owner,omitempty"`
-			Repo               string                      `json:"repo,omitempty"`
-			Branch             string                      `json:"branch,omitempty"`
-			IncludeIssues      bool                        `json:"include_issues,omitempty"`
-			IncludePRs         bool                        `json:"include_prs,omitempty"`
-			IncludeCI          bool                        `json:"include_ci,omitempty"`
-			Labels             []string                    `json:"labels,omitempty"`
-			SentryOrg          string                      `json:"sentry_org,omitempty"`
-			SentryProject      string                      `json:"sentry_project,omitempty"`
-			SentryQuery        string                      `json:"sentry_query,omitempty"`
-			TwoWay             assistant.SourceTwoWay      `json:"two_way,omitzero"`
+			assistant.ProjectSource
+			ExpectedRevision uint64 `json:"expected_revision"`
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
 		targetRecipient := strings.TrimSpace(req.TargetRecipient)
-		if req.Project == (protocol.ProjectID{}) {
-			if req.Kind != assistant.SourceKindPlugin || targetRecipient == "" {
-				return nil, nil, invalidCall("invalid source_save payload")
-			}
-			if !user.Local {
-				return nil, nil, permissionDenied("contact-bound channel sources are restricted to the local user")
-			}
-		} else {
-			if err := requireProject(req.Project, true); err != nil {
+		if req.Project == (protocol.ProjectID{}) && (req.Kind != assistant.SourceKindPlugin || targetRecipient == "") {
+			return nil, nil, invalidCall("invalid source_save payload")
+		}
+		if err := requireProject(req.Project, true); err != nil {
+			return nil, nil, err
+		}
+		if targetRecipient != "" && !user.Local {
+			return nil, nil, permissionDenied("channel bindings are restricted to the local user")
+		}
+		if req.ExpectedRevision > 0 {
+			old, found, err := s.store.ReadSourceByID(req.ID)
+			if err != nil {
 				return nil, nil, err
+			}
+			if !found {
+				return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
+			}
+			if (old.TargetRecipient != "" || old.Project != req.Project) && !user.Local {
+				return nil, nil, permissionDenied("channel bindings are restricted to the local user")
+			}
+			if old.Project != req.Project {
+				if err := requireProject(old.Project, true); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		if targetRecipient != "" {
@@ -1546,7 +1555,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				}
 			}
 		}
-		if req.Kind.Polled() && (req.Enabled || req.ExpectedRevision == 0) {
+		if req.Kind.Polled() && (req.Account != (protocol.ConnectorAccountID{}) || req.Kind != assistant.SourceKindRSSFeed) && (req.Enabled || req.ExpectedRevision == 0) {
 			accounts, err := host.ListConnectorAccounts(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -1561,36 +1570,15 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if found == nil {
 				return nil, nil, invalidCall("selected connector account is unavailable")
 			}
+			if req.Kind == assistant.SourceKindRSSFeed && !assistant.FeedAccountAllowsURL(req.FeedURL, found.AllowedHosts) {
+				return nil, nil, invalidCall("feed URL must match the connector account host")
+			}
 			if !connectorAccountMatchesSource(*found, req.Kind) {
 				return nil, nil, invalidCall("selected connector account does not match source kind")
 			}
 		}
-		saved, err := s.store.SaveProjectSource(assistant.ProjectSource{
-			ID:                 req.ID,
-			Project:            req.Project,
-			Kind:               req.Kind,
-			PackageID:          req.PackageID,
-			Target:             req.Target,
-			TargetRecipient:    targetRecipient,
-			AllowOwnerCommands: req.AllowOwnerCommands,
-			OwnerExternalID:    req.OwnerExternalID,
-			Config:             req.Config,
-			FeishuAppID:        req.FeishuAppID,
-			FeishuOwner:        req.FeishuOwner,
-			Account:            req.Account,
-			Enabled:            req.Enabled,
-			Owner:              req.Owner,
-			Repo:               req.Repo,
-			Branch:             req.Branch,
-			IncludeIssues:      req.IncludeIssues,
-			IncludePRs:         req.IncludePRs,
-			IncludeCI:          req.IncludeCI,
-			Labels:             req.Labels,
-			SentryOrg:          req.SentryOrg,
-			SentryProject:      req.SentryProject,
-			SentryQuery:        req.SentryQuery,
-			TwoWay:             req.TwoWay,
-		}, req.ExpectedRevision)
+		req.TargetRecipient = targetRecipient
+		saved, err := s.store.SaveProjectSource(req.ProjectSource, req.ExpectedRevision)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
@@ -1608,14 +1596,8 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := json.Unmarshal(call.Input, &req); err != nil || strings.TrimSpace(req.ID) == "" || req.ExpectedRevision == 0 {
 			return nil, nil, invalidCall("invalid source_delete payload")
 		}
-		if req.Project == (protocol.ProjectID{}) {
-			if !user.Local {
-				return nil, nil, permissionDenied("contact-bound channel sources are restricted to the local user")
-			}
-		} else {
-			if err := requireProject(req.Project, true); err != nil {
-				return nil, nil, err
-			}
+		if err := requireProject(req.Project, true); err != nil {
+			return nil, nil, err
 		}
 		if err := s.store.DeleteProjectSource(req.Project, req.ID, req.ExpectedRevision); err != nil {
 			return nil, nil, mapStoreErr(err)

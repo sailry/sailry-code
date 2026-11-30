@@ -55,7 +55,7 @@ func (s *Store) MigrateWork(ctx context.Context, host migrationHost) error {
 		}
 	}
 	for _, c := range data.Charters {
-		if c.Lead == LeadBot && c.Autonomy != AutonomyObserve {
+		if (c.Lead == LeadBot || currentGroupLead(c.Lead)) && c.Autonomy != AutonomyObserve {
 			continue
 		}
 		watermark, err := host.SessionCreationWatermark(ctx)
@@ -82,7 +82,7 @@ func (s *Store) MigrateWork(ctx context.Context, host migrationHost) error {
 		}
 	}
 	for _, c := range data.Charters {
-		if c.Lead != LeadBot || c.Autonomy == AutonomyObserve {
+		if (c.Lead != LeadBot && !currentGroupLead(c.Lead)) || c.Autonomy == AutonomyObserve {
 			return errors.New("project settings changed during Work migration")
 		}
 	}
@@ -96,13 +96,15 @@ func (s *Store) migrateCharter(ctx context.Context, project protocol.ProjectID, 
 			return err
 		}
 		c, found, err := s.readStoredCharter(project)
-		if err != nil || !found || c.Lead == LeadBot && c.Autonomy != AutonomyObserve {
+		if err != nil || !found || (c.Lead == LeadBot || currentGroupLead(c.Lead)) && c.Autonomy != AutonomyObserve {
 			return err
 		}
 		if c.Autonomy == AutonomyObserve {
 			c.Autonomy = AutonomyPropose
 		}
-		c.Lead = LeadBot
+		if !currentGroupLead(c.Lead) {
+			c.Lead = LeadBot
+		}
 		c.LeadRevision = 0
 		c.LeadMinCreationOrder = max(watermark, c.LeadMinCreationOrder)
 		if _, err := save(c, c.Revision); !errors.Is(err, ErrRevisionConflict) {

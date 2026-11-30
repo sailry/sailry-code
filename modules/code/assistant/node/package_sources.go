@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -68,13 +69,14 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 			return nil, err
 		}
 		type binding struct {
-			SourceID           string            `json:"source_id"`
-			Target             string            `json:"target"`
-			Project            string            `json:"project,omitempty"`
-			TargetRecipient    string            `json:"target_recipient,omitempty"`
-			AllowOwnerCommands bool              `json:"allow_owner_commands,omitempty"`
-			OwnerExternalID    string            `json:"owner_external_id,omitempty"`
-			Config             map[string]string `json:"config,omitempty"`
+			SourceID           string                     `json:"source_id"`
+			Target             string                     `json:"target"`
+			Project            string                     `json:"project,omitempty"`
+			TargetRecipient    string                     `json:"target_recipient,omitempty"`
+			AllowOwnerCommands bool                       `json:"allow_owner_commands,omitempty"`
+			OwnerExternalID    string                     `json:"owner_external_id,omitempty"`
+			ExternalMembers    []assistant.ExternalMember `json:"external_members,omitempty"`
+			Config             map[string]string          `json:"config,omitempty"`
 		}
 		bindings := []binding{}
 		for _, s := range all {
@@ -90,6 +92,7 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 					TargetRecipient:    s.TargetRecipient,
 					AllowOwnerCommands: s.AllowOwnerCommands,
 					OwnerExternalID:    s.OwnerExternalID,
+					ExternalMembers:    s.ExternalMembers,
 					Config:             s.Config,
 				})
 			}
@@ -135,21 +138,16 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		return json.Marshal(map[string]any{"triage_id": r.Triage, "inbox_id": r.Inbox})
 
 	case "report_owner_message":
-		allowedPkgs, err := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(allowedPkgs, pkg) {
-			return nil, permissionDenied("plugin does not hold work.sources.owner_command action")
-		}
-		if !src.AllowOwnerCommands || strings.TrimSpace(src.OwnerExternalID) == "" {
-			return nil, permissionDenied("owner commands are not enabled for this source binding")
-		}
 		var in struct {
 			SourceID     string `json:"source_id"`
 			EventID      string `json:"event_id"`
 			ExternalID   string `json:"external_id"`
 			SenderID     string `json:"sender_id"`
+			SenderName   string `json:"sender_name,omitempty"`
+			SenderAvatar string `json:"sender_avatar,omitempty"`
+			ChannelName  string `json:"channel_name,omitempty"`
+			ThreadID     string `json:"thread_id,omitempty"`
+			ReplyTo      string `json:"reply_to,omitempty"`
 			MentionedBot bool   `json:"mentioned_bot,omitempty"`
 			Direct       bool   `json:"direct,omitempty"`
 			Text         string `json:"text"`
@@ -161,35 +159,112 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		if body == "" {
 			return nil, invalidCall("owner message text is required")
 		}
-		if strings.TrimSpace(in.SenderID) != src.OwnerExternalID {
-			return nil, permissionDenied("sender does not match the configured owner identity")
+		member, known := src.ExternalMemberByID(in.SenderID)
+		if !known {
+			return nil, permissionDenied("sender is not authorized for this binding")
 		}
-		if !in.MentionedBot && !in.Direct {
-			return nil, permissionDenied("owner message must mention the Bot or be a direct message")
+		owner := member.Role == assistant.ExternalMemberOwner
+		if owner {
+			if !src.AllowOwnerCommands || !in.MentionedBot && !in.Direct {
+				return nil, permissionDenied("owner commands require an enabled binding and a mention or direct message")
+			}
+			allowedPkgs, err := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Contains(allowedPkgs, pkg) {
+				return nil, permissionDenied("plugin does not hold work.sources.owner_command action")
+			}
+		} else if !strings.HasPrefix(src.TargetRecipient, "team:") {
+			return nil, permissionDenied("external member messages require a group")
 		}
+		if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) {
+			return nil, invalidCall("invalid external sender information")
+		}
+		sender := protocol.ConversationExternalSender{ExternalID: in.SenderID, Name: strings.TrimSpace(in.SenderName), Channel: strings.TrimSpace(in.ChannelName), AvatarURL: in.SenderAvatar}
+		if sender.Name == "" {
+			sender.Name = member.Name
+		}
+		if sender.Name == "" {
+			sender.Name = in.SenderID
+		}
+		if sender.AvatarURL == "" {
+			sender.AvatarURL = member.AvatarURL
+		}
+		if sender.Channel == "" {
+			sender.Channel = pkg
+			if catalog, ok := host.(native.WorkSourcePluginHost); ok {
+				plugins, err := catalog.EnabledWorkSourcePlugins(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for _, p := range plugins {
+					if p.Package == pkg && p.Declaration != nil && p.Declaration.Label.Label != "" {
+						sender.Channel = truncateUTF8(p.Declaration.Label.Label, 128)
+						break
+					}
+				}
+			}
+		}
+		if err := sender.Validate(); err != nil {
+			return nil, invalidCall(err.Error())
+		}
+		svc.channelAdmission.Lock()
+		defer svc.channelAdmission.Unlock()
 		now := nowOrWall(host)
-		title := compactLine(body, 120)
+		title := truncateUTF8(compactLine(body, 120), 256)
 		receipt, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, assistant.SourceReport{
+			Sender:     &sender,
+			Role:       member.Role,
+			ThreadID:   in.ThreadID,
+			ReplyTo:    in.ReplyTo,
 			SourceID:   src.ID,
 			EventID:    in.EventID,
 			ExternalID: in.ExternalID,
 			Title:      title,
 			Body:       body,
-		}, true, now.UnixMilli())
+		}, owner, now.UnixMilli())
 		if err != nil {
 			return nil, mapStoreErr(err)
 		}
 		if receipt.Turn != (protocol.TurnID{}) {
-			return json.Marshal(map[string]any{
-				"turn":             receipt.Turn.String(),
-				"target_recipient": src.TargetRecipient,
-			})
+			result := map[string]any{"turn": receipt.Turn.String(), "target_recipient": src.TargetRecipient}
+			if receipt.Session != (protocol.SessionID{}) {
+				result["session"] = receipt.Session.String()
+			}
+			return json.Marshal(result)
+		}
+		idemKey := fmt.Sprintf("assistant:channel:%x", sha256.Sum256([]byte(src.Binding+"\x00"+in.EventID)))
+		if !owner && receipt.Posted {
+			return json.Marshal(map[string]any{"session": receipt.Session.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
+		}
+		sessionID := receipt.Session
+		if src.TargetRecipient != "" && sessionID == (protocol.SessionID{}) {
+			sessionID, err = channelContactSession(ctx, host, src.TargetRecipient)
+			if err != nil {
+				return nil, err
+			}
+			if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, false); err != nil {
+				return nil, mapStoreErr(err)
+			}
+		}
+		if !owner {
+			_, err = host.PostTaskDelivery(ctx, native.TaskDeliveryPost{Session: sessionID, DedupKey: idemKey, Text: body, ExternalSender: &sender})
+			if err != nil {
+				return nil, err
+			}
+			if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
+				return nil, mapStoreErr(err)
+			}
+			return json.Marshal(map[string]any{"session": sessionID.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
 		}
 		if now.Sub(time.UnixMilli(receipt.FirstSeenAt)) >= 7*24*time.Hour {
 			return nil, invalidCall("owner message replay window expired")
 		}
 		input := protocol.DefaultConversationInput()
 		input.Text = body
+		input.ExternalSender = &sender
+		input.ThreadID, input.ReplyTo = in.ThreadID, in.ReplyTo
 		if src.Project != (protocol.ProjectID{}) {
 			projects, err := authorizedProjects(ctx, host)
 			if err != nil {
@@ -205,12 +280,12 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 				Target: protocol.ConversationReferenceTarget{Kind: "project_ref", Data: &projID},
 			}}
 		}
-		idemKey := fmt.Sprintf("assistant:channel:%x", sha256.Sum256([]byte(src.Binding+"\x00"+in.EventID)))
-		sessionID, turnID, err := queueChannelOwnerInput(ctx, host, svc, src, input, pkg, idemKey)
+
+		sessionID, turnID, err := queueChannelOwnerInput(ctx, host, svc, sessionID, input, pkg, idemKey)
 		if err != nil {
 			return nil, err
 		}
-		if err := svc.store.RecordSourceTurn(src, in.EventID, turnID); err != nil {
+		if err := svc.store.RecordSourceTurn(src, in.EventID, turnID, sessionID); err != nil {
 			return nil, mapStoreErr(err)
 		}
 		return json.Marshal(map[string]any{
@@ -264,22 +339,35 @@ func queueChannelOwnerInput(
 	ctx context.Context,
 	host native.Host,
 	svc *BoardService,
-	src assistant.ProjectSource,
+	session protocol.SessionID,
 	input protocol.ConversationInput,
 	pkg string,
 	idempotencyKey string,
 ) (protocol.SessionID, protocol.TurnID, error) {
-	recipient := strings.TrimSpace(src.TargetRecipient)
 	origin := externalChannelOrigin(pkg)
 
+	if session != (protocol.SessionID{}) {
+		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{Session: session, Message: input, Origin: origin, IdempotencyKey: idempotencyKey, AutoStart: true})
+		return session, turn, err
+	}
+	cfg, err := svc.store.ReadOwnerDigestConfig()
+	if err != nil {
+		return protocol.SessionID{}, protocol.TurnID{}, err
+	}
+	sailryCfg := cfg
+	sailryCfg.Bot = ""
+	return queueSailryInput(ctx, host, svc, sailryCfg, input, origin, idempotencyKey)
+}
+
+func channelContactSession(ctx context.Context, host native.Host, recipient string) (protocol.SessionID, error) {
 	if idText, isRole := strings.CutPrefix(recipient, "role:"); isRole {
 		var roleID protocol.RoleID
 		if err := roleID.UnmarshalText([]byte(idText)); err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, invalidCall("invalid target Bot ID")
+			return protocol.SessionID{}, invalidCall("invalid target Bot ID")
 		}
 		roles, err := host.ListRoles(ctx)
 		if err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, err
+			return protocol.SessionID{}, err
 		}
 		var role *protocol.RoleProfile
 		for i := range roles {
@@ -289,11 +377,11 @@ func queueChannelOwnerInput(
 			}
 		}
 		if role == nil {
-			return protocol.SessionID{}, protocol.TurnID{}, permissionDenied("target Bot was removed")
+			return protocol.SessionID{}, permissionDenied("target Bot was removed")
 		}
 		sessionID, err := host.LatestDirectorySession(ctx, "sailry-code", assistant.BotDeskAssociation, roleID.String())
 		if err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, err
+			return protocol.SessionID{}, err
 		}
 		if sessionID == (protocol.SessionID{}) {
 			start := protocol.DefaultConversationStart()
@@ -315,27 +403,20 @@ func queueChannelOwnerInput(
 				IdempotencyKey: "channel-desk:" + recipient,
 			})
 			if startErr != nil {
-				return protocol.SessionID{}, protocol.TurnID{}, startErr
+				return protocol.SessionID{}, startErr
 			}
 		}
-		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
-			Session:        sessionID,
-			Message:        input,
-			Origin:         origin,
-			IdempotencyKey: idempotencyKey,
-			AutoStart:      true,
-		})
-		return sessionID, turn, err
+		return sessionID, nil
 	}
 
 	if idText, isTeam := strings.CutPrefix(recipient, "team:"); isTeam {
 		var teamID protocol.TeamID
 		if err := teamID.UnmarshalText([]byte(idText)); err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, invalidCall("invalid target group ID")
+			return protocol.SessionID{}, invalidCall("invalid target group ID")
 		}
 		teams, err := host.ListTeams(ctx)
 		if err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, err
+			return protocol.SessionID{}, err
 		}
 		var team *protocol.TeamProfile
 		for i := range teams {
@@ -345,11 +426,11 @@ func queueChannelOwnerInput(
 			}
 		}
 		if team == nil {
-			return protocol.SessionID{}, protocol.TurnID{}, permissionDenied("target group was removed")
+			return protocol.SessionID{}, permissionDenied("target group was removed")
 		}
 		sessionID, err := host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID.String())
 		if err != nil {
-			return protocol.SessionID{}, protocol.TurnID{}, err
+			return protocol.SessionID{}, err
 		}
 		if sessionID == (protocol.SessionID{}) {
 			rev := team.Revision
@@ -372,24 +453,11 @@ func queueChannelOwnerInput(
 				IdempotencyKey: "channel-desk:" + recipient,
 			})
 			if startErr != nil {
-				return protocol.SessionID{}, protocol.TurnID{}, startErr
+				return protocol.SessionID{}, startErr
 			}
 		}
-		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
-			Session:        sessionID,
-			Message:        input,
-			Origin:         origin,
-			IdempotencyKey: idempotencyKey,
-			AutoStart:      true,
-		})
-		return sessionID, turn, err
+		return sessionID, nil
 	}
 
-	cfg, err := svc.store.ReadOwnerDigestConfig()
-	if err != nil {
-		return protocol.SessionID{}, protocol.TurnID{}, err
-	}
-	sailryCfg := cfg
-	sailryCfg.Bot = ""
-	return queueSailryInput(ctx, host, svc, sailryCfg, input, origin, idempotencyKey)
+	return protocol.SessionID{}, invalidCall("invalid channel recipient")
 }

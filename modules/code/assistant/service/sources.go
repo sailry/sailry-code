@@ -19,6 +19,13 @@ type SourceKind string
 
 const (
 	SourceKindGitHubRepo    SourceKind = "github_repo"
+	SourceKindGiteeRepo     SourceKind = "gitee_repo"
+	SourceKindGitLabProject SourceKind = "gitlab_project"
+	SourceKindGiteaRepo     SourceKind = "gitea_repo"
+	SourceKindBitbucketRepo SourceKind = "bitbucket_repo"
+	SourceKindLinearTeam    SourceKind = "linear_team"
+	SourceKindJiraProject   SourceKind = "jira_project"
+	SourceKindRSSFeed       SourceKind = "rss_feed"
 	SourceKindFeishu        SourceKind = "feishu"
 	SourceKindPlugin        SourceKind = "plugin"
 	SourceKindSentryProject SourceKind = "sentry_project"
@@ -28,7 +35,21 @@ func (k SourceKind) valid() bool {
 	return k.Polled() || k == SourceKindFeishu || k == SourceKindPlugin
 }
 
-func (k SourceKind) Polled() bool { return k == SourceKindGitHubRepo || k == SourceKindSentryProject }
+func (k SourceKind) ConnectorKind() protocol.ConnectorKind {
+	switch k {
+	case SourceKindGitHubRepo, SourceKindGiteeRepo, SourceKindGiteaRepo, SourceKindBitbucketRepo, SourceKindGitLabProject, SourceKindJiraProject, SourceKindLinearTeam, SourceKindSentryProject:
+		provider, _, _ := strings.Cut(string(k), "_")
+		return protocol.ConnectorKind(provider)
+	}
+	return ""
+}
+func (k SourceKind) Provider() string {
+	if k == SourceKindRSSFeed {
+		return "rss"
+	}
+	return string(k.ConnectorKind())
+}
+func (k SourceKind) Polled() bool { return k.Provider() != "" }
 
 const (
 	TriageOpen      = "open"
@@ -45,6 +66,7 @@ const (
 	maxSourceLabels       = 20
 	maxSourceLabelBytes   = 64
 	maxSourceCursorBytes  = 256
+	MaxSourcePageBytes    = 8192
 	maxSourceErrorBytes   = 512
 	maxTriageKeyBytes     = 384
 	maxTriageTitleBytes   = 256
@@ -76,11 +98,18 @@ type SourceTwoWay struct {
 // configuration revisions and Charter revisions so background polling never
 // conflicts with user edits.
 type SourceCursor struct {
-	UpdatedSince string `json:"updated_since,omitempty"`
-	ETag         string `json:"etag,omitempty"`
-	ActionsETag  string `json:"actions_etag,omitempty"`
-	LastPolledAt int64  `json:"last_polled_at,omitempty"`
-	LastError    string `json:"last_error,omitempty"`
+	Page                string `json:"page,omitempty"`
+	PullsPage           string `json:"pulls_page,omitempty"`
+	ActionsPage         string `json:"actions_page,omitempty"`
+	UpdatedSince        string `json:"updated_since,omitempty"`
+	ETag                string `json:"etag,omitempty"`
+	ActionsETag         string `json:"actions_etag,omitempty"`
+	PullsETag           string `json:"pulls_etag,omitempty"`
+	LastModified        string `json:"last_modified,omitempty"`
+	PullsLastModified   string `json:"pulls_last_modified,omitempty"`
+	ActionsLastModified string `json:"actions_last_modified,omitempty"`
+	LastPolledAt        int64  `json:"last_polled_at,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
 }
 
 const maxDismissedTriageRefs = 512
@@ -108,24 +137,31 @@ type ProjectSource struct {
 	TargetRecipient    string                      `json:"target_recipient,omitempty"`
 	AllowOwnerCommands bool                        `json:"allow_owner_commands,omitempty"`
 	OwnerExternalID    string                      `json:"owner_external_id,omitempty"`
+	ExternalMembers    []ExternalMember            `json:"external_members,omitempty"`
+	GitLabProjectPath  string                      `json:"gitlab_project_path,omitempty"`
+	LinearTeamKey      string                      `json:"linear_team_key,omitempty"`
+	LinearStates       []string                    `json:"linear_states,omitempty"`
+	JiraProjectKey     string                      `json:"jira_project_key,omitempty"`
+	JiraJQL            string                      `json:"jira_jql,omitempty"`
+	FeedURL            string                      `json:"feed_url,omitempty"`
 	Config             map[string]string           `json:"config,omitempty"`
 	FeishuAppID        string                      `json:"feishu_app_id,omitempty"`
-	FeishuOwner   string                      `json:"feishu_owner,omitempty"`
-	Binding       string                      `json:"binding,omitempty"`
-	Owner         string                      `json:"owner,omitempty"`
-	Repo          string                      `json:"repo,omitempty"`
-	Branch        string                      `json:"branch,omitempty"`
-	IncludeIssues bool                        `json:"include_issues,omitempty"`
-	IncludePRs    bool                        `json:"include_prs,omitempty"`
-	IncludeCI     bool                        `json:"include_ci,omitempty"`
-	Labels        []string                    `json:"labels,omitempty"`
-	SentryOrg     string                      `json:"sentry_org,omitempty"`
-	SentryProject string                      `json:"sentry_project,omitempty"`
-	SentryQuery   string                      `json:"sentry_query,omitempty"`
-	TwoWay        SourceTwoWay                `json:"two_way,omitzero"`
-	Cursor        SourceCursor                `json:"cursor,omitzero"`
-	CreatedAt     int64                       `json:"created_at,omitempty"`
-	UpdatedAt     int64                       `json:"updated_at,omitempty"`
+	FeishuOwner        string                      `json:"feishu_owner,omitempty"`
+	Binding            string                      `json:"binding,omitempty"`
+	Owner              string                      `json:"owner,omitempty"`
+	Repo               string                      `json:"repo,omitempty"`
+	Branch             string                      `json:"branch,omitempty"`
+	IncludeIssues      bool                        `json:"include_issues,omitempty"`
+	IncludePRs         bool                        `json:"include_prs,omitempty"`
+	IncludeCI          bool                        `json:"include_ci,omitempty"`
+	Labels             []string                    `json:"labels,omitempty"`
+	SentryOrg          string                      `json:"sentry_org,omitempty"`
+	SentryProject      string                      `json:"sentry_project,omitempty"`
+	SentryQuery        string                      `json:"sentry_query,omitempty"`
+	TwoWay             SourceTwoWay                `json:"two_way,omitzero"`
+	Cursor             SourceCursor                `json:"cursor,omitzero"`
+	CreatedAt          int64                       `json:"created_at,omitempty"`
+	UpdatedAt          int64                       `json:"updated_at,omitempty"`
 
 	// UnconfirmedWrites records original targets that need inspection independently of polling.
 	UnconfirmedWrites map[string]string `json:"unconfirmed_writes,omitempty"`
@@ -225,6 +261,14 @@ func sanitizeSourceCursor(c SourceCursor) SourceCursor {
 	c.UpdatedSince = truncateUTF8Bytes(sanitizeSingleLine(c.UpdatedSince), maxSourceCursorBytes)
 	c.ETag = truncateUTF8Bytes(sanitizeSingleLine(c.ETag), maxSourceCursorBytes)
 	c.ActionsETag = truncateUTF8Bytes(sanitizeSingleLine(c.ActionsETag), maxSourceCursorBytes)
+	for _, field := range []*string{&c.PullsETag, &c.LastModified, &c.PullsLastModified, &c.ActionsLastModified} {
+		*field = truncateUTF8Bytes(sanitizeSingleLine(*field), maxSourceCursorBytes)
+	}
+	for _, page := range []*string{&c.Page, &c.PullsPage, &c.ActionsPage} {
+		if len(*page) > MaxSourcePageBytes || strings.ContainsFunc(*page, unicode.IsControl) {
+			*page = ""
+		}
+	}
 	c.LastError = truncateUTF8Bytes(sanitizeSingleLine(c.LastError), maxSourceErrorBytes)
 	if c.LastPolledAt < 0 {
 		c.LastPolledAt = 0
@@ -234,6 +278,8 @@ func sanitizeSourceCursor(c SourceCursor) SourceCursor {
 
 func cloneProjectSource(src ProjectSource) ProjectSource {
 	src.Labels = slices.Clone(src.Labels)
+	src.LinearStates = slices.Clone(src.LinearStates)
+	src.ExternalMembers = slices.Clone(src.ExternalMembers)
 	src.Config = maps.Clone(src.Config)
 	src.UnconfirmedWrites = maps.Clone(src.UnconfirmedWrites)
 	return src
@@ -287,7 +333,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 	if draft.Project == (protocol.ProjectID{}) && !(draft.Kind == SourceKindPlugin && draft.TargetRecipient != "") {
 		return ProjectSource{}, errors.New("source project is required")
 	}
-	if draft.Kind.Polled() && draft.Account == (protocol.ConnectorAccountID{}) {
+	if draft.Kind.ConnectorKind() != "" && draft.Account == (protocol.ConnectorAccountID{}) {
 		return ProjectSource{}, errors.New("source connector account is required")
 	}
 	draft.ID = strings.TrimSpace(draft.ID)
@@ -299,20 +345,23 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		draft.PackageID, draft.Target, draft.FeishuAppID, draft.FeishuOwner, draft.Binding = "", "", "", "", ""
 		draft.TargetRecipient, draft.AllowOwnerCommands, draft.OwnerExternalID, draft.Config = "", false, "", nil
 	}
+	if err := normalizeFeedbackFields(&draft); err != nil {
+		return ProjectSource{}, err
+	}
 	switch draft.Kind {
-	case SourceKindGitHubRepo:
+	case SourceKindGitHubRepo, SourceKindGiteeRepo, SourceKindGiteaRepo, SourceKindBitbucketRepo:
 		draft.Owner = strings.TrimSpace(draft.Owner)
 		draft.Repo = strings.TrimSpace(draft.Repo)
 		if !validPathSegmentToken(draft.Owner, maxSourceTokenBytes) {
-			return ProjectSource{}, errors.New("valid GitHub owner is required")
+			return ProjectSource{}, errors.New("valid repository owner is required")
 		}
 		if !validPathSegmentToken(draft.Repo, maxSourceTokenBytes) {
-			return ProjectSource{}, errors.New("valid GitHub repository name is required")
+			return ProjectSource{}, errors.New("valid repository name is required")
 		}
 		draft.Branch = strings.TrimSpace(draft.Branch)
 		if draft.Branch != "" {
 			if len(draft.Branch) > maxSourceBranchBytes || strings.ContainsFunc(draft.Branch, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
-				return ProjectSource{}, errors.New("invalid GitHub branch name")
+				return ProjectSource{}, errors.New("invalid repository branch name")
 			}
 		}
 		labels, err := normalizeLabels(draft.Labels, maxSourceLabels, maxSourceLabelBytes, false)
@@ -353,10 +402,10 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 			if !validSourceRecipient(draft.TargetRecipient) {
 				return ProjectSource{}, errors.New("invalid target Bot or group for source")
 			}
-			if draft.AllowOwnerCommands && !validSourceValue(draft.OwnerExternalID, 128) {
+			if draft.AllowOwnerCommands && draft.OwnerExternalID == "" && !slices.ContainsFunc(draft.ExternalMembers, func(m ExternalMember) bool { return m.Role == ExternalMemberOwner }) {
 				return ProjectSource{}, errors.New("owner external ID is required when owner commands are enabled")
 			}
-			if !draft.AllowOwnerCommands && draft.OwnerExternalID != "" && !validSourceValue(draft.OwnerExternalID, 128) {
+			if draft.OwnerExternalID != "" && !validSourceValue(draft.OwnerExternalID, 128) {
 				return ProjectSource{}, errors.New("invalid owner external ID")
 			}
 			cfg, err := normalizeSourceConfig(draft.Config)
@@ -381,7 +430,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 
 func validateStoredProjectSource(src ProjectSource) error {
 	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind == SourceKindPlugin && src.TargetRecipient != "")
-	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.Polled() && src.Account == (protocol.ConnectorAccountID{}) {
+	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
 	}
 	switch src.Kind {
@@ -390,6 +439,9 @@ func validateStoredProjectSource(src ProjectSource) error {
 			return errors.New("missing push source binding")
 		}
 		if err := validatePushBinding(src); err != nil {
+			return err
+		}
+		if err := validateExternalMembers(src); err != nil {
 			return err
 		}
 	case SourceKindGitHubRepo:
@@ -414,8 +466,13 @@ func validateStoredProjectSource(src ProjectSource) error {
 		if len(src.SentryQuery) > maxSourceQueryBytes || strings.ContainsFunc(src.SentryQuery, unicode.IsControl) {
 			return errors.New("invalid Sentry project source query")
 		}
+	default:
+		if _, err := normalizeProjectSourceDraft(src); err != nil {
+			return err
+		}
 	}
-	if len(src.Cursor.UpdatedSince) > maxSourceCursorBytes || len(src.Cursor.ETag) > maxSourceCursorBytes ||
+	if len(src.Cursor.Page) > MaxSourcePageBytes || len(src.Cursor.PullsPage) > MaxSourcePageBytes || len(src.Cursor.ActionsPage) > MaxSourcePageBytes ||
+		len(src.Cursor.UpdatedSince) > maxSourceCursorBytes || len(src.Cursor.ETag) > maxSourceCursorBytes ||
 		len(src.Cursor.ActionsETag) > maxSourceCursorBytes || len(src.Cursor.LastError) > maxSourceErrorBytes ||
 		src.Cursor.LastPolledAt < 0 {
 		return errors.New("invalid project source cursor")
@@ -511,6 +568,7 @@ func (data *storeData) validateP3() (bool, error) {
 		keptTriage = append(keptTriage, it)
 	}
 	data.TriageItems = keptTriage
+	data.restoreSourceInboxLinks()
 	if data.NextTriageID != 0 && data.NextTriageID <= maxTriageID {
 		slog.Warn("assistant store: repairing triage ID counter", "next", data.NextTriageID, "max", maxTriageID)
 		data.NextTriageID = maxTriageID + 1
@@ -576,14 +634,20 @@ func sourceTargetChanged(a, b ProjectSource) bool {
 		return true
 	}
 	switch a.Kind {
-	case SourceKindGitHubRepo:
-		return !strings.EqualFold(a.Owner, b.Owner) ||
+	case SourceKindGitHubRepo, SourceKindGiteeRepo, SourceKindGiteaRepo, SourceKindBitbucketRepo, SourceKindGitLabProject:
+		return a.GitLabProjectPath != b.GitLabProjectPath || !strings.EqualFold(a.Owner, b.Owner) ||
 			!strings.EqualFold(a.Repo, b.Repo) ||
 			a.Branch != b.Branch ||
 			a.IncludeIssues != b.IncludeIssues ||
 			a.IncludePRs != b.IncludePRs ||
 			a.IncludeCI != b.IncludeCI ||
 			!sameNormalizedLabels(a.Labels, b.Labels)
+	case SourceKindJiraProject:
+		return a.JiraProjectKey != b.JiraProjectKey || a.JiraJQL != b.JiraJQL
+	case SourceKindLinearTeam:
+		return a.LinearTeamKey != b.LinearTeamKey || !slices.Equal(a.LinearStates, b.LinearStates)
+	case SourceKindRSSFeed:
+		return a.FeedURL != b.FeedURL
 	case SourceKindFeishu, SourceKindPlugin:
 		return a.Binding != b.Binding
 	case SourceKindSentryProject:
@@ -733,7 +797,7 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	if normalized.ID == "" {
 		return ProjectSource{}, errors.New("source ID is required to update")
 	}
-	idx := data.sourceIndex(normalized.Project, normalized.ID)
+	idx := slices.IndexFunc(data.Sources, func(src ProjectSource) bool { return src.ID == normalized.ID })
 	if idx < 0 {
 		return ProjectSource{}, ErrSourceNotFound
 	}
@@ -748,10 +812,26 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	next := normalized
 	next.UnconfirmedWrites = existing.UnconfirmedWrites
 	next.Binding = existing.Binding
-	if (!existing.Kind.Polled() || !next.Kind.Polled()) && (next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID) {
+	editingChannel := existing.Kind == SourceKindPlugin && next.Kind == SourceKindPlugin && strings.HasPrefix(existing.TargetRecipient, "team:") && next.TargetRecipient == existing.TargetRecipient
+	if next.Project != existing.Project {
+		if !editingChannel {
+			return ProjectSource{}, ErrSourceNotFound
+		}
+		count := 0
+		for _, src := range data.Sources {
+			if src.Project == next.Project {
+				count++
+			}
+		}
+		if count >= MaxProjectSources {
+			return ProjectSource{}, ErrSourceLimitExceeded
+		}
+	}
+	bindingChanged := next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID
+	if !editingChannel && (!existing.Kind.Polled() || !next.Kind.Polled()) && bindingChanged {
 		return ProjectSource{}, errors.New("create a new source to change this binding")
 	}
-	if existing.Kind == SourceKindPlugin && (existing.TargetRecipient != next.TargetRecipient || existing.OwnerExternalID != next.OwnerExternalID) {
+	if existing.Kind == SourceKindPlugin && (bindingChanged || next.Project != existing.Project || existing.TargetRecipient != next.TargetRecipient || existing.OwnerExternalID != next.OwnerExternalID) {
 		next.Binding = protocol.NewRequestID().String()
 	}
 	next.Revision = existing.Revision + 1
@@ -1428,6 +1508,17 @@ func defaultTriageTaskDescription(it TriageItem) string {
 	return strings.Join(parts, "\n\n")
 }
 
+func (data *storeData) closeTriageInbox(item TriageItem, state string, now int64) {
+	for i := range data.Inbox {
+		row := &data.Inbox[i]
+		if row.TriageID == item.ID && row.Project == item.Project && row.State == InboxOpen {
+			row.State = state
+			row.ResolvedAt = max(row.CreatedAt, now)
+		}
+	}
+	data.pruneClosedInbox()
+}
+
 // PromoteTriageItem converts a triage item into a Todo board card carrying
 // ExternalRefs: []ExternalRef{item.Ref} and links CardID on the triage item.
 // If the triage item is already promoted (or an existing board card already
@@ -1468,6 +1559,7 @@ func (s *Store) PromoteTriageItem(
 			triage.CardID = existingCard.ID
 			triage.UpdatedAt = max(triage.UpdatedAt, now)
 			result := cloneTriageItem(*triage)
+			data.closeTriageInbox(result, InboxResolved, now)
 			data.pruneProjectTriage(project)
 			if err := s.save(data); err != nil {
 				return TriageItem{}, Item{}, err
@@ -1529,6 +1621,7 @@ func (s *Store) PromoteTriageItem(
 	triage.CardID = card.ID
 	triage.UpdatedAt = max(triage.UpdatedAt, now)
 	result := cloneTriageItem(*triage)
+	data.closeTriageInbox(result, InboxResolved, now)
 	data.pruneProjectTriage(project)
 
 	if err := s.save(data); err != nil {
@@ -1566,6 +1659,7 @@ func (s *Store) DismissTriageItem(project protocol.ProjectID, triageID uint64) (
 	triage.UpdatedAt = max(triage.UpdatedAt, time.Now().UnixMilli())
 	data.recordDismissedTriageRef(project, *triage, triage.UpdatedAt)
 	result := cloneTriageItem(*triage)
+	data.closeTriageInbox(result, InboxDismissed, triage.UpdatedAt)
 	data.pruneProjectTriage(project)
 	if err := s.save(data); err != nil {
 		return TriageItem{}, err

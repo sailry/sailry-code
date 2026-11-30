@@ -65,6 +65,9 @@ func validClosedInboxState(state string) bool {
 // InboxItem represents an owner-facing item produced by a lead report,
 // escalation, or automatic task review hook.
 type InboxItem struct {
+	SourceID   string             `json:"source_id,omitempty"`
+	TriageID   uint64             `json:"triage_id,omitempty"`
+	Recipient  string             `json:"recipient,omitempty"`
 	ID         uint64             `json:"id"`
 	Key        string             `json:"key,omitempty"`
 	Kind       InboxKind          `json:"kind"`
@@ -287,7 +290,7 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 		}
 		if openIdx >= 0 {
 			existing := &data.Inbox[openIdx]
-			if existing.Item == draft.Item &&
+			if existing.SourceID == draft.SourceID && existing.TriageID == draft.TriageID && existing.Recipient == draft.Recipient && existing.Item == draft.Item &&
 				existing.Session == draft.Session &&
 				existing.Report == draft.Report &&
 				existing.Title == draft.Title &&
@@ -295,6 +298,7 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 				slices.Equal(existing.Options, draft.Options) {
 				return cloneInboxItem(*existing), false, false, nil
 			}
+			existing.SourceID, existing.TriageID, existing.Recipient = draft.SourceID, draft.TriageID, draft.Recipient
 			existing.Item = draft.Item
 			existing.Session = draft.Session
 			existing.Report = draft.Report
@@ -315,7 +319,7 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 	if createdAt <= 0 {
 		createdAt = now
 	}
-	next := InboxItem{
+	next := InboxItem{SourceID: draft.SourceID, TriageID: draft.TriageID, Recipient: draft.Recipient,
 		ID:         id,
 		Key:        draft.Key,
 		Kind:       draft.Kind,

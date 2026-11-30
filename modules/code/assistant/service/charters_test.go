@@ -226,3 +226,26 @@ func TestCharterValidationAndBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupCharterBindingSurvivesMigrationAndUnbind(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	project := protocol.ProjectID{7}
+	lead := "team:" + protocol.NewTeamID().String()
+	saved, err := store.SaveCharter(Charter{Project: project, Lead: lead, Goal: "Maintain release", Heartbeat: 30}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MigrateWork(t.Context(), &workMigrationFixture{}); err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok, err := NewStore(dir).ReadCharter(project)
+	if err != nil || !ok || persisted.Lead != lead || persisted.Revision != saved.Revision {
+		t.Fatalf("group charter %+v, %v", persisted, err)
+	}
+	persisted.Lead = LeadBot
+	reset, err := store.SaveCharter(persisted, persisted.Revision)
+	if err != nil || reset.Lead != LeadBot || reset.Goal != saved.Goal || reset.Heartbeat != 30 {
+		t.Fatalf("unbind %+v, %v", reset, err)
+	}
+}
