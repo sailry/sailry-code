@@ -767,12 +767,25 @@ func formatTriageDetailForModel(item assistant.TriageItem, detail assistant.Tria
 // keeps its own approval. Elsewhere a direct triage tool is scoped to projects
 // selected in the original owner message whose saved policy acts directly.
 // Mixed policies and unselected targets go through the one-time approval.
-func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadProject protocol.ProjectID) map[protocol.ProjectID]bool {
+func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadProject protocol.ProjectID, leadKey string) map[protocol.ProjectID]bool {
 	if svc == nil || svc.store == nil {
 		return nil
 	}
 	if leadProject != (protocol.ProjectID{}) {
 		return map[protocol.ProjectID]bool{leadProject: true}
+	}
+	if isTriageHandoffTurn(inv) && strings.TrimSpace(leadKey) != "" {
+		charters, err := svc.store.ListChartersMap()
+		if err != nil {
+			return nil
+		}
+		led := map[protocol.ProjectID]bool{}
+		for id, ch := range charters {
+			if strings.TrimSpace(ch.Lead) == strings.TrimSpace(leadKey) && ch.Autonomy != assistant.AutonomyObserve {
+				led[id] = true
+			}
+		}
+		return led
 	}
 	if inv == nil || inv.Run.TurnOrigin != nil {
 		return nil
@@ -806,7 +819,18 @@ func buildTriageExternalItemTool(
 	inv *native.AgentInvocation,
 	leadProject protocol.ProjectID,
 ) (native.Tool, error) {
-	direct := directTriageProjects(svc, inv, leadProject)
+	return buildTriageExternalItemToolWithLeadKey(spec, host, svc, inv, leadProject, "")
+}
+
+func buildTriageExternalItemToolWithLeadKey(
+	spec native.ToolSpec,
+	host native.Host,
+	svc *BoardService,
+	inv *native.AgentInvocation,
+	leadProject protocol.ProjectID,
+	leadKey string,
+) (native.Tool, error) {
+	direct := directTriageProjects(svc, inv, leadProject, leadKey)
 	spec.ReadOnly = false
 	spec.Concurrent = false
 	spec.DiscussionAllowed = true
@@ -876,7 +900,18 @@ func buildTriageExternalItemTool(
 			targetProject = existing.Project
 		}
 
-		if len(direct) > 0 && leadProject == (protocol.ProjectID{}) {
+		if isTriageHandoffTurn(inv) && leadProject == (protocol.ProjectID{}) {
+			charter, ok, err := svc.store.ReadCharter(targetProject)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			if !ok || strings.TrimSpace(leadKey) == "" || strings.TrimSpace(charter.Lead) != strings.TrimSpace(leadKey) {
+				return toolFaultResult(permissionDenied("triage project is not led by this contact"))
+			}
+			if charter.Autonomy == assistant.AutonomyObserve {
+				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
+			}
+		} else if len(direct) > 0 && leadProject == (protocol.ProjectID{}) {
 			current, err := svc.directProjectTasks(targetProject)
 			if err != nil {
 				return toolFaultResult(err)

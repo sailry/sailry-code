@@ -32,10 +32,6 @@ type BoardService struct {
 	detailCacheOnce  sync.Once
 	detailCache      *triageDetailCache
 	sourcePollLocks  map[string]*sync.Mutex
-	// handoffs maps a lead turn judging Inbox feedback to the lead whose
-	// chat receives its conclusion.
-	handoffMu sync.Mutex
-	handoffs  map[protocol.TurnID]string
 }
 
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
@@ -1747,7 +1743,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
-		turn, err := s.handoffTriage(ctx, host, req.Project, req.ID)
+		turn, err := s.handoffTriage(ctx, host, req.Project, req.ID, requestID)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}

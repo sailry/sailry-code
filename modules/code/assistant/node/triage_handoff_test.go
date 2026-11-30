@@ -56,7 +56,10 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 		t.Fatalf("hand-off: %v, turns %+v", err, host.turns)
 	}
 	queued := host.turns[0]
-	if queued.Origin.Label != "Inbox" || !strings.Contains(queued.Message.Text, "read_triage_detail") || !strings.Contains(queued.Message.Text, "Crash on save") {
+	if queued.Session != groupChat {
+		t.Fatalf("hand-off queued into session %v, want visible group chat %v", queued.Session, groupChat)
+	}
+	if queued.Origin.Label != triageHandoffOriginLabel || !strings.Contains(queued.Message.Text, "read_triage_detail") || !strings.Contains(queued.Message.Text, "Crash on save") {
 		t.Fatalf("hand-off turn = %+v", queued)
 	}
 	var res struct {
@@ -65,11 +68,49 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if err := json.Unmarshal(out, &res); err != nil || res.Turn == (protocol.TurnID{}) {
 		t.Fatalf("hand-off result %s (%v)", out, err)
 	}
-	completed := native.TurnCompletionEvent{Turn: res.Turn, Status: protocol.ConversationStatusCompleted, ReplyText: "A real crash in save; filed #T-1 for Lin"}
-	module{}.OnTurnCompleted(t.Context(), host, completed)
-	module{}.OnTurnCompleted(t.Context(), host, completed)
-	if len(host.deliveries) != 1 || host.deliveries[0].Session != groupChat || host.deliveries[0].Speaker != "Lin" || host.deliveries[0].Text != completed.ReplyText {
-		t.Fatalf("the lead's conclusion did not reach its chat once: %+v", host.deliveries)
+
+	// Re-clicking hand-off on a still-open item uses a fresh request key so a
+	// failed earlier turn does not permanently wedge retries.
+	if _, err := call("triage_handoff", map[string]any{"project": project, "id": crash.ID}); err != nil {
+		t.Fatalf("second hand-off: %v", err)
+	}
+	if len(host.turns) != 2 || host.turns[1].IdempotencyKey == host.turns[0].IdempotencyKey {
+		t.Fatalf("expected distinct retry turn, got %+v", host.turns)
+	}
+
+	// The visible squad-desk hand-off turn receives read_triage_detail and
+	// unapproved triage_external_item for projects led by the group (even in propose mode).
+	teamSel := protocol.TeamReference{ID: group}
+	inv := &native.AgentInvocation{}
+	inv.Session.ID = groupChat
+	inv.Session.Association = &protocol.ConversationAssociation{
+		Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: group.String(),
+	}
+	inv.Turn.Roles.Execution = protocol.ConversationExecutionTeam
+	inv.Turn.Roles.Team = &teamSel
+	inv.Turn.Roles.Profiles = []protocol.RoleProfile{lead}
+	inv.Turn.Roles.SelectedRole = lead.ID
+	inv.Turn.Roles.ReplySpeaker = lead.Name
+	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: triageHandoffOriginLabel}
+	toolHost := &stage2ToolHost{p2FakeHost: host.p2FakeHost}
+	tools, err := (module{}).ToolsForTurn(t.Context(), toolHost, inv)
+	if err != nil {
+		t.Fatalf("ToolsForTurn on squad hand-off: %v", err)
+	}
+	var readTool, triageTool *native.Tool
+	for i := range tools {
+		switch tools[i].Definition.Name {
+		case "read_triage_detail":
+			readTool = &tools[i]
+		case "triage_external_item":
+			triageTool = &tools[i]
+		}
+	}
+	if readTool == nil || triageTool == nil {
+		t.Fatalf("expected read_triage_detail and triage_external_item on squad hand-off, got %d tools", len(tools))
+	}
+	if triageTool.Approval {
+		t.Fatalf("expected direct triage_external_item (Approval=false) for led project hand-off")
 	}
 
 	if _, err := call("triage_dismiss_open", map[string]any{"project": project, "ids": []uint64{items[0].ID, items[1].ID, 999}}); err != nil {

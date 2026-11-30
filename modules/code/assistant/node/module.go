@@ -45,7 +45,7 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 		return
 	}
 	svc, ok := boardServiceFor(host)
-	if !ok || svc.store == nil || svc.relayHandoff(ctx, host, ev) || strings.TrimSpace(ev.ReplyText) == "" {
+	if !ok || svc.store == nil || strings.TrimSpace(ev.ReplyText) == "" {
 		return
 	}
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
@@ -368,7 +368,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if !localUser || planMode || roleReadOnly {
 				continue
 			}
-			tool, err := buildTriageExternalItemTool(spec, host, svc, inv, protocol.ProjectID{})
+			tool, err := buildTriageExternalItemToolWithLeadKey(spec, host, svc, inv, protocol.ProjectID{}, assistant.LeadBot)
 			if err != nil {
 				return nil, err
 			}

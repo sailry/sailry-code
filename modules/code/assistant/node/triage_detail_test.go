@@ -92,6 +92,90 @@ func TestSentryDetailLeavesOutRepeatsAndReportingFrames(t *testing.T) {
 	}
 }
 
+func TestSentryDetailStructuredFramesReleaseSplitAndFoldedBreadcrumbs(t *testing.T) {
+	acct := native.ConnectorAccountSummary{
+		ID: protocol.ConnectorAccountID{3}, Kind: protocol.ConnectorKindSentry, Enabled: true, AllowedHosts: []string{"sentry.io"},
+	}
+	host := &p3FakeHost{
+		p2FakeHost: p2FakeHost{fakeCommandCenterHost: fakeCommandCenterHost{nodeID: protocol.NodeID{1}, now: time.Now()}},
+		accounts:   []native.ConnectorAccountSummary{acct},
+		httpFn: func(context.Context, protocol.ConnectorAccountID, native.HTTPRequest) (native.HTTPResponse, error) {
+			return native.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{
+				"eventID": "38e725bbcdfd9999",
+				"platform": "native",
+				"culprit": "(*Control).Record",
+				"release": {"version": "sailry@0.3.3+04180852289467964226dd4ec85c9b70d287eb74"},
+				"tags": [
+					{"key": "level", "value": "error"},
+					{"key": "environment", "value": "beta"},
+					{"key": "installation_id", "value": "e9179ed5-62ec-41f0-8ceb-2c89ded87f05"}
+				],
+				"entries": [
+					{"type": "exception", "data": {"values": [{
+						"type": "SailryError",
+						"value": "agent.model_request:unavailable",
+						"stacktrace": {"frames": [
+							{"filename": "runtime/proc.go", "function": "run", "lineNo": 12, "inApp": false},
+							{},
+							{},
+							{"module": "(*Control)", "function": ".Record", "filename": "internal/control/record.go", "lineNo": 88, "inApp": true}
+						]}
+					}]}},
+					{"type": "breadcrumbs", "data": {"values": [
+						{"timestamp": "2026-11-29T15:30:00Z", "category": "sailry", "level": "warning", "message": ""},
+						{"timestamp": "2026-11-29T15:30:01Z", "category": "sailry", "level": "warning", "message": ""},
+						{"timestamp": "2026-11-29T15:30:02Z", "category": "sailry", "level": "warning", "message": ""},
+						{"timestamp": "2026-11-30T03:36:00Z", "category": "sailry", "level": "info", "message": "retry model"}
+					]}}
+				]
+			}`)}, nil
+		},
+	}
+	src := assistant.ProjectSource{
+		Kind: assistant.SourceKindSentryProject, Account: acct.ID, Enabled: true, SentryOrg: "sailry", SentryProject: "sailry-go",
+	}
+	item := assistant.TriageItem{
+		Title: "agent.model_request:unavailable",
+		Ref:   protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/8"},
+	}
+	detail, err := fetchSentryTriageDetail(t.Context(), host, acct, src, item, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relFact *assistant.TriageDetailFact
+	for i := range detail.Facts {
+		if detail.Facts[i].Label == "Release" {
+			relFact = &detail.Facts[i]
+			break
+		}
+	}
+	if relFact == nil || relFact.Value != "sailry@0.3.3" || relFact.SubValue != "0418085" || relFact.CopyValue != "sailry@0.3.3+04180852289467964226dd4ec85c9b70d287eb74" || !relFact.Mono {
+		t.Fatalf("unexpected Release fact: %+v", relFact)
+	}
+	byID := map[string]assistant.TriageDetailSection{}
+	for _, sec := range detail.Sections {
+		byID[sec.ID] = sec
+	}
+	frames := byID["stacktrace"].Frames
+	if len(frames) != 3 || frames[0].Function != "(*Control).Record" || !frames[0].Culprit || frames[0].Location != "internal/control/record.go:88" || frames[1].Folded != 2 || frames[2].Function != "run" {
+		t.Fatalf("unexpected structured frames: %+v", frames)
+	}
+	bc := byID["breadcrumbs"].Events
+	if len(bc) != 2 || bc[0].Folded != 3 || bc[0].Kind != "sailry" || bc[1].Folded != 0 || bc[1].Body != "retry model" {
+		t.Fatalf("unexpected folded breadcrumbs: %+v", bc)
+	}
+	var instKV *assistant.TriageDetailKV
+	for i := range byID["context"].Items {
+		if byID["context"].Items[i].Key == "installation_id" {
+			instKV = &byID["context"].Items[i]
+			break
+		}
+	}
+	if instKV == nil || !instKV.Mono || !instKV.Copy {
+		t.Fatalf("expected copyable mono installation_id KV, got %+v", instKV)
+	}
+}
+
 func TestReadTriageDetailSentryLiveAndCache(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 

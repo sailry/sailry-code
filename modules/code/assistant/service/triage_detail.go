@@ -16,15 +16,20 @@ const (
 // TriageDetailFact is one short labeled attribute displayed at the top of an
 // Inbox issue detail view (e.g. Environment, Release, State, Branch).
 type TriageDetailFact struct {
-	Label string           `json:"label"`
-	Value string           `json:"value"`
-	Tone  TriageDetailTone `json:"tone,omitempty"`
+	Label     string           `json:"label"`
+	Value     string           `json:"value"`
+	SubValue  string           `json:"sub_value,omitempty"`
+	CopyValue string           `json:"copy_value,omitempty"`
+	Mono      bool             `json:"mono,omitempty"`
+	Tone      TriageDetailTone `json:"tone,omitempty"`
 }
 
 // TriageDetailKV is one key/value entry inside a structured KV section.
 type TriageDetailKV struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+	Mono  bool   `json:"mono,omitempty"`
+	Copy  bool   `json:"copy,omitempty"`
 }
 
 // TriageDetailEvent is one chronological entry inside a timeline section
@@ -36,6 +41,19 @@ type TriageDetailEvent struct {
 	Title  string           `json:"title,omitempty"`
 	Body   string           `json:"body,omitempty"`
 	Tone   TriageDetailTone `json:"tone,omitempty"`
+	Folded int              `json:"folded,omitempty"`
+}
+
+// TriageStackFrame is one normalized call-stack row inside a code/stacktrace
+// section. When Folded > 0, the row summarizes that many omitted frames.
+type TriageStackFrame struct {
+	Header      string `json:"header,omitempty"`
+	Function    string `json:"function,omitempty"`
+	Location    string `json:"location,omitempty"`
+	ContextLine string `json:"context_line,omitempty"`
+	InApp       bool   `json:"in_app,omitempty"`
+	Culprit     bool   `json:"culprit,omitempty"`
+	Folded      int    `json:"folded,omitempty"`
 }
 
 // TriageDetailSectionKind identifies how a normalized section should render.
@@ -57,6 +75,7 @@ type TriageDetailSection struct {
 	Language string                  `json:"language,omitempty"`
 	Markdown string                  `json:"markdown,omitempty"`
 	Code     string                  `json:"code,omitempty"`
+	Frames   []TriageStackFrame      `json:"frames,omitempty"`
 	Items    []TriageDetailKV        `json:"items,omitempty"`
 	Events   []TriageDetailEvent     `json:"events,omitempty"`
 }

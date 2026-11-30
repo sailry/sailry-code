@@ -124,3 +124,115 @@ func TestInboxSelectionKeyboardModifiersAndContextRows(t *testing.T) {
 		t.Fatalf("clearMulti state = %+v", f)
 	}
 }
+
+func TestInboxStructuredDetailFactsCopyAndCollapsibleSections(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{1}
+	now := time.Now().UnixMilli()
+	issue := service.TriageItem{
+		ID:        42,
+		Project:   project,
+		Status:    service.TriageOpen,
+		Title:     "agent.model_request:unavailable",
+		Labels:    []string{"SailryError", "error", "high", "unresolved"},
+		UpdatedAt: now - 1000,
+		Ref:       protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/8", Key: "SAILRY-HARNESS-8E", Revision: "r1"},
+	}
+	s := screen{
+		CanWrite:          true,
+		View:              viewInbox,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		Recipients:        []recipientRow{{Key: "team:core", Group: "team", Name: "Core"}},
+		Charters:          []service.Charter{{Project: project, Lead: "team:core"}},
+		ProjectTriage:     []service.TriageItem{issue},
+	}
+	s.Feed = buildWorkFeed(s)
+	detail := service.TriageDetail{
+		ItemID: 42,
+		Live:   true,
+		Facts: []service.TriageDetailFact{
+			{Label: "Environment", Value: "beta", Tone: service.TriageDetailToneInfo},
+			{Label: "Release", Value: "sailry@0.3.3", SubValue: "0418085", CopyValue: "sailry@0.3.3+0418085full", Mono: true},
+			{Label: "Location", Value: "(*Control).Record", Mono: true},
+		},
+		Sections: []service.TriageDetailSection{
+			{
+				ID:    "stacktrace",
+				Kind:  service.TriageDetailSectionCode,
+				Title: "Stack trace",
+				Code:  "* (*Control).Record (internal/control/record.go:88)",
+				Frames: []service.TriageStackFrame{
+					{Function: "(*Control).Record", Location: "internal/control/record.go:88", InApp: true, Culprit: true},
+					{Folded: 2},
+				},
+			},
+			{
+				ID:    "context",
+				Kind:  service.TriageDetailSectionKV,
+				Title: "Context & Tags",
+				Items: []service.TriageDetailKV{
+					{Key: "os", Value: "windows"},
+					{Key: "installation_id", Value: "e9179ed5-62ec", Mono: true, Copy: true},
+				},
+			},
+			{
+				ID:    "breadcrumbs",
+				Kind:  service.TriageDetailSectionTimeline,
+				Title: "Breadcrumbs",
+				Events: []service.TriageDetailEvent{
+					{Time: "2026-11-29 15:30 UTC", Kind: "sailry", Tone: service.TriageDetailToneCaution, Folded: 3},
+				},
+			},
+		},
+	}
+	actions := screenActions{
+		ReadTriageDetail: func(_ protocol.ProjectID, _ uint64, _ bool, done func(service.TriageDetail, string, error)) {
+			done(detail, "", nil)
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxView(c, s, actions)
+	}, 1180, 900)
+	tester.SetLocale("en")
+	tester.Frame()
+	if err := tester.Click(cat.In("en", "assistant_inbox_filter_feedback_count", "count", "1")); err != nil {
+		t.Fatalf("switch to feedback: %v", err)
+	}
+	tester.Frame()
+	tester.Frame()
+
+	for _, want := range []string{"beta", "sailry@0.3.3", "0418085", "(*Control).Record", "internal/control/record.go:88", "windows", "e9179ed5-62ec", "× 3"} {
+		if !tester.HasText(want) {
+			t.Fatalf("redesigned detail missing %q in %q", want, tester.Texts())
+		}
+	}
+
+	// Clicking the ref chip copies it to the clipboard.
+	refBtn, ok := tester.AccessByRole(ui.RoleButton, "SAILRY-HARNESS-8E")
+	if !ok {
+		t.Fatalf("missing clickable ref chip button in %q", tester.Texts())
+	}
+	tester.ClickAt(refBtn.Bounds.X+refBtn.Bounds.W/2, refBtn.Bounds.Y+refBtn.Bounds.H/2)
+	tester.Frame()
+	if got := tester.Clipboard(); got != "SAILRY-HARNESS-8E" {
+		t.Fatalf("clipboard = %q, want SAILRY-HARNESS-8E", got)
+	}
+
+	// Clicking the collapsible Context & Tags header hides its body and re-clicking restores it.
+	ctxBtn, ok := tester.AccessByRole(ui.RoleButton, "Context & Tags")
+	if !ok {
+		t.Fatalf("missing collapsible Context & Tags header button")
+	}
+	tester.ClickAt(ctxBtn.Bounds.X+ctxBtn.Bounds.W/2, ctxBtn.Bounds.Y+ctxBtn.Bounds.H/2)
+	tester.Frame()
+	if tester.HasText("e9179ed5-62ec") {
+		t.Fatalf("Context & Tags stayed visible after collapsing")
+	}
+	tester.ClickAt(ctxBtn.Bounds.X+ctxBtn.Bounds.W/2, ctxBtn.Bounds.Y+ctxBtn.Bounds.H/2)
+	tester.Frame()
+	if !tester.HasText("e9179ed5-62ec") {
+		t.Fatalf("Context & Tags did not reopen after expanding")
+	}
+}

@@ -599,7 +599,8 @@ func TestInboxIssueDetailRendersUnifiedSectionsAndRetry(t *testing.T) {
 		t.Fatalf("expected 1 ReadTriageDetail call, got %d", calls)
 	}
 	for _, want := range []string{
-		"Environment: production",
+		"Environment",
+		"production",
 		"Stack trace",
 		"Context & Tags",
 		"os.name",
@@ -690,7 +691,8 @@ func TestInboxFiltersToolbarActionsAndOwnerAvatars(t *testing.T) {
 	for _, want := range []string{
 		cat.In("en", "assistant_project"),
 		"Dev Squad",
-		"Environment: beta",
+		"Environment",
+		"beta",
 	} {
 		if !tester.HasText(want) {
 			t.Fatalf("inbox header/detail missing %q in %q", want, texts)
@@ -707,7 +709,7 @@ func TestInboxFiltersToolbarActionsAndOwnerAvatars(t *testing.T) {
 		}
 	}
 	// Duplicate facts whose values already appear in item.Labels ("error", "native") must be omitted.
-	for _, dup := range []string{"Level: error", "Platform: native"} {
+	for _, dup := range []string{"Level", "Platform"} {
 		if tester.HasText(dup) {
 			t.Fatalf("inbox detail should deduplicate %q in %q", dup, texts)
 		}

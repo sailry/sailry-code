@@ -121,7 +121,7 @@ func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocat
 	a := s.Association
 	if host == nil || !codeContact(a) || a.Members != nil || a.Channel != nil ||
 		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil ||
-		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv)) ||
+		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv) && !isTriageHandoffTurn(inv)) ||
 		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
 		return contactIdentity{}, permissionDenied("a contact requires a private owner discussion")
 	}
@@ -164,6 +164,23 @@ func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocat
 	return contactIdentity{}, permissionDenied("this contact was removed; its conversation is read-only")
 }
 
+func contactRoleReadOnly(inv *native.AgentInvocation) bool {
+	if inv == nil {
+		return false
+	}
+	if inv.Turn.Roles.SelectedRole != (protocol.RoleID{}) {
+		for _, r := range inv.Turn.Roles.Profiles {
+			if r.ID == inv.Turn.Roles.SelectedRole {
+				return r.ReadOnly
+			}
+		}
+	}
+	if len(inv.Turn.Roles.Profiles) == 1 {
+		return inv.Turn.Roles.Profiles[0].ReadOnly
+	}
+	return false
+}
+
 func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
 	owner, err := liveContact(ctx, host, inv)
 	if err != nil {
@@ -197,6 +214,18 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				continue
 			}
 			tool, err = buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
+		case "list_triage_items":
+			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
+		case "read_triage_detail":
+			tool, err = buildReadTriageDetailTool(spec, host, svc, protocol.ProjectID{})
+		case "triage_external_item":
+			if !user.Local || planMode || contactRoleReadOnly(inv) {
+				continue
+			}
+			if strings.HasPrefix(owner.key, "team:") && !owner.isGroupLead {
+				continue
+			}
+			tool, err = buildTriageExternalItemToolWithLeadKey(spec, host, svc, inv, protocol.ProjectID{}, owner.key)
 		case "list_project_tasks":
 			spec.ReadOnly, spec.Concurrent, spec.DiscussionAllowed = true, true, true
 			spec.Description = "Read your own current and completed assignment cards. With no arguments, list them across your accessible projects. Use an optional project, task, item or execution session to narrow the result."
