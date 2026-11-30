@@ -89,7 +89,7 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 
 ### External sources and demo workspace
 
-- Project sources use Node-held connector credentials for code hosts, Sentry, Linear and Jira. RSS and Atom feeds also support anonymous reads. Each source keeps polling cursors and deduplicated triage. Groups bind installed IM plugins separately and may have an optional default project. The source binding authenticates external owners and grants members or observers transcript-only posts. A member request enters the inbox for confirmation. Completed owner turns and card updates use durable outbound receipts. [Work sources and plugin contract](docs/work-sources.md).
+- Project sources use Node-held connector credentials for code hosts, Sentry, Linear and Jira. RSS and Atom feeds also support anonymous reads. Each source keeps polling cursors and deduplicated triage. Groups bind built-in IM drivers or installed channel plugins and may have an optional default project. The source binding authenticates external owners and grants members or observers transcript-only posts. A member request enters the inbox for confirmation. Completed owner turns and card updates use durable outbound receipts. [Work sources and plugin contract](docs/work-sources.md).
 - **Demo workspace (`--demo`)**: `cmd/sailry-code-desktop` includes a bilingual (`en` / `zh-CN`) demo seeder that provisions a realistic local profile with Sailry, starter Bots and Groups, seeded Bot/Group conversations (including `@` task entity chips, `` ```tasks `` live strips, and `` ```card `` summaries), sample projects, tasks, and database/SSH fixtures.
 
 ## Service boundaries and resource budgets

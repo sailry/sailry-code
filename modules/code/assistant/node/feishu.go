@@ -21,6 +21,8 @@ type sourceSupervisor struct {
 	cancel  context.CancelFunc
 	changed chan struct{}
 	wg      sync.WaitGroup
+	imMu    sync.Mutex
+	im      map[string]*imWorker
 }
 
 func newSourceSupervisor(svc *BoardService) *sourceSupervisor {
@@ -64,6 +66,7 @@ func (r *sourceSupervisor) run() {
 					go r.connect(ctx, app)
 				}
 			}
+			r.reconcileIM(sources)
 			r.reconcilePluginWebSockets(sources)
 		}
 		var retry <-chan time.Time
@@ -122,9 +125,6 @@ func (r *sourceSupervisor) reconcilePluginWebSockets(sources []assistant.Project
 // A plugin callback runs asynchronously. Pending deliveries remain eligible
 // after startup or a failed callback until a plugin claims them.
 func (r *sourceSupervisor) notifyPluginDeliveries() (bool, error) {
-	if _, ok := r.svc.host.(native.WorkSourcePluginHost); !ok {
-		return false, nil
-	}
 	wakes, err := r.svc.store.PendingPluginDeliveryWakes()
 	if err != nil {
 		return false, err
@@ -133,6 +133,10 @@ func (r *sourceSupervisor) notifyPluginDeliveries() (bool, error) {
 	for _, wake := range wakes {
 		if err := r.ctx.Err(); err != nil {
 			return false, err
+		}
+		if strings.HasPrefix(wake.PackageID, "builtin:") {
+			r.wakeIM(wake.SourceID)
+			continue
 		}
 		if err := emitPluginWorkDelivery(r.ctx, r.svc.host, wake.PackageID, wake.SourceID, wake.Event, wake.ExternalID); err != nil {
 			failures = append(failures, err)
@@ -213,6 +217,7 @@ type feishuIncoming struct {
 		Message struct {
 			Chat     string `json:"chat_id"`
 			ChatType string `json:"chat_type"`
+			Thread   string `json:"thread_id"`
 			ID       string `json:"message_id"`
 			Type     string `json:"message_type"`
 			Content  string `json:"content"`

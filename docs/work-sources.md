@@ -28,14 +28,25 @@ The Node records a write intent before each remote request. Rate-limited request
 
 ## Group channels and project plugins
 
-Use **External channels** in the group inspector to select an installed IM plugin, configure its external target and optionally choose a project. Existing native Feishu bindings can still be listed and removed. New Feishu bindings use an installed channel plugin. Project settings also support plugin-provided engineering feeds.
+Open **Group → External channels → Add** and select a driver. Code includes six bot drivers. Enter the external target and the credentials for the bot, add the permitted sender IDs and choose whether an owner can issue commands. A default project is optional. One bot connection can serve several distinct targets. Existing project-based Feishu bindings remain available. Installed packages can add more channel drivers through the same group binding, sender checks and delivery queue.
+
+| Driver | Bot credentials | External target |
+| --- | --- | --- |
+| Feishu | App ID and app secret for an application bot with message events over a long connection | Chat ID (`oc_…`) |
+| WeCom | Bot ID and secret for an intelligent bot using WebSocket mode | Chat ID for a group or the sender's user ID for a direct conversation |
+| DingTalk | Client ID and client secret for an enterprise robot using Stream mode | Open conversation ID for a group or `dm:<staffId>` for an employee |
+| Slack | Socket Mode app token and bot token | Channel or direct conversation ID |
+| Discord | Bot token with access to the channel and Gateway message events | Channel or thread ID |
+| Telegram | Bot token with Bot API long polling enabled and no active webhook | Numeric chat ID, including the minus sign for a group |
+
+Mention the platform bot in a bound group or address it directly in a bound direct conversation. An authorized owner can start a turn in the selected Sailry group. The group reply returns through the bot. Drivers use the original message or thread where the platform supports it. DingTalk posts to the originating conversation. Work submitted through a channel can generate delivery and acceptance messages when those notifications are enabled for the linked task.
 
 The Node derives the installed package identity and callback scope. Each exchange requires an enabled binding owned by that package. An unscoped Node callback can enumerate the package's enabled bindings across groups. A project-scoped callback can access only its own project.
 
 | Method | Input | Result |
 | --- | --- | --- |
 | `bindings()` | No input | `{bindings: [{source_id, target, project?, target_recipient?, allow_owner_commands?, owner_external_id?, external_members?, config?}]}` for enabled bindings |
-| `report(input)` | `{source_id, event_id, external_id, title, body?, url?, revision?}` | `{triage_id, inbox_id}` |
+| `report(input)` | `{source_id, event_id, external_id, title, body?, url?, revision?, thread_id?, reply_to?}` | `{triage_id, inbox_id}` |
 | `reportOwnerMessage(input)` | `{source_id, event_id, external_id, sender_id, text, sender_name?, sender_avatar?, channel_name?, thread_id?, reply_to?, mentioned_bot?, direct?}` | `{session, target_recipient, turn?, triage_id?, inbox_id?}` |
 | `claim(input)` | `{source_id, claim_id}` | `{delivery, can_send}` |
 | `ack(input)` | `{source_id, claim_id, delivery_id, outcome, receipt?}` | `{id, outcome}` |
@@ -55,34 +66,37 @@ The plugin must authenticate the upstream sender before submitting the platform 
 
 Turn replies retain the incoming `thread_id` and `reply_to`. When a reply target is omitted the turn reply uses the original external message ID. A task created from a channel report retains its source binding. Enable delivery or acceptance notifications in that channel to send the corresponding task event to the original report thread. Ordinary local chat messages and unrelated project tasks stay local.
 
-- **Generic outbound WebSocket supervisor (`network.websocket`)**: Plugins that declare `websocket` (`allowed_origins`, `handlers`: `connect`, `on_frame`, optional `on_tick`, and optional `tick_seconds`) and request `network.websocket` do not need to manage raw sockets. Harness maintains one outbound RFC 6455 TLS connection per plugin connection key, shared across its enabled bindings with SSRF IP filtering, origin pinning, automatic exponential backoff, Ping/Pong keepalive, and live status reporting (`channel.ws.status` on the Domain Event Bus).
+- **Generic outbound WebSocket supervisor (`network.websocket`)**: Plugins that declare `websocket` (`origins` and handlers for `connect`, `on_frame` and optional `on_tick`) and request `network.websocket` do not need to manage raw sockets. Harness maintains one outbound RFC 6455 TLS connection per plugin connection key, shared across its enabled bindings with SSRF IP filtering, origin pinning, automatic exponential backoff, Ping/Pong keepalive, and live status reporting (`channel.ws.status` on the Domain Event Bus).
 
-#### Declarative IM channel plugin example (WeCom / Feishu)
+#### Third-party channel manifest example
 
 ```json
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "wecom-channel",
+  "name": "example-channel",
   "version": "1.0.0",
   "extensions": {
     "dev.sailry.platform": {
       "api_version": "v1",
       "actions": ["work.sources", "work.sources.owner_command", "network.websocket"],
       "work_source": {
-        "label": { "default": "WeCom", "localized": { "zh-CN": "企业微信" } },
+        "id": "example-channel",
+        "scope": "contact",
+        "capabilities": ["owner_command", "turn_reply", "writeback"],
+        "delivery_handler": "deliver",
+        "label": { "label": "Example Chat" },
         "fields": [
-          { "key": "corp_id", "label": { "default": "Corp ID", "localized": { "zh-CN": "企业 ID" } }, "required": true }
+          { "key": "corp_id", "label": { "label": "Corp ID" }, "required": true }
         ]
       },
       "websocket": {
-        "allowed_origins": ["wss://openws.work.weixin.qq.com"],
-        "handlers": { "connect": "wsConnect", "on_frame": "wsOnFrame", "on_tick": "wsTick" },
-        "tick_seconds": 30
+        "origins": ["wss://chat.example.com"],
+        "handlers": { "connect": "wsConnect", "on_frame": "wsOnFrame", "on_tick": "wsTick" }
       },
       "host": {
         "entry": "dev.sailry.platform/host/main.js",
         "resources": ["dev.sailry.platform/host/main.js"],
-        "handlers": ["wsConnect", "wsOnFrame", "wsTick"]
+        "handlers": ["wsConnect", "wsOnFrame", "wsTick", "deliver"]
       }
     }
   }

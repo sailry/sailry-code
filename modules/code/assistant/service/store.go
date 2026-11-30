@@ -264,6 +264,7 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
+	IMCursors           map[string]string        `json:"im_cursors,omitempty"`
 	WorkMigration       uint64                   `json:"work_migration,omitempty"`
 	GroupMigration      int                      `json:"group_migration,omitempty"`
 	Version             int                      `json:"version"`
@@ -308,6 +309,7 @@ func cloneStoreData(d storeData) storeData {
 			out.SourceWakes[id] = w
 		}
 	}
+	out.IMCursors = maps.Clone(d.IMCursors)
 	out.SourceEvents = maps.Clone(d.SourceEvents)
 	out.SourceEffects = maps.Clone(d.SourceEffects)
 	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)

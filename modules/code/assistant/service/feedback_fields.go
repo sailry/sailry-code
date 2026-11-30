@@ -101,7 +101,7 @@ func normalizeFeedbackFields(s *ProjectSource) error {
 	if s.Kind != SourceKindRSSFeed {
 		s.FeedURL = ""
 	}
-	if s.Kind != SourceKindPlugin {
+	if !s.Kind.Channel() {
 		s.ExternalMembers = nil
 	}
 	if s.Kind != SourceKindGitHubRepo {
@@ -119,7 +119,7 @@ func normalizeFeedbackFields(s *ProjectSource) error {
 		s.IncludeIssues, s.IncludePRs, s.IncludeCI = false, false, false
 	}
 	switch s.Kind {
-	case SourceKindPlugin:
+	case SourceKindPlugin, SourceKindChannel:
 		return validateExternalMembers(*s)
 	case SourceKindGiteeRepo, SourceKindGiteaRepo:
 		s.IncludeCI = false

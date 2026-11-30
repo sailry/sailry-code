@@ -28,11 +28,12 @@ const (
 	SourceKindRSSFeed       SourceKind = "rss_feed"
 	SourceKindFeishu        SourceKind = "feishu"
 	SourceKindPlugin        SourceKind = "plugin"
+	SourceKindChannel       SourceKind = "channel"
 	SourceKindSentryProject SourceKind = "sentry_project"
 )
 
 func (k SourceKind) valid() bool {
-	return k.Polled() || k == SourceKindFeishu || k == SourceKindPlugin
+	return k.Polled() || k == SourceKindFeishu || k.Channel()
 }
 
 func (k SourceKind) ConnectorKind() protocol.ConnectorKind {
@@ -132,6 +133,8 @@ type ProjectSource struct {
 	Kind               SourceKind                  `json:"kind"`
 	Account            protocol.ConnectorAccountID `json:"account,omitzero"`
 	Enabled            bool                        `json:"enabled"`
+	Driver             string                      `json:"driver,omitempty"`
+	ConfiguredSecrets  []string                    `json:"configured_secrets,omitempty"`
 	PackageID          string                      `json:"package_id,omitempty"`
 	Target             string                      `json:"target,omitempty"`
 	TargetRecipient    string                      `json:"target_recipient,omitempty"`
@@ -325,12 +328,16 @@ func validSourceRecipient(recipient string) bool {
 }
 
 func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
+	draft.ConfiguredSecrets = nil
+	if draft.Kind != SourceKindChannel {
+		draft.Driver = ""
+	}
 	draft.TargetRecipient = strings.TrimSpace(draft.TargetRecipient)
 	draft.OwnerExternalID = strings.TrimSpace(draft.OwnerExternalID)
 	if !draft.Kind.valid() {
 		return ProjectSource{}, fmt.Errorf("invalid source kind %q", draft.Kind)
 	}
-	if draft.Project == (protocol.ProjectID{}) && !(draft.Kind == SourceKindPlugin && draft.TargetRecipient != "") {
+	if draft.Project == (protocol.ProjectID{}) && !(draft.Kind.Channel() && draft.TargetRecipient != "") {
 		return ProjectSource{}, errors.New("source project is required")
 	}
 	if draft.Kind.ConnectorKind() != "" && draft.Account == (protocol.ConnectorAccountID{}) {
@@ -393,11 +400,11 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		draft.IncludePRs = false
 		draft.IncludeCI = false
 		draft.Labels = nil
-	case SourceKindPlugin, SourceKindFeishu:
+	case SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
 		if err := validatePushBinding(draft); err != nil {
 			return ProjectSource{}, err
 		}
-		if draft.Kind == SourceKindPlugin {
+		if draft.Kind.Channel() {
 			draft.FeishuAppID, draft.FeishuOwner = "", ""
 			if !validSourceRecipient(draft.TargetRecipient) {
 				return ProjectSource{}, errors.New("invalid target Bot or group for source")
@@ -429,12 +436,12 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 }
 
 func validateStoredProjectSource(src ProjectSource) error {
-	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind == SourceKindPlugin && src.TargetRecipient != "")
+	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind.Channel() && src.TargetRecipient != "")
 	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
 	}
 	switch src.Kind {
-	case SourceKindPlugin, SourceKindFeishu:
+	case SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
 		if src.Binding == "" {
 			return errors.New("missing push source binding")
 		}
@@ -508,7 +515,7 @@ func validateStoredTriageItem(it TriageItem) error {
 func (data *storeData) validateP3() (bool, error) {
 	dropped := false
 	seenSources := make(map[string]bool, len(data.Sources))
-	sourcesPerProject := make(map[protocol.ProjectID]int)
+	sourcesPerScope := make(map[string]int)
 	keptSources := data.Sources[:0]
 	for _, src := range data.Sources {
 		if seenSources[src.ID] {
@@ -521,13 +528,13 @@ func (data *storeData) validateP3() (bool, error) {
 			dropped = true
 			continue
 		}
-		if sourcesPerProject[src.Project] >= MaxProjectSources {
+		if sourcesPerScope[src.budgetScope()] >= MaxProjectSources {
 			slog.Warn("assistant store: dropping project source over limit", "source_id", src.ID, "project", src.Project.String())
 			dropped = true
 			continue
 		}
 		seenSources[src.ID] = true
-		sourcesPerProject[src.Project]++
+		sourcesPerScope[src.budgetScope()]++
 		keptSources = append(keptSources, src)
 	}
 	data.Sources = keptSources
@@ -648,7 +655,7 @@ func sourceTargetChanged(a, b ProjectSource) bool {
 		return a.LinearTeamKey != b.LinearTeamKey || !slices.Equal(a.LinearStates, b.LinearStates)
 	case SourceKindRSSFeed:
 		return a.FeedURL != b.FeedURL
-	case SourceKindFeishu, SourceKindPlugin:
+	case SourceKindFeishu, SourceKindChannel, SourceKindPlugin:
 		return a.Binding != b.Binding
 	case SourceKindSentryProject:
 		return !strings.EqualFold(a.SentryOrg, b.SentryOrg) ||
@@ -739,6 +746,14 @@ func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (Projec
 	return cloneProjectSource(data.Sources[idx]), true, nil
 }
 
+// Projectless channels consume their own group's budget.
+func (s ProjectSource) budgetScope() string {
+	if s.Project == (protocol.ProjectID{}) {
+		return s.TargetRecipient
+	}
+	return s.Project.String()
+}
+
 // SaveProjectSource creates (expectedRevision == 0) or updates
 // (expectedRevision > 0) a project external source with revision checking.
 // Updating configuration preserves existing poll cursors unless the target
@@ -756,6 +771,19 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 	now := time.Now().UnixMilli()
 
+	if normalized.Kind == SourceKindChannel {
+		for _, other := range data.Sources {
+			if other.ID == normalized.ID || other.Kind != SourceKindChannel || other.IMAccountKey() != normalized.IMAccountKey() {
+				continue
+			}
+			if other.Target == normalized.Target {
+				return ProjectSource{}, errors.New("this bot already has a binding for the external target")
+			}
+			if other.Enabled && normalized.Enabled && !maps.Equal(other.Config, normalized.Config) {
+				return ProjectSource{}, errors.New("bindings of one bot must use the same credentials")
+			}
+		}
+	}
 	if normalized.Kind == SourceKindFeishu {
 		for _, other := range data.Sources {
 			if other.ID != normalized.ID && other.Kind == normalized.Kind && other.FeishuAppID == normalized.FeishuAppID && other.Target == normalized.Target {
@@ -769,7 +797,7 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 		}
 		count := 0
 		for _, existing := range data.Sources {
-			if existing.Project == normalized.Project {
+			if existing.budgetScope() == normalized.budgetScope() {
 				count++
 			}
 			if normalized.ID != "" && existing.ID == normalized.ID {
@@ -812,14 +840,14 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	next := normalized
 	next.UnconfirmedWrites = existing.UnconfirmedWrites
 	next.Binding = existing.Binding
-	editingChannel := existing.Kind == SourceKindPlugin && next.Kind == SourceKindPlugin && strings.HasPrefix(existing.TargetRecipient, "team:") && next.TargetRecipient == existing.TargetRecipient
+	editingChannel := existing.Kind.Channel() && next.Kind.Channel() && strings.HasPrefix(existing.TargetRecipient, "team:") && next.TargetRecipient == existing.TargetRecipient
 	if next.Project != existing.Project {
 		if !editingChannel {
 			return ProjectSource{}, ErrSourceNotFound
 		}
 		count := 0
 		for _, src := range data.Sources {
-			if src.Project == next.Project {
+			if src.budgetScope() == next.budgetScope() {
 				count++
 			}
 		}
@@ -827,11 +855,11 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 			return ProjectSource{}, ErrSourceLimitExceeded
 		}
 	}
-	bindingChanged := next.Kind != existing.Kind || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID
+	bindingChanged := next.Kind != existing.Kind || next.Driver != existing.Driver || (next.Kind == SourceKindChannel && existing.IMAccountKey() != next.IMAccountKey()) || next.PackageID != existing.PackageID || next.Target != existing.Target || next.FeishuAppID != existing.FeishuAppID
 	if !editingChannel && (!existing.Kind.Polled() || !next.Kind.Polled()) && bindingChanged {
 		return ProjectSource{}, errors.New("create a new source to change this binding")
 	}
-	if existing.Kind == SourceKindPlugin && (bindingChanged || next.Project != existing.Project || existing.TargetRecipient != next.TargetRecipient || existing.OwnerExternalID != next.OwnerExternalID) {
+	if existing.Kind.Channel() && (bindingChanged || next.Project != existing.Project || existing.TargetRecipient != next.TargetRecipient || existing.OwnerExternalID != next.OwnerExternalID) {
 		next.Binding = protocol.NewRequestID().String()
 	}
 	next.Revision = existing.Revision + 1

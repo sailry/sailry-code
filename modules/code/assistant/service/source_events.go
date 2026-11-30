@@ -24,6 +24,8 @@ func validSourceValue(v string, n int) bool {
 
 func validatePushBinding(s ProjectSource) error {
 	switch s.Kind {
+	case SourceKindChannel:
+		return validateBuiltinChannel(s)
 	case SourceKindPlugin:
 		if !validSourceValue(s.PackageID, 128) || !validSourceValue(s.Target, 128) {
 			return errors.New("select a plugin and an external source target")
@@ -136,7 +138,7 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 // IngestSourceReport commits the original event receipt and resulting inbox and
 // triage rows together. The channel adapter checks the sender before admitting a message.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
-	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind == SourceKindPlugin && source.AllowOwnerCommands)
+	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && source.AllowOwnerCommands)
 	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && report.Sender == nil && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
 		return SourceReceipt{}, errors.New("invalid source event")
 	}
@@ -281,7 +283,7 @@ func (s *Store) FindSourceReceiptByTurn(turn protocol.TurnID) (ProjectSource, So
 		return ProjectSource{}, SourceReceipt{}, false, nil
 	}
 	for _, src := range data.Sources {
-		if src.Enabled && src.Kind == SourceKindPlugin && src.Binding == matchedReceipt.Binding {
+		if src.Enabled && src.Kind.Channel() && src.Binding == matchedReceipt.Binding {
 			return cloneProjectSource(src), matchedReceipt, true, nil
 		}
 	}
@@ -292,7 +294,7 @@ func (s *Store) FindSourceReceiptByTurn(turn protocol.TurnID) (ProjectSource, So
 // for a completed turn that was originated by an external channel owner message.
 func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt, turn protocol.TurnID, replyText string) (SourceEffect, bool, error) {
 	replyText = strings.TrimSpace(replyText)
-	if source.Kind != SourceKindPlugin || source.Binding == "" || turn == (protocol.TurnID{}) || replyText == "" {
+	if !source.Kind.Channel() || source.Binding == "" || turn == (protocol.TurnID{}) || replyText == "" {
 		return SourceEffect{}, false, nil
 	}
 	s.lock()
@@ -406,14 +408,14 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 			}
 			continue
 		}
-		if !source.Enabled || source.Kind != SourceKindPlugin || source.Project != item.Project ||
+		if !source.Enabled || !source.Kind.Channel() || source.Project != item.Project ||
 			event == "accepted" && !source.TwoWay.CommentOnDone || event == "delivered" && !source.TwoWay.CommentOnDelivered {
 			continue
 		}
 		for i := 0; i < item.ExternalRefs.Len(); i++ {
 			ref := item.ExternalRefs.At(i)
 			ext, ok := strings.CutPrefix(ref.ID, source.Binding+":")
-			if !ok || ref.Provider != "plugin" || ref.Kind != "request" {
+			if !ok || ref.Provider != string(source.Kind) || ref.Kind != "request" {
 				continue
 			}
 			key := sourceHash(source.Binding, ext, fmt.Sprint(item.ID), fmt.Sprint(item.Revision), event)

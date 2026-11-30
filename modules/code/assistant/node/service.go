@@ -880,7 +880,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if !user.Local {
 				src.Config, src.ExternalMembers, src.OwnerExternalID = nil, nil, ""
 			}
-			filteredSources = append(filteredSources, src)
+			filteredSources = append(filteredSources, src.PublicChannel())
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
@@ -1447,10 +1447,18 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if statuses == nil {
 			statuses = []native.PluginWebSocketStatus{}
 		}
+		builtinIDs := make([]string, 0, len(assistant.ChannelDrivers))
+		for _, d := range assistant.ChannelDrivers {
+			builtinIDs = append(builtinIDs, d.ID)
+		}
+		if s.sourceRuntime != nil {
+			statuses = append(statuses, s.sourceRuntime.imStatuses()...)
+		}
 		return encodeJSON(struct {
+			Builtin  []string                       `json:"builtin_drivers"`
 			Plugins  []native.WorkSourcePlugin      `json:"plugins"`
 			Statuses []native.PluginWebSocketStatus `json:"statuses"`
-		}{plugins, statuses}, nil)
+		}{builtinIDs, plugins, statuses}, nil)
 
 	case "source_contact_list":
 		if !user.Local {
@@ -1472,7 +1480,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return encodeJSON(struct {
 			Sources []assistant.ProjectSource `json:"sources"`
-		}{sources}, nil)
+		}{publicChannelSources(sources)}, nil)
 
 	case "source_save":
 		var req struct {
@@ -1484,13 +1492,13 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		targetRecipient := strings.TrimSpace(req.TargetRecipient)
 		if req.Kind == assistant.SourceKindFeishu {
-			return nil, nil, invalidCall("manage new Feishu channels with an installed group channel plugin")
+			return nil, nil, invalidCall("select the Feishu channel driver in a group")
 		}
 		legacyChannel := strings.HasPrefix(targetRecipient, "role:") || targetRecipient == "" && (req.AllowOwnerCommands || req.OwnerExternalID != "" || len(req.ExternalMembers) > 0)
 		if legacyChannel && req.ExpectedRevision == 0 {
 			return nil, nil, invalidCall("new channel bindings require a group")
 		}
-		if req.Project == (protocol.ProjectID{}) && (req.Kind != assistant.SourceKindPlugin || targetRecipient == "") {
+		if req.Project == (protocol.ProjectID{}) && (!req.Kind.Channel() || targetRecipient == "") {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
@@ -1507,6 +1515,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if !found {
 				return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
 			}
+			req.RetainChannelSecrets(old)
 			if legacyChannel && (old.TargetRecipient != targetRecipient || targetRecipient == "" && !old.AllowOwnerCommands && old.OwnerExternalID == "" && len(old.ExternalMembers) == 0) {
 				return nil, nil, invalidCall("new channel bindings require a group")
 			}
@@ -1599,7 +1608,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if s.sourceRuntime != nil {
 			s.sourceRuntime.refresh()
 		}
-		return encodeJSON(saved, changedEvents(true))
+		return encodeJSON(saved.PublicChannel(), changedEvents(true))
 
 	case "source_delete":
 		var req struct {
@@ -1652,7 +1661,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}{
 			Polled:       pollRes.Polled,
 			NewOrChanged: len(pollRes.NewOrChanged),
-			Sources:      sources,
+			Sources:      publicChannelSources(slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !user.Local && src.TargetRecipient != "" })),
 			Triage:       triage,
 			Errors:       pollRes.Errors,
 		}, changedEvents(pollRes.Polled > 0))
@@ -1848,4 +1857,11 @@ func (s nodeNoticeSink) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFe
 	}
 	_, err := s.host.PublishNotification(ctx, draft)
 	return err
+}
+
+func publicChannelSources(sources []assistant.ProjectSource) []assistant.ProjectSource {
+	for i := range sources {
+		sources[i] = sources[i].PublicChannel()
+	}
+	return sources
 }

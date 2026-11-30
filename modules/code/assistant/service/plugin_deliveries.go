@@ -25,11 +25,11 @@ func (s *Store) PendingPluginDeliveryWakes() ([]PluginDeliveryWake, error) {
 	}
 	var wakes []PluginDeliveryWake
 	for _, src := range data.Sources {
-		if src.Kind != SourceKindPlugin || !src.Enabled {
+		if !src.Kind.Channel() || !src.Enabled {
 			continue
 		}
 		if e, ok := pending[src.Binding]; ok {
-			wakes = append(wakes, PluginDeliveryWake{src.PackageID, src.ID, e.Event, e.ExternalID})
+			wakes = append(wakes, PluginDeliveryWake{src.ChannelKey(), src.ID, e.Event, e.ExternalID})
 		}
 	}
 	return wakes, nil

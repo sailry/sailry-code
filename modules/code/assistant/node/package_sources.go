@@ -138,161 +138,11 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		return json.Marshal(map[string]any{"triage_id": r.Triage, "inbox_id": r.Inbox})
 
 	case "report_owner_message":
-		var in struct {
-			SourceID     string `json:"source_id"`
-			EventID      string `json:"event_id"`
-			ExternalID   string `json:"external_id"`
-			SenderID     string `json:"sender_id"`
-			SenderName   string `json:"sender_name,omitempty"`
-			SenderAvatar string `json:"sender_avatar,omitempty"`
-			ChannelName  string `json:"channel_name,omitempty"`
-			ThreadID     string `json:"thread_id,omitempty"`
-			ReplyTo      string `json:"reply_to,omitempty"`
-			MentionedBot bool   `json:"mentioned_bot,omitempty"`
-			Direct       bool   `json:"direct,omitempty"`
-			Text         string `json:"text"`
-		}
+		var in channelMessageInput
 		if err := decodeSourceInput(raw, &in); err != nil {
 			return nil, err
 		}
-		body := strings.TrimSpace(in.Text)
-		if body == "" {
-			return nil, invalidCall("owner message text is required")
-		}
-		member, known := src.ExternalMemberByID(in.SenderID)
-		if !known {
-			return nil, permissionDenied("sender is not authorized for this binding")
-		}
-		owner := member.Role == assistant.ExternalMemberOwner
-		if owner {
-			if !src.AllowOwnerCommands || !in.MentionedBot && !in.Direct {
-				return nil, permissionDenied("owner commands require an enabled binding and a mention or direct message")
-			}
-			allowedPkgs, err := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
-			if err != nil {
-				return nil, err
-			}
-			if !slices.Contains(allowedPkgs, pkg) {
-				return nil, permissionDenied("plugin does not hold work.sources.owner_command action")
-			}
-		} else if !strings.HasPrefix(src.TargetRecipient, "team:") {
-			return nil, permissionDenied("external member messages require a group")
-		}
-		if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) {
-			return nil, invalidCall("invalid external sender information")
-		}
-		sender := protocol.ConversationExternalSender{ExternalID: in.SenderID, Name: strings.TrimSpace(in.SenderName), Channel: strings.TrimSpace(in.ChannelName), AvatarURL: in.SenderAvatar}
-		if sender.Name == "" {
-			sender.Name = member.Name
-		}
-		if sender.Name == "" {
-			sender.Name = in.SenderID
-		}
-		if sender.AvatarURL == "" {
-			sender.AvatarURL = member.AvatarURL
-		}
-		if sender.Channel == "" {
-			sender.Channel = pkg
-			if catalog, ok := host.(native.WorkSourcePluginHost); ok {
-				plugins, err := catalog.EnabledWorkSourcePlugins(ctx)
-				if err != nil {
-					return nil, err
-				}
-				for _, p := range plugins {
-					if p.Package == pkg && p.Declaration != nil && p.Declaration.Label.Label != "" {
-						sender.Channel = truncateUTF8(p.Declaration.Label.Label, 128)
-						break
-					}
-				}
-			}
-		}
-		if err := sender.Validate(); err != nil {
-			return nil, invalidCall(err.Error())
-		}
-		svc.channelAdmission.Lock()
-		defer svc.channelAdmission.Unlock()
-		now := nowOrWall(host)
-		title := truncateUTF8(compactLine(body, 120), 256)
-		receipt, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, assistant.SourceReport{
-			Sender:     &sender,
-			Role:       member.Role,
-			ThreadID:   in.ThreadID,
-			ReplyTo:    in.ReplyTo,
-			SourceID:   src.ID,
-			EventID:    in.EventID,
-			ExternalID: in.ExternalID,
-			Title:      title,
-			Body:       body,
-		}, owner, now.UnixMilli())
-		if err != nil {
-			return nil, mapStoreErr(err)
-		}
-		if receipt.Turn != (protocol.TurnID{}) {
-			result := map[string]any{"turn": receipt.Turn.String(), "target_recipient": src.TargetRecipient}
-			if receipt.Session != (protocol.SessionID{}) {
-				result["session"] = receipt.Session.String()
-			}
-			return json.Marshal(result)
-		}
-		idemKey := fmt.Sprintf("assistant:channel:%x", sha256.Sum256([]byte(src.Binding+"\x00"+in.EventID)))
-		if !owner && receipt.Posted {
-			return json.Marshal(map[string]any{"session": receipt.Session.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
-		}
-		sessionID := receipt.Session
-		if src.TargetRecipient != "" && sessionID == (protocol.SessionID{}) {
-			sessionID, err = channelContactSession(ctx, host, src.TargetRecipient)
-			if err != nil {
-				return nil, err
-			}
-			if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, false); err != nil {
-				return nil, mapStoreErr(err)
-			}
-		}
-		if !owner {
-			_, err = host.PostTaskDelivery(ctx, native.TaskDeliveryPost{Session: sessionID, DedupKey: idemKey, Text: body, ExternalSender: &sender})
-			if err != nil {
-				return nil, err
-			}
-			if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
-				return nil, mapStoreErr(err)
-			}
-			return json.Marshal(map[string]any{"session": sessionID.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
-		}
-		if now.Sub(time.UnixMilli(receipt.FirstSeenAt)) >= 7*24*time.Hour {
-			return nil, invalidCall("owner message replay window expired")
-		}
-		input := protocol.DefaultConversationInput()
-		input.Text = body
-		input.ExternalSender = &sender
-		input.ThreadID, input.ReplyTo = in.ThreadID, in.ReplyTo
-		if src.Project != (protocol.ProjectID{}) {
-			projects, err := authorizedProjects(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			label, ok := projects[src.Project]
-			if !ok {
-				return nil, permissionDenied("channel project is unavailable")
-			}
-			projID := src.Project
-			input.References = []protocol.ConversationReference{{
-				Label:  label,
-				Target: protocol.ConversationReferenceTarget{Kind: "project_ref", Data: &projID},
-			}}
-		}
-
-		sessionID, turnID, err := queueChannelOwnerInput(ctx, host, svc, sessionID, input, pkg, idemKey)
-		if err != nil {
-			return nil, err
-		}
-		if err := svc.store.RecordSourceTurn(src, in.EventID, turnID, sessionID); err != nil {
-			return nil, mapStoreErr(err)
-		}
-		return json.Marshal(map[string]any{
-			"turn":             turnID.String(),
-			"session":          sessionID.String(),
-			"target_recipient": src.TargetRecipient,
-		})
+		return receiveChannelMessage(ctx, host, svc, src, pkg, in)
 
 	case "claim":
 		var in struct {
@@ -333,6 +183,165 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 	default:
 		return nil, invalidCall("unknown Work source operation")
 	}
+}
+
+type channelMessageInput struct {
+	SourceID     string `json:"source_id"`
+	EventID      string `json:"event_id"`
+	ExternalID   string `json:"external_id"`
+	SenderID     string `json:"sender_id"`
+	SenderName   string `json:"sender_name,omitempty"`
+	SenderAvatar string `json:"sender_avatar,omitempty"`
+	ChannelName  string `json:"channel_name,omitempty"`
+	ThreadID     string `json:"thread_id,omitempty"`
+	ReplyTo      string `json:"reply_to,omitempty"`
+	MentionedBot bool   `json:"mentioned_bot,omitempty"`
+	Direct       bool   `json:"direct,omitempty"`
+	Text         string `json:"text"`
+}
+
+func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardService, src assistant.ProjectSource, pkg string, in channelMessageInput) (json.RawMessage, error) {
+	body := strings.TrimSpace(in.Text)
+	if body == "" {
+		return nil, invalidCall("owner message text is required")
+	}
+	member, known := src.ExternalMemberByID(in.SenderID)
+	if !known {
+		return nil, permissionDenied("sender is not authorized for this binding")
+	}
+	owner := member.Role == assistant.ExternalMemberOwner
+	if owner {
+		if !src.AllowOwnerCommands || !in.MentionedBot && !in.Direct {
+			return nil, permissionDenied("owner commands require an enabled binding and a mention or direct message")
+		}
+		if src.Kind == assistant.SourceKindPlugin {
+			allowedPkgs, err := host.EnabledPackageNamesForAction(ctx, sourceOwnerCommandAction)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Contains(allowedPkgs, pkg) {
+				return nil, permissionDenied("plugin does not hold work.sources.owner_command action")
+			}
+		}
+	} else if !strings.HasPrefix(src.TargetRecipient, "team:") {
+		return nil, permissionDenied("external member messages require a group")
+	}
+	if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) {
+		return nil, invalidCall("invalid external sender information")
+	}
+	sender := protocol.ConversationExternalSender{ExternalID: in.SenderID, Name: strings.TrimSpace(in.SenderName), Channel: strings.TrimSpace(in.ChannelName), AvatarURL: in.SenderAvatar}
+	if sender.Name == "" {
+		sender.Name = member.Name
+	}
+	if sender.Name == "" {
+		sender.Name = in.SenderID
+	}
+	if sender.AvatarURL == "" {
+		sender.AvatarURL = member.AvatarURL
+	}
+	if sender.Channel == "" {
+		sender.Channel = pkg
+		if catalog, ok := host.(native.WorkSourcePluginHost); ok {
+			plugins, err := catalog.EnabledWorkSourcePlugins(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range plugins {
+				if p.Package == pkg && p.Declaration != nil && p.Declaration.Label.Label != "" {
+					sender.Channel = truncateUTF8(p.Declaration.Label.Label, 128)
+					break
+				}
+			}
+		}
+	}
+	if err := sender.Validate(); err != nil {
+		return nil, invalidCall(err.Error())
+	}
+	svc.channelAdmission.Lock()
+	defer svc.channelAdmission.Unlock()
+	now := nowOrWall(host)
+	title := truncateUTF8(compactLine(body, 120), 256)
+	receipt, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, assistant.SourceReport{
+		Sender:     &sender,
+		Role:       member.Role,
+		ThreadID:   in.ThreadID,
+		ReplyTo:    in.ReplyTo,
+		SourceID:   src.ID,
+		EventID:    in.EventID,
+		ExternalID: in.ExternalID,
+		Title:      title,
+		Body:       body,
+	}, owner, now.UnixMilli())
+	if err != nil {
+		return nil, mapStoreErr(err)
+	}
+	if receipt.Turn != (protocol.TurnID{}) {
+		result := map[string]any{"turn": receipt.Turn.String(), "target_recipient": src.TargetRecipient}
+		if receipt.Session != (protocol.SessionID{}) {
+			result["session"] = receipt.Session.String()
+		}
+		return json.Marshal(result)
+	}
+	idemKey := fmt.Sprintf("assistant:channel:%x", sha256.Sum256([]byte(src.Binding+"\x00"+in.EventID)))
+	if !owner && receipt.Posted {
+		return json.Marshal(map[string]any{"session": receipt.Session.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
+	}
+	sessionID := receipt.Session
+	if src.TargetRecipient != "" && sessionID == (protocol.SessionID{}) {
+		sessionID, err = channelContactSession(ctx, host, src.TargetRecipient)
+		if err != nil {
+			return nil, err
+		}
+		if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, false); err != nil {
+			return nil, mapStoreErr(err)
+		}
+	}
+	if !owner {
+		_, err = host.PostTaskDelivery(ctx, native.TaskDeliveryPost{Session: sessionID, DedupKey: idemKey, Text: body, ExternalSender: &sender})
+		if err != nil {
+			return nil, err
+		}
+		if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
+			return nil, mapStoreErr(err)
+		}
+		return json.Marshal(map[string]any{"session": sessionID.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
+	}
+	if now.Sub(time.UnixMilli(receipt.FirstSeenAt)) >= 7*24*time.Hour {
+		return nil, invalidCall("owner message replay window expired")
+	}
+	input := protocol.DefaultConversationInput()
+	input.Text = body
+	input.ExternalSender = &sender
+	input.ThreadID, input.ReplyTo = in.ThreadID, in.ReplyTo
+	if src.Project != (protocol.ProjectID{}) {
+		projects, err := authorizedProjects(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		label, ok := projects[src.Project]
+		if !ok {
+			return nil, permissionDenied("channel project is unavailable")
+		}
+		projID := src.Project
+		input.References = []protocol.ConversationReference{{
+			Label:  label,
+			Target: protocol.ConversationReferenceTarget{Kind: "project_ref", Data: &projID},
+		}}
+	}
+
+	sessionID, turnID, err := queueChannelOwnerInput(ctx, host, svc, sessionID, input, pkg, idemKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := svc.store.RecordSourceTurn(src, in.EventID, turnID, sessionID); err != nil {
+		return nil, mapStoreErr(err)
+	}
+	return json.Marshal(map[string]any{
+		"turn":             turnID.String(),
+		"session":          sessionID.String(),
+		"target_recipient": src.TargetRecipient,
+	})
+
 }
 
 func queueChannelOwnerInput(
