@@ -58,6 +58,9 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 		} else if item.ContactExecutor() != s.Identity.Key {
 			continue
 		}
+		if item.Status == service.Cancelled {
+			continue
+		}
 		tasks[item.ID], projects[item.Project] = true, true
 		if item.Status == service.Done {
 			info.Done = append(info.Done, item)

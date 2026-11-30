@@ -328,17 +328,11 @@ func TestAssistantTaskRepliesAndStopsItsExecution(t *testing.T) {
 		t.Fatalf("the execution did not retain the original completed and cancelled turns: %+v (%v)", history.Page.Runs, err)
 	}
 
-	// Changing the primary owner in Details does not relabel the captured
-	// executor or create a new execution.
-	editLabel := assistantTaskLabel("edit")
-	w.Click(awaitAssistantDetailsButton(w, editLabel))
+	// Changing the primary owner in Details via the right sidebar inline menu
+	// does not relabel the captured executor or create a new execution.
 	details := func() ui.Rect { return assistantTaskModal(w) }
-	edit := func() ui.Rect {
-		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, editLabel)
-		return form.Bounds
-	}
-	chooseAssistantTaskFormOption(w, edit, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
-	clickAssistantTaskFormButton(w, edit, assistantTaskLabel("save"))
+	w.Click(awaitAssistantTaskControl(w, details, ui.RoleMenuButton, assistantTaskLabel("owner")))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, assistantTaskLabel("owner_human")))
 	w.Await("changing the primary owner did not preserve the Node's executor and work link", func() bool {
 		updated, err := store.List()
 		if err != nil || len(updated) != 1 {

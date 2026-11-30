@@ -686,6 +686,15 @@ func TestInboxDecisionUsesContinuousSailryAndPreservesQuestion(t *testing.T) {
 			}
 			tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
 			tester.Frame()
+			if len(executed) != 0 {
+				t.Fatalf("selecting decision option should not submit before Confirm, got %+v", executed)
+			}
+			confirmBtn, ok := tester.AccessByRole(ui.RoleButton, i18n.New(Locales).In(tc.locale, "assistant_inbox_confirm"))
+			if !ok || confirmBtn.Disabled {
+				t.Fatalf("confirm button missing or disabled after selecting option: ok=%v btn=%+v", ok, confirmBtn)
+			}
+			tester.ClickAt(confirmBtn.Bounds.X+confirmBtn.Bounds.W/2, confirmBtn.Bounds.Y+confirmBtn.Bounds.H/2)
+			tester.Frame()
 
 			resolveIdx, submitIdx := -1, -1
 			var submitData any

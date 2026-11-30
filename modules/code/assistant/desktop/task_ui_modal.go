@@ -46,6 +46,9 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 		// The confirmation keeps the task as it was when Stop was offered.
 		pane.stop = func() { d.stopAsk, d.stopTask = true, task }
 	}
+	if s.CanWrite && task.item.Status != service.Done && task.item.Status != service.Cancelled {
+		pane.cancel = func() { d.cancelAsk, d.cancelTask = true, task }
+	}
 	t := c.Theme()
 	w, h := c.Size()
 	narrow := w < t.Space(190)
@@ -184,6 +187,20 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 			i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_task_stop")) == 1 {
 			d.stopTask = boardTask{}
 			p.stopTaskTurn(target)
+		}
+	}
+	if d.cancelAsk {
+		target := d.cancelTask
+		title := itemNumber(target.item.ID) + " " + target.item.Title
+		if kit.AlertDialog(c.Key("task-cancel"), &d.cancelAsk, i18n.T(c, "assistant_task_cancel_title"),
+			i18n.T(c, "assistant_task_cancel_message", "task", title),
+			i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_task_cancel_confirm")) == 1 {
+			d.cancelTask = boardTask{}
+			if target.facts.CanStop {
+				p.stopTaskTurn(target)
+			}
+			p.move(target.item, service.Cancelled)
+			p.closeItem()
 		}
 	}
 }
@@ -332,13 +349,10 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 	}
 	group("properties", i18n.T(c, "assistant_task_properties"), func() {
 		taskFact(c, "project", i18n.T(c, "assistant_project"), func() {
-			if edit != nil && edit.project {
-				renderTaskEditPicker(c, "assistant-task-edit-project", &d.edit.Project, i18n.T(c, "assistant_project"),
-					taskProjectSelectOptions(c, s), edit.locked)
-				return
-			}
 			project := itemProject(c, s, item.Project)
-			if edit == nil && s.CanWrite && !d.busy && taskProjectEditable(item) && a.EditTask != nil {
+			// Tasks created in project context keep their project read-only;
+			// only orphan tasks without a project allow picking one here.
+			if edit == nil && item.Project == (protocol.ProjectID{}) && s.CanWrite && !d.busy && taskProjectEditable(item) && a.EditTask != nil {
 				cur := taskProjectKey(item)
 				taskInlineMenu(c, "assistant-task-inline-project", i18n.T(c, "assistant_project"), taskProjectSelectOptions(c, s), cur,
 					project.Name, pal.Foreground, func() { renderProjectIconAt(c, project, m.cardAvatar) }, func(next string) {
@@ -380,12 +394,7 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 			taskFactText(c, "name", taskOwnerName(c, s, key), ink)
 		}
 		taskFact(c, "owner", i18n.T(c, "assistant_task_owner"), func() {
-			if edit != nil {
-				renderTaskEditPicker(c, "assistant-task-edit-owner", &d.edit.Owner, i18n.T(c, "assistant_task_owner"),
-					taskOwnerSelectOptions(c, s, true), edit.locked)
-				return
-			}
-			if s.CanWrite && !d.busy && a.EditTask != nil {
+			if edit == nil && s.CanWrite && !d.busy && a.EditTask != nil {
 				ink := pal.Foreground
 				if item.Owner == "" {
 					ink = pal.MutedForeground
@@ -398,10 +407,6 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 			}
 			person(item.Owner)
 		})
-		if edit != nil && taskHasExecution(item) && d.edit.Owner != item.Owner {
-			ui.Text(c.Key("owner-note"), i18n.T(c, "assistant_task_owner_keeps_run")).FillWidth().PaddingX(m.item).
-				FontSize(m.title).TextColor(pal.MutedForeground)
-		}
 		// The executor is the one the workbench established; work recorded
 		// without one reads as unknown rather than taken for the owner.
 		taskFact(c, "executor", i18n.T(c, "assistant_task_runner"), func() {

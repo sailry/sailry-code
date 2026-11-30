@@ -285,29 +285,17 @@ func exerciseAssistantManualWorkflow(w *support.Window, store *workitems.Store, 
 	}
 	w.Click(awaitAssistantDetailsButton(w, "Cancel"))
 	unchanged("cancelling inline edits")
-	w.Click(awaitAssistantDetailsButton(w, editLabel))
-	// The editable owner stays in People; the start confirmation may offer its own owner picker.
+	// The editable owner lives solely in the right sidebar's People section.
 	people := func() ui.Rect {
 		group, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("people"))
 		return group.Bounds
 	}
-	chooseAssistantTaskFormOption(w, people, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
-	clickAssistantTaskFormButton(w, details, assistantTaskLabel("save"))
+	w.Click(awaitAssistantTaskControl(w, people, ui.RoleMenuButton, assistantTaskLabel("owner")))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, assistantTaskLabel("owner_human")))
 	want := item
 	want.Owner, want.Revision = "self", item.Revision+1
 	awaitSaved(want)
 	awaitAssistantSelectedTaskInLane(w, item, "To do")
-	w.Await("editable title remained after saving", func() bool {
-		_, shown := assistantColumnControl(w, details(), ui.RoleTextField, assistantTaskLabel("title"))
-		return !shown
-	})
-	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("start_change")))
-	startForm := func() ui.Rect {
-		form, _ := assistantColumnControl(w, details(), ui.RoleGroup, assistantTaskLabel("start_heading"))
-		return form.Bounds
-	}
-	chooseAssistantTaskFormOption(w, startForm, assistantTaskLabel("owner"), assistantTaskLabel("owner_human"))
-	unchanged("choosing an owner in the start form")
 	w.Click(awaitAssistantDetailsButton(w, assistantTaskLabel("claim")))
 	want = item
 	want.Status, want.Revision = workitems.InProgress, item.Revision+1

@@ -198,6 +198,7 @@ func TestAssistantProjectActivityAndInboxFilters(t *testing.T) {
 	chooseAssistantInboxSegment(w, false)
 	selectAssistantInboxRow(w, question)
 	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, "Enable now"))
+	w.Click(awaitAssistantTaskControl(w, main, ui.RoleButton, label("assistant_inbox_confirm")))
 	w.Await("the owner's decision did not start a single Sailry turn and clear the open question", func() bool {
 		items, err := store.ListInbox(projAlpha.ID, false)
 		if err != nil || slices.ContainsFunc(items, func(it workitems.InboxItem) bool { return it.Kind == workitems.InboxDecision }) {

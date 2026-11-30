@@ -132,7 +132,7 @@ func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, tog
 		case b.Hovered() && !disabled:
 			bg = p.ButtonPrimaryHi
 		}
-		b.Background(bg)
+		b.Background(bg).Border(1, ui.Transparent)
 		ink = p.OnPrimary
 	} else {
 		b.Background(p.ButtonSecondary).Border(1, p.Border)
@@ -145,26 +145,30 @@ func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, tog
 	return b
 }
 
+type dayPresetKey struct{ days *[7]bool }
+
 // renderDayPresets offers a compact segmented switch between Weekdays, Every day and Custom.
 func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
 	weekdays := [7]bool{true, true, true, true, true, false, false}
 	everyday := [7]bool{true, true, true, true, true, true, true}
-	active := 2
+	desired := 2
 	switch *days {
 	case weekdays:
-		active = 0
+		desired = 0
 	case everyday:
-		active = 1
+		desired = 1
 	}
+	active := ui.Local(c.Root(), dayPresetKey{days}, func() int { return desired })
+	*active = desired
 	options := []string{
 		i18n.T(c, "assistant_digest_weekdays"),
 		i18n.T(c, "assistant_digest_everyday"),
 		i18n.T(c, "assistant_digest_custom"),
 	}
-	seg := kit.Segmented(c, "presets", &active, options, kit.SegmentedProps{Size: kit.SizeSmall, Disabled: locked})
+	seg := kit.Segmented(c, "presets", active, options, kit.SegmentedProps{Size: kit.SizeSmall, Disabled: locked})
 	seg.Label(i18n.T(c, "assistant_schedule_days"))
 	if seg.Changed() {
-		switch active {
+		switch *active {
 		case 0:
 			*days = weekdays
 		case 1:

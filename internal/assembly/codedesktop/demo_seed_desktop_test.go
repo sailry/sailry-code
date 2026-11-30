@@ -214,6 +214,8 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			reqsBefore := len(script.Requests())
 			optBtn := awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, tc.wantOption)
 			w.Click(optBtn)
+			confirmBtn := awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, asstLabel("assistant_inbox_confirm"))
+			w.Click(confirmBtn)
 			w.Await("clicking decision option did not submit Sailry reply and resolve the decision item", func() bool {
 				if len(script.Requests()) <= reqsBefore {
 					return false

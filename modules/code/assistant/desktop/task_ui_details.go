@@ -63,13 +63,12 @@ type taskDetailUI struct {
 	// editFocus moves the focus on the next frame: to the title field when
 	// an edit opens, back to Edit when it closes.
 	editFocus bool
-	// startChange opens the owner and project choices of a start whose
-	// destination is already complete.
-	startChange bool
 	// stopAsk confirms a stop for the snapshot in stopTask, the one that
 	// offered it; a later projection never retargets the confirmation.
-	stopAsk  bool
-	stopTask boardTask
+	stopAsk    bool
+	stopTask   boardTask
+	cancelAsk  bool
+	cancelTask boardTask
 }
 
 func (d *taskDetailUI) bind(item service.Item) {
@@ -185,11 +184,12 @@ func taskLinksOf(task boardTask, mountable bool) taskLinks {
 }
 
 // paneState is what the details read beyond the projection: the Node's
-// connection, the openable conversations and the stop action, if offered.
+// connection, the openable conversations and the stop/cancel actions, if offered.
 type paneState struct {
 	connected bool
 	links     taskLinks
 	stop      func()
+	cancel    func()
 }
 
 // taskStamp formats a recorded time. Within the day of ref it reads as the
@@ -409,9 +409,10 @@ func taskEditorOf(c *ui.Context, state *taskBoardUI, item service.Item, s screen
 			d.problem = "assistant_task_title_required"
 			return
 		}
-		if !e.project {
-			form.Project = taskProjectKey(item)
-		}
+		// Description edit only modifies title, description, and acceptance
+		// criteria; project and owner stay governed by the right sidebar.
+		form.Project = taskProjectKey(item)
+		form.Owner = item.Owner
 		if a.EditTask == nil || e.locked {
 			return
 		}
@@ -488,13 +489,6 @@ func renderTaskEditActions(c *ui.Context, d *taskDetailUI, e *taskEditor) {
 	})
 }
 
-// renderTaskEditPicker is a side-column picker in place of the value it
-// changes; it takes the row's width beside the label.
-func renderTaskEditPicker(c *ui.Context, id string, value *string, label string, options []kit.SelectOption, locked bool) {
-	b, _ := kit.SelectField(c.Key("select"), id, value, kit.SelectProps{Label: label, Options: options, Disabled: locked})
-	b.Grow(1).Shrink(1).MinWidth(0)
-}
-
 // renderTaskStage fills the situation card for the stage: the start or its
 // pending check, the returned note and progress, the delivery under review
 // or the accepted result, then one row of actions with any open form below
@@ -509,18 +503,23 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	case item.PendingStart != "":
 		renderTaskPendingStart(c, state, item, s, a)
 	case taskStartable(item):
-		renderTaskStart(c, state, item, s, a)
+		renderTaskStart(c, state, item, s, a, pane)
 	case item.Status == service.Todo:
 		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "")
 	}
 	var more, form func() // the stage's actions, and its open form
 	switch item.Status {
 	case service.InProgress:
-		deliver := func() { renderTaskDeliverOpen(c, d, item, s) }
+		deliver := func() {
+			renderTaskDeliverOpen(c, d, item, s)
+			if pane.cancel != nil {
+				renderTaskMore(c, d, item, s, false, pane.cancel)
+			}
+		}
 		if reply || approval {
 			// The reply or approval action leads; delivering on the
 			// executor's behalf steps back into More.
-			deliver = func() { renderTaskMore(c, d, item, s) }
+			deliver = func() { renderTaskMore(c, d, item, s, true, pane.cancel) }
 		}
 		if item.ReviewNote != "" {
 			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote)
@@ -541,7 +540,12 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 		if d.reject {
 			form = func() { renderTaskReturn(c, state, item, s, a) }
 		} else {
-			more = func() { renderTaskReview(c, state, item, s, a, reply || approval) }
+			more = func() {
+				renderTaskReview(c, state, item, s, a, reply || approval)
+				if pane.cancel != nil {
+					renderTaskMore(c, d, item, s, false, pane.cancel)
+				}
+			}
 		}
 	case service.Done:
 		if item.PendingDelivery != "" {
@@ -604,8 +608,8 @@ func taskReplyLabel(c *ui.Context, task boardTask, s screen) string {
 	return i18n.T(c, "assistant_task_reply_to", "name", taskOwnerName(c, s, who))
 }
 
-// renderTaskMore holds the secondary delivery while a reply leads.
-func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
+// renderTaskMore holds secondary task actions (deliver on behalf, cancel task).
+func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen, includeDeliver bool, cancel func()) {
 	m := metricsOf(c)
 	label := i18n.T(c, "assistant_task_deliver_for")
 	if item.Owner == taskOwnerHuman || item.Owner == "" {
@@ -614,8 +618,15 @@ func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen)
 	kit.MenuButton(c.Key("more"), "assistant-task-more-"+itemNumber(item.ID), func(b ui.Element) {
 		kit.IconLook(c, b, icons.Ellipsis, i18n.T(c, "assistant_task_more"), "", m.control, false)
 	}, func(menu *kit.Menu) {
-		if menu.Item(label + "…").Disabled(!s.CanWrite).Chosen() {
-			d.deliver, d.problem = true, ""
+		if includeDeliver {
+			if menu.Item(label + "…").Disabled(!s.CanWrite).Chosen() {
+				d.deliver, d.problem = true, ""
+			}
+		}
+		if cancel != nil {
+			if menu.Item(i18n.T(c, "assistant_task_cancel")).Disabled(!s.CanWrite).Chosen() {
+				cancel()
+			}
 		}
 	})
 }
@@ -718,90 +729,44 @@ func openTaskConversation(c *ui.Context, item service.Item, open func(service.It
 	open(item)
 }
 
-// renderTaskStart is the one confirmation of a start: the chosen owner and
-// project stay visible beside the action that dispatches or claims it. A
-// complete destination reads as one line; its choices open on Change, and
-// Cancel or Escape folds them back to the task's own destination. An
-// incomplete one shows its choices on the situation card itself, owner then
-// project, with one line saying what Start will do or what it still needs.
-// The project is never chosen for the person.
-func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions) {
+// renderTaskStart is the single start confirmation row: owner and project live
+// in the right sidebar, so this card only shows readiness guidance alongside
+// Cancel and Start.
+func renderTaskStart(c *ui.Context, state *taskBoardUI, item service.Item, s screen, a taskActions, pane paneState) {
 	m := metricsOf(c)
 	d := &state.detail
 	locked := d.busy || !s.CanWrite || a.StartTask == nil
-	// A team or role runs in a project; without one nothing can be dispatched.
-	noProject := taskAgentOwner(d.start.Owner) && d.start.Project == ""
-	blocked := locked || d.start.Owner == "" || noProject
-	// Change can fold back only to a destination that is itself complete.
-	base := d.startBase
-	revert := d.startChange && base.Owner != "" && !(taskAgentOwner(base.Owner) && base.Project == "")
-	fold := func() {
-		if revert && !d.busy {
-			d.seedStart(item)
-			d.startChange = false
-		}
-	}
+	owner := item.Owner
+	project := taskProjectKey(item)
+	noProject := taskAgentOwner(owner) && project == ""
+	blocked := locked || owner == "" || noProject
 	start := func() {
 		if blocked {
 			return
 		}
 		form := taskFormOf(item)
-		form.Owner, form.Project = d.start.Owner, d.start.Project
 		d.run(c, state, i18n.T(c, "assistant_task_started"), func(done func(error)) { a.StartTask(item, form, done) }, nil)
 	}
-	// The situation card around it carries the start heading.
-	ui.Column(c.Key("start")).FillWidth().Gap(m.item).Children(func() {
-		if !d.startChange && d.start.Owner != "" && !noProject {
-			ui.Row(c.Key("summary")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
-				kit.Tags(c.Key("target"), taskOwnerName(c, s, d.start.Owner), taskProjectLabel(c, s, d.start.Project)).
-					Grow(1).Shrink(1).MinWidth(c.Theme().Space(30))
-				kit.Secondary(c.Key("change"), i18n.T(c, "assistant_task_start_change")).Disabled(locked).Shrink(0).
-					OnClick(func() { d.startChange = true })
-				kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, d.start.Owner), blocked, d.busy).Shrink(0).OnClick(start)
-			})
-			return
-		}
-		form := ui.Column(c.Key("form")).FillWidth().Gap(m.inset)
-		if revert {
-			form.OnShortcut(0, ui.KeyEscape, fold)
-		}
-		form.Children(func() {
-			ui.Row(c.Key("choices")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
-				kit.SelectField(c.Key("owner"), "assistant-task-start-owner", &d.start.Owner, kit.SelectProps{
-					Label:       i18n.T(c, "assistant_task_owner"),
-					Placeholder: i18n.T(c, "assistant_task_owner_choose"),
-					Options:     taskOwnerSelectOptions(c, s, false),
-					Disabled:    locked,
-				})
-				kit.SelectField(c.Key("project"), "assistant-task-start-project", &d.start.Project, kit.SelectProps{
-					Label:       i18n.T(c, "assistant_project"),
-					Placeholder: i18n.T(c, "assistant_no_project"),
-					Options:     taskProjectSelectOptions(c, s),
-					Disabled:    locked,
-				})
-			})
-			var hint string
-			blocking := false
-			switch {
-			case d.start.Owner == "":
-				hint = i18n.T(c, "assistant_task_start_needs_owner")
-			case noProject:
-				hint, blocking = i18n.T(c, "assistant_task_start_needs_project"), true
-			case d.start.Owner == taskOwnerHuman:
-				hint = i18n.T(c, "assistant_task_claim_hint")
-			default:
-				hint = i18n.T(c, "assistant_task_start_hint", "owner", taskOwnerName(c, s, d.start.Owner),
-					"project", taskProjectLabel(c, s, d.start.Project))
+	var hint string
+	blocking := false
+	switch {
+	case owner == "":
+		hint = i18n.T(c, "assistant_task_start_needs_owner")
+	case noProject:
+		hint, blocking = i18n.T(c, "assistant_task_start_needs_project"), true
+	case owner == taskOwnerHuman:
+		hint = i18n.T(c, "assistant_task_claim_hint")
+	default:
+		hint = i18n.T(c, "assistant_task_start_hint", "owner", taskOwnerName(c, s, owner),
+			"project", taskProjectLabel(c, s, project))
+	}
+	ui.Row(c.Key("start")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
+		taskFormNote(c, hint, blocking)
+		ui.Row(c.Key("actions")).Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+			if pane.cancel != nil {
+				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_task_cancel")).Disabled(d.busy || !s.CanWrite).Shrink(0).OnClick(pane.cancel)
 			}
-			ui.Row(c.Key("footer")).FillWidth().Gap(m.item).AlignItems(ui.Center).Wrap().Children(func() {
-				taskFormNote(c, hint, blocking)
-				ui.Row(c.Key("actions")).Shrink(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-					if revert {
-						kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(d.busy).Shrink(0).OnClick(fold)
-					}
-					kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, d.start.Owner), blocked, d.busy).Shrink(0).OnClick(start)
-				})
-			})
+			kit.PrimaryBusy(c.Key("start"), taskStartLabel(c, owner), blocked, d.busy).Shrink(0).OnClick(start)
 		})
 	})
 }

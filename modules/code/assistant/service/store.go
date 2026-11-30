@@ -30,10 +30,11 @@ const (
 	InProgress Status = "in_progress"
 	InReview   Status = "in_review"
 	Done       Status = "done"
+	Cancelled  Status = "cancelled"
 )
 
 func (s Status) valid() bool {
-	return s == Todo || s == InProgress || s == InReview || s == Done
+	return s == Todo || s == InProgress || s == InReview || s == Done || s == Cancelled
 }
 
 // Item is a work item and its optional session reference within Node.

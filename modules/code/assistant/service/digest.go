@@ -190,7 +190,7 @@ func (s *Store) BuildProjectDigest(node protocol.NodeID, project protocol.Projec
 				digest.InReview = append(digest.InReview, summary)
 			}
 		}
-		if item.NeedsInput != "" && item.Status != Done && item.Status != InReview {
+		if item.NeedsInput != "" && item.Status != Done && item.Status != Cancelled && item.Status != InReview {
 			digest.NeedsInput = append(digest.NeedsInput, summary)
 		}
 		if failedStartItems[item.ID] && (item.Status == Todo || item.Status == InProgress) &&

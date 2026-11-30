@@ -59,7 +59,7 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 	w.Await("owner digest dialog did not open", func() bool { return digestDialog().W > 0 })
 	// Turning the report on starts from weekdays; Every day adds the weekend.
 	clickAssistantNamed(w, digestDialog, assistantTaskCatalog.In("en", "assistant_digest_enable"))
-	clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", "assistant_digest_everyday"))
+	w.Click(awaitAssistantTaskControl(w, digestDialog, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_digest_everyday")))
 	clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
 	w.Await("owner digest dialog did not close and save", func() bool {
 		if digestDialog().W > 0 {

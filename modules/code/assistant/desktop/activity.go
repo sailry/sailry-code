@@ -146,7 +146,7 @@ func (p *workbench) projectActivities(current protocol.SessionID) []activityEntr
 			if !owned && source.Association == nil && validAssignmentRecipient(item.Target) {
 				owner.Target = item.Target // The task's explicit recipient, not ownership of the discussion.
 			}
-			if item.Status != service.Done && owner.Target == target {
+			if item.Status != service.Done && item.Status != service.Cancelled && owner.Target == target {
 				linked[source.ID] = append(linked[source.ID], item)
 			}
 		}
@@ -227,7 +227,7 @@ func (p *workbench) discussionActivity(child view.Session, item service.Item) (a
 	}
 	kind := activityKind(child, true)
 	if kind == "" {
-		if item.ID == 0 || item.Status == service.Done {
+		if item.ID == 0 || item.Status == service.Done || item.Status == service.Cancelled {
 			return activityEntry{}, false
 		}
 		kind = "follow-up"
@@ -257,7 +257,7 @@ func (p *workbench) projectWorkActivity(work view.Session, assignment service.As
 	run, task := work.Activity.Run, work.ProjectTask
 	kind := activityKind(work, run != nil && run.Turn == task.Turn)
 	if kind == "" {
-		if item.ID == 0 || item.Status == service.Done {
+		if item.ID == 0 || item.Status == service.Done || item.Status == service.Cancelled {
 			return activityEntry{}, false
 		}
 		kind = "follow-up"

@@ -244,7 +244,7 @@ func renderDigestWeekdays(c *ui.Context, days *[7]bool, disabled bool, onChange 
 				if onChange != nil {
 					onChange()
 				}
-			}).Grow(1).MinWidth(0)
+			}).Grow(1).Basis(0).MinWidth(0)
 		}
 	})
 }

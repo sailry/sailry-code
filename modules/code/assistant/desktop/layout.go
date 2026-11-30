@@ -73,6 +73,8 @@ func statusLabel(c *ui.Context, status service.Status) string {
 		return i18n.T(c, "assistant_in_review")
 	case service.Done:
 		return i18n.T(c, "assistant_done")
+	case service.Cancelled:
+		return i18n.T(c, "assistant_status_cancelled")
 	}
 	return string(status)
 }

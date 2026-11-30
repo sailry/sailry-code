@@ -691,10 +691,20 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 				FontSize(m.title).TextColor(p.Description()).SingleLine().Shrink(0).Padding(0, m.tight)
 			ui.Box(c.Key("gap")).Grow(1)
 			if task != 0 && a.OpenTaskByID != nil {
-				inboxToolbarButton(c, "open-task", icons.Tasks, i18n.T(c, "assistant_inbox_open_task"), "", false, func() { a.OpenTaskByID(task) })
+				kit.IconButton(c.Key("open-task"), icons.Tasks, i18n.T(c, "assistant_inbox_open_task"), inboxControl(c), false).
+					OnClick(func() { a.OpenTaskByID(task) })
+			}
+			if e.feed.inbox && a.OpenInboxItem != nil {
+				row := s.Inbox[e.feed.index]
+				if !row.remote() && (row.Session != (protocol.SessionID{}) || row.Project != (protocol.ProjectID{})) {
+					kit.IconButton(c.Key("open-conversation"), iconChat, i18n.T(c, "assistant_inbox_open_conversation"), inboxControl(c), false).
+						OnClick(func() { a.OpenInboxItem(row) })
+				}
 			}
 			if resolve != 0 && a.ResolveInbox != nil {
-				inboxToolbarButton(c, "resolve", icons.Check, i18n.T(c, "assistant_inbox_resolve"), "E", !s.CanWrite, handle)
+				label := i18n.T(c, "assistant_inbox_resolve")
+				kit.IconButton(c.Key("resolve"), icons.Check, label+" (E)", inboxControl(c), false).
+					Label(label).Disabled(!s.CanWrite).OnClick(handle)
 			}
 		})
 		ui.Scroll(c.Key("body")).Fill().MinHeight(0).Children(func() {
@@ -708,21 +718,6 @@ func renderInboxDetail(c *ui.Context, s screen, a screenActions, triage *project
 // inboxControl is the default control height: a text input's, as the
 // default Segmented beside the filter menus is.
 func inboxControl(c *ui.Context) float32 { return c.Theme().Space(8) }
-
-// inboxToolbarButton is a quiet action of the detail's toolbar: its icon,
-// label and key hint.
-func inboxToolbarButton(c *ui.Context, key string, icon *ui.SVG, label, hint string, disabled bool, run func()) {
-	p, m := theme.Of(c), metricsOf(c)
-	b := kit.Ghost(c.Key(key), label, false).Height(inboxControl(c)).PaddingX(m.item + m.tight).Gap(m.tight + m.hair).Shrink(0).Disabled(disabled).OnClick(run)
-	b.Children(func() {
-		ui.Icon(c.Key("icon"), icon).FontSize(16).PassThrough()
-		ui.Text(c.Key("label"), label).FontSize(m.title).SingleLine()
-		if hint != "" {
-			ui.Text(c.Key("hint"), hint).FontSize(m.caption).Font("monospace").TextColor(p.Description()).SingleLine().
-				Padding(0, 4).Radius(4).Border(1, p.Border)
-		}
-	})
-}
 
 // inboxButton is a detail action with its icon before its label: the
 // primary look for the entry's main action, the outline look otherwise.
@@ -815,6 +810,25 @@ func inboxActions(c *ui.Context, actions func()) {
 	ui.Row(c.Key("actions")).FillWidth().Wrap().Gap(metricsOf(c).item).AlignItems(ui.Center).Children(actions)
 }
 
+type inboxDecisionDraftKey struct{}
+
+type inboxDecisionDraft struct {
+	rowID  uint64
+	choice string
+	busy   bool
+}
+
+func inboxDecisionDraftOf(c *ui.Context, rowID uint64, options []string) *inboxDecisionDraft {
+	st := ui.Local(c.Root(), inboxDecisionDraftKey{}, func() inboxDecisionDraft { return inboxDecisionDraft{} })
+	if st.rowID != rowID {
+		st.rowID, st.choice, st.busy = rowID, "", false
+	}
+	if st.choice != "" && !slices.Contains(options, st.choice) {
+		st.choice = ""
+	}
+	return st
+}
+
 func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *taskBoardUI, row inboxRow, resolve uint64) {
 	body := row.Body
 	if row.LiveApproval && body == "" {
@@ -835,12 +849,37 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 			a.OpenInboxItem(row)
 		}
 	}
-	if row.Kind == service.InboxDecision && len(row.Options) > 0 {
-		renderInboxOptions(c, s, a, tasks, row)
+	hasDecisionOptions := row.Kind == service.InboxDecision && len(row.Options) > 0
+	var draft *inboxDecisionDraft
+	if hasDecisionOptions {
+		draft = inboxDecisionDraftOf(c, row.ID, row.Options)
+		renderInboxOptions(c, s, a, row, draft)
 	}
 	inboxActions(c, func() {
-		switch row.Kind {
-		case service.InboxReview:
+		switch {
+		case hasDecisionOptions:
+			unavailable := i18n.T(c, "assistant_inbox_decision_unavailable")
+			disabled := !s.CanWrite || a.ReplyInboxOption == nil || draft.choice == "" || draft.busy
+			kit.PrimaryBusy(c.Key("confirm"), i18n.T(c, "assistant_inbox_confirm"), disabled, draft.busy).OnClick(func() {
+				if disabled {
+					return
+				}
+				chosen := draft.choice
+				reply := formatDecisionOptionContext(c, row.Title, chosen)
+				draft.busy = true
+				a.ReplyInboxOption(row, chosen, reply, func(err error) {
+					draft.busy = false
+					switch {
+					case err == nil:
+						draft.choice = ""
+					case errors.Is(err, errInboxDecisionUnavailable):
+						tasks.finish(c, errors.New(unavailable), "")
+					default:
+						tasks.finish(c, err, "")
+					}
+				})
+			})
+		case row.Kind == service.InboxReview:
 			item, found := screenItem(s, row.Item)
 			if found && item.Status == service.InReview && a.AcceptTask != nil {
 				inboxButton(c, "accept", icons.Check, i18n.T(c, "assistant_task_accept"), true, !s.CanWrite).OnClick(func() {
@@ -851,7 +890,7 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 				// Returning asks for a note, which the task's own view takes.
 				inboxButton(c, "return", icons.Undo, i18n.T(c, "assistant_inbox_return"), false, false).OnClick(func() { a.OpenTaskByID(row.Item) })
 			}
-		case service.InboxApproval:
+		case row.Kind == service.InboxApproval:
 			if a.OpenInboxItem != nil {
 				inboxButton(c, "review", icons.Check, i18n.T(c, "assistant_contact_review"), true, false).OnClick(open)
 			}
@@ -866,43 +905,50 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 			}
 		}
 		if resolve != 0 && a.ResolveInbox != nil {
-			inboxButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_inbox_dismiss"), false, !s.CanWrite).OnClick(func() {
+			inboxButton(c, "dismiss", icons.CircleX, i18n.T(c, "assistant_inbox_dismiss"), false, !s.CanWrite || (draft != nil && draft.busy)).OnClick(func() {
 				a.ResolveInbox(resolve, service.InboxDismissed)
 			})
 		}
 	})
 }
 
-// renderInboxOptions are a decision's options as cards; choosing one
-// answers in Sailry's conversation and handles the decision.
-func renderInboxOptions(c *ui.Context, s screen, a screenActions, tasks *taskBoardUI, row inboxRow) {
+// renderInboxOptions lists a decision's options as selectable radio cards;
+// the user confirms their choice explicitly via the Confirm button below.
+func renderInboxOptions(c *ui.Context, s screen, a screenActions, row inboxRow, draft *inboxDecisionDraft) {
 	p, m := theme.Of(c), metricsOf(c)
-	unavailable := i18n.T(c, "assistant_inbox_decision_unavailable")
-	disabled := !s.CanWrite || a.ReplyInboxOption == nil
+	disabled := !s.CanWrite || a.ReplyInboxOption == nil || draft.busy
 	ui.Column(c.Key("options")).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
 		for i, option := range row.Options {
-			reply := formatDecisionOptionContext(c, row.Title, option)
-			b := ui.ButtonBase(c.Key(i)).Label(option).Disabled(disabled).FocusRingColor(p.Ring).FillWidth().MinWidth(0).
-				Padding(m.item+m.tight, m.inset-m.hair).Radius(p.RadiusLg).Border(1, p.Border).Gap(m.edge).AlignItems(ui.Center)
+			opt := option
+			selected := draft.choice == opt
+			border := p.Border
+			if selected {
+				border = p.Foreground
+			}
+			b := ui.ButtonBase(c.Key(i)).Label(opt).AccessSelected(selected).Disabled(disabled).FocusRingColor(p.Ring).FillWidth().MinWidth(0).
+				Padding(m.item+m.tight, m.inset-m.hair).Radius(p.RadiusLg).Border(1, border).Gap(m.edge).AlignItems(ui.Center)
+			if selected {
+				b.Background(p.Selected())
+			}
 			if !disabled {
 				b.Cursor(ui.CursorPointer).OnClick(func() {
-					a.ReplyInboxOption(row, option, reply, func(err error) {
-						switch {
-						case err == nil:
-						case errors.Is(err, errInboxDecisionUnavailable):
-							tasks.finish(c, errors.New(unavailable), "")
-						default:
-							tasks.finish(c, err, "")
-						}
-					})
+					draft.choice = opt
 				})
-				if b.Hovered() {
+				if !selected && b.Hovered() {
 					b.Background(p.Hover)
 				}
 			}
 			b.Children(func() {
-				ui.Box(c.Key("radio")).Size(14, 14).Radius(7).Border(1.5, p.MutedForeground).Shrink(0)
-				ui.Text(c.Key("text"), option).FontSize(m.title).TextColor(p.Foreground).Grow(1).Shrink(1).MinWidth(0)
+				ringColor := p.MutedForeground
+				if selected {
+					ringColor = p.Foreground
+				}
+				ui.Box(c.Key("radio")).Size(14, 14).Radius(7).Border(1.5, ringColor).Center().Shrink(0).Children(func() {
+					if selected {
+						ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(p.Foreground)
+					}
+				})
+				ui.Text(c.Key("text"), opt).FontSize(m.title).TextColor(p.Foreground).Grow(1).Shrink(1).MinWidth(0)
 			})
 		}
 	})
