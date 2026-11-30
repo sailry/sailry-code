@@ -1,12 +1,15 @@
 package desktop
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -390,6 +393,12 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			}
 			return notice
 		},
+		ComposerToolbar: func(c *ui.Context) {
+			p.renderDispatchPermissionPicker(c, scope, false)
+		},
+		ComposerToolbarCompact: func(c *ui.Context) {
+			p.renderDispatchPermissionPicker(c, scope, true)
+		},
 	}
 	mounted := p.services.MountConversation(spec)
 	if mounted.Render != nil && mounted.Close != nil {
@@ -408,6 +417,101 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		}
 	}
 	return mounted
+}
+
+type dispatchPermissionOption struct {
+	value    protocol.Permission
+	labelKey string
+	descKey  string
+	icon     *ui.SVG
+	warning  bool
+}
+
+var dispatchPermissionOptions = []dispatchPermissionOption{
+	{
+		value:    protocol.PermissionAsk,
+		labelKey: "assistant_dispatch_permission_ask",
+		descKey:  "assistant_dispatch_permission_ask_desc",
+		icon:     icons.CircleUser,
+	},
+	{
+		value:    protocol.PermissionProject,
+		labelKey: "assistant_dispatch_permission_project",
+		descKey:  "assistant_dispatch_permission_project_desc",
+		icon:     icons.CircleCheck,
+	},
+	{
+		value:    protocol.PermissionFull,
+		labelKey: "assistant_dispatch_permission_full",
+		descKey:  "assistant_dispatch_permission_full_desc",
+		icon:     icons.TriangleAlert,
+		warning:  true,
+	},
+}
+
+func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.Scope, compact bool) {
+	target := scope.Target
+	current := p.contactPermission(target)
+	active := dispatchPermissionOptions[1]
+	for _, opt := range dispatchPermissionOptions {
+		if opt.value == current {
+			active = opt
+			break
+		}
+	}
+	pal := theme.Of(c)
+	label := i18n.T(c, active.labelKey)
+	tip := i18n.T(c, "assistant_dispatch_permission_title") + " · " + label
+	disabled := !p.projection.CanWrite || !p.data.connected || p.mutating
+	menuID := fmt.Sprintf("assistant-dispatch-permission-%p-%s-%s", p, scope.Node.String(), target)
+	if disabled && kit.MenuOpen(c, menuID) {
+		kit.OpenMenu(c, menuID, false)
+	}
+	kit.MenuButton(c.Key("dispatch-permission"), menuID, func(b ui.Element) {
+		open := kit.MenuOpen(c, menuID)
+		ink := pal.MutedForeground
+		if active.warning {
+			ink = pal.Warning
+		}
+		b.Label(tip).Height(28).Radius(pal.Radius).AlignItems(ui.Center).
+			FocusRingColor(pal.Ring).Disabled(disabled)
+		if compact {
+			b.Padding(0, 6).Gap(3).Shrink(0)
+		} else {
+			b.Padding(0, 8).Gap(5).MinWidth(0).Shrink(1)
+		}
+		if !disabled {
+			b.Cursor(ui.CursorPointer)
+			if open || b.Hovered() || b.FocusVisible() {
+				b.Background(pal.Hover)
+				if !active.warning {
+					ink = pal.Foreground
+				}
+			}
+		}
+		b.Children(func() {
+			ui.Icon(c.Key("icon"), active.icon).FontSize(14).TextColor(ink).Shrink(0)
+			if !compact {
+				ui.Text(c.Key("label"), label).FontSize(kit.CaptionFont).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			}
+			ui.Icon(c.Key("chev"), icons.ChevronDown).FontSize(12).TextColor(ink).Shrink(0)
+		})
+		kit.Tooltip(c, b, tip)
+	}, func(menu *kit.Menu) {
+		for _, opt := range dispatchPermissionOptions {
+			item := menu.Item(i18n.T(c, opt.labelKey)).
+				Description(i18n.T(c, opt.descKey)).
+				Icon(opt.icon).
+				Checked(opt.value == current).
+				Disabled(disabled)
+			if opt.warning {
+				item.Warning()
+			}
+			if item.Chosen() {
+				p.setContactPermission(target, opt.value)
+			}
+		}
+	}, kit.MenuOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart, CheckRight: true})
 }
 
 // Switching views releases idle mounts, not the user's draft or unresolved

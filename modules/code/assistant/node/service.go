@@ -918,22 +918,27 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
+		var visibleContactPermissions map[string]protocol.Permission
+		if user.Local && !projectScoped {
+			visibleContactPermissions = state.ContactPermissions
+		}
 		return encodeJSON(struct {
-			Proposals      []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
-			HistoryBots    map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
-			Bots           []assistant.Bot                            `json:"bots"`
-			Items          []assistant.Item                           `json:"items"`
-			Bindings       []assistant.Binding                        `json:"bindings,omitempty"`
-			Groups         []assistant.Group                          `json:"groups"`
-			Charters       []assistant.Charter                        `json:"charters"`
-			Reports        []assistant.Report                         `json:"reports"`
-			Inbox          []assistant.InboxItem                      `json:"inbox"`
-			WakeUsage      map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
-			Minutes        []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
-			Sources        []assistant.ProjectSource                  `json:"sources,omitempty"`
-			Triage         []assistant.TriageItem                     `json:"triage,omitempty"`
-			StandingGrants []protocol.StandingApproval                `json:"standing_grants,omitempty"`
-		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
+			Proposals          []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
+			HistoryBots        map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
+			Bots               []assistant.Bot                            `json:"bots"`
+			Items              []assistant.Item                           `json:"items"`
+			Bindings           []assistant.Binding                        `json:"bindings,omitempty"`
+			Groups             []assistant.Group                          `json:"groups"`
+			Charters           []assistant.Charter                        `json:"charters"`
+			Reports            []assistant.Report                         `json:"reports"`
+			Inbox              []assistant.InboxItem                      `json:"inbox"`
+			WakeUsage          map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
+			Minutes            []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
+			Sources            []assistant.ProjectSource                  `json:"sources,omitempty"`
+			Triage             []assistant.TriageItem                     `json:"triage,omitempty"`
+			StandingGrants     []protocol.StandingApproval                `json:"standing_grants,omitempty"`
+			ContactPermissions map[string]protocol.Permission             `json:"contact_permissions,omitempty"`
+		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants, visibleContactPermissions}, nil)
 
 	case "command_center_index":
 		allBots, err := s.store.ListBots()
@@ -1736,6 +1741,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		var req struct {
 			Project protocol.ProjectID `json:"project"`
 			ID      uint64             `json:"id"`
+			Locale  string             `json:"locale,omitempty"`
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
 			return nil, nil, invalidCall("invalid triage_handoff payload")
@@ -1743,7 +1749,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
-		turn, err := s.handoffTriage(ctx, host, req.Project, req.ID, requestID)
+		turn, err := s.handoffTriage(ctx, host, req.Project, req.ID, req.Locale, requestID)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
@@ -1772,9 +1778,198 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Warning string                 `json:"warning,omitempty"`
 		}{Detail: detail, Warning: warning}, nil)
 
+	case "set_contact_permission":
+		if !user.Local || projectScoped {
+			return nil, nil, permissionDenied("only the local owner can change dispatched session permissions")
+		}
+		var req struct {
+			Target     string              `json:"target"`
+			Permission protocol.Permission `json:"permission"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil {
+			return nil, nil, invalidCall("invalid set_contact_permission payload")
+		}
+		if !assistant.ValidContactPermissionTarget(req.Target) {
+			return nil, nil, invalidCall("invalid contact permission target")
+		}
+		switch req.Permission {
+		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+		default:
+			return nil, nil, invalidCall("invalid contact permission")
+		}
+		target := assistant.NormalizeContactPermissionTarget(req.Target)
+		if err := s.store.SetContactPermission(target, req.Permission); err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		return encodeJSON(struct {
+			Target     string              `json:"target"`
+			Permission protocol.Permission `json:"permission"`
+		}{Target: target, Permission: req.Permission}, changedEvents(true))
+
 	default:
 		return nil, nil, invalidCall(fmt.Sprintf("unsupported assistant action %q", call.Action))
 	}
+}
+
+func (s *BoardService) executorPermissionForContact(target string) func(protocol.ProjectID) *protocol.Permission {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return func(protocol.ProjectID) *protocol.Permission {
+		perm, err := s.store.ContactPermission(target)
+		if err != nil {
+			perm = protocol.PermissionProject
+		}
+		return &perm
+	}
+}
+
+// resolveOwnerCatalog normalizes a work item owner supplied by a tool call:
+// it preserves "self" as the canonical local human owner, accepts canonical
+// "role:<uuid>" / "team:<uuid>", bare role/team UUIDs, or unambiguous
+// case-insensitive display names while respecting Bot/Squad desk scope.
+func resolveOwnerCatalog(ctx context.Context, host native.Host, inv *native.AgentInvocation, raw string) (string, error) {
+	owner := strings.TrimSpace(raw)
+	if owner == "" {
+		return "", nil
+	}
+	if strings.EqualFold(owner, "self") {
+		return "self", nil
+	}
+	roles, err := host.ListRoles(ctx)
+	if err != nil {
+		return "", err
+	}
+	teams, err := host.ListTeams(ctx)
+	if err != nil {
+		return "", err
+	}
+	inDeskScope := func(candidate string) error {
+		if inv == nil || inv.Session.Association == nil {
+			return nil
+		}
+		assoc := inv.Session.Association
+		switch assoc.Kind {
+		case assistant.BotDeskAssociation:
+			if candidate != "role:"+assoc.ID {
+				return permissionDenied("this Bot can only assign work to itself or the owner")
+			}
+		case assistant.SquadDeskAssociation:
+			if candidate == "team:"+assoc.ID {
+				return nil
+			}
+			for _, t := range teams {
+				if t.ID.String() != assoc.ID {
+					continue
+				}
+				for _, mid := range t.Members {
+					if candidate == "role:"+mid.String() {
+						return nil
+					}
+				}
+				break
+			}
+			return permissionDenied("group triage items can only be assigned to this group, its members, or the owner")
+		}
+		return nil
+	}
+	if strings.HasPrefix(owner, "role:") || strings.HasPrefix(owner, "team:") {
+		if err := validateOwnerCatalog(ctx, host, owner, ""); err != nil {
+			return "", err
+		}
+		if err := inDeskScope(owner); err != nil {
+			return "", err
+		}
+		return owner, nil
+	}
+	// Bare UUID lookup across roles and teams.
+	for _, r := range roles {
+		if r.ID.String() == owner {
+			cand := "role:" + r.ID.String()
+			if err := inDeskScope(cand); err != nil {
+				return "", err
+			}
+			return cand, nil
+		}
+	}
+	for _, t := range teams {
+		if t.ID.String() == owner {
+			cand := "team:" + t.ID.String()
+			if err := inDeskScope(cand); err != nil {
+				return "", err
+			}
+			return cand, nil
+		}
+	}
+	matchName := func(candidate, target string) bool {
+		name := strings.TrimSpace(target)
+		if strings.EqualFold(name, candidate) {
+			return true
+		}
+		if stripped, hasAt := strings.CutPrefix(candidate, "@"); hasAt {
+			stripped = strings.TrimSpace(stripped)
+			return stripped != "" && strings.EqualFold(name, stripped)
+		}
+		return false
+	}
+	// Restrict name resolution to the active desk's scope when in a Bot or Squad desk.
+	if inv != nil && inv.Session.Association != nil {
+		assoc := inv.Session.Association
+		switch assoc.Kind {
+		case assistant.BotDeskAssociation:
+			for _, r := range roles {
+				if r.ID.String() == assoc.ID && matchName(owner, r.Name) {
+					return "role:" + r.ID.String(), nil
+				}
+			}
+			return "", invalidCall("invalid work item owner")
+		case assistant.SquadDeskAssociation:
+			roleByID := make(map[protocol.RoleID]protocol.RoleProfile, len(roles))
+			for _, r := range roles {
+				roleByID[r.ID] = r
+			}
+			var matches []string
+			for _, t := range teams {
+				if t.ID.String() != assoc.ID {
+					continue
+				}
+				if matchName(owner, t.Name) {
+					matches = append(matches, "team:"+t.ID.String())
+				}
+				for _, mid := range t.Members {
+					if r, ok := roleByID[mid]; ok && matchName(owner, r.Name) {
+						matches = append(matches, "role:"+r.ID.String())
+					}
+				}
+				break
+			}
+			if len(matches) == 1 {
+				return matches[0], nil
+			}
+			if len(matches) > 1 {
+				return "", invalidCall("ambiguous work item owner; pass the exact role:<id> or team:<id>")
+			}
+			return "", invalidCall("invalid work item owner")
+		}
+	}
+	var matches []string
+	for _, r := range roles {
+		if matchName(owner, r.Name) {
+			matches = append(matches, "role:"+r.ID.String())
+		}
+	}
+	for _, t := range teams {
+		if matchName(owner, t.Name) {
+			matches = append(matches, "team:"+t.ID.String())
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", invalidCall("ambiguous work item owner; pass the exact role:<id> or team:<id>")
+	}
+	return "", invalidCall("invalid work item owner")
 }
 
 func validateOwnerCatalog(ctx context.Context, host native.Host, owner, previous string) error {

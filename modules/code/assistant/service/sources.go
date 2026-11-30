@@ -1586,6 +1586,18 @@ func (s *Store) PromoteTriageItem(
 	node protocol.NodeID,
 	owner, createdBy, titleOverride, descOverride, criteriaOverride string,
 ) (TriageItem, Item, error) {
+	return s.PromoteTriageItemInGroup(project, triageID, node, owner, "", createdBy, titleOverride, descOverride, criteriaOverride)
+}
+
+// PromoteTriageItemInGroup is PromoteTriageItem with an optional originating
+// squad key ("team:<id>") recorded on newly created cards so Squad chats can
+// start the card and inherit Squad execution permissions.
+func (s *Store) PromoteTriageItemInGroup(
+	project protocol.ProjectID,
+	triageID uint64,
+	node protocol.NodeID,
+	owner, sourceGroup, createdBy, titleOverride, descOverride, criteriaOverride string,
+) (TriageItem, Item, error) {
 	if project == (protocol.ProjectID{}) || triageID == 0 {
 		return TriageItem{}, Item{}, ErrTriageItemNotFound
 	}
@@ -1653,6 +1665,10 @@ func (s *Store) PromoteTriageItem(
 	if err != nil {
 		return TriageItem{}, Item{}, err
 	}
+	cleanGroup := strings.TrimSpace(sourceGroup)
+	if !strings.HasPrefix(cleanGroup, "team:") {
+		cleanGroup = ""
+	}
 	card := Item{
 		ID:                 uint64(len(data.Items)) + 1,
 		Revision:           1,
@@ -1663,6 +1679,7 @@ func (s *Store) PromoteTriageItem(
 		Description:        draft.Description,
 		AcceptanceCriteria: draft.AcceptanceCriteria,
 		Owner:              draft.Owner,
+		SourceGroup:        cleanGroup,
 		CreatedBy:          draft.CreatedBy,
 		CreatedAt:          now,
 		UpdatedAt:          now,

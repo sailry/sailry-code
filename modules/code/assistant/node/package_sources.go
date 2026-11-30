@@ -238,7 +238,8 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	} else if !strings.HasPrefix(src.TargetRecipient, "team:") {
 		return nil, permissionDenied("external member messages require a group")
 	}
-	if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) {
+	if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.SenderID)), "system:") {
 		return nil, invalidCall("invalid external sender information")
 	}
 	sender := protocol.ConversationExternalSender{ExternalID: in.SenderID, Name: strings.TrimSpace(in.SenderName), Channel: strings.TrimSpace(in.ChannelName), AvatarURL: in.SenderAvatar}

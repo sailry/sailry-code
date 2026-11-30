@@ -42,6 +42,13 @@ func completedDeskTask(call view.ConversationToolCall) (deskTaskReference, bool)
 			}
 			return deskTaskReference{Work: result.Work.ID, Project: result.Project, Title: title}, true
 		}
+	case "triage_external_item":
+		var result struct {
+			Item service.Item `json:"item"`
+		}
+		if json.Unmarshal(call.Result, &result) == nil && result.Item.ID != 0 && result.Item.Project != (protocol.ProjectID{}) {
+			return deskTaskReference{Item: result.Item.ID, Project: result.Item.Project, Title: result.Item.Title}, true
+		}
 	}
 	return deskTaskReference{}, false
 }
@@ -67,7 +74,7 @@ func (p *workbench) deskTools(scope service.Scope) *view.ConversationToolObserve
 		return &view.ActionCard{Body: func(c *ui.Context) { p.renderDeskTaskCard(c, scope, ref, readonly) }}
 	}
 	return &view.ConversationToolObserver{
-		Names:           []string{"dispatch_project_task", "create_project_todo"},
+		Names:           []string{"dispatch_project_task", "create_project_todo", "triage_external_item"},
 		Present:         func(call view.ConversationToolCall) *view.ActionCard { return completed(call, false) },
 		PresentReadOnly: func(call view.ConversationToolCall) *view.ActionCard { return completed(call, true) },
 		PresentApproval: func(call view.ConversationToolCall, confirm, cancel func()) *view.ActionCard {
@@ -120,6 +127,9 @@ func (p *workbench) renderDeskTaskCard(c *ui.Context, scope service.Scope, ref d
 	card := view.ActionCard{
 		Badge: p.projectNameFor(ref.Project),
 		Title: ref.Title,
+	}
+	if ref.Item != 0 {
+		card.Code = "#T-" + strconv.FormatUint(ref.Item, 10)
 	}
 	if found {
 		card.Code = "#T-" + strconv.FormatUint(item.ID, 10)

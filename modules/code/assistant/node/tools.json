@@ -5,7 +5,21 @@
       "operation": "project_tasks.start",
       "description": "Dispatch an independent task in the selected project. Its saved autonomy controls whether the owner must confirm first. Call only when the user explicitly asks to start/dispatch work now. A project mention, @mention, recipient choice, discussion, plan selection, or progress question never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. For a selected Squad or Bot, pass its exact team or role ID and revision. Omit both for the default model. To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
-      "display": {"label": "Dispatch project task"}
+      "display": {
+        "label": "Dispatch project task",
+        "locales": {
+          "en": "Dispatch project task",
+          "zh-CN": "派发项目任务",
+          "zh-TW": "派發專案任務",
+          "ja": "プロジェクトタスクを割り当て",
+          "ko": "프로젝트 작업 배정",
+          "fr": "Affecter une tâche du projet",
+          "de": "Projektaufgabe zuweisen",
+          "es": "Asignar tarea del proyecto",
+          "pt-BR": "Atribuir tarefa do projeto",
+          "ru": "Назначить задачу проекта"
+        }
+      }
     },
     {
       "name": "create_project_todo",
@@ -26,14 +40,42 @@
       },
       "description": "Add a Todo card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title, a self-contained brief in message, and confirmed acceptance_criteria when specified (if creating from an agreed discussion plan card, snapshot the agreed goals, scope, deliverables and criteria here so later edits to the plan card never silently alter the task). If asked to set an owner, use the exact team or role ID and revision from list_project_tasks, or human=true for the local human owner; otherwise omit owner. Never infer permission to create a task from a project mention, recipient choice, discussion, or selecting a plan option alone. This does not dispatch or start work.",
       "initial": true,
-      "display": {"label": "Add project todo"}
+      "display": {
+        "label": "Add project todo",
+        "locales": {
+          "en": "Add project todo",
+          "zh-CN": "创建项目待办",
+          "zh-TW": "建立專案待辦",
+          "ja": "プロジェクトToDoを追加",
+          "ko": "프로젝트 할 일 추가",
+          "fr": "Ajouter une tâche à faire",
+          "de": "Projekt-Aufgabe anlegen",
+          "es": "Agregar tarea pendiente",
+          "pt-BR": "Adicionar pendência do projeto",
+          "ru": "Добавить задачу в список"
+        }
+      }
     },
     {
       "name": "assign_task_owner",
       "operation": "project_tasks.assign_owner",
       "description": "Change the primary owner of an existing task card, without starting work or changing its executor, stage, or execution session. Call only when the user explicitly asks to change a specific card's owner in a specific project. Use list_project_tasks with that project to get the exact item number, current revision, and available team or role ID and revision. Set exactly one of team, role, or human=true for the local human owner. Ask if the project, card or owner is ambiguous, or if it is unclear whether the user wants only to reassign ownership versus start execution now; never guess IDs or default to the current chat recipient. Report the exact outcome clearly.",
       "initial": true,
-      "display": {"label": "Change task owner"}
+      "display": {
+        "label": "Change task owner",
+        "locales": {
+          "en": "Change task owner",
+          "zh-CN": "指派任务负责人",
+          "zh-TW": "指派任務負責人",
+          "ja": "タスク担当者を変更",
+          "ko": "작업 담당자 변경",
+          "fr": "Changer le responsable",
+          "de": "Aufgabeninhaber ändern",
+          "es": "Cambiar responsable",
+          "pt-BR": "Alterar responsável",
+          "ru": "Сменить исполнителя"
+        }
+      }
     },
     {
       "name": "list_project_tasks",
@@ -53,7 +95,21 @@
       },
       "description": "In a project lead session, project is implicit (omit it to read this project's task board; foreign projects are rejected). In the Sailry conversation, pass an exact project ID (from an @-selected project_ref in the user's message) in project to read its saved autonomy, task board, live progress/blockers/pending deliveries, and available Bot and Squad selections; pass item to read a specific card's full brief and acceptance criteria. Use the returned item and revision for owner edits or starting an existing card without a work_id; work_id is a separate dispatch identifier. Without project (outside lead sessions), read only work from this Bot conversation: pass task to read a known stable execution ID, work=true to list stable execution records, session to read a specific execution's public reply, or no arguments to list execution receipts. Never ask a human user to type a raw project ID (UUID); if no project is @mentioned and no matching conversation work exists, ask the user to @mention the project in the composer. Use next_before as before with the same list. An ordinary final reply is not a delivery. This never modifies or starts work.",
       "initial": true,
-      "display": {"label": "List project tasks"}
+      "display": {
+        "label": "List project tasks",
+        "locales": {
+          "en": "List project tasks",
+          "zh-CN": "查看项目任务",
+          "zh-TW": "查看專案任務",
+          "ja": "プロジェクトタスク一覧",
+          "ko": "프로젝트 작업 목록",
+          "fr": "Lister les tâches du projet",
+          "de": "Projektaufgaben auflisten",
+          "es": "Listar tareas del proyecto",
+          "pt-BR": "Listar tarefas do projeto",
+          "ru": "Список задач проекта"
+        }
+      }
     },
     {
       "name": "post_project_report",
@@ -76,7 +132,21 @@
       "initial": true,
       "read_only": true,
       "discussion_allowed": true,
-      "display": {"label": "Post project report"}
+      "display": {
+        "label": "Post project report",
+        "locales": {
+          "en": "Post project report",
+          "zh-CN": "发布项目简报",
+          "zh-TW": "發布專案簡報",
+          "ja": "プロジェクト報告を投稿",
+          "ko": "프로젝트 보고서 게시",
+          "fr": "Publier un rapport de projet",
+          "de": "Projektbericht veröffentlichen",
+          "es": "Publicar informe del proyecto",
+          "pt-BR": "Publicar relatório do projeto",
+          "ru": "Опубликовать отчёт проекта"
+        }
+      }
     },
     {
       "name": "escalate_to_owner",
@@ -97,7 +167,21 @@
       "initial": true,
       "read_only": true,
       "discussion_allowed": true,
-      "display": {"label": "Escalate to owner"}
+      "display": {
+        "label": "Escalate to owner",
+        "locales": {
+          "en": "Escalate to owner",
+          "zh-CN": "升级给负责人",
+          "zh-TW": "升級給負責人",
+          "ja": "オーナーへエスカレーション",
+          "ko": "소유자에게 에스컬레이션",
+          "fr": "Escalader au responsable",
+          "de": "An Eigentümer eskalieren",
+          "es": "Escalar al responsable",
+          "pt-BR": "Escalar ao responsável",
+          "ru": "Эскалировать владельцу"
+        }
+      }
     },
     {
       "name": "resolve_escalation",
@@ -113,7 +197,21 @@
       "initial": true,
       "read_only": true,
       "discussion_allowed": true,
-      "display": {"label": "Resolve escalation"}
+      "display": {
+        "label": "Resolve escalation",
+        "locales": {
+          "en": "Resolve escalation",
+          "zh-CN": "关闭升级事项",
+          "zh-TW": "關閉升級事項",
+          "ja": "エスカレーションを解決",
+          "ko": "에스컬레이션 해결",
+          "fr": "Résoudre l'escalade",
+          "de": "Eskalation abschließen",
+          "es": "Resolver escalado",
+          "pt-BR": "Resolver escalonamento",
+          "ru": "Закрыть эскалацию"
+        }
+      }
     },
     {
       "name": "list_project_reports",
@@ -130,7 +228,21 @@
       "read_only": true,
       "concurrent": true,
       "discussion_allowed": true,
-      "display": {"label": "List project reports"}
+      "display": {
+        "label": "List project reports",
+        "locales": {
+          "en": "List project reports",
+          "zh-CN": "查看项目简报",
+          "zh-TW": "查看專案簡報",
+          "ja": "プロジェクト報告一覧",
+          "ko": "프로젝트 보고서 목록",
+          "fr": "Lister les rapports",
+          "de": "Projektberichte auflisten",
+          "es": "Listar informes",
+          "pt-BR": "Listar relatórios",
+          "ru": "Список отчётов проекта"
+        }
+      }
     },
     {
       "name": "list_triage_items",
@@ -148,7 +260,21 @@
       "read_only": true,
       "concurrent": true,
       "discussion_allowed": true,
-      "display": {"label": "List triage items"}
+      "display": {
+        "label": "List triage items",
+        "locales": {
+          "en": "List triage items",
+          "zh-CN": "查看待分拣项",
+          "zh-TW": "查看待分揀項",
+          "ja": "トリアージ項目一覧",
+          "ko": "분류 항목 목록",
+          "fr": "Lister les éléments à trier",
+          "de": "Triage-Einträge auflisten",
+          "es": "Listar elementos por clasificar",
+          "pt-BR": "Listar itens de triagem",
+          "ru": "Список входящих обращений"
+        }
+      }
     },
     {
       "name": "read_triage_detail",
@@ -166,7 +292,21 @@
       "read_only": true,
       "concurrent": true,
       "discussion_allowed": true,
-      "display": {"label": "Read triage detail"}
+      "display": {
+        "label": "Read triage detail",
+        "locales": {
+          "en": "Read triage detail",
+          "zh-CN": "读取反馈详情",
+          "zh-TW": "讀取回饋詳情",
+          "ja": "フィードバック詳細を取得",
+          "ko": "피드백 상세 조회",
+          "fr": "Lire le détail du retour",
+          "de": "Feedback-Details lesen",
+          "es": "Leer detalle del reporte",
+          "pt-BR": "Ler detalhes do feedback",
+          "ru": "Прочитать детали обращения"
+        }
+      }
     },
     {
       "name": "triage_external_item",
@@ -188,7 +328,21 @@
       "initial": true,
       "read_only": false,
       "discussion_allowed": true,
-      "display": {"label": "Triage external item"}
+      "display": {
+        "label": "Triage external item",
+        "locales": {
+          "en": "Triage external item",
+          "zh-CN": "分拣外部反馈",
+          "zh-TW": "分揀外部回饋",
+          "ja": "外部フィードバックを分類",
+          "ko": "외부 피드백 분류",
+          "fr": "Trier un retour externe",
+          "de": "Externes Feedback triagieren",
+          "es": "Clasificar reporte externo",
+          "pt-BR": "Triar feedback externo",
+          "ru": "Разобрать внешнее обращение"
+        }
+      }
     },
     {
       "name": "list_project_sessions",
@@ -206,7 +360,21 @@
       "read_only": true,
       "concurrent": true,
       "discussion_allowed": true,
-      "display": {"label": "List project conversations"}
+      "display": {
+        "label": "List project conversations",
+        "locales": {
+          "en": "List project conversations",
+          "zh-CN": "查看项目会话",
+          "zh-TW": "查看專案對話",
+          "ja": "プロジェクト会話一覧",
+          "ko": "프로젝트 대화 목록",
+          "fr": "Lister les conversations",
+          "de": "Projektgespräche auflisten",
+          "es": "Listar conversaciones",
+          "pt-BR": "Listar conversas do projeto",
+          "ru": "Список бесед проекта"
+        }
+      }
     },
     {
       "name": "answer_task_question",
@@ -223,7 +391,21 @@
       "initial": true,
       "read_only": false,
       "discussion_allowed": true,
-      "display": {"label": "Answer task question"}
+      "display": {
+        "label": "Answer task question",
+        "locales": {
+          "en": "Answer task question",
+          "zh-CN": "回答任务提问",
+          "zh-TW": "回答任務提問",
+          "ja": "タスクの質問に回答",
+          "ko": "작업 질문에 답변",
+          "fr": "Répondre à la question",
+          "de": "Aufgabenfrage beantworten",
+          "es": "Responder pregunta de tarea",
+          "pt-BR": "Responder pergunta da tarefa",
+          "ru": "Ответить на вопрос задачи"
+        }
+      }
     }
   ]
 }

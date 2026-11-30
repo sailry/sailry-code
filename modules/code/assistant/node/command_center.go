@@ -223,7 +223,7 @@ func writeTriagePromptLine(b *strings.Builder, it assistant.TriageItem) {
 	if label == "" {
 		label = it.Ref.ID
 	}
-	fmt.Fprintf(b, "- triage #%d [%s/%s] <untrusted_external_data>%s %s", it.ID, it.Ref.Provider, it.Ref.Kind, escapeUntrustedExternal(compactLine(label, 64)), escapeUntrustedExternal(compactLine(it.Title, 120)))
+	fmt.Fprintf(b, "- triage #%d [%s/%s] <untrusted_external_data>%s %s", it.ID, escapeUntrustedExternal(compactLine(it.Ref.Provider, 32)), escapeUntrustedExternal(compactLine(it.Ref.Kind, 32)), escapeUntrustedExternal(compactLine(label, 64)), escapeUntrustedExternal(compactLine(it.Title, 120)))
 	if it.CIState != "" {
 		fmt.Fprintf(b, " (ci=%s)", escapeUntrustedExternal(compactLine(it.CIState, 32)))
 	}

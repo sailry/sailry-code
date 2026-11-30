@@ -1927,12 +1927,12 @@ func renderInboxCollapsibleHeader(c *ui.Context, entry *inboxDetailEntry, secKey
 		chevron = icons.ChevronRight
 	}
 	btn := ui.ButtonBase(c.Key("toggle")).Label(title).Expanded(!collapsed).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
-		FillWidth().MinWidth(0).Padding(m.tight, 0).Radius(p.Radius).Gap(m.item).AlignItems(ui.Center)
+		FillWidth().MinWidth(0).Padding(m.tight, 0).Radius(p.Radius).Gap(m.item).Justify(ui.Start).AlignItems(ui.Center)
 	btn.OnClick(func() {
 		entry.collapsed[secKey] = !collapsed
 	}).Children(func() {
-		ui.Icon(c.Key("chev"), chevron).FontSize(14).TextColor(p.MutedForeground).Shrink(0)
-		ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Icon(c.Key("chev"), chevron).FontSize(14).TextColor(headingInk(p)).Shrink(0)
+		ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(headingInk(p)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		if countLabel != "" {
 			kit.Badge(c.Key("count"), countLabel, kit.Neutral)
 		}
@@ -1951,7 +1951,7 @@ func renderInboxTriageSection(c *ui.Context, entry *inboxDetailEntry, tasks *tas
 		switch section.Kind {
 		case service.TriageDetailSectionMarkdown:
 			if title != "" {
-				ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).FillWidth().MinWidth(0)
+				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(headingInk(p)).FillWidth().MinWidth(0)
 			}
 			if md := strings.TrimSpace(section.Markdown); md != "" {
 				kit.Markdown(c.Key("md"), md, kit.MarkdownProps{Variant: kit.MarkdownDocument}).FillWidth().MinWidth(0)
@@ -1969,7 +1969,7 @@ func renderInboxTriageSection(c *ui.Context, entry *inboxDetailEntry, tasks *tas
 				ui.Row(c.Key("stack-head")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
 					ui.Row(c.Key("left")).Grow(1).Shrink(1).MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
 						if title != "" {
-							ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+							ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(headingInk(p)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 						}
 						kit.Badge(c.Key("count"), i18n.T(c, "assistant_triage_frames_count", "count", strconv.Itoa(frameCount)), kit.Neutral)
 					})
@@ -2042,7 +2042,7 @@ func renderInboxTriageSection(c *ui.Context, entry *inboxDetailEntry, tasks *tas
 				return
 			}
 			if title != "" {
-				ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).FillWidth().MinWidth(0)
+				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(headingInk(p)).FillWidth().MinWidth(0)
 			}
 			if codeText := strings.TrimSpace(section.Code); codeText != "" {
 				fence := "```"

@@ -264,37 +264,38 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
-	IMCursors           map[string]string        `json:"im_cursors,omitempty"`
-	WorkMigration       uint64                   `json:"work_migration,omitempty"`
-	GroupMigration      int                      `json:"group_migration,omitempty"`
-	Version             int                      `json:"version"`
-	Items               []Item                   `json:"items"`
-	Bindings            []Binding                `json:"conversations,omitempty"`
-	Groups              []Group                  `json:"groups,omitempty"`
-	Records             []TaskRecord             `json:"task_history,omitempty"`
-	Charters            []Charter                `json:"charters,omitempty"`
-	Bots                []Bot                    `json:"bots,omitempty"`
-	RetiredBotSessions  []retiredBotSession      `json:"retired_bot_sessions,omitempty"`
-	LeadGenerations     map[string]uint64        `json:"lead_generations,omitempty"`
-	Reports             []Report                 `json:"reports,omitempty"`
-	Inbox               []InboxItem              `json:"inbox,omitempty"`
-	NextReportID        uint64                   `json:"next_report_id,omitempty"`
-	NextInboxID         uint64                   `json:"next_inbox_id,omitempty"`
-	SailryChat          *storedSailryChat        `json:"digest_config,omitempty"`
-	LeadReports         map[string]uint64        `json:"lead_reports,omitempty"`
-	WakeUsage           []ProjectWakeUsage       `json:"wake_usage,omitempty"`
-	WakeHandled         []WakeHandled            `json:"wake_handled,omitempty"`
-	PendingBriefWakes   []PendingBriefWake       `json:"pending_brief_wakes,omitempty"`
-	Minutes             []MeetingMinutes         `json:"minutes,omitempty"`
-	NextMinutesID       uint64                   `json:"next_minutes_id,omitempty"`
-	SourceWakes         map[string]SourceWake    `json:"source_wakes,omitempty"`
-	SourceEvents        map[string]SourceReceipt `json:"source_events,omitempty"`
-	SourceEffects       map[string]SourceEffect  `json:"source_effects,omitempty"`
-	Sources             []ProjectSource          `json:"sources,omitempty"`
-	TriageItems         []TriageItem             `json:"triage_items,omitempty"`
-	NextTriageID        uint64                   `json:"next_triage_id,omitempty"`
-	NextTriageSeq       uint64                   `json:"next_triage_seq,omitempty"`
-	DismissedTriageRefs []DismissedTriageRef     `json:"dismissed_triage_refs,omitempty"`
+	IMCursors           map[string]string              `json:"im_cursors,omitempty"`
+	WorkMigration       uint64                         `json:"work_migration,omitempty"`
+	GroupMigration      int                            `json:"group_migration,omitempty"`
+	Version             int                            `json:"version"`
+	Items               []Item                         `json:"items"`
+	Bindings            []Binding                      `json:"conversations,omitempty"`
+	Groups              []Group                        `json:"groups,omitempty"`
+	Records             []TaskRecord                   `json:"task_history,omitempty"`
+	Charters            []Charter                      `json:"charters,omitempty"`
+	Bots                []Bot                          `json:"bots,omitempty"`
+	RetiredBotSessions  []retiredBotSession            `json:"retired_bot_sessions,omitempty"`
+	LeadGenerations     map[string]uint64              `json:"lead_generations,omitempty"`
+	Reports             []Report                       `json:"reports,omitempty"`
+	Inbox               []InboxItem                    `json:"inbox,omitempty"`
+	NextReportID        uint64                         `json:"next_report_id,omitempty"`
+	NextInboxID         uint64                         `json:"next_inbox_id,omitempty"`
+	SailryChat          *storedSailryChat              `json:"digest_config,omitempty"`
+	LeadReports         map[string]uint64              `json:"lead_reports,omitempty"`
+	WakeUsage           []ProjectWakeUsage             `json:"wake_usage,omitempty"`
+	WakeHandled         []WakeHandled                  `json:"wake_handled,omitempty"`
+	PendingBriefWakes   []PendingBriefWake             `json:"pending_brief_wakes,omitempty"`
+	Minutes             []MeetingMinutes               `json:"minutes,omitempty"`
+	NextMinutesID       uint64                         `json:"next_minutes_id,omitempty"`
+	SourceWakes         map[string]SourceWake          `json:"source_wakes,omitempty"`
+	SourceEvents        map[string]SourceReceipt       `json:"source_events,omitempty"`
+	SourceEffects       map[string]SourceEffect        `json:"source_effects,omitempty"`
+	Sources             []ProjectSource                `json:"sources,omitempty"`
+	TriageItems         []TriageItem                   `json:"triage_items,omitempty"`
+	NextTriageID        uint64                         `json:"next_triage_id,omitempty"`
+	NextTriageSeq       uint64                         `json:"next_triage_seq,omitempty"`
+	DismissedTriageRefs []DismissedTriageRef           `json:"dismissed_triage_refs,omitempty"`
+	ContactPermissions  map[string]protocol.Permission `json:"contact_permissions,omitempty"`
 
 	assignments map[assignmentKey]uint64 // Current and historical assignment owners, rebuilt on load.
 	workIDs     map[nodeWorkKey]uint64   // Node work IDs and pending start reservations, rebuilt on load.
@@ -314,6 +315,7 @@ func cloneStoreData(d storeData) storeData {
 	out.LeadReports = maps.Clone(d.LeadReports)
 	out.SourceEvents = maps.Clone(d.SourceEvents)
 	out.SourceEffects = maps.Clone(d.SourceEffects)
+	out.ContactPermissions = maps.Clone(d.ContactPermissions)
 	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)
 	out.Bindings = slices.Clone(d.Bindings)
 	if d.Groups != nil {
@@ -850,17 +852,18 @@ func (s *Store) load() (storeData, error) {
 // UTC wake usage, group-chat meeting minutes, external project sources, and
 // triage items.
 type CommandCenterState struct {
-	Bots        []Bot
-	Items       []Item
-	Bindings    []Binding
-	Groups      []Group
-	Charters    []Charter
-	Reports     []Report
-	Inbox       []InboxItem
-	WakeUsage   map[protocol.ProjectID]int
-	Minutes     []MeetingMinutes
-	Sources     []ProjectSource
-	TriageItems []TriageItem
+	Bots               []Bot
+	Items              []Item
+	Bindings           []Binding
+	Groups             []Group
+	Charters           []Charter
+	Reports            []Report
+	Inbox              []InboxItem
+	WakeUsage          map[protocol.ProjectID]int
+	Minutes            []MeetingMinutes
+	Sources            []ProjectSource
+	TriageItems        []TriageItem
+	ContactPermissions map[string]protocol.Permission
 }
 
 // ReadCommandCenter returns one consistent snapshot of the board, conversation
@@ -910,19 +913,129 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 	for i, c := range data.Charters {
 		data.Charters[i] = c.forOwner()
 	}
+	perms := make(map[string]protocol.Permission, len(data.ContactPermissions))
+	for k, v := range data.ContactPermissions {
+		norm := NormalizeContactPermissionTarget(k)
+		if k != norm {
+			if _, hasCanonical := data.ContactPermissions[norm]; hasCanonical {
+				continue
+			}
+		}
+		switch v {
+		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+			if v != protocol.PermissionProject {
+				perms[norm] = v
+			}
+		}
+	}
+	if len(perms) == 0 {
+		perms = nil
+	}
 	return CommandCenterState{
-		Bots:        data.botsWithDefault(),
-		Items:       data.Items,
-		Bindings:    data.Bindings,
-		Groups:      nil,
-		Charters:    data.Charters,
-		Reports:     data.Reports,
-		Inbox:       data.Inbox,
-		WakeUsage:   usage,
-		Minutes:     nil,
-		Sources:     sources,
-		TriageItems: triage,
+		Bots:               data.botsWithDefault(),
+		Items:              data.Items,
+		Bindings:           data.Bindings,
+		Groups:             nil,
+		Charters:           data.Charters,
+		Reports:            data.Reports,
+		Inbox:              data.Inbox,
+		WakeUsage:          usage,
+		Minutes:            nil,
+		Sources:            sources,
+		TriageItems:        triage,
+		ContactPermissions: perms,
 	}, nil
+}
+
+// NormalizeContactPermissionTarget maps all aliases of Sailry's built-in chat
+// ("", "sailry", "bot", "bot:default") onto the canonical LeadBot key ("bot").
+func NormalizeContactPermissionTarget(target string) string {
+	key := strings.TrimSpace(target)
+	switch key {
+	case "", "sailry", LeadBot, "bot:" + DefaultBotID:
+		return LeadBot
+	default:
+		return key
+	}
+}
+
+// ValidContactPermissionTarget reports whether target names a valid contact
+// permission scope (Sailry, a role Bot, a team Squad, or a custom bot).
+func ValidContactPermissionTarget(target string) bool {
+	key := NormalizeContactPermissionTarget(target)
+	if key == LeadBot {
+		return true
+	}
+	kind, id, ok := strings.Cut(key, ":")
+	if !ok || strings.TrimSpace(id) == "" || len(key) > 128 || strings.ContainsFunc(key, unicode.IsControl) {
+		return false
+	}
+	switch kind {
+	case "role", "team", "bot":
+		return true
+	default:
+		return false
+	}
+}
+
+// ContactPermission returns the saved dispatched-session permission for a
+// Bot, Squad, or Sailry chat target, defaulting to PermissionProject.
+func (s *Store) ContactPermission(target string) (protocol.Permission, error) {
+	key := NormalizeContactPermissionTarget(target)
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return protocol.PermissionProject, err
+	}
+	if perm, ok := data.ContactPermissions[key]; ok {
+		switch perm {
+		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+			return perm, nil
+		}
+	}
+	// Honor any legacy "sailry" key written before target normalization.
+	if key == LeadBot {
+		if perm, ok := data.ContactPermissions["sailry"]; ok {
+			switch perm {
+			case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+				return perm, nil
+			}
+		}
+	}
+	return protocol.PermissionProject, nil
+}
+
+// SetContactPermission persists the execution permission inherited by project
+// tasks dispatched from a Bot, Squad, or Sailry chat target.
+func (s *Store) SetContactPermission(target string, perm protocol.Permission) error {
+	if !ValidContactPermissionTarget(target) {
+		return fmt.Errorf("invalid contact permission target %q", target)
+	}
+	key := NormalizeContactPermissionTarget(target)
+	switch perm {
+	case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+	default:
+		return fmt.Errorf("invalid contact permission %q", perm)
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	if data.ContactPermissions == nil {
+		data.ContactPermissions = map[string]protocol.Permission{}
+	}
+	if key == LeadBot {
+		delete(data.ContactPermissions, "sailry")
+	}
+	if perm == protocol.PermissionProject {
+		delete(data.ContactPermissions, key)
+	} else {
+		data.ContactPermissions[key] = perm
+	}
+	return s.save(data)
 }
 
 // RecordPosition returns the current 1-based task history cursor (total number

@@ -29,7 +29,7 @@ func renderReportBulletSection(c *ui.Context, key, heading string, lines []strin
 	}
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key(key)).FillWidth().Gap(kit.TitleGap).Children(func() {
-		ui.Text(c.Key("heading"), heading).FontSize(kit.RowFont).TextColor(p.MutedForeground).SingleLine()
+		ui.Text(c.Key("heading"), heading).FontSize(kit.RowFont).TextColor(headingInk(p)).SingleLine()
 		for i, line := range lines {
 			ui.Row(c.Key(i)).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
 				ui.Text(c.Key("dot"), "•").FontSize(kit.RowFont).TextColor(p.Description()).Shrink(0)

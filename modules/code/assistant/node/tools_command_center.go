@@ -541,6 +541,80 @@ func nowOrWall(host native.Host) time.Time {
 	return time.Now()
 }
 
+// resolveTriageProjectInput matches a project argument that may be either a
+// canonical project UUID or a unique case-insensitive project name (with optional @).
+func resolveTriageProjectInput(raw string, allowed map[protocol.ProjectID]string) (protocol.ProjectID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return protocol.ProjectID{}, invalidCall("invalid project ID")
+	}
+	if parsed, err := protocol.ParseProjectID(trimmed); err == nil && parsed != (protocol.ProjectID{}) {
+		if _, ok := allowed[parsed]; !ok {
+			return protocol.ProjectID{}, permissionDenied("project access is unavailable")
+		}
+		return parsed, nil
+	}
+	matchByName := func(candidate string) (protocol.ProjectID, int) {
+		if candidate == "" {
+			return protocol.ProjectID{}, 0
+		}
+		var matched protocol.ProjectID
+		var count int
+		for id, name := range allowed {
+			if strings.EqualFold(strings.TrimSpace(name), candidate) {
+				matched = id
+				count++
+			}
+		}
+		return matched, count
+	}
+	if id, count := matchByName(trimmed); count == 1 {
+		return id, nil
+	} else if count > 1 {
+		return protocol.ProjectID{}, invalidCall("ambiguous project name; pass the project ID")
+	}
+	if stripped, hasAt := strings.CutPrefix(trimmed, "@"); hasAt {
+		stripped = strings.TrimSpace(stripped)
+		if id, count := matchByName(stripped); count == 1 {
+			return id, nil
+		} else if count > 1 {
+			return protocol.ProjectID{}, invalidCall("ambiguous project name; pass the project ID")
+		}
+	}
+	return protocol.ProjectID{}, invalidCall("invalid project ID")
+}
+
+func matchesProjectInput(ctx context.Context, host native.Host, target protocol.ProjectID, raw string, leadScoped bool) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	if parsed, err := protocol.ParseProjectID(trimmed); err == nil {
+		return parsed == target
+	}
+	allowed, err := authorizedProjects(ctx, host)
+	if err != nil {
+		return false
+	}
+	if leadScoped {
+		name, ok := allowed[target]
+		if !ok {
+			return false
+		}
+		name = strings.TrimSpace(name)
+		if strings.EqualFold(name, trimmed) {
+			return true
+		}
+		if stripped, hasAt := strings.CutPrefix(trimmed, "@"); hasAt {
+			stripped = strings.TrimSpace(stripped)
+			return stripped != "" && strings.EqualFold(name, stripped)
+		}
+		return false
+	}
+	matched, err := resolveTriageProjectInput(trimmed, allowed)
+	return err == nil && matched == target
+}
+
 func buildListTriageItemsTool(
 	spec native.ToolSpec,
 	host native.Host,
@@ -586,8 +660,7 @@ func buildListTriageItemsTool(
 				return toolFaultResult(err)
 			}
 			if raw := strings.TrimSpace(req.Project); raw != "" {
-				parsed, err := protocol.ParseProjectID(raw)
-				if err != nil || parsed != leadProject {
+				if !matchesProjectInput(ctx, host, leadProject, raw, true) {
 					return toolFaultResult(permissionDenied("triage query project does not match the project lead scope"))
 				}
 			}
@@ -599,12 +672,9 @@ func buildListTriageItemsTool(
 				return toolFaultResult(err)
 			}
 			if raw := strings.TrimSpace(req.Project); raw != "" {
-				parsed, err := protocol.ParseProjectID(raw)
-				if err != nil || parsed == (protocol.ProjectID{}) {
-					return toolFaultResult(invalidCall("invalid project ID"))
-				}
-				if _, ok := allowed[parsed]; !ok {
-					return toolFaultResult(permissionDenied("project access is unavailable"))
+				parsed, err := resolveTriageProjectInput(raw, allowed)
+				if err != nil {
+					return toolFaultResult(err)
 				}
 				filterProject = parsed
 			}
@@ -673,14 +743,13 @@ func buildReadTriageDetailTool(
 		if !found {
 			return toolFaultResult(notFound)
 		}
-		if raw := strings.TrimSpace(req.Project); raw != "" {
-			parsed, err := protocol.ParseProjectID(raw)
-			if err != nil || parsed != item.Project {
-				return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
-			}
-		}
 		if leadProject != (protocol.ProjectID{}) && item.Project != leadProject {
 			return toolFaultResult(notFound)
+		}
+		if raw := strings.TrimSpace(req.Project); raw != "" {
+			if !matchesProjectInput(ctx, host, item.Project, raw, leadProject != (protocol.ProjectID{})) {
+				return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
+			}
 		}
 		if err := host.CheckProjectAccess(ctx, item.Project, false); err != nil {
 			return toolFaultResult(err)
@@ -762,11 +831,9 @@ func formatTriageDetailForModel(item assistant.TriageItem, detail assistant.Tria
 	return open + text + closing
 }
 
-// A project's lead triages that project's feedback directly: promoting only
-// files a Todo card and dismissing only closes the item, while starting work
-// keeps its own approval. Elsewhere a direct triage tool is scoped to projects
-// selected in the original owner message whose saved policy acts directly.
-// Mixed policies and unselected targets go through the one-time approval.
+// directTriageProjects identifies projects authorized for unapproved
+// triage_external_item calls on module-initiated turns (project lead sessions
+// and Inbox hand-off turns scoped strictly to their handed-off project).
 func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadProject protocol.ProjectID, leadKey string) map[protocol.ProjectID]bool {
 	if svc == nil || svc.store == nil {
 		return nil
@@ -774,42 +841,13 @@ func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadPr
 	if leadProject != (protocol.ProjectID{}) {
 		return map[protocol.ProjectID]bool{leadProject: true}
 	}
-	if isTriageHandoffTurn(inv) && strings.TrimSpace(leadKey) != "" {
-		charters, err := svc.store.ListChartersMap()
-		if err != nil {
-			return nil
-		}
-		led := map[protocol.ProjectID]bool{}
-		for id, ch := range charters {
-			if strings.TrimSpace(ch.Lead) == strings.TrimSpace(leadKey) && ch.Autonomy != assistant.AutonomyObserve {
-				led[id] = true
-			}
-		}
-		return led
-	}
-	if inv == nil || inv.Run.TurnOrigin != nil {
-		return nil
-	}
-	selected := map[protocol.ProjectID]bool{}
-	for _, ref := range inv.Message.References {
-		if ref.Target.Kind != "project_ref" {
-			continue
-		}
-		switch project := ref.Target.Data.(type) {
-		case protocol.ProjectID:
-			selected[project] = true
-		case *protocol.ProjectID:
-			if project != nil {
-				selected[*project] = true
-			}
+	if handoffProj, _, ok := parseTriageHandoffSender(inv); ok && strings.TrimSpace(leadKey) != "" {
+		ch, found, err := svc.store.ReadCharter(handoffProj)
+		if err == nil && found && strings.TrimSpace(ch.Lead) == strings.TrimSpace(leadKey) && ch.Autonomy != assistant.AutonomyObserve {
+			return map[protocol.ProjectID]bool{handoffProj: true}
 		}
 	}
-	for id := range selected {
-		if direct, err := svc.directProjectTasks(id); err != nil || !direct {
-			return nil
-		}
-	}
-	return selected
+	return nil
 }
 
 func buildTriageExternalItemTool(
@@ -862,21 +900,23 @@ func buildTriageExternalItemToolWithLeadKey(
 		}
 
 		var targetProject protocol.ProjectID
+		var charter assistant.Charter
+		var hasCharter bool
 		if leadProject != (protocol.ProjectID{}) {
 			if raw := strings.TrimSpace(req.Project); raw != "" {
-				parsed, err := protocol.ParseProjectID(raw)
-				if err != nil || parsed != leadProject {
+				if !matchesProjectInput(ctx, host, leadProject, raw, true) {
 					return toolFaultResult(permissionDenied("triage project does not match the project lead scope"))
 				}
 			}
 			if err := host.CheckProjectAccess(ctx, leadProject, true); err != nil {
 				return toolFaultResult(err)
 			}
-			charter, ok, err := svc.store.ReadCharter(leadProject)
+			var err error
+			charter, hasCharter, err = svc.store.ReadCharter(leadProject)
 			if err != nil {
 				return toolFaultResult(err)
 			}
-			if !ok || charter.Autonomy == assistant.AutonomyObserve {
+			if !hasCharter || charter.Autonomy == assistant.AutonomyObserve {
 				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
 			}
 			targetProject = leadProject
@@ -889,40 +929,36 @@ func buildTriageExternalItemToolWithLeadKey(
 				return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()})
 			}
 			if raw := strings.TrimSpace(req.Project); raw != "" {
-				parsed, err := protocol.ParseProjectID(raw)
-				if err != nil || parsed != existing.Project {
+				if !matchesProjectInput(ctx, host, existing.Project, raw, false) {
 					return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
 				}
 			}
 			if err := host.CheckProjectAccess(ctx, existing.Project, true); err != nil {
 				return toolFaultResult(err)
 			}
+			charter, hasCharter, err = svc.store.ReadCharter(existing.Project)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			if hasCharter && charter.Autonomy == assistant.AutonomyObserve {
+				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
+			}
 			targetProject = existing.Project
 		}
 
 		if isTriageHandoffTurn(inv) && leadProject == (protocol.ProjectID{}) {
-			charter, ok, err := svc.store.ReadCharter(targetProject)
-			if err != nil {
-				return toolFaultResult(err)
+			handoffProj, handoffID, ok := parseTriageHandoffSender(inv)
+			if !ok || targetProject != handoffProj || req.ID != handoffID {
+				return toolFaultResult(permissionDenied("triage hand-off is scoped to its handed-off feedback item"))
 			}
-			if !ok || strings.TrimSpace(leadKey) == "" || strings.TrimSpace(charter.Lead) != strings.TrimSpace(leadKey) {
+			if !hasCharter || strings.TrimSpace(leadKey) == "" || strings.TrimSpace(charter.Lead) != strings.TrimSpace(leadKey) {
 				return toolFaultResult(permissionDenied("triage project is not led by this contact"))
-			}
-			if charter.Autonomy == assistant.AutonomyObserve {
-				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
-			}
-		} else if len(direct) > 0 && leadProject == (protocol.ProjectID{}) {
-			current, err := svc.directProjectTasks(targetProject)
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			if !direct[targetProject] || !current {
-				return toolFaultResult(permissionDenied("selected project no longer permits direct triage"))
 			}
 		}
 		switch action {
 		case "promote":
-			if err := validateOwnerCatalog(ctx, host, req.Owner, ""); err != nil {
+			resolvedOwner, err := resolveOwnerCatalog(ctx, host, inv, req.Owner)
+			if err != nil {
 				return toolFaultResult(err)
 			}
 			var beforeRec, beforeInb uint64
@@ -930,8 +966,12 @@ func buildTriageExternalItemToolWithLeadKey(
 			if trackHeartbeat {
 				beforeRec, beforeInb, _ = svc.store.ProjectChangeCursors(targetProject)
 			}
-			triageItem, card, err := svc.store.PromoteTriageItem(
-				targetProject, req.ID, host.LocalNodeID(), req.Owner, "",
+			sourceGroup := ""
+			if strings.HasPrefix(strings.TrimSpace(leadKey), "team:") {
+				sourceGroup = strings.TrimSpace(leadKey)
+			}
+			triageItem, card, err := svc.store.PromoteTriageItemInGroup(
+				targetProject, req.ID, host.LocalNodeID(), resolvedOwner, sourceGroup, "",
 				req.Title, req.Description, req.AcceptanceCriteria,
 			)
 			if err != nil {
@@ -962,6 +1002,12 @@ func buildTriageExternalItemToolWithLeadKey(
 	if err != nil {
 		return native.Tool{}, err
 	}
-	tool.Approval = len(direct) == 0
+	// Promoting a triage item only files a Todo card and dismissing only closes
+	// triage noise — neither executes code or external mutations, so owner Bot,
+	// Squad, and Sailry chats run it directly without an approval popup.
+	tool.Approval = false
+	if inv != nil && inv.Run.TurnOrigin != nil && len(direct) == 0 {
+		tool.Approval = true
+	}
 	return tool, nil
 }

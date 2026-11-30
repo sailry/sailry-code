@@ -271,7 +271,7 @@ func taskSection(c *ui.Context, key, title string, action func(), body func()) {
 			head.MinHeight(m.control)
 		}
 		head.Children(func() {
-			ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").
+			ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(headingInk(pal)).SingleLine().Ellipsis("…").
 				Grow(1).Shrink(1).MinWidth(0)
 			if action != nil {
 				action()
@@ -342,7 +342,7 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 		first = false
 		g.Children(func() {
 			ui.Row(c.Key("heading")).FillWidth().MinHeight(m.control).AlignItems(ui.Center).Padding(0, right, 0, m.item).Children(func() {
-				ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(pal.MutedForeground).SingleLine().
+				ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(headingInk(pal)).SingleLine().
 					Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 			})
 			ui.Column(c.Key("rows")).FillWidth().Gap(m.tight).Children(rows)

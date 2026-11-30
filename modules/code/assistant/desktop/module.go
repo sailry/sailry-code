@@ -4,6 +4,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -217,6 +218,8 @@ type workbench struct {
 	minutes                  []service.MeetingMinutes
 	sources                  []service.ProjectSource
 	triage                   []service.TriageItem
+	contactPermissions       map[string]protocol.Permission
+	locale                   string
 	autoChartered            map[protocol.ProjectID]bool
 	loaded                   bool
 	reloading, mutating      bool
@@ -297,6 +300,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		// The main area switches between the full-width work board, Inbox,
 		// independent conversation.
 		Render: func(c *ui.Context) {
+			p.locale = c.Locale()
 			s := p.projection
 			switch s.View {
 			case viewBoard:
@@ -502,12 +506,71 @@ func (p *workbench) hide() {
 	p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox, p.loaded = nil, nil, nil, nil, nil, nil, false
 	p.wakeUsage, p.minutes = nil, nil
 	p.sources, p.triage = nil, nil
+	p.contactPermissions = nil
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
 	p.builtinDrivers, p.sourcePlugins, p.sourceWSStatuses = nil, nil, nil
 	p.sourceAccountsGen++
 	p.proposals = nil
 	p.activityProject = ""
 	p.pendingDeskSession = protocol.SessionID{}
+}
+
+func (p *workbench) contactPermission(target string) protocol.Permission {
+	key := service.NormalizeContactPermissionTarget(target)
+	if perm, ok := p.contactPermissions[key]; ok {
+		switch perm {
+		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+			return perm
+		}
+	}
+	return protocol.PermissionProject
+}
+
+func (p *workbench) setContactPermission(target string, perm protocol.Permission) {
+	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
+	if !p.projection.CanWrite || !p.data.connected || p.mutating || (store == nil && !useNode) || services.Post == nil || services.Async == nil {
+		return
+	}
+	key := service.NormalizeContactPermissionTarget(target)
+	if p.contactPermission(key) == perm {
+		return
+	}
+	prev, hadPrev := p.contactPermissions[key]
+	if p.contactPermissions == nil {
+		p.contactPermissions = map[string]protocol.Permission{}
+	}
+	if perm == protocol.PermissionProject {
+		delete(p.contactPermissions, key)
+	} else {
+		p.contactPermissions[key] = perm
+	}
+	p.invalidate()
+	p.runAfter(func() error {
+		if useNode {
+			_, err := callNodeBoard[struct{}](services, ctx, "set_contact_permission", protocol.ProjectID{}, map[string]any{
+				"target":     key,
+				"permission": perm,
+			})
+			return err
+		}
+		if store == nil {
+			return errors.New("assistant workspace unavailable")
+		}
+		return store.SetContactPermission(key, perm)
+	}, func(err error) {
+		if err != nil {
+			if hadPrev {
+				if p.contactPermissions == nil {
+					p.contactPermissions = map[string]protocol.Permission{}
+				}
+				p.contactPermissions[key] = prev
+			} else {
+				delete(p.contactPermissions, key)
+			}
+			p.setErr(err)
+			p.invalidate()
+		}
+	})
 }
 
 func (p *workbench) close() {
@@ -1100,6 +1163,7 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 				p.proposals = state.Proposals
 				p.wakeUsage, p.minutes = state.WakeUsage, state.Minutes
 				p.sources, p.triage = state.Sources, state.TriageItems
+				p.contactPermissions = maps.Clone(state.ContactPermissions)
 			} else {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = nil, nil, nil, nil, nil, nil
 				p.bots = nil
@@ -1107,6 +1171,7 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 				p.proposals = nil
 				p.wakeUsage, p.minutes = nil, nil
 				p.sources, p.triage = nil, nil
+				p.contactPermissions = nil
 			}
 			if done != nil && p.active {
 				done(err) // A read failure must not turn an admitted save into a retry.

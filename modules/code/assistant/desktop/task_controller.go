@@ -109,19 +109,20 @@ type boardSnapshot struct {
 func readBoard(services view.Services, store *service.Store, ctx context.Context, useNode bool) (boardSnapshot, error) {
 	if useNode {
 		res, err := callNodeBoard[struct {
-			Bots        []service.Bot                            `json:"bots"`
-			Proposals   []deskProposal                           `json:"proposals"`
-			HistoryBots map[string]service.HistoricalBotIdentity `json:"history_bots"`
-			Items       []service.Item                           `json:"items"`
-			Bindings    []service.Binding                        `json:"bindings,omitempty"`
-			Groups      []service.Group                          `json:"groups"`
-			Charters    []service.Charter                        `json:"charters"`
-			Reports     []service.Report                         `json:"reports"`
-			Inbox       []service.InboxItem                      `json:"inbox"`
-			WakeUsage   map[protocol.ProjectID]int               `json:"wake_usage,omitempty"`
-			Minutes     []service.MeetingMinutes                 `json:"minutes,omitempty"`
-			Sources     []service.ProjectSource                  `json:"sources,omitempty"`
-			Triage      []service.TriageItem                     `json:"triage,omitempty"`
+			Bots               []service.Bot                            `json:"bots"`
+			Proposals          []deskProposal                           `json:"proposals"`
+			HistoryBots        map[string]service.HistoricalBotIdentity `json:"history_bots"`
+			Items              []service.Item                           `json:"items"`
+			Bindings           []service.Binding                        `json:"bindings,omitempty"`
+			Groups             []service.Group                          `json:"groups"`
+			Charters           []service.Charter                        `json:"charters"`
+			Reports            []service.Report                         `json:"reports"`
+			Inbox              []service.InboxItem                      `json:"inbox"`
+			WakeUsage          map[protocol.ProjectID]int               `json:"wake_usage,omitempty"`
+			Minutes            []service.MeetingMinutes                 `json:"minutes,omitempty"`
+			Sources            []service.ProjectSource                  `json:"sources,omitempty"`
+			Triage             []service.TriageItem                     `json:"triage,omitempty"`
+			ContactPermissions map[string]protocol.Permission           `json:"contact_permissions,omitempty"`
 		}](services, ctx, "command_center_list", protocol.ProjectID{}, nil)
 		if err != nil {
 			return boardSnapshot{}, err
@@ -133,17 +134,18 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 		return boardSnapshot{
 			HistoryBots: res.HistoryBots, Proposals: res.Proposals,
 			CommandCenterState: service.CommandCenterState{
-				Bots:        res.Bots,
-				Items:       res.Items,
-				Bindings:    bindings,
-				Groups:      res.Groups,
-				Charters:    res.Charters,
-				Reports:     res.Reports,
-				Inbox:       res.Inbox,
-				WakeUsage:   res.WakeUsage,
-				Minutes:     res.Minutes,
-				Sources:     res.Sources,
-				TriageItems: res.Triage,
+				Bots:               res.Bots,
+				Items:              res.Items,
+				Bindings:           bindings,
+				Groups:             res.Groups,
+				Charters:           res.Charters,
+				Reports:            res.Reports,
+				Inbox:              res.Inbox,
+				WakeUsage:          res.WakeUsage,
+				Minutes:            res.Minutes,
+				Sources:            res.Sources,
+				TriageItems:        res.Triage,
+				ContactPermissions: res.ContactPermissions,
 			},
 		}, nil
 	}
@@ -336,10 +338,13 @@ func (p *workbench) startTask(i service.Item, f taskForm, done func(error)) {
 	snap, ok := services.Snapshot(services.Node)
 	if ok && snap != nil {
 		for _, r := range snap.Teams {
+			if i.SourceGroup == "team:"+r.ID.String() {
+				id := r.ID
+				input.SourceGroup = &id
+			}
 			if d.Owner == "team:"+r.ID.String() {
 				rev := r.Revision
 				input.Team = &protocol.TeamSelection{ID: r.ID, Revision: &rev}
-				break
 			}
 		}
 		for _, r := range snap.Roles {

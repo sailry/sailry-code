@@ -39,6 +39,33 @@ const assistantModuleID = "assistant"
 
 var _ native.DiscussionToolProvider = module{}
 var _ native.TurnCompletionObserver = module{}
+var _ native.ProjectWorkDefaultsProvider = module{}
+
+func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input protocol.StartProjectTaskInput) (*protocol.RoleModel, *protocol.Permission) {
+	svc, ok := boardServiceFor(host)
+	if !ok || svc == nil || svc.store == nil {
+		return nil, nil
+	}
+	model := svc.executorModel(input.Project)
+	target := assistant.LeadBot
+	switch {
+	case input.SourceGroup != nil && *input.SourceGroup != (protocol.TeamID{}):
+		target = "team:" + input.SourceGroup.String()
+	case input.Team != nil && input.Team.ID != (protocol.TeamID{}):
+		target = "team:" + input.Team.ID.String()
+	case input.Role != nil && input.Role.ID != (protocol.RoleID{}):
+		target = "role:" + input.Role.ID.String()
+	default:
+		if charter, ok, err := svc.store.ReadCharter(input.Project); err == nil && ok && strings.TrimSpace(charter.Lead) != "" {
+			target = strings.TrimSpace(charter.Lead)
+		}
+	}
+	perm, err := svc.store.ContactPermission(target)
+	if err != nil {
+		perm = protocol.PermissionProject
+	}
+	return model, &perm
+}
 
 func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
 	if host == nil || ev.Turn == (protocol.TurnID{}) {
@@ -256,6 +283,9 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				if err != nil {
 					return nil, err
 				}
+				if part := triageHandoffTurnInstruction(ctx, host, svc, inv); part.Text != "" {
+					tool.TurnInstruction = part
+				}
 				tools = append(tools, tool)
 				continue
 			case "triage_external_item":
@@ -287,6 +317,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				// Harness PrepareProjectTaskApproval verification still holds.
 				cfg.PrepareArgs = prepareLeadDispatchArgs(leadProj)
 				cfg.ExecutorModel = svc.executorModel
+				cfg.ExecutorPermission = svc.executorPermissionForContact(charter.Lead)
 				// L2: Opt into standing approvals ONLY for the verified current
 				// lead session with autonomy == act and L1 scoping attached.
 				cfg.AllowStandingApproval = charter.Autonomy == assistant.AutonomyAct
@@ -362,6 +393,9 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if err != nil {
 				return nil, err
 			}
+			if part := triageHandoffTurnInstruction(ctx, host, svc, inv); part.Text != "" {
+				tool.TurnInstruction = part
+			}
 			tools = append(tools, tool)
 			continue
 		case "triage_external_item":
@@ -382,6 +416,9 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		if svc != nil {
 			cfg.ProjectTaskAutonomy = svc.directProjectTasks
 			cfg.ExecutorModel = svc.executorModel
+			if spec.Operation == protocol.ToolOperationStartProjectTask {
+				cfg.ExecutorPermission = svc.executorPermissionForContact(assistant.LeadBot)
+			}
 		}
 		if spec.Operation == protocol.ToolOperationReadProjectTask && ownerContext.Text != "" {
 			cfg.TurnInstruction = ownerContext

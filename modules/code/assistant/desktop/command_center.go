@@ -773,9 +773,13 @@ func (p *workbench) handoffTriageItem(project protocol.ProjectID, id uint64, don
 		}
 		return
 	}
-	services, ctx := p.services, p.ctx
+	services, ctx, locale := p.services, p.ctx, p.locale
 	p.runAfter(func() error {
-		_, err := callNodeBoard[json.RawMessage](services, ctx, "triage_handoff", project, map[string]any{"project": project, "id": id})
+		payload := map[string]any{"project": project, "id": id}
+		if locale != "" {
+			payload["locale"] = locale
+		}
+		_, err := callNodeBoard[json.RawMessage](services, ctx, "triage_handoff", project, payload)
 		return err
 	}, done)
 }

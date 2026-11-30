@@ -24,6 +24,7 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	host := &idempotentSessionFakeHost{roles: []protocol.RoleProfile{lead}, p2FakeHost: p2FakeHost{svc: svc, fakeCommandCenterHost: fakeCommandCenterHost{
 		nodeID:            protocol.NodeID{1},
 		projects:          map[protocol.ProjectID]string{project: "Atlas"},
+		roles:             []protocol.RoleProfile{lead},
 		teams:             []protocol.TeamProfile{{ID: group, Name: "Core", Revision: 1, Members: []protocol.RoleID{lead.ID}, Lead: &lead.ID}},
 		directorySessions: map[string]protocol.SessionID{group.String(): groupChat},
 	}}}
@@ -51,7 +52,7 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 		return out, err
 	}
 
-	out, err := call("triage_handoff", map[string]any{"project": project, "id": crash.ID})
+	out, err := call("triage_handoff", map[string]any{"project": project, "id": crash.ID, "locale": "zh-CN"})
 	if err != nil || len(host.turns) != 1 {
 		t.Fatalf("hand-off: %v, turns %+v", err, host.turns)
 	}
@@ -59,8 +60,21 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if queued.Session != groupChat {
 		t.Fatalf("hand-off queued into session %v, want visible group chat %v", queued.Session, groupChat)
 	}
-	if queued.Origin.Label != triageHandoffOriginLabel || !strings.Contains(queued.Message.Text, "read_triage_detail") || !strings.Contains(queued.Message.Text, "Crash on save") {
-		t.Fatalf("hand-off turn = %+v", queued)
+	if queued.Origin.Label != triageHandoffOriginLabel || queued.Origin.Locales["zh-CN"] != "收件箱" || queued.Origin.Locales["ru"] == "" {
+		t.Fatalf("hand-off missing localized Inbox origin, got %+v", queued.Origin)
+	}
+	if queued.Message.ExternalSender == nil || !strings.HasPrefix(queued.Message.ExternalSender.ExternalID, triageHandoffSenderPrefix) || queued.Message.ExternalSender.Channel != "Sentry" {
+		t.Fatalf("hand-off missing system:inbox ExternalSender: %+v", queued.Message.ExternalSender)
+	}
+	if !strings.Contains(queued.Message.Text, " @Atlas ") || !strings.Contains(queued.Message.Text, "[ATLAS-9] Crash on save") {
+		t.Fatalf("hand-off text not normalized with spaced @project mention: %q", queued.Message.Text)
+	}
+	if len(queued.Message.References) != 1 || queued.Message.References[0].Target.Kind != "project_ref" {
+		t.Fatalf("hand-off missing project_ref reference: %+v", queued.Message.References)
+	}
+	// English locale also keeps spaces around @<project> and handles @-prefixed names cleanly.
+	if enMsg := triageHandoffMessage("@acme/web", crash, "en"); !strings.Contains(enMsg, " @acme/web ") || strings.Contains(enMsg, "@@") {
+		t.Fatalf("en hand-off text = %q", enMsg)
 	}
 	var res struct {
 		Turn protocol.TurnID `json:"turn"`
@@ -91,6 +105,11 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	inv.Turn.Roles.Profiles = []protocol.RoleProfile{lead}
 	inv.Turn.Roles.SelectedRole = lead.ID
 	inv.Turn.Roles.ReplySpeaker = lead.Name
+	inv.Message = queued.Message
+	// Spoofed system:inbox ExternalSender without trusted TurnOrigin must NOT be treated as a hand-off.
+	if isTriageHandoffTurn(inv) {
+		t.Fatal("spoofed system:inbox ExternalSender without TurnOrigin was accepted as triage hand-off")
+	}
 	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: triageHandoffOriginLabel}
 	toolHost := &stage2ToolHost{p2FakeHost: host.p2FakeHost}
 	tools, err := (module{}).ToolsForTurn(t.Context(), toolHost, inv)
@@ -109,10 +128,29 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if readTool == nil || triageTool == nil {
 		t.Fatalf("expected read_triage_detail and triage_external_item on squad hand-off, got %d tools", len(tools))
 	}
+	if !strings.Contains(readTool.TurnInstruction.Text, project.String()) || !strings.Contains(readTool.TurnInstruction.Text, "role:"+lead.ID.String()) {
+		t.Fatalf("expected triage hand-off TurnInstruction with project UUID and valid owner ID, got %q", readTool.TurnInstruction.Text)
+	}
 	if triageTool.Approval {
 		t.Fatalf("expected direct triage_external_item (Approval=false) for led project hand-off")
 	}
+	// Verify read_triage_detail accepts project name and rejects bare "@".
+	readArgs, _ := json.Marshal(map[string]any{"project": "Atlas", "id": crash.ID})
+	readRes := readTool.Execute(t.Context(), native.ToolRequest{Arguments: readArgs})
+	if readRes.Failure != nil {
+		t.Fatalf("read_triage_detail with project name failed: %+v", readRes.Failure)
+	}
+	atArgs, _ := json.Marshal(map[string]any{"project": "@", "id": crash.ID})
+	if atRes := readTool.Execute(t.Context(), native.ToolRequest{Arguments: atArgs}); atRes.Failure == nil {
+		t.Fatal("read_triage_detail accepted bare @ project wildcard")
+	}
+	// Handoff turn cannot touch a different triage item on the same project.
+	otherArgs, _ := json.Marshal(map[string]any{"project": "Atlas", "id": items[0].ID, "action": "dismiss"})
+	if otherRes := triageTool.Execute(t.Context(), native.ToolRequest{Arguments: otherArgs}); otherRes.Failure == nil {
+		t.Fatal("hand-off turn was allowed to dismiss a different triage item")
+	}
 
+	// Bulk dismiss the two non-crash items while crash is still open.
 	if _, err := call("triage_dismiss_open", map[string]any{"project": project, "ids": []uint64{items[0].ID, items[1].ID, 999}}); err != nil {
 		t.Fatal(err)
 	}
@@ -122,5 +160,56 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	}
 	if _, err := call("triage_handoff", map[string]any{"project": project, "id": items[0].ID}); err == nil {
 		t.Fatal("handed off feedback that was already dismissed")
+	}
+
+	// Promote crash using project name and role display name as owner; verify SourceGroup is stamped.
+	promArgs, _ := json.Marshal(map[string]any{"project": "Atlas", "id": crash.ID, "action": "promote", "owner": lead.Name})
+	promRes := triageTool.Execute(t.Context(), native.ToolRequest{Arguments: promArgs})
+	if promRes.Failure != nil {
+		t.Fatalf("triage_external_item with project name + owner name failed: %+v", promRes.Failure)
+	}
+	promotedPayload, _ := json.Marshal(promRes.Value)
+	var promoted struct {
+		Item assistant.Item `json:"item"`
+	}
+	if err := json.Unmarshal(promotedPayload, &promoted); err != nil || promoted.Item.Owner != "role:"+lead.ID.String() || promoted.Item.SourceGroup != "team:"+group.String() {
+		t.Fatalf("promoted card = %+v (err=%v), want owner role:%s and source_group team:%s", promoted.Item, err, lead.ID, group)
+	}
+
+	// Verify "self" remains canonical human owner even in a squad desk.
+	if resolved, err := resolveOwnerCatalog(t.Context(), toolHost, inv, "self"); err != nil || resolved != "self" {
+		t.Fatalf("resolveOwnerCatalog(self) = %q (%v), want self", resolved, err)
+	}
+
+	// Verify set_contact_permission rejects project-scoped calls, normalizes "sailry" <-> LeadBot ("bot"),
+	// and ProjectWorkDefaults reads the persisted permissions.
+	if _, err := call("set_contact_permission", map[string]any{"target": "team:" + group.String(), "permission": protocol.PermissionFull}); err == nil {
+		t.Fatal("project-scoped set_contact_permission succeeded, want permission_denied")
+	}
+	callProfile := func(action string, input any) (json.RawMessage, error) {
+		t.Helper()
+		raw, _ := json.Marshal(input)
+		out, _, err := svc.CallWithEvents(ctx, host.nodeID, protocol.NewRequestID(), protocol.NativeModuleCall{
+			Module: assistantModuleID, Scope: protocol.NativeModuleScopeProfile, Action: action, Input: raw,
+		})
+		return out, err
+	}
+	if perm, err := store.ContactPermission("team:" + group.String()); err != nil || perm != protocol.PermissionProject {
+		t.Fatalf("default contact permission = %q (%v), want project", perm, err)
+	}
+	if _, err := callProfile("set_contact_permission", map[string]any{"target": "team:" + group.String(), "permission": protocol.PermissionFull}); err != nil {
+		t.Fatalf("set_contact_permission squad: %v", err)
+	}
+	if _, err := callProfile("set_contact_permission", map[string]any{"target": "sailry", "permission": protocol.PermissionAsk}); err != nil {
+		t.Fatalf("set_contact_permission sailry: %v", err)
+	}
+	if perm, err := store.ContactPermission(assistant.LeadBot); err != nil || perm != protocol.PermissionAsk {
+		t.Fatalf("LeadBot contact permission after setting sailry = %q (%v), want ask", perm, err)
+	}
+	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: project, SourceGroup: &group}); perm == nil || *perm != protocol.PermissionFull {
+		t.Fatalf("ProjectWorkDefaults squad permission = %v, want full", perm)
+	}
+	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: protocol.ProjectID{99}}); perm == nil || *perm != protocol.PermissionAsk {
+		t.Fatalf("ProjectWorkDefaults sailry fallback permission = %v, want ask", perm)
 	}
 }
