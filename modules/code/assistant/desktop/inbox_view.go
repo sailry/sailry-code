@@ -1923,16 +1923,11 @@ func renderInboxCollapsibleHeader(c *ui.Context, entry *inboxDetailEntry, secKey
 	}
 	collapsed := entry.collapsed[secKey]
 	chevron := icons.ChevronDown
-	toggleLabel := i18n.T(c, "assistant_inbox_collapse")
 	if collapsed {
 		chevron = icons.ChevronRight
-		toggleLabel = i18n.T(c, "assistant_inbox_expand")
 	}
-	btn := ui.ButtonBase(c.Key("toggle")).Label(title).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
-		FillWidth().MinWidth(0).Padding(m.tight, m.tight).Radius(p.Radius).Gap(m.item).AlignItems(ui.Center)
-	if btn.Hovered() {
-		btn.Background(p.Hover)
-	}
+	btn := ui.ButtonBase(c.Key("toggle")).Label(title).Expanded(!collapsed).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+		FillWidth().MinWidth(0).Padding(m.tight, 0).Radius(p.Radius).Gap(m.item).AlignItems(ui.Center)
 	btn.OnClick(func() {
 		entry.collapsed[secKey] = !collapsed
 	}).Children(func() {
@@ -1941,8 +1936,6 @@ func renderInboxCollapsibleHeader(c *ui.Context, entry *inboxDetailEntry, secKey
 		if countLabel != "" {
 			kit.Badge(c.Key("count"), countLabel, kit.Neutral)
 		}
-		ui.Box(c.Key("spacer")).Grow(1)
-		ui.Text(c.Key("action"), toggleLabel).FontSize(kit.CaptionFont).TextColor(p.Description()).SingleLine().Shrink(0)
 	})
 	return collapsed
 }
