@@ -132,6 +132,8 @@ type screenActions struct {
 	RefreshSourceAccounts func()
 	SaveProjectSource     func(service.ProjectSource, uint64, func(error))
 	DeleteProjectSource   func(protocol.ProjectID, string, uint64, func(error))
+	StartChannelQR        func(driver string, done func(qrToken, qrURL string, err error))
+	PollChannelQR         func(driver, qrToken string, done func(status string, cfg map[string]string, err error))
 	PollProjectSources    func(protocol.ProjectID, string, func(int, error))
 	PromoteTriageItem     func(protocol.ProjectID, uint64, func(service.Item, error))
 	DismissTriageItem     func(protocol.ProjectID, uint64, func(error))
@@ -277,6 +279,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		OpenFeedback:      p.openFeedback,
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
+		StartChannelQR: p.startChannelQR, PollChannelQR: p.pollChannelQR,
 		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem,
 		OpenContactEditor: func(kind, id string) {
 			if p.services.OpenRosterEditor != nil {

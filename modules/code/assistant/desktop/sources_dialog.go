@@ -625,7 +625,7 @@ func renderSourceEditForm(
 	}
 	switch f.kind {
 	case service.SourceKindPlugin:
-		renderPluginFields(c, s, f, nil, locked, submit)
+		renderPluginFields(c, s, a, f, nil, locked, submit)
 	case service.SourceKindGitLabProject:
 		field("assistant_source_gitlab_path", &f.gitlabPath, "group/subgroup/repo")
 	case service.SourceKindGitHubRepo, service.SourceKindGiteaRepo, service.SourceKindGiteeRepo, service.SourceKindBitbucketRepo:

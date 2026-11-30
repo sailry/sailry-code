@@ -10,18 +10,21 @@ import (
 // ChannelDriver describes the configuration a built-in transport needs. The Node
 // combines these drivers with the installed package declarations for group binding.
 type ChannelDriver struct {
-	ID     string
-	Label  string
-	Fields []string
+	ID             string
+	Label          string
+	Fields         []string
+	OptionalFields []string
+	QRLogin        bool
 }
 
 var ChannelDrivers = []ChannelDriver{
-	{"feishu", "Feishu", []string{"app_id", "app_secret"}},
-	{"wecom", "WeCom", []string{"bot_id", "secret"}},
-	{"dingtalk", "DingTalk", []string{"app_id", "app_secret"}},
-	{"slack", "Slack", []string{"app_token", "bot_token"}},
-	{"discord", "Discord", []string{"bot_token"}},
-	{"telegram", "Telegram", []string{"bot_token"}},
+	{ID: "feishu", Label: "Feishu", Fields: []string{"app_id", "app_secret"}},
+	{ID: "wecom", Label: "WeCom", Fields: []string{"bot_id", "secret"}},
+	{ID: "weixin", Label: "WeChat (ClawBot)", Fields: []string{"bot_token"}, OptionalFields: []string{"bot_id", "base_url"}, QRLogin: true},
+	{ID: "dingtalk", Label: "DingTalk", Fields: []string{"app_id", "app_secret"}},
+	{ID: "slack", Label: "Slack", Fields: []string{"app_token", "bot_token"}},
+	{ID: "discord", Label: "Discord", Fields: []string{"bot_token"}},
+	{ID: "telegram", Label: "Telegram", Fields: []string{"bot_token"}},
 }
 
 func BuiltinChannelDriver(id string) (ChannelDriver, bool) {
@@ -55,10 +58,17 @@ func validateBuiltinChannel(s ProjectSource) error {
 			return errors.New("missing or invalid channel setting: " + key)
 		}
 	}
-	for key := range s.Config {
-		if !slices.Contains(d.Fields, key) {
-			return errors.New("unknown channel setting")
+	for key, val := range s.Config {
+		if slices.Contains(d.Fields, key) {
+			continue
 		}
+		if slices.Contains(d.OptionalFields, key) {
+			if val != "" && !validSourceValue(val, 512) {
+				return errors.New("invalid channel setting: " + key)
+			}
+			continue
+		}
+		return errors.New("unknown channel setting")
 	}
 	return nil
 }
@@ -105,6 +115,11 @@ func (s ProjectSource) IMAccountKey() string {
 	switch s.Driver {
 	case "wecom":
 		id = s.Config["bot_id"]
+	case "weixin":
+		id = s.Config["bot_id"]
+		if id == "" {
+			id = s.Config["bot_token"]
+		}
 	case "telegram":
 		id, _, _ = strings.Cut(s.Config["bot_token"], ":")
 	case "discord":
@@ -122,7 +137,7 @@ func (s *Store) IMCursor(account string) (string, error) {
 	return data.IMCursors[account], err
 }
 func (s *Store) SaveIMCursor(source ProjectSource, account, cursor string) error {
-	if !validSourceValue(cursor, 128) {
+	if !validSourceValue(cursor, 8192) {
 		return errors.New("invalid channel cursor")
 	}
 	s.lock()

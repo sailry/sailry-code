@@ -95,6 +95,7 @@ func (c *imConnection) SaveCursor(value string) error { return c.saveCursor(valu
 var imHTTPHosts = map[string][]string{
 	"feishu": {"open.feishu.cn"}, "dingtalk": {"api.dingtalk.com"}, "telegram": {"api.telegram.org"},
 	"discord": {"discord.com"}, "slack": {"slack.com"}, "wecom": {"qyapi.weixin.qq.com"},
+	"weixin": {".weixin.qq.com"},
 }
 var imSocketHosts = map[string][]string{
 	"feishu": {".feishu.cn", ".larksuite.com"}, "dingtalk": {".dingtalk.com"},

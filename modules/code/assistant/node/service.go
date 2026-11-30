@@ -1468,6 +1468,51 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Statuses []sourceWSStatus          `json:"statuses"`
 		}{builtinIDs, plugins, wsStatuses}, nil)
 
+	case "channel_qr_start":
+		if !user.Local {
+			return nil, nil, permissionDenied("channel QR login is restricted to the local user")
+		}
+		var req struct {
+			Driver string `json:"driver"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || strings.TrimSpace(req.Driver) == "" {
+			return nil, nil, invalidCall("invalid channel_qr_start payload")
+		}
+		if strings.TrimSpace(req.Driver) != "weixin" {
+			return nil, nil, invalidCall("channel driver does not support QR login")
+		}
+		qrToken, qrURL, err := startWeixinQRLogin(ctx, nil)
+		if err != nil {
+			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: sanitizeExternalError(err)}
+		}
+		return encodeJSON(struct {
+			QRCode    string `json:"qrcode"`
+			QRCodeURL string `json:"qrcode_url"`
+		}{qrToken, qrURL}, nil)
+
+	case "channel_qr_status":
+		if !user.Local {
+			return nil, nil, permissionDenied("channel QR login is restricted to the local user")
+		}
+		var req struct {
+			Driver string `json:"driver"`
+			QRCode string `json:"qrcode"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || strings.TrimSpace(req.Driver) == "" || strings.TrimSpace(req.QRCode) == "" {
+			return nil, nil, invalidCall("invalid channel_qr_status payload")
+		}
+		if strings.TrimSpace(req.Driver) != "weixin" {
+			return nil, nil, invalidCall("channel driver does not support QR login")
+		}
+		status, cfg, err := pollWeixinQRStatus(ctx, nil, strings.TrimSpace(req.QRCode))
+		if err != nil {
+			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: sanitizeExternalError(err)}
+		}
+		return encodeJSON(struct {
+			Status string            `json:"status"`
+			Config map[string]string `json:"config,omitempty"`
+		}{status, cfg}, nil)
+
 	case "source_contact_list":
 		if !user.Local {
 			return nil, nil, permissionDenied("channel bindings are restricted to the local user")

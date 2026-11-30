@@ -402,6 +402,70 @@ func (p *workbench) refreshSourceAccounts() {
 	}
 }
 
+func (p *workbench) startChannelQR(driver string, done func(qrToken, qrURL string, err error)) {
+	if !p.useNodeBoard() || p.services.Async == nil || p.services.Post == nil {
+		if done != nil {
+			done("", "", errors.New("assistant workspace unavailable"))
+		}
+		return
+	}
+	services, readCtx := p.services, p.readContext
+	if readCtx == nil {
+		readCtx = p.ctx
+	}
+	if !services.Async(func() {
+		res, err := callNodeBoard[struct {
+			QRCode    string `json:"qrcode"`
+			QRCodeURL string `json:"qrcode_url"`
+		}](services, readCtx, "channel_qr_start", protocol.ProjectID{}, map[string]any{"driver": driver})
+		services.Post(func(*ui.Context) {
+			if p.closed {
+				return
+			}
+			if done != nil {
+				done(res.QRCode, res.QRCodeURL, err)
+			}
+			p.invalidate()
+		})
+	}) {
+		if done != nil {
+			done("", "", errors.New("assistant workspace unavailable"))
+		}
+	}
+}
+
+func (p *workbench) pollChannelQR(driver, qrToken string, done func(status string, cfg map[string]string, err error)) {
+	if !p.useNodeBoard() || p.services.Async == nil || p.services.Post == nil {
+		if done != nil {
+			done("", nil, errors.New("assistant workspace unavailable"))
+		}
+		return
+	}
+	services, readCtx := p.services, p.readContext
+	if readCtx == nil {
+		readCtx = p.ctx
+	}
+	if !services.Async(func() {
+		res, err := callNodeBoard[struct {
+			Status string            `json:"status"`
+			Config map[string]string `json:"config,omitempty"`
+		}](services, readCtx, "channel_qr_status", protocol.ProjectID{}, map[string]any{"driver": driver, "qrcode": qrToken})
+		services.Post(func(*ui.Context) {
+			if p.closed {
+				return
+			}
+			if done != nil {
+				done(res.Status, res.Config, err)
+			}
+			p.invalidate()
+		})
+	}) {
+		if done != nil {
+			done("", nil, errors.New("assistant workspace unavailable"))
+		}
+	}
+}
+
 func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev uint64, done func(error)) {
 	if !p.projection.CanWrite {
 		if done != nil {

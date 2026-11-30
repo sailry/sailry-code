@@ -16,7 +16,7 @@ import (
 )
 
 var imDriverFactories = map[string]func() imDriver{
-	"feishu": newFeishuDriver, "wecom": newWeComDriver, "dingtalk": newDingTalkDriver,
+	"feishu": newFeishuDriver, "wecom": newWeComDriver, "weixin": newWeixinDriver, "dingtalk": newDingTalkDriver,
 	"telegram": newTelegramDriver, "discord": newDiscordDriver, "slack": newSlackDriver,
 }
 

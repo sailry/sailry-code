@@ -321,3 +321,72 @@ func TestRenderBodyUsesToastInsteadOfTopErrorBanner(t *testing.T) {
 		t.Fatalf("error remained stuck after toast duration: %q", tester.Texts())
 	}
 }
+
+func TestWeixinChannelDialogQRLoginAndSave(t *testing.T) {
+	cat := i18n.New(Locales)
+	group := recipientRow{Group: "team", Key: "team:" + protocol.TeamID{7}.String()}
+	s := screen{
+		Host: protocol.NodeID{1}, CanWrite: true, View: viewRecipient, Identity: group,
+		BuiltinDrivers: []string{"weixin"},
+	}
+	var form *channelDialogState
+	var saved *service.ProjectSource
+	var pollDone func(string, map[string]string, error)
+	a := screenActions{
+		StartChannelQR: func(driver string, done func(string, string, error)) {
+			if driver != "weixin" {
+				t.Fatalf("unexpected driver %q", driver)
+			}
+			done("qrc_1", "https://liteapp.weixin.qq.com/q/test", nil)
+		},
+		PollChannelQR: func(driver, token string, done func(string, map[string]string, error)) {
+			if driver != "weixin" || token != "qrc_1" {
+				t.Fatalf("unexpected poll args %q %q", driver, token)
+			}
+			pollDone = done
+		},
+		SaveProjectSource: func(src service.ProjectSource, _ uint64, done func(error)) {
+			saved = &src
+			done(nil)
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		if form == nil {
+			form = channelUIOf(c)
+			form.edit(s, group.Key, service.ProjectSource{})
+		}
+		renderChannelDialog(c, s, a)
+	}, 720, 1150)
+	tester.SetScale(0.25)
+	tester.SetLocale("en")
+	settle := func() { tester.Frame(); tester.Advance(200 * time.Millisecond); tester.Frame() }
+	click := func(role ui.Role, name string) {
+		t.Helper()
+		entry, ok := tester.AccessByRole(role, name)
+		if !ok || entry.Disabled || entry.Offscreen {
+			t.Fatalf("missing enabled %s in %q", name, tester.Texts())
+		}
+		tester.ClickAt(entry.Bounds.X+entry.Bounds.W/2, entry.Bounds.Y+entry.Bounds.H/2)
+		settle()
+	}
+	settle()
+	click(ui.RoleButton, cat.In("en", "assistant_channel_qr_fetch"))
+	if !tester.HasText(cat.In("en", "assistant_channel_qr_wait")) || pollDone == nil {
+		t.Fatalf("expected QR wait state and active poll: %q", tester.Texts())
+	}
+	pollDone("confirmed", map[string]string{
+		"bot_token": "tok_qr_1",
+		"bot_id":    "bot_qr@im.bot",
+		"base_url":  "https://ilinkai.weixin.qq.com",
+	}, nil)
+	settle()
+	if !tester.HasText(cat.In("en", "assistant_channel_qr_confirmed")) {
+		t.Fatalf("expected QR confirmed message: %q", tester.Texts())
+	}
+	click(ui.RoleButton, cat.In("en", "assistant_source_save"))
+	if saved == nil || saved.Driver != "weixin" || saved.Config["bot_token"] != "tok_qr_1" || saved.Config["bot_id"] != "bot_qr@im.bot" || saved.Config["base_url"] != "https://ilinkai.weixin.qq.com" {
+		t.Fatalf("unexpected saved weixin source: %+v", saved)
+	}
+}

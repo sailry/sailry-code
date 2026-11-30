@@ -21,6 +21,12 @@ type channelDialogState struct {
 	hadTaskNotifications bool
 	host                 protocol.NodeID
 	lifetime             uint64
+	qrToken              string
+	qrURL                string
+	qrStatus             string
+	qrErr                string
+	qrBusy               bool
+	qrAttempt            int
 }
 type channelDialogKey struct{}
 
@@ -28,7 +34,14 @@ func channelUIOf(c *ui.Context) *channelDialogState {
 	return ui.Local(c.Root(), channelDialogKey{}, func() channelDialogState { return channelDialogState{} })
 }
 
+func (d *channelDialogState) resetQR() {
+	d.qrToken, d.qrURL, d.qrStatus, d.qrErr = "", "", "", ""
+	d.qrBusy = false
+	d.qrAttempt++
+}
+
 func (d *channelDialogState) edit(s screen, recipient string, src service.ProjectSource) {
+	d.resetQR()
 	d.form.close()
 	d.host, d.lifetime = s.Host, s.PageLifetime
 	d.members = slices.Clone(src.ExternalMembers)
@@ -60,7 +73,7 @@ func pluginLabel(c *ui.Context, s screen, pkg string) string {
 	return pkg
 }
 
-func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel *channelDialogState, locked bool, submit func()) {
+func renderPluginFields(c *ui.Context, s screen, a screenActions, f *sourcesDialogState, channel *channelDialogState, locked bool, submit func()) {
 	var opts []kit.SelectOption
 	selectLabel := i18n.T(c, "assistant_source_plugin")
 	if channel != nil {
@@ -97,14 +110,18 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			f.target = ""
 			if channel != nil {
 				channel.members = nil
+				channel.resetQR()
 			}
 		}
 	})
 	driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
 	if channel != nil {
 		if builtin {
-			if _, ok := service.BuiltinChannelDriver(driverID); ok {
+			if drv, ok := service.BuiltinChannelDriver(driverID); ok {
 				kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_"+driverID), nil)
+				if drv.QRLogin {
+					renderChannelQRLogin(c, a, channel, f, driverID, locked)
+				}
 			}
 		} else if f.packageID != "" {
 			kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_plugin"), nil)
@@ -184,6 +201,94 @@ func missingPluginField(c *ui.Context, s screen, f *sourcesDialogState) string {
 	return ""
 }
 
+func renderChannelQRLogin(c *ui.Context, a screenActions, d *channelDialogState, f *sourcesDialogState, driverID string, locked bool) {
+	p, m := theme.Of(c), metricsOf(c)
+	if d.qrToken != "" && (d.qrStatus == "wait" || d.qrStatus == "scaned") && !d.qrBusy && a.PollChannelQR != nil {
+		d.qrBusy = true
+		attempt := d.qrAttempt
+		token := d.qrToken
+		a.PollChannelQR(driverID, token, func(status string, cfg map[string]string, err error) {
+			if d.qrAttempt != attempt {
+				return
+			}
+			d.qrBusy = false
+			if err != nil {
+				d.qrErr = err.Error()
+				d.qrStatus = ""
+				return
+			}
+			d.qrErr = ""
+			d.qrStatus = status
+			if status == "confirmed" {
+				if f.pluginConfig == nil {
+					f.pluginConfig = map[string]string{}
+				}
+				for k, v := range cfg {
+					if tv := strings.TrimSpace(v); tv != "" {
+						f.pluginConfig[k] = tv
+					}
+				}
+				d.qrToken, d.qrURL = "", ""
+				f.problem = ""
+			} else if status == "expired" {
+				d.qrToken = ""
+			}
+		})
+	}
+	btnLabel := i18n.T(c, "assistant_channel_qr_fetch")
+	if d.qrURL != "" || d.qrStatus == "expired" || d.qrStatus == "confirmed" {
+		btnLabel = i18n.T(c, "assistant_channel_qr_refresh")
+	}
+	startQR := func() {
+		if locked || a.StartChannelQR == nil {
+			return
+		}
+		d.resetQR()
+		d.qrStatus = "loading"
+		d.qrBusy = true
+		attempt := d.qrAttempt
+		a.StartChannelQR(driverID, func(qrToken, qrURL string, err error) {
+			if d.qrAttempt != attempt {
+				return
+			}
+			d.qrBusy = false
+			if err != nil {
+				d.qrStatus = ""
+				d.qrErr = err.Error()
+				return
+			}
+			d.qrToken, d.qrURL, d.qrStatus, d.qrErr = qrToken, qrURL, "wait", ""
+		})
+	}
+	ui.Column(c.Key("qr-login")).FillWidth().Gap(m.item).Padding(m.item+2, m.cardInset).Radius(p.Radius).Border(1, p.Border).Background(p.Surface).Children(func() {
+		ui.Row(c.Key("qr-head")).FillWidth().AlignItems(ui.Center).Gap(m.item).Children(func() {
+			ui.Text(c.Key("qr-title"), i18n.T(c, "assistant_channel_qr_login")).FontSize(kit.RowFont).TextColor(p.Foreground).Grow(1)
+			kit.Secondary(c.Key("qr-btn"), btnLabel).Disabled(locked || d.qrStatus == "loading" || a.StartChannelQR == nil).OnClick(startQR)
+		})
+		if d.qrStatus == "loading" {
+			ui.Text(c.Key("qr-loading"), i18n.T(c, "assistant_channel_qr_loading")).FontSize(kit.CaptionFont).TextColor(p.Description())
+		}
+		if d.qrURL != "" && d.qrStatus != "confirmed" {
+			ui.Column(c.Key("qr-body")).FillWidth().AlignItems(ui.Center).Gap(m.item).Padding(m.item, 0).Children(func() {
+				kit.QRCode(c, "qr-img", d.qrURL, 180)
+				switch d.qrStatus {
+				case "wait":
+					ui.Text(c.Key("qr-wait"), i18n.T(c, "assistant_channel_qr_wait")).FontSize(kit.CaptionFont).TextColor(p.Description())
+				case "scaned":
+					ui.Text(c.Key("qr-scaned"), i18n.T(c, "assistant_channel_qr_scaned")).FontSize(kit.CaptionFont).TextColor(p.Info)
+				case "expired":
+					ui.Text(c.Key("qr-expired"), i18n.T(c, "assistant_channel_qr_expired")).FontSize(kit.CaptionFont).TextColor(p.Warning)
+				}
+			})
+		} else if d.qrStatus == "confirmed" {
+			ui.Text(c.Key("qr-ok"), i18n.T(c, "assistant_channel_qr_confirmed")).FontSize(kit.CaptionFont).TextColor(p.Success)
+		}
+		if d.qrErr != "" {
+			ui.Text(c.Key("qr-err"), d.qrErr).FontSize(kit.CaptionFont).TextColor(p.Danger)
+		}
+	})
+}
+
 func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 	d := channelUIOf(c)
 	f := &d.form
@@ -194,8 +299,13 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 		return
 	}
 	if d.host != s.Host || d.lifetime != s.PageLifetime || s.View != viewRecipient || f.targetRecipient != s.Identity.Key {
+		d.resetQR()
 		f.close()
 		return
+	}
+	closeDialog := func() {
+		d.resetQR()
+		f.close()
 	}
 	tasks := taskUIOf(c)
 	locked := !s.CanWrite || f.busy
@@ -260,7 +370,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 				a.RefreshSourceAccounts()
 			}
 			tasks.finish(c, nil, i18n.T(c, "assistant_source_saved"))
-			f.close()
+			closeDialog()
 		})
 	}
 	open := true
@@ -271,7 +381,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			ui.Text(c.Key("title"), heading).FontSize(kit.RowFont)
 			ui.Scroll(c.Key("scroll")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("fields")).FillWidth().Gap(metricsOf(c).inset).Children(func() {
-					renderPluginFields(c, s, f, d, locked, submit)
+					renderPluginFields(c, s, a, f, d, locked, submit)
 					sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
 				})
 			})
@@ -279,12 +389,12 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 				ui.Text(c.Key("error"), f.problem).FontSize(kit.CaptionFont).TextColor(theme.Of(c).Danger)
 			}
 			ui.Row(c.Key("actions")).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(f.close)
+				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(closeDialog)
 				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_source_save"), locked || f.packageID == "", f.busy).OnClick(submit)
 			})
 		})
 	}).Label(heading)
 	if !open && !f.busy {
-		f.close()
+		closeDialog()
 	}
 }
