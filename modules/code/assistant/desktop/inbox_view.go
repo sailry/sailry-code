@@ -675,23 +675,79 @@ func openInboxIssues(s screen, rows []inboxEntry) []service.TriageItem {
 	return out
 }
 
-// renderInboxFilters is the list's one control row: Pending, Feedback or
-// All, the project and type menus, and, for Feedback, dismissing the listed
-// renderInboxFilters is the segmented bar above the list.
+type inboxSegmentedMatch struct{ selected *int }
+
+var (
+	inboxSegmentEase  = ui.CubicBezier(0.215, 0.61, 0.355, 1)
+	inboxSegmentPress = ui.Animation{Duration: 120 * time.Millisecond, Ease: inboxSegmentEase}
+)
+
+// renderInboxFilters is the segmented bar above the list with tag-style count pills.
 func renderInboxFilters(c *ui.Context, _ screen, _ screenActions, filter *inboxFilterState, layout *inboxLayout) {
-	m := metricsOf(c)
-	pending := i18n.T(c, "assistant_inbox_filter_pending")
+	p, m := theme.Of(c), metricsOf(c)
+	type segmentTab struct {
+		title       string
+		accessLabel string
+		count       int
+	}
+	pendingTitle := i18n.T(c, "assistant_inbox_filter_pending")
+	pendingAccess := pendingTitle
 	if layout.waiting > 0 {
-		pending = i18n.T(c, "assistant_inbox_filter_pending_count", "count", strconv.Itoa(layout.waiting))
+		pendingAccess = i18n.T(c, "assistant_inbox_filter_pending_count", "count", strconv.Itoa(layout.waiting))
 	}
-	feedback := i18n.T(c, "assistant_inbox_filter_feedback")
+	feedbackTitle := i18n.T(c, "assistant_inbox_filter_feedback")
+	feedbackAccess := feedbackTitle
 	if layout.feedback > 0 {
-		feedback = i18n.T(c, "assistant_inbox_filter_feedback_count", "count", strconv.Itoa(layout.feedback))
+		feedbackAccess = i18n.T(c, "assistant_inbox_filter_feedback_count", "count", strconv.Itoa(layout.feedback))
 	}
+	allTitle := i18n.T(c, "assistant_inbox_filter_all")
+	tabs := []segmentTab{
+		{title: pendingTitle, accessLabel: pendingAccess, count: layout.waiting},
+		{title: feedbackTitle, accessLabel: feedbackAccess, count: layout.feedback},
+		{title: allTitle, accessLabel: allTitle},
+	}
+
 	ui.Row(c.Key("filters")).FillWidth().MinWidth(0).Padding(m.item+m.tight, m.inset, m.item, m.inset).AlignItems(ui.Center).Children(func() {
 		selected := int(filter.segment)
-		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, feedback, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{Block: true}).FillWidth()
-		if seg.Changed() {
+		parts := ui.SegmentedBase(c.Key("inbox-segment"), &selected, len(tabs))
+		const inset = 3
+		inner := max(p.Radius-inset, 2)
+		track := parts.Track.Padding(inset).Gap(4).Radius(p.Radius).Background(p.Muted).AlignSelf(ui.Stretch).FillWidth()
+		slide := ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: inboxSegmentEase, Match: inboxSegmentedMatch{&selected}}
+		track.Children(func() {
+			for i, tab := range tabs {
+				active := i == selected
+				seg := parts.Segment(i).Label(tab.accessLabel).PaddingY(4).PaddingX(10).Radius(inner).
+					FontSize(14).FontWeight(500).Cursor(ui.CursorPointer).Center().Gap(6).Grow(1).Basis(0)
+				text := p.MutedForeground
+				switch {
+				case active:
+					text = p.Background
+				case seg.Hovered():
+					text = p.Foreground
+				}
+				pose := ui.Pose{}
+				if seg.Pressed() {
+					pose.Scale = 0.98
+				}
+				seg.TextColor(text).AnimatePose(pose, inboxSegmentPress).Children(func() {
+					if active {
+						ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+							Radius(inner).Background(p.Foreground).ZIndex(-1).IgnoreInput(true).Transition(slide)
+					}
+					ui.Text(c.Key("lbl"), tab.title).SingleLine()
+					if tab.count > 0 {
+						badge := ui.Text(c.Key("cnt"), strconv.Itoa(tab.count)).FontSize(kit.CaptionFont).SingleLine().Padding(1, 6).Radius(999)
+						if active {
+							badge.FontWeight(600).Background(p.Background.Alpha(0.16)).TextColor(p.Background)
+						} else {
+							badge.FontWeight(500).Background(p.Foreground.Alpha(0.08)).TextColor(text)
+						}
+					}
+				})
+			}
+		})
+		if track.Changed() {
 			filter.segment, filter.kind = inboxSegment(selected), inboxAnyType
 			filter.resetSelection()
 		}
@@ -1187,6 +1243,27 @@ func inboxIssueSeverityColor(p *theme.Palette, item service.TriageItem) ui.Color
 	return p.Primary
 }
 
+// renderInboxLeadAvatars renders a squad's member avatars laid out flat
+// horizontally (side-by-side) up to 4 portraits plus "+N", or a single
+// Bot/Sailry portrait for individual leads.
+func renderInboxLeadAvatars(c *ui.Context, entry recipientRow, size float32) {
+	if entry.Group == "team" && len(entry.MemberAvatars) > 0 {
+		const maxShown = 4
+		p := theme.Of(c)
+		ui.Row(c.Key("lead-avatars")).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
+			limit := min(len(entry.MemberAvatars), maxShown)
+			for i := 0; i < limit; i++ {
+				kit.BotAvatar(c.Key(i), entry.MemberAvatars[i], size)
+			}
+			if more := len(entry.MemberAvatars) - limit; more > 0 {
+				ui.Text(c.Key("more"), "+"+strconv.Itoa(more)).FontSize(kit.CaptionFont).TextColor(p.Description()).SingleLine()
+			}
+		})
+		return
+	}
+	renderAvatarAt(c, entry, size)
+}
+
 // renderInboxListRow is one row: the mark, the title over clean metadata, and
 // the relative time. Supports single-select, Cmd/Ctrl+click, Shift+click,
 // and native right-click context menu.
@@ -1210,10 +1287,7 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, filter *inboxF
 		ui.Box(c.Key("mark")).Size(inboxMarkWidth, 20).Shrink(0).Center().Children(func() { inboxMark(c, s, e) })
 		ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(m.tight).Children(func() {
 			ui.Row(c.Key("line")).FillWidth().MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-				titleEl := ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				if selected {
-					titleEl.FontWeight(500)
-				}
+				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
 			leadRow, hasLead := projectLeadRow(s, inboxEntryProject(s, e))
@@ -1232,7 +1306,7 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, filter *inboxF
 					})
 					if hasLead {
 						ui.Box(c.Key("lead-avatar")).Shrink(0).Children(func() {
-							renderAvatarAt(c, leadRow, 18)
+							renderInboxLeadAvatars(c, leadRow, 16)
 						})
 					}
 				})
@@ -1251,7 +1325,7 @@ func renderInboxListRow(c *ui.Context, s screen, a screenActions, filter *inboxF
 						}
 						if hasLead {
 							ui.Box(c.Key("lead-avatar")).Shrink(0).Children(func() {
-								renderAvatarAt(c, leadRow, 18)
+								renderInboxLeadAvatars(c, leadRow, 16)
 							})
 						}
 					})
@@ -1441,8 +1515,8 @@ func renderInboxDocHeader(
 					FontSize(kit.CaptionFont).TextColor(p.Description()).SingleLine().Shrink(0)
 			}
 			if hasLead {
-				ui.Row(c.Key("lead")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-					renderAvatarAt(c, leadRow, 18)
+				ui.Row(c.Key("lead")).Shrink(0).Gap(m.tight + 2).AlignItems(ui.Center).Children(func() {
+					renderInboxLeadAvatars(c, leadRow, 18)
 					ui.Text(c.Key("lead-name"), leadRow.displayName(c)).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).SingleLine()
 				})
 			}
@@ -2161,8 +2235,107 @@ func renderInboxIssueToolbarActions(c *ui.Context, s screen, a screenActions, st
 	})
 }
 
-func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem, narrow bool) {
+const inboxSkeletonFade = 1600 * time.Millisecond
+
+func inboxSkeletonBar(c *ui.Context, key any, width, height float32, secondary bool) ui.Element {
+	p := theme.Of(c)
+	color := p.Active
+	if secondary {
+		color = color.Alpha(0.55)
+	}
+	el := ui.Box(c.Key(key)).Height(height).Shrink(0).Unselectable()
+	if width > 0 {
+		el.Width(width)
+	} else {
+		el.FillWidth()
+	}
+	radius := min(height/2, p.Radius)
+	reduceMotion := c.Preferences().ReduceMotion
+	return el.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if reduceMotion {
+			pt.Fill(r, color, radius)
+			return
+		}
+		pt.AnimationFrameRate(30)
+		t := float32(pt.Now().UnixMilli()%inboxSkeletonFade.Milliseconds()) / float32(inboxSkeletonFade.Milliseconds())
+		pt.Fill(r, color.Alpha(1-0.48*ui.Bounce(ui.EaseInOut)(t)), radius)
+	})
+}
+
+func renderInboxIssueSkeleton(c *ui.Context, narrow bool) {
 	p, m := theme.Of(c), metricsOf(c)
+	ui.Column(c.Key("detail-skeleton")).FillWidth().MinWidth(0).Gap(m.section).Children(func() {
+		// 1. Key-metric strip skeleton card.
+		cols := 4
+		if narrow {
+			cols = 2
+		}
+		ui.Column(c.Key("sk-facts")).FillWidth().MinWidth(0).Radius(p.RadiusLg).Border(1, p.Border).Background(p.Surface).Clip().Children(func() {
+			ui.Row(c.Key("row")).FillWidth().MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+				for col := 0; col < cols; col++ {
+					cell := ui.Column(c.Key(col)).Grow(1).Basis(0).MinWidth(0).Padding(m.item+m.hair, m.inset).Gap(m.tight + 2)
+					if col > 0 {
+						cell.BorderWidth(0, 0, 0, 1).BorderColor(p.Border)
+					}
+					cell.Children(func() {
+						inboxSkeletonBar(c, "lbl", 52, 10, true)
+						inboxSkeletonBar(c, "val", 92, 13, false)
+					})
+				}
+			})
+		})
+
+		// 2. Primary section (stack trace / body) skeleton card.
+		ui.Column(c.Key("sk-stack")).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
+			inboxSkeletonBar(c, "head", 96, 14, false)
+			ui.Column(c.Key("card")).FillWidth().MinWidth(0).Radius(p.RadiusLg).Border(1, p.Border).Background(p.Surface).Clip().Children(func() {
+				widths := [][2]float32{{180, 120}, {150, 96}, {210, 110}, {140, 84}}
+				for i, pair := range widths {
+					row := ui.Row(c.Key(i)).FillWidth().MinWidth(0).Padding(m.item, m.inset).Gap(m.inset).AlignItems(ui.Center)
+					if i > 0 {
+						row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+					}
+					row.Children(func() {
+						inboxSkeletonBar(c, "l", pair[0], 12, i > 0)
+						ui.Box(c.Key("sp")).Grow(1)
+						inboxSkeletonBar(c, "r", pair[1], 11, true)
+					})
+				}
+			})
+		})
+
+		// 3. Context 2-column grid skeleton card.
+		ui.Column(c.Key("sk-kv")).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
+			inboxSkeletonBar(c, "head", 116, 14, false)
+			kvCols := 2
+			if narrow {
+				kvCols = 1
+			}
+			ui.Column(c.Key("card")).FillWidth().MinWidth(0).Radius(p.RadiusLg).Border(1, p.Border).Background(p.Surface).Clip().Children(func() {
+				for r := 0; r < 3; r++ {
+					row := ui.Row(c.Key(r)).FillWidth().MinWidth(0).AlignItems(ui.Stretch)
+					if r > 0 {
+						row.BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+					}
+					row.Children(func() {
+						for col := 0; col < kvCols; col++ {
+							cell := ui.Row(c.Key(col)).Grow(1).Basis(0).MinWidth(0).Padding(m.item, m.inset).Gap(m.inset).AlignItems(ui.Center)
+							if col > 0 {
+								cell.BorderWidth(0, 0, 0, 1).BorderColor(p.Border)
+							}
+							cell.Children(func() {
+								inboxSkeletonBar(c, "k", 68, 11, true)
+								inboxSkeletonBar(c, "v", 112, 12, false)
+							})
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem, narrow bool) {
 	detailState := inboxDetailStateOf(c, s)
 	rev := strings.TrimSpace(item.Ref.Revision)
 	entry := detailState.entries[item.ID]
@@ -2194,6 +2367,10 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 	if !entry.loaded && !entry.loading && a.ReadTriageDetail != nil {
 		requestDetail(false)
 	}
+	if entry.loading && !entry.loaded {
+		renderInboxIssueSkeleton(c, narrow)
+		return
+	}
 
 	detail := service.FallbackTriageDetail(item)
 	if entry.loaded {
@@ -2223,16 +2400,11 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 	}
 	renderInboxFactsStrip(c, tasks, stripFacts, narrow)
 
-	if entry.loading {
-		ui.Row(c.Key("detail-loading")).FillWidth().MinWidth(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-			kit.Loader(c.Key("spin"), 14)
-			ui.Text(c.Key("text"), i18n.T(c, "assistant_triage_detail_loading")).FontSize(kit.CaptionFont).TextColor(p.Description())
-		})
-	} else if entry.warning != "" {
+	if entry.warning != "" {
 		msg := i18n.T(c, "assistant_triage_detail_partial") + " · " + entry.warning
 		kit.Alert(c, "detail-warning", kit.Caution, msg, func() {
 			if a.ReadTriageDetail != nil {
-				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_triage_detail_retry")).OnClick(func() {
+				kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_triage_detail_retry")).Disabled(entry.loading).OnClick(func() {
 					requestDetail(true)
 				})
 			}

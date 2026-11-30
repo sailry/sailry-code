@@ -17,6 +17,7 @@ import (
 func sourceMoreMenu(c *ui.Context, id string, disabled bool, items func(*kit.Menu)) {
 	kit.MenuButton(c.Key("more"), "assistant-more-"+id, func(b ui.Element) {
 		kit.IconLook(c, b.Disabled(disabled), icons.EllipsisVertical, i18n.T(c, "assistant_task_more"), "", 28, false)
+		b.TextColor(headingInk(theme.Of(c)))
 	}, items, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 }
 
@@ -84,7 +85,7 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 		}
 	}
 	inspectorSection(c, "channels", i18n.T(c, "assistant_contact_channels"), func() {
-		kit.IconButton(c.Key("add"), icons.Plus, i18n.T(c, "assistant_channel_add"), 20, false).TextColor(theme.Of(c).MutedForeground).Disabled(!s.CanWrite).OnClick(func() {
+		kit.IconButton(c.Key("add"), icons.Plus, i18n.T(c, "assistant_channel_add"), 20, false).TextColor(headingInk(theme.Of(c))).Disabled(!s.CanWrite).OnClick(func() {
 			d.edit(s, row.Key, service.ProjectSource{})
 			if a.RefreshSourceAccounts != nil {
 				a.RefreshSourceAccounts()
@@ -186,7 +187,8 @@ func renderGroupProjects(c *ui.Context, s screen, row recipientRow, a screenActi
 		label := i18n.T(c, "assistant_group_bind_project")
 		disabled := !s.CanWrite || !slices.ContainsFunc(s.CharterProjects, func(p projectNavRow) bool { return p.Charter.Lead != row.Key })
 		kit.MenuButton(c.Key("bind"), "assistant-bind-"+row.Key, func(b ui.Element) {
-			kit.IconLook(c, b.Disabled(disabled).TextColor(theme.Of(c).MutedForeground), icons.Plus, label, "", 20, false)
+			kit.IconLook(c, b.Disabled(disabled), icons.Plus, label, "", 20, false)
+			b.TextColor(headingInk(theme.Of(c)))
 		}, func(m *kit.Menu) {
 			for _, p := range s.CharterProjects {
 				if p.Charter.Lead != row.Key && m.Item(p.Name).Chosen() {

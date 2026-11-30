@@ -96,11 +96,19 @@ type TriageDetail struct {
 // FallbackTriageDetail converts a stored TriageItem into a normalized
 // TriageDetail without making network requests.
 func FallbackTriageDetail(item TriageItem) TriageDetail {
+	summary := strings.TrimSpace(strings.ReplaceAll(item.Summary, "\r\n", "\n"))
 	detail := TriageDetail{
 		ItemID:       item.ID,
 		Revision:     strings.TrimSpace(item.Ref.Revision),
-		BodyMarkdown: strings.TrimSpace(strings.ReplaceAll(item.Summary, "\r\n", "\n")),
+		BodyMarkdown: summary,
 		Live:         false,
+	}
+	if strings.EqualFold(strings.TrimSpace(item.Ref.Provider), "sentry") && summary != "" {
+		if parsed, ok := parseSentryFallbackSummary(summary); ok {
+			detail.Facts = append(detail.Facts, parsed.Facts...)
+			detail.BodyMarkdown = parsed.BodyMarkdown
+			detail.Sections = append(detail.Sections, parsed.Sections...)
+		}
 	}
 	if ci := strings.TrimSpace(item.CIState); ci != "" {
 		tone := TriageDetailToneNeutral
@@ -119,4 +127,131 @@ func FallbackTriageDetail(item TriageItem) TriageDetail {
 		})
 	}
 	return detail
+}
+
+func isASCIIUnsignedInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSentryFallbackSummary(summary string) (TriageDetail, bool) {
+	var facts []TriageDetailFact
+	var kvItems []TriageDetailKV
+	var unparsed []string
+	seenKV := map[string]bool{}
+	addKV := func(k, v string, mono bool) {
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		lower := strings.ToLower(k)
+		if k == "" || v == "" || seenKV[lower] {
+			return
+		}
+		seenKV[lower] = true
+		kvItems = append(kvItems, TriageDetailKV{Key: k, Value: v, Mono: mono})
+	}
+	structured := false
+	for _, rawLine := range strings.Split(summary, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if loc, ok := strings.CutPrefix(line, "Location:"); ok {
+			if val := strings.Trim(strings.TrimSpace(loc), "?"); val != "" {
+				facts = append(facts, TriageDetailFact{Label: "Location", Value: val, Mono: true})
+				structured = true
+				continue
+			}
+		}
+		tokens := strings.Split(line, " · ")
+		lineMatched := false
+		var lineRem []string
+		for _, rawTok := range tokens {
+			tok := strings.TrimSpace(rawTok)
+			if tok == "" {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(tok, "First seen:"):
+				if val := strings.TrimSpace(strings.TrimPrefix(tok, "First seen:")); val != "" {
+					addKV("First seen", val, true)
+					lineMatched = true
+					continue
+				}
+			case strings.HasPrefix(tok, "Last seen:"):
+				if val := strings.TrimSpace(strings.TrimPrefix(tok, "Last seen:")); val != "" {
+					addKV("Last seen", val, true)
+					lineMatched = true
+					continue
+				}
+			case strings.EqualFold(tok, "unhandled"):
+				addKV("handled", "no", false)
+				lineMatched = true
+				continue
+			}
+			if n, ok := strings.CutSuffix(tok, " events"); ok && isASCIIUnsignedInt(strings.TrimSpace(n)) {
+				facts = append(facts, TriageDetailFact{Label: "Events", Value: strings.TrimSpace(n), Mono: true})
+				lineMatched = true
+				continue
+			}
+			if n, ok := strings.CutSuffix(tok, " event"); ok && isASCIIUnsignedInt(strings.TrimSpace(n)) {
+				facts = append(facts, TriageDetailFact{Label: "Events", Value: strings.TrimSpace(n), Mono: true})
+				lineMatched = true
+				continue
+			}
+			if n, ok := strings.CutSuffix(tok, " users"); ok && isASCIIUnsignedInt(strings.TrimSpace(n)) {
+				facts = append(facts, TriageDetailFact{Label: "Users", Value: strings.TrimSpace(n), Mono: true})
+				lineMatched = true
+				continue
+			}
+			if n, ok := strings.CutSuffix(tok, " user"); ok && isASCIIUnsignedInt(strings.TrimSpace(n)) {
+				facts = append(facts, TriageDetailFact{Label: "Users", Value: strings.TrimSpace(n), Mono: true})
+				lineMatched = true
+				continue
+			}
+			if k, v, ok := strings.Cut(tok, "="); ok {
+				k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+				if k != "" && v != "" && !strings.ContainsAny(k, " \t") {
+					lineMatched = true
+					switch strings.ToLower(k) {
+					case "level", "priority", "platform", "status":
+						// Already shown as header badges on the issue.
+					default:
+						addKV(k, v, false)
+					}
+					continue
+				}
+			}
+			lineRem = append(lineRem, tok)
+		}
+		if lineMatched {
+			structured = true
+			if len(lineRem) > 0 {
+				unparsed = append(unparsed, strings.Join(lineRem, " · "))
+			}
+		} else {
+			unparsed = append(unparsed, line)
+		}
+	}
+	if !structured {
+		return TriageDetail{}, false
+	}
+	out := TriageDetail{
+		Facts:        facts,
+		BodyMarkdown: strings.Join(unparsed, "\n\n"),
+	}
+	if len(kvItems) > 0 {
+		out.Sections = append(out.Sections, TriageDetailSection{
+			ID:    "context",
+			Kind:  TriageDetailSectionKV,
+			Title: "Context & Tags",
+			Items: kvItems,
+		})
+	}
+	return out, true
 }

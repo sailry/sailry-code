@@ -236,3 +236,89 @@ func TestInboxStructuredDetailFactsCopyAndCollapsibleSections(t *testing.T) {
 		t.Fatalf("Context & Tags did not reopen after expanding")
 	}
 }
+
+func TestInboxSkeletonLoadingHorizontalAvatarsSegmentedTagsAndStarterPools(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{2}
+	now := time.Now().UnixMilli()
+	issue := service.TriageItem{
+		ID:        99,
+		Project:   project,
+		Status:    service.TriageOpen,
+		Title:     "agent.model_request:timeout",
+		Summary:   "Location: (*Control).Record\nlevel=error · 5 events",
+		UpdatedAt: now - 500,
+		Ref:       protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/99", Key: "SAILRY-HARNESS-99", Revision: "r1"},
+	}
+	s := screen{
+		CanWrite:          true,
+		View:              viewInbox,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		Recipients: []recipientRow{{
+			Key:           "team:core",
+			Group:         "team",
+			Name:          "Dev Squad",
+			MemberAvatars: []string{"ow-fox-orange", "ow-bear-panda", "ow-dog-shiba", "ow-pig-pink", "ow-owl-barn"},
+		}},
+		Charters:      []service.Charter{{Project: project, Lead: "team:core"}},
+		ProjectTriage: []service.TriageItem{issue},
+	}
+	s.Feed = buildWorkFeed(s)
+
+	var finishDetail func(service.TriageDetail, string, error)
+	actions := screenActions{
+		ReadTriageDetail: func(_ protocol.ProjectID, _ uint64, _ bool, done func(service.TriageDetail, string, error)) {
+			finishDetail = done
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxView(c, s, actions)
+	}, 1180, 900)
+	tester.SetLocale("en")
+	tester.Frame()
+
+	// Segmented feedback tab renders count tag pill "1" and stays clickable by accessible label.
+	if !tester.HasText("1") {
+		t.Fatalf("expected segmented count tag '1' in %q", tester.Texts())
+	}
+	if err := tester.Click(cat.In("en", "assistant_inbox_filter_feedback_count", "count", "1")); err != nil {
+		t.Fatalf("switch to feedback via accessible label: %v", err)
+	}
+	tester.Frame()
+	tester.Frame()
+
+	// While loading live detail, raw fallback summary must not flash on screen.
+	if tester.HasText("(*Control).Record") || tester.HasText(cat.In("en", "assistant_triage_detail_loading")) {
+		t.Fatalf("loading state should render clean skeleton without raw summary or loader text: %q", tester.Texts())
+	}
+	// 5 squad members render 4 horizontal avatars + "+1" overflow.
+	if !tester.HasText("+1") {
+		t.Fatalf("expected horizontal squad avatars overflow '+1' in %q", tester.Texts())
+	}
+	if finishDetail == nil {
+		t.Fatal("expected ReadTriageDetail to be invoked")
+	}
+	finishDetail(service.TriageDetail{
+		ItemID: 99,
+		Live:   true,
+		Facts:  []service.TriageDetailFact{{Label: "Environment", Value: "prod"}},
+	}, "", nil)
+	tester.Frame()
+	if !tester.HasText("prod") {
+		t.Fatalf("expected live detail after loading completes, got %q", tester.Texts())
+	}
+
+	// Verify Sailry, Squad, and Bot starter prompt pools each have 8 presets for random sampling.
+	var gotSailry, gotSquad, gotBot int
+	ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		gotSailry = len(chatPrompts(func() *ui.Context { return c }, sailry)())
+		gotSquad = len(chatPrompts(func() *ui.Context { return c }, "team:dev")())
+		gotBot = len(chatPrompts(func() *ui.Context { return c }, "role:eng")())
+	}, 200, 100).Frame()
+	if gotSailry < 8 || gotSquad < 8 || gotBot < 8 {
+		t.Fatalf("expected >=8 starter prompts per persona, got sailry=%d squad=%d bot=%d", gotSailry, gotSquad, gotBot)
+	}
+}

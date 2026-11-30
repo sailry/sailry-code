@@ -176,6 +176,38 @@ func TestSentryDetailStructuredFramesReleaseSplitAndFoldedBreadcrumbs(t *testing
 	}
 }
 
+func TestFallbackTriageDetailParsesSentryPollSummary(t *testing.T) {
+	item := assistant.TriageItem{
+		ID:      7,
+		Ref:     protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/7"},
+		Summary: "Location: (*Control).Record\nlevel=error · status=unresolved/new · priority=high · 5 events · 2 users · platform=native · logger=sailry · unhandled\nFirst seen: 2026-11-27 08:06 UTC · Last seen: 2026-11-30 12:26 UTC",
+	}
+	detail := assistant.FallbackTriageDetail(item)
+	if detail.BodyMarkdown != "" {
+		t.Fatalf("expected structured Sentry fallback to clear raw BodyMarkdown, got %q", detail.BodyMarkdown)
+	}
+	factByLabel := map[string]string{}
+	for _, f := range detail.Facts {
+		factByLabel[f.Label] = f.Value
+	}
+	if factByLabel["Location"] != "(*Control).Record" || factByLabel["Events"] != "5" || factByLabel["Users"] != "2" {
+		t.Fatalf("unexpected fallback facts: %+v", detail.Facts)
+	}
+	if len(detail.Sections) != 1 || detail.Sections[0].ID != "context" {
+		t.Fatalf("expected context KV section, got %+v", detail.Sections)
+	}
+	kvByKey := map[string]string{}
+	for _, kv := range detail.Sections[0].Items {
+		kvByKey[kv.Key] = kv.Value
+	}
+	if kvByKey["logger"] != "sailry" || kvByKey["handled"] != "no" || kvByKey["First seen"] != "2026-11-27 08:06 UTC" || kvByKey["Last seen"] != "2026-11-30 12:26 UTC" {
+		t.Fatalf("unexpected fallback context items: %+v", detail.Sections[0].Items)
+	}
+	if _, hasLevel := kvByKey["level"]; hasLevel {
+		t.Fatalf("fallback context should omit level already shown in badges: %+v", detail.Sections[0].Items)
+	}
+}
+
 func TestReadTriageDetailSentryLiveAndCache(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 
