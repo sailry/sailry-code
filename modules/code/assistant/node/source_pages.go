@@ -14,14 +14,24 @@ import (
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 )
 
-func sourceNextLink(header string) string {
+func validPageURL(current *url.URL, target string) (*url.URL, bool) {
+	next, err := current.Parse(target)
+	if err != nil || next.User != nil || next.Fragment != "" || next.Scheme != current.Scheme || !strings.EqualFold(next.Host, current.Host) || next.EscapedPath() != current.EscapedPath() {
+		return nil, false
+	}
+	return next, true
+}
+
+func sourceNextLink(current *url.URL, header string) string {
 	for _, part := range strings.Split(header, ",") {
 		target, meta, ok := strings.Cut(strings.TrimSpace(part), ">")
 		if !ok || !strings.HasPrefix(target, "<") {
 			continue
 		}
 		if (strings.Contains(meta, `rel="next"`) || strings.Contains(meta, `rel=next`)) && !strings.Contains(meta, `results="false"`) {
-			return strings.TrimPrefix(target, "<")
+			if next, ok := validPageURL(current, strings.TrimPrefix(target, "<")); ok {
+				return next.String()
+			}
 		}
 	}
 	return ""
@@ -78,7 +88,7 @@ func nextSourcePage(kind assistant.SourceKind, req native.HTTPRequest, resp nati
 		}
 		nextURL = v.Next
 	default:
-		nextURL = sourceNextLink(resp.Headers.Get("Link"))
+		nextURL = sourceNextLink(current, resp.Headers.Get("Link"))
 		if nextURL == "" {
 			if n, err := strconv.Atoi(resp.Headers.Get("X-Next-Page")); err == nil && n > 1 {
 				params.Set("page", strconv.Itoa(n))
@@ -86,8 +96,8 @@ func nextSourcePage(kind assistant.SourceKind, req native.HTTPRequest, resp nati
 		}
 	}
 	if nextURL != "" {
-		next, err := current.Parse(nextURL)
-		if err != nil || next.User != nil || next.Fragment != "" || next.Scheme != current.Scheme || !strings.EqualFold(next.Host, current.Host) || next.EscapedPath() != current.EscapedPath() {
+		next, ok := validPageURL(current, nextURL)
+		if !ok {
 			return "", errors.New("invalid feedback pagination URL")
 		}
 		query := next.Query()

@@ -752,7 +752,7 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 	sentryAcct := protocol.ConnectorAccountID{0x82}
 	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 
-	var actionsETagCalls int
+	var page4Calls, actionsNotModified int
 	host := &p3FakeHost{
 		p2FakeHost: p2FakeHost{
 			fakeCommandCenterHost: fakeCommandCenterHost{
@@ -771,6 +771,9 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 	commentCalls := 0
 	host.httpFn = func(_ context.Context, acct protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
 		if acct == ghAcct && req.Method == http.MethodGet {
+			if strings.Contains(req.URL, "evil.example") {
+				t.Fatalf("followed a foreign pagination link: %s", req.URL)
+			}
 			if strings.Contains(req.URL, "/issues") {
 				switch {
 				case strings.Contains(req.URL, "page=2"):
@@ -786,7 +789,11 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 						Body:       []byte(`[{"number":3,"title":"Page 3","updated_at":"2026-11-29T09:03:00Z"}]`),
 					}, nil
 				case strings.Contains(req.URL, "page=4"):
-					return native.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+					page4Calls++
+					if page4Calls == 1 {
+						return native.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+					}
+					return native.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`[{"number":4,"title":"Page 4","updated_at":"2026-11-29T09:04:00Z"}]`)}, nil
 				default:
 					return native.HTTPResponse{
 						StatusCode: http.StatusOK,
@@ -799,8 +806,8 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 				}
 			}
 			if strings.Contains(req.URL, "/actions/runs") {
-				actionsETagCalls++
 				if req.Headers["If-None-Match"] == `W/"ci-v1"` {
+					actionsNotModified++
 					return native.HTTPResponse{StatusCode: http.StatusNotModified}, nil
 				}
 				return native.HTTPResponse{
@@ -866,9 +873,17 @@ func TestStepBSourcesPollAndSyncHardening(t *testing.T) {
 			t.Fatalf("path-traversal sentry ref was not filtered: %+v", it)
 		}
 	}
-	// Second CI poll should send ActionsETag and hit 304.
-	if res2 := pollProjectSources(context.Background(), host, svc, proj, now.Add(time.Minute), ghSrc.ID); len(res2.Errors) != 0 {
-		t.Fatalf("second GH poll failed: %+v", res2.Errors)
+	// Resume after the three-page budget and retry the failed fourth page.
+	if page4Calls != 0 {
+		t.Fatal("first poll exceeded its page budget")
+	}
+	res2 := pollProjectSources(context.Background(), host, svc, proj, now.Add(time.Minute), ghSrc.ID)
+	if !strings.Contains(res2.Errors[ghSrc.ID], "500") || actionsNotModified != 1 || page4Calls != 1 {
+		t.Fatalf("page four failure: errors=%v page4=%d CI 304=%d", res2.Errors, page4Calls, actionsNotModified)
+	}
+	res3 := pollProjectSources(context.Background(), host, svc, proj, now.Add(2*time.Minute), ghSrc.ID)
+	if len(res3.Errors) != 0 || len(res3.NewOrChanged) != 1 || res3.NewOrChanged[0].Ref.ID != "acme/atlas#4" || page4Calls != 2 || actionsNotModified != 2 {
+		t.Fatalf("page four retry: %+v page4=%d CI 304=%d", res3, page4Calls, actionsNotModified)
 	}
 
 	// Verify 403 rate-limit retryable detection & Sentry URL/host matching.
