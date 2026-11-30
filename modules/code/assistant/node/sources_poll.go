@@ -564,18 +564,22 @@ func pollSentrySource(
 				title = key
 			}
 			var summaryLines []string
-			var metaFilename, metaFunction string
+			var metaFilename, metaFunction, metaType string
 			if issue.Metadata != nil {
 				metaValue := strings.TrimSpace(issue.Metadata.Value)
 				if metaValue == "" {
 					metaValue = strings.TrimSpace(issue.Metadata.Title)
 				}
-				metaType := strings.TrimSpace(issue.Metadata.Type)
+				metaType = strings.TrimSpace(issue.Metadata.Type)
 				redundant := metaValue == "" ||
 					strings.EqualFold(metaValue, title) ||
 					(metaType != "" && strings.EqualFold(metaType+": "+metaValue, title))
 				if !redundant {
 					summaryLines = append(summaryLines, metaValue)
+				}
+				// The error type leads the labels, so the title keeps only its message.
+				if message, ok := strings.CutPrefix(title, metaType+": "); metaType != "" && ok && strings.TrimSpace(message) != "" {
+					title = strings.TrimSpace(message)
 				}
 				metaFilename = strings.TrimSpace(issue.Metadata.Filename)
 				metaFunction = strings.TrimSpace(issue.Metadata.Function)
@@ -646,8 +650,8 @@ func pollSentrySource(
 				}
 			}
 			var labels []string
-			seenLabel := make(map[string]bool, 4)
-			for _, candidate := range []string{lvl, priority, platform, status} {
+			seenLabel := make(map[string]bool, 5)
+			for _, candidate := range []string{metaType, lvl, priority, platform, status} {
 				if candidate == "" {
 					continue
 				}

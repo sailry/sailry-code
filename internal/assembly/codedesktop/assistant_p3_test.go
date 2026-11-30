@@ -214,8 +214,8 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Await("sources dialog did not close", func() bool { return sourcesDialog().W == 0 })
 
 	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
-	chooseAssistantInboxFilter(w, assistantTaskCatalog.In("en", "assistant_inbox_type"), assistantTaskCatalog.In("en", "assistant_issues"))
-	w.Await("triage items did not render in the Issues filter", func() bool {
+	clickAssistantNamed(w, func() ui.Rect { return assistantMain(w) }, assistantTaskCatalog.In("en", "assistant_inbox_filter_feedback_count", "count", "2"))
+	w.Await("triage items did not render under Feedback", func() bool {
 		main := assistantMain(w)
 		return assistantColumnText(w, main, "Fix webhook signature check") &&
 			assistantColumnText(w, main, "Bump Go toolchain")

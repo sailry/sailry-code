@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -13,8 +14,9 @@ import (
 func TestInboxFeedbackHandsOffToTheLeadAndDismissesTheList(t *testing.T) {
 	cat := i18n.New(Locales)
 	project := protocol.ProjectID{1}
+	now := time.Now().UnixMilli()
 	issue := func(id uint64, title string) service.TriageItem {
-		return service.TriageItem{ID: id, Project: project, Status: service.TriageOpen, Title: title, UpdatedAt: int64(id),
+		return service.TriageItem{ID: id, Project: project, Status: service.TriageOpen, Title: title, UpdatedAt: now - 1000 + int64(id),
 			Ref: protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: title, Key: title}}
 	}
 	s := screen{
@@ -45,7 +47,20 @@ func TestInboxFeedbackHandsOffToTheLeadAndDismissesTheList(t *testing.T) {
 	}, 1100, 760)
 	tester.SetLocale("en")
 	tester.Frame()
+	// Open feedback stays out of Pending, in its own segment.
+	if tester.HasText("Crash on save") {
+		t.Fatalf("Pending listed external feedback: %q", tester.Texts())
+	}
+	if err := tester.Click(cat.In("en", "assistant_inbox_filter_feedback_count", "count", "2")); err != nil {
+		t.Fatalf("feedback segment: %v in %q", err, tester.Texts())
+	}
 	tester.Frame()
+	tester.Frame()
+	for _, want := range []string{"Today", "Crash on save", "Old warning"} {
+		if !tester.HasText(want) {
+			t.Fatalf("feedback list is missing %q in %q", want, tester.Texts())
+		}
+	}
 
 	if err := tester.Click(cat.In("en", "assistant_triage_handoff")); err != nil {
 		t.Fatalf("hand-off button: %v in %q", err, tester.Texts())

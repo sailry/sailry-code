@@ -25,27 +25,29 @@ func TestActivityFiltersPendingWorkAndProjectTimeline(t *testing.T) {
 	}, ProjectTriage: []service.TriageItem{{Project: a, Status: service.TriageOpen}, {Project: b, Status: service.TriageOpen}},
 		ProjectActivity: &recipientInfo{Timeline: []inspectorEvent{{Item: service.Item{Project: a}}, {Item: service.Item{Project: b}}}}}
 	s.Feed = buildWorkFeed(s)
-	kinds := func(all bool, kind inboxType) (pending int, out []inboxType) {
-		layout := inboxLayout{}
-		layout.update(s, all, kind, a.String())
-		for _, row := range layout.rows() {
+	kinds := func(segment inboxSegment, kind inboxType) (layout inboxLayout, out []inboxType) {
+		layout.update(s, segment, kind, a.String())
+		for _, row := range layout.rows {
 			if row.feed.project != a.String() {
 				t.Fatal("foreign project in filtered inbox")
 			}
 			out = append(out, row.feed.kind)
 		}
-		return layout.waiting, out
+		return layout, out
 	}
-	// Pending lists what needs the owner; the brief and the task progress
-	// are updates, listed only under All.
-	waiting, got := kinds(false, inboxAnyType)
-	if waiting != 5 || !slices.Equal(got, []inboxType{inboxApprovals, inboxDecisions, inboxReviews, inboxBlocked, inboxIssues}) {
-		t.Fatalf("pending entries = %v (%d)", got, waiting)
+	// Pending lists what needs the owner and Feedback the open issues; the
+	// brief and the task progress are updates, listed only under All.
+	layout, got := kinds(inboxPendingSegment, inboxAnyType)
+	if layout.waiting != 4 || layout.feedback != 1 || !slices.Equal(got, []inboxType{inboxApprovals, inboxDecisions, inboxReviews, inboxBlocked}) {
+		t.Fatalf("pending entries = %v (%d, %d)", got, layout.waiting, layout.feedback)
 	}
-	if waiting, got = kinds(true, inboxProgress); waiting != 0 || !slices.Equal(got, []inboxType{inboxProgress}) {
+	if _, got = kinds(inboxFeedbackSegment, inboxDecisions); !slices.Equal(got, []inboxType{inboxIssues}) {
+		t.Fatalf("feedback entries = %v", got)
+	}
+	if _, got = kinds(inboxAllSegment, inboxProgress); !slices.Equal(got, []inboxType{inboxProgress}) {
 		t.Fatalf("project progress = %v", got)
 	}
-	if _, got = kinds(true, inboxAnyType); len(got) != 7 || got[5] != inboxReports || got[6] != inboxProgress {
+	if _, got = kinds(inboxAllSegment, inboxAnyType); len(got) != 7 || got[4] != inboxReports || got[5] != inboxIssues || got[6] != inboxProgress {
 		t.Fatalf("all entries = %v", got)
 	}
 }
@@ -62,8 +64,8 @@ func TestInboxCollapsesConsecutiveChangesOfOneTask(t *testing.T) {
 	}}}
 	s.Feed = buildWorkFeed(s)
 	layout := inboxLayout{}
-	layout.update(s, true, inboxAnyType, boardAllProjects)
-	rows := layout.rows()
+	layout.update(s, inboxAllSegment, inboxAnyType, boardAllProjects)
+	rows := layout.rows
 	var events []int
 	for _, row := range rows {
 		events = append(events, len(row.events))
@@ -72,12 +74,12 @@ func TestInboxCollapsesConsecutiveChangesOfOneTask(t *testing.T) {
 	if !slices.Equal(events, []int{2, 1, 2}) || s.ProjectActivity.Timeline[rows[0].events[0]].Record.Revision != 4 {
 		t.Fatalf("collapsed progress = %v", events)
 	}
-	if len(layout.pending) != 0 || layout.waiting != 0 {
+	if layout.waiting != 0 || layout.feedback != 0 {
 		t.Fatal("task progress counted as pending")
 	}
 	layout = inboxLayout{}
-	layout.update(s, false, inboxAnyType, boardAllProjects)
-	if len(layout.rows()) != 0 {
+	layout.update(s, inboxPendingSegment, inboxAnyType, boardAllProjects)
+	if len(layout.rows) != 0 {
 		t.Fatal("Pending listed task progress")
 	}
 }

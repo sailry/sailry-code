@@ -427,7 +427,7 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		filter := inboxFilterOf(c)
-		filter.all, filter.kind = true, inboxReports
+		filter.segment, filter.kind = inboxAllSegment, inboxReports
 		ui.Column(c.Key("root")).Width(900).Height(500).Children(func() {
 			s := screen{View: viewInbox, ProjectReports: []service.Report{rep}}
 			s.Feed = buildWorkFeed(s)
@@ -449,7 +449,7 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 	if summaries != 1 {
 		t.Fatalf("report detail showed its summary %d times", summaries)
 	}
-	if !reportTester.HasText("Added index") || !reportTester.HasText("Pool saturation") || !reportTester.HasText("Brief · At risk") {
+	if !reportTester.HasText("Added index") || !reportTester.HasText("Pool saturation") || !reportTester.HasText("At risk") {
 		t.Fatalf("report detail did not render its sections: %q", reportTester.Texts())
 	}
 

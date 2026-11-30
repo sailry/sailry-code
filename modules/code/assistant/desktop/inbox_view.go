@@ -20,9 +20,18 @@ import (
 
 // The Inbox is a list and the selected entry's detail beside it. The list
 // only browses; every action is taken in the detail. Pending lists what
-// needs the owner (open questions, blocks, reviews, approvals and issues);
-// All adds the updates that need nothing: reports, briefs, task progress
-// and handled issues.
+// needs the owner (open questions, blocks, reviews and approvals); Feedback
+// lists open external issues, which the project leads triage; All is every
+// entry by day, adding reports, briefs, task progress and handled issues.
+
+// inboxSegment is the list's top switch.
+type inboxSegment int
+
+const (
+	inboxPendingSegment inboxSegment = iota
+	inboxFeedbackSegment
+	inboxAllSegment
+)
 
 // inboxType is the Type filter's choice; inboxAnyType lists every type.
 type inboxType string
@@ -39,6 +48,20 @@ const (
 )
 
 var inboxTypes = []inboxType{inboxAnyType, inboxDecisions, inboxBlocked, inboxReviews, inboxApprovals, inboxIssues, inboxReports, inboxProgress}
+
+// inboxPendingTypes are the types that can wait on the owner.
+var inboxPendingTypes = []inboxType{inboxAnyType, inboxDecisions, inboxBlocked, inboxReviews, inboxApprovals}
+
+// segmentTypes are the Type menu's choices in a segment; Feedback has none.
+func segmentTypes(segment inboxSegment) []inboxType {
+	switch segment {
+	case inboxPendingSegment:
+		return inboxPendingTypes
+	case inboxFeedbackSegment:
+		return nil
+	}
+	return inboxTypes
+}
 
 func inboxTypeLabel(c *ui.Context, t inboxType) string {
 	switch t {
@@ -101,7 +124,11 @@ func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxType) {
 
 func (p *workbench) openFeedback(project protocol.ProjectID, key string) {
 	p.showInbox()
-	p.focusActivity(project, inboxAnyType)
+	kind := inboxAnyType
+	if strings.HasPrefix(key, "issue-") {
+		kind = inboxIssues
+	}
+	p.focusActivity(project, kind)
 	p.activityFocus.selected = key
 }
 
@@ -109,7 +136,7 @@ func (p *workbench) openFeedback(project protocol.ProjectID, key string) {
 // selected entry and, in a narrow area, whether its detail is open.
 type inboxFilterState struct {
 	focusSeq   uint64
-	all        bool
+	segment    inboxSegment
 	kind       inboxType
 	project    string // "" or boardAllProjects means all projects
 	selected   string
@@ -139,7 +166,10 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 	if target := s.ActivityFocus; target.seq != 0 && target.seq != filter.focusSeq {
 		filter.focusSeq, filter.project, filter.kind = target.seq, target.project, target.kind
-		filter.all, filter.selected, filter.detail = true, target.selected, target.selected != ""
+		filter.segment, filter.selected, filter.detail = inboxAllSegment, target.selected, target.selected != ""
+		if target.kind == inboxIssues {
+			filter.segment, filter.kind = inboxFeedbackSegment, inboxAnyType
+		}
 	}
 	if s.ActivityProject != "" {
 		filter.project = s.ActivityProject
@@ -246,19 +276,18 @@ func inboxEntryKey(s screen, e workFeedEntry) string {
 	return fmt.Sprintf("task-%d-%d", event.Item.ID, event.Record.Revision)
 }
 
-// inboxLayout is the filtered list, rebuilt when the feed or a filter
-// changes: the pending entries, then the updates under All.
+// inboxLayout is the filtered list of the chosen segment, rebuilt when the
+// feed or a filter changes, with the open counts its segment labels show.
 type inboxLayout struct {
 	first    *workFeedEntry
 	size     int
-	pending  []inboxEntry
-	updates  []inboxEntry
+	rows     []inboxEntry
 	waiting  int
+	feedback int
 	list     ui.ListState
-	rowCount int
 }
 
-func (f *inboxLayout) update(s screen, all bool, kind inboxType, project string) {
+func (f *inboxLayout) update(s screen, segment inboxSegment, kind inboxType, project string) {
 	var first *workFeedEntry
 	if len(s.Feed) > 0 {
 		first = &s.Feed[0]
@@ -266,35 +295,49 @@ func (f *inboxLayout) update(s screen, all bool, kind inboxType, project string)
 	if first == f.first && len(s.Feed) == f.size {
 		return
 	}
-	f.first, f.size, f.pending, f.updates, f.waiting = first, len(s.Feed), nil, nil, 0
+	f.first, f.size, f.rows, f.waiting, f.feedback = first, len(s.Feed), nil, 0, 0
 	for _, entry := range s.Feed {
-		if (kind != inboxAnyType && kind != entry.kind) || (project != "" && project != boardAllProjects && project != entry.project) {
+		if project != "" && project != boardAllProjects && project != entry.project {
 			continue
 		}
-		row := inboxEntry{feed: entry, pending: entry.pending(s)}
-		if row.pending {
+		pending, issue := entry.pending(s), entry.kind == inboxIssues
+		switch {
+		case pending && issue:
+			f.feedback++
+		case pending:
 			f.waiting++
-			row.key = inboxEntryKey(s, entry)
-			f.pending = append(f.pending, row)
+		}
+		switch segment {
+		case inboxPendingSegment:
+			if !pending || issue {
+				continue
+			}
+		case inboxFeedbackSegment:
+			if !pending || !issue {
+				continue
+			}
+		}
+		if segment != inboxFeedbackSegment && kind != inboxAnyType && kind != entry.kind {
 			continue
 		}
-		if !all {
-			continue
-		}
+		row := inboxEntry{feed: entry, pending: pending}
 		if entry.kind == inboxProgress {
 			// Consecutive changes of one task read as its latest state.
-			if n := len(f.updates); n > 0 && f.updates[n-1].feed.kind == inboxProgress &&
-				s.ProjectActivity.Timeline[f.updates[n-1].feed.index].Item.ID == s.ProjectActivity.Timeline[entry.index].Item.ID {
-				f.updates[n-1].events = append(f.updates[n-1].events, entry.index)
+			if n := len(f.rows); n > 0 && f.rows[n-1].feed.kind == inboxProgress &&
+				s.ProjectActivity.Timeline[f.rows[n-1].feed.index].Item.ID == s.ProjectActivity.Timeline[entry.index].Item.ID {
+				f.rows[n-1].events = append(f.rows[n-1].events, entry.index)
 				continue
 			}
 			row.events = []int{entry.index}
 		}
 		row.key = inboxEntryKey(s, entry)
-		f.updates = append(f.updates, row)
+		f.rows = append(f.rows, row)
+	}
+	if segment != inboxPendingSegment {
+		return
 	}
 	// Live approvals lead the pending entries, as they block a running turn.
-	slices.SortStableFunc(f.pending, func(a, b inboxEntry) int {
+	slices.SortStableFunc(f.rows, func(a, b inboxEntry) int {
 		la := a.feed.inbox && s.Inbox[a.feed.index].LiveApproval
 		lb := b.feed.inbox && s.Inbox[b.feed.index].LiveApproval
 		switch {
@@ -307,11 +350,6 @@ func (f *inboxLayout) update(s screen, all bool, kind inboxType, project string)
 	})
 }
 
-// rows are the entries in list order.
-func (f *inboxLayout) rows() []inboxEntry {
-	return append(slices.Clip(f.pending), f.updates...)
-}
-
 func renderInboxView(c *ui.Context, s screen, a screenActions) {
 	filter := inboxFilterOf(c)
 	normalizeInboxProjectFilter(filter, s)
@@ -321,16 +359,16 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 	triage.sync(triageTargetProject(s), s.PageLifetime)
 	year, month, day := time.Now().Date()
 	filterKey := struct {
-		all             bool
+		segment         inboxSegment
 		kind            inboxType
 		project, locale string
 		year, day       int
 		month           time.Month
-	}{filter.all, filter.kind, filter.project, c.Locale(), year, day, month}
+	}{filter.segment, filter.kind, filter.project, c.Locale(), year, day, month}
 	root := ui.Row(c.Key("inbox")).Fill().MinHeight(0).MinWidth(0).AlignItems(ui.Stretch)
 	layout := ui.Local(root, filterKey, func() inboxLayout { return inboxLayout{} })
-	layout.update(s, filter.all, filter.kind, filter.project)
-	rows := layout.rows()
+	layout.update(s, filter.segment, filter.kind, filter.project)
+	rows := layout.rows
 	selected := slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == filter.selected })
 	width := root.Bounds().W
 	narrow := width > 0 && width < inboxListWidth+inboxDetailMin
@@ -370,8 +408,8 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 				list.Width(inboxListWidth).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(theme.Of(c).Border)
 			}
 			list.Children(func() {
-				renderInboxFilters(c, s, a, filter, layout.waiting, openInboxIssues(s, layout.pending))
-				renderInboxList(c, s, filter, layout, rows, selected, move)
+				renderInboxFilters(c, s, a, filter, layout)
+				renderInboxList(c, s, filter, layout, selected, move)
 			})
 		}
 		if showDetail {
@@ -386,33 +424,42 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 	})
 }
 
-// openInboxIssues are the open external feedback among the listed entries.
-func openInboxIssues(s screen, pending []inboxEntry) []service.TriageItem {
+// openInboxIssues are the listed open external feedback.
+func openInboxIssues(s screen, rows []inboxEntry) []service.TriageItem {
 	var out []service.TriageItem
-	for _, e := range pending {
-		if e.feed.kind == inboxIssues && !e.feed.inbox {
+	for _, e := range rows {
+		if e.feed.kind == inboxIssues && e.pending {
 			out = append(out, s.ProjectTriage[e.feed.index])
 		}
 	}
 	return out
 }
 
-// renderInboxFilters is the list's one control row: Pending or All, the
-// project and type menus, and dismissing the listed open feedback at once.
-func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, waiting int, issues []service.TriageItem) {
+// renderInboxFilters is the list's one control row: Pending, Feedback or
+// All, the project and type menus, and, for Feedback, dismissing the listed
+// feedback at once.
+func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, layout *inboxLayout) {
 	m := metricsOf(c)
 	pending := i18n.T(c, "assistant_inbox_filter_pending")
-	if waiting > 0 {
-		pending = i18n.T(c, "assistant_inbox_filter_pending_count", "count", strconv.Itoa(waiting))
+	if layout.waiting > 0 {
+		pending = i18n.T(c, "assistant_inbox_filter_pending_count", "count", strconv.Itoa(layout.waiting))
+	}
+	feedback := i18n.T(c, "assistant_inbox_filter_feedback")
+	if layout.feedback > 0 {
+		feedback = i18n.T(c, "assistant_inbox_filter_feedback_count", "count", strconv.Itoa(layout.feedback))
+	}
+	var issues []service.TriageItem
+	if filter.segment == inboxFeedbackSegment {
+		issues = openInboxIssues(s, layout.rows)
 	}
 	ui.Row(c.Key("filters")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.item+m.tight, m.inset, m.item, m.inset).AlignItems(ui.Center).Children(func() {
-		selected := 0
-		if filter.all {
-			selected = 1
-		}
-		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{}).Shrink(0)
+		selected := int(filter.segment)
+		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, feedback, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{}).Shrink(0)
 		if seg.Changed() {
-			filter.all, filter.selected, filter.detail = selected == 1, "", false
+			filter.segment, filter.selected, filter.detail = inboxSegment(selected), "", false
+			if !slices.Contains(segmentTypes(filter.segment), filter.kind) {
+				filter.kind = inboxAnyType
+			}
 		}
 		ui.Box(c.Key("gap")).Grow(1)
 		if len(s.AvailableProjects) > 0 {
@@ -427,13 +474,15 @@ func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxF
 				}
 			})
 		}
-		var types []inboxMenuOption
-		for _, t := range inboxTypes {
-			types = append(types, inboxMenuOption{key: string(t), label: inboxTypeLabel(c, t)})
+		if kinds := segmentTypes(filter.segment); len(kinds) > 0 {
+			types := make([]inboxMenuOption, 0, len(kinds))
+			for _, t := range kinds {
+				types = append(types, inboxMenuOption{key: string(t), label: inboxTypeLabel(c, t)})
+			}
+			inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
+				filter.kind, filter.selected, filter.detail = inboxType(key), "", false
+			})
 		}
-		inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
-			filter.kind, filter.selected, filter.detail = inboxType(key), "", false
-		})
 		if len(issues) > 0 && s.CanWrite && a.DismissTriageItems != nil {
 			kit.IconButton(c.Key("dismiss-issues"), icons.CircleX, i18n.T(c, "assistant_triage_dismiss_all"), inboxControl(c), false).
 				Disabled(filter.dismissing).OnClick(func() { filter.dismissAsk = true })
@@ -503,24 +552,30 @@ type inboxListItem struct {
 	row     int
 }
 
-func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *inboxLayout, rows []inboxEntry, selected int, move func(int)) {
+func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *inboxLayout, selected int, move func(int)) {
 	m := metricsOf(c)
+	rows := layout.rows
 	if len(rows) == 0 {
 		switch {
-		case !filter.all && filter.kind == inboxAnyType:
+		case filter.segment == inboxPendingSegment && filter.kind == inboxAnyType:
 			inboxEmpty(c, "assistant_inbox_empty", "assistant_inbox_empty_hint")
+		case filter.segment == inboxFeedbackSegment:
+			inboxEmpty(c, "assistant_inbox_feedback_empty", "assistant_inbox_feedback_empty_hint")
 		default:
 			inboxEmpty(c, "assistant_inbox_nothing", "")
 		}
 		return
 	}
+	scope := inboxTagScope{
+		kind:    filter.segment != inboxFeedbackSegment && filter.kind == inboxAnyType,
+		project: filter.project == "" || filter.project == boardAllProjects,
+	}
 	var items []inboxListItem
-	for i := range rows {
-		if filter.all && i == 0 && len(layout.pending) > 0 {
-			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_pending")})
-		}
-		if filter.all && i == len(layout.pending) {
-			items = append(items, inboxListItem{heading: i18n.T(c, "assistant_inbox_section_handled")})
+	day := ""
+	for i, row := range rows {
+		if label := inboxDay(c, row.feed.at); label != day {
+			day = label
+			items = append(items, inboxListItem{heading: label})
 		}
 		items = append(items, inboxListItem{row: i})
 	}
@@ -533,7 +588,7 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 				ui.Text(c.Key("heading"), item.heading).FontSize(m.title).TextColor(headingInk(p)).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
 				return
 			}
-			renderInboxListRow(c, s, rows[item.row], item.row == selected, func() { move(item.row) })
+			renderInboxListRow(c, s, rows[item.row], scope, item.row == selected, func() { move(item.row) })
 			// A rule between neighboring rows starts at the text column, so
 			// the dots stand apart. Beside a selected fill it turns clear
 			// rather than going, so selecting moves no row.
@@ -556,10 +611,39 @@ func rowTextInset(m metrics) float32 {
 
 const inboxMarkWidth = 14
 
-// inboxMark is an entry's 7 DIP status dot: its kind's or its report's
-// health tone, a ring for task progress.
+// inboxDay names the day an entry happened in: today, yesterday or earlier.
+func inboxDay(c *ui.Context, ms int64) string {
+	now := c.Now()
+	y, m, d := now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	at := time.UnixMilli(ms)
+	switch {
+	case ms > 0 && !at.Before(today):
+		return i18n.T(c, "assistant_inbox_day_today")
+	case ms > 0 && !at.Before(today.AddDate(0, 0, -1)):
+		return i18n.T(c, "assistant_inbox_day_yesterday")
+	}
+	return i18n.T(c, "assistant_inbox_day_earlier")
+}
+
+// inboxMark is an entry's mark: an issue's source brand, otherwise a 7 DIP
+// status dot in its kind's or its report's health tone, a ring for task
+// progress.
 func inboxMark(c *ui.Context, s screen, e inboxEntry) {
 	p := theme.Of(c)
+	if e.feed.kind == inboxIssues {
+		ref := s.ProjectTriage[e.feed.index].Ref
+		mark := icons.Brand(ref.Provider)
+		if mark == nil {
+			mark = externalRefIcon(ref)
+		}
+		ink := p.Description()
+		if e.pending {
+			ink = p.Foreground
+		}
+		ui.Icon(c.Key("source"), mark).FontSize(inboxMarkWidth).TextColor(ink)
+		return
+	}
 	const size = 7
 	dot := ui.Box(c.Key("dot")).Size(size, size).Radius(size / 2).Shrink(0)
 	switch e.feed.kind {
@@ -571,12 +655,6 @@ func inboxMark(c *ui.Context, s screen, e inboxEntry) {
 			if h := s.ProjectReports[e.feed.index].Health; h == service.HealthAtRisk || h == service.HealthOffTrack {
 				tone = p.Warning
 			}
-		}
-		dot.Background(tone)
-	case inboxIssues:
-		tone := p.Description()
-		if e.pending {
-			tone = p.Primary
 		}
 		dot.Background(tone)
 	default:
@@ -605,12 +683,19 @@ func inboxEntryText(c *ui.Context, s screen, e inboxEntry) (title, kind, project
 	return event.Item.Title, taskRecordTitle(c, event.Record, s), screenProjectName(s, event.Item.Project)
 }
 
-// inboxEntryMeta is a row's muted line: kind, project, task, host and,
+// inboxTagScope says which tags the list's filters do not already say.
+type inboxTagScope struct{ kind, project bool }
+
+// inboxEntryTags are a row's second line: its kind (an issue's source mark
+// says it), its project, task, host, an issue's type and reference and,
 // for task progress, its count of changes.
-func inboxEntryMeta(c *ui.Context, s screen, e inboxEntry) string {
+func inboxEntryTags(c *ui.Context, s screen, e inboxEntry, scope inboxTagScope) []string {
 	_, kind, project := inboxEntryText(c, s, e)
-	parts := []string{kind}
-	if project != "" {
+	var parts []string
+	if scope.kind && e.feed.kind != inboxIssues {
+		parts = append(parts, kind)
+	}
+	if scope.project && project != "" {
 		parts = append(parts, project)
 	}
 	switch {
@@ -629,7 +714,11 @@ func inboxEntryMeta(c *ui.Context, s screen, e inboxEntry) string {
 			}
 		}
 	case e.feed.kind == inboxIssues:
-		parts = append(parts, externalRefChipLabel(s.ProjectTriage[e.feed.index].Ref))
+		issue := s.ProjectTriage[e.feed.index]
+		if len(issue.Labels) > 0 {
+			parts = append(parts, issue.Labels[0])
+		}
+		parts = append(parts, externalRefChipLabel(issue.Ref))
 	case e.feed.kind == inboxReports:
 		if h := s.ProjectReports[e.feed.index].Health; h != service.HealthUnknown {
 			parts = append(parts, healthLabel(c, h))
@@ -640,7 +729,7 @@ func inboxEntryMeta(c *ui.Context, s screen, e inboxEntry) string {
 			parts = append(parts, i18n.T(c, "assistant_inbox_changes", "count", strconv.Itoa(n)))
 		}
 	}
-	return strings.Join(parts, " · ")
+	return parts
 }
 
 // inboxStamp is a row's age: just now, then minutes, hours or days ago.
@@ -651,9 +740,9 @@ func inboxStamp(c *ui.Context, ms int64) string {
 	return i18n.Ago(c, time.UnixMilli(ms), c.Now())
 }
 
-// renderInboxListRow is one row: the dot, the title over the muted meta
-// line, and the relative time. It selects the entry; its actions are the detail's.
-func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, open func()) {
+// renderInboxListRow is one row: the mark, the title over the tags, and
+// the relative time. It selects the entry; its actions are the detail's.
+func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, scope inboxTagScope, selected bool, open func()) {
 	p, m := theme.Of(c), metricsOf(c)
 	title, _, _ := inboxEntryText(c, s, e)
 	b := ui.ButtonBase(c.Key(e.key)).Label(title).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(open).
@@ -668,7 +757,9 @@ func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, selected bool, op
 				ui.Text(c.Key("title"), title).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 				ui.Text(c.Key("time"), inboxStamp(c, e.feed.at)).FontSize(m.caption).TextColor(p.Description()).SingleLine().Shrink(0)
 			})
-			ui.Text(c.Key("meta"), inboxEntryMeta(c, s, e)).FontSize(m.caption).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0)
+			if tags := inboxEntryTags(c, s, e, scope); len(tags) > 0 {
+				kit.Tags(c.Key("meta"), tags...).FillWidth().Clip()
+			}
 		})
 	})
 }

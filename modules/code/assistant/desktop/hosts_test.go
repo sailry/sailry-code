@@ -108,7 +108,7 @@ func TestInboxListsOtherHostsItemsAndOpensThemThere(t *testing.T) {
 	}, 920, 620)
 	tester.SetLocale("en")
 	tester.Frame()
-	for _, text := range []string{"Local block", "Peer review", "Blocked · Mac", "Awaiting review · Studio"} {
+	for _, text := range []string{"Local block", "Peer review", "Blocked", "Mac", "Awaiting review", "Studio"} {
 		if !tester.HasText(text) {
 			t.Fatalf("missing %q in %q", text, tester.Texts())
 		}
@@ -186,7 +186,7 @@ func TestLargeInboxBuildsOnlyVisibleRowsAndShowsTheSelectedReport(t *testing.T) 
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		filter := inboxFilterOf(c)
-		filter.all = true
+		filter.segment = inboxAllSegment
 		renderInboxView(c, s, screenActions{})
 	}, 820, 500)
 	tester.SetLocale("en")
