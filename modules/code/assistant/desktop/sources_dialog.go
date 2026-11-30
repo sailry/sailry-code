@@ -137,27 +137,34 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.problem = ""
 }
 
-func isCopilotOnlyHost(hosts []string) bool {
-	if len(hosts) == 0 {
-		return false
-	}
-	for _, h := range hosts {
-		lower := strings.ToLower(strings.TrimSpace(h))
-		if lower != "api.githubcopilot.com" && !strings.HasSuffix(lower, ".githubcopilot.com") {
-			return false
-		}
-	}
-	return true
-}
-
 func accountMatchesSourceKind(acct protocol.ConnectorAccountSummary, kind service.SourceKind) bool {
 	if kind.ConnectorKind() == "" || !strings.EqualFold(string(acct.Kind), string(kind.ConnectorKind())) {
 		return false
 	}
-	if kind == service.SourceKindGitHubRepo && isCopilotOnlyHost(acct.AllowedHosts) {
-		return false
-	}
 	return true
+}
+
+func preferredSourceDisplayHost(hosts []string, kind service.SourceKind) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	if kind == service.SourceKindGitHubRepo {
+		var fallback string
+		for _, raw := range hosts {
+			h := strings.TrimSpace(raw)
+			if strings.EqualFold(h, "api.github.com") {
+				return h
+			}
+			lower := strings.ToLower(h)
+			if fallback == "" && h != "" && lower != "api.githubcopilot.com" && !strings.HasSuffix(lower, ".githubcopilot.com") {
+				fallback = h
+			}
+		}
+		if fallback != "" {
+			return fallback
+		}
+	}
+	return strings.TrimSpace(hosts[0])
 }
 
 func defaultAccountKeyForKind(accounts []protocol.ConnectorAccountSummary, kind service.SourceKind) string {
@@ -191,8 +198,8 @@ func sourceAccountSelectOptions(accounts []protocol.ConnectorAccountSummary, kin
 		if label == "" {
 			label = string(acct.Kind)
 		}
-		if len(acct.AllowedHosts) > 0 && acct.AllowedHosts[0] != "" {
-			label += " — " + acct.AllowedHosts[0]
+		if host := preferredSourceDisplayHost(acct.AllowedHosts, kind); host != "" {
+			label += " — " + host
 		}
 		out = append(out, kit.SelectOption{
 			Value: acct.ID.String(),
@@ -336,7 +343,8 @@ func pollProjectSources(c *ui.Context, a screenActions, f *sourcesDialogState, l
 		}
 		f.polling = false
 		if err != nil {
-			f.problem = err.Error()
+			// Per-source sync errors are persisted to each source's Cursor.LastError
+			// and rendered inside that source's own card.
 			return
 		}
 		tasks.finish(c, nil, i18n.T(c, "assistant_source_synced", "count", fmt.Sprint(newCount)))
@@ -377,15 +385,6 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 	pollNow := func(sourceID string) { pollProjectSources(c, a, f, locked, sourceID) }
 	ui.Column(c.Key("sources-pane")).FillWidth().Gap(m.inset).Children(func() {
 		renderSourcesList(c, a, f, projectSources, locked, pollNow)
-		if !f.editingForm && f.problem != "" {
-			problem := strings.TrimSpace(f.problem)
-			shownOnCard := slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool {
-				return strings.TrimSpace(src.Cursor.LastError) == problem
-			})
-			if !shownOnCard {
-				kit.Alert(c, "problem", kit.Negative, problem, nil)
-			}
-		}
 	})
 	if f.deleteAsk {
 		target := f.deleteTarget
@@ -407,7 +406,7 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 				}
 				f.busy = false
 				if err != nil {
-					f.problem = err.Error()
+					tasks.finish(c, err, "")
 					return
 				}
 				tasks.finish(c, nil, i18n.T(c, "assistant_source_deleted"))

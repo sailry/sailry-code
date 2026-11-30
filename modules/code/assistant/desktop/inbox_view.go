@@ -774,11 +774,64 @@ func renderInboxDetailBody(c *ui.Context, s screen, a screenActions, triage *pro
 	}
 }
 
-// inboxFacts is the detail's muted line: the task the entry is about and
-// when it arrived.
+func inboxProviderLabel(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "github":
+		return "GitHub"
+	case "sentry":
+		return "Sentry"
+	case "gitlab":
+		return "GitLab"
+	case "linear":
+		return "Linear"
+	case "jira":
+		return "Jira"
+	case "gitee":
+		return "Gitee"
+	case "gitea":
+		return "Gitea"
+	case "bitbucket":
+		return "Bitbucket"
+	case "rss":
+		return "RSS"
+	default:
+		return strings.TrimSpace(provider)
+	}
+}
+
+func inboxLabelTone(label string) kit.Tone {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "error", "fatal", "critical", "urgent":
+		return kit.Negative
+	case "warning", "warn", "high":
+		return kit.Caution
+	default:
+		return kit.Neutral
+	}
+}
+
+// inboxFacts is the detail's muted line: the task or external issue context
+// and when it arrived.
 func inboxFacts(c *ui.Context, s screen, e inboxEntry) {
 	p, m := theme.Of(c), metricsOf(c)
 	var facts []string
+	if e.feed.kind == inboxIssues {
+		item := s.ProjectTriage[e.feed.index]
+		chip := externalRefChipLabel(item.Ref)
+		if provider := inboxProviderLabel(item.Ref.Provider); provider != "" &&
+			!strings.Contains(strings.ToLower(chip), strings.ToLower(provider)) {
+			facts = append(facts, provider)
+		}
+		if chip != "" {
+			facts = append(facts, chip)
+		}
+		if author := strings.TrimSpace(item.Author); author != "" {
+			facts = append(facts, author)
+		}
+		if ci := strings.TrimSpace(item.CIState); ci != "" {
+			facts = append(facts, ci)
+		}
+	}
 	if id := inboxTask(s, e); id != 0 && e.feed.kind != inboxProgress {
 		fact := itemNumber(id)
 		if item, ok := screenItem(s, id); ok {
@@ -966,7 +1019,20 @@ func renderInboxOptions(c *ui.Context, s screen, a screenActions, row inboxRow, 
 }
 
 func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
-	inboxBodyText(c, strings.Join(strings.Fields(item.Summary), " "))
+	if len(item.Labels) > 0 {
+		m := metricsOf(c)
+		ui.Row(c.Key("labels")).FillWidth().MinWidth(0).Wrap().Gap(m.tight).Children(func() {
+			for i, label := range item.Labels {
+				text := strings.TrimSpace(label)
+				if text == "" {
+					continue
+				}
+				kit.Badge(c.Key(i), text, inboxLabelTone(text))
+			}
+		})
+	}
+	body := strings.TrimSpace(strings.ReplaceAll(item.Summary, "\r\n", "\n"))
+	inboxBodyText(c, body)
 	locked := !s.CanWrite || st.busyID != 0
 	link := safeExternalLink(item.Ref.URL)
 	inboxActions(c, func() {

@@ -54,9 +54,22 @@ func connectorAccountMatchesSource(account native.ConnectorAccountSummary, kind 
 	return strings.EqualFold(string(account.Kind), string(want))
 }
 
+func isGitHubCopilotHost(host string) bool {
+	lower := strings.ToLower(strings.TrimSpace(host))
+	return lower == "api.githubcopilot.com" || strings.HasSuffix(lower, ".githubcopilot.com")
+}
+
 func connectorAPIBase(account native.ConnectorAccountSummary, kind assistant.SourceKind) (string, error) {
 	if account.BaseURL != "" {
-		return strings.TrimRight(account.BaseURL, "/"), nil
+		useBase := true
+		if kind == assistant.SourceKindGitHubRepo {
+			if parsed, err := url.Parse(account.BaseURL); err == nil && isGitHubCopilotHost(parsed.Hostname()) {
+				useBase = false
+			}
+		}
+		if useBase {
+			return strings.TrimRight(account.BaseURL, "/"), nil
+		}
 	}
 	host := ""
 	if len(account.AllowedHosts) > 0 {
@@ -64,6 +77,17 @@ func connectorAPIBase(account native.ConnectorAccountSummary, kind assistant.Sou
 	}
 	switch kind {
 	case assistant.SourceKindGitHubRepo:
+		host = ""
+		for _, candidate := range account.AllowedHosts {
+			h := strings.TrimSpace(candidate)
+			if strings.EqualFold(h, "api.github.com") {
+				host = h
+				break
+			}
+			if host == "" && h != "" && !isGitHubCopilotHost(h) {
+				host = h
+			}
+		}
 		if host == "" {
 			host = "api.github.com"
 		}
@@ -236,15 +260,47 @@ type ghActionsRunsPayload struct {
 }
 
 type sentryIssuePayload struct {
-	ID        string `json:"id"`
-	ShortID   string `json:"shortId"`
-	Title     string `json:"title"`
-	Culprit   string `json:"culprit"`
-	Permalink string `json:"permalink"`
-	Status    string `json:"status"`
-	Level     string `json:"level"`
-	Count     string `json:"count"`
-	LastSeen  string `json:"lastSeen"`
+	ID          string `json:"id"`
+	ShortID     string `json:"shortId"`
+	Title       string `json:"title"`
+	Culprit     string `json:"culprit"`
+	Permalink   string `json:"permalink"`
+	Status      string `json:"status"`
+	Substatus   string `json:"substatus"`
+	Level       string `json:"level"`
+	Priority    string `json:"priority"`
+	Platform    string `json:"platform"`
+	Logger      string `json:"logger"`
+	IssueType   string `json:"issueType"`
+	Count       string `json:"count"`
+	UserCount   int    `json:"userCount"`
+	FirstSeen   string `json:"firstSeen"`
+	LastSeen    string `json:"lastSeen"`
+	IsUnhandled bool   `json:"isUnhandled"`
+	AssignedTo  *struct {
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	} `json:"assignedTo"`
+	Metadata *struct {
+		Type     string `json:"type"`
+		Value    string `json:"value"`
+		Title    string `json:"title"`
+		Filename string `json:"filename"`
+		Function string `json:"function"`
+	} `json:"metadata"`
+}
+
+func formatSentryTimestamp(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC().Format("2006-01-02 15:04 UTC")
+		}
+	}
+	return ""
 }
 
 func pollGitHubSource(
@@ -503,28 +559,109 @@ func pollSentrySource(
 				Revision:  truncateUTF8(strings.TrimSpace(issue.LastSeen), 128),
 				UpdatedAt: updatedMs,
 			}
-			var summaryParts []string
-			if lvl := strings.TrimSpace(issue.Level); lvl != "" {
-				summaryParts = append(summaryParts, "level="+lvl)
-			}
-			if cnt := strings.TrimSpace(issue.Count); cnt != "" {
-				summaryParts = append(summaryParts, cnt+" events")
-			}
-			if culprit := strings.TrimSpace(issue.Culprit); culprit != "" {
-				summaryParts = append(summaryParts, culprit)
-			}
-			var labels []string
-			if lvl := strings.TrimSpace(issue.Level); lvl != "" {
-				labels = append(labels, lvl)
-			}
 			title := strings.TrimSpace(issue.Title)
 			if title == "" {
 				title = key
 			}
+			var summaryLines []string
+			var metaFilename, metaFunction string
+			if issue.Metadata != nil {
+				metaValue := strings.TrimSpace(issue.Metadata.Value)
+				if metaValue == "" {
+					metaValue = strings.TrimSpace(issue.Metadata.Title)
+				}
+				metaType := strings.TrimSpace(issue.Metadata.Type)
+				redundant := metaValue == "" ||
+					strings.EqualFold(metaValue, title) ||
+					(metaType != "" && strings.EqualFold(metaType+": "+metaValue, title))
+				if !redundant {
+					summaryLines = append(summaryLines, metaValue)
+				}
+				metaFilename = strings.TrimSpace(issue.Metadata.Filename)
+				metaFunction = strings.TrimSpace(issue.Metadata.Function)
+			}
+			culprit := strings.TrimSpace(issue.Culprit)
+			switch {
+			case metaFilename != "" && metaFunction != "":
+				summaryLines = append(summaryLines, fmt.Sprintf("Location: %s (%s)", metaFilename, metaFunction))
+			case metaFilename != "":
+				summaryLines = append(summaryLines, "Location: "+metaFilename)
+			case culprit != "":
+				summaryLines = append(summaryLines, "Location: "+culprit)
+			case metaFunction != "":
+				summaryLines = append(summaryLines, "Location: "+metaFunction)
+			}
+			var metaParts []string
+			lvl := strings.TrimSpace(issue.Level)
+			if lvl != "" {
+				metaParts = append(metaParts, "level="+lvl)
+			}
+			status := strings.TrimSpace(issue.Status)
+			substatus := strings.TrimSpace(issue.Substatus)
+			if status != "" {
+				if substatus != "" && !strings.EqualFold(substatus, status) {
+					metaParts = append(metaParts, "status="+status+"/"+substatus)
+				} else {
+					metaParts = append(metaParts, "status="+status)
+				}
+			}
+			priority := strings.TrimSpace(issue.Priority)
+			if priority != "" {
+				metaParts = append(metaParts, "priority="+priority)
+			}
+			if cnt := strings.TrimSpace(issue.Count); cnt != "" {
+				metaParts = append(metaParts, cnt+" events")
+			}
+			if issue.UserCount > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%d users", issue.UserCount))
+			}
+			platform := strings.TrimSpace(issue.Platform)
+			if platform != "" {
+				metaParts = append(metaParts, "platform="+platform)
+			}
+			if logger := strings.TrimSpace(issue.Logger); logger != "" {
+				metaParts = append(metaParts, "logger="+logger)
+			}
+			if issue.IsUnhandled {
+				metaParts = append(metaParts, "unhandled")
+			}
+			if len(metaParts) > 0 {
+				summaryLines = append(summaryLines, strings.Join(metaParts, " · "))
+			}
+			var seenParts []string
+			if first := formatSentryTimestamp(issue.FirstSeen); first != "" {
+				seenParts = append(seenParts, "First seen: "+first)
+			}
+			if last := formatSentryTimestamp(issue.LastSeen); last != "" {
+				seenParts = append(seenParts, "Last seen: "+last)
+			}
+			if len(seenParts) > 0 {
+				summaryLines = append(summaryLines, strings.Join(seenParts, " · "))
+			}
+			var author string
+			if issue.AssignedTo != nil {
+				author = strings.TrimSpace(issue.AssignedTo.Name)
+				if author == "" {
+					author = strings.TrimSpace(issue.AssignedTo.Email)
+				}
+			}
+			var labels []string
+			seenLabel := make(map[string]bool, 4)
+			for _, candidate := range []string{lvl, priority, platform, status} {
+				if candidate == "" {
+					continue
+				}
+				lower := strings.ToLower(candidate)
+				if !seenLabel[lower] {
+					seenLabel[lower] = true
+					labels = append(labels, candidate)
+				}
+			}
 			drafts = append(drafts, assistant.TriageItem{
 				Ref:       ref,
 				Title:     title,
-				Summary:   strings.Join(summaryParts, " · "),
+				Summary:   strings.Join(summaryLines, "\n"),
+				Author:    author,
 				Labels:    labels,
 				UpdatedAt: updatedMs,
 			})

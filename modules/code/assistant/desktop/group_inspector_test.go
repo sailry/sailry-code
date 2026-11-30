@@ -3,6 +3,7 @@ package desktop
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -454,12 +455,110 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 	if tester.HasText(cat.In("en", "assistant_source_read_only")) {
 		t.Fatal("source edit modal should not render redundant read-only text")
 	}
-	copilotAcct := protocol.ConnectorAccountSummary{Kind: protocol.ConnectorKindGitHub, AllowedHosts: []string{"api.githubcopilot.com"}}
-	if accountMatchesSourceKind(copilotAcct, service.SourceKindGitHubRepo) {
-		t.Fatal("Copilot-only GitHub account should not match GitHub repo polling source")
+	ghPluginAcct := protocol.ConnectorAccountSummary{
+		Kind:         protocol.ConnectorKindGitHub,
+		Label:        "GitHub",
+		AllowedHosts: []string{"api.githubcopilot.com", "api.github.com"},
 	}
-	ghAcct := protocol.ConnectorAccountSummary{Kind: protocol.ConnectorKindGitHub, AllowedHosts: []string{"api.github.com"}}
-	if !accountMatchesSourceKind(ghAcct, service.SourceKindGitHubRepo) {
-		t.Fatal("api.github.com account should match GitHub repo polling source")
+	if !accountMatchesSourceKind(ghPluginAcct, service.SourceKindGitHubRepo) {
+		t.Fatal("GitHub plugin account with api.github.com should match GitHub repo polling source")
+	}
+	opts := sourceAccountSelectOptions([]protocol.ConnectorAccountSummary{ghPluginAcct}, service.SourceKindGitHubRepo)
+	if len(opts) != 1 || !strings.Contains(opts[0].Label, "api.github.com") {
+		t.Fatalf("GitHub account select options = %+v, want api.github.com display host", opts)
+	}
+}
+
+func TestSourcesPaneNeverDuplicatesErrorsBelowCards(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{11}
+	s := screen{
+		PageLifetime:      1,
+		CanWrite:          true,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		Sources: []service.ProjectSource{
+			{
+				ID: "src-gh", Project: project, Kind: service.SourceKindGitHubRepo,
+				Owner: "sailry", Repo: "sailry-code", Enabled: true,
+				Cursor: service.SourceCursor{LastError: "github error"},
+			},
+			{
+				ID: "src-sentry", Project: project, Kind: service.SourceKindSentryProject,
+				SentryOrg: "sailry", SentryProject: "sailry", Enabled: true,
+				Cursor: service.SourceCursor{LastError: "sentry error"},
+			},
+		},
+	}
+	a := screenActions{
+		PollProjectSources: func(_ protocol.ProjectID, _ string, done func(int, error)) {
+			done(0, errors.New("sentry error; github error"))
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Column(c.Key("root")).Fill().Padding(16).Gap(12).Children(func() {
+			ui.Row(c.Key("bar")).Gap(8).Children(func() {
+				renderSourcesToolbar(c, s, a, project)
+			})
+			renderSourcesPane(c, s, a, project)
+		})
+	}, 900, 600)
+	tester.SetLocale("en")
+	tester.Frame()
+	if err := tester.Click(cat.In("en", "assistant_source_sync_now")); err != nil {
+		t.Fatalf("click Sync now: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("github error") || !tester.HasText("sentry error") {
+		t.Fatalf("expected each card to show its own error in %q", tester.Texts())
+	}
+	if tester.HasText("sentry error; github error") {
+		t.Fatalf("sources pane should not duplicate joined poll error below cards: %q", tester.Texts())
+	}
+}
+
+func TestInboxIssueDetailPreservesMultilineSummaryAndMetadata(t *testing.T) {
+	cat := i18n.New(Locales)
+	project := protocol.ProjectID{12}
+	summary := "desktop.inspect_git:busy: git status timed out\nLocation: internal/desktop/git/control.go ((*Control).Record)\nlevel=error · 4 events · 2 users"
+	s := screen{
+		PageLifetime:      1,
+		CanWrite:          true,
+		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
+		ProjectTriage: []service.TriageItem{
+			{
+				ID:        1,
+				Project:   project,
+				SourceID:  "src-sentry",
+				Status:    service.TriageOpen,
+				Title:     "SailryError: desktop.inspect_git:busy",
+				Summary:   summary,
+				Author:    "Alice",
+				Labels:    []string{"error", "high", "go"},
+				UpdatedAt: 1796045400000,
+				Ref: protocol.ExternalRef{
+					Provider: "sentry",
+					Kind:     "issue",
+					ID:       "sailry/sailry-harness/778899",
+					Key:      "SAILRY-HARNESS-77",
+					URL:      "https://sentry.io/organizations/sailry/issues/778899/",
+				},
+			},
+		},
+	}
+	rows := []inboxEntry{{key: "triage-1", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderInboxDetail(c, s, screenActions{}, &projectTriageUIState{}, rows, 0, false, nil, nil)
+	}, 960, 720)
+	tester.SetLocale("en")
+	tester.Frame()
+	texts := tester.Texts()
+	for _, want := range []string{"Sentry", "SAILRY-HARNESS-77", "Alice", "error", "high", "go", summary} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("inbox issue detail missing %q in %q", want, texts)
+		}
 	}
 }

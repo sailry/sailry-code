@@ -604,3 +604,102 @@ func TestObserveWritebackFindsCommentOnLaterPage(t *testing.T) {
 		t.Fatalf("could not reconcile original comment after %d requests", len(host.requests))
 	}
 }
+
+func TestConnectorAPIBasePrefersGitHubRESTHost(t *testing.T) {
+	for _, hosts := range [][]string{
+		{"api.githubcopilot.com", "api.github.com"},
+		{"api.github.com", "api.githubcopilot.com"},
+		{"api.githubcopilot.com"},
+	} {
+		got, err := connectorAPIBase(native.ConnectorAccountSummary{
+			Kind:         protocol.ConnectorKindGitHub,
+			AllowedHosts: hosts,
+		}, assistant.SourceKindGitHubRepo)
+		if err != nil {
+			t.Fatalf("connectorAPIBase(%v): %v", hosts, err)
+		}
+		if got != "https://api.github.com" {
+			t.Fatalf("connectorAPIBase(%v) = %q, want https://api.github.com", hosts, got)
+		}
+	}
+}
+
+func TestPollSentrySourceEnrichesSummaryAndMetadata(t *testing.T) {
+	host := &p3FakeHost{}
+	host.httpFn = func(_ context.Context, _ protocol.ConnectorAccountID, req native.HTTPRequest) (native.HTTPResponse, error) {
+		return native.HTTPResponse{
+			StatusCode: http.StatusOK,
+			Body: []byte(`[
+				{
+					"id": "778899",
+					"shortId": "SAILRY-HARNESS-77",
+					"title": "SailryError: desktop.inspect_git:busy",
+					"culprit": "(*Control).Record",
+					"permalink": "https://sentry.io/organizations/sailry/issues/778899/",
+					"status": "unresolved",
+					"substatus": "ongoing",
+					"level": "error",
+					"priority": "high",
+					"platform": "go",
+					"count": "4",
+					"userCount": 2,
+					"firstSeen": "2026-11-28T10:15:00Z",
+					"lastSeen": "2026-11-30T21:40:00Z",
+					"isUnhandled": true,
+					"assignedTo": {"name": "Alice"},
+					"metadata": {
+						"type": "SailryError",
+						"value": "desktop.inspect_git:busy: git status timed out after 5s",
+						"filename": "internal/desktop/git/control.go",
+						"function": "(*Control).Record"
+					}
+				}
+			]`),
+		}, nil
+	}
+	account := native.ConnectorAccountSummary{
+		Kind:         protocol.ConnectorKindSentry,
+		AllowedHosts: []string{"sentry.io"},
+	}
+	src := assistant.ProjectSource{
+		Kind:          assistant.SourceKindSentryProject,
+		SentryOrg:     "sailry",
+		SentryProject: "sailry-harness",
+	}
+	drafts, _, err := pollSentrySource(t.Context(), host, account, src, time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("pollSentrySource: %v", err)
+	}
+	if len(drafts) != 1 {
+		t.Fatalf("got %d drafts, want 1", len(drafts))
+	}
+	got := drafts[0]
+	for _, want := range []string{
+		"desktop.inspect_git:busy: git status timed out after 5s",
+		"Location: internal/desktop/git/control.go ((*Control).Record)",
+		"level=error",
+		"status=unresolved/ongoing",
+		"priority=high",
+		"4 events",
+		"2 users",
+		"platform=go",
+		"unhandled",
+		"First seen: 2026-11-28 10:15 UTC",
+		"Last seen: 2026-11-30 21:40 UTC",
+	} {
+		if !strings.Contains(got.Summary, want) {
+			t.Fatalf("sentry summary missing %q:\n%s", want, got.Summary)
+		}
+	}
+	if !strings.Contains(got.Summary, "\n") {
+		t.Fatalf("sentry summary should preserve structured multi-line layout: %q", got.Summary)
+	}
+	if got.Author != "Alice" {
+		t.Fatalf("sentry author = %q, want Alice", got.Author)
+	}
+	for _, wantLabel := range []string{"error", "high", "go", "unresolved"} {
+		if !slices.Contains(got.Labels, wantLabel) {
+			t.Fatalf("sentry labels %v missing %q", got.Labels, wantLabel)
+		}
+	}
+}

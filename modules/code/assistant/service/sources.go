@@ -71,7 +71,7 @@ const (
 	maxSourceErrorBytes   = 512
 	maxTriageKeyBytes     = 384
 	maxTriageTitleBytes   = 256
-	maxTriageSummaryBytes = 2048
+	maxTriageSummaryBytes = 8192
 	maxTriageAuthorBytes  = 128
 	maxTriageCIStateBytes = 64
 	maxTriageLabels       = 20
