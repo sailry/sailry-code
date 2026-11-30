@@ -46,6 +46,11 @@ type sourcesDialogState struct {
 	commentOnDelivered                                              bool
 	deleteAsk                                                       bool
 	deleteTarget                                                    service.ProjectSource
+	// choosingKind is a new source's first step; initialForm is the form as
+	// opened, to tell unsaved changes when stepping back.
+	choosingKind             bool
+	initialForm              string
+	discardAsk, discardClose bool
 	busy                                                            bool
 	polling                                                         bool
 	problem                                                         string
@@ -61,7 +66,7 @@ func sourcesUIOf(c *ui.Context) *sourcesDialogState {
 
 func (f *sourcesDialogState) close() {
 	f.open = false
-	f.editingForm = false
+	f.leaveForm()
 	f.deleteAsk = false
 	f.deleteTarget = service.ProjectSource{}
 	f.busy = false
@@ -71,31 +76,58 @@ func (f *sourcesDialogState) close() {
 	f.pollAttempt++
 }
 
-func (f *sourcesDialogState) startAdd(s screen) {
-	f.editingForm = true
-	f.deleteAsk = false
-	f.deleteTarget = service.ProjectSource{}
-	f.sourceID = ""
-	f.expectedRevision = 0
-	f.kind = service.SourceKindGitHubRepo
-	f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
+func (f *sourcesDialogState) startAdd() {
+	f.editingForm, f.choosingKind = true, true
+	f.deleteAsk, f.deleteTarget = false, service.ProjectSource{}
+	f.discardAsk, f.discardClose = false, false
+	f.sourceID, f.expectedRevision = "", 0
+	f.problem = ""
+}
+
+// chooseKind opens a new source's form for kind with its defaults.
+func (f *sourcesDialogState) chooseKind(s screen, kind service.SourceKind) {
+	f.choosingKind = false
+	f.kind = kind
+	f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, kind)
 	f.enabled = true
 	f.target, f.packageID, f.feishuApp, f.feishuOwner, f.channelName = "", "", "", "", ""
 	f.targetRecipient, f.allowOwnerCommands, f.ownerExternalID, f.pluginConfig = "", false, "", map[string]string{}
 	f.gitlabPath, f.linearTeam, f.linearStates, f.jiraKey, f.jiraJQL, f.feedURL = "", "", "", "", "", ""
-	f.owner = ""
-	f.repo = ""
-	f.branch = ""
-	f.labelsText = ""
-	f.includeIssues = true
+	f.owner, f.repo, f.branch, f.labelsText = "", "", "", ""
+	f.includeIssues = kind != service.SourceKindBitbucketRepo
 	f.includePRs = true
-	f.includeCI = false
-	f.sentryOrg = ""
-	f.sentryProject = ""
-	f.sentryQuery = "is:unresolved"
-	f.commentOnDone = false
-	f.closeIssueOnDone = false
-	f.commentOnDelivered = false
+	f.includeCI = kind == service.SourceKindBitbucketRepo
+	f.sentryOrg, f.sentryProject, f.sentryQuery = "", "", "is:unresolved"
+	f.commentOnDone, f.closeIssueOnDone, f.commentOnDelivered = false, false, false
+	f.problem = ""
+	f.initialForm = f.formKey()
+}
+
+// formKey is the form's content, to tell unsaved changes.
+func (f *sourcesDialogState) formKey() string {
+	return fmt.Sprint(f.kind, f.accountKey, f.enabled, f.target, f.packageID, f.feishuApp, f.feishuOwner, f.channelName,
+		f.targetRecipient, f.allowOwnerCommands, f.ownerExternalID, f.pluginConfig, f.gitlabPath, f.linearTeam, f.linearStates,
+		f.jiraKey, f.jiraJQL, f.feedURL, f.owner, f.repo, f.branch, f.labelsText, f.includeIssues, f.includePRs, f.includeCI,
+		f.sentryOrg, f.sentryProject, f.sentryQuery, f.commentOnDone, f.closeIssueOnDone, f.commentOnDelivered)
+}
+
+// back steps from a source to the list, asking first when its form has
+// changes; closeAll then also closes project settings.
+func (f *sourcesDialogState) back(closeAll bool) bool {
+	if f.busy {
+		return false
+	}
+	if !f.choosingKind && f.formKey() != f.initialForm {
+		f.discardAsk, f.discardClose = true, closeAll
+		return false
+	}
+	f.leaveForm()
+	return true
+}
+
+func (f *sourcesDialogState) leaveForm() {
+	f.editingForm, f.choosingKind = false, false
+	f.discardAsk, f.discardClose = false, false
 	f.problem = ""
 }
 
@@ -135,6 +167,8 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.closeIssueOnDone = src.TwoWay.CloseIssueOnDone
 	f.commentOnDelivered = src.TwoWay.CommentOnDelivered
 	f.problem = ""
+	f.choosingKind, f.discardAsk, f.discardClose = false, false, false
+	f.initialForm = f.formKey()
 }
 
 func accountMatchesSourceKind(acct protocol.ConnectorAccountSummary, kind service.SourceKind) bool {
@@ -364,7 +398,7 @@ func renderSourcesToolbar(c *ui.Context, s screen, a screenActions, project prot
 	}
 	if len(projectSources) < service.MaxProjectSources {
 		kit.Secondary(c.Key("add"), i18n.T(c, "assistant_source_add")).Disabled(locked).OnClick(func() {
-			f.startAdd(s)
+			f.startAdd()
 			if a.RefreshSourceAccounts != nil {
 				a.RefreshSourceAccounts()
 			}
@@ -372,8 +406,8 @@ func renderSourcesToolbar(c *ui.Context, s screen, a screenActions, project prot
 	}
 }
 
-// renderSourcesPane is project settings' external sources list.
-// Adding or editing a source opens renderSourceEditDialog as a stacked modal.
+// renderSourcesPane is project settings' external sources list. Adding or
+// editing a source steps into renderSourceDrillIn within the same dialog.
 func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protocol.ProjectID) {
 	f := sourcesUIOf(c)
 	f.sync(project, s.PageLifetime)
@@ -418,9 +452,74 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 	}
 }
 
-// renderSourceEditDialog renders the add/edit data source form in its own
-// stacked modal dialog above project settings.
-func renderSourceEditDialog(c *ui.Context, s screen, a screenActions, project protocol.ProjectID) {
+// sourceKindChoices are the kinds a new source can be, in the picker's order.
+var sourceKindChoices = []service.SourceKind{
+	service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo,
+	service.SourceKindBitbucketRepo, service.SourceKindSentryProject, service.SourceKindLinearTeam, service.SourceKindJiraProject,
+	service.SourceKindRSSFeed, service.SourceKindPlugin,
+}
+
+// sourceKindIcon is a kind's brand mark, or a generic glyph for feeds and
+// plugin sources.
+func sourceKindIcon(kind service.SourceKind) *ui.SVG {
+	brands := map[service.SourceKind]string{
+		service.SourceKindGitHubRepo: "github", service.SourceKindGitLabProject: "gitlab", service.SourceKindGiteeRepo: "gitee",
+		service.SourceKindGiteaRepo: "gitea", service.SourceKindBitbucketRepo: "bitbucket", service.SourceKindSentryProject: "sentry",
+		service.SourceKindLinearTeam: "linear", service.SourceKindJiraProject: "jira",
+	}
+	if mark := icons.Brand(brands[kind]); mark != nil {
+		return mark
+	}
+	if kind == service.SourceKindPlugin {
+		return icons.Grid2
+	}
+	return icons.Network
+}
+
+func sourceKindHint(c *ui.Context, kind service.SourceKind) string {
+	switch kind {
+	case service.SourceKindSentryProject:
+		return i18n.T(c, "assistant_source_kind_hint_errors")
+	case service.SourceKindLinearTeam, service.SourceKindJiraProject:
+		return i18n.T(c, "assistant_source_kind_hint_tracker")
+	case service.SourceKindRSSFeed:
+		return i18n.T(c, "assistant_source_kind_hint_feed")
+	case service.SourceKindPlugin:
+		return i18n.T(c, "assistant_source_kind_hint_plugin")
+	}
+	return i18n.T(c, "assistant_source_kind_hint_repo")
+}
+
+// renderSourceKindPicker is a new source's first step: what it reads from.
+func renderSourceKindPicker(c *ui.Context, s screen, f *sourcesDialogState, width float32, locked bool) {
+	p, m := theme.Of(c), metricsOf(c)
+	tile := max((width-2*m.item)/3, 120)
+	ui.Row(c.Key("kinds")).FillWidth().Wrap().Gap(m.item).Children(func() {
+		for _, kind := range sourceKindChoices {
+			kind := kind
+			label := sourceKindLabel(c, kind)
+			b := ui.ButtonBase(c.Key(string(kind))).Label(label).Disabled(locked).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+				Width(tile).Padding(m.item+m.tight, m.item+m.tight).Radius(p.RadiusLg).Border(1, p.Border).Gap(m.item).AlignItems(ui.Center).
+				OnClick(func() { f.chooseKind(s, kind) })
+			fill := subtleSurfaceFill(p)
+			if b.Hovered() && !locked {
+				fill = p.Hover
+			}
+			b.Background(fill).Children(func() {
+				ui.Icon(c.Key("icon"), sourceKindIcon(kind)).FontSize(20).TextColor(p.Foreground).Shrink(0)
+				ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c.Key("label"), label).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…")
+					ui.Text(c.Key("hint"), sourceKindHint(c, kind)).FontSize(kit.CaptionFont).TextColor(headingInk(p)).SingleLine().Ellipsis("…")
+				})
+			})
+		}
+	})
+}
+
+// renderSourceDrillIn is project settings stepped into one source: a new
+// source's kind, then its form, with a back arrow to the list. Escape steps
+// back as well; closeSettings closes project settings altogether.
+func renderSourceDrillIn(c *ui.Context, s screen, a screenActions, project protocol.ProjectID, width float32, closeSettings func()) {
 	f := sourcesUIOf(c)
 	f.sync(project, s.PageLifetime)
 	if !f.editingForm {
@@ -429,16 +528,15 @@ func renderSourceEditDialog(c *ui.Context, s screen, a screenActions, project pr
 	p, m := theme.Of(c), metricsOf(c)
 	tasks := taskUIOf(c)
 	locked := f.busy || f.polling || !s.CanWrite
-	if f.accountKey == "" && len(s.SourceAccounts) > 0 {
+	if f.accountKey == "" && len(s.SourceAccounts) > 0 && !f.choosingKind {
+		pristine := f.formKey() == f.initialForm
 		f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
-	}
-	cancel := func() {
-		if !f.busy {
-			f.editingForm, f.problem = false, ""
+		if pristine {
+			f.initialForm = f.formKey()
 		}
 	}
 	submitForm := func() {
-		if locked || a.SaveProjectSource == nil {
+		if locked || f.choosingKind || a.SaveProjectSource == nil {
 			return
 		}
 		acctID, err := protocol.ParseConnectorAccountID(strings.TrimSpace(f.accountKey))
@@ -477,6 +575,7 @@ func renderSourceEditDialog(c *ui.Context, s screen, a screenActions, project pr
 			SentryOrg: strings.TrimSpace(f.sentryOrg), SentryProject: strings.TrimSpace(f.sentryProject), SentryQuery: strings.TrimSpace(f.sentryQuery),
 			TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CloseIssueOnDone: f.closeIssueOnDone, CommentOnDelivered: f.commentOnDelivered},
 		}
+		added := f.expectedRevision == 0
 		f.busy, f.problem = true, ""
 		f.attempt++
 		attempt := f.attempt
@@ -489,44 +588,72 @@ func renderSourceEditDialog(c *ui.Context, s screen, a screenActions, project pr
 				f.problem = err.Error()
 				return
 			}
+			f.leaveForm()
 			tasks.finish(c, nil, i18n.T(c, "assistant_source_saved"))
-			f.editingForm, f.problem = false, ""
+			// A new source fills the Inbox right away instead of at the next heartbeat.
+			if added && draft.Enabled && draft.Kind.Polled() {
+				pollProjectSources(c, a, f, false, "")
+			}
 		})
 	}
 	heading := i18n.T(c, "assistant_source_add")
-	if f.expectedRevision > 0 {
+	switch {
+	case f.choosingKind:
+		heading = i18n.T(c, "assistant_source_choose_kind")
+	case f.expectedRevision > 0:
 		heading = i18n.T(c, "assistant_source_edit")
 	}
-	w, h := c.Size()
-	width := min(w-40-2*taskDialogInset, c.Theme().Space(130))
-	maxHeight := min(h-64, c.Theme().Space(150))
-	open := true
-	panel := kit.Dialog(c.Key("source-edit-dialog"), &open, func() {
-		frame := ui.Column(c.Key("frame")).Width(width).MaxHeight(maxHeight).Shrink(1).MinHeight(0).Gap(m.inset)
-		frame.OnShortcut(ui.Cmd, ui.KeyEnter, submitForm)
-		frame.Children(func() {
-			ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).Padding(0, 32, 0, 0).Children(func() {
-				ui.Text(c.Key("title"), heading).FontSize(m.heading).FontWeight(600).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").MinWidth(0)
-			})
-			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c.Key("fields")).FillWidth().PaddingEnd(m.item).Gap(m.inset).Children(func() {
-					renderSourceEditForm(c, s, a, f, locked, submitForm)
-				})
-			})
-			ui.Row(c.Key("actions")).FillWidth().Shrink(0).Gap(m.item).Padding(m.item, 0, 0, 0).AlignItems(ui.Center).Children(func() {
-				if f.problem != "" {
-					ui.Text(c.Key("problem"), f.problem).FontSize(kit.CaptionFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
-				} else {
-					ui.Box(c.Key("gap")).Grow(1)
+	view := ui.Column(c.Key("source-drill")).FillWidth().Shrink(1).MinHeight(0).Gap(m.inset)
+	view.OnShortcut(0, ui.KeyEscape, func() { f.back(false) })
+	if !f.choosingKind {
+		view.OnShortcut(ui.Cmd, ui.KeyEnter, submitForm)
+	}
+	view.Children(func() {
+		ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).Padding(0, 32, 0, 0).Gap(m.tight).Children(func() {
+			kit.IconButton(c.Key("back"), iconArrowLeft, i18n.T(c, "assistant_source_back"), m.control, false).Disabled(f.busy).OnClick(func() { f.back(false) })
+			ui.Text(c.Key("title"), heading).FontSize(m.heading).FontWeight(600).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			if !f.choosingKind {
+				kit.Badge(c.Key("kind"), sourceKindLabel(c, f.kind), kit.Neutral).Shrink(0)
+			}
+		})
+		ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
+			ui.Column(c.Key("fields")).FillWidth().PaddingEnd(m.item).Gap(m.inset).Children(func() {
+				if f.choosingKind {
+					renderSourceKindPicker(c, s, f, width-m.item, locked)
+					return
 				}
-				kit.Secondary(c.Key("source-cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(cancel)
-				kit.PrimaryBusy(c.Key("source-save"), i18n.T(c, "assistant_task_save"), locked, f.busy).OnClick(submitForm)
+				renderSourceEditForm(c, s, a, f, locked, submitForm)
 			})
 		})
+		if f.choosingKind {
+			return
+		}
+		ui.Row(c.Key("actions")).FillWidth().Shrink(0).Gap(m.item).Padding(m.item, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+			if f.problem != "" {
+				ui.Text(c.Key("problem"), f.problem).FontSize(kit.CaptionFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+			} else {
+				ui.Box(c.Key("gap")).Grow(1)
+			}
+			kit.Secondary(c.Key("source-cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(func() { f.back(false) })
+			kit.PrimaryBusy(c.Key("source-save"), i18n.T(c, "assistant_task_save"), locked, f.busy).OnClick(submitForm)
+		})
 	})
-	panel.Label(heading)
-	if !open {
-		cancel()
+	if f.discardAsk {
+		choice := kit.Confirm(c.Key("source-discard"), &f.discardAsk, kit.Confirmation{
+			Title:       i18n.T(c, "assistant_source_discard_title"),
+			Message:     i18n.T(c, "assistant_source_discard_message"),
+			Buttons:     []string{i18n.T(c, "assistant_source_keep_editing"), i18n.T(c, "assistant_source_discard")},
+			Default:     0,
+			Cancel:      0,
+			Destructive: []int{1},
+		})
+		if choice == 1 {
+			closeAll := f.discardClose
+			f.leaveForm()
+			if closeAll && closeSettings != nil {
+				closeSettings()
+			}
+		}
 	}
 }
 
@@ -551,24 +678,39 @@ func renderSourcesList(
 	}
 	for _, src := range sources {
 		src := src
-		ui.Column(c.Key(src.ID)).FillWidth().Padding(m.cardInset).Gap(m.item).
-			Radius(p.RadiusLg).Border(1, p.Border).Background(subtleSurfaceFill(p)).Children(func() {
+		edit := func() {
+			if locked || src.Kind == service.SourceKindFeishu {
+				return
+			}
+			f.startEdit(src)
+			if a.RefreshSourceAccounts != nil {
+				a.RefreshSourceAccounts()
+			}
+		}
+		card := ui.Column(c.Key(src.ID)).FillWidth().Padding(m.cardInset).Gap(m.item).Radius(p.RadiusLg).Border(1, p.Border)
+		fill := subtleSurfaceFill(p)
+		if card.Hovered() && !locked {
+			fill = p.Hover
+		}
+		card.Background(fill).Children(func() {
 			ui.Row(c.Key("top")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
-				kit.Badge(c.Key("kind"), sourceKindLabel(c, src.Kind), kit.Neutral).Shrink(0)
-				ui.Text(c.Key("target"), sourceDisplayTarget(src)).FontSize(kit.RowFont).TextColor(p.Foreground).
-					SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				if !src.Enabled {
-					kit.Badge(c.Key("paused"), i18n.T(c, "assistant_source_disabled"), kit.Neutral).Shrink(0)
-				}
+				ui.ButtonBase(c.Key("open")).Label(sourceDisplayTarget(src)).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+					Disabled(locked || src.Kind == service.SourceKindFeishu).OnClick(edit).
+					Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c.Key("icon"), sourceKindIcon(src.Kind)).FontSize(16).TextColor(p.Foreground).Shrink(0)
+					kit.Badge(c.Key("kind"), sourceKindLabel(c, src.Kind), kit.Neutral).Shrink(0)
+					ui.Text(c.Key("target"), sourceDisplayTarget(src)).FontSize(kit.RowFont).TextColor(p.Foreground).
+						SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+					if !src.Enabled {
+						kit.Badge(c.Key("paused"), i18n.T(c, "assistant_source_disabled"), kit.Neutral).Shrink(0)
+					}
+				})
 				sourceMoreMenu(c, "source-"+src.ID, locked, func(menu *kit.Menu) {
 					if src.Kind.Polled() && a.PollProjectSources != nil && menu.Item(i18n.T(c, "assistant_source_sync_now")).Disabled(!src.Enabled).Chosen() {
 						pollNow(src.ID)
 					}
 					if src.Kind != service.SourceKindFeishu && menu.Item(i18n.T(c, "assistant_contact_configure")).Chosen() {
-						f.startEdit(src)
-						if a.RefreshSourceAccounts != nil {
-							a.RefreshSourceAccounts()
-						}
+						edit()
 					}
 					if a.DeleteProjectSource != nil {
 						menu.Separator()
@@ -604,7 +746,13 @@ func renderSourcesList(
 			kit.Tags(c.Key("meta"), meta...)
 
 			if src.Cursor.LastError != "" {
-				kit.Alert(c, "err", kit.Negative, src.Cursor.LastError, nil)
+				var retry func()
+				if src.Kind.Polled() && src.Enabled && a.PollProjectSources != nil {
+					retry = func() {
+						kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_source_retry")).Disabled(locked).OnClick(func() { pollNow(src.ID) })
+					}
+				}
+				kit.Alert(c, "err", kit.Negative, src.Cursor.LastError, retry)
 			}
 			for _, id := range slices.Sorted(maps.Keys(src.UnconfirmedWrites)) {
 				detail := i18n.T(c, "assistant_source_inspect_write", "target", src.UnconfirmedWrites[id])
@@ -623,26 +771,6 @@ func renderSourceEditForm(
 	submit func(),
 ) {
 	p, m := theme.Of(c), metricsOf(c)
-
-	taskStackField(c, "kind", i18n.T(c, "assistant_source_kind"), func() {
-		kinds := []service.SourceKind{service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo, service.SourceKindSentryProject, service.SourceKindLinearTeam, service.SourceKindJiraProject, service.SourceKindRSSFeed, service.SourceKindPlugin}
-		options := make([]kit.SelectOption, 0, len(kinds))
-		for _, kind := range kinds {
-			options = append(options, kit.SelectOption{Value: string(kind), Label: sourceKindLabel(c, kind)})
-		}
-		kind := string(f.kind)
-		el, changed := kit.SelectField(c.Key("source-kind"), "source-kind", &kind, kit.SelectProps{Label: i18n.T(c, "assistant_source_kind"), Options: options, Disabled: locked || f.expectedRevision > 0})
-		el.FillWidth()
-		if changed {
-			f.kind = service.SourceKind(kind)
-			f.includeIssues = f.kind != service.SourceKindBitbucketRepo
-			f.includePRs = true
-			f.includeCI = f.kind == service.SourceKindBitbucketRepo
-			f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
-			f.commentOnDone, f.commentOnDelivered, f.closeIssueOnDone = false, false, false
-			f.problem = ""
-		}
-	})
 
 	if f.kind.ConnectorKind() != "" {
 		taskStackField(c, "account", i18n.T(c, "assistant_source_account"), func() {

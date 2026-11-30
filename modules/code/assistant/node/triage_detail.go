@@ -1,6 +1,7 @@
 package assistantnode
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -255,17 +256,105 @@ type sentryExceptionEntry struct {
 			Handled *bool `json:"handled"`
 		} `json:"mechanism"`
 		Stacktrace *struct {
-			Frames []struct {
-				Filename    string `json:"filename"`
-				AbsPath     string `json:"absPath"`
-				Function    string `json:"function"`
-				LineNo      int    `json:"lineNo"`
-				ColNo       int    `json:"colNo"`
-				ContextLine string `json:"contextLine"`
-				InApp       bool   `json:"inApp"`
-			} `json:"frames"`
+			Frames []sentryFrame `json:"frames"`
 		} `json:"stacktrace"`
 	} `json:"values"`
+}
+
+type sentryFrame struct {
+	Filename    string `json:"filename"`
+	AbsPath     string `json:"absPath"`
+	Function    string `json:"function"`
+	LineNo      int    `json:"lineNo"`
+	ColNo       int    `json:"colNo"`
+	ContextLine string `json:"contextLine"`
+	InApp       bool   `json:"inApp"`
+}
+
+// sentryMaxFrames bounds the frames a stack shows, newest first.
+const sentryMaxFrames = 40
+
+// sentryFrameLines prints a stack newest call first, in-app frames marked
+// with "*": error reporting's own frames are left out and runs of frames
+// without symbols fold into one line.
+func sentryFrameLines(frames []sentryFrame) []string {
+	var lines []string
+	unknown, shown := 0, 0
+	fold := func() {
+		if unknown > 0 {
+			lines = append(lines, fmt.Sprintf("  … %d frames without symbols", unknown))
+			unknown = 0
+		}
+	}
+	for i := len(frames) - 1; i >= 0 && shown < sentryMaxFrames; i-- {
+		fr := frames[i]
+		file := strings.TrimSpace(fr.Filename)
+		if file == "" {
+			file = strings.TrimSpace(fr.AbsPath)
+		}
+		fn := strings.TrimSpace(fr.Function)
+		if sentryReportingFrame(fn, strings.TrimSpace(fr.AbsPath)+" "+file) {
+			continue
+		}
+		if fn == "" && file == "" {
+			unknown++
+			continue
+		}
+		fold()
+		marker := "  "
+		if fr.InApp {
+			marker = "* "
+		}
+		loc := file
+		if file != "" && fr.LineNo > 0 {
+			loc = fmt.Sprintf("%s:%d", file, fr.LineNo)
+			if fr.ColNo > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, fr.ColNo)
+			}
+		}
+		switch {
+		case fn == "":
+			lines = append(lines, marker+loc)
+		case loc == "":
+			lines = append(lines, marker+fn)
+		default:
+			lines = append(lines, fmt.Sprintf("%s%s (%s)", marker, fn, loc))
+		}
+		if ctxLine := strings.TrimSpace(fr.ContextLine); ctxLine != "" {
+			lines = append(lines, "    "+ctxLine)
+		}
+		shown++
+	}
+	fold()
+	return lines
+}
+
+// sentryReportingFrame reports whether a frame belongs to reporting the
+// error, as the Sentry SDK, its backtrace capture and tracing dispatch do,
+// rather than to where it happened.
+func sentryReportingFrame(function, paths string) bool {
+	for _, prefix := range []string{"sentry::", "sentry_", "backtrace::", "tracing::", "tracing_core::", "tracing_subscriber::"} {
+		if strings.HasPrefix(function, prefix) {
+			return true
+		}
+	}
+	paths = strings.ReplaceAll(paths, "\\", "/")
+	for _, part := range []string{"/@sentry/", "/sentry_sdk/", "getsentry/sentry-go", "/sentry-cocoa/", "/sentry-java/"} {
+		if strings.Contains(paths, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// sentryRepeatsTitle reports whether an error's type and message only say
+// what the issue's title already does.
+func sentryRepeatsTitle(title, typ, msg string) bool {
+	title = strings.TrimSpace(title)
+	if msg == "" {
+		return typ == "" || strings.EqualFold(typ, title)
+	}
+	return strings.EqualFold(msg, title) || strings.EqualFold(typ+": "+msg, title)
 }
 
 type sentryMessageEntry struct {
@@ -379,10 +468,14 @@ func fetchSentryTriageDetail(
 	}
 
 	var facts []assistant.TriageDetailFact
+	// Tags shown as facts stay out of the context section.
+	seenKV := make(map[string]bool)
 	if lvl := tagMap["level"]; lvl != "" {
+		seenKV["level"] = true
 		facts = append(facts, assistant.TriageDetailFact{Label: "Level", Value: lvl, Tone: sentryLevelTone(lvl)})
 	}
 	if env := tagMap["environment"]; env != "" {
+		seenKV["environment"] = true
 		facts = append(facts, assistant.TriageDetailFact{Label: "Environment", Value: env, Tone: assistant.TriageDetailToneInfo})
 	}
 	release := ""
@@ -393,25 +486,26 @@ func fetchSentryTriageDetail(
 		release = tagMap["release"]
 	}
 	if release != "" {
+		seenKV["release"] = true
 		facts = append(facts, assistant.TriageDetailFact{Label: "Release", Value: release})
 	}
 	if platform := strings.TrimSpace(ev.Platform); platform != "" {
 		facts = append(facts, assistant.TriageDetailFact{Label: "Platform", Value: platform})
 	}
 	if tx := tagMap["transaction"]; tx != "" {
+		seenKV["transaction"] = true
 		facts = append(facts, assistant.TriageDetailFact{Label: "Transaction", Value: tx})
-	} else if culprit := strings.TrimSpace(ev.Culprit); culprit != "" {
+	} else if culprit := strings.Trim(strings.TrimSpace(ev.Culprit), "?"); culprit != "" {
 		facts = append(facts, assistant.TriageDetailFact{Label: "Location", Value: culprit})
 	}
-	if eid := strings.TrimSpace(ev.EventID); eid != "" {
-		if len(eid) > 12 {
-			eid = eid[:12]
-		}
-		facts = append(facts, assistant.TriageDetailFact{Label: "Event", Value: eid})
-	}
 
+	type stack struct {
+		header string
+		lines  []string
+	}
 	var bodyParts []string
-	var stackLines []string
+	var stacks []stack
+	reported := false
 	var reqItems []assistant.TriageDetailKV
 	var breadcrumbs []assistant.TriageDetailEvent
 
@@ -424,56 +518,22 @@ func fetchSentryTriageDetail(
 			}
 			for _, val := range exc.Values {
 				typ, msg := strings.TrimSpace(val.Type), strings.TrimSpace(val.Value)
+				header := typ
 				switch {
 				case typ != "" && msg != "":
-					bodyParts = append(bodyParts, fmt.Sprintf("**%s**: %s", typ, msg))
+					header = typ + ": " + msg
 				case msg != "":
-					bodyParts = append(bodyParts, msg)
-				case typ != "":
-					bodyParts = append(bodyParts, fmt.Sprintf("**%s**", typ))
+					header = msg
+				}
+				reported = reported || header != ""
+				if header != "" && !sentryRepeatsTitle(item.Title, typ, msg) {
+					bodyParts = append(bodyParts, header)
 				}
 				if val.Stacktrace == nil || len(val.Stacktrace.Frames) == 0 {
 					continue
 				}
-				frames := val.Stacktrace.Frames
-				if len(frames) > 40 {
-					frames = frames[len(frames)-40:]
-				}
-				if typ != "" || msg != "" {
-					header := strings.TrimSpace(typ + ": " + msg)
-					if len(stackLines) > 0 {
-						stackLines = append(stackLines, "")
-					}
-					stackLines = append(stackLines, header)
-				}
-				for i := len(frames) - 1; i >= 0; i-- {
-					fr := frames[i]
-					file := strings.TrimSpace(fr.Filename)
-					if file == "" {
-						file = strings.TrimSpace(fr.AbsPath)
-					}
-					if file == "" {
-						file = "<unknown>"
-					}
-					fn := strings.TrimSpace(fr.Function)
-					if fn == "" {
-						fn = "<anonymous>"
-					}
-					marker := "  "
-					if fr.InApp {
-						marker = "* "
-					}
-					loc := file
-					if fr.LineNo > 0 {
-						loc = fmt.Sprintf("%s:%d", file, fr.LineNo)
-						if fr.ColNo > 0 {
-							loc = fmt.Sprintf("%s:%d", loc, fr.ColNo)
-						}
-					}
-					stackLines = append(stackLines, fmt.Sprintf("%s%s (%s)", marker, fn, loc))
-					if ctxLine := strings.TrimSpace(fr.ContextLine); ctxLine != "" {
-						stackLines = append(stackLines, "    "+ctxLine)
-					}
+				if lines := sentryFrameLines(val.Stacktrace.Frames); len(lines) > 0 {
+					stacks = append(stacks, stack{header: header, lines: lines})
 				}
 			}
 		case "message":
@@ -481,9 +541,9 @@ func fetchSentryTriageDetail(
 			if json.Unmarshal(entry.Data, &msg) != nil {
 				continue
 			}
-			if text := strings.TrimSpace(msg.Formatted); text != "" {
-				bodyParts = append(bodyParts, text)
-			} else if text := strings.TrimSpace(msg.Message); text != "" {
+			text := cmp.Or(strings.TrimSpace(msg.Formatted), strings.TrimSpace(msg.Message))
+			reported = reported || text != ""
+			if text != "" && !sentryRepeatsTitle(item.Title, "", text) {
 				bodyParts = append(bodyParts, text)
 			}
 		case "request":
@@ -528,12 +588,24 @@ func fetchSentryTriageDetail(
 		}
 	}
 
-	if len(bodyParts) == 0 {
-		if msg := strings.TrimSpace(ev.Message); msg != "" {
+	if !reported {
+		if msg := strings.TrimSpace(ev.Message); msg != "" && !sentryRepeatsTitle(item.Title, "", msg) {
 			bodyParts = append(bodyParts, msg)
-		} else if summary := strings.TrimSpace(item.Summary); summary != "" {
-			bodyParts = append(bodyParts, summary)
 		}
+	}
+	bodyParts = slices.Compact(bodyParts)
+
+	// One error's own type and message are the body's or the title's; a
+	// chain names each of its errors above its frames.
+	var stackLines []string
+	for _, st := range stacks {
+		if len(stacks) > 1 && st.header != "" {
+			if len(stackLines) > 0 {
+				stackLines = append(stackLines, "")
+			}
+			stackLines = append(stackLines, st.header)
+		}
+		stackLines = append(stackLines, st.lines...)
 	}
 
 	var sections []assistant.TriageDetailSection
@@ -548,7 +620,6 @@ func fetchSentryTriageDetail(
 	}
 
 	var contextItems []assistant.TriageDetailKV
-	seenKV := make(map[string]bool)
 	addKV := func(k, v string) {
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		if k == "" || v == "" || seenKV[strings.ToLower(k)] || len(contextItems) >= 24 {
@@ -572,6 +643,12 @@ func fetchSentryTriageDetail(
 	}
 	if created := formatSentryTimestamp(ev.DateCreated); created != "" {
 		addKV("Event time", created)
+	}
+	if eid := strings.TrimSpace(ev.EventID); eid != "" {
+		if len(eid) > 12 {
+			eid = eid[:12]
+		}
+		addKV("Event", eid)
 	}
 	for _, k := range []string{"os", "os.name", "runtime", "runtime.name", "browser", "browser.name", "server_name", "url"} {
 		if v := tagMap[k]; v != "" {

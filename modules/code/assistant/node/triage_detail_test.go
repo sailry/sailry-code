@@ -15,6 +15,83 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestSentryDetailLeavesOutRepeatsAndReportingFrames(t *testing.T) {
+	acct := native.ConnectorAccountSummary{
+		ID: protocol.ConnectorAccountID{3}, Kind: protocol.ConnectorKindSentry, Enabled: true, AllowedHosts: []string{"sentry.io"},
+	}
+	host := &p3FakeHost{
+		p2FakeHost: p2FakeHost{fakeCommandCenterHost: fakeCommandCenterHost{nodeID: protocol.NodeID{1}, now: time.Now()}},
+		accounts:   []native.ConnectorAccountSummary{acct},
+		httpFn: func(context.Context, protocol.ConnectorAccountID, native.HTTPRequest) (native.HTTPResponse, error) {
+			return native.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{
+				"eventID": "7ed757eccee4aaaa",
+				"platform": "native",
+				"culprit": "?",
+				"message": "command.plugin_command:revision_conflict",
+				"tags": [
+					{"key": "level", "value": "error"},
+					{"key": "environment", "value": "beta"},
+					{"key": "os.name", "value": "macOS"}
+				],
+				"entries": [
+					{"type": "message", "data": {"formatted": "command.plugin_command:revision_conflict"}},
+					{"type": "exception", "data": {"values": [{
+						"type": "SailryError",
+						"value": "command.plugin_command:revision_conflict",
+						"stacktrace": {"frames": [
+							{"function": "main"},
+							{"function": "sailry_node_runtime::logging::records::Entry::write"},
+							{},
+							{},
+							{"function": "tracing_core::event::Event::dispatch"},
+							{"function": "sailry_node_runtime::logging::report::Events::on_event"},
+							{"function": "sentry_core::hub::Hub::capture_event"},
+							{"function": "backtrace::capture::Backtrace::new"}
+						]}
+					}]}}
+				]
+			}`)}, nil
+		},
+	}
+	src := assistant.ProjectSource{
+		Kind: assistant.SourceKindSentryProject, Account: acct.ID, Enabled: true, SentryOrg: "sailry", SentryProject: "sailry-go",
+	}
+	item := assistant.TriageItem{
+		Title: "command.plugin_command:revision_conflict",
+		Ref:   protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/1"},
+	}
+	detail, err := fetchSentryTriageDetail(t.Context(), host, acct, src, item, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.BodyMarkdown != "" {
+		t.Fatalf("the body repeats the title: %q", detail.BodyMarkdown)
+	}
+	want := "  sailry_node_runtime::logging::report::Events::on_event\n" +
+		"  … 2 frames without symbols\n" +
+		"  sailry_node_runtime::logging::records::Entry::write\n" +
+		"  main"
+	byID := map[string]assistant.TriageDetailSection{}
+	for _, sec := range detail.Sections {
+		byID[sec.ID] = sec
+	}
+	if got := byID["stacktrace"].Code; got != want {
+		t.Fatalf("stack trace:\n%s\nwant:\n%s", got, want)
+	}
+	for _, fact := range detail.Facts {
+		if fact.Label == "Location" || fact.Label == "Event" {
+			t.Fatalf("unexpected fact %+v in %+v", fact, detail.Facts)
+		}
+	}
+	keys := map[string]bool{}
+	for _, kv := range byID["context"].Items {
+		keys[kv.Key] = true
+	}
+	if keys["level"] || keys["environment"] || !keys["Event"] || !keys["os.name"] {
+		t.Fatalf("context repeats facts or misses the event: %+v", byID["context"].Items)
+	}
+}
+
 func TestReadTriageDetailSentryLiveAndCache(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 

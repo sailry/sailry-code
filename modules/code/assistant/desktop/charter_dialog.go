@@ -297,7 +297,9 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 		tabs = append(tabs, i18n.T(c, "assistant_charter_tab_sources"))
 	}
 	f.tab = min(f.tab, len(tabs)-1)
-	sourceEditing := f.tab == charterSources && sourcesUIOf(c).editingForm
+	// A source opens within this dialog rather than a second modal: Escape,
+	// the backdrop and its back arrow step back to the list.
+	drill := f.editing && f.tab == charterSources && sourcesUIOf(c).editingForm
 	if f.tab == charterSources && !f.sourcesRead && a.RefreshSourceAccounts != nil {
 		f.sourcesRead = true
 		a.RefreshSourceAccounts()
@@ -336,6 +338,12 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 			cancel()
 		})
 	}
+	closeAll := func() {
+		if drill && !sourcesUIOf(c).back(true) {
+			return
+		}
+		cancel()
+	}
 
 	w, h := c.Size()
 	width := min(w-40-2*taskDialogInset, c.Theme().Space(150))
@@ -344,11 +352,15 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 	panel := kit.Dialog(c.Key("charter-dialog"), &open, func() {
 		frame := ui.Column(c.Key("frame")).Width(width).MaxHeight(maxHeight).Shrink(1).MinHeight(0).Gap(m.inset)
 		frame.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-			if f.tab == charterSettings && !sourceEditing {
+			if f.tab == charterSettings && !drill {
 				submit()
 			}
 		})
 		frame.Children(func() {
+			if drill {
+				renderSourceDrillIn(c, s, a, pid, width, cancel)
+				return
+			}
 			title := heading
 			if f.editing && projectLabel != "" {
 				title = projectLabel
@@ -393,13 +405,14 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				})
 			}
 		})
-	})
+	}, kit.DialogOptions{Close: closeAll})
 	panel.Label(heading)
-	if !open && !sourceEditing {
+	switch {
+	case open:
+	case drill:
+		sourcesUIOf(c).back(false)
+	default:
 		cancel()
-	}
-	if f.open && f.editing && f.tab == charterSources {
-		renderSourceEditDialog(c, s, a, pid)
 	}
 }
 

@@ -52,8 +52,8 @@ func (d *channelDialogState) edit(s screen, recipient string, src service.Projec
 		d.projectKey = src.Project.String()
 	}
 	if src.ID == "" {
-		d.form.startAdd(s)
-		d.form.kind = service.SourceKindPlugin
+		d.form.startAdd()
+		d.form.chooseKind(s, service.SourceKindPlugin)
 	} else {
 		d.form.startEdit(src)
 		d.form.packageID = src.ChannelKey()
