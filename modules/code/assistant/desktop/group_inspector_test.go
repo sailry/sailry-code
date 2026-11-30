@@ -235,3 +235,86 @@ func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
 	click(ui.RoleSwitch, done)
 	assertSwitches(true, false)
 }
+
+func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
+	cat := i18n.New(Locales)
+	group := recipientRow{Group: "team", Key: "team:" + protocol.TeamID{1}.String()}
+	s := screen{CanWrite: true, View: viewRecipient, Identity: group}
+	var dialog *channelDialogState
+	var saved *service.ProjectSource
+	a := screenActions{SaveProjectSource: func(src service.ProjectSource, _ uint64, done func(error)) { saved = &src; done(nil) }}
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		if dialog == nil {
+			dialog = channelUIOf(c)
+			dialog.edit(s, group.Key, service.ProjectSource{})
+		}
+		renderChannelDialog(c, s, a)
+	}, 720, 1150)
+	tester.SetScale(0.25)
+	tester.SetLocale("en")
+	settle := func() { tester.Frame(); tester.Advance(200 * time.Millisecond); tester.Frame() }
+	click := func(role ui.Role, name string) {
+		t.Helper()
+		item, ok := tester.AccessByRole(role, name)
+		if !ok || item.Disabled || item.Offscreen {
+			t.Fatalf("cannot click %s: %v", name, tester.Texts())
+		}
+		tester.ClickAt(item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2)
+		settle()
+	}
+	settle()
+	for _, drv := range service.ChannelDrivers {
+		s.BuiltinDrivers = append(s.BuiltinDrivers, drv.ID)
+	}
+	s.SourcePlugins = []workSourcePluginView{{Package: "community.im"}, {Package: "tickets", Declaration: &pluginWorkSourceDeclView{Scope: "project"}}}
+	s.SourcePackages = []string{"community.im", "tickets"}
+	settle()
+	if dialog.form.packageID != "builtin:feishu" {
+		t.Fatal("catalog arriving after the editor opened did not select Feishu")
+	}
+	click(ui.RoleMenuButton, "Channel driver")
+	for _, drv := range service.ChannelDrivers {
+		if !tester.HasText(drv.Label) {
+			t.Fatalf("missing channel driver %s", drv.Label)
+		}
+	}
+	if _, ok := tester.AccessByRole(ui.RoleMenuItem, "tickets"); ok {
+		t.Fatal("project-scoped plugin offered as group channel")
+	}
+	click(ui.RoleMenuItem, "community.im")
+	if dialog.form.packageID != "community.im" {
+		t.Fatal("third-party channel selection was lost")
+	}
+	click(ui.RoleMenuButton, "Channel driver")
+	click(ui.RoleMenuItem, "Feishu")
+	dialog.form.target = "oc_x"
+	dialog.form.pluginConfig = map[string]string{"app_id": "app", "app_secret": "test-secret"}
+	settle()
+	click(ui.RoleButton, "Save source")
+	if saved == nil || saved.Driver != "feishu" || saved.PackageID != "" || saved.Kind != service.SourceKindChannel || saved.TargetRecipient != group.Key || saved.Config["app_secret"] != "test-secret" {
+		t.Fatal("built-in channel was not submitted to the selected group")
+	}
+
+	src := saved.PublicChannel()
+	src.ID, src.Revision = "existing", 1
+	dialog.edit(s, group.Key, src)
+	settle()
+	if !dialog.retainsSecret("feishu", "app_secret") || dialog.form.pluginConfig["app_secret"] != "" {
+		t.Fatal("existing secret was lost or echoed to the editor")
+	}
+	dialog.form.pluginConfig["app_id"] = "another"
+	saved = nil
+	settle()
+	click(ui.RoleButton, "Save source")
+	if saved != nil || dialog.form.problem == "" {
+		t.Fatal("changing the bot identity reused a previous secret")
+	}
+	dialog.form.pluginConfig["app_id"] = "app"
+	settle()
+	click(ui.RoleButton, "Save source")
+	if saved == nil || saved.Driver != "feishu" || saved.Config["app_secret"] != "" {
+		t.Fatal("editing an existing channel should retain secrets on the Node")
+	}
+}

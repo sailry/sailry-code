@@ -220,7 +220,7 @@ func sourceDisplayTarget(src service.ProjectSource) string {
 		return src.SentryOrg + "/" + src.SentryProject
 	case service.SourceKindPlugin:
 		return src.PackageID + " / " + src.Target
-	case service.SourceKindFeishu:
+	case service.SourceKindFeishu, service.SourceKindChannel:
 		return src.Target
 	default:
 		return src.ID

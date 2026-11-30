@@ -321,8 +321,8 @@ func (p *workbench) openSourcesDialog(projectID protocol.ProjectID) {
 }
 
 type pluginLocalizedText struct {
-	Default   string            `json:"default"`
-	Localized map[string]string `json:"localized,omitempty"`
+	Default   string            `json:"label"`
+	Localized map[string]string `json:"locales,omitempty"`
 }
 
 type pluginWorkSourceFieldView struct {
@@ -334,6 +334,7 @@ type pluginWorkSourceFieldView struct {
 }
 
 type pluginWorkSourceDeclView struct {
+	Scope  string                      `json:"scope,omitempty"`
 	Label  pluginLocalizedText         `json:"label"`
 	Fields []pluginWorkSourceFieldView `json:"fields,omitempty"`
 }
@@ -371,8 +372,9 @@ func (p *workbench) refreshSourceAccounts() {
 			Packages []string                           `json:"packages"`
 		}](services, readCtx, "source_accounts", protocol.ProjectID{}, nil)
 		pluginRes, pluginErr := callNodeBoard[struct {
-			Plugins  []workSourcePluginView `json:"plugins"`
-			Statuses []pluginWSStatusView   `json:"statuses"`
+			BuiltinDrivers []string               `json:"builtin_drivers"`
+			Plugins        []workSourcePluginView `json:"plugins"`
+			Statuses       []pluginWSStatusView   `json:"statuses"`
 		}](services, readCtx, "source_plugins", protocol.ProjectID{}, nil)
 		services.Post(func(*ui.Context) {
 			if p.closed || !p.active || p.sourceAccountsGen != gen {
@@ -387,6 +389,7 @@ func (p *workbench) refreshSourceAccounts() {
 			} else {
 				p.sourceAccounts = res.Accounts
 				p.sourcePackages = res.Packages
+				p.builtinDrivers = pluginRes.BuiltinDrivers
 				p.sourcePlugins = pluginRes.Plugins
 				p.sourceWSStatuses = pluginRes.Statuses
 				p.sourceAccountsErr = ""
@@ -415,6 +418,7 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"kind":                 draft.Kind,
 				"target":               draft.Target,
 				"package_id":           draft.PackageID,
+				"driver":               draft.Driver,
 				"target_recipient":     draft.TargetRecipient,
 				"allow_owner_commands": draft.AllowOwnerCommands,
 				"owner_external_id":    draft.OwnerExternalID,

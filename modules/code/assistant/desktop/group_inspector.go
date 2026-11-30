@@ -35,12 +35,47 @@ func renderGroupRow(c *ui.Context, key, title string, tags []string, open func()
 	})
 }
 
+func channelLabel(c *ui.Context, s screen, src service.ProjectSource) string {
+	if src.Kind == service.SourceKindChannel {
+		return i18n.T(c, "assistant_channel_driver_"+src.Driver)
+	}
+	return pluginLabel(c, s, src.PackageID)
+}
+
+func renderChannelStatus(c *ui.Context, s screen, src service.ProjectSource) {
+	connection := src.ID
+	if src.Kind == service.SourceKindPlugin {
+		if !slices.ContainsFunc(s.SourcePlugins, func(p workSourcePluginView) bool { return p.Package == src.PackageID && p.HasWebSocket }) {
+			return
+		}
+		connection = src.WebSocketConnectionKey()
+	}
+	key, tone := "assistant_source_ws_disconnected", theme.Of(c).Description()
+	var detail string
+	for _, status := range s.SourceWSStatuses {
+		if status.Package != src.ChannelKey() || status.ConnectionKey != connection {
+			continue
+		}
+		if status.Connected {
+			key, tone = "assistant_source_ws_connected", theme.Of(c).Success
+		}
+		detail = status.LastError
+		break
+	}
+	hint := i18n.T(c, key)
+	if detail != "" {
+		hint += "\n" + detail
+	}
+	dot := ui.Box(c.Key("status")).Size(8, 8).Radius(4).Background(tone).Role(ui.RoleImage).Label(hint)
+	kit.Tooltip(c, dot, hint)
+}
+
 func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActions) {
 	d := channelUIOf(c)
 	tasks := taskUIOf(c)
 	var bound []service.ProjectSource
 	for _, src := range s.Sources {
-		if src.Kind == service.SourceKindPlugin && src.TargetRecipient == row.Key {
+		if src.Kind.Channel() && src.TargetRecipient == row.Key {
 			bound = append(bound, src)
 		}
 	}
@@ -58,7 +93,7 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 				inspectorEmpty(c, i18n.T(c, "assistant_channel_loading"))
 			case s.SourceAccountsError != "":
 				inspectorEmpty(c, s.SourceAccountsError)
-			case len(s.SourcePlugins) == 0:
+			case len(s.BuiltinDrivers) == 0 && len(s.SourcePlugins) == 0 && len(s.SourcePackages) == 0:
 				inspectorEmpty(c, i18n.T(c, "assistant_channel_plugins_empty"))
 				if a.OpenPluginMarket != nil {
 					kit.Secondary(c.Key("market"), i18n.T(c, "assistant_channel_market")).OnClick(a.OpenPluginMarket)
@@ -77,30 +112,8 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 					}
 				}
 				edit := func() { d.edit(s, row.Key, src) }
-				renderGroupRow(c, src.ID, pluginLabel(c, s, src.PackageID), tags, nil, func() {
-					for _, pl := range s.SourcePlugins {
-						if pl.Package != src.PackageID || !pl.HasWebSocket {
-							continue
-						}
-						key, tone := "assistant_source_ws_disconnected", theme.Of(c).Description()
-						var lastErr string
-						for _, st := range s.SourceWSStatuses {
-							if st.Package == src.PackageID && st.ConnectionKey == src.WebSocketConnectionKey() {
-								if st.Connected {
-									key, tone = "assistant_source_ws_connected", theme.Of(c).Success
-								}
-								lastErr = st.LastError
-								break
-							}
-						}
-						hint := i18n.T(c, key)
-						if lastErr != "" {
-							hint += "\n" + lastErr
-						}
-						dot := ui.Box(c.Key("status")).Size(8, 8).Radius(4).Background(tone).Role(ui.RoleImage).Label(hint)
-						kit.Tooltip(c, dot, hint)
-						break
-					}
+				renderGroupRow(c, src.ID, channelLabel(c, s, src), tags, nil, func() {
+					renderChannelStatus(c, s, src)
 					sourceMoreMenu(c, src.ID, !s.CanWrite, func(m *kit.Menu) {
 						if m.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
 							edit()
@@ -241,8 +254,8 @@ func groupFeedbackTags(c *ui.Context, s screen, row inboxRow) []string {
 			continue
 		}
 		label = sourceKindLabel(c, src.Kind)
-		if src.Kind == service.SourceKindPlugin {
-			label = pluginLabel(c, s, src.PackageID)
+		if src.Kind.Channel() {
+			label = channelLabel(c, s, src)
 		}
 		break
 	}

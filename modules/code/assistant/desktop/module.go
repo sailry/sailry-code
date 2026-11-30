@@ -76,6 +76,7 @@ type screen struct {
 	ProjectTriage               []service.TriageItem
 	PageLifetime                uint64
 	SourcePackages              []string
+	BuiltinDrivers              []string
 	SourcePlugins               []workSourcePluginView
 	SourceWSStatuses            []pluginWSStatusView
 	SourceAccounts              []protocol.ConnectorAccountSummary
@@ -172,6 +173,7 @@ type workbench struct {
 	charterDialogSeq         uint64
 	charterDialogReq         charterDialogRequest
 	sourcePackages           []string
+	builtinDrivers           []string
 	sourcePlugins            []workSourcePluginView
 	sourceWSStatuses         []pluginWSStatusView
 	sourceAccounts           []protocol.ConnectorAccountSummary
@@ -500,7 +502,7 @@ func (p *workbench) hide() {
 	p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
 	p.sources, p.triage = nil, nil
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
-	p.sourcePlugins, p.sourceWSStatuses = nil, nil
+	p.builtinDrivers, p.sourcePlugins, p.sourceWSStatuses = nil, nil, nil
 	p.sourceAccountsGen++
 	p.proposals = nil
 	p.activityProject = ""
@@ -588,6 +590,7 @@ func (p *workbench) projectScreen() {
 		Sources:               p.sources,
 		PageLifetime:          p.pageLifetime,
 		SourcePackages:        p.sourcePackages,
+		BuiltinDrivers:        p.builtinDrivers,
 		SourcePlugins:         p.sourcePlugins,
 		SourceWSStatuses:      p.sourceWSStatuses,
 		SourceAccounts:        p.sourceAccounts,

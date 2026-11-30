@@ -20,6 +20,7 @@ type channelDialogState struct {
 	members              []service.ExternalMember
 	deleting             *service.ProjectSource
 	projectKey           string
+	previous             service.ProjectSource
 	hadTaskNotifications bool
 	host                 protocol.NodeID
 	lifetime             uint64
@@ -34,6 +35,7 @@ func (d *channelDialogState) edit(s screen, recipient string, src service.Projec
 	d.form.close()
 	d.host, d.lifetime = s.Host, s.PageLifetime
 	d.members = slices.Clone(src.ExternalMembers)
+	d.previous = service.ProjectSource{Kind: src.Kind, Driver: src.Driver, ConfiguredSecrets: slices.Clone(src.ConfiguredSecrets), Config: map[string]string{"app_id": src.Config["app_id"], "bot_id": src.Config["bot_id"]}}
 	d.hadTaskNotifications = src.TwoWay.CommentOnDelivered || src.TwoWay.CommentOnDone
 	d.projectKey = ""
 	if src.Project != (protocol.ProjectID{}) {
@@ -42,11 +44,9 @@ func (d *channelDialogState) edit(s screen, recipient string, src service.Projec
 	if src.ID == "" {
 		d.form.startAdd(s)
 		d.form.kind = service.SourceKindPlugin
-		if len(s.SourcePlugins) > 0 {
-			d.form.packageID = s.SourcePlugins[0].Package
-		}
 	} else {
 		d.form.startEdit(src)
+		d.form.packageID = src.ChannelKey()
 	}
 	d.form.targetRecipient = recipient
 	d.form.open = true
@@ -65,18 +65,33 @@ func pluginLabel(c *ui.Context, s screen, pkg string) string {
 
 func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel *channelDialogState, locked bool, submit func()) {
 	var opts []kit.SelectOption
+	selectLabel := i18n.T(c, "assistant_source_plugin")
+	if channel != nil {
+		selectLabel = i18n.T(c, "assistant_channel_driver")
+		for _, id := range s.BuiltinDrivers {
+			if _, ok := service.BuiltinChannelDriver(id); ok {
+				opts = append(opts, kit.SelectOption{Value: "builtin:" + id, Label: i18n.T(c, "assistant_channel_driver_"+id)})
+			}
+		}
+	}
 	for i := range s.SourcePlugins {
 		pl := &s.SourcePlugins[i]
+		if pl.Declaration != nil && (channel == nil && pl.Declaration.Scope == "contact" || channel != nil && pl.Declaration.Scope == "project") {
+			continue
+		}
 		opts = append(opts, kit.SelectOption{Value: pl.Package, Label: pluginLabel(c, s, pl.Package)})
 	}
 	for _, pkg := range s.SourcePackages {
-		if !slices.ContainsFunc(opts, func(o kit.SelectOption) bool { return o.Value == pkg }) {
+		if !slices.ContainsFunc(s.SourcePlugins, func(p workSourcePluginView) bool { return p.Package == pkg }) {
 			opts = append(opts, kit.SelectOption{Value: pkg, Label: pkg})
 		}
 	}
+	if channel != nil && f.expectedRevision == 0 && f.packageID == "" && len(opts) > 0 {
+		f.packageID = opts[0].Value
+	}
 	immutable := channel == nil && f.expectedRevision != 0
-	taskStackField(c, "plugin", i18n.T(c, "assistant_source_plugin"), func() {
-		el, changed := kit.SelectField(c.Key("plugin-field"), "source-plugin", &f.packageID, kit.SelectProps{Options: opts, Label: i18n.T(c, "assistant_source_plugin"), Disabled: locked || immutable})
+	taskStackField(c, "plugin", selectLabel, func() {
+		el, changed := kit.SelectField(c.Key("plugin-field"), "source-plugin", &f.packageID, kit.SelectProps{Options: opts, Label: selectLabel, Disabled: locked || immutable})
 		el.FillWidth()
 		if changed {
 			f.pluginConfig = map[string]string{}
@@ -88,9 +103,14 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			}
 		}
 	})
+	driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
+	targetHint := ""
+	if channel != nil && builtin {
+		targetHint = i18n.T(c, "assistant_channel_target_"+driverID)
+	}
 	label := i18n.T(c, "assistant_source_target")
 	taskStackField(c, "target", label, func() {
-		ui.TextInput(c.Key("target-in"), &f.target).Label(label).FillWidth().Disabled(locked || immutable).OnSubmit(submit)
+		ui.TextInput(c.Key("target-in"), &f.target).Label(label).Placeholder(targetHint).FillWidth().Disabled(locked || immutable).OnSubmit(submit)
 	})
 	var current *workSourcePluginView
 	for i := range s.SourcePlugins {
@@ -99,31 +119,43 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			break
 		}
 	}
-	if current != nil && current.Declaration != nil {
-		for _, fld := range current.Declaration.Fields {
-			key := fld.Key
-			label := localizedPluginText(c, fld.Label)
-			if label == "" {
-				label = key
+	var fields []pluginWorkSourceFieldView
+	if channel != nil && builtin {
+		driver, _ := service.BuiltinChannelDriver(driverID)
+		for _, key := range driver.Fields {
+			field := pluginWorkSourceFieldView{Key: key, Label: pluginLocalizedText{Default: i18n.T(c, "assistant_channel_field_"+key)}, Required: true, Secret: service.ChannelSecretField(key)}
+			if field.Secret && channel.retainsSecret(driverID, key) {
+				field.Required = false
+				field.Placeholder = &pluginLocalizedText{Default: i18n.T(c, "assistant_channel_keep_secret")}
 			}
-			if fld.Required {
-				label += " *"
-			}
-			hint := ""
-			if fld.Placeholder != nil {
-				hint = localizedPluginText(c, *fld.Placeholder)
-			}
-			value := f.pluginConfig[key]
-			taskStackField(c, "cfg-"+key, label, func() {
-				input := ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
-				if fld.Secret {
-					input.Password()
-				}
-			})
-			f.pluginConfig[key] = value
+			fields = append(fields, field)
 		}
+	} else if current != nil && current.Declaration != nil {
+		fields = current.Declaration.Fields
 	}
-	if channel != nil && (f.allowOwnerCommands || current != nil && current.AllowOwnerCommand) {
+	for _, fld := range fields {
+		key := fld.Key
+		label := localizedPluginText(c, fld.Label)
+		if label == "" {
+			label = key
+		}
+		if fld.Required {
+			label += " *"
+		}
+		hint := ""
+		if fld.Placeholder != nil {
+			hint = localizedPluginText(c, *fld.Placeholder)
+		}
+		value := f.pluginConfig[key]
+		taskStackField(c, "cfg-"+key, label, func() {
+			input := ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
+			if fld.Secret {
+				input.Password()
+			}
+		})
+		f.pluginConfig[key] = value
+	}
+	if channel != nil && (builtin || f.allowOwnerCommands || current != nil && current.AllowOwnerCommand) {
 		sourceSwitchRow(c, "owner-commands", i18n.T(c, "assistant_source_allow_owner_commands"), &f.allowOwnerCommands, locked)
 		if f.allowOwnerCommands {
 			label := i18n.T(c, "assistant_source_owner_external_id")
@@ -132,6 +164,11 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			})
 		}
 	}
+}
+
+func (d *channelDialogState) retainsSecret(driver, key string) bool {
+	return d.previous.Kind == service.SourceKindChannel && d.previous.Driver == driver && slices.Contains(d.previous.ConfiguredSecrets, key) &&
+		d.previous.Config["app_id"] == strings.TrimSpace(d.form.pluginConfig["app_id"]) && d.previous.Config["bot_id"] == strings.TrimSpace(d.form.pluginConfig["bot_id"])
 }
 
 func missingPluginField(c *ui.Context, s screen, f *sourcesDialogState) string {
@@ -171,13 +208,31 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 		if locked || a.SaveProjectSource == nil {
 			return
 		}
+		driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
+		if builtin {
+			driver, ok := service.BuiltinChannelDriver(driverID)
+			if !ok {
+				return
+			}
+			for _, key := range driver.Fields {
+				if strings.TrimSpace(f.pluginConfig[key]) == "" && !d.retainsSecret(driverID, key) {
+					f.problem = i18n.T(c, "assistant_source_required_field", "field", i18n.T(c, "assistant_channel_field_"+key))
+					return
+				}
+			}
+		}
 		if f.problem = missingPluginField(c, s, f); f.problem != "" {
 			return
 		}
 		project, _ := protocol.ParseProjectID(d.projectKey)
-		src := service.ProjectSource{ID: f.sourceID, Kind: service.SourceKindPlugin, Enabled: f.enabled, PackageID: f.packageID, Target: strings.TrimSpace(f.target),
+		src := service.ProjectSource{ID: f.sourceID, Enabled: f.enabled, Target: strings.TrimSpace(f.target),
 			Config: maps.Clone(f.pluginConfig), Project: project, TargetRecipient: f.targetRecipient, OwnerExternalID: strings.TrimSpace(f.ownerExternalID), AllowOwnerCommands: f.allowOwnerCommands,
 			ExternalMembers: slices.Clone(d.members), TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CommentOnDelivered: f.commentOnDelivered}}
+		if builtin {
+			src.Kind, src.Driver = service.SourceKindChannel, driverID
+		} else {
+			src.Kind, src.PackageID = service.SourceKindPlugin, f.packageID
+		}
 		f.busy = true
 		attempt := f.attempt
 		a.SaveProjectSource(src, f.expectedRevision, func(err error) {
