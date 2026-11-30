@@ -358,7 +358,7 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 		t.Fatalf("disabled brief lost timezone: %+v", brief)
 	}
 
-	// ScheduleError renders visibly in charter dialog and briefScheduleLabel uses day tags without "·".
+	// ScheduleError renders visibly in charter dialog.
 	cat := i18n.New(Locales)
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
@@ -371,10 +371,6 @@ func TestStage3U3CharterWeekdaysTimezoneUncharteredOnlyTabPreservationAndSchedul
 				{Key: projA.String(), Name: "Atlas"},
 			},
 		}, screenActions{})
-		label := briefScheduleLabel(c, editCharter.Brief)
-		if strings.Contains(label, "·") || !strings.Contains(label, "Tue") || !strings.Contains(label, "Thu") || !strings.Contains(label, "Sat") {
-			t.Errorf("unexpected briefScheduleLabel = %q", label)
-		}
 	}, 900, 760)
 	tester.SetLocale("en")
 	tester.Frame()

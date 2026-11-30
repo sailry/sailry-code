@@ -56,15 +56,14 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, settingsLabel)
 		return d.Bounds
 	}
-	w.Await("the responsible group did not open the saved Atlas charter", func() bool {
-		goal, shown := assistantColumnControl(w, charterDialog(), ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_charter_goal"))
-		return shown && goal.Value == "Ship Atlas P4"
-	})
-	ask, act := assistantTaskCatalog.In("en", "assistant_autonomy_propose"), assistantTaskCatalog.In("en", "assistant_autonomy_act")
-	w.Await("the project settings did not default to Ask me first", func() bool {
-		entry, ok := assistantColumnControl(w, charterDialog(), ui.RoleRadio, ask)
-		_, hasAct := assistantColumnControl(w, charterDialog(), ui.RoleRadio, act)
-		return ok && (entry.Selected || entry.Checked) && hasAct
+	w.Await("the responsible group did not open the saved Atlas charter", func() bool { return charterDialog().W > 0 })
+	// The heartbeat's after-triage choice is the project's autonomy.
+	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
+	file, start := assistantTaskCatalog.In("en", "assistant_charter_heartbeat_file"), assistantTaskCatalog.In("en", "assistant_charter_heartbeat_start")
+	w.Await("the heartbeat did not default to filing tasks", func() bool {
+		entry, ok := assistantColumnControl(w, charterDialog(), ui.RoleRadio, file)
+		_, hasStart := assistantColumnControl(w, charterDialog(), ui.RoleRadio, start)
+		return ok && (entry.Selected || entry.Checked) && hasStart
 	})
 	maxUses := uint64(10)
 	grant := nodetest.Do[nativeprotocol.StandingApproval](t, owner, protocol.Command{
@@ -72,9 +71,9 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		Data: nativeprotocol.StandingApprovalDraft{Module: "assistant", Operation: nativeprotocol.ToolOperationStartProjectTask,
 			Scope: nativeprotocol.StandingApprovalScope{Project: &atlas.ID}, MaxUses: &maxUses},
 	})
-	w.Click(awaitAssistantTaskControl(w, charterDialog, ui.RoleRadio, act))
+	w.Click(awaitAssistantTaskControl(w, charterDialog, ui.RoleRadio, start))
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskLabel("save"))
-	w.Await("project settings did not save Act directly", func() bool {
+	w.Await("project settings did not save File and start", func() bool {
 		c, ok, err := store.ReadCharter(atlas.ID)
 		return charterDialog().W == 0 && ok && err == nil && c.Autonomy == workitems.AutonomyAct
 	})

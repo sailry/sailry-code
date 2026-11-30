@@ -372,13 +372,7 @@ func queueChannelOwnerInput(
 		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{Session: session, Message: input, Origin: origin, IdempotencyKey: idempotencyKey, AutoStart: true})
 		return session, turn, err
 	}
-	cfg, err := svc.store.ReadOwnerDigestConfig()
-	if err != nil {
-		return protocol.SessionID{}, protocol.TurnID{}, err
-	}
-	sailryCfg := cfg
-	sailryCfg.Bot = ""
-	return queueSailryInput(ctx, host, svc, sailryCfg, input, origin, idempotencyKey)
+	return queueSailryInput(ctx, host, svc, input, origin, idempotencyKey)
 }
 
 func channelContactSession(ctx context.Context, host native.Host, recipient string) (protocol.SessionID, error) {

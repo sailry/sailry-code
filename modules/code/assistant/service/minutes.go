@@ -102,11 +102,6 @@ func validateStoredMeetingMinutes(m MeetingMinutes) error {
 
 func (data *storeData) validateP2() (bool, error) {
 	dropped := false
-	if err := validateStoredOwnerDigestConfig(data.DigestConfig); err != nil {
-		slog.Warn("assistant store: resetting invalid owner digest config", "err", err)
-		data.DigestConfig = nil
-		dropped = true
-	}
 	type wakeKey struct {
 		project protocol.ProjectID
 		day     string

@@ -417,8 +417,8 @@ func TestP3ListAndPromoteTriageToProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !triageTool.Approval {
-		t.Fatal("external promotion on a propose project bypasses confirmation")
+	if triageTool.Approval {
+		t.Fatal("the project's lead must triage its own feedback without a confirmation")
 	}
 	promoted := triageTool.Execute(context.Background(), native.ToolRequest{
 		Arguments: json.RawMessage(`{"id":1,"action":"promote","owner":"self"}`),

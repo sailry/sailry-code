@@ -108,12 +108,14 @@ func (p *workbench) openFeedback(project protocol.ProjectID, key string) {
 // inboxFilterState is the page's list state: the segment, the filters, the
 // selected entry and, in a narrow area, whether its detail is open.
 type inboxFilterState struct {
-	focusSeq uint64
-	all      bool
-	kind     inboxType
-	project  string // "" or boardAllProjects means all projects
-	selected string
-	detail   bool
+	focusSeq   uint64
+	all        bool
+	kind       inboxType
+	project    string // "" or boardAllProjects means all projects
+	selected   string
+	detail     bool
+	dismissAsk bool
+	dismissing bool
 }
 
 type inboxFilterUIKey struct{}
@@ -157,14 +159,6 @@ func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 func renderInboxTitle(c *ui.Context) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Text(c.Key("inbox-title"), i18n.T(c, "assistant_contact_activity")).FontSize(m.title).TextColor(p.Foreground).SingleLine().Shrink(0)
-}
-
-// renderInboxHeader fills the Shell header's trailing slot with the daily
-// report settings.
-func renderInboxHeader(c *ui.Context, a screenActions) {
-	if a.OpenDigestDialog != nil {
-		kit.IconButton(c.Key("daily-report-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), metricsOf(c).control, false).OnClick(a.OpenDigestDialog)
-	}
 }
 
 type workFeedEntry struct {
@@ -376,7 +370,7 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 				list.Width(inboxListWidth).Shrink(0).BorderWidth(0, 1, 0, 0).BorderColor(theme.Of(c).Border)
 			}
 			list.Children(func() {
-				renderInboxFilters(c, s, a, filter, layout.waiting)
+				renderInboxFilters(c, s, a, filter, layout.waiting, openInboxIssues(s, layout.pending))
 				renderInboxList(c, s, filter, layout, rows, selected, move)
 			})
 		}
@@ -392,9 +386,20 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 	})
 }
 
-// renderInboxFilters is the list's one control row: Pending or All, then
-// the project and type menus.
-func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, waiting int) {
+// openInboxIssues are the open external feedback among the listed entries.
+func openInboxIssues(s screen, pending []inboxEntry) []service.TriageItem {
+	var out []service.TriageItem
+	for _, e := range pending {
+		if e.feed.kind == inboxIssues && !e.feed.inbox {
+			out = append(out, s.ProjectTriage[e.feed.index])
+		}
+	}
+	return out
+}
+
+// renderInboxFilters is the list's one control row: Pending or All, the
+// project and type menus, and dismissing the listed open feedback at once.
+func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, waiting int, issues []service.TriageItem) {
 	m := metricsOf(c)
 	pending := i18n.T(c, "assistant_inbox_filter_pending")
 	if waiting > 0 {
@@ -429,7 +434,34 @@ func renderInboxFilters(c *ui.Context, s screen, a screenActions, filter *inboxF
 		inboxFilterMenu(c, "assistant-inbox-type", i18n.T(c, "assistant_inbox_type"), types, string(filter.kind), string(inboxAnyType), func(key string) {
 			filter.kind, filter.selected, filter.detail = inboxType(key), "", false
 		})
+		if len(issues) > 0 && s.CanWrite && a.DismissTriageItems != nil {
+			kit.IconButton(c.Key("dismiss-issues"), icons.CircleX, i18n.T(c, "assistant_triage_dismiss_all"), inboxControl(c), false).
+				Disabled(filter.dismissing).OnClick(func() { filter.dismissAsk = true })
+		}
 	})
+	if filter.dismissAsk {
+		choice := kit.Confirm(c.Key("dismiss-issues-confirm"), &filter.dismissAsk, kit.Confirmation{
+			Title:       i18n.T(c, "assistant_triage_dismiss_all_title", "count", strconv.Itoa(len(issues))),
+			Message:     i18n.T(c, "assistant_triage_dismiss_all_message"),
+			Buttons:     []string{i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_triage_dismiss_all")},
+			Default:     0,
+			Cancel:      0,
+			Destructive: []int{1},
+		})
+		if choice == 1 && !filter.dismissing && a.DismissTriageItems != nil {
+			filter.dismissing = true
+			tasks := taskUIOf(c)
+			a.DismissTriageItems(issues, func(n int, err error) {
+				filter.dismissing = false
+				if err != nil {
+					tasks.finish(c, err, "")
+					return
+				}
+				filter.selected, filter.detail = "", false
+				tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_all_toast", "count", strconv.Itoa(n)))
+			})
+		}
+	}
 }
 
 type inboxMenuOption struct{ key, label string }
@@ -1088,7 +1120,7 @@ func renderInboxTriageSection(c *ui.Context, idx int, section service.TriageDeta
 	if key == "" {
 		key = strconv.Itoa(idx)
 	}
-	ui.Column(c.Key("sec-"+key)).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
+	ui.Column(c.Key("sec-" + key)).FillWidth().MinWidth(0).Gap(m.item).Children(func() {
 		if title := strings.TrimSpace(section.Title); title != "" {
 			ui.Text(c.Key("title"), title).FontSize(m.title).FontWeight(600).TextColor(p.Foreground).FillWidth().MinWidth(0)
 		}
@@ -1145,6 +1177,24 @@ func renderInboxTriageSection(c *ui.Context, idx int, section service.TriageDeta
 			}
 		}
 	})
+}
+
+// projectLeadName names the project's lead, "" when it has none.
+func projectLeadName(c *ui.Context, s screen, project protocol.ProjectID) string {
+	for _, ch := range s.Charters {
+		if ch.Project != project || ch.Lead == "" {
+			continue
+		}
+		if ch.Lead == service.LeadBot {
+			return sailryRow(s).displayName(c)
+		}
+		for _, r := range s.Recipients {
+			if r.Key == ch.Lead {
+				return r.displayName(c)
+			}
+		}
+	}
+	return ""
 }
 
 func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
@@ -1252,6 +1302,24 @@ func renderInboxIssueDetail(c *ui.Context, s screen, a screenActions, st *projec
 							return
 						}
 						tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
+					})
+				})
+			}
+			if lead := projectLeadName(c, s, item.Project); lead != "" && a.HandoffTriageItem != nil {
+				inboxButton(c, "handoff", iconSend, i18n.T(c, "assistant_triage_handoff"), false, locked).OnClick(func() {
+					st.busyID = item.ID
+					st.actionGen++
+					gen := st.actionGen
+					a.HandoffTriageItem(item.Project, item.ID, func(err error) {
+						if st.actionGen != gen {
+							return
+						}
+						st.busyID = 0
+						if err != nil {
+							tasks.finish(c, err, "")
+							return
+						}
+						tasks.finish(c, nil, i18n.T(c, "assistant_triage_handoff_toast", "lead", lead))
 					})
 				})
 			}

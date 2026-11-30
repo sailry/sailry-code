@@ -50,7 +50,7 @@ func TestGroupLeadWakeTools(t *testing.T) {
 		return names
 	}
 	names := getTools(inv)
-	for _, name := range []string{"list_project_tasks", "list_triage_items", "post_project_report", "dispatch_project_task"} {
+	for _, name := range []string{"list_project_tasks", "list_triage_items", "read_triage_detail", "triage_external_item", "post_project_report", "dispatch_project_task"} {
 		if !slices.Contains(names, name) {
 			t.Fatalf("missing group wake tool %s: %v", name, names)
 		}

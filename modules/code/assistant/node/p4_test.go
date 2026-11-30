@@ -140,7 +140,7 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 
 	// 4. Heartbeat & lead.event prompts include standing grant status (active vs inactive) and Done owner-only rule.
 	hbActive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, []protocol.StandingApproval{projGrant}, now)
-	if !strings.Contains(hbActive, "Autonomy is act") || !strings.Contains(hbActive, "ACTIVE") || !strings.Contains(hbActive, "3/5 uses remaining") || !strings.Contains(hbActive, "only the owner moves tasks to Done") {
+	if !strings.Contains(hbActive, "triage and start the work") || !strings.Contains(hbActive, "ACTIVE") || !strings.Contains(hbActive, "3/5 uses remaining") || !strings.Contains(hbActive, "only the owner moves tasks to Done") {
 		t.Fatalf("unexpected active heartbeat prompt:\n%s", hbActive)
 	}
 	hbInactive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, nil, now)

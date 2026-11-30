@@ -280,7 +280,8 @@ type storeData struct {
 	Inbox               []InboxItem              `json:"inbox,omitempty"`
 	NextReportID        uint64                   `json:"next_report_id,omitempty"`
 	NextInboxID         uint64                   `json:"next_inbox_id,omitempty"`
-	DigestConfig        *OwnerDigestConfig       `json:"digest_config,omitempty"`
+	SailryChat          *storedSailryChat        `json:"digest_config,omitempty"`
+	LeadReports         map[string]uint64        `json:"lead_reports,omitempty"`
 	WakeUsage           []ProjectWakeUsage       `json:"wake_usage,omitempty"`
 	WakeHandled         []WakeHandled            `json:"wake_handled,omitempty"`
 	PendingBriefWakes   []PendingBriefWake       `json:"pending_brief_wakes,omitempty"`
@@ -310,6 +311,7 @@ func cloneStoreData(d storeData) storeData {
 		}
 	}
 	out.IMCursors = maps.Clone(d.IMCursors)
+	out.LeadReports = maps.Clone(d.LeadReports)
 	out.SourceEvents = maps.Clone(d.SourceEvents)
 	out.SourceEffects = maps.Clone(d.SourceEffects)
 	out.RetiredBotSessions = slices.Clone(d.RetiredBotSessions)
@@ -347,9 +349,8 @@ func cloneStoreData(d storeData) storeData {
 			out.Inbox[i] = cloneInboxItem(it)
 		}
 	}
-	if d.DigestConfig != nil {
-		cfg := cloneOwnerDigestConfig(*d.DigestConfig)
-		out.DigestConfig = &cfg
+	if d.SailryChat != nil {
+		out.SailryChat = &storedSailryChat{SailryChat: d.SailryChat.SailryChat}
 	}
 	out.WakeUsage = slices.Clone(d.WakeUsage)
 	out.WakeHandled = slices.Clone(d.WakeHandled)
@@ -845,22 +846,21 @@ func (s *Store) load() (storeData, error) {
 }
 
 // CommandCenterState is a single consistent profile snapshot combining board
-// items, bindings, groups, charters, reports, inbox items, owner digest config,
-// today's per-project UTC wake usage, group-chat meeting minutes, external
-// project sources, and triage items.
+// items, bindings, groups, charters, reports, inbox items, today's per-project
+// UTC wake usage, group-chat meeting minutes, external project sources, and
+// triage items.
 type CommandCenterState struct {
-	Bots         []Bot
-	Items        []Item
-	Bindings     []Binding
-	Groups       []Group
-	Charters     []Charter
-	Reports      []Report
-	Inbox        []InboxItem
-	DigestConfig OwnerDigestConfig
-	WakeUsage    map[protocol.ProjectID]int
-	Minutes      []MeetingMinutes
-	Sources      []ProjectSource
-	TriageItems  []TriageItem
+	Bots        []Bot
+	Items       []Item
+	Bindings    []Binding
+	Groups      []Group
+	Charters    []Charter
+	Reports     []Report
+	Inbox       []InboxItem
+	WakeUsage   map[protocol.ProjectID]int
+	Minutes     []MeetingMinutes
+	Sources     []ProjectSource
+	TriageItems []TriageItem
 }
 
 // ReadCommandCenter returns one consistent snapshot of the board, conversation
@@ -878,9 +878,9 @@ func (s *Store) ReadCommandCenter() (items []Item, bindings []Binding, groups []
 	return data.Items, data.Bindings, data.Groups, data.Charters, data.Reports, data.Inbox, nil
 }
 
-// ReadCommandCenterState returns one consistent snapshot including P2 owner
-// digest settings, UTC daily wake usage for now, meeting minutes, and P3
-// external project sources and triage items.
+// ReadCommandCenterState returns one consistent snapshot including UTC daily
+// wake usage for now, meeting minutes, and external project sources and
+// triage items.
 func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error) {
 	if now.IsZero() {
 		now = time.Now()
@@ -890,10 +890,6 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 	data, err := s.load()
 	if err != nil {
 		return CommandCenterState{}, err
-	}
-	var cfg OwnerDigestConfig
-	if data.DigestConfig != nil {
-		cfg = cloneOwnerDigestConfig(*data.DigestConfig)
 	}
 	day := wakeUsageDay(now)
 	usage := make(map[protocol.ProjectID]int)
@@ -915,18 +911,17 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 		data.Charters[i] = c.forOwner()
 	}
 	return CommandCenterState{
-		Bots:         data.botsWithDefault(),
-		Items:        data.Items,
-		Bindings:     data.Bindings,
-		Groups:       nil,
-		Charters:     data.Charters,
-		Reports:      data.Reports,
-		Inbox:        data.Inbox,
-		DigestConfig: cfg,
-		WakeUsage:    usage,
-		Minutes:      nil,
-		Sources:      sources,
-		TriageItems:  triage,
+		Bots:        data.botsWithDefault(),
+		Items:       data.Items,
+		Bindings:    data.Bindings,
+		Groups:      nil,
+		Charters:    data.Charters,
+		Reports:     data.Reports,
+		Inbox:       data.Inbox,
+		WakeUsage:   usage,
+		Minutes:     nil,
+		Sources:     sources,
+		TriageItems: triage,
 	}, nil
 }
 

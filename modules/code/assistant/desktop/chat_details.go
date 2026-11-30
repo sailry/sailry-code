@@ -44,7 +44,7 @@ func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 	ui.Column(c.Key("conv")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.Conversation.Render(c) })
 }
 
-// The continuous chat shares its header with activity, history and daily report settings.
+// The continuous chat shares its header with activity, history and the contact's settings.
 func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, a screenActions) {
 	s, m := p.projection, metricsOf(c)
 	ui.Row(c.Key("chat-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
@@ -58,9 +58,6 @@ func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, 
 				kind = "group"
 			}
 			kit.IconButton(c.Key("contact-settings"), icons.Settings2, i18n.T(c, "assistant_contact_settings"), m.control, false).OnClick(func() { a.OpenContactEditor(kind, s.Identity.ID) })
-		} else if scope.Target == sailry && a.OpenDigestDialog != nil {
-			kit.IconButton(c.Key("digest-settings"), icons.Settings2, i18n.T(c, "assistant_digest_settings"), m.control, false).
-				OnClick(a.OpenDigestDialog)
 		}
 	})
 }

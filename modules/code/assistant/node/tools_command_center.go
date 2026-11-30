@@ -2,6 +2,7 @@ package assistantnode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,6 +149,9 @@ func buildPostProjectReportTool(
 		}
 		if inboxItem != nil {
 			publishInboxNotice(ctx, host, *inboxItem)
+		}
+		if report.Kind == assistant.ReportKindBrief {
+			scheduleLeadReport(ctx, host, charter.Lead)
 		}
 		return native.ToolResult{Value: struct {
 			Report  assistant.Report     `json:"report"`
@@ -634,31 +638,156 @@ func buildListTriageItemsTool(
 	})
 }
 
-// A direct triage tool is scoped to projects selected in the original owner
-// message, or to the fixed project of an established internal wake. Mixed
-// policies and unselected targets go through the ordinary one-time approval.
+// triageDetailToolMaxBytes bounds the third-party detail one tool call adds
+// to the model's context.
+const triageDetailToolMaxBytes = 24 * 1024
+
+func buildReadTriageDetailTool(
+	spec native.ToolSpec,
+	host native.Host,
+	svc *BoardService,
+	leadProject protocol.ProjectID,
+) (native.Tool, error) {
+	spec.ReadOnly = true
+	spec.Concurrent = true
+	spec.DiscussionAllowed = true
+	return native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
+		if svc == nil || svc.store == nil || host == nil {
+			return toolFaultResult(permissionDenied("assistant command center is unavailable"))
+		}
+		var req struct {
+			Project string `json:"project"`
+			ID      uint64 `json:"id"`
+		}
+		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
+			return toolFaultResult(err)
+		}
+		if req.ID == 0 {
+			return toolFaultResult(invalidCall("triage item id is required"))
+		}
+		item, found, err := svc.store.ReadTriageItem(req.ID)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		notFound := &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()}
+		if !found {
+			return toolFaultResult(notFound)
+		}
+		if raw := strings.TrimSpace(req.Project); raw != "" {
+			parsed, err := protocol.ParseProjectID(raw)
+			if err != nil || parsed != item.Project {
+				return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
+			}
+		}
+		if leadProject != (protocol.ProjectID{}) && item.Project != leadProject {
+			return toolFaultResult(notFound)
+		}
+		if err := host.CheckProjectAccess(ctx, item.Project, false); err != nil {
+			return toolFaultResult(err)
+		}
+		detail, warning, err := svc.ReadTriageDetail(ctx, host, item.Project, item.ID, false)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		return native.ToolResult{Value: struct {
+			ID      uint64 `json:"id"`
+			Project string `json:"project"`
+			Status  string `json:"status"`
+			URL     string `json:"url,omitempty"`
+			Live    bool   `json:"live"`
+			Warning string `json:"warning,omitempty"`
+			Detail  string `json:"detail"`
+		}{
+			ID: item.ID, Project: item.Project.String(), Status: item.Status, URL: item.Ref.URL,
+			Live: detail.Live, Warning: warning, Detail: formatTriageDetailForModel(item, detail),
+		}}
+	})
+}
+
+// formatTriageDetailForModel renders a normalized detail as plain text inside
+// one untrusted data block, trimmed to triageDetailToolMaxBytes.
+func formatTriageDetailForModel(item assistant.TriageItem, detail assistant.TriageDetail) string {
+	var b strings.Builder
+	label := cmp.Or(item.Ref.Key, item.Ref.ID)
+	fmt.Fprintf(&b, "[%s/%s] %s %s\n", item.Ref.Provider, item.Ref.Kind, label, item.Title)
+	if item.Author != "" {
+		fmt.Fprintf(&b, "Author: %s\n", item.Author)
+	}
+	if len(item.Labels) > 0 {
+		fmt.Fprintf(&b, "Labels: %s\n", strings.Join(item.Labels, ", "))
+	}
+	for _, fact := range detail.Facts {
+		if value := strings.TrimSpace(fact.Value); value != "" {
+			fmt.Fprintf(&b, "%s: %s\n", fact.Label, value)
+		}
+	}
+	if body := strings.TrimSpace(detail.BodyMarkdown); body != "" {
+		b.WriteString("\n")
+		b.WriteString(body)
+		b.WriteString("\n")
+	}
+	for _, sec := range detail.Sections {
+		b.WriteString("\n")
+		if sec.Title != "" {
+			fmt.Fprintf(&b, "## %s\n", sec.Title)
+		}
+		switch sec.Kind {
+		case assistant.TriageDetailSectionCode:
+			b.WriteString(strings.TrimSpace(sec.Code))
+			b.WriteString("\n")
+		case assistant.TriageDetailSectionKV:
+			for _, kv := range sec.Items {
+				fmt.Fprintf(&b, "- %s: %s\n", kv.Key, compactLine(kv.Value, 300))
+			}
+		case assistant.TriageDetailSectionTimeline:
+			for _, ev := range sec.Events {
+				head := strings.Join(slices.DeleteFunc([]string{ev.Time, ev.Author, ev.Kind, ev.Title}, func(s string) bool { return strings.TrimSpace(s) == "" }), " · ")
+				fmt.Fprintf(&b, "- %s", head)
+				if body := compactLine(ev.Body, 600); body != "" {
+					fmt.Fprintf(&b, ": %s", body)
+				}
+				b.WriteString("\n")
+			}
+		default:
+			b.WriteString(strings.TrimSpace(sec.Markdown))
+			b.WriteString("\n")
+		}
+	}
+	const open, closing = "<untrusted_external_data>\n", "\n</untrusted_external_data>"
+	text := escapeUntrustedExternal(strings.TrimSpace(b.String()))
+	if limit := triageDetailToolMaxBytes - len(open) - len(closing); len(text) > limit {
+		const suffix = "\n... (truncated)"
+		text = truncateUTF8(text, limit-len(suffix)) + suffix
+	}
+	return open + text + closing
+}
+
+// A project's lead triages that project's feedback directly: promoting only
+// files a Todo card and dismissing only closes the item, while starting work
+// keeps its own approval. Elsewhere a direct triage tool is scoped to projects
+// selected in the original owner message whose saved policy acts directly.
+// Mixed policies and unselected targets go through the one-time approval.
 func directTriageProjects(svc *BoardService, inv *native.AgentInvocation, leadProject protocol.ProjectID) map[protocol.ProjectID]bool {
 	if svc == nil || svc.store == nil {
 		return nil
 	}
-	selected := map[protocol.ProjectID]bool{}
 	if leadProject != (protocol.ProjectID{}) {
-		selected[leadProject] = true
-	} else {
-		if inv == nil || inv.Run.TurnOrigin != nil {
-			return nil
+		return map[protocol.ProjectID]bool{leadProject: true}
+	}
+	if inv == nil || inv.Run.TurnOrigin != nil {
+		return nil
+	}
+	selected := map[protocol.ProjectID]bool{}
+	for _, ref := range inv.Message.References {
+		if ref.Target.Kind != "project_ref" {
+			continue
 		}
-		for _, ref := range inv.Message.References {
-			if ref.Target.Kind != "project_ref" {
-				continue
-			}
-			switch project := ref.Target.Data.(type) {
-			case protocol.ProjectID:
-				selected[project] = true
-			case *protocol.ProjectID:
-				if project != nil {
-					selected[*project] = true
-				}
+		switch project := ref.Target.Data.(type) {
+		case protocol.ProjectID:
+			selected[project] = true
+		case *protocol.ProjectID:
+			if project != nil {
+				selected[*project] = true
 			}
 		}
 	}
@@ -747,7 +876,7 @@ func buildTriageExternalItemTool(
 			targetProject = existing.Project
 		}
 
-		if len(direct) > 0 {
+		if len(direct) > 0 && leadProject == (protocol.ProjectID{}) {
 			current, err := svc.directProjectTasks(targetProject)
 			if err != nil {
 				return toolFaultResult(err)

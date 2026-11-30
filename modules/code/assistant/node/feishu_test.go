@@ -40,7 +40,7 @@ func (h *feishuFixture) StartModuleSession(context.Context, native.ModuleSession
 	return protocol.SessionID{8}, nil
 }
 func (h *feishuFixture) ReadSession(context.Context, protocol.SessionID) (protocol.Session, error) {
-	s := protocol.Session{ID: protocol.SessionID{8}, Association: buildOwnerDigestSessionStart().Association}
+	s := protocol.Session{ID: protocol.SessionID{8}, Association: buildSailrySessionStart().Association}
 	s.Roles.Execution = protocol.ConversationExecutionModel
 	return s, nil
 }

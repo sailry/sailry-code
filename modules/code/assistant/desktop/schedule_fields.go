@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -12,9 +11,9 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// The schedule parts shared by project briefs and the daily report: rows
-// under a switch, each a short muted label before its controls, so the
-// days, time and limits of both read as one aligned block.
+// The schedule parts of a project's settings: rows under a switch, each a
+// short muted label before its controls, so the days, time and limits of
+// the brief and the heartbeat read as one aligned block.
 
 // scheduleRow is one labeled line of a schedule.
 func scheduleRow(c *ui.Context, key, label string, controls func()) {
@@ -74,45 +73,12 @@ func renderScheduleTimezone(c *ui.Context, id string, zone *string, locked bool)
 		current = ""
 	}
 	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &current, kit.SelectProps{
-		Label: i18n.T(c, "assistant_digest_timezone"), Options: options, Disabled: locked,
+		Label: i18n.T(c, "assistant_schedule_timezone"), Options: options, Disabled: locked,
 	})
 	el.Grow(1).Shrink(1).MinWidth(0)
 	if changed {
 		*zone = current
 	}
-}
-
-// nextScheduled is the next time at or after now that falls on a selected
-// day at hour:minute in zone (empty for local).
-func nextScheduled(days [7]bool, hour, minute int, zone string, now time.Time) (time.Time, bool) {
-	loc := time.Local
-	if zone = strings.TrimSpace(zone); zone != "" {
-		l, err := time.LoadLocation(zone)
-		if err != nil {
-			return time.Time{}, false
-		}
-		loc = l
-	}
-	now = now.In(loc)
-	for offset := 0; offset <= 7; offset++ {
-		day := now.AddDate(0, 0, offset)
-		at := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
-		weekday := (int(at.Weekday())+6)%7 + 1 // Mon=1 .. Sun=7
-		if days[weekday-1] && !at.Before(now) {
-			return at, true
-		}
-	}
-	return time.Time{}, false
-}
-
-// scheduledLabel names a time from nextScheduled: its weekday, time and,
-// for an explicit zone, the zone.
-func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
-	label := weekdayShortLabel(c, (int(at.Weekday())+6)%7+1) + " " + at.Format("15:04")
-	if zone = strings.TrimSpace(zone); zone != "" {
-		label += " (" + zone + ")"
-	}
-	return label
 }
 
 // scheduleChip is a compact weekday cell nested inside a unified track. Chosen
@@ -146,36 +112,4 @@ func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, tog
 	}
 	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).FontWeight(weight).TextColor(ink).SingleLine() })
 	return b
-}
-
-type dayPresetKey struct{ days *[7]bool }
-
-// renderDayPresets offers a compact segmented switch between Weekdays, Every day and Custom.
-func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
-	weekdays := [7]bool{true, true, true, true, true, false, false}
-	everyday := [7]bool{true, true, true, true, true, true, true}
-	desired := 2
-	switch *days {
-	case weekdays:
-		desired = 0
-	case everyday:
-		desired = 1
-	}
-	active := ui.Local(c.Root(), dayPresetKey{days}, func() int { return desired })
-	*active = desired
-	options := []string{
-		i18n.T(c, "assistant_digest_weekdays"),
-		i18n.T(c, "assistant_digest_everyday"),
-		i18n.T(c, "assistant_digest_custom"),
-	}
-	seg := kit.Segmented(c, "presets", active, options, kit.SegmentedProps{Size: kit.SizeSmall, Disabled: locked})
-	seg.Label(i18n.T(c, "assistant_schedule_days"))
-	if seg.Changed() {
-		switch *active {
-		case 0:
-			*days = weekdays
-		case 1:
-			*days = everyday
-		}
-	}
 }

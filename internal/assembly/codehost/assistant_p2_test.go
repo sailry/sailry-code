@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func (m *toolCapturingScriptModel) LastOfferedTools() []string {
 	return slices.Clone(m.offeredSet[len(m.offeredSet)-1])
 }
 
-func TestAssistantP2HeartbeatBudgetLeadEventAndDailyReport(t *testing.T) {
+func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	// Saturday 2026-11-28 09:00 UTC.
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -254,83 +253,5 @@ func TestAssistantP2HeartbeatBudgetLeadEventAndDailyReport(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if model.CallCount() != callsAtCap {
 		t.Fatalf("over-cap heartbeat spent a model turn: before=%d after=%d", callsAtCap, model.CallCount())
-	}
-
-	// 6. Owner Digest schedule ("digest"): configure for 11:00 UTC daily -> fires at 11:00 UTC -> Bot calls list_project_reports!
-	digestCfg, fault := callAssistantBoard[assistant.OwnerDigestConfig](t, owner, "digest_config_save", protocol.ProjectID{}, map[string]any{
-		"expected_revision": 0,
-		"enabled":           true,
-		"hour":              11,
-		"minute":            0,
-		"timezone":          "UTC",
-	})
-	if fault != nil || !digestCfg.Enabled {
-		t.Fatalf("digest_config_save failed: %+v fault=%+v", digestCfg, fault)
-	}
-	digestScheds, err := spy.Host().ListWakeSchedules(t.Context(), "digest")
-	if err != nil || len(digestScheds) != 1 || digestScheds[0].Key != "digest" || !digestScheds[0].Enabled {
-		t.Fatalf("expected 1 enabled digest schedule, got %+v (%v)", digestScheds, err)
-	}
-
-	script.Reset(
-		nodetest.Step{
-			ID:        "digest-list",
-			Tool:      "list_project_reports",
-			Arguments: nodetest.Arguments(map[string]any{}),
-		},
-		nodetest.Step{},
-	)
-	// Clock is around 10:33 UTC -> advance 30m past 11:00 UTC.
-	clock.Advance(30 * time.Minute)
-	owner.CheckSchedules()
-
-	var afterDigest assistant.OwnerDigestConfig
-	waitP1b(t, 12*time.Second, "owner digest turn and cursor update", func() bool {
-		c, err := store.ReadOwnerDigestConfig()
-		if err != nil || c.Session == (protocol.SessionID{}) || c.LastReportID == 0 {
-			return false
-		}
-		afterDigest = c
-		h := readP1bConversation(t, owner, c.Session)
-		return len(h.Page.Runs) >= 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
-	})
-	digestHist := readP1bConversation(t, owner, afterDigest.Session)
-	if digestHist.Page.Runs[0].TurnOrigin == nil || digestHist.Page.Runs[0].TurnOrigin.Label != "Owner digest" {
-		t.Fatalf("unexpected owner digest TurnOrigin: %+v", digestHist.Page.Runs[0].TurnOrigin)
-	}
-
-	// Advance 24h to next day's digest with NO new reports or new inbox items -> ZERO model calls for digest!
-	// First disable heartbeat so only digest fires on the 24h jump.
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
-		"project":           alpha.ID,
-		"expected_revision": updatedCharter.Revision,
-		"lead":              assistant.LeadBot,
-		"goal":              "Keep Alpha reliable",
-		"autonomy":          assistant.AutonomyPropose,
-		"heartbeat":         0,
-		"daily_wake_limit":  2,
-	}); fault != nil {
-		t.Fatalf("disable heartbeat failed: %+v", fault)
-	}
-	callsBeforeQuietDigest := model.CallCount()
-	eventsBeforeQuietDigest := len(spy.Events())
-	clock.Advance(24 * time.Hour)
-	owner.CheckSchedules()
-	waitP1b(t, 8*time.Second, "quiet owner digest wake delivery", func() bool {
-		return len(spy.Events()) > eventsBeforeQuietDigest
-	})
-	time.Sleep(150 * time.Millisecond)
-	if model.CallCount() != callsBeforeQuietDigest {
-		t.Fatalf("no-change owner digest spent model calls: before=%d after=%d", callsBeforeQuietDigest, model.CallCount())
-	}
-
-	cc, fault := callAssistantBoard[struct {
-		Inbox        []assistant.InboxItem        `json:"inbox"`
-		DigestConfig *assistant.OwnerDigestConfig `json:"digest_config"`
-	}](t, owner, "command_center_list", protocol.ProjectID{}, nil)
-	if fault != nil || cc.DigestConfig == nil || !cc.DigestConfig.Enabled || !slices.ContainsFunc(cc.Inbox, func(it assistant.InboxItem) bool {
-		return it.Kind == assistant.InboxBrief && it.Project == (protocol.ProjectID{}) && it.Session == cc.DigestConfig.Session && strings.Contains(it.Body, alpha.Name)
-	}) {
-		t.Fatalf("daily report missing from the inbox for Sailry session: %+v, %+v", cc, fault)
 	}
 }

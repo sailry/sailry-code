@@ -209,55 +209,63 @@ func taskEntityReferenceItems(items []service.Item, node protocol.NodeID, projec
 	return out
 }
 
+// liveTaskRows are task rows showing each card's current state on node.
+func liveTaskRows(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, ids []uint64) []view.CardRow {
+	wb := router.workbenchFor(node)
+	byID := make(map[uint64]service.Item)
+	if wb != nil {
+		for _, item := range wb.items {
+			if node == (protocol.NodeID{}) || item.Node == node {
+				byID[item.ID] = item
+			}
+		}
+	}
+	rows := make([]view.CardRow, 0, len(ids))
+	for _, id := range ids {
+		codeLabel := "#T-" + strconv.FormatUint(id, 10)
+		item, ok := byID[id]
+		if !ok {
+			rows = append(rows, view.CardRow{
+				ID:    strconv.FormatUint(id, 10),
+				Code:  codeLabel,
+				Title: i18n.T(c, "unavailable"),
+			})
+			continue
+		}
+		meta, hasMeta := wb.projection.CardMeta[item.ID]
+		if !hasMeta {
+			meta = wb.cardMetadata(item)
+		}
+		status, tone := taskCardStatus(c, item, meta)
+		row := view.CardRow{
+			ID:         strconv.FormatUint(item.ID, 10),
+			Code:       codeLabel,
+			Title:      item.Title,
+			Badge:      wb.projectNameFor(item.Project),
+			Status:     status,
+			StatusTone: tone,
+			Open:       func() { router.openTaskItem(node, item.ID, item.Project.String()) },
+		}
+		if rec, hasRec := wb.data.recipient(item.Owner); hasRec {
+			ownerRow := rec.recipientRow
+			row.Avatar = func(ac *ui.Context, size float32) { renderAvatarAt(ac, ownerRow, size) }
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
 	assembly.RegisterMarkdownBlock("tasks", func(c *ui.Context, node protocol.NodeID, code string) bool {
 		ids := parseTaskBlockIDs(code)
 		if len(ids) == 0 {
 			return false
 		}
-		wb := router.workbenchFor(node)
-		byID := make(map[uint64]service.Item)
-		if wb != nil {
-			for _, item := range wb.items {
-				if node == (protocol.NodeID{}) || item.Node == node {
-					byID[item.ID] = item
-				}
-			}
-		}
-		rows := make([]view.CardRow, 0, len(ids))
-		for _, id := range ids {
-			codeLabel := "#T-" + strconv.FormatUint(id, 10)
-			item, ok := byID[id]
-			if !ok {
-				rows = append(rows, view.CardRow{
-					ID:    strconv.FormatUint(id, 10),
-					Code:  codeLabel,
-					Title: i18n.T(c, "unavailable"),
-				})
-				continue
-			}
-			meta, hasMeta := wb.projection.CardMeta[item.ID]
-			if !hasMeta {
-				meta = wb.cardMetadata(item)
-			}
-			status, tone := taskCardStatus(c, item, meta)
-			row := view.CardRow{
-				ID:         strconv.FormatUint(item.ID, 10),
-				Code:       codeLabel,
-				Title:      item.Title,
-				Badge:      wb.projectNameFor(item.Project),
-				Status:     status,
-				StatusTone: tone,
-				Open:       func() { router.openTaskItem(node, item.ID, item.Project.String()) },
-			}
-			if rec, hasRec := wb.data.recipient(item.Owner); hasRec {
-				ownerRow := rec.recipientRow
-				row.Avatar = func(ac *ui.Context, size float32) { renderAvatarAt(ac, ownerRow, size) }
-			}
-			rows = append(rows, row)
-		}
-		(view.ActionCard{Rows: rows}).Render(c.Key("tasks-strip"))
+		(view.ActionCard{Rows: liveTaskRows(c, router, node, ids)}).Render(c.Key("tasks-strip"))
 		return true
+	})
+	assembly.RegisterMarkdownBlock(service.LeadReportBlock, func(c *ui.Context, node protocol.NodeID, code string) bool {
+		return renderLeadReport(c, router, node, code)
 	})
 
 	assembly.RegisterEntityReferenceProvider(native.EntityReferenceProvider{

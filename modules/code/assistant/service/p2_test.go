@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -65,7 +64,7 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 	}
 
 	// Next write upgrades to v3 losslessly.
-	if _, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: true, Hour: 9, Minute: 0, Timezone: "UTC"}, 0); err != nil {
+	if _, err := store.BindSailryChat(protocol.SessionID{}, protocol.SessionID{9}); err != nil {
 		t.Fatal(err)
 	}
 	var hdr struct {
@@ -79,9 +78,10 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.Charters) != 1 || reloaded.Charters[0].Goal != "Preserve v2 charter" ||
-		len(reloaded.Reports) != 1 || len(reloaded.Inbox) != 1 || !reloaded.DigestConfig.Enabled {
-		t.Fatalf("v2->v3 reload lost data: %+v", reloaded)
+	chat, err := NewStore(profile).ReadSailryChat()
+	if err != nil || len(reloaded.Charters) != 1 || reloaded.Charters[0].Goal != "Preserve v2 charter" ||
+		len(reloaded.Reports) != 1 || len(reloaded.Inbox) != 1 || chat.Session != (protocol.SessionID{9}) {
+		t.Fatalf("v2->v3 reload lost data: %+v, %+v (%v)", reloaded, chat, err)
 	}
 }
 
@@ -164,80 +164,33 @@ func TestCharterDailyWakeLimitBoundsAndWakeBudgetLifecycle(t *testing.T) {
 	}
 }
 
-func TestOwnerDigestConfigAndChangePrecheck(t *testing.T) {
-	store := NewStore(t.TempDir())
-	projA := protocol.ProjectID{1}
-	projSecret := protocol.ProjectID{2}
-
-	// Save config with default daily weekdays when omitted.
-	saved, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{
-		Enabled: true, Hour: 8, Minute: 30, Timezone: "UTC",
-	}, 0)
+func TestRetiredDailyReportSettingsStillLoad(t *testing.T) {
+	profile := t.TempDir()
+	path := filepath.Join(profile, storeFilename)
+	raw := []byte(`{"version":3,"items":[],"digest_config":{"revision":2,"enabled":true,"weekdays":[1,2],"hour":9,"timezone":"UTC","bot":"role:00000000-0000-0000-0000-000000000001","session":"01000000-0000-0000-0000-000000000000","last_report_id":4}}`)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(profile)
+	chat, err := store.ReadSailryChat()
+	if err != nil || chat.Session != (protocol.SessionID{1}) {
+		t.Fatalf("retired settings broke the Sailry pointer: %+v (%v)", chat, err)
+	}
+	if _, err := store.BindSailryChat(protocol.SessionID{9}, protocol.SessionID{2}); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("rebinding from a stale session = %v; want ErrRevisionConflict", err)
+	}
+	if _, err := store.BindSailryChat(protocol.SessionID{1}, protocol.SessionID{2}); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Revision != 1 || !saved.Enabled || !slices.Equal(saved.Weekdays, []int{1, 2, 3, 4, 5, 6, 7}) {
-		t.Fatalf("saved digest config = %+v", saved)
+	var stored struct {
+		Chat map[string]any `json:"digest_config"`
 	}
-	if _, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: false}, 0); !errors.Is(err, ErrRevisionConflict) {
-		t.Fatalf("stale revision err = %v; want ErrRevisionConflict", err)
-	}
-	if _, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: true, Hour: 24}, saved.Revision); err == nil {
-		t.Fatal("accepted invalid hour 24")
-	}
-
-	// Authorized projects appear even before their first charter or report.
-	allowed := map[protocol.ProjectID]string{projA: "Alpha"}
-	summary, err := store.CheckOwnerDigestChanges(allowed)
-	if err != nil || summary.HasChanges || summary.ProjectCount != 1 {
-		t.Fatalf("empty summary = %+v, %v", summary, err)
-	}
-
-	// Add chartered projA and unauthorized projSecret.
-	if _, err := store.SaveCharter(Charter{Project: projA, Lead: LeadBot}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.SaveCharter(Charter{Project: projSecret, Lead: LeadBot}, 0); err != nil {
-		t.Fatal(err)
-	}
-	// Report only on unauthorized projSecret does NOT trigger HasChanges for allowed={projA}.
-	if _, _, _, err := store.PostReport(Report{Project: projSecret, Kind: ReportKindUpdate, Summary: "Secret"}, false); err != nil {
-		t.Fatal(err)
-	}
-	summary, err = store.CheckOwnerDigestChanges(allowed)
-	if err != nil || summary.HasChanges {
-		t.Fatalf("unauthorized report triggered digest: %+v, %v", summary, err)
-	}
-
-	// Report on authorized projA triggers HasChanges.
-	rep, _, _, err := store.PostReport(Report{Project: projA, Kind: ReportKindUpdate, Summary: "Alpha green"}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err = store.CheckOwnerDigestChanges(allowed)
-	if err != nil || !summary.HasChanges || summary.NewReportCount != 1 || summary.MaxReportID != rep.ID {
-		t.Fatalf("expected HasChanges after report: %+v, %v", summary, err)
-	}
-
-	// Advancing cursor clears HasChanges until a new report or open inbox item arrives.
-	if _, err := store.AdvanceOwnerDigestCursor(summary.MaxReportID, summary.MaxInboxID, 1000); err != nil {
-		t.Fatal(err)
-	}
-	summary, err = store.CheckOwnerDigestChanges(allowed)
-	if err != nil || summary.HasChanges {
-		t.Fatalf("expected HasChanges=false after advancing cursor: %+v, %v", summary, err)
-	}
-
-	// New open inbox item triggers HasChanges again.
-	inb, _, err := store.UpsertInboxItem(InboxItem{
-		Key: "dec:1", Kind: InboxDecision, Project: projA, Title: "Ship today?",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err = store.CheckOwnerDigestChanges(allowed)
-	if err != nil || !summary.HasChanges || summary.NewInboxCount != 1 || summary.MaxInboxID != inb.ID {
-		t.Fatalf("expected HasChanges after new open inbox item: %+v, %v", summary, err)
+	if err := json.Unmarshal(written, &stored); err != nil || len(stored.Chat) != 2 || stored.Chat["session"] != (protocol.SessionID{2}).String() {
+		t.Fatalf("the next write kept retired settings: %s (%v)", written, err)
 	}
 }
 

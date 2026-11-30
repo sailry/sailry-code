@@ -465,17 +465,6 @@ func TestStepCDialogAndBoardLifecycleResets(t *testing.T) {
 		t.Fatalf("charterDialogState Host change did not close dialog: %+v", cd)
 	}
 
-	// digestDialogState: Host change closes; PageLifetime clears busy.
-	dd := digestDialogState{open: true, busy: true, lastHost: hostA, lastLifetime: 1, attempt: 1}
-	dd.syncRequest(screen{Host: hostA, PageLifetime: 2})
-	if dd.busy || dd.attempt != 2 || !dd.open {
-		t.Fatalf("digestDialogState PageLifetime reset failed: %+v", dd)
-	}
-	dd.syncRequest(screen{Host: hostB, PageLifetime: 2})
-	if dd.open || dd.lastHost != hostB {
-		t.Fatalf("digestDialogState Host change did not close dialog: %+v", dd)
-	}
-
 	// taskBoardUI & taskDetailUI: (Node, ID) scoping and PageLifetime reset.
 	tb := taskBoardUI{
 		pageLifetime: 1,

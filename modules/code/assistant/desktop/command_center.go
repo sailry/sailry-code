@@ -257,40 +257,6 @@ func sessionActivityFingerprint(sessions map[protocol.SessionID]view.Session, id
 	return b.String()
 }
 
-func (p *workbench) openDigestDialog() {
-	p.digestDialogSeq++
-	p.invalidate()
-}
-
-func (p *workbench) saveDigestConfig(draft service.OwnerDigestConfig, expectedRev uint64, done func(error)) {
-	if !p.projection.CanWrite {
-		if done != nil {
-			done(errors.New("assistant workspace unavailable"))
-		}
-		return
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	p.runAfter(func() error {
-		if useNode {
-			_, err := callNodeBoard[service.OwnerDigestConfig](services, ctx, "digest_config_save", protocol.ProjectID{}, map[string]any{
-				"expected_revision": expectedRev,
-				"enabled":           draft.Enabled,
-				"weekdays":          draft.Weekdays,
-				"hour":              draft.Hour,
-				"minute":            draft.Minute,
-				"timezone":          draft.Timezone,
-				"bot":               draft.Bot,
-			})
-			return err
-		}
-		if store == nil {
-			return errors.New("assistant workspace unavailable")
-		}
-		_, err := store.SaveOwnerDigestConfig(draft, expectedRev)
-		return err
-	}, done)
-}
-
 func (p *workbench) openCharterDialog(projectID protocol.ProjectID) {
 	p.openCharterDialogAt(projectID, false)
 }
@@ -751,6 +717,65 @@ func (p *workbench) dismissTriageItem(project protocol.ProjectID, id uint64, don
 			return errors.New("assistant workspace unavailable")
 		}
 		_, err := store.DismissTriageItem(project, id)
+		return err
+	}, done)
+}
+
+// dismissTriageItems dismisses the listed open feedback, one call per project.
+func (p *workbench) dismissTriageItems(items []service.TriageItem, done func(int, error)) {
+	if !p.projection.CanWrite || len(items) == 0 {
+		if done != nil {
+			done(0, errors.New("assistant workspace unavailable"))
+		}
+		return
+	}
+	byProject := map[protocol.ProjectID][]uint64{}
+	for _, it := range items {
+		byProject[it.Project] = append(byProject[it.Project], it.ID)
+	}
+	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
+	dismissed := 0
+	p.runAfter(func() error {
+		for project, ids := range byProject {
+			if useNode {
+				res, err := callNodeBoard[struct {
+					Dismissed int `json:"dismissed"`
+				}](services, ctx, "triage_dismiss_open", project, map[string]any{"project": project, "ids": ids})
+				if err != nil {
+					return err
+				}
+				dismissed += res.Dismissed
+				continue
+			}
+			if store == nil {
+				return errors.New("assistant workspace unavailable")
+			}
+			closed, err := store.DismissOpenTriageItems(project, ids)
+			if err != nil {
+				return err
+			}
+			dismissed += len(closed)
+		}
+		return nil
+	}, func(err error) {
+		if done != nil {
+			done(dismissed, err)
+		}
+	})
+}
+
+// handoffTriageItem asks the project's lead to judge one open feedback item;
+// its conclusion comes back to the lead's chat.
+func (p *workbench) handoffTriageItem(project protocol.ProjectID, id uint64, done func(error)) {
+	if !p.projection.CanWrite || !p.useNodeBoard() || project == (protocol.ProjectID{}) || id == 0 {
+		if done != nil {
+			done(errors.New("node connection required to hand feedback to its lead"))
+		}
+		return
+	}
+	services, ctx := p.services, p.ctx
+	p.runAfter(func() error {
+		_, err := callNodeBoard[json.RawMessage](services, ctx, "triage_handoff", project, map[string]any{"project": project, "id": id})
 		return err
 	}, done)
 }
@@ -1246,25 +1271,6 @@ func weekdayShortLabel(c *ui.Context, day int) string {
 	return fmt.Sprint(day)
 }
 
-func briefScheduleTags(c *ui.Context, b service.BriefSchedule) []string {
-	if !b.Enabled || len(b.Weekdays) == 0 {
-		return []string{i18n.T(c, "assistant_brief_off")}
-	}
-	tags := make([]string, 0, len(b.Weekdays)+2)
-	for _, d := range b.Weekdays {
-		tags = append(tags, weekdayShortLabel(c, d))
-	}
-	tags = append(tags, fmt.Sprintf("%02d:%02d", b.Hour, b.Minute))
-	if tz := strings.TrimSpace(b.Timezone); tz != "" {
-		tags = append(tags, tz)
-	}
-	return tags
-}
-
-func briefScheduleLabel(c *ui.Context, b service.BriefSchedule) string {
-	return strings.Join(briefScheduleTags(c, b), " ")
-}
-
 func heartbeatIntervalLabel(c *ui.Context, minutes int) string {
 	if minutes <= 0 {
 		return i18n.T(c, "assistant_heartbeat_off")
@@ -1273,16 +1279,6 @@ func heartbeatIntervalLabel(c *ui.Context, minutes int) string {
 		return i18n.T(c, "assistant_heartbeat_hours", "count", fmt.Sprint(minutes/60))
 	}
 	return i18n.T(c, "assistant_heartbeat_minutes", "count", fmt.Sprint(minutes))
-}
-
-func digestScheduleLabel(c *ui.Context, cfg service.OwnerDigestConfig) string {
-	return briefScheduleLabel(c, service.BriefSchedule{
-		Enabled:  cfg.Enabled,
-		Weekdays: cfg.Weekdays,
-		Hour:     cfg.Hour,
-		Minute:   cfg.Minute,
-		Timezone: cfg.Timezone,
-	})
 }
 
 func inboxKindLabel(c *ui.Context, k service.InboxKind) string {

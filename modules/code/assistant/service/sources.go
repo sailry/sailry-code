@@ -1704,3 +1704,40 @@ func (s *Store) DismissTriageItem(project protocol.ProjectID, triageID uint64) (
 	}
 	return result, nil
 }
+
+// DismissOpenTriageItems dismisses the listed items of project that are
+// still open in one write, skipping promoted, dismissed and unknown IDs.
+func (s *Store) DismissOpenTriageItems(project protocol.ProjectID, ids []uint64) ([]TriageItem, error) {
+	if project == (protocol.ProjectID{}) || len(ids) == 0 {
+		return nil, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	var dismissed []TriageItem
+	for i := range data.TriageItems {
+		triage := &data.TriageItems[i]
+		if triage.Project != project || triage.Status != TriageOpen || !slices.Contains(ids, triage.ID) {
+			continue
+		}
+		triage.Status = TriageDismissed
+		triage.UpdatedAt = max(triage.UpdatedAt, now)
+		data.recordDismissedTriageRef(project, *triage, triage.UpdatedAt)
+		dismissed = append(dismissed, cloneTriageItem(*triage))
+	}
+	if len(dismissed) == 0 {
+		return nil, nil
+	}
+	for _, item := range dismissed {
+		data.closeTriageInbox(item, InboxDismissed, item.UpdatedAt)
+	}
+	data.pruneProjectTriage(project)
+	if err := s.save(data); err != nil {
+		return nil, err
+	}
+	return dismissed, nil
+}

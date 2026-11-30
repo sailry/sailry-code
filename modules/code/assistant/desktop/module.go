@@ -93,8 +93,6 @@ type screen struct {
 	Hosts                       []hostInfo
 	Host                        protocol.NodeID
 	RemoteProjects              []remoteProject
-	DigestConfig                service.OwnerDigestConfig
-	DigestDialogSeq             uint64
 	WakeUsage                   map[protocol.ProjectID]int
 	LinkProject                 protocol.ProjectID
 	Session                     protocol.SessionID
@@ -137,11 +135,11 @@ type screenActions struct {
 	PollProjectSources    func(protocol.ProjectID, string, func(int, error))
 	PromoteTriageItem     func(protocol.ProjectID, uint64, func(service.Item, error))
 	DismissTriageItem     func(protocol.ProjectID, uint64, func(error))
+	DismissTriageItems    func([]service.TriageItem, func(int, error))
+	HandoffTriageItem     func(protocol.ProjectID, uint64, func(error))
 	ReadTriageDetail      func(protocol.ProjectID, uint64, bool, func(service.TriageDetail, string, error))
 	OpenContactEditor     func(kind, id string)
 	OpenMemory            func(protocol.NodeID, view.MemoryFilter) bool
-	OpenDigestDialog      func()
-	SaveDigestConfig      func(service.OwnerDigestConfig, uint64, func(error))
 	ResolveInbox          func(uint64, string)
 	OpenInboxItem         func(inboxRow)
 	ReplyInboxOption      func(inboxRow, string, string, func(error))
@@ -184,7 +182,6 @@ type workbench struct {
 	sourceAccountsGen        uint64
 	sourceAccountsBusy       bool
 	sourceAccountsErr        string
-	digestDialogSeq          uint64
 	historyKey               [2]uint64
 	taskHistory              []service.TaskRecord
 	inspectorHistoryKey      string
@@ -216,7 +213,6 @@ type workbench struct {
 	inbox                    []service.InboxItem
 	proposals                []deskProposal
 	pendingDeskSession       protocol.SessionID
-	digestConfig             service.OwnerDigestConfig
 	wakeUsage                map[protocol.ProjectID]int
 	minutes                  []service.MeetingMinutes
 	sources                  []service.ProjectSource
@@ -282,13 +278,13 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
 		StartChannelQR: p.startChannelQR, PollChannelQR: p.pollChannelQR,
 		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem, ReadTriageDetail: p.readTriageDetail,
+		DismissTriageItems: p.dismissTriageItems, HandoffTriageItem: p.handoffTriageItem,
 		OpenContactEditor: func(kind, id string) {
 			if p.services.OpenRosterEditor != nil {
 				p.services.OpenRosterEditor(p.services.Node, kind, id)
 			}
 		},
-		OpenMemory:       s.OpenMemory,
-		OpenDigestDialog: p.openDigestDialog, SaveDigestConfig: p.saveDigestConfig,
+		OpenMemory:   s.OpenMemory,
 		ResolveInbox: p.resolveInbox, OpenInboxItem: p.openInboxItem, ReplyInboxOption: p.replyInboxOption,
 		OpenTaskByID: p.openTaskByID,
 		Move:         p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
@@ -320,10 +316,9 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 					p.renderChat(c, actions)
 				})
 			}
-			// Charter setup/settings dialog, Sources dialog, Owner Digest dialog, and open task modal render over any view.
+			// Charter setup/settings dialog, Sources dialog and open task modal render over any view.
 			renderCharterDialog(c, s, actions)
 			renderChannelDialog(c, s, actions)
-			renderDigestDialog(c, s, actions)
 			if task := p.projection.Task; task != nil {
 				p.renderTaskModal(c, *task)
 			}
@@ -340,7 +335,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 				return slots
 			case viewInbox:
 				slots.Title = renderInboxTitle
-				slots.Header = func(c *ui.Context) { renderInboxHeader(c, actions) }
 				return slots
 			}
 			if activity := s.ActivityView; activity != nil {
@@ -505,7 +499,7 @@ func (p *workbench) hide() {
 	p.lastUnread = 0
 	p.data, p.projection = catalog{}, screen{}
 	p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox, p.loaded = nil, nil, nil, nil, nil, nil, false
-	p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
+	p.wakeUsage, p.minutes = nil, nil
 	p.sources, p.triage = nil, nil
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
 	p.builtinDrivers, p.sourcePlugins, p.sourceWSStatuses = nil, nil, nil
@@ -608,8 +602,6 @@ func (p *workbench) projectScreen() {
 		Hosts:                 p.hosts.list,
 		Host:                  p.services.Node,
 		ModelOptions:          p.modelOptions,
-		DigestConfig:          p.digestConfig,
-		DigestDialogSeq:       p.digestDialogSeq,
 		WakeUsage:             p.wakeUsage,
 		LinkProject:           scope.Project,
 		ActivityOnline:        p.data.activityOnline,
@@ -1105,14 +1097,14 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 				p.bots = state.Bots
 				p.setHistoryBots(state.HistoryBots)
 				p.proposals = state.Proposals
-				p.digestConfig, p.wakeUsage, p.minutes = state.DigestConfig, state.WakeUsage, state.Minutes
+				p.wakeUsage, p.minutes = state.WakeUsage, state.Minutes
 				p.sources, p.triage = state.Sources, state.TriageItems
 			} else {
 				p.items, p.bindings, p.groups, p.charters, p.reports, p.inbox = nil, nil, nil, nil, nil, nil
 				p.bots = nil
 				p.setHistoryBots(nil)
 				p.proposals = nil
-				p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
+				p.wakeUsage, p.minutes = nil, nil
 				p.sources, p.triage = nil, nil
 			}
 			if done != nil && p.active {

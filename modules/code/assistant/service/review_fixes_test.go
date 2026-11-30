@@ -349,9 +349,6 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 			"not-a-project-id": 5,
 			projBad.String():   0,
 		},
-		DigestConfig: &OwnerDigestConfig{
-			Revision: 1, Enabled: true, Hour: 99, Minute: 0, Weekdays: []int{1}, // corrupt hour
-		},
 		WakeUsage: []ProjectWakeUsage{
 			{Project: projOK, Day: now.UTC().Format("2006-01-02"), Count: 2},
 			{Project: projOK, Day: now.UTC().Format("2006-01-02"), Count: 5}, // duplicate
@@ -387,9 +384,6 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 	if len(state.Charters) != 1 || state.Charters[0].Project != projOK {
 		t.Fatalf("expected only valid charter for projOK, got %+v", state.Charters)
 	}
-	if state.DigestConfig.Enabled || state.DigestConfig.Hour != 0 || state.DigestConfig.Revision != 0 {
-		t.Fatalf("expected corrupt DigestConfig reset to zero value, got %+v", state.DigestConfig)
-	}
 	if state.WakeUsage[projOK] != 2 || len(state.WakeUsage) != 1 {
 		t.Fatalf("expected only valid wake usage surviving, got %+v", state.WakeUsage)
 	}
@@ -398,9 +392,9 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 		t.Fatalf("valid historical minutes were lost: %+v, %v", minutes, err)
 	}
 
-	// Updating supported settings must keep the surviving historical records.
-	if _, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: true, Hour: 9, Minute: 0, Weekdays: []int{1}}, 0); err != nil {
-		t.Fatalf("SaveOwnerDigestConfig after reset failed: %v", err)
+	// A later write must keep the surviving historical records.
+	if _, err := store.BindSailryChat(protocol.SessionID{}, protocol.SessionID{7}); err != nil {
+		t.Fatalf("BindSailryChat after load failed: %v", err)
 	}
 	record, found, err := store.ReadMeetingMinutes(minutes[0].ID)
 	if err != nil || !found || record.Title != minutes[0].Title {
@@ -639,18 +633,6 @@ func TestStepAServiceHardeningInvariants(t *testing.T) {
 		}
 		if c2.Health != HealthOnTrack || c2.Status != "OK" || c2.HeartbeatTriageCursor != 7 || c2.Session != s1 {
 			t.Fatalf("update did not unconditionally preserve runtime fields: %+v", c2)
-		}
-
-		cfg, err := store.SaveOwnerDigestConfig(OwnerDigestConfig{Enabled: true, Hour: 8, Minute: 0}, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bound, err := store.BindOwnerDigestSession(protocol.SessionID{}, protocol.SessionID{2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bound.Revision != cfg.Revision {
-			t.Fatalf("BindOwnerDigestSession bumped revision: got %d want %d", bound.Revision, cfg.Revision)
 		}
 	})
 

@@ -20,7 +20,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
+func TestAssistantAdvancedProjectSchedule(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 28, 8, 55, 0, 0, time.UTC))
 
@@ -49,26 +49,6 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 	w.Tester.SetSize(1600, 920)
 
 	proj := w.CreateProject("Orion", t.TempDir())
-	openAssistantSidebar(w, assistantTaskCatalog.In("en", "assistant_contact_activity"))
-	digestLabel := assistantTaskCatalog.In("en", "assistant_digest_settings")
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantHeader(w) }, ui.RoleButton, digestLabel))
-	digestDialog := func() ui.Rect {
-		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, digestLabel)
-		return d.Bounds
-	}
-	w.Await("owner digest dialog did not open", func() bool { return digestDialog().W > 0 })
-	// Turning the report on starts from weekdays; Every day adds the weekend.
-	clickAssistantNamed(w, digestDialog, assistantTaskCatalog.In("en", "assistant_digest_enable"))
-	w.Click(awaitAssistantTaskControl(w, digestDialog, ui.RoleRadio, assistantTaskCatalog.In("en", "assistant_digest_everyday")))
-	clickAssistantTaskFormButton(w, digestDialog, assistantTaskCatalog.In("en", "assistant_task_save"))
-	w.Await("owner digest dialog did not close and save", func() bool {
-		if digestDialog().W > 0 {
-			return false
-		}
-		got := callDesktopBoard[workitems.OwnerDigestConfig](t, w, "digest_config_get", protocol.ProjectID{}, nil)
-		return got.Enabled && len(got.Weekdays) == 7
-	})
-
 	// The responsible group opens the project’s automation schedule.
 	openAssistantProjectSettings(w, proj.Name)
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
@@ -77,9 +57,10 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("charter setup dialog did not open", func() bool { return charterDialog().W > 0 })
-	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_automation"))
-	// Turning the check on starts at every 30 minutes.
+	// Turning the check on starts at every 30 minutes; after triage the lead
+	// may also start the tasks it files.
 	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
+	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat_start"))
 	chooseSchedule := func(key, current, option string) {
 		t.Helper()
 		label := assistantTaskCatalog.In("en", key)
@@ -113,7 +94,7 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 	store := workitems.NewStore(profile)
 	w.Await("project did not save the heartbeat and wake limit", func() bool {
 		c, ok, err := store.ReadCharter(proj.ID)
-		return charterDialog().W == 0 && ok && err == nil && c.Heartbeat == 30 && c.DailyWakeLimit == 24
+		return charterDialog().W == 0 && ok && err == nil && c.Heartbeat == 30 && c.Autonomy == workitems.AutonomyAct && c.DailyWakeLimit == 24
 	})
 }
 

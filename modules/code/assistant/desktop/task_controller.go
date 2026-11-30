@@ -109,20 +109,19 @@ type boardSnapshot struct {
 func readBoard(services view.Services, store *service.Store, ctx context.Context, useNode bool) (boardSnapshot, error) {
 	if useNode {
 		res, err := callNodeBoard[struct {
-			Bots         []service.Bot                            `json:"bots"`
-			Proposals    []deskProposal                           `json:"proposals"`
-			HistoryBots  map[string]service.HistoricalBotIdentity `json:"history_bots"`
-			Items        []service.Item                           `json:"items"`
-			Bindings     []service.Binding                        `json:"bindings,omitempty"`
-			Groups       []service.Group                          `json:"groups"`
-			Charters     []service.Charter                        `json:"charters"`
-			Reports      []service.Report                         `json:"reports"`
-			Inbox        []service.InboxItem                      `json:"inbox"`
-			DigestConfig *service.OwnerDigestConfig               `json:"digest_config,omitempty"`
-			WakeUsage    map[protocol.ProjectID]int               `json:"wake_usage,omitempty"`
-			Minutes      []service.MeetingMinutes                 `json:"minutes,omitempty"`
-			Sources      []service.ProjectSource                  `json:"sources,omitempty"`
-			Triage       []service.TriageItem                     `json:"triage,omitempty"`
+			Bots        []service.Bot                            `json:"bots"`
+			Proposals   []deskProposal                           `json:"proposals"`
+			HistoryBots map[string]service.HistoricalBotIdentity `json:"history_bots"`
+			Items       []service.Item                           `json:"items"`
+			Bindings    []service.Binding                        `json:"bindings,omitempty"`
+			Groups      []service.Group                          `json:"groups"`
+			Charters    []service.Charter                        `json:"charters"`
+			Reports     []service.Report                         `json:"reports"`
+			Inbox       []service.InboxItem                      `json:"inbox"`
+			WakeUsage   map[protocol.ProjectID]int               `json:"wake_usage,omitempty"`
+			Minutes     []service.MeetingMinutes                 `json:"minutes,omitempty"`
+			Sources     []service.ProjectSource                  `json:"sources,omitempty"`
+			Triage      []service.TriageItem                     `json:"triage,omitempty"`
 		}](services, ctx, "command_center_list", protocol.ProjectID{}, nil)
 		if err != nil {
 			return boardSnapshot{}, err
@@ -131,25 +130,20 @@ func readBoard(services view.Services, store *service.Store, ctx context.Context
 		if len(bindings) == 0 && store != nil {
 			_, bindings, _, _ = store.ReadWithGroups()
 		}
-		var digestCfg service.OwnerDigestConfig
-		if res.DigestConfig != nil {
-			digestCfg = *res.DigestConfig
-		}
 		return boardSnapshot{
 			HistoryBots: res.HistoryBots, Proposals: res.Proposals,
 			CommandCenterState: service.CommandCenterState{
-				Bots:         res.Bots,
-				Items:        res.Items,
-				Bindings:     bindings,
-				Groups:       res.Groups,
-				Charters:     res.Charters,
-				Reports:      res.Reports,
-				Inbox:        res.Inbox,
-				DigestConfig: digestCfg,
-				WakeUsage:    res.WakeUsage,
-				Minutes:      res.Minutes,
-				Sources:      res.Sources,
-				TriageItems:  res.Triage,
+				Bots:        res.Bots,
+				Items:       res.Items,
+				Bindings:    bindings,
+				Groups:      res.Groups,
+				Charters:    res.Charters,
+				Reports:     res.Reports,
+				Inbox:       res.Inbox,
+				WakeUsage:   res.WakeUsage,
+				Minutes:     res.Minutes,
+				Sources:     res.Sources,
+				TriageItems: res.Triage,
 			},
 		}, nil
 	}

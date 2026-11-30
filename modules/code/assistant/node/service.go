@@ -32,6 +32,10 @@ type BoardService struct {
 	detailCacheOnce  sync.Once
 	detailCache      *triageDetailCache
 	sourcePollLocks  map[string]*sync.Mutex
+	// handoffs maps a lead turn judging Inbox feedback to the lead whose
+	// chat receives its conclusion.
+	handoffMu sync.Mutex
+	handoffs  map[protocol.TurnID]string
 }
 
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
@@ -270,7 +274,11 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	}
 	if item.Session != (protocol.SessionID{}) {
 		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
-			if sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation {
+			switch {
+			case sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation:
+				addTarget(item.Session)
+			case kind != protocol.TaskFeedbackProgress && activeSailryDiscussion(sess):
+				// Sailry hears what needs the owner, not every step of every project.
 				addTarget(item.Session)
 			}
 		}
@@ -294,10 +302,11 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	if workRev == 0 {
 		workRev = item.Revision
 	}
-	text := body
+	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
 	if title := strings.TrimSpace(item.Title); title != "" {
-		text = "**" + title + "**\n\n" + body
+		head += " **" + title + "**"
 	}
+	text := head + "\n\n" + body
 	for _, target := range targets {
 		key := fmt.Sprintf("item:%d:%s:w%d:%s", item.ID, kind, workRev, target.String())
 		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
@@ -378,7 +387,7 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 func isReadOnlyAssistantAction(action string) bool {
 	switch action {
 	case "board_list", "board_history", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "digest_config_get", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
+		"report_list", "inbox_list", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
 		return true
 	default:
 		return false
@@ -838,14 +847,11 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		visibleBindings := state.Bindings
 		visibleGroups := state.Groups
-		var visibleDigest *assistant.OwnerDigestConfig
 		var visibleMinutes []assistant.MeetingMinutes
 		if !user.Local || projectScoped {
 			visibleBindings = nil
 			visibleGroups = nil
 		} else {
-			cfg := state.DigestConfig
-			visibleDigest = &cfg
 			visibleMinutes = state.Minutes
 		}
 		filteredCharters := make([]assistant.Charter, 0, len(state.Charters))
@@ -926,13 +932,12 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Charters       []assistant.Charter                        `json:"charters"`
 			Reports        []assistant.Report                         `json:"reports"`
 			Inbox          []assistant.InboxItem                      `json:"inbox"`
-			DigestConfig   *assistant.OwnerDigestConfig               `json:"digest_config,omitempty"`
 			WakeUsage      map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
 			Minutes        []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
 			Sources        []assistant.ProjectSource                  `json:"sources,omitempty"`
 			Triage         []assistant.TriageItem                     `json:"triage,omitempty"`
 			StandingGrants []protocol.StandingApproval                `json:"standing_grants,omitempty"`
-		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, visibleDigest, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
+		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants}, nil)
 
 	case "command_center_index":
 		allBots, err := s.store.ListBots()
@@ -1342,62 +1347,6 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Resolved []assistant.InboxItem `json:"resolved"`
 		}{resolved}, changedEvents(len(resolved) > 0))
 
-	case "digest_config_get":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("owner digest settings require local profile scope")
-		}
-		cfg, err := s.store.ReadOwnerDigestConfig()
-		if err != nil {
-			return nil, nil, err
-		}
-		return encodeJSON(cfg, nil)
-
-	case "digest_config_save":
-		if projectScoped || !user.Local {
-			return nil, nil, permissionDenied("owner digest settings require local profile scope")
-		}
-		var req struct {
-			ExpectedRevision uint64 `json:"expected_revision"`
-			Enabled          bool   `json:"enabled"`
-			Weekdays         []int  `json:"weekdays,omitempty"`
-			Hour             int    `json:"hour"`
-			Minute           int    `json:"minute"`
-			Timezone         string `json:"timezone,omitempty"`
-			Bot              string `json:"bot,omitempty"`
-		}
-		if err := json.Unmarshal(call.Input, &req); err != nil {
-			return nil, nil, invalidCall("invalid digest_config_save payload")
-		}
-		if botKey := strings.TrimSpace(req.Bot); botKey != "" {
-			idText, ok := strings.CutPrefix(botKey, "role:")
-			var roleID protocol.RoleID
-			if !ok || roleID.UnmarshalText([]byte(idText)) != nil {
-				return nil, nil, invalidCall("invalid digest bot role identifier")
-			}
-			roles, err := host.ListRoles(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !slices.ContainsFunc(roles, func(r protocol.RoleProfile) bool { return r.ID == roleID }) {
-				return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "selected digest bot does not exist"}
-			}
-		}
-		saved, err := s.store.SaveOwnerDigestConfig(assistant.OwnerDigestConfig{
-			Enabled:  req.Enabled,
-			Weekdays: req.Weekdays,
-			Hour:     req.Hour,
-			Minute:   req.Minute,
-			Timezone: req.Timezone,
-			Bot:      req.Bot,
-		}, req.ExpectedRevision)
-		if err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		if err := reconcileOwnerDigestSchedule(ctx, host, s.store); err != nil {
-			slog.Warn("assistant wake: owner digest schedule reconcile failed", "err", err)
-		}
-		return encodeJSON(saved, changedEvents(true))
-
 	case "source_accounts":
 		if !user.Local {
 			return nil, nil, permissionDenied("connector accounts are restricted to the local user")
@@ -1767,6 +1716,44 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, mapStoreErr(err)
 		}
 		return encodeJSON(dismissed, changedEvents(true))
+
+	case "triage_dismiss_open":
+		var req struct {
+			Project protocol.ProjectID `json:"project"`
+			IDs     []uint64           `json:"ids"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || len(req.IDs) == 0 || len(req.IDs) > 1000 {
+			return nil, nil, invalidCall("invalid triage_dismiss_open payload")
+		}
+		if err := requireProject(req.Project, true); err != nil {
+			return nil, nil, err
+		}
+		dismissed, err := s.store.DismissOpenTriageItems(req.Project, req.IDs)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		return encodeJSON(struct {
+			Dismissed int `json:"dismissed"`
+		}{len(dismissed)}, changedEvents(len(dismissed) > 0))
+
+	case "triage_handoff":
+		var req struct {
+			Project protocol.ProjectID `json:"project"`
+			ID      uint64             `json:"id"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
+			return nil, nil, invalidCall("invalid triage_handoff payload")
+		}
+		if err := requireProject(req.Project, true); err != nil {
+			return nil, nil, err
+		}
+		turn, err := s.handoffTriage(ctx, host, req.Project, req.ID)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		return encodeJSON(struct {
+			Turn protocol.TurnID `json:"turn"`
+		}{turn}, nil)
 
 	case "triage_detail":
 		var req struct {

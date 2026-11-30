@@ -3,7 +3,6 @@ package assistantnode
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -364,79 +363,40 @@ func TestP2NeedsInputRoutingAndLeadEventTriage(t *testing.T) {
 	}
 }
 
-func TestP2OwnerDigestWakePrecheckAndSchedule(t *testing.T) {
+func TestRetiredDailyReportScheduleAndSailryPointer(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
-	nodeID := protocol.NodeID{1}
-	proj := protocol.ProjectID{5}
-	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-
 	host := &p2FakeHost{
 		fakeCommandCenterHost: fakeCommandCenterHost{
-			nodeID:   nodeID,
-			now:      now,
-			projects: map[protocol.ProjectID]string{proj: "Alpha"},
+			nodeID:    protocol.NodeID{1},
+			now:       time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC),
+			schedules: map[string]native.WakeSchedule{retiredDigestScheduleKey: {Key: retiredDigestScheduleKey, Revision: 1, Enabled: true, Topic: "digest"}},
 		},
 	}
 	svc := &BoardService{host: host, store: store}
 	host.svc = svc
 
-	// Unconfigured (zero-revision, Enabled=false) Owner Digest fails closed with 0 turns even with a report!
-	if _, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, 0); err != nil {
+	if err := reconcileAllAssistantSchedules(context.Background(), host, store); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := store.PostReport(assistant.Report{
-		Project: proj, Kind: assistant.ReportKindUpdate, Health: assistant.HealthOnTrack, Summary: "Pre-enable report",
-	}, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := handleOwnerDigestWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicDigest, Payload: json.RawMessage(`{}`),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 0 {
-		t.Fatalf("unconfigured owner digest spent %d turns; want 0", len(host.turns))
-	}
-
-	if _, err := store.SaveOwnerDigestConfig(assistant.OwnerDigestConfig{
-		Enabled: true, Hour: 9, Minute: 0, Timezone: "UTC",
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileOwnerDigestSchedule(context.Background(), host, store); err != nil {
-		t.Fatal(err)
-	}
-	if sched, ok := host.schedules[digestScheduleKey]; !ok || !sched.Enabled || sched.Topic != wakeTopicDigest {
-		t.Fatalf("unexpected digest schedule: %+v", host.schedules)
+	if _, ok := host.schedules[retiredDigestScheduleKey]; ok {
+		t.Fatalf("the retired daily report schedule survived: %+v", host.schedules)
 	}
 
 	retired, active := protocol.SessionID{70}, protocol.SessionID{71}
 	old := protocol.Session{ID: retired, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: BotAssociationKind, ID: "bot:legacy"}}
-	current := protocol.Session{ID: active, Association: buildOwnerDigestSessionStart().Association}
+	current := protocol.Session{ID: active, Association: buildSailrySessionStart().Association}
 	current.Roles.Execution = protocol.ConversationExecutionModel
 	host.storedSessions = map[protocol.SessionID]protocol.Session{retired: old, active: current}
-	if _, err := store.BindOwnerDigestSession(protocol.SessionID{}, retired); err != nil {
+	if _, err := store.BindSailryChat(protocol.SessionID{}, retired); err != nil {
 		t.Fatal(err)
 	}
-	// Enabled with new report => queues Owner digest turn into main Bot session and advances cursor.
-	evID := testEventID()
-	if err := handleOwnerDigestWake(context.Background(), host, native.WakeEvent{
-		ID: evID, Topic: wakeTopicDigest, Payload: json.RawMessage(`{}`),
-	}); err != nil {
-		t.Fatal(err)
+	input := protocol.DefaultConversationInput()
+	input.Text = "Ship the release notes"
+	session, _, err := queueSailryInput(context.Background(), host, svc, input, native.TurnOrigin{Label: "Feishu"}, "feishu-1")
+	if err != nil || session != active || len(host.sessions) != 0 || len(host.turns) != 1 || host.turns[0].Session != active {
+		t.Fatalf("a stale Sailry pointer was not moved to the active discussion: %v %v %+v", session, err, host.turns)
 	}
-	if len(host.sessions) != 0 || len(host.turns) != 1 || host.turns[0].Session != active || host.turns[0].Origin.Label != "Owner digest" ||
-		host.turns[0].IdempotencyKey != evID.String() || !strings.Contains(host.turns[0].Message.Text, "list_project_reports") {
-		t.Fatalf("unexpected owner digest turn: %+v", host.turns)
-	}
-
-	// Second wake with no new reports or inbox items => 0 additional turns!
-	if err := handleOwnerDigestWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicDigest, Payload: json.RawMessage(`{}`),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 1 {
-		t.Fatalf("second no-change digest spent an extra turn: %d", len(host.turns))
+	if chat, err := store.ReadSailryChat(); err != nil || chat.Session != active {
+		t.Fatalf("Sailry pointer = %+v (%v); want %v", chat, err, active)
 	}
 }

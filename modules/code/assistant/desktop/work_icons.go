@@ -18,4 +18,5 @@ var (
 	iconArrowLeft = workIcon(`<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>`)
 	iconChat      = workIcon(`<path d="M21 12a8 8 0 0 1-11.9 7L3 21l2-6.1A8 8 0 1 1 21 12Z"/>`)
 	iconAt        = workIcon(`<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>`)
+	iconSend      = workIcon(`<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>`)
 )

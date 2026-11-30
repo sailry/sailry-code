@@ -12,11 +12,11 @@ import (
 
 type reviewRound2Host struct {
 	*workHost
-	sessions       map[protocol.SessionID]protocol.Session
-	latestByDir    map[string]protocol.SessionID
-	deliveries     []native.TaskDeliveryPost
-	failNextPost   int
-	postErr        error
+	sessions     map[protocol.SessionID]protocol.Session
+	latestByDir  map[string]protocol.SessionID
+	deliveries   []native.TaskDeliveryPost
+	failNextPost int
+	postErr      error
 }
 
 func (h *reviewRound2Host) ReadSession(_ context.Context, id protocol.SessionID) (protocol.Session, error) {
