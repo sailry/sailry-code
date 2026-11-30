@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -169,6 +170,23 @@ func (p *workbench) renderTaskModal(c *ui.Context, task boardTask) {
 	}, kit.DialogOptions{Bleed: true})
 	// Assistive technology and the window name the dialog by the task.
 	panel.Label(itemNumber(task.item.ID) + " " + task.item.Title)
+	if k := &state.pick; open && k.item.ID != 0 && k.modal {
+		i := slices.IndexFunc(s.Items, func(item service.Item) bool { return item.ID == k.item.ID })
+		if !k.busy && (i < 0 || s.Items[i].Status == service.InProgress || s.Items[i].Owner != "") {
+			k.reset()
+		} else {
+			if i >= 0 {
+				k.item = s.Items[i]
+			}
+			pickOpen := true
+			kit.Dialog(c.Key("owner-pick-modal"), &pickOpen, func() {
+				renderOwnerPick(c, state, s, screenActions{MoveOwned: p.moveOwned})
+			}, kit.DialogOptions{Bleed: true})
+			if !pickOpen && !k.busy {
+				k.reset()
+			}
+		}
+	}
 	if !open {
 		// The board gives the focus back to the card the modal came from.
 		// Drafts stay for a reopen; the conversation folds and the first
@@ -373,7 +391,7 @@ func renderTaskSide(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 				statusLabel(c, item.Status), pal.Foreground, nil, func(value string) {
 					next := service.Status(value)
 					if next == service.InProgress && item.Owner == "" {
-						state.pick.open(item)
+						state.pick.openInModal(item)
 						return
 					}
 					move(item, next)

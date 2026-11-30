@@ -711,6 +711,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
+		if before.Owner != "" && before.Owner != "self" {
+			return nil, nil, permissionDenied("agent-owned tasks must be delivered by their execution session")
+		}
 		item, delta, err := s.store.DeliverWithDelta(req.Item, req.Revision, req.Text)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
@@ -1317,6 +1320,20 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil {
 			return nil, nil, invalidCall("invalid digest_config_save payload")
+		}
+		if botKey := strings.TrimSpace(req.Bot); botKey != "" {
+			idText, ok := strings.CutPrefix(botKey, "role:")
+			var roleID protocol.RoleID
+			if !ok || roleID.UnmarshalText([]byte(idText)) != nil {
+				return nil, nil, invalidCall("invalid digest bot role identifier")
+			}
+			roles, err := host.ListRoles(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !slices.ContainsFunc(roles, func(r protocol.RoleProfile) bool { return r.ID == roleID }) {
+				return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "selected digest bot does not exist"}
+			}
 		}
 		saved, err := s.store.SaveOwnerDigestConfig(assistant.OwnerDigestConfig{
 			Enabled:  req.Enabled,

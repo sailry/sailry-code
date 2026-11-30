@@ -195,6 +195,7 @@ type Draft struct {
 	Description        string
 	AcceptanceCriteria string
 	Owner              string
+	SourceGroup        string
 	CreatedBy          string
 	Acceptor           string
 	ExternalRefs       []protocol.ExternalRef
@@ -552,7 +553,7 @@ func (s *Store) create(ctx context.Context, draft Draft, workID protocol.Request
 		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
 		Description: draft.Description, AcceptanceCriteria: draft.AcceptanceCriteria, Owner: draft.Owner,
-		CreatedBy: draft.CreatedBy, Acceptor: draft.Acceptor,
+		SourceGroup: draft.SourceGroup, CreatedBy: draft.CreatedBy, Acceptor: draft.Acceptor,
 		CreatedAt: now, UpdatedAt: now, WorkID: workID, ExternalRefs: refs,
 	}
 	if err := data.indexNodeWork(item); err != nil {
@@ -577,6 +578,9 @@ func (s *Store) Link(id, revision uint64, session protocol.SessionID) (Item, err
 		return Item{}, errors.New("session ID is required")
 	}
 	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled {
+			return TaskRecord{}, errors.New("cancelled work item cannot be edited; reopen it first")
+		}
 		if (item.Assignment != (protocol.SessionID{}) || item.WorkRevision != 0) && item.Session != session {
 			return TaskRecord{}, errors.New("cannot change the parent session of an assigned work item")
 		}

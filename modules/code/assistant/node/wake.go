@@ -703,6 +703,7 @@ func handleNeedsInputWake(ctx context.Context, host native.Host, event native.Wa
 		strings.TrimSpace(item.NeedsInput) != "" &&
 		item.Status != assistant.Done &&
 		item.Status != assistant.InReview &&
+		item.Status != assistant.Cancelled &&
 		(payload.WorkRevision == 0 || item.WorkRevision == payload.WorkRevision) {
 		_, _, _ = escalateNeedsInputBlockedInbox(ctx, host, svc, charter, item.ID, item.WorkRevision, item.Title, item.NeedsInput, item.Assignment, nowOrWall(host))
 	}
@@ -1297,35 +1298,31 @@ func buildOwnerDigestSessionStart() protocol.ConversationStart {
 func buildOwnerDigestSessionStartFor(ctx context.Context, host native.Host, cfg assistant.OwnerDigestConfig) (protocol.ConversationStart, []protocol.ConversationAssociation) {
 	if idText, ok := strings.CutPrefix(strings.TrimSpace(cfg.Bot), "role:"); ok {
 		var roleID protocol.RoleID
-		if err := roleID.UnmarshalText([]byte(idText)); err == nil {
-			title := "Bot"
-			var rev uint64
-			if host != nil {
-				if roles, err := host.ListRoles(ctx); err == nil {
-					for _, role := range roles {
-						if role.ID == roleID {
-							rev = role.Revision
-							if strings.TrimSpace(role.Name) != "" {
-								title = role.Name
-							}
-							break
-						}
+		if err := roleID.UnmarshalText([]byte(idText)); err == nil && host != nil {
+			if roles, err := host.ListRoles(ctx); err == nil {
+				for _, role := range roles {
+					if role.ID != roleID {
+						continue
 					}
+					title := strings.TrimSpace(role.Name)
+					if title == "" {
+						title = "Bot"
+					}
+					start := protocol.DefaultConversationStart()
+					start.Project = nil
+					start.Title = title
+					start.Message = protocol.DefaultConversationInput()
+					start.Execution = protocol.ConversationExecutionTeam
+					start.Team = nil
+					start.Role = &protocol.RoleReference{ID: roleID, Revision: role.Revision}
+					start.Association = &protocol.ConversationAssociation{
+						Namespace: "sailry-code",
+						Kind:      assistant.BotDeskAssociation,
+						ID:        roleID.String(),
+					}
+					return start, []protocol.ConversationAssociation{*start.Association}
 				}
 			}
-			start := protocol.DefaultConversationStart()
-			start.Project = nil
-			start.Title = title
-			start.Message = protocol.DefaultConversationInput()
-			start.Execution = protocol.ConversationExecutionTeam
-			start.Team = nil
-			start.Role = &protocol.RoleReference{ID: roleID, Revision: rev}
-			start.Association = &protocol.ConversationAssociation{
-				Namespace: "sailry-code",
-				Kind:      assistant.BotDeskAssociation,
-				ID:        roleID.String(),
-			}
-			return start, []protocol.ConversationAssociation{*start.Association}
 		}
 	}
 	start := buildOwnerDigestSessionStart()
@@ -1342,8 +1339,11 @@ func matchesOwnerDigestSession(session protocol.Session, cfg assistant.OwnerDige
 		}
 		a := session.Association
 		return a != nil && a.Namespace == "sailry-code" && a.Kind == assistant.BotDeskAssociation && a.ID == roleID.String() &&
+			a.Members == nil && a.Channel == nil &&
 			!session.Archived && session.Project == nil && session.ProjectTask == nil && session.Delegation == nil &&
-			session.Roles.Execution == protocol.ConversationExecutionTeam && session.Roles.Team == nil
+			session.Config.Resource == nil && session.Config.Assistant == nil &&
+			session.Roles.Execution == protocol.ConversationExecutionTeam && session.Roles.Team == nil &&
+			len(session.Roles.Profiles) == 1 && session.Roles.Profiles[0].ID == roleID
 	}
 	return activeSailryDiscussion(session)
 }
@@ -1923,6 +1923,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 							strings.TrimSpace(it.NeedsInput) != "" &&
 							it.Status != assistant.Done &&
 							it.Status != assistant.InReview &&
+							it.Status != assistant.Cancelled &&
 							(payload.WorkRevision == 0 || it.WorkRevision == payload.WorkRevision) {
 							keep = true
 						}

@@ -289,6 +289,9 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 			item.ExecutionState = ExecutionLinked
 		}
 	}
+	if old.Status == Cancelled {
+		return before, before, NodeWorkEffect{}, nil
+	}
 	effect.Changed = true
 	effect.Started = freshStart
 	if !manual && item.Status != Done && item.Status != InReview && item.Status != Cancelled {

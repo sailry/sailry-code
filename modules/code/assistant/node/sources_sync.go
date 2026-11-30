@@ -85,7 +85,7 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 	}
 	var delivery, reviewNote string
 	if ev.Item != 0 {
-		if item, found, itemErr := a.store.Item(ev.Item); itemErr == nil && found && item.Revision == ev.Revision {
+		if item, found, itemErr := a.store.Item(ev.Item); itemErr == nil && found && item.Revision >= ev.Revision {
 			delivery = strings.TrimSpace(item.Delivery)
 			reviewNote = strings.TrimSpace(item.ReviewNote)
 		}

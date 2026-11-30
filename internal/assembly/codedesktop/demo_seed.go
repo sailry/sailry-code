@@ -446,7 +446,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		Turns: []desktop.DemoTurn{
 			{
 				User:       fmt.Sprintf(copy.mayaDeskUserFmt, mayaTaskRefLabel),
-				Assistant:  fmt.Sprintf(copy.mayaDeskAssistantFmt, t2Item.ID, t2Item.ID, t2Item.ID, t1.ID, t2Item.ID),
+				Assistant:  fmt.Sprintf(copy.mayaDeskAssistantFmt, t2Item.ID, t2Item.ID, t2Item.ID, t1.ID, t2Item.ID, t2Item.ID),
 				Speaker:    copy.mayaName,
 				References: []protocol.ConversationReference{taskEntityRef(t2Item, mayaTaskRefLabel, copy.beaconName)},
 				StartedAt:  now.Add(-22 * time.Minute),
@@ -493,7 +493,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		Turns: []desktop.DemoTurn{
 			{
 				User:       copy.squadDeskTurn1User,
-				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5Item.ID, t5Item.ID, t3.ID, t6.ID),
+				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5Item.ID, t5Item.ID, t5Item.ID, t3.ID, t6.ID),
 				Speaker:    copy.liamName,
 				StartedAt:  now.Add(-10 * time.Minute),
 				FinishedAt: now.Add(-9*time.Minute - 25*time.Second),
@@ -1304,8 +1304,8 @@ func zhDemoCatalog() demoCatalog {
 		noahName:                "林舟",
 		noahDesc:                "负责版本发布清单复核、深浅色对比度巡检与回归验证",
 		noahInstructions:        "按发布清单逐项验证回归结果，保留可复查的验收依据。",
-		defaultTeamName:         "默认小队",
-		defaultTeamDesc:         "负责后端研发与发布质量的小队",
+		defaultTeamName:         "默认群组",
+		defaultTeamDesc:         "负责后端研发与发布质量的群组",
 		defaultTeamInstructions: "负责服务端稳定性、测试回归与发布验证，确保每次交付附带可复现测试结论。",
 		designTeamName:          "体验设计组",
 		designTeamDesc:          "聚焦桌面交互细节、帮助文档与无障碍走查",
@@ -1324,17 +1324,17 @@ func zhDemoCatalog() demoCatalog {
 		mayaDeskUserFmt:   "帮我看下 @%s 目前卡在哪个交互决策上，顺便列出你手头相关任务。",
 		mayaDeskAssistantFmt: "我已核对完 [#T-%d](sailry-task://%d) 的窄窗引导文档与焦点顺序，相关任务实时状态如下：\n\n" +
 			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-2\",\n  \"badge\": \"灯塔文档\",\n  \"title\": \"窄窗口 Tab 首焦方案确认\",\n  \"status\": \"待回复\",\n  \"tone\": \"warning\",\n  \"description\": \"A：先聚焦项目列表，与宽窗一致；B：直接进入任务标题，少按一次 Tab。\",\n  \"meta\": [\"许棠\", \"体验设计组\"],\n  \"buttons\": [\n    {\"label\": \"打开任务详情\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
+			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"灯塔文档\",\n  \"title\": \"窄窗口 Tab 首焦方案确认\",\n  \"status\": \"待回复\",\n  \"tone\": \"warning\",\n  \"description\": \"A：先聚焦项目列表，与宽窗一致；B：直接进入任务标题，少按一次 Tab。\",\n  \"meta\": [\"许棠\", \"体验设计组\"],\n  \"buttons\": [\n    {\"label\": \"打开任务详情\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
 
 		liamDeskTitle:     "星港接口并发修复与限流排期",
 		liamDeskTaskShort: "修复订座并发测试竞态条件",
 		liamDeskUserFmt:   "@%s 的回归测试都过了吗？接下来限流中间件怎么安排？",
 		liamDeskAssistantFmt: "并发竞态修复已提交验收，下一步即可启动按客户端限流中间件：\n\n" +
 			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"星港接口\",\n  \"title\": \"订座竞态修复已交付\",\n  \"status\": \"待验收\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 与 -race x 20 全部通过，等待验收通过后合并。\",\n  \"meta\": [\"陆沉\", \"默认小队\"],\n  \"buttons\": [\n    {\"label\": \"去验收\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"查看限流任务\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
+			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"星港接口\",\n  \"title\": \"订座竞态修复已交付\",\n  \"status\": \"待验收\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 与 -race x 20 全部通过，等待验收通过后合并。\",\n  \"meta\": [\"陆沉\", \"默认群组\"],\n  \"buttons\": [\n    {\"label\": \"去验收\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"查看限流任务\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
 
-		squadDeskTitle:             "默认小队 · v0.3 后端与发布同步",
-		squadDeskTurn1User:         "小队同步一下当前后端稳定性和发布清单的状态。",
+		squadDeskTitle:             "默认群组 · v0.3 后端与发布同步",
+		squadDeskTurn1User:         "群组同步一下当前后端稳定性和发布清单的状态。",
 		squadDeskTurn1AssistantFmt: "后端这边 [#T-%d](sailry-task://%d) 已完成压测并提交验收，下面是本组关联任务：\n\n```tasks\nT-%d\nT-%d\nT-%d\n```",
 		squadDeskTurn2User:         "林舟，对比度巡检和发布清单这边还有阻塞项吗？",
 		squadDeskTurn2AssistantFmt: "深浅色主题对比度巡检 [#T-%d](sailry-task://%d) 已验收完成，等 [#T-%d](sailry-task://%d) 合并后我来做最后一轮发布冒烟。",
@@ -1464,8 +1464,8 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		noahName:                "Noah Brooks",
 		noahDesc:                "Verifies release checklists, light/dark contrast regressions, and smoke coverage",
 		noahInstructions:        "Check every release criterion methodically and record concrete verification evidence.",
-		defaultTeamName:         "Default Squad",
-		defaultTeamDesc:         "Core backend engineering and release quality squad",
+		defaultTeamName:         "Default Group",
+		defaultTeamDesc:         "Core backend engineering and release quality group",
 		defaultTeamInstructions: "Own backend stability, race-safe delivery, and release verification with reproducible test proof.",
 		designTeamName:          "Experience Design",
 		designTeamDesc:          "Focuses on desktop UX polish, onboarding guides, and accessibility audits",
@@ -1484,18 +1484,18 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		mayaDeskUserFmt:   "Can you check what @%s is blocked on and summarize your current items?",
 		mayaDeskAssistantFmt: "I finished auditing [#T-%d](sailry-task://%d) and updated compact-mode focus filtering. Live status for my items:\n\n" +
 			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-2\",\n  \"badge\": \"Beacon Docs\",\n  \"title\": \"Confirm narrow-window Tab focus order\",\n  \"status\": \"Needs reply\",\n  \"tone\": \"warning\",\n  \"description\": \"Option A: focus project list first (matches wide windows). Option B: jump straight to task title (saves one Tab).\",\n  \"meta\": [\"Maya Chen\", \"Experience Design\"],\n  \"buttons\": [\n    {\"label\": \"Open task details\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
+			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"Beacon Docs\",\n  \"title\": \"Confirm narrow-window Tab focus order\",\n  \"status\": \"Needs reply\",\n  \"tone\": \"warning\",\n  \"description\": \"Option A: focus project list first (matches wide windows). Option B: jump straight to task title (saves one Tab).\",\n  \"meta\": [\"Maya Chen\", \"Experience Design\"],\n  \"buttons\": [\n    {\"label\": \"Open task details\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
 
 		liamDeskTitle:     "Harbor API race fix & rate limiting",
 		liamDeskTaskShort: "Fix seat reservation race condition",
 		liamDeskUserFmt:   "Did all regression tests pass for @%s? What is next for rate limiting?",
 		liamDeskAssistantFmt: "The concurrency fix is delivered for review, and per-client rate limiting is queued right behind it:\n\n" +
 			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"Harbor API\",\n  \"title\": \"Seat reservation race fix delivered\",\n  \"status\": \"In review\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 and -race x 20 passed with zero failures; ready for acceptance.\",\n  \"meta\": [\"Liam Park\", \"Default Squad\"],\n  \"buttons\": [\n    {\"label\": \"Review delivery\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"View rate-limit task\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
+			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"Harbor API\",\n  \"title\": \"Seat reservation race fix delivered\",\n  \"status\": \"In review\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 and -race x 20 passed with zero failures; ready for acceptance.\",\n  \"meta\": [\"Liam Park\", \"Default Group\"],\n  \"buttons\": [\n    {\"label\": \"Review delivery\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"View rate-limit task\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
 
-		squadDeskTitle:             "Default Squad · v0.3 backend & release sync",
+		squadDeskTitle:             "Default Group · v0.3 backend & release sync",
 		squadDeskTurn1User:         "Let's sync on backend stability and release checklist status.",
-		squadDeskTurn1AssistantFmt: "Backend side: [#T-%d](sailry-task://%d) passed stress tests and is awaiting review. Current squad items:\n\n```tasks\nT-%d\nT-%d\nT-%d\n```",
+		squadDeskTurn1AssistantFmt: "Backend side: [#T-%d](sailry-task://%d) passed stress tests and is awaiting review. Current group items:\n\n```tasks\nT-%d\nT-%d\nT-%d\n```",
 		squadDeskTurn2User:         "Noah, any blockers left on contrast checks or the release checklist?",
 		squadDeskTurn2AssistantFmt: "Light/dark contrast audit [#T-%d](sailry-task://%d) is accepted. Once [#T-%d](sailry-task://%d) is accepted, I'll run the final release smoke pass.",
 

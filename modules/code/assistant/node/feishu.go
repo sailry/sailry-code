@@ -237,8 +237,10 @@ func (s *BoardService) receiveFeishu(ctx context.Context, app, bot string, raw [
 				return permissionDenied("Feishu group project unavailable")
 			}
 			input.References = []protocol.ConversationReference{{Label: label, Target: protocol.ConversationReferenceTarget{Kind: "project_ref", Data: &src.Project}}}
+			sailryCfg := cfg
+			sailryCfg.Bot = ""
 			key := fmt.Sprintf("assistant:feishu:%x", sha256.Sum256([]byte(src.Binding+"\x00"+m.ID)))
-			_, turn, err := queueSailryInput(ctx, s.host, s, cfg, input, native.TurnOrigin{Label: "Feishu"}, key)
+			_, turn, err := queueSailryInput(ctx, s.host, s, sailryCfg, input, native.TurnOrigin{Label: "Feishu"}, key)
 			if err != nil {
 				return err
 			}

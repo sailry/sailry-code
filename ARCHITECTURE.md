@@ -73,12 +73,12 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 
 ### Sidebar, Inbox, and scheduled digests
 
-- **Shared sidebar**: Places **Board** and **Inbox** above pinned conversations, followed by **Bots** (Sailry pinned first), **Groups**, and **Projects**. Contact rows show latest activity using unified shorthand relative timestamps (`sidebar_age_*`) matching the session sidebar, plus outstanding work indicators; project rows carry health badges and open charter settings from their context menu. Bot and Group editors open over the current page without losing the active conversation or draft.
+- **Shared sidebar**: Places **Board** and **Inbox** above pinned conversations, followed by user-configured **Bots** (up to 5 shown, separate from Sailry), **Groups**, and **Projects**. Contact rows show latest activity using unified shorthand relative timestamps (`sidebar_age_*`) matching the session sidebar, plus outstanding work indicators; project rows carry health badges and open charter settings from their context menu. Bot and Group editors open over the current page without losing the active conversation or draft.
 - **Contact inspector**: Composes foldable sections (current work, owner's open items on its tasks, projects, Group members and recent completions, and Bot memories), omitting empty sections.
 - **Inbox**: Displays list and detail side-by-side (or stacked on narrow windows) with an icon toolbar, project/type filters, and daily report settings.
   - **Pending** holds actionable owner items (decisions, blockers, task reviews, live approvals, and open external triage) and drives the navigation badge. Decision options follow a select-then-confirm flow; `Mark as handled` and the `E` shortcut resolve local items and advance selection.
   - **All** adds informational history (reports, briefs, handled items, and task progress with consecutive updates to one task collapsed to its latest state).
-- **Scheduled digests**: Node Dispatch runs daily reports and project checks against persisted schedules and budgets, delivering daily reports to both the active Sailry conversation and the Inbox.
+- **Scheduled digests**: Node Dispatch runs daily reports and project checks against persisted schedules and budgets, delivering daily reports to the Inbox and either the active Sailry conversation or a configured Digest Bot.
 
 ### Conversation cards, live task strips, and `@` entity references
 

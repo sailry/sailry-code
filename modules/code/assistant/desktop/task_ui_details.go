@@ -511,6 +511,10 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	var overflowIncludeDeliver bool
 	var overflowCancel func()
 	switch item.Status {
+	case service.Todo:
+		if !taskStartable(item) && item.PendingStart == "" {
+			overflowCancel = pane.cancel
+		}
 	case service.InProgress:
 		canDeliver := taskCanDeliverManually(item)
 		if !canDeliver {
@@ -1060,7 +1064,7 @@ func taskRecordTone(p *theme.Palette, r service.TaskRecord) ui.Color {
 	case service.RecordStartFailed:
 		return p.Danger
 	case service.RecordMoved, service.RecordNodeWork:
-		if slices.Contains(boardStages[:], r.Status) {
+		if slices.Contains(boardStages[:], r.Status) || r.Status == service.Cancelled {
 			return taskStageTone(p, r.Status)
 		}
 		return p.Info
@@ -1079,7 +1083,7 @@ func taskRecordTone(p *theme.Palette, r service.TaskRecord) ui.Color {
 // unknown or incomplete record reads as a generic update, never as its enum.
 func taskRecordTitle(c *ui.Context, r service.TaskRecord, s screen) string {
 	stage := func(status service.Status) (string, bool) {
-		if slices.Contains(boardStages[:], status) {
+		if slices.Contains(boardStages[:], status) || status == service.Cancelled {
 			return statusLabel(c, status), true
 		}
 		return "", false

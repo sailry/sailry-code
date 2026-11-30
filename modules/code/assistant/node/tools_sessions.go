@@ -208,10 +208,10 @@ func projectSessionView(ps native.ProjectSession, project protocol.ProjectID, na
 		}
 	case running:
 		row.Status = sessionStatusRunning
-	case linked && item.NeedsInput != "" && item.Status != assistant.Done && item.Status != assistant.InReview:
+	case linked && item.NeedsInput != "" && item.Status != assistant.Done && item.Status != assistant.InReview && item.Status != assistant.Cancelled:
 		row.Status = sessionStatusWaiting
 		row.Question = compactLine(item.NeedsInput, projectSessionExcerpt)
-	case s.Archived || linked && (item.Status == assistant.Done || item.Status == assistant.InReview):
+	case s.Archived || linked && (item.Status == assistant.Done || item.Status == assistant.InReview || item.Status == assistant.Cancelled):
 		row.Status = sessionStatusDone
 	default:
 		row.Status = sessionStatusIdle
@@ -260,7 +260,7 @@ func buildAnswerTaskQuestionTool(
 		if len(answer) > maxTaskAnswerBytes {
 			return protocol.SessionID{}, "", assistant.Item{}, invalidCall(fmt.Sprintf("answer exceeds %d bytes", maxTaskAnswerBytes))
 		}
-		var contact string
+		var contact contactIdentity
 		if inv != nil && codeContact(inv.Session.Association) {
 			var err error
 			contact, err = liveContact(ctx, host, inv)
@@ -332,22 +332,14 @@ func buildAnswerTaskQuestionTool(
 
 // answerableTask finds the board card whose execution is session, in scope
 // and waiting on a reported question.
-func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID, contact string) (assistant.Item, error) {
+func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.SessionID, leadProject protocol.ProjectID, contact contactIdentity) (assistant.Item, error) {
 	tasks, err := linkedTasks(svc, node)
 	if err != nil {
 		return assistant.Item{}, err
 	}
 	item, ok := tasks[session]
-	if contact != "" {
-		matched := ok
-		if strings.HasPrefix(contact, "team:") {
-			matched = matched && (item.BelongsToGroup(contact) || item.Owner == contact)
-		} else {
-			matched = matched && item.ContactExecutor() == contact
-		}
-		if !matched {
-			return assistant.Item{}, permissionDenied("the task is outside this contact's assignments")
-		}
+	if !contact.empty() && (!ok || !contact.ownsTask(item)) {
+		return assistant.Item{}, permissionDenied("the task is outside this contact's assignments")
 	}
 	if !ok || item.Project == (protocol.ProjectID{}) {
 		return assistant.Item{}, permissionDenied("session is not linked to a board task")

@@ -25,14 +25,14 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 		{
 			locale:            "zh-CN",
 			wantBeacon:        "灯塔文档",
-			wantDefaultTeam:   "默认小队",
+			wantDefaultTeam:   "默认群组",
 			wantDesignTeam:    "体验设计组",
 			wantQuestionStart: "在窄窗口里",
 		},
 		{
 			locale:            "en",
 			wantBeacon:        "Beacon Docs",
-			wantDefaultTeam:   "Default Squad",
+			wantDefaultTeam:   "Default Group",
 			wantDesignTeam:    "Experience Design",
 			wantQuestionStart: "In narrow windows",
 		},

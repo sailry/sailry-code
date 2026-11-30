@@ -19,10 +19,15 @@ type taskOwnerPick struct {
 	owner   string
 	busy    bool
 	attempt int
+	modal   bool
 }
 
 func (k *taskOwnerPick) open(item service.Item) {
 	*k = taskOwnerPick{item: item, attempt: k.attempt + 1}
+}
+
+func (k *taskOwnerPick) openInModal(item service.Item) {
+	*k = taskOwnerPick{item: item, attempt: k.attempt + 1, modal: true}
 }
 
 func (k *taskOwnerPick) reset() { *k = taskOwnerPick{attempt: k.attempt + 1} }
@@ -33,7 +38,7 @@ func renderTaskPanels(c *ui.Context, s screen, a screenActions) {
 	state := taskUIOf(c)
 	state.syncScope(s)
 	flushTaskToasts(c, state)
-	if k := &state.pick; k.item.ID != 0 {
+	if k := &state.pick; k.item.ID != 0 && !k.modal {
 		i := slices.IndexFunc(s.Items, func(item service.Item) bool { return item.ID == k.item.ID })
 		// A card that moved, gained an owner or left the filter no longer asks.
 		if !k.busy && (i < 0 || s.Items[i].Status == service.InProgress || s.Items[i].Owner != "") {

@@ -103,11 +103,26 @@ func TestCancelledTaskIgnoresLateNodeWorkAndClosesBlockedInbox(t *testing.T) {
 		if after.Status != Cancelled {
 			t.Fatalf("late %s resurrected cancelled task to %q", state, after.Status)
 		}
+		if after.Revision != cancelled.Revision || effect.Changed || effect.Started {
+			t.Fatalf("late %s should be a no-op on cancelled task: rev=%d want=%d effect=%+v", state, after.Revision, cancelled.Revision, effect)
+		}
 		if after.NeedsInput != "" || after.Delivery != "" || after.PendingDelivery != "" {
 			t.Fatalf("late %s mutated cancelled task fields: %+v", state, after)
 		}
 		if effect.AppliedNeedsInput || effect.AppliedDelivery || effect.AppliedLateDelivery || len(effect.InboxDelta.OpenedReviews) != 0 {
 			t.Fatalf("late %s triggered unexpected effects on cancelled task: %+v", state, effect)
 		}
+	}
+
+	// Cancelled cards are excluded from owner summaries and reject edits/reassignments.
+	summary, total, err := store.ReadOwnerTaskSummary(node, "role:"+role.ID.String(), map[protocol.ProjectID]string{project: "Alpha"}, false, 10)
+	if err != nil || total != 0 || len(summary) != 0 {
+		t.Fatalf("ReadOwnerTaskSummary leaked cancelled task: total=%d summary=%+v err=%v", total, summary, err)
+	}
+	if _, err := store.Edit(cancelled.ID, cancelled.Revision, Draft{Project: project, Title: "Edited"}); err == nil {
+		t.Fatal("Edit on cancelled task should fail")
+	}
+	if _, err := store.Reassign(cancelled.ID, cancelled.Revision, "self"); err == nil {
+		t.Fatal("Reassign on cancelled task should fail")
 	}
 }

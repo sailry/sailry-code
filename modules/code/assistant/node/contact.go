@@ -74,45 +74,133 @@ func groupAssignment(a native.GroupTaskAssignment) (protocol.ProjectTaskOwnerSel
 	return protocol.ProjectTaskOwnerSelection{Role: &member}, nil
 }
 
-func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocation) (string, error) {
+type contactIdentity struct {
+	key         string
+	speaker     string
+	isGroupLead bool
+}
+
+func (c contactIdentity) empty() bool { return c.key == "" }
+
+func (c contactIdentity) ownsTask(item assistant.Item) bool {
+	if c.key == "" {
+		return true
+	}
+	if strings.HasPrefix(c.key, "team:") {
+		if c.isGroupLead {
+			return item.BelongsToGroup(c.key) || item.Owner == c.key
+		}
+		return item.BelongsToGroup(c.key) && c.speaker != "" && item.ContactExecutor() == c.speaker
+	}
+	return item.ContactExecutor() == c.key
+}
+
+func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocation) (contactIdentity, error) {
 	s := inv.Session
 	a := s.Association
 	if host == nil || !codeContact(a) || a.Members != nil || a.Channel != nil ||
 		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil || inv.Run.TurnOrigin != nil ||
 		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
-		return "", permissionDenied("a contact requires a private owner discussion")
+		return contactIdentity{}, permissionDenied("a contact requires a private owner discussion")
 	}
 	roles := inv.Turn.Roles
 	if a.Kind == assistant.BotDeskAssociation {
 		if roles.Team != nil || len(roles.Profiles) != 1 || roles.Profiles[0].ID.String() != a.ID {
-			return "", permissionDenied("contact identity does not match the captured Bot")
+			return contactIdentity{}, permissionDenied("contact identity does not match the captured Bot")
 		}
 		all, err := host.ListRoles(ctx)
 		if err != nil {
-			return "", err
+			return contactIdentity{}, err
 		}
 		if slices.ContainsFunc(all, func(r protocol.RoleProfile) bool { return r.ID.String() == a.ID }) {
-			return "role:" + a.ID, nil
+			key := "role:" + a.ID
+			return contactIdentity{key: key, speaker: key}, nil
 		}
 	} else {
 		if roles.Team == nil || roles.Team.ID.String() != a.ID {
-			return "", permissionDenied("contact identity does not match the captured squad")
+			return contactIdentity{}, permissionDenied("contact identity does not match the captured squad")
 		}
 		all, err := host.ListTeams(ctx)
 		if err != nil {
-			return "", err
+			return contactIdentity{}, err
 		}
 		for _, team := range all {
 			if team.ID.String() != a.ID {
 				continue
 			}
 			if team.Lead != nil && (roles.SelectedRole == (protocol.RoleID{}) || !slices.Contains(team.Members, roles.SelectedRole)) {
-				return "", permissionDenied("group speaker is not a current member")
+				return contactIdentity{}, permissionDenied("group speaker is not a current member")
 			}
-			return "team:" + a.ID, nil
+			speaker := ""
+			if roles.SelectedRole != (protocol.RoleID{}) {
+				speaker = "role:" + roles.SelectedRole.String()
+			}
+			isLead := team.Lead == nil || *team.Lead == roles.SelectedRole
+			return contactIdentity{key: "team:" + a.ID, speaker: speaker, isGroupLead: isLead}, nil
 		}
 	}
-	return "", permissionDenied("this contact was removed; its conversation is read-only")
+	return contactIdentity{}, permissionDenied("this contact was removed; its conversation is read-only")
+}
+
+func ownerDigestBotTools(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
+	if host == nil || inv == nil {
+		return nil, nil
+	}
+	s := inv.Session
+	a := s.Association
+	if a == nil || a.Namespace != "sailry-code" || a.Kind != assistant.BotDeskAssociation || a.Members != nil || a.Channel != nil ||
+		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil ||
+		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
+		return nil, permissionDenied("owner digest requires a private Bot discussion")
+	}
+	roles := inv.Turn.Roles
+	if roles.Team != nil || len(roles.Profiles) != 1 || roles.Profiles[0].ID.String() != a.ID {
+		return nil, permissionDenied("owner digest Bot does not match the captured Bot")
+	}
+	svc, ok := boardServiceFor(host)
+	if !ok || svc.store == nil {
+		return nil, nil
+	}
+	cfg, err := svc.store.ReadOwnerDigestConfig()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.Bot) != "role:"+a.ID {
+		return nil, permissionDenied("this Bot is not the configured owner digest Bot")
+	}
+	all, err := host.ListRoles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(all, func(r protocol.RoleProfile) bool { return r.ID.String() == a.ID }) {
+		return nil, permissionDenied("configured owner digest Bot was removed")
+	}
+	catalog, err := loadCatalog()
+	if err != nil {
+		return nil, err
+	}
+	board := taskBoard{svc: svc}
+	var tools []native.Tool
+	for _, spec := range catalog.Tools {
+		switch spec.Name {
+		case "list_project_reports":
+			tool, err := buildListProjectReportsTool(spec, host, svc)
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+		case "list_project_tasks":
+			if !spec.Available(inv) {
+				continue
+			}
+			tool, err := host.ScopedTool(inv, native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: board})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+		}
+	}
+	return tools, nil
 }
 
 func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
@@ -128,22 +216,28 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 	if err != nil {
 		return nil, err
 	}
+	if user.Local && inv.Run.TurnOrigin == nil && inv.Session.Association.Kind == assistant.BotDeskAssociation && inv.Session.ID != (protocol.SessionID{}) {
+		if cfg, cfgErr := svc.store.ReadOwnerDigestConfig(); cfgErr == nil && strings.TrimSpace(cfg.Bot) == owner.key && cfg.Session != inv.Session.ID {
+			_, _ = svc.store.BindOwnerDigestSession(cfg.Session, inv.Session.ID)
+		}
+	}
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil, err
 	}
+	planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
 	board := taskBoard{svc: svc, contact: owner}
 	var tools []native.Tool
 	for _, spec := range catalog.Tools {
 		var tool native.Tool
 		switch spec.Name {
 		case "dispatch_project_task", "create_project_todo":
-			if !user.Local {
+			if !user.Local || planMode || !spec.Available(inv) {
 				continue
 			}
 			tool, err = host.ScopedTool(inv, native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: board, ProjectTaskAutonomy: svc.directProjectTasks, ExecutorModel: svc.executorModel})
 		case "answer_task_question":
-			if !user.Local {
+			if !user.Local || planMode {
 				continue
 			}
 			tool, err = buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
@@ -164,10 +258,10 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 					return toolFaultResult(err)
 				}
 				var page assistant.ProjectTaskCards
-				if strings.HasPrefix(current, "team:") {
-					page, err = svc.store.ReadGroupCards(ctx, host.LocalNodeID(), current, projects, input)
+				if strings.HasPrefix(current.key, "team:") {
+					page, err = svc.store.ReadGroupCards(ctx, host.LocalNodeID(), current.key, projects, input)
 				} else {
-					page, err = svc.store.ReadContactCards(ctx, host.LocalNodeID(), current, projects, input)
+					page, err = svc.store.ReadContactCards(ctx, host.LocalNodeID(), current.key, projects, input)
 				}
 				if err != nil {
 					return toolFaultResult(err)

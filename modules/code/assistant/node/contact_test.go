@@ -115,15 +115,27 @@ func TestAnswerableTaskGroupScopeAndCancelled(t *testing.T) {
 	}
 
 	// Group coordinator can answer a member task originated in the group.
-	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, groupKey); err != nil || got.ID != groupItem.ID {
-		t.Fatalf("group answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	leadContact := contactIdentity{key: groupKey, speaker: "role:" + protocol.RoleID{1}.String(), isGroupLead: true}
+	otherMemberContact := contactIdentity{key: groupKey, speaker: "role:" + protocol.RoleID{5}.String(), isGroupLead: false}
+	ownMemberContact := contactIdentity{key: groupKey, speaker: memberKey, isGroupLead: false}
+	dmContact := contactIdentity{key: memberKey, speaker: memberKey}
+
+	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, leadContact); err != nil || got.ID != groupItem.ID {
+		t.Fatalf("group lead answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
 	}
-	// Member itself can also answer its own assigned task.
-	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, memberKey); err != nil || got.ID != groupItem.ID {
-		t.Fatalf("member answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	// Non-lead member can answer its own task in the group, but NOT another member's task.
+	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, ownMemberContact); err != nil || got.ID != groupItem.ID {
+		t.Fatalf("member own group answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
 	}
-	// Group cannot answer a member's private DM task.
-	if _, err := answerableTask(svc, node, dmExec, protocol.ProjectID{}, groupKey); err == nil {
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, otherMemberContact); err == nil {
+		t.Fatal("non-lead member should not answer another member's group task")
+	}
+	// Member itself can also answer its own assigned task from its DM.
+	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, dmContact); err != nil || got.ID != groupItem.ID {
+		t.Fatalf("member DM answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	}
+	// Group lead cannot answer a member's private DM task.
+	if _, err := answerableTask(svc, node, dmExec, protocol.ProjectID{}, leadContact); err == nil {
 		t.Fatal("group should not answer a member's private DM task")
 	}
 
@@ -131,10 +143,10 @@ func TestAnswerableTaskGroupScopeAndCancelled(t *testing.T) {
 	if _, err := store.Move(groupItem.ID, groupItem.Revision, assistant.Cancelled); err != nil {
 		t.Fatalf("Move(Cancelled) failed: %v", err)
 	}
-	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, groupKey); err == nil {
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, leadContact); err == nil {
 		t.Fatal("cancelled task should not be answerable by group")
 	}
-	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, ""); err == nil {
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, contactIdentity{}); err == nil {
 		t.Fatal("cancelled task should not be answerable by Sailry")
 	}
 }

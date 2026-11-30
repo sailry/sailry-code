@@ -813,15 +813,20 @@ func inboxActions(c *ui.Context, actions func()) {
 type inboxDecisionDraftKey struct{}
 
 type inboxDecisionDraft struct {
-	rowID  uint64
-	choice string
-	busy   bool
+	host     protocol.NodeID
+	lifetime uint64
+	rowID    uint64
+	attempt  int
+	choice   string
+	busy     bool
 }
 
-func inboxDecisionDraftOf(c *ui.Context, rowID uint64, options []string) *inboxDecisionDraft {
+func inboxDecisionDraftOf(c *ui.Context, s screen, rowID uint64, options []string) *inboxDecisionDraft {
 	st := ui.Local(c.Root(), inboxDecisionDraftKey{}, func() inboxDecisionDraft { return inboxDecisionDraft{} })
-	if st.rowID != rowID {
-		st.rowID, st.choice, st.busy = rowID, "", false
+	if st.host != s.Host || st.lifetime != s.PageLifetime || st.rowID != rowID {
+		st.host, st.lifetime, st.rowID = s.Host, s.PageLifetime, rowID
+		st.attempt++
+		st.choice, st.busy = "", false
 	}
 	if st.choice != "" && !slices.Contains(options, st.choice) {
 		st.choice = ""
@@ -852,7 +857,7 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 	hasDecisionOptions := row.Kind == service.InboxDecision && len(row.Options) > 0
 	var draft *inboxDecisionDraft
 	if hasDecisionOptions {
-		draft = inboxDecisionDraftOf(c, row.ID, row.Options)
+		draft = inboxDecisionDraftOf(c, s, row.ID, row.Options)
 		renderInboxOptions(c, s, a, row, draft)
 	}
 	inboxActions(c, func() {
@@ -866,8 +871,13 @@ func renderInboxItemDetail(c *ui.Context, s screen, a screenActions, tasks *task
 				}
 				chosen := draft.choice
 				reply := formatDecisionOptionContext(c, row.Title, chosen)
+				draft.attempt++
+				attempt := draft.attempt
 				draft.busy = true
 				a.ReplyInboxOption(row, chosen, reply, func(err error) {
+					if draft.attempt != attempt {
+						return
+					}
 					draft.busy = false
 					switch {
 					case err == nil:

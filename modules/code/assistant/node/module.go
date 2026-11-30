@@ -68,6 +68,9 @@ func (module) Catalog() []native.ToolMeta {
 
 func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
 	if inv != nil && codeContact(inv.Session.Association) {
+		if isOwnerDigestWakeTurn(inv) {
+			return ownerDigestBotTools(ctx, host, inv)
+		}
 		return contactTools(ctx, host, inv)
 	}
 	if !botConversation(inv) {
@@ -253,7 +256,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		if err != nil {
 			return nil, err
 		}
-		if cfg.Session != inv.Session.ID {
+		if strings.TrimSpace(cfg.Bot) == "" && cfg.Session != inv.Session.ID {
 			if _, err := svc.store.BindOwnerDigestSession(cfg.Session, inv.Session.ID); err != nil && !errors.Is(err, assistant.ErrRevisionConflict) {
 				return nil, err
 			}
@@ -379,6 +382,13 @@ func isHeartbeatWakeTurn(inv *native.AgentInvocation) bool {
 	return inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == "Heartbeat"
 }
 
+func isOwnerDigestWakeTurn(inv *native.AgentInvocation) bool {
+	if inv == nil || inv.Run.TurnOrigin == nil {
+		return false
+	}
+	return inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == "Owner digest"
+}
+
 func isEndMeetingTurn(inv *native.AgentInvocation) bool {
 	if inv == nil || inv.Run.TurnOrigin == nil {
 		return false
@@ -447,8 +457,22 @@ func turnRoleReadOnly(inv *native.AgentInvocation) bool {
 	if inv == nil {
 		return false
 	}
+	if inv.Turn.Roles.Team != nil && inv.Turn.Roles.SelectedRole != (protocol.RoleID{}) {
+		for _, p := range inv.Turn.Roles.Profiles {
+			if p.ID == inv.Turn.Roles.SelectedRole {
+				return p.ReadOnly
+			}
+		}
+	}
 	if len(inv.Turn.Roles.Profiles) == 1 && inv.Turn.Roles.Team == nil {
 		return inv.Turn.Roles.Profiles[0].ReadOnly
+	}
+	if inv.Session.Roles.Team != nil && inv.Session.Roles.SelectedRole != (protocol.RoleID{}) {
+		for _, p := range inv.Session.Roles.Profiles {
+			if p.ID == inv.Session.Roles.SelectedRole {
+				return p.ReadOnly
+			}
+		}
 	}
 	if len(inv.Session.Roles.Profiles) == 1 && inv.Session.Roles.Team == nil {
 		return inv.Session.Roles.Profiles[0].ReadOnly

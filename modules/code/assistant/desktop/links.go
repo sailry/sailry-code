@@ -76,9 +76,10 @@ func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, 
 		return
 	}
 	wb := r.workbenchFor(node)
-	if wb != nil && wb.active && wb.visible() && (node == (protocol.NodeID{}) || wb.services.Node == node) {
+	wbVisible := wb != nil && wb.visible != nil && wb.visible()
+	if wb != nil && wb.active && wbVisible && (node == (protocol.NodeID{}) || wb.services.Node == node) {
 		for _, item := range wb.items {
-			if item.ID == itemID {
+			if item.ID == itemID && item.Node == wb.services.Node {
 				wb.openItem(item)
 				return
 			}
@@ -87,7 +88,7 @@ func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, 
 	dl := assistantDeepLink{node: node, payload: service.NoticePayload{Item: itemID, Project: project}}
 	if wb != nil {
 		wb.queueDeepLink(dl)
-		if !wb.visible() && wb.services.OpenPage != nil {
+		if !wbVisible && wb.services.OpenPage != nil {
 			wb.services.OpenPage(string(PageID))
 		}
 		return
@@ -277,6 +278,15 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 		p.focusActivity(projectID, inboxReports)
 
 	case payload.Item != 0 && payload.Session == "":
+		if p.visible != nil && p.visible() && p.activeView() != viewBoard {
+			for _, item := range p.items {
+				if item.ID == payload.Item && item.Node == p.services.Node {
+					p.boardItem = payload.Item
+					return
+				}
+			}
+			return
+		}
 		p.showBoard()
 		if projectID != (protocol.ProjectID{}) {
 			p.boardFilter = projectID.String()

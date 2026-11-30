@@ -44,7 +44,16 @@ func normalizeTaskDraft(draft Draft) (Draft, error) {
 	}
 	var err error
 	draft.Owner, err = normalizeOwner(draft.Owner)
-	return draft, err
+	if err != nil {
+		return Draft{}, err
+	}
+	draft.SourceGroup = strings.TrimSpace(draft.SourceGroup)
+	if draft.SourceGroup != "" {
+		if !strings.HasPrefix(draft.SourceGroup, "team:") || !validOwner(draft.SourceGroup) {
+			return Draft{}, fmt.Errorf("invalid work item source group %q", draft.SourceGroup)
+		}
+	}
+	return draft, nil
 }
 
 func normalizeOwner(owner string) (string, error) {
@@ -262,6 +271,9 @@ func (s *Store) Edit(id, revision uint64, draft Draft) (Item, error) {
 		return Item{}, err
 	}
 	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled {
+			return TaskRecord{}, errors.New("cancelled work item cannot be edited; reopen it first")
+		}
 		if draft.Project != item.Project && item.executionProjectLocked() {
 			return TaskRecord{}, ErrExecutionProjectLocked
 		}
@@ -325,6 +337,9 @@ func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string)
 		return Item{}, InboxTransition{}, fmt.Errorf("invalid work item status %q", status)
 	}
 	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if status == Cancelled && item.PendingStart != "" {
+			return TaskRecord{}, errors.New("task has a pending start; wait for it to finish before cancelling")
+		}
 		nextOwner := item.Owner
 		if owner != nil {
 			nextOwner = *owner
@@ -355,6 +370,9 @@ func (s *Store) reassign(ctx context.Context, id, revision uint64, owner string,
 		return Item{}, err
 	}
 	return s.updateScoped(ctx, id, revision, scope, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled {
+			return TaskRecord{}, errors.New("cancelled work item cannot be edited; reopen it first")
+		}
 		if err := checkWorkOwner(*item, item.Status, owner); err != nil {
 			return TaskRecord{}, err
 		}
@@ -368,6 +386,9 @@ func (s *Store) reassign(ctx context.Context, id, revision uint64, owner string,
 // An empty note clears it.
 func (s *Store) SetProgress(id, revision uint64, text string) (Item, error) {
 	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled {
+			return TaskRecord{}, errors.New("cancelled work item cannot be edited; reopen it first")
+		}
 		item.Progress = strings.TrimSpace(text)
 		return TaskRecord{Kind: RecordProgress, Text: item.Progress}, nil
 	})
@@ -449,6 +470,9 @@ func (s *Store) AttachExternalRef(id, revision uint64, ref protocol.ExternalRef)
 		return Item{}, err
 	}
 	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled {
+			return TaskRecord{}, errors.New("cancelled work item cannot be edited; reopen it first")
+		}
 		next, err := item.ExternalRefs.Upsert(ref)
 		if err != nil {
 			return TaskRecord{}, err

@@ -978,7 +978,7 @@ func normalizeTriageDraft(project protocol.ProjectID, sourceID string, draft Tri
 func (data *storeData) findBoardCardByRef(node protocol.NodeID, project protocol.ProjectID, ref protocol.ExternalRef) (uint64, bool) {
 	wantMatch := externalRefMatchKey(ref)
 	for _, item := range data.Items {
-		if item.Project != project {
+		if item.Project != project || item.Status == Cancelled {
 			continue
 		}
 		if node != (protocol.NodeID{}) && item.Node != node {
@@ -1004,7 +1004,7 @@ func (data *storeData) findBoardCardByRef(node protocol.NodeID, project protocol
 func (data *storeData) boardCardRefsByProject(node protocol.NodeID, project protocol.ProjectID) map[string]uint64 {
 	out := make(map[string]uint64)
 	for _, item := range data.Items {
-		if item.Project != project {
+		if item.Project != project || item.Status == Cancelled {
 			continue
 		}
 		if node != (protocol.NodeID{}) && item.Node != node {

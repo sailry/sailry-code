@@ -123,7 +123,7 @@ func (p *workbench) sidebarContacts() []contactRow {
 }
 
 func contactTime(c *ui.Context, at int64) string {
-	if at == 0 {
+	if at <= 0 {
 		return ""
 	}
 	age := max(time.Since(time.UnixMilli(at)), 0)

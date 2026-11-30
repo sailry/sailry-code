@@ -206,7 +206,7 @@ func renderDigestBotPicker(c *ui.Context, id string, s screen, bot *string, lock
 	var selected *contactRow
 	seen := map[string]bool{"": true}
 	for _, contact := range s.Contacts {
-		if contact.Group != "role" || seen[contact.Key] {
+		if contact.Node != s.Host || contact.Group != "role" || seen[contact.Key] {
 			continue
 		}
 		seen[contact.Key] = true

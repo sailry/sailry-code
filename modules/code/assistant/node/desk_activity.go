@@ -27,14 +27,27 @@ func activeTaskOwners(items []assistant.Item, node protocol.NodeID, visible func
 	active, decisions := map[string]bool{}, map[string]bool{}
 	for _, item := range items {
 		owner := item.ContactExecutor()
-		if item.Node != node || !visible(item.Project) || !(strings.HasPrefix(owner, "role:") || strings.HasPrefix(owner, "team:")) {
+		group := item.SourceGroup
+		hasOwner := strings.HasPrefix(owner, "role:") || strings.HasPrefix(owner, "team:")
+		hasGroup := strings.HasPrefix(group, "team:")
+		if item.Node != node || !visible(item.Project) || (!hasOwner && !hasGroup) {
 			continue
 		}
 		switch item.Status {
 		case assistant.InProgress:
-			active[owner] = true
+			if hasOwner {
+				active[owner] = true
+			}
+			if hasGroup {
+				active[group] = true
+			}
 		case assistant.InReview:
-			decisions[owner] = true
+			if hasOwner {
+				decisions[owner] = true
+			}
+			if hasGroup {
+				decisions[group] = true
+			}
 		}
 	}
 	return slices.Sorted(maps.Keys(active)), slices.Sorted(maps.Keys(decisions))

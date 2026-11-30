@@ -191,8 +191,8 @@ func taskEntityReferenceItems(items []service.Item, node protocol.NodeID, projec
 			summary += " owner=" + item.Owner
 		}
 		summary += " title=" + compactTaskTitle(item.Title)
-		if len(summary) > 480 {
-			summary = summary[:480]
+		if runes := []rune(summary); len(runes) > 480 {
+			summary = string(runes[:480])
 		}
 		out = append(out, native.EntityReferenceItem{
 			Type:        "task",
@@ -236,7 +236,11 @@ func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLink
 				})
 				continue
 			}
-			status, tone := taskCardStatus(c, item, wb.projection.CardMeta[item.ID])
+			meta, hasMeta := wb.projection.CardMeta[item.ID]
+			if !hasMeta {
+				meta = wb.cardMetadata(item)
+			}
+			status, tone := taskCardStatus(c, item, meta)
 			row := view.CardRow{
 				ID:         strconv.FormatUint(item.ID, 10),
 				Code:       codeLabel,

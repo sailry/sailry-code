@@ -86,6 +86,12 @@ type OwnerTaskSummary struct {
 // CreateProjectTaskCard records a task on the Bot's authorized local board. A
 // stable work ID lets a later, separately approved dispatch reuse this card.
 func (s *Store) CreateProjectTaskCard(ctx context.Context, node protocol.NodeID, input protocol.CreateProjectTodoInput) (ProjectTaskCard, error) {
+	return s.CreateProjectTaskCardWithSourceGroup(ctx, node, input, "")
+}
+
+// CreateProjectTaskCardWithSourceGroup records a task card and optionally
+// associates it with its originating group ("team:<id>").
+func (s *Store) CreateProjectTaskCardWithSourceGroup(ctx context.Context, node protocol.NodeID, input protocol.CreateProjectTodoInput, sourceGroup string) (ProjectTaskCard, error) {
 	if err := ctx.Err(); err != nil {
 		return ProjectTaskCard{}, err
 	}
@@ -97,7 +103,7 @@ func (s *Store) CreateProjectTaskCard(ctx context.Context, node protocol.NodeID,
 		return ProjectTaskCard{}, err
 	}
 	item, err := s.create(ctx, Draft{Node: node, Project: input.Project, Title: input.Title, Description: input.Message,
-		AcceptanceCriteria: input.AcceptanceCriteria, Owner: owner}, protocol.NewRequestID())
+		AcceptanceCriteria: input.AcceptanceCriteria, Owner: owner, SourceGroup: sourceGroup}, protocol.NewRequestID())
 	return taskCard(item), err
 }
 
@@ -263,7 +269,7 @@ func (s *Store) CheckProjectTaskStart(ctx context.Context, node protocol.NodeID,
 	if item.PendingStart != "" {
 		return false, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task has a pending start; inspect that start instead"}
 	}
-	if item.Assignment == (protocol.SessionID{}) && item.Status != Todo && item.Status != InProgress {
+	if item.Status == Cancelled || (item.Assignment == (protocol.SessionID{}) && item.Status != Todo && item.Status != InProgress) {
 		return false, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task is no longer available to start"}
 	}
 	return true, nil
@@ -345,7 +351,7 @@ func (s *Store) BindProjectTaskCardStart(ctx context.Context, node protocol.Node
 	// Because SQLite has already committed the execution session, allow binding
 	// whenever the card is still open without an execution/pending start, even if
 	// a non-execution metadata edit bumped Revision in the narrow window.
-	if item.Status == Done || item.Status == InReview || item.WorkID != (protocol.RequestID{}) || item.Assignment != (protocol.SessionID{}) || item.PendingStart != "" {
+	if item.Status == Done || item.Status == InReview || item.Status == Cancelled || item.WorkID != (protocol.RequestID{}) || item.Assignment != (protocol.SessionID{}) || item.PendingStart != "" {
 		return false, ErrAssignmentConflict
 	}
 	key := nodeWorkKey{node, work.ID}
@@ -392,7 +398,7 @@ func (s *Store) ReadOwnerTaskSummary(node protocol.NodeID, owner string, allowed
 		} else if item.Owner != owner {
 			continue
 		}
-		if item.Status == Done && item.PendingDelivery == "" {
+		if item.Status == Cancelled || (item.Status == Done && item.PendingDelivery == "") {
 			continue
 		}
 		var projectName string

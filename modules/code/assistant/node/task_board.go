@@ -13,7 +13,7 @@ type taskBoard struct {
 	svc           *BoardService
 	leadProject   protocol.ProjectID
 	heartbeatTurn bool
-	contact       string
+	contact       contactIdentity
 }
 
 func (b taskBoard) snapshotHeartbeatCursors(store *assistant.Store, project protocol.ProjectID) (uint64, uint64, bool) {
@@ -63,19 +63,28 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 	if err := b.checkScope(scope.Project); err != nil {
 		return false, err
 	}
-	if b.contact != "" {
+	if !b.contact.empty() {
 		var page assistant.ProjectTaskCards
 		var err error
-		if strings.HasPrefix(b.contact, "team:") {
-			page, err = b.storeFor(scope).ReadGroupCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+		if strings.HasPrefix(b.contact.key, "team:") {
+			page, err = b.storeFor(scope).ReadGroupCards(ctx, scope.Node, b.contact.key, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
 		} else {
-			page, err = b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
+			page, err = b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact.key, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
 		}
 		if err != nil {
 			return false, err
 		}
 		if len(page.Tasks) == 0 {
 			return false, permissionDenied("the task is outside this contact's assignments")
+		}
+		if strings.HasPrefix(b.contact.key, "team:") && !b.contact.isGroupLead {
+			card, ok, err := b.storeFor(scope).Item(page.Tasks[0].Item)
+			if err != nil {
+				return false, err
+			}
+			if !ok || !b.contact.ownsTask(card) {
+				return false, permissionDenied("the task is outside this contact's assignments")
+			}
 		}
 	}
 	return b.storeFor(scope).CheckProjectTaskStart(ctx, scope.Node, scope.Project, task)
@@ -85,18 +94,12 @@ func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskB
 	if err := b.checkScope(scope.Project); err != nil {
 		return protocol.RequestID{}, err
 	}
-	if b.contact != "" {
+	if !b.contact.empty() {
 		card, ok, err := b.storeFor(scope).Item(item)
 		if err != nil {
 			return protocol.RequestID{}, err
 		}
-		matched := ok && card.Node == scope.Node && card.Project == scope.Project
-		if strings.HasPrefix(b.contact, "team:") {
-			matched = matched && (card.BelongsToGroup(b.contact) || card.Owner == b.contact)
-		} else {
-			matched = matched && card.ContactExecutor() == b.contact
-		}
-		if !matched {
+		if !ok || card.Node != scope.Node || card.Project != scope.Project || !b.contact.ownsTask(card) {
 			return protocol.RequestID{}, permissionDenied("the task is outside this contact's assignments")
 		}
 	}
@@ -145,7 +148,11 @@ func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoard
 	input.Project = scope.Project
 	store := b.storeFor(scope)
 	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
-	card, err := store.CreateProjectTaskCard(ctx, scope.Node, input)
+	sourceGroup := ""
+	if strings.HasPrefix(b.contact.key, "team:") {
+		sourceGroup = b.contact.key
+	}
+	card, err := store.CreateProjectTaskCardWithSourceGroup(ctx, scope.Node, input, sourceGroup)
 	if err != nil {
 		return nil, err
 	}
