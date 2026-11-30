@@ -874,9 +874,13 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		filteredSources := make([]assistant.ProjectSource, 0, len(state.Sources))
 		for _, src := range state.Sources {
-			if projectVisible(src.Project) && (src.TargetRecipient == "" || user.Local) {
-				filteredSources = append(filteredSources, src)
+			if !projectVisible(src.Project) || src.TargetRecipient != "" && !user.Local {
+				continue
 			}
+			if !user.Local {
+				src.Config, src.ExternalMembers, src.OwnerExternalID = nil, nil, ""
+			}
+			filteredSources = append(filteredSources, src)
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {

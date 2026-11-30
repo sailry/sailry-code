@@ -330,6 +330,7 @@ type pluginWorkSourceFieldView struct {
 	Label       pluginLocalizedText  `json:"label"`
 	Placeholder *pluginLocalizedText `json:"placeholder,omitempty"`
 	Required    bool                 `json:"required,omitempty"`
+	Secret      bool                 `json:"secret,omitempty"`
 }
 
 type pluginWorkSourceDeclView struct {

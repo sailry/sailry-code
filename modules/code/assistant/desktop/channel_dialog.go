@@ -113,7 +113,10 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			}
 			value := f.pluginConfig[key]
 			taskStackField(c, "cfg-"+key, label, func() {
-				ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
+				input := ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
+				if fld.Secret {
+					input.Password()
+				}
 			})
 			f.pluginConfig[key] = value
 		}
