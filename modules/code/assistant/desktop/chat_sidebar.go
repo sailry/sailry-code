@@ -123,18 +123,19 @@ func (p *workbench) sidebarContacts() []contactRow {
 }
 
 func contactTime(c *ui.Context, at int64) string {
-	age := time.Since(time.UnixMilli(at))
-	switch {
-	case at == 0:
+	if at == 0 {
 		return ""
+	}
+	age := max(time.Since(time.UnixMilli(at)), 0)
+	switch {
 	case age < time.Minute:
-		return i18n.T(c, "assistant_contact_now")
+		return i18n.T(c, "sidebar_age_seconds", "count", int(age.Seconds()))
 	case age < time.Hour:
-		return i18n.T(c, "assistant_contact_minutes", "n", int(age.Minutes()))
+		return i18n.T(c, "sidebar_age_minutes", "count", int(age.Minutes()))
 	case age < 24*time.Hour:
-		return i18n.T(c, "assistant_contact_hours", "n", int(age.Hours()))
+		return i18n.T(c, "sidebar_age_hours", "count", int(age.Hours()))
 	default:
-		return time.UnixMilli(at).Format("2006-01-02")
+		return i18n.T(c, "sidebar_age_days", "count", int(age.Hours()/24))
 	}
 }
 
@@ -193,7 +194,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 						ui.Text(c.Key("host"), label).FontSize(m.title).TextColor(pal.Description()).SingleLine()
 					}
 					if label := contactTime(c, contact.LastActivity); label != "" {
-						ui.Text(c.Key("time"), label).FontSize(m.title).TextColor(pal.Description()).SingleLine()
+						ui.Text(c.Key("time"), label).FontSize(12).TextColor(pal.MutedForeground.Alpha(0.6)).SingleLine()
 					}
 				})
 			},
