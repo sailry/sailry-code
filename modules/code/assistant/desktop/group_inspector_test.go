@@ -127,29 +127,21 @@ func TestGroupChannelStatusUsesSharedPluginConnection(t *testing.T) {
 	}
 }
 
-func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
+func TestChannelDialogMinimalFormSaveAndRetry(t *testing.T) {
 	cat := i18n.New(Locales)
 	store := service.NewStore(t.TempDir())
-	project := protocol.ProjectID{3}
 	group := recipientRow{Group: "team", Key: "team:" + protocol.TeamID{4}.String()}
 	s := screen{
 		Host: protocol.NodeID{1}, CanWrite: true, View: viewRecipient, Identity: group,
-		AvailableProjects: []projectRow{{Key: project.String(), Name: "Release"}},
-		SourcePlugins:     []workSourcePluginView{{Package: "test.chat"}},
-	}
-	src, err := store.SaveProjectSource(service.ProjectSource{
-		Kind: service.SourceKindPlugin, PackageID: "test.chat", Enabled: true, Target: "release-room", TargetRecipient: group.Key,
-	}, 0)
-	if err != nil {
-		t.Fatal(err)
+		BuiltinDrivers: []string{"wecom", "feishu"},
 	}
 
 	var form *channelDialogState
 	var pending func(error)
 	var submitted service.ProjectSource
 	a := screenActions{SaveProjectSource: func(draft service.ProjectSource, revision uint64, done func(error)) {
-		if revision != src.Revision {
-			t.Fatalf("save revision = %d, want %d", revision, src.Revision)
+		if revision != 0 {
+			t.Fatalf("save revision = %d, want 0", revision)
 		}
 		submitted, pending = draft, done
 	}}
@@ -158,7 +150,7 @@ func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
 		theme.Apply(c, "", theme.Light)
 		if form == nil {
 			form = channelUIOf(c)
-			form.edit(s, group.Key, src)
+			form.edit(s, group.Key, service.ProjectSource{})
 		}
 		renderChannelDialog(c, s, a)
 	}, 720, 1150)
@@ -175,34 +167,28 @@ func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
 		settle()
 	}
 	label := func(key string) string { return cat.In("en", key) }
-	delivered, done := label("assistant_channel_notify_delivered"), label("assistant_channel_notify_done")
-	assertSwitches := func(visible, checked bool) {
-		t.Helper()
-		for _, name := range []string{delivered, done} {
-			entry, ok := tester.AccessByRole(ui.RoleSwitch, name)
-			if ok != visible || ok && entry.Checked != checked {
-				t.Fatalf("%s visible=%t checked=%t, want %t/%t", name, ok, entry.Checked, visible, checked)
-			}
+	settle()
+	if !tester.HasText(label("assistant_channel_guide_wecom")) {
+		t.Fatalf("missing WeCom registration guide alert in %q", tester.Texts())
+	}
+	for _, hidden := range []string{
+		label("assistant_source_target"),
+		label("assistant_source_allow_owner_commands"),
+		label("assistant_channel_project"),
+		label("assistant_channel_members"),
+	} {
+		if tester.HasText(hidden) {
+			t.Fatalf("channel dialog should not show extra field %q", hidden)
 		}
 	}
+	form.form.pluginConfig = map[string]string{"bot_id": "bot-1", "secret": "sec-1"}
 	settle()
-	assertSwitches(false, false)
-	click(ui.RoleMenuButton, label("assistant_channel_project"))
-	click(ui.RoleMenuItem, "Release")
-	assertSwitches(true, false)
-	if !tester.HasText(label("assistant_channel_notify_scope")) {
-		t.Fatal("channel notification scope is missing")
-	}
-	click(ui.RoleSwitch, delivered)
-	click(ui.RoleSwitch, done)
-	assertSwitches(true, true)
 	click(ui.RoleButton, label("assistant_source_save"))
-	if pending == nil || !submitted.TwoWay.CommentOnDelivered || !submitted.TwoWay.CommentOnDone || submitted.Project != project {
+	if pending == nil || submitted.Kind != service.SourceKindChannel || submitted.Driver != "wecom" || submitted.Target != "" || submitted.Config["bot_id"] != "bot-1" || submitted.Config["secret"] != "sec-1" {
 		t.Fatalf("submitted channel = %+v", submitted)
 	}
 	pending(errors.New("save failed"))
 	settle()
-	assertSwitches(true, true)
 	if !tester.HasText("save failed") {
 		t.Fatal("channel editor did not surface the save failure")
 	}
@@ -211,7 +197,7 @@ func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
 	if pending == nil {
 		t.Fatal("retry did not submit")
 	}
-	saved, err := store.SaveProjectSource(submitted, src.Revision)
+	saved, err := store.SaveProjectSource(submitted, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,20 +206,10 @@ func TestChannelTaskNotificationsSaveAndRetry(t *testing.T) {
 	if form.form.open {
 		t.Fatal("successful save did not close the editor")
 	}
-	got, exists, err := store.ReadProjectSource(project, saved.ID)
-	if err != nil || !exists || got.TargetRecipient != group.Key || got.TwoWay != (service.SourceTwoWay{CommentOnDelivered: true, CommentOnDone: true}) {
+	got, exists, err := store.ReadSourceByID(saved.ID)
+	if err != nil || !exists || got.TargetRecipient != group.Key || got.Target != "" || got.Config["secret"] != "sec-1" {
 		t.Fatalf("saved channel = %+v, found=%t, error=%v", got, exists, err)
 	}
-
-	// Older projectless bindings may have saved notification preferences.
-	// Both switches remain editable even after the last one is switched off.
-	got.Project = protocol.ProjectID{}
-	form.edit(s, group.Key, got)
-	settle()
-	assertSwitches(true, true)
-	click(ui.RoleSwitch, delivered)
-	click(ui.RoleSwitch, done)
-	assertSwitches(true, false)
 }
 
 func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
@@ -274,7 +250,7 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	if dialog.form.packageID != "builtin:feishu" {
 		t.Fatal("catalog arriving after the editor opened did not select Feishu")
 	}
-	click(ui.RoleMenuButton, "Channel driver")
+	click(ui.RoleMenuButton, "Channel")
 	for _, drv := range service.ChannelDrivers {
 		if !tester.HasText(drv.Label) {
 			t.Fatalf("missing channel driver %s", drv.Label)
@@ -287,9 +263,14 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	if dialog.form.packageID != "community.im" {
 		t.Fatal("third-party channel selection was lost")
 	}
-	click(ui.RoleMenuButton, "Channel driver")
+	if !tester.HasText(cat.In("en", "assistant_channel_guide_plugin")) {
+		t.Fatal("plugin channel guide alert was not shown")
+	}
+	click(ui.RoleMenuButton, "Channel")
 	click(ui.RoleMenuItem, "Feishu")
-	dialog.form.target = "oc_x"
+	if !tester.HasText(cat.In("en", "assistant_channel_guide_feishu")) {
+		t.Fatal("Feishu channel guide alert was not shown")
+	}
 	dialog.form.pluginConfig = map[string]string{"app_id": "app", "app_secret": "test-secret"}
 	settle()
 	click(ui.RoleButton, "Save source")
@@ -316,5 +297,27 @@ func TestBuiltinGroupDriverCatalogAndSavedCredential(t *testing.T) {
 	click(ui.RoleButton, "Save source")
 	if saved == nil || saved.Driver != "feishu" || saved.Config["app_secret"] != "" {
 		t.Fatal("editing an existing channel should retain secrets on the Node")
+	}
+}
+
+func TestRenderBodyUsesToastInsteadOfTopErrorBanner(t *testing.T) {
+	cat := i18n.New(Locales)
+	tester := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderBody(c, screen{Error: "boom error", ErrorSeq: 1}, screenActions{}, func(c *ui.Context) {
+			ui.Text(c, "body-content")
+		})
+	}, 480, 320)
+	tester.SetLocale("en")
+	tester.Frame()
+	if !tester.HasText("body-content") || !tester.HasText("boom error") {
+		t.Fatalf("expected body and toast error, got %q", tester.Texts())
+	}
+	// Unlike a sticky top banner, the toast auto-dismisses even while s.Error remains set.
+	tester.Advance(10 * time.Second)
+	tester.Frame()
+	if tester.HasText("boom error") {
+		t.Fatalf("error remained stuck after toast duration: %q", tester.Texts())
 	}
 }

@@ -511,7 +511,7 @@ func (p *workbench) refreshTaskHistory() {
 			if err == nil {
 				p.taskHistory = rows
 			} else {
-				p.err = err
+				p.setErr(err)
 			}
 			p.invalidate()
 		})
@@ -534,7 +534,7 @@ func (p *workbench) refreshNodeWork() {
 			}
 			p.nodeWorkReading = false
 			if err != nil {
-				p.err = err
+				p.setErr(err)
 			}
 			p.invalidate()
 		})

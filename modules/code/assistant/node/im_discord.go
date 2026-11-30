@@ -283,7 +283,7 @@ func (d *discordDriver) dispatch(ctx context.Context, c *imConnection, f discord
 func (d *discordDriver) Send(ctx context.Context, c *imConnection, s assistant.ProjectSource, e assistant.SourceEffect) (string, error) {
 	channel, reply := e.ThreadID, e.ReplyTo
 	if channel == "" {
-		channel = s.Target
+		channel = effectiveIMTarget(s, e)
 	}
 	if reply == "" {
 		reply = e.ExternalID
@@ -291,7 +291,7 @@ func (d *discordDriver) Send(ctx context.Context, c *imConnection, s assistant.P
 	if !discordSnowflake.MatchString(channel) || !discordSnowflake.MatchString(reply) {
 		return "", errors.New("Discord message reference unavailable")
 	}
-	if channel != s.Target {
+	if s.Target != "" && channel != s.Target {
 		var ch discordChannel
 		if err := callDiscord(ctx, c, http.MethodGet, "/channels/"+channel, nil, &ch); err != nil {
 			return "", err

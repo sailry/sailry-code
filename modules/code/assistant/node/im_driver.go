@@ -45,11 +45,18 @@ type imConnection struct {
 
 func (c *imConnection) HasTarget(target string) bool {
 	for _, binding := range c.Bindings {
-		if binding.Target == target {
+		if binding.Target == "" || binding.Target == target {
 			return true
 		}
 	}
 	return false
+}
+
+func effectiveIMTarget(source assistant.ProjectSource, e assistant.SourceEffect) string {
+	if source.Target != "" {
+		return source.Target
+	}
+	return e.Target
 }
 
 func (c *imConnection) Connected() {

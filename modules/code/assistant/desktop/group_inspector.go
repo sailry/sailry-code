@@ -105,7 +105,17 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 		}
 		inspectorGroup(c, "channels", func() {
 			for _, src := range bound {
-				tags := []string{src.Target}
+				var tags []string
+				if src.Target != "" {
+					tags = append(tags, src.Target)
+				} else {
+					for _, k := range []string{"bot_id", "app_id"} {
+						if id := strings.TrimSpace(src.Config[k]); id != "" {
+							tags = append(tags, id)
+							break
+						}
+					}
+				}
 				if src.Project != (protocol.ProjectID{}) {
 					if name := screenProjectName(s, src.Project); name != "" {
 						tags = append(tags, name)

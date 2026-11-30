@@ -86,7 +86,7 @@ func (p *workbench) stageHandoff() {
 	s, ok := p.data.sessions[d.session]
 	if !ok || s.Project == nil || *s.Project != d.project {
 		p.handoffs = slices.Delete(p.handoffs, next, next+1)
-		p.err = errors.New("source conversation is unavailable")
+		p.setErr(errors.New("source conversation is unavailable"))
 		p.invalidate()
 		return
 	}
@@ -107,7 +107,7 @@ func (p *workbench) stageHandoff() {
 					if i := slices.Index(p.handoffs, d); i >= 0 {
 						p.handoffs = slices.Delete(p.handoffs, i, i+1)
 					}
-					p.err = err
+					p.setErr(err)
 				} else {
 					d.text = strings.TrimSpace(d.intro + "\n\n" + text)
 				}

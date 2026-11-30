@@ -68,7 +68,7 @@ func taskPanel(c *ui.Context, key, label string, cancel func(), body func()) {
 // the row's fields share its width and wrap below their minimum.
 func taskField(c *ui.Context, key, label string, control func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(c.Theme().Space(40)).Gap(m.tight).Children(func() {
+	ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(c.Theme().Space(40)).Gap(m.item).Children(func() {
 		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
 		control()
 	})
@@ -79,7 +79,7 @@ func taskField(c *ui.Context, key, label string, control func()) {
 // it along the column, laying the caption over the control.
 func taskStackField(c *ui.Context, key, label string, control func()) {
 	p, m := theme.Of(c), metricsOf(c)
-	ui.Column(c.Key(key)).FillWidth().Shrink(0).Gap(m.tight).Children(func() {
+	ui.Column(c.Key(key)).FillWidth().Shrink(0).Gap(m.item).Children(func() {
 		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
 		control()
 	})

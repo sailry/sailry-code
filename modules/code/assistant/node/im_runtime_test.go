@@ -44,12 +44,12 @@ func TestBuiltinGroupChannelRoutesThroughSharedAdmissionAndOutbox(t *testing.T) 
 	}
 	r := &sourceSupervisor{svc: svc}
 	message := imMessage{EventID: "event", MessageID: "message", ThreadID: "thread", ReplyTo: "message", SenderID: "admin", Text: "Please check"}
-	if err := r.receiveIM(t.Context(), src, message); err != nil || len(host.turns) != 0 {
+	if err := r.receiveIM(t.Context(), src, src.Target, message); err != nil || len(host.turns) != 0 {
 		t.Fatalf("unaddressed message triggered a turn: %v", err)
 	}
 	message.Mentioned = true
 	for range 2 {
-		if err := r.receiveIM(t.Context(), src, message); err != nil {
+		if err := r.receiveIM(t.Context(), src, src.Target, message); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -114,5 +114,42 @@ func TestBuiltinChannelDeliversLinkedTaskEventsToOriginalMessage(t *testing.T) {
 		if e.ThreadID != "thread" || e.ReplyTo != "message" {
 			t.Fatal("task notification lost its original message")
 		}
+	}
+}
+
+func TestZeroConfigOpenGroupChannelAutoRoutesAndReplies(t *testing.T) {
+	host, svc, store := newPluginChannelTestHost(t, nil)
+	team := protocol.NewTeamID()
+	host.teams = []protocol.TeamProfile{{ID: team, Name: "Dev", Revision: 1}}
+	src, err := store.SaveProjectSource(assistant.ProjectSource{
+		Kind:            assistant.SourceKindChannel,
+		Driver:          "wecom",
+		TargetRecipient: "team:" + team.String(),
+		Enabled:         true,
+		Config:          map[string]string{"bot_id": "aibot_1", "secret": "sec_1"},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &imConnection{Driver: "wecom", Config: src.Config, Bindings: []assistant.ProjectSource{src}}
+	if !conn.HasTarget("wr_chat_99") || !conn.HasTarget("u_direct_1") {
+		t.Fatal("empty target binding should match any incoming chat")
+	}
+	r := &sourceSupervisor{svc: svc}
+	if err := r.receiveIM(t.Context(), src, "wr_chat_99", imMessage{
+		EventID: "ev-1", MessageID: "msg-1", SenderID: "u_any", Name: "Lix", Text: "hello group", Mentioned: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.turns) != 1 || host.turns[0].Message.ExternalSender.Name != "Lix" || host.turns[0].Message.Text != "hello group" {
+		t.Fatalf("expected open group channel turn, got %+v", host.turns)
+	}
+	turn := protocol.TurnID{21}
+	module{}.OnTurnCompleted(t.Context(), host, native.TurnCompletionEvent{Turn: turn, ReplyText: "Group lead reply"})
+	out := &recordedIM{}
+	w := &imWorker{ctx: t.Context(), driver: out, ready: true, conn: conn}
+	r.drainIM(w, src)
+	if len(out.sent) != 1 || out.sent[0].Target != "wr_chat_99" || out.sent[0].Summary != "Group lead reply" {
+		t.Fatalf("expected reply routed back to wr_chat_99, got %+v", out.sent)
 	}
 }

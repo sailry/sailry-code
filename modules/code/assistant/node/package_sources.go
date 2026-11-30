@@ -198,6 +198,7 @@ type channelMessageInput struct {
 	SenderName   string `json:"sender_name,omitempty"`
 	SenderAvatar string `json:"sender_avatar,omitempty"`
 	ChannelName  string `json:"channel_name,omitempty"`
+	Target       string `json:"target,omitempty"`
 	ThreadID     string `json:"thread_id,omitempty"`
 	ReplyTo      string `json:"reply_to,omitempty"`
 	MentionedBot bool   `json:"mentioned_bot,omitempty"`
@@ -210,13 +211,19 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	if body == "" {
 		return nil, invalidCall("owner message text is required")
 	}
+	openGroupChannel := src.Kind == assistant.SourceKindChannel && strings.HasPrefix(src.TargetRecipient, "team:") && src.OwnerExternalID == "" && len(src.ExternalMembers) == 0
 	member, known := src.ExternalMemberByID(in.SenderID)
 	if !known {
-		return nil, permissionDenied("sender is not authorized for this binding")
+		if openGroupChannel && (in.MentionedBot || in.Direct) {
+			member = assistant.ExternalMember{ExternalID: in.SenderID, Role: assistant.ExternalMemberOwner}
+			known = true
+		} else {
+			return nil, permissionDenied("sender is not authorized for this binding")
+		}
 	}
 	owner := member.Role == assistant.ExternalMemberOwner
 	if owner {
-		if !src.AllowOwnerCommands || !in.MentionedBot && !in.Direct {
+		if (!openGroupChannel && !src.AllowOwnerCommands) || (!in.MentionedBot && !in.Direct) {
 			return nil, permissionDenied("owner commands require an enabled binding and a mention or direct message")
 		}
 		if src.Kind == assistant.SourceKindPlugin {
@@ -269,6 +276,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	receipt, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, assistant.SourceReport{
 		Sender:     &sender,
 		Role:       member.Role,
+		Target:     in.Target,
 		ThreadID:   in.ThreadID,
 		ReplyTo:    in.ReplyTo,
 		SourceID:   src.ID,

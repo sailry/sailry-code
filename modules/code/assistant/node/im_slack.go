@@ -189,12 +189,16 @@ func (d *slackDriver) Send(ctx context.Context, c *imConnection, s assistant.Pro
 		blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "plain_text", "text": string(chars[:n]), "emoji": false}})
 		chars = chars[n:]
 	}
-	body := map[string]any{"channel": s.Target, "thread_ts": thread, "text": text, "blocks": blocks, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false}
+	target := effectiveIMTarget(s, e)
+	if target == "" {
+		return "", errors.New("Slack delivery requires a channel")
+	}
+	body := map[string]any{"channel": target, "thread_ts": thread, "text": text, "blocks": blocks, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false}
 	out, err := callSlack(ctx, c, http.MethodPost, "chat.postMessage", c.Config["bot_token"], body)
 	if err != nil {
 		return "", err
 	}
-	if out.Channel != s.Target || !slackTimestamp.MatchString(out.TS) {
+	if out.Channel != target || !slackTimestamp.MatchString(out.TS) {
 		return "", errors.New("Slack message receipt unavailable")
 	}
 	return out.TS, nil

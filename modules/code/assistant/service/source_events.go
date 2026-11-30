@@ -27,7 +27,7 @@ func validatePushBinding(s ProjectSource) error {
 	case SourceKindChannel:
 		return validateBuiltinChannel(s)
 	case SourceKindPlugin:
-		if !validSourceValue(s.PackageID, 128) || strings.HasPrefix(s.PackageID, "builtin:") || !validSourceValue(s.Target, 128) {
+		if !validSourceValue(s.PackageID, 128) || strings.HasPrefix(s.PackageID, "builtin:") || (s.Target != "" && !validSourceValue(s.Target, 128)) || (s.Target == "" && !strings.HasPrefix(s.TargetRecipient, "team:")) {
 			return errors.New("select a plugin and an external source target")
 		}
 	case SourceKindFeishu:
@@ -45,6 +45,7 @@ func sourceHash(parts ...string) string {
 }
 
 type SourceReport struct {
+	Target   string `json:"target,omitempty"`
 	ThreadID string `json:"thread_id,omitempty"`
 	ReplyTo  string `json:"reply_to,omitempty"`
 	// Channel identity comes from the authenticated message path.
@@ -62,6 +63,7 @@ type SourceReport struct {
 type SourceReceipt struct {
 	Order        int                `json:"order,omitempty"`
 	Posted       bool               `json:"posted,omitempty"`
+	Target       string             `json:"target,omitempty"`
 	ThreadID     string             `json:"thread_id,omitempty"`
 	ReplyTo      string             `json:"reply_to,omitempty"`
 	Session      protocol.SessionID `json:"session,omitzero"`
@@ -76,6 +78,7 @@ type SourceReceipt struct {
 }
 
 type SourceEffect struct {
+	Target     string `json:"target,omitempty"`
 	ThreadID   string `json:"thread_id,omitempty"`
 	ReplyTo    string `json:"reply_to,omitempty"`
 	ID         string `json:"id"`
@@ -138,11 +141,12 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 // IngestSourceReport commits the original event receipt and resulting inbox and
 // triage rows together. The channel adapter checks the sender before admitting a message.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
-	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && source.AllowOwnerCommands)
+	openGroupChannel := source.Kind == SourceKindChannel && strings.HasPrefix(source.TargetRecipient, "team:") && source.OwnerExternalID == "" && len(source.ExternalMembers) == 0
+	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && (source.AllowOwnerCommands || openGroupChannel))
 	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && report.Sender == nil && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
 		return SourceReceipt{}, errors.New("invalid source event")
 	}
-	if report.ThreadID != "" && !validSourceValue(report.ThreadID, 128) || report.ReplyTo != "" && !validSourceValue(report.ReplyTo, 128) {
+	if report.Target != "" && !validSourceValue(report.Target, 128) || report.ThreadID != "" && !validSourceValue(report.ThreadID, 128) || report.ReplyTo != "" && !validSourceValue(report.ReplyTo, 128) {
 		return SourceReceipt{}, errors.New("invalid external message routing")
 	}
 	if !ownerMessage && source.Project == (protocol.ProjectID{}) && !strings.HasPrefix(source.TargetRecipient, "team:") {
@@ -180,7 +184,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 		return prev, nil
 	}
-	receipt := SourceReceipt{Order: len(data.SourceEvents) + 1, FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
+	receipt := SourceReceipt{Order: len(data.SourceEvents) + 1, FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, Target: report.Target, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
 	if pending && source.Project != (protocol.ProjectID{}) {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
 			return SourceReceipt{}, err
@@ -318,6 +322,7 @@ func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt
 		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
 		Binding:    source.Binding,
 		ExternalID: receipt.ExternalID,
+		Target:     receipt.Target,
 		ThreadID:   receipt.ThreadID,
 		ReplyTo:    receipt.ReplyTo,
 		Event:      "turn_reply",
@@ -371,7 +376,7 @@ func (s *Store) FinishSourceWake(id string) error {
 
 // A ticket may receive later updates from other threads. Its first reported
 // route remains the destination for delivery and acceptance notifications.
-func (data *storeData) sourceTaskRoute(binding, externalID string) (string, string) {
+func (data *storeData) sourceTaskRoute(binding, externalID string) (string, string, string) {
 	var first SourceReceipt
 	var firstKey string
 	for key, r := range data.SourceEvents {
@@ -382,7 +387,7 @@ func (data *storeData) sourceTaskRoute(binding, externalID string) (string, stri
 			first, firstKey = r, key
 		}
 	}
-	return first.ThreadID, first.ReplyTo
+	return first.Target, first.ThreadID, first.ReplyTo
 }
 
 // The external intent shares the board transition's durable write. Rebuilding
@@ -422,10 +427,10 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 			if data.SourceEffects == nil {
 				data.SourceEffects = make(map[string]SourceEffect)
 			}
-			thread, replyTo := data.sourceTaskRoute(source.Binding, ext)
+			target, thread, replyTo := data.sourceTaskRoute(source.Binding, ext)
 			data.SourceEffects[key] = SourceEffect{
 				ID: key, Sequence: len(data.Records), Binding: source.Binding, ExternalID: ext,
-				ThreadID: thread, ReplyTo: replyTo, Event: event, Title: item.Title,
+				Target: target, ThreadID: thread, ReplyTo: replyTo, Event: event, Title: item.Title,
 				Summary: truncateUTF8Bytes(detail, 512), Detail: truncateUTF8Bytes(item.Delivery, 2048), State: "pending",
 			}
 		}

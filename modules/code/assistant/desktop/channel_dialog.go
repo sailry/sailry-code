@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -9,7 +8,6 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -103,14 +101,20 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 		}
 	})
 	driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
-	targetHint := ""
-	if channel != nil && builtin {
-		targetHint = i18n.T(c, "assistant_channel_target_"+driverID)
+	if channel != nil {
+		if builtin {
+			if _, ok := service.BuiltinChannelDriver(driverID); ok {
+				kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_"+driverID), nil)
+			}
+		} else if f.packageID != "" {
+			kit.Alert(c, "guide", kit.Info, i18n.T(c, "assistant_channel_guide_plugin"), nil)
+		}
+	} else {
+		label := i18n.T(c, "assistant_source_target")
+		taskStackField(c, "target", label, func() {
+			ui.TextInput(c.Key("target-in"), &f.target).Label(label).FillWidth().Disabled(locked || immutable).OnSubmit(submit)
+		})
 	}
-	label := i18n.T(c, "assistant_source_target")
-	taskStackField(c, "target", label, func() {
-		ui.TextInput(c.Key("target-in"), &f.target).Label(label).Placeholder(targetHint).FillWidth().Disabled(locked || immutable).OnSubmit(submit)
-	})
 	var current *workSourcePluginView
 	for i := range s.SourcePlugins {
 		if s.SourcePlugins[i].Package == f.packageID {
@@ -150,15 +154,6 @@ func renderPluginFields(c *ui.Context, s screen, f *sourcesDialogState, channel 
 			ui.TextInput(c.Key("input"), &value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
 		})
 		f.pluginConfig[key] = value
-	}
-	if channel != nil && (builtin || f.allowOwnerCommands || current != nil && current.AllowOwnerCommand) {
-		sourceSwitchRow(c, "owner-commands", i18n.T(c, "assistant_source_allow_owner_commands"), &f.allowOwnerCommands, locked)
-		if f.allowOwnerCommands {
-			label := i18n.T(c, "assistant_source_owner_external_id")
-			taskStackField(c, "owner-id", label, func() {
-				ui.TextInput(c.Key("input"), &f.ownerExternalID).Label(label).FillWidth().Disabled(locked).OnSubmit(submit)
-			})
-		}
 	}
 }
 
@@ -201,7 +196,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 	tasks := taskUIOf(c)
 	locked := !s.CanWrite || f.busy
 	submit := func() {
-		if locked || a.SaveProjectSource == nil || f.packageID == "" || strings.TrimSpace(f.target) == "" {
+		if locked || a.SaveProjectSource == nil || f.packageID == "" {
 			return
 		}
 		driverID, builtin := strings.CutPrefix(f.packageID, "builtin:")
@@ -271,24 +266,9 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 		ui.Column(c.Key("frame")).Width(min(w-64, 540)).MaxHeight(h - 96).MinHeight(0).Gap(12).Children(func() {
 			ui.Text(c.Key("title"), heading).FontSize(kit.RowFont)
 			ui.Scroll(c.Key("scroll")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c.Key("fields")).FillWidth().Gap(10).Children(func() {
+				ui.Column(c.Key("fields")).FillWidth().Gap(metricsOf(c).inset).Children(func() {
 					renderPluginFields(c, s, f, d, locked, submit)
-					opts := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_channel_no_project")}}
-					for _, p := range s.AvailableProjects {
-						opts = append(opts, kit.SelectOption{Value: p.Key, Label: p.Name})
-					}
-					label := i18n.T(c, "assistant_channel_project")
-					taskStackField(c, "project", label, func() {
-						el, _ := kit.SelectField(c.Key("project"), "channel-project", &d.projectKey, kit.SelectProps{Options: opts, Label: label, Disabled: locked})
-						el.FillWidth()
-					})
-					if d.projectKey != "" || d.hadTaskNotifications || f.commentOnDelivered || f.commentOnDone {
-						sourceSwitchRow(c, "notify-delivered", i18n.T(c, "assistant_channel_notify_delivered"), &f.commentOnDelivered, locked)
-						sourceSwitchRow(c, "notify-done", i18n.T(c, "assistant_channel_notify_done"), &f.commentOnDone, locked)
-						ui.Text(c.Key("notify-scope"), i18n.T(c, "assistant_channel_notify_scope")).FillWidth().FontSize(kit.CaptionFont).TextColor(theme.Of(c).Description())
-					}
 					sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
-					renderExternalMembers(c, d, locked)
 				})
 			})
 			if f.problem != "" {
@@ -296,44 +276,11 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			}
 			ui.Row(c.Key("actions")).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(f.close)
-				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_source_save"), locked || f.packageID == "" || strings.TrimSpace(f.target) == "", f.busy).OnClick(submit)
+				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "assistant_source_save"), locked || f.packageID == "", f.busy).OnClick(submit)
 			})
 		})
 	}).Label(heading)
 	if !open && !f.busy {
 		f.close()
 	}
-}
-
-func renderExternalMembers(c *ui.Context, d *channelDialogState, locked bool) {
-	ui.Column(c.Key("members")).FillWidth().Gap(8).Children(func() {
-		ui.Row(c.Key("heading")).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c.Key("title"), i18n.T(c, "assistant_channel_members")).FontSize(kit.RowFont).Grow(1)
-			kit.IconButton(c.Key("add"), icons.Plus, i18n.T(c, "assistant_channel_member_add"), 28, false).Disabled(locked).OnClick(func() { d.members = append(d.members, service.ExternalMember{Role: service.ExternalMemberMember}) })
-		})
-		options := []kit.SelectOption{}
-		for _, role := range []service.ExternalMemberRole{service.ExternalMemberOwner, service.ExternalMemberMember, service.ExternalMemberObserver} {
-			options = append(options, kit.SelectOption{Value: string(role), Label: i18n.T(c, "assistant_channel_role_"+string(role))})
-		}
-		for i := range d.members {
-			m := &d.members[i]
-			ui.Column(c.Key(i)).FillWidth().Gap(6).Children(func() {
-				ui.Row(c.Key("identity")).FillWidth().Gap(6).Children(func() {
-					label := i18n.T(c, "assistant_channel_member_id")
-					ui.TextInput(c.Key("id"), &m.ExternalID).Label(label).Placeholder(label).Grow(1).MinWidth(0).Disabled(locked)
-					label = i18n.T(c, "assistant_channel_member_name")
-					ui.TextInput(c.Key("name"), &m.Name).Label(label).Placeholder(label).Grow(1).MinWidth(0).Disabled(locked)
-				})
-				ui.Row(c.Key("access")).FillWidth().Gap(6).Children(func() {
-					value := string(m.Role)
-					el, changed := kit.SelectField(c.Key("role"), fmt.Sprintf("channel-member-role-%d", i), &value, kit.SelectProps{Label: i18n.T(c, "assistant_channel_member_role"), Options: options, Disabled: locked})
-					el.Grow(1)
-					if changed {
-						m.Role = service.ExternalMemberRole(value)
-					}
-					kit.IconButton(c.Key("remove"), icons.Trash, i18n.T(c, "assistant_channel_member_remove"), 28, false).Disabled(locked).OnClick(func() { d.members = slices.Delete(d.members, i, i+1) })
-				})
-			})
-		}
-	})
 }

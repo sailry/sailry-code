@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,10 +84,10 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 		c.OnReceive = func(ctx context.Context, target string, msg imMessage) error {
 			var errs []error
 			for _, src := range sources {
-				if src.Target != target {
+				if src.Target != "" && src.Target != target {
 					continue
 				}
-				if err := r.receiveIM(ctx, src, msg); err != nil {
+				if err := r.receiveIM(ctx, src, target, msg); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -100,13 +101,20 @@ func (r *sourceSupervisor) reconcileIM(sources []assistant.ProjectSource) {
 	}
 }
 
-func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectSource, msg imMessage) error {
+func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectSource, target string, msg imMessage) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	member, known := src.ExternalMemberByID(msg.SenderID)
-	if !known || member.Role == assistant.ExternalMemberOwner && (!src.AllowOwnerCommands || !msg.Mentioned && !msg.Direct) {
-		return nil
+	openGroupChannel := src.Kind == assistant.SourceKindChannel && strings.HasPrefix(src.TargetRecipient, "team:") && src.OwnerExternalID == "" && len(src.ExternalMembers) == 0
+	if openGroupChannel {
+		if !msg.Mentioned && !msg.Direct {
+			return nil
+		}
+	} else {
+		member, known := src.ExternalMemberByID(msg.SenderID)
+		if !known || member.Role == assistant.ExternalMemberOwner && (!src.AllowOwnerCommands || !msg.Mentioned && !msg.Direct) {
+			return nil
+		}
 	}
 	host := r.svc.host
 	user, err := host.CurrentUser(ctx)
@@ -127,7 +135,7 @@ func (r *sourceSupervisor) receiveIM(ctx context.Context, src assistant.ProjectS
 		msg.AvatarURL = ""
 	}
 	msg.Text = truncateUTF8(msg.Text, 65536)
-	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
+	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, Target: target, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
 	if err != nil {
 		var fault *protocol.Fault
 		if errors.As(err, &fault) && (fault.Code == protocol.ErrorCodeInvalidRequest || fault.Code == protocol.ErrorCodePermissionDenied || fault.Code == protocol.ErrorCodeNotFound || fault.Code == protocol.ErrorCodeRevisionConflict) {

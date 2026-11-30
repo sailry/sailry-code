@@ -219,9 +219,23 @@ func sourceDisplayTarget(src service.ProjectSource) string {
 	case service.SourceKindSentryProject:
 		return src.SentryOrg + "/" + src.SentryProject
 	case service.SourceKindPlugin:
-		return src.PackageID + " / " + src.Target
+		if src.Target != "" {
+			return src.PackageID + " / " + src.Target
+		}
+		return src.PackageID
 	case service.SourceKindFeishu, service.SourceKindChannel:
-		return src.Target
+		if src.Target != "" {
+			return src.Target
+		}
+		for _, k := range []string{"bot_id", "app_id"} {
+			if id := strings.TrimSpace(src.Config[k]); id != "" {
+				return id
+			}
+		}
+		if d, ok := service.BuiltinChannelDriver(src.Driver); ok {
+			return d.Label
+		}
+		return src.ID
 	default:
 		return src.ID
 	}

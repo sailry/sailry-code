@@ -171,7 +171,8 @@ func dingTalkMessage(app, raw string) (string, imMessage) {
 
 func (dingTalkDriver) Send(ctx context.Context, c *imConnection, source assistant.ProjectSource, e assistant.SourceEffect) (string, error) {
 	content := imDeliveryText(e)
-	if content == "" || source.Target == "" {
+	target := effectiveIMTarget(source, e)
+	if content == "" || target == "" {
 		return "", errors.New("DingTalk delivery requires a target and text")
 	}
 	var token struct {
@@ -190,14 +191,14 @@ func (dingTalkDriver) Send(ctx context.Context, c *imConnection, source assistan
 	}
 	path := "/robot/groupMessages/send"
 	input := map[string]any{"robotCode": app, "msgKey": "sampleText", "msgParam": string(param)}
-	if user, direct := strings.CutPrefix(source.Target, "dm:"); direct {
+	if user, direct := strings.CutPrefix(target, "dm:"); direct {
 		if user == "" {
 			return "", errors.New("missing DingTalk direct recipient")
 		}
 		path = "/robot/oToMessages/batchSend"
 		input["userIds"] = []string{user}
 	} else {
-		input["openConversationId"] = source.Target
+		input["openConversationId"] = target
 	}
 	var sent struct {
 		Key     string   `json:"processQueryKey"`

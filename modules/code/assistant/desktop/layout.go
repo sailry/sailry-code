@@ -13,13 +13,19 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+type errorToastKey struct{}
+type errorToastState struct{ lastSeq uint64 }
+
 // renderBody draws the main content: notices, then either the custom view
 // (active Bot/group chat) or the work board.
 func renderBody(c *ui.Context, s screen, a screenActions, content func(*ui.Context)) {
 	flushTaskToasts(c, taskUIOf(c))
-	// Errors stay above the content so the active workspace remains usable.
 	if s.Error != "" {
-		notice(c, "err", icons.CircleX, s.Error, true)
+		errState := ui.Local(c.Root(), errorToastKey{}, func() errorToastState { return errorToastState{} })
+		if s.ErrorSeq == 0 || s.ErrorSeq != errState.lastSeq {
+			errState.lastSeq = s.ErrorSeq
+			kit.Toast(c, kit.Failed, s.Error)
+		}
 	}
 	if s.ReadOnly {
 		notice(c, "ro", nil, i18n.T(c, "assistant_read_only"), false)

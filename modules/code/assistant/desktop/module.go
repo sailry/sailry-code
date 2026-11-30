@@ -62,6 +62,7 @@ type screen struct {
 	Contacts                    []contactRow
 	Identity                    recipientRow
 	Selected, Error             string
+	ErrorSeq                    uint64
 	Projects                    []projectRow
 	AvailableProjects           []projectRow
 	Project                     string
@@ -223,6 +224,7 @@ type workbench struct {
 	workGen                  uint64
 	reloadGen, mutateGen     uint64
 	err                      error
+	errSeq                   uint64
 
 	conversations   map[service.Scope]view.Conversation
 	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
@@ -645,6 +647,7 @@ func (p *workbench) projectScreen() {
 	}
 	if p.err != nil {
 		s.Error = p.err.Error()
+		s.ErrorSeq = p.errSeq
 	}
 	for _, r := range p.data.recipients {
 		row := r.recipientRow
@@ -1030,6 +1033,13 @@ func (p *workbench) link(item service.Item) {
 	}
 }
 
+func (p *workbench) setErr(err error) {
+	p.err = err
+	if err != nil {
+		p.errSeq++
+	}
+}
+
 func (p *workbench) reload() { p.run(nil) }
 
 func (p *workbench) run(work func() error) { p.runAfter(work, nil) }
@@ -1104,10 +1114,16 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 			if done != nil && p.active {
 				done(err) // A read failure must not turn an admitted save into a retry.
 			}
-			if err == nil {
-				err = readErr
+			if done != nil {
+				if err == nil {
+					p.setErr(readErr)
+				}
+			} else {
+				if err == nil {
+					err = readErr
+				}
+				p.setErr(err)
 			}
-			p.err = err
 			if p.active {
 				p.invalidate()
 			}

@@ -201,7 +201,7 @@ func (telegramDriver) Send(ctx context.Context, c *imConnection, s assistant.Pro
 	if len(text) == 0 {
 		return "", errors.New("empty Telegram delivery")
 	}
-	chat, err := strconv.ParseInt(s.Target, 10, 64)
+	chat, err := strconv.ParseInt(effectiveIMTarget(s, e), 10, 64)
 	if err != nil || chat == 0 {
 		return "", errors.New("invalid Telegram chat ID")
 	}

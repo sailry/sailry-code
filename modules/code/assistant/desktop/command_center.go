@@ -413,7 +413,6 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 		if useNode {
 			input := map[string]any{
 				"id":                   draft.ID,
-				"project":              draft.Project,
 				"expected_revision":    expectedRev,
 				"kind":                 draft.Kind,
 				"target":               draft.Target,
@@ -445,7 +444,10 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"sentry_query":         draft.SentryQuery,
 				"two_way":              draft.TwoWay,
 			}
-			if draft.Kind.Polled() {
+			if draft.Project != (protocol.ProjectID{}) {
+				input["project"] = draft.Project
+			}
+			if draft.Kind.Polled() && draft.Account != (protocol.ConnectorAccountID{}) {
 				input["account"] = draft.Account
 			}
 			scope := draft.Project
@@ -473,13 +475,16 @@ func (p *workbench) deleteProjectSource(project protocol.ProjectID, id string, e
 	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
 	p.runAfter(func() error {
 		if useNode {
-			_, err := callNodeBoard[struct {
-				Deleted bool `json:"deleted"`
-			}](services, ctx, "source_delete", project, map[string]any{
-				"project":           project,
+			payload := map[string]any{
 				"id":                id,
 				"expected_revision": expectedRev,
-			})
+			}
+			if project != (protocol.ProjectID{}) {
+				payload["project"] = project
+			}
+			_, err := callNodeBoard[struct {
+				Deleted bool `json:"deleted"`
+			}](services, ctx, "source_delete", project, payload)
 			return err
 		}
 		if store == nil {

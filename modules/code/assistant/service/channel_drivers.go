@@ -47,8 +47,8 @@ func (s ProjectSource) ChannelKey() string {
 
 func validateBuiltinChannel(s ProjectSource) error {
 	d, ok := BuiltinChannelDriver(s.Driver)
-	if !ok || s.PackageID != "" || !strings.HasPrefix(s.TargetRecipient, "team:") || !validSourceValue(s.Target, 128) {
-		return errors.New("select a built-in channel, group and external target")
+	if !ok || s.PackageID != "" || !strings.HasPrefix(s.TargetRecipient, "team:") || (s.Target != "" && !validSourceValue(s.Target, 128)) {
+		return errors.New("select a built-in channel and group")
 	}
 	for _, key := range d.Fields {
 		if !validSourceValue(s.Config[key], 512) {
