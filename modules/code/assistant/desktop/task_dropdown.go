@@ -46,34 +46,6 @@ func renderProjectIconAt(c *ui.Context, project projectRow, size float32) {
 	})
 }
 
-func taskOwnerSelectOptions(c *ui.Context, s screen, unassigned bool) []kit.SelectOption {
-	var options []kit.SelectOption
-	if unassigned {
-		options = append(options, kit.SelectOption{
-			Value: "",
-			Label: i18n.T(c, "assistant_task_owner_none"),
-		})
-	}
-	options = append(options, kit.SelectOption{
-		Value: taskOwnerHuman,
-		Label: i18n.T(c, "assistant_task_owner_human"),
-	})
-	seen := map[string]bool{}
-	for _, group := range []string{"team", "role"} {
-		for _, r := range s.Recipients {
-			if r.Group != group || seen[r.Key] {
-				continue
-			}
-			seen[r.Key] = true
-			options = append(options, kit.SelectOption{
-				Value: r.Key,
-				Label: r.displayName(c),
-			})
-		}
-	}
-	return options
-}
-
 // fillOwnerMenu populates a Kit menu with avatar-led owner entries separated
 // into unassigned/self, groups, and Bots (omitting model-only fallback).
 func fillOwnerMenu(c *ui.Context, s screen, menu *kit.Menu, selected string, unassigned bool, pick func(string)) {

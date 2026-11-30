@@ -9,6 +9,7 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -199,26 +200,61 @@ func renderDigestDialog(c *ui.Context, s screen, a screenActions) {
 }
 
 func renderDigestBotPicker(c *ui.Context, id string, s screen, bot *string, locked bool) {
-	options := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_digest_bot_default")}}
+	p, m := theme.Of(c), metricsOf(c)
+	current := strings.TrimSpace(*bot)
+	var bots []contactRow
+	var selected *contactRow
 	seen := map[string]bool{"": true}
 	for _, contact := range s.Contacts {
 		if contact.Group != "role" || seen[contact.Key] {
 			continue
 		}
 		seen[contact.Key] = true
-		options = append(options, kit.SelectOption{Value: contact.Key, Label: contact.displayName(c)})
+		bots = append(bots, contact)
+		if contact.Key == current {
+			copied := contact
+			selected = &copied
+		}
 	}
-	current := strings.TrimSpace(*bot)
-	if current != "" && !seen[current] {
-		options = append(options, kit.SelectOption{Value: current, Label: current})
-	}
-	el, changed := kit.SelectField(c.Key(id), "assistant-"+id, &current, kit.SelectProps{
-		Label: i18n.T(c, "assistant_digest_bot"), Options: options, Disabled: locked,
-	})
-	el.FillWidth()
-	if changed {
-		*bot = current
-	}
+	menuID := "assistant-" + id
+	kit.MenuButton(c.Key(id), menuID, func(b ui.Element) {
+		open := kit.MenuOpen(c, menuID)
+		b.Label(i18n.T(c, "assistant_digest_bot")).FillWidth().Height(36).PaddingX(12).Gap(8).Radius(p.Radius).
+			Border(1, p.Border).Background(p.Surface).AlignItems(ui.Center).Disabled(locked)
+		if !locked && (open || b.Hovered() || b.Pressed()) {
+			b.Background(p.Hover)
+		}
+		b.Children(func() {
+			switch {
+			case selected != nil:
+				renderAvatarAt(c, selected.recipientRow, 18)
+				ui.Text(c, selected.displayName(c)).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			case current != "":
+				ui.Text(c, current).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			default:
+				ui.Text(c, i18n.T(c, "assistant_digest_bot_default")).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			}
+			ui.Icon(c, icons.ChevronDown).FontSize(14).Shrink(0).TextColor(p.MutedForeground)
+		})
+	}, func(menu *kit.Menu) {
+		if menu.Item(i18n.T(c, "assistant_digest_bot_default")).Checked(current == "").Chosen() {
+			*bot = ""
+		}
+		if len(bots) > 0 || (current != "" && selected == nil) {
+			menu.Separator()
+		}
+		for _, contact := range bots {
+			row := contact
+			if menu.Item(row.displayName(c)).Mark(func() { renderAvatarAt(c, row.recipientRow, 16) }).Checked(row.Key == current).Chosen() {
+				*bot = row.Key
+			}
+		}
+		if current != "" && selected == nil {
+			if menu.Item(current).Checked(true).Chosen() {
+				*bot = current
+			}
+		}
+	}, kit.MenuOptions{MaxHeight: 320, Match: true})
 }
 
 func digestFormField(c *ui.Context, key, label string, trailing, control func()) {

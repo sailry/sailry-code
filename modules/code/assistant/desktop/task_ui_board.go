@@ -132,12 +132,27 @@ func renderOwnerPick(c *ui.Context, state *taskBoardUI, s screen, a screenAction
 				"project", itemProject(c, s, item.Project).Name)).FontSize(m.title).TextColor(p.MutedForeground).MaxLines(3).Shrink(1).MinWidth(0)
 		})
 		ui.Row(c.Key("choice")).FillWidth().Wrap().Gap(m.item).AlignItems(ui.Center).Children(func() {
-			kit.SelectField(c.Key("owner"), "assistant-task-pick-owner", &k.owner, kit.SelectProps{
-				Label:       i18n.T(c, "assistant_task_owner"),
-				Placeholder: i18n.T(c, "assistant_task_owner_choose"),
-				Options:     taskOwnerSelectOptions(c, s, false),
-				Disabled:    k.busy || !s.CanWrite,
-			})
+			const menuID = "assistant-task-pick-owner"
+			disabled := k.busy || !s.CanWrite
+			kit.MenuButton(c.Key("owner"), menuID, func(b ui.Element) {
+				open := kit.MenuOpen(c, menuID)
+				b.Label(i18n.T(c, "assistant_task_owner")).MinWidth(220).Height(36).PaddingX(12).Gap(8).Radius(p.Radius).
+					Border(1, p.Border).Background(p.Surface).AlignItems(ui.Center).Disabled(disabled)
+				if !disabled && (open || b.Hovered() || b.Pressed()) {
+					b.Background(p.Hover)
+				}
+				b.Children(func() {
+					if k.owner != "" {
+						renderOwnerAvatarAt(c, s, k.owner, 18)
+						ui.Text(c, taskOwnerName(c, s, k.owner)).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					} else {
+						ui.Text(c, i18n.T(c, "assistant_task_owner_choose")).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					}
+					ui.Icon(c, icons.ChevronDown).FontSize(14).Shrink(0).TextColor(p.MutedForeground)
+				})
+			}, func(menu *kit.Menu) {
+				fillOwnerMenu(c, s, menu, k.owner, false, func(next string) { k.owner = next })
+			}, kit.MenuOptions{MaxHeight: 320, Match: true})
 			ui.Box(c.Key("space")).Grow(1)
 			ui.Row(c.Key("footer")).Gap(m.item).Shrink(0).Children(func() {
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(k.busy).OnClick(cancel)
