@@ -79,7 +79,7 @@ func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled boo
 	ui.Row(c.Key(key)).Wrap().Gap(m.tight).AlignItems(ui.Center).Children(func() {
 		for day := 1; day <= 7; day++ {
 			idx := day - 1
-			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], true, disabled, func() {
+			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], disabled, func() {
 				days[idx] = !days[idx]
 				if onChange != nil {
 					onChange()

@@ -115,46 +115,60 @@ func scheduledLabel(c *ui.Context, at time.Time, zone string) string {
 	return label
 }
 
-// scheduleChip is a day or preset toggle as high as the selects beside
-// it. A chosen day uses high-contrast inverted colors; a matching preset,
-// which only describes the days, uses the neutral selected fill.
-func scheduleChip(c *ui.Context, key, label string, selected, solid, disabled bool, toggle func()) ui.Element {
+// scheduleChip is a weekday toggle matching the selects beside it. Chosen days
+// use the theme's primary button surface without an extra border; unselected
+// days stay quiet on the secondary surface.
+func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, toggle func()) ui.Element {
 	p, m := theme.Of(c), metricsOf(c)
 	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
 		Height(c.Theme().Space(8)).PaddingX(m.item).Radius(p.Radius).
 		Center().Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(toggle)
 	ink := p.MutedForeground
-	switch {
-	case selected && solid:
-		b.Background(p.Foreground).Border(1, p.Foreground)
-		ink = p.Background
-	case selected:
-		b.Background(p.Selected()).Border(1, p.Border)
-		ink = p.Foreground
-	default:
-		b.Border(1, p.Border)
+	if selected {
+		bg := p.ButtonPrimary
+		switch {
+		case b.Pressed() && !disabled:
+			bg = p.ButtonPrimaryActive
+		case b.Hovered() && !disabled:
+			bg = p.ButtonPrimaryHi
+		}
+		b.Background(bg)
+		ink = p.OnPrimary
+	} else {
+		b.Background(p.ButtonSecondary).Border(1, p.Border)
 		if b.Hovered() && !disabled {
 			b.Background(p.Hover)
 			ink = p.Foreground
 		}
 	}
-	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine() })
+	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).FontWeight(500).TextColor(ink).SingleLine() })
 	return b
 }
 
-// renderDayPresets offers Weekdays and Every day presets alongside day selectors.
+// renderDayPresets offers a compact segmented switch between Weekdays, Every day and Custom.
 func renderDayPresets(c *ui.Context, days *[7]bool, locked bool) {
-	m := metricsOf(c)
-	presets := []struct {
-		key  string
-		days [7]bool
-	}{
-		{"assistant_digest_weekdays", [7]bool{true, true, true, true, true, false, false}},
-		{"assistant_digest_everyday", [7]bool{true, true, true, true, true, true, true}},
+	weekdays := [7]bool{true, true, true, true, true, false, false}
+	everyday := [7]bool{true, true, true, true, true, true, true}
+	active := 2
+	switch *days {
+	case weekdays:
+		active = 0
+	case everyday:
+		active = 1
 	}
-	ui.Row(c.Key("presets")).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-		for _, preset := range presets {
-			scheduleChip(c, preset.key, i18n.T(c, preset.key), *days == preset.days, false, locked, func() { *days = preset.days })
+	options := []string{
+		i18n.T(c, "assistant_digest_weekdays"),
+		i18n.T(c, "assistant_digest_everyday"),
+		i18n.T(c, "assistant_digest_custom"),
+	}
+	seg := kit.Segmented(c, "presets", &active, options, kit.SegmentedProps{Size: kit.SizeSmall, Disabled: locked})
+	seg.Label(i18n.T(c, "assistant_schedule_days"))
+	if seg.Changed() {
+		switch active {
+		case 0:
+			*days = weekdays
+		case 1:
+			*days = everyday
 		}
-	})
+	}
 }
