@@ -508,18 +508,13 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "")
 	}
 	var more, form func() // the stage's actions, and its open form
+	var overflowIncludeDeliver bool
+	var overflowCancel func()
 	switch item.Status {
 	case service.InProgress:
-		deliver := func() {
-			renderTaskDeliverOpen(c, d, item, s)
-			if pane.cancel != nil {
-				renderTaskMore(c, d, item, s, false, pane.cancel)
-			}
-		}
-		if reply || approval {
-			// The reply or approval action leads; delivering on the
-			// executor's behalf steps back into More.
-			deliver = func() { renderTaskMore(c, d, item, s, true, pane.cancel) }
+		canDeliver := taskCanDeliverManually(item)
+		if !canDeliver {
+			d.deliver = false
 		}
 		if item.ReviewNote != "" {
 			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote)
@@ -532,20 +527,25 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 		}
 		if d.deliver {
 			form = func() { renderTaskDeliver(c, state, item, s, a) }
-		} else {
-			more = deliver
+		} else if canDeliver {
+			if reply || approval {
+				// The reply or approval action leads; manual submission steps
+				// back into More.
+				overflowIncludeDeliver = true
+			} else {
+				more = func() { renderTaskDeliverOpen(c, d, item, s) }
+			}
+			overflowCancel = pane.cancel
+		} else if !taskStartable(item) {
+			overflowCancel = pane.cancel
 		}
 	case service.InReview:
 		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
 		if d.reject {
 			form = func() { renderTaskReturn(c, state, item, s, a) }
 		} else {
-			more = func() {
-				renderTaskReview(c, state, item, s, a, reply || approval)
-				if pane.cancel != nil {
-					renderTaskMore(c, d, item, s, false, pane.cancel)
-				}
-			}
+			more = func() { renderTaskReview(c, state, item, s, a, reply || approval) }
+			overflowCancel = pane.cancel
 		}
 	case service.Done:
 		if item.PendingDelivery != "" {
@@ -563,10 +563,11 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
 		}
 	}
-	// The primary action leads the row, as in the accepted modal; Stop ends
-	// it, whatever the stage. Keep Shrink(0) so the situation card hugs its
-	// content without leaving trailing vertical dead space.
-	if reply || approval || pane.stop != nil || more != nil {
+	// The primary action leads the row, as in the accepted modal; Stop and the
+	// overflow menu end it, whatever the stage. Keep Shrink(0) so the situation
+	// card hugs its content without leaving trailing vertical dead space.
+	hasOverflow := overflowIncludeDeliver || overflowCancel != nil
+	if reply || approval || more != nil || pane.stop != nil || hasOverflow {
 		ui.Row(c.Key("actions")).FillWidth().Shrink(0).Padding(m.tight, 0, 0, 0).Gap(m.item).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
 			if reply {
 				// kit.Primary is only the button's look and name; PrimaryBusy
@@ -591,6 +592,9 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			if pane.stop != nil {
 				renderTaskStop(c, s, pane.stop)
 			}
+			if hasOverflow {
+				renderTaskMore(c, d, item, s, overflowIncludeDeliver, overflowCancel)
+			}
 		})
 	}
 	if form != nil {
@@ -608,13 +612,11 @@ func taskReplyLabel(c *ui.Context, task boardTask, s screen) string {
 	return i18n.T(c, "assistant_task_reply_to", "name", taskOwnerName(c, s, who))
 }
 
-// renderTaskMore holds secondary task actions (deliver on behalf, cancel task).
+// renderTaskMore holds secondary task actions (submit for review when reply
+// leads, cancel task).
 func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen, includeDeliver bool, cancel func()) {
 	m := metricsOf(c)
-	label := i18n.T(c, "assistant_task_deliver_for")
-	if item.Owner == taskOwnerHuman || item.Owner == "" {
-		label = i18n.T(c, "assistant_task_deliver")
-	}
+	label := i18n.T(c, "assistant_task_deliver")
 	kit.MenuButton(c.Key("more"), "assistant-task-more-"+itemNumber(item.ID), func(b ui.Element) {
 		kit.IconLook(c, b, icons.Ellipsis, i18n.T(c, "assistant_task_more"), "", m.control, false)
 	}, func(menu *kit.Menu) {
@@ -683,6 +685,13 @@ func taskHasExecution(item service.Item) bool { return item.Assignment != (proto
 
 func taskAgentOwner(owner string) bool {
 	return owner == service.OwnerModel || strings.HasPrefix(owner, "team:") || strings.HasPrefix(owner, "role:")
+}
+
+// taskCanDeliverManually reports whether the user owns the task (or no owner
+// is assigned) and can submit a manual delivery summary for review. Bot- and
+// Group-owned tasks deliver through their own execution tools instead.
+func taskCanDeliverManually(item service.Item) bool {
+	return item.Owner == taskOwnerHuman || item.Owner == ""
 }
 
 // taskStartable: a To do task without work starts; so does one dragged into
@@ -781,14 +790,10 @@ func taskProjectLabel(c *ui.Context, s screen, key string) string {
 	return i18n.T(c, "assistant_no_project")
 }
 
-// renderTaskDeliverOpen opens the delivery form on request, so the first
-// screen stays the task; for an agent's task the action reads as delivering
-// on its behalf.
+// renderTaskDeliverOpen opens the manual delivery form for self-owned or
+// unassigned tasks.
 func renderTaskDeliverOpen(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
-	label := i18n.T(c, "assistant_task_deliver_for")
-	if item.Owner == taskOwnerHuman || item.Owner == "" {
-		label = i18n.T(c, "assistant_task_deliver")
-	}
+	label := i18n.T(c, "assistant_task_deliver")
 	kit.Secondary(c.Key("deliver-open"), label).Disabled(!s.CanWrite).Shrink(0).OnClick(func() { d.deliver, d.problem = true, "" })
 }
 
