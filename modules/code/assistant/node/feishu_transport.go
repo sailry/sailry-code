@@ -52,6 +52,10 @@ func feishuJSON(ctx context.Context, method, path, token string, input, out any)
 	if err != nil {
 		return errors.New("Feishu API response unavailable")
 	}
+	return parseFeishuResponse(raw, out)
+}
+
+func parseFeishuResponse(raw []byte, out any) error {
 	var status struct {
 		Code *int `json:"code"`
 	}
@@ -227,21 +231,35 @@ func feishuConnect(ctx context.Context, app string, event func(context.Context, 
 	if err != nil {
 		return err
 	}
+	return openFeishuStream(ctx, app, secret, feishuJSON, dialLegacyFeishu, nil, event)
+}
+
+type feishuAPICall func(context.Context, string, string, string, any, any) error
+
+func feishuAccessToken(ctx context.Context, app, secret string, call feishuAPICall) (string, error) {
 	var auth struct {
 		Token string `json:"tenant_access_token"`
 	}
-	if err := feishuJSON(ctx, "POST", "/open-apis/auth/v3/tenant_access_token/internal", "", map[string]string{"app_id": app, "app_secret": secret}, &auth); err != nil {
-		return err
+	if err := call(ctx, "POST", "/open-apis/auth/v3/tenant_access_token/internal", "", map[string]string{"app_id": app, "app_secret": secret}, &auth); err != nil {
+		return "", err
 	}
 	if auth.Token == "" {
-		return errors.New("Feishu application authentication failed")
+		return "", errors.New("Feishu application authentication failed")
+	}
+	return auth.Token, nil
+}
+
+func openFeishuStream(ctx context.Context, app, secret string, call feishuAPICall, dial func(context.Context, string) (*websocket.Conn, error), ready func(), event func(context.Context, string, []byte) error) error {
+	token, err := feishuAccessToken(ctx, app, secret, call)
+	if err != nil {
+		return err
 	}
 	var bot struct {
 		Bot struct {
 			ID string `json:"open_id"`
 		} `json:"bot"`
 	}
-	if err := feishuJSON(ctx, "GET", "/open-apis/bot/v3/info", auth.Token, nil, &bot); err != nil {
+	if err := call(ctx, "GET", "/open-apis/bot/v3/info", token, nil, &bot); err != nil {
 		return err
 	}
 	if bot.Bot.ID == "" {
@@ -255,7 +273,7 @@ func feishuConnect(ctx context.Context, app string, event func(context.Context, 
 			} `json:"ClientConfig"`
 		} `json:"data"`
 	}
-	if err := feishuJSON(ctx, "POST", "/callback/ws/endpoint", "", map[string]string{"AppID": app, "AppSecret": secret}, &bootstrap); err != nil {
+	if err := call(ctx, "POST", "/callback/ws/endpoint", "", map[string]string{"AppID": app, "AppSecret": secret}, &bootstrap); err != nil {
 		return err
 	}
 	u, err := url.Parse(bootstrap.Data.URL)
@@ -266,16 +284,27 @@ func feishuConnect(ctx context.Context, app string, event func(context.Context, 
 	if err != nil {
 		return errors.New("invalid Feishu WebSocket service")
 	}
+	ws, err := dial(ctx, u.String())
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	if ready != nil {
+		ready()
+	}
+	return serveFeishuSocket(ctx, ws, service, bot.Bot.ID, time.Duration(bootstrap.Data.Config.Ping)*time.Second, event)
+}
+
+func dialLegacyFeishu(ctx context.Context, rawURL string) (*websocket.Conn, error) {
 	d := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
-	ws, resp, err := d.DialContext(ctx, u.String(), nil)
+	ws, resp, err := d.DialContext(ctx, rawURL, nil)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
-		return errors.New("Feishu WebSocket handshake failed")
+		return nil, errors.New("Feishu WebSocket handshake failed")
 	}
-	defer ws.Close()
-	return serveFeishuSocket(ctx, ws, service, bot.Bot.ID, time.Duration(bootstrap.Data.Config.Ping)*time.Second, event)
+	return ws, nil
 }
 
 func serveFeishuSocket(ctx context.Context, ws *websocket.Conn, service uint64, bot string, interval time.Duration, event func(context.Context, string, []byte) error) error {
