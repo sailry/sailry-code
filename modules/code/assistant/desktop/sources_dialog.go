@@ -293,13 +293,13 @@ func sourceKindLabel(c *ui.Context, kind service.SourceKind) string {
 	}
 }
 
-func sourceSwitchRow(c *ui.Context, key, title string, value *bool, locked bool) {
+func sourceSwitchRow(c *ui.Context, key, title, hint string, value *bool, locked bool) {
 	if locked {
 		current := *value
-		kit.SwitchRow(c, key, title, "", &current)
+		kit.SwitchRow(c, key, title, hint, &current)
 		return
 	}
-	kit.SwitchRow(c, key, title, "", value)
+	kit.SwitchRow(c, key, title, hint, value)
 }
 
 // sync drops a hidden page's stuck save or sync, and the form when the
@@ -731,12 +731,12 @@ func renderSourceEditForm(
 		}
 		ui.Text(c.Key("label"), title).FontSize(m.title).TextColor(p.Description())
 		kit.Card(c.Key("sync-card"), func() {
-			sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
+			sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), i18n.T(c, "assistant_source_enabled_hint"), &f.enabled, locked)
 			if repoFeeds {
-				sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), &f.includeIssues, locked)
-				sourceSwitchRow(c, "prs", i18n.T(c, "assistant_source_include_prs"), &f.includePRs, locked)
+				sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), i18n.T(c, "assistant_source_include_issues_hint"), &f.includeIssues, locked)
+				sourceSwitchRow(c, "prs", i18n.T(c, "assistant_source_include_prs"), i18n.T(c, "assistant_source_include_prs_hint"), &f.includePRs, locked)
 				if f.kind != service.SourceKindGiteeRepo && f.kind != service.SourceKindGiteaRepo {
-					sourceSwitchRow(c, "ci", i18n.T(c, "assistant_source_include_ci"), &f.includeCI, locked)
+					sourceSwitchRow(c, "ci", i18n.T(c, "assistant_source_include_ci"), i18n.T(c, "assistant_source_include_ci_hint"), &f.includeCI, locked)
 				}
 			}
 		})
@@ -745,14 +745,14 @@ func renderSourceEditForm(
 		ui.Column(c.Key("two-way-section")).FillWidth().Gap(m.item).Children(func() {
 			ui.Text(c.Key("label"), i18n.T(c, "assistant_source_two_way")).FontSize(m.title).TextColor(p.Description())
 			kit.Card(c.Key("two-way-card"), func() {
-				sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
-				sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
+				sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), i18n.T(c, "assistant_source_comment_on_done_hint"), &f.commentOnDone, locked)
+				sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), i18n.T(c, "assistant_source_comment_on_delivered_hint"), &f.commentOnDelivered, locked)
 				if f.kind.Polled() {
 					key := "assistant_source_close_on_done"
 					if f.kind == service.SourceKindSentryProject {
 						key = "assistant_source_resolve_on_done"
 					}
-					sourceSwitchRow(c, "close-done", i18n.T(c, key), &f.closeIssueOnDone, locked)
+					sourceSwitchRow(c, "close-done", i18n.T(c, key), i18n.T(c, key+"_hint"), &f.closeIssueOnDone, locked)
 				}
 			})
 		})

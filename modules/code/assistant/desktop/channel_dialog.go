@@ -386,7 +386,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			ui.Scroll(c.Key("scroll")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("fields")).FillWidth().Gap(metricsOf(c).inset).Children(func() {
 					renderPluginFields(c, s, a, f, d, locked, submit)
-					sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
+					sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), "", &f.enabled, locked)
 				})
 			})
 			if f.problem != "" {
