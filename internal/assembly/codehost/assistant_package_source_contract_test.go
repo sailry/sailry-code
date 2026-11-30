@@ -231,6 +231,15 @@ export async function exchange({operation, data}) {
 	team.ID, team.Key, team.Name = nativeprotocol.NewTeamID(), "release", "Release"
 	team.Members = []nativeprotocol.RoleID{role.ID}
 	nodetest.Do[nativeprotocol.TeamProfile](t, owner, nodetest.DecodeCommand(t, "put_team", map[string]any{"team": team, "expected_revision": 0}))
+	lead := "team:" + team.ID.String()
+	charter, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{"project": alpha.ID, "lead": lead, "autonomy": "propose"})
+	if fault != nil || charter.Lead != lead {
+		t.Fatalf("bind project: %+v, %v", charter, fault)
+	}
+	charter, fault = callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{"project": alpha.ID, "expected_revision": charter.Revision, "autonomy": "propose", "goal": "Ship release"})
+	if fault != nil || charter.Lead != lead {
+		t.Fatalf("edit project without changing its group: %+v, %v", charter, fault)
+	}
 	channel, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "kind": "plugin", "package_id": provider.Summary.Name, "target": "release-room", "enabled": true,
 		"target_recipient": "team:" + team.ID.String(), "external_members": []assistant.ExternalMember{{ExternalID: "person-8", Role: assistant.ExternalMemberMember}},

@@ -98,28 +98,13 @@ func (r *sourceSupervisor) reconcilePluginWebSockets(sources []assistant.Project
 		pkg  string
 		conn string
 	}
-	grouped := map[groupKey][]map[string]any{}
+	grouped := map[groupKey][]pluginSourceBinding{}
 	for _, s := range sources {
 		if !s.Enabled || s.Kind != assistant.SourceKindPlugin || !hasWS[s.PackageID] {
 			continue
 		}
-		connKey := s.Target
-		for _, candidate := range []string{"app_id", "corp_id", "connection_key"} {
-			if v := strings.TrimSpace(s.Config[candidate]); v != "" {
-				connKey = v
-				break
-			}
-		}
-		if connKey == "" {
-			connKey = s.ID
-		}
-		k := groupKey{pkg: s.PackageID, conn: connKey}
-		grouped[k] = append(grouped[k], map[string]any{
-			"source_id":        s.ID,
-			"target":           s.Target,
-			"target_recipient": s.TargetRecipient,
-			"config":           s.Config,
-		})
+		k := groupKey{pkg: s.PackageID, conn: s.WebSocketConnectionKey()}
+		grouped[k] = append(grouped[k], pluginBinding(s))
 	}
 	specs := make([]native.PluginWebSocketSpec, 0, len(grouped))
 	for k, bindings := range grouped {

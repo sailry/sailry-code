@@ -27,6 +27,19 @@ type ExternalMember struct {
 	Role       ExternalMemberRole `json:"role"`
 }
 
+// WebSocketConnectionKey identifies the shared plugin connection for this target.
+func (s ProjectSource) WebSocketConnectionKey() string {
+	for _, key := range []string{"app_id", "corp_id", "connection_key"} {
+		if id := strings.TrimSpace(s.Config[key]); id != "" {
+			return id
+		}
+	}
+	if s.Target != "" {
+		return s.Target
+	}
+	return s.ID
+}
+
 func (s ProjectSource) ExternalMemberByID(id string) (ExternalMember, bool) {
 	for _, m := range s.ExternalMembers {
 		if m.ExternalID == id {

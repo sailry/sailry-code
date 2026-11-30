@@ -1479,6 +1479,13 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
 		targetRecipient := strings.TrimSpace(req.TargetRecipient)
+		if req.Kind == assistant.SourceKindFeishu {
+			return nil, nil, invalidCall("manage new Feishu channels with an installed group channel plugin")
+		}
+		legacyChannel := strings.HasPrefix(targetRecipient, "role:") || targetRecipient == "" && (req.AllowOwnerCommands || req.OwnerExternalID != "" || len(req.ExternalMembers) > 0)
+		if legacyChannel && req.ExpectedRevision == 0 {
+			return nil, nil, invalidCall("new channel bindings require a group")
+		}
 		if req.Project == (protocol.ProjectID{}) && (req.Kind != assistant.SourceKindPlugin || targetRecipient == "") {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
@@ -1495,6 +1502,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 			if !found {
 				return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
+			}
+			if legacyChannel && (old.TargetRecipient != targetRecipient || targetRecipient == "" && !old.AllowOwnerCommands && old.OwnerExternalID == "" && len(old.ExternalMembers) == 0) {
+				return nil, nil, invalidCall("new channel bindings require a group")
 			}
 			if (old.TargetRecipient != "" || old.Project != req.Project) && !user.Local {
 				return nil, nil, permissionDenied("channel bindings are restricted to the local user")

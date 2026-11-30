@@ -100,14 +100,14 @@ func (h *pluginChannelTestHost) Events() *native.EventBus {
 	return h.events
 }
 
-func TestPluginChannelOwnerMessageRoutesToBotAndReplies(t *testing.T) {
+func TestLegacyPluginChannelOwnerMessageRoutesToBotAndReplies(t *testing.T) {
 	host, svc, _ := newPluginChannelTestHost(t, nil)
 	roleID := protocol.RoleID{7}
 	host.roles = []protocol.RoleProfile{{ID: roleID, Name: "Maya Chen", Revision: 2}}
 	host.actionPkgs[sourcePackageAction] = []string{"wecom-bot"}
 	host.actionPkgs[sourceOwnerCommandAction] = []string{"wecom-bot"}
 
-	// 1. Save contact-bound plugin source via RPC (Project == 0, TargetRecipient == role:<id>).
+	// Old bot channels still receive their replies. New bindings belong to groups.
 	savePayload, _ := json.Marshal(map[string]any{
 		"kind":                 assistant.SourceKindPlugin,
 		"package_id":           "wecom-bot",
@@ -119,16 +119,20 @@ func TestPluginChannelOwnerMessageRoutesToBotAndReplies(t *testing.T) {
 		"enabled":              true,
 	})
 	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
-	rawSaved, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+	_, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
 		Scope:  protocol.NativeModuleScopeProfile,
 		Action: "source_save",
 		Input:  savePayload,
 	})
-	if err != nil {
-		t.Fatalf("source_save failed: %v", err)
+	if err == nil {
+		t.Fatal("created a new bot channel")
 	}
-	var saved assistant.ProjectSource
-	if err := json.Unmarshal(rawSaved, &saved); err != nil {
+	var legacy assistant.ProjectSource
+	if err := json.Unmarshal(savePayload, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.store.SaveProjectSource(legacy, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if saved.Project != (protocol.ProjectID{}) || saved.TargetRecipient != "role:"+roleID.String() || !saved.AllowOwnerCommands || saved.OwnerExternalID != "u_owner_1" {

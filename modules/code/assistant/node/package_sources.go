@@ -22,6 +22,29 @@ var _ native.PackageSourceProvider = module{}
 const sourcePackageAction = "work.sources"
 const sourceOwnerCommandAction = string(protocol.PluginActionWorkSourcesOwnerCommand)
 
+type pluginSourceBinding struct {
+	SourceID           string                     `json:"source_id"`
+	Target             string                     `json:"target"`
+	Project            string                     `json:"project,omitempty"`
+	TargetRecipient    string                     `json:"target_recipient,omitempty"`
+	AllowOwnerCommands bool                       `json:"allow_owner_commands,omitempty"`
+	OwnerExternalID    string                     `json:"owner_external_id,omitempty"`
+	ExternalMembers    []assistant.ExternalMember `json:"external_members,omitempty"`
+	Config             map[string]string          `json:"config,omitempty"`
+}
+
+func pluginBinding(s assistant.ProjectSource) pluginSourceBinding {
+	b := pluginSourceBinding{
+		SourceID: s.ID, Target: s.Target, TargetRecipient: s.TargetRecipient,
+		AllowOwnerCommands: s.AllowOwnerCommands, OwnerExternalID: s.OwnerExternalID,
+		ExternalMembers: s.ExternalMembers, Config: s.Config,
+	}
+	if s.Project != (protocol.ProjectID{}) {
+		b.Project = s.Project.String()
+	}
+	return b
+}
+
 func decodeSourceInput(raw json.RawMessage, out any) error {
 	if len(raw) > 16384 {
 		return invalidCall("source payload is too large")
@@ -68,33 +91,10 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		if err != nil {
 			return nil, err
 		}
-		type binding struct {
-			SourceID           string                     `json:"source_id"`
-			Target             string                     `json:"target"`
-			Project            string                     `json:"project,omitempty"`
-			TargetRecipient    string                     `json:"target_recipient,omitempty"`
-			AllowOwnerCommands bool                       `json:"allow_owner_commands,omitempty"`
-			OwnerExternalID    string                     `json:"owner_external_id,omitempty"`
-			ExternalMembers    []assistant.ExternalMember `json:"external_members,omitempty"`
-			Config             map[string]string          `json:"config,omitempty"`
-		}
-		bindings := []binding{}
+		bindings := []pluginSourceBinding{}
 		for _, s := range all {
 			if s.Kind == assistant.SourceKindPlugin && s.PackageID == pkg && s.Enabled {
-				projStr := ""
-				if s.Project != (protocol.ProjectID{}) {
-					projStr = s.Project.String()
-				}
-				bindings = append(bindings, binding{
-					SourceID:           s.ID,
-					Target:             s.Target,
-					Project:            projStr,
-					TargetRecipient:    s.TargetRecipient,
-					AllowOwnerCommands: s.AllowOwnerCommands,
-					OwnerExternalID:    s.OwnerExternalID,
-					ExternalMembers:    s.ExternalMembers,
-					Config:             s.Config,
-				})
+				bindings = append(bindings, pluginBinding(s))
 			}
 		}
 		return json.Marshal(map[string]any{"bindings": bindings})
