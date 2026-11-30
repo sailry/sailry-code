@@ -135,14 +135,212 @@ func (p *workbench) openFeedback(project protocol.ProjectID, key string) {
 // inboxFilterState is the page's list state: the segment, the filters, the
 // selected entry and, in a narrow area, whether its detail is open.
 type inboxFilterState struct {
-	focusSeq   uint64
-	segment    inboxSegment
-	kind       inboxType
-	project    string // "" or boardAllProjects means all projects
-	selected   string
-	detail     bool
-	dismissAsk bool
-	dismissing bool
+	focusSeq     uint64
+	segment      inboxSegment
+	kind         inboxType
+	project      string // "" or boardAllProjects means all projects
+	selected     string
+	anchor       string
+	selectedKeys map[string]bool
+	detail       bool
+	dismissing   bool
+}
+
+func (f *inboxFilterState) resetSelection() {
+	f.selected = ""
+	f.anchor = ""
+	f.selectedKeys = nil
+	f.detail = false
+}
+
+func (f *inboxFilterState) selectSingle(key string, openDetail bool) {
+	f.selected = key
+	f.anchor = key
+	if key != "" {
+		f.selectedKeys = map[string]bool{key: true}
+	} else {
+		f.selectedKeys = nil
+	}
+	f.detail = openDetail
+}
+
+func (f *inboxFilterState) pruneSelection(rows []inboxEntry) {
+	if len(rows) == 0 {
+		f.selectedKeys = nil
+		f.anchor = ""
+		return
+	}
+	present := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		present[r.key] = true
+	}
+	for k := range f.selectedKeys {
+		if !present[k] {
+			delete(f.selectedKeys, k)
+		}
+	}
+	if f.anchor != "" && !present[f.anchor] {
+		f.anchor = ""
+	}
+	if f.selected != "" && present[f.selected] && len(f.selectedKeys) == 0 {
+		f.selectedKeys = map[string]bool{f.selected: true}
+		if f.anchor == "" {
+			f.anchor = f.selected
+		}
+	}
+}
+
+func (f *inboxFilterState) isSelected(key string) bool {
+	if len(f.selectedKeys) > 0 {
+		return f.selectedKeys[key]
+	}
+	return key != "" && key == f.selected
+}
+
+func (f *inboxFilterState) clickRow(rows []inboxEntry, idx int, mods ui.Modifiers) {
+	if idx < 0 || idx >= len(rows) {
+		return
+	}
+	key := rows[idx].key
+	toggle := mods&(ui.Super|ui.Ctrl) != 0
+	shift := mods&ui.Shift != 0
+	if shift {
+		anchorIdx := slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == f.anchor })
+		if anchorIdx < 0 {
+			anchorIdx = slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == f.selected })
+		}
+		if anchorIdx < 0 {
+			anchorIdx = idx
+			f.anchor = key
+		}
+		if !toggle || f.selectedKeys == nil {
+			f.selectedKeys = make(map[string]bool, absInt(idx-anchorIdx)+1)
+		}
+		lo, hi := min(anchorIdx, idx), max(anchorIdx, idx)
+		for i := lo; i <= hi; i++ {
+			f.selectedKeys[rows[i].key] = true
+		}
+		f.selected = key
+		f.detail = true
+		return
+	}
+	if toggle {
+		if f.selectedKeys == nil {
+			f.selectedKeys = map[string]bool{}
+			if f.selected != "" {
+				f.selectedKeys[f.selected] = true
+			}
+		}
+		f.anchor = key
+		if f.selectedKeys[key] {
+			delete(f.selectedKeys, key)
+			if f.selected == key {
+				f.selected = ""
+				for _, r := range rows {
+					if f.selectedKeys[r.key] {
+						f.selected = r.key
+						break
+					}
+				}
+			}
+		} else {
+			f.selectedKeys[key] = true
+			f.selected = key
+			f.detail = true
+		}
+		return
+	}
+	f.selectSingle(key, true)
+}
+
+func (f *inboxFilterState) stepSelection(rows []inboxEntry, delta int, extend bool) {
+	if len(rows) == 0 {
+		return
+	}
+	cur := slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == f.selected })
+	var next int
+	switch {
+	case cur < 0 && delta > 0:
+		next = 0
+	case cur < 0:
+		next = len(rows) - 1
+	default:
+		next = max(0, min(len(rows)-1, cur+delta))
+	}
+	if !extend {
+		f.selectSingle(rows[next].key, true)
+		return
+	}
+	anchorIdx := slices.IndexFunc(rows, func(r inboxEntry) bool { return r.key == f.anchor })
+	if anchorIdx < 0 {
+		if cur >= 0 {
+			anchorIdx = cur
+			f.anchor = rows[cur].key
+		} else {
+			anchorIdx = next
+			f.anchor = rows[next].key
+		}
+	}
+	lo, hi := min(anchorIdx, next), max(anchorIdx, next)
+	f.selectedKeys = make(map[string]bool, hi-lo+1)
+	for i := lo; i <= hi; i++ {
+		f.selectedKeys[rows[i].key] = true
+	}
+	f.selected = rows[next].key
+	f.detail = true
+}
+
+func (f *inboxFilterState) selectAll(rows []inboxEntry) {
+	if len(rows) == 0 {
+		return
+	}
+	f.selectedKeys = make(map[string]bool, len(rows))
+	for _, r := range rows {
+		f.selectedKeys[r.key] = true
+	}
+	if f.selected == "" {
+		f.selected = rows[0].key
+	}
+	if f.anchor == "" {
+		f.anchor = rows[0].key
+	}
+}
+
+func (f *inboxFilterState) clearMulti() {
+	if f.selected != "" {
+		f.selectedKeys = map[string]bool{f.selected: true}
+		f.anchor = f.selected
+		return
+	}
+	f.selectedKeys = nil
+	f.anchor = ""
+}
+
+func (f *inboxFilterState) selectedEntries(rows []inboxEntry) []inboxEntry {
+	var out []inboxEntry
+	for _, r := range rows {
+		if f.isSelected(r.key) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (f *inboxFilterState) contextRows(rows []inboxEntry, clickedIdx int) []inboxEntry {
+	if clickedIdx < 0 || clickedIdx >= len(rows) {
+		return nil
+	}
+	if !f.isSelected(rows[clickedIdx].key) {
+		f.selectSingle(rows[clickedIdx].key, true)
+	}
+	return f.selectedEntries(rows)
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 type inboxFilterUIKey struct{}
@@ -204,7 +402,8 @@ func renderInboxHeader(c *ui.Context, s screen, a screenActions) {
 	}
 	ui.Row(c.Key("inbox-header")).Shrink(0).Gap(metricsOf(c).item).AlignItems(ui.Center).Children(func() {
 		inboxFilterMenu(c, "assistant-inbox-project", i18n.T(c, "assistant_project"), options, cmp.Or(filter.project, boardAllProjects), boardAllProjects, func(key string) {
-			filter.project, filter.selected, filter.detail = key, "", false
+			filter.project = key
+			filter.resetSelection()
 			if a.FilterActivityProject != nil {
 				a.FilterActivityProject(key)
 			}
@@ -397,14 +596,30 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 		filter.detail = false
 		if !narrow && len(rows) > 0 {
 			selected = 0
-			filter.selected = rows[0].key
+			filter.selectSingle(rows[0].key, false)
 		}
 	}
+	filter.pruneSelection(rows)
 	showDetail := !narrow || filter.detail && selected >= 0
 	move := func(i int) {
 		if i >= 0 && i < len(rows) {
-			filter.selected, filter.detail = rows[i].key, true
+			filter.selectSingle(rows[i].key, true)
 		}
+	}
+	if len(rows) > 0 {
+		root.OnShortcut(0, ui.KeyUp, func() { filter.stepSelection(rows, -1, false) })
+		root.OnShortcut(0, ui.KeyK, func() { filter.stepSelection(rows, -1, false) })
+		root.OnShortcut(0, ui.KeyDown, func() { filter.stepSelection(rows, 1, false) })
+		root.OnShortcut(0, ui.KeyJ, func() { filter.stepSelection(rows, 1, false) })
+		root.OnShortcut(ui.Shift, ui.KeyUp, func() { filter.stepSelection(rows, -1, true) })
+		root.OnShortcut(ui.Shift, ui.KeyDown, func() { filter.stepSelection(rows, 1, true) })
+		root.OnShortcut(ui.Super, ui.KeyA, func() { filter.selectAll(rows) })
+		root.OnShortcut(ui.Ctrl, ui.KeyA, func() { filter.selectAll(rows) })
+		root.OnShortcut(0, ui.KeyEscape, func() {
+			if len(filter.selectedKeys) > 1 {
+				filter.clearMulti()
+			}
+		})
 	}
 	var handle func()
 	if selected >= 0 && s.CanWrite && a.ResolveInbox != nil {
@@ -420,6 +635,7 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 			root.OnShortcut(0, ui.KeyE, handle)
 		}
 	}
+	tasks := taskUIOf(c)
 	root.Children(func() {
 		if !narrow || !showDetail {
 			list := ui.Column(c.Key("list")).FillHeight().MinHeight(0).MinWidth(0)
@@ -430,7 +646,10 @@ func renderInboxView(c *ui.Context, s screen, a screenActions) {
 			}
 			list.Children(func() {
 				renderInboxFilters(c, s, a, filter, layout)
-				renderInboxList(c, s, filter, layout, selected, move)
+				if len(filter.selectedKeys) > 1 {
+					renderInboxSelectionBar(c, s, a, filter, tasks, rows)
+				}
+				renderInboxList(c, s, a, filter, triage, tasks, layout)
 			})
 		}
 		if showDetail {
@@ -473,8 +692,75 @@ func renderInboxFilters(c *ui.Context, _ screen, _ screenActions, filter *inboxF
 		selected := int(filter.segment)
 		seg := kit.Segmented(c, "inbox-segment", &selected, []string{pending, feedback, i18n.T(c, "assistant_inbox_filter_all")}, kit.SegmentedProps{Block: true}).FillWidth()
 		if seg.Changed() {
-			filter.segment, filter.kind, filter.selected, filter.detail = inboxSegment(selected), inboxAnyType, "", false
+			filter.segment, filter.kind = inboxSegment(selected), inboxAnyType
+			filter.resetSelection()
 		}
+	})
+}
+
+func splitInboxTargets(s screen, targets []inboxEntry) (openIssues []service.TriageItem, resolvableIDs []uint64) {
+	for _, e := range targets {
+		if e.feed.kind == inboxIssues {
+			it := s.ProjectTriage[e.feed.index]
+			if it.Status == service.TriageOpen {
+				openIssues = append(openIssues, it)
+			}
+			continue
+		}
+		if id := inboxResolvable(s, e); id != 0 {
+			resolvableIDs = append(resolvableIDs, id)
+		}
+	}
+	return openIssues, resolvableIDs
+}
+
+func dismissSelectedIssues(c *ui.Context, a screenActions, filter *inboxFilterState, tasks *taskBoardUI, issues []service.TriageItem) {
+	if len(issues) == 0 || filter.dismissing || a.DismissTriageItems == nil {
+		return
+	}
+	filter.dismissing = true
+	a.DismissTriageItems(issues, func(n int, err error) {
+		filter.dismissing = false
+		if err != nil {
+			tasks.finish(c, err, "")
+			return
+		}
+		filter.resetSelection()
+		tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_all_toast", "count", strconv.Itoa(n)))
+	})
+}
+
+func resolveSelectedInbox(a screenActions, filter *inboxFilterState, ids []uint64) {
+	if len(ids) == 0 || a.ResolveInbox == nil {
+		return
+	}
+	for _, id := range ids {
+		a.ResolveInbox(id, service.InboxResolved)
+	}
+	filter.clearMulti()
+}
+
+func renderInboxSelectionBar(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, tasks *taskBoardUI, rows []inboxEntry) {
+	p, m := theme.Of(c), metricsOf(c)
+	targets := filter.selectedEntries(rows)
+	if len(targets) <= 1 {
+		return
+	}
+	openIssues, resolvableIDs := splitInboxTargets(s, targets)
+	ui.Row(c.Key("selection-bar")).FillWidth().MinWidth(0).Gap(m.tight).Padding(m.tight, m.inset).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+		ui.Text(c.Key("count"), i18n.T(c, "assistant_inbox_selected_count", "count", strconv.Itoa(len(targets)))).
+			FontSize(kit.CaptionFont).TextColor(p.MutedForeground).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if len(openIssues) > 0 && s.CanWrite && a.DismissTriageItems != nil {
+			kit.IconButton(c.Key("dismiss-selected"), icons.CircleX, i18n.T(c, "assistant_inbox_dismiss_selected", "count", strconv.Itoa(len(openIssues))), inboxControl(c), false).
+				Disabled(filter.dismissing).OnClick(func() { dismissSelectedIssues(c, a, filter, tasks, openIssues) })
+		}
+		if len(resolvableIDs) > 0 && s.CanWrite && a.ResolveInbox != nil {
+			kit.IconButton(c.Key("resolve-selected"), icons.Check, i18n.T(c, "assistant_inbox_resolve_selected", "count", strconv.Itoa(len(resolvableIDs))), inboxControl(c), false).
+				OnClick(func() { resolveSelectedInbox(a, filter, resolvableIDs) })
+		}
+		kit.IconButton(c.Key("clear-selected"), icons.CloseFileSearch, i18n.T(c, "assistant_inbox_clear_selection"), inboxControl(c), false).
+			OnClick(func() { filter.clearMulti() })
 	})
 }
 
@@ -517,7 +803,7 @@ type inboxListItem struct {
 	row     int
 }
 
-func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *inboxLayout, selected int, move func(int)) {
+func renderInboxList(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, triage *projectTriageUIState, tasks *taskBoardUI, layout *inboxLayout) {
 	m := metricsOf(c)
 	rows := layout.rows
 	if len(rows) == 0 {
@@ -553,13 +839,13 @@ func renderInboxList(c *ui.Context, s screen, filter *inboxFilterState, layout *
 				ui.Text(c.Key("heading"), item.heading).FontSize(m.title).TextColor(headingInk(p)).SingleLine().Padding(m.edge, m.item+m.hair, m.tight, m.item+m.hair)
 				return
 			}
-			renderInboxListRow(c, s, rows[item.row], scope, item.row == selected, func() { move(item.row) })
+			renderInboxListRow(c, s, a, filter, triage, tasks, rows, item.row, scope)
 			// A rule between neighboring rows starts at the text column, so
 			// the dots stand apart. Beside a selected fill it turns clear
 			// rather than going, so selecting moves no row.
 			if i+1 < len(items) && items[i+1].heading == "" {
 				rule := ui.Transparent
-				if item.row != selected && item.row+1 != selected {
+				if !filter.isSelected(rows[item.row].key) && !filter.isSelected(rows[item.row+1].key) {
 					rule = theme.Of(c).Border
 				}
 				ui.Box(c.Key("rule")).Height(1).Margin(2, m.item+m.hair, 0, rowTextInset(m)).Background(rule)
@@ -705,13 +991,198 @@ func inboxStamp(c *ui.Context, ms int64) string {
 	return i18n.Ago(c, time.UnixMilli(ms), c.Now())
 }
 
+func triggerPromoteTriage(c *ui.Context, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
+	if a.PromoteTriageItem == nil {
+		return
+	}
+	st.busyID = item.ID
+	st.actionGen++
+	gen := st.actionGen
+	a.PromoteTriageItem(item.Project, item.ID, func(card service.Item, err error) {
+		if st.actionGen != gen {
+			return
+		}
+		st.busyID = 0
+		if err != nil {
+			tasks.finish(c, err, "")
+			return
+		}
+		tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
+	})
+}
+
+func triggerHandoffTriage(c *ui.Context, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem, lead string) {
+	if a.HandoffTriageItem == nil {
+		return
+	}
+	st.busyID = item.ID
+	st.actionGen++
+	gen := st.actionGen
+	a.HandoffTriageItem(item.Project, item.ID, func(err error) {
+		if st.actionGen != gen {
+			return
+		}
+		st.busyID = 0
+		if err != nil {
+			tasks.finish(c, err, "")
+			return
+		}
+		tasks.finish(c, nil, i18n.T(c, "assistant_triage_handoff_toast", "lead", lead))
+	})
+}
+
+func triggerDismissTriage(c *ui.Context, a screenActions, st *projectTriageUIState, tasks *taskBoardUI, item service.TriageItem) {
+	if a.DismissTriageItem == nil {
+		return
+	}
+	st.busyID = item.ID
+	st.actionGen++
+	gen := st.actionGen
+	a.DismissTriageItem(item.Project, item.ID, func(err error) {
+		if st.actionGen != gen {
+			return
+		}
+		st.busyID = 0
+		if err != nil {
+			tasks.finish(c, err, "")
+			return
+		}
+		tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_toast"))
+	})
+}
+
+func renderInboxRowContextMenu(
+	c *ui.Context,
+	m *ui.Menu,
+	s screen,
+	a screenActions,
+	filter *inboxFilterState,
+	triage *projectTriageUIState,
+	tasks *taskBoardUI,
+	rows []inboxEntry,
+	rowIdx int,
+) {
+	targets := filter.contextRows(rows, rowIdx)
+	if len(targets) == 0 {
+		return
+	}
+	if len(targets) > 1 {
+		openIssues, resolvableIDs := splitInboxTargets(s, targets)
+		addedAction := false
+		if len(openIssues) > 0 && a.DismissTriageItems != nil {
+			addedAction = true
+			if m.Item(i18n.T(c, "assistant_inbox_dismiss_selected", "count", strconv.Itoa(len(openIssues)))).
+				Disabled(!s.CanWrite || filter.dismissing).Chosen() {
+				dismissSelectedIssues(c, a, filter, tasks, openIssues)
+			}
+		}
+		if len(resolvableIDs) > 0 && a.ResolveInbox != nil {
+			addedAction = true
+			if m.Item(i18n.T(c, "assistant_inbox_resolve_selected", "count", strconv.Itoa(len(resolvableIDs)))).
+				Disabled(!s.CanWrite).Chosen() {
+				resolveSelectedInbox(a, filter, resolvableIDs)
+			}
+		}
+		if addedAction {
+			m.Separator()
+		}
+		if len(targets) < len(rows) && m.Item(i18n.T(c, "assistant_inbox_select_all")).Chosen() {
+			filter.selectAll(rows)
+		}
+		if m.Item(i18n.T(c, "assistant_inbox_clear_selection")).Chosen() {
+			filter.clearMulti()
+		}
+		return
+	}
+
+	e := targets[0]
+	added := false
+	if e.feed.kind == inboxIssues {
+		item := s.ProjectTriage[e.feed.index]
+		locked := !s.CanWrite || triage.busyID != 0
+		if item.Status == service.TriageOpen {
+			if a.PromoteTriageItem != nil {
+				added = true
+				if m.Item(i18n.T(c, "assistant_triage_create_task")).Disabled(locked).Chosen() {
+					triggerPromoteTriage(c, a, triage, tasks, item)
+				}
+			}
+			if lead := projectLeadName(c, s, item.Project); lead != "" && a.HandoffTriageItem != nil {
+				added = true
+				if m.Item(i18n.T(c, "assistant_triage_handoff")).Disabled(locked).Chosen() {
+					triggerHandoffTriage(c, a, triage, tasks, item, lead)
+				}
+			}
+			if a.DismissTriageItem != nil {
+				added = true
+				if m.Item(i18n.T(c, "assistant_triage_dismiss")).Disabled(locked).Chosen() {
+					triggerDismissTriage(c, a, triage, tasks, item)
+				}
+			}
+		} else if item.Status == service.TriagePromoted && item.CardID != 0 && a.OpenTaskByID != nil {
+			added = true
+			if m.Item(i18n.T(c, "assistant_inbox_open_task")).Chosen() {
+				a.OpenTaskByID(item.CardID)
+			}
+		}
+		if safeExternalLink(item.Ref.URL) {
+			if added {
+				m.Separator()
+			}
+			added = true
+			if m.Item(i18n.T(c, "assistant_triage_open_link")).Chosen() {
+				c.OpenURL(item.Ref.URL)
+			}
+		}
+	} else {
+		if id := inboxResolvable(s, e); id != 0 && a.ResolveInbox != nil {
+			added = true
+			if m.Item(i18n.T(c, "assistant_inbox_resolve")).Disabled(!s.CanWrite).Chosen() {
+				a.ResolveInbox(id, service.InboxResolved)
+			}
+		}
+		if e.feed.inbox && a.OpenInboxItem != nil {
+			row := s.Inbox[e.feed.index]
+			if !row.remote() && (row.Session != (protocol.SessionID{}) || row.Project != (protocol.ProjectID{})) {
+				added = true
+				if m.Item(i18n.T(c, "assistant_inbox_open_conversation")).Chosen() {
+					a.OpenInboxItem(row)
+				}
+			}
+		}
+		if task := inboxTask(s, e); task != 0 && a.OpenTaskByID != nil {
+			added = true
+			if m.Item(i18n.T(c, "assistant_inbox_open_task")).Chosen() {
+				a.OpenTaskByID(task)
+			}
+		}
+	}
+	if len(rows) > 1 {
+		if added {
+			m.Separator()
+		}
+		if m.Item(i18n.T(c, "assistant_inbox_select_all")).Chosen() {
+			filter.selectAll(rows)
+		}
+	}
+}
+
 // renderInboxListRow is one row: the mark, the title over the tags, and
-// the relative time. It selects the entry; its actions are the detail's.
-func renderInboxListRow(c *ui.Context, s screen, e inboxEntry, scope inboxTagScope, selected bool, open func()) {
+// the relative time. Supports single-select, Cmd/Ctrl+click, Shift+click,
+// and native right-click context menu.
+func renderInboxListRow(c *ui.Context, s screen, a screenActions, filter *inboxFilterState, triage *projectTriageUIState, tasks *taskBoardUI, rows []inboxEntry, rowIdx int, scope inboxTagScope) {
 	p, m := theme.Of(c), metricsOf(c)
+	e := rows[rowIdx]
+	selected := filter.isSelected(e.key)
 	title, _, _ := inboxEntryText(c, s, e)
-	b := ui.ButtonBase(c.Key(e.key)).Label(title).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(open).
+	b := ui.ButtonBase(c.Key(e.key)).Label(title).AccessSelected(selected).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
 		FillWidth().MinWidth(0).Padding(m.item+m.hair, m.item+m.hair).Radius(p.Radius).Gap(m.item + m.hair).AlignItems(ui.Start)
+	if b.Clicked() {
+		filter.clickRow(rows, rowIdx, b.ClickModifiers())
+	}
+	b.ContextMenu(func(menu *ui.Menu) {
+		renderInboxRowContextMenu(c, menu, s, a, filter, triage, tasks, rows, rowIdx)
+	})
 	// The sidebar's selection and hover fills, so a chosen entry reads as a
 	// chosen conversation does.
 	b.Background(p.SidebarItem(selected, b.Hovered()))
@@ -1317,60 +1788,15 @@ func renderInboxIssueToolbarActions(c *ui.Context, s screen, a screenActions, st
 		case service.TriageOpen:
 			if a.PromoteTriageItem != nil {
 				kit.IconButton(c.Key("promote"), icons.Plus, i18n.T(c, "assistant_triage_create_task"), inboxControl(c), false).
-					Disabled(locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.PromoteTriageItem(item.Project, item.ID, func(card service.Item, err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_promoted_toast", "task", itemNumber(card.ID)))
-					})
-				})
+					Disabled(locked).OnClick(func() { triggerPromoteTriage(c, a, st, tasks, item) })
 			}
 			if lead := projectLeadName(c, s, item.Project); lead != "" && a.HandoffTriageItem != nil {
 				kit.IconButton(c.Key("handoff"), iconSend, i18n.T(c, "assistant_triage_handoff"), inboxControl(c), false).
-					Disabled(locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.HandoffTriageItem(item.Project, item.ID, func(err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_handoff_toast", "lead", lead))
-					})
-				})
+					Disabled(locked).OnClick(func() { triggerHandoffTriage(c, a, st, tasks, item, lead) })
 			}
 			if a.DismissTriageItem != nil {
 				kit.IconButton(c.Key("dismiss"), icons.CircleX, i18n.T(c, "assistant_triage_dismiss"), inboxControl(c), false).
-					Disabled(locked).OnClick(func() {
-					st.busyID = item.ID
-					st.actionGen++
-					gen := st.actionGen
-					a.DismissTriageItem(item.Project, item.ID, func(err error) {
-						if st.actionGen != gen {
-							return
-						}
-						st.busyID = 0
-						if err != nil {
-							tasks.finish(c, err, "")
-							return
-						}
-						tasks.finish(c, nil, i18n.T(c, "assistant_triage_dismissed_toast"))
-					})
-				})
+					Disabled(locked).OnClick(func() { triggerDismissTriage(c, a, st, tasks, item) })
 			}
 		case service.TriagePromoted:
 			label := i18n.T(c, "assistant_triage_promoted")

@@ -76,3 +76,51 @@ func TestInboxFeedbackHandsOffToTheLeadAndDismissesTheList(t *testing.T) {
 	}
 	_ = dismissed
 }
+
+func TestInboxSelectionKeyboardModifiersAndContextRows(t *testing.T) {
+	rows := []inboxEntry{
+		{key: "issue-1"},
+		{key: "issue-2"},
+		{key: "issue-3"},
+		{key: "issue-4"},
+	}
+	var f inboxFilterState
+	// Plain click selects single row and sets anchor.
+	f.clickRow(rows, 0, 0)
+	if f.selected != "issue-1" || len(f.selectedKeys) != 1 || !f.isSelected("issue-1") {
+		t.Fatalf("single click state = %+v", f)
+	}
+	// Cmd+Click adds non-contiguous row.
+	f.clickRow(rows, 2, ui.Super)
+	if !f.isSelected("issue-1") || !f.isSelected("issue-3") || len(f.selectedKeys) != 2 {
+		t.Fatalf("cmd+click multi-select state = %+v", f)
+	}
+	// Shift+Click selects range from anchor (index 2) to index 3.
+	f.clickRow(rows, 3, ui.Shift)
+	if f.isSelected("issue-1") || !f.isSelected("issue-3") || !f.isSelected("issue-4") || len(f.selectedKeys) != 2 {
+		t.Fatalf("shift+click range state = %+v", f)
+	}
+	// Right-clicking an already-selected row preserves multi-selection.
+	ctxTargets := f.contextRows(rows, 2)
+	if len(ctxTargets) != 2 || ctxTargets[0].key != "issue-3" || ctxTargets[1].key != "issue-4" {
+		t.Fatalf("contextRows on selected row = %+v", ctxTargets)
+	}
+	// Right-clicking an unselected row switches selection to that single row.
+	ctxSingle := f.contextRows(rows, 0)
+	if len(ctxSingle) != 1 || ctxSingle[0].key != "issue-1" {
+		t.Fatalf("contextRows on unselected row = %+v", ctxSingle)
+	}
+	// Keyboard Shift+Down extends selection; Cmd+A selects all; Esc clears multi-selection.
+	f.stepSelection(rows, 1, true)
+	if len(f.selectedKeys) != 2 || !f.isSelected("issue-1") || !f.isSelected("issue-2") {
+		t.Fatalf("shift+down state = %+v", f)
+	}
+	f.selectAll(rows)
+	if len(f.selectedKeys) != 4 {
+		t.Fatalf("selectAll count = %d, want 4", len(f.selectedKeys))
+	}
+	f.clearMulti()
+	if len(f.selectedKeys) != 1 || !f.isSelected(f.selected) {
+		t.Fatalf("clearMulti state = %+v", f)
+	}
+}
