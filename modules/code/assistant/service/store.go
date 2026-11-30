@@ -675,6 +675,7 @@ func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, recor
 	// directly in task_node.go).
 	if record.Kind == RecordDelivered || record.Kind == RecordReturned || record.Kind == RecordAccepted ||
 		(previous.Status != Done && item.Status == Done) ||
+		(previous.Status != Cancelled && item.Status == Cancelled) ||
 		(previous.Status != InReview && item.Status == InReview) ||
 		(previous.NeedsInput != "" && item.NeedsInput == "") {
 		delta.ClosedBlocked = data.resolveTaskBlockedInboxDelta(item.ID, "", item.UpdatedAt)

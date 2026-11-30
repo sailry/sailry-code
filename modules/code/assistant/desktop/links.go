@@ -87,6 +87,9 @@ func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, 
 	dl := assistantDeepLink{node: node, payload: service.NoticePayload{Item: itemID, Project: project}}
 	if wb != nil {
 		wb.queueDeepLink(dl)
+		if !wb.visible() && wb.services.OpenPage != nil {
+			wb.services.OpenPage(string(PageID))
+		}
 		return
 	}
 	r.mu.Lock()

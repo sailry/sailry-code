@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -56,5 +58,54 @@ func TestTaskEntityReferenceItemsOrderAndPayload(t *testing.T) {
 		if got[i].ID != id || got[i].Type != "task" || got[i].Badge != "Harbor API" {
 			t.Fatalf("item[%d] = %+v, want ID=%s", i, got[i], id)
 		}
+	}
+}
+
+func TestTaskLinksOpenWorkPageWhenHidden(t *testing.T) {
+	node := protocol.NodeID{1}
+	proj := protocol.ProjectID{2}
+	var opened []string
+	wb := &workbench{
+		services: view.Services{
+			Node: node,
+			OpenPage: func(target string) {
+				opened = append(opened, target)
+			},
+		},
+		visible: func() bool { return false },
+	}
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+
+	if err := router.handleTaskScheme(nil, native.LinkTarget{Node: node, URL: "sailry-task://5"}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleTaskScheme failed: %v", err)
+	}
+	if len(opened) != 1 || opened[0] != string(PageID) {
+		t.Fatalf("opened pages after scheme = %v, want [%s]", opened, PageID)
+	}
+	dl, ok := wb.takePendingDeepLink()
+	if !ok || dl.payload.Item != 5 {
+		t.Fatalf("pending deep link after scheme = (%+v, %v), want item 5", dl, ok)
+	}
+
+	ref := protocol.ConversationReference{
+		Target: protocol.ConversationReferenceTarget{
+			Kind: "entity",
+			Data: protocol.ConversationReferenceTargetEntityPayload{
+				Type:    "task",
+				ID:      "7",
+				Project: proj.String(),
+			},
+		},
+	}
+	if err := router.handleEntityReference(nil, native.LinkTarget{Node: node, Reference: ref}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleEntityReference failed: %v", err)
+	}
+	if len(opened) != 2 || opened[1] != string(PageID) {
+		t.Fatalf("opened pages after entity ref = %v, want 2 opens of %s", opened, PageID)
+	}
+	dl, ok = wb.takePendingDeepLink()
+	if !ok || dl.payload.Item != 7 || dl.payload.Project != proj.String() {
+		t.Fatalf("pending deep link after entity ref = (%+v, %v), want item 7 project %s", dl, ok, proj)
 	}
 }

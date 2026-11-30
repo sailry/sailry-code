@@ -338,8 +338,16 @@ func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.Se
 		return assistant.Item{}, err
 	}
 	item, ok := tasks[session]
-	if contact != "" && (!ok || item.ContactExecutor() != contact) {
-		return assistant.Item{}, permissionDenied("the task is outside this contact's assignments")
+	if contact != "" {
+		matched := ok
+		if strings.HasPrefix(contact, "team:") {
+			matched = matched && (item.BelongsToGroup(contact) || item.Owner == contact)
+		} else {
+			matched = matched && item.ContactExecutor() == contact
+		}
+		if !matched {
+			return assistant.Item{}, permissionDenied("the task is outside this contact's assignments")
+		}
 	}
 	if !ok || item.Project == (protocol.ProjectID{}) {
 		return assistant.Item{}, permissionDenied("session is not linked to a board task")
@@ -347,7 +355,7 @@ func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.Se
 	if leadProject != (protocol.ProjectID{}) && item.Project != leadProject {
 		return assistant.Item{}, permissionDenied("the task belongs to a project outside this scope")
 	}
-	if item.NeedsInput == "" || item.Status == assistant.Done || item.Status == assistant.InReview {
+	if item.NeedsInput == "" || item.Status == assistant.Done || item.Status == assistant.InReview || item.Status == assistant.Cancelled {
 		return assistant.Item{}, invalidCall(fmt.Sprintf("task #%d is not waiting for an answer", item.ID))
 	}
 	return item, nil

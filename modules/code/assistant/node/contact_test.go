@@ -3,6 +3,7 @@ package assistantnode
 import (
 	"testing"
 
+	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -64,5 +65,76 @@ func TestGroupAssignmentPolicy(t *testing.T) {
 	got, err = groupAssignment(a)
 	if err != nil || got.Role == nil || got.Role.Revision != member.Revision {
 		t.Fatalf("approval check failed: %+v, %v", got, err)
+	}
+}
+
+func TestAnswerableTaskGroupScopeAndCancelled(t *testing.T) {
+	store := assistant.NewStore(t.TempDir())
+	svc := &BoardService{store: store}
+	node := protocol.NodeID{1}
+	project := protocol.ProjectID{2}
+	teamID := protocol.TeamID{9}
+	groupKey := "team:" + teamID.String()
+	member := protocol.RoleReference{ID: protocol.RoleID{4}, Revision: 1}
+	memberKey := "role:" + member.ID.String()
+
+	groupSource := protocol.SessionID{10}
+	groupExec := protocol.SessionID{11}
+	_, groupItem, _, err := store.ImportNodeWorkDetailed(node, protocol.ProjectTaskWork{
+		ID:          protocol.RequestID{20},
+		Revision:    1,
+		Project:     project,
+		Title:       "Group member task",
+		State:       protocol.ProjectTaskWorkNeedsInput,
+		Detail:      "Which cache TTL?",
+		Source:      &groupSource,
+		Session:     &groupExec,
+		Role:        &member,
+		SourceGroup: &teamID,
+		UpdatedAt:   1000,
+	})
+	if err != nil {
+		t.Fatalf("ImportNodeWorkDetailed(group) failed: %v", err)
+	}
+
+	dmSource := protocol.SessionID{12}
+	dmExec := protocol.SessionID{13}
+	if _, _, _, err := store.ImportNodeWorkDetailed(node, protocol.ProjectTaskWork{
+		ID:        protocol.RequestID{21},
+		Revision:  1,
+		Project:   project,
+		Title:     "Private DM task",
+		State:     protocol.ProjectTaskWorkNeedsInput,
+		Detail:    "Confirm schema?",
+		Source:    &dmSource,
+		Session:   &dmExec,
+		Role:      &member,
+		UpdatedAt: 1000,
+	}); err != nil {
+		t.Fatalf("ImportNodeWorkDetailed(dm) failed: %v", err)
+	}
+
+	// Group coordinator can answer a member task originated in the group.
+	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, groupKey); err != nil || got.ID != groupItem.ID {
+		t.Fatalf("group answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	}
+	// Member itself can also answer its own assigned task.
+	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, memberKey); err != nil || got.ID != groupItem.ID {
+		t.Fatalf("member answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	}
+	// Group cannot answer a member's private DM task.
+	if _, err := answerableTask(svc, node, dmExec, protocol.ProjectID{}, groupKey); err == nil {
+		t.Fatal("group should not answer a member's private DM task")
+	}
+
+	// Cancelled tasks are never answerable.
+	if _, err := store.Move(groupItem.ID, groupItem.Revision, assistant.Cancelled); err != nil {
+		t.Fatalf("Move(Cancelled) failed: %v", err)
+	}
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, groupKey); err == nil {
+		t.Fatal("cancelled task should not be answerable by group")
+	}
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, ""); err == nil {
+		t.Fatal("cancelled task should not be answerable by Sailry")
 	}
 }

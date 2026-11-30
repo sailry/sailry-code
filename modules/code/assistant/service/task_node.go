@@ -291,7 +291,7 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	}
 	effect.Changed = true
 	effect.Started = freshStart
-	if !manual && item.Status != Done && item.Status != InReview {
+	if !manual && item.Status != Done && item.Status != InReview && item.Status != Cancelled {
 		applyNodeWork(item, work, owner)
 		switch work.State {
 		case protocol.ProjectTaskWorkInProgress:
