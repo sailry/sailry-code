@@ -451,4 +451,15 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 			t.Fatalf("stacked source edit modal missing %q in %q", want, tester.Texts())
 		}
 	}
+	if tester.HasText(cat.In("en", "assistant_source_read_only")) {
+		t.Fatal("source edit modal should not render redundant read-only text")
+	}
+	copilotAcct := protocol.ConnectorAccountSummary{Kind: protocol.ConnectorKindGitHub, AllowedHosts: []string{"api.githubcopilot.com"}}
+	if accountMatchesSourceKind(copilotAcct, service.SourceKindGitHubRepo) {
+		t.Fatal("Copilot-only GitHub account should not match GitHub repo polling source")
+	}
+	ghAcct := protocol.ConnectorAccountSummary{Kind: protocol.ConnectorKindGitHub, AllowedHosts: []string{"api.github.com"}}
+	if !accountMatchesSourceKind(ghAcct, service.SourceKindGitHubRepo) {
+		t.Fatal("api.github.com account should match GitHub repo polling source")
+	}
 }

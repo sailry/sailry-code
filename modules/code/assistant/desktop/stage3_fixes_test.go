@@ -491,7 +491,7 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 	srcTester.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
 	srcTester.Frame()
 	srcTester.Advance(200 * time.Millisecond)
-	delBtn, ok := srcTester.AccessByRole(ui.RoleMenuItem, cat.In("en", "assistant_source_delete"))
+	delBtn, ok := srcTester.AccessByRole(ui.RoleMenuItem, cat.In("en", "assistant_contact_delete"))
 	if !ok {
 		t.Fatal("delete source button missing")
 	}
@@ -557,14 +557,16 @@ func TestStage3U5ButtonLabelsRenderVisibleTextOnce(t *testing.T) {
 		return n
 	}
 
-	// 2. Sources dialog "Add source" primary button.
+	// 2. Sources dialog "Add source" toolbar button.
 	srcTester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		renderSourcesPane(c.Key("sources"), screen{
+		s := screen{
 			CanWrite:     true,
 			PageLifetime: 1,
-		}, screenActions{}, projA)
+		}
+		renderSourcesToolbar(c.Key("toolbar"), s, screenActions{}, projA)
+		renderSourcesPane(c.Key("sources"), s, screenActions{}, projA)
 	}, 900, 720)
 	srcTester.SetLocale("en")
 	srcTester.Frame()

@@ -353,20 +353,21 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 			if f.editing && projectLabel != "" {
 				title = projectLabel
 			}
-			ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).Gap(m.item).Children(func() {
-				ui.Row(c.Key("names")).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(m.tight).Children(func() {
-					ui.Text(c.Key("title"), title).FontSize(m.heading).FontWeight(600).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").MinWidth(0)
-					if f.editing && health != "" && health != service.HealthUnknown {
-						inspectorPill(c, "health", healthLabel(c, health), healthTone(p, health))
-					}
-				})
-				if len(tabs) > 1 {
-					kit.Segmented(c.Key("tabs"), "charter-tabs", &f.tab, tabs, kit.SegmentedProps{}).Label(heading).Shrink(0)
-					ui.Box(c.Key("head-spacer")).Grow(1).Basis(0).MinWidth(32)
-				} else {
-					ui.Box(c.Key("head-spacer")).Width(32).Shrink(0)
+			ui.Row(c.Key("head")).FillWidth().Shrink(0).MinHeight(m.control).AlignItems(ui.Center).Padding(0, 32, 0, 0).Gap(m.tight).Children(func() {
+				ui.Text(c.Key("title"), title).FontSize(m.heading).FontWeight(600).TextColor(p.PopoverForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				if f.editing && health != "" && health != service.HealthUnknown {
+					inspectorPill(c, "health", healthLabel(c, health), healthTone(p, health))
 				}
 			})
+			if len(tabs) > 1 {
+				ui.Row(c.Key("tab-row")).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(m.item).Children(func() {
+					kit.Segmented(c.Key("tabs"), "charter-tabs", &f.tab, tabs, kit.SegmentedProps{}).Label(heading).Shrink(0)
+					ui.Box(c.Key("gap")).Grow(1)
+					if f.tab == charterSources {
+						renderSourcesToolbar(c, s, a, pid)
+					}
+				})
+			}
 			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("fields")).FillWidth().PaddingEnd(m.item).Gap(m.inset).Children(func() {
 					switch f.tab {

@@ -143,7 +143,7 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 								edit()
 							}
 							m.Separator()
-							if m.Item(i18n.T(c, "assistant_source_delete")).Chosen() {
+							if m.Item(i18n.T(c, "assistant_contact_delete")).Chosen() {
 								target := src
 								d.host, d.lifetime = s.Host, s.PageLifetime
 								d.deleting = &target
@@ -156,9 +156,9 @@ func renderGroupChannels(c *ui.Context, s screen, row recipientRow, a screenActi
 	})
 	if src := d.deleting; src != nil && src.TargetRecipient == row.Key && d.host == s.Host && d.lifetime == s.PageLifetime {
 		open := true
-		choice := kit.Confirm(c.Key("confirm"), &open, kit.Confirmation{Title: i18n.T(c, "assistant_source_delete_title"),
-			Message: i18n.T(c, "assistant_source_delete_message", "source", sourceDisplayTarget(*src)),
-			Buttons: []string{i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_source_delete_confirm")}, Cancel: 0, Default: 0, Destructive: []int{1}})
+		choice := kit.Confirm(c.Key("confirm"), &open, kit.Confirmation{Title: i18n.T(c, "assistant_channel_delete_title"),
+			Message: i18n.T(c, "assistant_channel_delete_message", "source", sourceDisplayTarget(*src)),
+			Buttons: []string{i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_contact_delete")}, Cancel: 0, Default: 0, Destructive: []int{1}})
 		if choice == 1 && s.CanWrite && a.DeleteProjectSource != nil {
 			a.DeleteProjectSource(src.Project, src.ID, src.Revision, func(err error) {
 				if err == nil && a.RefreshSourceAccounts != nil {

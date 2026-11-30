@@ -137,8 +137,27 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.problem = ""
 }
 
+func isCopilotOnlyHost(hosts []string) bool {
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, h := range hosts {
+		lower := strings.ToLower(strings.TrimSpace(h))
+		if lower != "api.githubcopilot.com" && !strings.HasSuffix(lower, ".githubcopilot.com") {
+			return false
+		}
+	}
+	return true
+}
+
 func accountMatchesSourceKind(acct protocol.ConnectorAccountSummary, kind service.SourceKind) bool {
-	return kind.ConnectorKind() != "" && strings.EqualFold(string(acct.Kind), string(kind.ConnectorKind()))
+	if kind.ConnectorKind() == "" || !strings.EqualFold(string(acct.Kind), string(kind.ConnectorKind())) {
+		return false
+	}
+	if kind == service.SourceKindGitHubRepo && isCopilotOnlyHost(acct.AllowedHosts) {
+		return false
+	}
+	return true
 }
 
 func defaultAccountKeyForKind(accounts []protocol.ConnectorAccountSummary, kind service.SourceKind) string {
@@ -293,58 +312,79 @@ func (f *sourcesDialogState) sync(project protocol.ProjectID, pageLifetime uint6
 	}
 }
 
-// renderSourcesPane is project settings' external sources list with sync and add.
+func projectSourcesFor(s screen, project protocol.ProjectID) []service.ProjectSource {
+	var out []service.ProjectSource
+	for _, src := range s.Sources {
+		if src.Project == project && src.TargetRecipient == "" {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+func pollProjectSources(c *ui.Context, a screenActions, f *sourcesDialogState, locked bool, sourceID string) {
+	if locked || a.PollProjectSources == nil {
+		return
+	}
+	tasks := taskUIOf(c)
+	f.polling, f.problem = true, ""
+	f.pollAttempt++
+	attempt := f.pollAttempt
+	a.PollProjectSources(f.project, sourceID, func(newCount int, err error) {
+		if f.pollAttempt != attempt {
+			return
+		}
+		f.polling = false
+		if err != nil {
+			f.problem = err.Error()
+			return
+		}
+		tasks.finish(c, nil, i18n.T(c, "assistant_source_synced", "count", fmt.Sprint(newCount)))
+	})
+}
+
+// renderSourcesToolbar renders the sync and add buttons on the right of the
+// project settings tab row when the Sources tab is active.
+func renderSourcesToolbar(c *ui.Context, s screen, a screenActions, project protocol.ProjectID) {
+	f := sourcesUIOf(c)
+	f.sync(project, s.PageLifetime)
+	locked := f.busy || f.polling || !s.CanWrite
+	projectSources := projectSourcesFor(s, f.project)
+	if slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool { return src.Kind.Polled() && src.Enabled }) && a.PollProjectSources != nil {
+		kit.Secondary(c.Key("sync-all"), i18n.T(c, "assistant_source_sync_now")).
+			Disabled(locked).OnClick(func() { pollProjectSources(c, a, f, locked, "") })
+	}
+	if len(projectSources) < service.MaxProjectSources {
+		kit.Secondary(c.Key("add"), i18n.T(c, "assistant_source_add")).Disabled(locked).OnClick(func() {
+			f.startAdd(s)
+			if a.RefreshSourceAccounts != nil {
+				a.RefreshSourceAccounts()
+			}
+		})
+	}
+}
+
+// renderSourcesPane is project settings' external sources list.
 // Adding or editing a source opens renderSourceEditDialog as a stacked modal.
 func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protocol.ProjectID) {
 	f := sourcesUIOf(c)
 	f.sync(project, s.PageLifetime)
-	p, m := theme.Of(c), metricsOf(c)
+	m := metricsOf(c)
 	tasks := taskUIOf(c)
 	locked := f.busy || f.polling || !s.CanWrite
 
-	var projectSources []service.ProjectSource
-	for _, src := range s.Sources {
-		if src.Project == f.project && src.TargetRecipient == "" {
-			projectSources = append(projectSources, src)
-		}
-	}
-	pollNow := func(sourceID string) {
-		if locked || a.PollProjectSources == nil {
-			return
-		}
-		f.polling, f.problem = true, ""
-		f.pollAttempt++
-		attempt := f.pollAttempt
-		a.PollProjectSources(f.project, sourceID, func(newCount int, err error) {
-			if f.pollAttempt != attempt {
-				return
-			}
-			f.polling = false
-			if err != nil {
-				f.problem = err.Error()
-				return
-			}
-			tasks.finish(c, nil, i18n.T(c, "assistant_source_synced", "count", fmt.Sprint(newCount)))
-		})
-	}
+	projectSources := projectSourcesFor(s, f.project)
+	pollNow := func(sourceID string) { pollProjectSources(c, a, f, locked, sourceID) }
 	ui.Column(c.Key("sources-pane")).FillWidth().Gap(m.inset).Children(func() {
-		ui.Row(c.Key("actions")).FillWidth().Gap(m.item).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool { return src.Kind.Polled() && src.Enabled }) && a.PollProjectSources != nil {
-				kit.Secondary(c.Key("sync-all"), i18n.T(c, "assistant_source_sync_now")).
-					Disabled(locked).OnClick(func() { pollNow("") })
-			}
-			if len(projectSources) < service.MaxProjectSources {
-				kit.Secondary(c.Key("add"), i18n.T(c, "assistant_source_add")).Disabled(locked).OnClick(func() {
-					f.startAdd(s)
-					if a.RefreshSourceAccounts != nil {
-						a.RefreshSourceAccounts()
-					}
-				})
-			}
-		})
 		renderSourcesList(c, a, f, projectSources, locked, pollNow)
 		if !f.editingForm && f.problem != "" {
-			ui.Text(c.Key("problem"), f.problem).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
+			problem := strings.TrimSpace(f.problem)
+			shownOnCard := slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool {
+				return strings.TrimSpace(src.Cursor.LastError) == problem
+			})
+			if !shownOnCard {
+				kit.Alert(c, "problem", kit.Negative, problem, nil)
+			}
 		}
 	})
 	if f.deleteAsk {
@@ -512,7 +552,7 @@ func renderSourcesList(
 	}
 	for _, src := range sources {
 		src := src
-		ui.Column(c.Key(src.ID)).FillWidth().Padding(m.cardInset).Gap(kit.TitleGap).
+		ui.Column(c.Key(src.ID)).FillWidth().Padding(m.cardInset).Gap(m.item).
 			Radius(p.RadiusLg).Border(1, p.Border).Background(subtleSurfaceFill(p)).Children(func() {
 			ui.Row(c.Key("top")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
 				kit.Badge(c.Key("kind"), sourceKindLabel(c, src.Kind), kit.Neutral).Shrink(0)
@@ -533,7 +573,7 @@ func renderSourcesList(
 					}
 					if a.DeleteProjectSource != nil {
 						menu.Separator()
-						if menu.Item(i18n.T(c, "assistant_source_delete")).Chosen() {
+						if menu.Item(i18n.T(c, "assistant_contact_delete")).Chosen() {
 							f.deleteAsk, f.deleteTarget = true, src
 						}
 					}
@@ -565,11 +605,11 @@ func renderSourcesList(
 			kit.Tags(c.Key("meta"), meta...)
 
 			if src.Cursor.LastError != "" {
-				ui.Text(c.Key("err"), src.Cursor.LastError).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger).MaxLines(2).Ellipsis("…")
+				kit.Alert(c, "err", kit.Negative, src.Cursor.LastError, nil)
 			}
 			for _, id := range slices.Sorted(maps.Keys(src.UnconfirmedWrites)) {
 				detail := i18n.T(c, "assistant_source_inspect_write", "target", src.UnconfirmedWrites[id])
-				ui.Text(c.Key("unconfirmed-"+id), detail).FillWidth().FontSize(kit.RowFont).TextColor(p.Danger)
+				kit.Alert(c, "unconfirmed-"+id, kit.Caution, detail, nil)
 			}
 		})
 	}
@@ -608,33 +648,35 @@ func renderSourceEditForm(
 	if f.kind.ConnectorKind() != "" {
 		taskStackField(c, "account", i18n.T(c, "assistant_source_account"), func() {
 			options := sourceAccountSelectOptions(s.SourceAccounts, f.kind)
-			ui.Row(c.Key("acct-row")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
-				ui.Box(c.Key("dd")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					el, changed := kit.SelectField(c.Key("account-dd"), "assistant-source-account", &f.accountKey, kit.SelectProps{
-						Label:       i18n.T(c, "assistant_source_account"),
-						Placeholder: i18n.T(c, "assistant_source_choose_account"),
-						Options:     options,
-						Disabled:    locked,
-					})
-					el.FillWidth()
-					if changed {
-						f.problem = ""
+			el, changed := kit.SelectField(c.Key("account-dd"), "assistant-source-account", &f.accountKey, kit.SelectProps{
+				Label:       i18n.T(c, "assistant_source_account"),
+				Placeholder: i18n.T(c, "assistant_source_choose_account"),
+				Options:     options,
+				Disabled:    locked,
+				Footer: func(menu *kit.Menu) {
+					if a.RefreshSourceAccounts == nil {
+						return
 					}
-				})
-				if a.RefreshSourceAccounts != nil {
-					kit.IconButton(c.Key("refresh"), icons.RotateCw, i18n.T(c, "assistant_source_refresh_accounts"), m.control, false).
-						Disabled(s.SourceAccountsLoading).OnClick(a.RefreshSourceAccounts)
-				}
+					if len(options) > 0 {
+						menu.Separator()
+					}
+					if menu.Item(i18n.T(c, "assistant_source_refresh_accounts")).Icon(icons.RotateCw).Disabled(s.SourceAccountsLoading).Chosen() {
+						a.RefreshSourceAccounts()
+					}
+				},
 			})
+			el.FillWidth()
+			if changed {
+				f.problem = ""
+			}
 			if len(options) == 0 {
 				hint := i18n.T(c, "assistant_source_no_accounts")
 				if s.SourceAccountsError != "" {
 					hint = s.SourceAccountsError
 				}
-				ui.Text(c.Key("no-acct"), hint).FontSize(kit.CaptionFont).TextColor(p.Description())
+				ui.Text(c.Key("no-acct"), hint).FontSize(m.caption).TextColor(headingInk(p))
 			}
 		})
-
 	}
 
 	field := func(key string, value *string, hint string) {
@@ -683,17 +725,12 @@ func renderSourceEditForm(
 		field("assistant_source_sentry_query", &f.sentryQuery, "is:unresolved")
 	}
 	repoFeeds := f.kind == service.SourceKindGitHubRepo || f.kind == service.SourceKindGitLabProject || f.kind == service.SourceKindBitbucketRepo || f.kind == service.SourceKindGiteeRepo || f.kind == service.SourceKindGiteaRepo
-	ui.Column(c.Key("sync-section")).FillWidth().Gap(8).Children(func() {
-		ui.Row(c.Key("sync-head")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			title := i18n.T(c, "assistant_source_enabled")
-			if repoFeeds {
-				title = i18n.T(c, "assistant_source_feeds")
-			}
-			ui.Text(c.Key("label"), title).FontSize(kit.RowFont).TextColor(p.Description()).Grow(1).MinWidth(0)
-			if f.kind.Polled() {
-				ui.Text(c.Key("readonly"), i18n.T(c, "assistant_source_read_only")).FontSize(kit.CaptionFont).TextColor(p.Description()).Shrink(0)
-			}
-		})
+	ui.Column(c.Key("sync-section")).FillWidth().Gap(m.item).Children(func() {
+		title := i18n.T(c, "assistant_source_enabled")
+		if repoFeeds {
+			title = i18n.T(c, "assistant_source_feeds")
+		}
+		ui.Text(c.Key("label"), title).FontSize(m.title).TextColor(p.Description())
 		kit.Card(c.Key("sync-card"), func() {
 			sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
 			if repoFeeds {
@@ -706,8 +743,8 @@ func renderSourceEditForm(
 		})
 	})
 	if f.kind != service.SourceKindRSSFeed {
-		ui.Column(c.Key("two-way-section")).FillWidth().Gap(8).Children(func() {
-			ui.Text(c.Key("label"), i18n.T(c, "assistant_source_two_way")).FontSize(kit.RowFont).TextColor(p.Description())
+		ui.Column(c.Key("two-way-section")).FillWidth().Gap(m.item).Children(func() {
+			ui.Text(c.Key("label"), i18n.T(c, "assistant_source_two_way")).FontSize(m.title).TextColor(p.Description())
 			kit.Card(c.Key("two-way-card"), func() {
 				sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
 				sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
