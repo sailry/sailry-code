@@ -125,6 +125,8 @@ type screenActions struct {
 	SaveCharter           func(protocol.NodeID, service.Charter, uint64, func(error))
 	CloseCharterDialog    func(uint64)
 	OpenSourcesDialog     func(protocol.ProjectID)
+	OpenPluginMarket      func()
+	OpenFeedback          func(protocol.ProjectID, string)
 	RefreshSourceAccounts func()
 	SaveProjectSource     func(service.ProjectSource, uint64, func(error))
 	DeleteProjectSource   func(protocol.ProjectID, string, uint64, func(error))
@@ -263,6 +265,12 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		},
 		OpenProject:       p.openProject,
 		OpenCharterDialog: p.openCharterDialog, CloseCharterDialog: p.closeCharterDialog, SaveCharter: p.saveCharter,
+		OpenPluginMarket: func() {
+			if p.services.OpenPage != nil {
+				p.services.OpenPage("page:settings_plugins")
+			}
+		},
+		OpenFeedback:      p.openFeedback,
 		OpenSourcesDialog: p.openSourcesDialog, RefreshSourceAccounts: p.refreshSourceAccounts,
 		SaveProjectSource: p.saveProjectSource, DeleteProjectSource: p.deleteProjectSource,
 		PollProjectSources: p.pollProjectSources, PromoteTriageItem: p.promoteTriageItem, DismissTriageItem: p.dismissTriageItem,
@@ -279,9 +287,9 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,
-		SidebarSections:  func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
-		ProjectRowBadge:  p.projectBadge,
-		ProjectMenuEntry: p.projectSettingsEntry,
+		SidebarSections: func(c *ui.Context) []native.SidebarSection { return p.chatSidebarSections(c, actions) },
+		ProjectRowBadge: p.projectBadge,
+
 		// The main area switches between the full-width work board, Inbox,
 		// independent conversation.
 		Render: func(c *ui.Context) {
@@ -306,6 +314,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 			}
 			// Charter setup/settings dialog, Sources dialog, Owner Digest dialog, and open task modal render over any view.
 			renderCharterDialog(c, s, actions)
+			renderChannelDialog(c, s, actions)
 			renderDigestDialog(c, s, actions)
 			if task := p.projection.Task; task != nil {
 				p.renderTaskModal(c, *task)
@@ -415,7 +424,12 @@ func (p *workbench) sync() {
 			p.openSession(p.services.Node, id)
 		}
 		p.importAssignments()
+		previousGroup := p.projection.Identity.Key
 		p.projectScreen()
+		if visible && p.projection.View == viewRecipient && p.projection.Identity.Group == "team" &&
+			(previousGroup != p.projection.Identity.Key || previousWorkCursor != p.data.workCursor || !wasConnected && p.data.connected) {
+			p.refreshSourceAccounts()
+		}
 		if p.visible() && p.view == viewBoard {
 			if project, found := p.projectByKey(p.boardFilter); found {
 				p.ensureDefaultCharter(project.id)
@@ -486,6 +500,7 @@ func (p *workbench) hide() {
 	p.digestConfig, p.wakeUsage, p.minutes = service.OwnerDigestConfig{}, nil, nil
 	p.sources, p.triage = nil, nil
 	p.sourcePackages, p.sourceAccounts, p.sourceAccountsBusy, p.sourceAccountsErr = nil, nil, false, ""
+	p.sourcePlugins, p.sourceWSStatuses = nil, nil
 	p.sourceAccountsGen++
 	p.proposals = nil
 	p.activityProject = ""

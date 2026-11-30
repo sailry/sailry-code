@@ -69,7 +69,7 @@ func TestAssistantDigestAndAdvancedProjectSchedule(t *testing.T) {
 		return got.Enabled && len(got.Weekdays) == 7
 	})
 
-	// The project’s own context menu edits its schedule while Activity remains selected.
+	// The responsible group opens the project’s automation schedule.
 	openAssistantProjectSettings(w, proj.Name)
 	setupLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
 	charterDialog := func() ui.Rect {

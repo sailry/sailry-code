@@ -70,7 +70,7 @@ func TestChatSidebarPinsSailryAtopBotsWithRosterActions(t *testing.T) {
 	for _, entry := range sections[1].AddMenu {
 		entry.Run()
 	}
-	if !slices.Equal(editors, []string{"bot", "group", "templates"}) {
+	if !slices.Equal(editors, []string{"bot", "group", "bot"}) {
 		t.Fatalf("roster editors = %v", editors)
 	}
 }
@@ -207,7 +207,7 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
 				renderChatInspector(c, s, screenActions{})
-			}, 360, 640)
+			}, 360, 960)
 			tester.SetLocale("zh-CN")
 			tester.Frame()
 			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting")) {
@@ -215,6 +215,11 @@ func TestContactInspectorAlwaysRendersWaitingSectionWhenEmpty(t *testing.T) {
 			}
 			if !tester.HasText(cat.In("zh-CN", "assistant_bot_waiting_empty")) {
 				t.Fatalf("missing empty waiting message in %q", tester.Texts())
+			}
+			for _, key := range []string{"assistant_group_projects", "assistant_contact_channels", "assistant_group_bind_project", "assistant_channel_add", "assistant_channel_plugins_empty"} {
+				if shown := tester.HasText(cat.In("zh-CN", key)); shown != (tc.row.Group == "team") {
+					t.Errorf("group control %s visible in %s = %t", key, tc.name, shown)
+				}
 			}
 			if len(tc.members) > 0 {
 				membersBounds, okM := tester.Find(cat.In("zh-CN", "assistant_contact_members"))

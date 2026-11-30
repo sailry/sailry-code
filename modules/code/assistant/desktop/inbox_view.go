@@ -82,9 +82,10 @@ const (
 )
 
 type activityFocus struct {
-	seq     uint64
-	project string
-	kind    inboxType
+	seq      uint64
+	selected string
+	project  string
+	kind     inboxType
 }
 
 // focusActivity opens the Inbox's All list on one type, for a project.
@@ -96,6 +97,12 @@ func (p *workbench) focusActivity(project protocol.ProjectID, kind inboxType) {
 	p.activityProject = filter
 	p.activityFocus = activityFocus{seq: p.activityFocus.seq + 1, project: filter, kind: kind}
 	p.invalidate()
+}
+
+func (p *workbench) openFeedback(project protocol.ProjectID, key string) {
+	p.showInbox()
+	p.focusActivity(project, inboxAnyType)
+	p.activityFocus.selected = key
 }
 
 // inboxFilterState is the page's list state: the segment, the filters, the
@@ -130,7 +137,7 @@ func inboxFilterOf(c *ui.Context) *inboxFilterState {
 func normalizeInboxProjectFilter(filter *inboxFilterState, s screen) {
 	if target := s.ActivityFocus; target.seq != 0 && target.seq != filter.focusSeq {
 		filter.focusSeq, filter.project, filter.kind = target.seq, target.project, target.kind
-		filter.all, filter.selected, filter.detail = true, "", false
+		filter.all, filter.selected, filter.detail = true, target.selected, target.selected != ""
 	}
 	if s.ActivityProject != "" {
 		filter.project = s.ActivityProject

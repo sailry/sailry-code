@@ -59,27 +59,32 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	}
 	w.Click(awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add")))
 	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label("assistant_contact_template")))
-	template := awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, "Explore")
-	w.Click(template)
-	var explore protocol.RoleID
-	w.Await("installing the template did not persist the read-only Explore Bot", func() bool {
+	preset := awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, "Tech Architect")
+	w.Click(preset)
+	presets := func() ui.Rect {
+		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, label("assistant_contact_new_bot"))
+		return d.Bounds
+	}
+	clickAssistantTaskFormButton(w, presets, "Save")
+	var architect protocol.RoleID
+	w.Await("installing the template did not persist the read-only Tech Architect Bot", func() bool {
 		roles := w.Controller.Snapshot().Roles
 		if len(roles) != 1 {
 			return false
 		}
 		r := roles[0]
-		explore = r.ID
-		return r.Revision == 1 && r.Key == "explore" && r.Name == "Explore" && r.ReadOnly && r.Instructions != "" && r.MaxTurns != nil && *r.MaxTurns > 0
+		architect = r.ID
+		return r.Revision == 1 && r.Key == "architect" && r.Name == "Tech Architect" && r.ReadOnly && r.Instructions != "" && r.Appearance != nil
 	})
 
-	openAssistantSidebar(w, "Explore")
+	openAssistantSidebar(w, "Tech Architect")
 	field := awaitAssistantWorkspaceComposer(w, true)
 	w.Await("the installed Bot's desk did not show its identity, description and prompts", func() bool {
 		// The welcome names the Bot; its description is in the inspector.
 		main, details := assistantColumns(w)
-		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Explore") &&
+		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Tech Architect") &&
 			assistantColumnText(w, details, w.Controller.Snapshot().Roles[0].Description) &&
-			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && assistantColumnText(w, sidebar(), "Explore")
+			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && assistantColumnText(w, sidebar(), "Tech Architect")
 	})
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(model.Requests()) != 0 {
 		t.Fatal("opening the Bot admitted a conversation before its first message")
@@ -89,9 +94,9 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	w.Tester.Type(message)
 	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
 	var desk protocol.SessionID
-	w.Await("the first Bot message did not create a projectless conversation owned by Explore", func() bool {
+	w.Await("the first Bot message did not create a projectless conversation owned by Tech Architect", func() bool {
 		for _, s := range w.Controller.Snapshot().Sessions {
-			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == workitems.BotDeskAssociation && a.ID == explore.String() && s.Project == nil {
+			if a := s.Association; a != nil && a.Namespace == "sailry-code" && a.Kind == workitems.BotDeskAssociation && a.ID == architect.String() && s.Project == nil {
 				desk = s.ID
 				return s.Activity.Run != nil && s.Activity.Run.Status == protocol.ConversationStatusCompleted && len(model.Requests()) == 1
 			}
@@ -99,7 +104,7 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		return false
 	})
 
-	const draft = "Keep this draft for Explore."
+	const draft = "Keep this draft for Tech Architect."
 	w.Click(awaitAssistantWorkspaceComposer(w, false))
 	w.Tester.Type(draft)
 	awaitAssistantRecipientDraft(w, draft)
@@ -121,7 +126,7 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	clickAssistantTaskFormButton(w, dialog, "Save")
 	w.Await("the new Bot did not reach the Node role library", func() bool {
 		for _, role := range w.Controller.Snapshot().Roles {
-			if role.Name == "Release reviewer" && role.Key == "release-reviewer" && role.ID != explore && role.Revision == 1 {
+			if role.Name == "Release reviewer" && role.Key == "release-reviewer" && role.ID != architect && role.Revision == 1 {
 				return true
 			}
 		}
@@ -134,8 +139,8 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	}
 	openAssistantSidebar(w, "Release reviewer")
 	awaitAssistantWorkspaceComposer(w, true)
-	w.Click(awaitAssistantButton(w, "Explore", true))
-	w.Await("returning to Explore did not recover the same Bot conversation", func() bool {
+	w.Click(awaitAssistantButton(w, "Tech Architect", true))
+	w.Await("returning to Tech Architect did not recover the same Bot conversation", func() bool {
 		state := w.Controller.Snapshot()
 		transcript, ok := assistantColumnControl(w, assistantMain(w), ui.RoleLog, "")
 		_, observed := w.Controller.Conversation(desk)

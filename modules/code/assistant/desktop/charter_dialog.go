@@ -20,6 +20,7 @@ type charterDialogState struct {
 	lastLifetime     uint64
 	lastHost         protocol.NodeID
 	projectKey       string
+	lead             string
 	expectedRevision uint64
 	goal             string
 	autonomy         service.Autonomy
@@ -129,6 +130,7 @@ func (f *charterDialogState) syncRequest(s screen) {
 				f.editing = true
 				f.projectKey = c.Project.String()
 				f.expectedRevision = c.Revision
+				f.lead = c.Lead
 				f.goal = c.Goal
 				f.autonomy = c.Autonomy
 				if f.autonomy != service.AutonomyAct {
@@ -151,6 +153,7 @@ func (f *charterDialogState) syncRequest(s screen) {
 	// Create new charter: preserve requested project if provided, else default
 	// to the first unchartered project on this Node.
 	f.editing = false
+	f.lead = service.LeadBot
 	f.expectedRevision = 0
 	f.projectKey = ""
 	f.scheduleError = ""
@@ -229,7 +232,7 @@ func charterProjectSelectOptions(s screen, editing bool) []kit.SelectOption {
 func (f *charterDialogState) draft() service.Charter {
 	pid, _ := protocol.ParseProjectID(strings.TrimSpace(f.projectKey))
 	return service.Charter{
-		Project: pid, Lead: service.LeadBot, Goal: strings.TrimSpace(f.goal), Autonomy: f.autonomy,
+		Project: pid, Lead: f.lead, Goal: strings.TrimSpace(f.goal), Autonomy: f.autonomy,
 		Brief: f.buildBrief(), Heartbeat: f.heartbeat, DailyWakeLimit: f.dailyWakeLimit, ExecutorModel: f.executorModel,
 	}
 }

@@ -46,7 +46,7 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 			info.Members = append(info.Members, contactMember{Row: member.recipientRow, Description: p.data.roleDetails[key].Description})
 		}
 	}
-	tasks, projects := map[uint64]bool{}, map[protocol.ProjectID]bool{}
+	tasks := map[uint64]bool{}
 	for _, item := range p.items {
 		if item.Node != p.services.Node {
 			continue
@@ -61,26 +61,23 @@ func (p *workbench) buildRecipientInfo(s screen) *recipientInfo {
 		if item.Status == service.Cancelled {
 			continue
 		}
-		tasks[item.ID], projects[item.Project] = true, true
+		tasks[item.ID] = true
 		if item.Status == service.Done {
 			info.Done = append(info.Done, item)
 		} else {
 			info.Active = append(info.Active, item)
 		}
 	}
-	// The contact's projects and the owner's open items on its tasks, as
-	// Sailry shows them for every project.
-	for _, row := range s.CharterProjects {
-		if projects[row.ProjectID] {
-			info.Work.Projects = append(info.Work.Projects, row)
+	if s.Identity.Group == "team" {
+		info.Work.Waiting = p.groupWaiting(s, tasks)
+	} else {
+		for _, row := range s.Inbox {
+			if !row.remote() && tasks[row.Item] {
+				info.Work.Waiting = append(info.Work.Waiting, row)
+			}
 		}
 	}
-	for _, row := range s.Inbox {
-		if !row.remote() && row.Item != 0 && tasks[row.Item] {
-			info.Work.Waiting = append(info.Work.Waiting, row)
-			info.Work.Total++
-		}
-	}
+	info.Work.Total = len(info.Work.Waiting)
 	slices.SortStableFunc(info.Done, func(a, b service.Item) int { return cmp.Compare(b.UpdatedAt, a.UpdatedAt) })
 	info.Done = info.Done[:min(5, len(info.Done))]
 	return &recipientInfo{Identity: s.Identity, Contact: &info}

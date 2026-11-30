@@ -19,6 +19,7 @@ import (
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/node"
+	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
@@ -461,15 +462,35 @@ func openAssistantSidebar(w *support.Window, name string) {
 	w.Click(awaitAssistantButton(w, name, true))
 }
 
-func openAssistantProjectSettings(w *support.Window, project string) {
+func openAssistantProjectSettings(w *support.Window, project string) string {
 	w.T.Helper()
-	label := assistantTaskCatalog.In("en", "assistant_project_settings") + "…"
-	if menu := w.ProjectMenu(project); !slices.Contains(menu, label) {
-		w.T.Fatalf("project %q has no %q action in %v", project, label, menu)
+	const group = "Project maintainers"
+	var teamID nativeprotocol.TeamID
+	for _, team := range w.Controller.Snapshot().Teams {
+		if team.Name == group {
+			teamID = team.ID
+			break
+		}
 	}
-	if err := w.Tester.ChooseMenuItem(label); err != nil {
-		w.T.Fatal(err)
+	create := teamID == (nativeprotocol.TeamID{})
+	if create {
+		role := nativeprotocol.DefaultRoleProfile()
+		role.ID, role.Key, role.Name = protocol.NewRoleID(), "maintainer", "Maintainer"
+		w.Do(nodetest.DecodeCommand(w.T, "put_role", map[string]any{"expected_revision": 0, "role": role}))
+		team := nativeprotocol.DefaultTeamProfile()
+		team.ID, team.Key, team.Name = nativeprotocol.NewTeamID(), "maintainers", group
+		team.Members = []protocol.RoleID{role.ID}
+		w.Do(nodetest.DecodeCommand(w.T, "put_team", map[string]any{"expected_revision": 0, "team": team}))
+		teamID = team.ID
 	}
+	openAssistantSidebar(w, group)
+	details := func() ui.Rect { return assistantDetails(w) }
+	if create {
+		bind := awaitAssistantTaskControl(w, details, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_group_bind_project"))
+		clickAssistantProjectOption(w, bind, project)
+	}
+	w.Click(awaitAssistantTaskControl(w, details, ui.RoleButton, project))
+	return "team:" + teamID.String()
 }
 
 func awaitAssistantButton(w *support.Window, name string, sidebar bool) ui.AccessInfo {

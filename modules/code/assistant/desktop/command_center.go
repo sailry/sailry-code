@@ -47,7 +47,8 @@ func (proposal deskProposal) inboxRow(node protocol.NodeID, name string) inboxRo
 }
 
 type inboxRow struct {
-	Proposal string
+	FeedbackKey, FeedbackProvider string
+	Proposal                      string
 	service.InboxItem
 	LiveApproval bool
 	ProjectName  string
@@ -298,8 +299,7 @@ func (p *workbench) openCharterDialog(projectID protocol.ProjectID) {
 func (p *workbench) openCharterDialogAt(projectID protocol.ProjectID, advanced bool) {
 	p.charterDialogSeq++
 	p.charterDialogReq = charterDialogRequest{seq: p.charterDialogSeq, project: projectID, advanced: advanced, refreshing: true}
-	// A project menu is available even before the page loads. Only a read
-	// started for this request can seed its editable revision.
+	// Read the latest project revision before seeding the editable draft.
 	p.storeDirty.Store(true)
 	p.invalidate()
 }
@@ -354,9 +354,6 @@ type pluginWSStatusView struct {
 
 func (p *workbench) refreshSourceAccounts() {
 	services := p.services
-	p.sourcePackages = nil
-	p.sourcePlugins = nil
-	p.sourceWSStatuses = nil
 	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
 		p.sourceAccountsBusy = false
 		return
@@ -372,7 +369,7 @@ func (p *workbench) refreshSourceAccounts() {
 			Accounts []protocol.ConnectorAccountSummary `json:"accounts"`
 			Packages []string                           `json:"packages"`
 		}](services, readCtx, "source_accounts", protocol.ProjectID{}, nil)
-		pluginRes, _ := callNodeBoard[struct {
+		pluginRes, pluginErr := callNodeBoard[struct {
 			Plugins  []workSourcePluginView `json:"plugins"`
 			Statuses []pluginWSStatusView   `json:"statuses"`
 		}](services, readCtx, "source_plugins", protocol.ProjectID{}, nil)
@@ -381,6 +378,9 @@ func (p *workbench) refreshSourceAccounts() {
 				return
 			}
 			p.sourceAccountsBusy = false
+			if err == nil {
+				err = pluginErr
+			}
 			if err != nil {
 				p.sourceAccountsErr = err.Error()
 			} else {
@@ -408,9 +408,9 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 	p.runAfter(func() error {
 		if useNode {
 			input := map[string]any{
-				"id":                draft.ID,
-				"project":           draft.Project,
-				"expected_revision": expectedRev,
+				"id":                   draft.ID,
+				"project":              draft.Project,
+				"expected_revision":    expectedRev,
 				"kind":                 draft.Kind,
 				"target":               draft.Target,
 				"package_id":           draft.PackageID,
@@ -418,25 +418,36 @@ func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev u
 				"allow_owner_commands": draft.AllowOwnerCommands,
 				"owner_external_id":    draft.OwnerExternalID,
 				"config":               draft.Config,
+				"external_members":     draft.ExternalMembers,
+				"gitlab_project_path":  draft.GitLabProjectPath,
+				"linear_team_key":      draft.LinearTeamKey,
+				"linear_states":        draft.LinearStates,
+				"jira_project_key":     draft.JiraProjectKey,
+				"jira_jql":             draft.JiraJQL,
+				"feed_url":             draft.FeedURL,
 				"feishu_app_id":        draft.FeishuAppID,
 				"feishu_owner":         draft.FeishuOwner,
-				"enabled":        draft.Enabled,
-				"owner":          draft.Owner,
-				"repo":           draft.Repo,
-				"branch":         draft.Branch,
-				"include_issues": draft.IncludeIssues,
-				"include_prs":    draft.IncludePRs,
-				"include_ci":     draft.IncludeCI,
-				"labels":         draft.Labels,
-				"sentry_org":     draft.SentryOrg,
-				"sentry_project": draft.SentryProject,
-				"sentry_query":   draft.SentryQuery,
-				"two_way":        draft.TwoWay,
+				"enabled":              draft.Enabled,
+				"owner":                draft.Owner,
+				"repo":                 draft.Repo,
+				"branch":               draft.Branch,
+				"include_issues":       draft.IncludeIssues,
+				"include_prs":          draft.IncludePRs,
+				"include_ci":           draft.IncludeCI,
+				"labels":               draft.Labels,
+				"sentry_org":           draft.SentryOrg,
+				"sentry_project":       draft.SentryProject,
+				"sentry_query":         draft.SentryQuery,
+				"two_way":              draft.TwoWay,
 			}
 			if draft.Kind.Polled() {
 				input["account"] = draft.Account
 			}
-			_, err := callNodeBoard[service.ProjectSource](services, ctx, "source_save", draft.Project, input)
+			scope := draft.Project
+			if draft.TargetRecipient != "" {
+				scope = protocol.ProjectID{}
+			}
+			_, err := callNodeBoard[service.ProjectSource](services, ctx, "source_save", scope, input)
 			return err
 		}
 		if store == nil {

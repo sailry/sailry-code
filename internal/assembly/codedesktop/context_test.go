@@ -23,7 +23,7 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 	project := w.CreateProject("Code workspace", t.TempDir())
 	label := support.Label
 	wantMenu := []string{label("workspace_project"), label("project_edit"), "-", label("workspace_new_session"),
-		assistantTaskCatalog.In("en", "assistant_project_settings") + "…", label("workspace_new_terminal"), label("worktree_manage"), "-", label("workspace_copy_path"), "-", label("project_remove")}
+		label("workspace_new_terminal"), label("worktree_manage"), "-", label("workspace_copy_path"), "-", label("project_remove")}
 	if items := w.ProjectMenu(project.Name); !slices.Equal(items, wantMenu) {
 		t.Fatalf("the Code project menu is %q, want %q", items, wantMenu)
 	}

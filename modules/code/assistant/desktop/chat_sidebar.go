@@ -161,7 +161,7 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 	entries := []native.SidebarMenuEntry{
 		{Label: i18n.T(c, "assistant_contact_new_bot"), Run: open("bot")},
 		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("group")},
-		{Label: i18n.T(c, "assistant_contact_template"), Run: open("templates")},
+		{Label: i18n.T(c, "assistant_contact_template"), Run: open("bot")},
 	}
 	// Bots lists user-configured Bots (capped at 5 before "Show more") and keeps
 	// its section header and "+" menu even when empty.
@@ -263,16 +263,6 @@ func (p *workbench) projectBadge(c *ui.Context, pr *native.ProjectMenuProject) s
 	dot := ui.Box(c).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
 	kit.Tooltip(c, dot, label)
 	return label
-}
-
-func (p *workbench) projectSettingsEntry(c *ui.Context, pr *native.ProjectMenuProject) native.SidebarMenuEntry {
-	node, project, valid := p.projectOwner(pr)
-	if !valid || pr.Offline {
-		return native.SidebarMenuEntry{}
-	}
-	return native.SidebarMenuEntry{Label: i18n.T(c, "assistant_project_settings") + "…", Run: func() {
-		p.switchHost(node, func() { p.openCharterDialog(project) })
-	}}
 }
 
 var boardNavIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15 4v16"/></svg>`))

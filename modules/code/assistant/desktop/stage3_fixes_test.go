@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -483,7 +484,14 @@ func TestStage3U4ReportsSourcesTriageDeletedLeadAndHeartbeat(t *testing.T) {
 		t.Fatal("sources pane did not render")
 	}
 	// Clicking Delete opens confirmation rather than deleting immediately.
-	delBtn, ok := srcTester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_source_delete"))
+	more, ok := srcTester.AccessByRole(ui.RoleMenuButton, cat.In("en", "assistant_task_more"))
+	if !ok {
+		t.Fatal("source actions menu missing")
+	}
+	srcTester.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+	srcTester.Frame()
+	srcTester.Advance(200 * time.Millisecond)
+	delBtn, ok := srcTester.AccessByRole(ui.RoleMenuItem, cat.In("en", "assistant_source_delete"))
 	if !ok {
 		t.Fatal("delete source button missing")
 	}

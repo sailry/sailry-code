@@ -28,7 +28,7 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
-	w.Tester.SetSize(1568, 910)
+	w.Tester.SetSize(1568, 1250)
 
 	project := w.CreateProject("Design System", t.TempDir())
 	roleID, teamID := protocol.NewRoleID(), nativeprotocol.TeamID(protocol.NewRoleID())
@@ -70,7 +70,7 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	callDesktopBoard[workitems.Charter](t, w, "charter_save", project.ID, map[string]any{
-		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
+		"project": project.ID, "expected_revision": 0, "lead": "team:" + teamID.String(),
 		"goal": "Keep UI consistent and accessible.", "autonomy": workitems.AutonomyPropose,
 	})
 
@@ -78,6 +78,16 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 	item, err = store.Deliver(item.ID, item.Revision, "Spacing and keyboard focus checked.")
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	const externalTitle = "Dark-mode contrast regression"
+	const externalSummary = "The settings sidebar fails the contrast check."
+	triage, err := store.UpsertTriageItems(owner.ID(), project.ID, "external-source", []workitems.TriageItem{{
+		Title: externalTitle, Summary: externalSummary,
+		Ref: nativeprotocol.ExternalRef{Provider: "github", Kind: "issue", ID: "design/system#17", Key: "#17"},
+	}}, time.Now().UnixMilli())
+	if err != nil || len(triage) != 1 {
+		t.Fatalf("seed group feedback: %+v, %v", triage, err)
 	}
 
 	openAssistantSidebar(w, teamName)
@@ -118,8 +128,16 @@ func TestSailryInspectorShowsProjectsRosterAndWaitingTasks(t *testing.T) {
 	})
 
 	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantDetails(w) }, ui.RoleButton, project.Name))
-	w.Await("the inspector project did not open its board", func() bool {
-		return assistantBoardVisible(w, assistantMain(w)) && assistantColumnText(w, assistantMain(w), item.Title)
+	w.Await("the inspector project did not open its settings", func() bool {
+		_, ok := w.Tester.AccessByRole(ui.RoleDialog, assistantTaskCatalog.In("en", "assistant_project_settings"))
+		return ok
+	})
+	w.Tester.Key(0, ui.KeyEscape)
+	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantDetails(w) }, ui.RoleButton, externalTitle))
+	w.Await("the group feedback did not open the matching Inbox detail", func() bool {
+		main := assistantMain(w)
+		_, action := assistantColumnControl(w, main, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_dismiss"))
+		return action && assistantColumnText(w, main, externalSummary) && len(script.Requests()) == 1
 	})
 }
 

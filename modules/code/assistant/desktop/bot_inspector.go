@@ -57,7 +57,7 @@ func renderBotInspector(c *ui.Context, s screen, info recipientInfo, a screenAct
 		renderInspectorSummary(c, head)
 		renderBotProjects(c, bot.Projects, a)
 		renderBotRoster(c, s)
-		renderBotWaiting(c, bot, a)
+		renderBotWaiting(c, s, bot, a)
 	})
 }
 
@@ -127,7 +127,7 @@ func renderBoardProgress(c *ui.Context, n service.LaneCounts) {
 	})
 }
 
-func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
+func renderBotWaiting(c *ui.Context, s screen, bot *botInfo, a screenActions) {
 	p := theme.Of(c)
 	filter := ui.Local(c.Root(), botWaitFilterKey{}, func() service.InboxKind { return "" })
 	counts := map[service.InboxKind]int{}
@@ -178,6 +178,15 @@ func renderBotWaiting(c *ui.Context, bot *botInfo, a screenActions) {
 					continue
 				}
 				row := row
+				if row.FeedbackKey != "" {
+					renderGroupRow(c, row.FeedbackKey, row.Title, groupFeedbackTags(c, s, row), func() {
+						if a.OpenFeedback != nil {
+							a.OpenFeedback(row.Project, row.FeedbackKey)
+						}
+					}, nil)
+					shown++
+					continue
+				}
 				detail := inboxKindLabel(c, row.Kind)
 				if row.ProjectName != "" {
 					detail += " · " + row.ProjectName
@@ -342,62 +351,17 @@ func renderContactInspector(c *ui.Context, s screen, info recipientInfo, a scree
 			})
 		})
 	}
-	if len(contact.Members) > 0 {
+	if row.Group == "team" {
 		renderContactMembers(c, contact.Members)
+		renderGroupChannels(c, s, row, a)
+		renderGroupProjects(c, s, row, a)
 	}
 	tasks("assistant_contact_active", contact.Active, true)
-	renderBotWaiting(c, &contact.Work, a)
-	if len(contact.Work.Projects) > 0 {
-		renderBotProjects(c, contact.Work.Projects, a)
-	}
-	tasks("assistant_contact_done", contact.Done, false)
-	renderContactChannels(c, s, row.Key)
-	renderContactMemory(c, s, info, a)
-}
+	renderBotWaiting(c, s, &contact.Work, a)
 
-func renderContactChannels(c *ui.Context, s screen, recipientKey string) {
-	if recipientKey == "" {
-		return
-	}
-	var bound []service.ProjectSource
-	for _, src := range s.Sources {
-		if src.Kind == service.SourceKindPlugin && src.TargetRecipient == recipientKey {
-			bound = append(bound, src)
-		}
-	}
-	if len(bound) == 0 {
-		return
-	}
-	pluginLabels := map[string]string{}
-	for _, pl := range s.SourcePlugins {
-		if pl.Declaration != nil {
-			if loc := localizedPluginText(c, pl.Declaration.Label); loc != "" {
-				pluginLabels[pl.Package] = loc
-			}
-		}
-	}
-	inspectorSection(c, "channels", i18n.T(c, "assistant_contact_channels"), nil, func() {
-		inspectorGroup(c, "channel-rows", func() {
-			for i, src := range bound {
-				title := src.PackageID
-				if label, ok := pluginLabels[src.PackageID]; ok {
-					title = label
-				}
-				detail := src.Target
-				if proj := screenProjectName(s, src.Project); proj != "" {
-					if detail != "" {
-						detail += " · " + proj
-					} else {
-						detail = proj
-					}
-				}
-				renderInspectorRow(c, src.ID, i == 0, inspectorRow{
-					Title:  title,
-					Detail: detail,
-				})
-			}
-		})
-	})
+	tasks("assistant_contact_done", contact.Done, false)
+
+	renderContactMemory(c, s, info, a)
 }
 
 // renderContactMembers lists a squad's members with their avatars and the

@@ -141,7 +141,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 		"goal": "Ship Harbor cleanly", "autonomy": workitems.AutonomyPropose,
 	})
 
-	// Open Harbor settings in its native project menu.
+	// Open Harbor settings from its responsible group.
 	openAssistantProjectSettings(w, proj.Name)
 	settingsLabel := assistantTaskCatalog.In("en", "assistant_project_settings")
 	sourcesDialog := func() ui.Rect {
@@ -161,6 +161,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Click(repoInput)
 	w.Tester.Type("harbor")
 
+	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleSwitch, assistantTaskCatalog.In("en", "assistant_source_comment_on_done")))
 	closeLabel := assistantTaskCatalog.In("en", "assistant_source_close_on_done")
 	// The switch is at the form's end: scroll the settings pane to it.
 	var closeCB ui.AccessInfo
@@ -271,7 +272,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
 	w.Await("failed Sync now did not surface HTTP 401 error in Sources dialog", func() bool {
 		rect := sourcesDialog()
-		if assistantColumnText(w, rect, "GitHub issues API returned HTTP 401: Bad credentials") {
+		if assistantColumnText(w, rect, "github API returned HTTP 401: Bad credentials") {
 			return true
 		}
 		w.Tester.Scroll(rect.X+rect.W*2/3, rect.Y+rect.H/2, 0, 80)

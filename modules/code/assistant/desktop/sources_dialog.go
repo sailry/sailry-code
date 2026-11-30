@@ -16,40 +16,41 @@ import (
 )
 
 type sourcesDialogState struct {
-	open                                      bool
-	pageLifetime                              uint64
-	project                                   protocol.ProjectID
-	editingForm                               bool
-	sourceID                                  string
-	expectedRevision                          uint64
-	kind                                      service.SourceKind
-	accountKey                                string
-	enabled                                   bool
-	target, packageID, feishuApp, feishuOwner string
-	targetRecipient                           string
-	allowOwnerCommands                        bool
-	ownerExternalID                           string
-	pluginConfig                              map[string]string
-	owner                                     string
-	repo                                      string
-	branch                                    string
-	labelsText                                string
-	includeIssues                             bool
-	includePRs                                bool
-	includeCI                                 bool
-	sentryOrg                                 string
-	sentryProject                             string
-	sentryQuery                               string
-	commentOnDone                             bool
-	closeIssueOnDone                          bool
-	commentOnDelivered                        bool
-	deleteAsk                                 bool
-	deleteTarget                              service.ProjectSource
-	busy                                      bool
-	polling                                   bool
-	problem                                   string
-	attempt                                   int
-	pollAttempt                               int
+	open                                                            bool
+	pageLifetime                                                    uint64
+	project                                                         protocol.ProjectID
+	editingForm                                                     bool
+	sourceID                                                        string
+	expectedRevision                                                uint64
+	kind                                                            service.SourceKind
+	accountKey                                                      string
+	enabled                                                         bool
+	target, packageID, feishuApp, feishuOwner                       string
+	targetRecipient                                                 string
+	allowOwnerCommands                                              bool
+	ownerExternalID                                                 string
+	pluginConfig                                                    map[string]string
+	gitlabPath, linearTeam, linearStates, jiraKey, jiraJQL, feedURL string
+	owner                                                           string
+	repo                                                            string
+	branch                                                          string
+	labelsText                                                      string
+	includeIssues                                                   bool
+	includePRs                                                      bool
+	includeCI                                                       bool
+	sentryOrg                                                       string
+	sentryProject                                                   string
+	sentryQuery                                                     string
+	commentOnDone                                                   bool
+	closeIssueOnDone                                                bool
+	commentOnDelivered                                              bool
+	deleteAsk                                                       bool
+	deleteTarget                                                    service.ProjectSource
+	busy                                                            bool
+	polling                                                         bool
+	problem                                                         string
+	attempt                                                         int
+	pollAttempt                                                     int
 	// The open form's Cancel and Save, drawn in the settings' footer in
 	// place of their own; set each frame the form is drawn.
 	formCancel, formSubmit func()
@@ -85,6 +86,7 @@ func (f *sourcesDialogState) startAdd(s screen) {
 	f.enabled = true
 	f.target, f.packageID, f.feishuApp, f.feishuOwner = "", "", "", ""
 	f.targetRecipient, f.allowOwnerCommands, f.ownerExternalID, f.pluginConfig = "", false, "", map[string]string{}
+	f.gitlabPath, f.linearTeam, f.linearStates, f.jiraKey, f.jiraJQL, f.feedURL = "", "", "", "", "", ""
 	f.owner = ""
 	f.repo = ""
 	f.branch = ""
@@ -95,7 +97,7 @@ func (f *sourcesDialogState) startAdd(s screen) {
 	f.sentryOrg = ""
 	f.sentryProject = ""
 	f.sentryQuery = "is:unresolved"
-	f.commentOnDone = true
+	f.commentOnDone = false
 	f.closeIssueOnDone = false
 	f.commentOnDelivered = false
 	f.problem = ""
@@ -108,7 +110,10 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.sourceID = src.ID
 	f.expectedRevision = src.Revision
 	f.kind = src.Kind
-	f.accountKey = src.Account.String()
+	f.accountKey = ""
+	if src.Account != (protocol.ConnectorAccountID{}) {
+		f.accountKey = src.Account.String()
+	}
 	f.enabled = src.Enabled
 	f.target, f.packageID, f.feishuApp, f.feishuOwner = src.Target, src.PackageID, src.FeishuAppID, src.FeishuOwner
 	f.targetRecipient = src.TargetRecipient
@@ -118,6 +123,8 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	if f.pluginConfig == nil {
 		f.pluginConfig = map[string]string{}
 	}
+	f.gitlabPath, f.linearTeam, f.linearStates = src.GitLabProjectPath, src.LinearTeamKey, strings.Join(src.LinearStates, ", ")
+	f.jiraKey, f.jiraJQL, f.feedURL = src.JiraProjectKey, src.JiraJQL, src.FeedURL
 	f.owner = src.Owner
 	f.repo = src.Repo
 	f.branch = src.Branch
@@ -135,14 +142,7 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 }
 
 func accountMatchesSourceKind(acct protocol.ConnectorAccountSummary, kind service.SourceKind) bool {
-	switch kind {
-	case service.SourceKindGitHubRepo:
-		return strings.EqualFold(string(acct.Kind), string(protocol.ConnectorKindGitHub))
-	case service.SourceKindSentryProject:
-		return strings.EqualFold(string(acct.Kind), string(protocol.ConnectorKindSentry))
-	default:
-		return false
-	}
+	return kind.ConnectorKind() != "" && strings.EqualFold(string(acct.Kind), string(kind.ConnectorKind()))
 }
 
 func defaultAccountKeyForKind(accounts []protocol.ConnectorAccountSummary, kind service.SourceKind) string {
@@ -202,7 +202,15 @@ func parseLabelsCSV(raw string) []string {
 
 func sourceDisplayTarget(src service.ProjectSource) string {
 	switch src.Kind {
-	case service.SourceKindGitHubRepo:
+	case service.SourceKindGitLabProject:
+		return src.GitLabProjectPath
+	case service.SourceKindLinearTeam:
+		return src.LinearTeamKey
+	case service.SourceKindJiraProject:
+		return src.JiraProjectKey
+	case service.SourceKindRSSFeed:
+		return src.FeedURL
+	case service.SourceKindGitHubRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo:
 		target := src.Owner + "/" + src.Repo
 		if src.Branch != "" {
 			target += " (" + src.Branch + ")"
@@ -221,6 +229,20 @@ func sourceDisplayTarget(src service.ProjectSource) string {
 
 func sourceKindLabel(c *ui.Context, kind service.SourceKind) string {
 	switch kind {
+	case service.SourceKindGiteeRepo:
+		return "Gitee"
+	case service.SourceKindGitLabProject:
+		return "GitLab"
+	case service.SourceKindGiteaRepo:
+		return "Gitea / Forgejo"
+	case service.SourceKindBitbucketRepo:
+		return "Bitbucket"
+	case service.SourceKindLinearTeam:
+		return "Linear"
+	case service.SourceKindJiraProject:
+		return "Jira"
+	case service.SourceKindRSSFeed:
+		return i18n.T(c, "assistant_source_feed")
 	case service.SourceKindGitHubRepo:
 		return i18n.T(c, "assistant_source_kind_github")
 	case service.SourceKindSentryProject:
@@ -283,7 +305,7 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 
 	var projectSources []service.ProjectSource
 	for _, src := range s.Sources {
-		if src.Project == f.project {
+		if src.Project == f.project && src.TargetRecipient == "" {
 			projectSources = append(projectSources, src)
 		}
 	}
@@ -301,9 +323,14 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			return
 		}
 		acctID, err := protocol.ParseConnectorAccountID(strings.TrimSpace(f.accountKey))
-		if f.kind.Polled() && (err != nil || acctID == (protocol.ConnectorAccountID{})) {
+		if f.kind.ConnectorKind() != "" && (err != nil || acctID == (protocol.ConnectorAccountID{})) {
 			f.problem = i18n.T(c, "assistant_source_account_required")
 			return
+		}
+		if f.kind == service.SourceKindPlugin {
+			if f.problem = missingPluginField(c, s, f); f.problem != "" {
+				return
+			}
 		}
 		var cleanCfg map[string]string
 		if f.kind == service.SourceKindPlugin && len(f.pluginConfig) > 0 {
@@ -325,6 +352,8 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			FeishuAppID: strings.TrimSpace(f.feishuApp), FeishuOwner: strings.TrimSpace(f.feishuOwner),
 			Owner: strings.TrimSpace(f.owner), Repo: strings.TrimSpace(f.repo), Branch: strings.TrimSpace(f.branch),
 			IncludeIssues: f.includeIssues, IncludePRs: f.includePRs, IncludeCI: f.includeCI,
+			GitLabProjectPath: f.gitlabPath, LinearTeamKey: f.linearTeam, LinearStates: parseLabelsCSV(f.linearStates),
+			JiraProjectKey: f.jiraKey, JiraJQL: f.jiraJQL, FeedURL: f.feedURL,
 			Labels:    parseLabelsCSV(f.labelsText),
 			SentryOrg: strings.TrimSpace(f.sentryOrg), SentryProject: strings.TrimSpace(f.sentryProject), SentryQuery: strings.TrimSpace(f.sentryQuery),
 			TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CloseIssueOnDone: f.closeIssueOnDone, CommentOnDelivered: f.commentOnDelivered},
@@ -456,24 +485,23 @@ func renderSourcesList(
 				if !src.Enabled {
 					kit.Badge(c.Key("paused"), i18n.T(c, "assistant_source_disabled"), kit.Neutral).Shrink(0)
 				}
-				if src.Kind.Polled() && a.PollProjectSources != nil {
-					kit.IconButton(c.Key("sync"), icons.RotateCw, i18n.T(c, "assistant_source_sync_now"), m.control, false).
-						Disabled(locked || f.polling).OnClick(func() { pollNow(src.ID) })
-				}
-				kit.Secondary(c.Key("edit"), i18n.T(c, "assistant_task_edit")).Disabled(locked).OnClick(func() {
-					f.startEdit(src)
-					if a.RefreshSourceAccounts != nil {
-						a.RefreshSourceAccounts()
+				sourceMoreMenu(c, "source-"+src.ID, locked, func(menu *kit.Menu) {
+					if src.Kind.Polled() && a.PollProjectSources != nil && menu.Item(i18n.T(c, "assistant_source_sync_now")).Disabled(!src.Enabled).Chosen() {
+						pollNow(src.ID)
+					}
+					if src.Kind != service.SourceKindFeishu && menu.Item(i18n.T(c, "assistant_task_edit")).Chosen() {
+						f.startEdit(src)
+						if a.RefreshSourceAccounts != nil {
+							a.RefreshSourceAccounts()
+						}
+					}
+					if a.DeleteProjectSource != nil {
+						menu.Separator()
+						if menu.Item(i18n.T(c, "assistant_source_delete")).Chosen() {
+							f.deleteAsk, f.deleteTarget = true, src
+						}
 					}
 				})
-				if a.DeleteProjectSource != nil {
-					delBtn := kit.IconButton(c.Key("delete"), icons.Trash, i18n.T(c, "assistant_source_delete"), m.control, false).
-						Disabled(locked).OnClick(func() {
-						f.deleteAsk = true
-						f.deleteTarget = src
-					})
-					kit.Tooltip(c, delBtn, i18n.T(c, "assistant_source_delete"))
-				}
 			})
 
 			var meta []string
@@ -519,28 +547,26 @@ func renderSourceEditForm(
 	p, m := theme.Of(c), metricsOf(c)
 
 	taskStackField(c, "kind", i18n.T(c, "assistant_source_kind"), func() {
-		kinds := []service.SourceKind{service.SourceKindGitHubRepo, service.SourceKindSentryProject, service.SourceKindFeishu, service.SourceKindPlugin}
-		labels := []string{
-			sourceKindLabel(c, service.SourceKindGitHubRepo),
-			sourceKindLabel(c, service.SourceKindSentryProject), sourceKindLabel(c, service.SourceKindFeishu), sourceKindLabel(c, service.SourceKindPlugin),
+		kinds := []service.SourceKind{service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo, service.SourceKindSentryProject, service.SourceKindLinearTeam, service.SourceKindJiraProject, service.SourceKindRSSFeed, service.SourceKindPlugin}
+		options := make([]kit.SelectOption, 0, len(kinds))
+		for _, kind := range kinds {
+			options = append(options, kit.SelectOption{Value: string(kind), Label: sourceKindLabel(c, kind)})
 		}
-		kindIdx := 0
-		for i, k := range kinds {
-			if k == f.kind {
-				kindIdx = i
-				break
-			}
-		}
-		seg := kit.Segmented(c, "kind-seg", &kindIdx, labels, kit.SegmentedProps{Disabled: locked || f.expectedRevision > 0}).
-			Label(i18n.T(c, "assistant_source_kind"))
-		if seg.Changed() && kindIdx >= 0 && kindIdx < len(kinds) && kinds[kindIdx] != f.kind {
-			f.kind = kinds[kindIdx]
+		kind := string(f.kind)
+		el, changed := kit.SelectField(c.Key("source-kind"), "source-kind", &kind, kit.SelectProps{Label: i18n.T(c, "assistant_source_kind"), Options: options, Disabled: locked || f.expectedRevision > 0})
+		el.FillWidth()
+		if changed {
+			f.kind = service.SourceKind(kind)
+			f.includeIssues = f.kind != service.SourceKindBitbucketRepo
+			f.includePRs = true
+			f.includeCI = f.kind == service.SourceKindBitbucketRepo
 			f.accountKey = defaultAccountKeyForKind(s.SourceAccounts, f.kind)
+			f.commentOnDone, f.commentOnDelivered, f.closeIssueOnDone = false, false, false
 			f.problem = ""
 		}
 	})
 
-	if f.kind.Polled() {
+	if f.kind.ConnectorKind() != "" {
 		taskStackField(c, "account", i18n.T(c, "assistant_source_account"), func() {
 			options := sourceAccountSelectOptions(s.SourceAccounts, f.kind)
 			ui.Row(c.Key("acct-row")).FillWidth().Gap(m.tight).AlignItems(ui.Center).Children(func() {
@@ -573,236 +599,87 @@ func renderSourceEditForm(
 	}
 	sourceSwitchRow(c, "enabled", i18n.T(c, "assistant_source_enabled"), &f.enabled, locked)
 
+	field := func(key string, value *string, hint string) {
+		label := i18n.T(c, key)
+		taskStackField(c, key, label, func() {
+			ui.TextInput(c.Key(key+"-input"), value).Label(label).Placeholder(hint).FillWidth().Disabled(locked).OnSubmit(submit)
+		})
+	}
 	switch f.kind {
-	case service.SourceKindFeishu, service.SourceKindPlugin:
-		field := func(key string, value *string, readOnly bool) {
-			label := i18n.T(c, key)
-			taskField(c, key, label, func() {
-				ui.TextInput(c.Key(key+"-input"), value).Label(label).FillWidth().Disabled(locked || readOnly).OnSubmit(submit)
-			})
+	case service.SourceKindPlugin:
+		renderPluginFields(c, s, f, nil, locked, submit)
+	case service.SourceKindGitLabProject:
+		field("assistant_source_gitlab_path", &f.gitlabPath, "group/subgroup/repo")
+	case service.SourceKindGitHubRepo, service.SourceKindGiteaRepo, service.SourceKindGiteeRepo, service.SourceKindBitbucketRepo:
+		field("assistant_source_owner", &f.owner, "")
+		field("assistant_source_repo", &f.repo, "")
+		if f.kind == service.SourceKindGitHubRepo {
+			field("assistant_source_branch", &f.branch, "main")
+			field("assistant_source_labels", &f.labelsText, "bug, p0")
 		}
-		existing := f.expectedRevision > 0
-		if f.kind == service.SourceKindFeishu {
-			field("assistant_source_app_id", &f.feishuApp, existing)
-			field("assistant_source_group_id", &f.target, existing)
-			field("assistant_source_owner_open", &f.feishuOwner, false)
-			app := strings.ToUpper(strings.TrimSpace(f.feishuApp))
-			if app == "" {
-				app = "CLI_<APP_ID>"
+	case service.SourceKindLinearTeam:
+		field("assistant_source_team_key", &f.linearTeam, "ENG")
+		field("assistant_source_linear_states", &f.linearStates, "Triage, Todo")
+	case service.SourceKindJiraProject:
+		field("assistant_source_jira_key", &f.jiraKey, "PROJ")
+		field("assistant_source_jql", &f.jiraJQL, "")
+	case service.SourceKindRSSFeed:
+		field("assistant_source_feed_url", &f.feedURL, "https://")
+		opts := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_feed_anonymous")}}
+		for _, acct := range s.SourceAccounts {
+			if acct.Enabled && service.FeedAccountAllowsURL(f.feedURL, acct.AllowedHosts) {
+				opts = append(opts, kit.SelectOption{Value: acct.ID.String(), Label: acct.Label})
 			}
-			ui.Text(c.Key("secret-hint"), i18n.T(c, "assistant_source_secret_env", "key", "SAILRY_FEISHU_APP_SECRET_FILE_"+app)).FontSize(kit.RowFont).TextColor(p.Description())
-		} else {
-			pluginMap := map[string]workSourcePluginView{}
-			for _, pl := range s.SourcePlugins {
-				pluginMap[pl.Package] = pl
-			}
-			opts := make([]kit.SelectOption, 0, len(s.SourcePackages))
-			for _, name := range s.SourcePackages {
-				label := name
-				if pl, ok := pluginMap[name]; ok && pl.Declaration != nil {
-					if loc := localizedPluginText(c, pl.Declaration.Label); loc != "" {
-						label = loc
-					}
-				}
-				opts = append(opts, kit.SelectOption{Value: name, Label: label})
-			}
-			taskField(c, "plugin", i18n.T(c, "assistant_source_plugin"), func() {
-				el, _ := kit.SelectField(c.Key("plugin-field"), "source-plugin", &f.packageID, kit.SelectProps{Options: opts, Label: i18n.T(c, "assistant_source_plugin"), Disabled: locked || existing})
-				el.FillWidth()
-			})
-			selectedPlugin, hasMeta := pluginMap[f.packageID]
-			if hasMeta && selectedPlugin.HasWebSocket {
-				wsConnected := false
-				wsErr := ""
-				for _, st := range s.SourceWSStatuses {
-					if st.Package == f.packageID && (f.sourceID == "" || st.ConnectionKey == f.sourceID) {
-						wsConnected = st.Connected
-						wsErr = st.LastError
-						if st.Connected {
-							break
-						}
-					}
-				}
-				statusKey := "assistant_source_ws_disconnected"
-				statusColor := p.Description()
-				if wsConnected {
-					statusKey = "assistant_source_ws_connected"
-					statusColor = p.Success
-				}
-				statusText := i18n.T(c, statusKey)
-				if wsErr != "" {
-					statusText += " · " + wsErr
-				}
-				ui.Text(c.Key("ws-status"), statusText).FontSize(kit.RowFont).TextColor(statusColor)
-			}
-			field("assistant_source_target", &f.target, existing)
-			taskField(c, "target-recipient", i18n.T(c, "assistant_source_target_recipient"), func() {
-				renderSourceRecipientPicker(c, s, &f.targetRecipient, locked)
-			})
-			if hasMeta && selectedPlugin.Declaration != nil && len(selectedPlugin.Declaration.Fields) > 0 {
-				if f.pluginConfig == nil {
-					f.pluginConfig = map[string]string{}
-				}
-				for _, fld := range selectedPlugin.Declaration.Fields {
-					fk := fld.Key
-					flabel := localizedPluginText(c, fld.Label)
-					if flabel == "" {
-						flabel = fk
-					}
-					fplaceholder := ""
-					if fld.Placeholder != nil {
-						fplaceholder = localizedPluginText(c, *fld.Placeholder)
-					}
-					val := f.pluginConfig[fk]
-					taskField(c, "cfg-"+fk, flabel, func() {
-						ui.TextInput(c.Key("cfg-in-"+fk), &val).
-							Label(flabel).
-							Placeholder(fplaceholder).
-							FillWidth().Disabled(locked).OnSubmit(submit)
-					})
-					f.pluginConfig[fk] = val
-				}
-			}
-			if !hasMeta || selectedPlugin.AllowOwnerCommand {
-				sourceSwitchRow(c, "plugin-owner-cmd", i18n.T(c, "assistant_source_allow_owner_commands"), &f.allowOwnerCommands, locked)
-				if f.allowOwnerCommands {
-					field("assistant_source_owner_external_id", &f.ownerExternalID, false)
-				}
-			}
-			sourceSwitchRow(c, "plugin-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
-			sourceSwitchRow(c, "plugin-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
 		}
-	case service.SourceKindGitHubRepo:
-		ui.Row(c.Key("gh-repo-row")).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
-			taskField(c, "owner", i18n.T(c, "assistant_source_owner"), func() {
-				ui.TextInput(c.Key("owner-in"), &f.owner).
-					Label(i18n.T(c, "assistant_source_owner")).
-					Placeholder("org").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
-			taskField(c, "repo", i18n.T(c, "assistant_source_repo"), func() {
-				ui.TextInput(c.Key("repo-in"), &f.repo).
-					Label(i18n.T(c, "assistant_source_repo")).
-					Placeholder("repo").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
+		label := i18n.T(c, "assistant_source_account")
+		taskStackField(c, "feed-account", label, func() {
+			el, _ := kit.SelectField(c.Key("rss-acct"), "feed-account", &f.accountKey, kit.SelectProps{Label: label, Options: opts, Disabled: locked})
+			el.FillWidth()
 		})
-		ui.Row(c.Key("gh-filter-row")).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
-			taskField(c, "branch", i18n.T(c, "assistant_source_branch"), func() {
-				ui.TextInput(c.Key("branch-in"), &f.branch).
-					Label(i18n.T(c, "assistant_source_branch")).
-					Placeholder("main").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
-			taskField(c, "labels", i18n.T(c, "assistant_source_labels"), func() {
-				ui.TextInput(c.Key("labels-in"), &f.labelsText).
-					Label(i18n.T(c, "assistant_source_labels")).
-					Placeholder("bug, p0").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
-		})
-		taskStackField(c, "poll-feeds", i18n.T(c, "assistant_source_feeds"), func() {
-			ui.Column(c.Key("feeds-col")).FillWidth().Children(func() {
-				sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), &f.includeIssues, locked)
-				sourceSwitchRow(c, "prs", i18n.T(c, "assistant_source_include_prs"), &f.includePRs, locked)
-				sourceSwitchRow(c, "ci", i18n.T(c, "assistant_source_include_ci"), &f.includeCI, locked)
-			})
-		})
-		taskStackField(c, "two-way", i18n.T(c, "assistant_source_two_way"), func() {
-			ui.Column(c.Key("tw-col")).FillWidth().Children(func() {
-				sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
-				sourceSwitchRow(c, "close-done", i18n.T(c, "assistant_source_close_on_done"), &f.closeIssueOnDone, locked)
-				sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
-			})
-		})
-
 	case service.SourceKindSentryProject:
-		ui.Row(c.Key("sentry-row")).FillWidth().Gap(m.item).AlignItems(ui.Start).Children(func() {
-			taskField(c, "org", i18n.T(c, "assistant_source_sentry_org"), func() {
-				ui.TextInput(c.Key("org-in"), &f.sentryOrg).
-					Label(i18n.T(c, "assistant_source_sentry_org")).
-					Placeholder("org-slug").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
-			taskField(c, "project", i18n.T(c, "assistant_source_sentry_project"), func() {
-				ui.TextInput(c.Key("proj-in"), &f.sentryProject).
-					Label(i18n.T(c, "assistant_source_sentry_project")).
-					Placeholder("project-slug").FillWidth().Disabled(locked).OnSubmit(submit)
-			})
+		field("assistant_source_sentry_org", &f.sentryOrg, "")
+		field("assistant_source_sentry_project", &f.sentryProject, "")
+		field("assistant_source_sentry_query", &f.sentryQuery, "is:unresolved")
+	}
+	switch f.kind {
+	case service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindBitbucketRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo:
+		taskStackField(c, "feeds", i18n.T(c, "assistant_source_feeds"), func() {
+			if f.kind != service.SourceKindBitbucketRepo || f.includeIssues {
+				sourceSwitchRow(c, "issues", i18n.T(c, "assistant_source_include_issues"), &f.includeIssues, locked)
+			}
+			sourceSwitchRow(c, "prs", i18n.T(c, "assistant_source_include_prs"), &f.includePRs, locked)
+			if f.kind != service.SourceKindGiteeRepo && f.kind != service.SourceKindGiteaRepo {
+				sourceSwitchRow(c, "ci", i18n.T(c, "assistant_source_include_ci"), &f.includeCI, locked)
+			}
 		})
-		taskStackField(c, "query", i18n.T(c, "assistant_source_sentry_query"), func() {
-			ui.TextInput(c.Key("query-in"), &f.sentryQuery).
-				Label(i18n.T(c, "assistant_source_sentry_query")).
-				Placeholder("is:unresolved").FillWidth().Disabled(locked).OnSubmit(submit)
-		})
+	}
+	if f.kind.Polled() {
+		ui.Text(c.Key("readonly"), i18n.T(c, "assistant_source_read_only")).FontSize(kit.CaptionFont).TextColor(p.Description())
+	}
+	if f.kind != service.SourceKindRSSFeed && (f.kind != service.SourceKindBitbucketRepo || f.includeIssues || f.commentOnDone || f.closeIssueOnDone || f.commentOnDelivered) {
 		taskStackField(c, "two-way", i18n.T(c, "assistant_source_two_way"), func() {
-			sourceSwitchRow(c, "note-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
-			sourceSwitchRow(c, "note-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
-			sourceSwitchRow(c, "resolve-done", i18n.T(c, "assistant_source_resolve_on_done"), &f.closeIssueOnDone, locked)
+			sourceSwitchRow(c, "comment-done", i18n.T(c, "assistant_source_comment_on_done"), &f.commentOnDone, locked)
+			sourceSwitchRow(c, "comment-delivered", i18n.T(c, "assistant_source_comment_on_delivered"), &f.commentOnDelivered, locked)
+			if f.kind.Polled() {
+				key := "assistant_source_close_on_done"
+				if f.kind == service.SourceKindSentryProject {
+					key = "assistant_source_resolve_on_done"
+				}
+				sourceSwitchRow(c, "close-done", i18n.T(c, key), &f.closeIssueOnDone, locked)
+			}
 		})
 	}
 }
 
 func localizedPluginText(c *ui.Context, nav pluginLocalizedText) string {
-	if i18n.T(c, "assistant_source_plugin") != "Plugin" {
-		if v := strings.TrimSpace(nav.Localized["zh-CN"]); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(nav.Localized["zh"]); v != "" {
+	language := c.Locale()
+	if v := strings.TrimSpace(nav.Localized[language]); v != "" {
+		return v
+	}
+	if lang, _, ok := strings.Cut(language, "-"); ok {
+		if v := strings.TrimSpace(nav.Localized[lang]); v != "" {
 			return v
 		}
 	}
 	return strings.TrimSpace(nav.Default)
-}
-
-func renderSourceRecipientPicker(c *ui.Context, s screen, value *string, disabled bool) {
-	p, m := theme.Of(c), metricsOf(c)
-	current := strings.TrimSpace(*value)
-	var selected *recipientRow
-	var contacts []recipientRow
-	for i := range s.Contacts {
-		row := s.Contacts[i].recipientRow
-		if row.Group != "role" && row.Group != "team" {
-			continue
-		}
-		contacts = append(contacts, row)
-		if row.Key == current {
-			copied := row
-			selected = &copied
-		}
-	}
-	menuID := "assistant-source-recipient"
-	kit.MenuButton(c.Key("source-recipient-menu"), menuID, func(b ui.Element) {
-		open := kit.MenuOpen(c, menuID)
-		b.Label(i18n.T(c, "assistant_source_target_recipient")).FillWidth().Height(36).PaddingX(12).Gap(8).Radius(p.Radius).
-			Border(1, p.Border).Background(p.Surface).AlignItems(ui.Center).Disabled(disabled)
-		if !disabled && (open || b.Hovered() || b.Pressed()) {
-			b.Background(p.Hover)
-		}
-		b.Children(func() {
-			switch {
-			case selected != nil:
-				renderAvatarAt(c, *selected, 18)
-				ui.Text(c, selected.displayName(c)).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-			case current != "":
-				ui.Text(c, current).FontSize(m.title).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-			default:
-				ui.Text(c, i18n.T(c, "assistant_source_recipient_default")).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-			}
-			ui.Icon(c, icons.ChevronDown).FontSize(14).Shrink(0).TextColor(p.MutedForeground)
-		})
-	}, func(menu *kit.Menu) {
-		if menu.Item(i18n.T(c, "assistant_source_recipient_default")).Checked(current == "").Chosen() {
-			*value = ""
-		}
-		if len(contacts) > 0 || (current != "" && selected == nil) {
-			menu.Separator()
-		}
-		for _, row := range contacts {
-			r := row
-			if menu.Item(r.displayName(c)).Mark(func() { renderAvatarAt(c, r, 16) }).Checked(r.Key == current).Chosen() {
-				*value = r.Key
-			}
-		}
-		if current != "" && selected == nil {
-			if menu.Item(current).Checked(true).Chosen() {
-				*value = current
-			}
-		}
-	}, kit.MenuOptions{MaxHeight: 320, Match: true})
 }
