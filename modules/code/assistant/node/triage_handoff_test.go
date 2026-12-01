@@ -238,4 +238,34 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if direct, err := svc.directProjectTasks(protocol.ProjectID{87}); err != nil || !direct {
 		t.Fatalf("directProjectTasks(propose) = %v, %v; want true, nil", direct, err)
 	}
+
+	// Verify prompts and tool descriptions do not mention removed concepts (fenced tasks/card blocks or pre-execution confirm)
+	// and that group coordinator instructions include the group member role catalog.
+	for _, forbidden := range []string{"```tasks", "```card", "card JSON"} {
+		if strings.Contains(coordinatorRules, forbidden) {
+			t.Fatalf("coordinatorRules still references removed concept %q", forbidden)
+		}
+	}
+	if !strings.Contains(coordinatorRules, "sailry-task://") || !strings.Contains(coordinatorRules, "sailry-inbox://") || !strings.Contains(coordinatorRules, "sailry-bot://") {
+		t.Fatalf("coordinatorRules missing unified inline link rules: %q", coordinatorRules)
+	}
+	catalog, err := loadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range catalog.Tools {
+		if strings.Contains(spec.Description, "must confirm first") || strings.Contains(spec.Description, "plan card") {
+			t.Fatalf("tools.json %q still has stale description: %s", spec.Name, spec.Description)
+		}
+	}
+	var listTool *native.Tool
+	for i := range tools {
+		if tools[i].Definition.Name == "list_project_tasks" {
+			listTool = &tools[i]
+			break
+		}
+	}
+	if listTool == nil || !strings.Contains(listTool.TurnInstruction.Text, "role:"+lead.ID.String()) {
+		t.Fatalf("group lead contact_discussion missing member role catalog: %+v", listTool)
+	}
 }
