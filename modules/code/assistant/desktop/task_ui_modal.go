@@ -300,7 +300,7 @@ func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen
 		if acceptance {
 			empty = i18n.T(c, "assistant_task_description_empty")
 		}
-		taskProse(c, "text", item.Description, empty)
+		taskProse(c, "text", item.Description, empty, s.OpenLink)
 	})
 	if acceptance {
 		// The criteria stay the author's text in a soft borderless surface well
@@ -309,7 +309,7 @@ func renderTaskBrief(c *ui.Context, d *taskDetailUI, item service.Item, s screen
 			pal, m := theme.Of(c), metricsOf(c)
 			ui.Column(c.Key("frame")).FillWidth().Padding(m.cardInset, m.cardInset+m.tight).Radius(pal.Radius).
 				Background(subtleSurfaceFill(pal)).
-				Children(func() { taskProse(c, "text", item.AcceptanceCriteria, "") })
+				Children(func() { taskProse(c, "text", item.AcceptanceCriteria, "", s.OpenLink) })
 		})
 	}
 }

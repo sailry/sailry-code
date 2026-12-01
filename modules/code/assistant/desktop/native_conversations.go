@@ -321,6 +321,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Prompts:        chatPrompts(func() *ui.Context { return renderContext }, scope.Target),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,
+		HideTurnMenus:    true,
 		// Mentions in Sailry and Bot DMs stay plain text; group chats route @member mentions.
 		ExecutorMentions: association.Kind != service.SquadDeskAssociation,
 		Identity: func() view.ConversationIdentity {
@@ -427,15 +428,9 @@ type dispatchPermissionOption struct {
 
 var dispatchPermissionOptions = []dispatchPermissionOption{
 	{
-		value:    protocol.PermissionAsk,
-		labelKey: "composer_permission_ask",
-		descKey:  "composer_permission_ask_description",
-		icon:     icons.CircleUser,
-	},
-	{
 		value:    protocol.PermissionProject,
-		labelKey: "composer_permission_project",
-		descKey:  "composer_permission_project_description",
+		labelKey: "assistant_permission_smart",
+		descKey:  "assistant_permission_smart_description",
 		icon:     icons.CircleCheck,
 		tint:     theme.Tints[2],
 	},
@@ -452,7 +447,7 @@ var dispatchPermissionOptions = []dispatchPermissionOption{
 func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.Scope, compact bool) {
 	target := scope.Target
 	current := p.contactPermission(target)
-	active := dispatchPermissionOptions[1]
+	active := dispatchPermissionOptions[0]
 	for _, opt := range dispatchPermissionOptions {
 		if opt.value == current {
 			active = opt

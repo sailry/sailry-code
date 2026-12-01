@@ -79,6 +79,7 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
 	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
 	svc.handleOwnerPreReviewTurnCompleted(ctx, host, ev)
+	svc.handleOwnerApprovalReviewTurnCompleted(ctx, host, ev)
 	if strings.TrimSpace(ev.ReplyText) == "" {
 		return
 	}
@@ -285,6 +286,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				}
 				tools = append(tools, tool)
 				continue
+			case "review_task_approval":
+				if leadWriteBlocked {
+					continue
+				}
+				tool, err := buildReviewTaskApprovalTool(spec, host, svc, inv, leadProj)
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+				continue
 			case "post_project_report":
 				if customLeadWriteBlocked {
 					continue
@@ -440,6 +451,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				continue
 			}
 			tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
+		case "review_task_approval":
+			if !localUser || planMode || roleReadOnly {
+				continue
+			}
+			tool, err := buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
 			if err != nil {
 				return nil, err
 			}

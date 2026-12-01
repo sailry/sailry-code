@@ -171,6 +171,18 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	}
 	host.pending[execSession1] = []native.PendingSessionApproval{{Approval: ev1.Approval, Tool: ev1.Tool, Arguments: ev1.Arguments}}
 	(module{}).OnApprovalPending(t.Context(), host, ev1)
+	// Under Smart Permission, AI-owned tasks wake the owner desk first; when no
+	// desk session can be resolved for execRole, OnWake escalates to the IM owner.
+	if len(host.publishedWakes) != 1 || host.publishedWakes[0].Topic != wakeTopicOwnerApprovalReview {
+		t.Fatalf("publishedWakes after OnApprovalPending = %+v, want 1 %s", host.publishedWakes, wakeTopicOwnerApprovalReview)
+	}
+	if err := (module{}).OnWake(t.Context(), host, native.WakeEvent{
+		ID:      testEventID(),
+		Topic:   host.publishedWakes[0].Topic,
+		Payload: host.publishedWakes[0].Payload,
+	}); err != nil {
+		t.Fatalf("OnWake approval fallback failed: %v", err)
+	}
 
 	eff, ok, err := store.ClaimSourceEffect(src, "claim-1")
 	if err != nil || !ok || eff == nil {

@@ -468,6 +468,39 @@
           "ru": "Завершить предварительную проверку"
         }
       }
+    },
+    {
+      "name": "review_task_approval",
+      "description": "Under Smart Permission, autonomously approve, deny, or escalate a pending tool approval for a dispatched task execution session owned by this Bot or Group. Approve safe in-scope actions, deny unsafe/out-of-scope actions with a clear reason, and escalate only genuinely irreversible or sensitive decisions to the human owner.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "minLength": 1},
+          "approval_id": {"type": "string", "minLength": 1},
+          "decision": {"type": "string", "enum": ["approve", "deny", "escalate"]},
+          "reason": {"type": "string"}
+        },
+        "required": ["session", "approval_id", "decision"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Review task approval",
+        "locales": {
+          "en": "Review task approval",
+          "zh-CN": "审批任务权限请求",
+          "zh-TW": "審批任務權限請求",
+          "ja": "タスク権限リクエストを承認",
+          "ko": "작업 권한 요청 검토",
+          "fr": "Examiner l'autorisation de tâche",
+          "de": "Aufgabenberechtigung prüfen",
+          "es": "Revisar permiso de tarea",
+          "pt-BR": "Revisar permissão da tarefa",
+          "ru": "Проверить разрешение задачи"
+        }
+      }
     }
   ]
 }

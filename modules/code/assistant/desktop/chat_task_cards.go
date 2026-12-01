@@ -413,6 +413,52 @@ func botLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol
 	return dec, true
 }
 
+// parseSessionSchemeID parses sailry-session://<uuid>.
+func parseSessionSchemeID(rawURL string) (protocol.SessionID, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	scheme, rest, ok := strings.Cut(trimmed, ":")
+	if !ok || !strings.EqualFold(scheme, "sailry-session") {
+		return protocol.SessionID{}, false
+	}
+	candidate := strings.TrimLeft(rest, "/")
+	if slash := strings.IndexByte(candidate, '/'); slash >= 0 {
+		candidate = candidate[:slash]
+	}
+	if q := strings.IndexAny(candidate, "?#"); q >= 0 {
+		candidate = candidate[:q]
+	}
+	var id protocol.SessionID
+	if err := id.UnmarshalText([]byte(strings.TrimSpace(candidate))); err != nil || id == (protocol.SessionID{}) {
+		return protocol.SessionID{}, false
+	}
+	return id, true
+}
+
+func sessionLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+	id, ok := parseSessionSchemeID(dest)
+	if !ok {
+		return native.LinkDecoration{}, false
+	}
+	p := theme.Of(c)
+	dec := native.LinkDecoration{
+		Icon:  icons.Terminal,
+		Color: p.Primary,
+	}
+	wb := router.workbenchFor(node)
+	if wb != nil {
+		if s, found := wb.data.sessions[id]; found {
+			if title := compactTaskTitle(s.Activity.Title); title != "" {
+				dec.Tooltip = title
+			}
+		} else if s := wb.data.cardSessions[id]; s != nil {
+			if title := compactTaskTitle(s.Activity.Title); title != "" {
+				dec.Tooltip = title
+			}
+		}
+	}
+	return dec, true
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
 	assembly.RegisterLinkDecoration("sailry-task", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return taskLinkDecoration(c, router, node, dest)
@@ -422,6 +468,9 @@ func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLink
 	})
 	assembly.RegisterLinkDecoration("sailry-bot", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return botLinkDecoration(c, router, node, dest)
+	})
+	assembly.RegisterLinkDecoration("sailry-session", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+		return sessionLinkDecoration(c, router, node, dest)
 	})
 	assembly.RegisterMarkdownBlock(service.LeadReportBlock, func(c *ui.Context, node protocol.NodeID, code string) bool {
 		return renderLeadReport(c, router, node, code)

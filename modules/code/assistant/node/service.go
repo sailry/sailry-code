@@ -32,8 +32,38 @@ type BoardService struct {
 	detailCacheOnce  sync.Once
 	detailCache      *triageDetailCache
 	sourcePollLocks  map[string]*sync.Mutex
-	preReviewMu      sync.Mutex
-	preReviewTurns   map[protocol.TurnID]uint64
+	preReviewMu         sync.Mutex
+	preReviewTurns      map[protocol.TurnID]uint64
+	approvalReviewMu    sync.Mutex
+	approvalReviewTurns map[protocol.TurnID]pendingApprovalReview
+}
+
+func (s *BoardService) trackApprovalReviewTurn(turn protocol.TurnID, pending pendingApprovalReview) {
+	if s == nil || turn == (protocol.TurnID{}) || pending.Item == 0 {
+		return
+	}
+	s.approvalReviewMu.Lock()
+	defer s.approvalReviewMu.Unlock()
+	if s.approvalReviewTurns == nil {
+		s.approvalReviewTurns = make(map[protocol.TurnID]pendingApprovalReview)
+	}
+	s.approvalReviewTurns[turn] = pending
+}
+
+func (s *BoardService) popApprovalReviewTurn(turn protocol.TurnID) (pendingApprovalReview, bool) {
+	if s == nil || turn == (protocol.TurnID{}) {
+		return pendingApprovalReview{}, false
+	}
+	s.approvalReviewMu.Lock()
+	defer s.approvalReviewMu.Unlock()
+	if s.approvalReviewTurns == nil {
+		return pendingApprovalReview{}, false
+	}
+	pending, ok := s.approvalReviewTurns[turn]
+	if ok {
+		delete(s.approvalReviewTurns, turn)
+	}
+	return pending, ok
 }
 
 func (s *BoardService) trackPreReviewTurn(turn protocol.TurnID, itemID uint64) {
@@ -457,6 +487,9 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 		detail += fmt.Sprintf("\n2. 执行会话最后输出：%s", snippet)
 	}
 	detail += "\n\n**建议处理**\n1. 请查看任务会话详情，确认是否重试或补充说明。"
+	if item.Assignment != (protocol.SessionID{}) {
+		detail += fmt.Sprintf(" [查看执行会话](sailry-session://%s)", item.Assignment.String())
+	}
 	workRev := item.WorkRevision
 	if workRev == 0 {
 		workRev = item.Revision
@@ -482,19 +515,36 @@ func (s *BoardService) handleTaskApprovalPending(ctx context.Context, host nativ
 		return
 	}
 	item, found, _ := s.store.ItemByAssignment(ev.Session)
+	if found && item.ID != 0 {
+		if ownerKey, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner && s.effectiveContactPermission(ownerKey) != protocol.PermissionFull {
+			if eventID, err := publishOwnerApprovalReviewWake(ctx, host, item, ev); err == nil && eventID != (protocol.EventID{}) {
+				return
+			}
+		}
+		s.escalateTaskApproval(ctx, host, item, ev)
+		return
+	}
+	s.notifyOwnerIMApprovalPending(ctx, host, ev)
+}
+
+func (s *BoardService) escalateTaskApproval(ctx context.Context, host native.Host, item assistant.Item, ev native.ApprovalPendingEvent) {
+	if s == nil || s.store == nil || host == nil {
+		return
+	}
 	summary := summarizeApprovalTool(ev.Tool, ev.Arguments)
 	riskLevel, riskAdvice := summarizeApprovalRisk(ev.Tool, ev.Arguments)
-	if found && item.ID != 0 {
+	if item.ID != 0 {
 		now := nowOrWall(host)
 		title := fmt.Sprintf("#T-%d 等待权限审批", item.ID)
 		if t := strings.TrimSpace(item.Title); t != "" {
 			title = fmt.Sprintf("#T-%d %s · 等待权限审批", item.ID, compactLine(t, 80))
 		}
 		body := fmt.Sprintf("**审批操作**\n1. %s\n\n**风险评估**\n1. %s：%s", summary, riskLevel, riskAdvice)
+		if ev.Session != (protocol.SessionID{}) {
+			body += fmt.Sprintf("\n\n[查看执行会话](sailry-session://%s)", ev.Session.String())
+		}
 		if item.Project != (protocol.ProjectID{}) {
-			if inboxItem, created, changed, uerr := s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli()); uerr == nil && (created || changed) && inboxItem.State == assistant.InboxOpen {
-				publishInboxNotice(ctx, host, inboxItem)
-			}
+			_, _, _, _ = s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli())
 		}
 		s.postSignedTaskAlert(ctx, item, "approval:"+ev.Approval.ID.String(), body)
 	}
@@ -2001,15 +2051,30 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 	}
 }
 
+func normalizeBotPermission(perm protocol.Permission) protocol.Permission {
+	if perm == protocol.PermissionFull {
+		return protocol.PermissionFull
+	}
+	return protocol.PermissionProject
+}
+
+func (s *BoardService) effectiveContactPermission(target string) protocol.Permission {
+	if s == nil || s.store == nil {
+		return protocol.PermissionProject
+	}
+	perm, err := s.store.ContactPermission(target)
+	if err != nil {
+		return protocol.PermissionProject
+	}
+	return normalizeBotPermission(perm)
+}
+
 func (s *BoardService) executorPermissionForContact(target string) func(protocol.ProjectID) *protocol.Permission {
 	if s == nil || s.store == nil {
 		return nil
 	}
 	return func(protocol.ProjectID) *protocol.Permission {
-		perm, err := s.store.ContactPermission(target)
-		if err != nil {
-			perm = protocol.PermissionProject
-		}
+		perm := s.effectiveContactPermission(target)
 		return &perm
 	}
 }

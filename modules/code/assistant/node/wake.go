@@ -60,6 +60,8 @@ func (module) OnWake(ctx context.Context, host native.Host, event native.WakeEve
 		return handleSourceSyncBack(ctx, host, event)
 	case wakeTopicOwnerPreReview:
 		return handleOwnerPreReviewWake(ctx, host, event)
+	case wakeTopicOwnerApprovalReview:
+		return handleOwnerApprovalReviewWake(ctx, host, event)
 	default:
 		return nil
 	}

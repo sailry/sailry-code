@@ -277,3 +277,61 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 		t.Fatalf("opened pages after bot scheme = %v, want [%s]", opened, PageID)
 	}
 }
+
+func TestSessionSchemeLinksAndDecorations(t *testing.T) {
+	sessID := protocol.SessionID{0x01, 0x94, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	for _, tc := range []struct {
+		url  string
+		want protocol.SessionID
+		ok   bool
+	}{
+		{"sailry-session://" + sessID.String(), sessID, true},
+		{"sailry-session://" + sessID.String() + "/turn?x=1", sessID, true},
+		{"sailry-task://" + sessID.String(), protocol.SessionID{}, false},
+		{"sailry-session://not-a-uuid", protocol.SessionID{}, false},
+		{"sailry-session://", protocol.SessionID{}, false},
+	} {
+		got, ok := parseSessionSchemeID(tc.url)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseSessionSchemeID(%q) = (%v, %v), want (%v, %v)", tc.url, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	node := protocol.NodeID{1}
+	var openedNode protocol.NodeID
+	var openedSession protocol.SessionID
+	sess := view.Session{ID: sessID}
+	sess.Activity.Title = "Investigate Sentry"
+	wb := &workbench{
+		services: view.Services{
+			Node: node,
+			OpenSession: func(n protocol.NodeID, id protocol.SessionID) {
+				openedNode, openedSession = n, id
+			},
+		},
+		data: catalog{
+			sessions: map[protocol.SessionID]view.Session{
+				sessID: sess,
+			},
+		},
+	}
+	wb.setCurrentNode(node)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+
+	var dec native.LinkDecoration
+	var okDec bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		dec, okDec = sessionLinkDecoration(c, router, node, "sailry-session://"+sessID.String())
+	}, 200, 100)
+	tt.Frame()
+	if !okDec || dec.Icon == nil || dec.Tooltip != "Investigate Sentry" {
+		t.Fatalf("sessionLinkDecoration = (%+v, %v)", dec, okDec)
+	}
+	if err := router.handleSessionScheme(nil, native.LinkTarget{Node: node, URL: "sailry-session://" + sessID.String()}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleSessionScheme failed: %v", err)
+	}
+	if openedNode != node || openedSession != sessID {
+		t.Fatalf("OpenSession = (%v, %v), want (%v, %v)", openedNode, openedSession, node, sessID)
+	}
+}

@@ -176,8 +176,12 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 		t.Fatal("handed off feedback that was already dismissed")
 	}
 
-	// Promote crash using project name and role display name as owner; verify SourceGroup is stamped.
-	promArgs, _ := json.Marshal(map[string]any{"project": "Atlas", "id": crash.ID, "action": "promote", "owner": lead.Name})
+	// Promote crash in a group desk while passing a specialist member role ID as owner;
+	// verify card.Owner is pinned to the group lead and SourceGroup is stamped.
+	worker := protocol.RoleProfile{ID: protocol.NewRoleID(), Revision: 1, Key: "worker", Name: "Worker"}
+	toolHost.roles = append(toolHost.roles, worker)
+	toolHost.teams[0].Members = append(toolHost.teams[0].Members, worker.ID)
+	promArgs, _ := json.Marshal(map[string]any{"project": "Atlas", "id": crash.ID, "action": "promote", "owner": "role:" + worker.ID.String()})
 	promRes := triageTool.Execute(t.Context(), native.ToolRequest{Arguments: promArgs})
 	if promRes.Failure != nil {
 		t.Fatalf("triage_external_item with project name + owner name failed: %+v", promRes.Failure)

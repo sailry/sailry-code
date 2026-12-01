@@ -278,9 +278,9 @@ func renderTaskSituation(c *ui.Context, state *taskBoardUI, task boardTask, s sc
 			renderTaskTurnTime(c, task.facts)
 		})
 		if item.NeedsInput != "" {
-			renderTaskQuestion(c, item.NeedsInput)
+			renderTaskQuestion(c, item.NeedsInput, s.OpenLink)
 		} else if approval {
-			taskProse(c, "approval-hint", i18n.T(c, "assistant_task_approval_hint"), "")
+			taskProse(c, "approval-hint", i18n.T(c, "assistant_task_approval_hint"), "", s.OpenLink)
 		}
 		renderTaskStage(c, state, task, s, a, pane)
 	})
@@ -336,11 +336,11 @@ func renderTaskTurnTime(c *ui.Context, facts taskPaneFacts) {
 // renderTaskQuestion is the Node's question; replying happens in the task
 // conversation, offered as the situation's primary action. The situation's
 // title already says who waits for the reply, so the question has no head.
-func renderTaskQuestion(c *ui.Context, question string) {
+func renderTaskQuestion(c *ui.Context, question string, openLink func(string)) {
 	p := theme.Of(c)
 	label := i18n.T(c, "assistant_activity_input")
 	ui.Column(c.Key("needs-input")).Role(ui.RoleAlert).Label(label).Description(question).FillWidth().Shrink(0).Children(func() {
-		collapsibleTaskText(c, "question", question, p.Foreground, 1.55)
+		collapsibleTaskText(c, "question", question, p.Foreground, 1.55, openLink)
 	})
 }
 
@@ -400,42 +400,82 @@ func textExceedsLines(text string, maxLines int) bool {
 	return false
 }
 
-func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHeight float32) {
+func hasInlineMarkdownLink(text string) bool {
+	if !strings.Contains(text, "](") {
+		return false
+	}
+	lower := strings.ToLower(text)
+	for _, prefix := range []string{"](sailry-", "](http://", "](https://"} {
+		if strings.Contains(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHeight float32, openLink func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
 	canFold := textExceedsLines(text, taskTextFoldLines)
-	if !canFold {
+	renderLinks := hasInlineMarkdownLink(text)
+	if !canFold && !renderLinks {
 		ui.Text(c.Key(key), text).FillWidth().FontSize(m.title).LineHeight(lineHeight).TextColor(color).Selectable()
 		return
 	}
 	col := ui.Column(c.Key(key)).FillWidth().Gap(m.tight).AlignItems(ui.Start)
 	expanded := ui.Local(col, "expanded", func() bool { return false })
 	col.Children(func() {
-		t := ui.Text(c.Key("body"), text).FillWidth().FontSize(m.title).LineHeight(lineHeight).TextColor(color).Selectable()
-		if !*expanded {
-			t.MaxLines(taskTextFoldLines).Ellipsis("…")
-		}
-		label := i18n.T(c, "assistant_text_expand")
-		if *expanded {
-			label = i18n.T(c, "assistant_text_collapse")
-		}
-		b := kit.Ghost(c.Key("toggle"), label, false).Height(m.control - m.tight).Padding(0, m.item, 0, 0).Gap(m.tight).Shrink(0).
-			OnClick(func() { *expanded = !*expanded })
-		b.Children(func() {
-			ui.Text(c, label).FontSize(m.title - 1).TextColor(p.Primary).SingleLine()
-			if !*expanded {
-				ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(p.Primary)
+		if renderLinks {
+			onLink := func(dest string) {
+				lower := strings.ToLower(strings.TrimSpace(dest))
+				if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+					if ui.SafeToOpen(dest) {
+						c.OpenURL(dest)
+					}
+					return
+				}
+				if openLink != nil {
+					openLink(dest)
+				}
 			}
-		})
+			props := kit.MarkdownProps{Variant: kit.MarkdownDocument, OnLink: onLink}
+			if canFold && !*expanded {
+				maxH := m.title*lineHeight*float32(taskTextFoldLines) + 4
+				ui.Box(c.Key("clip")).FillWidth().MaxHeight(maxH).Clip().Children(func() {
+					kit.Markdown(c.Key("md"), text, props).FillWidth().MinWidth(0)
+				})
+			} else {
+				kit.Markdown(c.Key("md"), text, props).FillWidth().MinWidth(0)
+			}
+		} else {
+			t := ui.Text(c.Key("body"), text).FillWidth().FontSize(m.title).LineHeight(lineHeight).TextColor(color).Selectable()
+			if !*expanded {
+				t.MaxLines(taskTextFoldLines).Ellipsis("…")
+			}
+		}
+		if canFold {
+			label := i18n.T(c, "assistant_text_expand")
+			if *expanded {
+				label = i18n.T(c, "assistant_text_collapse")
+			}
+			b := kit.Ghost(c.Key("toggle"), label, false).Height(m.control - m.tight).Padding(0, m.item, 0, 0).Gap(m.tight).Shrink(0).
+				OnClick(func() { *expanded = !*expanded })
+			b.Children(func() {
+				ui.Text(c, label).FontSize(m.title - 1).TextColor(p.Primary).SingleLine()
+				if !*expanded {
+					ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(p.Primary)
+				}
+			})
+		}
 	})
 }
 
-func taskProse(c *ui.Context, key, text, empty string) {
+func taskProse(c *ui.Context, key, text, empty string, openLink func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
 	if strings.TrimSpace(text) == "" {
 		ui.Text(c.Key(key), empty).FontSize(m.title).TextColor(p.Description())
 		return
 	}
-	collapsibleTaskText(c, key, text, p.Foreground, 1.58)
+	collapsibleTaskText(c, key, text, p.Foreground, 1.58, openLink)
 }
 
 // taskEditor is an open edit of the task, made in place: the title,
@@ -566,7 +606,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	case taskStartable(item):
 		renderTaskStart(c, state, item, s, a, pane)
 	case item.Status == service.Todo:
-		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "")
+		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "", s.OpenLink)
 	}
 	var more, form func() // the stage's actions, and its open form
 	var overflowIncludeDeliver bool
@@ -582,13 +622,13 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			d.deliver = false
 		}
 		if item.ReviewNote != "" {
-			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote)
+			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote, s.OpenLink)
 		}
 		switch {
 		case item.Progress != "":
-			taskProse(c, "progress", item.Progress, "")
+			taskProse(c, "progress", item.Progress, "", s.OpenLink)
 		case item.ReviewNote == "" && item.NeedsInput == "" && !approval && !starting:
-			taskProse(c, "progress", "", i18n.T(c, "assistant_task_progress_empty"))
+			taskProse(c, "progress", "", i18n.T(c, "assistant_task_progress_empty"), s.OpenLink)
 		}
 		if d.deliver {
 			form = func() { renderTaskDeliver(c, state, item, s, a) }
@@ -605,7 +645,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			overflowCancel = pane.cancel
 		}
 	case service.InReview:
-		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
+		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s.OpenLink)
 		if d.reject {
 			form = func() { renderTaskReturn(c, state, item, s, a) }
 		} else {
@@ -615,9 +655,9 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	case service.Done:
 		if item.PendingDelivery != "" {
 			if reply || approval {
-				taskNote(c, "pending-delivery", i18n.T(c, "assistant_task_late_delivery"), item.PendingDelivery)
+				taskNote(c, "pending-delivery", i18n.T(c, "assistant_task_late_delivery"), item.PendingDelivery, s.OpenLink)
 			} else {
-				taskProse(c, "pending-delivery", item.PendingDelivery, "")
+				taskProse(c, "pending-delivery", item.PendingDelivery, "", s.OpenLink)
 			}
 			if d.reject {
 				form = func() { renderTaskReturn(c, state, item, s, a) }
@@ -625,7 +665,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 				more = func() { renderTaskReview(c, state, item, s, a, reply || approval) }
 			}
 		} else {
-			taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"))
+			taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s.OpenLink)
 		}
 	}
 	// The primary action leads the row, as in the accepted modal; Stop and the
@@ -699,11 +739,11 @@ func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen,
 }
 
 // taskNote is a labelled passage inside the situation card.
-func taskNote(c *ui.Context, key, label, text string) {
+func taskNote(c *ui.Context, key, label, text string, openLink func(string)) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(kit.TitleGap).Children(func() {
 		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
-		taskProse(c, "text", text, "")
+		taskProse(c, "text", text, "", openLink)
 	})
 }
 
@@ -1059,7 +1099,7 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 					if note != "" {
 						ui.Column(c.Key("note")).FillWidth().Padding(m.item+m.hair, m.cardInset).Radius(p.Radius).
 							Background(subtleSurfaceFill(p)).Border(1, p.Border).Children(func() {
-							collapsibleTaskText(c, "text", note, p.MutedForeground, 1.55)
+							collapsibleTaskText(c, "text", note, p.MutedForeground, 1.55, s.OpenLink)
 						})
 					}
 				})

@@ -200,8 +200,8 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		t.Fatalf("second project filter = %+v", got)
 	}
 	for i, mount := range mounts {
-		if !mount.HideModeControls {
-			t.Fatalf("Bot chat mount %d offers mode or permission controls", i)
+		if !mount.HideModeControls || !mount.HideTurnMenus {
+			t.Fatalf("Bot chat mount %d offers mode/permission controls or turn menus", i)
 		}
 	}
 

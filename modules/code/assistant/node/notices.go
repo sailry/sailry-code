@@ -81,13 +81,13 @@ func publishInboxNoticeWithOverride(
 	}
 
 	msg := strings.TrimSpace(item.Body)
+	if msg != "" {
+		msg = compactLine(formatIMPlainText(msg, nil), 90)
+	}
 	if msg == "" {
 		msg = title
 	}
-	if runes := []rune(msg); len(runes) > 200 {
-		msg = string(runes[:200]) + "…"
-	}
-	msg = truncateUTF8(msg, 4096)
+	msg = truncateUTF8(msg, 512)
 
 	draft := protocol.NotificationDraft{
 		Title:   title,
@@ -123,6 +123,8 @@ func inboxNoticePresentation(kind assistant.InboxKind) (protocol.NotificationKin
 		return protocol.NotificationKindWarning, "Decision needed", "需要决策", "lead"
 	case assistant.InboxBlocked:
 		return protocol.NotificationKindWarning, "Waiting for reply", "等你回复", "lead"
+	case assistant.InboxApproval:
+		return protocol.NotificationKindWarning, "Approval needed", "等待审批", "lead"
 	case assistant.InboxReview:
 		return protocol.NotificationKindSuccess, "Ready for review", "待你验收", ""
 	case assistant.InboxBrief:

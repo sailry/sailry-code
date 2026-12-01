@@ -33,12 +33,12 @@ func TestFormatIMPlainText(t *testing.T) {
 		`{"title":"发布摘要","summary":"共 2 项","rows":[{"code":"#T-2","status":"待验收","title":"优化音频播放器"}]}`,
 		"```",
 		"",
-		"详见 [设计文档](https://example.com/spec)，对应反馈 [SAILRY-HARNESS-78](sailry-inbox://18)。",
+		"详见 [设计文档](https://example.com/spec)，对应反馈 [SAILRY-HARNESS-78](sailry-inbox://18)，执行现场见 [查看会话](sailry-session://0194b1a0-0000-7000-8000-000000000001)。",
 	}, "\n")
 
 	got := formatIMPlainText(raw, lookup)
 
-	for _, forbidden := range []string{"sailry-task://", "sailry-inbox://", "sailry-bot://", "```tasks", "```card", "## "} {
+	for _, forbidden := range []string{"sailry-task://", "sailry-inbox://", "sailry-bot://", "sailry-session://", "```tasks", "```card", "## "} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("formatted IM text still contains %q:\n%s", forbidden, got)
 		}

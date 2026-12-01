@@ -969,6 +969,19 @@ func buildTriageExternalItemToolWithLeadKey(
 			sourceGroup := ""
 			if strings.HasPrefix(strings.TrimSpace(leadKey), "team:") {
 				sourceGroup = strings.TrimSpace(leadKey)
+				// Tasks promoted by a group coordinator stay owned by the group lead
+				// (unless the user explicitly @mentioned a member Bot directly).
+				groupLeadOwner := sourceGroup
+				teamIDStr := strings.TrimPrefix(sourceGroup, "team:")
+				if teams, terr := host.ListTeams(ctx); terr == nil {
+					for _, t := range teams {
+						if t.ID.String() == teamIDStr && t.Lead != nil {
+							groupLeadOwner = "role:" + t.Lead.String()
+							break
+						}
+					}
+				}
+				resolvedOwner = groupLeadOwner
 			}
 			triageItem, card, err := svc.store.PromoteTriageItemInGroup(
 				targetProject, req.ID, host.LocalNodeID(), resolvedOwner, sourceGroup, "",

@@ -19,7 +19,7 @@ const (
 
 // inlineLinkFormatRules is the single shared entity-link convention across
 // interactive chats, Inbox handoffs, and background wakes.
-const inlineLinkFormatRules = "Link tasks inline as [#T-<id>](sailry-task://<id>), Inbox feedback as [<key>](sailry-inbox://<id>), and Bots as [<Name>](sailry-bot://role:<uuid>) only when the exact role UUID is provided in context (otherwise write the Bot's plain name; never invent IDs)."
+const inlineLinkFormatRules = "Link tasks inline as [#T-<id>](sailry-task://<id>), Inbox feedback as [<key>](sailry-inbox://<id>), sessions as [<Title>](sailry-session://<uuid>) only when the exact session UUID is provided in context, and Bots as [<Name>](sailry-bot://role:<uuid>) only when the exact role UUID is provided in context (otherwise write plain text; never invent IDs)."
 
 // workReportFormatRules keeps task progress, completion, and incident reports
 // crisp, scannable, and multi-line instead of raw walls of text.
@@ -141,7 +141,7 @@ func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocat
 	a := s.Association
 	if host == nil || !codeContact(a) || a.Members != nil || a.Channel != nil ||
 		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil ||
-		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv) && !isTriageHandoffTurn(inv) && !isOwnerPreReviewTurn(inv)) ||
+		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv) && !isTriageHandoffTurn(inv) && !isOwnerPreReviewTurn(inv) && !isOwnerApprovalReviewTurn(inv)) ||
 		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
 		return contactIdentity{}, permissionDenied("a contact requires a private owner discussion")
 	}
@@ -248,6 +248,11 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				continue
 			}
 			tool, err = buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
+		case "review_task_approval":
+			if !user.Local || planMode || contactRoleReadOnly(inv) {
+				continue
+			}
+			tool, err = buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
 		case "list_triage_items":
 			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
 		case "read_triage_detail":

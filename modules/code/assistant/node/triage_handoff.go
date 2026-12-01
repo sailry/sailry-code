@@ -177,16 +177,20 @@ func triageHandoffTurnInstruction(ctx context.Context, host native.Host, svc *Bo
 				}
 				for _, t := range teams {
 					if t.ID.String() == assoc.ID {
-						owners = append(owners, fmt.Sprintf("team:%s (%s)", t.ID.String(), t.Name))
-						for _, mid := range t.Members {
-							if name := roleNames[mid]; name != "" {
-								owners = append(owners, fmt.Sprintf("role:%s (%s)", mid.String(), name))
+						if t.Lead != nil {
+							if name := roleNames[*t.Lead]; name != "" {
+								owners = append(owners, fmt.Sprintf("role:%s (%s, group lead)", t.Lead.String(), name))
+							} else {
+								owners = append(owners, fmt.Sprintf("role:%s (group lead)", t.Lead.String()))
 							}
+						} else {
+							owners = append(owners, fmt.Sprintf("team:%s (%s)", t.ID.String(), t.Name))
 						}
 						break
 					}
 				}
 			}
+			b.WriteString("Keep yourself (the group lead) as the task owner when calling triage_external_item; then in dispatch_project_task choose the best execution session (current group team or a specialist member role) while remaining the task owner and reporter.\n")
 		default:
 			if roles, err := host.ListRoles(ctx); err == nil {
 				for _, r := range roles {

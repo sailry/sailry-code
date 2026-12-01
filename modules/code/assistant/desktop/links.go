@@ -47,6 +47,7 @@ func (r *assistantLinkRouter) register(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-task"}, r.handleTaskScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-inbox"}, r.handleInboxScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-bot"}, r.handleBotScheme)
+	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-session"}, r.handleSessionScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkReference, Name: "entity"}, r.handleEntityReference)
 }
 
@@ -173,6 +174,82 @@ func (r *assistantLinkRouter) handleBotScheme(_ *ui.Context, target native.LinkT
 		wb.services.OpenPage(string(PageID))
 	}
 	return nil
+}
+
+func (r *assistantLinkRouter) openSessionLink(node protocol.NodeID, sessionID protocol.SessionID) {
+	if sessionID == (protocol.SessionID{}) {
+		return
+	}
+	wb := r.workbenchFor(node)
+	if wb == nil {
+		return
+	}
+	if node == (protocol.NodeID{}) {
+		node = wb.services.Node
+	}
+	if node == wb.services.Node {
+		if session, ok := wb.data.sessions[sessionID]; ok {
+			isDesk := false
+			target := deskRecipient(session)
+			if wb.matchesProjectHistory(wb.scopeFor(sailry), session) || target != "" && wb.matchesProjectHistory(wb.scopeFor(target), session) {
+				isDesk = true
+			} else if assocTarget := associatedRecipient(session); assocTarget != "" && wb.ownsConversation(sessionScope(node, session, assocTarget), session) {
+				isDesk = true
+			} else {
+				for _, b := range wb.bindings {
+					if b.Ready && b.Session == sessionID && wb.ownsConversation(b.Scope, session) {
+						isDesk = true
+						break
+					}
+				}
+			}
+			if isDesk {
+				wb.openSession(node, sessionID)
+				if (wb.visible == nil || !wb.visible()) && wb.services.OpenPage != nil {
+					wb.services.OpenPage(string(PageID))
+				}
+				return
+			}
+		}
+	}
+	if wb.services.OpenSession != nil {
+		wb.services.OpenSession(node, sessionID)
+	}
+}
+
+func (r *assistantLinkRouter) handleSessionScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	id, ok := parseSessionSchemeID(target.URL)
+	if !ok {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid session link"}
+	}
+	r.openSessionLink(target.Node, id)
+	return nil
+}
+
+func (p *workbench) openInlineLink(dest string) {
+	dest = strings.TrimSpace(dest)
+	if dest == "" {
+		return
+	}
+	target := native.LinkTarget{Node: p.services.Node, URL: dest}
+	switch {
+	case strings.HasPrefix(strings.ToLower(dest), "sailry-task:"):
+		if p.router != nil {
+			_ = p.router.handleTaskScheme(nil, target, native.LinkActions{})
+		}
+	case strings.HasPrefix(strings.ToLower(dest), "sailry-inbox:"):
+		if p.router != nil {
+			_ = p.router.handleInboxScheme(nil, target, native.LinkActions{})
+		}
+	case strings.HasPrefix(strings.ToLower(dest), "sailry-bot:"):
+		if p.router != nil {
+			_ = p.router.handleBotScheme(nil, target, native.LinkActions{})
+		}
+	case strings.HasPrefix(strings.ToLower(dest), "sailry-session:"):
+		if p.router != nil {
+			_ = p.router.handleSessionScheme(nil, target, native.LinkActions{})
+		}
+	}
 }
 
 func (r *assistantLinkRouter) handleEntityReference(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {

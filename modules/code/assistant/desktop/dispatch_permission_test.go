@@ -15,15 +15,9 @@ import (
 func TestDispatchPermissionOptionsMatchComposerStandard(t *testing.T) {
 	want := []dispatchPermissionOption{
 		{
-			value:    protocol.PermissionAsk,
-			labelKey: "composer_permission_ask",
-			descKey:  "composer_permission_ask_description",
-			icon:     icons.CircleUser,
-		},
-		{
 			value:    protocol.PermissionProject,
-			labelKey: "composer_permission_project",
-			descKey:  "composer_permission_project_description",
+			labelKey: "assistant_permission_smart",
+			descKey:  "assistant_permission_smart_description",
 			icon:     icons.CircleCheck,
 			tint:     theme.Tints[2],
 		},
@@ -61,33 +55,33 @@ func TestWorkbenchContactPermissionNormalizationGuardsAndRollback(t *testing.T) 
 		t.Fatalf("default contactPermission = %q, want project", got)
 	}
 	wb.contactPermissions = map[string]protocol.Permission{
-		service.LeadBot: protocol.PermissionAsk,
+		service.LeadBot: protocol.PermissionAsk, // legacy ask normalizes to smart (project)
 		"team:1":        protocol.PermissionFull,
 		"role:2":        protocol.PermissionAsk,
 	}
 	for _, alias := range []string{"", sailry, service.LeadBot, "bot:default"} {
-		if got := wb.contactPermission(alias); got != protocol.PermissionAsk {
-			t.Fatalf("contactPermission(%q) = %q, want ask", alias, got)
+		if got := wb.contactPermission(alias); got != protocol.PermissionProject {
+			t.Fatalf("contactPermission(%q) = %q, want project (smart)", alias, got)
 		}
 	}
 	if got := wb.contactPermission("team:1"); got != protocol.PermissionFull {
 		t.Fatalf("team:1 permission = %q, want full", got)
 	}
-	if got := wb.contactPermission("role:2"); got != protocol.PermissionAsk {
-		t.Fatalf("role:2 permission = %q, want ask", got)
+	if got := wb.contactPermission("role:2"); got != protocol.PermissionProject {
+		t.Fatalf("role:2 legacy ask permission = %q, want project (smart)", got)
 	}
 
 	// Non-vacuous guards: real store + Post/Async are present, so ONLY !connected / mutating block writes.
 	wb.projection.CanWrite = true
 	wb.data.connected = false
 	wb.setContactPermission(sailry, protocol.PermissionFull)
-	if got := wb.contactPermission(sailry); got != protocol.PermissionAsk {
+	if got := wb.contactPermission(sailry); got != protocol.PermissionProject {
 		t.Fatalf("offline setContactPermission mutated state to %q", got)
 	}
 	wb.data.connected = true
 	wb.mutating = true
 	wb.setContactPermission(sailry, protocol.PermissionFull)
-	if got := wb.contactPermission(sailry); got != protocol.PermissionAsk {
+	if got := wb.contactPermission(sailry); got != protocol.PermissionProject {
 		t.Fatalf("busy setContactPermission mutated state to %q", got)
 	}
 
@@ -102,7 +96,7 @@ func TestWorkbenchContactPermissionNormalizationGuardsAndRollback(t *testing.T) 
 	}
 
 	// Failure rolls back optimistic update.
-	wb.setContactPermission("invalid-target", protocol.PermissionAsk)
+	wb.setContactPermission("invalid-target", protocol.PermissionFull)
 	if got := wb.contactPermission("invalid-target"); got != protocol.PermissionProject {
 		t.Fatalf("failed setContactPermission did not roll back: got %q", got)
 	}

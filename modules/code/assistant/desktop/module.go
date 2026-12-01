@@ -91,6 +91,7 @@ type screen struct {
 	ActivityProject             string
 	CharterDialog               charterDialogRequest
 	ModelOptions                func() []kit.ModelOption // the open host's models
+	OpenLink                    func(string)
 	Hosts                       []hostInfo
 	Host                        protocol.NodeID
 	RemoteProjects              []remoteProject
@@ -518,9 +519,8 @@ func (p *workbench) hide() {
 func (p *workbench) contactPermission(target string) protocol.Permission {
 	key := service.NormalizeContactPermissionTarget(target)
 	if perm, ok := p.contactPermissions[key]; ok {
-		switch perm {
-		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
-			return perm
+		if perm == protocol.PermissionFull {
+			return protocol.PermissionFull
 		}
 	}
 	return protocol.PermissionProject
@@ -666,6 +666,7 @@ func (p *workbench) projectScreen() {
 		Hosts:                 p.hosts.list,
 		Host:                  p.services.Node,
 		ModelOptions:          p.modelOptions,
+		OpenLink:              p.openInlineLink,
 		WakeUsage:             p.wakeUsage,
 		LinkProject:           scope.Project,
 		ActivityOnline:        p.data.activityOnline,
