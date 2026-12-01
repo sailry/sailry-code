@@ -19,7 +19,7 @@ const (
 
 // inlineLinkFormatRules is the single shared entity-link convention across
 // interactive chats, Inbox handoffs, and background wakes.
-const inlineLinkFormatRules = "Link tasks inline as [#T-<id>](sailry-task://<id>), Inbox feedback as [<key>](sailry-inbox://<id>), sessions as [<Title>](sailry-session://<uuid>), Bots as [<Name>](sailry-bot://role:<uuid>), and groups as [<Name>](sailry-bot://team:<uuid>) whenever the exact ID is provided in context (otherwise write plain text; never invent IDs)."
+const inlineLinkFormatRules = "Link tasks inline as [#T-<number>](sailry-task://<number>) ONLY when you have the numeric board card ID (e.g. #T-11 -> sailry-task://11), NEVER a UUID work_id; if you only have an execution session UUID, link it as [<Title>](sailry-session://<uuid>) instead (or write plain text). Link Inbox feedback as [<key>](sailry-inbox://<id>), Bots as [<Name>](sailry-bot://role:<uuid>), and groups as [<Name>](sailry-bot://team:<uuid>) whenever the exact ID is provided in context (otherwise write plain text; never invent IDs)."
 
 // workReportFormatRules keeps task progress, completion, and incident reports
 // crisp, scannable, and multi-line instead of raw walls of text.

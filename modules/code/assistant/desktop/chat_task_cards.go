@@ -34,11 +34,10 @@ func parseTaskToken(raw string) (uint64, bool) {
 	return id, true
 }
 
-// parseTaskSchemeID parses sailry-task://<id> or sailry-task://T-<id>.
-func parseTaskSchemeID(rawURL string) (uint64, bool) {
+func extractTaskSchemeCandidate(rawURL string) (string, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || !strings.EqualFold(parsed.Scheme, "sailry-task") {
-		return 0, false
+		return "", false
 	}
 	candidate := strings.Trim(parsed.Host, "/")
 	if candidate == "" {
@@ -53,7 +52,64 @@ func parseTaskSchemeID(rawURL string) (uint64, bool) {
 	if slash := strings.IndexByte(candidate, '/'); slash >= 0 {
 		candidate = candidate[:slash]
 	}
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", false
+	}
+	return candidate, true
+}
+
+// parseTaskSchemeID parses sailry-task://<id> or sailry-task://T-<id>.
+func parseTaskSchemeID(rawURL string) (uint64, bool) {
+	candidate, ok := extractTaskSchemeCandidate(rawURL)
+	if !ok {
+		return 0, false
+	}
 	return parseTaskToken(candidate)
+}
+
+// parseTaskSchemeUUID parses sailry-task://<work-uuid> or sailry-task://#T-<work-uuid>.
+func parseTaskSchemeUUID(rawURL string) (string, bool) {
+	candidate, ok := extractTaskSchemeCandidate(rawURL)
+	if !ok {
+		return "", false
+	}
+	candidate = strings.TrimLeft(candidate, "#")
+	if len(candidate) >= 2 && (candidate[0] == 'T' || candidate[0] == 't') && candidate[1] == '-' {
+		candidate = candidate[2:]
+	}
+	var id protocol.RequestID
+	if err := id.UnmarshalText([]byte(strings.TrimSpace(candidate))); err != nil || id == (protocol.RequestID{}) {
+		return "", false
+	}
+	return id.String(), true
+}
+
+func resolveTaskSchemeItem(wb *workbench, node protocol.NodeID, rawURL string) (uint64, *service.Item, bool) {
+	if id, ok := parseTaskSchemeID(rawURL); ok {
+		if wb != nil {
+			for i := range wb.items {
+				item := &wb.items[i]
+				if item.ID == id && (node == (protocol.NodeID{}) || item.Node == node) {
+					return id, item, true
+				}
+			}
+		}
+		return id, nil, true
+	}
+	if uuidStr, ok := parseTaskSchemeUUID(rawURL); ok && wb != nil {
+		for i := range wb.items {
+			item := &wb.items[i]
+			if node != (protocol.NodeID{}) && item.Node != node {
+				continue
+			}
+			if (item.WorkID != (protocol.RequestID{}) && item.WorkID.String() == uuidStr) ||
+				(item.Assignment != (protocol.SessionID{}) && item.Assignment.String() == uuidStr) {
+				return item.ID, item, true
+			}
+		}
+	}
+	return 0, nil, false
 }
 
 // parseInboxSchemeID parses sailry-inbox://<id>, sailry-inbox://I-<id>, or sailry-inbox://#<id>.
@@ -266,8 +322,9 @@ func liveTaskRows(c *ui.Context, router *assistantLinkRouter, node protocol.Node
 }
 
 func taskLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
-	id, ok := parseTaskSchemeID(dest)
-	if !ok {
+	wb := router.workbenchFor(node)
+	id, matched, ok := resolveTaskSchemeItem(wb, node, dest)
+	if !ok || id == 0 {
 		return native.LinkDecoration{}, false
 	}
 	p := theme.Of(c)
@@ -277,38 +334,32 @@ func taskLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoco
 		Color:   p.Link,
 		Tooltip: codeLabel,
 	}
-	wb := router.workbenchFor(node)
-	if wb == nil {
+	if wb == nil || matched == nil {
 		return dec, true
 	}
-	for _, item := range wb.items {
-		if item.ID != id || (node != (protocol.NodeID{}) && item.Node != node) {
-			continue
-		}
-		meta, hasMeta := wb.projection.CardMeta[item.ID]
-		if !hasMeta {
-			meta = wb.cardMetadata(item)
-		}
-		status, _ := taskCardStatus(c, item, meta)
-		switch {
-		case item.Status == service.Done:
-			dec.Icon, dec.Color = icons.CircleCheck, p.Success
-		case meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "":
-			dec.Icon, dec.Color = icons.TriangleAlert, p.Warning
-		case item.Status == service.InReview:
-			dec.Icon, dec.Color = icons.Clock, p.Primary
-		default:
-			dec.Icon, dec.Color = icons.Tasks, p.Link
-		}
-		title := compactTaskTitle(item.Title)
-		if title != "" && status != "" {
-			dec.Tooltip = fmt.Sprintf("%s %s · %s", codeLabel, title, status)
-		} else if title != "" {
-			dec.Tooltip = fmt.Sprintf("%s %s", codeLabel, title)
-		} else if status != "" {
-			dec.Tooltip = fmt.Sprintf("%s · %s", codeLabel, status)
-		}
-		return dec, true
+	item := *matched
+	meta, hasMeta := wb.projection.CardMeta[item.ID]
+	if !hasMeta {
+		meta = wb.cardMetadata(item)
+	}
+	status, _ := taskCardStatus(c, item, meta)
+	switch {
+	case item.Status == service.Done:
+		dec.Icon, dec.Color = icons.CircleCheck, p.Success
+	case meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "":
+		dec.Icon, dec.Color = icons.TriangleAlert, p.Warning
+	case item.Status == service.InReview:
+		dec.Icon, dec.Color = icons.Clock, p.Primary
+	default:
+		dec.Icon, dec.Color = icons.Tasks, p.Link
+	}
+	title := compactTaskTitle(item.Title)
+	if title != "" && status != "" {
+		dec.Tooltip = fmt.Sprintf("%s %s · %s", codeLabel, title, status)
+	} else if title != "" {
+		dec.Tooltip = fmt.Sprintf("%s %s", codeLabel, title)
+	} else if status != "" {
+		dec.Tooltip = fmt.Sprintf("%s · %s", codeLabel, status)
 	}
 	return dec, true
 }

@@ -191,6 +191,40 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		}
 		return nil, nil
 	}
+	if inv != nil && isOwnerPreReviewSession(inv.Session) {
+		if !isOwnerPreReviewTurn(inv) {
+			return nil, nil
+		}
+		if host != nil {
+			user, userErr := host.CurrentUser(ctx)
+			if userErr != nil || !user.Local {
+				return nil, userErr
+			}
+		}
+		catalog, err := loadCatalog()
+		if err != nil {
+			return nil, err
+		}
+		svc, _ := boardServiceFor(host)
+		var tools []native.Tool
+		for _, spec := range catalog.Tools {
+			switch spec.Name {
+			case "return_task_for_rework":
+				tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+			case "complete_task_pre_review":
+				tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+			}
+		}
+		return tools, nil
+	}
 	if !botConversation(inv) {
 		return nil, nil
 	}

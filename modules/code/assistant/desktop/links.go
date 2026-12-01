@@ -103,12 +103,21 @@ func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, 
 }
 
 func (r *assistantLinkRouter) handleTaskScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
-	id, ok := parseTaskSchemeID(target.URL)
-	if !ok {
-		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task link"}
+	wb := r.workbenchFor(target.Node)
+	if id, _, ok := resolveTaskSchemeItem(wb, target.Node, target.URL); ok && id != 0 {
+		r.openTaskItem(target.Node, id, "")
+		return nil
 	}
-	r.openTaskItem(target.Node, id, "")
-	return nil
+	if uuidStr, ok := parseTaskSchemeUUID(target.URL); ok && wb != nil {
+		var sid protocol.SessionID
+		if err := sid.UnmarshalText([]byte(uuidStr)); err == nil && sid != (protocol.SessionID{}) {
+			if _, exists := wb.data.sessions[sid]; exists || wb.data.cardSessions[sid] != nil {
+				r.openSessionLink(target.Node, sid)
+				return nil
+			}
+		}
+	}
+	return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task link"}
 }
 
 func (r *assistantLinkRouter) openTriageItem(node protocol.NodeID, triageID uint64, project string) {

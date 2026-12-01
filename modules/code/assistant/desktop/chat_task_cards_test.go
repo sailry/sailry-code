@@ -83,6 +83,30 @@ func TestTaskLinksOpenWorkPageWhenHidden(t *testing.T) {
 		t.Fatalf("pending deep link after scheme = (%+v, %v), want item 5", dl, ok)
 	}
 
+	// UUID work_id links (e.g. sailry-task://#T-<uuid>) resolve to their board card.
+	workID := protocol.RequestID{0x12, 0xaa, 0xd2, 0x05, 0x4b, 0xd2, 0x44, 0x18, 0xb9, 0x65, 0xc7, 0x05, 0xf0, 0x05, 0x4c, 0xb7}
+	wb.items = []service.Item{{ID: 11, Node: node, Project: proj, WorkID: workID, Title: "Review aula project", Status: service.InProgress}}
+	var uuidDec, unknownDec native.LinkDecoration
+	var okUUIDDec, okUnknownDec bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		uuidDec, okUUIDDec = taskLinkDecoration(c, router, node, "sailry-task://#T-"+workID.String())
+		unknownDec, okUnknownDec = taskLinkDecoration(c, router, node, "sailry-task://00000000-0000-0000-0000-000000000099")
+	}, 200, 100)
+	tt.Frame()
+	if !okUUIDDec || !strings.Contains(uuidDec.Tooltip, "#T-11") {
+		t.Fatalf("taskLinkDecoration(work UUID) = (%+v, %v), want #T-11", uuidDec, okUUIDDec)
+	}
+	if okUnknownDec {
+		t.Fatalf("unmatched UUID should not decorate as valid task link, got %+v", unknownDec)
+	}
+	if err := router.handleTaskScheme(nil, native.LinkTarget{Node: node, URL: "sailry-task://" + workID.String()}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleTaskScheme(work UUID) failed: %v", err)
+	}
+	dlUUID, ok := wb.takePendingDeepLink()
+	if !ok || dlUUID.payload.Item != 11 {
+		t.Fatalf("pending deep link after work UUID = (%+v, %v), want item 11", dlUUID, ok)
+	}
+
 	ref := protocol.ConversationReference{
 		Target: protocol.ConversationReferenceTarget{
 			Kind: "entity",

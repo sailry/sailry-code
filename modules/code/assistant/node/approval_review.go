@@ -29,20 +29,20 @@ func isOwnerApprovalSession(s protocol.Session) bool {
 		strings.TrimSpace(s.Association.ID) != ""
 }
 
-func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey string) (protocol.SessionID, error) {
+func resolveHiddenOwnerSession(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
 	ownerKey = strings.TrimSpace(ownerKey)
-	if host == nil || ownerKey == "" {
+	if host == nil || ownerKey == "" || strings.TrimSpace(assocKind) == "" {
 		return protocol.SessionID{}, invalidCall("owner key is required")
 	}
 	assoc := protocol.ConversationAssociation{
 		Namespace: "sailry-code",
-		Kind:      ownerApprovalAssociationKind,
+		Kind:      assocKind,
 		ID:        ownerKey,
 	}
 	start := protocol.DefaultConversationStart()
 	start.Association = &assoc
 	start.Silent = true
-	start.Title = "Owner approval (" + ownerKey + ")"
+	start.Title = titlePrefix + " (" + ownerKey + ")"
 	start.Execution = protocol.ConversationExecutionTeam
 	switch {
 	case strings.HasPrefix(ownerKey, "team:"):
@@ -81,13 +81,17 @@ func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey
 		}
 		start.Role = &protocol.RoleReference{ID: matched.ID, Revision: matched.Revision}
 	default:
-		return protocol.SessionID{}, invalidCall("unsupported approval owner key")
+		return protocol.SessionID{}, invalidCall("unsupported owner key")
 	}
 	return host.StartModuleSession(ctx, native.ModuleSessionStart{
 		Start:                   start,
 		ReuseActiveAssociations: []protocol.ConversationAssociation{assoc},
-		IdempotencyKey:          truncateUTF8("owner-approval-session:"+ownerKey, 256),
+		IdempotencyKey:          truncateUTF8(assocKind+"-session:"+ownerKey, 256),
 	})
+}
+
+func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey string) (protocol.SessionID, error) {
+	return resolveHiddenOwnerSession(ctx, host, ownerApprovalAssociationKind, ownerKey, "Owner approval")
 }
 
 type pendingApprovalReview struct {

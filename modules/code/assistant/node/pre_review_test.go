@@ -14,12 +14,22 @@ import (
 
 type preReviewTestHost struct {
 	p2FakeHost
-	sessionsByID map[protocol.SessionID]protocol.Session
-	latestDesk   map[string]protocol.SessionID
-	nextEventSeq byte
-	nextTurnSeq  byte
-	published    []native.WakeEvent
-	queueErr     error
+	sessionsByID    map[protocol.SessionID]protocol.Session
+	latestDesk      map[string]protocol.SessionID
+	startedHidden   []native.ModuleSessionStart
+	hiddenReviewID  protocol.SessionID
+	nextEventSeq    byte
+	nextTurnSeq     byte
+	published       []native.WakeEvent
+	queueErr        error
+}
+
+func (h *preReviewTestHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
+	h.startedHidden = append(h.startedHidden, req)
+	if h.hiddenReviewID == (protocol.SessionID{}) {
+		h.hiddenReviewID = protocol.SessionID{0x88, 0x01}
+	}
+	return h.hiddenReviewID, nil
 }
 
 func (h *preReviewTestHost) PublishWake(_ context.Context, topic string, payload json.RawMessage, dedupeKey string) (protocol.EventID, error) {
@@ -150,31 +160,50 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		t.Fatalf("expected raw desk delivery deferred during pre-review, got %d deliveries", len(host.deliveries))
 	}
 
-	// 3. Handle owner.pre_review wake -> queues turn in deskSess with Owner pre-review origin.
+	// 3. Handle owner.pre_review wake -> creates/reuses hidden silent owner_pre_review session (NEVER polluting deskSess).
 	if err := handleOwnerPreReviewWake(t.Context(), host, host.published[0]); err != nil {
 		t.Fatalf("handleOwnerPreReviewWake: %v", err)
 	}
-	if len(host.turns) != 1 || host.turns[0].Session != deskSess || host.turns[0].Origin.Label != ownerPreReviewOriginLabel {
-		t.Fatalf("queued turns = %+v, want 1 owner pre-review turn on deskSess", host.turns)
+	if len(host.startedHidden) != 1 || !host.startedHidden[0].Start.Silent || host.startedHidden[0].Start.Association == nil || host.startedHidden[0].Start.Association.Kind != ownerPreReviewAssociationKind {
+		t.Fatalf("startedHidden = %+v, want 1 Silent owner_pre_review session", host.startedHidden)
+	}
+	if len(host.turns) != 1 || host.turns[0].Session != host.hiddenReviewID || host.turns[0].Session == deskSess || host.turns[0].Origin.Label != ownerPreReviewOriginLabel {
+		t.Fatalf("queued turns = %+v, want 1 owner pre-review turn on hidden session %s (not deskSess %s)", host.turns, host.hiddenReviewID, deskSess)
 	}
 	if !strings.Contains(host.turns[0].Message.Text, "Implemented cache without tests") {
 		t.Fatalf("pre-review prompt missing delivery text: %q", host.turns[0].Message.Text)
 	}
 
-	// 4. Owner calls return_task_for_rework (round 1 & round 2) -> moves back to InProgress and queues rework on execSess.
+	// 4. Hidden owner_pre_review session receives ONLY return_task_for_rework and complete_task_pre_review.
+	hiddenSession := protocol.Session{
+		ID: host.hiddenReviewID,
+		Association: &protocol.ConversationAssociation{
+			Namespace: "sailry-code",
+			Kind:      ownerPreReviewAssociationKind,
+			ID:        teamKey,
+		},
+	}
 	leadInv := &native.AgentInvocation{
-		Session: deskSession,
+		Session: hiddenSession,
 	}
 	leadInv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: ownerPreReviewOriginLabel}
 	leadInv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	leadInv.Turn.Roles.SelectedRole = leadID
-	reworkTool, err := buildReturnTaskForReworkTool(catalogSpec(t, "return_task_for_rework"), host, svc, leadInv, protocol.ProjectID{})
+	hiddenTools, err := (module{}).ToolsForTurn(t.Context(), host, leadInv)
 	if err != nil {
-		t.Fatalf("buildReturnTaskForReworkTool: %v", err)
+		t.Fatalf("ToolsForTurn on hidden pre-review session: %v", err)
 	}
-	completeTool, err := buildCompleteTaskPreReviewTool(catalogSpec(t, "complete_task_pre_review"), host, svc, leadInv, protocol.ProjectID{})
-	if err != nil {
-		t.Fatalf("buildCompleteTaskPreReviewTool: %v", err)
+	var reworkTool, completeTool native.Tool
+	for _, tl := range hiddenTools {
+		switch tl.Definition.Name {
+		case "return_task_for_rework":
+			reworkTool = tl
+		case "complete_task_pre_review":
+			completeTool = tl
+		}
+	}
+	if len(hiddenTools) != 2 || reworkTool.Execute == nil || completeTool.Execute == nil {
+		t.Fatalf("expected ONLY return_task_for_rework and complete_task_pre_review on hidden pre-review session, got %d tools", len(hiddenTools))
 	}
 
 	for round := 1; round <= maxAutoPreReviewRounds; round++ {
@@ -213,6 +242,9 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 	finalItem, _, _ := store.Item(item.ID)
 	if finalItem.Status != assistant.InReview || finalItem.PreReviewStatus != assistant.PreReviewPassed || finalItem.PreReviewNote != "初审通过：缓存实现与单测已验证。" {
 		t.Fatalf("after complete_task_pre_review: %+v", finalItem)
+	}
+	if len(host.deliveries) != 1 || host.deliveries[0].Session != deskSess || !strings.Contains(host.deliveries[0].Text, "初审通过：缓存实现与单测已验证。") {
+		t.Fatalf("expected 1 clean signed delivery post to deskSess after complete_task_pre_review, got %+v", host.deliveries)
 	}
 
 	// 7. Liveness fallback: if pre-review turn completes without calling either tool,
