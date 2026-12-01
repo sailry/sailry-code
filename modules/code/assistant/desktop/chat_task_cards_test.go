@@ -106,6 +106,7 @@ func TestTaskLinksOpenWorkPageWhenHidden(t *testing.T) {
 	if !ok || dlUUID.payload.Item != 11 {
 		t.Fatalf("pending deep link after work UUID = (%+v, %v), want item 11", dlUUID, ok)
 	}
+	opened = opened[:1]
 
 	ref := protocol.ConversationReference{
 		Target: protocol.ConversationReferenceTarget{
