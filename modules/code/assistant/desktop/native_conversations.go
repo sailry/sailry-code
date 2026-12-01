@@ -312,7 +312,6 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 	draft.Association = association
 	var renderContext *ui.Context
 	spec := view.ConversationSpec{
-		Tools:                p.deskTools(scope),
 		Match:                func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
 		ReadOnlyHistory:      func(s view.Session) bool { return p.matchesProjectHistory(scope, s) },
 		Config:               func(config view.SessionConfig) view.SessionConfig { return config },

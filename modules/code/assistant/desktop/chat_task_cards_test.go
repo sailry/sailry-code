@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -11,14 +10,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
-
-func TestParseTaskBlockIDs(t *testing.T) {
-	got := parseTaskBlockIDs("T-2\n#T-5, 8\nt-2\ninvalid\n0\n#12")
-	want := []uint64{2, 5, 8, 12}
-	if !slices.Equal(got, want) {
-		t.Fatalf("parseTaskBlockIDs = %v, want %v", got, want)
-	}
-}
 
 func TestParseTaskSchemeID(t *testing.T) {
 	cases := []struct {
@@ -230,5 +221,59 @@ func TestInboxSchemeAndTriageEntityLinks(t *testing.T) {
 	}
 	if len(opened) != 2 {
 		t.Fatalf("opened pages = %v, want 2 opens", opened)
+	}
+}
+
+func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
+	roleID := protocol.RoleID{9}
+	roleKey := "role:" + roleID.String()
+	for _, tc := range []struct {
+		url  string
+		want string
+		ok   bool
+	}{
+		{"sailry-bot://" + roleKey, roleKey, true},
+		{"sailry-bot://" + roleID.String(), roleID.String(), true},
+		{"sailry-bot://sailry", sailry, true},
+		{"https://example.com", "", false},
+	} {
+		got, ok := parseBotSchemeKey(tc.url)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseBotSchemeKey(%q) = (%q, %v), want (%q, %v)", tc.url, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	node := protocol.NodeID{8}
+	var opened []string
+	wb := &workbench{
+		services: view.Services{
+			Node:     node,
+			OpenPage: func(target string) { opened = append(opened, target) },
+		},
+		visible: func() bool { return false },
+		data: catalog{
+			recipients: []recipient{{
+				recipientRow: recipientRow{Key: roleKey, Name: "主力开发", Group: "role", ID: roleID.String()},
+			}},
+		},
+	}
+	wb.setCurrentNode(node)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+
+	var dec native.LinkDecoration
+	var okDec bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		dec, okDec = botLinkDecoration(c, router, node, "sailry-bot://"+roleKey)
+	}, 200, 100)
+	tt.Frame()
+	if !okDec || dec.Icon == nil || dec.Tooltip != "主力开发" {
+		t.Fatalf("botLinkDecoration = (%+v, %v)", dec, okDec)
+	}
+	if err := router.handleBotScheme(nil, native.LinkTarget{Node: node, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleBotScheme failed: %v", err)
+	}
+	if len(opened) != 1 || opened[0] != string(PageID) {
+		t.Fatalf("opened pages after bot scheme = %v, want [%s]", opened, PageID)
 	}
 }

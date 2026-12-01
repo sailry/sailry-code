@@ -46,6 +46,7 @@ func (r *assistantLinkRouter) register(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkPage, Name: string(PageID)}, r.handle)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-task"}, r.handleTaskScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-inbox"}, r.handleInboxScheme)
+	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-bot"}, r.handleBotScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkReference, Name: "entity"}, r.handleEntityReference)
 }
 
@@ -153,6 +154,24 @@ func (r *assistantLinkRouter) handleInboxScheme(_ *ui.Context, target native.Lin
 		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid inbox link"}
 	}
 	r.openTriageItem(target.Node, id, "")
+	return nil
+}
+
+func (r *assistantLinkRouter) handleBotScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	key, ok := parseBotSchemeKey(target.URL)
+	if !ok {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid bot link"}
+	}
+	wb := r.workbenchFor(target.Node)
+	if wb == nil {
+		return nil
+	}
+	if resolved, _, found := resolveBotSchemeRecipient(wb, key); found {
+		wb.selectRecipient(resolved)
+	}
+	if (wb.visible == nil || !wb.visible()) && wb.services.OpenPage != nil {
+		wb.services.OpenPage(string(PageID))
+	}
 	return nil
 }
 

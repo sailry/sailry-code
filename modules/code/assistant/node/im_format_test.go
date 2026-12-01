@@ -20,7 +20,7 @@ func TestFormatIMPlainText(t *testing.T) {
 
 	raw := strings.Join([]string{
 		"## 当前进展",
-		"已建任务 [#T-1](sailry-task://1)，**全栈工程师**正在处理。",
+		"已建任务 [#T-1](sailry-task://1)，[全栈工程师](sailry-bot://role:abc) 正在处理。",
 		"",
 		"```tasks",
 		"T-1",
@@ -38,14 +38,14 @@ func TestFormatIMPlainText(t *testing.T) {
 
 	got := formatIMPlainText(raw, lookup)
 
-	for _, forbidden := range []string{"sailry-task://", "sailry-inbox://", "```tasks", "```card", "**全栈工程师**", "## "} {
+	for _, forbidden := range []string{"sailry-task://", "sailry-inbox://", "sailry-bot://", "```tasks", "```card", "## "} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("formatted IM text still contains %q:\n%s", forbidden, got)
 		}
 	}
 	for _, want := range []string{
 		"当前进展",
-		"已建任务 #T-1，全栈工程师正在处理。",
+		"已建任务 #T-1，全栈工程师 正在处理。",
 		"• #T-1 [进行中] 修复登录重试逻辑",
 		"• #T-2 [待验收] 优化音频播放器",
 		"• #T-3 [待回复] 确认发布端口",

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -18,30 +17,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
-
-const maxTasksBlockRows = 20
-
-// parseTaskBlockIDs extracts deduplicated task IDs from a fenced ```tasks block
-// accepting tokens such as "T-2", "#T-2", "t-2", or "2".
-func parseTaskBlockIDs(code string) []uint64 {
-	fields := strings.FieldsFunc(code, func(r rune) bool {
-		return unicode.IsSpace(r) || r == ',' || r == ';' || r == '|'
-	})
-	var ids []uint64
-	seen := make(map[uint64]bool, len(fields))
-	for _, token := range fields {
-		id, ok := parseTaskToken(token)
-		if !ok || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-		if len(ids) >= maxTasksBlockRows {
-			break
-		}
-	}
-	return ids
-}
 
 func parseTaskToken(raw string) (uint64, bool) {
 	s := strings.TrimSpace(raw)
@@ -372,6 +347,72 @@ func inboxLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoc
 	return dec, true
 }
 
+// parseBotSchemeKey parses sailry-bot://role:<id>, sailry-bot://team:<id>,
+// sailry-bot://sailry, or sailry-bot://<id>.
+func parseBotSchemeKey(rawURL string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	scheme, rest, ok := strings.Cut(trimmed, ":")
+	if !ok || !strings.EqualFold(scheme, "sailry-bot") {
+		return "", false
+	}
+	candidate := strings.TrimLeft(rest, "/")
+	if slash := strings.IndexByte(candidate, '/'); slash >= 0 {
+		candidate = candidate[:slash]
+	}
+	if q := strings.IndexAny(candidate, "?#"); q >= 0 {
+		candidate = candidate[:q]
+	}
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", false
+	}
+	if candidate == sailry || candidate == service.LeadBot {
+		return sailry, true
+	}
+	if strings.HasPrefix(candidate, "role:") || strings.HasPrefix(candidate, "team:") {
+		if strings.TrimSpace(candidate[5:]) == "" {
+			return "", false
+		}
+		return candidate, true
+	}
+	return candidate, true
+}
+
+func resolveBotSchemeRecipient(wb *workbench, key string) (string, recipient, bool) {
+	if wb == nil || key == "" {
+		return "", recipient{}, false
+	}
+	if rec, ok := wb.data.recipient(key); ok {
+		return key, rec, true
+	}
+	if !strings.HasPrefix(key, "role:") && !strings.HasPrefix(key, "team:") {
+		if rec, ok := wb.data.recipient("role:" + key); ok {
+			return "role:" + key, rec, true
+		}
+		if rec, ok := wb.data.recipient("team:" + key); ok {
+			return "team:" + key, rec, true
+		}
+	}
+	return "", recipient{}, false
+}
+
+func botLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+	key, ok := parseBotSchemeKey(dest)
+	if !ok {
+		return native.LinkDecoration{}, false
+	}
+	p := theme.Of(c)
+	dec := native.LinkDecoration{
+		Icon:  icons.CircleUser,
+		Color: p.Primary,
+	}
+	wb := router.workbenchFor(node)
+	if _, rec, found := resolveBotSchemeRecipient(wb, key); found {
+		dec.Tooltip = rec.displayName(c)
+	}
+	return dec, true
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
 	assembly.RegisterLinkDecoration("sailry-task", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return taskLinkDecoration(c, router, node, dest)
@@ -379,13 +420,8 @@ func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLink
 	assembly.RegisterLinkDecoration("sailry-inbox", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return inboxLinkDecoration(c, router, node, dest)
 	})
-	assembly.RegisterMarkdownBlock("tasks", func(c *ui.Context, node protocol.NodeID, code string) bool {
-		ids := parseTaskBlockIDs(code)
-		if len(ids) == 0 {
-			return false
-		}
-		(view.ActionCard{Rows: liveTaskRows(c, router, node, ids)}).Render(c.Key("tasks-strip"))
-		return true
+	assembly.RegisterLinkDecoration("sailry-bot", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+		return botLinkDecoration(c, router, node, dest)
 	})
 	assembly.RegisterMarkdownBlock(service.LeadReportBlock, func(c *ui.Context, node protocol.NodeID, code string) bool {
 		return renderLeadReport(c, router, node, code)

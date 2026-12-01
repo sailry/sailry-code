@@ -46,7 +46,6 @@ func (p *workbench) renderTaskSource(c *ui.Context, task boardTask) {
 	p.mountTaskConversation(c, key, view.ConversationSpec{
 		Session:  source,
 		ReadOnly: true,
-		Tools:    p.deskTools(p.scopeFor(sailry)),
 		Match: func(s view.Session) bool {
 			return s.ID == source && s.Delegation == nil && (!s.Archived || deskRecipient(s) != "" || p.matchesProjectHistory(p.scopeFor(sailry), s))
 		},

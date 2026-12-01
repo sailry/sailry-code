@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,25 +9,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
-
-func TestCompletedDeskTaskExtractsPromotedTriageItem(t *testing.T) {
-	project := protocol.ProjectID{7}
-	promoted, _ := json.Marshal(map[string]any{
-		"triage": map[string]any{"id": 18, "status": "promoted"},
-		"item":   service.Item{ID: 42, Project: project, Title: "Investigate model unavailable"},
-	})
-	ref, ok := completedDeskTask(view.ConversationToolCall{Name: "triage_external_item", Result: promoted})
-	if !ok || ref.Item != 42 || ref.Project != project || ref.Title != "Investigate model unavailable" {
-		t.Fatalf("promoted triage card ref = %+v (ok=%v)", ref, ok)
-	}
-
-	dismissed, _ := json.Marshal(map[string]any{
-		"triage": map[string]any{"id": 18, "status": "dismissed"},
-	})
-	if ref, ok := completedDeskTask(view.ConversationToolCall{Name: "triage_external_item", Result: dismissed}); ok {
-		t.Fatalf("dismissed triage should not produce a task card: %+v", ref)
-	}
-}
 
 func TestWorkbenchContactPermissionNormalizationGuardsAndRollback(t *testing.T) {
 	store := service.NewStore(t.TempDir())
