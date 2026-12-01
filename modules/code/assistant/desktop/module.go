@@ -92,6 +92,7 @@ type screen struct {
 	CharterDialog               charterDialogRequest
 	ModelOptions                func() []kit.ModelOption // the open host's models
 	OpenLink                    func(string)
+	DecorateLink                func(*ui.Context, string) (*ui.SVG, ui.Color, string, bool)
 	Hosts                       []hostInfo
 	Host                        protocol.NodeID
 	RemoteProjects              []remoteProject
@@ -667,6 +668,9 @@ func (p *workbench) projectScreen() {
 		Host:                  p.services.Node,
 		ModelOptions:          p.modelOptions,
 		OpenLink:              p.openInlineLink,
+		DecorateLink: func(c *ui.Context, dest string) (*ui.SVG, ui.Color, string, bool) {
+			return decorateInlineLink(c, p.router, p.services.Node, dest)
+		},
 		WakeUsage:             p.wakeUsage,
 		LinkProject:           scope.Project,
 		ActivityOnline:        p.data.activityOnline,

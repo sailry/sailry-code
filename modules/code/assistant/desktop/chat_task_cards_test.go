@@ -245,6 +245,8 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 
 	node := protocol.NodeID{8}
 	var opened []string
+	teamID := protocol.TeamID{10}
+	teamKey := "team:" + teamID.String()
 	wb := &workbench{
 		services: view.Services{
 			Node:     node,
@@ -252,23 +254,34 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 		},
 		visible: func() bool { return false },
 		data: catalog{
-			recipients: []recipient{{
-				recipientRow: recipientRow{Key: roleKey, Name: "主力开发", Group: "role", ID: roleID.String()},
-			}},
+			recipients: []recipient{
+				{recipientRow: recipientRow{Key: roleKey, Name: "主力开发", Group: "role", ID: roleID.String()}},
+				{recipientRow: recipientRow{Key: teamKey, Name: "开发小队", Group: "team", ID: teamID.String()}},
+			},
 		},
 	}
 	wb.setCurrentNode(node)
 	router := &assistantLinkRouter{}
 	router.attach(wb)
 
-	var dec native.LinkDecoration
-	var okDec bool
+	var dec, teamDec native.LinkDecoration
+	var okDec, okTeamDec, okInline bool
+	var inlineIcon *ui.SVG
+	var inlineTip string
 	tt := ui.NewTester(func(c *ui.Context) {
 		dec, okDec = botLinkDecoration(c, router, node, "sailry-bot://"+roleKey)
+		teamDec, okTeamDec = botLinkDecoration(c, router, node, "sailry-bot://"+teamKey)
+		inlineIcon, _, inlineTip, okInline = decorateInlineLink(c, router, node, "sailry-bot://"+teamKey)
 	}, 200, 100)
 	tt.Frame()
 	if !okDec || dec.Icon == nil || dec.Tooltip != "主力开发" {
 		t.Fatalf("botLinkDecoration = (%+v, %v)", dec, okDec)
+	}
+	if !okTeamDec || teamDec.Icon == nil || teamDec.Tooltip != "开发小队" {
+		t.Fatalf("team botLinkDecoration = (%+v, %v), want icon + 开发小队", teamDec, okTeamDec)
+	}
+	if !okInline || inlineIcon == nil || inlineTip != "开发小队" {
+		t.Fatalf("decorateInlineLink(team) = (%v, %q, %v)", inlineIcon != nil, inlineTip, okInline)
 	}
 	if err := router.handleBotScheme(nil, native.LinkTarget{Node: node, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
 		t.Fatalf("handleBotScheme failed: %v", err)

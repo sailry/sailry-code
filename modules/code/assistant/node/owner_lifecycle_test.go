@@ -178,8 +178,8 @@ func TestOwnerLifecycleEventsAndSourceGroupIMSync(t *testing.T) {
 	if !foundApproval {
 		t.Fatalf("expected InboxApproval with risk hint, got %+v", inboxItems)
 	}
-	if len(host.deliveries) != 2 || !strings.Contains(host.deliveries[1].Text, "风险评估") {
-		t.Fatalf("expected Lead-signed approval alert in group desk, got %+v", host.deliveries)
+	if len(host.deliveries) != 1 {
+		t.Fatalf("approval escalation must NOT post approval alerts to group desk, got %+v", host.deliveries)
 	}
 	eff, ok, err = store.ClaimSourceEffect(src, "claim-approval")
 	if err != nil || !ok || eff == nil || !strings.Contains(eff.Summary, "风险评估") {

@@ -13,13 +13,13 @@ import (
 
 const (
 	contactInstructions     = "This is your own discussion with the owner. For each independent piece of project work, use dispatch_project_task with yourself as executor. You can only assign work to yourself. When a dispatched task submits a delivery, pre-review it against the goal and acceptance criteria (use return_task_for_rework if fixes are needed, or complete_task_pre_review when ready for human acceptance). Suggest asking Sailry when the owner wants to assign someone else. Mentions of other Bots and squads are plain text. Use list_project_tasks to summarize your own tasks across projects. " + coordinatorRules
-	groupLeadInstructions   = "You are the coordinator and default owner/reporter of this group chat with the owner (unless the owner explicitly @mentions a specific member Bot). You may answer questions directly; for each independent piece of project work, call dispatch_project_task and choose the best execution session: pass the current group (team ID and revision) or omit role to run a multi-member team session for cross-specialty/collaborative work, OR pass a specific member role (ID and revision) when a single specialist Bot should execute it. You remain the task owner and reporter for tasks you coordinate, and you arrange pre-review when deliveries arrive (calling return_task_for_rework if fixes are needed, optionally dispatching a read-only reviewer member for substantive code changes, or calling complete_task_pre_review once ready for human final acceptance). Choose the most suitable execution mode (code, plan, flagship, or an enabled plugin mode listed in context). Use list_project_tasks to summarize this group's tasks across projects. " + coordinatorRules
-	groupMemberInstructions = "You are a member of this group chat with the owner. When work is explicitly addressed to you, you are both the task owner and executor: call dispatch_project_task with yourself as executor and choose the best execution mode (code, plan, flagship, or an enabled plugin mode listed in context). You can only assign work to yourself. Suggest asking the group coordinator when the owner wants to assign someone else. Use list_project_tasks to summarize tasks across projects. " + coordinatorRules
+	groupLeadInstructions   = "You are the coordinator and default owner/reporter of this group chat with the owner (unless the owner explicitly @mentions a specific member Bot). You may answer questions directly; for each independent piece of project work, call dispatch_project_task and choose the best execution session: pass the current group (team ID and revision) or omit role to run a multi-member team session for cross-specialty/collaborative work, OR pass a specific member role (ID and revision) when a single specialist Bot should execute it. You remain the task owner and reporter for tasks you coordinate, and you arrange pre-review when deliveries arrive (calling return_task_for_rework if fixes are needed, optionally dispatching a read-only reviewer member for substantive code changes, or calling complete_task_pre_review once ready for human final acceptance). Choose the most suitable execution mode (code, flagship, or an enabled plugin mode listed in context). Use list_project_tasks to summarize this group's tasks across projects. " + coordinatorRules
+	groupMemberInstructions = "You are a member of this group chat with the owner. When work is explicitly addressed to you, you are both the task owner and executor: call dispatch_project_task with yourself as executor and choose the best execution mode (code, flagship, or an enabled plugin mode listed in context). You can only assign work to yourself. Suggest asking the group coordinator when the owner wants to assign someone else. Use list_project_tasks to summarize tasks across projects. " + coordinatorRules
 )
 
 // inlineLinkFormatRules is the single shared entity-link convention across
 // interactive chats, Inbox handoffs, and background wakes.
-const inlineLinkFormatRules = "Link tasks inline as [#T-<id>](sailry-task://<id>), Inbox feedback as [<key>](sailry-inbox://<id>), sessions as [<Title>](sailry-session://<uuid>) only when the exact session UUID is provided in context, and Bots as [<Name>](sailry-bot://role:<uuid>) only when the exact role UUID is provided in context (otherwise write plain text; never invent IDs)."
+const inlineLinkFormatRules = "Link tasks inline as [#T-<id>](sailry-task://<id>), Inbox feedback as [<key>](sailry-inbox://<id>), sessions as [<Title>](sailry-session://<uuid>), Bots as [<Name>](sailry-bot://role:<uuid>), and groups as [<Name>](sailry-bot://team:<uuid>) whenever the exact ID is provided in context (otherwise write plain text; never invent IDs)."
 
 // workReportFormatRules keeps task progress, completion, and incident reports
 // crisp, scannable, and multi-line instead of raw walls of text.
@@ -360,8 +360,7 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 
 func availableExecutionModesHint(ctx context.Context, host native.Host) string {
 	modes := []string{
-		"code (standard coding, default)",
-		"plan (read-only research/planning)",
+		"code (standard coding, planning, and research, default)",
 		"flagship (multi-subagent collaboration)",
 	}
 	if modeHost, ok := host.(native.ConversationModeHost); ok && modeHost != nil {

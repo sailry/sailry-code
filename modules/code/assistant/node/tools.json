@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Dispatch an independent task in the selected project. Call when the owner asks to start/dispatch work or hands over an actionable issue. A project mention, @mention, recipient choice, discussion, or progress question alone never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. For execution target, pass the exact team (group collaborative session) or role (specialist Bot session) ID and revision; omit both for the default target. Optionally pass mode (code, plan, flagship, or an enabled plugin mode key listed in context; defaults to code). To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Dispatch an independent task in the selected project. Call when the owner asks to start/dispatch work or hands over an actionable issue. A project mention, @mention, recipient choice, discussion, or progress question alone never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. For execution target, pass the exact team (group collaborative session) or role (specialist Bot session) ID and revision; omit both for the default target. Optionally pass mode (code, flagship, or an enabled plugin mode key listed in context; defaults to code; standard code mode already handles research, review, and planning without plan-review popups). To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {
         "label": "Dispatch project task",
@@ -30,7 +30,7 @@
           "project": {"type": "string"},
           "title": {"type": "string", "minLength": 1},
           "message": {"type": "string", "minLength": 1},
-          "acceptance_criteria": {"type": "string"},
+          "acceptance_criteria": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 500}, "maxItems": 20},
           "team": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id", "revision"], "additionalProperties": false},
           "role": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id", "revision"], "additionalProperties": false},
           "human": {"type": "boolean"}
@@ -38,7 +38,7 @@
         "required": ["project", "title", "message"],
         "additionalProperties": false
       },
-      "description": "Add a Todo card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title, a self-contained brief in message, and confirmed acceptance_criteria when specified. If asked to set an owner, use the exact team or role ID and revision from list_project_tasks, or human=true for the local human owner; otherwise omit owner. Never infer permission to create a task from a project mention, recipient choice, or discussion alone. This does not dispatch or start work.",
+      "description": "Add a Todo card to a specific project without starting work. Call only when the user explicitly asks to record a task for later and has chosen the project. Pass the exact project ID, title, a self-contained brief in message, and confirmed acceptance_criteria when specified, as a list with one independently verifiable criterion each. If asked to set an owner, use the exact team or role ID and revision from list_project_tasks, or human=true for the local human owner; otherwise omit owner. Never infer permission to create a task from a project mention, recipient choice, or discussion alone. This does not dispatch or start work.",
       "initial": true,
       "display": {
         "label": "Add project todo",
@@ -310,7 +310,7 @@
     },
     {
       "name": "triage_external_item",
-      "description": "Promote an open external triage item into a Todo board card (preserving its canonical ExternalRef for two-way sync) or dismiss it from triage. Pass the exact triage item id from list_triage_items or your lead context and action=\"promote\" or \"dismiss\". Optional title, description, acceptance_criteria, and owner apply only when promoting. Never invent triage IDs or target another project; this does not dispatch or start execution.",
+      "description": "Promote an open external triage item into a Todo board card (preserving its canonical ExternalRef for two-way sync) or dismiss it from triage. Pass the exact triage item id from list_triage_items or your lead context and action=\"promote\" or \"dismiss\". Optional title, description, acceptance_criteria (a list, one verifiable criterion each), and owner apply only when promoting. Never invent triage IDs or target another project; this does not dispatch or start execution.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -319,7 +319,7 @@
           "action": {"type": "string", "enum": ["promote", "dismiss"]},
           "title": {"type": "string"},
           "description": {"type": "string"},
-          "acceptance_criteria": {"type": "string"},
+          "acceptance_criteria": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 500}, "maxItems": 20},
           "owner": {"type": "string"}
         },
         "required": ["id", "action"],

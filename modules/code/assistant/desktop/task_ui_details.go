@@ -63,6 +63,9 @@ type taskDetailUI struct {
 	// editFocus moves the focus on the next frame: to the title field when
 	// an edit opens, back to Edit when it closes.
 	editFocus bool
+	// criterionFocus is the criterion field to focus on the next frame, -1
+	// for none: the one Add or Enter just made.
+	criterionFocus int
 	// stopAsk confirms a stop for the snapshot in stopTask, the one that
 	// offered it; a later projection never retargets the confirmation.
 	stopAsk    bool
@@ -278,9 +281,9 @@ func renderTaskSituation(c *ui.Context, state *taskBoardUI, task boardTask, s sc
 			renderTaskTurnTime(c, task.facts)
 		})
 		if item.NeedsInput != "" {
-			renderTaskQuestion(c, item.NeedsInput, s.OpenLink)
+			renderTaskQuestion(c, item.NeedsInput, s)
 		} else if approval {
-			taskProse(c, "approval-hint", i18n.T(c, "assistant_task_approval_hint"), "", s.OpenLink)
+			taskProse(c, "approval-hint", i18n.T(c, "assistant_task_approval_hint"), "", s)
 		}
 		renderTaskStage(c, state, task, s, a, pane)
 	})
@@ -336,11 +339,11 @@ func renderTaskTurnTime(c *ui.Context, facts taskPaneFacts) {
 // renderTaskQuestion is the Node's question; replying happens in the task
 // conversation, offered as the situation's primary action. The situation's
 // title already says who waits for the reply, so the question has no head.
-func renderTaskQuestion(c *ui.Context, question string, openLink func(string)) {
+func renderTaskQuestion(c *ui.Context, question string, s screen) {
 	p := theme.Of(c)
 	label := i18n.T(c, "assistant_activity_input")
 	ui.Column(c.Key("needs-input")).Role(ui.RoleAlert).Label(label).Description(question).FillWidth().Shrink(0).Children(func() {
-		collapsibleTaskText(c, "question", question, p.Foreground, 1.55, openLink)
+		collapsibleTaskText(c, "question", question, p.Foreground, 1.55, s)
 	})
 }
 
@@ -413,7 +416,7 @@ func hasInlineMarkdownLink(text string) bool {
 	return false
 }
 
-func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHeight float32, openLink func(string)) {
+func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHeight float32, s screen) {
 	p, m := theme.Of(c), metricsOf(c)
 	canFold := textExceedsLines(text, taskTextFoldLines)
 	renderLinks := hasInlineMarkdownLink(text)
@@ -433,11 +436,17 @@ func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHe
 					}
 					return
 				}
-				if openLink != nil {
-					openLink(dest)
+				if s.OpenLink != nil {
+					s.OpenLink(dest)
 				}
 			}
-			props := kit.MarkdownProps{Variant: kit.MarkdownDocument, OnLink: onLink}
+			var decorate func(dest string) (*ui.SVG, ui.Color, string, bool)
+			if s.DecorateLink != nil {
+				decorate = func(dest string) (*ui.SVG, ui.Color, string, bool) {
+					return s.DecorateLink(c, dest)
+				}
+			}
+			props := kit.MarkdownProps{Variant: kit.MarkdownDocument, OnLink: onLink, DecorateLink: decorate}
 			if canFold && !*expanded {
 				maxH := m.title*lineHeight*float32(taskTextFoldLines) + 4
 				ui.Box(c.Key("clip")).FillWidth().MaxHeight(maxH).Clip().Children(func() {
@@ -453,29 +462,32 @@ func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHe
 			}
 		}
 		if canFold {
-			label := i18n.T(c, "assistant_text_expand")
+			// A quiet text toggle in the muted ink, brighter on hover, with
+			// its chevron pointing where the text goes: no fill, no accent.
+			label, chevron := i18n.T(c, "assistant_text_expand"), icons.ChevronDown
 			if *expanded {
-				label = i18n.T(c, "assistant_text_collapse")
+				label, chevron = i18n.T(c, "assistant_text_collapse"), icons.ChevronUp
 			}
-			b := kit.Ghost(c.Key("toggle"), label, false).Height(m.control - m.tight).Padding(0, m.item, 0, 0).Gap(m.tight).Shrink(0).
-				OnClick(func() { *expanded = !*expanded })
-			b.Children(func() {
-				ui.Text(c, label).FontSize(m.title - 1).TextColor(p.Primary).SingleLine()
-				if !*expanded {
-					ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(p.Primary)
-				}
+			b := ui.ButtonBase(c.Key("toggle")).Label(label).Height(m.control - m.tight).Gap(4).Shrink(0).
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).TextColor(p.MutedForeground)
+			if b.Hovered() {
+				b.TextColor(p.Foreground)
+			}
+			b.OnClick(func() { *expanded = !*expanded }).Children(func() {
+				ui.Text(c, label).FontSize(m.title).SingleLine()
+				ui.Icon(c, chevron).FontSize(14)
 			})
 		}
 	})
 }
 
-func taskProse(c *ui.Context, key, text, empty string, openLink func(string)) {
+func taskProse(c *ui.Context, key, text, empty string, s screen) {
 	p, m := theme.Of(c), metricsOf(c)
 	if strings.TrimSpace(text) == "" {
 		ui.Text(c.Key(key), empty).FontSize(m.title).TextColor(p.Description())
 		return
 	}
-	collapsibleTaskText(c, key, text, p.Foreground, 1.58, openLink)
+	collapsibleTaskText(c, key, text, p.Foreground, 1.58, s)
 }
 
 // taskEditor is an open edit of the task, made in place: the title,
@@ -559,12 +571,73 @@ func renderTaskEditText(c *ui.Context, d *taskDetailUI, value *string, label str
 		FontSize(metricsOf(c).title).MinHeight(0).Lines(2, taskEditMaxLines).Disabled(d.busy)
 }
 
+// renderTaskEditCriteria edits the acceptance criteria as the checklist they
+// are: one single-line field a criterion beside its box, each removable,
+// then Add. Enter in a field adds the next criterion after it. Empty fields
+// are dropped on save.
+func renderTaskEditCriteria(c *ui.Context, d *taskDetailUI, criteria *[]string, label string) {
+	p, m := theme.Of(c), metricsOf(c)
+	add := func(at int) {
+		*criteria = slices.Insert(*criteria, at, "")
+		d.criterionFocus = at
+	}
+	ui.Column(c.Key("criteria")).Role(ui.RoleList).Label(label).FillWidth().Shrink(0).Gap(m.tight).Children(func() {
+		for i := range *criteria {
+			ui.Row(c.Key(i)).Role(ui.RoleListItem).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
+				criterionBox(c)
+				field := ui.TextInput(c.Key("input"), &(*criteria)[i]).Label(label).
+					Placeholder(i18n.T(c, "assistant_task_acceptance_placeholder")).Grow(1).Shrink(1).MinWidth(0).
+					FontSize(m.title).Disabled(d.busy).OnSubmit(func() { add(i + 1) })
+				if d.criterionFocus == i {
+					d.criterionFocus = -1
+					field.Focus()
+				}
+				kit.IconButton(c.Key("remove"), icons.Trash, i18n.T(c, "assistant_task_acceptance_remove"), m.control, false).
+					Disabled(d.busy).Shrink(0).OnClick(func() { *criteria = slices.Delete(*criteria, i, i+1) })
+			})
+		}
+		b := ui.ButtonBase(c.Key("add")).Label(i18n.T(c, "assistant_task_acceptance_add")).Height(m.control).Gap(m.tight).
+			AlignItems(ui.Center).Cursor(ui.CursorPointer).Disabled(d.busy).TextColor(p.MutedForeground)
+		if b.Hovered() {
+			b.TextColor(p.Foreground)
+		}
+		b.OnClick(func() { add(len(*criteria)) }).Children(func() {
+			ui.Icon(c, icons.Plus).FontSize(m.mark)
+			ui.Text(c, i18n.T(c, "assistant_task_acceptance_add")).FontSize(m.title).SingleLine()
+		})
+	})
+}
+
+// criterionBox is a criterion's mark: an empty square, as a checklist's box
+// before anything is checked.
+func criterionBox(c *ui.Context) {
+	p := theme.Of(c)
+	ui.Box(c.Key("box")).Size(14, 14).Shrink(0).Radius(4).Border(1.5, p.Input)
+}
+
+// renderTaskCriteria lists the criteria as a checklist, each on its line.
+func renderTaskCriteria(c *ui.Context, criteria []string, label string) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Column(c.Key("criteria")).Role(ui.RoleList).Label(label).FillWidth().Shrink(0).Gap(m.item).Children(func() {
+		for i, criterion := range criteria {
+			ui.Row(c.Key(i)).Role(ui.RoleListItem).FillWidth().Gap(m.item + m.tight).AlignItems(ui.Start).Children(func() {
+				// The box sits on the first line's middle.
+				ui.Box(c.Key("mark")).Padding(4, 0, 0, 0).Shrink(0).Children(func() { criterionBox(c) })
+				ui.Text(c.Key("text"), criterion).Grow(1).Shrink(1).MinWidth(0).FontSize(m.title).LineHeight(1.55).
+					TextColor(p.Foreground).Selectable()
+			})
+		}
+	})
+}
+
 // renderTaskEditOpen is Edit in the description heading's action place.
 func renderTaskEditOpen(c *ui.Context, d *taskDetailUI, item service.Item, s screen) {
 	m := metricsOf(c)
 	b := kit.IconButton(c.Key("edit"), taskEditIcon, i18n.T(c, "assistant_task_edit"), m.control, false).
 		Disabled(!s.CanWrite || d.busy).Shrink(0)
-	b.OnClick(func() { d.editing, d.edit, d.problem, d.editFocus = true, taskFormOf(item), "", true })
+	b.OnClick(func() {
+		d.editing, d.edit, d.problem, d.editFocus, d.criterionFocus = true, taskFormOf(item), "", true, -1
+	})
 	if d.editFocus {
 		// A closed edit gives the focus back to Edit.
 		d.editFocus = false
@@ -606,7 +679,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	case taskStartable(item):
 		renderTaskStart(c, state, item, s, a, pane)
 	case item.Status == service.Todo:
-		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "", s.OpenLink)
+		taskProse(c, "queued", i18n.T(c, "assistant_task_dispatched"), "", s)
 	}
 	var more, form func() // the stage's actions, and its open form
 	var overflowIncludeDeliver bool
@@ -622,13 +695,13 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			d.deliver = false
 		}
 		if item.ReviewNote != "" {
-			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote, s.OpenLink)
+			taskNote(c, "returned", i18n.T(c, "assistant_task_review_note"), item.ReviewNote, s)
 		}
 		switch {
 		case item.Progress != "":
-			taskProse(c, "progress", item.Progress, "", s.OpenLink)
+			taskProse(c, "progress", item.Progress, "", s)
 		case item.ReviewNote == "" && item.NeedsInput == "" && !approval && !starting:
-			taskProse(c, "progress", "", i18n.T(c, "assistant_task_progress_empty"), s.OpenLink)
+			taskProse(c, "progress", "", i18n.T(c, "assistant_task_progress_empty"), s)
 		}
 		if d.deliver {
 			form = func() { renderTaskDeliver(c, state, item, s, a) }
@@ -645,7 +718,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 			overflowCancel = pane.cancel
 		}
 	case service.InReview:
-		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s.OpenLink)
+		taskProse(c, "delivery", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s)
 		if d.reject {
 			form = func() { renderTaskReturn(c, state, item, s, a) }
 		} else {
@@ -655,9 +728,9 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 	case service.Done:
 		if item.PendingDelivery != "" {
 			if reply || approval {
-				taskNote(c, "pending-delivery", i18n.T(c, "assistant_task_late_delivery"), item.PendingDelivery, s.OpenLink)
+				taskNote(c, "pending-delivery", i18n.T(c, "assistant_task_late_delivery"), item.PendingDelivery, s)
 			} else {
-				taskProse(c, "pending-delivery", item.PendingDelivery, "", s.OpenLink)
+				taskProse(c, "pending-delivery", item.PendingDelivery, "", s)
 			}
 			if d.reject {
 				form = func() { renderTaskReturn(c, state, item, s, a) }
@@ -665,7 +738,7 @@ func renderTaskStage(c *ui.Context, state *taskBoardUI, task boardTask, s screen
 				more = func() { renderTaskReview(c, state, item, s, a, reply || approval) }
 			}
 		} else {
-			taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s.OpenLink)
+			taskProse(c, "result", item.Delivery, i18n.T(c, "assistant_task_result_empty"), s)
 		}
 	}
 	// The primary action leads the row, as in the accepted modal; Stop and the
@@ -739,11 +812,11 @@ func renderTaskMore(c *ui.Context, d *taskDetailUI, item service.Item, s screen,
 }
 
 // taskNote is a labelled passage inside the situation card.
-func taskNote(c *ui.Context, key, label, text string, openLink func(string)) {
+func taskNote(c *ui.Context, key, label, text string, s screen) {
 	p, m := theme.Of(c), metricsOf(c)
 	ui.Column(c.Key(key)).Role(ui.RoleGroup).Label(label).FillWidth().Gap(kit.TitleGap).Children(func() {
 		ui.Text(c.Key("label"), label).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
-		taskProse(c, "text", text, "", openLink)
+		taskProse(c, "text", text, "", s)
 	})
 }
 
@@ -1099,7 +1172,7 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 					if note != "" {
 						ui.Column(c.Key("note")).FillWidth().Padding(m.item+m.hair, m.cardInset).Radius(p.Radius).
 							Background(subtleSurfaceFill(p)).Border(1, p.Border).Children(func() {
-							collapsibleTaskText(c, "text", note, p.MutedForeground, 1.55, s.OpenLink)
+							collapsibleTaskText(c, "text", note, p.MutedForeground, 1.55, s)
 						})
 					}
 				})

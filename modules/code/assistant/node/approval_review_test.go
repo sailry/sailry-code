@@ -14,12 +14,22 @@ import (
 
 type approvalReviewTestHost struct {
 	preReviewTestHost
+	started  []native.ModuleSessionStart
+	hiddenID protocol.SessionID
 	pending  map[protocol.SessionID][]native.PendingSessionApproval
 	resolved []struct {
 		Session  protocol.SessionID
 		Approval protocol.ApprovalID
 		Decision protocol.ConversationDecision
 	}
+}
+
+func (h *approvalReviewTestHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
+	h.started = append(h.started, req)
+	if h.hiddenID == (protocol.SessionID{}) {
+		h.hiddenID = protocol.SessionID{0x99, 0x01}
+	}
+	return h.hiddenID, nil
 }
 
 func (h *approvalReviewTestHost) ScopedTool(_ *native.AgentInvocation, cfg native.ScopedToolConfig) (native.Tool, error) {
@@ -146,6 +156,9 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		t.Fatalf("ItemByAssignment = (%+v, %v, %v)", item, found, err)
 	}
 
+	// Clear initial progress delivery before testing approval review & escalation.
+	host.deliveries = nil
+
 	// 1. Smart permission intercepts approval pending and publishes wake instead of spamming inbox.
 	ev1 := native.ApprovalPendingEvent{
 		Session:   execSess,
@@ -162,19 +175,30 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		t.Fatalf("expected zero inbox items while owner is reviewing, got %+v (err=%v)", inboxItems, err)
 	}
 
-	// 2. Wake queues an owner approval review turn on the group desk.
+	// 2. Wake creates/reuses a hidden silent owner_approval session (NEVER polluting the visible group desk).
 	if err := (module{}).OnWake(ctx, host, host.published[0]); err != nil {
 		t.Fatalf("OnWake approval review failed: %v", err)
 	}
-	if len(host.turns) != 1 || host.turns[0].Session != deskSess || host.turns[0].Origin.Label != ownerApprovalReviewOriginLabel {
-		t.Fatalf("queued turns = %+v, want 1 turn on group desk with owner approval origin", host.turns)
+	if len(host.started) != 1 || !host.started[0].Start.Silent || host.started[0].Start.Association == nil || host.started[0].Start.Association.Kind != ownerApprovalAssociationKind {
+		t.Fatalf("started hidden approval sessions = %+v, want 1 Silent owner_approval session", host.started)
+	}
+	if len(host.turns) != 1 || host.turns[0].Session != host.hiddenID || host.turns[0].Session == deskSess || host.turns[0].Origin.Label != ownerApprovalReviewOriginLabel {
+		t.Fatalf("queued turns = %+v, want 1 turn on hidden session %s (not deskSess %s)", host.turns, host.hiddenID, deskSess)
 	}
 	if !strings.Contains(host.turns[0].Message.Text, "sailry-session://"+execSess.String()) {
 		t.Fatalf("approval review prompt missing sailry-session link: %q", host.turns[0].Message.Text)
 	}
 
-	// 3. Owner desk receives review_task_approval tool during the approval review turn.
-	inv := &native.AgentInvocation{Session: deskSession}
+	// 3. Hidden owner_approval session receives ONLY review_task_approval during the approval review turn.
+	hiddenSession := protocol.Session{
+		ID: host.hiddenID,
+		Association: &protocol.ConversationAssociation{
+			Namespace: "sailry-code",
+			Kind:      ownerApprovalAssociationKind,
+			ID:        teamKey,
+		},
+	}
+	inv := &native.AgentInvocation{Session: hiddenSession}
 	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: ownerApprovalReviewOriginLabel}
 	inv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	inv.Turn.Roles.SelectedRole = leadID
@@ -182,16 +206,10 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToolsForTurn failed: %v", err)
 	}
-	var reviewTool *native.Tool
-	for i := range tools {
-		if tools[i].Definition.Name == "review_task_approval" {
-			reviewTool = &tools[i]
-			break
-		}
+	if len(tools) != 1 || tools[0].Definition.Name != "review_task_approval" {
+		t.Fatalf("expected ONLY review_task_approval in hidden approval session, got %d tools", len(tools))
 	}
-	if reviewTool == nil {
-		t.Fatal("expected review_task_approval tool in owner approval review turn")
-	}
+	reviewTool := &tools[0]
 
 	// 4. Owner approves safe command -> ResolveSessionApproval called with "approve".
 	approveArgs, _ := json.Marshal(map[string]any{
@@ -269,6 +287,9 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 	inboxEscalated, err := store.ListInbox(project, true)
 	if err != nil || len(inboxEscalated) != 2 {
 		t.Fatalf("expected 2 InboxApproval items after escalate, got %+v (err=%v)", inboxEscalated, err)
+	}
+	if len(host.deliveries) != 0 {
+		t.Fatalf("approval escalation must NEVER post approval reports to the group chat, got %+v", host.deliveries)
 	}
 
 	// 8. PermissionFull bypasses Smart Permission wake interception.

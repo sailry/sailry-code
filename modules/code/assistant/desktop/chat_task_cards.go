@@ -459,6 +459,31 @@ func sessionLinkDecoration(c *ui.Context, router *assistantLinkRouter, node prot
 	return dec, true
 }
 
+func decorateInlineLink(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (*ui.SVG, ui.Color, string, bool) {
+	scheme, _, ok := strings.Cut(strings.TrimSpace(dest), ":")
+	if !ok || scheme == "" {
+		return nil, ui.Color{}, "", false
+	}
+	var dec native.LinkDecoration
+	var found bool
+	switch strings.ToLower(scheme) {
+	case "sailry-task":
+		dec, found = taskLinkDecoration(c, router, node, dest)
+	case "sailry-inbox":
+		dec, found = inboxLinkDecoration(c, router, node, dest)
+	case "sailry-bot":
+		dec, found = botLinkDecoration(c, router, node, dest)
+	case "sailry-session":
+		dec, found = sessionLinkDecoration(c, router, node, dest)
+	default:
+		return nil, ui.Color{}, "", false
+	}
+	if !found {
+		return nil, ui.Color{}, "", false
+	}
+	return dec.Icon, dec.Color, dec.Tooltip, true
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
 	assembly.RegisterLinkDecoration("sailry-task", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return taskLinkDecoration(c, router, node, dest)

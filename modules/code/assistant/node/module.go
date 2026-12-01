@@ -165,6 +165,32 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	if inv != nil && codeContact(inv.Session.Association) {
 		return contactTools(ctx, host, inv)
 	}
+	if inv != nil && isOwnerApprovalSession(inv.Session) {
+		if !isOwnerApprovalReviewTurn(inv) {
+			return nil, nil
+		}
+		if host != nil {
+			user, userErr := host.CurrentUser(ctx)
+			if userErr != nil || !user.Local {
+				return nil, userErr
+			}
+		}
+		catalog, err := loadCatalog()
+		if err != nil {
+			return nil, err
+		}
+		svc, _ := boardServiceFor(host)
+		for _, spec := range catalog.Tools {
+			if spec.Name == "review_task_approval" {
+				tool, err := buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				return []native.Tool{tool}, nil
+			}
+		}
+		return nil, nil
+	}
 	if !botConversation(inv) {
 		return nil, nil
 	}
