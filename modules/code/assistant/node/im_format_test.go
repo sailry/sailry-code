@@ -33,12 +33,12 @@ func TestFormatIMPlainText(t *testing.T) {
 		`{"title":"发布摘要","summary":"共 2 项","rows":[{"code":"#T-2","status":"待验收","title":"优化音频播放器"}]}`,
 		"```",
 		"",
-		"详见 [设计文档](https://example.com/spec)。",
+		"详见 [设计文档](https://example.com/spec)，对应反馈 [SAILRY-HARNESS-78](sailry-inbox://18)。",
 	}, "\n")
 
 	got := formatIMPlainText(raw, lookup)
 
-	for _, forbidden := range []string{"sailry-task://", "```tasks", "```card", "**全栈工程师**", "## "} {
+	for _, forbidden := range []string{"sailry-task://", "sailry-inbox://", "```tasks", "```card", "**全栈工程师**", "## "} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("formatted IM text still contains %q:\n%s", forbidden, got)
 		}
@@ -53,6 +53,7 @@ func TestFormatIMPlainText(t *testing.T) {
 		"发布摘要",
 		"• #T-2 [待验收] 优化音频播放器",
 		"设计文档 (https://example.com/spec)",
+		"对应反馈 SAILRY-HARNESS-78",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("formatted IM text missing %q:\n%s", want, got)

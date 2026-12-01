@@ -81,6 +81,39 @@ func parseTaskSchemeID(rawURL string) (uint64, bool) {
 	return parseTaskToken(candidate)
 }
 
+// parseInboxSchemeID parses sailry-inbox://<id>, sailry-inbox://I-<id>, or sailry-inbox://#<id>.
+func parseInboxSchemeID(rawURL string) (uint64, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "sailry-inbox") {
+		return 0, false
+	}
+	candidate := strings.Trim(parsed.Host, "/")
+	if candidate == "" {
+		candidate = strings.Trim(parsed.Opaque, "/")
+	}
+	if candidate == "" {
+		candidate = strings.Trim(parsed.Path, "/")
+	}
+	if candidate == "" {
+		candidate = strings.TrimSpace(parsed.Fragment)
+	}
+	if slash := strings.IndexByte(candidate, '/'); slash >= 0 {
+		candidate = candidate[:slash]
+	}
+	candidate = strings.TrimLeft(strings.TrimSpace(candidate), "#")
+	if len(candidate) >= 2 && (candidate[0] == 'I' || candidate[0] == 'i') && candidate[1] == '-' {
+		candidate = candidate[2:]
+	}
+	if candidate == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(candidate, 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 func taskCardStatus(c *ui.Context, item service.Item, meta cardMeta) (string, view.CardTone) {
 	if meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "" {
 		return i18n.T(c, "assistant_contact_awaiting"), view.CardToneWarning
@@ -305,9 +338,46 @@ func taskLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoco
 	return dec, true
 }
 
+func inboxLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+	id, ok := parseInboxSchemeID(dest)
+	if !ok {
+		return native.LinkDecoration{}, false
+	}
+	p := theme.Of(c)
+	dec := native.LinkDecoration{
+		Icon:    icons.Inbox,
+		Color:   p.Link,
+		Tooltip: "#" + strconv.FormatUint(id, 10),
+	}
+	wb := router.workbenchFor(node)
+	if wb == nil {
+		return dec, true
+	}
+	for _, item := range wb.triage {
+		if item.ID != id {
+			continue
+		}
+		key := strings.TrimSpace(item.Ref.Key)
+		title := compactTaskTitle(item.Title)
+		switch {
+		case key != "" && title != "" && key != title:
+			dec.Tooltip = fmt.Sprintf("%s · %s", key, title)
+		case key != "":
+			dec.Tooltip = key
+		case title != "":
+			dec.Tooltip = fmt.Sprintf("#%d %s", item.ID, title)
+		}
+		return dec, true
+	}
+	return dec, true
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
 	assembly.RegisterLinkDecoration("sailry-task", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
 		return taskLinkDecoration(c, router, node, dest)
+	})
+	assembly.RegisterLinkDecoration("sailry-inbox", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+		return inboxLinkDecoration(c, router, node, dest)
 	})
 	assembly.RegisterMarkdownBlock("tasks", func(c *ui.Context, node protocol.NodeID, code string) bool {
 		ids := parseTaskBlockIDs(code)

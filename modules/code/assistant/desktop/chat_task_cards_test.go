@@ -153,3 +153,82 @@ func TestTaskLinkDecoration(t *testing.T) {
 		t.Fatal("non-sailry-task URL should not decorate")
 	}
 }
+
+func TestInboxSchemeAndTriageEntityLinks(t *testing.T) {
+	cases := []struct {
+		url  string
+		want uint64
+		ok   bool
+	}{
+		{"sailry-inbox://18", 18, true},
+		{"sailry-inbox://I-24", 24, true},
+		{"sailry-inbox://#9", 9, true},
+		{"sailry-task://18", 0, false},
+		{"sailry-inbox://0", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseInboxSchemeID(tc.url)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseInboxSchemeID(%q) = (%d, %v), want (%d, %v)", tc.url, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	node := protocol.NodeID{6}
+	proj := protocol.ProjectID{7}
+	var opened []string
+	wb := &workbench{
+		services: view.Services{
+			Node: node,
+			OpenPage: func(target string) {
+				opened = append(opened, target)
+			},
+		},
+		visible: func() bool { return false },
+		triage: []service.TriageItem{
+			{ID: 18, Project: proj, Title: "command.plugin_command:busy", Ref: protocol.ExternalRef{Key: "SAILRY-HARNESS-78"}},
+		},
+	}
+	wb.setCurrentNode(node)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+
+	var dec native.LinkDecoration
+	var okDec bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		dec, okDec = inboxLinkDecoration(c, router, node, "sailry-inbox://18")
+	}, 200, 100)
+	tt.Frame()
+	if !okDec || dec.Icon == nil || dec.Tooltip != "SAILRY-HARNESS-78 · command.plugin_command:busy" {
+		t.Fatalf("inboxLinkDecoration = (%+v, %v)", dec, okDec)
+	}
+
+	if err := router.handleInboxScheme(nil, native.LinkTarget{Node: node, URL: "sailry-inbox://18"}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleInboxScheme failed: %v", err)
+	}
+	dl, ok := wb.takePendingDeepLink()
+	if !ok || dl.payload.Tab != "triage" || dl.payload.Item != 18 {
+		t.Fatalf("pending deep link after inbox scheme = (%+v, %v)", dl, ok)
+	}
+
+	ref := protocol.ConversationReference{
+		Target: protocol.ConversationReferenceTarget{
+			Kind: "entity",
+			Data: protocol.ConversationReferenceTargetEntityPayload{
+				Type:    "triage",
+				ID:      "18",
+				Project: proj.String(),
+			},
+		},
+		Label: "SAILRY-HARNESS-78",
+	}
+	if err := router.handleEntityReference(nil, native.LinkTarget{Node: node, Reference: ref}, native.LinkActions{}); err != nil {
+		t.Fatalf("handleEntityReference(triage) failed: %v", err)
+	}
+	dl, ok = wb.takePendingDeepLink()
+	if !ok || dl.payload.Tab != "triage" || dl.payload.Item != 18 || dl.payload.Project != proj.String() {
+		t.Fatalf("pending deep link after triage entity ref = (%+v, %v)", dl, ok)
+	}
+	if len(opened) != 2 {
+		t.Fatalf("opened pages = %v, want 2 opens", opened)
+	}
+}

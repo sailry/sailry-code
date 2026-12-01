@@ -45,6 +45,7 @@ type assistantLinkRouter struct {
 func (r *assistantLinkRouter) register(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkPage, Name: string(PageID)}, r.handle)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-task"}, r.handleTaskScheme)
+	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-inbox"}, r.handleInboxScheme)
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkReference, Name: "entity"}, r.handleEntityReference)
 }
 
@@ -108,17 +109,72 @@ func (r *assistantLinkRouter) handleTaskScheme(_ *ui.Context, target native.Link
 	return nil
 }
 
+func (r *assistantLinkRouter) openTriageItem(node protocol.NodeID, triageID uint64, project string) {
+	if triageID == 0 {
+		return
+	}
+	wb := r.workbenchFor(node)
+	wbVisible := wb != nil && wb.visible != nil && wb.visible()
+	if wb != nil && wb.active && wbVisible && (node == (protocol.NodeID{}) || wb.services.Node == node) {
+		var projectID protocol.ProjectID
+		if raw := strings.TrimSpace(project); raw != "" {
+			if parsed, err := protocol.ParseProjectID(raw); err == nil {
+				projectID = parsed
+			}
+		}
+		if projectID == (protocol.ProjectID{}) {
+			for _, item := range wb.triage {
+				if item.ID == triageID {
+					projectID = item.Project
+					break
+				}
+			}
+		}
+		wb.openFeedback(projectID, "issue-"+strconv.FormatUint(triageID, 10))
+		return
+	}
+	dl := assistantDeepLink{node: node, payload: service.NoticePayload{Tab: "triage", Item: triageID, Project: project}}
+	if wb != nil {
+		wb.queueDeepLink(dl)
+		if !wbVisible && wb.services.OpenPage != nil {
+			wb.services.OpenPage(string(PageID))
+		}
+		return
+	}
+	r.mu.Lock()
+	copyDL := dl
+	r.pending = &copyDL
+	r.mu.Unlock()
+}
+
+func (r *assistantLinkRouter) handleInboxScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	id, ok := parseInboxSchemeID(target.URL)
+	if !ok {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid inbox link"}
+	}
+	r.openTriageItem(target.Node, id, "")
+	return nil
+}
+
 func (r *assistantLinkRouter) handleEntityReference(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
 	payload, ok := protocol.DataAs[protocol.ConversationReferenceTargetEntityPayload](target.Reference.Target.Data)
-	if !ok || payload.Type != "task" {
+	if !ok {
 		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unsupported entity reference"}
 	}
 	id, err := strconv.ParseUint(strings.TrimSpace(payload.ID), 10, 64)
 	if err != nil || id == 0 {
-		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task reference"}
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid entity reference id"}
 	}
-	r.openTaskItem(target.Node, id, payload.Project)
-	return nil
+	switch payload.Type {
+	case "task":
+		r.openTaskItem(target.Node, id, payload.Project)
+		return nil
+	case "triage":
+		r.openTriageItem(target.Node, id, payload.Project)
+		return nil
+	default:
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unsupported entity reference"}
+	}
 }
 
 func (r *assistantLinkRouter) attach(p *workbench) {
@@ -267,6 +323,16 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 	p.revealed = false
 
 	switch {
+	case payload.Tab == "triage" && payload.Item != 0:
+		if projectID == (protocol.ProjectID{}) {
+			for _, item := range p.triage {
+				if item.ID == payload.Item {
+					projectID = item.Project
+					break
+				}
+			}
+		}
+		p.openFeedback(projectID, "issue-"+strconv.FormatUint(payload.Item, 10))
 	case payload.Kind == string(service.InboxReview) && payload.Item != 0:
 		p.showBoard()
 		if projectID != (protocol.ProjectID{}) {

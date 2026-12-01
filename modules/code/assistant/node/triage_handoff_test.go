@@ -3,6 +3,7 @@ package assistantnode
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,15 +67,28 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if queued.Message.ExternalSender == nil || !strings.HasPrefix(queued.Message.ExternalSender.ExternalID, triageHandoffSenderPrefix) || queued.Message.ExternalSender.Channel != "Sentry" {
 		t.Fatalf("hand-off missing system:inbox ExternalSender: %+v", queued.Message.ExternalSender)
 	}
-	if !strings.Contains(queued.Message.Text, " @Atlas ") || !strings.Contains(queued.Message.Text, "[ATLAS-9] Crash on save") {
-		t.Fatalf("hand-off text not normalized with spaced @project mention: %q", queued.Message.Text)
+	if !strings.Contains(queued.Message.Text, " @Atlas ") || !strings.Contains(queued.Message.Text, " @ATLAS-9 ") || !strings.Contains(queued.Message.Text, "Crash on save") {
+		t.Fatalf("hand-off text not normalized with spaced @project and @triage mentions: %q", queued.Message.Text)
 	}
-	if len(queued.Message.References) != 1 || queued.Message.References[0].Target.Kind != "project_ref" {
-		t.Fatalf("hand-off missing project_ref reference: %+v", queued.Message.References)
+	if len(queued.Message.References) != 2 || queued.Message.References[0].Target.Kind != "project_ref" {
+		t.Fatalf("hand-off missing project_ref + triage references: %+v", queued.Message.References)
 	}
-	// English locale also keeps spaces around @<project> and handles @-prefixed names cleanly.
-	if enMsg := triageHandoffMessage("@acme/web", crash, "en"); !strings.Contains(enMsg, " @acme/web ") || strings.Contains(enMsg, "@@") {
+	// English locale also keeps spaces around @<project> and @<triage> and handles @-prefixed names cleanly.
+	if enMsg := triageHandoffMessage("@acme/web", crash, "en"); !strings.Contains(enMsg, " @acme/web ") || !strings.Contains(enMsg, " @"+triageEntityLabel(crash)+" ") || strings.Contains(enMsg, "@@") {
 		t.Fatalf("en hand-off text = %q", enMsg)
+	}
+	// Queued hand-off message carries a structured triage entity reference so follow-up turns preserve exact ID & project.
+	foundTriageRef := false
+	for _, ref := range queued.Message.References {
+		if ref.Target.Kind == "entity" {
+			if payload, ok := protocol.DataAs[protocol.ConversationReferenceTargetEntityPayload](ref.Target.Data); ok &&
+				payload.Type == "triage" && payload.ID == strconv.FormatUint(crash.ID, 10) && payload.Project == project.String() && ref.Label == triageEntityLabel(crash) {
+				foundTriageRef = true
+			}
+		}
+	}
+	if !foundTriageRef {
+		t.Fatalf("hand-off message missing triage entity reference: %+v", queued.Message.References)
 	}
 	var res struct {
 		Turn protocol.TurnID `json:"turn"`
