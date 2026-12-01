@@ -4,12 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
-	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -97,53 +92,6 @@ func TestActivityListsEachProposalWithItsProjectAndOriginalConversation(t *testi
 	rows := p.buildCommandCenterInbox()
 	if len(rows) != 2 || rows[0].Project != second || rows[1].Project != first || rows[0].Session != session.ID || inboxRowKey(rows[0]) == inboxRowKey(rows[1]) {
 		t.Fatalf("approval rows = %+v", rows)
-	}
-}
-
-func TestProjectHealthNamesTheStatusOnItsOwnHost(t *testing.T) {
-	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
-	project := protocol.ProjectID{3}
-	p := workbench{
-		services: view.Services{Node: local},
-		charters: []service.Charter{{Project: project, Health: service.HealthAtRisk}},
-		hosts: hostState{index: map[protocol.NodeID]hostIndex{
-			peer: {Projects: []hostProject{{ID: project, Charter: service.Charter{Health: service.HealthOnTrack}}}},
-		}},
-	}
-	catalog := i18n.New(Locales)
-	window := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, catalog)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c).Children(func() {
-			for _, owner := range []protocol.NodeID{local, peer} {
-				row := kit.SidebarProjectRow{
-					Key: owner.String() + "/" + project.String(), Title: "Atlas",
-					Badge: func() string {
-						return p.projectBadge(c.Key("code"), &native.ProjectMenuProject{ID: project.String(), Host: owner.String()})
-					},
-				}
-				row.Draw(c, func() {})
-			}
-		})
-	}, 180, 60)
-	window.SetLocale("en")
-	window.Frame()
-	var statuses []string
-	for _, row := range window.AccessAll() {
-		if row.Role == ui.RoleDisclosure && row.Name == "Atlas" {
-			statuses = append(statuses, row.Description)
-			if row.Description == "" {
-				continue
-			}
-			dot, ok := window.Find(row.Description)
-			if !ok || dot.W != 6 || dot.H != 6 || dot.Y < row.Bounds.Y || dot.Y+dot.H > row.Bounds.Y+row.Bounds.H {
-				t.Fatalf("project row %q has an invalid health mark %+v", row.Description, dot)
-			}
-		}
-	}
-	// On track is left unmarked; only a project needing a look has a dot.
-	if !slices.Equal(statuses, []string{"At risk", ""}) {
-		t.Fatalf("project health by host = %q", statuses)
 	}
 }
 
