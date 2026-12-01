@@ -77,6 +77,7 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 		return
 	}
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
+	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
 	svc.channelAdmission.Lock()
 	src, receipt, found, err := svc.store.FindSourceReceiptByTurn(ev.Turn)
 	svc.channelAdmission.Unlock()
@@ -109,7 +110,7 @@ func (module) OnApprovalPending(ctx context.Context, host native.Host, ev native
 	if !ok || svc == nil || svc.store == nil {
 		return
 	}
-	svc.notifyOwnerIMApprovalPending(ctx, host, ev)
+	svc.handleTaskApprovalPending(ctx, host, ev)
 }
 
 func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID, event, externalID string) error {

@@ -510,6 +510,27 @@ func (s *Store) Item(id uint64) (Item, bool, error) {
 	return data.Items[id-1], true, nil
 }
 
+// ItemByAssignment finds the latest non-cancelled item whose execution session
+// matches session.
+func (s *Store) ItemByAssignment(session protocol.SessionID) (Item, bool, error) {
+	if session == (protocol.SessionID{}) {
+		return Item{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return Item{}, false, err
+	}
+	for i := len(data.Items) - 1; i >= 0; i-- {
+		it := data.Items[i]
+		if it.Assignment == session && it.Status != Cancelled {
+			return it, true, nil
+		}
+	}
+	return Item{}, false, nil
+}
+
 // ItemsByIDs loads the requested work items under one store lock.
 func (s *Store) ItemsByIDs(ids []uint64) (map[uint64]Item, error) {
 	out := make(map[uint64]Item, len(ids))

@@ -131,7 +131,16 @@ func (b taskBoard) RecordStartedWork(ctx context.Context, scope native.ProjectTa
 	if work.Project != scope.Project {
 		return false, permissionDenied("task belongs to a different project")
 	}
-	_, item, effect, err := b.storeFor(scope).ImportNodeWorkDetailed(scope.Node, work)
+	var (
+		item   assistant.Item
+		effect assistant.NodeWorkEffect
+		err    error
+	)
+	if b.contact.isGroupLead && b.contact.speaker != "" {
+		_, item, effect, err = b.storeFor(scope).ImportNodeWorkDetailedWithOwner(scope.Node, work, b.contact.speaker)
+	} else {
+		_, item, effect, err = b.storeFor(scope).ImportNodeWorkDetailed(scope.Node, work)
+	}
 	if err != nil {
 		return false, err
 	}

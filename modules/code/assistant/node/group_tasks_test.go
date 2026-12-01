@@ -270,7 +270,8 @@ func TestPhase3NamedSubtasksAndSailryExternalRouting(t *testing.T) {
 	}
 	foundSailryInGroupA := false
 	for _, d := range host.deliveries {
-		if d.Session == sessGroupA && strings.Contains(d.Text, "Fixed flake") && d.SpeakerRole != nil && *d.SpeakerRole == bob.ID {
+		// Group A owns the task so Group A's lead (alice) reports the delivery.
+		if d.Session == sessGroupA && strings.Contains(d.Text, "Fixed flake") && d.SpeakerRole != nil && *d.SpeakerRole == alice.ID {
 			foundSailryInGroupA = true
 		}
 		if d.Session == sessGroupB {

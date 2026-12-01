@@ -164,6 +164,14 @@ func (s *Store) ImportNodeWork(node protocol.NodeID, rows []protocol.ProjectTask
 // ImportNodeWorkDetailed merges a single Node ProjectTaskWork snapshot and
 // returns the before/after Item snapshots and exact applied transition effect.
 func (s *Store) ImportNodeWorkDetailed(node protocol.NodeID, work protocol.ProjectTaskWork) (before, after Item, effect NodeWorkEffect, err error) {
+	return s.ImportNodeWorkDetailedWithOwner(node, work, "")
+}
+
+// ImportNodeWorkDetailedWithOwner merges a Node ProjectTaskWork snapshot and,
+// when initialOwner is non-empty on a fresh or ownerless item, pins Item.Owner
+// to initialOwner while still recording the execution session's target in
+// Item.WorkExecutor.
+func (s *Store) ImportNodeWorkDetailedWithOwner(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner string) (before, after Item, effect NodeWorkEffect, err error) {
 	if node == (protocol.NodeID{}) {
 		return Item{}, Item{}, NodeWorkEffect{}, errors.New("task Node is required")
 	}
@@ -173,7 +181,7 @@ func (s *Store) ImportNodeWorkDetailed(node protocol.NodeID, work protocol.Proje
 	if err != nil {
 		return Item{}, Item{}, NodeWorkEffect{}, err
 	}
-	before, after, effect, err = data.mergeNodeWork(node, work)
+	before, after, effect, err = data.mergeNodeWorkWithOwner(node, work, strings.TrimSpace(initialOwner))
 	if err != nil || !effect.Changed {
 		return before, after, effect, err
 	}
@@ -184,6 +192,10 @@ func (s *Store) ImportNodeWorkDetailed(node protocol.NodeID, work protocol.Proje
 }
 
 func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.ProjectTaskWork) (before, after Item, effect NodeWorkEffect, err error) {
+	return data.mergeNodeWorkWithOwner(node, work, "")
+}
+
+func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner string) (before, after Item, effect NodeWorkEffect, err error) {
 	key := nodeWorkKey{node, work.ID}
 	parent, child, owner, err := readNodeWork(work)
 	if err != nil {
@@ -295,6 +307,9 @@ func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.Project
 	effect.Changed = true
 	effect.Started = freshStart
 	if !manual && item.Status != Done && item.Status != InReview && item.Status != Cancelled {
+		if item.Owner == "" && initialOwner != "" {
+			item.Owner = initialOwner
+		}
 		applyNodeWork(item, work, owner)
 		switch work.State {
 		case protocol.ProjectTaskWorkInProgress:

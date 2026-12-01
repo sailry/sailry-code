@@ -28,29 +28,42 @@ func TestGroupAssignmentPolicy(t *testing.T) {
 		t.Fatalf("coordinator assign member: %+v, %v", got, err)
 	}
 
-	// Empty request defaults to speaker (or lead during approval re-check).
+	// Empty request from coordinator defaults to current group (team execution);
+	// from an @mentioned member defaults to that member.
 	a.Requested = protocol.ProjectTaskOwnerSelection{}
 	got, err = groupAssignment(a)
-	if err != nil || got.Role == nil || got.Role.ID != lead.ID {
-		t.Fatalf("default lead owner: %+v, %v", got, err)
+	if err != nil || got.Team == nil || got.Team.ID != team.ID {
+		t.Fatalf("default lead execution: %+v, %v", got, err)
+	}
+	// Coordinator can also explicitly request current group team execution.
+	a.Requested = protocol.ProjectTaskOwnerSelection{Team: &team}
+	got, err = groupAssignment(a)
+	if err != nil || got.Team == nil || got.Team.ID != team.ID {
+		t.Fatalf("explicit team execution: %+v, %v", got, err)
 	}
 	a.Speaker = &member
+	a.Requested = protocol.ProjectTaskOwnerSelection{}
 	got, err = groupAssignment(a)
 	if err != nil || got.Role == nil || got.Role.ID != member.ID {
 		t.Fatalf("default member owner: %+v, %v", got, err)
 	}
 
-	// Non-coordinator member can only assign to self.
+	// Non-coordinator member can only assign to self (and not to team).
 	a.Requested = protocol.ProjectTaskOwnerSelection{Role: &lead}
 	if _, err := groupAssignment(a); err == nil {
 		t.Fatal("member should not assign to coordinator")
 	}
+	a.Requested = protocol.ProjectTaskOwnerSelection{Team: &team}
+	if _, err := groupAssignment(a); err == nil {
+		t.Fatal("non-lead member should not assign team execution")
+	}
 
-	// Rejects human, team-as-owner, and non-members.
+	// Rejects human, foreign teams, and non-members.
+	otherTeam := protocol.TeamSelection{ID: protocol.TeamID{10}}
 	a.Speaker = &lead
 	for _, bad := range []protocol.ProjectTaskOwnerSelection{
 		{Human: true},
-		{Team: &team},
+		{Team: &otherTeam},
 		{Role: &outsider},
 	} {
 		a.Requested = bad

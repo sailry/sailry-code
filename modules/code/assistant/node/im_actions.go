@@ -426,25 +426,61 @@ func summarizeApprovalTool(tool string, args json.RawMessage) string {
 	return tool
 }
 
+func summarizeApprovalRisk(tool string, args json.RawMessage) (string, string) {
+	lowerTool := strings.ToLower(strings.TrimSpace(tool))
+	var cmdText string
+	var obj map[string]any
+	if len(args) > 0 && json.Unmarshal(args, &obj) == nil {
+		for _, key := range []string{"command", "cmd", "path", "file", "target", "url"} {
+			if raw, ok := obj[key].(string); ok && strings.TrimSpace(raw) != "" {
+				cmdText = strings.ToLower(strings.TrimSpace(raw))
+				break
+			}
+		}
+	}
+	if strings.Contains(lowerTool, "read") || strings.Contains(lowerTool, "list") || strings.Contains(lowerTool, "search") || strings.Contains(lowerTool, "query") {
+		return "低风险", "只读查询操作，通常可安全放行"
+	}
+	if strings.Contains(lowerTool, "command") || strings.Contains(lowerTool, "shell") || strings.Contains(lowerTool, "exec") {
+		for _, safe := range []string{"go test", "go vet", "git status", "git diff", "git log", "npm test", "pytest", "cargo test"} {
+			if strings.HasPrefix(cmdText, safe) {
+				return "低风险", "本地测试或只读检查命令，通常可放行"
+			}
+		}
+		for _, danger := range []string{"rm -rf", "git push", "git reset --hard", "sudo ", "curl ", "wget ", "chmod ", "chown "} {
+			if strings.Contains(cmdText, danger) {
+				return "高风险", "涉及破坏性、提权或外部网络操作，请仔细核对后再决定"
+			}
+		}
+		return "中风险", "将执行本地命令，请确认命令范围符合预期"
+	}
+	if strings.Contains(lowerTool, "edit") || strings.Contains(lowerTool, "write") || strings.Contains(lowerTool, "file") {
+		if strings.HasPrefix(cmdText, "/etc/") || strings.HasPrefix(cmdText, "/usr/") || strings.Contains(cmdText, "..") {
+			return "高风险", "涉及项目外或敏感路径写入，建议谨慎核对"
+		}
+		return "中风险", "将修改文件内容，请确认在任务范围内"
+	}
+	return "中风险", "需要你确认后继续执行"
+}
+
+func taskChannelOwnerKey(item assistant.Item) string {
+	if group := strings.TrimSpace(item.SourceGroup); group != "" {
+		return group
+	}
+	return item.ContactExecutor()
+}
+
 func (s *BoardService) notifyOwnerIMApprovalPending(ctx context.Context, host native.Host, ev native.ApprovalPendingEvent) {
 	if s == nil || s.store == nil || ev.Session == (protocol.SessionID{}) || ev.Approval.ID == (protocol.ApprovalID{}) {
 		return
 	}
-	items, err := s.store.List()
+	matched, found, err := s.store.ItemByAssignment(ev.Session)
 	if err != nil {
 		return
 	}
-	var matched *assistant.Item
-	for i := range items {
-		if items[i].Assignment == ev.Session && items[i].Status != assistant.Cancelled {
-			copied := items[i]
-			matched = &copied
-			break
-		}
-	}
 	var routes []assistant.OwnerChannelRoute
-	if matched != nil {
-		routes, err = s.store.OwnerChannelRoutes(matched.Session, matched.Project, matched.ContactExecutor())
+	if found {
+		routes, err = s.store.OwnerChannelRoutes(matched.Session, matched.Project, taskChannelOwnerKey(matched))
 	} else {
 		routes, err = s.store.OwnerChannelRoutes(ev.Session, protocol.ProjectID{}, "")
 	}
@@ -452,16 +488,17 @@ func (s *BoardService) notifyOwnerIMApprovalPending(ctx context.Context, host na
 		return
 	}
 	summary := summarizeApprovalTool(ev.Tool, ev.Arguments)
+	riskLevel, riskAdvice := summarizeApprovalRisk(ev.Tool, ev.Arguments)
 	var body string
-	if matched != nil {
+	if found {
 		body = fmt.Sprintf(
-			"⚠️ #T-%d 等待权限审批：%s\n\n回复「1」或「同意 #T-%d」批准本次执行\n回复「2」或「拒绝 #T-%d」拒绝执行",
-			matched.ID, summary, matched.ID, matched.ID,
+			"⚠️ #T-%d 等待权限审批：%s\n风险评估：%s（%s）\n\n回复「1」或「同意 #T-%d」批准本次执行\n回复「2」或「拒绝 #T-%d」拒绝执行",
+			matched.ID, summary, riskLevel, riskAdvice, matched.ID, matched.ID,
 		)
 	} else {
 		body = fmt.Sprintf(
-			"⚠️ 等待权限审批：%s\n\n回复「1」或「同意」批准本次执行\n回复「2」或「拒绝」拒绝执行",
-			summary,
+			"⚠️ 等待权限审批：%s\n风险评估：%s（%s）\n\n回复「1」或「同意」批准本次执行\n回复「2」或「拒绝」拒绝执行",
+			summary, riskLevel, riskAdvice,
 		)
 	}
 	dedupeKey := "approval:" + ev.Approval.ID.String()
@@ -485,7 +522,7 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 	if s == nil || s.store == nil || item.ID == 0 {
 		return
 	}
-	routes, err := s.store.OwnerChannelRoutes(item.Session, item.Project, item.ContactExecutor())
+	routes, err := s.store.OwnerChannelRoutes(item.Session, item.Project, taskChannelOwnerKey(item))
 	if err != nil || len(routes) == 0 {
 		return
 	}
@@ -495,13 +532,19 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 	})
 	var body, title string
 	switch kind {
-	case protocol.TaskFeedbackDelivered:
+	case protocol.TaskFeedbackDelivered, protocol.TaskFeedbackLateDelivery:
 		title = fmt.Sprintf("#T-%d Ready for review", item.ID)
 		body = fmt.Sprintf("📋 #T-%d %s [待验收]", item.ID, compactLine(item.Title, 80))
 		if cleanDetail != "" {
 			body += "\n" + truncateUTF8(cleanDetail, 800)
 		}
 		body += fmt.Sprintf("\n\n回复「1」或「通过 #T-%d」验收完成\n回复「2 修改意见」或「打回 #T-%d 修改意见」退回修改", item.ID, item.ID)
+	case protocol.TaskFeedbackProgress:
+		if cleanDetail == "" {
+			return
+		}
+		title = fmt.Sprintf("#T-%d Progress", item.ID)
+		body = fmt.Sprintf("🔄 #T-%d %s [进展更新]\n%s", item.ID, compactLine(item.Title, 80), truncateUTF8(cleanDetail, 600))
 	case protocol.TaskFeedbackNeedsInput:
 		title = fmt.Sprintf("#T-%d Needs reply", item.ID)
 		body = fmt.Sprintf("❓ #T-%d %s 需要你确认", item.ID, compactLine(item.Title, 80))
@@ -526,6 +569,39 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 			}) {
 			continue
 		}
+		eff, queued, qerr := s.store.QueueChannelEffect(route.Source, route.Target, route.ThreadID, route.ReplyTo, dedupeKey, "turn_reply", title, body)
+		if qerr != nil || !queued {
+			continue
+		}
+		queuedAny = true
+		if s.sourceRuntime == nil {
+			_ = emitPluginWorkDelivery(ctx, s.host, route.Source.PackageID, route.Source.ID, eff.Event, eff.ExternalID)
+		}
+	}
+	if queuedAny && s.sourceRuntime != nil {
+		s.sourceRuntime.refresh()
+	}
+}
+
+func (s *BoardService) notifyOwnerIMTaskAlert(ctx context.Context, item assistant.Item, dedupeSuffix, title, detail string) {
+	if s == nil || s.store == nil || item.ID == 0 {
+		return
+	}
+	routes, err := s.store.OwnerChannelRoutes(item.Session, item.Project, taskChannelOwnerKey(item))
+	if err != nil || len(routes) == 0 {
+		return
+	}
+	cleanDetail := formatIMPlainText(detail, func(id uint64) (assistant.Item, bool) {
+		it, found, err := s.store.Item(id)
+		return it, err == nil && found
+	})
+	body := fmt.Sprintf("⚠️ #T-%d %s", item.ID, compactLine(item.Title, 80))
+	if cleanDetail != "" {
+		body += "\n" + truncateUTF8(cleanDetail, 800)
+	}
+	dedupeKey := fmt.Sprintf("task-alert:%d:%s", item.ID, dedupeSuffix)
+	queuedAny := false
+	for _, route := range routes {
 		eff, queued, qerr := s.store.QueueChannelEffect(route.Source, route.Target, route.ThreadID, route.ReplyTo, dedupeKey, "turn_reply", title, body)
 		if qerr != nil || !queued {
 			continue

@@ -532,6 +532,38 @@ func (s *Store) UpsertTaskBlockedInbox(
 	})
 }
 
+// TaskApprovalInboxKey returns the deduplication key for a pending session
+// approval escalated to the Inbox.
+func TaskApprovalInboxKey(session protocol.SessionID, approvalID protocol.ApprovalID) string {
+	return fmt.Sprintf("approval:%s:%s", session.String(), approvalID.String())
+}
+
+// UpsertTaskApprovalInbox inserts or updates an InboxApproval item for a
+// pending execution approval waiting on the owner.
+func (s *Store) UpsertTaskApprovalInbox(
+	project protocol.ProjectID,
+	itemID uint64,
+	session protocol.SessionID,
+	approvalID protocol.ApprovalID,
+	title, body string,
+	createdAt int64,
+) (item InboxItem, created, changed bool, err error) {
+	if session == (protocol.SessionID{}) || approvalID == (protocol.ApprovalID{}) {
+		return InboxItem{}, false, false, errors.New("approval session and ID are required")
+	}
+	return s.UpsertInboxItemDetailed(InboxItem{
+		Key:       TaskApprovalInboxKey(session, approvalID),
+		Kind:      InboxApproval,
+		Project:   project,
+		Item:      itemID,
+		Session:   session,
+		Title:     strings.TrimSpace(title),
+		Body:      strings.TrimSpace(body),
+		Options:   []string{"Approve", "Deny"},
+		CreatedAt: createdAt,
+	})
+}
+
 // ResolveInboxItem transitions an inbox item to "resolved" or "dismissed".
 func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
 	if id == 0 {

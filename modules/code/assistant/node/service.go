@@ -176,6 +176,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	if effect.AppliedProgress {
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackProgress, "Progress updated", after.Progress, false)
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
+		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
 	}
 	if effect.AppliedNeedsInput {
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
@@ -217,6 +218,9 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 						return true
 					}
 				}
+			} else if after.Project != (protocol.ProjectID{}) {
+				// Even without a project charter, surface human-blocking questions in Inbox.
+				_, _, _ = escalateNeedsInputBlockedInbox(ctx, s.host, s, assistant.Charter{Project: after.Project, Session: after.Session}, after.ID, workRev, after.Title, body, after.Assignment, now)
 			}
 		}
 		return s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, true)
@@ -224,6 +228,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	if effect.AppliedLateDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackLateDelivery, "New delivery, not yet accepted", after.PendingDelivery, false)
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
+		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
 		s.maybePublishDeliveryLeadEvent(ctx, after)
 		// Never fall back to Harness's generic "Ready for review" heading for a
 		// late delivery after manual Done.
@@ -319,10 +324,156 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	}
 }
 
+func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.Item, dedupeKey, detail string) {
+	if s == nil || s.host == nil || item.ID == 0 {
+		return
+	}
+	body := strings.TrimSpace(detail)
+	if body == "" {
+		return
+	}
+	var targets []protocol.SessionID
+	addTarget := func(id protocol.SessionID) {
+		if id != (protocol.SessionID{}) && !slices.Contains(targets, id) {
+			targets = append(targets, id)
+		}
+	}
+	if item.Session != (protocol.SessionID{}) {
+		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
+			switch {
+			case sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation:
+				addTarget(item.Session)
+			case activeSailryDiscussion(sess):
+				addTarget(item.Session)
+			}
+		}
+	}
+	groupKey := strings.TrimSpace(item.SourceGroup)
+	if groupKey == "" && item.Session == (protocol.SessionID{}) && strings.HasPrefix(item.ContactExecutor(), "team:") {
+		groupKey = item.ContactExecutor()
+	}
+	if strings.HasPrefix(groupKey, "team:") {
+		teamID := strings.TrimPrefix(groupKey, "team:")
+		if groupSess, err := s.host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID); err == nil && groupSess != (protocol.SessionID{}) {
+			addTarget(groupSess)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	speaker, speakerRole := s.resolveTaskSpeaker(ctx, item)
+	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
+	if title := strings.TrimSpace(item.Title); title != "" {
+		head += " **" + title + "**"
+	}
+	text := head + "\n\n" + body
+	for _, target := range targets {
+		key := fmt.Sprintf("alert:%d:%s:%s", item.ID, dedupeKey, target.String())
+		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+			Session:     target,
+			DedupKey:    key,
+			Speaker:     speaker,
+			SpeakerRole: speakerRole,
+			Text:        text,
+		}); err != nil {
+			slog.Warn("assistant: signed task alert post failed", "item", item.ID, "dedupe", dedupeKey, "session", target.String(), "err", err)
+		}
+	}
+}
+
+func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
+	if s == nil || s.store == nil || host == nil || ev.Session == (protocol.SessionID{}) {
+		return
+	}
+	item, found, err := s.store.ItemByAssignment(ev.Session)
+	if err != nil || !found || item.ID == 0 {
+		return
+	}
+	if item.Status == assistant.InReview || item.Status == assistant.Done || item.Status == assistant.Cancelled {
+		return
+	}
+	var reason, heading string
+	switch ev.Status {
+	case "failed":
+		reason, heading = "failed", "执行出错"
+	case "interrupted":
+		reason, heading = "interrupted", "执行中断"
+	case "stopped":
+		reason, heading = "stopped", "执行已停止"
+	case "completed":
+		if item.Status == assistant.InProgress && strings.TrimSpace(item.NeedsInput) == "" {
+			reason, heading = "stalled", "执行结束但未提交交付"
+		}
+	}
+	if reason == "" {
+		return
+	}
+	now := nowOrWall(host)
+	dedupeKey := fmt.Sprintf("task-turn:%d:%s:%s", item.ID, ev.Turn.String(), reason)
+	recorded, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now)
+	if err != nil || !recorded {
+		return
+	}
+	snippet := compactLine(ev.ReplyText, 240)
+	detail := fmt.Sprintf("**问题说明**\n1. 任务执行会话%s（状态：%s）。", heading, reason)
+	if snippet != "" {
+		detail += fmt.Sprintf("\n2. 执行会话最后输出：%s", snippet)
+	}
+	detail += "\n\n**建议处理**\n1. 请查看任务会话详情，确认是否重试或补充说明。"
+	workRev := item.WorkRevision
+	if workRev == 0 {
+		workRev = item.Revision
+	}
+	if item.Project != (protocol.ProjectID{}) {
+		title := fmt.Sprintf("#T-%d %s", item.ID, heading)
+		if t := strings.TrimSpace(item.Title); t != "" {
+			title = fmt.Sprintf("#T-%d %s · %s", item.ID, compactLine(t, 80), heading)
+		}
+		if blockedItem, created, changed, uerr := s.store.UpsertTaskBlockedInbox(item.Project, item.ID, workRev, item.Assignment, title, detail, now.UnixMilli()); uerr == nil && (created || changed) && blockedItem.State == assistant.InboxOpen {
+			publishInboxNotice(ctx, host, blockedItem)
+		}
+		if charter, hasCharter, cerr := s.store.ReadCharter(item.Project); cerr == nil && hasCharter && charter.Lead != "" && charter.Autonomy != assistant.AutonomyObserve {
+			_ = publishLeadEventWake(ctx, host, item.Project, reason, item.ID, workRev)
+		}
+	}
+	s.postSignedTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), detail)
+	s.notifyOwnerIMTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), fmt.Sprintf("#T-%d %s", item.ID, heading), detail)
+}
+
+func (s *BoardService) handleTaskApprovalPending(ctx context.Context, host native.Host, ev native.ApprovalPendingEvent) {
+	if s == nil || s.store == nil || host == nil || ev.Session == (protocol.SessionID{}) || ev.Approval.ID == (protocol.ApprovalID{}) {
+		return
+	}
+	item, found, _ := s.store.ItemByAssignment(ev.Session)
+	summary := summarizeApprovalTool(ev.Tool, ev.Arguments)
+	riskLevel, riskAdvice := summarizeApprovalRisk(ev.Tool, ev.Arguments)
+	if found && item.ID != 0 {
+		now := nowOrWall(host)
+		title := fmt.Sprintf("#T-%d 等待权限审批", item.ID)
+		if t := strings.TrimSpace(item.Title); t != "" {
+			title = fmt.Sprintf("#T-%d %s · 等待权限审批", item.ID, compactLine(t, 80))
+		}
+		body := fmt.Sprintf("**审批操作**\n1. %s\n\n**风险评估**\n1. %s：%s", summary, riskLevel, riskAdvice)
+		if item.Project != (protocol.ProjectID{}) {
+			if inboxItem, created, changed, uerr := s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli()); uerr == nil && (created || changed) && inboxItem.State == assistant.InboxOpen {
+				publishInboxNotice(ctx, host, inboxItem)
+			}
+		}
+		s.postSignedTaskAlert(ctx, item, "approval:"+ev.Approval.ID.String(), body)
+	}
+	s.notifyOwnerIMApprovalPending(ctx, host, ev)
+}
+
 func (s *BoardService) resolveTaskSpeaker(ctx context.Context, item assistant.Item) (string, *protocol.RoleID) {
-	executor := strings.TrimSpace(item.WorkExecutor)
-	if executor == "" {
-		executor = strings.TrimSpace(item.Owner)
+	// Resolve reporter by task Owner (Lead or explicitly @mentioned Bot) first,
+	// not raw WorkExecutor.
+	target := strings.TrimSpace(item.Owner)
+	if target == "" || target == "human" {
+		if group := strings.TrimSpace(item.SourceGroup); group != "" {
+			target = group
+		} else {
+			target = strings.TrimSpace(item.WorkExecutor)
+		}
 	}
 	roles, _ := s.host.ListRoles(ctx)
 	var captured []protocol.RoleProfile
@@ -347,7 +498,7 @@ func (s *BoardService) resolveTaskSpeaker(ctx context.Context, item assistant.It
 		copied := id
 		return "Bot", &copied
 	}
-	if rawID, ok := strings.CutPrefix(executor, "role:"); ok && rawID != "" {
+	if rawID, ok := strings.CutPrefix(target, "role:"); ok && rawID != "" {
 		for _, r := range captured {
 			if r.ID.String() == rawID {
 				copied := r.ID
@@ -362,7 +513,7 @@ func (s *BoardService) resolveTaskSpeaker(ctx context.Context, item assistant.It
 		}
 		return "Bot", nil
 	}
-	if rawTeamID, ok := strings.CutPrefix(executor, "team:"); ok {
+	if rawTeamID, ok := strings.CutPrefix(target, "team:"); ok {
 		teams, _ := s.host.ListTeams(ctx)
 		for _, team := range teams {
 			if team.ID.String() != rawTeamID {
