@@ -133,8 +133,8 @@ func (f *charterDialogState) syncRequest(s screen) {
 				f.lead = c.Lead
 				f.goal = c.Goal
 				f.autonomy = c.Autonomy
-				if f.autonomy != service.AutonomyAct {
-					f.autonomy = service.AutonomyPropose
+				if f.autonomy == "" {
+					f.autonomy = service.AutonomyAct
 				}
 				f.loadBrief(c.Brief)
 				f.scheduleError = c.ScheduleError
@@ -168,7 +168,7 @@ func (f *charterDialogState) syncRequest(s screen) {
 		}
 	}
 	f.goal = ""
-	f.autonomy = service.AutonomyPropose
+	f.autonomy = service.AutonomyAct
 	f.briefDays = [7]bool{true, true, true, true, true, false, false}
 	f.briefHour = 9
 	f.briefMinute = 0
@@ -471,9 +471,6 @@ func renderCharterSettings(c *ui.Context, s screen, f *charterDialogState, locke
 						fmt.Sscanf(value, "%d", &f.heartbeat)
 					}
 				})
-				scheduleRow(c, "policy", i18n.T(c, "assistant_charter_heartbeat_policy"), func() {
-					renderHeartbeatPolicy(c, &f.autonomy, locked)
-				})
 			})
 		}
 		kit.WideRow(c, "wake-budget", i18n.T(c, "assistant_charter_wake_budget"), i18n.T(c, "assistant_charter_wake_usage", "used", fmt.Sprint(s.WakeUsage[pid]), "limit", fmt.Sprint(f.wakeLimit())), func() {
@@ -497,28 +494,6 @@ func renderCharterSettings(c *ui.Context, s screen, f *charterDialogState, locke
 			}
 		})
 	})
-}
-
-type heartbeatPolicyKey struct{ autonomy *service.Autonomy }
-
-// renderHeartbeatPolicy picks what the lead does after triaging feedback:
-// file Todo cards (propose) or also start them (act).
-func renderHeartbeatPolicy(c *ui.Context, autonomy *service.Autonomy, locked bool) {
-	desired := 0
-	if *autonomy == service.AutonomyAct {
-		desired = 1
-	}
-	active := ui.Local(c.Root(), heartbeatPolicyKey{autonomy}, func() int { return desired })
-	*active = desired
-	options := []string{i18n.T(c, "assistant_charter_heartbeat_file"), i18n.T(c, "assistant_charter_heartbeat_start")}
-	seg := kit.Segmented(c, "heartbeat-policy", active, options, kit.SegmentedProps{Size: kit.SizeSmall, Disabled: locked})
-	seg.Label(i18n.T(c, "assistant_charter_heartbeat_policy"))
-	if seg.Changed() {
-		*autonomy = service.AutonomyPropose
-		if *active == 1 {
-			*autonomy = service.AutonomyAct
-		}
-	}
 }
 
 func (f *charterDialogState) wakeLimit() int {

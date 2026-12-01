@@ -212,4 +212,16 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: protocol.ProjectID{99}}); perm == nil || *perm != protocol.PermissionAsk {
 		t.Fatalf("ProjectWorkDefaults sailry fallback permission = %v, want ask", perm)
 	}
+
+	// Interactive Bot/Squad/Sailry dispatches should never pause for pre-execution
+	// confirmation on unconfigured, propose, or act projects.
+	if direct, err := svc.directProjectTasks(protocol.ProjectID{88}); err != nil || !direct {
+		t.Fatalf("directProjectTasks(unconfigured) = %v, %v; want true, nil", direct, err)
+	}
+	if _, err := store.SaveCharter(assistant.Charter{Project: protocol.ProjectID{87}, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if direct, err := svc.directProjectTasks(protocol.ProjectID{87}); err != nil || !direct {
+		t.Fatalf("directProjectTasks(propose) = %v, %v; want true, nil", direct, err)
+	}
 }

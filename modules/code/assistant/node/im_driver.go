@@ -184,7 +184,7 @@ func (c *imConnection) Dial(ctx context.Context, address string) (*websocket.Con
 
 func imDeliveryText(effect assistant.SourceEffect) string {
 	if effect.Event == "turn_reply" {
-		return effect.Summary
+		return formatIMPlainText(effect.Summary, nil)
 	}
 	text := effect.Title
 	if effect.Event != "" {
@@ -195,5 +195,5 @@ func imDeliveryText(effect assistant.SourceEffect) string {
 	} else if effect.Summary != "" {
 		text += "\n" + effect.Summary
 	}
-	return text
+	return formatIMPlainText(text, nil)
 }

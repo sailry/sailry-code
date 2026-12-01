@@ -300,6 +300,9 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	if !owner && receipt.Posted {
 		return json.Marshal(map[string]any{"session": receipt.Session.String(), "target_recipient": src.TargetRecipient, "inbox_id": receipt.Inbox, "triage_id": receipt.Triage})
 	}
+	if owner && receipt.Posted {
+		return json.Marshal(map[string]any{"handled": true, "session": receipt.Session.String(), "target_recipient": src.TargetRecipient})
+	}
 	sessionID := receipt.Session
 	if src.TargetRecipient != "" && sessionID == (protocol.SessionID{}) {
 		sessionID, err = channelContactSession(ctx, host, src.TargetRecipient)
@@ -322,6 +325,34 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	}
 	if now.Sub(time.UnixMilli(receipt.FirstSeenAt)) >= 7*24*time.Hour {
 		return nil, invalidCall("owner message replay window expired")
+	}
+	if handled, replyText, mutatedBoard, cmdErr := handleOwnerIMCommand(ctx, host, svc, src, sessionID, body); cmdErr != nil {
+		return nil, cmdErr
+	} else if handled {
+		replyTo := in.ReplyTo
+		if replyTo == "" {
+			replyTo = in.ExternalID
+		}
+		if eff, queued, qerr := svc.store.QueueChannelEffect(src, in.Target, in.ThreadID, replyTo, in.EventID, "turn_reply", "Action", replyText); qerr == nil && queued {
+			if svc.sourceRuntime != nil {
+				svc.sourceRuntime.refresh()
+			} else {
+				_ = emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+			}
+		}
+		if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
+			return nil, mapStoreErr(err)
+		}
+		if mutatedBoard {
+			if pub, ok := host.(native.ProjectTaskWorkPublisher); ok {
+				_ = pub.NotifyProjectTaskWorkChanged(ctx)
+			}
+		}
+		return json.Marshal(map[string]any{
+			"handled":          true,
+			"session":          sessionID.String(),
+			"target_recipient": src.TargetRecipient,
+		})
 	}
 	input := protocol.DefaultConversationInput()
 	input.Text = body

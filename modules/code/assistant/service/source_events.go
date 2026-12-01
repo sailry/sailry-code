@@ -337,6 +337,150 @@ func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt
 	return eff, true, s.save(data)
 }
 
+// OwnerChannelRoute identifies an enabled owner-command channel binding and its
+// most recent reply coordinates (target/thread/replyTo).
+type OwnerChannelRoute struct {
+	Source   ProjectSource
+	Target   string
+	ThreadID string
+	ReplyTo  string
+}
+
+// OwnerChannelRoutes returns deduplicated enabled AllowOwnerCommands channel
+// routes associated with session, targetRecipient, or project.
+func (s *Store) OwnerChannelRoutes(session protocol.SessionID, project protocol.ProjectID, targetRecipient string) ([]OwnerChannelRoute, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	targetRecipient = strings.TrimSpace(targetRecipient)
+	latestByBinding := make(map[string]SourceReceipt)
+	latestSessionByBinding := make(map[string]SourceReceipt)
+	newer := func(a, b SourceReceipt, hasB bool) bool {
+		if !hasB {
+			return true
+		}
+		if a.FirstSeenAt != b.FirstSeenAt {
+			return a.FirstSeenAt > b.FirstSeenAt
+		}
+		return a.Order > b.Order
+	}
+	for _, r := range data.SourceEvents {
+		if !r.OwnerMessage || r.Binding == "" {
+			continue
+		}
+		if newer(r, latestByBinding[r.Binding], latestByBinding[r.Binding].Binding != "") {
+			latestByBinding[r.Binding] = r
+		}
+		if session != (protocol.SessionID{}) && r.Session == session {
+			if newer(r, latestSessionByBinding[r.Binding], latestSessionByBinding[r.Binding].Binding != "") {
+				latestSessionByBinding[r.Binding] = r
+			}
+		}
+	}
+	var routes []OwnerChannelRoute
+	seen := make(map[string]bool)
+	addRoute := func(src ProjectSource, r SourceReceipt) {
+		key := src.Binding + "\x00" + r.Target + "\x00" + r.ThreadID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		replyTo := r.ReplyTo
+		if replyTo == "" {
+			replyTo = r.ExternalID
+		}
+		routes = append(routes, OwnerChannelRoute{
+			Source:   cloneProjectSource(src),
+			Target:   r.Target,
+			ThreadID: r.ThreadID,
+			ReplyTo:  replyTo,
+		})
+	}
+	// First prefer exact session matches so replies return to the exact chat
+	// that initiated the task.
+	for _, src := range data.Sources {
+		if !src.Enabled || !src.Kind.Channel() || !src.AllowOwnerCommands || src.Binding == "" {
+			continue
+		}
+		if r, ok := latestSessionByBinding[src.Binding]; ok {
+			addRoute(src, r)
+		}
+	}
+	if len(routes) > 0 {
+		return routes, nil
+	}
+	// Fallback to bound owner channels matching targetRecipient or project that
+	// have an established owner conversation route.
+	for _, src := range data.Sources {
+		if !src.Enabled || !src.Kind.Channel() || !src.AllowOwnerCommands || src.Binding == "" {
+			continue
+		}
+		matched := false
+		if targetRecipient != "" && strings.TrimSpace(src.TargetRecipient) == targetRecipient {
+			matched = true
+		}
+		if project != (protocol.ProjectID{}) && src.Project == project {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		if r, ok := latestByBinding[src.Binding]; ok {
+			addRoute(src, r)
+		}
+	}
+	return routes, nil
+}
+
+// QueueChannelEffect records an idempotent outbound plain-text message for an
+// external IM channel source.
+func (s *Store) QueueChannelEffect(source ProjectSource, target, threadID, replyTo, dedupeKey, event, title, body string) (SourceEffect, bool, error) {
+	body = strings.TrimSpace(body)
+	if !source.Kind.Channel() || source.Binding == "" || dedupeKey == "" || body == "" {
+		return SourceEffect{}, false, nil
+	}
+	if event == "" {
+		event = "turn_reply"
+	}
+	if title == "" {
+		title = "Notification"
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return SourceEffect{}, false, err
+	}
+	if err := data.checkPushBinding(source); err != nil {
+		return SourceEffect{}, false, err
+	}
+	key := sourceHash(source.Binding, event, dedupeKey)
+	if existing, ok := data.SourceEffects[key]; ok {
+		return existing, false, nil
+	}
+	if data.SourceEffects == nil {
+		data.SourceEffects = make(map[string]SourceEffect)
+	}
+	eff := SourceEffect{
+		ID:         key,
+		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
+		Binding:    source.Binding,
+		ExternalID: dedupeKey,
+		Target:     target,
+		ThreadID:   threadID,
+		ReplyTo:    replyTo,
+		Event:      event,
+		Title:      truncateUTF8Bytes(title, 256),
+		Summary:    truncateUTF8Bytes(body, 4096),
+		State:      "pending",
+	}
+	data.SourceEffects[key] = eff
+	return eff, true, s.save(data)
+}
+
 // SourceWake is the original task result and the source configuration that
 // authorized its delivery. It is committed and removed independently of wakes.
 type SourceWake struct {

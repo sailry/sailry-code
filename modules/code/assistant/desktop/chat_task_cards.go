@@ -12,7 +12,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -255,7 +257,58 @@ func liveTaskRows(c *ui.Context, router *assistantLinkRouter, node protocol.Node
 	return rows
 }
 
+func taskLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+	id, ok := parseTaskSchemeID(dest)
+	if !ok {
+		return native.LinkDecoration{}, false
+	}
+	p := theme.Of(c)
+	codeLabel := "#T-" + strconv.FormatUint(id, 10)
+	dec := native.LinkDecoration{
+		Icon:    icons.Tasks,
+		Color:   p.Link,
+		Tooltip: codeLabel,
+	}
+	wb := router.workbenchFor(node)
+	if wb == nil {
+		return dec, true
+	}
+	for _, item := range wb.items {
+		if item.ID != id || (node != (protocol.NodeID{}) && item.Node != node) {
+			continue
+		}
+		meta, hasMeta := wb.projection.CardMeta[item.ID]
+		if !hasMeta {
+			meta = wb.cardMetadata(item)
+		}
+		status, _ := taskCardStatus(c, item, meta)
+		switch {
+		case item.Status == service.Done:
+			dec.Icon, dec.Color = icons.CircleCheck, p.Success
+		case meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "":
+			dec.Icon, dec.Color = icons.TriangleAlert, p.Warning
+		case item.Status == service.InReview:
+			dec.Icon, dec.Color = icons.Clock, p.Primary
+		default:
+			dec.Icon, dec.Color = icons.Tasks, p.Link
+		}
+		title := compactTaskTitle(item.Title)
+		if title != "" && status != "" {
+			dec.Tooltip = fmt.Sprintf("%s %s · %s", codeLabel, title, status)
+		} else if title != "" {
+			dec.Tooltip = fmt.Sprintf("%s %s", codeLabel, title)
+		} else if status != "" {
+			dec.Tooltip = fmt.Sprintf("%s · %s", codeLabel, status)
+		}
+		return dec, true
+	}
+	return dec, true
+}
+
 func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLinkRouter) {
+	assembly.RegisterLinkDecoration("sailry-task", func(c *ui.Context, node protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+		return taskLinkDecoration(c, router, node, dest)
+	})
 	assembly.RegisterMarkdownBlock("tasks", func(c *ui.Context, node protocol.NodeID, code string) bool {
 		ids := parseTaskBlockIDs(code)
 		if len(ids) == 0 {

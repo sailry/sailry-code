@@ -39,6 +39,7 @@ const assistantModuleID = "assistant"
 
 var _ native.DiscussionToolProvider = module{}
 var _ native.TurnCompletionObserver = module{}
+var _ native.ApprovalPendingObserver = module{}
 var _ native.ProjectWorkDefaultsProvider = module{}
 
 func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input protocol.StartProjectTaskInput) (*protocol.RoleModel, *protocol.Permission) {
@@ -82,7 +83,14 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if err != nil || !found {
 		return
 	}
-	eff, queued, err := svc.store.QueueTurnReplyEffect(src, receipt, ev.Turn, ev.ReplyText)
+	formatted := formatIMPlainText(ev.ReplyText, func(id uint64) (assistant.Item, bool) {
+		it, found, err := svc.store.Item(id)
+		return it, err == nil && found
+	})
+	if formatted == "" {
+		return
+	}
+	eff, queued, err := svc.store.QueueTurnReplyEffect(src, receipt, ev.Turn, formatted)
 	if err != nil || !queued {
 		return
 	}
@@ -91,6 +99,17 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	} else {
 		_ = emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
 	}
+}
+
+func (module) OnApprovalPending(ctx context.Context, host native.Host, ev native.ApprovalPendingEvent) {
+	if host == nil || ev.Session == (protocol.SessionID{}) {
+		return
+	}
+	svc, ok := boardServiceFor(host)
+	if !ok || svc == nil || svc.store == nil {
+		return
+	}
+	svc.notifyOwnerIMApprovalPending(ctx, host, ev)
 }
 
 func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID, event, externalID string) error {

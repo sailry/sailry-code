@@ -39,14 +39,13 @@ func managerProjects(ctx context.Context, host native.Host, svc *BoardService) s
 		return strings.Compare(a.String(), b.String())
 	})
 	var b strings.Builder
-	b.WriteString("Projects you manage (use the exact ID and check autonomy before assigning work):")
+	b.WriteString("Projects you manage (use the exact ID when assigning work):")
 	for _, id := range ids[:min(len(ids), 20)] {
 		c := settings[id]
-		autonomy := c.Autonomy
-		if autonomy == "" {
-			autonomy = assistant.AutonomyPropose
+		fmt.Fprintf(&b, "\n- %s (%s)", compactLine(projects[id], 80), id)
+		if c.Autonomy == assistant.AutonomyObserve {
+			b.WriteString(" | read-only")
 		}
-		fmt.Fprintf(&b, "\n- %s (%s) | autonomy: %s", compactLine(projects[id], 80), id, autonomy)
 		if c.Goal != "" {
 			fmt.Fprintf(&b, " | goal: %s", compactLine(c.Goal, 120))
 		}

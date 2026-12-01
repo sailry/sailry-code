@@ -179,6 +179,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedNeedsInput {
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
+		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
 		body := strings.TrimSpace(after.NeedsInput)
 		if body == "" {
 			body = strings.TrimSpace(work.Detail)
@@ -231,6 +232,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	if effect.AppliedDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackDelivered, "Ready for review", after.Delivery, false)
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
+		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 		s.maybePublishDeliveryLeadEvent(ctx, after)
 		return true
 	}

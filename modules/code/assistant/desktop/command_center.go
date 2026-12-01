@@ -1163,9 +1163,9 @@ func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 }
 
 // defaultCharter is a project's default mode: the default Bot leads it and
-// proposes before it dispatches; no brief, heartbeat or wakes.
+// acts directly when assigned work; no brief, heartbeat or wakes.
 func defaultCharter(project protocol.ProjectID) service.Charter {
-	return service.Charter{Project: project, Lead: service.LeadBot, Autonomy: service.AutonomyPropose}
+	return service.Charter{Project: project, Lead: service.LeadBot, Autonomy: service.AutonomyAct}
 }
 
 func (p *workbench) projectActivityHistory(s screen) *recipientInfo {

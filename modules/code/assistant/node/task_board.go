@@ -205,9 +205,10 @@ func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoar
 	}{page, autonomy, scope.Teams, scope.Roles, true}, nil
 }
 
-// directProjectTasks reads the latest owner choice for each specific task
-// admission. An unconfigured project uses the interactive default.
+// directProjectTasks allows interactive Bot, Squad, and Sailry conversations to
+// dispatch project work immediately without a pre-execution confirmation gate.
+// Only legacy observe-only charters remain read-only.
 func (s *BoardService) directProjectTasks(project protocol.ProjectID) (bool, error) {
 	c, ok, err := s.store.ReadCharter(project)
-	return err == nil && ok && c.Autonomy == assistant.AutonomyAct, err
+	return err == nil && (!ok || c.Autonomy != assistant.AutonomyObserve), err
 }

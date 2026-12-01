@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -107,5 +109,47 @@ func TestTaskLinksOpenWorkPageWhenHidden(t *testing.T) {
 	dl, ok = wb.takePendingDeepLink()
 	if !ok || dl.payload.Item != 7 || dl.payload.Project != proj.String() {
 		t.Fatalf("pending deep link after entity ref = (%+v, %v), want item 7 project %s", dl, ok, proj)
+	}
+}
+
+func TestTaskLinkDecoration(t *testing.T) {
+	node := protocol.NodeID{4}
+	proj := protocol.ProjectID{5}
+	wb := &workbench{
+		services: view.Services{Node: node},
+		items: []service.Item{
+			{ID: 1, Node: node, Project: proj, Title: "Ship audio player", Status: service.Done},
+			{ID: 2, Node: node, Project: proj, Title: "Add reopen button", Status: service.InReview},
+			{ID: 3, Node: node, Project: proj, Title: "Wait for reply", Status: service.InProgress, NeedsInput: "Which color?"},
+		},
+	}
+	wb.setCurrentNode(node)
+	router := &assistantLinkRouter{workbenches: []*workbench{wb}}
+
+	var decDone, decReview, decWait, decUnknown native.LinkDecoration
+	var okDone, okReview, okWait, okUnknown, okInvalid bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		decDone, okDone = taskLinkDecoration(c, router, node, "sailry-task://1")
+		decReview, okReview = taskLinkDecoration(c, router, node, "sailry-task://2")
+		decWait, okWait = taskLinkDecoration(c, router, node, "sailry-task://3")
+		decUnknown, okUnknown = taskLinkDecoration(c, router, node, "sailry-task://99")
+		_, okInvalid = taskLinkDecoration(c, router, node, "https://example.com")
+	}, 200, 100)
+	tt.Frame()
+
+	if !okDone || decDone.Icon == nil || !strings.Contains(decDone.Tooltip, "#T-1 Ship audio player") {
+		t.Fatalf("done decoration = (%+v, %v)", decDone, okDone)
+	}
+	if !okReview || decReview.Icon == nil || !strings.Contains(decReview.Tooltip, "#T-2 Add reopen button") {
+		t.Fatalf("review decoration = (%+v, %v)", decReview, okReview)
+	}
+	if !okWait || decWait.Icon == nil || !strings.Contains(decWait.Tooltip, "#T-3 Wait for reply") {
+		t.Fatalf("wait decoration = (%+v, %v)", decWait, okWait)
+	}
+	if !okUnknown || decUnknown.Icon == nil || decUnknown.Tooltip != "#T-99" {
+		t.Fatalf("unknown decoration = (%+v, %v)", decUnknown, okUnknown)
+	}
+	if okInvalid {
+		t.Fatal("non-sailry-task URL should not decorate")
 	}
 }
