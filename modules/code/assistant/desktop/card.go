@@ -58,6 +58,7 @@ func boardCard(c *ui.Context, item service.Item, s screen, a screenActions, move
 		}
 	}
 	mover.source(c, card, item)
+	attachCardContextMenu(c, card, item, s, a, mover)
 	selected := s.Task != nil && s.Task.item.ID == item.ID
 	revealed := ui.Local(card, "assistant-item-reveal", func() bool { return false })
 	if selected {

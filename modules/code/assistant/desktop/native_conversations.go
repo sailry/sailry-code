@@ -319,8 +319,8 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Draft:                &draft,
 		ProjectMentions:      true,
 		HideWelcomeShortcuts: true,
-		// Sailry retains one continuous, projectless conversation.
-		HideNewSession: true,
+		// Allow starting a fresh conversation while keeping prior sessions in history.
+		HideNewSession: false,
 		Prompts:        chatPrompts(func() *ui.Context { return renderContext }, scope.Target),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,

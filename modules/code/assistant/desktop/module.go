@@ -146,6 +146,7 @@ type screenActions struct {
 	ReplyInboxOption      func(inboxRow, string, string, func(error))
 	OpenTaskByID          func(uint64)
 	Move                  func(service.Item, service.Status)
+	CancelTask            func(service.Item)
 	Open, Link, Locate    func(service.Item)
 	OpenActivity          func(string)
 }
@@ -290,7 +291,7 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		OpenMemory:   s.OpenMemory,
 		ResolveInbox: p.resolveInbox, OpenInboxItem: p.openInboxItem, ReplyInboxOption: p.replyInboxOption,
 		OpenTaskByID: p.openTaskByID,
-		Move:         p.move, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
+		Move:         p.move, CancelTask: p.cancelBoardItem, Open: p.openItem, Link: p.link, Locate: p.locateItem, OpenActivity: p.openActivity,
 	}
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,

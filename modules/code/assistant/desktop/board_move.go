@@ -97,11 +97,60 @@ func (b boardMover) source(c *ui.Context, card ui.Element, item service.Item) {
 	case card.Shortcut(ui.Alt, ui.KeyLeft):
 		step(-1)
 	}
+}
+
+// attachCardContextMenu builds the card's structured right-click menu:
+// open/quick actions, stage moves, and task cancellation.
+func attachCardContextMenu(c *ui.Context, card ui.Element, item service.Item, s screen, a screenActions, mover boardMover) {
+	hasOpen := a.Open != nil
+	hasConv := hasOpen && s.AvailableLinks[item.ID]
+	hasAccept := item.Status == service.InReview && a.AcceptTask != nil
+	hasMoves := mover.enabled()
+	hasCancel := item.Status != service.Done && item.Status != service.Cancelled && (a.CancelTask != nil || a.Move != nil)
+	if !hasOpen && !hasAccept && !hasMoves && !hasCancel {
+		return
+	}
 	card.ContextMenu(func(m *ui.Menu) {
-		for _, status := range boardStages {
-			if m.Item(i18n.T(c, "assistant_move_to", "stage", statusLabel(c, status))).Radio(status == item.Status).
-				Disabled(status == item.Status).Chosen() {
-				b.to(item, status)
+		group1 := false
+		if hasOpen {
+			group1 = true
+			if m.Item(i18n.T(c, "assistant_inbox_open_task")).Chosen() {
+				a.Open(item)
+			}
+		}
+		if hasConv {
+			group1 = true
+			if m.Item(i18n.T(c, "assistant_task_open_conversation")).Chosen() {
+				openTaskConversation(c, item, a.Open)
+			}
+		}
+		if hasAccept {
+			group1 = true
+			if m.Item(i18n.T(c, "assistant_task_accept")).Disabled(!s.CanWrite).Chosen() {
+				tasks := taskUIOf(c)
+				msg := i18n.T(c, "assistant_task_accepted")
+				a.AcceptTask(item, func(err error) { tasks.finish(c, err, msg) })
+			}
+		}
+		if hasMoves {
+			if group1 {
+				m.Separator()
+			}
+			for _, status := range boardStages {
+				if m.Item(i18n.T(c, "assistant_move_to", "stage", statusLabel(c, status))).Radio(status == item.Status).
+					Disabled(status == item.Status).Chosen() {
+					mover.to(item, status)
+				}
+			}
+		}
+		if hasCancel {
+			if group1 || hasMoves {
+				m.Separator()
+			}
+			if m.Item(i18n.T(c, "assistant_task_cancel")).Disabled(!s.CanWrite).Chosen() {
+				tasks := taskUIOf(c)
+				tasks.cancelAsk = true
+				tasks.cancelItem = item
 			}
 		}
 	})

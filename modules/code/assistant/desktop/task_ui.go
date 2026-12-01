@@ -45,7 +45,9 @@ type taskBoardUI struct {
 	detail       taskDetailUI
 	toasts       []taskToast
 	// refocus is the card whose modal closed; the board focuses it once.
-	refocus uint64
+	refocus    uint64
+	cancelAsk  bool
+	cancelItem service.Item
 }
 
 func (state *taskBoardUI) syncScope(s screen) {
@@ -54,6 +56,8 @@ func (state *taskBoardUI) syncScope(s screen) {
 		state.lastHost = s.Host
 		state.pick.reset()
 		state.detail = taskDetailUI{attempt: state.detail.attempt + 1}
+		state.cancelAsk = false
+		state.cancelItem = service.Item{}
 	}
 	if state.pageLifetime != s.PageLifetime {
 		state.flowChanging = false

@@ -275,6 +275,17 @@ func (p *workbench) acceptTask(i service.Item, done func(error)) {
 	}
 }
 
+func (p *workbench) cancelBoardItem(item service.Item) {
+	if item.ID == 0 || item.Status == service.Done || item.Status == service.Cancelled {
+		return
+	}
+	facts := p.taskPaneFacts(item)
+	if facts.CanStop {
+		p.stopTaskTurn(boardTask{item: item, facts: facts})
+	}
+	p.move(item, service.Cancelled)
+}
+
 func (p *workbench) startTask(i service.Item, f taskForm, done func(error)) {
 	if !p.writableTask(i, done) {
 		return

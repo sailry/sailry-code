@@ -50,6 +50,23 @@ func renderTaskPanels(c *ui.Context, s screen, a screenActions) {
 		}
 		renderOwnerPick(c, state, s, a)
 	}
+	if state.cancelAsk && state.cancelItem.ID != 0 {
+		target := state.cancelItem
+		title := itemNumber(target.ID) + " " + target.Title
+		if kit.AlertDialog(c.Key("board-task-cancel"), &state.cancelAsk, i18n.T(c, "assistant_task_cancel_title"),
+			i18n.T(c, "assistant_task_cancel_message", "task", title),
+			i18n.T(c, "assistant_group_cancel"), i18n.T(c, "assistant_task_cancel_confirm")) == 1 {
+			state.cancelItem = service.Item{}
+			if a.CancelTask != nil {
+				a.CancelTask(target)
+			} else if a.Move != nil {
+				a.Move(target, service.Cancelled)
+			}
+		}
+		if !state.cancelAsk {
+			state.cancelItem = service.Item{}
+		}
+	}
 }
 
 func taskPanel(c *ui.Context, key, label string, cancel func(), body func()) {
