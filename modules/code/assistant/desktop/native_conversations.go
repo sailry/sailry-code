@@ -423,27 +423,30 @@ type dispatchPermissionOption struct {
 	labelKey string
 	descKey  string
 	icon     *ui.SVG
+	tint     [2]ui.Color
 	warning  bool
 }
 
 var dispatchPermissionOptions = []dispatchPermissionOption{
 	{
 		value:    protocol.PermissionAsk,
-		labelKey: "assistant_dispatch_permission_ask",
-		descKey:  "assistant_dispatch_permission_ask_desc",
+		labelKey: "composer_permission_ask",
+		descKey:  "composer_permission_ask_description",
 		icon:     icons.CircleUser,
 	},
 	{
 		value:    protocol.PermissionProject,
-		labelKey: "assistant_dispatch_permission_project",
-		descKey:  "assistant_dispatch_permission_project_desc",
+		labelKey: "composer_permission_project",
+		descKey:  "composer_permission_project_description",
 		icon:     icons.CircleCheck,
+		tint:     theme.Tints[2],
 	},
 	{
 		value:    protocol.PermissionFull,
-		labelKey: "assistant_dispatch_permission_full",
-		descKey:  "assistant_dispatch_permission_full_desc",
+		labelKey: "composer_permission_full",
+		descKey:  "composer_permission_full_description",
 		icon:     icons.TriangleAlert,
+		tint:     theme.Tints[3],
 		warning:  true,
 	},
 }
@@ -460,47 +463,35 @@ func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.
 	}
 	pal := theme.Of(c)
 	label := i18n.T(c, active.labelKey)
-	tip := i18n.T(c, "assistant_dispatch_permission_title") + " · " + label
+	ink := pal.Foreground
+	if active.warning {
+		ink = pal.Warning
+	}
 	disabled := !p.projection.CanWrite || !p.data.connected || p.mutating
 	menuID := fmt.Sprintf("assistant-dispatch-permission-%p-%s-%s", p, scope.Node.String(), target)
 	if disabled && kit.MenuOpen(c, menuID) {
 		kit.OpenMenu(c, menuID, false)
 	}
 	kit.MenuButton(c.Key("dispatch-permission"), menuID, func(b ui.Element) {
-		open := kit.MenuOpen(c, menuID)
-		ink := pal.MutedForeground
-		if active.warning {
-			ink = pal.Warning
-		}
-		b.Label(tip).Height(28).Radius(pal.Radius).AlignItems(ui.Center).
-			FocusRingColor(pal.Ring).Disabled(disabled)
 		if compact {
-			b.Padding(0, 6).Gap(3).Shrink(0)
-		} else {
-			b.Padding(0, 8).Gap(5).MinWidth(0).Shrink(1)
+			kit.Tooltip(c, kit.GhostLook(c, b.Disabled(disabled), kit.MenuOpen(c, menuID)).
+				Label(label).Size(32, 32).Radius(16).TextColor(ink).Shrink(0).
+				Children(func() {
+					ui.Icon(c, active.icon).FontSize(16)
+				}), label)
+			return
 		}
-		if !disabled {
-			b.Cursor(ui.CursorPointer)
-			if open || b.Hovered() || b.FocusVisible() {
-				b.Background(pal.Hover)
-				if !active.warning {
-					ink = pal.Foreground
-				}
-			}
-		}
-		b.Children(func() {
-			ui.Icon(c.Key("icon"), active.icon).FontSize(14).TextColor(ink).Shrink(0)
-			if !compact {
-				ui.Text(c.Key("label"), label).FontSize(kit.CaptionFont).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			}
-			ui.Icon(c.Key("chev"), icons.ChevronDown).FontSize(12).TextColor(ink).Shrink(0)
-		})
-		kit.Tooltip(c, b, tip)
+		kit.Tooltip(c, kit.Subtle(c, b.Disabled(disabled), kit.SubtleProps{
+			Text:  label,
+			Icon:  active.icon,
+			Color: ink,
+		}), label)
 	}, func(menu *kit.Menu) {
 		for _, opt := range dispatchPermissionOptions {
 			item := menu.Item(i18n.T(c, opt.labelKey)).
 				Description(i18n.T(c, opt.descKey)).
 				Icon(opt.icon).
+				Tint(opt.tint).
 				Checked(opt.value == current).
 				Disabled(disabled)
 			if opt.warning {

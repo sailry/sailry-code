@@ -6,9 +6,45 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestDispatchPermissionOptionsMatchComposerStandard(t *testing.T) {
+	want := []dispatchPermissionOption{
+		{
+			value:    protocol.PermissionAsk,
+			labelKey: "composer_permission_ask",
+			descKey:  "composer_permission_ask_description",
+			icon:     icons.CircleUser,
+		},
+		{
+			value:    protocol.PermissionProject,
+			labelKey: "composer_permission_project",
+			descKey:  "composer_permission_project_description",
+			icon:     icons.CircleCheck,
+			tint:     theme.Tints[2],
+		},
+		{
+			value:    protocol.PermissionFull,
+			labelKey: "composer_permission_full",
+			descKey:  "composer_permission_full_description",
+			icon:     icons.TriangleAlert,
+			tint:     theme.Tints[3],
+			warning:  true,
+		},
+	}
+	if len(dispatchPermissionOptions) != len(want) {
+		t.Fatalf("dispatchPermissionOptions len = %d, want %d", len(dispatchPermissionOptions), len(want))
+	}
+	for i := range want {
+		if dispatchPermissionOptions[i] != want[i] {
+			t.Fatalf("option[%d] = %+v, want %+v", i, dispatchPermissionOptions[i], want[i])
+		}
+	}
+}
 
 func TestWorkbenchContactPermissionNormalizationGuardsAndRollback(t *testing.T) {
 	store := service.NewStore(t.TempDir())
