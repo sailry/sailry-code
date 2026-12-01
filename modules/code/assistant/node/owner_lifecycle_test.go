@@ -185,4 +185,23 @@ func TestOwnerLifecycleEventsAndSourceGroupIMSync(t *testing.T) {
 	if err != nil || !ok || eff == nil || !strings.Contains(eff.Summary, "风险评估") {
 		t.Fatalf("approval IM alert = (%+v, %v, %v)", eff, ok, err)
 	}
+
+	// 4. After starting a newer group session (archiving the old one), ongoing
+	// task reports and alerts must land ONLY in the latest active group session.
+	newGroupSess := protocol.SessionID{0x79}
+	oldSess := host.storedSessions[groupSess]
+	oldSess.Archived = true
+	host.storedSessions[groupSess] = oldSess
+	host.directorySessions[groupID.String()] = newGroupSess
+	host.deliveries = nil
+	svc.postSignedTaskDelivery(context.Background(), item, protocol.TaskFeedbackDelivered, "Final verified report")
+	svc.postSignedTaskAlert(context.Background(), item, "turn:later:failed", "Transient failure")
+	if len(host.deliveries) != 2 {
+		t.Fatalf("expected 2 posts to new group session, got %+v", host.deliveries)
+	}
+	for i, d := range host.deliveries {
+		if d.Session != newGroupSess {
+			t.Fatalf("post %d routed to %s, want latest active session %s (not archived %s)", i, d.Session, newGroupSess, groupSess)
+		}
+	}
 }
