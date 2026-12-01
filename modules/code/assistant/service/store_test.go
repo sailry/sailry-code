@@ -3,10 +3,13 @@ package assistant
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -100,6 +103,74 @@ func TestStoreAddsInReviewWithoutMigratingLegacyStatuses(t *testing.T) {
 		t.Fatalf("moved item = %+v; want %+v", moved, second)
 	}
 	assertItems(t, NewStore(profile), first, second, third)
+}
+
+func TestCommandCenterReadsLegacyAcceptanceCriteriaAfterSave(t *testing.T) {
+	text := strings.Repeat("a", 715) + "\n\nSecond line"
+	raw, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"version":6,"items":[{"id":1,"revision":1,"title":"Task","status":"todo","acceptance_criteria":%[1]s}],
+		"minutes":[{"id":1,"session":"00000000-0000-0000-0000-000000000001","state":"confirmed","title":"Title","summary":"Summary",
+		"todos":[{"id":1,"title":"Follow up","acceptance_criteria":%[1]s}]}],"next_minutes_id":2}`, raw)
+	profile := t.TempDir()
+	path := filepath.Join(profile, storeFilename)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(store *Store) {
+		t.Helper()
+		state, err := store.ReadCommandCenterState(time.Now())
+		if err != nil || len(state.Items) == 0 {
+			t.Fatalf("could not load legacy board: %v", err)
+		}
+		minutes, found, err := store.ReadMeetingMinutes(1)
+		if err != nil || !found || len(minutes.Todos) != 1 {
+			t.Fatalf("could not load historical meeting minutes: found=%v, err=%v", found, err)
+		}
+		if string(state.Items[0].AcceptanceCriteria) != text || string(minutes.Todos[0].AcceptanceCriteria) != text {
+			t.Fatal("legacy criteria were changed")
+		}
+	}
+	store := NewStore(profile)
+	check(store)
+	if _, err := store.Create(Draft{Title: "Another task"}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different path forces a disk read past the shared store cache.
+	reopened := t.TempDir()
+	if err := os.WriteFile(filepath.Join(reopened, storeFilename), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(NewStore(reopened))
+}
+
+func TestCriteriaReadsLegacyTextAndArraySnapshots(t *testing.T) {
+	lines := []string{strings.Repeat("x", 715), "", "Second criterion"}
+	want := strings.Join(lines, "\n")
+	for _, stored := range []any{want, lines} {
+		data, err := json.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var criteria Criteria
+		if err := json.Unmarshal(data, &criteria); err != nil || string(criteria) != want {
+			t.Fatalf("could not read %T criteria: %v", stored, err)
+		}
+		encoded, err := json.Marshal(criteria)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved []string
+		if err := json.Unmarshal(encoded, &saved); err != nil || !slices.Equal(saved, lines) {
+			t.Fatalf("saved criteria changed: %v", err)
+		}
+	}
 }
 
 func TestStoreRejectsStaleRevision(t *testing.T) {

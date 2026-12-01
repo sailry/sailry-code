@@ -33,7 +33,7 @@ type ProposedTodo struct {
 	ID                 uint64             `json:"id"`
 	Title              string             `json:"title"`
 	Description        string             `json:"description,omitempty"`
-	AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
+	AcceptanceCriteria Criteria           `json:"acceptance_criteria,omitzero"`
 	Project            protocol.ProjectID `json:"project,omitzero"`
 	Owner              string             `json:"owner,omitempty"`
 	CreatedItemID      uint64             `json:"created_item_id,omitempty"`
