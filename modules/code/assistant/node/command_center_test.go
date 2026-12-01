@@ -144,6 +144,10 @@ func (h *fakeCommandCenterHost) StartModuleSession(_ context.Context, req native
 	h.storedSessions[id] = session
 	return id, nil
 }
+func (h *fakeCommandCenterHost) PublishWake(_ context.Context, _ string, _ json.RawMessage, _ string) (protocol.EventID, error) {
+	return protocol.EventID{}, nil
+}
+
 func (h *fakeCommandCenterHost) QueueModuleTurn(_ context.Context, req native.ModuleTurn) (protocol.TurnID, error) {
 	h.turns = append(h.turns, req)
 	h.nextTurn++

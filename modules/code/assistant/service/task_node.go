@@ -528,6 +528,7 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 		}
 	case protocol.ProjectTaskWorkSubmitted:
 		item.Status, item.ExecutionState, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.NeedsInput, item.ReviewNote = InReview, ExecutionDelivered, detail, "", protocol.TurnID{}, "", ""
+		item.PreReviewStatus, item.PreReviewNote = "", ""
 		item.WorkDeliveryTurn = item.WorkTurn
 		if work.ReportTurn != nil && *work.ReportTurn != (protocol.TurnID{}) {
 			item.WorkDeliveryTurn = *work.ReportTurn

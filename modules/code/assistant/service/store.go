@@ -37,6 +37,12 @@ func (s Status) valid() bool {
 	return s == Todo || s == InProgress || s == InReview || s == Done || s == Cancelled
 }
 
+const (
+	PreReviewPending  = "pending"
+	PreReviewPassed   = "passed"
+	PreReviewReturned = "returned"
+)
+
 // Item is a work item and its optional session reference within Node.
 // For dispatched project work, Session is the originating discussion, if any,
 // and Assignment is the independent work session. Old cards can identify a real
@@ -66,6 +72,9 @@ type Item struct {
 	PendingDelivery     string             `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
 	PendingDeliveryTurn protocol.TurnID    `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
 	ReviewNote          string             `json:"review_note,omitempty"`
+	PreReviewStatus     string             `json:"pre_review_status,omitempty"`
+	PreReviewRound      uint8              `json:"pre_review_round,omitempty"`
+	PreReviewNote       string             `json:"pre_review_note,omitempty"`
 	WorkID              protocol.RequestID `json:"work_id,omitzero"`
 	WorkRevision        uint64             `json:"work_revision,omitempty"`
 	WorkExecutor        string             `json:"work_executor,omitempty"`

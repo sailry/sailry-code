@@ -106,8 +106,7 @@ func (p *workbench) matchesProjectHistory(scope service.Scope, session view.Sess
 		if !exists {
 			return scope.Target == sailry || scope.Target == target
 		}
-		current := p.data.associated[scope]
-		return scope.Target == target && (session.Archived || current != (protocol.SessionID{}) && current != session.ID)
+		return scope.Target == target && session.Archived
 	}
 	if scope.Target != sailry {
 		return false
@@ -151,8 +150,7 @@ func (p *workbench) matchesConversation(scope service.Scope, session view.Sessio
 		if _, exists := p.data.recipient(scope.Target); !exists || deskRecipient(session) != scope.Target {
 			return false
 		}
-		current := p.data.associated[scope]
-		return current == (protocol.SessionID{}) || current == session.ID
+		return true
 	}
 	if session.Association != nil {
 		return associatedRecipient(session) == scope.Target

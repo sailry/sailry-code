@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,93 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
+
+func TestTextExceedsLines(t *testing.T) {
+	if textExceedsLines("", 3) {
+		t.Fatal("empty text should not exceed 3 lines")
+	}
+	if textExceedsLines("Line 1\nLine 2\nLine 3", 3) {
+		t.Fatal("exact 3 short lines should not exceed 3 lines")
+	}
+	if !textExceedsLines("Line 1\nLine 2\nLine 3\nLine 4", 3) {
+		t.Fatal("4 lines should exceed 3 lines")
+	}
+	longCJK := strings.Repeat("检查模型上下文溢出边界与错误映射证据并补充回归测试，", 6)
+	if !textExceedsLines(longCJK, 3) {
+		t.Fatal("long CJK paragraph should exceed 3 lines")
+	}
+}
+
+func TestBotAndSquadDeskAllowMultipleActiveSessions(t *testing.T) {
+	node := protocol.NodeID{1}
+	roleID := protocol.RoleID{2}
+	teamID := protocol.TeamID{3}
+	cases := []struct {
+		name   string
+		target string
+		kind   string
+		id     string
+		roles  testprotocol.RoleSnapshot
+	}{
+		{
+			name:   "bot_desk",
+			target: "role:" + roleID.String(),
+			kind:   service.BotDeskAssociation,
+			id:     roleID.String(),
+			roles:  testprotocol.RoleSnapshot{Profiles: []protocol.RoleProfile{{ID: roleID, Name: "Helper"}}},
+		},
+		{
+			name:   "squad_desk",
+			target: "team:" + teamID.String(),
+			kind:   service.SquadDeskAssociation,
+			id:     teamID.String(),
+			roles:  testprotocol.RoleSnapshot{Team: &protocol.TeamReference{ID: teamID, Revision: 1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assoc := &view.ConversationAssociation{Namespace: assistantNamespace, Kind: tc.kind, ID: tc.id}
+			s0 := view.Session{ID: protocol.SessionID{10}, Association: assoc, Roles: tc.roles, Archived: true}
+			s1 := view.Session{ID: protocol.SessionID{11}, Association: assoc, Roles: tc.roles}
+			s2 := view.Session{ID: protocol.SessionID{12}, Association: assoc, Roles: tc.roles}
+			var spec view.ConversationSpec
+			p := workbench{
+				ctx: t.Context(), active: true, visible: func() bool { return true }, loaded: true,
+				selected: tc.target, conversations: make(map[service.Scope]view.Conversation),
+				services: view.Services{
+					Node: node,
+					MountConversation: func(s view.ConversationSpec) view.Conversation {
+						spec = s
+						return view.Conversation{
+							Render: func(*ui.Context) {}, Close: func() {},
+							SelectedSession: func() protocol.SessionID { return s1.ID },
+						}
+					},
+				},
+				data: catalog{
+					connected:   true,
+					teamDetails: make(map[string]teamMeta),
+					roleDetails: make(map[string]roleMeta),
+					associated: map[service.Scope]protocol.SessionID{
+						{Node: node, Target: tc.target}: s1.ID,
+					},
+					sessions: map[protocol.SessionID]view.Session{s0.ID: s0, s1.ID: s1},
+				},
+			}
+			p.data.addRoster([]protocol.RoleProfile{{ID: roleID, Name: "Helper"}}, []protocol.TeamProfile{{ID: teamID, Name: "Squad", Members: []protocol.RoleID{roleID}, Lead: &roleID}})
+			p.projectScreen()
+			if !spec.Match(s2) || spec.ReadOnlyHistory(s2) {
+				t.Fatalf("newly created session s2 did not match writable scope: match=%v ro=%v", spec.Match(s2), spec.ReadOnlyHistory(s2))
+			}
+			if !spec.Match(s1) || spec.ReadOnlyHistory(s1) {
+				t.Fatalf("existing active session s1 lost writable match: match=%v ro=%v", spec.Match(s1), spec.ReadOnlyHistory(s1))
+			}
+			if spec.Match(s0) || !spec.ReadOnlyHistory(s0) {
+				t.Fatalf("archived session s0 was not read-only history: match=%v ro=%v", spec.Match(s0), spec.ReadOnlyHistory(s0))
+			}
+		})
+	}
+}
 
 func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	node, first, second := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}

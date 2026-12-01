@@ -32,6 +32,36 @@ type BoardService struct {
 	detailCacheOnce  sync.Once
 	detailCache      *triageDetailCache
 	sourcePollLocks  map[string]*sync.Mutex
+	preReviewMu      sync.Mutex
+	preReviewTurns   map[protocol.TurnID]uint64
+}
+
+func (s *BoardService) trackPreReviewTurn(turn protocol.TurnID, itemID uint64) {
+	if s == nil || turn == (protocol.TurnID{}) || itemID == 0 {
+		return
+	}
+	s.preReviewMu.Lock()
+	defer s.preReviewMu.Unlock()
+	if s.preReviewTurns == nil {
+		s.preReviewTurns = make(map[protocol.TurnID]uint64)
+	}
+	s.preReviewTurns[turn] = itemID
+}
+
+func (s *BoardService) popPreReviewTurn(turn protocol.TurnID) (uint64, bool) {
+	if s == nil || turn == (protocol.TurnID{}) {
+		return 0, false
+	}
+	s.preReviewMu.Lock()
+	defer s.preReviewMu.Unlock()
+	if s.preReviewTurns == nil {
+		return 0, false
+	}
+	id, ok := s.preReviewTurns[turn]
+	if ok {
+		delete(s.preReviewTurns, turn)
+	}
+	return id, ok
 }
 
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
@@ -149,7 +179,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 		if after.WorkRevision == work.Revision && after.Status != assistant.Cancelled {
 			switch work.State {
 			case protocol.ProjectTaskWorkSubmitted:
-				if after.Status == assistant.InReview && after.Delivery != "" {
+				if after.Status == assistant.InReview && after.Delivery != "" && after.PreReviewStatus != assistant.PreReviewPending {
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 				} else if after.Status == assistant.Done && after.PendingDelivery != "" {
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
@@ -236,6 +266,13 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackDelivered, "Ready for review", after.Delivery, false)
+		if _, hasDeskOwner := taskHasDeskOwner(after); hasDeskOwner {
+			if eventID, werr := publishOwnerPreReviewWake(ctx, s.host, after); werr == nil && eventID != (protocol.EventID{}) {
+				if _, perr := s.store.StartPreReview(after.ID, after.Revision); perr == nil {
+					return true
+				}
+			}
+		}
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 		s.maybePublishDeliveryLeadEvent(ctx, after)
@@ -410,8 +447,8 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	}
 	now := nowOrWall(host)
 	dedupeKey := fmt.Sprintf("task-turn:%d:%s:%s", item.ID, ev.Turn.String(), reason)
-	recorded, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now)
-	if err != nil || !recorded {
+	alreadyHandled, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now)
+	if err != nil || alreadyHandled {
 		return
 	}
 	snippet := compactLine(ev.ReplyText, 240)

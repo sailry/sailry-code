@@ -337,10 +337,10 @@ func renderTaskTurnTime(c *ui.Context, facts taskPaneFacts) {
 // conversation, offered as the situation's primary action. The situation's
 // title already says who waits for the reply, so the question has no head.
 func renderTaskQuestion(c *ui.Context, question string) {
-	p, m := theme.Of(c), metricsOf(c)
+	p := theme.Of(c)
 	label := i18n.T(c, "assistant_activity_input")
 	ui.Column(c.Key("needs-input")).Role(ui.RoleAlert).Label(label).Description(question).FillWidth().Shrink(0).Children(func() {
-		ui.Text(c.Key("question"), question).FillWidth().FontSize(m.title).LineHeight(1.55).TextColor(p.Foreground).Selectable()
+		collapsibleTaskText(c, "question", question, p.Foreground, 1.55)
 	})
 }
 
@@ -368,13 +368,74 @@ func taskVisibleWorkState(state cardWorkState) cardWorkState {
 	return state
 }
 
+const taskTextFoldLines = 3
+
+// textExceedsLines estimates whether text wraps past maxLines in the task
+// detail body column (~56 half-width units per line; CJK/non-ASCII counts as 2).
+func textExceedsLines(text string, maxLines int) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || maxLines <= 0 {
+		return false
+	}
+	const unitsPerLine = 56
+	lines := 0
+	for _, para := range strings.Split(trimmed, "\n") {
+		units := 0
+		for _, r := range para {
+			if r > 0x7f {
+				units += 2
+			} else {
+				units++
+			}
+		}
+		if units == 0 {
+			lines++
+		} else {
+			lines += (units + unitsPerLine - 1) / unitsPerLine
+		}
+		if lines > maxLines {
+			return true
+		}
+	}
+	return false
+}
+
+func collapsibleTaskText(c *ui.Context, key, text string, color ui.Color, lineHeight float32) {
+	p, m := theme.Of(c), metricsOf(c)
+	canFold := textExceedsLines(text, taskTextFoldLines)
+	if !canFold {
+		ui.Text(c.Key(key), text).FillWidth().FontSize(m.title).LineHeight(lineHeight).TextColor(color).Selectable()
+		return
+	}
+	col := ui.Column(c.Key(key)).FillWidth().Gap(m.tight).AlignItems(ui.Start)
+	expanded := ui.Local(col, "expanded", func() bool { return false })
+	col.Children(func() {
+		t := ui.Text(c.Key("body"), text).FillWidth().FontSize(m.title).LineHeight(lineHeight).TextColor(color).Selectable()
+		if !*expanded {
+			t.MaxLines(taskTextFoldLines).Ellipsis("…")
+		}
+		label := i18n.T(c, "assistant_text_expand")
+		if *expanded {
+			label = i18n.T(c, "assistant_text_collapse")
+		}
+		b := kit.Ghost(c.Key("toggle"), label, false).Height(m.control - m.tight).Padding(0, m.item, 0, 0).Gap(m.tight).Shrink(0).
+			OnClick(func() { *expanded = !*expanded })
+		b.Children(func() {
+			ui.Text(c, label).FontSize(m.title - 1).TextColor(p.Primary).SingleLine()
+			if !*expanded {
+				ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(p.Primary)
+			}
+		})
+	})
+}
+
 func taskProse(c *ui.Context, key, text, empty string) {
 	p, m := theme.Of(c), metricsOf(c)
 	if strings.TrimSpace(text) == "" {
 		ui.Text(c.Key(key), empty).FontSize(m.title).TextColor(p.Description())
 		return
 	}
-	ui.Text(c.Key(key), text).FillWidth().FontSize(m.title).LineHeight(1.58).TextColor(p.Foreground).Selectable()
+	collapsibleTaskText(c, key, text, p.Foreground, 1.58)
 }
 
 // taskEditor is an open edit of the task, made in place: the title,
@@ -998,8 +1059,7 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 					if note != "" {
 						ui.Column(c.Key("note")).FillWidth().Padding(m.item+m.hair, m.cardInset).Radius(p.Radius).
 							Background(subtleSurfaceFill(p)).Border(1, p.Border).Children(func() {
-							ui.Text(c.Key("text"), note).FillWidth().FontSize(m.title).LineHeight(1.55).
-								TextColor(p.MutedForeground).Selectable()
+							collapsibleTaskText(c, "text", note, p.MutedForeground, 1.55)
 						})
 					}
 				})

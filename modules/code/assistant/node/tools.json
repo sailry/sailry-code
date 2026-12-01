@@ -406,6 +406,68 @@
           "ru": "Ответить на вопрос задачи"
         }
       }
+    },
+    {
+      "name": "return_task_for_rework",
+      "description": "During owner pre-review of an in_review task, return the task to its execution session with concrete, actionable rework instructions when the delivery is incomplete, fails verification, or misses acceptance criteria. Automatically moves the task back to in_progress and resumes the execution session (capped at 2 automatic rework rounds; never marks a task Done).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1},
+          "feedback": {"type": "string", "minLength": 1}
+        },
+        "required": ["item", "feedback"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Return task for rework",
+        "locales": {
+          "en": "Return task for rework",
+          "zh-CN": "打回任务重做",
+          "zh-TW": "退回任務重做",
+          "ja": "タスクを差し戻す",
+          "ko": "작업 재작업 요청",
+          "fr": "Renvoyer la tâche pour correction",
+          "de": "Aufgabe zur Überarbeitung zurückgeben",
+          "es": "Devolver tarea para corrección",
+          "pt-BR": "Devolver tarefa para revisão",
+          "ru": "Вернуть задачу на доработку"
+        }
+      }
+    },
+    {
+      "name": "complete_task_pre_review",
+      "description": "Record that owner pre-review of an in_review task is complete (either passed or reached the automated rework cap) and submit a concise multi-line work report for human final acceptance. Keeps the task in in_review and never marks it Done.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1},
+          "summary": {"type": "string", "minLength": 1}
+        },
+        "required": ["item", "summary"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Complete pre-review",
+        "locales": {
+          "en": "Complete pre-review",
+          "zh-CN": "完成初审并提交验收",
+          "zh-TW": "完成初審並提交驗收",
+          "ja": "一次レビュー完了",
+          "ko": "사전 검토 완료",
+          "fr": "Terminer la pré-revue",
+          "de": "Vorprüfung abschließen",
+          "es": "Completar revisión previa",
+          "pt-BR": "Concluir pré-revisão",
+          "ru": "Завершить предварительную проверку"
+        }
+      }
     }
   ]
 }

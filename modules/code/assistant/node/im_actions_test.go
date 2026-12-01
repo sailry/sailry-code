@@ -221,6 +221,13 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 		UpdatedAt: now.UnixMilli() + 1000,
 	}
 	svc.OnProjectTaskWorkReported(t.Context(), work2Sub)
+	// AI owner completes pre-review before the human-facing IM review menu is sent.
+	item2, _, _ = store.Item(item2.ID)
+	if item2.PreReviewStatus == assistant.PreReviewPending {
+		if updated, err := store.CompletePreReview(item2.ID, item2.Revision, item2.Delivery); err == nil {
+			svc.notifyOwnerIMTaskEvent(t.Context(), updated, protocol.TaskFeedbackDelivered, updated.Delivery)
+		}
+	}
 	eff, ok, err = store.ClaimSourceEffect(src, "claim-2")
 	if err != nil || !ok || eff == nil || !strings.Contains(eff.Summary, "通过 #T-2") || !strings.Contains(eff.Summary, "打回 #T-2") {
 		t.Fatalf("ClaimSourceEffect after InReview = (%+v, %v, %v)", eff, ok, err)

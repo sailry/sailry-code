@@ -73,11 +73,15 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 		return
 	}
 	svc, ok := boardServiceFor(host)
-	if !ok || svc.store == nil || strings.TrimSpace(ev.ReplyText) == "" {
+	if !ok || svc.store == nil {
 		return
 	}
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
 	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
+	svc.handleOwnerPreReviewTurnCompleted(ctx, host, ev)
+	if strings.TrimSpace(ev.ReplyText) == "" {
+		return
+	}
 	svc.channelAdmission.Lock()
 	src, receipt, found, err := svc.store.FindSourceReceiptByTurn(ev.Turn)
 	svc.channelAdmission.Unlock()
@@ -261,6 +265,26 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				}
 				tools = append(tools, tool)
 				continue
+			case "return_task_for_rework":
+				if leadWriteBlocked {
+					continue
+				}
+				tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, leadProj)
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+				continue
+			case "complete_task_pre_review":
+				if leadWriteBlocked {
+					continue
+				}
+				tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, leadProj)
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+				continue
 			case "post_project_report":
 				if customLeadWriteBlocked {
 					continue
@@ -396,6 +420,26 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				continue
 			}
 			tool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
+		case "return_task_for_rework":
+			if !localUser || planMode || roleReadOnly {
+				continue
+			}
+			tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
+		case "complete_task_pre_review":
+			if !localUser || planMode || roleReadOnly {
+				continue
+			}
+			tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
 			if err != nil {
 				return nil, err
 			}

@@ -411,6 +411,7 @@ func (s *Store) DeliverWithDelta(id, revision uint64, text string) (Item, InboxT
 			return TaskRecord{}, errors.New("work item is not ready for delivery")
 		}
 		item.Status, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.ReviewNote, item.NeedsInput = InReview, text, "", protocol.TurnID{}, "", ""
+		item.PreReviewStatus, item.PreReviewNote = "", ""
 		item.DeliveryVersion++
 		return TaskRecord{Kind: RecordDelivered, Status: InReview, Text: text}, nil
 	})
@@ -458,8 +459,71 @@ func (s *Store) reviewWithDelta(id, revision uint64, status Status, kind TaskRec
 			item.PendingDeliveryTurn = protocol.TurnID{}
 		}
 		item.Status, item.ReviewNote, item.NeedsInput = status, strings.TrimSpace(note), ""
+		if status == Done {
+			item.PreReviewStatus, item.PreReviewNote, item.PreReviewRound = "", "", 0
+		}
 		return TaskRecord{Kind: kind, Status: status, Text: item.ReviewNote}, nil
 	})
+}
+
+// StartPreReview marks an in-review delivery as undergoing AI owner pre-review.
+func (s *Store) StartPreReview(id, revision uint64) (Item, error) {
+	item, _, err := s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status != InReview {
+			return TaskRecord{}, errors.New("work item is not in review")
+		}
+		item.PreReviewStatus = PreReviewPending
+		item.PreReviewNote = ""
+		return TaskRecord{Kind: RecordEdited, Status: item.Status}, nil
+	})
+	return item, err
+}
+
+// ReturnPreReviewWithDelta sends an in-review task back to InProgress for
+// automated rework during owner pre-review, incrementing PreReviewRound and
+// returning exact inbox transitions (closing the open review item).
+func (s *Store) ReturnPreReviewWithDelta(id, revision uint64, note string) (Item, InboxTransition, error) {
+	clean := strings.TrimSpace(note)
+	if clean == "" {
+		return Item{}, InboxTransition{}, errors.New("rework feedback is required")
+	}
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status != InReview {
+			return TaskRecord{}, errors.New("work item is not in review")
+		}
+		if err := checkWorkOwner(*item, InProgress, item.Owner); err != nil {
+			return TaskRecord{}, err
+		}
+		item.Status, item.ReviewNote, item.NeedsInput = InProgress, clean, ""
+		item.PreReviewStatus = PreReviewReturned
+		item.PreReviewNote = clean
+		item.PreReviewRound++
+		return TaskRecord{Kind: RecordReturned, Status: InProgress, Text: clean}, nil
+	})
+}
+
+// CompletePreReview records that owner pre-review finished and leaves the task
+// in InReview for human final acceptance. If an open InboxReview item exists,
+// its body is updated with the owner's concise pre-review summary.
+func (s *Store) CompletePreReview(id, revision uint64, summary string) (Item, error) {
+	clean := strings.TrimSpace(summary)
+	item, _, err := s.updateScopedWithDelta(context.Background(), id, revision, nil, func(data *storeData, item *Item) (TaskRecord, error) {
+		if item.Status != InReview {
+			return TaskRecord{}, errors.New("work item is not in review")
+		}
+		item.PreReviewStatus = PreReviewPassed
+		item.PreReviewNote = clean
+		if clean != "" {
+			for i := range data.Inbox {
+				entry := &data.Inbox[i]
+				if entry.Kind == InboxReview && entry.State == InboxOpen && entry.Item == item.ID && entry.Project == item.Project {
+					entry.Body = clean
+				}
+			}
+		}
+		return TaskRecord{Kind: RecordEdited, Status: InReview, Text: clean}, nil
+	})
+	return item, err
 }
 
 // AttachExternalRef upserts an external issue or channel reference by

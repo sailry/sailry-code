@@ -2,6 +2,7 @@ package assistantnode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -28,6 +29,10 @@ func (h *reviewRound2Host) ReadSession(_ context.Context, id protocol.SessionID)
 
 func (h *reviewRound2Host) LatestDirectorySession(_ context.Context, namespace, kind, id string) (protocol.SessionID, error) {
 	return h.latestByDir[namespace+":"+kind+":"+id], nil
+}
+
+func (h *reviewRound2Host) PublishWake(_ context.Context, _ string, _ json.RawMessage, _ string) (protocol.EventID, error) {
+	return protocol.EventID{}, nil
 }
 
 func (h *reviewRound2Host) PostTaskDelivery(_ context.Context, post native.TaskDeliveryPost) (bool, error) {
