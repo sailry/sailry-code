@@ -226,24 +226,6 @@ func taskStageTone(p *theme.Palette, status service.Status) ui.Color {
 	return p.MutedForeground
 }
 
-// renderTaskBoundary says once why the task cannot change: the Node is
-// disconnected, or the board is otherwise read only.
-func renderTaskBoundary(c *ui.Context, s screen, connected bool) {
-	if !s.ReadOnly && connected {
-		return
-	}
-	p, m := theme.Of(c), metricsOf(c)
-	text := i18n.T(c, "assistant_read_only")
-	if !connected {
-		text = i18n.T(c, "assistant_task_offline")
-	}
-	ui.Row(c.Key("boundary")).Role(ui.RoleStatus).Label(text).FillWidth().Gap(m.item).AlignItems(ui.Center).
-		Padding(m.tight, m.cardInset).Radius(p.Radius).Background(p.Muted).Children(func() {
-		ui.Box(c.Key("dot")).Size(m.dot*0.75, m.dot*0.75).Radius(m.dot).Background(p.MutedForeground).Shrink(0)
-		ui.Text(c.Key("text"), text).FontSize(m.title).TextColor(p.MutedForeground).Grow(1).Shrink(1).MinWidth(0)
-	})
-}
-
 // renderTaskSituation is the one card of what the task needs now, present in
 // every stage: the Node's question, the stage's progress, delivery or start,
 // this turn's run state and times, and the actions that answer them. Urgent

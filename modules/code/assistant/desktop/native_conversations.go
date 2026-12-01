@@ -186,19 +186,20 @@ func (p *workbench) focusConversation(id protocol.SessionID) {
 		}
 	}
 	r, ok := p.data.recipient(target)
-	if !ok || !p.loaded {
+	if !ok {
 		return
 	}
-	// Activity can point to an older snapshot. Keep the current view if the
-	// native mount cannot focus this exact session.
 	mounted := p.mountConversation(p.scopeFor(target), r, protocol.SessionID{})
-	if mounted.FocusSession == nil || !mounted.FocusSession(id) {
-		p.invalidate()
+	if mounted.FocusSession == nil {
 		return
 	}
+	focused := mounted.FocusSession(id)
 	p.selected, p.view, p.board = target, viewRecipient, false
+	if !focused {
+		id = protocol.SessionID{}
+	}
 	p.opened = &id
-	if mounted.SelectedSession != nil && mounted.SelectedSession() == id {
+	if !focused || mounted.SelectedSession != nil && mounted.SelectedSession() == id {
 		p.pendingFocus = protocol.SessionID{}
 	} else {
 		p.pendingFocus = id
@@ -358,7 +359,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		CanSend: func() bool {
-			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.loaded || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
+			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
 			if ready, _ := p.groupReadiness(scope, recipient); !ready {

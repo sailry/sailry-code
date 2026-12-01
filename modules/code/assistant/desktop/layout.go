@@ -16,8 +16,7 @@ import (
 type errorToastKey struct{}
 type errorToastState struct{ lastSeq uint64 }
 
-// renderBody draws the main content: notices, then either the custom view
-// (active Bot/group chat) or the work board.
+// renderBody delivers pending toasts and draws the selected view.
 func renderBody(c *ui.Context, s screen, a screenActions, content func(*ui.Context)) {
 	flushTaskToasts(c, taskUIOf(c))
 	if s.Error != "" {
@@ -27,30 +26,11 @@ func renderBody(c *ui.Context, s screen, a screenActions, content func(*ui.Conte
 			kit.Toast(c, kit.Failed, s.Error)
 		}
 	}
-	if s.ReadOnly {
-		notice(c, "ro", nil, i18n.T(c, "assistant_read_only"), false)
-	}
 	if content != nil {
 		content(c)
 		return
 	}
 	renderBoard(c, s, a)
-}
-
-// notice is a full-width line above the content; an error carries its icon
-// and the danger color.
-func notice(c *ui.Context, key string, icon *ui.SVG, text string, danger bool) {
-	p, m := theme.Of(c), metricsOf(c)
-	ink, tint := p.MutedForeground, p.Muted
-	if danger {
-		ink, tint = p.Danger, p.Muted
-	}
-	ui.Row(c.Key(key)).FillWidth().Gap(m.item).Padding(m.item, m.edge).Background(tint).AlignItems(ui.Center).Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).FontSize(m.mark).TextColor(ink).Shrink(0)
-		}
-		ui.Text(c, text).FontSize(m.title).TextColor(ink).MaxLines(3).Shrink(1).MinWidth(0)
-	})
 }
 
 func itemNumber(id uint64) string { return fmt.Sprintf("#T-%d", id) }

@@ -229,6 +229,7 @@ type workbench struct {
 	workGen                  uint64
 	reloadGen, mutateGen     uint64
 	err                      error
+	boardReadError           bool
 	errSeq                   uint64
 
 	conversations   map[service.Scope]view.Conversation
@@ -427,7 +428,7 @@ func (p *workbench) sync() {
 			p.reload()
 		}
 		p.applyPendingDeepLink()
-		if p.loaded && p.pendingDeskSession != (protocol.SessionID{}) {
+		if p.data.cardSessions != nil && p.pendingDeskSession != (protocol.SessionID{}) {
 			id := p.pendingDeskSession
 			p.pendingDeskSession = protocol.SessionID{}
 			p.openSession(p.services.Node, id)
@@ -632,11 +633,17 @@ func (p *workbench) projectByKey(key string) (projectEntry, bool) {
 }
 
 func (p *workbench) projectScreen() {
-	if p.opened != nil && deskRecipient(p.data.sessions[*p.opened]) == p.selected && p.selected != "" && p.activeView() == viewRecipient && p.loaded {
-		if _, exists := p.data.recipient(p.selected); !exists {
-			// A deleted contact remains readable through the selected transcript.
+	if p.activeView() == viewRecipient && p.selected != "" && p.selected != sailry && p.data.connected && p.data.cardSessions != nil {
+		if resolved, _, exists := resolveBotSchemeRecipient(p, p.selected); exists {
+			p.selected = resolved
+		} else if p.opened != nil && deskRecipient(p.data.sessions[*p.opened]) == p.selected {
+			// Keep a selected transcript readable after its contact is removed.
 			p.selected = sailry
 			p.focusConversation(*p.opened)
+		} else if p.services.OpenSession != nil && (p.visible == nil || p.visible()) {
+			p.selected, p.view, p.board = sailry, viewBoard, true
+			p.pendingFocus, p.opened, p.openedActivity = protocol.SessionID{}, nil, activityTarget{}
+			p.services.OpenSession(p.services.Node, protocol.SessionID{})
 		}
 	}
 	activeView := p.activeView()
@@ -710,7 +717,7 @@ func (p *workbench) projectScreen() {
 			s.AvailableProjects = append(s.AvailableProjects, project.projectRow)
 		}
 	}
-	if p.err != nil {
+	if p.err != nil && (!p.boardReadError || activeView != viewRecipient || p.boardItem != 0) {
 		s.Error = p.err.Error()
 		s.ErrorSeq = p.errSeq
 	}
@@ -754,7 +761,7 @@ func (p *workbench) projectScreen() {
 		} else if sess, ok := p.conversationSession(scope); ok {
 			s.Session = sess.ID
 		}
-		mount := validRecipient && p.loaded && (p.visible == nil || p.visible())
+		mount := validRecipient && (p.visible == nil || p.visible())
 		if mount {
 			s.Conversation = p.mountConversation(scope, r, s.Session)
 			activeScope, hasActiveMount = scope, true
@@ -764,7 +771,7 @@ func (p *workbench) projectScreen() {
 		legacy = !inScope && p.matchesProjectHistory(scope, session)
 		ready = validRecipient && (inScope || legacy)
 		s.Identity.Waiting = ready && p.data.connected && session.Activity.Waiting != nil
-		s.ReadOnly = s.BoardReadOnly || legacy
+		s.ReadOnly = !p.data.connected || legacy
 		s.CanLink = s.CanWrite && ready && inScope && p.store != nil
 		if validRecipient {
 			s.Activities = p.projectActivities(s.Session)
@@ -887,9 +894,7 @@ func (p *workbench) syncMountedSession(sessionOut *protocol.SessionID, mounted v
 			*sessionOut = target
 			return
 		}
-		// Keep the explicitly opened session rather than overwriting it with a stale mount selection.
-		*sessionOut = target
-		return
+		p.pendingFocus = protocol.SessionID{}
 	}
 	if selected := mounted.SelectedSession; selected != nil {
 		*sessionOut = selected()
@@ -901,33 +906,26 @@ func (p *workbench) syncMountedSession(sessionOut *protocol.SessionID, mounted v
 }
 
 func (p *workbench) selectRecipient(key string) {
-	if current, ok := p.data.recipient(key); ok {
+	if resolved, current, ok := resolveBotSchemeRecipient(p, key); ok {
+		key = resolved
 		if deskAssociation(current) == nil {
 			return
 		}
 		if mounted := p.conversations[p.scopeFor(key)]; mounted.ResumeConversation != nil {
 			mounted.ResumeConversation()
 		}
-		p.pendingFocus = protocol.SessionID{}
-		if p.selected != key || p.view != viewRecipient {
-			p.opened = nil
-			p.revealed = false
-		}
-		p.selected, p.view, p.board = key, viewRecipient, false
-		p.openedActivity = activityTarget{}
-		p.charterDialogReq = charterDialogRequest{}
-		p.checkedLegacy = protocol.RequestID{}
-		p.invalidate()
-		return
 	}
-	if !p.loaded {
-		// Chosen from the Chat sidebar before the page read its data: the
-		// Bot's chat opens once the read lands.
-		p.pendingFocus, p.opened, p.revealed = protocol.SessionID{}, nil, false
-		p.selected, p.view, p.board = key, viewRecipient, false
-		p.charterDialogReq = charterDialogRequest{}
-		p.invalidate()
+	// A link or sidebar click may precede the roster or outlive a contact.
+	// Reconcile the requested identity with the next connected snapshot.
+	if p.selected != key || p.view != viewRecipient {
+		p.revealed = false
 	}
+	p.pendingFocus, p.opened = protocol.SessionID{}, nil
+	p.selected, p.view, p.board = key, viewRecipient, false
+	p.openedActivity = activityTarget{}
+	p.charterDialogReq = charterDialogRequest{}
+	p.checkedLegacy = protocol.RequestID{}
+	p.invalidate()
 }
 
 func (p *workbench) mentionRecipient(row recipientRow) {
@@ -990,7 +988,7 @@ func (p *workbench) openActivity(key string) {
 		if session == nil || session.Archived || !target.matches(*session) {
 			return
 		}
-		if target.parent == (protocol.SessionID{}) && target.dispatch == (protocol.SessionID{}) && p.loaded &&
+		if target.parent == (protocol.SessionID{}) && target.dispatch == (protocol.SessionID{}) &&
 			(p.ownsConversation(sessionScope(target.node, *session, p.selected), *session) || p.matchesProjectHistory(p.scopeFor(sailry), *session)) {
 			p.closeActivity()
 			p.focusConversation(session.ID)
@@ -1012,11 +1010,7 @@ func (p *workbench) closeActivity() {
 }
 
 func (p *workbench) openSession(node protocol.NodeID, id protocol.SessionID) {
-	if node == p.services.Node {
-		session, ok := p.data.sessions[id]
-		if !ok {
-			return
-		}
+	if session, ok := p.data.sessions[id]; node == p.services.Node && ok {
 		target := deskRecipient(session)
 		if p.matchesProjectHistory(p.scopeFor(sailry), session) || target != "" && p.matchesProjectHistory(p.scopeFor(target), session) {
 			p.focusConversation(id)
@@ -1100,6 +1094,7 @@ func (p *workbench) link(item service.Item) {
 
 func (p *workbench) setErr(err error) {
 	p.err = err
+	p.boardReadError = false
 	if err != nil {
 		p.errSeq++
 	}
@@ -1181,14 +1176,10 @@ func (p *workbench) runAfter(work func() error, done func(error)) {
 			if done != nil && p.active {
 				done(err) // A read failure must not turn an admitted save into a retry.
 			}
-			if done != nil {
-				if err == nil {
-					p.setErr(readErr)
-				}
-			} else {
-				if err == nil {
-					err = readErr
-				}
+			if err == nil {
+				p.setErr(readErr)
+				p.boardReadError = readErr != nil
+			} else if done == nil {
 				p.setErr(err)
 			}
 			if p.active {

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -346,7 +347,11 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 			SelectedSession: func() protocol.SessionID { return selected },
 			FocusSession: func(id protocol.SessionID) bool {
 				session := p.data.sessions[id]
-				if id == unavailable || !(s.Match(session) || s.ReadOnlyHistory(session)) {
+				if id == unavailable {
+					selected = protocol.SessionID{}
+					return false
+				}
+				if !(s.Match(session) || s.ReadOnlyHistory(session)) {
 					return false
 				}
 				selected = id
@@ -384,8 +389,8 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 
 	unavailable = associated.ID
 	p.openSession(node, associated.ID)
-	if selected != bound.ID || p.opened == nil || *p.opened != bound.ID {
-		t.Fatal("a failed exact history focus replaced the current conversation")
+	if selected != (protocol.SessionID{}) || p.opened == nil || *p.opened != selected {
+		t.Fatal("missing history did not select a fresh draft")
 	}
 	p.openSession(node, global.ID)
 	p.projectScreen()
@@ -459,7 +464,11 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 					SelectedSession: func() protocol.SessionID { return selected },
 					FocusSession: func(id protocol.SessionID) bool {
 						session := p.data.sessions[id]
-						if id == unavailable || !(s.Match(session) || s.ReadOnlyHistory(session)) {
+						if id == unavailable {
+							selected = protocol.SessionID{}
+							return false
+						}
+						if !(s.Match(session) || s.ReadOnlyHistory(session)) {
 							return false
 						}
 						selected = id
@@ -493,11 +502,11 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			}
 			unavailable = associated.ID
 			p.openSession(node, associated.ID)
-			if selected != bound.ID || p.opened == nil || *p.opened != bound.ID {
-				t.Fatal("failed focus replaced the currently open history")
+			if selected != (protocol.SessionID{}) || p.opened == nil || *p.opened != selected {
+				t.Fatal("missing history did not select a fresh draft")
 			}
 			p.openSession(node, ordinary.ID)
-			if !openedOutside || selected != bound.ID {
+			if !openedOutside || selected != (protocol.SessionID{}) {
 				t.Fatal("ordinary project chat was claimed by its matching role or team")
 			}
 			if admitted := chat(8, target, nil); spec.Match(admitted) || !spec.ReadOnlyHistory(admitted) {
@@ -748,5 +757,48 @@ func TestContactHistoryUsesTheOriginalSessionAfterDeletion(t *testing.T) {
 	}
 	if got := spec.DefaultSpeaker(); got.Name != role.Name {
 		t.Fatalf("the deleted contact's historical name = %q", got.Name)
+	}
+}
+
+func TestContactDraftOpensWhenBoardReadFails(t *testing.T) {
+	node := protocol.NodeID{1}
+	role := protocol.RoleID{2}
+	team := protocol.TeamID{3}
+	snap := testprotocol.Snapshot{
+		Roles: []protocol.RoleProfile{{ID: role, Name: "Helper"}},
+		Teams: []protocol.TeamProfile{{ID: team, Name: "Squad", Members: []protocol.RoleID{role}, Lead: &role}},
+	}
+	readErr := errors.New("board read failed")
+	var spec view.ConversationSpec
+	p := workbench{
+		ctx: t.Context(), active: true, visible: func() bool { return true },
+		conversations: make(map[service.Scope]view.Conversation),
+		services: view.Services{
+			Node:      node,
+			Connected: func() bool { return true },
+			Snapshot:  func(protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, true },
+			Prepare:   func(c protocol.Command) protocol.Request { return protocol.NewRequest(node, c) },
+			Execute:   func(context.Context, protocol.Request) (protocol.Output, error) { return protocol.Output{}, readErr },
+			Async:     func(f func()) bool { f(); return true },
+			Post:      func(f func(*ui.Context)) bool { f(nil); return true },
+			MountConversation: func(s view.ConversationSpec) view.Conversation {
+				spec = s
+				return view.Conversation{Render: func(*ui.Context) {}, Close: func() {}, SelectedSession: func() protocol.SessionID { return protocol.SessionID{} }}
+			},
+		},
+	}
+	p.data = readCatalog(p.services, nil)
+	p.reload()
+	for _, target := range []string{sailry, "role:" + role.String(), "team:" + team.String()} {
+		p.selectRecipient(target)
+		p.projectScreen()
+		if p.projection.Selected != target || p.projection.Error != "" || p.projection.Conversation.Render == nil || !spec.CanSend() || p.projection.ReadOnly {
+			t.Fatalf("board read blocked %s draft: %+v", target, p.projection)
+		}
+	}
+	p.showBoard()
+	p.projectScreen()
+	if p.projection.Error != readErr.Error() || p.projection.CanWrite {
+		t.Fatalf("board lost its read failure: %+v", p.projection)
 	}
 }

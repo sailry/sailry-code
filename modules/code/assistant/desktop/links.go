@@ -167,9 +167,16 @@ func (r *assistantLinkRouter) handleBotScheme(_ *ui.Context, target native.LinkT
 	if wb == nil {
 		return nil
 	}
-	if resolved, _, found := resolveBotSchemeRecipient(wb, key); found {
-		wb.selectRecipient(resolved)
+	if target.Node != (protocol.NodeID{}) && target.Node != wb.services.Node {
+		if !hostConnected(wb.hosts.base, target.Node) {
+			return nil
+		}
+		wb.switchHost(target.Node, nil)
+		if wb.services.Node != target.Node {
+			return nil
+		}
 	}
+	wb.selectRecipient(key)
 	if (wb.visible == nil || !wb.visible()) && wb.services.OpenPage != nil {
 		wb.services.OpenPage(string(PageID))
 	}

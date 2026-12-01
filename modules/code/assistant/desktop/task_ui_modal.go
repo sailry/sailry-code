@@ -255,7 +255,6 @@ func renderTaskMain(c *ui.Context, state *taskBoardUI, task boardTask, s screen,
 				TextColor(pal.Foreground).Selectable()
 		}
 	})
-	renderTaskBoundary(c, s, pane.connected)
 	renderTaskSituation(c, state, task, s, a, pane)
 	renderTaskBrief(c, d, item, s, edit)
 	renderTaskHistory(c, d, item, s)

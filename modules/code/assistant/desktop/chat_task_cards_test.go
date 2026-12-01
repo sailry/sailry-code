@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 func TestParseTaskSchemeID(t *testing.T) {
@@ -255,8 +257,8 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 		visible: func() bool { return false },
 		data: catalog{
 			recipients: []recipient{
-				{recipientRow: recipientRow{Key: roleKey, Name: "主力开发", Group: "role", ID: roleID.String()}},
-				{recipientRow: recipientRow{Key: teamKey, Name: "开发小队", Group: "team", ID: teamID.String()}},
+				{recipientRow: recipientRow{Key: roleKey, Name: "主力开发", Group: "role", ID: roleID.String()}, draft: view.ConversationDraft{Role: roleID}},
+				{recipientRow: recipientRow{Key: teamKey, Name: "开发小队", Group: "team", ID: teamID.String()}, draft: view.ConversationDraft{Team: teamID}},
 			},
 		},
 	}
@@ -286,8 +288,63 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 	if err := router.handleBotScheme(nil, native.LinkTarget{Node: node, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
 		t.Fatalf("handleBotScheme failed: %v", err)
 	}
-	if len(opened) != 1 || opened[0] != string(PageID) {
-		t.Fatalf("opened pages after bot scheme = %v, want [%s]", opened, PageID)
+	if len(opened) != 1 || opened[0] != string(PageID) || wb.selected != roleKey {
+		t.Fatalf("opened pages %v, selected contact %q", opened, wb.selected)
+	}
+}
+
+func TestBotLinkWaitsForTargetRoster(t *testing.T) {
+	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	role := protocol.RoleProfile{ID: protocol.RoleID{3}, Name: "Reviewer"}
+	roleKey := "role:" + role.ID.String()
+	var ready bool
+	var opened []protocol.NodeID
+	services := view.Services{
+		Node: local, Connected: func() bool { return true },
+		Nodes: func() []view.NodeInfo { return []view.NodeInfo{{ID: peer, Connected: true}} },
+		PrepareOn: func(protocol.NodeID, protocol.Command) (protocol.Request, error) {
+			t.Fatal("navigation prepared a command")
+			return protocol.Request{}, nil
+		},
+		ExecuteOn: func(context.Context, protocol.NodeID, protocol.Request) (protocol.Output, error) {
+			t.Fatal("navigation executed a command")
+			return protocol.Output{}, nil
+		},
+		Snapshot: func(node protocol.NodeID) (*testprotocol.Snapshot, bool) {
+			if node == local {
+				return &testprotocol.Snapshot{Roles: []protocol.RoleProfile{role}}, true
+			}
+			if !ready {
+				return nil, false
+			}
+			return &testprotocol.Snapshot{}, true
+		},
+		OpenSession: func(node protocol.NodeID, session protocol.SessionID) {
+			if session != (protocol.SessionID{}) {
+				t.Fatalf("opened unrelated session %v", session)
+			}
+			opened = append(opened, node)
+		},
+	}
+	wb := &workbench{services: services, visible: func() bool { return true }, loaded: true}
+	wb.hosts.base = services
+	wb.data = readCatalog(services, nil)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+	if err := router.handleBotScheme(nil, native.LinkTarget{Node: peer, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
+		t.Fatal(err)
+	}
+	wb.data = readCatalog(wb.services, nil)
+	wb.projectScreen()
+	if len(opened) != 0 || wb.services.Node != peer || wb.selected != roleKey {
+		t.Fatalf("pending contact on %v = %q, ordinary chats %v", wb.services.Node, wb.selected, opened)
+	}
+	ready = true
+	wb.data = readCatalog(wb.services, nil)
+	wb.projectScreen()
+	wb.projectScreen()
+	if len(opened) != 1 || opened[0] != peer {
+		t.Fatalf("ordinary chats for deleted contact = %v, want one on %v", opened, peer)
 	}
 }
 
