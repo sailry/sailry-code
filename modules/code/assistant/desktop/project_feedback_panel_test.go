@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -150,7 +151,7 @@ func TestProjectFeedbackOpensInRightPanelAndRendersUnifiedDetail(t *testing.T) {
 	if !opened || wb.view != viewRecipient || wb.selected != groupKey {
 		t.Fatalf("external feedback left the group chat: opened=%v view=%v selected=%q", opened, wb.view, wb.selected)
 	}
-	if len(openedTabs) != 1 || openedTabs[0].Kind != projectFeedbackPanelKind || openedTabs[0].Title != "sailry-go · 外部反馈" {
+	if len(openedTabs) != 1 || openedTabs[0].Kind != projectFeedbackPanelKind || openedTabs[0].Title != "sailry-go · 反馈数据" {
 		t.Fatalf("unexpected feedback list panel tab: %+v", openedTabs)
 	}
 	if !tt.HasText("agent.model_request:unavailable") || !tt.HasText("SAILRY-HARNESS-87") {
@@ -206,5 +207,64 @@ func TestProjectFeedbackOpensInRightPanelAndRendersUnifiedDetail(t *testing.T) {
 	ttDetail.Frame()
 	if dismissCalls != 1 {
 		t.Fatalf("expected triage_dismiss call, got %d", dismissCalls)
+	}
+}
+
+func TestFeedbackPanelResourceScopeAndProjectFilter(t *testing.T) {
+	cat := i18n.New(Locales)
+	projA := protocol.ProjectID{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}
+	projB := protocol.ProjectID{2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2}
+	wb := &workbench{
+		active:   true,
+		visible:  func() bool { return true },
+		selected: "team:dev",
+		projection: screen{
+			CharterProjects: []projectNavRow{
+				{ProjectID: projA, Name: "alpha"},
+				{ProjectID: projB, Name: "beta"},
+			},
+		},
+		data: catalog{
+			connected: true,
+			projects: []projectEntry{
+				{id: projA, Name: "alpha"},
+				{id: projB, Name: "beta"},
+			},
+		},
+		triage: []service.TriageItem{
+			{ID: 1, Project: projA, Status: service.TriageOpen, Title: "Alpha crash", Ref: protocol.ExternalRef{Provider: "sentry", Key: "ALPHA-1"}},
+			{ID: 2, Project: projB, Status: service.TriageOpen, Title: "Beta issue", Ref: protocol.ExternalRef{Provider: "github", Key: "#99"}},
+		},
+	}
+	router := &assistantLinkRouter{workbenches: []*workbench{wb}}
+	assembly := &native.Assembly{}
+	registerFeedbackPanelResource(assembly, router)
+	res := feedbackPanelResource(router)
+	if res.Available(&native.PanelState{Scope: ""}) {
+		t.Fatal("feedback resource must not be offered on ConversationPage")
+	}
+	if res.Available(&native.PanelState{Scope: "page/" + string(PageID) + "#records"}) {
+		t.Fatal("feedback resource must not be offered on Records scope")
+	}
+	if !res.Available(&native.PanelState{Scope: "page/" + string(PageID) + "#chat/local/bot:general"}) {
+		t.Fatal("feedback resource must be offered on Bot chat scope")
+	}
+	if !res.Available(&native.PanelState{Scope: "page/" + string(PageID) + "#chat/local/team:dev"}) {
+		t.Fatal("feedback resource must be offered on Group chat scope")
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		ui.Column(c).Fill().Children(func() {
+			res.Render(c, &native.PanelState{}, native.PanelTab{Kind: feedbackPanelResourceKind})
+		})
+	}, 640, 820)
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	for _, want := range []string{"全部项目", "全部来源", "Alpha crash", "Beta issue"} {
+		if !tt.HasText(want) {
+			t.Fatalf("feedback panel missing %q in texts: %q", want, tt.Texts())
+		}
 	}
 }

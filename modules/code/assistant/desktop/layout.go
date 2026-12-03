@@ -114,19 +114,10 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 	return kit.BotAvatarFor("bot:" + id)
 }
 
-// renderSquadPortrait is the shared squad avatar (kit.SquadAvatar), with
-// a readable count of members past the first three even at the sidebar's
-// smallest avatar size.
+// renderSquadPortrait renders the shared squad avatar (kit.SquadAvatar)
+// without a trailing +N overflow counter.
 func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.BotMotion) {
-	count := len(entry.MemberAvatars)
-	if count <= 3 {
-		kit.SquadAvatar(c, entry.ID, entry.MemberAvatars, size)
-		return
-	}
-	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-		kit.SquadAvatar(c.Key("members"), entry.ID, entry.MemberAvatars, size)
-		ui.Text(c.Key("extra"), fmt.Sprintf("+%d", count-3)).FontSize(metricsOf(c).caption).SingleLine().TextColor(theme.Of(c).Description())
-	})
+	kit.SquadAvatar(c, entry.ID, entry.MemberAvatars, size)
 }
 
 // Kit's inset Dialog pads its content 20 DIP inside a 1 DIP edge. These are

@@ -95,7 +95,7 @@ func (p *workbench) renderContactProfile(c *ui.Context) {
 									ui.Column(c.Key("t")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 										ui.Text(c.Key("n"), mem.Row.displayName(c)).FontSize(14).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
 										if mem.Description != "" {
-											ui.Text(c.Key("d"), mem.Description).FontSize(14).TextColor(pal.HeadingInk()).SingleLine().Ellipsis("…")
+											ui.Text(c.Key("d"), mem.Description).FontSize(kit.CaptionFont).TextColor(pal.HeadingInk()).SingleLine().Ellipsis("…")
 										}
 									})
 								})

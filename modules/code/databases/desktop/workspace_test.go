@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,9 +126,20 @@ func (w *databaseWindow) exercise(compiled bool) {
 	if len(profiles) != 1 || profiles[0].Connection.Kind != "sqlite" || !profiles[0].ReadOnly || profiles[0].Sharing == nil || profiles[0].Sharing.Kind != "global" {
 		t.Fatalf("saved profiles = %+v", profiles)
 	}
-	w.Click(w.control(ui.RoleButton, "Database connections"))
-	w.choose(savedName)
-	w.choose("Edit")
+	if compiled {
+		row := w.control(ui.RoleButton, savedName).Bounds
+		w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+		w.Await("database sidebar context menu did not offer Edit", func() bool {
+			return slices.Contains(w.Tester.Menu(), "Edit")
+		})
+		if err := w.Tester.ChooseMenuItem("Edit"); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		w.Click(w.control(ui.RoleButton, "Database connections"))
+		w.choose(savedName)
+		w.choose("Edit")
+	}
 	w.Await("the connection picker did not hand off to the saved SQLite editor", func() bool {
 		field, ok := w.Tester.AccessByRole(ui.RoleTextField, "Database file path")
 		return w.Tester.HasText("Edit connection") && !w.has(ui.RoleTextField, "Search") && ok && visible(field) && field.Value == path
@@ -140,14 +152,29 @@ func (w *databaseWindow) exercise(compiled bool) {
 	if saved := w.profiles(); len(saved) != 1 || saved[0].Name != savedName || saved[0].Revision != profiles[0].Revision {
 		t.Fatalf("testing and canceling changed the saved profile: %+v", saved)
 	}
-	w.clickByName(savedName)
+	if compiled {
+		w.Click(w.control(ui.RoleButton, savedName))
+		w.Await("single-clicking a database profile should only select it", func() bool {
+			info, ok := w.Tester.AccessByRole(ui.RoleButton, savedName)
+			return ok && (info.Selected || info.Checked) && !w.has(ui.RoleButton, "New query")
+		})
+		w.doubleClickByName(savedName)
+	} else {
+		w.clickByName(savedName)
+	}
 	w.expand("main", "fixture_rows")
 	w.Click(w.control(ui.RoleButton, "New query"))
 	const query = "SELECT id, label FROM fixture_rows"
 	w.replace("Code editor", query)
 	w.Click(w.control(ui.RoleButton, "Run"))
 	w.Await("query did not show the original SQLite value and exact integer", func() bool {
-		return w.Tester.HasText("sqlite-actual-row") && w.Tester.HasText("9223372036854775807") && w.Tester.HasText(query)
+		return w.Tester.HasText("sqlite-actual-row") && w.Tester.HasText("9223372036854775807")
+	})
+	if compiled {
+		w.Click(w.control(ui.RoleButton, "History (1)"))
+	}
+	w.Await("history drawer did not show the executed query", func() bool {
+		return w.Tester.HasText(query)
 	})
 	w.Await("the resource-bound assistant did not mount", func() bool {
 		return w.Tester.HasText("Database assistant") && w.has(ui.RoleButton, support.Label("chat_connection_history"))
@@ -291,6 +318,14 @@ func (w *databaseWindow) clickRail(name string) {
 func (w *databaseWindow) clickByName(name string) {
 	w.T.Helper()
 	w.Await("cannot click "+name, func() bool { return w.Tester.Click(name) == nil })
+}
+
+func (w *databaseWindow) doubleClickByName(name string) {
+	w.T.Helper()
+	row := w.control(ui.RoleButton, name)
+	x, y := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
+	w.Tester.ClickAt(x, y)
+	w.Tester.ClickAt(x, y)
 }
 
 func (w *databaseWindow) choose(name string) {

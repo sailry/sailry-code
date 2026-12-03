@@ -16,6 +16,9 @@ func Register(assembly *native.Assembly) {
 	assembly.RegisterPanelResource(native.PanelResource{
 		Kind: native.Files, Label: "files", Icon: page.Feature.Icon, Order: 30,
 		Mods: ui.Cmd, Key: ui.KeyP,
+		Available: func(state *native.PanelState) bool {
+			return !state.Live || state.HasProject
+		},
 		Render: func(c *ui.Context, state *native.PanelState, tab native.PanelTab) {
 			native.RenderFilePanelResource(c, state, tab, renderTree)
 		},

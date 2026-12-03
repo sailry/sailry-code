@@ -1,1 +1,94 @@
 ssh: SSH
+ssh_sidebar_connect: 连接服务器
+ssh_sidebar_servers: 服务器
+ssh_sidebar_ungrouped: 未分组
+ssh_sidebar_new_folder: 新建文件夹
+ssh_sidebar_new_connection: 新建连接
+ssh_sidebar_new_in_folder: 在此文件夹新建连接
+ssh_sidebar_rename_folder: 重命名文件夹
+ssh_sidebar_delete_folder: 删除文件夹
+ssh_sidebar_move_to_folder: 移动到文件夹
+ssh_sidebar_folder_name: 文件夹名称
+ssh_sidebar_folder_placeholder: 例如：生产环境
+ssh_sidebar_folder_invalid: 请输入有效的文件夹名称
+ssh_sidebar_connected: 已连接
+ssh_sidebar_open: 打开
+ssh_sidebar_edit: 编辑
+ssh_sidebar_check: 测试连接
+ssh_sidebar_run: 运行命令
+ssh_sidebar_transfer: 传输文件
+ssh_sidebar_delete: 删除
+ssh_sidebar_cancel: 取消
+ssh_sidebar_save: 保存
+ssh_workspace_empty: 打开 SSH 连接
+ssh_assistant: SSH 助手
+ssh_auth_failed: 认证失败，请检查凭据
+ssh_cancelled: 已取消
+ssh_terminal_exited: 终端已退出（退出码 %{code}）
+ssh_terminal_ended: 终端异常结束
+ssh_command_hint: 输入命令
+ssh_command_exited: 退出码 %{code}
+ssh_command_stdout: 标准输出
+ssh_command_stderr: 标准错误
+ssh_command_truncated: 输出已截断
+ssh_conflict: 连接配置已变化，请重新打开编辑
+ssh_connect: 测试连接
+ssh_connected: 已连接
+ssh_connections: SSH 连接
+ssh_download: 下载
+ssh_edit: 编辑连接
+ssh_failed: 操作失败
+ssh_files_action_failed: 文件操作失败
+ssh_files_count: "%{count} 项"
+ssh_files_loading: 加载中
+ssh_files_delete_confirm: 永久删除所选文件和目录
+ssh_files_denied: 无权访问远程文件
+ssh_files_exists: 同名文件已存在，是否替换
+ssh_files_failed: 无法读取远程目录，点击刷新重试
+ssh_files_missing: 远程路径不存在
+ssh_files_parent: 上级目录
+ssh_files_replace: 替换
+ssh_files_uncertain: 操作结果未确认，请检查远程文件
+ssh_folder: 文件夹
+ssh_folder_none: 未分组
+ssh_form_host_hint: 主机名或 IP 地址
+ssh_form_port_hint: 1–65535
+ssh_form_username_hint: 登录用户名
+ssh_form_password_hint: 输入密码
+ssh_form_passphrase_hint: 私钥口令（可选）
+ssh_form_source_path_hint: 源文件路径
+ssh_form_destination_path_hint: 目标文件路径
+ssh_form_filename_hint: 文件或目录名称
+ssh_inspect: 查询结果
+ssh_invalid: 请检查连接信息
+ssh_key_choose: 选择私钥文件
+ssh_key_invalid_file: 请选择有效的私钥文件
+ssh_key_read_failed: 无法读取私钥文件
+ssh_key_unknown: 确认此主机的密钥
+ssh_new: 新建连接
+ssh_no_project: 暂无项目
+ssh_project_path: 项目文件路径
+ssh_remote_path: SSH 文件路径
+ssh_remove_confirm: 删除连接 %{name}
+ssh_retry: 重试
+ssh_run: 运行
+ssh_running: 正在处理
+ssh_sftp: SFTP 文件
+ssh_sharing_empty: 暂无项目
+ssh_sharing_global: 全局共享
+ssh_sharing_private: 私有使用
+ssh_sharing_projects: 项目共享
+ssh_sharing_title: 使用范围
+ssh_stop: 停止
+ssh_transfer: 传输文件
+ssh_transfer_done: 已传输
+ssh_transferred: 已传输 %{size} 字节
+ssh_unavailable: 连接或回执不可用
+ssh_unknown: 结果未确认，请检查远端后再重试
+ssh_upload: 上传
+ssh_upload_confirm: 上传到 %{path}，已有文件可能被覆盖
+ssh_worktree: 项目目录
+ssh_col_name: 名称
+ssh_col_size: 大小
+ssh_col_mode: 权限
+ssh_col_modified: 修改时间

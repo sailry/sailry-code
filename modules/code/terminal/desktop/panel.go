@@ -11,7 +11,7 @@ func registerPanel(assembly *native.Assembly) {
 		Kind: native.Terminal, Label: "terminal", Icon: icons.Terminal, Order: 20,
 		Mods: ui.Ctrl, Key: ui.KeyBackquote, Numbered: true,
 		Available: func(state *native.PanelState) bool {
-			return !state.Live || state.Worktree && state.TerminalActions != nil
+			return !state.Live || (state.Worktree || state.Scope != "") && state.TerminalActions != nil
 		},
 		Open: native.OpenTerminalTab, Render: native.RenderTerminalTab, Find: native.FindTerminalTab,
 		ConfirmClose: confirmTabClose, Release: native.ReleaseTerminalTab,

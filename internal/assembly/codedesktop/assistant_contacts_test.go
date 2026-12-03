@@ -72,6 +72,8 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	fillAssistantTaskField(w, presets, "Name", "Tech Architect")
 	fillAssistantTaskField(w, presets, "Identifier", "architect")
 	fillAssistantTaskField(w, presets, "Description", "Evaluates technical options and system boundaries.")
+	w.Click(awaitAssistantTaskControl(w, presets, ui.RoleButton, "Model"))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleOption, "fixture"))
 	fillAssistantTaskField(w, presets, "Instructions", "Evaluate technical trade-offs and system boundaries.")
 	clickAssistantTaskFormButton(w, presets, "Save")
 	var architect protocol.RoleID

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -846,7 +847,7 @@ func renderTaskDetail(c *ui.Context, p *workbench, item service.Item, history []
 				})
 			}
 			if visible := filterBossTaskTimeline(history); len(visible) > 0 {
-				renderTaskTimeline(c, i18n.T(c, "assistant_boss_timeline"), visible)
+				renderTaskTimeline(c, i18n.T(c, "assistant_boss_timeline"), p.classifyTaskState(item, blocked), visible)
 			}
 		})
 	})
@@ -1274,12 +1275,168 @@ func filterBossTaskTimeline(records []service.TaskRecord) []service.TaskRecord {
 	out := make([]service.TaskRecord, 0, len(records))
 	for _, r := range records {
 		switch r.Kind {
-		case service.RecordCreated, service.RecordMoved, service.RecordDelivered, service.RecordAccepted, service.RecordReturned:
+		case service.RecordCreated, service.RecordMoved, service.RecordDelivered, service.RecordAccepted, service.RecordReturned, service.RecordNeedsInput, service.RecordInputAnswered:
 			out = append(out, r)
+		case service.RecordNodeWork:
+			switch r.WorkState {
+			case protocol.ProjectTaskWorkSubmitted, protocol.ProjectTaskWorkNeedsInput, protocol.ProjectTaskWorkFailed:
+				out = append(out, r)
+			case protocol.ProjectTaskWorkInProgress:
+				if r.PreviousStatus == service.Todo && r.Status == service.InProgress {
+					out = append(out, r)
+				}
+			}
+		case service.RecordEdited:
+			// Legacy MarkNeedsInputWithDelta records were stored as RecordEdited
+			// with Status=InProgress and the waiting question in Text.
+			if r.Status == service.InProgress && strings.TrimSpace(r.Text) != "" {
+				out = append(out, r)
+			}
 		}
 	}
 	slices.SortStableFunc(out, func(a, b service.TaskRecord) int { return cmp.Compare(b.At, a.At) })
+	return deduplicateTimelineRecords(out)
+}
+
+func timelineRecordCategory(r service.TaskRecord) string {
+	switch r.Kind {
+	case service.RecordCreated:
+		return "created"
+	case service.RecordDelivered:
+		return "delivered"
+	case service.RecordAccepted:
+		return "accepted"
+	case service.RecordReturned:
+		return "returned"
+	case service.RecordNeedsInput:
+		return "needs_input"
+	case service.RecordInputAnswered:
+		return "input_answered"
+	case service.RecordEdited:
+		if r.Status == service.InProgress && strings.TrimSpace(r.Text) != "" {
+			return "needs_input"
+		}
+		return "updated"
+	case service.RecordNodeWork:
+		switch r.WorkState {
+		case protocol.ProjectTaskWorkSubmitted:
+			return "delivered"
+		case protocol.ProjectTaskWorkNeedsInput:
+			return "needs_input"
+		case protocol.ProjectTaskWorkFailed:
+			return "failed"
+		case protocol.ProjectTaskWorkInProgress:
+			return "started"
+		default:
+			return "updated"
+		}
+	case service.RecordMoved:
+		return "moved:" + string(r.Status)
+	default:
+		return "updated"
+	}
+}
+
+func timelineRecordNote(rec service.TaskRecord) string {
+	var raw string
+	switch rec.Kind {
+	case service.RecordReturned, service.RecordNeedsInput, service.RecordInputAnswered:
+		raw = rec.Text
+	case service.RecordEdited:
+		if rec.Status == service.InProgress {
+			raw = rec.Text
+		}
+	case service.RecordMoved:
+		if rec.Status == service.Failed {
+			raw = rec.Text
+		}
+	case service.RecordNodeWork:
+		if rec.WorkState == protocol.ProjectTaskWorkNeedsInput || rec.WorkState == protocol.ProjectTaskWorkFailed {
+			raw = rec.Text
+		}
+	}
+	return cleanTimelineNote(raw)
+}
+
+// deduplicateTimelineRecords collapses consecutive redundant milestones
+// (such as double delivered/needs_input emissions or status moves redundant
+// with an adjacent accept/return/deliver) while preserving distinct rounds.
+func deduplicateTimelineRecords(sorted []service.TaskRecord) []service.TaskRecord {
+	if len(sorted) <= 1 {
+		return sorted
+	}
+	out := make([]service.TaskRecord, 0, len(sorted))
+	for _, r := range sorted {
+		cat := timelineRecordCategory(r)
+		note := timelineRecordNote(r)
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			prevCat := timelineRecordCategory(prev)
+			prevNote := timelineRecordNote(prev)
+			// Collapse consecutive identical categories when they carry no distinct note.
+			if cat == prevCat && (note == "" || prevNote == "" || note == prevNote) {
+				if prevNote == "" && note != "" {
+					out[len(out)-1] = r
+				}
+				continue
+			}
+			// Drop a bare delivered milestone immediately preceding accepted in the same handoff.
+			if prevCat == "accepted" && cat == "delivered" && note == "" {
+				continue
+			}
+			// Drop a bare RecordMoved that echoes the immediately preceding milestone status.
+			if r.Kind == service.RecordMoved && note == "" && sameTimelineStatus(r.Status, prevCat) {
+				continue
+			}
+			if prev.Kind == service.RecordMoved && prevNote == "" && sameTimelineStatus(prev.Status, cat) {
+				out[len(out)-1] = r
+				continue
+			}
+		}
+		out = append(out, r)
+	}
 	return out
+}
+
+func sameTimelineStatus(status service.Status, cat string) bool {
+	switch status {
+	case service.Done:
+		return cat == "accepted"
+	case service.InReview:
+		return cat == "delivered"
+	case service.InProgress:
+		return cat == "started" || cat == "returned" || cat == "input_answered"
+	case service.Failed:
+		return cat == "failed"
+	default:
+		return false
+	}
+}
+
+var (
+	timelineMDLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	timelineFullSHARe  = regexp.MustCompile(`\b([0-9a-f]{40})\b`)
+	timelineCodeSpanRe = regexp.MustCompile("`([^`]+)`")
+	timelineBoldRe     = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+)
+
+// cleanTimelineNote converts raw Markdown links, full 40-char commit SHAs,
+// inline code fences, and multi-line whitespace into clean human-readable copy.
+func cleanTimelineNote(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = timelineMDLinkRe.ReplaceAllString(s, "$1")
+	s = timelineCodeSpanRe.ReplaceAllString(s, "$1")
+	s = timelineBoldRe.ReplaceAllString(s, "$1")
+	s = timelineFullSHARe.ReplaceAllStringFunc(s, func(sha string) string {
+		if len(sha) > 7 {
+			return sha[:7]
+		}
+		return sha
+	})
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // renderTaskDetailSection is a section under a hairline: its muted heading
@@ -1316,14 +1473,24 @@ func renderNumberedList(c *ui.Context, key string, items []string, muted bool) {
 	})
 }
 
+const timelineDefaultLimit = 5
+
 // renderTaskTimeline renders the task's milestones inside a cohesive subtle
-// card with a ringed timeline rail and expandable callout notes.
-func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecord) {
+// card with a continuous vertical timeline rail and clean muted notes aligned
+// directly under each milestone title.
+func renderTaskTimeline(c *ui.Context, label string, currentState taskDisplayState, records []service.TaskRecord) {
 	pal := theme.Of(c)
 	faint := pal.HeadingInk()
-	ui.Column(c.Key("timeline")).Role(ui.RoleList).Label(label).FillWidth().Shrink(0).
+	card := ui.Column(c.Key("timeline")).Role(ui.RoleList).Label(label).FillWidth().Shrink(0).
 		Margin(18, 0, 0, 0).Padding(12, 14).Gap(10).Radius(12).
-		Background(pal.Foreground.Alpha(0.025)).Border(1, pal.Border.Alpha(0.75)).Children(func() {
+		Background(pal.Foreground.Alpha(0.025)).Border(1, pal.Border.Alpha(0.75))
+	showAll := ui.Local(card, "show-all", func() bool { return false })
+	visible := records
+	folded := len(records) > timelineDefaultLimit
+	if folded && !*showAll {
+		visible = records[:timelineDefaultLimit]
+	}
+	card.Children(func() {
 		ui.Row(c.Key("head")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c.Key("label"), label).FontSize(14).FontWeight(500).TextColor(faint).SingleLine()
 			if len(records) > 1 {
@@ -1331,58 +1498,76 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 			}
 		})
 		ui.Column(c.Key("items")).FillWidth().Children(func() {
-			for i, r := range records {
+			for i, r := range visible {
 				rec := r
-				last := i == len(records)-1
-				note := ""
-				if rec.Kind == service.RecordReturned || (rec.Kind == service.RecordMoved && rec.Status == service.Failed) {
-					note = strings.TrimSpace(rec.Text)
-				}
-				tone := faint
-				switch rec.Kind {
-				case service.RecordAccepted:
-					tone = pal.Success
-				case service.RecordDelivered, service.RecordReturned:
-					tone = pal.Warning
-				case service.RecordMoved:
-					if rec.Status == service.Failed {
-						tone = pal.Danger
-					} else {
-						tone = pal.Primary
+				latest := i == 0
+				last := i == len(visible)-1
+				note := timelineRecordNote(rec)
+				dotTone := pal.MutedForeground.Alpha(0.45)
+				showHalo := false
+				if latest {
+					showHalo = currentState != taskStateCancelled
+					switch currentState {
+					case taskStateDone:
+						dotTone = pal.Success
+					case taskStateRunning:
+						dotTone = pal.Primary
+					case taskStateWaiting:
+						dotTone = pal.Warning
+					case taskStateAbnormal:
+						dotTone = pal.Danger
+					case taskStateCancelled:
+						dotTone = pal.MutedForeground
 					}
-				case service.RecordCreated:
-					tone = pal.Primary
+				} else if (rec.Kind == service.RecordNodeWork && rec.WorkState == protocol.ProjectTaskWorkFailed) || (rec.Kind == service.RecordMoved && rec.Status == service.Failed) {
+					dotTone = pal.Danger.Alpha(0.55)
+				}
+				titleColor := pal.MutedForeground
+				titleWeight := 400
+				if latest {
+					titleColor = pal.Foreground.Alpha(0.92)
+					titleWeight = 500
 				}
 				ui.Row(c.Key(i)).Role(ui.RoleListItem).FillWidth().Shrink(0).Gap(10).AlignItems(ui.Stretch).Children(func() {
-					ui.Column(c.Key("rail")).Width(16).Shrink(0).AlignItems(ui.Center).Children(func() {
-						ui.Row(c.Key("halo")).Size(16, 16).Radius(8).Margin(2, 0, 0, 0).Background(tone.Alpha(0.14)).Center().Shrink(0).Children(func() {
-							ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone)
+					ui.Column(c.Key("rail")).Width(14).Shrink(0).AlignItems(ui.Center).Children(func() {
+						dotSlot := ui.Row(c.Key("dot-slot")).Size(14, 20).Center().Shrink(0)
+						dotSlot.Children(func() {
+							if showHalo {
+								ui.Row(c.Key("halo")).Size(14, 14).Radius(7).Center().Background(dotTone.Alpha(0.16)).Children(func() {
+									ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(dotTone)
+								})
+							} else {
+								ui.Box(c.Key("dot")).Size(5, 5).Radius(2.5).Background(dotTone)
+							}
 						})
 						if !last {
-							ui.Box(c.Key("line")).Width(1).Grow(1).Margin(4, 0, 2, 0).Background(pal.Border.Alpha(0.85))
+							ui.Box(c.Key("line")).Width(1).Grow(1).Background(pal.Border.Alpha(0.7))
 						}
 					})
 					pad := float32(12)
+					if note != "" {
+						pad = 14
+					}
 					if last {
 						pad = 0
 					}
-					ui.Column(c.Key("content")).Grow(1).Shrink(1).MinWidth(0).Gap(6).Padding(0, 0, pad, 0).Children(func() {
-						ui.Row(c.Key("row-head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c.Key("title"), bossRecordTitle(c, rec)).FontSize(14).FontWeight(500).TextColor(pal.Foreground.Alpha(0.9)).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+					ui.Column(c.Key("content")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Padding(0, 0, pad, 0).Children(func() {
+						ui.Row(c.Key("row-head")).FillWidth().MinHeight(20).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c.Key("title"), bossRecordTitle(c, rec)).FontSize(14).FontWeight(titleWeight).TextColor(titleColor).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 							if rec.At > 0 {
 								ui.Text(c.Key("at"), kit.FormatTimestampMs(rec.At)).FontSize(12).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
 							}
 						})
 						if note != "" {
-							noteBox := ui.ButtonBase(c.Key("note-box")).Label(note).FillWidth().MinWidth(0).
-								Padding(8, 10).Radius(8).Background(pal.Foreground.Alpha(0.035)).
+							noteBtn := ui.ButtonBase(c.Key("note-box")).Label(note).FillWidth().MinWidth(0).
 								Justify(ui.Start).Cursor(ui.CursorPointer)
-							expanded := ui.Local(noteBox, "expanded", func() bool { return false })
-							if noteBox.Hovered() {
-								noteBox.Background(pal.Foreground.Alpha(0.05))
+							expanded := ui.Local(noteBtn, "expanded", func() bool { return false })
+							noteColor := pal.MutedForeground.Alpha(0.82)
+							if noteBtn.Hovered() {
+								noteColor = pal.Foreground.Alpha(0.88)
 							}
-							noteBox.OnClick(func() { *expanded = !*expanded }).Children(func() {
-								txt := ui.Text(c.Key("note"), note).FontSize(14).LineHeight(1.55).TextColor(pal.MutedForeground).FillWidth()
+							noteBtn.OnClick(func() { *expanded = !*expanded }).Children(func() {
+								txt := ui.Text(c.Key("note"), note).FontSize(14).LineHeight(1.5).TextColor(noteColor).FillWidth()
 								if !*expanded {
 									txt.MaxLines(2).Ellipsis("…")
 								}
@@ -1392,6 +1577,21 @@ func renderTaskTimeline(c *ui.Context, label string, records []service.TaskRecor
 				})
 			}
 		})
+		if folded {
+			toggleLabel := i18n.T(c, "assistant_timeline_show_all", "count", fmt.Sprint(len(records)))
+			chevron := icons.ChevronDown
+			if *showAll {
+				toggleLabel = i18n.T(c, "assistant_timeline_show_less")
+				chevron = icons.ChevronUp
+			}
+			ui.Row(c.Key("toggle-row")).FillWidth().Padding(8, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(pal.Border.Alpha(0.5)).Children(func() {
+				toggle := kit.Ghost(c.Key("toggle-all"), toggleLabel, false).Height(26).Padding(0, 6).Gap(4).AlignItems(ui.Center)
+				toggle.OnClick(func() { *showAll = !*showAll }).Children(func() {
+					ui.Text(c, toggleLabel).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
+					ui.Icon(c, chevron).FontSize(12).TextColor(pal.MutedForeground)
+				})
+			})
+		}
 	})
 }
 
@@ -1423,6 +1623,28 @@ func bossRecordTitle(c *ui.Context, r service.TaskRecord) string {
 		return i18n.T(c, "assistant_task_record_accepted")
 	case service.RecordReturned:
 		return i18n.T(c, "assistant_task_record_returned")
+	case service.RecordNeedsInput:
+		return i18n.T(c, "assistant_task_record_needs_input")
+	case service.RecordInputAnswered:
+		return i18n.T(c, "assistant_task_record_input_answered")
+	case service.RecordEdited:
+		if r.Status == service.InProgress && strings.TrimSpace(r.Text) != "" {
+			return i18n.T(c, "assistant_task_record_needs_input")
+		}
+		return i18n.T(c, "assistant_task_record_updated")
+	case service.RecordNodeWork:
+		switch r.WorkState {
+		case protocol.ProjectTaskWorkSubmitted:
+			return i18n.T(c, "assistant_task_record_delivered")
+		case protocol.ProjectTaskWorkNeedsInput:
+			return i18n.T(c, "assistant_task_record_needs_input")
+		case protocol.ProjectTaskWorkFailed:
+			return i18n.T(c, "assistant_task_record_failed")
+		case protocol.ProjectTaskWorkInProgress:
+			return i18n.T(c, "assistant_task_record_started")
+		default:
+			return i18n.T(c, "assistant_task_record_updated")
+		}
 	case service.RecordMoved:
 		return i18n.T(c, "assistant_task_record_moved", "status", statusLabel(c, r.Status))
 	default:

@@ -2,11 +2,10 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"math"
-	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -15,7 +14,7 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 	var sent protocol.RequestID
 	var runs int
 	node := protocol.NodeID{1}
-	r := &requests{drafts: make(map[protocol.RequestID]requestDraft), services: view.Services{
+	r := newRequestManager(view.Services{
 		Prepare: func(command protocol.Command) protocol.Request { return protocol.NewRequest(node, command) },
 		Settle: func(_ context.Context, request protocol.Request) (protocol.Output, error) {
 			runs++
@@ -33,27 +32,38 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 				Kind: "query", Data: protocol.DatabaseResultSet{Columns: []string{"large"}, Rows: [][]protocol.DatabaseValue{{{Kind: "integer", Data: int64(math.MaxInt64)}}}},
 			}}}, nil
 		},
-	}}
-	args := []json.RawMessage{json.RawMessage(`{"kind":"query_database","data":{"read_only":true,"database":null,"profile":"` + protocol.NewDatabaseID().String() + `","expected_revision":"18446744073709551615","sql":"SELECT 1","row_limit":1000,"timeout_ms":30000}}`)}
-	id, err := r.prepareRequest(t.Context(), args)
+	})
+	profile := protocol.DatabaseProfile{ID: protocol.NewDatabaseID(), Revision: math.MaxUint64}
+	cmd, err := queryCommand(profile, nil, "SELECT 1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := []json.RawMessage{id}
-	if reply, err := r.complete(t.Context(), identity); err != nil || !strings.Contains(string(reply), `"code":"outcome_unknown"`) {
-		t.Fatalf("first execution = %s, %v", reply, err)
+	id, err := r.prepareCommand(cmd)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := r.complete(t.Context(), identity); err == nil {
+	if _, flt, err := r.complete(t.Context(), id); err != nil || flt == nil || flt.Code != protocol.ErrorCodeOutcomeUnknown {
+		t.Fatalf("first execution = %+v, %v", flt, err)
+	}
+	if _, _, err := r.complete(t.Context(), id); err == nil {
 		t.Fatal("the same request draft was redispatched")
 	}
-	if receipt, err := r.outcome(t.Context(), identity); err != nil || !strings.Contains(string(receipt), `"kind":"completed"`) || !strings.Contains(string(receipt), `"value":"9223372036854775807"`) {
-		t.Fatalf("inspection did not return exact SQLite data: %s, %v", receipt, err)
+	kind, output, flt, err := r.outcome(t.Context(), id)
+	if err != nil || flt != nil || kind != outcomeCompleted {
+		t.Fatalf("inspection failed: kind=%v, fault=%+v, err=%v", kind, flt, err)
+	}
+	outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](output.Data)
+	if !ok || outcome.Kind != "query" {
+		t.Fatalf("unexpected outcome: %+v", output)
+	}
+	rs, ok := protocol.DataAs[protocol.DatabaseResultSet](outcome.Data)
+	if !ok || len(rs.Rows) != 1 || formatCell(rs.Rows[0][0]) != "9223372036854775807" {
+		t.Fatalf("inspection did not return exact SQLite data: %+v", rs)
 	}
 	if runs != 1 {
 		t.Fatalf("expected one dispatched request, got %d", runs)
 	}
-	foreign := []json.RawMessage{json.RawMessage(`{"kind":"cancel_database","data":{"request":"` + protocol.NewRequestID().String() + `"}}`)}
-	if _, err := r.prepareRequest(t.Context(), foreign); err == nil {
+	if _, err := r.prepareCommand(cancelCommand(protocol.NewRequestID())); err == nil {
 		t.Fatal("the database view prepared cancellation of an unrelated request")
 	}
 }
@@ -61,24 +71,102 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 func TestDatabasePreparedConnectionUsesNativeSecretHandle(t *testing.T) {
 	const password = "sqlite-test-never-printed"
 	var captured protocol.Command
-	r := &requests{drafts: make(map[protocol.RequestID]requestDraft), services: view.Services{
+	r := newRequestManager(view.Services{
+		Node: protocol.NodeID{1},
 		Prepare: func(command protocol.Command) protocol.Request {
 			captured = command
 			return protocol.NewRequest(protocol.NodeID{1}, command)
 		},
-	}, credential: func(value string) (protocol.Secret, error) {
-		if value != "protected-handle" {
-			t.Fatalf("not a protected handle: %q", value)
-		}
-		return protocol.NewSecret(password), nil
-	}}
-	args := []json.RawMessage{json.RawMessage(`{"profile":{"id":"` + protocol.NewDatabaseID().String() + `","revision":"18446744073709551615","name":"fixture","read_only":true,"connection":{"kind":"network","engine":"mysql","host":"fixture.invalid","port":3306,"database":"fixture","username":"fixture","tls":"require"}},"testing":true,"secret":"protected-handle"}`)}
-	draft, err := r.prepareDatabase(t.Context(), args)
-	if err != nil || strings.Contains(string(draft), password) {
-		t.Fatalf("the connection draft did not return a protected request identity: %v", err)
+	})
+	profile := protocol.DatabaseProfile{
+		ID:       protocol.NewDatabaseID(),
+		Revision: math.MaxUint64,
+		Name:     "fixture",
+		ReadOnly: true,
+		Connection: protocol.DatabaseConnection{
+			Kind: "network",
+			Data: protocol.DatabaseConnectionNetworkPayload{
+				Engine:   protocol.DatabaseEngineMysql,
+				Host:     "fixture.invalid",
+				Port:     3306,
+				Database: "fixture",
+				Username: "fixture",
+				Tls:      protocol.DatabaseTlsRequire,
+			},
+		},
+	}
+	id, err := r.prepareDatabase(profile, password, true)
+	if err != nil || id == (protocol.RequestID{}) {
+		t.Fatalf("prepareDatabase failed: %v", err)
 	}
 	command, ok := captured.Data.(protocol.CommandTestDatabasePayload)
 	if !ok || captured.Kind != "test_database" || command.ExpectedRevision != math.MaxUint64 || command.Password == nil || command.Password.Expose() != password {
 		t.Fatal("protected credential or exact revision did not reach the native test command")
+	}
+}
+
+func TestDatabaseEditorValidationReturnsInvalidRequestFault(t *testing.T) {
+	dupID := protocol.ProjectID{1}
+	cases := []struct {
+		name  string
+		draft *editorDraft
+	}{
+		{
+			name:  "empty projects sharing",
+			draft: &editorDraft{engine: string(protocol.DatabaseEngineSqlite), sharingScope: "projects"},
+		},
+		{
+			name:  "duplicate projects sharing",
+			draft: &editorDraft{engine: string(protocol.DatabaseEngineSqlite), sharingScope: "projects", projects: []protocol.ProjectID{dupID, dupID}},
+		},
+		{
+			name:  "unknown sharing scope",
+			draft: &editorDraft{engine: string(protocol.DatabaseEngineSqlite), sharingScope: "other"},
+		},
+		{
+			name:  "invalid port",
+			draft: &editorDraft{engine: string(protocol.DatabaseEnginePostgres), method: "tcp", port: "70000", sharingScope: "private"},
+		},
+		{
+			name:  "missing ssh choice",
+			draft: &editorDraft{engine: string(protocol.DatabaseEnginePostgres), method: "ssh", port: "5432", sshID: "missing", sharingScope: "private"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.draft.buildProfile(nil)
+			if err == nil {
+				t.Fatal("expected validation error")
+			}
+			flt := requestFault(err)
+			if flt.Code != protocol.ErrorCodeInvalidRequest {
+				t.Fatalf("expected ErrorCodeInvalidRequest, got %q (%v)", flt.Code, flt)
+			}
+			if key := failureKey(&flt); key == "db_unknown" {
+				t.Fatalf("validation error misclassified as %q", key)
+			}
+		})
+	}
+}
+
+func TestDatabaseWorkspacePostSkipsCallbackAfterClose(t *testing.T) {
+	var queued func(*ui.Context)
+	w := newWorkspace(t.Context(), nil, view.Services{
+		Post: func(fn func(*ui.Context)) bool {
+			queued = fn
+			return true
+		},
+	})
+	called := false
+	w.post(func(*ui.Context) {
+		called = true
+	})
+	if queued == nil {
+		t.Fatal("expected callback to be posted while workspace is open")
+	}
+	w.close()
+	queued(nil)
+	if called {
+		t.Fatal("expected queued post callback to be skipped after workspace close")
 	}
 }

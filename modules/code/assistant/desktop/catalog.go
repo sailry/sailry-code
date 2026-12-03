@@ -30,6 +30,7 @@ type teamMeta struct {
 	Members      []protocol.RoleID
 	Lead         *protocol.RoleID
 	Model        string // the bound model's name; empty follows the default
+	MemberModels map[protocol.RoleID]string
 }
 
 type roleMeta struct {
@@ -200,16 +201,26 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			v := *team.Lead
 			lead = &v
 		}
+		var memberModels map[protocol.RoleID]string
+		if len(team.MemberModels) > 0 {
+			memberModels = make(map[protocol.RoleID]string, len(team.MemberModels))
+			for id, m := range team.MemberModels {
+				if name := strings.TrimSpace(m.Model); name != "" {
+					memberModels[id] = name
+				}
+			}
+		}
 		out.teamDetails[key] = teamMeta{
 			Key:          team.Key,
 			Description:  team.Description,
 			Instructions: team.Instructions,
 			Members:      slices.Clone(team.Members),
 			Lead:         lead,
+			MemberModels: memberModels,
 		}
-		if team.Model != nil {
+		if team.Model != nil && strings.TrimSpace(team.Model.Model) != "" {
 			meta := out.teamDetails[key]
-			meta.Model = team.Model.Model
+			meta.Model = strings.TrimSpace(team.Model.Model)
 			out.teamDetails[key] = meta
 		}
 		out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Team: team.ID}})
@@ -226,9 +237,9 @@ func (out *catalog) addRoster(roles []protocol.RoleProfile, teams []protocol.Tea
 			Instructions: role.Instructions,
 			ReadOnly:     role.ReadOnly,
 		}
-		if role.Model != nil {
+		if role.Model != nil && strings.TrimSpace(role.Model.Model) != "" {
 			meta := out.roleDetails[key]
-			meta.Model = role.Model.Model
+			meta.Model = strings.TrimSpace(role.Model.Model)
 			out.roleDetails[key] = meta
 		}
 		out.recipients = append(out.recipients, recipient{row, view.ConversationDraft{Role: role.ID}})

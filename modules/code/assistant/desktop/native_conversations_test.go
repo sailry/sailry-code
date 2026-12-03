@@ -207,7 +207,9 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 	memberID := protocol.RoleID{3}
 	emptyTeam := protocol.TeamProfile{ID: protocol.TeamID{4}, Name: "Empty"}
 	multiNoLead := protocol.TeamProfile{ID: protocol.TeamID{5}, Name: "Multi", Members: []protocol.RoleID{leadID, memberID}}
-	multiWithLead := protocol.TeamProfile{ID: protocol.TeamID{6}, Name: "Ready", Members: []protocol.RoleID{leadID, memberID}, Lead: &leadID}
+	multiNoModel := protocol.TeamProfile{ID: protocol.TeamID{7}, Name: "NoModel", Members: []protocol.RoleID{leadID, memberID}, Lead: &leadID}
+	multiWithLead := protocol.TeamProfile{ID: protocol.TeamID{6}, Name: "Ready", Members: []protocol.RoleID{leadID, memberID}, Lead: &leadID, MemberModels: map[protocol.RoleID]protocol.RoleModel{leadID: {Model: "claude-sonnet"}}}
+	unconfiguredBotID := protocol.RoleID{8}
 
 	var mounts []view.ConversationSpec
 	var opened []string
@@ -230,12 +232,24 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 		},
 		data: catalog{connected: true, teamDetails: make(map[string]teamMeta), roleDetails: make(map[string]roleMeta)},
 	}
-	p.data.addRoster([]protocol.RoleProfile{{ID: leadID, Name: "Lead"}, {ID: memberID, Name: "Member"}}, []protocol.TeamProfile{emptyTeam, multiNoLead, multiWithLead})
+	p.data.addRoster([]protocol.RoleProfile{{ID: leadID, Name: "Lead"}, {ID: memberID, Name: "Member"}, {ID: unconfiguredBotID, Name: "NoModelBot"}}, []protocol.TeamProfile{emptyTeam, multiNoLead, multiNoModel, multiWithLead})
 
 	p.selectRecipient("team:" + emptyTeam.ID.String())
 	p.projectScreen()
 	if mounts[0].CanSend() {
 		t.Fatal("empty group chat should disable sending")
+	}
+	cat := i18n.New(Locales)
+	var emptyNotice *view.ComposerNotice
+	testerEmpty := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		emptyNotice = mounts[0].ComposerNotice(c)
+	}, 600, 120, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	testerEmpty.SetLocale("en")
+	testerEmpty.Frame()
+	if emptyNotice == nil || !emptyNotice.Warning || emptyNotice.Text != cat.In("en", "assistant_group_members_needed") || emptyNotice.ActionLabel != cat.In("en", "assistant_card_group_settings") || emptyNotice.OnAction == nil {
+		t.Fatalf("unexpected empty group notice: %+v", emptyNotice)
 	}
 
 	p.selectRecipient("team:" + multiNoLead.ID.String())
@@ -247,7 +261,6 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 	if specNoLead.ComposerTop != nil || specNoLead.ComposerNotice == nil {
 		t.Fatalf("expected coordinator prompt via ComposerNotice instead of ComposerTop")
 	}
-	cat := i18n.New(Locales)
 	var notice *view.ComposerNotice
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, cat)
@@ -264,15 +277,59 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 		t.Fatalf("choose coordinator opened %v", opened)
 	}
 
+	p.selectRecipient("team:" + multiNoModel.ID.String())
+	p.projectScreen()
+	specNoModel := mounts[2]
+	if specNoModel.CanSend() {
+		t.Fatal("group without a configured model should disable sending")
+	}
+	var groupModelNotice *view.ComposerNotice
+	testerNoModel := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		groupModelNotice = specNoModel.ComposerNotice(c)
+	}, 400, 100)
+	testerNoModel.SetLocale("en")
+	testerNoModel.Frame()
+	if groupModelNotice == nil || !groupModelNotice.Warning || groupModelNotice.Text != cat.In("en", "assistant_group_model_needed") || groupModelNotice.ActionLabel != cat.In("en", "assistant_choose_model") || groupModelNotice.OnAction == nil {
+		t.Fatalf("unexpected group model notice: %+v", groupModelNotice)
+	}
+	opened = nil
+	groupModelNotice.OnAction()
+	if !slices.Equal(opened, []string{"group:" + multiNoModel.ID.String()}) {
+		t.Fatalf("choose group model opened %v", opened)
+	}
+
+	p.selectRecipient("role:" + unconfiguredBotID.String())
+	p.projectScreen()
+	specBotNoModel := mounts[3]
+	if specBotNoModel.CanSend() {
+		t.Fatal("Bot without a configured model should disable sending")
+	}
+	var botModelNotice *view.ComposerNotice
+	testerBotNoModel := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		botModelNotice = specBotNoModel.ComposerNotice(c)
+	}, 400, 100)
+	testerBotNoModel.SetLocale("en")
+	testerBotNoModel.Frame()
+	if botModelNotice == nil || !botModelNotice.Warning || botModelNotice.Text != cat.In("en", "assistant_bot_model_needed") || botModelNotice.ActionLabel != cat.In("en", "assistant_choose_model") || botModelNotice.OnAction == nil {
+		t.Fatalf("unexpected Bot model notice: %+v", botModelNotice)
+	}
+	opened = nil
+	botModelNotice.OnAction()
+	if !slices.Equal(opened, []string{"bot:" + unconfiguredBotID.String()}) {
+		t.Fatalf("choose Bot model opened %v", opened)
+	}
+
 	p.selectRecipient("team:" + multiWithLead.ID.String())
 	p.projectScreen()
-	if !mounts[2].CanSend() {
-		t.Fatal("group with coordinator should allow sending")
+	if !mounts[4].CanSend() {
+		t.Fatal("group with coordinator and model should allow sending")
 	}
 	var readyNotice *view.ComposerNotice
 	testerReady := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
-		readyNotice = mounts[2].ComposerNotice(c)
+		readyNotice = mounts[4].ComposerNotice(c)
 	}, 300, 80)
 	testerReady.SetLocale("en")
 	testerReady.Frame()
@@ -688,7 +745,7 @@ func TestArchivedBotAndGroupKeepReadOnlyHistoryAndOriginalSpeaker(t *testing.T) 
 
 func TestContactHistoryUsesTheOriginalSessionAfterDeletion(t *testing.T) {
 	node := protocol.NodeID{1}
-	role := protocol.RoleProfile{ID: protocol.RoleID{2}, Name: "Review"}
+	role := protocol.RoleProfile{ID: protocol.RoleID{2}, Name: "Review", Model: &protocol.RoleModel{Model: "claude-sonnet"}}
 	key := "role:" + role.ID.String()
 	session := view.Session{ID: protocol.SessionID{3}, Association: &view.ConversationAssociation{
 		Namespace: assistantNamespace, Kind: service.BotDeskAssociation, ID: role.ID.String(),
@@ -733,7 +790,7 @@ func TestContactDraftOpensWhenBoardReadFails(t *testing.T) {
 	role := protocol.RoleID{2}
 	team := protocol.TeamID{3}
 	snap := testprotocol.Snapshot{
-		Roles: []protocol.RoleProfile{{ID: role, Name: "Helper"}},
+		Roles: []protocol.RoleProfile{{ID: role, Name: "Helper", Model: &protocol.RoleModel{Model: "claude-sonnet"}}},
 		Teams: []protocol.TeamProfile{{ID: team, Name: "Squad", Members: []protocol.RoleID{role}, Lead: &role}},
 	}
 	readErr := errors.New("board read failed")

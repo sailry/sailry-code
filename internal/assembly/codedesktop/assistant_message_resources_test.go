@@ -55,7 +55,8 @@ func newAssistantResourceProbe(t *testing.T, script *nodetest.Script, withWebVie
 	profile := filepath.Join(t.TempDir(), "profile")
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SeedDefaults(t, owner, nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull))
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	nodetest.SeedDefaults(t, owner, config)
 
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
@@ -72,11 +73,13 @@ func newAssistantResourceProbe(t *testing.T, script *nodetest.Script, withWebVie
 
 	roleID := protocol.NewRoleID()
 	teamID := nativeprotocol.NewTeamID()
+	fixtureModel := map[string]any{"provider": config.Provider, "model": config.Model}
 	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
 		"expected_revision": 0,
 		"role": map[string]any{
 			"id": roleID, "key": "resource_bot", "name": botName, "revision": 0,
 			"description": "", "read_only": false, "skills": []string{}, "instructions": "",
+			"model": fixtureModel,
 		},
 	}))
 	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
@@ -85,6 +88,7 @@ func newAssistantResourceProbe(t *testing.T, script *nodetest.Script, withWebVie
 			"id": teamID, "key": "resource_squad", "name": groupName, "revision": 0,
 			"description": "", "instructions": "Coordinate resource probes.",
 			"lead": roleID, "members": []protocol.RoleID{roleID},
+			"model": fixtureModel,
 		},
 	}))
 

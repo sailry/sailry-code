@@ -2,20 +2,25 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 )
 
 // The window retains the SQL and connection drafts. Only the visible page
-// observes Node changes; reentering asks the script to refresh its catalogs.
+// observes Node changes; reentering refreshes its catalogs without executing SQL.
 type visibility struct {
 	mu      sync.Mutex
 	changed chan struct{}
 	ctx     context.Context
 	cancel  context.CancelFunc
 	entry   uint64
+}
+
+func newVisibility() visibility {
+	return visibility{changed: make(chan struct{})}
 }
 
 func (v *visibility) set(parent context.Context, shown bool) {
@@ -41,17 +46,19 @@ func (v *visibility) current() (context.Context, string, <-chan struct{}) {
 	return v.ctx, strconv.FormatUint(v.entry, 10), v.changed
 }
 
-func (p *window) nextChange(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	seen, err := argument[string](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	if p.services.Next == nil {
-		return nil, fault("change observation is unavailable")
+type changeEvent struct {
+	Cursor    string
+	Entry     string
+	Connected bool
+}
+
+func (v *visibility) nextChange(ctx context.Context, services view.Services, seen string) (changeEvent, error) {
+	if services.Next == nil {
+		return changeEvent{}, fault("change observation is unavailable")
 	}
 	priorEntry, cursor, _ := strings.Cut(seen, "/")
 	for ctx.Err() == nil {
-		active, entry, changed := p.entries.current()
+		active, entry, changed := v.current()
 		if active == nil {
 			select {
 			case <-ctx.Done():
@@ -64,20 +71,20 @@ func (p *window) nextChange(ctx context.Context, args []json.RawMessage) (json.R
 		}
 		read, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(active, cancel)
-		value, err := p.services.Next(read, cursor)
+		value, err := services.Next(read, cursor)
 		stop()
 		cancel()
 		if active.Err() != nil {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return changeEvent{}, err
 		}
-		return json.Marshal(struct {
-			Cursor    string `json:"cursor"`
-			Entry     string `json:"entry"`
-			Connected bool   `json:"connected"`
-		}{entry + "/" + value.Cursor, entry, value.Connected})
+		return changeEvent{
+			Cursor:    entry + "/" + value.Cursor,
+			Entry:     entry,
+			Connected: value.Connected,
+		}, nil
 	}
-	return nil, ctx.Err()
+	return changeEvent{}, ctx.Err()
 }

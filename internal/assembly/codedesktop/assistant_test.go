@@ -48,8 +48,9 @@ func TestAssistantWorkspaceKeepsNavigationAndMountsNativeConversation(t *testing
 		w.Do(command)
 	}
 	roleID, teamID := protocol.NewRoleID().String(), protocol.NewRoleID().String()
-	put("put_role", `{"expected_revision":0,"role":{"id":"`+roleID+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":true,"skills":[],"instructions":""}}`)
-	put("put_team", `{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Coordinate release work.","members":["`+roleID+`"]}}`)
+	fixtureModel := `{"provider":"` + ordinary.Config.Provider.String() + `","model":"` + ordinary.Config.Model + `"}`
+	put("put_role", `{"expected_revision":0,"role":{"id":"`+roleID+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":true,"skills":[],"instructions":"","model":`+fixtureModel+`}}`)
+	put("put_team", `{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Coordinate release work.","members":["`+roleID+`"],"model":`+fixtureModel+`}}`)
 	callDesktopBoard[workitems.Charter](t, w, "charter_save", project.ID, map[string]any{
 		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
 		"goal": "Coordinate release work.", "autonomy": workitems.AutonomyPropose,
@@ -139,7 +140,7 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 	script := nodetest.NewScript(nodetest.Step{})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1568, 910)
@@ -149,6 +150,7 @@ func TestSailryKeepsWelcomeNearInputAndHistoryAtTop(t *testing.T) {
 		"role": map[string]any{
 			"id": protocol.NewRoleID(), "key": "release_bot", "name": welcome, "revision": 0,
 			"description": "", "read_only": false, "skills": []string{}, "instructions": "",
+			"model": map[string]any{"provider": config.Provider, "model": config.Model},
 		},
 	}))
 	openAssistantSidebar(w, welcome)
@@ -413,12 +415,25 @@ func openAssistantProjectSettings(w *support.Window, project string) string {
 	}
 	create := teamID == (nativeprotocol.TeamID{})
 	if create {
+		var model *nativeprotocol.RoleModel
+		for _, p := range w.Controller.Snapshot().Providers {
+			if p.Enabled && len(p.Models) > 0 {
+				id := p.DefaultModel
+				if id == "" {
+					id = p.Models[0].ID
+				}
+				model = &nativeprotocol.RoleModel{Provider: p.ID, Model: id}
+				break
+			}
+		}
 		role := nativeprotocol.DefaultRoleProfile()
 		role.ID, role.Key, role.Name = protocol.NewRoleID(), "maintainer", "Maintainer"
+		role.Model = model
 		w.Do(nodetest.DecodeCommand(w.T, "put_role", map[string]any{"expected_revision": 0, "role": role}))
 		team := nativeprotocol.DefaultTeamProfile()
 		team.ID, team.Key, team.Name = nativeprotocol.NewTeamID(), "maintainers", group
 		team.Members = []protocol.RoleID{role.ID}
+		team.Model = model
 		w.Do(nodetest.DecodeCommand(w.T, "put_team", map[string]any{"expected_revision": 0, "team": team}))
 		teamID = team.ID
 	}

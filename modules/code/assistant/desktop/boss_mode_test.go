@@ -501,7 +501,7 @@ func TestBossModeRecordsMergeAndReworkMountConversationOnDemand(t *testing.T) {
 					{recipientRow: recipientRow{Key: ownerKey, ID: roleID.String(), Group: "role", Name: "Coder"}, draft: view.ConversationDraft{Role: roleID}},
 				},
 				teamDetails: map[string]teamMeta{
-					groupKey: {Key: groupKey, Members: []protocol.RoleID{roleID}, Lead: &roleID},
+					groupKey: {Key: groupKey, Members: []protocol.RoleID{roleID}, Lead: &roleID, Model: "claude-sonnet"},
 				},
 				sessions: sessions,
 				associated: map[service.Scope]protocol.SessionID{

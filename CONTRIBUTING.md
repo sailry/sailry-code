@@ -80,7 +80,7 @@ reuse its Turso library. Keep `go.work` and `go.work.sum` local.
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/sailry-code-desktop` | Desktop entry point, `mygo.json` metadata (`0.4.0-alpha.1`, `ai.sailry.desktop`), macOS/Windows packaging wrappers |
+| `cmd/sailry-code-desktop` | Desktop entry point, `mygo.json` metadata (`0.4.0-alpha.2`, `ai.sailry.desktop`), macOS/Windows packaging wrappers |
 | `cmd/sailry-code-host` | Headless Host entry point and archive packaging wrapper |
 | `cmd/update-feed` | Ed25519 update feed signer for macOS and Windows Desktop archives |
 | `cmd/package-env.sh` | Shared packaging environment (`SAILRY_PRODUCT=code`, Desktop/Host entry paths, release repo) |

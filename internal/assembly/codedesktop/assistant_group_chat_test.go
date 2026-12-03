@@ -22,7 +22,7 @@ func TestBotProjectMentionKeepsSingleConversationAndSavesReference(t *testing.T)
 	script := nodetest.NewScript(nodetest.Step{})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	const roleName, trigger = "Reviewer", "@Release"
@@ -32,7 +32,8 @@ func TestBotProjectMentionKeepsSingleConversationAndSavesReference(t *testing.T)
 	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
 		"expected_revision": 0,
 		"role": map[string]any{"id": roleID, "key": "reviewer", "name": roleName, "revision": 0,
-			"description": "", "read_only": true, "skills": []string{}, "instructions": ""},
+			"description": "", "read_only": true, "skills": []string{}, "instructions": "",
+			"model": map[string]any{"provider": config.Provider, "model": config.Model}},
 	}))
 	openAssistantSidebar(w, roleName)
 	awaitAssistantWorkspaceComposer(w, true, project.Name)

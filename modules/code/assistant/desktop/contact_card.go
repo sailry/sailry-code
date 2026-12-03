@@ -161,8 +161,6 @@ func (p *workbench) renderContactCard(
 					SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				ui.Box(c.Key("gap")).Grow(1)
 				ui.Row(c.Key("actions")).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
-					kit.IconButton(c.Key("records"), recordsNavIcon, i18n.T(c, "assistant_timeline_title"), 28, false).
-						TextColor(pal.HeadingInk()).OnClick(closeThen(func() { p.openContactTimelinePanel(c, rec.Key, recordStatusAll) }))
 					settingsLabel, editKind := i18n.T(c, "assistant_card_bot_settings"), "bot"
 					if isGroup {
 						settingsLabel, editKind = i18n.T(c, "assistant_card_group_settings"), "group"
@@ -294,8 +292,8 @@ func (p *workbench) renderContactCardTaskSections(c *ui.Context, contactKey stri
 							})
 							ui.Column(c.Key("lines")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Row(c.Key("top")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Text(c.Key("t"), item.Title).FontSize(14).TextColor(pal.BodyInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-									ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(14).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
+									ui.Text(c.Key("t"), item.Title).FontSize(kit.RowFont).TextColor(pal.BodyInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+									ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
 								})
 								note, at := detail(item)
 								ownerKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
@@ -311,12 +309,12 @@ func (p *workbench) renderContactCardTaskSections(c *ui.Context, contactKey stri
 											leftText = joinNonEmpty([]string{note, ownerName})
 										}
 										if leftText != "" {
-											ui.Text(c.Key("b"), leftText).FontSize(14).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+											ui.Text(c.Key("b"), leftText).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 										} else {
 											ui.Spacer(c)
 										}
 										if stamp := kit.FormatTimestampMs(at); stamp != "" {
-											ui.Text(c.Key("at"), stamp).FontSize(12).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
+											ui.Text(c.Key("at"), stamp).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
 										}
 									})
 								}
@@ -334,9 +332,6 @@ func (p *workbench) renderContactCardTaskSections(c *ui.Context, contactKey stri
 		return strings.TrimSpace(it.FailureReason), it.UpdatedAt
 	})
 	renderGroup("running", i18n.T(c, "assistant_card_running"), pal.Primary, recordStatusRunning, running, func(it service.Item) (string, int64) {
-		if subRun, subTotal := p.itemSubagentCounts(it); subRun > 0 && subTotal > 0 {
-			return i18n.T(c, "assistant_card_subagents_running", "running", subRun, "total", subTotal), it.CreatedAt
-		}
 		return "", it.CreatedAt
 	})
 	renderGroup("done", i18n.T(c, "assistant_card_recent_done"), pal.Success, recordStatusDone, recentDone, func(it service.Item) (string, int64) {
@@ -482,11 +477,6 @@ func (p *workbench) renderContactCardProjects(c *ui.Context, s screen, row recip
 				Title: project.Name,
 				Trailing: func() {
 					sourceMoreMenu(c, project.ProjectID.String(), false, func(m *kit.Menu) {
-						if m.Item(i18n.T(c, "assistant_records_type_feedback")).Chosen() {
-							closeThen(func() {
-								p.openProjectFeedbackPanel(c, project.ProjectID, row.Key)
-							})
-						}
 						if m.Item(i18n.T(c, "assistant_contact_configure")).Chosen() && actions.OpenCharterDialog != nil {
 							closeThen(func() { actions.OpenCharterDialog(project.ProjectID) })
 						}

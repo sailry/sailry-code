@@ -526,12 +526,12 @@ void main() {
       expect(zhHk.locale, BotsLocale.zhHant);
       expect(en.locale, BotsLocale.en);
 
-      expect(zh.configureBot, '配置 Bot');
+      expect(zh.configureBot, '配置助手');
       expect(zh.configureGroup, '配置群组');
       expect(zh.memberCount(3), '3 位成员');
       expect(zh.generalAssistantSubtitle, '统筹任务与群组协作');
 
-      expect(zhHant.configureBot, '設定 Bot');
+      expect(zhHant.configureBot, '設定助手');
       expect(zhHant.configureGroup, '設定群組');
       expect(zhHant.memberCount(3), '3 位成員');
       expect(zhHant.generalAssistantSubtitle, '統籌任務與群組協作');

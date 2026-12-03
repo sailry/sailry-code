@@ -2,8 +2,6 @@ package desktop_test
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,23 +102,22 @@ func TestFilesTreeOfSessionWithoutProjectDoesNotReadOnIdleFrames(t *testing.T) {
 			reads, sent, observers, watching(), w.Tester.Texts())
 	}
 
-	var root string
-	for _, worktree := range w.Controller.Snapshot().Worktrees {
-		if worktree.ID == session.Worktree {
-			root = worktree.Path
-			break
-		}
-	}
-	if root == "" {
-		t.Fatal("the session workspace has no Node path")
-	}
+	// Mutate the session worktree through the Node (bypassing Desktop UI
+	// actions) so the mounted Files tree refreshes purely via its active
+	// ObserveWorkspace subscription, without racing macOS FSEvents
+	// kFSEventStreamEventIdSinceNow against an external os.WriteFile.
 	const changed = "created-after-idle.txt"
-	if err := os.WriteFile(filepath.Join(root, changed), []byte("A real workspace change\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	before, _ := w.Controller.Workspace(session.Worktree, false)
+	w.Do(protocol.Command{Kind: "write_file", Data: protocol.CommandWriteFilePayload{
+		Worktree: session.Worktree,
+		Path:     changed,
+		Text:     "A real workspace change\n",
+	}})
 	w.access(ui.RoleTreeItem, changed)
-	if reads <= 1 || dispatched.Load() <= 1 || !watching() {
-		t.Fatal("the mounted Files tree did not re-read the directory after the actual file creation")
+	after, _ := w.Controller.Workspace(session.Worktree, false)
+	if reads <= 1 || dispatched.Load() <= 1 || !watching() || after.Revision <= before.Revision {
+		t.Fatalf("the mounted Files tree did not re-read via workspace watch after file creation: reads=%d dispatched=%d watching=%t rev=%d->%d",
+			reads, dispatched.Load(), watching(), before.Revision, after.Revision)
 	}
 	w.App.Navigate(native.ConversationPage)
 	w.Await("leaving Files retained its directory observation", func() bool {

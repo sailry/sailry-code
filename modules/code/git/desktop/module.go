@@ -9,7 +9,11 @@ func Register(assembly *native.Assembly) {
 	page := Page()
 	assembly.RegisterPanelResource(native.PanelResource{
 		Kind: page.Resource, Label: page.Feature.Label, Icon: page.Feature.Icon, Order: 40,
-		Mods: ui.Ctrl | ui.Shift, Key: ui.KeyG, Render: renderPanel, BindWorkspace: mount,
+		Mods: ui.Ctrl | ui.Shift, Key: ui.KeyG,
+		Available: func(state *native.PanelState) bool {
+			return !state.Live || state.HasProject
+		},
+		Render: renderPanel, BindWorkspace: mount,
 	})
 	assembly.ProjectWorkflows = append(assembly.ProjectWorkflows, func(host native.ProjectWorkflowHost) {
 		host.RegisterMenu(native.ProjectMenuAction{Order: 20, Context: func(c *ui.Context, menu *ui.Menu, project *native.ProjectMenuProject) {

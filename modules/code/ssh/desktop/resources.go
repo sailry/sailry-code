@@ -1,61 +1,32 @@
 package desktop
 
 import (
-	"context"
-	"encoding/json"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// resourceViews are the terminal and conversation views one template shows.
-// They are used on the window's frame only and released with the template;
-// releasing a view never closes its terminal or session on the Node.
+// resourceViews holds the terminal and conversation views mounted by the SSH
+// page on the window's UI thread. Releasing a view never closes its remote
+// terminal or session on the Node.
 type resourceViews struct {
 	services      view.Services
 	terminals     map[protocol.TerminalID]view.Terminal
 	conversations map[protocol.SshID]view.Conversation
 }
 
-// effect applies a script's terminal view change on the window's frame.
-func (v *resourceViews) effect(apply func(protocol.TerminalID)) requestOperation {
-	return func(_ context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-		id, err := argument[protocol.TerminalID](arguments, 0)
-		if err != nil {
-			return nil, err
-		}
-		if !v.services.Post(func(*ui.Context) { apply(id) }) {
-			return nil, sshTransferKey("SSH workspace is closed")
-		}
-		return json.RawMessage("null"), nil
+func newResourceViews(services view.Services) *resourceViews {
+	return &resourceViews{
+		services:      services,
+		terminals:     map[protocol.TerminalID]view.Terminal{},
+		conversations: map[protocol.SshID]view.Conversation{},
 	}
 }
 
-func (v *resourceViews) effectSsh(apply func(protocol.SshID)) requestOperation {
-	return func(_ context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-		id, err := argument[protocol.SshID](arguments, 0)
-		if err != nil {
-			return nil, err
-		}
-		if !v.services.Post(func(*ui.Context) { apply(id) }) {
-			return nil, sshTransferKey("SSH workspace is closed")
-		}
-		return json.RawMessage("null"), nil
-	}
-}
-
-func (v *resourceViews) releaseConversation(id protocol.SshID) {
-	if mounted, ok := v.conversations[id]; ok {
-		delete(v.conversations, id)
-		if mounted.Close != nil {
-			mounted.Close()
-		}
-	}
-}
-
-// terminalView mounts only a saved connection's terminal.
 func (v *resourceViews) terminalView(id protocol.TerminalID) (view.Terminal, bool) {
+	if v == nil || id == (protocol.TerminalID{}) {
+		return view.Terminal{}, false
+	}
 	if mounted, ok := v.terminals[id]; ok {
 		return mounted, true
 	}
@@ -77,6 +48,9 @@ func (v *resourceViews) focus(id protocol.TerminalID) {
 }
 
 func (v *resourceViews) releaseTerminal(id protocol.TerminalID) {
+	if v == nil {
+		return
+	}
 	if mounted, ok := v.terminals[id]; ok {
 		delete(v.terminals, id)
 		if mounted.Close != nil {
@@ -85,61 +59,54 @@ func (v *resourceViews) releaseTerminal(id protocol.TerminalID) {
 	}
 }
 
-func (v *resourceViews) terminal(c *ui.Context, props map[string]json.RawMessage, _ bool) (ui.Element, func(*ui.Context), error) {
-	var id protocol.TerminalID
-	if raw := props["terminal"]; len(raw) == 0 || json.Unmarshal(raw, &id) != nil {
-		return ui.Box(c).Size(0, 0), nil, nil
-	}
+func (v *resourceViews) renderTerminal(c *ui.Context, id protocol.TerminalID) {
 	mounted, ok := v.terminalView(id)
 	if !ok {
-		return ui.Element{}, nil, sshTransferKey("SSH terminal is unavailable")
+		ui.Box(c).Fill()
+		return
 	}
-	return ui.Column(c).Fill().MinWidth(0).MinHeight(0).Children(func() { mounted.Render(c) }), nil, nil
+	ui.Column(c.Key("ssh-terminal-" + id.String())).Fill().MinWidth(0).MinHeight(0).Children(func() {
+		mounted.Render(c)
+	})
 }
 
-// conversation docks the saved connection's resource sessions. A new draft
-// is a fresh SSH resource session; an existing session keeps its saved
-// assistant and permission. The heading carries the session controls into
-// the Shell's details header.
-func (v *resourceViews) conversation(c *ui.Context, props map[string]json.RawMessage, _ bool) (ui.Element, func(*ui.Context), error) {
-	var request struct {
-		Assistant string `json:"assistant"`
-		Resource  struct {
-			Kind string         `json:"kind"`
-			ID   protocol.SshID `json:"id"`
-		} `json:"resource"`
-		Heading string `json:"heading"`
+func (v *resourceViews) conversationView(profile protocol.SshID) (view.Conversation, bool) {
+	if v == nil || profile == (protocol.SshID{}) {
+		return view.Conversation{}, false
 	}
-	body, err := json.Marshal(props)
-	if err != nil {
-		return ui.Element{}, nil, err
+	if mounted, ok := v.conversations[profile]; ok {
+		return mounted, true
 	}
-	if json.Unmarshal(body, &request) != nil || request.Assistant != "ssh" || request.Resource.Kind != "ssh" {
-		return ui.Element{}, nil, invalid("invalid SSH conversation")
+	if v.conversations == nil || v.services.MountConversation == nil {
+		return view.Conversation{}, false
 	}
-	profile := request.Resource.ID
-	mounted, ok := v.conversations[profile]
-	if !ok && v.conversations != nil && v.services.MountConversation != nil {
-		mounted = v.services.MountConversation(view.ConversationSpec{
-			Match:  func(session view.Session) bool { return SessionMatches(session, profile) },
-			Config: func(base view.SessionConfig) view.SessionConfig { return NewSessionConfig(profile, base) },
-		})
-		if mounted.Render != nil {
-			v.conversations[profile] = mounted
+	mounted := v.services.MountConversation(view.ConversationSpec{
+		Match:  func(session view.Session) bool { return SessionMatches(session, profile) },
+		Config: func(base view.SessionConfig) view.SessionConfig { return NewSessionConfig(profile, base) },
+	})
+	if mounted.Render == nil {
+		return view.Conversation{}, false
+	}
+	v.conversations[profile] = mounted
+	return mounted, true
+}
+
+func (v *resourceViews) releaseConversation(id protocol.SshID) {
+	if v == nil {
+		return
+	}
+	if mounted, ok := v.conversations[id]; ok {
+		delete(v.conversations, id)
+		if mounted.Close != nil {
+			mounted.Close()
 		}
 	}
-	if mounted.Render == nil {
-		return ui.Element{}, nil, sshTransferKey("SSH conversation is unavailable")
-	}
-	element := ui.Column(c).Fill().MinWidth(0).MinHeight(0).Children(func() { mounted.Render(c) })
-	var heading func(*ui.Context)
-	if mounted.Header != nil {
-		heading = func(c *ui.Context) { mounted.Header(c, request.Heading) }
-	}
-	return element, heading, nil
 }
 
 func (v *resourceViews) release() {
+	if v == nil {
+		return
+	}
 	terminals, conversations := v.terminals, v.conversations
 	v.terminals, v.conversations = nil, nil
 	for _, mounted := range terminals {

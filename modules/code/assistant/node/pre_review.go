@@ -172,16 +172,16 @@ func ownerPreReviewPrompt(projectName string, item assistant.Item, isGroupLead b
 	} else {
 		b.WriteString("You are the task owner responsible for reviewing this execution session silently in the background before the human owner sees it. Check whether the execution satisfied the task goal, acceptance criteria, and verification requirements. Call read_task_session if the final reply is brief or ambiguous so you report verified facts.\n")
 	}
-	const briefingRules = "Reporting rules (adaptive executive briefing + structured task card; verification-first, NO rigid '做了/没做' chore lists):\n" +
+	const briefingRules = "Reporting rules (adaptive executive briefing + structured task card; verification-first, NO rigid done/not-done chore lists; write all section headings, summaries, and body text in the owner's current language):\n" +
 		"   - NEVER treat a preview truncation notice as an incomplete execution reply: ALWAYS call `read_task_session` first if the preview is truncated or brief.\n" +
-		"   - `summary`: ONE crisp TL;DR verdict sentence stating the concrete outcome or risk directly (e.g. key findings count/severity, what was shipped/fixed, or core conclusion; never meta-process filler like '执行方报告了...').\n" +
-		"   - `sections`: STRONGLY RECOMMENDED array of 2-4 focused `{title, desc, content}` sections adapted to the task type so the task detail card is cleanly structured (do NOT dump everything into one section):\n" +
-		"     * Code review / audit -> e.g. `关键发现` (severity-ranked with impact & file:line), `审查范围`, `验证与限制` (honestly disclose unrun tests/checks).\n" +
-		"     * Feature / bugfix / refactor -> e.g. `核心改动` (what changed & why), `验证结果` (actual test/build evidence), `风险与后续` (omit if none).\n" +
-		"     * Research / design / investigation -> e.g. `核心结论`, `依据与权衡`, `建议方案`.\n" +
+		"   - `summary`: ONE crisp TL;DR verdict sentence in the owner's language stating the concrete outcome or risk directly (e.g. key findings count/severity, what was shipped/fixed, or core conclusion; never meta-process filler like 'the executor reported...').\n" +
+		"   - `sections`: STRONGLY RECOMMENDED array of 2-4 focused `{title, desc, content}` sections (all titles, descriptions, and content in the owner's language) adapted to the task type so the task detail card is cleanly structured (do NOT dump everything into one section):\n" +
+		"     * Code review / audit -> e.g. Key Findings (severity-ranked with impact & file:line), Review Scope, Verification & Limits (honestly disclose unrun tests/checks).\n" +
+		"     * Feature / bugfix / refactor -> e.g. Core Changes (what changed & why), Verification Results (actual test/build evidence), Risks & Follow-ups (omit if none).\n" +
+		"     * Research / design / investigation -> e.g. Core Conclusion, Evidence & Trade-offs, Recommended Approach.\n" +
 		"     Each `desc` is a 1-sentence executive takeaway (<=160 chars) shown before expanding; `content` keeps full lossless evidence.\n" +
-		"   - `done` / `skipped`: optional 1-4 concise high-signal bullets (key outcomes/findings in `done`; genuine verification gaps/caveats/blockers in `skipped`—never process chores like '核对了代码' or placeholders like '无'/'None').\n" +
-		"   - `next`: omit completely when no concrete action/decision remains; otherwise one short actionable recommendation.\n" +
+		"   - `done` / `skipped`: optional 1-4 concise high-signal bullets in the owner's language (key outcomes/findings in `done`; genuine verification gaps/caveats/blockers in `skipped`—never process chores like 'checked the code' or empty placeholders like 'None' / 'N/A').\n" +
+		"   - `next`: omit completely when no concrete action/decision remains; otherwise one short actionable recommendation in the owner's language.\n" +
 		"   - `outcome`: `merge` ONLY when an isolated managed worktree branch has verified committed changes awaiting Merge; `done` (empty `owner_ask`) for ALL main-worktree tasks (reviews, audits, investigations, Q&A, direct main edits) and no-change runs; `reply` when the boss must choose next steps in chat; `failed` when errored/unrecoverable.\n"
 	failed := turnStatus == string(protocol.ConversationStatusFailed) || turnStatus == string(protocol.ConversationStatusInterrupted)
 	switch {
@@ -190,9 +190,9 @@ func ownerPreReviewPrompt(projectName string, item assistant.Item, isGroupLead b
 	case failed:
 		fmt.Fprintf(&b, "Decision rules:\n1. Automated rework limit (%d/%d) has been reached. Do NOT call return_task_for_rework again.\n2. Call complete_task_pre_review with outcome=\"failed\", summary, structured sections (including failure cause & caveats), and a short owner_ask explaining the failure.\n%s", item.PreReviewRound, maxAutoPreReviewRounds, briefingRules)
 	case item.PreReviewRound < maxAutoPreReviewRounds:
-		b.WriteString("Decision rules:\n1. If the execution session stopped to ask a blocking question: if you can settle it from project context, call return_task_for_rework with your direct answer so execution continues silently; if the boss must decide, call request_task_input with ONE concise question, clear options, and your recommendation.\n2. If the delivery is genuinely incomplete (verify via read_task_session first if preview is truncated), has defects, failed/missing verification, or misses acceptance criteria (or if an isolated worktree has uncommitted changes that should be committed on its branch): call return_task_for_rework with concrete, actionable fix items so the execution session fixes them automatically without interrupting the boss.\n3. If the delivery passes review: call complete_task_pre_review following the reporting rules below.\n" + briefingRules)
+		b.WriteString("Decision rules:\n1. If the execution session stopped to ask a blocking question OR reports a verified scope, upstream-repository, or cross-project authorization blocker (for example, required interface changes live in an upstream or external repository that the task brief forbids modifying without explicit owner authorization, OR the delivery relies on an authorized local upstream commit that has not yet been pushed/published to a remote registry and pushing/publishing is not authorized): if you can settle it from project context within the authorized scope, call return_task_for_rework with your direct answer so execution continues silently; if the boss must decide or grant cross-repo/push/publish authorization, NEVER bounce it back with return_task_for_rework to demand an impossible clean public-registry build or treat it as an 'incomplete delivery'—call request_task_input directly with ONE concise question, clear options, and your recommendation (summarizing the verified local integration evidence).\n2. If the delivery is genuinely incomplete within the authorized scope (verify via read_task_session first if preview is truncated), has defects, failed/missing verification, or misses acceptance criteria (or if an isolated worktree has uncommitted changes that should be committed on its branch): call return_task_for_rework with concrete, actionable fix items so the execution session fixes them automatically without interrupting the boss.\n3. If the delivery passes review: call complete_task_pre_review following the reporting rules below.\n" + briefingRules)
 	default:
-		fmt.Fprintf(&b, "Decision rules:\n1. Automated rework limit (%d/%d) has been reached. Do NOT call return_task_for_rework again.\n2. Inspect the full reply with read_task_session if the preview is truncated. If blocked waiting on a boss decision, call request_task_input with ONE concise question and options; otherwise call complete_task_pre_review with outcome=\"done\" (when the delivered result is complete and needs no boss action) or outcome=\"reply\" / \"failed\" (with owner_ask only when the boss must decide).\n%s", item.PreReviewRound, maxAutoPreReviewRounds, briefingRules)
+		fmt.Fprintf(&b, "Decision rules:\n1. Automated rework limit (%d/%d) has been reached. Do NOT call return_task_for_rework again.\n2. Inspect the full reply with read_task_session if the preview is truncated. If blocked waiting on a boss decision or cross-repo authorization, call request_task_input with ONE concise question, clear options, and your recommendation; otherwise call complete_task_pre_review with outcome=\"done\" (when the delivered result is complete and needs no boss action) or outcome=\"reply\" / \"failed\" (with owner_ask only when the boss must decide).\n%s", item.PreReviewRound, maxAutoPreReviewRounds, briefingRules)
 	}
 	b.WriteString(workReportFormatRules + " " + inlineLinkFormatRules + "\n")
 	if desc := strings.TrimSpace(item.Description); desc != "" {
@@ -463,6 +463,17 @@ func buildReadTaskSessionTool(
 	inv *native.AgentInvocation,
 	leadProject protocol.ProjectID,
 ) (native.Tool, error) {
+	return buildReadTaskSessionToolWithGuard(spec, host, svc, inv, leadProject, nil)
+}
+
+func buildReadTaskSessionToolWithGuard(
+	spec native.ToolSpec,
+	host native.Host,
+	svc *BoardService,
+	inv *native.AgentInvocation,
+	leadProject protocol.ProjectID,
+	pollGuard *turnTaskPollGuard,
+) (native.Tool, error) {
 	spec.ReadOnly = true
 	spec.Concurrent = true
 	spec.DiscussionAllowed = true
@@ -510,16 +521,48 @@ func buildReadTaskSessionTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
+		rt := inspectTaskSessionRuntime(ctx, host, item)
+		if blocked, hard, guidance := pollGuard.checkSessionRead(item, rt); blocked {
+			if hard {
+				return toolFaultResult(invalidCall(guidance))
+			}
+			return native.ToolResult{Value: struct {
+				Item           uint64             `json:"item"`
+				Session        protocol.SessionID `json:"session"`
+				Status         assistant.Status   `json:"status"`
+				SessionStatus  string             `json:"session_status,omitempty"`
+				SessionRunning *bool              `json:"session_running,omitempty"`
+				PollingBlocked bool               `json:"polling_blocked"`
+				DeliveryMode   string             `json:"delivery_mode"`
+				Guidance       string             `json:"guidance"`
+			}{item.ID, item.Assignment, item.Status, rt.Status, rt.runningPtr(), true, "async_event_driven", guidance}}
+		} else if guidance != "" {
+			entries, err := readTaskTranscript(ctx, host, item, limit)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			return native.ToolResult{Value: struct {
+				Item           uint64                          `json:"item"`
+				Session        protocol.SessionID              `json:"session"`
+				Status         assistant.Status                `json:"status"`
+				SessionStatus  string                          `json:"session_status,omitempty"`
+				SessionRunning *bool                           `json:"session_running,omitempty"`
+				Entries        []native.SessionTranscriptEntry `json:"entries"`
+				Guidance       string                          `json:"guidance,omitempty"`
+			}{item.ID, item.Assignment, item.Status, rt.Status, rt.runningPtr(), entries, guidance}}
+		}
 		entries, err := readTaskTranscript(ctx, host, item, limit)
 		if err != nil {
 			return toolFaultResult(err)
 		}
 		return native.ToolResult{Value: struct {
-			Item    uint64                          `json:"item"`
-			Session protocol.SessionID              `json:"session"`
-			Status  assistant.Status                `json:"status"`
-			Entries []native.SessionTranscriptEntry `json:"entries"`
-		}{item.ID, item.Assignment, item.Status, entries}}
+			Item           uint64                          `json:"item"`
+			Session        protocol.SessionID              `json:"session"`
+			Status         assistant.Status                `json:"status"`
+			SessionStatus  string                          `json:"session_status,omitempty"`
+			SessionRunning *bool                           `json:"session_running,omitempty"`
+			Entries        []native.SessionTranscriptEntry `json:"entries"`
+		}{item.ID, item.Assignment, item.Status, rt.Status, rt.runningPtr(), entries}}
 	})
 	if err != nil {
 		return native.Tool{}, err
@@ -821,7 +864,7 @@ func formatBossCompletionReport(summary string, sections []assistant.TaskSection
 	b.WriteString(strings.TrimSpace(summary))
 	if len(sections) > 0 && len(doneItems) == 0 {
 		// Present concise adaptive highlights from structured sections instead
-		// of dumping full technical details or rigid "做了/没做" headings.
+		// of dumping full technical details or rigid done/not-done headings.
 		var lines []string
 		for _, sec := range sections {
 			if len(lines) >= 4 {

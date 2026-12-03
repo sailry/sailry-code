@@ -211,6 +211,9 @@ func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoar
 	if err != nil {
 		return nil, err
 	}
+	if b.svc != nil && b.svc.host != nil {
+		enrichTaskCardsRuntime(ctx, b.svc.host, page.Tasks)
+	}
 	autonomy := assistant.AutonomyPropose
 	if charter, ok, err := b.storeFor(scope).ReadCharter(scope.Project); err != nil {
 		return nil, err

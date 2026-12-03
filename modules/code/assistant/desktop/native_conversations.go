@@ -286,21 +286,57 @@ func (p *workbench) setHistoryBots(bots map[string]service.HistoricalBotIdentity
 	}
 }
 
-func (p *workbench) groupReadiness(scope service.Scope, recipient recipient) (bool, string) {
-	if recipient.Group != "team" {
-		return true, ""
+func (p *workbench) teamHasModel(meta teamMeta) bool {
+	if strings.TrimSpace(meta.Model) != "" {
+		return true
 	}
-	meta, ok := p.data.teamDetails[scope.Target]
-	if !ok {
-		return true, ""
+	var speaker protocol.RoleID
+	if meta.Lead != nil {
+		speaker = *meta.Lead
+	} else if len(meta.Members) == 1 {
+		speaker = meta.Members[0]
 	}
-	if len(meta.Members) == 0 {
-		return false, "assistant_group_members_needed"
+	if speaker == (protocol.RoleID{}) {
+		return false
 	}
-	if len(meta.Members) > 1 && meta.Lead == nil {
-		return false, "assistant_group_lead_needed"
+	if strings.TrimSpace(meta.MemberModels[speaker]) != "" {
+		return true
 	}
-	return true, ""
+	if role, ok := p.data.roleDetails["role:"+speaker.String()]; ok && strings.TrimSpace(role.Model) != "" {
+		return true
+	}
+	return false
+}
+
+func (p *workbench) recipientReadiness(scope service.Scope, recipient recipient) (bool, string, string, string) {
+	switch recipient.Group {
+	case "role":
+		meta, ok := p.data.roleDetails[scope.Target]
+		if !ok {
+			return true, "", "", ""
+		}
+		if strings.TrimSpace(meta.Model) == "" {
+			return false, "assistant_bot_model_needed", "assistant_choose_model", "bot"
+		}
+		return true, "", "", ""
+	case "team":
+		meta, ok := p.data.teamDetails[scope.Target]
+		if !ok {
+			return true, "", "", ""
+		}
+		if len(meta.Members) == 0 {
+			return false, "assistant_group_members_needed", "assistant_card_group_settings", "group"
+		}
+		if len(meta.Members) > 1 && meta.Lead == nil {
+			return false, "assistant_group_lead_needed", "assistant_group_choose_lead", "group"
+		}
+		if !p.teamHasModel(meta) {
+			return false, "assistant_group_model_needed", "assistant_choose_model", "group"
+		}
+		return true, "", "", ""
+	default:
+		return true, "", "", ""
+	}
 }
 
 func (p *workbench) mountConversation(scope service.Scope, recipient recipient, initial protocol.SessionID) view.Conversation {
@@ -377,7 +413,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
-			if ready, _ := p.groupReadiness(scope, recipient); !ready {
+			if ready, _, _, _ := p.recipientReadiness(scope, recipient); !ready {
 				return false
 			}
 			selected := p.conversations[scope].SelectedSession
@@ -391,7 +427,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			return true
 		},
 		ComposerNotice: func(c *ui.Context) *view.ComposerNotice {
-			ready, key := p.groupReadiness(scope, recipient)
+			ready, key, actionKey, editorKind := p.recipientReadiness(scope, recipient)
 			if ready || key == "" {
 				return nil
 			}
@@ -399,10 +435,10 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 				Text:    i18n.T(c, key),
 				Warning: true,
 			}
-			if p.services.OpenRosterEditor != nil && recipient.ID != "" {
-				notice.ActionLabel = i18n.T(c, "assistant_group_choose_lead")
+			if p.services.OpenRosterEditor != nil && recipient.ID != "" && actionKey != "" {
+				notice.ActionLabel = i18n.T(c, actionKey)
 				notice.OnAction = func() {
-					p.services.OpenRosterEditor(p.desktopNode(), "group", recipient.ID)
+					p.services.OpenRosterEditor(p.desktopNode(), editorKind, recipient.ID)
 				}
 			}
 			return notice

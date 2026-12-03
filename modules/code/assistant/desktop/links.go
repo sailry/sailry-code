@@ -53,6 +53,29 @@ func (r *assistantLinkRouter) register(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkReference, Name: "entity"}, r.handleEntityReference)
 }
 
+func (r *assistantLinkRouter) activeWorkbench() *workbench {
+	if r == nil {
+		return nil
+	}
+	var fallback *workbench
+	r.mu.Lock()
+	for i := len(r.workbenches) - 1; i >= 0; i-- {
+		wb := r.workbenches[i]
+		if wb == nil {
+			continue
+		}
+		if wb.active && wb.visible != nil && wb.visible() {
+			r.mu.Unlock()
+			return wb
+		}
+		if fallback == nil {
+			fallback = wb
+		}
+	}
+	r.mu.Unlock()
+	return fallback
+}
+
 func (r *assistantLinkRouter) workbenchFor(node protocol.NodeID) *workbench {
 	if r == nil {
 		return nil

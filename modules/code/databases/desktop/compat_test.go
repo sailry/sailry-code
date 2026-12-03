@@ -144,7 +144,7 @@ func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
 	w.Await("the saved assistant session did not reach the Desktop projection", func() bool {
 		return w.App.Data.Find(session.ID.String()) != nil
 	})
-	w.clickByName(connection.Name)
+	w.doubleClickByName(connection.Name)
 	w.Await("native database assistant did not mount the saved resource session", func() bool {
 		return w.Tester.HasText("Database assistant") && w.has(ui.RoleButton, support.Label("chat_connection_history"))
 	})

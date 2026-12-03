@@ -30,7 +30,7 @@ Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its pu
 
 | Component | Responsibility |
 | --- | --- |
-| `cmd/sailry-code-desktop` | Desktop binary (`mygo.json` v`0.4.0-alpha.1`, `ai.sailry.desktop`, bilingual `--demo` workspace seeder, macOS/Windows packaging scripts) |
+| `cmd/sailry-code-desktop` | Desktop binary (`mygo.json` v`0.4.0-alpha.2`, `ai.sailry.desktop`, bilingual `--demo` workspace seeder, macOS/Windows packaging scripts) |
 | `cmd/sailry-code-host` | Headless `sailry-host` binary and Host archive packaging wrapper |
 | `cmd/update-feed` | Ed25519 Desktop update catalog signer using `sdk/release.PublishDesktop` |
 | `cmd/package-env.sh` | Packaging environment (`SAILRY_PRODUCT=code`, Desktop/Host entry paths, release repository) |
@@ -123,13 +123,13 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 
 ## Product identity, profiles, and legacy migration
 
-- **Identity (`internal/product/identity.go`)**: Sets `ID = "code"`, `Name = "Sailry Code"`, `Version = "0.4.0-alpha.1"`, and preserves installed package compatibility (`ai.sailry.desktop`, `sailry-desktop`, and `product.SuccessorHost("sailry/sailry-code")` keeping `sailry-host` / `~/.sailry-host` service layout while switching release feeds to `sailry/sailry-code`).
+- **Identity (`internal/product/identity.go`)**: Sets `ID = "code"`, `Name = "Sailry Code"`, `Version = "0.4.0-alpha.2"`, and preserves installed package compatibility (`ai.sailry.desktop`, `sailry-desktop`, and `product.SuccessorHost("sailry/sailry-code")` keeping `sailry-host` / `~/.sailry-host` service layout while switching release feeds to `sailry/sailry-code`).
 - **Profiles**: Default Desktop and foreground Host profile is `~/.sailry-code`; `just desktop dev` uses `~/.sailry-code-dev`; `just desktop <name>` uses `.runtime/profiles/<name>`.
 - **Crash-safe legacy adoption**: With `LegacyProfile = "~/.sailry"`, starting Desktop without `--data-dir` when `~/.sailry-code` is absent and `~/.sailry` is stopped runs Harness's journaled migration (`~/.sailry-code.legacy-profile/`), relocating stored profile paths, keeping database backups, and repairing linked Git worktree metadata.
 
 ## Mobile architecture (`apps/mobile`)
 
-- Package `sailry_code_mobile` (`0.4.0-alpha.1+37`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
+- Package `sailry_code_mobile` (`0.4.0-alpha.2+38`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
 - `lib/assembly/code.dart` registers Bots, chat, devices and settings. The devices page opens project resources. The assembly also registers `DraftWorkspace` for worktree and branch selection and `ModePicker` for the `code`, `plan` and `flagship` modes. Its `createDemo` factory supplies Code's sample contacts, group conversations, task reports and review commands to the local demo host.
 - Pairing scans the desktop's remote invitation. Mobile reaches executor projects through that desktop and shows desktop availability when the connection drops.
 - Mobile report links read one authorized task from the originating desktop. The execution link follows that task's saved Node through the same desktop. An offline executor leaves the delivered report readable, and a removed session on an online executor opens a new conversation in its original project and worktree.

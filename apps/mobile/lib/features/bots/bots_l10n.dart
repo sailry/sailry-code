@@ -38,9 +38,9 @@ final class BotsL10n {
 
   // Bots inbox & creation
   String get newSheetTitle => _pick(en: 'New', zh: '新建', zhHant: '新增');
-  String get newBot => _pick(en: 'New Bot', zh: '新建 Bot', zhHant: '新增 Bot');
+  String get newBot => _pick(en: 'New Bot', zh: '新建助手', zhHant: '新增助手');
   String get configureBot =>
-      _pick(en: 'Configure Bot', zh: '配置 Bot', zhHant: '設定 Bot');
+      _pick(en: 'Configure Bot', zh: '配置助手', zhHant: '設定助手');
   String get newBotSubtitle => _pick(
     en: 'Configure portrait, role, model and instructions',
     zh: '配置专属头像、职责说明、默认模型与提示词',
@@ -51,8 +51,8 @@ final class BotsL10n {
       _pick(en: 'Configure group', zh: '配置群组', zhHant: '設定群組');
   String get newGroupSubtitle => _pick(
     en: 'Combine multiple Bots with a group lead',
-    zh: '编排多个 Bot 协作，指定组长与成员模型',
-    zhHant: '編排多個 Bot 協作，指定組長與成員模型',
+    zh: '编排多个助手协作，指定组长与成员模型',
+    zhHant: '編排多個助手協作，指定組長與成員模型',
   );
   String get newChatSubtitle => _pick(
     en: 'Start a new ad-hoc conversation',
@@ -83,20 +83,20 @@ final class BotsL10n {
   );
   String get searchHint => _pick(
     en: 'Search Bots, groups or messages',
-    zh: '搜索 Bot、群组或消息',
-    zhHant: '搜尋 Bot、群組或訊息',
+    zh: '搜索助手、群组或消息',
+    zhHant: '搜尋助手、群組或訊息',
   );
   String get newBotOrGroupTooltip =>
-      _pick(en: 'New Bot or group', zh: '新建 Bot 或群组', zhHant: '新增 Bot 或群組');
+      _pick(en: 'New Bot or group', zh: '新建助手或群组', zhHant: '新增助手或群組');
   String get noMatchingBotsOrGroups => _pick(
     en: 'No matching Bots or groups',
-    zh: '没有匹配的 Bot 或群组',
-    zhHant: '沒有符合的 Bot 或群組',
+    zh: '没有匹配的助手或群组',
+    zhHant: '沒有符合的助手或群組',
   );
   String get emptyBotsOrGroups => _pick(
     en: 'No Bots or groups yet, tap + to create',
-    zh: '还没有 Bot 或群组，点右上角 + 新建',
-    zhHant: '還沒有 Bot 或群組，點右上角 + 新增',
+    zh: '还没有助手或群组，点右上角 + 新建',
+    zhHant: '還沒有助手或群組，點右上角 + 新增',
   );
   String get filterAll => _pick(en: 'All', zh: '全部', zhHant: '全部');
   String get filterPending => _pick(en: 'Pending', zh: '待处理', zhHant: '待處理');
@@ -109,7 +109,7 @@ final class BotsL10n {
 
   // Contact resolution
   String get removedBot =>
-      _pick(en: 'Removed Bot', zh: '已移除 Bot', zhHant: '已移除 Bot');
+      _pick(en: 'Removed Bot', zh: '已移除助手', zhHant: '已移除助手');
   String get groupFallbackName => _pick(en: 'Group', zh: '群组', zhHant: '群組');
   String get removedGroup =>
       _pick(en: 'Removed Group', zh: '已移除群组', zhHant: '已移除群組');
@@ -123,7 +123,7 @@ final class BotsL10n {
     zhHant: '群組 · $count 位成員',
   );
   String get botConversation =>
-      _pick(en: 'Bot conversation', zh: 'Bot 专属会话', zhHant: 'Bot 專屬對話');
+      _pick(en: 'Bot conversation', zh: '助手专属会话', zhHant: '助手專屬對話');
   String get memberModels =>
       _pick(en: 'Member models', zh: '成员模型', zhHant: '成員模型');
   String get currentModel => _pick(en: 'Model', zh: '当前模型', zhHant: '目前模型');

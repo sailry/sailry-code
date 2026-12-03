@@ -103,7 +103,11 @@ type inspectorRow struct {
 func renderInspectorRow(c *ui.Context, key any, r inspectorRow) {
 	p := theme.Of(c)
 	row := inspectorRowBase(c, key, r.Title, r.Open)
-	row.FillWidth().MinWidth(0).Padding(8, inspectorInset).Radius(8).Gap(10).AlignItems(ui.Center).Children(func() {
+	vPad := float32(8)
+	if len(r.Meta) == 0 && r.Detail == "" {
+		vPad = 3
+	}
+	row.FillWidth().MinWidth(0).Padding(vPad, inspectorInset).Radius(8).Gap(10).AlignItems(ui.Center).Children(func() {
 		if r.Leading != nil {
 			ui.Box(c.Key("lead")).Shrink(0).Children(r.Leading)
 		}
@@ -119,7 +123,7 @@ func renderInspectorRow(c *ui.Context, key any, r inspectorRow) {
 			if len(r.Meta) > 0 {
 				renderInspectorMeta(c, r.Meta)
 			} else if r.Detail != "" {
-				ui.Text(c.Key("desc"), r.Detail).FontSize(kit.RowFont).TextColor(p.HeadingInk()).SingleLine().Ellipsis("…").FillWidth()
+				ui.Text(c.Key("desc"), r.Detail).FontSize(kit.CaptionFont).TextColor(p.HeadingInk()).SingleLine().Ellipsis("…").FillWidth()
 			}
 		})
 		if r.Trailing != nil {

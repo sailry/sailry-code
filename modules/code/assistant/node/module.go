@@ -334,6 +334,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		leadWriteBlocked := !localUser || observeOnly || endMeeting || planMode || roleReadOnly
 		customLeadWriteBlocked := !localUser || endMeeting
 		leadContext := buildLeadTurnContext(ctx, host, svc, leadProj, projectName, charter, true)
+		pollGuard := newTurnTaskPollGuard(inv)
 		board := taskBoard{svc: svc, leadProject: leadProj, heartbeatTurn: isHeartbeatWakeTurn(inv)}
 		tools := make([]native.Tool, 0, len(catalog.Tools))
 		for _, spec := range catalog.Tools {
@@ -355,7 +356,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				if err != nil {
 					return nil, err
 				}
-				tools = append(tools, tool)
+				tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 				continue
 			case "return_task_for_rework":
 				if leadWriteBlocked {
@@ -365,7 +366,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				if err != nil {
 					return nil, err
 				}
-				tools = append(tools, tool)
+				tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 				continue
 			case "complete_task_pre_review":
 				if leadWriteBlocked {
@@ -472,6 +473,12 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if err != nil {
 				return nil, err
 			}
+			switch spec.Operation {
+			case protocol.ToolOperationStartProjectTask:
+				tool = wrapAsyncDispatchTool(tool, pollGuard)
+			case protocol.ToolOperationReadProjectTask:
+				tool = wrapBoardReadPollGuard(tool, pollGuard)
+			}
 			tools = append(tools, tool)
 		}
 		return tools, nil
@@ -498,11 +505,12 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	}
 	planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
 	roleReadOnly := turnRoleReadOnly(inv)
+	pollGuard := newTurnTaskPollGuard(inv)
 	board := taskBoard{svc: svc}
 	tools := make([]native.Tool, 0, len(catalog.Tools))
 	for _, spec := range catalog.Tools {
 		switch spec.Name {
-		case "post_project_report", "escalate_to_owner", "resolve_escalation":
+		case "post_project_report", "escalate_to_owner", "resolve_escalation", "complete_task_pre_review", "complete_batch_synthesis", "request_task_input":
 			continue
 		case "list_project_reports":
 			tool, err := buildListProjectReportsTool(spec, host, svc)
@@ -526,7 +534,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if err != nil {
 				return nil, err
 			}
-			tools = append(tools, tool)
+			tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 			continue
 		case "return_task_for_rework":
 			if !localUser || planMode || roleReadOnly {
@@ -536,17 +544,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			if err != nil {
 				return nil, err
 			}
-			tools = append(tools, tool)
-			continue
-		case "complete_task_pre_review":
-			if !localUser || planMode || roleReadOnly {
-				continue
-			}
-			tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
-			if err != nil {
-				return nil, err
-			}
-			tools = append(tools, tool)
+			tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 			continue
 		case "accept_task":
 			if !localUser || planMode || roleReadOnly || !ownerConfirmationTurn(inv) {
@@ -613,6 +611,12 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		tool, err := host.ScopedTool(inv, cfg)
 		if err != nil {
 			return nil, err
+		}
+		switch spec.Operation {
+		case protocol.ToolOperationStartProjectTask:
+			tool = wrapAsyncDispatchTool(tool, pollGuard)
+		case protocol.ToolOperationReadProjectTask:
+			tool = wrapBoardReadPollGuard(tool, pollGuard)
 		}
 		tools = append(tools, tool)
 	}

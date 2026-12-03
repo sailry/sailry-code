@@ -26,7 +26,7 @@ func TestGroupContactCardShowsWaitingTaskAndMemberMention(t *testing.T) {
 	script := nodetest.NewScript(nodetest.Step{}, nodetest.Step{}, nodetest.Step{})
 	owner := nodetest.Start(t, profile, script, node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1568, 1250)
@@ -40,12 +40,13 @@ func TestGroupContactCardShowsWaitingTaskAndMemberMention(t *testing.T) {
 		teamDesc = "Owns desktop UI consistency and accessibility."
 		teamInst = "Check contrast, spacing, and focus order before sign-off."
 	)
+	fixtureModel := map[string]any{"provider": config.Provider, "model": config.Model}
 	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
 		"expected_revision": 0,
 		"role": map[string]any{
 			"id": roleID, "key": "maya", "name": roleName, "revision": 0,
 			"description": roleDesc, "read_only": true, "skills": []string{},
-			"instructions": "Review UI polish.",
+			"instructions": "Review UI polish.", "model": fixtureModel,
 		},
 	}))
 	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
@@ -53,6 +54,7 @@ func TestGroupContactCardShowsWaitingTaskAndMemberMention(t *testing.T) {
 		"team": map[string]any{
 			"id": teamID, "key": "design_team", "name": teamName, "revision": 0,
 			"description": teamDesc, "instructions": teamInst, "lead": roleID, "members": []protocol.RoleID{roleID},
+			"model": fixtureModel,
 		},
 	}))
 
@@ -135,7 +137,8 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	owner := nodetest.Start(t, profile, nodetest.NewScript(nodetest.Step{}), node.Options{Assembly: codehost.Assembly()})
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
-	nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	config := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
+	fixtureModel := &nativeprotocol.RoleModel{Provider: config.Provider, Model: config.Model}
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1640, 1400)
@@ -145,6 +148,7 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 		role := nativeprotocol.DefaultRoleProfile()
 		role.ID, role.Key, role.Name = protocol.NewRoleID(), key, name
 		role.Description, role.Instructions = name+" reviews changes.", "Review changes."
+		role.Model = fixtureModel
 		w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{"expected_revision": 0, "role": role}))
 		return role.ID
 	}
@@ -152,6 +156,7 @@ func TestContactInspectorProjectsLiveBotAndSquadMemories(t *testing.T) {
 	squad := nativeprotocol.DefaultTeamProfile()
 	squad.ID, squad.Key, squad.Name = nativeprotocol.NewTeamID(), "studio", "Studio"
 	squad.Members, squad.Instructions = []protocol.RoleID{maya, kai}, "Review together."
+	squad.Model = fixtureModel
 	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{"expected_revision": 0, "team": squad}))
 	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
 	card := func() ui.Rect { return assistantMain(w) }

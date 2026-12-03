@@ -75,7 +75,7 @@ func TestSailryKeepsItsFixedOneWorksPortrait(t *testing.T) {
 	}
 }
 
-func TestSquadPortraitRetainsMemberOrderAndShowsOverflow(t *testing.T) {
+func TestSquadPortraitRetainsMemberOrderWithoutOverflowCount(t *testing.T) {
 	render := func(ids []string) ([]byte, bool) {
 		tt := ui.NewTester(func(c *ui.Context) {
 			theme.Apply(c, "", theme.Light)
@@ -86,8 +86,8 @@ func TestSquadPortraitRetainsMemberOrderAndShowsOverflow(t *testing.T) {
 	}
 	ids := []string{"ow-fox-orange", "ow-bear-panda", "ow-dog-shiba", "ow-pig-pink", "ow-owl-barn"}
 	a, more := render(ids)
-	if !more {
-		t.Fatal("missing +2 count")
+	if more {
+		t.Fatal("unexpected +2 overflow count beside squad avatar")
 	}
 	ids[3] = "ow-duck-mallard"
 	b, _ := render(ids)

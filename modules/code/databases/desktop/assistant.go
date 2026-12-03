@@ -2,10 +2,7 @@ package desktop
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"strconv"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -14,35 +11,20 @@ import (
 
 type assistantView struct {
 	services view.Services
+	onTools  func(protocol.DatabaseID, view.ConversationToolHistory)
 	profile  protocol.DatabaseID
 	mounted  view.Conversation
 	closed   bool
-
-	mu      sync.Mutex
-	changed chan struct{}
-	cursor  uint64
-	body    json.RawMessage
 }
 
-func newAssistantView(services view.Services) *assistantView {
-	return &assistantView{services: services, changed: make(chan struct{}), body: json.RawMessage("{}")}
+func newAssistantView(services view.Services, onTools func(protocol.DatabaseID, view.ConversationToolHistory)) *assistantView {
+	return &assistantView{services: services, onTools: onTools}
 }
 
-func (a *assistantView) render(c *ui.Context, props map[string]json.RawMessage, _ bool) (ui.Element, func(*ui.Context), error) {
-	var profile struct {
-		Kind string              `json:"kind"`
-		ID   protocol.DatabaseID `json:"id"`
+func (a *assistantView) ensureMounted(id protocol.DatabaseID) view.Conversation {
+	if a.closed || a.services.MountConversation == nil || id == (protocol.DatabaseID{}) {
+		return view.Conversation{}
 	}
-	var assistant, heading string
-	if json.Unmarshal(props["assistant"], &assistant) != nil || assistant != "database" ||
-		json.Unmarshal(props["resource"], &profile) != nil || profile.Kind != "database" || profile.ID == (protocol.DatabaseID{}) ||
-		json.Unmarshal(props["heading"], &heading) != nil {
-		return ui.Element{}, nil, invalid("invalid database assistant resource")
-	}
-	if a.closed || a.services.MountConversation == nil {
-		return ui.Box(c).Size(0, 0), nil, nil
-	}
-	id := profile.ID
 	if a.profile != id {
 		a.releaseCurrent()
 		a.profile = id
@@ -59,23 +41,31 @@ func (a *assistantView) render(c *ui.Context, props map[string]json.RawMessage, 
 			Tools: &view.ConversationToolObserver{
 				Names: []string{"database_query", "database_execute"}, LegacyPackage: "databases",
 				Publish: func(history view.ConversationToolHistory) {
-					if !a.closed && a.profile == id && history.Session != nil {
-						a.publish(id, history)
+					if !a.closed && a.profile == id && history.Session != nil && a.onTools != nil {
+						a.onTools(id, history)
 					}
 				},
 			},
 		})
 	}
-	mounted := a.mounted
+	return a.mounted
+}
+
+func (a *assistantView) renderBody(c *ui.Context, id protocol.DatabaseID) {
+	mounted := a.ensureMounted(id)
 	if mounted.Render == nil {
-		return ui.Box(c).Size(0, 0), nil, nil
+		return
 	}
-	element := ui.Column(c).Fill().MinWidth(0).MinHeight(0).Children(func() { mounted.Render(c) })
-	var header func(*ui.Context)
+	ui.Column(c.Key("db-assistant-panel")).Fill().MinWidth(0).MinHeight(0).Children(func() {
+		mounted.Render(c)
+	})
+}
+
+func (a *assistantView) renderHeader(c *ui.Context, id protocol.DatabaseID, heading string) {
+	mounted := a.ensureMounted(id)
 	if mounted.Header != nil {
-		header = func(c *ui.Context) { mounted.Header(c, heading) }
+		mounted.Header(c, heading)
 	}
-	return element, header, nil
 }
 
 func matchesDatabaseSession(session view.Session, id protocol.DatabaseID) bool {
@@ -91,19 +81,10 @@ func matchesDatabaseSession(session view.Session, id protocol.DatabaseID) bool {
 	return ok && got == id
 }
 
-func (a *assistantView) release(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.DatabaseID](args, 0)
-	if err != nil {
-		return nil, err
+func (a *assistantView) releaseIf(id protocol.DatabaseID) {
+	if a.profile == id {
+		a.releaseCurrent()
 	}
-	if !a.services.Post(func(*ui.Context) {
-		if a.profile == id {
-			a.releaseCurrent()
-		}
-	}) {
-		return nil, fault("database workspace is closed")
-	}
-	return null, nil
 }
 
 func (a *assistantView) releaseCurrent() {
@@ -119,41 +100,89 @@ func (a *assistantView) close() {
 	a.releaseCurrent()
 }
 
-func (a *assistantView) publish(id protocol.DatabaseID, history view.ConversationToolHistory) {
-	body, err := json.Marshal(map[string]view.ConversationToolHistory{id.String(): history})
-	if err != nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if bytes.Equal(body, a.body) {
-		return
-	}
-	a.body = body
-	a.cursor++
-	close(a.changed)
-	a.changed = make(chan struct{})
+type assistantCallUpdate struct {
+	call view.ConversationToolCall
+	live bool
 }
 
-func (a *assistantView) next(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	seen, err := argument[string](args, 0)
-	if err != nil {
-		return nil, err
+func sequenceLater(value, prior *string) bool {
+	if value == nil {
+		return false
 	}
-	for {
-		a.mu.Lock()
-		cursor, body, changed := strconv.FormatUint(a.cursor, 10), a.body, a.changed
-		a.mu.Unlock()
-		if seen != cursor {
-			return json.Marshal(struct {
-				Cursor        string          `json:"cursor"`
-				Conversations json.RawMessage `json:"conversations"`
-			}{cursor, body})
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-changed:
+	if prior == nil {
+		return true
+	}
+	return len(*value) > len(*prior) || (len(*value) == len(*prior) && *value > *prior)
+}
+
+func toolCallJSON(call view.ConversationToolCall) []byte {
+	b, _ := json.Marshal(call)
+	return b
+}
+
+func assistantToolUpdates(snapshot view.ConversationToolHistory, previous *view.ConversationToolHistory) []assistantCallUpdate {
+	sameSession := false
+	if previous != nil && previous.Connected && snapshot.Session != nil && previous.Session != nil &&
+		*snapshot.Session == *previous.Session && snapshot.Revision == previous.Revision {
+		sameSession = true
+	}
+	priorMap := make(map[string][]byte)
+	if previous != nil {
+		for _, call := range previous.Calls {
+			priorMap[call.Key] = toolCallJSON(call)
 		}
 	}
+	var out []assistantCallUpdate
+	for _, call := range snapshot.Calls {
+		if call.Name != "database_query" && call.Name != "database_execute" {
+			continue
+		}
+		prevBytes, hadPrior := priorMap[call.Key]
+		if hadPrior && bytes.Equal(prevBytes, toolCallJSON(call)) {
+			continue
+		}
+		live := false
+		if sameSession {
+			if call.Sequence != nil {
+				live = sequenceLater(call.Sequence, previous.Latest)
+			} else {
+				live = hadPrior
+			}
+		}
+		out = append(out, assistantCallUpdate{call: call, live: live})
+	}
+	return out
+}
+
+type assistantToolResult struct {
+	rows  *protocol.DatabaseResultSet
+	fault *protocol.Fault
+}
+
+func parseAssistantToolResult(call view.ConversationToolCall) assistantToolResult {
+	if len(call.Result) > 0 {
+		var envelope struct {
+			Kind  string          `json:"kind"`
+			Data  json.RawMessage `json:"data"`
+			Error *protocol.Fault `json:"error"`
+		}
+		if json.Unmarshal(call.Result, &envelope) == nil {
+			if envelope.Kind == "database_outcome" && len(envelope.Data) > 0 {
+				var outcome protocol.DatabaseOutcome
+				if json.Unmarshal(envelope.Data, &outcome) == nil && outcome.Kind == "query" {
+					if rs, ok := protocol.DataAs[protocol.DatabaseResultSet](outcome.Data); ok {
+						return assistantToolResult{rows: &rs}
+					}
+				}
+			}
+			if envelope.Error != nil {
+				return assistantToolResult{fault: envelope.Error}
+			}
+		}
+	}
+	switch call.State {
+	case "cancelled", "not_executed", "interrupted":
+		return assistantToolResult{fault: &protocol.Fault{Code: "cancelled"}}
+	}
+	return assistantToolResult{}
 }

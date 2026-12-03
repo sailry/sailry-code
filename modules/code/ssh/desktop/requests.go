@@ -3,198 +3,113 @@ package desktop
 import (
 	"context"
 	"encoding/json"
-	"strconv"
+	"slices"
+	"strings"
+	"sync"
 
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-type requestOperation = func(context.Context, []json.RawMessage) (json.RawMessage, error)
-
-type requestHost struct {
-	read   func(context.Context, protocol.Command) (protocol.Output, error)
-	drafts *requestDrafts
-	secret func(string) (protocol.Secret, error)
-	launch func() (any, error)
+type requestDraft struct {
+	request protocol.Request
+	started bool
 }
 
-func (h requestHost) prepareRequest(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	value, err := argument[struct {
-		Kind string                     `json:"kind"`
-		Data map[string]json.RawMessage `json:"data"`
-	}](args, 0)
-	if err != nil {
-		return nil, err
+// requestDrafts tracks prepared SSH requests. Each keeps its exact durable
+// identity until forgotten, so checking an uncertain outcome never dispatches
+// the command again and cancellation only targets requests owned by this view.
+type requestDrafts struct {
+	services view.Services
+	mu       sync.Mutex
+	requests map[string]requestDraft
+}
+
+func newRequestDrafts(services view.Services) *requestDrafts {
+	return &requestDrafts{services: services, requests: map[string]requestDraft{}}
+}
+
+func (d *requestDrafts) create(command protocol.Command) (string, error) {
+	request := d.services.Prepare(command)
+	if request.ID == (protocol.RequestID{}) {
+		return "", sshTransferKey("SSH workspace is closed")
 	}
-	switch value.Kind {
-	case "remove_ssh", "check_ssh", "trust_ssh", "close_ssh_terminal", "inspect_terminal",
-		"run_ssh", "transfer_ssh", "modify_ssh_file":
-		return h.prepare(decodeCommand(value.Kind, value.Data))
-	case "cancel_ssh":
-		var id protocol.RequestID
-		if json.Unmarshal(value.Data["request"], &id) != nil {
-			return nil, invalid("invalid SSH cancellation target")
-		}
-		if h.drafts == nil || !h.drafts.canCancel(id) {
-			return nil, invalid("SSH operation is not owned by this workspace")
-		}
-		return h.prepare(protocol.Command{Kind: value.Kind, Data: protocol.CommandCancelSshPayload{Request: id}}, nil)
+	id := request.ID.String()
+	d.mu.Lock()
+	d.requests[id] = requestDraft{request: request}
+	d.mu.Unlock()
+	return id, nil
+}
+
+func (d *requestDrafts) canCancel(id protocol.RequestID) bool {
+	d.mu.Lock()
+	draft, ok := d.requests[id.String()]
+	d.mu.Unlock()
+	if !ok || !draft.started {
+		return false
+	}
+	switch draft.request.Command.Kind {
+	case "run_ssh", "check_ssh", "open_ssh_terminal", "transfer_ssh":
+		return true
 	default:
-		return nil, invalid("command is not available in this SSH workspace")
+		return false
 	}
 }
 
-func (h requestHost) loadProjects(ctx context.Context, _ []json.RawMessage) (json.RawMessage, error) {
-	return h.readOutput(ctx, protocol.Command{Kind: "read_project_catalog"}, "project_catalog")
+func (d *requestDrafts) completeNative(ctx context.Context, id string) (protocol.Output, *protocol.Fault, error) {
+	d.mu.Lock()
+	draft, ok := d.requests[id]
+	if !ok || draft.started {
+		d.mu.Unlock()
+		return protocol.Output{}, nil, invalid("SSH request draft is not dispatchable")
+	}
+	draft.started = true
+	d.requests[id] = draft
+	d.mu.Unlock()
+	settle := d.services.Settle
+	if settle == nil {
+		settle = d.services.Execute
+	}
+	output, err := settle(ctx, draft.request)
+	if err != nil {
+		return protocol.Output{}, sshTransferFault(err), nil
+	}
+	return output, nil, nil
 }
 
-func (h requestHost) listConnections(ctx context.Context, _ []json.RawMessage) (json.RawMessage, error) {
-	output, err := h.read(ctx, protocol.Command{Kind: "list_ssh"})
-	if err != nil {
-		return nil, err
+func (d *requestDrafts) outcomeNative(ctx context.Context, id string) (protocol.RequestOutcome, error) {
+	d.mu.Lock()
+	draft, ok := d.requests[id]
+	d.mu.Unlock()
+	if !ok || !draft.started {
+		return protocol.RequestOutcome{}, invalid("SSH request draft is unavailable")
 	}
-	if output.Kind != "ssh_profiles" {
-		return nil, invalid("invalid SSH profile response")
+	if d.services.Outcome == nil {
+		return protocol.RequestOutcome{}, sshTransferKey("request outcomes are unavailable")
 	}
-	profiles, ok := protocol.DataAs[[]protocol.SshProfile](output.Data)
-	if !ok {
-		return nil, invalid("invalid SSH profiles")
-	}
-	rows := make([]connectionRow, len(profiles))
-	for i, profile := range profiles {
-		rows[i] = connectionRow{profileWire: profileWire(profile), Revision: strconv.FormatUint(profile.Revision, 10)}
-	}
-	return json.Marshal(rows)
+	return d.services.Outcome(ctx, draft.request)
 }
 
-type profileWire protocol.SshProfile
-
-type connectionRow struct {
-	profileWire
-	Revision string `json:"revision"`
+func (d *requestDrafts) cancelNative(ctx context.Context, id string) error {
+	d.mu.Lock()
+	draft, ok := d.requests[id]
+	d.mu.Unlock()
+	if !ok || !draft.started || !d.canCancel(draft.request.ID) {
+		return invalid("SSH operation is not owned by this workspace")
+	}
+	cancelID, err := d.create(protocol.Command{Kind: "cancel_ssh", Data: protocol.CommandCancelSshPayload{Request: draft.request.ID}})
+	if err != nil {
+		return err
+	}
+	defer d.forgetNative(cancelID)
+	_, _, err = d.completeNative(ctx, cancelID)
+	return err
 }
 
-func (h requestHost) listTerminals(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.SshID](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	command, err := dataCommand("list_ssh_terminals", map[string]any{"profile": id})
-	if err != nil {
-		return nil, err
-	}
-	return h.readOutput(ctx, command, "terminals")
-}
-
-func (h requestHost) browseDirectory(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	value, err := argument[map[string]json.RawMessage](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	command, err := decodeCommand("browse_ssh_directory", value)
-	if err != nil {
-		return nil, err
-	}
-	return h.readOutput(ctx, command, "ssh_outcome")
-}
-
-func (h requestHost) prepareTerminal(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.SshID](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	if len(args) != 2 {
-		return nil, invalid("SSH terminal requires a profile revision")
-	}
-	revision, err := scriptRevision(args[1])
-	if err != nil {
-		return nil, err
-	}
-	launch, err := h.launch()
-	if err != nil {
-		return nil, err
-	}
-	return h.prepare(dataCommand("open_ssh_terminal", map[string]any{"profile": id, "expected_revision": revision, "launch": launch}))
-}
-
-type credentialHandle struct {
-	Kind       string  `json:"kind"`
-	Secret     string  `json:"secret"`
-	Passphrase *string `json:"passphrase"`
-}
-
-func (h requestHost) prepareConnection(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	input, err := argument[struct {
-		Profile    map[string]json.RawMessage `json:"profile"`
-		Credential *credentialHandle          `json:"credential"`
-	}](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	revision, err := scriptRevision(input.Profile["revision"])
-	if err != nil {
-		return nil, err
-	}
-	input.Profile["revision"], _ = json.Marshal(revision)
-	var credential any
-	if value := input.Credential; value != nil {
-		secret, err := h.secret(value.Secret)
-		if err != nil {
-			return nil, err
-		}
-		switch value.Kind {
-		case "password":
-			credential = map[string]any{"kind": value.Kind, "password": secret}
-		case "private_key":
-			var passphrase *protocol.Secret
-			if value.Passphrase != nil {
-				resolved, err := h.secret(*value.Passphrase)
-				if err != nil {
-					return nil, err
-				}
-				passphrase = &resolved
-			}
-			credential = map[string]any{"kind": value.Kind, "key": secret, "passphrase": passphrase}
-		default:
-			return nil, invalid("invalid SSH credential")
-		}
-	}
-	return h.prepare(dataCommand("save_ssh", map[string]any{"profile": input.Profile, "expected_revision": revision, "credential": credential}))
-}
-
-func (h requestHost) prepare(command protocol.Command, err error) (json.RawMessage, error) {
-	if err != nil {
-		return nil, err
-	}
-	if h.drafts == nil {
-		return nil, invalid("SSH workspace is closed")
-	}
-	id, err := h.drafts.create(command)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(id)
-}
-
-func (h requestHost) readOutput(ctx context.Context, command protocol.Command, kind string) (json.RawMessage, error) {
-	output, err := h.read(ctx, command)
-	if err != nil {
-		return nil, err
-	}
-	if output.Kind != kind {
-		return nil, invalid("invalid SSH workspace response")
-	}
-	return json.Marshal(output.Data)
-}
-
-func decodeCommand(kind string, data map[string]json.RawMessage) (protocol.Command, error) {
-	if raw, ok := data["expected_revision"]; ok {
-		revision, err := scriptRevision(raw)
-		if err != nil {
-			return protocol.Command{}, err
-		}
-		data["expected_revision"], _ = json.Marshal(revision)
-	}
-	return dataCommand(kind, data)
+func (d *requestDrafts) forgetNative(id string) {
+	d.mu.Lock()
+	delete(d.requests, id)
+	d.mu.Unlock()
 }
 
 func dataCommand(kind string, data any) (protocol.Command, error) {
@@ -213,31 +128,476 @@ func dataCommand(kind string, data any) (protocol.Command, error) {
 	return command, nil
 }
 
-func scriptRevision(raw json.RawMessage) (uint64, error) {
-	var text string
-	quoted := len(raw) > 0 && raw[0] == '"'
-	if quoted {
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return 0, invalid("invalid SSH profile revision")
-		}
-	} else {
-		text = string(raw)
-	}
-	value, err := strconv.ParseUint(text, 10, 64)
-	if err != nil || strconv.FormatUint(value, 10) != text || !quoted && value > 1<<53-1 {
-		return 0, invalid("invalid SSH profile revision")
-	}
-	return value, nil
-}
-
-func argument[T any](args []json.RawMessage, i int) (T, error) {
-	var result T
-	if i >= len(args) || json.Unmarshal(args[i], &result) != nil {
-		return result, invalid("invalid SSH workspace argument")
-	}
-	return result, nil
-}
-
 func invalid(message string) *protocol.Fault {
 	return &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: message}
+}
+
+// pendingTask is a single durable SSH command or a batch of SFTP file mutations.
+type pendingTask interface {
+	commandKind() string
+	isRunning() bool
+	isUnknown() bool
+	isDone() bool
+	uncertaintyFault() *protocol.Fault
+	resultOutput() *protocol.Output
+	resultError() *protocol.Fault
+	start(ctx context.Context, notify func())
+	check(ctx context.Context, notify func())
+	cancel(ctx context.Context)
+	release()
+}
+
+type sshRequest struct {
+	drafts  *requestDrafts
+	command protocol.Command
+	id      string
+
+	mu          sync.Mutex
+	running     bool
+	unknown     bool
+	output      *protocol.Output
+	fault       *protocol.Fault
+	uncertainty *protocol.Fault
+}
+
+func newSSHRequest(drafts *requestDrafts, command protocol.Command) (*sshRequest, error) {
+	id, err := drafts.create(command)
+	if err != nil {
+		return nil, err
+	}
+	return &sshRequest{drafts: drafts, command: command, id: id}, nil
+}
+
+func (r *sshRequest) commandKind() string { return r.command.Kind }
+
+func (r *sshRequest) isRunning() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
+}
+
+func (r *sshRequest) isUnknown() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.unknown
+}
+
+func (r *sshRequest) isDone() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.output != nil || r.fault != nil
+}
+
+func (r *sshRequest) uncertaintyFault() *protocol.Fault {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.uncertainty
+}
+
+func (r *sshRequest) resultOutput() *protocol.Output {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.output
+}
+
+func (r *sshRequest) resultError() *protocol.Fault {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fault
+}
+
+func (r *sshRequest) accept(output *protocol.Output, fault *protocol.Fault) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case output != nil:
+		out := *output
+		r.output = &out
+		r.fault = nil
+		r.unknown = false
+	case fault != nil && fault.Code == protocol.ErrorCodeOutcomeUnknown:
+		f := *fault
+		r.uncertainty = &f
+		r.unknown = true
+	case fault != nil:
+		f := *fault
+		r.fault = &f
+		r.unknown = false
+	default:
+		r.unknown = true
+	}
+}
+
+func (r *sshRequest) start(ctx context.Context, notify func()) {
+	r.mu.Lock()
+	if r.running || r.unknown || r.output != nil || r.fault != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.running = true
+	r.mu.Unlock()
+	notify()
+
+	output, fault, err := r.drafts.completeNative(ctx, r.id)
+	if err != nil {
+		r.mu.Lock()
+		r.unknown = true
+		r.uncertainty = &protocol.Fault{Code: protocol.ErrorCodeOutcomeUnknown, Message: err.Error()}
+		r.running = false
+		r.mu.Unlock()
+		notify()
+		return
+	}
+	if fault != nil {
+		r.accept(nil, fault)
+	} else {
+		r.accept(&output, nil)
+	}
+	r.mu.Lock()
+	r.running = false
+	r.mu.Unlock()
+	notify()
+}
+
+func (r *sshRequest) check(ctx context.Context, notify func()) {
+	r.mu.Lock()
+	if r.running || !r.unknown {
+		r.mu.Unlock()
+		return
+	}
+	r.running = true
+	r.mu.Unlock()
+	notify()
+
+	defer func() {
+		r.mu.Lock()
+		r.running = false
+		r.mu.Unlock()
+		notify()
+	}()
+
+	outcome, err := r.drafts.outcomeNative(ctx, r.id)
+	if err != nil {
+		return
+	}
+	switch outcome.Kind {
+	case "completed":
+		var result struct {
+			Ok  *protocol.Output `json:"Ok"`
+			Err *protocol.Fault  `json:"Err"`
+		}
+		if body, mErr := json.Marshal(outcome.Data); mErr == nil && json.Unmarshal(body, &result) == nil {
+			if result.Ok != nil {
+				r.accept(result.Ok, nil)
+			} else if result.Err != nil {
+				r.accept(nil, result.Err)
+			}
+		}
+	case "not_admitted":
+		r.accept(nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable})
+	}
+}
+
+func (r *sshRequest) cancel(ctx context.Context) {
+	switch r.command.Kind {
+	case "run_ssh", "check_ssh", "open_ssh_terminal", "transfer_ssh":
+		_ = r.drafts.cancelNative(ctx, r.id)
+	}
+}
+
+func (r *sshRequest) release() {
+	if r.isDone() {
+		r.drafts.forgetNative(r.id)
+	}
+}
+
+// fileMutationBatch runs independent SFTP file mutations concurrently while
+// retaining input order for overlapping paths.
+type fileMutationBatch struct {
+	requests     []*sshRequest
+	dependencies [][]int
+	current      func() bool
+
+	mu      sync.Mutex
+	active  bool
+	started bool
+}
+
+type pathAccess struct {
+	read  []string
+	write []string
+}
+
+func normalizeRemotePath(path string) string {
+	var parts []string
+	absolute := strings.HasPrefix(path, "/")
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." && len(parts) > 0 && parts[len(parts)-1] != ".." {
+			parts = parts[:len(parts)-1]
+		} else if part != ".." || !absolute {
+			parts = append(parts, part)
+		}
+	}
+	joined := strings.Join(parts, "/")
+	if absolute {
+		return "/" + joined
+	}
+	if joined == "" {
+		return "."
+	}
+	return joined
+}
+
+func mutationPathAccess(cmd protocol.Command) pathAccess {
+	payload, ok := protocol.DataAs[protocol.CommandModifySshFilePayload](cmd.Data)
+	if !ok {
+		return pathAccess{}
+	}
+	switch payload.Action.Kind {
+	case "copy":
+		dest := ""
+		if d, ok := protocol.DataAs[protocol.SshFileActionCopyPayload](payload.Action.Data); ok {
+			dest = d.Destination
+		}
+		return pathAccess{read: []string{normalizeRemotePath(payload.Path)}, write: []string{normalizeRemotePath(dest)}}
+	case "move":
+		dest := ""
+		if d, ok := protocol.DataAs[protocol.SshFileActionMovePayload](payload.Action.Data); ok {
+			dest = d.Destination
+		}
+		return pathAccess{write: []string{normalizeRemotePath(payload.Path), normalizeRemotePath(dest)}}
+	default:
+		return pathAccess{write: []string{normalizeRemotePath(payload.Path)}}
+	}
+}
+
+func pathsOverlap(left, right string) bool {
+	return left == right || left == "/" || right == "/" ||
+		(left == "." && !strings.HasPrefix(right, "/")) ||
+		(right == "." && !strings.HasPrefix(left, "/")) ||
+		strings.HasPrefix(left, right+"/") ||
+		strings.HasPrefix(right, left+"/")
+}
+
+func accessConflicts(left, right pathAccess) bool {
+	for _, w := range left.write {
+		if slices.ContainsFunc(right.read, func(other string) bool { return pathsOverlap(w, other) }) ||
+			slices.ContainsFunc(right.write, func(other string) bool { return pathsOverlap(w, other) }) {
+			return true
+		}
+	}
+	for _, w := range right.write {
+		if slices.ContainsFunc(left.read, func(other string) bool { return pathsOverlap(w, other) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestFilesChanged(r *sshRequest) bool {
+	out := r.resultOutput()
+	if out == nil || out.Kind != "ssh_outcome" {
+		return false
+	}
+	outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data)
+	return ok && outcome.Kind == "files_changed"
+}
+
+func newFileMutationBatch(drafts *requestDrafts, commands []protocol.Command, current func() bool) (*fileMutationBatch, error) {
+	reqs := make([]*sshRequest, 0, len(commands))
+	for _, cmd := range commands {
+		req, err := newSSHRequest(drafts, cmd)
+		if err != nil {
+			for _, created := range reqs {
+				drafts.forgetNative(created.id)
+			}
+			return nil, err
+		}
+		reqs = append(reqs, req)
+	}
+	accesses := make([]pathAccess, len(commands))
+	for i, cmd := range commands {
+		accesses[i] = mutationPathAccess(cmd)
+	}
+	deps := make([][]int, len(commands))
+	for i := range commands {
+		for j := 0; j < i; j++ {
+			if accessConflicts(accesses[j], accesses[i]) {
+				deps[i] = append(deps[i], j)
+			}
+		}
+	}
+	return &fileMutationBatch{requests: reqs, dependencies: deps, current: current}, nil
+}
+
+func (b *fileMutationBatch) commandKind() string { return "modify_ssh_file" }
+
+func (b *fileMutationBatch) isRunning() bool {
+	b.mu.Lock()
+	active := b.active
+	b.mu.Unlock()
+	if active {
+		return true
+	}
+	return slices.ContainsFunc(b.requests, func(r *sshRequest) bool { return r.isRunning() })
+}
+
+func (b *fileMutationBatch) isUnknown() bool {
+	return slices.ContainsFunc(b.requests, func(r *sshRequest) bool { return r.isUnknown() })
+}
+
+func (b *fileMutationBatch) isDone() bool {
+	for _, r := range b.requests {
+		if !r.isDone() {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *fileMutationBatch) uncertaintyFault() *protocol.Fault {
+	for _, r := range b.requests {
+		if r.isUnknown() {
+			return r.uncertaintyFault()
+		}
+	}
+	return nil
+}
+
+func (b *fileMutationBatch) resultError() *protocol.Fault {
+	if !b.isDone() {
+		return nil
+	}
+	for _, r := range b.requests {
+		if f := r.resultError(); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+func (b *fileMutationBatch) resultOutput() *protocol.Output {
+	if !b.isDone() || b.resultError() != nil {
+		return nil
+	}
+	for _, r := range b.requests {
+		if !requestFilesChanged(r) {
+			return r.resultOutput()
+		}
+	}
+	out := protocol.Output{Kind: "ssh_outcome", Data: protocol.SshOutcome{Kind: "files_changed"}}
+	return &out
+}
+
+func (b *fileMutationBatch) start(ctx context.Context, notify func()) {
+	b.mu.Lock()
+	if b.started {
+		b.mu.Unlock()
+		return
+	}
+	b.started = true
+	b.active = true
+	b.mu.Unlock()
+	notify()
+
+	doneChs := make([]chan struct{}, len(b.requests))
+	for i := range doneChs {
+		doneChs[i] = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	for i, req := range b.requests {
+		idx, item := i, req
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(doneChs[idx])
+			for _, dep := range b.dependencies[idx] {
+				<-doneChs[dep]
+			}
+			if (b.current != nil && !b.current()) || slices.ContainsFunc(b.dependencies[idx], func(dep int) bool { return !requestFilesChanged(b.requests[dep]) }) {
+				item.accept(nil, &protocol.Fault{Code: protocol.ErrorCodeCancelled})
+				return
+			}
+			item.start(ctx, notify)
+		}()
+	}
+	wg.Wait()
+	b.mu.Lock()
+	b.active = false
+	b.mu.Unlock()
+	notify()
+}
+
+func (b *fileMutationBatch) check(ctx context.Context, notify func()) {
+	if b.isRunning() {
+		return
+	}
+	b.mu.Lock()
+	b.active = true
+	b.mu.Unlock()
+	notify()
+	var wg sync.WaitGroup
+	for _, req := range b.requests {
+		if !req.isUnknown() {
+			continue
+		}
+		item := req
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			item.check(ctx, notify)
+		}()
+	}
+	wg.Wait()
+	b.mu.Lock()
+	b.active = false
+	b.mu.Unlock()
+	notify()
+}
+
+func (b *fileMutationBatch) cancel(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, req := range b.requests {
+		if req.isDone() {
+			continue
+		}
+		item := req
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			item.cancel(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (b *fileMutationBatch) release() {
+	for _, req := range b.requests {
+		req.release()
+	}
+}
+
+func failureKey(fault *protocol.Fault) string {
+	if fault == nil {
+		return "ssh_failed"
+	}
+	switch fault.Code {
+	case protocol.ErrorCodeOutcomeUnknown:
+		return "ssh_unknown"
+	case protocol.ErrorCodeRevisionConflict, protocol.ErrorCodeNotFound:
+		return "ssh_conflict"
+	case protocol.ErrorCodeCancelled:
+		return "ssh_cancelled"
+	case protocol.ErrorCodeUnavailable:
+		return "ssh_unavailable"
+	case protocol.ErrorCodePermissionDenied:
+		return "ssh_auth_failed"
+	case protocol.ErrorCodeBusy:
+		return "ssh_busy"
+	default:
+		return "ssh_failed"
+	}
 }

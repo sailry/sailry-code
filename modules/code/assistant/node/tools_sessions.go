@@ -3,6 +3,7 @@ package assistantnode
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -306,6 +307,16 @@ func buildAnswerTaskQuestionTool(
 		})
 		if err != nil {
 			return toolFaultResult(err)
+		}
+		updated, delta, uerr := svc.store.AnswerNeedsInputWithDelta(item.ID, item.Revision, answer)
+		if errors.Is(uerr, assistant.ErrRevisionConflict) {
+			if latest, found, rerr := svc.store.Item(item.ID); rerr == nil && found && strings.TrimSpace(latest.NeedsInput) != "" {
+				updated, delta, uerr = svc.store.AnswerNeedsInputWithDelta(latest.ID, latest.Revision, answer)
+			}
+		}
+		if uerr == nil {
+			reconcileInboxTransitionNotices(ctx, host, delta, false)
+			removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
 		}
 		return native.ToolResult{Value: struct {
 			OK      bool               `json:"ok"`

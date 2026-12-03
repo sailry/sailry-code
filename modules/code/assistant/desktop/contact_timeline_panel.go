@@ -11,12 +11,43 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-const contactTimelinePanelKind = "assistant-timeline"
+const (
+	contactTimelinePanelKind                          = "assistant-timeline"
+	contactTimelinePanelResourceKind native.PanelKind = "assistant-timeline"
+)
+
+func contactTimelinePanelResource(router *assistantLinkRouter) native.PanelResource {
+	return native.PanelResource{
+		Kind:  contactTimelinePanelResourceKind,
+		Label: "assistant_timeline_title",
+		Icon:  recordsNavIcon,
+		Order: 25,
+		Available: func(state *native.PanelState) bool {
+			return strings.HasPrefix(state.Scope, "page/"+string(PageID)+"#chat/")
+		},
+		Open: func(state *native.PanelState) {
+			state.Show(native.PanelTab{Kind: contactTimelinePanelResourceKind})
+		},
+		Render: func(c *ui.Context, _ *native.PanelState, _ native.PanelTab) {
+			wb := router.activeWorkbench()
+			if wb == nil {
+				inspectorEmpty(c, i18n.T(c, "assistant_timeline_empty"))
+				return
+			}
+			wb.renderContactTimelinePanel(c, wb.selected)
+		},
+	}
+}
+
+func registerContactTimelinePanelResource(assembly *native.Assembly, router *assistantLinkRouter) {
+	assembly.RegisterPanelResource(contactTimelinePanelResource(router))
+}
 
 // openContactTimelinePanel opens (or focuses) a right-panel tab displaying a
 // Bot or Group's tasks as a chronological timeline with status filtering,

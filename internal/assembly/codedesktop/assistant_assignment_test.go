@@ -101,8 +101,8 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	provider.DefaultModel, provider.Models = model.ID, []protocol.ConversationModel{model}
 	secret := protocol.NewSecret("fixture-key")
 	w.Do(protocol.Command{Kind: "save_provider", Data: protocol.CommandSaveProviderPayload{Provider: provider, Secret: &secret}})
-	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":false,"skills":[],"instructions":""}}`)))
-	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","lead":"`+roleID.String()+`","members":["`+roleID.String()+`"]}}`)))
+	w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(`{"expected_revision":0,"role":{"id":"`+roleID.String()+`","key":"reviewer","name":"Release reviewer","revision":0,"description":"","read_only":false,"skills":[],"instructions":"","model":{"provider":"`+provider.ID.String()+`","model":"`+model.ID+`"}}}`)))
+	w.Do(nodetest.DecodeCommand(t, "put_team", json.RawMessage(`{"expected_revision":0,"team":{"id":"`+teamID+`","key":"release","name":"Release team","revision":0,"description":"","instructions":"Delegate checklist reviews to the reviewer.","lead":"`+roleID.String()+`","members":["`+roleID.String()+`"],"model":{"provider":"`+provider.ID.String()+`","model":"`+model.ID+`"}}}`)))
 	callDesktopBoard[workitems.Charter](t, w, "charter_save", project.ID, map[string]any{
 		"project": project.ID, "expected_revision": 0, "lead": workitems.LeadBot,
 		"goal": "Verify release checklist.", "autonomy": workitems.AutonomyPropose,

@@ -3,12 +3,8 @@ package desktop_test
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +35,12 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 
 	openUntrusted := func() {
 		t.Helper()
-		w.clickNamed(profile.Name)
+		w.Click(w.control(ui.RoleButton, profile.Name))
+		w.Await("single-clicking an SSH profile should only select it", func() bool {
+			info, ok := w.Tester.AccessByRole(ui.RoleButton, profile.Name)
+			return ok && (info.Selected || info.Checked) && !w.Tester.HasText(sshText("ssh_trust_title"))
+		})
+		w.doubleClickNamed(profile.Name)
 		w.Await("opening SSH did not present the exact first host fingerprint", func() bool {
 			return w.Tester.HasText(peer.key.Fingerprint) && w.hasControl(ui.RoleButton, sshText("ssh_trust"))
 		})
@@ -110,11 +111,14 @@ func TestCodeSSHNativeEditsSavedConnection(t *testing.T) {
 		Profile: profile.ID, ExpectedRevision: profile.Revision, Key: peer.key,
 	}}))
 	w.openSSHPage()
-	// The picker opens after the script handles the header action; its rows,
-	// not the landing card of the same name, choose the connection.
-	w.Click(w.control(ui.RoleButton, sshText("ssh_connections")))
-	w.chooseCommand(profile.Name)
-	w.chooseCommand(sshText("connection_action_edit"))
+	row := w.control(ui.RoleButton, profile.Name).Bounds
+	w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+	w.Await("SSH sidebar context menu did not offer Edit", func() bool {
+		return slices.Contains(w.Tester.Menu(), codeSSHCatalog().In("en", "ssh_sidebar_edit"))
+	})
+	if err := w.Tester.ChooseMenuItem(codeSSHCatalog().In("en", "ssh_sidebar_edit")); err != nil {
+		t.Fatal(err)
+	}
 	name := sshText("settings_name")
 	if field := w.control(ui.RoleTextField, name); field.Value != profile.Name {
 		t.Fatalf("the connection editor did not load the saved name: %q", field.Value)
@@ -153,6 +157,40 @@ func TestCodeSSHNativeEditsSavedConnection(t *testing.T) {
 	}
 }
 
+func TestCodeSSHNativeSidebarFolders(t *testing.T) {
+	peer := newCodeSSHPeer(t)
+	w := newCodeSSHWindow(t)
+	w.openSSHPage()
+
+	// Create a folder from the native left sidebar.
+	w.Click(w.control(ui.RoleButton, codeSSHCatalog().In("en", "ssh_sidebar_new_folder")))
+	folderField := codeSSHCatalog().In("en", "ssh_sidebar_folder_name")
+	w.replaceText(folderField, "Production")
+	w.Click(w.control(ui.RoleButton, codeSSHCatalog().In("en", "ssh_sidebar_save")))
+	w.Await("new SSH folder did not appear in the left sidebar", func() bool {
+		return w.Tester.HasText("Production") && !w.hasControl(ui.RoleTextField, folderField)
+	})
+
+	// Create a server via the top primary "Connect server" button and pick the new folder.
+	w.Click(w.control(ui.RoleButton, codeSSHCatalog().In("en", "ssh_sidebar_connect")))
+	w.replaceText(sshText("settings_name"), "prod-api-01")
+	w.clickNamed(sshText("ssh_folder_none"))
+	w.Click(w.control(ui.RoleMenuItem, "Production"))
+	w.replaceText(sshText("ssh_host"), "127.0.0.1")
+	w.replaceText(sshText("ssh_port"), strconv.Itoa(int(peer.port)))
+	w.replaceText(sshText("ssh_username"), codeSSHUser)
+	w.replaceText(sshText("ssh_password"), codeSSHPassword)
+	w.Click(w.control(ui.RoleButton, sshText("settings_save")))
+	w.Await("saving SSH server into folder did not close the dialog and show it in the sidebar", func() bool {
+		return !w.hasControl(ui.RoleTextField, sshText("ssh_host")) && w.hasControl(ui.RoleButton, "prod-api-01")
+	})
+
+	stored := w.onlySSHProfile()
+	if stored.Name != "prod-api-01" || stored.Folder != "Production" {
+		t.Fatalf("saved SSH profile = %+v, want Name=prod-api-01 Folder=Production", stored)
+	}
+}
+
 type codeSSHWindow struct{ *support.Window }
 
 // sshHost is the Harness Node with the Code modules SSH terminals use.
@@ -165,38 +203,13 @@ func sshHost() node.Assembly {
 // sshDesktop is the shared Desktop with only this module's page.
 func sshDesktop() native.Assembly { return native.Assemble(ssh.Register) }
 
-// codeSSHCatalog includes the Code modules' own labels, such as the rail's.
+// codeSSHCatalog includes the Code modules' own labels and shared Harness copy.
 var codeSSHCatalog = sync.OnceValue(func() *i18n.Catalog { return i18n.New(sshDesktop().Locales...) })
 
-// codeSSHTexts are the English messages the SSH page's template draws.
-var codeSSHTexts = sync.OnceValues(func() (map[string]string, error) {
-	body, err := os.ReadFile(filepath.Join("view", "locales.js"))
-	if err != nil {
-		return nil, err
-	}
-	english, _, found := strings.Cut(string(body), "\nconst zh = {")
-	if !found {
-		return nil, errors.New("the SSH template has no English messages")
-	}
-	texts := map[string]string{}
-	for _, match := range regexp.MustCompile(`(?m)^\s*"([a-z0-9_]+)":\s*("(?:[^"\\]|\\.)*")`).FindAllStringSubmatch(english, -1) {
-		value, err := strconv.Unquote(match[2])
-		if err != nil {
-			return nil, err
-		}
-		texts[match[1]] = value
-	}
-	return texts, nil
-})
-
 func sshText(key string) string {
-	texts, err := codeSSHTexts()
-	if err != nil {
-		panic(err)
-	}
-	text, ok := texts[key]
-	if !ok {
-		panic("the SSH template has no English message " + key)
+	text := codeSSHCatalog().In("en", key)
+	if text == key {
+		panic("the SSH catalog has no English message " + key)
 	}
 	return text
 }
@@ -275,6 +288,14 @@ func (w *codeSSHWindow) clickNamed(name string) {
 	})
 }
 
+func (w *codeSSHWindow) doubleClickNamed(name string) {
+	w.T.Helper()
+	row := w.control(ui.RoleButton, name)
+	x, y := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
+	w.Tester.ClickAt(x, y)
+	w.Tester.ClickAt(x, y)
+}
+
 func (w *codeSSHWindow) replaceText(name, value string) {
 	w.T.Helper()
 	w.Click(w.control(ui.RoleTextField, name))
@@ -285,20 +306,26 @@ func (w *codeSSHWindow) replaceText(name, value string) {
 func (w *codeSSHWindow) checkSSHSplit() {
 	w.T.Helper()
 	terminalLabel, home := support.Label("terminal"), codeSSHSegment(codeSSHHome)
-	w.Await("the SSH files and terminal did not occupy separate Shell columns", func() bool {
-		path, hasPath := w.Tester.AccessByRole(ui.RoleButton, home)
+	connectLabel := codeSSHCatalog().In("en", "ssh_sidebar_connect")
+	w.Await("the SSH server sidebar and terminal did not occupy separate Shell columns", func() bool {
+		btn, hasBtn := w.Tester.AccessByRole(ui.RoleButton, connectLabel)
 		terminal, hasTerminal := w.Tester.Find(terminalLabel)
-		return w.App.NavShown() && hasPath && path.Bounds.W > 0 && hasTerminal && terminal.W > 0 && path.Bounds.X+path.Bounds.W <= terminal.X
+		return w.App.NavShown() && hasBtn && btn.Bounds.W > 0 && hasTerminal && terminal.W > 0 && btn.Bounds.X+btn.Bounds.W <= terminal.X
 	})
 	navigation := support.Label("sidebar_toggle")
 	w.Click(w.control(ui.RoleButton, navigation))
-	w.Await("folding the Shell navigation did not hide only the SSH file column", func() bool {
+	w.Await("folding the Shell navigation did not hide only the SSH server sidebar", func() bool {
 		terminal, ok := w.Tester.Find(terminalLabel)
-		return !w.App.NavShown() && !w.hasControl(ui.RoleButton, home) && !w.hasControl(ui.RoleTreeItem, "docs") && ok && terminal.W > 0
+		return !w.App.NavShown() && !w.hasControl(ui.RoleButton, connectLabel) && ok && terminal.W > 0
 	})
 	w.Click(w.control(ui.RoleButton, navigation))
-	w.Await("unfolding the Shell navigation did not restore the remote file column", func() bool {
-		return w.App.NavShown() && w.hasControl(ui.RoleButton, home) && w.hasControl(ui.RoleTreeItem, "docs")
+	w.Await("unfolding the Shell navigation did not restore the SSH server sidebar", func() bool {
+		return w.App.NavShown() && w.hasControl(ui.RoleButton, connectLabel)
+	})
+	// Open the collapsible bottom SFTP drawer inside the active terminal tab.
+	w.Click(w.control(ui.RoleButton, sshText("ssh_sftp")))
+	w.Await("opening the SFTP drawer did not display the remote file table below the terminal", func() bool {
+		return w.hasControl(ui.RoleButton, home) && w.Tester.HasText("docs")
 	})
 }
 
@@ -330,7 +357,7 @@ func (w *codeSSHWindow) checkSSHFiles(profile protocol.SshProfile) {
 	remotePath := sshText("ssh_remote_path")
 	home := codeSSHSegment(codeSSHHome)
 	w.Await("the saved connection did not list the remote directory under its breadcrumbs", func() bool {
-		return w.hasControl(ui.RoleButton, "/") && w.hasControl(ui.RoleButton, home) && w.hasControl(ui.RoleTreeItem, folder) &&
+		return w.hasControl(ui.RoleButton, "/") && w.hasControl(ui.RoleButton, home) && w.Tester.HasText(folder) &&
 			!w.hasControl(ui.RoleTextField, remotePath)
 	})
 	// A blank click on the path row edits the path; Escape discards the text.
@@ -340,17 +367,19 @@ func (w *codeSSHWindow) checkSSHFiles(profile protocol.SshProfile) {
 	w.replaceText(remotePath, codeSSHHome+"/missing")
 	w.Tester.Key(0, ui.KeyEscape)
 	w.Await("Escape did not discard the typed path and restore the breadcrumbs", func() bool {
-		return !w.hasControl(ui.RoleTextField, remotePath) && w.hasControl(ui.RoleButton, home) && w.hasControl(ui.RoleTreeItem, folder)
+		return !w.hasControl(ui.RoleTextField, remotePath) && w.hasControl(ui.RoleButton, home) && w.Tester.HasText(folder)
 	})
 	w.editRemotePath(home)
 	w.replaceText(remotePath, codeSSHHome+"/"+folder)
 	w.Tester.Key(0, ui.KeyEnter)
 	w.Await("the path field did not open the remote subdirectory", func() bool {
-		return w.hasControl(ui.RoleTreeItem, codeSSHFile) && !w.hasControl(ui.RoleTreeItem, folder) &&
-			!w.hasControl(ui.RoleTextField, remotePath) && w.hasControl(ui.RoleButton, folder)
+		return w.Tester.HasText(codeSSHFile) && !w.hasControl(ui.RoleTextField, remotePath) && w.hasControl(ui.RoleButton, folder)
 	})
-	row := w.control(ui.RoleTreeItem, codeSSHFile).Bounds
-	w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+	fileBounds, ok := w.Tester.Find(codeSSHFile)
+	if !ok {
+		w.T.Fatalf("could not locate remote file row %q", codeSSHFile)
+	}
+	w.Tester.RightClickAt(fileBounds.X+fileBounds.W/2, fileBounds.Y+fileBounds.H/2)
 	w.Await("the remote file did not offer Rename", func() bool {
 		return slices.Contains(w.Tester.Menu(), sshText("files_rename"))
 	})
@@ -364,7 +393,7 @@ func (w *codeSSHWindow) checkSSHFiles(profile protocol.SshProfile) {
 	w.replaceText(field, renamed)
 	w.Click(w.control(ui.RoleButton, sshText("settings_save")))
 	w.Await("renaming the remote file did not refresh the file list", func() bool {
-		return w.hasControl(ui.RoleTreeItem, renamed) && !w.hasControl(ui.RoleTreeItem, codeSSHFile)
+		return w.Tester.HasText(renamed) && !slices.Contains(w.Tester.Texts(), codeSSHFile)
 	})
 	outcome := support.Result[nativeprotocol.SshOutcome](w.T, w.Do(protocol.Command{Kind: "browse_ssh_directory", Data: nativeprotocol.CommandBrowseSshDirectoryPayload{
 		Profile: profile.ID, ExpectedRevision: profile.Revision, Path: codeSSHHome + "/" + folder,
@@ -376,7 +405,7 @@ func (w *codeSSHWindow) checkSSHFiles(profile protocol.SshProfile) {
 	}
 	w.Click(w.control(ui.RoleButton, home))
 	w.Await("the parent breadcrumb did not return to the remote connection's starting directory", func() bool {
-		return w.hasControl(ui.RoleTreeItem, folder) && !w.hasControl(ui.RoleTreeItem, renamed) && !w.hasControl(ui.RoleButton, folder)
+		return w.Tester.HasText(folder) && !w.Tester.HasText(renamed) && !w.hasControl(ui.RoleButton, folder)
 	})
 	if field := w.editRemotePath(home); field.Value != codeSSHHome {
 		w.T.Fatalf("after the breadcrumb the path is %q, want %q", field.Value, codeSSHHome)

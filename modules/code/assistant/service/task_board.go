@@ -45,6 +45,8 @@ type ProjectTaskCard struct {
 	PendingDelivery    string                 `json:"pending_delivery,omitempty"`
 	Work               protocol.RequestID     `json:"work_id,omitzero"`
 	Session            protocol.SessionID     `json:"session,omitzero"`
+	SessionStatus      string                 `json:"session_status,omitempty"`
+	SessionRunning     *bool                  `json:"session_running,omitempty"`
 	Executor           string                 `json:"work_executor,omitempty"`
 	SourceGroup        string                 `json:"source_group,omitempty"`
 	ParentTask         protocol.RequestID     `json:"parent_task,omitzero"`

@@ -3,12 +3,10 @@ package desktop
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -83,16 +81,36 @@ type transferJob struct {
 	busy       bool
 }
 
-func (job *transferJob) snapshot(id protocol.RequestID) map[string]any {
-	stage, progress := job.status.stage, any(nil)
+type transferSnapshot struct {
+	ID          protocol.RequestID
+	Profile     protocol.SshID
+	Kind        string
+	Source      string
+	Path        string
+	Stage       string
+	Error       *protocol.Fault
+	HasProgress bool
+	Copied      uint64
+	Size        uint64
+	CanStart    bool
+	CanReplace  bool
+	CanCheck    bool
+	CanCancel   bool
+}
+
+func (job *transferJob) view(id protocol.RequestID) transferSnapshot {
+	stage := job.status.stage
 	var failure *protocol.Fault
+	hasProgress := false
 	unknown := false
 	switch stage {
 	case sshTransferTransferring:
-		progress = map[string]any{"copied": job.status.copied, "size": job.status.size}
+		hasProgress = true
 	case sshTransferFailed:
-		failure = job.status.fault
-		if failure == nil {
+		if job.status.fault != nil {
+			f := *job.status.fault
+			failure = &f
+		} else {
 			failure = sshTransferKey("SSH file transfer is unavailable")
 		}
 		switch failure.Code {
@@ -109,13 +127,37 @@ func (job *transferJob) snapshot(id protocol.RequestID) map[string]any {
 			kind = "download_directory"
 		}
 	}
+	return transferSnapshot{
+		ID:          id,
+		Profile:     job.access.profile.ID,
+		Kind:        kind,
+		Source:      source,
+		Path:        job.remote,
+		Stage:       stage,
+		Error:       failure,
+		HasProgress: hasProgress,
+		Copied:      job.status.copied,
+		Size:        job.status.size,
+		CanStart:    !job.busy && (job.status.stage == sshTransferReady || job.status.stage == sshTransferFailed && (!unknown || job.plan.pending == nil)),
+		CanReplace:  !job.busy && job.status.stage == sshTransferExists,
+		CanCheck:    !job.busy && job.plan.pending != nil && unknown,
+		CanCancel:   job.busy && job.status.stage != sshTransferPublishing,
+	}
+}
+
+func (job *transferJob) snapshot(id protocol.RequestID) map[string]any {
+	v := job.view(id)
+	var progress any
+	if v.HasProgress {
+		progress = map[string]any{"copied": v.Copied, "size": v.Size}
+	}
 	return map[string]any{
-		"id": id, "profile": job.access.profile.ID, "kind": kind, "source": source, "path": job.remote,
-		"stage": stage, "error": failure, "progress": progress,
-		"can_start":   !job.busy && (job.status.stage == sshTransferReady || job.status.stage == sshTransferFailed && (!unknown || job.plan.pending == nil)),
-		"can_replace": !job.busy && job.status.stage == sshTransferExists,
-		"can_check":   !job.busy && job.plan.pending != nil && unknown,
-		"can_cancel":  job.busy && job.status.stage != sshTransferPublishing,
+		"id": id, "profile": v.Profile, "kind": v.Kind, "source": v.Source, "path": v.Path,
+		"stage": v.Stage, "error": v.Error, "progress": progress,
+		"can_start":   v.CanStart,
+		"can_replace": v.CanReplace,
+		"can_check":   v.CanCheck,
+		"can_cancel":  v.CanCancel,
 	}
 }
 
@@ -191,29 +233,29 @@ func (s *transferStore) insert(access sshTransferAccess, upload bool, local stri
 	return id
 }
 
-func (s *transferStore) next(ctx context.Context, seen string) (json.RawMessage, error) {
+func (s *transferStore) waitChange(ctx context.Context, seen uint64) (uint64, []transferSnapshot, error) {
 	for {
 		s.mu.Lock()
-		cursor := strconv.FormatUint(s.cursor, 10)
-		if cursor != seen {
+		if s.cursor != seen {
+			cursor := s.cursor
 			ids := make([]protocol.RequestID, 0, len(s.jobs))
 			for id := range s.jobs {
 				ids = append(ids, id)
 			}
 			slices.SortFunc(ids, func(a, b protocol.RequestID) int { return bytes.Compare(a[:], b[:]) })
-			values := make([]map[string]any, 0, len(ids))
+			values := make([]transferSnapshot, 0, len(ids))
 			for _, id := range ids {
-				values = append(values, s.jobs[id].snapshot(id))
+				values = append(values, s.jobs[id].view(id))
 			}
 			s.mu.Unlock()
-			return json.Marshal(map[string]any{"cursor": cursor, "transfers": values})
+			return cursor, values, nil
 		}
 		changed := s.changed
 		s.mu.Unlock()
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return seen, nil, ctx.Err()
 		}
 	}
 }
@@ -326,72 +368,38 @@ type previewBuffer struct{ bytes.Buffer }
 
 func (*previewBuffer) Close() error { return nil }
 
-type transferViews struct {
-	store        *transferStore
-	host         transferHost
-	available    func(protocol.SshProfile, bool) bool
-	chooseFiles  func(context.Context) ([]string, error)
-	chooseFolder func(context.Context) (string, error)
-	chooseSave   func(context.Context, string) (string, error)
-	droppedFiles func(string) ([]string, error)
-	preview      func(string, func(context.Context, uint64, func(uint64, uint64)) ([]byte, error)) error
+type downloadTarget struct {
+	Path      string
+	Directory bool
 }
 
-func (v transferViews) access(raw json.RawMessage) (sshTransferAccess, error) {
-	value, err := argument[map[string]json.RawMessage]([]json.RawMessage{raw}, 0)
-	if err != nil {
-		return sshTransferAccess{}, err
+type transferClient struct {
+	store     *transferStore
+	host      transferHost
+	services  view.Services
+	available func(protocol.SshProfile, bool) bool
+}
+
+func newTransferClient(ctx context.Context, store *transferStore, s view.Services) transferClient {
+	return transferClient{
+		store:     store,
+		host:      newTransferHost(ctx, s),
+		services:  s,
+		available: func(_ protocol.SshProfile, live bool) bool { return !live || s.Connected == nil || s.Connected() },
 	}
-	revision, err := scriptRevision(value["revision"])
-	if err != nil {
-		return sshTransferAccess{}, err
-	}
-	value["revision"], _ = json.Marshal(revision)
-	body, err := json.Marshal(value)
-	if err != nil {
-		return sshTransferAccess{}, err
-	}
-	var profile protocol.SshProfile
-	if err := json.Unmarshal(body, &profile); err != nil {
-		return sshTransferAccess{}, invalid("invalid SSH transfer profile")
-	}
-	if !v.available(profile, true) {
+}
+
+func (c transferClient) access(profile protocol.SshProfile) (sshTransferAccess, error) {
+	if !c.available(profile, true) {
 		return sshTransferAccess{}, sshTransferUnavailable()
 	}
-	return sshTransferAccess{host: v.host, profile: profile}, nil
+	return sshTransferAccess{host: c.host, profile: profile}, nil
 }
 
-func (v transferViews) uploadFiles(ctx context.Context, arguments []json.RawMessage, dropped bool) (json.RawMessage, error) {
-	expected := 2
-	if dropped {
-		expected = 3
-	}
-	if len(arguments) != expected {
-		return nil, invalid("SSH upload requires a profile and destination")
-	}
-	access, err := v.access(arguments[0])
+func (c transferClient) enqueueUploads(profile protocol.SshProfile, directory string, paths []string) ([]protocol.RequestID, error) {
+	access, err := c.access(profile)
 	if err != nil {
 		return nil, err
-	}
-	directory, err := argument[string](arguments, 1)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	if dropped {
-		handle, err := argument[string](arguments, 2)
-		if err != nil {
-			return nil, err
-		}
-		paths, err = v.droppedFiles(handle)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		paths, err = v.chooseFiles(ctx)
-		if err != nil {
-			return nil, err
-		}
 	}
 	for _, source := range paths {
 		name := filepath.Base(source)
@@ -401,25 +409,32 @@ func (v transferViews) uploadFiles(ctx context.Context, arguments []json.RawMess
 	}
 	ids := make([]protocol.RequestID, 0, len(paths))
 	for _, source := range paths {
-		ids = append(ids, v.store.insert(access, true, source, false, sshTransferJoin(directory, filepath.Base(source))))
+		ids = append(ids, c.store.insert(access, true, source, false, sshTransferJoin(directory, filepath.Base(source))))
 	}
-	return json.Marshal(ids)
+	return ids, nil
 }
 
-func (v transferViews) selectDownload(ctx context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	if len(arguments) != 2 {
-		return nil, invalid("SSH download requires a profile and files")
+func (c transferClient) selectUpload(ctx context.Context, profile protocol.SshProfile, directory string) ([]protocol.RequestID, error) {
+	if c.services.PickFiles == nil {
+		return nil, sshTransferUnavailable()
 	}
-	access, err := v.access(arguments[0])
+	if _, err := c.access(profile); err != nil {
+		return nil, err
+	}
+	paths, err := c.services.PickFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	files, err := argument[[]struct {
-		Path      string `json:"path"`
-		Directory bool   `json:"directory"`
-	}](arguments, 1)
-	if err != nil || len(files) == 0 {
+	return c.enqueueUploads(profile, directory, paths)
+}
+
+func (c transferClient) selectDownload(ctx context.Context, profile protocol.SshProfile, files []downloadTarget) ([]protocol.RequestID, error) {
+	if len(files) == 0 {
 		return nil, invalid("SSH download requires at least one file")
+	}
+	access, err := c.access(profile)
+	if err != nil {
+		return nil, err
 	}
 	names := make([]string, len(files))
 	for i, file := range files {
@@ -430,42 +445,44 @@ func (v transferViews) selectDownload(ctx context.Context, arguments []json.RawM
 	}
 	ids := make([]protocol.RequestID, 0, len(files))
 	if len(files) == 1 {
-		local, err := v.chooseSave(ctx, names[0])
+		if c.services.PickDestination == nil {
+			return nil, sshTransferUnavailable()
+		}
+		local, err := c.services.PickDestination(ctx, names[0])
 		if err != nil {
 			return nil, err
 		}
 		if local != "" {
-			ids = append(ids, v.store.insert(access, false, local, files[0].Directory, files[0].Path))
+			ids = append(ids, c.store.insert(access, false, local, files[0].Directory, files[0].Path))
 		}
 	} else {
-		root, err := v.chooseFolder(ctx)
+		if c.services.PickFolder == nil {
+			return nil, sshTransferUnavailable()
+		}
+		root, err := c.services.PickFolder(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if root != "" {
 			for i, file := range files {
-				ids = append(ids, v.store.insert(access, false, filepath.Join(root, names[i]), file.Directory, file.Path))
+				ids = append(ids, c.store.insert(access, false, filepath.Join(root, names[i]), file.Directory, file.Path))
 			}
 		}
 	}
-	return json.Marshal(ids)
+	return ids, nil
 }
 
-func (v transferViews) previewFile(_ context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	if len(arguments) != 2 {
-		return nil, invalid("SSH preview requires a profile and file")
+func (c transferClient) previewFile(profile protocol.SshProfile, path string) error {
+	if c.services.Preview == nil {
+		return sshTransferUnavailable()
 	}
-	access, err := v.access(arguments[0])
+	access, err := c.access(profile)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	path, err := argument[string](arguments, 1)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage("null"), v.preview(path, func(ctx context.Context, limit uint64, progress func(uint64, uint64)) ([]byte, error) {
-		profile := access.profile
-		out, err := access.execute(ctx, protocol.Command{Kind: "download_ssh_file", Data: protocol.CommandDownloadSshFilePayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: path}})
+	return c.services.Preview(path, func(ctx context.Context, limit uint64, progress func(uint64, uint64)) ([]byte, error) {
+		p := access.profile
+		out, err := access.execute(ctx, protocol.Command{Kind: "download_ssh_file", Data: protocol.CommandDownloadSshFilePayload{Profile: p.ID, ExpectedRevision: p.Revision, Path: path}})
 		if err != nil {
 			return nil, err
 		}
@@ -489,22 +506,6 @@ func (v transferViews) previewFile(_ context.Context, arguments []json.RawMessag
 	})
 }
 
-func (v transferViews) nextTransfers(ctx context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	seen, err := argument[string](arguments, 0)
-	if err != nil {
-		return nil, err
-	}
-	return v.store.next(ctx, seen)
-}
-
-func (v transferViews) transferAction(_ context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[string](arguments, 0)
-	if err != nil {
-		return nil, err
-	}
-	kind, err := argument[string](arguments, 1)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage("null"), v.store.action(id, kind, v.available)
+func (c transferClient) action(id protocol.RequestID, kind string) error {
+	return c.store.action(id.String(), kind, c.available)
 }

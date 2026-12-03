@@ -49,13 +49,19 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	if capturePicker != nil {
 		w.Tester.SetScale(1)
 	}
+	project := w.CreateProject("Release project", t.TempDir())
+	parent := w.OpenProjectSession(project.ID)
+	parentID.Store(&parent.ID)
+	fixtureModel := map[string]any{"provider": parent.Config.Provider, "model": parent.Config.Model}
 	putTeam := func(teamName, roleName, key string) (nativeprotocol.TeamID, protocol.RoleID) {
 		role, id := protocol.NewRoleID(), nativeprotocol.TeamID(protocol.NewRoleID())
 		w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{"expected_revision": 0, "role": map[string]any{
 			"id": role, "key": key + "-role", "name": roleName, "revision": 0, "description": "", "read_only": true, "skills": []string{}, "instructions": "",
+			"model": fixtureModel,
 		}}))
 		w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{"expected_revision": 0, "team": map[string]any{
 			"id": id, "key": key, "name": teamName, "revision": 0, "description": "", "instructions": "", "members": []protocol.RoleID{role},
+			"model": fixtureModel,
 		}}))
 		return id, role
 	}
@@ -71,9 +77,6 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 		}
 		return ready == 2
 	})
-	project := w.CreateProject("Release project", t.TempDir())
-	parent := w.OpenProjectSession(project.ID)
-	parentID.Store(&parent.ID)
 	modelControl := func(teamName string) (ui.AccessInfo, bool) {
 		main, _ := assistantColumns(w)
 		prefix := support.Label("composer_model_settings") + ": "
@@ -103,7 +106,7 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 		return false
 	})
 	w.Click(teamMenu)
-	w.Click(awaitAssistantButton(w, team, false))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleOption, team))
 	var before protocol.Session
 	var role protocol.RoleReference
 	parentSelected := func() bool {

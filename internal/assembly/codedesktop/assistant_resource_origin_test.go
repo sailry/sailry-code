@@ -137,11 +137,13 @@ func TestAssistantMarkdownLinkOriginAndPanelParking(t *testing.T) {
 	}})
 	surfaces[2].fixedSession = ordinary.ID
 
+	fixtureModel := map[string]any{"provider": ordinary.Config.Provider, "model": ordinary.Config.Model}
 	w.Do(nodetest.DecodeCommand(t, "put_role", map[string]any{
 		"expected_revision": 0,
 		"role": map[string]any{
 			"id": roleID, "key": "origin_bot", "name": botName, "revision": 0,
 			"description": "", "read_only": true, "skills": []string{}, "instructions": "",
+			"model": fixtureModel,
 		},
 	}))
 	w.Do(nodetest.DecodeCommand(t, "put_team", map[string]any{
@@ -150,6 +152,7 @@ func TestAssistantMarkdownLinkOriginAndPanelParking(t *testing.T) {
 			"id": teamID, "key": "origin_squad", "name": groupName, "revision": 0,
 			"description": "", "instructions": "Coordinate origin checks.",
 			"lead": roleID, "members": []protocol.RoleID{roleID},
+			"model": fixtureModel,
 		},
 	}))
 

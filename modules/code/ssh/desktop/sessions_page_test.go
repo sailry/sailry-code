@@ -104,7 +104,6 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	w.checkLegacySession(legacy, binding)
 
 	// The other connection lists only its own session.
-	w.Click(w.control(ui.RoleButton, sshText("home")))
 	w.openSSHTerminal(other)
 	w.checkSSHResourceEntry()
 	if titles := w.sessionHistory(); !slices.Equal(titles, []string{otherTitle}) {
@@ -129,8 +128,7 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	shells := peer.shells.Load()
 	w.Click(w.sshRail())
 	w.checkSSHResourceEntry()
-	// Reopening a connection from the landing selects its running terminal.
-	w.Click(w.control(ui.RoleButton, sshText("home")))
+	// Reopening a connection from the sidebar selects its running terminal.
 	w.openSSHTerminal(other)
 	w.checkSSHResourceEntry()
 	if started := peer.shells.Load(); started != shells {
@@ -170,7 +168,8 @@ func (w *codeSSHWindow) sessionFixtureConfig() protocol.SessionConfig {
 // for its running terminal to be shown.
 func (w *codeSSHWindow) openSSHTerminal(profile protocol.SshProfile) {
 	w.T.Helper()
-	w.clickNamed(profile.Name)
+	// Reopening a saved connection requires a double-click; single-click only selects it.
+	w.doubleClickNamed(profile.Name)
 	w.Await("opening "+profile.Name+" did not show its running terminal", func() bool {
 		for _, terminal := range w.Controller.Snapshot().Terminals {
 			if terminal.Ssh != nil && *terminal.Ssh == profile.ID && terminal.Status.Kind == "running" {

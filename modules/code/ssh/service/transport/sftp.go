@@ -101,7 +101,7 @@ func List(client *sftp.Client, path string, after *protocol.SshCursor) (protocol
 		if strings.ContainsAny(entry.Name(), "/\x00") {
 			continue
 		}
-		item := protocol.FileEntry{Name: entry.Name(), Kind: entryKind(entry.Mode()), Size: uint64(max(entry.Size(), 0))}
+		item := protocol.FileEntry{Name: entry.Name(), Kind: entryKind(entry.Mode()), Size: uint64(max(entry.Size(), 0)), Mode: entry.Mode().String()}
 		if modified := entry.ModTime().UnixMilli(); modified > 0 {
 			stamp := uint64(modified)
 			item.ModifiedMs = &stamp

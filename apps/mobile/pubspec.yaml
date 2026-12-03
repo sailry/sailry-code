@@ -1,7 +1,7 @@
 name: sailry_code_mobile
 description: Sailry Code mobile controller
 publish_to: none
-version: 0.4.0-alpha.1+37
+version: 0.4.0-alpha.2+38
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -13,12 +13,12 @@ dependencies:
   sailry_mobile:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: b25ce1920406bc483d35a364df594722e047d2ef
+      ref: 9066b11d75c748939f6ad966ec0cf3986443d3d9
       path: apps/mobile
   sailry_bridge:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: b25ce1920406bc483d35a364df594722e047d2ef
+      ref: 9066b11d75c748939f6ad966ec0cf3986443d3d9
       path: apps/mobile/packages/sailry_bridge
   shared_preferences: 2.5.5
 

@@ -191,7 +191,7 @@ func TestBotModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.T) 
 		w.Await("the Bot's info card did not show its saved model", func() bool {
 			var open bool
 			panel, open = settingsPanel()
-			return open && assistantColumnText(w, panel.Bounds, alternativeName+" · high")
+			return open && assistantColumnText(w, panel.Bounds, alternativeName) && assistantColumnText(w, panel.Bounds, "high")
 		})
 		assertNoModeControls(panel.Bounds)
 	}

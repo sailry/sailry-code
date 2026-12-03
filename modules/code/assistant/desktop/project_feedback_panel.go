@@ -13,15 +13,44 @@ import (
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 const (
-	projectFeedbackPanelKind = "assistant-feedback"
-	maxTriageDetailCache     = 64
+	projectFeedbackPanelKind                   = "assistant-feedback"
+	feedbackPanelResourceKind native.PanelKind = "assistant-feedback"
+	maxTriageDetailCache                       = 64
 )
+
+func feedbackPanelResource(router *assistantLinkRouter) native.PanelResource {
+	return native.PanelResource{
+		Kind:  feedbackPanelResourceKind,
+		Label: "assistant_records_type_feedback",
+		Icon:  icons.Inbox,
+		Order: 30,
+		Available: func(state *native.PanelState) bool {
+			return strings.HasPrefix(state.Scope, "page/"+string(PageID)+"#chat/")
+		},
+		Open: func(state *native.PanelState) {
+			state.Show(native.PanelTab{Kind: feedbackPanelResourceKind})
+		},
+		Render: func(c *ui.Context, _ *native.PanelState, _ native.PanelTab) {
+			wb := router.activeWorkbench()
+			if wb == nil {
+				inspectorEmpty(c, i18n.T(c, "assistant_feedback_empty_all"))
+				return
+			}
+			wb.renderProjectFeedbackPanel(c, protocol.ProjectID{}, wb.selected)
+		},
+	}
+}
+
+func registerFeedbackPanelResource(assembly *native.Assembly, router *assistantLinkRouter) {
+	assembly.RegisterPanelResource(feedbackPanelResource(router))
+}
 
 type triageDetailKey struct {
 	node     protocol.NodeID
@@ -44,9 +73,16 @@ type triageDetailPayload struct {
 }
 
 type feedbackPanelFilterState struct {
-	status   string // "" = open (default), "all", "promoted", "dismissed"
-	provider string // "" = all sources, else lowercase provider or source ID
+	project  protocol.ProjectID // zero = all projects
+	status   string             // "" = open (default), "all", "promoted", "dismissed"
+	provider string             // "" = all sources, else lowercase provider or source ID
 	search   string
+}
+
+type feedbackProjectOption struct {
+	id    protocol.ProjectID
+	name  string
+	count int
 }
 
 type feedbackSourceOption struct {
@@ -149,6 +185,51 @@ func feedbackProviderDisplayName(provider string) string {
 	}
 }
 
+func (p *workbench) projectFeedbackProjects() []feedbackProjectOption {
+	counts := map[protocol.ProjectID]int{}
+	order := []protocol.ProjectID{}
+	names := map[protocol.ProjectID]string{}
+	add := func(id protocol.ProjectID, name string) {
+		if id == (protocol.ProjectID{}) {
+			return
+		}
+		if _, seen := counts[id]; !seen {
+			counts[id] = 0
+			order = append(order, id)
+		}
+		if names[id] == "" {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				names[id] = trimmed
+			} else if resolved := strings.TrimSpace(p.projectNameFor(id)); resolved != "" {
+				names[id] = resolved
+			}
+		}
+	}
+	for _, proj := range p.projection.CharterProjects {
+		add(proj.ProjectID, proj.Name)
+	}
+	for _, src := range p.sources {
+		if src.Kind.Polled() {
+			add(src.Project, "")
+		}
+	}
+	for _, it := range p.triage {
+		add(it.Project, "")
+		if it.Status == service.TriageOpen {
+			counts[it.Project]++
+		}
+	}
+	out := make([]feedbackProjectOption, 0, len(order))
+	for _, id := range order {
+		name := names[id]
+		if name == "" {
+			name = id.String()
+		}
+		out = append(out, feedbackProjectOption{id: id, name: name, count: counts[id]})
+	}
+	return out
+}
+
 func (p *workbench) projectFeedbackSources(projectID protocol.ProjectID) []feedbackSourceOption {
 	counts := map[string]int{}
 	order := []string{}
@@ -163,7 +244,7 @@ func (p *workbench) projectFeedbackSources(projectID protocol.ProjectID) []feedb
 		}
 	}
 	for _, src := range p.sources {
-		if src.Project != projectID || !src.Kind.Polled() {
+		if (projectID != (protocol.ProjectID{}) && src.Project != projectID) || !src.Kind.Polled() {
 			continue
 		}
 		switch src.Kind {
@@ -182,7 +263,7 @@ func (p *workbench) projectFeedbackSources(projectID protocol.ProjectID) []feedb
 		}
 	}
 	for _, it := range p.triage {
-		if it.Project != projectID {
+		if projectID != (protocol.ProjectID{}) && it.Project != projectID {
 			continue
 		}
 		k := strings.ToLower(strings.TrimSpace(it.Ref.Provider))
@@ -211,7 +292,7 @@ func (p *workbench) projectFeedbackItems(projectID protocol.ProjectID, statusFil
 	prov := strings.ToLower(strings.TrimSpace(providerFilter))
 	var out []service.TriageItem
 	for _, it := range p.triage {
-		if it.Project != projectID {
+		if projectID != (protocol.ProjectID{}) && it.Project != projectID {
 			continue
 		}
 		switch statusFilter {
@@ -335,15 +416,27 @@ func (p *workbench) feedbackContextMenu(c *ui.Context, m *ui.Menu, item service.
 func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol.ProjectID, _ string) {
 	pal := theme.Of(c)
 	faint := pal.HeadingInk()
-	root := ui.Column(c.Key("feedback-panel-" + projectID.String())).Fill().MinWidth(0).MinHeight(0)
+	keySuffix := "all"
+	if projectID != (protocol.ProjectID{}) {
+		keySuffix = projectID.String()
+	}
+	root := ui.Column(c.Key("feedback-panel-" + keySuffix)).Fill().MinWidth(0).MinHeight(0)
 	st := ui.Local(root, "state", func() feedbackPanelFilterState {
-		return feedbackPanelFilterState{}
+		return feedbackPanelFilterState{project: projectID}
 	})
-	items := p.projectFeedbackItems(projectID, st.status, st.provider, st.search)
-	sources := p.projectFeedbackSources(projectID)
-	charter, _ := p.charterFor(projectID)
-	projName := p.projectNameFor(projectID)
+	activeProject := st.project
+	projects := p.projectFeedbackProjects()
+	items := p.projectFeedbackItems(activeProject, st.status, st.provider, st.search)
+	sources := p.projectFeedbackSources(activeProject)
 
+	projectLabel := i18n.T(c, "assistant_feedback_all_projects")
+	if activeProject != (protocol.ProjectID{}) {
+		if name := strings.TrimSpace(p.projectNameFor(activeProject)); name != "" {
+			projectLabel = name
+		} else {
+			projectLabel = activeProject.String()
+		}
+	}
 	sourceLabel := i18n.T(c, "assistant_feedback_all_sources")
 	var sourceIcon *ui.SVG = icons.Inbox
 	if st.provider != "" {
@@ -363,10 +456,40 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 	}
 
 	root.Children(func() {
-		// Browser-address-bar style flush 40px toolbar: source switcher, search input, status filter, sync.
+		// Browser-address-bar style flush 40px toolbar: project filter, source switcher, search input, status filter, sync.
 		ui.Row(c.Key("toolbar")).FillWidth().Height(40).Shrink(0).PaddingX(8).Gap(4).
 			BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).AlignItems(ui.Center).Children(func() {
-			kit.MenuButton(c.Key("source-picker"), "assistant-fb-source-"+projectID.String(), func(b ui.Element) {
+			kit.MenuButton(c.Key("project-picker"), "assistant-fb-project-"+keySuffix, func(b ui.Element) {
+				b.Height(28).PaddingX(8).Radius(pal.Radius).Gap(5).AlignItems(ui.Center).MaxWidth(150)
+				if b.Hovered() {
+					b.Background(pal.Hover)
+				}
+				b.Children(func() {
+					ui.Icon(c, icons.Folder).FontSize(14).TextColor(faint).Shrink(0)
+					ui.Text(c, projectLabel).FontSize(14).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(faint).Shrink(0)
+				})
+			}, func(m *kit.Menu) {
+				if m.Item(i18n.T(c, "assistant_feedback_all_projects")).Icon(icons.Folder).Checked(st.project == (protocol.ProjectID{})).Chosen() {
+					st.project = protocol.ProjectID{}
+					st.provider = ""
+				}
+				if len(projects) > 0 {
+					m.Separator()
+				}
+				for _, opt := range projects {
+					label := opt.name
+					if opt.count > 0 {
+						label = fmt.Sprintf("%s (%d)", opt.name, opt.count)
+					}
+					if m.Item(label).Icon(icons.Folder).Checked(st.project == opt.id).Chosen() {
+						st.project = opt.id
+						st.provider = ""
+					}
+				}
+			}, kit.MenuOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart, MaxHeight: 320})
+
+			kit.MenuButton(c.Key("source-picker"), "assistant-fb-source-"+keySuffix, func(b ui.Element) {
 				b.Height(28).PaddingX(8).Radius(pal.Radius).Gap(5).AlignItems(ui.Center)
 				if b.Hovered() {
 					b.Background(pal.Hover)
@@ -404,7 +527,7 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 				Label(searchLabel).
 				Height(28).Grow(1).MinWidth(80)
 
-			kit.MenuButton(c.Key("status-picker"), "assistant-fb-status-"+projectID.String(), func(b ui.Element) {
+			kit.MenuButton(c.Key("status-picker"), "assistant-fb-status-"+keySuffix, func(b ui.Element) {
 				b.Height(28).PaddingX(8).Radius(pal.Radius).Gap(4).AlignItems(ui.Center)
 				if b.Hovered() {
 					b.Background(pal.Hover)
@@ -435,7 +558,7 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 					OnClick(func() {
 						tasks := taskUIOf(c)
 						syncedTpl := i18n.T(c, "assistant_source_synced", "count", pollSyncedCountPlaceholder)
-						p.actions.PollProjectSources(projectID, "", func(count int, err error) {
+						p.actions.PollProjectSources(activeProject, "", func(count int, err error) {
 							if tasks != nil {
 								tasks.finish(err, strings.ReplaceAll(syncedTpl, pollSyncedCountPlaceholder, fmt.Sprintf("%d", count)))
 							}
@@ -446,12 +569,18 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 		ui.Scroll(c.Key("scroll")).Grow(1).Shrink(1).FillWidth().MinHeight(0).Children(func() {
 			ui.Column(c.Key("body")).FillWidth().Padding(8, 16, 24, 16).Gap(8).Children(func() {
 				if len(items) == 0 {
-					inspectorEmpty(c, i18n.T(c, "assistant_feedback_empty"))
+					emptyKey := "assistant_feedback_empty"
+					if activeProject == (protocol.ProjectID{}) {
+						emptyKey = "assistant_feedback_empty_all"
+					}
+					inspectorEmpty(c, i18n.T(c, emptyKey))
 					return
 				}
 				for _, it := range items {
 					item := it
-					rec := feedbackRecord(item, projName, charter.Lead)
+					itemCharter, _ := p.charterFor(item.Project)
+					itemProjName := p.projectNameFor(item.Project)
+					rec := feedbackRecord(item, itemProjName, itemCharter.Lead)
 					status := feedbackStatus(&item)
 					statusText := recordStatusFilterLabel(c, status)
 					tone := pal.MutedForeground
@@ -464,6 +593,14 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 						stamp = time.UnixMilli(at).Local().Format("01-02 15:04")
 					}
 					refKey := strings.TrimSpace(item.Ref.Key)
+					metaText := refKey
+					if activeProject == (protocol.ProjectID{}) && itemProjName != "" {
+						if metaText != "" {
+							metaText = itemProjName + " · " + metaText
+						} else {
+							metaText = itemProjName
+						}
+					}
 					brandIcon := icons.Inbox
 					if prov := strings.ToLower(strings.TrimSpace(item.Ref.Provider)); prov != "" {
 						if mark := icons.Brand(prov); mark != nil {
@@ -499,8 +636,8 @@ func (p *workbench) renderProjectFeedbackPanel(c *ui.Context, projectID protocol
 								ui.Row(c.Key("meta")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 									ui.Row(c.Key("source")).Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 										ui.Icon(c.Key("brand"), brandIcon).FontSize(13).TextColor(faint).Shrink(0)
-										if refKey != "" {
-											ui.Text(c.Key("ref"), refKey).FontSize(14).TextColor(faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+										if metaText != "" {
+											ui.Text(c.Key("ref"), metaText).FontSize(12).TextColor(faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 										}
 									})
 									ui.Spacer(c)

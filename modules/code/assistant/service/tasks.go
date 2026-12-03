@@ -93,6 +93,8 @@ const (
 	RecordStartIntent     TaskRecordKind = "start_intent"
 	RecordStartFailed     TaskRecordKind = "start_failed"
 	RecordProgress        TaskRecordKind = "progress"
+	RecordNeedsInput      TaskRecordKind = "needs_input"
+	RecordInputAnswered   TaskRecordKind = "input_answered"
 	RecordDelivered       TaskRecordKind = "delivered"
 	RecordReturned        TaskRecordKind = "returned"
 	RecordAccepted        TaskRecordKind = "accepted"
@@ -181,7 +183,7 @@ func (data *storeData) indexRecord(record TaskRecord, latest map[uint64]uint64) 
 			return errors.New("invalid execution event")
 		}
 		data.indexRetiredWork(*item, record)
-	case RecordCreated, RecordEdited, RecordMoved, RecordSessionLinked, RecordReassigned, RecordStartIntent, RecordStartFailed, RecordProgress, RecordDelivered, RecordReturned, RecordAccepted:
+	case RecordCreated, RecordEdited, RecordMoved, RecordSessionLinked, RecordReassigned, RecordStartIntent, RecordStartFailed, RecordProgress, RecordNeedsInput, RecordInputAnswered, RecordDelivered, RecordReturned, RecordAccepted:
 	default:
 		return errors.New("unknown action")
 	}
@@ -613,6 +615,9 @@ func (s *Store) MarkNeedsInputWithDelta(id, revision uint64, question string) (I
 			return TaskRecord{}, errors.New("work item is not active")
 		}
 		item.Status = InProgress
+		if item.ExecutionState == ExecutionDelivered || item.ExecutionState == ExecutionTurnEnded {
+			item.ExecutionState = ExecutionStarted
+		}
 		item.NeedsInput = clean
 		item.ReviewCommit = ""
 		item.OwnerAsk = ""
@@ -621,7 +626,35 @@ func (s *Store) MarkNeedsInputWithDelta(id, revision uint64, question string) (I
 		item.PreReviewStatus = ""
 		item.PreReviewNote = ""
 		item.PreReviewTurn = protocol.TurnID{}
-		return TaskRecord{Kind: RecordEdited, Status: InProgress, Text: clean}, nil
+		return TaskRecord{Kind: RecordNeedsInput, Status: InProgress, Text: clean}, nil
+	})
+}
+
+// AnswerNeedsInputWithDelta clears a waiting NeedsInput prompt on an active
+// task once the owner's reply has been queued to its execution session,
+// resetting ExecutionState so subsequent execution updates are accepted and
+// recording a timeline milestone.
+func (s *Store) AnswerNeedsInputWithDelta(id, revision uint64, answer string) (Item, InboxTransition, error) {
+	clean := strings.TrimSpace(answer)
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Done || item.Status == Cancelled || item.Status == InReview {
+			return TaskRecord{}, errors.New("work item is not waiting for input")
+		}
+		if strings.TrimSpace(item.NeedsInput) == "" {
+			return TaskRecord{}, nil
+		}
+		item.Status = InProgress
+		if item.ExecutionState == ExecutionDelivered || item.ExecutionState == ExecutionTurnEnded {
+			item.ExecutionState = ExecutionStarted
+		}
+		item.NeedsInput = ""
+		item.OwnerAsk = ""
+		item.OwnerAction = ""
+		item.FailureReason = ""
+		item.PreReviewStatus = ""
+		item.PreReviewNote = ""
+		item.PreReviewTurn = protocol.TurnID{}
+		return TaskRecord{Kind: RecordInputAnswered, Status: InProgress, Text: clean}, nil
 	})
 }
 

@@ -2,10 +2,13 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
+	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -82,34 +85,171 @@ func TestSSHRequestDraftsPreventRedispatchAndForeignCancellation(t *testing.T) {
 			},
 		},
 	}
-	host := requestHost{drafts: drafts}
-	runArgs := []json.RawMessage{json.RawMessage(`{"kind":"run_ssh","data":{"profile":"` + protocol.NewSshID().String() + `","expected_revision":"1","command":"true","timeout_ms":1000}}`)}
-	prepared, err := host.prepareRequest(t.Context(), runArgs)
+	cmd, err := dataCommand("run_ssh", map[string]any{
+		"profile":           protocol.NewSshID(),
+		"expected_revision": uint64(1),
+		"command":           "true",
+		"timeout_ms":        1000,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var id string
-	if err := json.Unmarshal(prepared, &id); err != nil {
+	id, err := drafts.create(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	unstartedCancel := []json.RawMessage{json.RawMessage(`{"kind":"cancel_ssh","data":{"request":"` + id + `"}}`)}
-	if _, err := host.prepareRequest(t.Context(), unstartedCancel); err == nil {
-		t.Fatal("cancel_ssh prepared for an unstarted draft")
-	}
-	if _, err := drafts.complete(t.Context(), []json.RawMessage{prepared}); err != nil {
+	var reqID protocol.RequestID
+	if err := reqID.UnmarshalText([]byte(id)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := drafts.complete(t.Context(), []json.RawMessage{prepared}); err == nil {
+	if drafts.canCancel(reqID) {
+		t.Fatal("canCancel accepted an unstarted draft")
+	}
+	if err := drafts.cancelNative(t.Context(), id); err == nil {
+		t.Fatal("cancelNative accepted an unstarted draft")
+	}
+	if _, flt, err := drafts.completeNative(t.Context(), id); err != nil || flt != nil {
+		t.Fatalf("completeNative failed: err=%v fault=%v", err, flt)
+	}
+	if _, _, err := drafts.completeNative(t.Context(), id); err == nil {
 		t.Fatal("the same SSH request draft was redispatched")
 	}
 	if dispatches != 1 {
 		t.Fatalf("dispatches = %d, want 1", dispatches)
 	}
-	if _, err := host.prepareRequest(t.Context(), unstartedCancel); err != nil {
-		t.Fatalf("cancel_ssh rejected started workspace request: %v", err)
+	if !drafts.canCancel(reqID) {
+		t.Fatal("canCancel rejected started workspace request")
 	}
-	foreignCancel := []json.RawMessage{json.RawMessage(`{"kind":"cancel_ssh","data":{"request":"` + protocol.NewRequestID().String() + `"}}`)}
-	if _, err := host.prepareRequest(t.Context(), foreignCancel); err == nil {
-		t.Fatal("cancel_ssh prepared for an unrelated request")
+	if err := drafts.cancelNative(t.Context(), id); err != nil {
+		t.Fatalf("cancelNative rejected started workspace request: %v", err)
+	}
+	if dispatches != 2 {
+		t.Fatalf("dispatches after cancel = %d, want 2", dispatches)
+	}
+	foreignID := protocol.NewRequestID()
+	if drafts.canCancel(foreignID) {
+		t.Fatal("canCancel accepted an unrelated request")
+	}
+	if err := drafts.cancelNative(t.Context(), foreignID.String()); err == nil {
+		t.Fatal("cancelNative accepted an unrelated request")
+	}
+}
+
+func TestTransferClientAvailableWhenConnectedNil(t *testing.T) {
+	store := newTransferStore()
+	client := newTransferClient(t.Context(), store, view.Services{})
+	if !client.available(protocol.SshProfile{}, true) {
+		t.Fatal("transferClient.available returned false when services.Connected is nil")
+	}
+	offline := newTransferClient(t.Context(), store, view.Services{Connected: func() bool { return false }})
+	if offline.available(protocol.SshProfile{}, true) {
+		t.Fatal("transferClient.available returned true when services.Connected returns false")
+	}
+}
+
+func TestSFTPBrowserAtomicRevisionAndClosed(t *testing.T) {
+	b := newSFTPBrowser(protocol.SshProfile{ID: protocol.NewSshID(), Revision: 1})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				_ = b.isClosed()
+				_ = b.currentRevision()
+			}
+		}()
+	}
+	for range 100 {
+		b.advanceRevision()
+	}
+	b.close()
+	wg.Wait()
+	if !b.isClosed() || b.currentRevision() != 100 {
+		t.Fatalf("closed=%v revision=%d, want true / 100", b.isClosed(), b.currentRevision())
+	}
+}
+
+func TestSSHEditorPreservesAgentAuthOnFirstFrame(t *testing.T) {
+	profile := protocol.SshProfile{
+		ID:             protocol.NewSshID(),
+		Revision:       2,
+		Name:           "Agent host",
+		Host:           "agent.example",
+		Port:           22,
+		Username:       "deploy",
+		Authentication: sshAuthAgent,
+	}
+	ed := newConnectionEditor(&profile, "")
+	p := newSSHPage(t.Context(), view.Services{}, newTransferStore(), newSSHSidebar())
+	defer p.close()
+	p.editor = ed
+	cat := i18n.New(Locales)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.renderEditorDialog(c, ed)
+	}, 800, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("en")
+	tester.Frame()
+	if ed.authentication != sshAuthAgent {
+		t.Fatalf("editor overwrote agent authentication on frame 1: got %q", ed.authentication)
+	}
+	if !tester.HasText(cat.In("en", "ssh_agent_short")) {
+		t.Fatal("expected legacy agent profile editor to show agent auth option")
+	}
+	payload, err := ed.buildSavePayload()
+	if err != nil {
+		t.Fatalf("buildSavePayload rejected existing agent profile: %v", err)
+	}
+	if payload.Profile.Authentication != sshAuthAgent || payload.Credential != nil {
+		t.Fatalf("unexpected save payload for agent profile: auth=%q cred=%v", payload.Profile.Authentication, payload.Credential)
+	}
+	if err := tester.Click(cat.In("en", "ssh_password")); err != nil {
+		t.Fatalf("failed to click Password auth option: %v", err)
+	}
+	tester.Frame()
+	if ed.authentication != sshAuthPassword {
+		t.Fatalf("clicking Password on first click did not switch from agent auth: got %q", ed.authentication)
+	}
+
+	// New or non-agent profiles must keep the 3-option auth bar without Agent.
+	newEd := newConnectionEditor(nil, "")
+	p.editor = newEd
+	newTester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.renderEditorDialog(c, newEd)
+	}, 800, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	newTester.SetLocale("en")
+	newTester.Frame()
+	if newTester.HasText(cat.In("en", "ssh_agent_short")) {
+		t.Fatal("new profile editor should not include legacy agent auth option")
+	}
+}
+
+func TestSSHWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
+	p := newSSHPage(t.Context(), view.Services{}, newTransferStore(), newSSHSidebar())
+	defer p.close()
+	p.loaded = true
+	p.pending = &pendingOp{
+		task: &sshRequest{
+			command: protocol.Command{Kind: "open_ssh_terminal"},
+			unknown: true,
+		},
+	}
+	cat := i18n.New(Locales)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.render(c)
+	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("en")
+	tester.Frame()
+	if !tester.HasText(cat.In("en", "ssh_inspect")) {
+		t.Fatal("expected workspace-level Check result button when pending outcome is unknown")
+	}
+	if !tester.HasText(cat.In("en", "ssh_stop")) {
+		t.Fatal("expected workspace-level Stop button for cancellable unknown SSH operation")
 	}
 }

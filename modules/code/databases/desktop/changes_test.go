@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
@@ -14,7 +13,8 @@ func TestDatabaseWindowObservationReleasesHiddenReads(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started, stopped := make(chan string, 1), make(chan struct{}, 1)
-	p := &window{ctx: ctx, entries: visibility{changed: make(chan struct{})}, services: view.Services{
+	vis := newVisibility()
+	services := view.Services{
 		Next: func(ctx context.Context, prior string) (view.Change, error) {
 			if prior == "" {
 				return view.Change{Cursor: "same-node-revision", Connected: true}, nil
@@ -24,25 +24,24 @@ func TestDatabaseWindowObservationReleasesHiddenReads(t *testing.T) {
 			stopped <- struct{}{}
 			return view.Change{}, ctx.Err()
 		},
-	}}
-	p.entries.set(ctx, true)
-	value, err := p.nextChange(ctx, []json.RawMessage{json.RawMessage(`""`)})
+	}
+	vis.set(ctx, true)
+	change, err := vis.nextChange(ctx, services, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for entry := 1; entry < 4; entry++ {
-		var change struct{ Cursor, Entry string }
-		if json.Unmarshal(value, &change) != nil || change.Entry != strconv.Itoa(entry) {
-			t.Fatalf("unexpected reentry: %s", value)
+		if change.Entry != strconv.Itoa(entry) {
+			t.Fatalf("unexpected reentry: %+v", change)
 		}
-		seen, _ := json.Marshal(change.Cursor)
+		seen := change.Cursor
 		type result struct {
-			value json.RawMessage
+			value changeEvent
 			err   error
 		}
 		reply := make(chan result, 1)
 		go func() {
-			value, err := p.nextChange(ctx, []json.RawMessage{seen})
+			value, err := vis.nextChange(ctx, services, seen)
 			reply <- result{value, err}
 		}()
 		select {
@@ -53,7 +52,7 @@ func TestDatabaseWindowObservationReleasesHiddenReads(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("visible workspace did not observe the Node")
 		}
-		p.entries.set(ctx, false)
+		vis.set(ctx, false)
 		select {
 		case <-stopped:
 		case <-ctx.Done():
@@ -64,13 +63,13 @@ func TestDatabaseWindowObservationReleasesHiddenReads(t *testing.T) {
 			t.Fatalf("observation did not wait for reentry: %+v", next)
 		default:
 		}
-		p.entries.set(ctx, true)
+		vis.set(ctx, true)
 		select {
 		case next := <-reply:
 			if next.err != nil {
 				t.Fatal(next.err)
 			}
-			value = next.value
+			change = next.value
 		case <-ctx.Done():
 			t.Fatal("reentering did not publish a new entry for the same Node revision")
 		}

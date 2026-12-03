@@ -1,50 +1,28 @@
 package desktop
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-var null = json.RawMessage("null")
-
 func invalid(message string) error {
 	return &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: message}
 }
+
 func fault(message string) error {
 	return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: message}
 }
 
-func argument[T any](args []json.RawMessage, index int) (T, error) {
-	var value T
-	if len(args) <= index || json.Unmarshal(args[index], &value) != nil {
-		return value, invalid("invalid database workspace argument")
-	}
-	return value, nil
-}
-
-func revision(raw json.RawMessage) (uint64, error) {
-	var text string
-	quoted := len(raw) != 0 && raw[0] == '"'
-	if quoted {
-		if json.Unmarshal(raw, &text) != nil {
-			return 0, invalid("invalid database profile revision")
-		}
-	} else {
-		text = string(raw)
-	}
-	value, err := strconv.ParseUint(text, 10, 64)
-	if err != nil || !quoted && value > (1<<53)-1 {
-		return 0, invalid("invalid database profile revision")
-	}
-	return value, nil
+type sshChoice struct {
+	ID   protocol.SshID
+	Name string
 }
 
 type requestDraft struct {
@@ -52,93 +30,69 @@ type requestDraft struct {
 	started bool
 }
 
-type requests struct {
-	services   view.Services
-	credential func(string) (protocol.Secret, error)
-	mu         sync.Mutex
-	drafts     map[protocol.RequestID]requestDraft
+type outcomeKind string
+
+const (
+	outcomeAdmitted    outcomeKind = "admitted"
+	outcomeCompleted   outcomeKind = "completed"
+	outcomeNotAdmitted outcomeKind = "not_admitted"
+	outcomeUnknown     outcomeKind = "unknown"
+)
+
+type requestManager struct {
+	services view.Services
+	mu       sync.Mutex
+	drafts   map[protocol.RequestID]requestDraft
 }
 
-func (r *requests) prepare(command protocol.Command) (json.RawMessage, error) {
+func newRequestManager(services view.Services) *requestManager {
+	return &requestManager{
+		services: services,
+		drafts:   make(map[protocol.RequestID]requestDraft),
+	}
+}
+
+func (r *requestManager) prepare(command protocol.Command) (protocol.RequestID, error) {
+	if r.services.Prepare == nil {
+		return protocol.RequestID{}, fault("database workspace is closed")
+	}
 	request := r.services.Prepare(command)
 	if request.ID == (protocol.RequestID{}) {
-		return nil, fault("database workspace is closed")
+		return protocol.RequestID{}, fault("database workspace is closed")
 	}
 	r.mu.Lock()
 	r.drafts[request.ID] = requestDraft{request: request}
 	r.mu.Unlock()
-	return json.Marshal(request.ID.String())
+	return request.ID, nil
 }
 
-func (r *requests) prepareRequest(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	input, err := argument[struct {
-		Kind string                     `json:"kind"`
-		Data map[string]json.RawMessage `json:"data"`
-	}](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	switch input.Kind {
+func (r *requestManager) prepareCommand(command protocol.Command) (protocol.RequestID, error) {
+	switch command.Kind {
 	case "query_database", "check_database", "remove_database":
-		value, err := revision(input.Data["expected_revision"])
-		if err != nil {
-			return nil, err
-		}
-		input.Data["expected_revision"] = strconv.AppendUint(nil, value, 10)
-		body, err := json.Marshal(input)
-		if err != nil {
-			return nil, err
-		}
-		var command protocol.Command
-		if json.Unmarshal(body, &command) != nil {
-			return nil, invalid("invalid database workspace command")
-		}
 		return r.prepare(command)
 	case "cancel_database":
-		var id protocol.RequestID
-		if json.Unmarshal(input.Data["request"], &id) != nil {
-			return nil, invalid("invalid database cancellation target")
+		payload, ok := protocol.DataAs[protocol.CommandCancelDatabasePayload](command.Data)
+		if !ok || payload.Request == (protocol.RequestID{}) {
+			return protocol.RequestID{}, invalid("invalid database cancellation target")
 		}
 		r.mu.Lock()
-		draft, ok := r.drafts[id]
+		draft, exists := r.drafts[payload.Request]
 		r.mu.Unlock()
-		if !ok || !draft.started || draft.request.Command.Kind != "query_database" && draft.request.Command.Kind != "check_database" {
-			return nil, invalid("database operation is not owned by this workspace")
+		if !exists || !draft.started || (draft.request.Command.Kind != "query_database" && draft.request.Command.Kind != "check_database") {
+			return protocol.RequestID{}, invalid("database operation is not owned by this workspace")
 		}
-		return r.prepare(protocol.Command{Kind: input.Kind, Data: protocol.CommandCancelDatabasePayload{Request: id}})
+		return r.prepare(protocol.Command{Kind: "cancel_database", Data: protocol.CommandCancelDatabasePayload{Request: payload.Request}})
 	default:
-		return nil, invalid("command is not available in this database workspace")
+		return protocol.RequestID{}, invalid("command is not available in this database workspace")
 	}
 }
 
-func (r *requests) prepareDatabase(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	input, err := argument[struct {
-		Profile map[string]json.RawMessage `json:"profile"`
-		Secret  string                     `json:"secret"`
-		Testing bool                       `json:"testing"`
-	}](args, 0)
-	if err != nil {
-		return nil, err
-	}
-	revision, err := revision(input.Profile["revision"])
-	if err != nil {
-		return nil, err
-	}
-	input.Profile["revision"] = strconv.AppendUint(nil, revision, 10)
-	body, err := json.Marshal(input.Profile)
-	if err != nil {
-		return nil, err
-	}
-	var profile protocol.DatabaseProfile
-	if json.Unmarshal(body, &profile) != nil {
-		return nil, invalid("invalid database profile")
-	}
+func (r *requestManager) prepareDatabase(profile protocol.DatabaseProfile, password string, testing bool) (protocol.RequestID, error) {
 	var path string
-	switch target := profile.Connection.Data.(type) {
-	case *protocol.DatabaseConnectionSqlitePayload:
-		path = target.Path
-	case *protocol.DatabaseConnectionSocketPayload:
-		path = target.Path
+	if sqlite, ok := protocol.DataAs[protocol.DatabaseConnectionSqlitePayload](profile.Connection.Data); ok {
+		path = sqlite.Path
+	} else if sock, ok := protocol.DataAs[protocol.DatabaseConnectionSocketPayload](profile.Connection.Data); ok {
+		path = sock.Path
 	}
 	if path == "" {
 		profile.Location = nil
@@ -147,34 +101,37 @@ func (r *requests) prepareDatabase(_ context.Context, args []json.RawMessage) (j
 		// An existing path owned by a different Node is never rehomed here.
 		profile.Location = &protocol.HostPath{Node: r.services.Node, Path: path}
 	}
-	var password *protocol.Secret
-	if input.Secret != "" {
-		secret, err := r.credential(input.Secret)
-		if err != nil {
-			return nil, err
-		}
-		password = &secret
+	var secret *protocol.Secret
+	if password != "" {
+		s := protocol.NewSecret(password)
+		secret = &s
 	}
-	if input.Testing {
-		return r.prepare(protocol.Command{Kind: "test_database", Data: protocol.CommandTestDatabasePayload{
-			Profile: profile, ExpectedRevision: revision, Password: password,
-		}})
+	if testing {
+		return r.prepare(protocol.Command{
+			Kind: "test_database",
+			Data: protocol.CommandTestDatabasePayload{
+				Profile:          profile,
+				ExpectedRevision: profile.Revision,
+				Password:         secret,
+			},
+		})
 	}
-	return r.prepare(protocol.Command{Kind: "save_database", Data: protocol.CommandSaveDatabasePayload{
-		Profile: profile, ExpectedRevision: revision, Password: password,
-	}})
+	return r.prepare(protocol.Command{
+		Kind: "save_database",
+		Data: protocol.CommandSaveDatabasePayload{
+			Profile:          profile,
+			ExpectedRevision: profile.Revision,
+			Password:         secret,
+		},
+	})
 }
 
-func (r *requests) complete(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.RequestID](args, 0)
-	if err != nil {
-		return nil, err
-	}
+func (r *requestManager) complete(ctx context.Context, id protocol.RequestID) (protocol.Output, *protocol.Fault, error) {
 	r.mu.Lock()
 	draft, ok := r.drafts[id]
 	if !ok || draft.started {
 		r.mu.Unlock()
-		return nil, invalid("database request draft is not dispatchable")
+		return protocol.Output{}, nil, invalid("database request draft is not dispatchable")
 	}
 	draft.started = true
 	r.drafts[id] = draft
@@ -183,57 +140,166 @@ func (r *requests) complete(ctx context.Context, args []json.RawMessage) (json.R
 	if settle == nil {
 		settle = r.services.Execute
 	}
+	if settle == nil {
+		return protocol.Output{}, nil, fault("database workspace is closed")
+	}
 	output, err := settle(ctx, draft.request)
 	if err != nil {
-		return json.Marshal(map[string]any{"Err": requestFault(err)})
+		f := requestFault(err)
+		return protocol.Output{}, &f, nil
 	}
-	return publicReceipt(output, nil)
+	return output, nil, nil
 }
 
-func (r *requests) outcome(ctx context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.RequestID](args, 0)
-	if err != nil {
-		return nil, err
-	}
+func (r *requestManager) outcome(ctx context.Context, id protocol.RequestID) (outcomeKind, protocol.Output, *protocol.Fault, error) {
 	r.mu.Lock()
 	draft, ok := r.drafts[id]
 	r.mu.Unlock()
 	if !ok || !draft.started || r.services.Resolve == nil {
-		return nil, fault("database request outcome is unavailable")
+		return outcomeUnknown, protocol.Output{}, nil, fault("database request outcome is unavailable")
 	}
 	value, err := r.services.Resolve(ctx, draft.request)
 	if err != nil {
-		return nil, err
+		return outcomeUnknown, protocol.Output{}, nil, err
 	}
-	kind := "admitted"
-	var data json.RawMessage
 	switch value.State {
 	case "applied", "failed":
-		kind = "completed"
-		data, err = publicReceipt(value.Output, value.Fault)
+		return outcomeCompleted, value.Output, value.Fault, nil
 	case "absent":
-		kind = "not_admitted"
+		return outcomeNotAdmitted, protocol.Output{}, nil, nil
 	case "unknown", "replayable":
-		kind = "unknown"
+		return outcomeUnknown, protocol.Output{}, nil, nil
+	default:
+		return outcomeAdmitted, protocol.Output{}, nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(struct {
-		Kind string          `json:"kind"`
-		Data json.RawMessage `json:"data,omitempty"`
-	}{kind, data})
 }
 
-func (r *requests) forget(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	id, err := argument[protocol.RequestID](args, 0)
-	if err != nil {
-		return nil, err
-	}
+func (r *requestManager) forget(id protocol.RequestID) {
 	r.mu.Lock()
 	delete(r.drafts, id)
 	r.mu.Unlock()
-	return null, nil
+}
+
+func (r *requestManager) read(ctx context.Context, command protocol.Command, kind string) (any, error) {
+	if r.services.Prepare == nil || r.services.Execute == nil {
+		return nil, fault("database workspace is closed")
+	}
+	output, err := r.services.Execute(ctx, r.services.Prepare(command))
+	if err != nil {
+		return nil, err
+	}
+	if output.Kind != kind {
+		return nil, fmt.Errorf("unexpected database workspace response %q for %s", output.Kind, command.Kind)
+	}
+	return output.Data, nil
+}
+
+func (r *requestManager) listDatabases(ctx context.Context) ([]protocol.DatabaseProfile, error) {
+	data, err := r.read(ctx, protocol.Command{Kind: "list_databases"}, "database_profiles")
+	if err != nil {
+		return nil, err
+	}
+	profiles, ok := protocol.DataAs[[]protocol.DatabaseProfile](data)
+	if !ok {
+		return nil, fault("invalid database profiles")
+	}
+	return profiles, nil
+}
+
+func (r *requestManager) listSsh(ctx context.Context) ([]sshChoice, error) {
+	data, err := r.read(ctx, protocol.Command{Kind: "list_ssh"}, "ssh_profiles")
+	if err != nil {
+		return nil, err
+	}
+	profiles, ok := protocol.DataAs[[]protocol.SshProfile](data)
+	if !ok {
+		return nil, fault("invalid SSH profiles")
+	}
+	choices := make([]sshChoice, len(profiles))
+	for i, profile := range profiles {
+		choices[i] = sshChoice{ID: profile.ID, Name: profile.Name}
+	}
+	return choices, nil
+}
+
+func (r *requestManager) readProjects(ctx context.Context) ([]protocol.Project, error) {
+	data, err := r.read(ctx, protocol.Command{Kind: "read_project_catalog"}, "project_catalog")
+	if err != nil {
+		return nil, err
+	}
+	catalog, ok := protocol.DataAs[protocol.ProjectsCatalog](data)
+	if !ok {
+		return nil, fault("invalid project catalog")
+	}
+	return catalog.Projects, nil
+}
+
+func (r *requestManager) browseDatabase(ctx context.Context, id protocol.DatabaseID, rev uint64, database *string) (protocol.DatabaseCatalog, error) {
+	data, err := r.read(ctx, protocol.Command{
+		Kind: "browse_database",
+		Data: protocol.CommandBrowseDatabasePayload{
+			Profile:          id,
+			ExpectedRevision: rev,
+			Database:         database,
+		},
+	}, "database_outcome")
+	if err != nil {
+		return protocol.DatabaseCatalog{}, err
+	}
+	outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](data)
+	if !ok || outcome.Kind != "catalog" {
+		return protocol.DatabaseCatalog{}, fault("invalid catalog response")
+	}
+	catalog, ok := protocol.DataAs[protocol.DatabaseCatalog](outcome.Data)
+	if !ok {
+		return protocol.DatabaseCatalog{}, fault("invalid catalog response")
+	}
+	return catalog, nil
+}
+
+func decodeCommand(kind string, payload any) (protocol.Command, error) {
+	body, err := json.Marshal(map[string]any{"kind": kind, "data": payload})
+	if err != nil {
+		return protocol.Command{}, err
+	}
+	var cmd protocol.Command
+	if err := json.Unmarshal(body, &cmd); err != nil {
+		return protocol.Command{}, invalid("invalid database workspace command")
+	}
+	return cmd, nil
+}
+
+func queryCommand(profile protocol.DatabaseProfile, database *string, sqlText string, readOnly bool) (protocol.Command, error) {
+	return decodeCommand("query_database", map[string]any{
+		"profile":           profile.ID,
+		"expected_revision": profile.Revision,
+		"database":          database,
+		"sql":               sqlText,
+		"read_only":         readOnly,
+		"row_limit":         1000,
+		"timeout_ms":        30000,
+	})
+}
+
+func checkCommand(profile protocol.DatabaseProfile) (protocol.Command, error) {
+	return decodeCommand("check_database", map[string]any{
+		"profile":           profile.ID,
+		"expected_revision": profile.Revision,
+	})
+}
+
+func removeCommand(profile protocol.DatabaseProfile) (protocol.Command, error) {
+	return decodeCommand("remove_database", map[string]any{
+		"profile":           profile.ID,
+		"expected_revision": profile.Revision,
+	})
+}
+
+func cancelCommand(target protocol.RequestID) protocol.Command {
+	return protocol.Command{
+		Kind: "cancel_database",
+		Data: protocol.CommandCancelDatabasePayload{Request: target},
+	}
 }
 
 func requestFault(err error) protocol.Fault {
@@ -251,63 +317,23 @@ func requestFault(err error) protocol.Fault {
 	}
 }
 
-func publicReceipt(output protocol.Output, failure *protocol.Fault) (json.RawMessage, error) {
-	if failure != nil {
-		return json.Marshal(map[string]any{"Err": failure})
+func failureKey(err *protocol.Fault) string {
+	if err == nil {
+		return "db_failed"
 	}
-	body, err := json.Marshal(output)
-	if err != nil {
-		return nil, err
-	}
-	var value json.RawMessage = body
-	if output.Kind == "database_outcome" {
-		// SQL integers and affected rows must not cross into JavaScript as
-		// floats. UseNumber keeps the exact decimals until they are quoted.
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.UseNumber()
-		var wire struct {
-			Kind string `json:"kind"`
-			Data struct {
-				Kind string         `json:"kind"`
-				Data map[string]any `json:"data,omitempty"`
-			} `json:"data"`
+	switch err.Code {
+	case protocol.ErrorCodeOutcomeUnknown:
+		return "db_unknown"
+	case protocol.ErrorCodeRevisionConflict, protocol.ErrorCodeNotFound:
+		return "db_conflict"
+	case protocol.ErrorCodeUnavailable:
+		return "db_unavailable"
+	case protocol.ErrorCodePermissionDenied:
+		if strings.Contains(err.Message, "SSH") {
+			return "db_ssh_verify"
 		}
-		if err := decoder.Decode(&wire); err != nil {
-			return nil, err
-		}
-		if wire.Data.Kind == "query" {
-			result := wire.Data.Data
-			if n, ok := result["affected_rows"].(json.Number); ok {
-				result["affected_rows"] = n.String()
-			}
-			rows, _ := result["rows"].([]any)
-			for _, row := range rows {
-				cells, _ := row.([]any)
-				for _, item := range cells {
-					cell, _ := item.(map[string]any)
-					if cell["kind"] == "integer" {
-						if n, ok := cell["value"].(json.Number); ok {
-							cell["value"] = n.String()
-						}
-					}
-				}
-			}
-			value, err = json.Marshal(wire)
-			if err != nil {
-				return nil, err
-			}
-		}
+		return "db_denied"
+	default:
+		return "db_failed"
 	}
-	return json.Marshal(map[string]json.RawMessage{"Ok": value})
-}
-
-func (r *requests) read(ctx context.Context, command protocol.Command, kind string) (any, error) {
-	output, err := r.services.Execute(ctx, r.services.Prepare(command))
-	if err != nil {
-		return nil, err
-	}
-	if output.Kind != kind {
-		return nil, fmt.Errorf("unexpected database workspace response %q for %s", output.Kind, command.Kind)
-	}
-	return output.Data, nil
 }
