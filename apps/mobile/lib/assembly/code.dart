@@ -23,7 +23,7 @@ export '../features/bots/contact_sessions.dart'
     show isBotOrGroupSession, isHiddenCodeSession, isHiddenFromChatTab;
 
 const codeReleaseRepository = 'sailry/sailry-code';
-const codeMobileTagPrefix = 'mobile-v';
+const codeMobileTagPrefix = 'v';
 const botsRoute = 'bots';
 
 final botsPage = MobilePage(
