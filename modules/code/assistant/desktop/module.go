@@ -299,7 +299,14 @@ func (p *workbench) panelScope() string {
 	case p.openedActivity != (activityTarget{}):
 		return "activity"
 	}
-	return "chat/" + p.selected
+	return chatPanelScope(p.scope())
+}
+
+func chatPanelScope(scope service.Scope) string {
+	if scope.Target == "" {
+		return ""
+	}
+	return "chat/" + scope.Node.String() + "/" + scope.Target
 }
 
 func (p *workbench) sync() {

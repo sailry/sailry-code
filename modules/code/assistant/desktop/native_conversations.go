@@ -315,7 +315,9 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 	draft.Project = protocol.ProjectID{}
 	draft.Association = association
 	var renderContext *ui.Context
+	panelScope := chatPanelScope(scope)
 	spec := view.ConversationSpec{
+		ResourcePanelScope:   func() string { return panelScope },
 		Match:                func(s view.Session) bool { return p.matchesConversation(scope, s, recipient) },
 		ReadOnlyHistory:      func(s view.Session) bool { return p.matchesProjectHistory(scope, s) },
 		Config:               func(config view.SessionConfig) view.SessionConfig { return config },
