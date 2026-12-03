@@ -38,10 +38,9 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 	project := w.CreateProject("Browser fixture", t.TempDir())
 	ordinary := w.OpenProjectSession(project.ID)
 
-	field := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleTextField, support.Label("composer"))
-	w.Click(field)
-	w.Tester.Type("Share the guide.")
-	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
+	w.Do(protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{
+		Session: ordinary.ID, ExpectedRevision: ordinary.Revision, Message: protocol.ConversationInput{Text: "Share the guide."},
+	}})
 
 	awaitLinkBounds := func() ui.Rect {
 		t.Helper()
