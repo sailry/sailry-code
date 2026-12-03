@@ -129,7 +129,7 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 
 ## Mobile architecture (`apps/mobile`)
 
-- Package `sailry_code_mobile` (`0.4.0-alpha.1+35`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
+- Package `sailry_code_mobile` (`0.4.0-alpha.1+36`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
 - `lib/assembly/code.dart` registers Bots, chat, devices and settings. The devices page opens project resources. The assembly also registers `DraftWorkspace` for worktree and branch selection and `ModePicker` for the `code`, `plan` and `flagship` modes. Its `createDemo` factory supplies Code's sample contacts, group conversations, task reports and review commands to the local demo host.
 - Pairing scans the desktop's remote invitation. Mobile reaches executor projects through that desktop and shows desktop availability when the connection drops.
 - Mobile report links read one authorized task from the originating desktop. The execution link follows that task's saved Node through the same desktop. An offline executor leaves the delivered report readable, and a removed session on an online executor opens a new conversation in its original project and worktree.

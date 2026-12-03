@@ -217,6 +217,13 @@ func prepareCredentialPipe(ctx context.Context, root string, args []string, look
 					_, _ = fmt.Fprintf(conn, "username=%s\npassword=%s\n", c.Username, c.Password.Expose())
 				}
 			}
+			// Half-close write side and wait briefly for client EOF so Windows
+			// AF_UNIX closesocket does not reset unread response bytes in flight.
+			if uc, ok := conn.(*net.UnixConn); ok {
+				_ = uc.CloseWrite()
+				_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+				_, _ = io.Copy(io.Discard, io.LimitReader(conn, 64))
+			}
 			_ = conn.Close()
 		}
 	}()

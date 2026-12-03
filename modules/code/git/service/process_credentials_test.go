@@ -149,13 +149,14 @@ func TestScopedHelperEnforcesProcessAndRepository(t *testing.T) {
 		args := append(helperArguments(pipe), "credential", "fill")
 		git := exec.CommandContext(t.Context(), bin, args...)
 		git.Dir = root
-		git.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+		git.Env = minimalGitTestEnv(root)
 		input, err := git.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
-		var output bytes.Buffer
+		var output, stderr bytes.Buffer
 		git.Stdout = &output
+		git.Stderr = &stderr
 		if err := git.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +166,7 @@ func TestScopedHelperEnforcesProcessAndRepository(t *testing.T) {
 		_ = input.Close()
 		err = git.Wait()
 		if tc.allowed != (err == nil) || tc.allowed != strings.Contains(output.String(), "password="+pass) {
-			t.Fatal("wrong per-repository helper decision", tc.path)
+			t.Fatalf("wrong per-repository helper decision %s: err=%v stdout=%q stderr=%q", tc.path, err, output.String(), stderr.String())
 		}
 	}
 }
@@ -185,12 +186,28 @@ func TestScopedGitDoesNotUseGlobalCredentialHelper(t *testing.T) {
 	args = append(args, "credential", "fill")
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Dir = root
-	cmd.Env = []string{"HOME=" + root, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	cmd.Env = minimalGitTestEnv(root)
 	cmd.Stdin = strings.NewReader("protocol=https\nhost=repo.example.test\npath=team/repo.git\n\n")
 	out, err := cmd.Output()
 	if err == nil || len(out) > 0 {
 		t.Fatal("Git fell back to the system account")
 	}
+}
+
+func minimalGitTestEnv(home string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	for _, key := range []string{"SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR"} {
+		if val := os.Getenv(key); val != "" {
+			env = append(env, key+"="+val)
+		}
+	}
+	return env
 }
 
 func TestCredentialPipeWaitsForProcessAndShortSocketPath(t *testing.T) {
