@@ -71,7 +71,7 @@ func Manage(workspace native.WorkflowWorkspace) {
 		if !workspace.Current() {
 			return
 		}
-		trees, ok := valueOf[protocol.GitWorktrees](out)
+		trees, ok := protocol.DataAs[protocol.GitWorktrees](out.Data)
 		switch {
 		case err != nil || !ok:
 			reportKey(workspace, c, "worktree_load_failed", err)
@@ -196,7 +196,7 @@ func withRegistration(workspace native.WorkflowWorkspace, c *ui.Context, path, s
 	}
 	command := protocol.Command{Kind: "register_worktree", Data: protocol.CommandRegisterWorktreePayload{Project: *project, Path: path}}
 	workspace.Execute(scope+"/register", command, func(c *ui.Context, out protocol.Output, err error) {
-		tree, ok := valueOf[protocol.Worktree](out)
+		tree, ok := protocol.DataAs[protocol.Worktree](out.Data)
 		if err == nil {
 			if !ok || tree.Project == nil || *tree.Project != *project {
 				err = invalidWorktree
@@ -237,7 +237,7 @@ func confirmRemoval(c *ui.Context, workspace native.WorkflowWorkspace, tree prot
 			done(false)
 		})
 	}, func(c *ui.Context, out protocol.Output) bool {
-		removed, ok := valueOf[protocol.OutputWorktreeRemovedPayload](out)
+		removed, ok := protocol.DataAs[protocol.OutputWorktreeRemovedPayload](out.Data)
 		if !ok || removed.ID != removing {
 			return false
 		}
@@ -255,7 +255,7 @@ func confirmPrune(c *ui.Context, workspace native.WorkflowWorkspace, tree protoc
 	workspace.Confirm("worktree_prune", tree.Path, retryChange(workspace, "prune_worktree", func(run func(protocol.Command), done func(bool)) {
 		inspect := protocol.Command{Kind: "inspect_git", Data: protocol.CommandInspectGitPayload{Worktree: workspace.Worktree.ID}}
 		workspace.Execute("worktree-prune/inspect", inspect, func(c *ui.Context, out protocol.Output, err error) {
-			status, ok := valueOf[protocol.GitStatus](out)
+			status, ok := protocol.DataAs[protocol.GitStatus](out.Data)
 			if err != nil || !ok {
 				reportKey(workspace, c, "worktree_prune_failed", err)
 				done(false)
@@ -309,7 +309,7 @@ func createAt(c *ui.Context, workspace native.WorkflowWorkspace, branch, commit 
 		revision, branch, path := strings.TrimSpace(inputs[0]), strings.TrimSpace(inputs[1]), strings.TrimSpace(inputs[2])
 		resolve := protocol.Command{Kind: "resolve_git_revision", Data: protocol.CommandResolveGitRevisionPayload{Worktree: workspace.Worktree.ID, Revision: revision}}
 		workspace.Execute("create-worktree/resolve", resolve, func(c *ui.Context, out protocol.Output, err error) {
-			resolved, ok := valueOf[protocol.OutputGitRevisionPayload](out)
+			resolved, ok := protocol.DataAs[protocol.OutputGitRevisionPayload](out.Data)
 			if err != nil || !ok {
 				reportKey(workspace, c, "worktree_revision_failed", err)
 				done(false)
@@ -324,7 +324,7 @@ func createAt(c *ui.Context, workspace native.WorkflowWorkspace, branch, commit 
 			}})
 		})
 	}, func(c *ui.Context, out protocol.Output) bool {
-		tree, ok := valueOf[protocol.Worktree](out)
+		tree, ok := protocol.DataAs[protocol.Worktree](out.Data)
 		if !ok || tree.Project == nil || *tree.Project != *workspace.Worktree.Project {
 			return false
 		}

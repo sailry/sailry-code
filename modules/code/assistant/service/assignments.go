@@ -105,11 +105,11 @@ func (s *Store) ImportAssignments(assignments []Assignment) error {
 		if !key.validFor(a.Session, false) || title == "" {
 			return fmt.Errorf("invalid assignment at position %d", i+1)
 		}
-		if data.assignments[key] != 0 {
+		if data.assignments[key] != 0 || data.assignments[assignmentKey{child: a.Child}] != 0 {
 			continue
 		}
 		item := Item{
-			ID: uint64(len(data.Items)) + 1, Revision: 1, Title: title, Status: Todo,
+			ID: data.nextItemID(), Revision: 1, Title: title, Status: Todo,
 			Node: a.Node, Project: a.Project, Session: a.Session, Assignment: a.Child, Target: a.Target,
 			CreatedAt: a.CreatedAt, UpdatedAt: a.CreatedAt,
 		}

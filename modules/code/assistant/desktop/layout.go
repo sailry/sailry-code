@@ -8,16 +8,14 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type errorToastKey struct{}
 type errorToastState struct{ lastSeq uint64 }
 
 // renderBody delivers pending toasts and draws the selected view.
-func renderBody(c *ui.Context, s screen, a screenActions, content func(*ui.Context)) {
+func renderBody(c *ui.Context, s screen, content func(*ui.Context)) {
 	flushTaskToasts(c, taskUIOf(c))
 	if s.Error != "" {
 		errState := ui.Local(c.Root(), errorToastKey{}, func() errorToastState { return errorToastState{} })
@@ -28,25 +26,10 @@ func renderBody(c *ui.Context, s screen, a screenActions, content func(*ui.Conte
 	}
 	if content != nil {
 		content(c)
-		return
 	}
-	renderBoard(c, s, a)
 }
 
 func itemNumber(id uint64) string { return fmt.Sprintf("#T-%d", id) }
-
-// itemProject looks up a card's project in the selected host's inventory.
-func itemProject(c *ui.Context, s screen, id protocol.ProjectID) projectRow {
-	if id != (protocol.ProjectID{}) {
-		key := id.String()
-		for _, p := range s.Projects {
-			if p.Key == key && p.Name != "" {
-				return p
-			}
-		}
-	}
-	return projectRow{Name: i18n.T(c, "assistant_no_project")}
-}
 
 // statusLabel returns a localized short label for a work-item status.
 func statusLabel(c *ui.Context, status service.Status) string {
@@ -57,28 +40,14 @@ func statusLabel(c *ui.Context, status service.Status) string {
 		return i18n.T(c, "assistant_in_progress")
 	case service.InReview:
 		return i18n.T(c, "assistant_in_review")
+	case service.Failed:
+		return i18n.T(c, "assistant_status_abnormal")
 	case service.Done:
 		return i18n.T(c, "assistant_done")
 	case service.Cancelled:
 		return i18n.T(c, "assistant_status_cancelled")
 	}
 	return string(status)
-}
-
-// statusPill is a status's label on the tint of its statusDot color, so
-// each workflow state reads apart at a glance.
-func statusPill(c *ui.Context, status service.Status) ui.Element {
-	p := theme.Of(c)
-	var tone ui.Color
-	switch status {
-	case service.InProgress:
-		tone = p.Warning
-	case service.InReview:
-		tone = p.Info
-	case service.Done:
-		tone = p.Success
-	}
-	return inspectorPill(c, "status", statusLabel(c, status), tone)
 }
 
 // statusDot marks a status with Kit's status colors: an outline for To do,
@@ -98,30 +67,20 @@ func statusDot(c *ui.Context, status service.Status) {
 	}
 }
 
-// The board uses a ring, a clock and a checked disc so workflow states are
-// distinguishable by shape in both appearances.
-func statusMark(c *ui.Context, status service.Status) {
-	statusMarkAt(c, status, metricsOf(c).mark)
-}
-
-func statusMarkAt(c *ui.Context, status service.Status, size float32) {
-	p := theme.Of(c)
-	switch status {
-	case service.InProgress:
-		ui.Icon(c, icons.Clock).FontSize(size).TextColor(p.Warning).Shrink(0)
-	case service.InReview:
-		ui.Icon(c, icons.Inbox).FontSize(size).TextColor(p.Info).Shrink(0)
-	case service.Done:
-		ui.Box(c.Key("check")).Size(size, size).Shrink(0).Radius(size / 2).Background(p.Success).Center().Children(func() {
-			ui.Icon(c, icons.Check).FontSize(size * 0.78).TextColor(p.Background)
-		})
-	default:
-		ui.Box(c.Key("ring")).Size(size, size).Shrink(0).Radius(size/2).Border(1.5, p.MutedForeground)
-	}
-}
-
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
 	renderAvatarMoving(c, entry, size, kit.BotStill)
+}
+
+// renderAvatarReplying is renderAvatarAt with, while the contact replies,
+// Kit's spectrum replying ring around the avatar.
+func renderAvatarReplying(c *ui.Context, entry recipientRow, size float32, replying bool) {
+	if !replying {
+		renderAvatarAt(c, entry, size)
+		return
+	}
+	kit.ReplyingRing(c, size, func() {
+		renderAvatarAt(c, entry, size)
+	})
 }
 
 // renderAvatarMoving is renderAvatarAt with a Bot's avatar in motion, for
@@ -170,14 +129,7 @@ func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.
 	})
 }
 
-// sailryBotAvatar is the built-in Bot's default picture, for the model as
-// an owner where no Bot record is at hand.
-func sailryBotAvatar(c *ui.Context, size float32) ui.Element {
-	return kit.BotAvatar(c, product.SailryPortrait, size)
-}
-
-// Kit's inset Dialog pads its content 20 DIP inside a 1 DIP edge, and its
-// close button is 28 DIP square, 12 from the top and the right. These are
+// Kit's inset Dialog pads its content 20 DIP inside a 1 DIP edge. These are
 // Kit's DIPs, not multiples of the theme's spacing; the SDK does not export
 // Kit's dialog header and footer.
-const taskDialogInset, taskDialogClear = 21, 32
+const taskDialogInset = 21

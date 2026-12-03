@@ -185,16 +185,20 @@ func (p *workbench) focusConversation(id protocol.SessionID) {
 			target = key
 		}
 	}
+	p.focusContactSession(target, id)
+}
+
+func (p *workbench) focusContactSession(target string, id protocol.SessionID) bool {
 	r, ok := p.data.recipient(target)
 	if !ok {
-		return
+		return false
 	}
 	mounted := p.mountConversation(p.scopeFor(target), r, protocol.SessionID{})
 	if mounted.FocusSession == nil {
-		return
+		return false
 	}
 	focused := mounted.FocusSession(id)
-	p.selected, p.view, p.board = target, viewRecipient, false
+	p.selected, p.view = target, viewRecipient
 	if !focused {
 		id = protocol.SessionID{}
 	}
@@ -205,6 +209,7 @@ func (p *workbench) focusConversation(id protocol.SessionID) {
 		p.pendingFocus = id
 	}
 	p.invalidate()
+	return true
 }
 
 // The live manager has a fixed identity. Historical replies use the Bot or
@@ -317,12 +322,20 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		Draft:                &draft,
 		ProjectMentions:      true,
 		HideWelcomeShortcuts: true,
-		// Allow starting a fresh conversation while keeping prior sessions in history.
-		HideNewSession: false,
+		// Bot and Group chats are single continuous IM streams; tasks track their own execution sessions.
+		HideNewSession: true,
+		HideHistory:    true,
 		Prompts:        chatPrompts(func() *ui.Context { return renderContext }, scope.Target),
 		// Bot chats discuss; their composer offers no mode or permission choice.
 		HideModeControls: true,
 		HideTurnMenus:    true,
+		Overview: func(c *ui.Context) *view.ConversationOverview {
+			current, ok := p.data.recipient(scope.Target)
+			if !ok {
+				return nil
+			}
+			return p.contactCardOverview(c, scope, current, p.actions)
+		},
 		// Mentions in Sailry and Bot DMs stay plain text; group chats route @member mentions.
 		ExecutorMentions: association.Kind != service.SquadDeskAssociation,
 		Identity: func() view.ConversationIdentity {
@@ -334,9 +347,9 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			var desc string
 			switch row.Group {
 			case "team":
-				desc = strings.TrimSpace(p.data.teamDetails[row.ID].Description)
+				desc = strings.TrimSpace(p.data.teamDetails[row.Key].Description)
 			case "role":
-				desc = strings.TrimSpace(p.data.roleDetails[row.ID].Description)
+				desc = strings.TrimSpace(p.data.roleDetails[row.Key].Description)
 			}
 			return view.ConversationIdentity{
 				Name:        row.displayName(renderContext),
@@ -359,7 +372,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			return view.ConversationIdentity{Name: row.displayName(renderContext), Avatar: func(c *ui.Context, size float32) { renderAvatarMoving(c, row, size, kit.BotIdle) }}
 		},
 		CanSend: func() bool {
-			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || p.boardItem != 0 || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
+			if _, exists := p.data.recipient(scope.Target); !exists || !p.active || !p.visible() || p.activeView() != viewRecipient || !p.data.connected || p.scope() != scope || p.binding(scope).Pending != nil {
 				return false
 			}
 			if ready, _ := p.groupReadiness(scope, recipient); !ready {
@@ -387,7 +400,7 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			if p.services.OpenRosterEditor != nil && recipient.ID != "" {
 				notice.ActionLabel = i18n.T(c, "assistant_group_choose_lead")
 				notice.OnAction = func() {
-					p.services.OpenRosterEditor(p.services.Node, "group", recipient.ID)
+					p.services.OpenRosterEditor(p.desktopNode(), "group", recipient.ID)
 				}
 			}
 			return notice
@@ -397,6 +410,20 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 		},
 		ComposerToolbarCompact: func(c *ui.Context) {
 			p.renderDispatchPermissionPicker(c, scope, true)
+		},
+		ComposerPlaceholder: func(c *ui.Context) string {
+			current, ok := p.data.recipient(scope.Target)
+			if !ok {
+				return ""
+			}
+			name := strings.TrimSpace(current.displayName(c))
+			if name == "" {
+				return ""
+			}
+			if current.Group == "team" {
+				return i18n.T(c, "assistant_composer_placeholder_group", "name", name)
+			}
+			return i18n.T(c, "assistant_composer_placeholder_bot", "name", name)
 		},
 	}
 	mounted := p.services.MountConversation(spec)
@@ -409,6 +436,9 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			renderContext = c
 			defer func() { renderContext = nil }()
 			render(c)
+		}
+		if p.conversations == nil {
+			p.conversations = make(map[service.Scope]view.Conversation)
 		}
 		p.conversations[scope] = mounted
 		if initial != (protocol.SessionID{}) && mounted.FocusSession != nil {
@@ -505,7 +535,9 @@ func (p *workbench) pruneConversations(keep service.Scope, hasActiveMount bool) 
 		if hasActiveMount && key == keep || mounted.HasDraft != nil && mounted.HasDraft() {
 			continue
 		}
-		mounted.Close()
+		if mounted.Close != nil {
+			mounted.Close()
+		}
 		delete(p.conversations, key)
 	}
 }

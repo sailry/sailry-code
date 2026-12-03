@@ -77,10 +77,10 @@ func TestAssignedWorkUsesNodeProjectTaskAndExactSource(t *testing.T) {
 
 func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 	node, otherNode, project := protocol.NodeID{1}, protocol.NodeID{2}, protocol.ProjectID{3}
-	group := service.Group{ID: "009dc909904e4f93959d514e03e56228", Name: "Reviewers"}
-	otherGroup := service.Group{ID: "98d8d337477b42c69830a94f8761bca1", Name: group.Name}
-	var member view.ConversationDraft
-	member.Role[0] = 5
+	roleID := protocol.RoleID{5}
+	teamID := protocol.TeamID{9}
+	roleKey := "role:" + roleID.String()
+	teamKey := "team:" + teamID.String()
 	source := assignmentParent(4, sailry, nil)
 	source.Association.Kind = view.GroupChatAssociationKind
 	work := independentWork(t, 6, project, source, "queued")
@@ -91,15 +91,21 @@ func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 	snap := testprotocol.Snapshot{
 		Sessions: []view.Session{source, work, lookalike, internal},
 		Projects: []protocol.Project{{ID: project, Name: "Atlas"}},
+		Roles:    []protocol.RoleProfile{{ID: roleID, Name: "Reviewer"}},
+		Teams:    []protocol.TeamProfile{{ID: teamID, Name: "Reviewers", Members: []protocol.RoleID{roleID}, Lead: &roleID}},
 	}
 	var fixed view.ConversationSpec
 	mounts := 0
+	leftAssistant := false
 	services := view.Services{
 		Node: node, Connected: func() bool { return true },
-		Snapshot:    func(got protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, got == node },
-		Async:       func(f func()) bool { f(); return true },
-		Post:        func(f func(*ui.Context)) bool { f(nil); return true },
-		OpenSession: func(protocol.NodeID, protocol.SessionID) { t.Fatal("project work left the assistant") },
+		Snapshot: func(got protocol.NodeID) (*testprotocol.Snapshot, bool) { return &snap, got == node },
+		Async:    func(f func()) bool { f(); return true },
+		Post:     func(f func(*ui.Context)) bool { f(nil); return true },
+		OpenSession: func(protocol.NodeID, protocol.SessionID) {
+			leftAssistant = true
+			t.Fatal("project work left the assistant")
+		},
 		MountConversation: func(spec view.ConversationSpec) view.Conversation {
 			if spec.Session != (protocol.SessionID{}) {
 				fixed = spec
@@ -112,7 +118,7 @@ func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 	p := workbench{
 		services: services, store: service.NewStore(t.TempDir()), selected: sailry, opened: &draft,
 		loaded: true, active: true, visible: func() bool { return true },
-		data: readCatalog(services, nil, group, otherGroup), conversations: make(map[service.Scope]view.Conversation),
+		data: readCatalog(services, nil), conversations: make(map[service.Scope]view.Conversation),
 	}
 	p.importAssignments()
 	p.importAssignments()
@@ -127,12 +133,9 @@ func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 	if linked := p.cardSource(item); linked == nil || linked.ID != work.ID {
 		t.Fatalf("board card did not resolve the independent project session: %+v", linked)
 	}
-	if meta := p.cardMetadata(item); len(meta.People) != 1 || meta.People[0].Key != sailry {
-		t.Fatalf("board displayed the work session association rather than its source: %+v", meta.People)
-	}
 	foreign := item
 	foreign.Node = otherNode
-	if p.cardSource(foreign) != nil || matchesCardSource(item, lookalike) || matchesCardSource(item, source) {
+	if p.cardSource(foreign) != nil {
 		t.Fatal("board resolved a foreign card or an unrelated conversation")
 	}
 
@@ -145,26 +148,27 @@ func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap.Sessions[1] = work
-	p.data = readCatalog(services, nil, group, otherGroup)
+	p.data = readCatalog(services, nil)
 	p.projectScreen()
 	if rows := p.projection.Activities; len(rows) != 1 || rows[0].group() != activityWaiting {
 		t.Fatalf("project work lost its pending approval: %+v", rows)
 	}
-	if rows := remoteAttention(otherNode, "Remote", snap.Projects, []view.Session{work}); len(rows) != 0 {
-		t.Fatalf("scoped project work leaked into unowned remote attention: %+v", rows)
-	}
+
 	work.Activity.Run.Status, work.Activity.Waiting = "completed", nil
 	work.Activity.Title = "Migration review results" // The source of activity titles is the Node, not persisted card copy.
 	snap.Sessions[1] = work
-	p.data = readCatalog(services, nil, group, otherGroup)
+	p.data = readCatalog(services, nil)
 	p.importAssignments()
 	replayed, err := p.store.List()
 	if err != nil || !slices.Equal(items, replayed) {
 		t.Fatalf("replaying the Node work rewrote its card: %+v, %v", replayed, err)
 	}
-	for _, target := range []string{group.Key(), otherGroup.Key()} {
+	for _, target := range []string{roleKey, teamKey} {
 		p.selected = target
 		p.projectScreen()
+		if leftAssistant || p.view != viewRecipient || p.selected != target {
+			t.Fatalf("selecting live contact %s left assistant (left=%v view=%v selected=%q)", target, leftAssistant, p.view, p.selected)
+		}
 		if rows := p.projection.Activities; slices.ContainsFunc(rows, func(row activityEntry) bool { return row.target.session == work.ID }) {
 			t.Fatalf("project work leaked to %s: %+v", target, rows)
 		}
@@ -195,7 +199,7 @@ func TestIndependentProjectWorkImportsAndOpensInsideSailry(t *testing.T) {
 
 	work.Activity.Run.Turn = testprotocol.TurnID{98}
 	snap.Sessions[1] = work
-	p.data = readCatalog(services, nil, group, otherGroup)
+	p.data = readCatalog(services, nil)
 	p.projectScreen()
 	if rows := p.projection.Activities; len(rows) != 1 || rows[0].group() != activityFollowUp || rows[0].ItemID != item.ID {
 		t.Fatalf("a different turn was mistaken for an outcome of the dispatched task: %+v", rows)

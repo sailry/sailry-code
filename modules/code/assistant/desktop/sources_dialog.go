@@ -1,10 +1,12 @@
 package desktop
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -44,18 +46,21 @@ type sourcesDialogState struct {
 	commentOnDone                                                   bool
 	closeIssueOnDone                                                bool
 	commentOnDelivered                                              bool
-	deleteAsk                                                       bool
-	deleteTarget                                                    service.ProjectSource
+	// advanced shows the form's optional filters and write-backs, folded
+	// away unless a source being edited already uses them.
+	advanced     bool
+	deleteAsk    bool
+	deleteTarget service.ProjectSource
 	// choosingKind is a new source's first step; initialForm is the form as
 	// opened, to tell unsaved changes when stepping back.
 	choosingKind             bool
 	initialForm              string
 	discardAsk, discardClose bool
-	busy                                                            bool
-	polling                                                         bool
-	problem                                                         string
-	attempt                                                         int
-	pollAttempt                                                     int
+	busy                     bool
+	polling                  bool
+	problem                  string
+	attempt                  int
+	pollAttempt              int
 }
 
 type sourcesUIKey struct{}
@@ -166,6 +171,8 @@ func (f *sourcesDialogState) startEdit(src service.ProjectSource) {
 	f.commentOnDone = src.TwoWay.CommentOnDone
 	f.closeIssueOnDone = src.TwoWay.CloseIssueOnDone
 	f.commentOnDelivered = src.TwoWay.CommentOnDelivered
+	f.advanced = f.branch != "" || f.labelsText != "" || f.linearStates != "" || f.jiraJQL != "" || f.sentryQuery != "" ||
+		f.commentOnDone || f.closeIssueOnDone || f.commentOnDelivered
 	f.problem = ""
 	f.choosingKind, f.discardAsk, f.discardClose = false, false, false
 	f.initialForm = f.formKey()
@@ -363,11 +370,12 @@ func projectSourcesFor(s screen, project protocol.ProjectID) []service.ProjectSo
 	return out
 }
 
-func pollProjectSources(c *ui.Context, a screenActions, f *sourcesDialogState, locked bool, sourceID string) {
+const pollSyncedCountPlaceholder = "__COUNT__"
+
+func startPollProjectSources(tasks *taskBoardUI, syncedTemplate string, a screenActions, f *sourcesDialogState, locked bool, sourceID string) {
 	if locked || a.PollProjectSources == nil {
 		return
 	}
-	tasks := taskUIOf(c)
 	f.polling, f.problem = true, ""
 	f.pollAttempt++
 	attempt := f.pollAttempt
@@ -381,8 +389,17 @@ func pollProjectSources(c *ui.Context, a screenActions, f *sourcesDialogState, l
 			// and rendered inside that source's own card.
 			return
 		}
-		tasks.finish(c, nil, i18n.T(c, "assistant_source_synced", "count", fmt.Sprint(newCount)))
+		tasks.finish(nil, strings.ReplaceAll(syncedTemplate, pollSyncedCountPlaceholder, fmt.Sprint(newCount)))
 	})
+}
+
+func pollProjectSources(c *ui.Context, a screenActions, f *sourcesDialogState, locked bool, sourceID string) {
+	if locked || a.PollProjectSources == nil {
+		return
+	}
+	tasks := taskUIOf(c)
+	syncedTemplate := i18n.T(c, "assistant_source_synced", "count", pollSyncedCountPlaceholder)
+	startPollProjectSources(tasks, syncedTemplate, a, f, locked, sourceID)
 }
 
 // renderSourcesToolbar renders the sync and add buttons on the right of the
@@ -393,11 +410,13 @@ func renderSourcesToolbar(c *ui.Context, s screen, a screenActions, project prot
 	locked := f.busy || f.polling || !s.CanWrite
 	projectSources := projectSourcesFor(s, f.project)
 	if slices.ContainsFunc(projectSources, func(src service.ProjectSource) bool { return src.Kind.Polled() && src.Enabled }) && a.PollProjectSources != nil {
-		kit.Secondary(c.Key("sync-all"), i18n.T(c, "assistant_source_sync_now")).
+		label := i18n.T(c, "assistant_source_sync_now")
+		kit.IconButton(c.Key("sync-all"), icons.RotateCw, label, 28, false).Tooltip(label).
 			Disabled(locked).OnClick(func() { pollProjectSources(c, a, f, locked, "") })
 	}
 	if len(projectSources) < service.MaxProjectSources {
-		kit.Secondary(c.Key("add"), i18n.T(c, "assistant_source_add")).Disabled(locked).OnClick(func() {
+		label := i18n.T(c, "assistant_source_add")
+		kit.IconButton(c.Key("add"), icons.Plus, label, 28, false).Tooltip(label).Disabled(locked).OnClick(func() {
 			f.startAdd()
 			if a.RefreshSourceAccounts != nil {
 				a.RefreshSourceAccounts()
@@ -431,6 +450,7 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 			Destructive: []int{1},
 		})
 		if choice == 1 && !f.busy && a.DeleteProjectSource != nil {
+			deletedMsg := i18n.T(c, "assistant_source_deleted")
 			f.busy, f.problem = true, ""
 			f.attempt++
 			attempt := f.attempt
@@ -440,10 +460,10 @@ func renderSourcesPane(c *ui.Context, s screen, a screenActions, project protoco
 				}
 				f.busy = false
 				if err != nil {
-					tasks.finish(c, err, "")
+					tasks.finish(err, "")
 					return
 				}
-				tasks.finish(c, nil, i18n.T(c, "assistant_source_deleted"))
+				tasks.finish(nil, deletedMsg)
 			})
 		}
 		if choice >= 0 {
@@ -490,6 +510,20 @@ func sourceKindHint(c *ui.Context, kind service.SourceKind) string {
 	return i18n.T(c, "assistant_source_kind_hint_repo")
 }
 
+// connectedAccountLabel names the first enabled connector account a kind
+// can read with, or "" when it has none yet.
+func connectedAccountLabel(accounts []protocol.ConnectorAccountSummary, kind service.SourceKind) string {
+	if kind.ConnectorKind() == "" {
+		return ""
+	}
+	for _, acct := range accounts {
+		if acct.Enabled && accountMatchesSourceKind(acct, kind) {
+			return cmp.Or(strings.TrimSpace(acct.AccountName), acct.Label)
+		}
+	}
+	return ""
+}
+
 // renderSourceKindPicker is a new source's first step: what it reads from.
 func renderSourceKindPicker(c *ui.Context, s screen, f *sourcesDialogState, width float32, locked bool) {
 	p, m := theme.Of(c), metricsOf(c)
@@ -501,7 +535,7 @@ func renderSourceKindPicker(c *ui.Context, s screen, f *sourcesDialogState, widt
 			b := ui.ButtonBase(c.Key(string(kind))).Label(label).Disabled(locked).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
 				Width(tile).Padding(m.item+m.tight, m.item+m.tight).Radius(p.RadiusLg).Border(1, p.Border).Gap(m.item).AlignItems(ui.Center).
 				OnClick(func() { f.chooseKind(s, kind) })
-			fill := subtleSurfaceFill(p)
+			fill := p.Secondary
 			if b.Hovered() && !locked {
 				fill = p.Hover
 			}
@@ -509,7 +543,11 @@ func renderSourceKindPicker(c *ui.Context, s screen, f *sourcesDialogState, widt
 				ui.Icon(c.Key("icon"), sourceKindIcon(kind)).FontSize(20).TextColor(p.Foreground).Shrink(0)
 				ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c.Key("label"), label).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine().Ellipsis("…")
-					ui.Text(c.Key("hint"), sourceKindHint(c, kind)).FontSize(kit.CaptionFont).TextColor(headingInk(p)).SingleLine().Ellipsis("…")
+					hint := sourceKindHint(c, kind)
+					if account := connectedAccountLabel(s.SourceAccounts, kind); account != "" {
+						hint = i18n.T(c, "assistant_source_kind_connected", "account", account)
+					}
+					ui.Text(c.Key("hint"), hint).FontSize(14).TextColor(p.HeadingInk()).SingleLine().Ellipsis("…")
 				})
 			})
 		}
@@ -576,6 +614,8 @@ func renderSourceDrillIn(c *ui.Context, s screen, a screenActions, project proto
 			TwoWay: service.SourceTwoWay{CommentOnDone: f.commentOnDone, CloseIssueOnDone: f.closeIssueOnDone, CommentOnDelivered: f.commentOnDelivered},
 		}
 		added := f.expectedRevision == 0
+		savedMsg := i18n.T(c, "assistant_source_saved")
+		syncedTemplate := i18n.T(c, "assistant_source_synced", "count", pollSyncedCountPlaceholder)
 		f.busy, f.problem = true, ""
 		f.attempt++
 		attempt := f.attempt
@@ -589,10 +629,10 @@ func renderSourceDrillIn(c *ui.Context, s screen, a screenActions, project proto
 				return
 			}
 			f.leaveForm()
-			tasks.finish(c, nil, i18n.T(c, "assistant_source_saved"))
+			tasks.finish(nil, savedMsg)
 			// A new source fills the Inbox right away instead of at the next heartbeat.
 			if added && draft.Enabled && draft.Kind.Polled() {
-				pollProjectSources(c, a, f, false, "")
+				startPollProjectSources(tasks, syncedTemplate, a, f, false, "")
 			}
 		})
 	}
@@ -630,7 +670,7 @@ func renderSourceDrillIn(c *ui.Context, s screen, a screenActions, project proto
 		}
 		ui.Row(c.Key("actions")).FillWidth().Shrink(0).Gap(m.item).Padding(m.item, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 			if f.problem != "" {
-				ui.Text(c.Key("problem"), f.problem).FontSize(kit.CaptionFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+				ui.Text(c.Key("problem"), f.problem).FontSize(14).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
 			} else {
 				ui.Box(c.Key("gap")).Grow(1)
 			}
@@ -665,7 +705,7 @@ func renderSourcesList(
 	locked bool,
 	pollNow func(string),
 ) {
-	p, m := theme.Of(c), metricsOf(c)
+	m := metricsOf(c)
 	if len(sources) == 0 {
 		ui.Column(c.Key("empty")).FillWidth().Padding(m.pane, m.inset).Gap(m.item).Center().Children(func() {
 			kit.Result(c, kit.ResultProps{
@@ -676,89 +716,123 @@ func renderSourcesList(
 		})
 		return
 	}
-	for _, src := range sources {
-		src := src
-		edit := func() {
-			if locked || src.Kind == service.SourceKindFeishu {
-				return
-			}
-			f.startEdit(src)
-			if a.RefreshSourceAccounts != nil {
-				a.RefreshSourceAccounts()
-			}
+	ui.Column(c.Key("rows")).FillWidth().Gap(2).Children(func() {
+		for _, src := range sources {
+			renderSourceRow(c, a, f, src, locked, pollNow)
 		}
-		card := ui.Column(c.Key(src.ID)).FillWidth().Padding(m.cardInset).Gap(m.item).Radius(p.RadiusLg).Border(1, p.Border)
-		fill := subtleSurfaceFill(p)
-		if card.Hovered() && !locked {
-			fill = p.Hover
+	})
+}
+
+// renderSourceRow is one source on the pane: its mark, what it reads over
+// what it pulls, and its sync state at the end, with its menu on hover. A
+// failed sync shows its error under the row.
+func renderSourceRow(c *ui.Context, a screenActions, f *sourcesDialogState, src service.ProjectSource, locked bool, pollNow func(string)) {
+	p, m := theme.Of(c), metricsOf(c)
+	editable := !locked && src.Kind != service.SourceKindFeishu
+	edit := func() {
+		if !editable {
+			return
 		}
-		card.Background(fill).Children(func() {
-			ui.Row(c.Key("top")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
-				ui.ButtonBase(c.Key("open")).Label(sourceDisplayTarget(src)).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
-					Disabled(locked || src.Kind == service.SourceKindFeishu).OnClick(edit).
-					Grow(1).Shrink(1).MinWidth(0).Gap(m.item).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c.Key("icon"), sourceKindIcon(src.Kind)).FontSize(16).TextColor(p.Foreground).Shrink(0)
-					kit.Badge(c.Key("kind"), sourceKindLabel(c, src.Kind), kit.Neutral).Shrink(0)
-					ui.Text(c.Key("target"), sourceDisplayTarget(src)).FontSize(kit.RowFont).TextColor(p.Foreground).
-						SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-					if !src.Enabled {
-						kit.Badge(c.Key("paused"), i18n.T(c, "assistant_source_disabled"), kit.Neutral).Shrink(0)
-					}
-				})
-				sourceMoreMenu(c, "source-"+src.ID, locked, func(menu *kit.Menu) {
-					if src.Kind.Polled() && a.PollProjectSources != nil && menu.Item(i18n.T(c, "assistant_source_sync_now")).Disabled(!src.Enabled).Chosen() {
-						pollNow(src.ID)
-					}
-					if src.Kind != service.SourceKindFeishu && menu.Item(i18n.T(c, "assistant_contact_configure")).Chosen() {
-						edit()
-					}
-					if a.DeleteProjectSource != nil {
-						menu.Separator()
-						if menu.Item(i18n.T(c, "assistant_contact_delete")).Chosen() {
-							f.deleteAsk, f.deleteTarget = true, src
-						}
-					}
-				})
-			})
-
-			var meta []string
-			switch src.Kind {
-			case service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindBitbucketRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo:
-				if src.IncludeIssues {
-					meta = append(meta, i18n.T(c, "assistant_source_include_issues"))
-				}
-				if src.IncludePRs {
-					meta = append(meta, i18n.T(c, "assistant_source_include_prs"))
-				}
-				if src.IncludeCI {
-					meta = append(meta, i18n.T(c, "assistant_source_include_ci"))
-				}
-			default:
-				if src.SentryQuery != "" {
-					meta = append(meta, src.SentryQuery)
-				}
+		f.startEdit(src)
+		if a.RefreshSourceAccounts != nil {
+			a.RefreshSourceAccounts()
+		}
+	}
+	var pulls []string
+	switch src.Kind {
+	case service.SourceKindGitHubRepo, service.SourceKindGitLabProject, service.SourceKindBitbucketRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo:
+		if src.IncludeIssues {
+			pulls = append(pulls, i18n.T(c, "assistant_source_include_issues"))
+		}
+		if src.IncludePRs {
+			pulls = append(pulls, i18n.T(c, "assistant_source_include_prs"))
+		}
+		if src.IncludeCI {
+			pulls = append(pulls, i18n.T(c, "assistant_source_include_ci"))
+		}
+		if len(src.Labels) > 0 {
+			pulls = append(pulls, strings.Join(src.Labels, ", "))
+		}
+	case service.SourceKindSentryProject:
+		pulls = append(pulls, cmp.Or(src.SentryQuery, "is:unresolved"))
+	}
+	detail := sourceKindLabel(c, src.Kind)
+	if len(pulls) > 0 {
+		detail += " · " + strings.Join(pulls, " · ")
+	}
+	// The row fills on hover; its body opens the source and its menu sits
+	// beside the body, not inside it.
+	row := ui.Row(c.Key(src.ID)).FillWidth().MinWidth(0).Padding(0, inspectorInset, 0, 0).Radius(8).Gap(8).AlignItems(ui.Center)
+	if row.Hovered() && editable {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		ui.ButtonBase(c.Key("open")).Label(sourceDisplayTarget(src)).Cursor(ui.CursorPointer).FocusRingColor(p.Ring).
+			Disabled(!editable).OnClick(edit).Grow(1).Shrink(1).MinWidth(0).Padding(8, 0, 8, inspectorInset).Radius(8).Gap(12).
+			AlignItems(ui.Center).Children(func() { renderSourceRowBody(c, src, detail) })
+		sourceMoreMenu(c, "source-"+src.ID, locked, func(menu *kit.Menu) {
+			if src.Kind.Polled() && a.PollProjectSources != nil && menu.Item(i18n.T(c, "assistant_source_sync_now")).Disabled(!src.Enabled).Chosen() {
+				pollNow(src.ID)
 			}
-			if src.Kind.Polled() && src.Cursor.LastPolledAt > 0 {
-				meta = append(meta, i18n.T(c, "assistant_source_last_synced", "time", taskStamp(c, src.Cursor.LastPolledAt, 0)))
-			} else if src.Kind.Polled() {
-				meta = append(meta, i18n.T(c, "assistant_source_never_synced"))
+			if src.Kind != service.SourceKindFeishu && menu.Item(i18n.T(c, "assistant_contact_configure")).Chosen() {
+				edit()
 			}
-			kit.Tags(c.Key("meta"), meta...)
-
-			if src.Cursor.LastError != "" {
-				var retry func()
-				if src.Kind.Polled() && src.Enabled && a.PollProjectSources != nil {
-					retry = func() {
-						kit.Secondary(c.Key("retry"), i18n.T(c, "assistant_source_retry")).Disabled(locked).OnClick(func() { pollNow(src.ID) })
-					}
+			if a.DeleteProjectSource != nil {
+				menu.Separator()
+				if menu.Item(i18n.T(c, "assistant_contact_delete")).Chosen() {
+					f.deleteAsk, f.deleteTarget = true, src
 				}
-				kit.Alert(c, "err", kit.Negative, src.Cursor.LastError, retry)
-			}
-			for _, id := range slices.Sorted(maps.Keys(src.UnconfirmedWrites)) {
-				detail := i18n.T(c, "assistant_source_inspect_write", "target", src.UnconfirmedWrites[id])
-				kit.Alert(c, "unconfirmed-"+id, kit.Caution, detail, nil)
 			}
 		})
+	})
+	if src.Cursor.LastError != "" {
+		ui.Text(c.Key(src.ID+"-error"), src.Cursor.LastError).FillWidth().Padding(0, inspectorInset, 4, inspectorInset+44).
+			FontSize(m.title).TextColor(p.Danger).MaxLines(2).Ellipsis("…").Selectable()
+	}
+	for _, id := range slices.Sorted(maps.Keys(src.UnconfirmedWrites)) {
+		detail := i18n.T(c, "assistant_source_inspect_write", "target", src.UnconfirmedWrites[id])
+		kit.Alert(c, src.ID+"-unconfirmed-"+id, kit.Caution, detail, nil)
+	}
+}
+
+// renderSourceRowBody is a source row's mark, what it reads over what it
+// pulls, and its sync state.
+func renderSourceRowBody(c *ui.Context, src service.ProjectSource, detail string) {
+	p, m := theme.Of(c), metricsOf(c)
+	ui.Box(c.Key("mark")).Size(32, 32).Radius(8).Background(p.Secondary).Center().Shrink(0).Children(func() {
+		ui.Icon(c.Key("icon"), sourceKindIcon(src.Kind)).FontSize(16).TextColor(p.Foreground)
+	})
+	ui.Column(c.Key("texts")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+		ui.Text(c.Key("target"), sourceDisplayTarget(src)).FontSize(m.title).TextColor(p.Foreground).SingleLine().Ellipsis("…").FillWidth()
+		ui.Text(c.Key("detail"), detail).FontSize(m.title).TextColor(p.MutedForeground).SingleLine().Ellipsis("…").FillWidth()
+	})
+	renderSourceSyncState(c, src)
+}
+
+// renderSourceSyncState is a source's sync at a glance: a dot and when it
+// last synced, that it failed, or that it is paused.
+func renderSourceSyncState(c *ui.Context, src service.ProjectSource) {
+	p, m := theme.Of(c), metricsOf(c)
+	tone, text, tip := p.Description(), "", ""
+	switch {
+	case !src.Enabled:
+		text = i18n.T(c, "assistant_source_disabled")
+	case src.Cursor.LastError != "":
+		tone, text, tip = p.Danger, i18n.T(c, "assistant_source_sync_failed"), src.Cursor.LastError
+	case !src.Kind.Polled():
+		return
+	case src.Cursor.LastPolledAt > 0:
+		t := time.UnixMilli(src.Cursor.LastPolledAt).Local()
+		tone, text, tip = p.Success, t.Format("01-02 15:04"), t.Format("2006-01-02 15:04:05")
+	default:
+		text = i18n.T(c, "assistant_source_never_synced")
+	}
+	state := ui.Row(c.Key("sync")).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+		inspectorDot(c, "dot", 7, tone)
+		ui.Text(c.Key("text"), text).FontSize(m.title).TextColor(p.MutedForeground).SingleLine()
+	})
+	if tip != "" {
+		kit.Tooltip(c, state, tip)
 	}
 }
 
@@ -801,7 +875,13 @@ func renderSourceEditForm(
 				if s.SourceAccountsError != "" {
 					hint = s.SourceAccountsError
 				}
-				ui.Text(c.Key("no-acct"), hint).FontSize(m.caption).TextColor(headingInk(p))
+				// Accounts are the connectors page's; a source only picks one.
+				ui.Row(c.Key("no-acct")).FillWidth().Gap(m.item).AlignItems(ui.Center).Children(func() {
+					ui.Text(c.Key("hint"), hint).FontSize(m.title).TextColor(p.HeadingInk()).Grow(1).Shrink(1).MinWidth(0)
+					if a.OpenConnectors != nil {
+						kit.Secondary(c.Key("connectors"), i18n.T(c, "assistant_source_open_connectors")).Shrink(0).OnClick(a.OpenConnectors)
+					}
+				})
 			}
 		})
 	}
@@ -820,16 +900,10 @@ func renderSourceEditForm(
 	case service.SourceKindGitHubRepo, service.SourceKindGiteaRepo, service.SourceKindGiteeRepo, service.SourceKindBitbucketRepo:
 		field("assistant_source_owner", &f.owner, "")
 		field("assistant_source_repo", &f.repo, "")
-		if f.kind == service.SourceKindGitHubRepo {
-			field("assistant_source_branch", &f.branch, "main")
-			field("assistant_source_labels", &f.labelsText, "bug, p0")
-		}
 	case service.SourceKindLinearTeam:
 		field("assistant_source_team_key", &f.linearTeam, "ENG")
-		field("assistant_source_linear_states", &f.linearStates, "Triage, Todo")
 	case service.SourceKindJiraProject:
 		field("assistant_source_jira_key", &f.jiraKey, "PROJ")
-		field("assistant_source_jql", &f.jiraJQL, "")
 	case service.SourceKindRSSFeed:
 		field("assistant_source_feed_url", &f.feedURL, "https://")
 		opts := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_feed_anonymous")}}
@@ -849,7 +923,6 @@ func renderSourceEditForm(
 	case service.SourceKindSentryProject:
 		field("assistant_source_sentry_org", &f.sentryOrg, "")
 		field("assistant_source_sentry_project", &f.sentryProject, "")
-		field("assistant_source_sentry_query", &f.sentryQuery, "is:unresolved")
 	}
 	repoFeeds := f.kind == service.SourceKindGitHubRepo || f.kind == service.SourceKindGitLabProject || f.kind == service.SourceKindBitbucketRepo || f.kind == service.SourceKindGiteeRepo || f.kind == service.SourceKindGiteaRepo
 	ui.Column(c.Key("sync-section")).FillWidth().Gap(m.item).Children(func() {
@@ -869,7 +942,42 @@ func renderSourceEditForm(
 			}
 		})
 	})
-	if f.kind != service.SourceKindRSSFeed {
+	// Filters and write-backs are optional; they fold under one toggle.
+	filters := f.kind == service.SourceKindGitHubRepo || f.kind == service.SourceKindLinearTeam ||
+		f.kind == service.SourceKindJiraProject || f.kind == service.SourceKindSentryProject
+	twoWay := f.kind != service.SourceKindRSSFeed
+	if !filters && !twoWay {
+		return
+	}
+	more := ui.ButtonBase(c.Key("advanced")).Label(i18n.T(c, "assistant_source_advanced")).Expanded(f.advanced).Cursor(ui.CursorPointer).
+		FocusRingColor(p.Ring).Height(m.control).Gap(m.tight).AlignItems(ui.Center).OnClick(func() { f.advanced = !f.advanced })
+	ink := p.MutedForeground
+	if more.Hovered() {
+		ink = p.Foreground
+	}
+	more.Children(func() {
+		ui.Text(c.Key("label"), i18n.T(c, "assistant_source_advanced")).FontSize(m.title).TextColor(ink).SingleLine()
+		chevron := icons.ChevronRight
+		if f.advanced {
+			chevron = icons.ChevronDown
+		}
+		ui.Icon(c.Key("chevron"), chevron).FontSize(14).TextColor(ink)
+	})
+	if !f.advanced {
+		return
+	}
+	switch f.kind {
+	case service.SourceKindGitHubRepo:
+		field("assistant_source_branch", &f.branch, "main")
+		field("assistant_source_labels", &f.labelsText, "bug, p0")
+	case service.SourceKindLinearTeam:
+		field("assistant_source_linear_states", &f.linearStates, "Triage, Todo")
+	case service.SourceKindJiraProject:
+		field("assistant_source_jql", &f.jiraJQL, "")
+	case service.SourceKindSentryProject:
+		field("assistant_source_sentry_query", &f.sentryQuery, "is:unresolved")
+	}
+	if twoWay {
 		ui.Column(c.Key("two-way-section")).FillWidth().Gap(m.item).Children(func() {
 			ui.Text(c.Key("label"), i18n.T(c, "assistant_source_two_way")).FontSize(m.title).TextColor(p.Description())
 			kit.Card(c.Key("two-way-card"), func() {

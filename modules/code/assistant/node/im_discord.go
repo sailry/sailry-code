@@ -259,8 +259,8 @@ func (d *discordDriver) dispatch(ctx context.Context, c *imConnection, f discord
 		if msg.Name == "" {
 			msg.Name = m.Author.Username
 		}
-		msg.Name = truncateUTF8(compactLine(msg.Name, 128), 128)
-		msg.Text = truncateUTF8(msg.Text, 65536)
+		msg.Name = assistant.TruncateUTF8Bytes(compactLine(msg.Name, 128), 128)
+		msg.Text = assistant.TruncateUTF8Bytes(msg.Text, 65536)
 		if discordAvatar.MatchString(m.Author.Avatar) {
 			avatar := "https://cdn.discordapp.com/avatars/" + m.Author.ID + "/" + m.Author.Avatar + ".png"
 			if assistant.ValidSenderAvatar(avatar) {

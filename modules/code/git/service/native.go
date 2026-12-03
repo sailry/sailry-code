@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -93,13 +95,36 @@ const stopGrace = 2 * time.Second
 // errStalled reports a network operation stopped after its silence limit.
 var errStalled = errors.New("Git produced no output within the limit")
 
-func nativeRunner(environment []string, profile string) Runner {
+func nativeRunner(environment []string, profile string, lookup native.ProcessCredentialLookup) Runner {
 	if environment == nil {
 		environment = os.Environ()
 	}
 	environment = append([]string(nil), environment...)
 	return func(ctx context.Context, root string, args []string, input []byte) (CommandResult, error) {
-		git, err := nativeGitCommand(append([]string{"--no-pager"}, args...)...)
+		var fallback ownerCredentialLookup
+		if runtime.GOOS == "linux" && lookup != nil && native.IsLocalProcessOwner(ctx) {
+			fallback = func(ctx context.Context, target string) *native.ProcessCredential {
+				return readOwnerCredential(ctx, environment, target)
+			}
+		}
+		credentials, err := prepareCredentialPipe(ctx, root, args, lookup, fallback)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		prefix := []string{"--no-pager"}
+		if credentials != nil {
+			defer credentials.close()
+		}
+		remote := lookup != nil && !native.IsLocalProcessOwner(ctx)
+		scoped := isGitTransfer(args) && (remote || credentials != nil)
+		if remote {
+			prefix = append(prefix, "-c", "core.hooksPath="+os.DevNull)
+		}
+		if scoped {
+			ctx = context.WithValue(ctx, gitHelperKey{}, credentials)
+			prefix = append(prefix, helperArguments(credentials)...)
+		}
+		git, err := nativeGitCommand(append(prefix, args...)...)
 		if err != nil {
 			return CommandResult{}, err
 		}
@@ -107,12 +132,23 @@ func nativeRunner(environment []string, profile string) Runner {
 		env := map[string]string{}
 		for _, value := range environment {
 			k, v, ok := strings.Cut(value, "=")
-			if ok && !strings.HasPrefix(strings.ToUpper(k), "GIT_") {
+			if remote && strings.HasPrefix(strings.ToUpper(k), "SSH_") {
+				continue
+			}
+			if ok && (!strings.HasPrefix(strings.ToUpper(k), "GIT_") || !remote && !scoped && strings.EqualFold(k, "GIT_ASKPASS")) {
 				env[k] = v
 			}
 		}
 		env["LC_ALL"] = "C"
 		env["GIT_TERMINAL_PROMPT"] = "0"
+		if remote {
+			// Git enforces this after resolving remote names and URL rewrites.
+			// SSH and external transports could consult the machine owner's agent or keys.
+			env["GIT_ALLOW_PROTOCOL"] = "file:git:http:https"
+		}
+		if scoped {
+			delete(env, "SSH_ASKPASS")
+		}
 		env["GIT_EDITOR"] = "true"
 		env["GIT_SEQUENCE_EDITOR"] = "true"
 		keys := []string{}
@@ -127,7 +163,12 @@ func nativeRunner(environment []string, profile string) Runner {
 		if err != nil {
 			return CommandResult{}, err
 		}
-		return runGitCommand(ctx, launch, input)
+		result, err := runGitCommand(ctx, launch, input)
+		if credentials != nil {
+			result.Stdout = credentials.redactOutput(result.Stdout)
+			result.Stderr = credentials.redactOutput(result.Stderr)
+		}
+		return result, err
 	}
 }
 
@@ -167,6 +208,10 @@ func runGitCommand(ctx context.Context, launch gitCommand, input []byte) (Comman
 			return CommandResult{}, gitLookupFault(cmd.Err)
 		}
 		return CommandResult{}, nativeFault(err, "Could not start the native Git command on execution Node")
+	}
+	if credentials, _ := ctx.Value(gitHelperKey{}).(*gitCredentialPipe); credentials != nil {
+		credentials.process.Store(int64(cmd.Process.Pid))
+		credentials.markReady()
 	}
 	launch.started()
 	if err := ownNative(cmd); err != nil {

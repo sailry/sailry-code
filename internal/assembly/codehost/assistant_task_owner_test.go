@@ -2,6 +2,7 @@ package codehost_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -14,6 +15,94 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
+
+func TestContactChatAcceptanceRequiresCurrentOneTimeApproval(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	model := nodetest.NewScript(nodetest.Step{})
+	owner := nodetest.Start(t, profile, model, node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	cfg := nodetest.SessionConfig(t, owner, 200000, protocol.PermissionFull)
+	cfg.Mode = protocol.WorkModeCode
+	seedP1bNodeDefaults(t, owner, cfg)
+	role := nativeprotocol.DefaultRoleProfile()
+	role.ID, role.Key, role.Name = nativeprotocol.NewRoleID(), "reviewer", "Reviewer"
+	role = nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": role, "expected_revision": 0}))
+	contact := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
+		"association": map[string]any{"namespace": "sailry-code", "kind": assistant.BotDeskAssociation, "id": role.ID.String()},
+		"config":      cfg, "use_explicit_config": true, "message": protocol.ConversationInput{Text: "Hello"},
+	}))
+	assistantAwaitTurn(t, owner, contact, nil)
+	project := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
+		Name: "Checks", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
+	}})
+	board := assistant.NewStore(profile)
+	card, err := board.Create(assistant.Draft{Node: owner.ID(), Project: project.ID, Title: "Check reports", Owner: "role:" + role.ID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err = board.Move(card.ID, card.Revision, assistant.InProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(previous assistant.Item, summary string) assistant.Item {
+		t.Helper()
+		item, err := board.Deliver(previous.ID, previous.Revision, summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _, err = board.CompletePreReviewOutcomeWithDelta(item.ID, item.Revision, summary, assistant.OwnerActionConfirm, "Accept this delivery?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	shown := deliver(card, "First delivery")
+	accept := func(call string, item assistant.Item) protocol.QueuedTurn {
+		t.Helper()
+		model.Reset(nodetest.Step{ID: call, Tool: "accept_task", Arguments: nodetest.Arguments(map[string]any{
+			"item": item.ID, "revision": item.Revision,
+		})}, nodetest.Step{})
+		return submitAssistantTurn(t, owner, contact.Session, fmt.Sprintf("Accept #%d (r%d), %s.", item.ID, item.Revision, item.Delivery))
+	}
+	var approvals []protocol.ApprovalID
+	checkApproval := func(a protocol.ConversationApproval) {
+		t.Helper()
+		if a.CanRemember || a.Source != protocol.ConversationApprovalSourceUser || a.Session != contact.Session {
+			t.Fatalf("expected a one-time user approval: %+v", a)
+		}
+		approvals = append(approvals, a.ID)
+	}
+	var revised assistant.Item
+	first := accept("old", shown)
+	assistantAwaitTurn(t, owner, first, func(a protocol.ConversationApproval) string {
+		checkApproval(a)
+		revised = deliver(shown, "Revised delivery")
+		return "approve"
+	})
+	if len(approvals) != 1 {
+		t.Fatalf("expected one decision for the first delivery, got %v", approvals)
+	}
+	pending, ok, err := board.Item(card.ID)
+	if err != nil || !ok || pending != revised || !pending.NeedsOwnerReview() {
+		t.Fatalf("the first approval accepted a different delivery: %+v, %v", pending, err)
+	}
+	if response := detachedToolResponses(t, owner, first.Session, first.ID)["old"]; response == nil || response.Status != sdktest.ToolErrorStatus {
+		t.Fatalf("expected stale acceptance to fail: %+v", response)
+	}
+
+	current := accept("current", pending)
+	assistantAwaitTurn(t, owner, current, func(a protocol.ConversationApproval) string {
+		checkApproval(a)
+		return "approve"
+	})
+	if len(approvals) != 2 || approvals[0] == approvals[1] {
+		t.Fatalf("expected a fresh approval for the revised delivery, got %v", approvals)
+	}
+	accepted, ok, err := board.Item(card.ID)
+	if err != nil || !ok || accepted.Status != assistant.Done || accepted.Delivery != revised.Delivery || accepted.NeedsOwnerAction() {
+		t.Fatalf("the newly approved delivery was not accepted: %+v, %v", accepted, err)
+	}
+}
 
 func TestAssistantChangesOwnerOnExistingBoardWithoutDispatch(t *testing.T) {
 	const assign = "assign_task_owner"

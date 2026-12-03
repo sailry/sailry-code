@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,9 +10,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+const (
+	maxTerminalSourceEffects     = 256
+	maxTerminalSourceEffectAgeMs = int64(7 * 24 * time.Hour / time.Millisecond)
+	maxSourceEventReceipts       = 2000
 )
 
 var appID = regexp.MustCompile(`^cli_[a-z0-9]{1,96}$`)
@@ -92,6 +100,160 @@ type SourceEffect struct {
 	Claim      string `json:"claim,omitempty"`
 	State      string `json:"state"`
 	Receipt    string `json:"receipt,omitempty"`
+	UpdatedAt  int64  `json:"updated_at,omitempty"`
+}
+
+func nextSourceReceiptOrder(events map[string]SourceReceipt) int {
+	next := len(events) + 1
+	for _, r := range events {
+		if r.Order >= next {
+			next = r.Order + 1
+		}
+	}
+	return next
+}
+
+func nextSourceEffectSequence(records []TaskRecord, effects map[string]SourceEffect) int {
+	next := len(records) + len(effects) + 1
+	for _, e := range effects {
+		if e.Sequence >= next {
+			next = e.Sequence + 1
+		}
+	}
+	return next
+}
+
+func (data *storeData) pruneSourceState(nowMs int64) {
+	if len(data.SourceEffects) > 0 {
+		type effectEntry struct {
+			key string
+			eff SourceEffect
+		}
+		var terminal []effectEntry
+		for key, eff := range data.SourceEffects {
+			if eff.State != "succeeded" && eff.State != "failed" {
+				continue
+			}
+			if eff.UpdatedAt > 0 && nowMs > eff.UpdatedAt && nowMs-eff.UpdatedAt > maxTerminalSourceEffectAgeMs {
+				delete(data.SourceEffects, key)
+				continue
+			}
+			terminal = append(terminal, effectEntry{key: key, eff: eff})
+		}
+		if len(terminal) > maxTerminalSourceEffects {
+			slices.SortFunc(terminal, func(a, b effectEntry) int {
+				return cmp.Or(
+					cmp.Compare(b.eff.UpdatedAt, a.eff.UpdatedAt),
+					cmp.Compare(b.eff.Sequence, a.eff.Sequence),
+					strings.Compare(a.key, b.key),
+				)
+			})
+			for _, ent := range terminal[maxTerminalSourceEffects:] {
+				delete(data.SourceEffects, ent.key)
+			}
+		}
+		if len(data.SourceEffects) == 0 {
+			data.SourceEffects = nil
+		}
+	}
+	if len(data.SourceEvents) <= maxSourceEventReceipts {
+		return
+	}
+	openInbox := make(map[uint64]bool)
+	for _, in := range data.Inbox {
+		if in.State == InboxOpen && in.ID != 0 {
+			openInbox[in.ID] = true
+		}
+	}
+	activeTasks := make(map[uint64]bool)
+	activeRefIDs := make(map[string]bool)
+	activeTurns := make(map[protocol.TurnID]bool)
+	activeSessions := make(map[protocol.SessionID]bool)
+	for _, it := range data.Items {
+		if it.Finished() {
+			continue
+		}
+		activeTasks[it.ID] = true
+		if it.Session != (protocol.SessionID{}) {
+			activeSessions[it.Session] = true
+		}
+		for i := 0; i < it.ExternalRefs.Len(); i++ {
+			if refID := it.ExternalRefs.At(i).ID; refID != "" {
+				activeRefIDs[refID] = true
+			}
+		}
+		if it.SourceTurn != (protocol.TurnID{}) {
+			activeTurns[it.SourceTurn] = true
+		}
+		if it.WorkTurn != (protocol.TurnID{}) {
+			activeTurns[it.WorkTurn] = true
+		}
+	}
+	activeTriage := make(map[uint64]bool)
+	for _, tr := range data.TriageItems {
+		if tr.Status == TriageOpen || (tr.CardID != 0 && activeTasks[tr.CardID]) {
+			if tr.ID != 0 {
+				activeTriage[tr.ID] = true
+			}
+			if tr.Ref.ID != "" {
+				activeRefIDs[tr.Ref.ID] = true
+			}
+		}
+	}
+	isPinned := func(r SourceReceipt) bool {
+		if r.Inbox != 0 && openInbox[r.Inbox] {
+			return true
+		}
+		if r.Triage != 0 && activeTriage[r.Triage] {
+			return true
+		}
+		if r.Binding != "" && r.ExternalID != "" && activeRefIDs[r.Binding+":"+r.ExternalID] {
+			return true
+		}
+		if r.Turn != (protocol.TurnID{}) && activeTurns[r.Turn] {
+			return true
+		}
+		return false
+	}
+	type receiptEntry struct {
+		key string
+		r   SourceReceipt
+	}
+	all := make([]receiptEntry, 0, len(data.SourceEvents))
+	for key, r := range data.SourceEvents {
+		all = append(all, receiptEntry{key: key, r: r})
+	}
+	slices.SortFunc(all, func(a, b receiptEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.r.FirstSeenAt, a.r.FirstSeenAt),
+			cmp.Compare(b.r.Order, a.r.Order),
+			strings.Compare(a.key, b.key),
+		)
+	})
+	pinnedOwnerKeys := make(map[string]bool)
+	seenOwnerBinding := make(map[string]bool)
+	seenOwnerBindingSession := make(map[string]bool)
+	for _, ent := range all {
+		if !ent.r.OwnerMessage || ent.r.Binding == "" {
+			continue
+		}
+		if !seenOwnerBinding[ent.r.Binding] {
+			seenOwnerBinding[ent.r.Binding] = true
+			pinnedOwnerKeys[ent.key] = true
+		}
+		if ent.r.Session != (protocol.SessionID{}) && activeSessions[ent.r.Session] {
+			bsKey := ent.r.Binding + "\x00" + ent.r.Session.String()
+			if !seenOwnerBindingSession[bsKey] {
+				seenOwnerBindingSession[bsKey] = true
+				pinnedOwnerKeys[ent.key] = true
+			}
+		}
+	}
+	for _, ent := range all[maxSourceEventReceipts:] {
+		if !isPinned(ent.r) && !pinnedOwnerKeys[ent.key] {
+			delete(data.SourceEvents, ent.key)
+		}
+	}
 }
 
 // Older push reports linked inbox and triage only in the event receipt.
@@ -141,8 +303,12 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 // IngestSourceReport commits the original event receipt and resulting inbox and
 // triage rows together. The channel adapter checks the sender before admitting a message.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
-	openGroupChannel := source.Kind == SourceKindChannel && strings.HasPrefix(source.TargetRecipient, "team:") && source.OwnerExternalID == "" && len(source.ExternalMembers) == 0
-	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && (source.AllowOwnerCommands || openGroupChannel))
+	hasConfiguredOwner := source.OwnerExternalID != "" || slices.ContainsFunc(source.ExternalMembers, func(m ExternalMember) bool { return m.Role == ExternalMemberOwner })
+	senderIsOwner := report.Sender == nil || func() bool {
+		m, ok := source.ExternalMemberByID(report.Sender.ExternalID)
+		return ok && m.Role == ExternalMemberOwner
+	}()
+	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && source.AllowOwnerCommands && hasConfiguredOwner && senderIsOwner)
 	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && report.Sender == nil && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
 		return SourceReceipt{}, errors.New("invalid source event")
 	}
@@ -184,7 +350,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 		return prev, nil
 	}
-	receipt := SourceReceipt{Order: len(data.SourceEvents) + 1, FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, Target: report.Target, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
+	receipt := SourceReceipt{Order: nextSourceReceiptOrder(data.SourceEvents), FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, Target: report.Target, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
 	if pending && source.Project != (protocol.ProjectID{}) {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
 			return SourceReceipt{}, err
@@ -197,7 +363,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 	}
 	if pending && (receipt.Triage != 0 || source.Project == (protocol.ProjectID{})) {
-		draft, err := normalizeInboxDraft(InboxItem{SourceID: source.ID, TriageID: receipt.Triage, Recipient: source.TargetRecipient, Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: truncateUTF8Bytes(report.Title, maxInboxTitleBytes), Body: truncateUTF8Bytes(report.Body, maxTriageSummaryBytes), CreatedAt: now})
+		draft, err := normalizeInboxDraft(InboxItem{SourceID: source.ID, TriageID: receipt.Triage, Recipient: source.TargetRecipient, Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: TruncateUTF8Bytes(report.Title, maxInboxTitleBytes), Body: TruncateUTF8Bytes(report.Body, maxTriageSummaryBytes), CreatedAt: now})
 		if err != nil {
 			return SourceReceipt{}, err
 		}
@@ -319,7 +485,7 @@ func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt
 	}
 	eff := SourceEffect{
 		ID:         key,
-		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
+		Sequence:   nextSourceEffectSequence(data.Records, data.SourceEffects),
 		Binding:    source.Binding,
 		ExternalID: receipt.ExternalID,
 		Target:     receipt.Target,
@@ -327,8 +493,9 @@ func (s *Store) QueueTurnReplyEffect(source ProjectSource, receipt SourceReceipt
 		ReplyTo:    receipt.ReplyTo,
 		Event:      "turn_reply",
 		Title:      "Reply",
-		Summary:    truncateUTF8Bytes(replyText, 4096),
+		Summary:    TruncateUTF8Bytes(replyText, 4096),
 		State:      "pending",
+		UpdatedAt:  time.Now().UnixMilli(),
 	}
 	if eff.ReplyTo == "" {
 		eff.ReplyTo = receipt.ExternalID
@@ -466,16 +633,17 @@ func (s *Store) QueueChannelEffect(source ProjectSource, target, threadID, reply
 	}
 	eff := SourceEffect{
 		ID:         key,
-		Sequence:   len(data.Records) + len(data.SourceEffects) + 1,
+		Sequence:   nextSourceEffectSequence(data.Records, data.SourceEffects),
 		Binding:    source.Binding,
 		ExternalID: dedupeKey,
 		Target:     target,
 		ThreadID:   threadID,
 		ReplyTo:    replyTo,
 		Event:      event,
-		Title:      truncateUTF8Bytes(title, 256),
-		Summary:    truncateUTF8Bytes(body, 4096),
+		Title:      TruncateUTF8Bytes(title, 256),
+		Summary:    TruncateUTF8Bytes(body, 4096),
 		State:      "pending",
+		UpdatedAt:  time.Now().UnixMilli(),
 	}
 	data.SourceEffects[key] = eff
 	return eff, true, s.save(data)
@@ -573,9 +741,10 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 			}
 			target, thread, replyTo := data.sourceTaskRoute(source.Binding, ext)
 			data.SourceEffects[key] = SourceEffect{
-				ID: key, Sequence: len(data.Records), Binding: source.Binding, ExternalID: ext,
+				ID: key, Sequence: nextSourceEffectSequence(data.Records, data.SourceEffects), Binding: source.Binding, ExternalID: ext,
 				Target: target, ThreadID: thread, ReplyTo: replyTo, Event: event, Title: item.Title,
-				Summary: truncateUTF8Bytes(detail, 512), Detail: truncateUTF8Bytes(item.Delivery, 2048), State: "pending",
+				Summary: TruncateUTF8Bytes(detail, 512), Detail: TruncateUTF8Bytes(item.Delivery, 2048), State: "pending",
+				UpdatedAt: max(item.UpdatedAt, time.Now().UnixMilli()),
 			}
 		}
 	}
@@ -610,7 +779,7 @@ func (s *Store) ClaimSourceEffect(src ProjectSource, claim string) (*SourceEffec
 		return nil, false, nil
 	}
 	e := *oldest
-	e.State, e.Claim = "claimed", claim
+	e.State, e.Claim, e.UpdatedAt = "claimed", claim, time.Now().UnixMilli()
 	data.SourceEffects[e.ID] = e
 	return &e, true, s.save(data)
 }
@@ -638,7 +807,7 @@ func (s *Store) AckSourceEffect(src ProjectSource, claim, id, state, receipt str
 	if e.State != "claimed" && e.State != "unknown" {
 		return SourceEffect{}, ErrRevisionConflict
 	}
-	e.State, e.Receipt = state, receipt
+	e.State, e.Receipt, e.UpdatedAt = state, receipt, time.Now().UnixMilli()
 	data.SourceEffects[id] = e
 	return e, s.save(data)
 }
@@ -662,7 +831,7 @@ func (s *Store) ReleaseSourceEffect(src ProjectSource, claim, id string) error {
 	if !ok || e.Claim != claim || e.Binding != src.Binding || e.State != "claimed" {
 		return nil
 	}
-	e.State, e.Claim = "pending", ""
+	e.State, e.Claim, e.UpdatedAt = "pending", "", time.Now().UnixMilli()
 	data.SourceEffects[id] = e
 	return s.save(data)
 }
@@ -683,7 +852,7 @@ func (s *Store) ReserveSync(key string) (string, error) {
 	if data.SourceEffects == nil {
 		data.SourceEffects = map[string]SourceEffect{}
 	}
-	data.SourceEffects[key] = SourceEffect{ID: key, State: "reserved"}
+	data.SourceEffects[key] = SourceEffect{ID: key, State: "reserved", UpdatedAt: time.Now().UnixMilli()}
 	return "new", s.save(data)
 }
 func (s *Store) FinishSync(src ProjectSource, key, state, target string) error {
@@ -707,7 +876,7 @@ func (s *Store) FinishSync(src ProjectSource, key, state, target string) error {
 			if source.UnconfirmedWrites == nil {
 				source.UnconfirmedWrites = map[string]string{}
 			}
-			source.UnconfirmedWrites[key] = truncateUTF8Bytes(sanitizeSingleLine(target), maxSourceErrorBytes)
+			source.UnconfirmedWrites[key] = TruncateUTF8Bytes(sanitizeSingleLine(target), maxSourceErrorBytes)
 		} else {
 			delete(source.UnconfirmedWrites, key)
 		}
@@ -715,7 +884,7 @@ func (s *Store) FinishSync(src ProjectSource, key, state, target string) error {
 	if state == "retry" {
 		delete(data.SourceEffects, key)
 	} else {
-		e.State = state
+		e.State, e.UpdatedAt = state, time.Now().UnixMilli()
 		data.SourceEffects[key] = e
 	}
 	return s.save(data)

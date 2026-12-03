@@ -11,7 +11,6 @@ import (
 )
 
 func TestDatabasesComposerMentionFollowsAssembly(t *testing.T) {
-	t.Parallel()
 	for _, variant := range []struct {
 		name               string
 		assembly           native.Assembly
@@ -22,7 +21,6 @@ func TestDatabasesComposerMentionFollowsAssembly(t *testing.T) {
 		{name: "databases and ssh", assembly: native.Assemble(databases.Register, ssh.Register), wantDatabases: true, ssh: true},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
-			t.Parallel()
 			w := support.Open(t, databaseHost(), variant.assembly)
 			project := w.CreateProject("Mentions fixture", t.TempDir())
 			w.OpenProjectSession(project.ID)

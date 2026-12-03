@@ -15,13 +15,13 @@ import (
 // names commands from the SSH workspace's own list.
 func (p *window) register(resources view.Resources) view.Registration {
 	s := p.services
-	drafts := &requestDrafts{services: s, requests: map[string]protocol.Request{}}
+	drafts := &requestDrafts{services: s, requests: map[string]requestDraft{}}
 	views := &resourceViews{services: s, terminals: map[protocol.TerminalID]view.Terminal{}, conversations: map[protocol.SshID]view.Conversation{}}
 	host := requestHost{
 		read: func(ctx context.Context, command protocol.Command) (protocol.Output, error) {
 			return s.Execute(ctx, s.Prepare(command))
 		},
-		create: drafts.create, secret: resources.Credential, launch: resources.Launch,
+		drafts: drafts, secret: resources.Credential, launch: resources.Launch,
 	}
 	transfers := transferViews{
 		store: p.transfers, host: newTransferHost(p.ctx, s),
@@ -102,48 +102,66 @@ func (p *window) nextChange(ctx context.Context, arguments []json.RawMessage) (j
 	return json.Marshal(change)
 }
 
+type requestDraft struct {
+	request protocol.Request
+	started bool
+}
+
 // requestDrafts are the template's prepared requests. Each keeps its exact
 // identity until the template forgets it, so checking an uncertain outcome
 // never dispatches the command again.
 type requestDrafts struct {
 	services view.Services
 	mu       sync.Mutex
-	requests map[string]protocol.Request
+	requests map[string]requestDraft
 }
 
 func (d *requestDrafts) create(command protocol.Command) (string, error) {
 	request := d.services.Prepare(command)
+	if request.ID == (protocol.RequestID{}) {
+		return "", sshTransferKey("SSH workspace is closed")
+	}
 	id := request.ID.String()
 	d.mu.Lock()
-	d.requests[id] = request
+	d.requests[id] = requestDraft{request: request}
 	d.mu.Unlock()
 	return id, nil
 }
 
-func (d *requestDrafts) get(arguments []json.RawMessage) (protocol.Request, error) {
-	id, err := argument[string](arguments, 0)
-	if err != nil {
-		return protocol.Request{}, err
-	}
+func (d *requestDrafts) canCancel(id protocol.RequestID) bool {
 	d.mu.Lock()
-	request, ok := d.requests[id]
+	draft, ok := d.requests[id.String()]
 	d.mu.Unlock()
-	if !ok {
-		return protocol.Request{}, invalid("SSH request draft is unavailable")
+	if !ok || !draft.started {
+		return false
 	}
-	return request, nil
+	switch draft.request.Command.Kind {
+	case "run_ssh", "check_ssh", "open_ssh_terminal", "transfer_ssh":
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *requestDrafts) complete(ctx context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	request, err := d.get(arguments)
+	id, err := argument[string](arguments, 0)
 	if err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	draft, ok := d.requests[id]
+	if !ok || draft.started {
+		d.mu.Unlock()
+		return nil, invalid("SSH request draft is not dispatchable")
+	}
+	draft.started = true
+	d.requests[id] = draft
+	d.mu.Unlock()
 	settle := d.services.Settle
 	if settle == nil {
 		settle = d.services.Execute
 	}
-	output, err := settle(ctx, request)
+	output, err := settle(ctx, draft.request)
 	if err != nil {
 		return json.Marshal(map[string]any{"Err": sshTransferFault(err)})
 	}
@@ -151,14 +169,20 @@ func (d *requestDrafts) complete(ctx context.Context, arguments []json.RawMessag
 }
 
 func (d *requestDrafts) outcome(ctx context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	request, err := d.get(arguments)
+	id, err := argument[string](arguments, 0)
 	if err != nil {
 		return nil, err
+	}
+	d.mu.Lock()
+	draft, ok := d.requests[id]
+	d.mu.Unlock()
+	if !ok || !draft.started {
+		return nil, invalid("SSH request draft is unavailable")
 	}
 	if d.services.Outcome == nil {
 		return nil, sshTransferKey("request outcomes are unavailable")
 	}
-	outcome, err := d.services.Outcome(ctx, request)
+	outcome, err := d.services.Outcome(ctx, draft.request)
 	if err != nil {
 		return nil, err
 	}

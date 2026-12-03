@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"github.com/sailry/sailry-code/internal/testsupport/node"
-	sshfixture "github.com/sailry/sailry-code/modules/code/ssh/testsupport"
+	sshfixture "github.com/sailry/sailry-code/internal/testsupport/ssh"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"os"
 	"path/filepath"

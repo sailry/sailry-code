@@ -38,7 +38,7 @@ func TestContactMemoryReadsTrackHostUserRecipientAndRevision(t *testing.T) {
 		},
 	}
 	makeContact := func(id, group string, members ...string) screen {
-		s := screen{Inspector: &recipientInfo{Identity: recipientRow{ID: id, Key: group + ":" + id, Group: group}, Contact: &contactInfo{}}}
+		s := screen{Inspector: &recipientInfo{Identity: recipientRow{ID: id, Key: group + ":" + id, Group: group}, Contact: &contactInspector{}}}
 		for _, m := range members {
 			s.Inspector.Contact.Members = append(s.Inspector.Contact.Members, contactMember{Row: recipientRow{ID: m}})
 		}
@@ -97,7 +97,7 @@ func TestContactMemoryInspectorOpensScopedSettings(t *testing.T) {
 	bot := recipientRow{Key: "role:alex", ID: "alex", Name: "Alex", Group: "role"}
 	project := "p"
 	s := screen{Host: host, Projects: []projectRow{{Key: project, Name: "Design"}}}
-	info := recipientInfo{Identity: bot, Contact: &contactInfo{Memory: &contactMemoryRead{done: true}}}
+	info := recipientInfo{Identity: bot, Contact: &contactInspector{Memory: &contactMemoryRead{done: true}}}
 	type request struct {
 		node       protocol.NodeID
 		bot, entry string

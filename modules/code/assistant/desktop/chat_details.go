@@ -11,23 +11,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// revealChat unfolds the details inspector once when entering chat mode so
-// participant info, members and task timeline are visible by default. Folding
-// the details column afterward hides only the inspector and never closes chat.
-func (p *workbench) revealChat() {
-	if p.revealed {
-		return
-	}
-	show := p.view == viewRecipient && p.projection.Identity.Key != ""
-	if !show {
-		return
-	}
-	p.revealed = true
-	if p.services.RevealDetails != nil {
-		p.services.RevealDetails()
-	}
-}
-
 // renderChat is the selected recipient's native conversation in the main area,
 // with the work items linked to its session shown as chips above it.
 func (p *workbench) renderChat(c *ui.Context, a screenActions) {
@@ -47,17 +30,16 @@ func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 // The continuous chat shares its header with activity, history and the contact's settings.
 func (p *workbench) renderChatHeaderActions(c *ui.Context, scope service.Scope, a screenActions) {
 	s, m := p.projection, metricsOf(c)
+	hasOverview := false
+	if rec, ok := p.data.recipient(scope.Target); ok {
+		hasOverview = p.contactCardOverview(c, scope, rec, a) != nil
+	}
 	ui.Row(c.Key("chat-actions")).Shrink(0).Gap(m.tight).AlignItems(ui.Center).Children(func() {
-		renderActivityMenu(c, s, a)
+		if !hasOverview && scope.Target == sailry {
+			renderActivityMenu(c, s, a)
+		}
 		if header := s.Conversation.Header; header != nil && p.active && p.visible() && p.view == viewRecipient && p.scope() == scope {
 			header(c.Key(scope), "")
-		}
-		if scope.Target != sailry && a.OpenContactEditor != nil && !s.ReadOnly {
-			kind := "bot"
-			if s.Identity.Group == "team" {
-				kind = "group"
-			}
-			kit.IconButton(c.Key("contact-settings"), icons.Settings2, i18n.T(c, "assistant_contact_settings"), m.control, false).OnClick(func() { a.OpenContactEditor(kind, s.Identity.ID) })
 		}
 	})
 }

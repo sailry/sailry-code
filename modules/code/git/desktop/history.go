@@ -49,7 +49,7 @@ func (pr *repository) history(c *ui.Context, own bool) {
 			return
 		}
 		if v.log.Partial {
-			ui.Text(c, i18n.T(c, "git_history_partial")).FontSize(12).Padding(8).TextColor(p.MutedForeground)
+			ui.Text(c, i18n.T(c, "git_history_partial")).FontSize(14).Padding(8).TextColor(p.MutedForeground)
 		}
 		switch {
 		case v.log.Loading:
@@ -57,7 +57,7 @@ func (pr *repository) history(c *ui.Context, own bool) {
 		case v.log.Next:
 			label := i18n.T(c, "files_load_more")
 			kit.Ghost(c.Key("more"), label, false).FillWidth().Height(32).TextColor(p.MutedForeground).Children(func() {
-				ui.Text(c, label).FontSize(13).SingleLine()
+				ui.Text(c, label).FontSize(14).SingleLine()
 			}).OnClick(func() {
 				if pr.host.Read != nil {
 					pr.gitHistoryMore()
@@ -459,7 +459,7 @@ func (pr *repository) historyList(c *ui.Context) {
 					field := func(icon *ui.SVG, value string, shrink float32) {
 						ui.Row(c).Gap(4).MinWidth(0).Shrink(shrink).Children(func() {
 							ui.Icon(c, icon).FontSize(12).Shrink(0)
-							ui.Text(c, value).FontSize(12).SingleLine().Shrink(1).MinWidth(0)
+							ui.Text(c, value).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
 						})
 					}
 					field(icons.Hash, cm.ID[:min(8, len(cm.ID))], 0)

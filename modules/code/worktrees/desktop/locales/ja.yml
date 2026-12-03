@@ -1,0 +1,4 @@
+worktree_fork_from_branch: "ブランチから分岐"
+worktree_location_created_changed: "ワークツリーを作成しましたが、アクティブなワークスペースが切り替わりました"
+worktree_create_and_use: "ワークツリーを作成して使用"
+worktree_fork_source: "元のブランチ"

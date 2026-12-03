@@ -255,6 +255,9 @@ func formatServiceInboxKey(kind InboxKind, project protocol.ProjectID, rawKey st
 		return "", errors.New("invalid inbox item key")
 	}
 	prefix := fmt.Sprintf("%s:%s:", kind, project.String())
+	if kind == InboxApproval {
+		prefix = "approval:"
+	}
 	if rawKey == "" {
 		return prefix + protocol.NewRequestID().String(), nil
 	}
@@ -551,9 +554,16 @@ func (s *Store) UpsertTaskApprovalInbox(
 	if session == (protocol.SessionID{}) || approvalID == (protocol.ApprovalID{}) {
 		return InboxItem{}, false, false, errors.New("approval session and ID are required")
 	}
+	var recipient string
+	if itemID != 0 {
+		if taskItem, found, _ := s.Item(itemID); found {
+			recipient, _ = taskItem.HasDeskOwner()
+		}
+	}
 	return s.UpsertInboxItemDetailed(InboxItem{
 		Key:       TaskApprovalInboxKey(session, approvalID),
 		Kind:      InboxApproval,
+		Recipient: recipient,
 		Project:   project,
 		Item:      itemID,
 		Session:   session,
@@ -562,6 +572,72 @@ func (s *Store) UpsertTaskApprovalInbox(
 		Options:   []string{"Approve", "Deny"},
 		CreatedAt: createdAt,
 	})
+}
+
+// ResolveSessionApprovalInbox resolves open InboxApproval records for session
+// (either matching approvalID, or all open approvals on session when approvalID
+// is zero) and returns the newly closed items for H3 notice cleanup.
+func (s *Store) ResolveSessionApprovalInbox(session protocol.SessionID, approvalID protocol.ApprovalID, now int64) ([]InboxItem, error) {
+	if session == (protocol.SessionID{}) {
+		return nil, nil
+	}
+	if now <= 0 {
+		now = time.Now().UnixMilli()
+	}
+	exactKey := ""
+	if approvalID != (protocol.ApprovalID{}) {
+		exactKey = TaskApprovalInboxKey(session, approvalID)
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var closed []InboxItem
+	for i := range data.Inbox {
+		entry := &data.Inbox[i]
+		if entry.State != InboxOpen || entry.Kind != InboxApproval || entry.Session != session {
+			continue
+		}
+		if exactKey != "" && entry.Key != exactKey {
+			continue
+		}
+		entry.State = InboxResolved
+		entry.ResolvedAt = max(entry.CreatedAt, now)
+		closed = append(closed, cloneInboxItem(*entry))
+	}
+	if len(closed) == 0 {
+		return nil, nil
+	}
+	data.pruneClosedInbox()
+	if err := s.save(data); err != nil {
+		return nil, err
+	}
+	return closed, nil
+}
+
+func (data *storeData) resolveTaskApprovalInboxDelta(itemID uint64, now int64) []InboxItem {
+	if itemID == 0 {
+		return nil
+	}
+	if now <= 0 {
+		now = time.Now().UnixMilli()
+	}
+	var closed []InboxItem
+	for i := range data.Inbox {
+		entry := &data.Inbox[i]
+		if entry.State != InboxOpen || entry.Kind != InboxApproval || entry.Item != itemID {
+			continue
+		}
+		entry.State = InboxResolved
+		entry.ResolvedAt = max(entry.CreatedAt, now)
+		closed = append(closed, cloneInboxItem(*entry))
+	}
+	if len(closed) > 0 {
+		data.pruneClosedInbox()
+	}
+	return closed
 }
 
 // ResolveInboxItem transitions an inbox item to "resolved" or "dismissed".
@@ -597,6 +673,35 @@ func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
 		return InboxItem{}, err
 	}
 	return resolved, nil
+}
+
+// DeleteInboxItems removes items from the inbox outright, open or closed,
+// and returns the ones it removed. Unknown IDs are skipped.
+func (s *Store) DeleteInboxItems(ids []uint64, handledApprovalsOnly bool) ([]InboxItem, error) {
+	if len(ids) == 0 {
+		return nil, errors.New("inbox item IDs are required")
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var removed []InboxItem
+	data.Inbox = slices.DeleteFunc(data.Inbox, func(it InboxItem) bool {
+		if !slices.Contains(ids, it.ID) || handledApprovalsOnly && (it.Kind != InboxApproval || it.State == InboxOpen) {
+			return false
+		}
+		removed = append(removed, cloneInboxItem(it))
+		return true
+	})
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := s.save(data); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // ReopenInboxItem returns a closed item to the open state, undoing a resolve
@@ -743,12 +848,15 @@ func (data *storeData) syncTaskReviewInboxDelta(item Item, now int64) (opened, c
 	if now <= 0 {
 		now = time.Now().UnixMilli()
 	}
-	needsReview := item.Status == InReview || (item.Status == Done && item.PendingDelivery != "")
+	needsReview := item.NeedsOwnerReview()
 	if !needsReview {
 		closed = data.resolveTaskReviewInboxDelta(item.ID, "", now)
 		return nil, closed, len(closed) > 0
 	}
-	reviewVersion := item.WorkRevision
+	reviewVersion := item.DeliveryVersion
+	if reviewVersion == 0 {
+		reviewVersion = item.WorkRevision
+	}
 	if reviewVersion == 0 {
 		reviewVersion = item.Revision
 	}
@@ -765,6 +873,9 @@ func (data *storeData) syncTaskReviewInboxDelta(item Item, now int64) (opened, c
 		session = item.Session
 	}
 	body := item.Delivery
+	if item.Status == InReview && strings.TrimSpace(item.PreReviewNote) != "" {
+		body = item.PreReviewNote
+	}
 	if item.Status == Done && item.PendingDelivery != "" {
 		body = item.PendingDelivery
 	}
@@ -772,8 +883,8 @@ func (data *storeData) syncTaskReviewInboxDelta(item Item, now int64) (opened, c
 	if title == "" {
 		title = fmt.Sprintf("Review task #%d", item.ID)
 	}
-	title = truncateUTF8Bytes(title, maxInboxTitleBytes)
-	body = truncateUTF8Bytes(strings.TrimSpace(body), maxInboxBodyBytes)
+	title = TruncateUTF8Bytes(title, maxInboxTitleBytes)
+	body = TruncateUTF8Bytes(strings.TrimSpace(body), maxInboxBodyBytes)
 
 	upsertedItem, _, upserted, err := data.upsertInboxItem(InboxItem{
 		Key:       key,

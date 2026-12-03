@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +20,10 @@ import (
 )
 
 // DemoSeed populates an isolated --demo Sailry Code workspace with synthetic
-// bilingual projects, Git repositories, Bots and squads for task assignment,
-// the Sailry conversation, project reports, Kanban cards across four stages,
-// an inbox with all four open kinds, a local SQLite database, a synthetic
-// SSH entry and notifications.
+// bilingual projects, Git repositories, Bots and groups for task assignment,
+// Contact Cards, Task Detail panels, Records entries across all five open kinds
+// (including pending approvals), a local SQLite database, a synthetic SSH entry
+// and notifications.
 //
 // It never touches real user profiles, credentials, or external networks, and
 // reuses already-created entities if retried after an interrupted attempt.
@@ -103,6 +104,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		icon:         "avatar-defaultteam",
 		color:        "blue",
 		members:      []protocol.RoleID{liam.ID, noah.ID},
+		lead:         liam.ID,
 	})
 	if err != nil {
 		return fmt.Errorf("seed default team: %w", err)
@@ -115,6 +117,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		icon:         "avatar-designgroup",
 		color:        "cyan",
 		members:      []protocol.RoleID{maya.ID},
+		lead:         maya.ID,
 	})
 	if err != nil {
 		return fmt.Errorf("seed design team: %w", err)
@@ -132,11 +135,11 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		return fmt.Errorf("register demo ssh: %w", err)
 	}
 
-	// 4. Seeded conversations and Kanban cards.
+	// 4. Seeded conversations and Boss Mode tasks.
 	store := workitems.NewStore(w.ProfileDir)
 	existingItems, _, err := store.Read()
 	if err != nil {
-		return fmt.Errorf("read assistant board: %w", err)
+		return fmt.Errorf("read assistant tasks: %w", err)
 	}
 
 	snap, err := readDemoSnapshot(ctx, w)
@@ -242,6 +245,47 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		return fmt.Errorf("seed harbor project conversation: %w", err)
 	}
 
+	// Seed Default Group chat before #T-5 work so #T-5 links directly to its originating group conversation.
+	t3ID, t5ID, t6ID := uint64(3), uint64(5), uint64(6)
+	if it, ok := findDemoBoardItem(existingItems, harbor.ID, copy.t3Title); ok {
+		t3ID = it.ID
+	}
+	if it, ok := findDemoBoardItem(existingItems, harbor.ID, copy.t5Title); ok {
+		t5ID = it.ID
+	}
+	if it, ok := findDemoBoardItem(existingItems, beacon.ID, copy.t6Title); ok {
+		t6ID = it.ID
+	}
+	squadDeskSession, squadDeskTurn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+		Title: copy.squadDeskTitle,
+		Team:  &defaultTeamSel,
+		Association: &protocol.ConversationAssociation{
+			Namespace:          "sailry-code",
+			Kind:               workitems.SquadDeskAssociation,
+			ID:                 defaultTeam.ID.String(),
+			RequestedDirectory: "team",
+		},
+		Turns: []desktop.DemoTurn{
+			{
+				User:       copy.squadDeskTurn1User,
+				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5ID, t5ID, t5ID, t3ID, t6ID),
+				Speaker:    copy.liamName,
+				StartedAt:  now.Add(-10 * time.Minute),
+				FinishedAt: now.Add(-9*time.Minute - 25*time.Second),
+			},
+			{
+				User:       copy.squadDeskTurn2User,
+				Assistant:  fmt.Sprintf(copy.squadDeskTurn2AssistantFmt, t6ID, t6ID, t5ID, t5ID),
+				Speaker:    copy.noahName,
+				StartedAt:  now.Add(-8 * time.Minute),
+				FinishedAt: now.Add(-7*time.Minute - 30*time.Second),
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("seed default squad desk session: %w", err)
+	}
+
 	existingWorks, err := listDemoTaskWorks(ctx, w)
 	if err != nil {
 		return fmt.Errorf("list project task work: %w", err)
@@ -268,8 +312,11 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	if err != nil {
 		return fmt.Errorf("seed #T-2 task work: %w", err)
 	}
+	t2Work.SourceGroup = &designTeam.ID
 	t5Work, err := ensureDemoTaskWork(ctx, w, &existingWorks, desktop.DemoTaskWork{
 		Project:             harbor.ID,
+		Source:              &squadDeskSession.ID,
+		SourceTurn:          &squadDeskTurn,
 		Session:             &t5Session.ID,
 		Turn:                &t5Turn,
 		ReportTurn:          &t5Turn,
@@ -286,6 +333,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	if err != nil {
 		return fmt.Errorf("seed #T-5 task work: %w", err)
 	}
+	t5Work.SourceGroup = &defaultTeam.ID
 
 	nodeID := w.Node.ID()
 
@@ -316,15 +364,17 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		return fmt.Errorf("import #T-2: %w", err)
 	}
 	t2Owner := "team:" + designTeam.ID.String()
-	if t2Item.Owner != t2Owner || t2Item.Description != copy.t2Desc || t2Item.AcceptanceCriteria != copy.t2Criteria {
-		if _, err := store.Edit(t2Item.ID, t2Item.Revision, workitems.Draft{
+	if t2Item.Owner != t2Owner || t2Item.Description != copy.t2Desc || !slices.Equal(t2Item.AcceptanceCriteria.Items(), copy.t2Criteria) {
+		t2Item, err = store.Edit(t2Item.ID, t2Item.Revision, workitems.Draft{
 			Title:              copy.t2Title,
 			Node:               nodeID,
 			Project:            beacon.ID,
 			Description:        copy.t2Desc,
 			AcceptanceCriteria: copy.t2Criteria,
 			Owner:              t2Owner,
-		}); err != nil {
+			SourceGroup:        t2Owner,
+		})
+		if err != nil {
 			return fmt.Errorf("edit #T-2 owner: %w", err)
 		}
 	}
@@ -365,22 +415,30 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		}
 	}
 
-	// #T-5: In review · Delivered · Team owner + Role executor · Ready for Accept/Return.
+	// #T-5: In review · Pre-reviewed with ownerAsk · Group owner + Role executor · Boss Mode waiting state.
 	_, t5Item, _, err := store.ImportNodeWorkDetailed(nodeID, t5Work)
 	if err != nil {
 		return fmt.Errorf("import #T-5: %w", err)
 	}
 	t5Owner := "team:" + defaultTeam.ID.String()
-	if t5Item.Owner != t5Owner || t5Item.Description != copy.t5Desc || t5Item.AcceptanceCriteria != copy.t5Criteria {
-		if _, err := store.Edit(t5Item.ID, t5Item.Revision, workitems.Draft{
+	if t5Item.Owner != t5Owner || t5Item.Description != copy.t5Desc || !slices.Equal(t5Item.AcceptanceCriteria.Items(), copy.t5Criteria) {
+		t5Item, err = store.Edit(t5Item.ID, t5Item.Revision, workitems.Draft{
 			Title:              copy.t5Title,
 			Node:               nodeID,
 			Project:            harbor.ID,
 			Description:        copy.t5Desc,
 			AcceptanceCriteria: copy.t5Criteria,
 			Owner:              t5Owner,
-		}); err != nil {
+			SourceGroup:        t5Owner,
+		})
+		if err != nil {
 			return fmt.Errorf("edit #T-5 owner: %w", err)
+		}
+	}
+	if t5Item.PreReviewStatus != workitems.PreReviewPassed || t5Item.OwnerAsk != copy.t5OwnerAsk {
+		t5Item, err = store.CompletePreReviewWithAsk(t5Item.ID, t5Item.Revision, copy.t5PreReviewNote, copy.t5OwnerAsk)
+		if err != nil {
+			return fmt.Errorf("complete pre-review #T-5: %w", err)
 		}
 	}
 
@@ -481,37 +539,8 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		return fmt.Errorf("seed liam bot desk session: %w", err)
 	}
 
-	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
-		Title: copy.squadDeskTitle,
-		Team:  &defaultTeamSel,
-		Association: &protocol.ConversationAssociation{
-			Namespace:          "sailry-code",
-			Kind:               workitems.SquadDeskAssociation,
-			ID:                 defaultTeam.ID.String(),
-			RequestedDirectory: "team",
-		},
-		Turns: []desktop.DemoTurn{
-			{
-				User:       copy.squadDeskTurn1User,
-				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5Item.ID, t5Item.ID, t5Item.ID, t3.ID, t6.ID),
-				Speaker:    copy.liamName,
-				StartedAt:  now.Add(-10 * time.Minute),
-				FinishedAt: now.Add(-9*time.Minute - 25*time.Second),
-			},
-			{
-				User:       copy.squadDeskTurn2User,
-				Assistant:  fmt.Sprintf(copy.squadDeskTurn2AssistantFmt, t6.ID, t6.ID, t5Item.ID, t5Item.ID),
-				Speaker:    copy.noahName,
-				StartedAt:  now.Add(-8 * time.Minute),
-				FinishedAt: now.Add(-7*time.Minute - 30*time.Second),
-			},
-		},
-	}); err != nil {
-		return fmt.Errorf("seed default squad desk session: %w", err)
-	}
-
-	// 5. Sailry's reports and decisions for both projects.
-	if err := seedDemoCommandCenter(store, copy, now, beacon.ID, harbor.ID, botSource.ID); err != nil {
+	// 5. Project reports, escalations, and pending approval records.
+	if err := seedDemoCommandCenter(store, copy, now, beacon.ID, harbor.ID, botSource.ID, t2Owner, t5Owner, t5Item.ID, t5Session.ID); err != nil {
 		return fmt.Errorf("seed command center: %w", err)
 	}
 
@@ -551,6 +580,7 @@ type teamSpec struct {
 	icon         string
 	color        string
 	members      []protocol.RoleID
+	lead         protocol.RoleID
 }
 
 func canonicalDemoPath(path string) string {
@@ -786,6 +816,7 @@ func ensureDemoTeam(ctx context.Context, w desktop.DemoWorkspace, spec teamSpec)
 	profile.Instructions = spec.instructions
 	profile.Appearance = &protocol.ProjectsAppearance{Icon: spec.icon, Color: spec.color}
 	profile.Members = spec.members
+	profile.Lead = &spec.lead
 	out, err := w.Do(ctx, protocol.Command{
 		Kind: "put_team",
 		Data: protocol.CommandPutTeamPayload{Team: profile},
@@ -929,16 +960,16 @@ func seedBeaconDocsRepo(dir string, copy demoCatalog) error {
 		"docs/release-checklist.md": copy.beaconChecklist,
 		"src/focus_order.ts": `export interface FocusStop {
   id: string;
-  region: "sidebar" | "board" | "detail";
+  region: "sidebar" | "contact-card" | "task-detail";
 }
 
 export function narrowWindowFocusOrder(hasSelection: boolean): FocusStop[] {
   const stops: FocusStop[] = [
-    { id: "project-list", region: "sidebar" },
-    { id: "task-title", region: "board" },
+    { id: "contact-list", region: "sidebar" },
+    { id: "task-summary", region: "contact-card" },
   ];
   if (hasSelection) {
-    stops.push({ id: "detail-reply", region: "detail" });
+    stops.push({ id: "detail-reply", region: "task-detail" });
   }
   return stops;
 }
@@ -955,17 +986,17 @@ export function narrowWindowFocusOrder(hasSelection: boolean): FocusStop[] {
 		"docs/onboarding-narrow.md": copy.beaconOnboardingAfter,
 		"src/focus_order.ts": `export interface FocusStop {
   id: string;
-  region: "sidebar" | "board" | "detail";
+  region: "sidebar" | "contact-card" | "task-detail";
   skipWhenCompact?: boolean;
 }
 
 export function narrowWindowFocusOrder(hasSelection: boolean, compact: boolean): FocusStop[] {
   const stops: FocusStop[] = [
-    { id: "project-list", region: "sidebar", skipWhenCompact: compact },
-    { id: "task-title", region: "board" },
+    { id: "contact-list", region: "sidebar", skipWhenCompact: compact },
+    { id: "task-summary", region: "contact-card" },
   ];
   if (hasSelection) {
-    stops.push({ id: "detail-reply", region: "detail" });
+    stops.push({ id: "detail-reply", region: "task-detail" });
   }
   return stops.filter((stop) => !stop.skipWhenCompact);
 }
@@ -1190,27 +1221,29 @@ type demoCatalog struct {
 
 	t1Title    string
 	t1Desc     string
-	t1Criteria string
+	t1Criteria []string
 
 	t2Title         string
 	t2Desc          string
-	t2Criteria      string
+	t2Criteria      []string
 	t2Question      string
 	t2ExecUser      string
 	t2ExecAssistant string
 
 	t3Title    string
 	t3Desc     string
-	t3Criteria string
+	t3Criteria []string
 
 	t4Title    string
 	t4Desc     string
-	t4Criteria string
+	t4Criteria []string
 
 	t5Title              string
 	t5Desc               string
-	t5Criteria           string
+	t5Criteria           []string
 	t5Delivery           string
+	t5PreReviewNote      string
+	t5OwnerAsk           string
 	t5ExecTurn1User      string
 	t5ExecTurn1Assistant string
 	t5ExecTurn2User      string
@@ -1218,7 +1251,7 @@ type demoCatalog struct {
 
 	t6Title      string
 	t6Desc       string
-	t6Criteria   string
+	t6Criteria   []string
 	t6Delivery   string
 	t6ReviewNote string
 
@@ -1233,13 +1266,14 @@ type demoCatalog struct {
 	noticeInputTitle  string
 	noticeReviewTitle string
 
-	// Project reports and the owner's inbox items.
+	// Project reports and owner-facing Records entries.
 	beaconGoal, harborGoal      string
 	beaconBrief                 demoReport
 	harborUpdate                demoReport
 	decisionTitle, decisionBody string
 	decisionOptions             []string
 	blockedTitle, blockedBody   string
+	approvalTitle, approvalBody string
 }
 
 type demoReport struct {
@@ -1270,14 +1304,14 @@ func zhDemoCatalog() demoCatalog {
 首次打开工作台时，左侧栏自动折叠为抽屉菜单。
 
 1. 按 ` + "`Tab`" + ` 依次遍历导航区域。
-2. 选中项目后进入任务看板。
+2. 选中联系人后查看联系人名片与待处理任务。
 `,
 		beaconOnboardingAfter: `# 窄窗口新手引导
 
 首次打开工作台时，左侧栏自动折叠为抽屉菜单，保证正文阅读宽度不低于 640px。
 
-1. 窄窗口下优先聚焦当前任务标题，或保留项目列表入口（待确认）。
-2. 按 ` + "`Esc`" + ` 关闭详情抽屉并返回卡片焦点。
+1. 窄窗口下优先聚焦联系人名片中的待办任务，或保留侧边栏联系人列表入口（待确认）。
+2. 按 ` + "`Esc`" + ` 关闭任务详情面板并返回联系人名片焦点。
 3. 核对深浅色主题下的焦点轮廓对比度（>= 4.5:1）。
 `,
 		beaconChecklist: `# 桌面版发布清单
@@ -1341,36 +1375,38 @@ func zhDemoCatalog() demoCatalog {
 
 		t1Title:    "复核桌面版的发布清单",
 		t1Desc:     "逐项确认 v0.3 桌面端打包、签名与更新通道配置，核对中英文发布说明是否一致。",
-		t1Criteria: "1. 清单中所有必选项勾选完成\n2. 确认无阻塞级已知问题残留",
+		t1Criteria: []string{"清单中所有必选项勾选完成", "确认无阻塞级已知问题残留"},
 
 		t2Title:         "完善第一次打开工作台时的窄窗口操作说明，并逐项核对键盘焦点顺序",
 		t2Desc:          "结合 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，补齐 768px 以下窗口的首次引导步骤，并验证键盘焦点顺序和 `Esc` 返回行为。",
-		t2Criteria:      "1. 窄窗口步骤与实际界面一致\n2. 键盘 Tab / Shift+Tab / Esc 焦点回路完整\n3. 补充中英文操作说明截图位",
-		t2Question:      "在窄窗口里，Tab 应该先聚焦项目列表，还是直接进入任务标题？",
+		t2Criteria:      []string{"窄窗口步骤与实际界面一致", "键盘 Tab / Shift+Tab / Esc 焦点回路完整", "补充中英文操作说明截图位"},
+		t2Question:      "在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？",
 		t2ExecUser:      "请核对灯塔文档中的窄窗口引导说明，并检查 `src/focus_order.ts` 的键盘焦点顺序。",
-		t2ExecAssistant: "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦项目列表，还是直接进入任务标题？**",
+		t2ExecAssistant: "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？**",
 
 		t3Title:    "为 POST /bookings 接入按客户端限流中间件",
 		t3Desc:     "以 `X-Client-ID` 为维度实现令牌桶限流，仅作用于写接口 `POST /bookings`，超限时返回 HTTP 429 与 `Retry-After` 响应头。",
-		t3Criteria: "1. 读接口不受影响\n2. 限流额度支持按套餐配置\n3. p99 延迟保持在 40ms 以内",
+		t3Criteria: []string{"读接口不受影响", "限流额度支持按套餐配置", "p99 延迟保持在 40ms 以内"},
 
 		t4Title:    "整理 v0.3 发布公告与截图素材",
-		t4Desc:     "分别使用中英文演示环境截取看板、Sailry 对话、文件差异与数据库面板的高清截图，配合版本亮点文案整理发布公告。",
-		t4Criteria: "1. 覆盖深浅色主题与中英文界面\n2. 文案简洁准确、无测试占位符",
+		t4Desc:     "分别使用中英文演示环境截取联系人名片、任务详情面板、记录页、文件差异与数据库面板的高清截图，配合版本亮点文案整理发布公告。",
+		t4Criteria: []string{"覆盖深浅色主题与中英文界面", "文案简洁准确、无测试占位符"},
 
 		t5Title:              "修复订座并发测试的竞态条件",
 		t5Desc:               "`TestReserveSeat` 在 CI 中约每五次失败一次，日志显示同一座位 `14C` 被并发写入两次。",
-		t5Criteria:           "1. 消除检查与写入之间的竞态窗口\n2. 新增 64 并发协程回归测试\n3. `go test -race ./...` 连续 20 次全通过",
+		t5Criteria:           []string{"消除检查与写入之间的竞态窗口", "新增 64 并发协程回归测试", "`go test -race ./...` 连续 20 次全通过"},
 		t5Delivery:           "已将座位占用校验与写入收口至同一互斥/串行事务边界，补充 64 并发回归测试，`TestReserveSeat` × 1000 与 `-race` × 20 全部通过。",
+		t5PreReviewNote:      "默认群组已完成预审：互斥事务边界与 64 并发回归测试全部复核通过。",
+		t5OwnerAsk:           "请确认合并订座并发修复并纳入 v0.3 发布分支",
 		t5ExecTurn1User:      "`TestReserveSeat` 在 CI 上大约每五次失败一次，日志提示 `seat 14C reserved 2 times`。",
 		t5ExecTurn1Assistant: "已复现：50 次运行中有 3 次失败。根因是 `Reserve` 先读取座位状态再写入预订记录，两条操作未处于同一互斥边界内，导致并发请求同时判断座位空闲。",
 		t5ExecTurn2User:      "请修复竞态并跑一遍完整的并发回归测试。",
 		t5ExecTurn2Assistant: "已修复并完成验证，详情如下：\n\n| 检查项 | 结果 |\n|---|---|\n| `TestReserveSeat` × 1000 | 0 次失败 |\n| 完整测试加 `-race` × 20 | 全部通过 |\n| 并发冲突错误返回 | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
 
 		t6Title:      "补齐深浅色主题对比度回归检查",
-		t6Desc:       "巡检看板卡片、次级说明文案与待回复提醒条在深浅色主题下的文字对比度。",
-		t6Criteria:   "1. 正文与卡片标签满足 WCAG AA 对比度\n2. 深色模式下无发灰难辨状态胶囊",
-		t6Delivery:   "已完成深浅色两套主题全页面走查，卡片标题、状态胶囊与提醒横幅对比度均达到 >= 4.5:1，相关截图已归档。",
+		t6Desc:       "巡检联系人名片、任务详情面板、记录页与待回复提醒条在深浅色主题下的文字对比度。",
+		t6Criteria:   []string{"正文与状态标签满足 WCAG AA 对比度", "深色模式下无发灰难辨状态胶囊"},
+		t6Delivery:   "已完成深浅色两套主题下联系人名片、任务详情面板与记录页走查，标题、状态胶囊与提醒横幅对比度均达到 >= 4.5:1，相关截图已归档。",
 		t6ReviewNote: "对比度检查完整，深浅色视觉层次清晰，验收通过。",
 
 		chatTitle:          "为预订接口设计按客户端限流方案",
@@ -1380,7 +1416,7 @@ func zhDemoCatalog() demoCatalog {
 		databaseName: "灯塔发布指标 (SQLite)",
 		sshName:      "预发布跳板机（示例）",
 		dbCheckRows: [][4]string{
-			{"看板任务流转", "许棠", "进行中", "等待窄窗口焦点顺序确认"},
+			{"联系人名片焦点回路", "许棠", "进行中", "等待窄窗口焦点顺序确认"},
 			{"订座并发事务", "陆沉", "待验收", "1000 次压测零失败"},
 			{"深浅色对比度", "林舟", "已通过", "AA 标准全部达标"},
 			{"中英文演示数据", "林舟", "已通过", "独立隔离目录互不污染"},
@@ -1389,13 +1425,13 @@ func zhDemoCatalog() demoCatalog {
 		noticeInputTitle:  "#T-2 等你回复 · 许棠",
 		noticeReviewTitle: "#T-5 待你验收 · 陆沉",
 
-		beaconGoal: "12 月 15 日前交付看板可访问性改版，窄窗口与键盘操作全部可用。",
+		beaconGoal: "12 月 15 日前交付联系人名片与记录页可访问性改版，窄窗口与键盘操作全部可用。",
 		harborGoal: "本季度把订座接口的 P95 延迟压到 120ms 以内，零超卖。",
 
 		beaconBrief: demoReport{
 			summary: "可访问性改版完成约 60%，焦点方案待确认，可能影响 12 月 15 日交付。",
 			done:    []string{"#T-6 深浅色对比度审计通过 AA"},
-			doing:   []string{"#T-1 看板任务流转", "#T-2 窄窗口焦点顺序"},
+			doing:   []string{"#T-1 发布清单复核", "#T-2 窄窗口名片焦点顺序"},
 			risks:   []string{"焦点方案未定，再拖两天会挤压测试时间"},
 			next:    []string{"确认方案后由许棠完成实现", "林舟安排回归测试"},
 		},
@@ -1406,11 +1442,13 @@ func zhDemoCatalog() demoCatalog {
 			risks:   []string{"缺生产只读库凭据，无法做真实数据压测"},
 			next:    []string{"你验收 #T-5 后合并发布"},
 		},
-		decisionTitle:   "窄窗口下侧栏用哪种焦点顺序？",
-		decisionBody:    "A：先侧栏再看板，和宽窗口一致；B：先看板再侧栏，减少一次 Tab。许棠倾向 A。",
+		decisionTitle:   "窄窗口下用哪种键盘焦点顺序？",
+		decisionBody:    "A：先侧栏联系人列表再联系人名片，和宽窗口一致；B：直接进入联系人名片，减少一次 Tab。许棠倾向 A。",
 		decisionOptions: []string{"方案 A", "方案 B"},
 		blockedTitle:    "压测需要生产只读数据库凭据",
 		blockedBody:     "真实数据压测要连生产只读副本，请在连接设置里添加凭据，或者决定先用脱敏快照。",
+		approvalTitle:   "运行星港接口压测基准脚本",
+		approvalBody:    "陆沉请求在星港接口工作区执行 go test -race -count=20 ./internal/booking/... 以验证修复结果。",
 	}
 }
 
@@ -1430,14 +1468,14 @@ Desktop onboarding guides, keyboard accessibility specs, and release checklists.
 When opening the workspace in a narrow window, the sidebar collapses into a drawer.
 
 1. Press ` + "`Tab`" + ` to step through navigation controls.
-2. Select a project to open its task board.
+2. Select a contact to open its Contact Card and waiting tasks.
 `,
 		beaconOnboardingAfter: `# Narrow-Window Onboarding
 
 When opening the workspace in a narrow window, the sidebar collapses into a drawer so the main surface stays readable (>= 640px).
 
-1. Decide whether initial ` + "`Tab`" + ` focuses the project list or jumps directly to the task title (pending review).
-2. Press ` + "`Esc`" + ` to dismiss the detail drawer and restore card focus.
+1. Decide whether initial ` + "`Tab`" + ` focuses the sidebar contact list or jumps directly to the Contact Card (pending review).
+2. Press ` + "`Esc`" + ` to dismiss the Task Detail panel and restore Contact Card focus.
 3. Verify focus ring contrast in both light and dark themes (>= 4.5:1).
 `,
 		beaconChecklist: `# Desktop Release Checklist
@@ -1501,36 +1539,38 @@ High-concurrency seat reservation and bookings service for desktop demos.
 
 		t1Title:    "Review desktop release checklist",
 		t1Desc:     "Walk through the v0.3 desktop packaging, signing, and update-channel checklist and verify bilingual release notes.",
-		t1Criteria: "1. Every release gate checked off\n2. Zero open P0/P1 regressions",
+		t1Criteria: []string{"Every release gate checked off", "Zero open P0/P1 regressions"},
 
 		t2Title:         "Refine narrow-window onboarding guide and audit keyboard focus order",
 		t2Desc:          "Update `docs/onboarding-narrow.md` and `src/focus_order.ts` for windows under 768px and verify Tab / Shift+Tab / Esc focus restoration.",
-		t2Criteria:      "1. Onboarding steps match current compact-window behavior\n2. Full keyboard loop verified without focus traps\n3. Bilingual screenshot notes ready",
-		t2Question:      "In narrow windows, should Tab focus the project list first or jump straight to the task title?",
+		t2Criteria:      []string{"Onboarding steps match current compact-window behavior", "Full keyboard loop verified without focus traps", "Bilingual screenshot notes ready"},
+		t2Question:      "In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?",
 		t2ExecUser:      "Audit Beacon Docs narrow-window onboarding steps and review keyboard focus order in `src/focus_order.ts`.",
-		t2ExecAssistant: "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the project list first or jump straight to the task title?**",
+		t2ExecAssistant: "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?**",
 
 		t3Title:    "Add per-client rate limiting middleware to POST /bookings",
 		t3Desc:     "Implement a token bucket keyed by `X-Client-ID` for `POST /bookings` only, returning HTTP 429 with `Retry-After` when throttled.",
-		t3Criteria: "1. Read routes remain unthrottled\n2. Plan quotas configurable without redeploys\n3. Keep p99 latency under 40ms",
+		t3Criteria: []string{"Read routes remain unthrottled", "Plan quotas configurable without redeploys", "Keep p99 latency under 40ms"},
 
 		t4Title:    "Prepare v0.3 release notes and screenshots",
-		t4Desc:     "Capture clean zh-CN and en screenshots of the Kanban board, Sailry conversation, Git diffs, and SQLite browser for the release post.",
-		t4Criteria: "1. Cover light and dark themes in both locales\n2. Crisp copy with zero placeholder text",
+		t4Desc:     "Capture clean zh-CN and en screenshots of the Contact Card, Task Detail panel, Records page, Git diffs, and SQLite browser for the release post.",
+		t4Criteria: []string{"Cover light and dark themes in both locales", "Crisp copy with zero placeholder text"},
 
 		t5Title:              "Fix race condition in seat reservation test",
 		t5Desc:               "`TestReserveSeat` fails roughly once every five CI runs with `seat 14C reserved 2 times`.",
-		t5Criteria:           "1. Eliminate check-then-insert race window\n2. Add 64-goroutine concurrent regression test\n3. Pass `go test -race ./...` 20 consecutive times",
+		t5Criteria:           []string{"Eliminate check-then-insert race window", "Add 64-goroutine concurrent regression test", "Pass `go test -race ./...` 20 consecutive times"},
 		t5Delivery:           "Serialized availability check and reservation insert under one critical section and added a 64-goroutine regression test; `TestReserveSeat` x 1,000 and `-race` x 20 all pass.",
+		t5PreReviewNote:      "Pre-reviewed by Default Group: critical-section boundary and 64-goroutine stress regression verified cleanly.",
+		t5OwnerAsk:           "Confirm merging the seat-reservation concurrency fix into the v0.3 release branch",
 		t5ExecTurn1User:      "`TestReserveSeat` flakes about 1 in 5 CI runs with `seat 14C reserved 2 times`.",
 		t5ExecTurn1Assistant: "Reproduced: 3 failures in 50 runs. `Reserve` checked seat availability and inserted the booking in two separate operations, allowing concurrent callers to both observe an empty seat.",
 		t5ExecTurn2User:      "Fix the race and run the full concurrent test suite.",
 		t5ExecTurn2Assistant: "Fixed and verified across stress runs:\n\n| Check | Result |\n|---|---|\n| `TestReserveSeat` x 1,000 | 0 failures |\n| Full suite with `-race` x 20 | Passed |\n| Duplicate reservation error | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
 
 		t6Title:      "Complete light and dark theme contrast audit",
-		t6Desc:       "Inspect Kanban cards, secondary metadata, and warning banners across light and dark palettes.",
-		t6Criteria:   "1. Body text and badges meet WCAG AA contrast\n2. Status pills remain crisp on dark surfaces",
-		t6Delivery:   "Audited every board and detail surface across both themes; card headers, status pills, and callouts all measure >= 4.5:1 contrast.",
+		t6Desc:       "Inspect Contact Cards, the Task Detail panel, Records rows, and warning banners across light and dark palettes.",
+		t6Criteria:   []string{"Body text and badges meet WCAG AA contrast", "Status pills remain crisp on dark surfaces"},
+		t6Delivery:   "Audited Contact Cards, the Task Detail panel, and the Records page across both themes; headers, status pills, and callouts all measure >= 4.5:1 contrast.",
 		t6ReviewNote: "Contrast checks look great in both themes. Accepted.",
 
 		chatTitle:          "Design per-client rate limiting for bookings API",
@@ -1540,7 +1580,7 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		databaseName: "Beacon Release Metrics (SQLite)",
 		sshName:      "Staging Bastion (Demo)",
 		dbCheckRows: [][4]string{
-			{"Kanban Task Workflow", "Maya Chen", "In Progress", "Waiting on narrow-window focus choice"},
+			{"Contact Card Focus Loop", "Maya Chen", "In Progress", "Waiting on narrow-window focus choice"},
 			{"Seat Reservation Race", "Liam Park", "In Review", "1,000 stress runs green"},
 			{"Theme Contrast Audit", "Noah Brooks", "Accepted", "WCAG AA verified on light & dark"},
 			{"Bilingual Demo Seed", "Noah Brooks", "Accepted", "Isolated zh-CN and en workspaces"},
@@ -1549,13 +1589,13 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		noticeInputTitle:  "#T-2 Waiting for reply · Maya Chen",
 		noticeReviewTitle: "#T-5 Ready for review · Liam Park",
 
-		beaconGoal: "Ship the accessible board redesign by Dec 15, with narrow windows and keyboard use fully working.",
+		beaconGoal: "Ship the accessible Contact Card and Records experience by Dec 15, with narrow windows and keyboard use fully working.",
 		harborGoal: "Bring reservation P95 latency under 120 ms this quarter with zero overbooking.",
 
 		beaconBrief: demoReport{
 			summary: "Accessibility redesign is about 60% done. The open focus decision may put the Dec 15 date at risk.",
 			done:    []string{"#T-6 theme contrast audit passed AA"},
-			doing:   []string{"#T-1 board task workflow", "#T-2 narrow-window focus order"},
+			doing:   []string{"#T-1 release checklist review", "#T-2 narrow-window Contact Card focus"},
 			risks:   []string{"Two more days without a focus decision will squeeze testing"},
 			next:    []string{"Maya implements the chosen option", "Noah schedules regression tests"},
 		},
@@ -1566,17 +1606,21 @@ High-concurrency seat reservation and bookings service for desktop demos.
 			risks:   []string{"No production read-only credentials for real-data stress tests"},
 			next:    []string{"Merge and release after you accept #T-5"},
 		},
-		decisionTitle:   "Which focus order should the narrow sidebar use?",
-		decisionBody:    "A: sidebar first, then the board, as on wide windows. B: board first, saving one Tab. Maya prefers A.",
+		decisionTitle:   "Which keyboard focus order should narrow windows use?",
+		decisionBody:    "A: sidebar contact list first, then the Contact Card, as on wide windows. B: Contact Card first, saving one Tab. Maya prefers A.",
 		decisionOptions: []string{"Option A", "Option B"},
 		blockedTitle:    "Stress tests need production read-only credentials",
 		blockedBody:     "Real-data stress tests need the production read-only replica. Add credentials in Connections, or decide to use an anonymized snapshot first.",
+		approvalTitle:   "Run Harbor API race stress benchmark",
+		approvalBody:    "Liam Park requested approval to run go test -race -count=20 ./internal/booking/... in the Harbor API workspace.",
 	}
 }
 
-// seedDemoCommandCenter links both projects' reports and escalations to Sailry.
-// The review inbox item is created by the task's delivery.
-func seedDemoCommandCenter(store *workitems.Store, copy demoCatalog, now time.Time, beacon, harbor protocol.ProjectID, manager protocol.SessionID) error {
+var demoApprovalID = protocol.ApprovalID{0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0x05, 0x01}
+
+// seedDemoCommandCenter links both projects' reports, escalations, and pending
+// approval records. The review record is created by #T-5's delivery.
+func seedDemoCommandCenter(store *workitems.Store, copy demoCatalog, now time.Time, beacon, harbor protocol.ProjectID, manager protocol.SessionID, designRecipient, defaultRecipient string, approvalItem uint64, approvalSession protocol.SessionID) error {
 	_, _, _, _, existingReports, _, err := store.ReadCommandCenter()
 	if err != nil {
 		return err
@@ -1634,14 +1678,27 @@ func seedDemoCommandCenter(store *workitems.Store, copy demoCatalog, now time.Ti
 		}
 	}
 	for _, item := range []workitems.InboxItem{
-		{Key: "focus-order", Kind: workitems.InboxDecision, Project: beacon, Session: manager,
+		{Key: "focus-order", Kind: workitems.InboxDecision, Recipient: designRecipient, Project: beacon, Session: manager,
 			Title: copy.decisionTitle, Body: copy.decisionBody, Options: copy.decisionOptions},
-		{Key: "credentials", Kind: workitems.InboxBlocked, Project: harbor, Session: manager,
+		{Key: "credentials", Kind: workitems.InboxBlocked, Recipient: defaultRecipient, Project: harbor, Session: manager,
 			Title: copy.blockedTitle, Body: copy.blockedBody},
 	} {
 		if _, _, _, err := store.UpsertEscalation(item); err != nil {
 			return fmt.Errorf("add inbox escalation: %w", err)
 		}
+	}
+	if _, _, err := store.UpsertInboxItem(workitems.InboxItem{
+		Key:       workitems.TaskApprovalInboxKey(approvalSession, demoApprovalID),
+		Kind:      workitems.InboxApproval,
+		Recipient: defaultRecipient,
+		Project:   harbor,
+		Item:      approvalItem,
+		Session:   approvalSession,
+		Title:     copy.approvalTitle,
+		Body:      copy.approvalBody,
+		CreatedAt: now.Add(-11 * time.Minute).UnixMilli(),
+	}); err != nil {
+		return fmt.Errorf("add inbox approval: %w", err)
 	}
 	return nil
 }

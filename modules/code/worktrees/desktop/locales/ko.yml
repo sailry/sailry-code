@@ -1,0 +1,4 @@
+worktree_fork_from_branch: "브랜치에서 분기"
+worktree_location_created_changed: "워크트리를 생성했지만 활성 작업 공간이 변경되었습니다"
+worktree_create_and_use: "워크트리 생성 및 사용"
+worktree_fork_source: "원본 브랜치"

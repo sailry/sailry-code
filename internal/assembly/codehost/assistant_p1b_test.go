@@ -65,6 +65,22 @@ func (s *spyWakeModule) OnWake(ctx context.Context, host node.Host, event node.W
 	s.mu.Unlock()
 	return s.inner.(node.WakeProvider).OnWake(ctx, host, event)
 }
+func (s *spyWakeModule) ProjectWorkDefaults(ctx context.Context, host node.Host, input nativeprotocol.StartProjectTaskInput) (*nativeprotocol.RoleModel, *nativeprotocol.Permission) {
+	if p, ok := s.inner.(node.ProjectWorkDefaultsProvider); ok {
+		return p.ProjectWorkDefaults(ctx, host, input)
+	}
+	return nil, nil
+}
+func (s *spyWakeModule) OnTurnCompleted(ctx context.Context, host node.Host, ev node.TurnCompletionEvent) {
+	if p, ok := s.inner.(node.TurnCompletionObserver); ok {
+		p.OnTurnCompleted(ctx, host, ev)
+	}
+}
+func (s *spyWakeModule) OnApprovalPending(ctx context.Context, host node.Host, ev node.ApprovalPendingEvent) {
+	if p, ok := s.inner.(node.ApprovalPendingObserver); ok {
+		p.OnApprovalPending(ctx, host, ev)
+	}
+}
 func (s *spyWakeModule) Events() []node.WakeEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -125,16 +141,7 @@ func (m *countingScriptModel) Prompts() []string {
 
 func seedP1bNodeDefaults(t *testing.T, owner *node.Node, config protocol.SessionConfig) {
 	t.Helper()
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(config)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, config)
 }
 
 func readP1bConversation(t *testing.T, owner *node.Node, session protocol.SessionID) protocol.ConversationHistory {
@@ -478,7 +485,7 @@ func TestAssistantProjectReviewNoticesAndScheduleRemoval(t *testing.T) {
 	if fault != nil {
 		t.Fatalf("card_deliver failed: %+v", fault)
 	}
-	reviewKey := assistant.ReviewInboxKey(gamma.ID, delivered.ID, delivered.Revision)
+	reviewKey := assistant.ReviewInboxKey(gamma.ID, delivered.ID, delivered.DeliveryVersion)
 	var review nativeprotocol.NotificationNotice
 	waitP1b(t, 5*time.Second, "review notice after card_deliver", func() bool {
 		var found bool

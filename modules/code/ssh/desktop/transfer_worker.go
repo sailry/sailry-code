@@ -89,16 +89,16 @@ func sshTransferLocalName(name string) bool {
 }
 
 func sshTransferPublished(output protocol.Output) bool {
-	outcome, ok := payload[protocol.SshOutcome](output.Data)
+	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
 	return ok && output.Kind == "ssh_outcome" && (outcome.Kind == "transferred" || outcome.Kind == "files_changed")
 }
 
 func sshTransferDirectory(output protocol.Output) (protocol.SshDirectory, bool) {
-	outcome, ok := payload[protocol.SshOutcome](output.Data)
+	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
 	if !ok || output.Kind != "ssh_outcome" || outcome.Kind != "directory" {
 		return protocol.SshDirectory{}, false
 	}
-	return payload[protocol.SshDirectory](outcome.Data)
+	return protocol.DataAs[protocol.SshDirectory](outcome.Data)
 }
 
 func (access sshTransferAccess) release(stream protocol.StreamID) {
@@ -163,7 +163,7 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 			plan.copied += plan.entries[plan.index].size
 			plan.index++
 		case "absent":
-			if finish, ok := payload[protocol.CommandFinishSshUploadPayload](plan.pending.Command.Data); ok && plan.pending.Command.Kind == "finish_ssh_upload" {
+			if finish, ok := protocol.DataAs[protocol.CommandFinishSshUploadPayload](plan.pending.Command.Data); ok && plan.pending.Command.Kind == "finish_ssh_upload" {
 				access.release(finish.Stream)
 			}
 			plan.pending = nil
@@ -206,7 +206,7 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 				local.Reader.Close()
 				return sshTransferFault(err)
 			}
-			staged, ok := payload[protocol.SshUpload](output.Data)
+			staged, ok := protocol.DataAs[protocol.SshUpload](output.Data)
 			if !ok || output.Kind != "ssh_upload" {
 				local.Reader.Close()
 				return sshTransferKey("files_upload_failed")
@@ -239,7 +239,7 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 		plan.pending = &request
 		// Publication is durable and not cancellable: its outcome is always observed.
 		output, err := host.execute(host.context, request)
-		outcome, _ := payload[protocol.SshOutcome](output.Data)
+		outcome, _ := protocol.DataAs[protocol.SshOutcome](output.Data)
 		switch {
 		case err == nil && sshTransferPublished(output):
 		case err == nil && output.Kind == "ssh_outcome" && outcome.Kind == "host_key_required":
@@ -418,6 +418,9 @@ func (access sshTransferAccess) downloadEntries(ctx context.Context, remote, loc
 			}
 			progress(uint64(index)*1000+permille, count*1000, copied == 0 || copied == size)
 		}, update)
+		if key == "files_download_cancelled" {
+			return sshTransferCancelled()
+		}
 		if key != "" {
 			return sshTransferKey(key)
 		}
@@ -447,11 +450,11 @@ func (access sshTransferAccess) downloadFile(ctx context.Context, remote, local 
 		}
 		return "files_download_failed"
 	}
-	outcome, ok := payload[protocol.SshOutcome](output.Data)
+	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
 	if !ok || output.Kind != "ssh_outcome" || outcome.Kind != "download" {
 		return "files_download_failed"
 	}
-	download, ok := payload[protocol.SshDownload](outcome.Data)
+	download, ok := protocol.DataAs[protocol.SshDownload](outcome.Data)
 	if !ok {
 		return "files_download_failed"
 	}

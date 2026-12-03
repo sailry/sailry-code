@@ -9,11 +9,12 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-const repositoryReadTimeout = 5 * time.Second
+const repositoryReadTimeout = 20 * time.Second
 const remoteReadTimeout = 125 * time.Second
 
 func bindWorkspace(repo *git.Service) native.WorkspaceBindings {
 	return native.WorkspaceBindings{
+		PrepareProcess: repo.BindProcess,
 		RepositoryWatch: &native.RepositoryWatch{
 			Open: func(ctx context.Context, root string) (native.RepositoryWatchFilter, []string, error) {
 				return repo.NewWatchFilter(ctx, root)
@@ -36,13 +37,16 @@ func bindWorkspace(repo *git.Service) native.WorkspaceBindings {
 			return protocol.Output{Kind: "hunk_applied", Data: value}, err
 		},
 		Commands: map[string]native.WorkspaceCommand{
-			"inspect_git": readCommand(repositoryReadTimeout, true, func(ctx context.Context, root string, _ *protocol.CommandInspectGitPayload) (protocol.Output, error) {
+			"inspect_git": readCommand(repositoryReadTimeout, true, func(ctx context.Context, root string, input *protocol.CommandInspectGitPayload) (protocol.Output, error) {
+				if input.Fresh {
+					return output("git_status")(repo.FreshStatus(ctx, root))
+				}
 				return output("git_status")(repo.Status(ctx, root))
 			}),
 			"read_git_head": readCommand(repositoryReadTimeout, false, func(ctx context.Context, root string, _ *protocol.CommandReadGitHeadPayload) (protocol.Output, error) {
 				return output("git_head")(repo.Head(ctx, root))
 			}),
-			"read_git_diff": readCommand(repositoryReadTimeout, false, func(ctx context.Context, root string, v *protocol.CommandReadGitDiffPayload) (protocol.Output, error) {
+			"read_git_diff": readCommand(repositoryReadTimeout, true, func(ctx context.Context, root string, v *protocol.CommandReadGitDiffPayload) (protocol.Output, error) {
 				return output("git_diff")(repo.Diff(ctx, root, v.Path, v.Scope))
 			}),
 			"read_git_log": readCommand(repositoryReadTimeout, false, result("git_log", repo.Log)),
@@ -56,10 +60,7 @@ func bindWorkspace(repo *git.Service) native.WorkspaceBindings {
 			"list_git_branches": readCommand(repositoryReadTimeout, false, func(ctx context.Context, root string, _ *protocol.CommandListGitBranchesPayload) (protocol.Output, error) {
 				return output("git_branches")(repo.Branches(ctx, root))
 			}),
-			"resolve_git_revision": readCommand(repositoryReadTimeout, false, func(ctx context.Context, root string, v *protocol.CommandResolveGitRevisionPayload) (protocol.Output, error) {
-				commit, err := repo.ResolveRevision(ctx, root, v.Revision)
-				return protocol.Output{Kind: "git_revision", Data: protocol.OutputGitRevisionPayload{Commit: commit}}, err
-			}),
+			"resolve_git_revision": readCommand(repositoryReadTimeout, false, result("git_revision", repo.InspectRevision)),
 			"read_git_stash": readCommand(repositoryReadTimeout, false, func(ctx context.Context, root string, v *protocol.CommandReadGitStashPayload) (protocol.Output, error) {
 				return output("git_diff")(repo.StashDiff(ctx, root, v.Commit))
 			}),

@@ -3,6 +3,7 @@ package desktop
 import (
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -43,17 +44,34 @@ func reservedVariable(key string) bool {
 	return strings.HasSuffix(upper, "_PRELOAD") || slices.Contains(reservedVariables, upper)
 }
 
+const maxTerminalEnvBytes = 64 * 1024
+
+func sameVariableKey(left, right string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
+}
+
 // setVariable saves an environment variable at index (-1 adds it): the
 // i18n key of the problem, or "" once saved.
 func setVariable(h *settings.TerminalHost, index int, key, value string) string {
 	key = strings.TrimSpace(key)
-	if !variable.MatchString(key) || reservedVariable(key) {
+	if !variable.MatchString(key) || reservedVariable(key) || strings.ContainsRune(value, 0) {
 		return "terminal_variable_invalid"
 	}
+	total := len(key) + 1 + len(value)
 	for i, e := range h.Env {
-		if i != index && e.Key == key {
+		if i == index {
+			continue
+		}
+		if sameVariableKey(e.Key, key) {
 			return "terminal_variable_duplicate"
 		}
+		total += len(e.Key) + 1 + len(e.Value)
+	}
+	if total > maxTerminalEnvBytes {
+		return "terminal_variable_invalid"
 	}
 	if index < 0 {
 		h.Env = append(h.Env, settings.EnvVar{Key: key, Value: value})

@@ -96,7 +96,7 @@ func renderContactMemory(c *ui.Context, s screen, info recipientInfo, a screenAc
 	}
 	inspectorSection(c, "memory", i18n.T(c, "assistant_contact_memory"), all, func() {
 		inspectorGroup(c, "memories", func() {
-			for i, entry := range data.entries {
+			for _, entry := range data.entries {
 				detail := i18n.T(c, "assistant_contact_memory_updated", "when", time.UnixMilli(entry.UpdatedAtMs).Local().Format("2006-01-02 15:04"))
 				if entry.Project != nil {
 					name := i18n.T(c, "memory_project_unavailable")
@@ -108,7 +108,7 @@ func renderContactMemory(c *ui.Context, s screen, info recipientInfo, a screenAc
 					}
 					detail += " · " + name
 				}
-				renderInspectorRow(c, entry.ID, i == 0, inspectorRow{
+				renderInspectorRow(c, entry.ID, inspectorRow{
 					TitlePrefix: func() { inspectorPill(c, "kind", i18n.T(c, "memory_"+entry.Kind), ui.Color{}) },
 					Title:       entry.Title, Detail: detail, Open: open(entry.ID),
 				})

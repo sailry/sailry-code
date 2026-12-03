@@ -2,6 +2,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,18 +30,25 @@ const (
 	Todo       Status = "todo"
 	InProgress Status = "in_progress"
 	InReview   Status = "in_review"
+	Failed     Status = "failed"
 	Done       Status = "done"
 	Cancelled  Status = "cancelled"
 )
 
 func (s Status) valid() bool {
-	return s == Todo || s == InProgress || s == InReview || s == Done || s == Cancelled
+	return s == Todo || s == InProgress || s == InReview || s == Failed || s == Done || s == Cancelled
 }
 
 const (
 	PreReviewPending  = "pending"
 	PreReviewPassed   = "passed"
 	PreReviewReturned = "returned"
+)
+
+const (
+	OwnerActionConfirm = "confirm"
+	OwnerActionMerge   = "merge"
+	OwnerActionReply   = "reply"
 )
 
 // Item is a work item and its optional session reference within Node.
@@ -50,43 +58,61 @@ const (
 // WorkExecutor records the confirmed Node dispatch target, independent of Owner.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
-	ID                  uint64             `json:"id"`
-	Revision            uint64             `json:"revision"`
-	CreatedAt           int64              `json:"created_at,omitempty"`
-	UpdatedAt           int64              `json:"updated_at,omitempty"`
-	CreatedBy           string             `json:"created_by,omitempty"` // Reserved principal ID for multi-user V2.
-	Acceptor            string             `json:"acceptor,omitempty"`   // Reserved designated acceptor principal ID for V2.
-	Title               string             `json:"title"`
-	Status              Status             `json:"status"`
-	Node                protocol.NodeID    `json:"node,omitzero"`
-	Project             protocol.ProjectID `json:"project,omitzero"`
-	Session             protocol.SessionID `json:"session,omitzero"`
-	Assignment          protocol.SessionID `json:"assignment,omitzero"`
-	Target              string             `json:"target"`
-	Description         string             `json:"description,omitempty"`
-	AcceptanceCriteria  string             `json:"acceptance_criteria,omitempty"`
-	Owner               string             `json:"owner,omitempty"`
-	ExecutionState      ExecutionState     `json:"execution_state,omitempty"`
-	Progress            string             `json:"progress,omitempty"`
-	Delivery            string             `json:"delivery,omitempty"`
-	PendingDelivery     string             `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
-	PendingDeliveryTurn protocol.TurnID    `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
-	ReviewNote          string             `json:"review_note,omitempty"`
-	PreReviewStatus     string             `json:"pre_review_status,omitempty"`
-	PreReviewRound      uint8              `json:"pre_review_round,omitempty"`
-	PreReviewNote       string             `json:"pre_review_note,omitempty"`
-	WorkID              protocol.RequestID `json:"work_id,omitzero"`
-	WorkRevision        uint64             `json:"work_revision,omitempty"`
-	WorkExecutor        string             `json:"work_executor,omitempty"`
-	WorkTurn            protocol.TurnID    `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
-	WorkDeliveryTurn    protocol.TurnID    `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
-	SourceTurn          protocol.TurnID    `json:"source_turn,omitzero"`        // Originating discussion turn, if dispatched from a chat.
-	SourceGroup         string             `json:"source_group,omitempty"`      // Originating or assigned group ("team:<id>"), separate from member executor.
-	ParentTask          protocol.RequestID `json:"parent_task,omitzero"`        // Optional parent task ID when split into subtasks.
-	DeliveryVersion     uint64             `json:"delivery_version,omitempty"`  // Monotonic formal delivery sequence (Node or manual Deliver).
-	NeedsInput          string             `json:"needs_input,omitempty"`
-	PendingStart        string             `json:"pending_start,omitempty"` // Original prepared request, for inspection.
-	ExternalRefs        ExternalRefs       `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
+	ID                   uint64              `json:"id"`
+	Revision             uint64              `json:"revision"`
+	CreatedAt            int64               `json:"created_at,omitempty"`
+	UpdatedAt            int64               `json:"updated_at,omitempty"`
+	CreatedBy            string              `json:"created_by,omitempty"` // Reserved principal ID for multi-user V2.
+	Acceptor             string              `json:"acceptor,omitempty"`   // Reserved designated acceptor principal ID for V2.
+	Title                string              `json:"title"`
+	Status               Status              `json:"status"`
+	Node                 protocol.NodeID     `json:"node,omitzero"`
+	Project              protocol.ProjectID  `json:"project,omitzero"`
+	Session              protocol.SessionID  `json:"session,omitzero"`
+	Assignment           protocol.SessionID  `json:"assignment,omitzero"`
+	Target               string              `json:"target"`
+	Description          string              `json:"description,omitempty"`
+	AcceptanceCriteria   Criteria            `json:"acceptance_criteria,omitzero"`
+	Owner                string              `json:"owner,omitempty"`
+	ExecutionState       ExecutionState      `json:"execution_state,omitempty"`
+	Progress             string              `json:"progress,omitempty"`
+	Delivery             string              `json:"delivery,omitempty"`
+	ReportSections       Sections            `json:"report_sections,omitzero"`
+	PendingDelivery      string              `json:"pending_delivery,omitempty"`     // Formal delivery received after manual Done, awaiting review.
+	PendingDeliveryTurn  protocol.TurnID     `json:"pending_delivery_turn,omitzero"` // Report turn of PendingDelivery.
+	ReviewNote           string              `json:"review_note,omitempty"`
+	ReviewCommit         string              `json:"review_commit,omitempty"` // Clean source commit captured for this delivery or owner pre-review.
+	PreReviewStatus      string              `json:"pre_review_status,omitempty"`
+	PreReviewRound       uint8               `json:"pre_review_round,omitempty"`
+	PreReviewNote        string              `json:"pre_review_note,omitempty"`
+	PreReviewTurn        protocol.TurnID     `json:"pre_review_turn,omitzero"`
+	LocalReworkRevision  uint64              `json:"local_rework_revision,omitempty"`  // Board decision awaiting admission to its local execution session.
+	RoutedReworkRevision uint64              `json:"routed_rework_revision,omitempty"` // Executor delivery that the desktop asked to revise.
+	OwnerAsk             string              `json:"owner_ask,omitempty"`              // One-line action needed from the owner; empty means no owner confirmation required.
+	OwnerAction          string              `json:"owner_action,omitempty"`           // Owner action kind set by coordinator review: confirm, merge, or reply.
+	FailureReason        string              `json:"failure_reason,omitempty"`         // Human-readable reason when Status == Failed.
+	ExecutionNode        protocol.NodeID     `json:"execution_node,omitzero"`
+	ExecutionName        string              `json:"execution_name,omitempty"`
+	Worktree             protocol.WorktreeID `json:"worktree,omitzero"`
+	Branch               string              `json:"branch,omitempty"`
+	ManagedWorktree      bool                `json:"managed_worktree,omitempty"`
+	WorkID               protocol.RequestID  `json:"work_id,omitzero"`
+	WorkRevision         uint64              `json:"work_revision,omitempty"`
+	WorkExecutor         string              `json:"work_executor,omitempty"`
+	WorkTurn             protocol.TurnID     `json:"work_turn,omitzero"`          // Original dispatch turn, not a follow-up report.
+	WorkDeliveryTurn     protocol.TurnID     `json:"work_delivery_turn,omitzero"` // Last applied Node delivery, if known.
+	SourceTurn           protocol.TurnID     `json:"source_turn,omitzero"`        // Originating discussion turn, if dispatched from a chat.
+	SourceGroup          string              `json:"source_group,omitempty"`      // Originating or assigned group ("team:<id>"), separate from member executor.
+	ParentTask           protocol.RequestID  `json:"parent_task,omitzero"`        // Optional parent task ID when split into subtasks.
+	BatchID              string              `json:"batch_id,omitempty"`          // Groups parallel multi-Bot tasks for barrier synthesis.
+	BatchGoal            string              `json:"batch_goal,omitempty"`        // Synthesis goal: cross_review, compare_proposals, parallel_delivery.
+	BatchSynthesized     bool                `json:"batch_synthesized,omitempty"` // True once coordinator synthesis finalized this batch.
+	ReviewerRole         string              `json:"reviewer_role,omitempty"`     // Optional independent peer reviewer Bot ("role:<uuid>").
+	PeerReviewedVersion  uint64              `json:"peer_reviewed_version,omitempty"`
+	DeliveryVersion      uint64              `json:"delivery_version,omitempty"` // Monotonic formal delivery sequence (Node or manual Deliver).
+	NeedsInput           string              `json:"needs_input,omitempty"`
+	PendingStart         string              `json:"pending_start,omitempty"` // Original prepared request, for inspection.
+	ExternalRefs         ExternalRefs        `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
 }
 
 const maxExternalRefs = 8
@@ -196,13 +222,15 @@ func validPrincipalToken(value string) bool {
 // Draft supplies the initial fields of a new work item. If Session is set,
 // the caller must have resolved it under Node.
 type Draft struct {
+	ExecutionNode      protocol.NodeID
+	ExecutionName      string
 	Title              string
 	Node               protocol.NodeID
 	Project            protocol.ProjectID
 	Session            protocol.SessionID
 	Target             string
 	Description        string
-	AcceptanceCriteria string
+	AcceptanceCriteria []string
 	Owner              string
 	SourceGroup        string
 	CreatedBy          string
@@ -223,6 +251,7 @@ var ErrRevisionConflict = errors.New("work item revision conflict")
 // each other, and read-only calls avoid re-parsing unchanged files.
 type storeLockEntry struct {
 	mu              sync.Mutex
+	taskGuards      map[uint64]*taskGuard
 	pendingNotify   bool
 	hasCache        bool
 	fileInfo        fs.FileInfo
@@ -273,46 +302,61 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
-	IMCursors           map[string]string              `json:"im_cursors,omitempty"`
-	WorkMigration       uint64                         `json:"work_migration,omitempty"`
-	GroupMigration      int                            `json:"group_migration,omitempty"`
-	Version             int                            `json:"version"`
-	Items               []Item                         `json:"items"`
-	Bindings            []Binding                      `json:"conversations,omitempty"`
-	Groups              []Group                        `json:"groups,omitempty"`
-	Records             []TaskRecord                   `json:"task_history,omitempty"`
-	Charters            []Charter                      `json:"charters,omitempty"`
-	Bots                []Bot                          `json:"bots,omitempty"`
-	RetiredBotSessions  []retiredBotSession            `json:"retired_bot_sessions,omitempty"`
-	LeadGenerations     map[string]uint64              `json:"lead_generations,omitempty"`
-	Reports             []Report                       `json:"reports,omitempty"`
-	Inbox               []InboxItem                    `json:"inbox,omitempty"`
-	NextReportID        uint64                         `json:"next_report_id,omitempty"`
-	NextInboxID         uint64                         `json:"next_inbox_id,omitempty"`
-	SailryChat          *storedSailryChat              `json:"digest_config,omitempty"`
-	LeadReports         map[string]uint64              `json:"lead_reports,omitempty"`
-	WakeUsage           []ProjectWakeUsage             `json:"wake_usage,omitempty"`
-	WakeHandled         []WakeHandled                  `json:"wake_handled,omitempty"`
-	PendingBriefWakes   []PendingBriefWake             `json:"pending_brief_wakes,omitempty"`
-	Minutes             []MeetingMinutes               `json:"minutes,omitempty"`
-	NextMinutesID       uint64                         `json:"next_minutes_id,omitempty"`
-	SourceWakes         map[string]SourceWake          `json:"source_wakes,omitempty"`
-	SourceEvents        map[string]SourceReceipt       `json:"source_events,omitempty"`
-	SourceEffects       map[string]SourceEffect        `json:"source_effects,omitempty"`
-	Sources             []ProjectSource                `json:"sources,omitempty"`
-	TriageItems         []TriageItem                   `json:"triage_items,omitempty"`
-	NextTriageID        uint64                         `json:"next_triage_id,omitempty"`
-	NextTriageSeq       uint64                         `json:"next_triage_seq,omitempty"`
-	DismissedTriageRefs []DismissedTriageRef           `json:"dismissed_triage_refs,omitempty"`
-	ContactPermissions  map[string]protocol.Permission `json:"contact_permissions,omitempty"`
+	PendingExecutionStops []ExecutionStop                `json:"pending_execution_stops,omitempty"`
+	IMCursors             map[string]string              `json:"im_cursors,omitempty"`
+	WorkMigration         uint64                         `json:"work_migration,omitempty"`
+	GroupMigration        int                            `json:"group_migration,omitempty"`
+	Version               int                            `json:"version"`
+	Items                 []Item                         `json:"items"`
+	DeletedItems          map[uint64]deletedTask         `json:"deleted_items,omitempty"`
+	WorktreeMerges        map[uint64]TaskMerge           `json:"worktree_merges,omitempty"`
+	Bindings              []Binding                      `json:"conversations,omitempty"`
+	Groups                []Group                        `json:"groups,omitempty"`
+	Records               []TaskRecord                   `json:"task_history,omitempty"`
+	Charters              []Charter                      `json:"charters,omitempty"`
+	Bots                  []Bot                          `json:"bots,omitempty"`
+	RetiredBotSessions    []retiredBotSession            `json:"retired_bot_sessions,omitempty"`
+	LeadGenerations       map[string]uint64              `json:"lead_generations,omitempty"`
+	Reports               []Report                       `json:"reports,omitempty"`
+	Inbox                 []InboxItem                    `json:"inbox,omitempty"`
+	NextReportID          uint64                         `json:"next_report_id,omitempty"`
+	NextInboxID           uint64                         `json:"next_inbox_id,omitempty"`
+	SailryChat            *storedSailryChat              `json:"digest_config,omitempty"`
+	LeadReports           map[string]uint64              `json:"lead_reports,omitempty"`
+	WakeUsage             []ProjectWakeUsage             `json:"wake_usage,omitempty"`
+	WakeHandled           []WakeHandled                  `json:"wake_handled,omitempty"`
+	PendingBriefWakes     []PendingBriefWake             `json:"pending_brief_wakes,omitempty"`
+	Minutes               []MeetingMinutes               `json:"minutes,omitempty"`
+	NextMinutesID         uint64                         `json:"next_minutes_id,omitempty"`
+	SourceWakes           map[string]SourceWake          `json:"source_wakes,omitempty"`
+	SourceEvents          map[string]SourceReceipt       `json:"source_events,omitempty"`
+	SourceEffects         map[string]SourceEffect        `json:"source_effects,omitempty"`
+	Sources               []ProjectSource                `json:"sources,omitempty"`
+	TriageItems           []TriageItem                   `json:"triage_items,omitempty"`
+	NextTriageID          uint64                         `json:"next_triage_id,omitempty"`
+	NextTriageSeq         uint64                         `json:"next_triage_seq,omitempty"`
+	DismissedTriageRefs   []DismissedTriageRef           `json:"dismissed_triage_refs,omitempty"`
+	ContactPermissions    map[string]protocol.Permission `json:"contact_permissions,omitempty"`
 
-	assignments map[assignmentKey]uint64 // Current and historical assignment owners, rebuilt on load.
-	workIDs     map[nodeWorkKey]uint64   // Node work IDs and pending start reservations, rebuilt on load.
+	assignments map[assignmentKey]uint64           // Current and historical assignment owners, rebuilt on load.
+	workIDs     map[nodeWorkKey]uint64             // Active Node work IDs and pending start reservations, rebuilt on load.
+	retiredWork map[nodeWorkKey]retiredWorkBinding // Superseded Node work IDs of reopened items, rebuilt on load.
+	lastDeleted uint64
+	guard       *taskGuard
+}
+
+type retiredWorkBinding struct {
+	itemID uint64
+	child  protocol.SessionID
 }
 
 func cloneStoreData(d storeData) storeData {
 	out := d
+	out.PendingExecutionStops = slices.Clone(d.PendingExecutionStops)
 	out.Items = slices.Clone(d.Items)
+	out.DeletedItems = maps.Clone(d.DeletedItems)
+	out.WorktreeMerges = maps.Clone(d.WorktreeMerges)
+	out.guard = nil
 	if d.SourceWakes != nil {
 		out.SourceWakes = make(map[string]SourceWake, len(d.SourceWakes))
 		for id, w := range d.SourceWakes {
@@ -394,6 +438,11 @@ func cloneStoreData(d storeData) storeData {
 		out.workIDs = make(map[nodeWorkKey]uint64)
 	} else {
 		out.workIDs = maps.Clone(d.workIDs)
+	}
+	if d.retiredWork == nil {
+		out.retiredWork = make(map[nodeWorkKey]retiredWorkBinding)
+	} else {
+		out.retiredWork = maps.Clone(d.retiredWork)
 	}
 	return out
 }
@@ -513,10 +562,11 @@ func (s *Store) Item(id uint64) (Item, bool, error) {
 	if err != nil {
 		return Item{}, false, err
 	}
-	if id > uint64(len(data.Items)) {
+	item, err := data.item(id)
+	if err != nil {
 		return Item{}, false, nil
 	}
-	return data.Items[id-1], true, nil
+	return *item, true, nil
 }
 
 // ItemByAssignment finds the latest non-cancelled item whose execution session
@@ -553,8 +603,8 @@ func (s *Store) ItemsByIDs(ids []uint64) (map[uint64]Item, error) {
 		return nil, err
 	}
 	for _, id := range ids {
-		if id > 0 && id <= uint64(len(data.Items)) {
-			out[id] = data.Items[id-1]
+		if item, err := data.item(id); err == nil {
+			out[id] = *item
 		}
 	}
 	return out, nil
@@ -585,11 +635,11 @@ func (s *Store) create(ctx context.Context, draft Draft, workID protocol.Request
 	}
 	now := time.Now().UnixMilli()
 	item := Item{
-		ID: uint64(len(data.Items)) + 1, Revision: 1, Title: draft.Title, Status: Todo,
+		ID: data.nextItemID(), Revision: 1, Title: draft.Title, Status: Todo,
 		Node: draft.Node, Project: draft.Project, Session: draft.Session, Target: draft.Target,
-		Description: draft.Description, AcceptanceCriteria: draft.AcceptanceCriteria, Owner: draft.Owner,
+		Description: draft.Description, AcceptanceCriteria: criteriaOf(draft.AcceptanceCriteria), Owner: draft.Owner,
 		SourceGroup: draft.SourceGroup, CreatedBy: draft.CreatedBy, Acceptor: draft.Acceptor,
-		CreatedAt: now, UpdatedAt: now, WorkID: workID, ExternalRefs: refs,
+		ExecutionNode: draft.ExecutionNode, ExecutionName: draft.ExecutionName, CreatedAt: now, UpdatedAt: now, WorkID: workID, ExternalRefs: refs,
 	}
 	if err := data.indexNodeWork(item); err != nil {
 		return Item{}, err
@@ -626,10 +676,19 @@ func (s *Store) Link(id, revision uint64, session protocol.SessionID) (Item, err
 }
 
 func (data *storeData) item(id uint64) (*Item, error) {
-	if id == 0 || id > uint64(len(data.Items)) {
+	i, ok := slices.BinarySearchFunc(data.Items, id, func(it Item, id uint64) int { return cmp.Compare(it.ID, id) })
+	if !ok {
 		return nil, fmt.Errorf("work item %d not found", id)
 	}
-	return &data.Items[id-1], nil
+	return &data.Items[i], nil
+}
+
+func (data *storeData) nextItemID() uint64 {
+	last := data.lastDeleted
+	if n := len(data.Items); n > 0 {
+		last = max(last, data.Items[n-1].ID)
+	}
+	return last + 1
 }
 
 func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
@@ -640,9 +699,10 @@ func (s *Store) update(id, revision uint64, edit func(*storeData, *Item) (TaskRe
 // locked board operation so Node callers can reconcile H3 notifications without
 // unlocking and re-reading outside the lock.
 type InboxTransition struct {
-	OpenedReviews []InboxItem
-	ClosedReviews []InboxItem
-	ClosedBlocked []InboxItem
+	OpenedReviews   []InboxItem
+	ClosedReviews   []InboxItem
+	ClosedBlocked   []InboxItem
+	ClosedApprovals []InboxItem
 }
 
 func (s *Store) updateScoped(ctx context.Context, id, revision uint64, scope *projectTaskScope, edit func(*storeData, *Item) (TaskRecord, error)) (Item, error) {
@@ -657,6 +717,7 @@ func (s *Store) updateScopedWithDelta(ctx context.Context, id, revision uint64, 
 	if err != nil {
 		return Item{}, InboxTransition{}, err
 	}
+	data.guard = guardFromContext(ctx)
 	item, err := data.item(id)
 	if scope != nil && (err != nil || !scope.matches(*item)) {
 		return Item{}, InboxTransition{}, errProjectTaskUnavailable
@@ -688,6 +749,18 @@ func (s *Store) commitItem(data storeData, previous Item, item *Item, record Tas
 
 func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, record TaskRecord) (Item, InboxTransition, error) {
 	var delta InboxTransition
+	merge := data.WorktreeMerges[item.ID]
+	if merge.Accepted && previous.Status == Done && item.Status != Done ||
+		merge.NeedsReview && (item.Status != InReview || item.DeliveryVersion != previous.DeliveryVersion) {
+		delete(data.WorktreeMerges, item.ID)
+	}
+	if item.Status == Cancelled && previous.Status != Cancelled && previous.ExecutionNode != (protocol.NodeID{}) &&
+		previous.ExecutionNode != item.Node && previous.Assignment != (protocol.SessionID{}) && previous.WorkID != (protocol.RequestID{}) {
+		stop := ExecutionStop{Work: previous.WorkID, Session: previous.Assignment}
+		if !slices.Contains(data.PendingExecutionStops, stop) {
+			data.PendingExecutionStops = append(data.PendingExecutionStops, stop)
+		}
+	}
 	if err := data.recordChange(item, record); err != nil {
 		return Item{}, delta, err
 	}
@@ -718,6 +791,12 @@ func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, recor
 		(previous.Status != InReview && item.Status == InReview) ||
 		(previous.NeedsInput != "" && item.NeedsInput == "") {
 		delta.ClosedBlocked = data.resolveTaskBlockedInboxDelta(item.ID, "", item.UpdatedAt)
+	}
+	if record.Kind == RecordDelivered || record.Kind == RecordReturned || record.Kind == RecordAccepted ||
+		(previous.Status != Done && item.Status == Done) ||
+		(previous.Status != Cancelled && item.Status == Cancelled) ||
+		(previous.Status != InReview && item.Status == InReview) {
+		delta.ClosedApprovals = data.resolveTaskApprovalInboxDelta(item.ID, item.UpdatedAt)
 	}
 	if err := s.save(data); err != nil {
 		return Item{}, InboxTransition{}, err
@@ -754,6 +833,11 @@ func (data *storeData) recordChange(item *Item, record TaskRecord) error {
 		return errors.New("work item revision exhausted")
 	}
 	item.Revision++
+	if record.Kind == RecordReturned && item.Assignment != (protocol.SessionID{}) && (item.ExecutionNode == (protocol.NodeID{}) || item.ExecutionNode == item.Node) {
+		item.LocalReworkRevision = item.Revision
+	} else if item.Status != InProgress || item.ReviewNote == "" {
+		item.LocalReworkRevision = 0
+	}
 	if record.At == 0 {
 		record.At = time.Now().UnixMilli()
 	}
@@ -773,14 +857,24 @@ func (s *Store) load() (storeData, error) {
 	if info, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
 		entry.hasCache = false
 		entry.fileInfo = nil
-		data := storeData{Version: storeVersion, Items: []Item{}, assignments: make(map[assignmentKey]uint64), workIDs: make(map[nodeWorkKey]uint64)}
+		data := storeData{
+			Version:     storeVersion,
+			Items:       []Item{},
+			assignments: make(map[assignmentKey]uint64),
+			workIDs:     make(map[nodeWorkKey]uint64),
+			retiredWork: make(map[nodeWorkKey]retiredWorkBinding),
+		}
 		return data, nil
 	} else if statErr == nil && entry.hasCache && entry.fileInfo != nil &&
 		os.SameFile(entry.fileInfo, info) && info.ModTime().UnixNano() == entry.modTimeNano && info.Size() == entry.size {
 		return cloneStoreData(entry.data), nil
 	}
 
-	data := storeData{assignments: make(map[assignmentKey]uint64), workIDs: make(map[nodeWorkKey]uint64)}
+	data := storeData{
+		assignments: make(map[assignmentKey]uint64),
+		workIDs:     make(map[nodeWorkKey]uint64),
+		retiredWork: make(map[nodeWorkKey]retiredWorkBinding),
+	}
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		entry.hasCache = false
@@ -810,7 +904,7 @@ func (s *Store) load() (storeData, error) {
 		return storeData{}, errors.New("invalid work item store")
 	}
 	for i, item := range data.Items {
-		if item.ID != uint64(i)+1 || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() || !validOwner(item.Owner) {
+		if item.ID == 0 || (i > 0 && data.Items[i-1].ID >= item.ID) || item.Revision == 0 || strings.TrimSpace(item.Title) == "" || !item.Status.valid() || !validOwner(item.Owner) {
 			return storeData{}, fmt.Errorf("invalid work item at position %d", i+1)
 		}
 		if !validPrincipalToken(item.CreatedBy) || !validPrincipalToken(item.Acceptor) {
@@ -818,6 +912,14 @@ func (s *Store) load() (storeData, error) {
 		}
 		if (item.PendingDeliveryTurn != (protocol.TurnID{}) && item.PendingDelivery == "") || (item.PendingDelivery != "" && item.Status != Done) {
 			return storeData{}, fmt.Errorf("invalid pending delivery state at work item %d", item.ID)
+		}
+		if item.ExecutionState != "" && item.ExecutionState.valid() && item.Assignment == (protocol.SessionID{}) &&
+			item.WorkID != (protocol.RequestID{}) && item.WorkRevision != 0 && !data.hasNodeWorkRecord(item.ID, item.WorkID) {
+			// Heal a reopened card whose WorkID already switched while retaining
+			// the retired execution's state and revision prior to rebinding.
+			data.Items[i].ExecutionState = ""
+			data.Items[i].WorkRevision = 0
+			item = data.Items[i]
 		}
 		if item.ExecutionState != "" && (!item.ExecutionState.valid() || item.Assignment == (protocol.SessionID{})) {
 			return storeData{}, fmt.Errorf("invalid execution state at work item %d", item.ID)
@@ -831,6 +933,9 @@ func (s *Store) load() (storeData, error) {
 		if err := item.ExternalRefs.Validate(); err != nil {
 			return storeData{}, fmt.Errorf("invalid external refs at item %d: %w", item.ID, err)
 		}
+	}
+	if err := data.restoreDeletedItems(); err != nil {
+		return storeData{}, err
 	}
 	if err := data.indexHistory(); err != nil {
 		return storeData{}, err
@@ -1081,6 +1186,10 @@ func (s *Store) RecordPosition() (uint64, error) {
 }
 
 func (s *Store) save(data storeData) error {
+	if err := s.checkTaskGuards(&data); err != nil {
+		return err
+	}
+	data.pruneSourceState(time.Now().UnixMilli())
 	data.Version = storeVersion
 	file, err := os.CreateTemp(filepath.Dir(s.path), ".assistant-work-items-*.tmp")
 	if err != nil {
@@ -1121,12 +1230,49 @@ func (s *Store) save(data storeData) error {
 		entry.fileInfo = nil
 	}
 	entry.pendingNotify = true
+	if guard := data.guard; guard != nil && entry.taskGuards[guard.item.ID] == guard {
+		if item, err := data.item(guard.item.ID); err == nil {
+			guard.item = *item
+		}
+	}
 	return nil
+}
+
+func (data *storeData) indexRetiredWork(item Item, record TaskRecord) {
+	if record.Kind != RecordNodeWork || item.Node == (protocol.NodeID{}) ||
+		record.WorkID == (protocol.RequestID{}) || record.WorkID == item.WorkID {
+		return
+	}
+	key := nodeWorkKey{item.Node, record.WorkID}
+	if data.workIDs[key] != 0 {
+		return
+	}
+	if data.retiredWork == nil {
+		data.retiredWork = make(map[nodeWorkKey]retiredWorkBinding)
+	}
+	prev := data.retiredWork[key]
+	if prev.itemID == 0 || prev.itemID == item.ID {
+		if prev.child == (protocol.SessionID{}) {
+			prev.child = record.Assignment
+		}
+		prev.itemID = item.ID
+		data.retiredWork[key] = prev
+	}
+}
+
+func (data *storeData) hasNodeWorkRecord(itemID uint64, workID protocol.RequestID) bool {
+	for _, record := range data.Records {
+		if record.ItemID == itemID && record.Kind == RecordNodeWork && record.WorkID == workID {
+			return true
+		}
+	}
+	return false
 }
 
 func (data *storeData) rebuildIndexes() {
 	data.assignments = make(map[assignmentKey]uint64, len(data.Items))
 	data.workIDs = make(map[nodeWorkKey]uint64, len(data.Items))
+	data.retiredWork = make(map[nodeWorkKey]retiredWorkBinding)
 	for _, item := range data.Items {
 		if item.Assignment != (protocol.SessionID{}) {
 			data.indexAssignment(item, item.Assignment, item.Session)
@@ -1135,7 +1281,14 @@ func (data *storeData) rebuildIndexes() {
 			_ = data.indexNodeWork(item)
 		}
 	}
+	for id, deleted := range data.DeletedItems {
+		data.indexDeletedIdentity(id, deleted.Node, deleted.Work, deleted.Assignment)
+	}
 	for _, record := range data.Records {
+		if deleted, ok := data.DeletedItems[record.ItemID]; ok {
+			data.indexDeletedIdentity(record.ItemID, deleted.Node, record.WorkID, record.Assignment, record.PreviousAssignment)
+			continue
+		}
 		item, err := data.item(record.ItemID)
 		if err != nil {
 			continue
@@ -1148,6 +1301,7 @@ func (data *storeData) rebuildIndexes() {
 			if record.PreviousAssignment != (protocol.SessionID{}) {
 				data.indexAssignment(*item, record.PreviousAssignment, record.PreviousSession)
 			}
+			data.indexRetiredWork(*item, record)
 		}
 	}
 }

@@ -263,7 +263,7 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 	}
 
 	// 3. AutonomyAct lead dispatches task #1 WITHOUT pausing for user approval; history records standing_grant & uses=1!
-	// Step 0: lead calls dispatch_project_task -> child task session runs Step 1 (simple "Done") -> lead finishes Step 2!
+	// Step 0: lead calls dispatch_project_task -> child task session finishes (Step 1) -> lead finishes Step 2 -> delivery wake settles Step 3!
 	model.Reset(
 		nodetest.Step{
 			ID:   "disp-grant-1",
@@ -276,11 +276,12 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 		},
 		nodetest.Step{},
 		nodetest.Step{},
+		nodetest.Step{},
 	)
 	leadTurn1 := queueLeadMessage(leadTurn0.Session, "Dispatch autonomous task 1.")
 	assistantAwaitTurn(t, owner, leadTurn1, nil)
 
-	// Wait for the dispatched child task execution session to finish too so its usage is recorded.
+	// Wait for the dispatched child task execution session AND Alpha lead's delivery wake to settle before resetting model.
 	waitP1b(t, 10*time.Second, "dispatched child project task session to complete", func() bool {
 		snap := nodetest.Snapshot(t, owner)
 		for _, s := range snap.Sessions {
@@ -289,6 +290,14 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 			}
 		}
 		return false
+	})
+	waitP1b(t, 10*time.Second, "alpha lead delivery wake to settle", func() bool {
+		hist := readP1bConversation(t, owner, leadTurn0.Session)
+		if len(hist.Page.Runs) < 3 || len(hist.Page.Queue.Items) > 0 {
+			return false
+		}
+		last := hist.Page.Runs[len(hist.Page.Runs)-1]
+		return last.Status == "completed" || last.Status == "failed" || last.Status == "cancelled"
 	})
 
 	grantApprovals := findStandingGrantApprovals(t, owner, leadTurn0.Session)
@@ -341,6 +350,7 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 	assistantAwaitTurn(t, owner, betaTurn, nil)
 
 	// 5. Consume use #2 (exhausts MaxUses=2), then verify dispatch #3 IMMEDIATELY falls back to pending one-time approval!
+	runsBeforeTurn2 := len(readP1bConversation(t, owner, leadTurn0.Session).Page.Runs)
 	model.Reset(
 		nodetest.Step{
 			ID:   "disp-grant-2",
@@ -353,9 +363,18 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 		},
 		nodetest.Step{},
 		nodetest.Step{},
+		nodetest.Step{},
 	)
 	leadTurn2 := queueLeadMessage(leadTurn0.Session, "Dispatch autonomous task 2.")
 	assistantAwaitTurn(t, owner, leadTurn2, nil)
+	waitP1b(t, 10*time.Second, "alpha lead delivery wake #2 to settle", func() bool {
+		hist := readP1bConversation(t, owner, leadTurn0.Session)
+		if len(hist.Page.Runs) < runsBeforeTurn2+2 || len(hist.Page.Queue.Items) > 0 {
+			return false
+		}
+		last := hist.Page.Runs[len(hist.Page.Runs)-1]
+		return last.Status == "completed" || last.Status == "failed" || last.Status == "cancelled"
+	})
 	if len(findStandingGrantApprovals(t, owner, leadTurn0.Session)) != 2 {
 		t.Fatalf("expected 2 standing_grant approvals after use #2")
 	}

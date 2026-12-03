@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -161,11 +162,49 @@ func checkStorage(path, storage string) error {
 	if storage == "" {
 		return nil
 	}
-	relative, err := filepath.Rel(storage, path)
+	if storageInfo, err := os.Stat(storage); err == nil {
+		for current := filepath.Clean(path); ; {
+			if dirInfo, statErr := os.Stat(current); statErr == nil && os.SameFile(dirInfo, storageInfo) {
+				return fault(protocol.ErrorCodePermissionDenied, "Node storage cannot be opened as a query database")
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				break
+			}
+			current = parent
+		}
+	}
+	resolvedStorage := resolveExistingAncestors(storage)
+	resolvedPath := resolveExistingAncestors(path)
+	relative, err := filepath.Rel(strings.ToLower(resolvedStorage), strings.ToLower(resolvedPath))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return nil
 	}
 	return fault(protocol.ErrorCodePermissionDenied, "Node storage cannot be opened as a query database")
+}
+
+func resolveExistingAncestors(target string) string {
+	clean := filepath.Clean(target)
+	var suffix []string
+	for current := clean; ; {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			if len(suffix) == 0 {
+				return resolved
+			}
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return clean
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
 }
 
 func missing() error {

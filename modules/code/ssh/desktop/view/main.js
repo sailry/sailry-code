@@ -20,7 +20,7 @@ export default class Ssh extends View {
     this.text=messages(JSON.parse(context()).locale);this.profiles=[];this.projects=[];this.worktrees=[];this.connected=true;this.loaded=false;this.moduleMissing=false;
     this.selected=null;this.terminals=[];this.terminal=null;this.browsers=new Map();this.pending=null;this.outcome=null;this.error=null;this.target=null;this.resume=false;this.refreshRevision=0;this.refreshing=null;this.refreshAgain=false;
     this.terminalSelection=0;this.terminalClose=null;this.closingTerminals=new Set();this.home=false;
-    this.editor=null;this.picker=false;this.pickerProfile=null;this.pickerRevision=0;this.confirmation=null;this.fileEdit=null;this.commandOpen=false;this.transfer=null;this.dialog=0;this.jobs=[];this.transfersObserved=false;this.installing=null;
+    this.editor=null;this.picker=false;this.pickerProfile=null;this.pickerRevision=0;this.confirmation=null;this.fileEdit=null;this.commandOpen=false;this.transfer=null;this.dialog=0;this.jobs=[];this.transfersObserved=false;
     this.command=createText('',{multiline:true,rows:[2,6],placeholder:this.text.ssh_command_hint});this.output=[createText('',{multiline:true,rows:[2,12]}),createText('',{multiline:true,rows:[2,12]})];
     this.watch(nextChange,(change,cx)=>{this.connected=change.connected;if(change.connected)this.run(cx=>this.refresh(cx),cx);},cx,true);
     this.watch(nextTransfers,(value,cx)=>this.transfers(value,cx),cx,true);
@@ -177,13 +177,12 @@ export default class Ssh extends View {
     if(event.kind==='expand'){await files.expand(event.id,cx);return;}
     if(event.kind==='collapse'){files.expanded.delete(event.id);cx.notify();return;}
     // A file opens in the application's preview; a folder's row expands it.
-    if(event.kind==='open'){const entry=files.entry(event.id);if(entry&&entry.kind!=='directory')previewFile(files.profile,event.id);return;}
+    if(event.kind==='open'){const entry=files.entry(event.id);if(entry?.kind==='directory')await files.expand(event.id,cx);else if(entry)previewFile(files.profile,event.id);return;}
     if(event.kind==='external_drop'&&event.files){if(this.locked())return;const directory=files.entry(event.id)?.kind==='directory'?event.id:event.id?parent(event.id):files.path;for(const id of uploadDropped(files.profile,directory,event.files))transferAction(id,'start');return;}
     if(event.kind==='select'){files.select(event.id,event);cx.notify();return;}
     if(event.kind==='context'){if(!files.selected.includes(event.id))files.selected=[event.id];files.current=event.id;return;}
     if(event.kind==='command'){if(event.action==='select_all'){files.selected=files.visible();return;}return this.fileAction(this.fileId(event.action,event.id),cx);}
     if(event.kind==='menu')return this.fileAction(event.action,cx);
-    if(event.kind==='open'){const entry=files.entry(event.id);if(entry?.kind==='directory')await files.expand(event.id,cx);else if(entry)await this.download([event.id],cx);}
     if(event.kind==='drop'&&event.source){const destination=files.entry(event.id)?.kind==='directory'?event.id:event.id?parent(event.id):files.path,paths=files.selected.includes(event.source)?[...files.selected]:[event.source];if(paths.every(path=>path!==destination&&parent(path)!==destination&&!destination.startsWith(`${path}/`)))await this.mutate(this.fileScope(files),paths.map(path=>({path,action:{operation:'move',destination:join(destination,name(path))}})),cx);}
   }
   fileScope(files=this.files()){return files?{files,profile:files.profile,revision:files.revision}:null;}
@@ -196,7 +195,7 @@ export default class Ssh extends View {
     if(action==='refresh')return files.load(files.path,cx);if(action==='copy_path')return writeClipboard(paths.join('\n'));
     if(['copy','cut'].includes(action)){files.clipboard={paths:[...paths],cut:action==='cut'};return;}
     if(action==='paste'&&files.clipboard){const clipboard=files.clipboard,completed=await this.mutate(scope,clipboard.paths.map(path=>({path,action:{operation:clipboard.cut?'move':'copy',destination:join(directory,name(path))}})),cx);if(clipboard.cut&&completed)files.clipboard=null;return;}
-    if(action==='upload'){const ids=await selectUpload(scope.profile,directory,this.text.files_upload);if(this.fileOwner(scope))for(const id of ids)transferAction(id,'start');return;}
+    if(action==='upload'){const ids=await selectUpload(scope.profile,directory);if(this.fileOwner(scope))for(const id of ids)transferAction(id,'start');return;}
     if(action==='download')return this.download(paths,cx,scope);
     if(['rename','new_file','new_directory'].includes(action)){this.fileEdit={scope,action,path:paths[0],directory,input:createText(action==='rename'?name(paths[0]):'',{label:this.text.files_entry_name,placeholder:this.text.form_filename_hint})};this.dialog++;cx.notify();return;}
     if(action==='delete'){this.confirmation={label:'settings_delete',text:this.text.ssh_files_delete_confirm+'\n'+paths.join('\n'),run:cx=>this.mutate(scope,paths.map(path=>({path,action:{operation:'remove'}})),cx)};this.dialog++;cx.notify();}
@@ -211,7 +210,7 @@ export default class Ssh extends View {
   }
   submitFile(cx){const value=this.fileEdit;if(!value||this.locked()||!this.fileCurrent(value.scope))return;const text=readText(value.input);if(!text||/[\/\\\0]/.test(text)||['.','..'].includes(text))return;
     const action=value.action==='rename'?{path:value.path,action:{operation:'move',destination:join(parent(value.path),text)}}:{path:join(value.directory,text),action:{operation:'create',directory:value.action==='new_directory'}};this.close(cx);this.run(cx=>this.mutate(value.scope,[action],cx),cx);}
-  async download(paths,cx,scope=this.fileScope()){if(!this.fileCurrent(scope))return;const entries=paths.map(path=>({path,directory:scope.files.entry(path)?.kind==='directory'}));const ids=await selectDownload(scope.profile,entries,this.text.files_download);if(this.fileOwner(scope))for(const id of ids){try{transferAction(id,'start');}catch(_){/* Existing destinations await explicit replace. */}}cx.notify();}
+  async download(paths,cx,scope=this.fileScope()){if(!this.fileCurrent(scope))return;const entries=paths.map(path=>({path,directory:scope.files.entry(path)?.kind==='directory'}));const ids=await selectDownload(scope.profile,entries);if(this.fileOwner(scope))for(const id of ids){try{transferAction(id,'start');}catch(_){/* Existing destinations await explicit replace. */}}cx.notify();}
   transferAction(job,action,cx){transferAction(job.id,action);cx.notify();}
   render(){return render(this);}
 }

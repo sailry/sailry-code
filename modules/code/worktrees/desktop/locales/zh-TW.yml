@@ -1,2 +1,4 @@
+worktree_fork_from_branch: "從分支派生"
+worktree_location_created_changed: "工作樹已建立，但目前工作區已切換"
 worktree_create_and_use: "建立並使用工作樹"
 worktree_fork_source: "來源分支"

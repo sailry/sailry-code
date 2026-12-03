@@ -124,13 +124,9 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			prepare = state.prepareSave
 			format = state.formatSaved
 		case "database_catalog":
-			prepare = state.prepareOp(nil)
-		case "database_query":
-			readOnly := false
-			prepare = state.prepareOp(&readOnly)
-		case "database_execute":
-			write := true
-			prepare = state.prepareOp(&write)
+			prepare = state.prepareOp(false)
+		case "database_query", "database_execute":
+			prepare = state.prepareOp(true)
 		}
 		tool, err := host.ConnectionTool(inv, native.ConnectionToolConfig{
 			Spec:            spec,
@@ -317,9 +313,9 @@ func (s *turnState) prepareConnections(_ context.Context, raw json.RawMessage) (
 	return json.RawMessage(`{}`), nil
 }
 
-func (s *turnState) prepareOp(write *bool) func(context.Context, json.RawMessage) (json.RawMessage, error) {
+func (s *turnState) prepareOp(hasSQL bool) func(context.Context, json.RawMessage) (json.RawMessage, error) {
 	allowed := []string{"connection", "database"}
-	if write != nil {
+	if hasSQL {
 		allowed = []string{"connection", "database", "sql"}
 	}
 	return func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -341,7 +337,7 @@ func (s *turnState) prepareOp(write *bool) func(context.Context, json.RawMessage
 				return nil, invalidFault("Invalid database tool arguments")
 			}
 		}
-		if write != nil {
+		if hasSQL {
 			if _, ok := args["sql"].(string); !ok {
 				return nil, invalidFault("Invalid database tool arguments")
 			}

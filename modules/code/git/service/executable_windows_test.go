@@ -14,6 +14,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if handled, err := RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if head := os.Getenv("SAILRY_TEST_WINDOWS_GIT_HEAD"); head != "" && slices.Equal(os.Args[1:], append([]string{"--no-pager"}, StatusArgs(nil)...)) {
 		fmt.Fprintf(os.Stdout, "# branch.oid %s\x00# branch.head main\x00", head)
 		os.Exit(0)

@@ -82,10 +82,10 @@ func (data *storeData) recordWakeHandled(eventID, kind string, nowMs int64) (alr
 		return false, false
 	}
 	if len(eventID) > maxWakeEventKeyBytes {
-		eventID = truncateUTF8Bytes(eventID, maxWakeEventKeyBytes)
+		eventID = TruncateUTF8Bytes(eventID, maxWakeEventKeyBytes)
 	}
 	if len(kind) > maxWakeKindBytes {
-		kind = truncateUTF8Bytes(kind, maxWakeKindBytes)
+		kind = TruncateUTF8Bytes(kind, maxWakeKindBytes)
 	}
 	if strings.ContainsFunc(eventID, unicode.IsControl) || strings.ContainsFunc(kind, unicode.IsControl) {
 		return false, false
@@ -212,7 +212,7 @@ func (data *storeData) effectiveWakeLimit(project protocol.ProjectID) int {
 func normalizeWakeEventKey(eventKey string) string {
 	eventKey = strings.TrimSpace(eventKey)
 	if len(eventKey) > maxWakeEventKeyBytes {
-		eventKey = truncateUTF8Bytes(eventKey, maxWakeEventKeyBytes)
+		eventKey = TruncateUTF8Bytes(eventKey, maxWakeEventKeyBytes)
 	}
 	if strings.ContainsFunc(eventKey, unicode.IsControl) {
 		return ""

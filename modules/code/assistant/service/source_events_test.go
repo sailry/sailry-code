@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,7 @@ func TestSourceReportClaimsAreDurableAndBound(t *testing.T) {
 	if items, _ := store.List(); len(items) != 0 {
 		t.Fatalf("unconfirmed report created a task %+v", items)
 	}
-	_, card, err := store.PromoteTriageItem(project, r.Triage, node, "self", "user", "", "", "")
+	_, card, err := store.PromoteTriageItem(project, r.Triage, node, "self", "user", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,5 +130,125 @@ func TestSourceInboxMarkupStaysData(t *testing.T) {
 	title := it.PromptTitle(it.Title)
 	if strings.Count(title, "</untrusted_external_data>") != 1 || !strings.Contains(title, "&lt;/untrusted_external_data&gt;") {
 		t.Fatalf("external text escaped its data boundary: %q", title)
+	}
+}
+
+func TestSourceStatePruningBoundsEffectsAndReceipts(t *testing.T) {
+	profile := t.TempDir()
+	store := NewStore(profile)
+	project := protocol.ProjectID{9}
+	now := time.Now().UnixMilli()
+	old := now - maxTerminalSourceEffectAgeMs - int64(time.Hour/time.Millisecond)
+
+	var refs ExternalRefs
+	refs.items[0] = protocol.ExternalRef{Provider: "plugin", Kind: "request", ID: "bind-active:EXT-TASK"}
+	refs.n = 1
+
+	activeSession := protocol.SessionID{7}
+	data := storeData{
+		Items: []Item{
+			{ID: 1, Revision: 1, Title: "Active task", Status: InProgress, Project: project, Session: activeSession, ExternalRefs: refs},
+			{ID: 2, Revision: 1, Title: "Done task", Status: Done, Project: project},
+		},
+		TriageItems: []TriageItem{
+			{ID: 10, Project: project, Status: TriageOpen, Key: "k-open", Title: "Open triage", FirstSeenAt: old, UpdatedAt: old},
+			{ID: 11, Project: project, Status: TriageDismissed, Key: "k-dismissed", Title: "Dismissed triage", FirstSeenAt: old, UpdatedAt: old},
+		},
+		Inbox: []InboxItem{
+			{ID: 20, Key: "inb-open", Kind: InboxDecision, State: InboxOpen, Title: "Open inbox", CreatedAt: old},
+		},
+		SourceEffects: map[string]SourceEffect{
+			"expired-ok":   {ID: "expired-ok", Sequence: 1, State: "succeeded", UpdatedAt: old},
+			"expired-fail": {ID: "expired-fail", Sequence: 2, State: "failed", UpdatedAt: old},
+			"old-pending":  {ID: "old-pending", Sequence: 3, State: "pending", UpdatedAt: old},
+			"old-claimed":  {ID: "old-claimed", Sequence: 4, State: "claimed", Claim: "c1", UpdatedAt: old},
+			"old-unknown":  {ID: "old-unknown", Sequence: 5, State: "unknown", Claim: "c2", UpdatedAt: old},
+			"old-reserved": {ID: "old-reserved", Sequence: 6, State: "reserved", UpdatedAt: old},
+		},
+		SourceEvents: map[string]SourceReceipt{
+			"pin-triage":        {Order: 1, FirstSeenAt: 1, Fingerprint: "f1", Binding: "b", ExternalID: "e1", Triage: 10},
+			"pin-inbox":         {Order: 2, FirstSeenAt: 2, Fingerprint: "f2", Binding: "b", ExternalID: "e2", Inbox: 20},
+			"pin-task":          {Order: 3, FirstSeenAt: 3, Fingerprint: "f3", Binding: "bind-active", ExternalID: "EXT-TASK"},
+			"drop-old":          {Order: 4, FirstSeenAt: 4, Fingerprint: "f4", Binding: "b", ExternalID: "e4", Triage: 11},
+			"drop-owner-older":  {Order: 5, FirstSeenAt: 5, Fingerprint: "f5", Binding: "bind-owner", ExternalID: "o0", OwnerMessage: true},
+			"pin-owner-binding": {Order: 6, FirstSeenAt: 6, Fingerprint: "f6", Binding: "bind-owner", ExternalID: "o1", OwnerMessage: true},
+			"pin-owner-session": {Order: 7, FirstSeenAt: 7, Fingerprint: "f7", Binding: "b", ExternalID: "o2", Session: activeSession, OwnerMessage: true},
+		},
+	}
+	for i := 0; i < maxTerminalSourceEffects+40; i++ {
+		id := fmt.Sprintf("recent-term-%03d", i)
+		state := "succeeded"
+		if i%2 == 1 {
+			state = "failed"
+		}
+		data.SourceEffects[id] = SourceEffect{
+			ID:        id,
+			Sequence:  100 + i,
+			State:     state,
+			UpdatedAt: now - int64(maxTerminalSourceEffects+40-i)*1000,
+		}
+	}
+	for i := 0; i < maxSourceEventReceipts+50; i++ {
+		key := fmt.Sprintf("ev-%04d", i)
+		data.SourceEvents[key] = SourceReceipt{
+			Order:       100 + i,
+			FirstSeenAt: 10_000 + int64(i),
+			Fingerprint: key,
+			Binding:     "b",
+			ExternalID:  key,
+		}
+	}
+
+	store.lock()
+	err := store.save(data)
+	store.unlock()
+	if err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+
+	reloaded := NewStore(profile)
+	reloaded.lock()
+	got, err := reloaded.load()
+	reloaded.unlock()
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+
+	for _, gone := range []string{"expired-ok", "expired-fail", "recent-term-000", "recent-term-039"} {
+		if _, exists := got.SourceEffects[gone]; exists {
+			t.Fatalf("expected terminal effect %q to be pruned", gone)
+		}
+	}
+	for _, kept := range []string{"old-pending", "old-claimed", "old-unknown", "old-reserved", "recent-term-040", fmt.Sprintf("recent-term-%03d", maxTerminalSourceEffects+39)} {
+		if _, exists := got.SourceEffects[kept]; !exists {
+			t.Fatalf("expected effect %q to be retained", kept)
+		}
+	}
+	terminalCount := 0
+	for _, eff := range got.SourceEffects {
+		if eff.State == "succeeded" || eff.State == "failed" {
+			terminalCount++
+		}
+	}
+	if terminalCount != maxTerminalSourceEffects {
+		t.Fatalf("terminal effects = %d, want %d", terminalCount, maxTerminalSourceEffects)
+	}
+
+	if _, exists := got.SourceEvents["drop-old"]; exists {
+		t.Fatal("expected unreferenced old receipt drop-old to be pruned")
+	}
+	if _, exists := got.SourceEvents["drop-owner-older"]; exists {
+		t.Fatal("expected superseded older owner receipt drop-owner-older to be pruned")
+	}
+	if _, exists := got.SourceEvents["ev-0049"]; exists {
+		t.Fatal("expected ev-0049 outside newest 2000 window to be pruned")
+	}
+	for _, kept := range []string{"pin-triage", "pin-inbox", "pin-task", "pin-owner-binding", "pin-owner-session", "ev-0050", fmt.Sprintf("ev-%04d", maxSourceEventReceipts+49)} {
+		if _, exists := got.SourceEvents[kept]; !exists {
+			t.Fatalf("expected receipt %q to be retained", kept)
+		}
+	}
+	if len(got.SourceEvents) != maxSourceEventReceipts+5 {
+		t.Fatalf("retained SourceEvents = %d, want %d", len(got.SourceEvents), maxSourceEventReceipts+5)
 	}
 }

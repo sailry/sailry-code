@@ -132,13 +132,16 @@ func imTaskStatusLabel(item assistant.Item) string {
 	if strings.TrimSpace(item.NeedsInput) != "" {
 		return "待回复"
 	}
+	if item.NeedsOwnerReview() {
+		return "待验收"
+	}
 	switch item.Status {
 	case assistant.Todo:
 		return "待处理"
 	case assistant.InProgress:
 		return "进行中"
 	case assistant.InReview:
-		return "待验收"
+		return "审核中"
 	case assistant.Done:
 		return "已完成"
 	case assistant.Cancelled:

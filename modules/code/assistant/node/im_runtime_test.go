@@ -87,7 +87,7 @@ func TestBuiltinChannelDeliversLinkedTaskEventsToOriginalMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, card, err := store.PromoteTriageItem(project, r.Triage, host.LocalNodeID(), "self", "user", "", "", "")
+	_, card, err := store.PromoteTriageItem(project, r.Triage, host.LocalNodeID(), "self", "user", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestBuiltinChannelDeliversLinkedTaskEventsToOriginalMessage(t *testing.T) {
 	}
 }
 
-func TestZeroConfigOpenGroupChannelAutoRoutesAndReplies(t *testing.T) {
+func TestZeroConfigOpenGroupChannelAdmitsUnconfiguredSenderAsMemberOnly(t *testing.T) {
 	host, svc, store := newPluginChannelTestHost(t, nil)
 	team := protocol.NewTeamID()
 	host.teams = []protocol.TeamProfile{{ID: team, Name: "Dev", Revision: 1}}
@@ -141,15 +141,14 @@ func TestZeroConfigOpenGroupChannelAutoRoutesAndReplies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(host.turns) != 1 || host.turns[0].Message.ExternalSender.Name != "Lix" || host.turns[0].Message.Text != "hello group" {
-		t.Fatalf("expected open group channel turn, got %+v", host.turns)
+	if len(host.turns) != 0 {
+		t.Fatalf("unconfigured sender on open group channel must not queue an owner turn, got %+v", host.turns)
 	}
-	turn := protocol.TurnID{21}
-	module{}.OnTurnCompleted(t.Context(), host, native.TurnCompletionEvent{Turn: turn, ReplyText: "Group lead reply"})
-	out := &recordedIM{}
-	w := &imWorker{ctx: t.Context(), driver: out, ready: true, conn: conn}
-	r.drainIM(w, src)
-	if len(out.sent) != 1 || out.sent[0].Target != "wr_chat_99" || out.sent[0].Summary != "Group lead reply" {
-		t.Fatalf("expected reply routed back to wr_chat_99, got %+v", out.sent)
+	if len(host.posts) != 1 || host.posts[0].ExternalSender == nil || host.posts[0].ExternalSender.Name != "Lix" || host.posts[0].Text != "hello group" {
+		t.Fatalf("expected member discussion post, got %+v", host.posts)
+	}
+	openInbox, err := store.ListInbox(protocol.ProjectID{}, false)
+	if err != nil || len(openInbox) != 1 || openInbox[0].Recipient != "team:"+team.String() {
+		t.Fatalf("expected 1 open group inbox decision item, got %+v (%v)", openInbox, err)
 	}
 }

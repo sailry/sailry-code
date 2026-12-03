@@ -111,7 +111,7 @@ func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) {
 		label := i18n.T(c, "git_diff")
 		b := kit.Ghost(c.Key("diff"), label, false).Height(28).PaddingX(8).Disabled(len(entries) == 0)
 		kit.Tooltip(c, b, i18n.T(c, "git_view_diff"))
-		b.Children(func() { ui.Text(c, label).FontSize(13) }).OnClick(func() { open(allChanges) })
+		b.Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(func() { open(allChanges) })
 		stats(c, p, add, del)
 		ui.Spacer(c)
 		g := pr.menus(c)
@@ -360,13 +360,13 @@ func (pr *repository) commitBox(c *ui.Context, stacked bool) {
 				if v.amend {
 					label := i18n.T(c, "git_amend")
 					kit.Ghost(c.Key("amend"), label, false).Height(20).PaddingX(6).
-						Children(func() { ui.Text(c, label).FontSize(12) }).OnClick(func() { pr.toggleAmend() })
+						Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(func() { pr.toggleAmend() })
 				}
 				if v.signoff {
-					ui.Text(c, i18n.T(c, "git_signoff")).FontSize(12)
+					ui.Text(c, i18n.T(c, "git_signoff")).FontSize(14)
 				}
 				if v.skip {
-					ui.Text(c, i18n.T(c, "git_skip_hooks")).FontSize(12)
+					ui.Text(c, i18n.T(c, "git_skip_hooks")).FontSize(14)
 				}
 			})
 		}
@@ -602,7 +602,7 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 						kit.Diff(c, box, old, next,
 							kit.DiffOptions{Language: editor.LanguageFor(ch.Path), Fit: true, Split: native.DiffSplit(c, narrow)})
 						if metadata.Scope == "all" && metadata.Partial {
-							ui.Text(c, i18n.T(c, "git_diff_partial")).FontSize(12).Padding(8, 12).TextColor(p.MutedForeground)
+							ui.Text(c, i18n.T(c, "git_diff_partial")).FontSize(14).Padding(8, 12).TextColor(p.MutedForeground)
 						}
 					}
 				}

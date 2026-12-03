@@ -67,7 +67,7 @@ func (s *Service) CreateManagedWorktree(ctx context.Context, source, main string
 	changes := []capturedChange{}
 	if input.IncludeChanges {
 		s.Invalidate(source)
-		status, err := s.Status(ctx, source)
+		status, err := s.FreshStatus(ctx, source)
 		if err != nil {
 			return "", err
 		}

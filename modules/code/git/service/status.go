@@ -16,7 +16,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	fdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
 	idxfmt "github.com/go-git/go-git/v5/plumbing/format/index"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -68,7 +67,7 @@ func (s *Service) Status(ctx context.Context, root string) (protocol.GitStatus, 
 		slot = &statusSlot{done: make(chan struct{}), cancel: cancel}
 		s.statuses[root] = slot
 		go func(slot *statusSlot) {
-			value, err := s.status(owned, root)
+			value, err := s.readStatus(owned, root, false)
 			s.mu.Lock()
 			slot.value, slot.err = value, err
 			const ttl = time.Second
@@ -120,30 +119,76 @@ func (s *Service) Status(ctx context.Context, root string) (protocol.GitStatus, 
 		return result, slot.err
 	}
 }
-func (s *Service) status(ctx context.Context, root string) (protocol.GitStatus, error) {
+
+const freshStatusRetries = 3
+
+// FreshStatus samples the checkout at the time of a review or admission.
+func (s *Service) FreshStatus(ctx context.Context, root string) (protocol.GitStatus, error) {
+	return s.readStatus(ctx, root, true)
+}
+
+func (s *Service) readStatus(ctx context.Context, root string, strict bool) (protocol.GitStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	value, err := s.readStatusSnapshot(ctx, root)
-	var failure *protocol.Fault
-	if errors.As(err, &failure) && failure.Code == protocol.ErrorCodeConflict &&
-		(failure.GitInspectionReason == protocol.GitInspectionIndexChanged || failure.GitInspectionReason == protocol.GitInspectionHeadChanged) {
-		if stopped := checkContext(ctx); stopped != nil {
-			return protocol.GitStatus{}, statusFailure(stopped, protocol.GitInspectionDeadlineExceeded)
-		}
-		resampled, readErr := s.readStatusSnapshot(ctx, root)
-		if readErr == nil && resampled.Kind == protocol.RepositoryKindDirectory {
+	maxRetries := 1
+	if strict {
+		maxRetries = freshStatusRetries
+	}
+	var firstErr error
+	for attempt := 0; ; attempt++ {
+		value, err := s.readStatusSnapshot(ctx, root)
+		if attempt > 0 && err == nil && value.Kind == protocol.RepositoryKindDirectory {
 			// The repository disappeared between reads; no Git snapshot was verified.
+			return protocol.GitStatus{}, firstErr
+		}
+		var failure *protocol.Fault
+		if !errors.As(err, &failure) || failure.Code != protocol.ErrorCodeConflict ||
+			(failure.GitInspectionReason != protocol.GitInspectionIndexChanged && failure.GitInspectionReason != protocol.GitInspectionHeadChanged) {
+			return value, err
+		}
+		if attempt == 0 {
+			firstErr = err
+		}
+		if attempt >= maxRetries {
+			if !strict && failure.GitInspectionReason == protocol.GitInspectionIndexChanged {
+				return value, nil
+			}
 			return protocol.GitStatus{}, err
 		}
-		return resampled, readErr
+		if stopped := s.waitStatusRetry(ctx); stopped != nil {
+			return protocol.GitStatus{}, statusFailure(stopped, protocol.GitInspectionDeadlineExceeded)
+		}
 	}
-	return value, err
+}
+
+func (s *Service) waitStatusRetry(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if s.retryBackoff <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(s.retryBackoff)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return mapError(ctx.Err())
+	case <-timer.C:
+		return checkContext(ctx)
+	}
+}
+
+type indexedLineStats struct {
+	index    int
+	staged   protocol.GitLineStats
+	unstaged protocol.GitLineStats
+	diff     protocol.GitLineStats
 }
 
 func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol.GitStatus, error) {
 	r, err := s.openDiffWorktree(ctx, root)
 	if err != nil {
-		if _, e := os.Lstat(filepath.Join(root, ".git")); errors.Is(e, os.ErrNotExist) {
+		if _, e := os.Lstat(filepath.Join(root, ".git")); isMissingPathError(e) {
 			return protocol.GitStatus{Kind: protocol.RepositoryKindDirectory, Entries: []protocol.GitEntry{}, Repositories: childRepositories(ctx, root)}, nil
 		}
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionWorktreeOpenFailed)
@@ -174,46 +219,9 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
-	// Line statistics read the HEAD tree and the index once for the whole status.
-	var tree *object.Tree
-	var staged map[string]*idxfmt.Entry
-	var treeErr, indexErr error
-	if s.stats > 0 && slices.ContainsFunc(result.Entries, func(entry protocol.GitEntry) bool { return !entry.Conflicted }) {
-		tree, treeErr = headTree(r)
-		var idx *idxfmt.Index
-		if idx, indexErr = r.Storer.Index(); indexErr == nil {
-			staged = make(map[string]*idxfmt.Entry, len(idx.Entries))
-			for _, item := range idx.Entries {
-				if staged[item.Name] == nil {
-					staged[item.Name] = item
-				}
-			}
-		}
-	}
 	filtered := result.Entries[:0]
-	// Line statistics share the status deadline with Git itself. Past their
-	// share the remaining entries keep the uncounted marker they were parsed with.
-	budget := time.Now().Add(s.stats)
-	// The unstaged side of a count is the content Git would store, so a file
-	// whose line endings are converted counts its edited lines only. A file
-	// behind a filter driver counts no lines and its driver is not run again.
-	var ids map[string]plumbing.Hash
-	var driven map[string]bool
-	if s.stats > 0 {
-		paths := []string{}
-		for _, entry := range result.Entries {
-			if entry.Unstaged != nil && !entry.Conflicted {
-				paths = append(paths, entry.Path)
-			}
-		}
-		if len(paths) > 0 {
-			counting, stop := context.WithDeadline(ctx, budget)
-			driven = s.filtered(counting, root, r, paths)
-			paths = slices.DeleteFunc(paths, func(path string) bool { return driven[path] })
-			ids = s.storedIDs(counting, root, paths, statLimit)
-			stop()
-		}
-	}
+	infos := make([]os.FileInfo, 0, len(result.Entries))
+	statErrs := make([]error, 0, len(result.Entries))
 	for _, entry := range result.Entries {
 		if err := checkContext(ctx); err != nil {
 			return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
@@ -224,68 +232,176 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol
 			continue
 		}
 		info, statErr := os.Lstat(path)
-		if statErr == nil {
-			if info.ModTime().UnixMilli() >= 0 {
-				entry.ModifiedMs = ptr(uint64(info.ModTime().UnixMilli()))
-			}
-		}
-		if !entry.Conflicted && time.Until(budget) > 0 {
-			committed, committedErr := content{}, treeErr
-			if committedErr == nil {
-				committed, committedErr = treeSide(tree, entry.Path)
-			}
-			indexed, indexedErr := content{}, indexErr
-			if item := staged[entry.Path]; indexedErr == nil && item != nil {
-				indexed = content{hash: item.Hash, mode: item.Mode, exists: true}
-			}
-			shared := committedErr == nil && indexedErr == nil && sameContent(committed, indexed)
-			if indexedErr == nil {
-				indexed, indexedErr = indexed.loadBlob(r, statLimit)
-			}
-			if shared {
-				committed, committedErr = indexed, indexedErr
-			} else if committedErr == nil {
-				committed, committedErr = committed.loadBlob(r, statLimit)
-			}
-			var working content
-			var workingErr error
-			if driven[entry.Path] {
-				working, workingErr = opaque(root, entry.Path)
-			} else if statErr == nil && info.Mode().IsRegular() && info.Size() > statLimit {
-				// A file over the limit is neither read nor hashed: status
-				// already says that it changed.
-				working = content{exists: true, binary: true, large: true}
-			} else {
-				working, workingErr = workingContent(root, entry.Path, statLimit)
-				if workingErr == nil {
-					working = stored(working, ids[entry.Path])
-				}
-			}
-			// An entry changed on one side only needs one comparison.
-			entry.StagedDiff = lineStats(committed, indexed, committedErr, indexedErr, time.Until(budget))
-			entry.UnstagedDiff = lineStats(indexed, working, indexedErr, workingErr, time.Until(budget))
-			switch {
-			case committedErr == nil && indexedErr == nil && sameContent(committed, indexed):
-				entry.Diff = entry.UnstagedDiff
-			case indexedErr == nil && workingErr == nil && sameContent(indexed, working):
-				entry.Diff = entry.StagedDiff
-			default:
-				entry.Diff = lineStats(committed, working, committedErr, workingErr, time.Until(budget))
-			}
+		if statErr == nil && info.ModTime().UnixMilli() >= 0 {
+			entry.ModifiedMs = ptr(uint64(info.ModTime().UnixMilli()))
 		}
 		filtered = append(filtered, entry)
+		infos = append(infos, info)
+		statErrs = append(statErrs, statErr)
 	}
+
+	// Line statistics run under their own sub-deadline (capped at half the
+	// remaining context deadline) so slow blob/NTFS scans leave uncounted
+	// markers instead of failing the status command.
+	share := s.stats
+	if deadline, ok := ctx.Deadline(); ok {
+		if half := time.Until(deadline) / 2; half < share {
+			share = max(half, 0)
+		}
+	}
+	recheckRepo := r
+	if share > 0 && slices.ContainsFunc(filtered, func(entry protocol.GitEntry) bool { return !entry.Conflicted }) {
+		budget := time.Now().Add(share)
+		counting, stop := context.WithDeadline(ctx, budget)
+		snapshot := append([]protocol.GitEntry(nil), filtered...)
+		updates := make(chan indexedLineStats, len(snapshot))
+		go func(entries []protocol.GitEntry, entryInfos []os.FileInfo, entryStatErrs []error) {
+			defer close(updates)
+			if counting.Err() != nil || time.Until(budget) <= 0 {
+				return
+			}
+			tree, treeErr := headTree(r)
+			var staged map[string]*idxfmt.Entry
+			var indexErr error
+			if counting.Err() == nil && time.Until(budget) > 0 {
+				var idx *idxfmt.Index
+				if idx, indexErr = r.Storer.Index(); indexErr == nil {
+					staged = make(map[string]*idxfmt.Entry, len(idx.Entries))
+					for _, item := range idx.Entries {
+						if staged[item.Name] == nil {
+							staged[item.Name] = item
+						}
+					}
+				}
+			}
+			// The unstaged side of a count is the content Git would store, so a
+			// file whose line endings are converted counts its edited lines only.
+			// A file behind a filter driver counts no lines and its driver is not run again.
+			paths := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				if entry.Unstaged != nil && !entry.Conflicted {
+					paths = append(paths, entry.Path)
+				}
+			}
+			var ids map[string]plumbing.Hash
+			var driven map[string]bool
+			if len(paths) > 0 && counting.Err() == nil && time.Until(budget) > 0 {
+				driven = s.filtered(counting, root, r, paths)
+				paths = slices.DeleteFunc(paths, func(path string) bool { return driven[path] })
+				if len(paths) > 0 && counting.Err() == nil && time.Until(budget) > 0 {
+					ids = s.storedIDs(counting, root, paths, statLimit)
+				}
+			}
+			for i, entry := range entries {
+				if entry.Conflicted || counting.Err() != nil || time.Until(budget) <= 0 {
+					continue
+				}
+				committed, committedErr := content{}, treeErr
+				if committedErr == nil {
+					committed, committedErr = treeSide(tree, entry.Path)
+				}
+				indexed, indexedErr := content{}, indexErr
+				if item := staged[entry.Path]; indexedErr == nil && item != nil {
+					indexed = content{hash: item.Hash, mode: item.Mode, exists: true}
+				}
+				shared := committedErr == nil && indexedErr == nil && sameContent(committed, indexed)
+				if indexedErr == nil && time.Until(budget) > 0 {
+					indexed, indexedErr = indexed.loadBlob(r, statLimit)
+				}
+				if shared {
+					committed, committedErr = indexed, indexedErr
+				} else if committedErr == nil && time.Until(budget) > 0 {
+					committed, committedErr = committed.loadBlob(r, statLimit)
+				}
+				if counting.Err() != nil || time.Until(budget) <= 0 {
+					return
+				}
+				var working content
+				var workingErr error
+				if driven[entry.Path] {
+					working, workingErr = opaque(root, entry.Path)
+				} else if entryStatErrs[i] == nil && entryInfos[i].Mode().IsRegular() && entryInfos[i].Size() > statLimit {
+					// A file over the limit is neither read nor hashed: status
+					// already says that it changed.
+					working = content{exists: true, binary: true, large: true}
+				} else {
+					working, workingErr = workingContent(root, entry.Path, statLimit)
+					if workingErr == nil {
+						working = stored(working, ids[entry.Path])
+					}
+				}
+				if counting.Err() != nil || time.Until(budget) <= 0 {
+					return
+				}
+				// An entry changed on one side only needs one comparison.
+				stagedDiff := lineStats(committed, indexed, committedErr, indexedErr, time.Until(budget))
+				unstagedDiff := lineStats(indexed, working, indexedErr, workingErr, time.Until(budget))
+				var totalDiff protocol.GitLineStats
+				switch {
+				case committedErr == nil && indexedErr == nil && sameContent(committed, indexed):
+					totalDiff = unstagedDiff
+				case indexedErr == nil && workingErr == nil && sameContent(indexed, working):
+					totalDiff = stagedDiff
+				default:
+					totalDiff = lineStats(committed, working, committedErr, workingErr, time.Until(budget))
+				}
+				updates <- indexedLineStats{index: i, staged: stagedDiff, unstaged: unstagedDiff, diff: totalDiff}
+			}
+		}(snapshot, infos, statErrs)
+
+		completed := false
+	collect:
+		for {
+			select {
+			case item, ok := <-updates:
+				if !ok {
+					completed = true
+					break collect
+				}
+				filtered[item.index].StagedDiff = item.staged
+				filtered[item.index].UnstagedDiff = item.unstaged
+				filtered[item.index].Diff = item.diff
+			case <-counting.Done():
+				break collect
+			}
+		}
+		stop()
+		if !completed {
+			for {
+				select {
+				case item, ok := <-updates:
+					if !ok {
+						completed = true
+						goto doneStats
+					}
+					filtered[item.index].StagedDiff = item.staged
+					filtered[item.index].UnstagedDiff = item.unstaged
+					filtered[item.index].Diff = item.diff
+				default:
+					goto doneStats
+				}
+			}
+		doneStats:
+			if !completed {
+				if err := checkContext(ctx); err != nil {
+					return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
+				}
+				recheckRepo, err = s.openReadWorktree(ctx, root)
+				if err != nil {
+					return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionWorktreeOpenFailed)
+				}
+			}
+		}
+	}
+
 	if err := checkContext(ctx); err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
 	}
-	next, err := indexRevision(root, r)
+	next, err := indexRevision(root, recheckRepo)
 	if err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionIndexRecheckFailed)
 	}
-	if next != revision {
-		return protocol.GitStatus{}, statusFault(protocol.ErrorCodeConflict, "Git metadata changed during status inspection", protocol.GitInspectionIndexChanged)
-	}
-	afterHead, err := head(r)
+	afterHead, err := head(recheckRepo)
 	if err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionHeadRecheckFailed)
 	}
@@ -293,8 +409,11 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol
 		!sameString(result.Head, afterHead.Head) || !sameString(result.Branch, afterHead.Branch) {
 		return protocol.GitStatus{}, statusFault(protocol.ErrorCodeConflict, "Git metadata changed during status inspection", protocol.GitInspectionHeadChanged)
 	}
-	result.IndexRevision = ptr(revision)
+	result.IndexRevision = ptr(next)
 	result.Entries = filtered
+	if next != revision {
+		return result, statusFault(protocol.ErrorCodeConflict, "Git metadata changed during status inspection", protocol.GitInspectionIndexChanged)
+	}
 	return result, nil
 }
 

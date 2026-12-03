@@ -158,7 +158,7 @@ func sanitizeExternalError(err error) string {
 	if clean == "" {
 		clean = "external source request failed"
 	}
-	return truncateUTF8(clean, 512)
+	return assistant.TruncateUTF8Bytes(clean, 512)
 }
 
 func safeHTTPURL(raw string) string {
@@ -220,7 +220,7 @@ func extractAPIMessage(body []byte) string {
 	if msg == "" {
 		return ""
 	}
-	return truncateUTF8(sanitizeExternalError(errors.New(msg)), 160)
+	return assistant.TruncateUTF8Bytes(sanitizeExternalError(errors.New(msg)), 160)
 }
 
 type ghIssuePayload struct {
@@ -373,7 +373,7 @@ func pollGitHubSource(
 					ID:        fmt.Sprintf("%s/%s#%d", src.Owner, src.Repo, issue.Number),
 					Key:       key,
 					URL:       urlStr,
-					Revision:  truncateUTF8(rev, 128),
+					Revision:  assistant.TruncateUTF8Bytes(rev, 128),
 					UpdatedAt: updatedMs,
 				}
 				var author string
@@ -435,7 +435,7 @@ func pollGitHubSource(
 				if branch == "" {
 					branch = "default"
 				}
-				key := truncateUTF8(strings.TrimSpace(workflow+"/"+branch), 128)
+				key := assistant.TruncateUTF8Bytes(strings.TrimSpace(workflow+"/"+branch), 128)
 				updatedMs := parseRFC3339Millis(run.UpdatedAt, nowMs)
 				rev := sha
 				if rev == "" {
@@ -447,7 +447,7 @@ func pollGitHubSource(
 					ID:        fmt.Sprintf("%s/%s@%d", src.Owner, src.Repo, run.ID),
 					Key:       key,
 					URL:       safeHTTPURL(run.HTMLURL),
-					Revision:  truncateUTF8(rev, 128),
+					Revision:  assistant.TruncateUTF8Bytes(rev, 128),
 					UpdatedAt: updatedMs,
 				}
 				title := fmt.Sprintf("CI failed: %s on %s", workflow, branch)
@@ -554,9 +554,9 @@ func pollSentrySource(
 				Provider:  "sentry",
 				Kind:      "issue",
 				ID:        fmt.Sprintf("%s/%s/%s", src.SentryOrg, src.SentryProject, idTail),
-				Key:       truncateUTF8(key, 128),
+				Key:       assistant.TruncateUTF8Bytes(key, 128),
 				URL:       urlStr,
-				Revision:  truncateUTF8(strings.TrimSpace(issue.LastSeen), 128),
+				Revision:  assistant.TruncateUTF8Bytes(strings.TrimSpace(issue.LastSeen), 128),
 				UpdatedAt: updatedMs,
 			}
 			title := strings.TrimSpace(issue.Title)
@@ -819,7 +819,13 @@ func pollProjectSources(
 		pollErr := errors.Join(f.preErr, f.pollErr)
 		f.nextCursor.LastPolledAt = nowMs
 		f.nextCursor.LastError = sanitizeExternalError(pollErr)
-		changed, applied, err := svc.store.ApplyProjectSourcePollResult(nodeID, f.src, f.nextCursor, f.drafts, nowMs)
+		reconcileClosed := pollErr == nil &&
+			(f.src.Kind == assistant.SourceKindGitHubRepo || f.src.Kind == assistant.SourceKindSentryProject) &&
+			f.src.Cursor.Page == "" && f.src.Cursor.PullsPage == "" && f.src.Cursor.ActionsPage == "" &&
+			f.nextCursor.Page == "" && f.nextCursor.PullsPage == "" && f.nextCursor.ActionsPage == "" &&
+			(len(f.drafts) > 0 || (f.src.Cursor.ETag == "" && f.src.Cursor.LastModified == "") ||
+				f.nextCursor.ETag != f.src.Cursor.ETag || f.nextCursor.LastModified != f.src.Cursor.LastModified)
+		changed, applied, err := svc.store.ApplyProjectSourcePollResultReconciled(nodeID, f.src, f.nextCursor, f.drafts, reconcileClosed, nowMs)
 		if err != nil {
 			setErr(f.src.ID, sanitizeExternalError(err))
 			continue

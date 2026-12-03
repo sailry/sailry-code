@@ -2,20 +2,17 @@ package codedesktop_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"charm.land/fantasy"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
-	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -45,7 +42,7 @@ func (m *assignmentTextScript) Stream(ctx context.Context, call fantasy.Call) (f
 	}, nil
 }
 
-// Hold the worker's reply until the board has rendered the independent task.
+// Hold the worker's reply until the Contact Card has rendered the independent task.
 type assignmentChildModel struct {
 	*assignmentTextScript
 	release <-chan struct{}
@@ -85,16 +82,7 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 	// A Bot lead runs on the Node's default model, which dispatched work inherits.
 	defaults := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionAsk)
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(defaults)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, defaults)
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetSize(1760, 910)
@@ -120,7 +108,6 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		"goal": "Verify release checklist.", "autonomy": workitems.AutonomyPropose,
 	})
 
-	selectRecipient := func() { t.Helper(); w.Click(awaitAssistantButton(w, "Release team", true)) }
 	openAssistantSidebar(w, "Release team")
 	w.Click(awaitAssistantWorkspaceComposer(w, true, project.Name))
 	w.Tester.Type(message)
@@ -147,15 +134,15 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 			}
 		}
 		for _, s := range sessions {
-			if approved && s.Delegation == nil && s.Project != nil && *s.Project == project.ID && s.ProjectTask != nil && s.ProjectTask.Source == parent {
+			if s.Delegation == nil && s.Project != nil && *s.Project == project.ID && s.ProjectTask != nil && s.ProjectTask.Source == parent {
 				child = s.ID
 				return true
 			}
 		}
 		return false
 	})
-	// The board stays mounted and imports the stable work receipt while the
-	// dispatched turn is still running, without closing the issuing chat.
+	// The Node projects the stable receipt while the dispatched turn is still
+	// running and the issuing chat stays open.
 	store := workitems.NewStore(profile)
 	var card workitems.Item
 	wantOwner := "role:" + roleID.String()
@@ -182,27 +169,10 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		card = started
 		return true
 	})
-	closeAssistantRecipientDetails(w)
-	awaitAssistantCardInLane(w, card, "In progress")
-	assertCard := func() {
-		t.Helper()
-		items, err := store.List()
-		if err != nil || len(items) != 1 || items[0] != card {
-			t.Fatalf("want original running team-owned card %+v, got %+v (%v)", card, items, err)
-		}
-	}
-	board := func() {
-		t.Helper()
-		w.Click(awaitAssistantButton(w, "Board", true))
-		awaitAssistantBoardOnly(w)
-		w.Await("the assigned card did not appear on the board", func() bool {
-			main, _ := assistantColumns(w)
-			return assistantBoardVisible(w, main) && assistantColumnText(w, main, card.Title)
-		})
-		assertCard()
-	}
-	awaitAssistantCardInLane(w, card, "In progress")
-	assertAssistantBoardWithoutSelection(w)
+	// The group sees one card throughout dispatch, delivery and owner review.
+	w.Await("the assigned card did not appear in the contact card", func() bool {
+		return w.Tester.HasText(card.Title)
+	})
 	finishChild()
 	w.Await("the reviewer and its parent did not complete", func() bool {
 		completed := 0
@@ -213,165 +183,16 @@ func TestAssistantTeamProjectDispatchCreatesOneBoardCard(t *testing.T) {
 		}
 		return completed == 2
 	})
-	w.Await("the card did not keep its task description ahead of the final reply", func() bool {
-		main, _ := assistantColumns(w)
-		brief, shown := assistantTextBounds(w, main, childTask)
-		title, hasTitle := assistantTextBounds(w, main, card.Title)
-		return shown && hasTitle && brief.Y >= title.Y &&
-			assistantColumnText(w, main, "Release reviewer") && !assistantColumnText(w, main, childReply)
+	w.Await("the worker's final reply did not reach its original card for review", func() bool {
+		items, err := store.List()
+		if err != nil || len(items) != 1 || items[0].ID != card.ID {
+			t.Fatalf("delivery changed the card identity: %+v (%v)", items, err)
+		}
+		delivered := items[0]
+		// The owner's pre-review can already have accepted this delivery before
+		// the desktop reads the card, when the report requires no owner action.
+		reviewed := delivered.Status == workitems.Done && delivered.PreReviewStatus == workitems.PreReviewPassed && delivered.OwnerAsk == ""
+		return (delivered.Status == workitems.InReview || reviewed) && delivered.Delivery == childReply &&
+			delivered.Assignment == child && delivered.WorkDeliveryTurn == card.WorkTurn && delivered.WorkRevision > card.WorkRevision
 	})
-	awaitAssistantCardInLane(w, card, "In progress")
-	assertCard() // An ordinary final answer must not submit the task for review.
-
-	w.App.Navigate(native.ConversationPage)
-	w.Tester.Frame()
-	selectRecipient()
-	awaitDiscussion := func() {
-		t.Helper()
-		w.Await("the issuing discussion and its project-task link did not reopen", func() bool {
-			main, details := assistantColumns(w)
-			field, mounted := assistantComposer(w, main)
-			log, shown := assistantColumnControl(w, main, ui.RoleLog, "")
-			_, observed := w.Controller.Conversation(parent)
-			return !assistantBoardVisible(w, main) && details.W > 0 && mounted && !field.ReadOnly && !field.Disabled && shown && observed &&
-				assistantColumnText(w, log.Bounds, message) && !assistantColumnText(w, log.Bounds, childReply)
-		})
-	}
-	awaitDiscussion()
-	const parentDraft = "Keep the lead's follow-up draft."
-	const executionDraft = "Keep the reviewer's working draft."
-	w.Click(awaitAssistantWorkspaceComposer(w, false, project.Name))
-	w.Tester.Type(parentDraft)
-	awaitAssistantRecipientDraft(w, parentDraft)
-	// The lead's chat has no activity menu: the execution opens from its
-	// board card below, and the inspector lists it among related tasks.
-	for _, keyboard := range []bool{false, true} {
-		board()
-		assertAssistantBoardWithoutSelection(w)
-		if keyboard {
-			activateAssistantCardWithKeyboard(w, card)
-		} else {
-			w.Click(awaitAssistantItemAction(w, card, card.Title, false))
-		}
-		openAssistantTaskConversation(w, card)
-		awaitAssistantTask(w, card, child, childTask, childReply)
-		pane := func() ui.Rect { return assistantTaskConversationPane(w) }
-		field := awaitAssistantTaskControl(w, pane, ui.RoleTextField, support.Label("composer"))
-		if !keyboard {
-			if field.Value != "" {
-				t.Fatalf("the execution inherited the source's draft: %q", field.Value)
-			}
-			w.Click(field)
-			w.Tester.Type(executionDraft)
-		}
-		awaitAssistantDraft(w, executionDraft, true)
-		if assistantColumnText(w, pane(), message) {
-			t.Fatal("the execution transcript showed the issuing discussion")
-		}
-		// The right-hand rows replace the left column in place, without
-		// sending to the source or replacing the board with chat.
-		execution := assistantTaskSessionAction(card)
-		w.Click(awaitAssistantTaskConversationChoice(w, assistantTaskSourceAction, false))
-		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
-		if assistantColumnText(w, pane(), childReply) {
-			t.Fatal("the read-only source showed the execution transcript")
-		}
-		w.Click(awaitAssistantTaskConversationChoice(w, execution, false))
-		awaitAssistantTask(w, card, child, childTask, childReply)
-		awaitAssistantDraft(w, executionDraft, true)
-		if assistantColumnText(w, pane(), message) {
-			t.Fatal("switching back to execution left the source transcript mounted")
-		}
-		backToAssistantTaskDetails(w, card)
-		if row := awaitAssistantTaskConversationChoice(w, execution, false); !row.Focused {
-			t.Fatal("Back did not return focus to the execution row")
-		}
-		w.Click(awaitAssistantTaskConversationChoice(w, assistantTaskSourceAction, false))
-		awaitAssistantTaskTranscript(w, card, parent, assistantTaskSourceAction, message)
-		// The active row also returns the task details to the left column.
-		w.Click(awaitAssistantTaskConversationChoice(w, assistantTaskSourceAction, true))
-		awaitAssistantTaskDetails(w, card)
-		dismissAssistantTask(w, card)
-		awaitAssistantBoardOnly(w)
-		assertCard()
-		selectRecipient()
-		awaitDiscussion()
-		awaitAssistantRecipientDraft(w, parentDraft)
-		awaitAssistantWorkspaceComposer(w, false, project.Name)
-	}
-	if log, watched := w.Controller.Conversation(parent); !watched || len(log.Snapshot.Page.Children) != 0 {
-		t.Fatal("the independent project task was listed as a discussion subagent")
-	}
-	board()
-	assertCard()
-	awaitMove := func(stage string, status workitems.Status) {
-		t.Helper()
-		w.Await("moving to "+stage+" did not preserve owner and execution", func() bool {
-			items, err := store.List()
-			if err != nil || len(items) != 1 || items[0].UpdatedAt < card.UpdatedAt {
-				return false
-			}
-			expected := card
-			expected.Status, expected.Revision = status, card.Revision+1
-			expected.UpdatedAt = items[0].UpdatedAt
-			if items[0] != expected {
-				return false
-			}
-			card = items[0]
-			return true
-		})
-		awaitAssistantCardInLane(w, card, stage)
-	}
-	// Moving a team-owned card is a board transition, not another dispatch.
-	dragAssistantCard(w, card, "In review", assistantDragRelease)
-	awaitMove("In review", workitems.InReview)
-	if _, details := assistantColumns(w); assistantShowsConversation(w, details) || assistantColumnText(w, details, childReply) || assistantColumnText(w, details, message) {
-		t.Fatal("dropping the assigned card opened a conversation in details")
-	}
-	// Alt+Left moves one stage back, keeping focus on the same card.
-	focusAssistantCard(w, card)
-	moveLeft := func(stage string, status workitems.Status) {
-		t.Helper()
-		w.Tester.Key(ui.Alt, ui.KeyLeft)
-		awaitMove(stage, status)
-		w.Await("the moved card lost the keyboard focus or is not yet movable", func() bool {
-			entry, movable := assistantMovableCard(w, card)
-			return movable && entry.Focused
-		})
-	}
-	moveLeft("In progress", workitems.InProgress)
-	moveLeft("To do", workitems.Todo)
-	moved, err := store.List()
-	if err != nil || len(moved) != 1 {
-		t.Fatal(err)
-	}
-	w.Tester.Key(ui.Alt, ui.KeyLeft)
-	settleAssistantBoard(w)
-	if items, err := store.List(); err != nil || len(items) != 1 || items[0] != moved[0] {
-		t.Fatalf("Alt+Left at the first stage changed the card: %+v, %v", items, err)
-	}
-	awaitAssistantCardInLane(w, card, "To do")
-	if state := nodetest.Snapshot(t, owner); len(state.Sessions) != 2 || len(state.Turns) != 0 || len(parentModel.Requests()) != 2 || len(childModel.Requests()) != 1 {
-		t.Fatalf("task selection or moving the card changed Node history: %d sessions, %d active turns, %d parent calls, %d child calls", len(state.Sessions), len(state.Turns), len(parentModel.Requests()), len(childModel.Requests()))
-	}
-}
-
-// focusAssistantCard tabs to the card's title target.
-func focusAssistantCard(w *support.Window, item workitems.Item) {
-	w.T.Helper()
-	_ = awaitAssistantItemAction(w, item, item.Title, false)
-	for range len(w.Tester.AccessAll()) + 1 {
-		if entry, ok := assistantItemAction(w, item, item.Title, false); ok && entry.Focused {
-			return
-		}
-		w.Tester.Key(0, ui.KeyTab)
-		w.Tester.Frame()
-	}
-	w.T.Fatalf("Tab did not reach the board card %s", assistantItemNumber(item))
-}
-
-func activateAssistantCardWithKeyboard(w *support.Window, item workitems.Item) {
-	w.T.Helper()
-	focusAssistantCard(w, item)
-	w.Tester.Key(0, ui.KeyEnter)
 }

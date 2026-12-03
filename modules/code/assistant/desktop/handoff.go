@@ -50,7 +50,6 @@ func (p *workbench) sessionMenuEntry(c *ui.Context, target native.SessionMenuTar
 			"project", target.ProjectName, "project_id", project.String(), "title", target.Title, "session", session.String())}
 	return native.SessionMenuEntry{Label: i18n.T(c, "assistant_handoff"), Run: func() {
 		p.switchHost(node, func() {
-			p.boardItem = 0
 			if !slices.ContainsFunc(p.handoffs, func(pending *handoffDraft) bool { return pending.node == node && pending.session == session }) {
 				p.handoffs = append(p.handoffs, d)
 			}

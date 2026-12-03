@@ -189,7 +189,7 @@ func TestOpenActivityPinsExactChildWithoutChangingDiscussion(t *testing.T) {
 	}
 	p := workbench{
 		selected: sailry, active: true, loaded: true, visible: func() bool { return true },
-		services: services, data: readCatalog(services, nil), boardFilter: project.String(),
+		services: services, data: readCatalog(services, nil),
 		conversations: make(map[service.Scope]view.Conversation),
 	}
 	p.projectScreen()
@@ -199,7 +199,7 @@ func TestOpenActivityPinsExactChildWithoutChangingDiscussion(t *testing.T) {
 	row := p.projection.Activities[0]
 	p.openActivity(row.Key)
 	p.projectScreen()
-	if p.projection.ActivityView == nil || p.projection.ActivityView.target.session != child.ID || p.projection.Session != main.ID || p.selected != sailry || p.board || p.boardFilter != project.String() {
+	if p.projection.ActivityView == nil || p.projection.ActivityView.target.session != child.ID || p.projection.Session != main.ID || p.selected != sailry {
 		t.Fatalf("opening the child changed the underlying discussion or project scope: %+v", p.projection)
 	}
 

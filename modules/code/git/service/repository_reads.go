@@ -30,12 +30,33 @@ func ReadTimed(ctx context.Context, duration time.Duration, status bool, read fu
 	}
 }
 func (s *Service) ResolveRevision(ctx context.Context, root, revision string) (string, error) {
+	value, err := s.InspectRevision(ctx, root, protocol.CommandResolveGitRevisionPayload{Revision: revision})
+	return value.Commit, err
+}
+
+func (s *Service) InspectRevision(ctx context.Context, root string, input protocol.CommandResolveGitRevisionPayload) (protocol.OutputGitRevisionPayload, error) {
+	var result protocol.OutputGitRevisionPayload
 	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
-		return "", err
+		return result, err
 	}
-	value, err := resolve(r, revision)
-	return value.String(), err
+	tip, err := resolve(r, input.Revision)
+	if err != nil {
+		return result, err
+	}
+	result.Commit = tip.String()
+	if input.Contains == "" {
+		return result, nil
+	}
+	candidate, err := resolve(r, input.Contains)
+	if err != nil {
+		return result, err
+	}
+	ahead, _, err := aheadBehind(ctx, r, candidate, tip)
+	if err == nil {
+		result.Contains = new(ahead == 0)
+	}
+	return result, err
 }
 
 func (s *Service) StashDiff(ctx context.Context, root, commit string) (protocol.GitDiff, error) {

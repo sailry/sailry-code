@@ -68,9 +68,9 @@ func TestBotProjectMentionKeepsSingleConversationAndSavesReference(t *testing.T)
 				desk = session.ID
 			}
 		}
-		main, details := assistantColumns(w)
+		main, _ := assistantColumns(w)
 		transcript, mounted := assistantColumnControl(w, main, ui.RoleLog, "")
-		return desk != (protocol.SessionID{}) && !assistantBoardVisible(w, main) && details.W > 0 && mounted &&
+		return desk != (protocol.SessionID{}) && mounted &&
 			assistantColumnText(w, transcript.Bounds, "@"+project.Name+" Review the release checklist.") &&
 			assistantColumnText(w, transcript.Bounds, "Done")
 	})

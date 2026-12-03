@@ -2,12 +2,15 @@ package desktop
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -42,7 +45,7 @@ func TestTaskEntityReferenceItemsOrderAndPayload(t *testing.T) {
 		{ID: 2, Node: node, Project: proj, Title: "Needs reply item", Status: service.InProgress, NeedsInput: "Choose A or B", UpdatedAt: 50},
 		{ID: 3, Node: node, Project: proj, Title: "Active item", Status: service.InProgress, UpdatedAt: 80},
 		{ID: 4, Node: node, Project: proj, Title: "Cancelled item", Status: service.Cancelled, UpdatedAt: 200},
-		{ID: 5, Node: node, Project: proj, Title: "Review item", Status: service.InReview, UpdatedAt: 90},
+		{ID: 5, Node: node, Project: proj, Title: "Review item", Status: service.InReview, Owner: "role:coder", UpdatedAt: 90},
 	}
 	got := taskEntityReferenceItems(items, node, func(protocol.ProjectID) string { return "Harbor API" })
 	wantIDs := []string{"2", "3", "5", "1", "4"}
@@ -249,16 +252,52 @@ func TestInboxSchemeAndTriageEntityLinks(t *testing.T) {
 	if len(opened) != 2 {
 		t.Fatalf("opened pages = %v, want 2 opens", opened)
 	}
+	wb.active, wb.loaded = true, true
+	wb.visible = func() bool { return true }
+	wb.triage[0].Summary, wb.triage[0].Status = "Feedback from the source", service.TriageOpen
+	var panel view.PanelTabSpec
+	wb.services.OpenPanelTab = func(spec view.PanelTabSpec) bool { panel = spec; return true }
+	if err := router.handleEntityReference(nil, native.LinkTarget{Node: node, Reference: ref}, native.LinkActions{}); err != nil {
+		t.Fatal(err)
+	}
+	if panel.Render == nil || panel.Title != wb.triage[0].Title || panel.Key != "feedback/"+proj.String()+"/18" {
+		t.Fatalf("feedback link opened the wrong destination: %q, %q", panel.Key, panel.Title)
+	}
+	cat := i18n.New(Locales)
+	win := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		ui.Column(c).Fill().Children(func() { panel.Render(c) })
+	}, 640, 360)
+	win.Frame()
+	if !win.HasText(wb.triage[0].Title) || !win.HasText(wb.triage[0].Summary) {
+		t.Fatalf("feedback detail did not show its source text: %q", win.Texts())
+	}
+	wb.triage = append(wb.triage, service.TriageItem{ID: 19, Project: protocol.ProjectID{8}, Status: service.TriageOpen}, service.TriageItem{ID: 20, Project: proj, Status: service.TriageDismissed})
+	wb.recordsFeedbackProject = proj
+	rows := wb.collectRecordEntries(nil, &recordsViewState{})
+	if len(rows) != 1 || rows[0].Feedback == nil || rows[0].Feedback.ID != 18 {
+		t.Fatalf("project feedback included other projects or closed items: %+v", rows)
+	}
 }
 
 func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 	roleID := protocol.RoleID{9}
 	roleKey := "role:" + roleID.String()
+	teamID := protocol.TeamID{10}
+	teamKey := "team:" + teamID.String()
+	roleURL := "sailry-bot://role/" + roleID.String()
+	teamURL := "sailry-bot://team/" + teamID.String()
 	for _, tc := range []struct {
 		url  string
 		want string
 		ok   bool
 	}{
+		{roleURL, roleKey, true},
+		{teamURL, teamKey, true},
+		{"sailry-bot://role/", "", false},
+		{"sailry-bot://team/invalid", "", false},
+		{roleURL + "/extra", "", false},
 		{"sailry-bot://" + roleKey, roleKey, true},
 		{"sailry-bot://" + roleID.String(), roleID.String(), true},
 		{"sailry-bot://sailry", sailry, true},
@@ -272,8 +311,6 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 
 	node := protocol.NodeID{8}
 	var opened []string
-	teamID := protocol.TeamID{10}
-	teamKey := "team:" + teamID.String()
 	wb := &workbench{
 		services: view.Services{
 			Node:     node,
@@ -296,9 +333,9 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 	var inlineIcon *ui.SVG
 	var inlineTip string
 	tt := ui.NewTester(func(c *ui.Context) {
-		dec, okDec = botLinkDecoration(c, router, node, "sailry-bot://"+roleKey)
-		teamDec, okTeamDec = botLinkDecoration(c, router, node, "sailry-bot://"+teamKey)
-		inlineIcon, _, inlineTip, okInline = decorateInlineLink(c, router, node, "sailry-bot://"+teamKey)
+		dec, okDec = botLinkDecoration(c, router, node, roleURL)
+		teamDec, okTeamDec = botLinkDecoration(c, router, node, teamURL)
+		inlineIcon, _, inlineTip, okInline = decorateInlineLink(c, router, node, teamURL)
 	}, 200, 100)
 	tt.Frame()
 	if !okDec || dec.Icon == nil || dec.Tooltip != "主力开发" {
@@ -310,7 +347,7 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 	if !okInline || inlineIcon == nil || inlineTip != "开发小队" {
 		t.Fatalf("decorateInlineLink(team) = (%v, %q, %v)", inlineIcon != nil, inlineTip, okInline)
 	}
-	if err := router.handleBotScheme(nil, native.LinkTarget{Node: node, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
+	if err := router.handleBotScheme(nil, native.LinkTarget{Node: node, URL: roleURL}, native.LinkActions{}); err != nil {
 		t.Fatalf("handleBotScheme failed: %v", err)
 	}
 	if len(opened) != 1 || opened[0] != string(PageID) || wb.selected != roleKey {
@@ -318,7 +355,7 @@ func TestBotSchemeLinkDecorationAndRouting(t *testing.T) {
 	}
 }
 
-func TestBotLinkWaitsForTargetRoster(t *testing.T) {
+func TestBotLinkOnExecutorOpensDesktopContact(t *testing.T) {
 	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
 	role := protocol.RoleProfile{ID: protocol.RoleID{3}, Name: "Reviewer"}
 	roleKey := "role:" + role.ID.String()
@@ -359,17 +396,23 @@ func TestBotLinkWaitsForTargetRoster(t *testing.T) {
 	if err := router.handleBotScheme(nil, native.LinkTarget{Node: peer, URL: "sailry-bot://" + roleKey}, native.LinkActions{}); err != nil {
 		t.Fatal(err)
 	}
+	// On the visible page the link shows the contact's profile; its Message
+	// button opens the chat.
+	if wb.profileKey != roleKey || wb.selected == roleKey {
+		t.Fatalf("link opened profile %q, selected %q; want the profile only", wb.profileKey, wb.selected)
+	}
+	wb.closeContactProfile()
+	wb.selectRecipient(roleKey)
 	wb.data = readCatalog(wb.services, nil)
 	wb.projectScreen()
-	if len(opened) != 0 || wb.services.Node != peer || wb.selected != roleKey {
+	if len(opened) != 0 || wb.services.Node != local || wb.selected != roleKey {
 		t.Fatalf("pending contact on %v = %q, ordinary chats %v", wb.services.Node, wb.selected, opened)
 	}
 	ready = true
 	wb.data = readCatalog(wb.services, nil)
 	wb.projectScreen()
-	wb.projectScreen()
-	if len(opened) != 1 || opened[0] != peer {
-		t.Fatalf("ordinary chats for deleted contact = %v, want one on %v", opened, peer)
+	if len(opened) != 0 || wb.services.Node != local || wb.selected != roleKey {
+		t.Fatalf("executor roster replaced desktop contact: node=%v, selected=%q", wb.services.Node, wb.selected)
 	}
 }
 
@@ -428,5 +471,105 @@ func TestSessionSchemeLinksAndDecorations(t *testing.T) {
 	}
 	if openedNode != node || openedSession != sessID {
 		t.Fatalf("OpenSession = (%v, %v), want (%v, %v)", openedNode, openedSession, node, sessID)
+	}
+}
+
+func TestRoutedTaskSessionLinkUsesExecutorAndRejectsOfflineDispatch(t *testing.T) {
+	desktop, executor := protocol.NodeID{1}, protocol.NodeID{2}
+	session := protocol.SessionID{9}
+	state := view.NodeAvailability{Online: true, Label: "Build Box"}
+	var opens int
+	wb := &workbench{
+		services: view.Services{Node: desktop, NodeAvailability: func(node protocol.NodeID) view.NodeAvailability {
+			if node != executor {
+				t.Fatalf("queried availability for %v", node)
+			}
+			return state
+		}, OpenSession: func(node protocol.NodeID, id protocol.SessionID) {
+			if node != executor || id != session {
+				t.Fatalf("opened %v / %v", node, id)
+			}
+			opens++
+		}},
+		items: []service.Item{{Node: desktop, Assignment: session, ExecutionNode: executor, ExecutionName: "Build Box"}},
+	}
+	wb.setCurrentNode(desktop)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+	router.openSessionLink(nil, desktop, session)
+	for _, removed := range []bool{false, true} {
+		state.Online, state.Removed = false, removed
+		router.openSessionLink(nil, desktop, session)
+		var failure error
+		if !wb.dispatchUnavailable(executor, "Build Box", func(err error) { failure = err }) || failure == nil {
+			t.Fatalf("dispatch did not report the unavailable executor (removed=%v)", removed)
+		}
+	}
+	if opens != 1 {
+		t.Fatalf("opened execution session %d times", opens)
+	}
+}
+
+func TestWorkUUIDPendingLinkAndCrossNodeLinkDecorations(t *testing.T) {
+	local, peer := protocol.NodeID{1}, protocol.NodeID{2}
+	proj := protocol.ProjectID{3}
+	workID := protocol.RequestID{0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c}
+	sessID := protocol.SessionID{0x01, 0x94, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x55}
+
+	var openedPages []string
+	var openedPanelKeys []string
+	sess := view.Session{ID: sessID}
+	sess.Activity.Title = "Local Only Session"
+
+	wb := &workbench{
+		visible: func() bool { return false },
+		services: view.Services{
+			Node: local,
+			OpenPage: func(id string) {
+				openedPages = append(openedPages, id)
+			},
+			OpenPanelTab: func(spec view.PanelTabSpec) bool {
+				openedPanelKeys = append(openedPanelKeys, spec.Key)
+				return true
+			},
+		},
+		triage: []service.TriageItem{
+			{ID: 18, Project: proj, Title: "Local Sentry Issue", Ref: protocol.ExternalRef{Key: "LOCAL-18"}},
+		},
+		data: catalog{
+			sessions: map[protocol.SessionID]view.Session{sessID: sess},
+		},
+	}
+	wb.setCurrentNode(local)
+	router := &assistantLinkRouter{}
+	router.attach(wb)
+
+	// 1. WorkID UUID link before wb.loaded queues pendingLink with WorkID and opens PageID instead of failing.
+	if err := router.handleTaskScheme(nil, native.LinkTarget{Node: local, URL: "sailry-task://#T-" + workID.String()}, native.LinkActions{}); err != nil {
+		t.Fatalf("expected unloaded workID link to queue pendingLink instead of erroring, got %v", err)
+	}
+	if len(openedPages) != 1 || openedPages[0] != string(PageID) {
+		t.Fatalf("expected OpenPage(%s), got %v", PageID, openedPages)
+	}
+	// Once loaded, applyPendingDeepLink resolves WorkID to item #19 and opens its panel tab.
+	wb.active, wb.loaded = true, true
+	wb.items = []service.Item{{ID: 19, Node: local, Project: proj, WorkID: workID, Title: "Queued work UUID"}}
+	wb.applyPendingDeepLink()
+	if !slices.Contains(openedPanelKeys, local.String()+"/19") {
+		t.Fatalf("expected pending WorkID deep link to open task #19 panel tab, got %v", openedPanelKeys)
+	}
+
+	// 2. Remote-node inbox and session links must NOT decorate with local-node titles/states.
+	var peerInboxDec, peerSessDec native.LinkDecoration
+	tt := ui.NewTester(func(c *ui.Context) {
+		peerInboxDec, _ = inboxLinkDecoration(c, router, peer, "sailry-inbox://18")
+		peerSessDec, _ = sessionLinkDecoration(c, router, peer, "sailry-session://"+sessID.String())
+	}, 200, 100)
+	tt.Frame()
+	if peerInboxDec.Tooltip != "#18" {
+		t.Fatalf("remote inbox link leaked local triage title: %q", peerInboxDec.Tooltip)
+	}
+	if peerSessDec.Tooltip != "" {
+		t.Fatalf("remote session link leaked local session title: %q", peerSessDec.Tooltip)
 	}
 }

@@ -5,19 +5,30 @@ package databases
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 const (
-	maxSQLBytes    = 64 * 1024
-	maxRowLimit    = 10_000
-	maxTimeoutMS   = 3_600_000
-	maxResultBytes = 512 * 1024
+	maxSQLBytes        = 64 * 1024
+	maxRowLimit        = 10_000
+	maxTimeoutMS       = 3_600_000
+	maxResultBytes     = 512 * 1024
+	resultWrapperBytes = 80
 )
 
 // Query is one SQL statement with its result and time limits.
@@ -69,10 +80,14 @@ func Execute(ctx context.Context, operation Operation) (protocol.DatabaseOutcome
 	if ctx.Err() != nil {
 		return protocol.DatabaseOutcome{}, fault(protocol.ErrorCodeCancelled, "Database operation cancelled before execution")
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(query.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	result, err := run(ctx, operation, query)
 	if err != nil {
+		if operation.Query == nil && operation.Browse == nil && errors.Is(parent.Err(), context.Canceled) {
+			return protocol.DatabaseOutcome{}, fault(protocol.ErrorCodeCancelled, "Database connection test cancelled")
+		}
 		// Drivers know whether SQL was sent. Connection and preparation
 		// failures stay definite even when the operation deadline has expired.
 		return protocol.DatabaseOutcome{}, err
@@ -179,13 +194,14 @@ func newRows(columns []string, limit uint32) (*rows, error) {
 	if err != nil {
 		return nil, queryError(err)
 	}
-	if len(encoded) > maxResultBytes {
+	initial := resultWrapperBytes + len(encoded)
+	if initial > maxResultBytes {
 		return nil, invalid("database column metadata exceeds the result limit")
 	}
 	return &rows{
 		result: protocol.DatabaseResultSet{Columns: columns, Rows: [][]protocol.DatabaseValue{}},
 		limit:  int(limit),
-		bytes:  len(encoded),
+		bytes:  initial,
 	}, nil
 }
 
@@ -200,7 +216,11 @@ func (set *rows) retain() bool {
 }
 
 func (set *rows) push(row []protocol.DatabaseValue) error {
-	lowerBound := 0
+	comma := 0
+	if len(set.result.Rows) > 0 {
+		comma = 1
+	}
+	lowerBound := comma
 	for _, cell := range row {
 		switch value := cell.Data.(type) {
 		case string:
@@ -217,11 +237,11 @@ func (set *rows) push(row []protocol.DatabaseValue) error {
 	if err != nil {
 		return queryError(err)
 	}
-	if set.bytes+len(encoded) > maxResultBytes {
+	if set.bytes+comma+len(encoded) > maxResultBytes {
 		set.result.Truncated = true
 		return nil
 	}
-	set.bytes += len(encoded)
+	set.bytes += comma + len(encoded)
 	set.result.Rows = append(set.result.Rows, row)
 	return nil
 }
@@ -256,8 +276,31 @@ func queryError(detail any) error {
 	return invalid(fmt.Sprintf("Database query failed: %v", detail))
 }
 
+var networkDetailsTemplate = func() protocol.Fault {
+	var decoded protocol.Fault
+	_ = json.Unmarshal([]byte(`{"code":"unavailable","message":"","details":{"kind":"network"}}`), &decoded)
+	return decoded
+}()
+
+func networkFault(message string) error {
+	f := networkDetailsTemplate
+	f.Code = protocol.ErrorCodeUnavailable
+	f.Message = message
+	return &f
+}
+
+func asNetworkUnavailable(err error) error {
+	var f *protocol.Fault
+	if errors.As(err, &f) && f != nil && f.Code == protocol.ErrorCodeUnavailable && f.Details == nil {
+		copy := *f
+		copy.Details = networkDetailsTemplate.Details
+		return &copy
+	}
+	return err
+}
+
 func unavailable() error {
-	return fault(protocol.ErrorCodeUnavailable, "Database connection failed")
+	return networkFault("Database connection failed")
 }
 
 func unknown() error {
@@ -265,9 +308,152 @@ func unknown() error {
 }
 
 func connectionError(err error, password protocol.Secret) error {
-	message := fmt.Sprintf("Database connection failed: %v", err)
-	if password.Expose() != "" {
-		message = strings.ReplaceAll(message, password.Expose(), "[redacted]")
+	detail := describeConnectionError(err)
+	message := redactDatabaseSecrets("Database connection failed: "+detail, password)
+	return networkFault(message)
+}
+
+func describeConnectionError(err error) string {
+	if err == nil {
+		return "unable to establish connection"
 	}
-	return fault(protocol.ErrorCodeUnavailable, message)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "28P01", "28000":
+			return "authentication failed; check the username and password"
+		case "3D000":
+			return "database does not exist; check the database name"
+		case "53300":
+			return "server has too many active connections"
+		default:
+			if msg := sanitizeSingleLine(pgErr.Message); msg != "" {
+				return msg
+			}
+		}
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) {
+		switch myErr.Number {
+		case 1045:
+			return "authentication failed; check the username and password"
+		case 1049:
+			return "database does not exist; check the database name"
+		case 1040:
+			return "server has too many active connections"
+		case 1130:
+			return "client host is not permitted by the database server"
+		default:
+			if msg := sanitizeSingleLine(myErr.Message); msg != "" {
+				return msg
+			}
+		}
+	}
+	// Strip pgconn.ConnectError's config prefix ("failed to connect to `user=... database=...`: ...")
+	// so driver config fragments never leak into user-facing diagnostics.
+	var pgConnect *pgconn.ConnectError
+	if errors.As(err, &pgConnect) && pgConnect.Unwrap() != nil {
+		err = pgConnect.Unwrap()
+	}
+	var certVerify *tls.CertificateVerificationError
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	switch {
+	case strings.Contains(err.Error(), "server does not support TLS"):
+		return "server does not support TLS; change TLS mode or enable TLS on the server"
+	case strings.Contains(err.Error(), "invalid TLS negotiation response"):
+		return "server sent an invalid TLS negotiation response; check the port and TLS mode"
+	case errors.As(err, &certVerify), errors.As(err, &unknownAuth), errors.As(err, &hostErr), errors.As(err, &certInvalid):
+		return "TLS certificate verification failed; check the hostname and server certificate"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsTimeout {
+			return "DNS lookup timed out; check the hostname and network"
+		}
+		return "could not resolve database host; check the hostname"
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return "connection timed out; check the host, port, and firewall rules"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "connection attempt was interrupted"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if opErr.Net == "unix" && errors.Is(opErr, fs.ErrNotExist) {
+			return "Unix socket does not exist; check the socket path"
+		}
+		if errors.Is(opErr, syscall.ECONNREFUSED) {
+			return "connection refused; verify the database server is running and check the host and port"
+		}
+		return "could not reach the database server; check the host, port, and network"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, mysql.ErrInvalidConn) {
+		return "server closed the connection during handshake; check the port and TLS settings"
+	}
+	if cleaned := sanitizeSingleLine(err.Error()); cleaned != "" {
+		return cleaned
+	}
+	return "unable to establish connection"
+}
+
+func sanitizeSingleLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func redactDatabaseSecrets(message string, password protocol.Secret) string {
+	if raw := password.Expose(); raw != "" {
+		for _, variant := range []string{
+			raw,
+			url.QueryEscape(raw),
+			url.PathEscape(raw),
+			strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`).Replace(raw),
+		} {
+			if variant != "" {
+				message = strings.ReplaceAll(message, variant, "[redacted]")
+			}
+		}
+	}
+	var out strings.Builder
+	for i, token := range strings.Fields(message) {
+		if i > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(redactCredentialToken(token))
+	}
+	return out.String()
+}
+
+func redactCredentialToken(token string) string {
+	if scheme := strings.Index(token, "://"); scheme >= 0 {
+		rest := token[scheme+3:]
+		end := strings.IndexAny(rest, "/?#")
+		authority := rest
+		suffix := ""
+		if end >= 0 {
+			authority, suffix = rest[:end], rest[end:]
+		}
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			token = token[:scheme+3] + "[redacted]" + authority[at:] + suffix
+		}
+		if q := strings.IndexByte(token, '?'); q >= 0 {
+			token = token[:q] + "?[redacted]"
+		}
+	}
+	lower := strings.ToLower(token)
+	for _, key := range []string{"password=", "passwd=", "pwd=", "secret=", "token="} {
+		if idx := strings.Index(lower, key); idx >= 0 {
+			eq := idx + len(key)
+			prefix := token[:eq]
+			trail := ""
+			if end := strings.IndexAny(token[eq:], ",;)'\""); end >= 0 {
+				trail = token[eq+end:]
+			}
+			return prefix + "[redacted]" + trail
+		}
+	}
+	return token
 }

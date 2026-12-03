@@ -51,7 +51,7 @@ Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sa
 
 - **Connect privately.** Desktop and mobile connect to Hosts over end-to-end encrypted peer-to-peer links, with [relay fallback](https://sailry.dev/docs/relays/) when a direct connection is unavailable. No port forwarding or VPN is required.
 
-- **Continue on your phone.** Pair with a six-digit code to follow sessions, approve tool calls, inspect Git and files, or queue a message.
+- **Continue on your phone.** Scan the QR code on your desktop to follow sessions, approve tool calls, inspect Git and files, or queue a message.
 
 ## Features
 

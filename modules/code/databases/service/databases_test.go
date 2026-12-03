@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"io"
 	"math/big"
@@ -17,9 +18,12 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -108,6 +112,17 @@ func TestQueryPaging(t *testing.T) {
 		result := sqliteQuery(t, path, "SELECT hex(zeroblob(150000)) FROM items", 10)
 		if !result.Truncated || len(result.Rows) != 1 {
 			t.Fatalf("rows = %d truncated = %t", len(result.Rows), result.Truncated)
+		}
+	})
+	t.Run("many small rows stay within serialized 512 KiB budget", func(t *testing.T) {
+		manySQL := "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 10000) SELECT 'row-payload-0123456789abcdef0123456789abcdef' FROM seq"
+		result := sqliteQuery(t, path, manySQL, maxRowLimit)
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.Truncated || len(encoded) > maxResultBytes {
+			t.Fatalf("truncated = %t, encoded bytes = %d (max %d)", result.Truncated, len(encoded), maxResultBytes)
 		}
 	})
 	t.Run("update reports changes", func(t *testing.T) {
@@ -577,4 +592,98 @@ func TestDatabaseProfileValidation(t *testing.T) {
 			t.Fatalf("read-only profile changed rows: %#v", result.Rows)
 		}
 	})
+}
+
+func TestConnectionErrorMessagesAndRedaction(t *testing.T) {
+	t.Parallel()
+	const rawSecret = "My$ecret'Pass\\2026"
+	secret := protocol.NewSecret(rawSecret)
+
+	pgConnectErr := func(inner error) error {
+		// Build a realistic wrapped error whose text contains DSN/password fragments.
+		return errors.Join(errors.New("failed to connect to `host=db.internal user=admin password="+rawSecret+" dbname=prod`"), inner)
+	}
+
+	cases := []struct {
+		name    string
+		err     error
+		wantSub string
+	}{
+		{
+			name:    "postgres auth failure",
+			err:     pgConnectErr(&pgconn.PgError{Code: "28P01", Message: "password authentication failed for user \"admin\" with password=" + rawSecret}),
+			wantSub: "authentication failed; check the username and password",
+		},
+		{
+			name:    "postgres missing database",
+			err:     &pgconn.PgError{Code: "3D000", Message: "database \"missing\" does not exist"},
+			wantSub: "database does not exist; check the database name",
+		},
+		{
+			name:    "mysql auth failure",
+			err:     &mysql.MySQLError{Number: 1045, Message: "Access denied for user 'admin'@'10.0.0.2' (using password: YES)"},
+			wantSub: "authentication failed; check the username and password",
+		},
+		{
+			name:    "mysql missing database",
+			err:     &mysql.MySQLError{Number: 1049, Message: "Unknown database 'missing'"},
+			wantSub: "database does not exist; check the database name",
+		},
+		{
+			name:    "tls unsupported",
+			err:     errors.New("server does not support TLS"),
+			wantSub: "server does not support TLS; change TLS mode or enable TLS on the server",
+		},
+		{
+			name:    "certificate verification",
+			err:     x509.UnknownAuthorityError{},
+			wantSub: "TLS certificate verification failed; check the hostname and server certificate",
+		},
+		{
+			name:    "dns lookup failure",
+			err:     &net.DNSError{Err: "no such host", Name: "db.invalid"},
+			wantSub: "could not resolve database host; check the hostname",
+		},
+		{
+			name:    "connection refused",
+			err:     &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED},
+			wantSub: "connection refused; verify the database server is running and check the host and port",
+		},
+		{
+			name:    "unix socket missing",
+			err:     &net.OpError{Op: "dial", Net: "unix", Err: os.ErrNotExist},
+			wantSub: "Unix socket does not exist; check the socket path",
+		},
+		{
+			name:    "timeout",
+			err:     context.DeadlineExceeded,
+			wantSub: "connection timed out; check the host, port, and firewall rules",
+		},
+		{
+			name:    "fallback url and dsn secret redaction",
+			err:     errors.New("driver rejected postgres://admin:My%24ecret%27Pass%5C2026@db.internal:5432/app?token=abc123 password=" + rawSecret),
+			wantSub: "postgres://[redacted]@db.internal:5432/app?[redacted]",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fault := requireFault(t, connectionError(tc.err, secret), protocol.ErrorCodeUnavailable)
+			if !strings.HasPrefix(fault.Message, "Database connection failed: ") || !strings.Contains(fault.Message, tc.wantSub) {
+				t.Fatalf("fault.Message = %q, want substring %q", fault.Message, tc.wantSub)
+			}
+			for _, forbidden := range []string{rawSecret, "My%24ecret", "abc123"} {
+				if strings.Contains(fault.Message, forbidden) {
+					t.Fatalf("fault.Message leaked secret %q: %q", forbidden, fault.Message)
+				}
+			}
+			encoded, err := json.Marshal(fault)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(encoded), `"details":{"kind":"network"}`) {
+				t.Fatalf("expected network fault details for telemetry classification, got %s", encoded)
+			}
+		})
+	}
 }

@@ -145,8 +145,8 @@ func parseInboxSchemeID(rawURL string) (uint64, bool) {
 	return id, true
 }
 
-func taskCardStatus(c *ui.Context, item service.Item, meta cardMeta) (string, view.CardTone) {
-	if meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "" {
+func taskCardStatus(c *ui.Context, item service.Item) (string, view.CardTone) {
+	if itemNeedsOwnerAction(item) {
 		return i18n.T(c, "assistant_contact_awaiting"), view.CardToneWarning
 	}
 	label := statusLabel(c, item.Status)
@@ -160,21 +160,33 @@ func taskCardStatus(c *ui.Context, item service.Item, meta cardMeta) (string, vi
 	}
 }
 
-func taskDotColor(item service.Item) ui.Color {
+func taskDotColor(pal *theme.Palette, item service.Item) ui.Color {
+	if pal != nil {
+		switch {
+		case item.NeedsOwnerAction():
+			return pal.Warning
+		case item.Status == service.InProgress, item.Status == service.InReview:
+			return pal.Primary
+		case item.Status == service.Done:
+			return pal.Success
+		default:
+			return pal.MutedForeground
+		}
+	}
 	switch {
-	case item.NeedsInput != "":
-		return ui.RGB(234, 179, 8)
+	case item.NeedsOwnerAction():
+		return theme.Tints[3][0]
 	case item.Status == service.InProgress, item.Status == service.InReview:
-		return ui.RGB(59, 130, 246)
+		return theme.Tints[0][0]
 	case item.Status == service.Done:
-		return ui.RGB(34, 197, 94)
+		return theme.Tints[2][0]
 	default:
-		return ui.RGB(148, 163, 184)
+		return theme.Tints[0][0].Alpha(0.45)
 	}
 }
 
 func taskPriorityRank(item service.Item) int {
-	if item.NeedsInput != "" {
+	if item.NeedsOwnerAction() {
 		return 0
 	}
 	switch item.Status {
@@ -194,7 +206,7 @@ func taskPriorityRank(item service.Item) int {
 }
 
 func taskStatusBrief(item service.Item) string {
-	if item.NeedsInput != "" {
+	if item.NeedsOwnerAction() {
 		return "Needs reply"
 	}
 	switch item.Status {
@@ -222,7 +234,11 @@ func compactTaskTitle(title string) string {
 	return title
 }
 
-func taskEntityReferenceItems(items []service.Item, node protocol.NodeID, projectName func(protocol.ProjectID) string) []native.EntityReferenceItem {
+func taskEntityReferenceItems(items []service.Item, node protocol.NodeID, projectName func(protocol.ProjectID) string, palettes ...*theme.Palette) []native.EntityReferenceItem {
+	var pal *theme.Palette
+	if len(palettes) > 0 {
+		pal = palettes[0]
+	}
 	var matching []service.Item
 	for _, item := range items {
 		if item.ID == 0 || (node != (protocol.NodeID{}) && item.Node != node) {
@@ -269,7 +285,7 @@ func taskEntityReferenceItems(items []service.Item, node protocol.NodeID, projec
 			Badge:       projName,
 			Summary:     summary,
 			Alias:       fmt.Sprintf("T-%d #T-%d %s", item.ID, item.ID, projName),
-			DotColor:    taskDotColor(item),
+			DotColor:    taskDotColor(pal, item),
 		})
 	}
 	return out
@@ -298,11 +314,7 @@ func liveTaskRows(c *ui.Context, router *assistantLinkRouter, node protocol.Node
 			})
 			continue
 		}
-		meta, hasMeta := wb.projection.CardMeta[item.ID]
-		if !hasMeta {
-			meta = wb.cardMetadata(item)
-		}
-		status, tone := taskCardStatus(c, item, meta)
+		status, tone := taskCardStatus(c, item)
 		row := view.CardRow{
 			ID:         strconv.FormatUint(item.ID, 10),
 			Code:       codeLabel,
@@ -312,7 +324,8 @@ func liveTaskRows(c *ui.Context, router *assistantLinkRouter, node protocol.Node
 			StatusTone: tone,
 			Open:       func() { router.openTaskItem(node, item.ID, item.Project.String()) },
 		}
-		if rec, hasRec := wb.data.recipient(item.Owner); hasRec {
+		ownerKey := cmp.Or(item.ContactExecutor(), strings.TrimSpace(item.SourceGroup))
+		if rec, hasRec := wb.data.recipient(ownerKey); hasRec {
 			ownerRow := rec.recipientRow
 			row.Avatar = func(ac *ui.Context, size float32) { renderAvatarAt(ac, ownerRow, size) }
 		}
@@ -331,27 +344,23 @@ func taskLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoco
 	codeLabel := "#T-" + strconv.FormatUint(id, 10)
 	dec := native.LinkDecoration{
 		Icon:    icons.Tasks,
-		Color:   p.Link,
+		Color:   p.LinkInk(),
 		Tooltip: codeLabel,
 	}
 	if wb == nil || matched == nil {
 		return dec, true
 	}
 	item := *matched
-	meta, hasMeta := wb.projection.CardMeta[item.ID]
-	if !hasMeta {
-		meta = wb.cardMetadata(item)
-	}
-	status, _ := taskCardStatus(c, item, meta)
+	status, _ := taskCardStatus(c, item)
 	switch {
 	case item.Status == service.Done:
 		dec.Icon, dec.Color = icons.CircleCheck, p.Success
-	case meta.WorkState == cardWorkAwaitingApproval || item.NeedsInput != "":
+	case itemNeedsOwnerAction(item):
 		dec.Icon, dec.Color = icons.TriangleAlert, p.Warning
 	case item.Status == service.InReview:
-		dec.Icon, dec.Color = icons.Clock, p.Primary
+		dec.Icon, dec.Color = icons.Clock, p.LinkInk()
 	default:
-		dec.Icon, dec.Color = icons.Tasks, p.Link
+		dec.Icon, dec.Color = icons.Tasks, p.LinkInk()
 	}
 	title := compactTaskTitle(item.Title)
 	if title != "" && status != "" {
@@ -372,11 +381,11 @@ func inboxLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoc
 	p := theme.Of(c)
 	dec := native.LinkDecoration{
 		Icon:    icons.Inbox,
-		Color:   p.Link,
+		Color:   p.LinkInk(),
 		Tooltip: "#" + strconv.FormatUint(id, 10),
 	}
 	wb := router.workbenchFor(node)
-	if wb == nil {
+	if wb == nil || (node != (protocol.NodeID{}) && wb.currentNode() != node) {
 		return dec, true
 	}
 	for _, item := range wb.triage {
@@ -393,13 +402,35 @@ func inboxLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protoc
 		case title != "":
 			dec.Tooltip = fmt.Sprintf("#%d %s", item.ID, title)
 		}
+		switch item.Status {
+		case service.TriagePromoted:
+			dec.Icon, dec.Color = icons.Tasks, p.Success
+		case service.TriageDismissed:
+			dec.Color = p.MutedForeground
+		}
+		return dec, true
+	}
+	for _, inb := range wb.inbox {
+		if inb.ID != id {
+			continue
+		}
+		if title := compactTaskTitle(inb.Title); title != "" {
+			dec.Tooltip = fmt.Sprintf("#%d %s", inb.ID, title)
+		}
+		switch {
+		case inb.State == service.InboxResolved:
+			dec.Icon, dec.Color = icons.CircleCheck, p.Success
+		case inb.State == service.InboxDismissed:
+			dec.Color = p.MutedForeground
+		case inb.Kind == service.InboxApproval || inb.Kind == service.InboxBlocked || inb.Kind == service.InboxDecision:
+			dec.Color = p.Warning
+		}
 		return dec, true
 	}
 	return dec, true
 }
 
-// parseBotSchemeKey parses sailry-bot://role:<id>, sailry-bot://team:<id>,
-// sailry-bot://sailry, or sailry-bot://<id>.
+// Contact links name the directory in the authority and its ID in the path.
 func parseBotSchemeKey(rawURL string) (string, bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	scheme, rest, ok := strings.Cut(trimmed, ":")
@@ -407,14 +438,21 @@ func parseBotSchemeKey(rawURL string) (string, bool) {
 		return "", false
 	}
 	candidate := strings.TrimLeft(rest, "/")
-	if slash := strings.IndexByte(candidate, '/'); slash >= 0 {
-		candidate = candidate[:slash]
-	}
 	if q := strings.IndexAny(candidate, "?#"); q >= 0 {
 		candidate = candidate[:q]
 	}
 	candidate = strings.TrimSpace(candidate)
-	if candidate == "" {
+	if kind, rawID, found := strings.Cut(candidate, "/"); found {
+		if kind != "role" && kind != "team" {
+			return "", false
+		}
+		var id protocol.RoleID
+		if err := id.UnmarshalText([]byte(rawID)); err != nil || id == (protocol.RoleID{}) {
+			return "", false
+		}
+		return kind + ":" + id.String(), true
+	}
+	if candidate == "" || candidate == "role" || candidate == "team" {
 		return "", false
 	}
 	if candidate == sailry || candidate == service.LeadBot {
@@ -453,9 +491,13 @@ func botLinkDecoration(c *ui.Context, router *assistantLinkRouter, node protocol
 		return native.LinkDecoration{}, false
 	}
 	p := theme.Of(c)
+	icon := icons.Bot
+	if strings.HasPrefix(key, "team:") {
+		icon = icons.Users
+	}
 	dec := native.LinkDecoration{
-		Icon:  icons.CircleUser,
-		Color: p.Primary,
+		Icon:  icon,
+		Color: p.LinkInk(),
 	}
 	wb := router.workbenchFor(node)
 	if _, rec, found := resolveBotSchemeRecipient(wb, key); found {
@@ -493,18 +535,19 @@ func sessionLinkDecoration(c *ui.Context, router *assistantLinkRouter, node prot
 	p := theme.Of(c)
 	dec := native.LinkDecoration{
 		Icon:  icons.Terminal,
-		Color: p.Primary,
+		Color: p.LinkInk(),
 	}
 	wb := router.workbenchFor(node)
-	if wb != nil {
-		if s, found := wb.data.sessions[id]; found {
-			if title := compactTaskTitle(s.Activity.Title); title != "" {
-				dec.Tooltip = title
-			}
-		} else if s := wb.data.cardSessions[id]; s != nil {
-			if title := compactTaskTitle(s.Activity.Title); title != "" {
-				dec.Tooltip = title
-			}
+	if wb == nil || (node != (protocol.NodeID{}) && wb.currentNode() != node) {
+		return dec, true
+	}
+	if s, found := wb.data.sessions[id]; found {
+		if title := compactTaskTitle(s.Activity.Title); title != "" {
+			dec.Tooltip = title
+		}
+	} else if s := wb.data.cardSessions[id]; s != nil {
+		if title := compactTaskTitle(s.Activity.Title); title != "" {
+			dec.Tooltip = title
 		}
 	}
 	return dec, true
@@ -563,7 +606,7 @@ func registerChatTaskExtensions(assembly *native.Assembly, router *assistantLink
 			if wb == nil {
 				return nil
 			}
-			return taskEntityReferenceItems(wb.items, node, wb.projectNameFor)
+			return taskEntityReferenceItems(wb.items, node, wb.projectNameFor, wb.lastPalette.Load())
 		},
 	})
 }

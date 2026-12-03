@@ -26,7 +26,7 @@ func TestBoardProjectAppearanceFollowsSelectedHost(t *testing.T) {
 	}}
 	for node, want := range appearances {
 		services.Node = node
-		p := workbench{view: viewBoard, boardFilter: boardAllProjects, services: services, data: readCatalog(services, nil)}
+		p := workbench{view: viewRecords, services: services, data: readCatalog(services, nil)}
 		p.projectScreen()
 		row := slices.IndexFunc(p.projection.Projects, func(p projectRow) bool { return p.Key == project.String() })
 		if row < 0 || p.projection.Projects[row].Appearance != want {
@@ -91,5 +91,34 @@ func TestSailryCatalogKeepsGlobalGroupDefaultAndActivity(t *testing.T) {
 		}) {
 			t.Fatalf("global activity %v missing or mislabeled in %+v", tc.session.ID, rows)
 		}
+	}
+}
+
+func TestCatalogListsDesktopContactsAndExecutorProjects(t *testing.T) {
+	desktop, executor := protocol.NodeID{1}, protocol.NodeID{2}
+	snapshots := map[protocol.NodeID]*testprotocol.Snapshot{
+		desktop:  {Roles: []protocol.RoleProfile{{ID: protocol.RoleID{1}, Name: "Desktop Bot"}}, Teams: []protocol.TeamProfile{{ID: protocol.TeamID{1}, Name: "Desktop Group"}}},
+		executor: {Roles: []protocol.RoleProfile{{ID: protocol.RoleID{2}, Name: "Executor Bot"}}, Teams: []protocol.TeamProfile{{ID: protocol.TeamID{2}, Name: "Executor Group"}}, Projects: []protocol.Project{{ID: protocol.ProjectID{3}, Name: "Build"}}},
+	}
+	services := view.Services{
+		Node: desktop,
+		Nodes: func() []view.NodeInfo {
+			return []view.NodeInfo{{ID: desktop, Local: true}, {ID: executor, Connected: true, Label: "Executor"}}
+		},
+		Snapshot: func(id protocol.NodeID) (*testprotocol.Snapshot, bool) { s, ok := snapshots[id]; return s, ok },
+	}
+	got := readCatalog(services, nil)
+	if len(got.contacts) != 2 || !slices.ContainsFunc(got.contacts, func(c contactRow) bool { return c.Node == desktop && c.Name == "Desktop Bot" }) ||
+		!slices.ContainsFunc(got.contacts, func(c contactRow) bool { return c.Node == desktop && c.Name == "Desktop Group" }) ||
+		!slices.ContainsFunc(got.projects, func(p projectEntry) bool { return p.ExecutionNode == executor && p.Name == "Build" }) {
+		t.Fatalf("contacts %+v projects %+v", got.contacts, got.projects)
+	}
+	services.Node = executor
+	got = readCatalog(services, nil)
+	if len(got.contacts) != 2 || slices.ContainsFunc(got.contacts, func(c contactRow) bool { return c.Node != desktop }) {
+		t.Fatalf("opening the executor project changed the desktop contacts: %+v", got.contacts)
+	}
+	if _, exists := got.recipient("role:" + (protocol.RoleID{2}).String()); exists {
+		t.Fatal("an executor-only role was available in the contact picker")
 	}
 }

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 type assistantDeepLink struct {
 	node     protocol.NodeID
 	payload  service.NoticePayload
+	WorkID   protocol.RequestID
 	switched bool
 }
 
@@ -102,19 +104,39 @@ func (r *assistantLinkRouter) openTaskItem(node protocol.NodeID, itemID uint64, 
 	r.mu.Unlock()
 }
 
-func (r *assistantLinkRouter) handleTaskScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+func (r *assistantLinkRouter) handleTaskScheme(c *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
 	wb := r.workbenchFor(target.Node)
 	if id, _, ok := resolveTaskSchemeItem(wb, target.Node, target.URL); ok && id != 0 {
 		r.openTaskItem(target.Node, id, "")
 		return nil
 	}
-	if uuidStr, ok := parseTaskSchemeUUID(target.URL); ok && wb != nil {
-		var sid protocol.SessionID
-		if err := sid.UnmarshalText([]byte(uuidStr)); err == nil && sid != (protocol.SessionID{}) {
-			if _, exists := wb.data.sessions[sid]; exists || wb.data.cardSessions[sid] != nil {
-				r.openSessionLink(target.Node, sid)
+	if uuidStr, ok := parseTaskSchemeUUID(target.URL); ok {
+		var workID protocol.RequestID
+		_ = workID.UnmarshalText([]byte(uuidStr))
+		if wb != nil && (target.Node == (protocol.NodeID{}) || wb.currentNode() == target.Node) {
+			var sid protocol.SessionID
+			if err := sid.UnmarshalText([]byte(uuidStr)); err == nil && sid != (protocol.SessionID{}) {
+				if _, exists := wb.data.sessions[sid]; exists || wb.data.cardSessions[sid] != nil {
+					r.openSessionLink(c, target.Node, sid)
+					return nil
+				}
+			}
+		}
+		if workID != (protocol.RequestID{}) && (wb == nil || !wb.active || !wb.loaded || (target.Node != (protocol.NodeID{}) && target.Node != wb.currentNode())) {
+			dl := assistantDeepLink{node: target.Node, WorkID: workID}
+			if wb != nil {
+				wbVisible := wb.visible != nil && wb.visible()
+				wb.queueDeepLink(dl)
+				if !wbVisible && wb.services.OpenPage != nil {
+					wb.services.OpenPage(string(PageID))
+				}
 				return nil
 			}
+			r.mu.Lock()
+			copyDL := dl
+			r.pending = &copyDL
+			r.mu.Unlock()
+			return nil
 		}
 	}
 	return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid task link"}
@@ -126,22 +148,14 @@ func (r *assistantLinkRouter) openTriageItem(node protocol.NodeID, triageID uint
 	}
 	wb := r.workbenchFor(node)
 	wbVisible := wb != nil && wb.visible != nil && wb.visible()
-	if wb != nil && wb.active && wbVisible && (node == (protocol.NodeID{}) || wb.services.Node == node) {
+	if wb != nil && wb.active && wb.loaded && wbVisible && (node == (protocol.NodeID{}) || wb.services.Node == node) {
 		var projectID protocol.ProjectID
 		if raw := strings.TrimSpace(project); raw != "" {
 			if parsed, err := protocol.ParseProjectID(raw); err == nil {
 				projectID = parsed
 			}
 		}
-		if projectID == (protocol.ProjectID{}) {
-			for _, item := range wb.triage {
-				if item.ID == triageID {
-					projectID = item.Project
-					break
-				}
-			}
-		}
-		wb.openFeedback(projectID, "issue-"+strconv.FormatUint(triageID, 10))
+		wb.routeTriageOrInboxID(triageID, projectID)
 		return
 	}
 	dl := assistantDeepLink{node: node, payload: service.NoticePayload{Tab: "triage", Item: triageID, Project: project}}
@@ -176,14 +190,13 @@ func (r *assistantLinkRouter) handleBotScheme(_ *ui.Context, target native.LinkT
 	if wb == nil {
 		return nil
 	}
-	if target.Node != (protocol.NodeID{}) && target.Node != wb.services.Node {
-		if !hostConnected(wb.hosts.base, target.Node) {
-			return nil
-		}
-		wb.switchHost(target.Node, nil)
-		if wb.services.Node != target.Node {
-			return nil
-		}
+	if base := wb.hosts.base.Node; base != (protocol.NodeID{}) && wb.services.Node != base {
+		wb.switchHost(base, nil)
+	}
+	// On the page a link shows the contact's profile over the chat it was
+	// read in; from elsewhere it opens the contact's chat.
+	if wb.visible != nil && wb.visible() && wb.showContactProfile(key) {
+		return nil
 	}
 	wb.selectRecipient(key)
 	if (wb.visible == nil || !wb.visible()) && wb.services.OpenPage != nil {
@@ -192,7 +205,7 @@ func (r *assistantLinkRouter) handleBotScheme(_ *ui.Context, target native.LinkT
 	return nil
 }
 
-func (r *assistantLinkRouter) openSessionLink(node protocol.NodeID, sessionID protocol.SessionID) {
+func (r *assistantLinkRouter) openSessionLink(c *ui.Context, node protocol.NodeID, sessionID protocol.SessionID) {
 	if sessionID == (protocol.SessionID{}) {
 		return
 	}
@@ -200,72 +213,66 @@ func (r *assistantLinkRouter) openSessionLink(node protocol.NodeID, sessionID pr
 	if wb == nil {
 		return
 	}
-	if node == (protocol.NodeID{}) {
-		node = wb.services.Node
+	wb.openSessionLink(c, node, sessionID)
+}
+
+func (p *workbench) openSessionLink(c *ui.Context, node protocol.NodeID, sessionID protocol.SessionID) {
+	if sessionID == (protocol.SessionID{}) {
+		return
 	}
-	if node == wb.services.Node {
-		if session, ok := wb.data.sessions[sessionID]; ok {
-			isDesk := false
-			target := deskRecipient(session)
-			if wb.matchesProjectHistory(wb.scopeFor(sailry), session) || target != "" && wb.matchesProjectHistory(wb.scopeFor(target), session) {
-				isDesk = true
-			} else if assocTarget := associatedRecipient(session); assocTarget != "" && wb.ownsConversation(sessionScope(node, session, assocTarget), session) {
-				isDesk = true
-			} else {
-				for _, b := range wb.bindings {
-					if b.Ready && b.Session == sessionID && wb.ownsConversation(b.Scope, session) {
-						isDesk = true
+	if node == (protocol.NodeID{}) {
+		node = p.services.Node
+	}
+	if p.isDeskSession(node, sessionID) {
+		p.openSession(node, sessionID)
+		if (p.visible == nil || !p.visible()) && p.services.OpenPage != nil {
+			p.services.OpenPage(string(PageID))
+		}
+		return
+	}
+	if node == p.services.Node {
+		if p.services.SessionExists != nil {
+			if exists, known := p.services.SessionExists(node, sessionID); known && !exists {
+				target := p.data.origins[sessionID].Target
+				for _, binding := range p.bindings {
+					if binding.Scope.Node == node && binding.Session == sessionID {
+						target = binding.Scope.Target
 						break
 					}
 				}
-			}
-			if isDesk {
-				wb.openSession(node, sessionID)
-				if (wb.visible == nil || !wb.visible()) && wb.services.OpenPage != nil {
-					wb.services.OpenPage(string(PageID))
+				if target == "" {
+					for _, item := range p.items {
+						if item.Node == node && item.Session == sessionID && item.Assignment != sessionID && item.SourceGroup != "" {
+							target = item.SourceGroup
+							break
+						}
+					}
 				}
-				return
+				if target != "" && p.focusContactSession(target, sessionID) {
+					if (p.visible == nil || !p.visible()) && p.services.OpenPage != nil {
+						p.services.OpenPage(string(PageID))
+					}
+					return
+				}
+			}
+		}
+		for _, item := range p.items {
+			if item.Node == node && item.Assignment == sessionID && item.ExecutionNode != (protocol.NodeID{}) {
+				node = item.ExecutionNode
+				break
 			}
 		}
 	}
-	if wb.services.OpenSession != nil {
-		wb.services.OpenSession(node, sessionID)
-	}
+	p.openSessionPanel(c, node, sessionID)
 }
 
-func (r *assistantLinkRouter) handleSessionScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+func (r *assistantLinkRouter) handleSessionScheme(c *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
 	id, ok := parseSessionSchemeID(target.URL)
 	if !ok {
 		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "invalid session link"}
 	}
-	r.openSessionLink(target.Node, id)
+	r.openSessionLink(c, target.Node, id)
 	return nil
-}
-
-func (p *workbench) openInlineLink(dest string) {
-	dest = strings.TrimSpace(dest)
-	if dest == "" {
-		return
-	}
-	target := native.LinkTarget{Node: p.services.Node, URL: dest}
-	switch {
-	case strings.HasPrefix(strings.ToLower(dest), "sailry-task:"):
-		if p.router != nil {
-			_ = p.router.handleTaskScheme(nil, target, native.LinkActions{})
-		}
-	case strings.HasPrefix(strings.ToLower(dest), "sailry-inbox:"):
-		if p.router != nil {
-			_ = p.router.handleInboxScheme(nil, target, native.LinkActions{})
-		}
-	case strings.HasPrefix(strings.ToLower(dest), "sailry-bot:"):
-		if p.router != nil {
-			_ = p.router.handleBotScheme(nil, target, native.LinkActions{})
-		}
-	case strings.HasPrefix(strings.ToLower(dest), "sailry-session:"):
-		if p.router != nil {
-			_ = p.router.handleSessionScheme(nil, target, native.LinkActions{})
-		}
-	}
 }
 
 func (r *assistantLinkRouter) handleEntityReference(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
@@ -407,6 +414,73 @@ func (p *workbench) applyPendingDeepLink() {
 	p.applyDeepLink(dl)
 }
 
+func (p *workbench) focusTaskContact(itemID uint64, sessionID protocol.SessionID, recipientKey string, projectID protocol.ProjectID) {
+	if sessionID != (protocol.SessionID{}) && p.isDeskSession(p.services.Node, sessionID) {
+		p.openSession(p.services.Node, sessionID)
+		return
+	}
+	ck := strings.TrimSpace(recipientKey)
+	if item, ok := p.findItem(p.services.Node, itemID); ok {
+		if item.Session != (protocol.SessionID{}) && item.Session != item.Assignment && p.isDeskSession(p.services.Node, item.Session) {
+			p.openSession(p.services.Node, item.Session)
+			return
+		}
+		if ck == "" {
+			ck = cmp.Or(strings.TrimSpace(item.SourceGroup), item.ContactExecutor())
+		}
+		if projectID == (protocol.ProjectID{}) {
+			projectID = item.Project
+		}
+	}
+	if ck == "" && projectID != (protocol.ProjectID{}) {
+		if ch, ok := p.charterFor(projectID); ok {
+			lead := strings.TrimSpace(ch.Lead)
+			if strings.HasPrefix(lead, "role:") || strings.HasPrefix(lead, "team:") {
+				ck = lead
+			}
+		}
+	}
+	if ck != "" {
+		if resolved, _, ok := resolveBotSchemeRecipient(p, ck); ok {
+			p.selectRecipient(resolved)
+		}
+	}
+}
+
+func (p *workbench) routeTriageOrInboxID(id uint64, projectID protocol.ProjectID) {
+	for _, tr := range p.triage {
+		if tr.ID != id || projectID != (protocol.ProjectID{}) && tr.Project != projectID {
+			continue
+		}
+		switch {
+		case tr.CardID != 0 && tr.Status != service.TriageDismissed:
+			p.focusTaskContact(tr.CardID, protocol.SessionID{}, "", tr.Project)
+			p.openTaskDetailPanel(p.services.Node, tr.CardID)
+		default:
+			p.showRecords("")
+			charter, _ := p.charterFor(tr.Project)
+			p.openRecordPanel(feedbackRecord(tr, p.projectNameFor(tr.Project), charter.Lead), p.actions)
+		}
+		return
+	}
+	for _, inb := range p.inbox {
+		if inb.ID != id || projectID != (protocol.ProjectID{}) && inb.Project != projectID {
+			continue
+		}
+		switch {
+		case inb.Item != 0:
+			p.focusTaskContact(inb.Item, inb.Session, inb.Recipient, inb.Project)
+			p.openTaskDetailPanel(p.services.Node, inb.Item)
+		case inb.Session != (protocol.SessionID{}) && (inb.Kind != service.InboxApproval || inb.State == service.InboxOpen):
+			p.openSessionLink(nil, p.services.Node, inb.Session)
+		default:
+			p.openApprovalRecord(inb)
+		}
+		return
+	}
+	p.showRecords("")
+}
+
 func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 	if dl.node != (protocol.NodeID{}) && dl.node != p.services.Node {
 		if dl.switched || !hostConnected(p.hosts.base, dl.node) {
@@ -430,66 +504,106 @@ func (p *workbench) applyDeepLink(dl assistantDeepLink) {
 			sessionID = parsed
 		}
 	}
+	if dl.WorkID != (protocol.RequestID{}) && payload.Item == 0 {
+		uuidStr := dl.WorkID.String()
+		for _, item := range p.items {
+			if item.Node != p.services.Node {
+				continue
+			}
+			if (item.WorkID != (protocol.RequestID{}) && item.WorkID == dl.WorkID) ||
+				(item.Assignment != (protocol.SessionID{}) && item.Assignment.String() == uuidStr) {
+				payload.Item = item.ID
+				if projectID == (protocol.ProjectID{}) {
+					projectID = item.Project
+				}
+				break
+			}
+		}
+		if payload.Item == 0 && sessionID == (protocol.SessionID{}) {
+			var sid protocol.SessionID
+			if err := sid.UnmarshalText([]byte(uuidStr)); err == nil && sid != (protocol.SessionID{}) {
+				if _, exists := p.data.sessions[sid]; exists || p.data.cardSessions[sid] != nil {
+					sessionID = sid
+				}
+			}
+		}
+	}
+	var recipientKey string
+	var matchedInbox *service.InboxItem
+	if payload.InboxID != 0 {
+		for i := range p.inbox {
+			if p.inbox[i].ID == payload.InboxID {
+				matchedInbox = &p.inbox[i]
+				break
+			}
+		}
+		if matchedInbox != nil {
+			if payload.Item == 0 && matchedInbox.Item != 0 {
+				payload.Item = matchedInbox.Item
+			}
+			if sessionID == (protocol.SessionID{}) && matchedInbox.Session != (protocol.SessionID{}) &&
+				(matchedInbox.Kind != service.InboxApproval || matchedInbox.State == service.InboxOpen) {
+				sessionID = matchedInbox.Session
+			}
+			if strings.TrimSpace(matchedInbox.Recipient) != "" {
+				recipientKey = strings.TrimSpace(matchedInbox.Recipient)
+			}
+			if projectID == (protocol.ProjectID{}) && matchedInbox.Project != (protocol.ProjectID{}) {
+				projectID = matchedInbox.Project
+			}
+			if payload.Kind == "" && matchedInbox.Kind != "" {
+				payload.Kind = string(matchedInbox.Kind)
+			}
+		}
+	}
 	p.openedActivity = activityTarget{}
 	p.pendingFocus = protocol.SessionID{}
-	p.revealed = false
 
 	switch {
 	case payload.Tab == "triage" && payload.Item != 0:
-		if projectID == (protocol.ProjectID{}) {
-			for _, item := range p.triage {
-				if item.ID == payload.Item {
-					projectID = item.Project
-					break
-				}
-			}
-		}
-		p.openFeedback(projectID, "issue-"+strconv.FormatUint(payload.Item, 10))
-	case payload.Kind == string(service.InboxReview) && payload.Item != 0:
-		p.showBoard()
-		if projectID != (protocol.ProjectID{}) {
-			p.boardFilter = projectID.String()
-		}
-		p.boardItem = payload.Item
-	case payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == "activity":
-		p.showInbox()
-		p.focusActivity(projectID, inboxReports)
+		p.routeTriageOrInboxID(payload.Item, projectID)
 
-	case payload.Item != 0 && payload.Session == "":
-		if p.visible != nil && p.visible() && p.activeView() != viewBoard {
-			for _, item := range p.items {
-				if item.ID == payload.Item && item.Node == p.services.Node {
-					p.boardItem = payload.Item
-					return
-				}
-			}
-			return
+	case payload.Item != 0:
+		p.focusTaskContact(payload.Item, sessionID, recipientKey, projectID)
+		p.openTaskDetailPanel(p.services.Node, payload.Item)
+
+	case payload.Kind == string(service.InboxBrief) || payload.Tab == "reports" || payload.Tab == "activity":
+		p.showRecords(recipientKey)
+
+	case sessionID != (protocol.SessionID{}) && (matchedInbox == nil || matchedInbox.Kind != service.InboxApproval || matchedInbox.State == service.InboxOpen):
+		p.openSessionLink(nil, p.services.Node, sessionID)
+
+	case matchedInbox != nil && matchedInbox.Kind == service.InboxApproval && matchedInbox.State != service.InboxOpen:
+		p.openApprovalRecord(*matchedInbox)
+
+	case recipientKey != "":
+		if resolved, _, ok := resolveBotSchemeRecipient(p, recipientKey); ok {
+			p.selectRecipient(resolved)
+		} else if matchedInbox != nil && matchedInbox.Kind == service.InboxApproval {
+			p.openApprovalRecord(*matchedInbox)
+		} else {
+			p.showRecords("")
 		}
-		p.showBoard()
-		if projectID != (protocol.ProjectID{}) {
-			p.boardFilter = projectID.String()
-		}
-		p.boardItem = payload.Item
 
 	case projectID != (protocol.ProjectID{}):
 		if charter, hasCharter := p.charterFor(projectID); hasCharter {
-			p.focusLeadSession(charter, sessionID)
+			lead := strings.TrimSpace(charter.Lead)
+			if strings.HasPrefix(lead, "role:") || strings.HasPrefix(lead, "team:") {
+				if resolved, _, ok := resolveBotSchemeRecipient(p, lead); ok {
+					p.selectRecipient(resolved)
+					return
+				}
+			}
+			p.selectRecipient(sailry)
 			return
 		}
-		if payload.Item != 0 {
-			p.view, p.board = viewBoard, true
-			p.boardItem = payload.Item
-			return
-		}
-		p.view, p.board = viewInbox, false
-		p.boardItem = 0
-
-	case payload.Item != 0:
-		p.view, p.board = viewBoard, true
-		p.boardItem = payload.Item
+		p.showRecords("")
 
 	default:
-		p.view, p.board = viewInbox, false
-		p.boardItem = 0
+		if matchedInbox != nil && matchedInbox.Kind == service.InboxApproval {
+			p.openApprovalRecord(*matchedInbox)
+		} else {
+			p.showRecords("")
+		}
 	}
 }

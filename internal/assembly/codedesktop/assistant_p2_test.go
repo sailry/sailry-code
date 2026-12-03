@@ -2,8 +2,6 @@ package codedesktop_test
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,7 +14,6 @@ import (
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
-	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
@@ -33,16 +30,7 @@ func TestAssistantAdvancedProjectSchedule(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 
 	cfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(cfg)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, cfg)
 
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
@@ -57,10 +45,8 @@ func TestAssistantAdvancedProjectSchedule(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("charter setup dialog did not open", func() bool { return charterDialog().W > 0 })
-	// Turning the check on starts at every 30 minutes; after triage the lead
-	// may also start the tasks it files.
+	// Turning the check on starts at every 30 minutes.
 	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
-	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat_start"))
 	chooseSchedule := func(key, current, option string) {
 		t.Helper()
 		label := assistantTaskCatalog.In("en", key)

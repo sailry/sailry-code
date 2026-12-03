@@ -62,11 +62,11 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 	if id == 0 {
 		return nil
 	}
-	item := &data.Items[id-1]
-	if item.Assignment != event.Child || item.ExecutionState == ExecutionDelivered {
+	item, err := data.item(id)
+	if err != nil || item.Assignment != event.Child || item.ExecutionState == ExecutionDelivered {
 		return nil
 	}
-	sequence, manual, _ := data.executionCursor(id)
+	sequence, manual, _ := data.executionCursor(item)
 	if event.Sequence <= sequence {
 		return nil
 	}
@@ -78,6 +78,7 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 			item.Status = InProgress
 		case event.State == ExecutionDelivered && (item.Status == Todo || item.Status == InProgress):
 			item.Status, item.Delivery, item.ReviewNote = InReview, text, ""
+			item.ReviewCommit = ""
 			item.DeliveryVersion++
 			delivered = true
 		}
@@ -98,8 +99,7 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 // Linking or explicitly starting a distinct execution opens a new cycle.
 // The latest workflow or owner decision is tracked separately: a manual
 // start allows normal reports but does not authorize resuming returned work.
-func (data *storeData) executionCursor(id uint64) (sequence uint64, manual bool, decision TaskRecord) {
-	item := data.Items[id-1]
+func (data *storeData) executionCursor(item *Item) (sequence uint64, manual bool, decision TaskRecord) {
 	// Pre-start edits, moves, or owner reassignments happen before the current
 	// execution session is first bound onto the card. When Desktop recorded an
 	// active RecordStartIntent for item.WorkID, that record already bounds the

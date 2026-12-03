@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -149,7 +148,7 @@ func buildLeadTurnContext(
 	}
 
 	if hasCharter && strings.TrimSpace(charter.Goal) != "" {
-		fmt.Fprintf(&b, "Charter goal: %s\n", truncateUTF8(strings.TrimSpace(charter.Goal), 1024))
+		fmt.Fprintf(&b, "Charter goal: %s\n", assistant.TruncateUTF8Bytes(strings.TrimSpace(charter.Goal), 1024))
 	}
 
 	var digestText string
@@ -207,7 +206,7 @@ func buildLeadTurnContext(
 	text := strings.TrimSpace(b.String())
 	if len(text) > assistant.DefaultDigestMaxBytes {
 		const suffix = "\n... (truncated)"
-		text = truncateUTF8(text, assistant.DefaultDigestMaxBytes-len(suffix)) + suffix
+		text = assistant.TruncateUTF8Bytes(text, assistant.DefaultDigestMaxBytes-len(suffix)) + suffix
 	}
 	return native.PromptPart{Key: "assistant_project_lead", Text: text}
 }
@@ -384,17 +383,6 @@ func leadOptionalProjectSpec(spec native.ToolSpec) native.ToolSpec {
 		spec.Parameters = encoded
 	}
 	return spec
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	i := maxBytes
-	for i > 0 && !utf8.RuneStart(s[i]) {
-		i--
-	}
-	return strings.TrimSpace(s[:i])
 }
 
 // botIdentity names the Bot driving a session and carries its owner-written

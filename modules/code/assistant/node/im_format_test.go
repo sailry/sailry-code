@@ -20,7 +20,7 @@ func TestFormatIMPlainText(t *testing.T) {
 
 	raw := strings.Join([]string{
 		"## 当前进展",
-		"已建任务 [#T-1](sailry-task://1)，[全栈工程师](sailry-bot://role:abc) 正在 [开发小队](sailry-bot://team:def) 处理。",
+		"已建任务 [#T-1](sailry-task://1)，[全栈工程师](sailry-bot://role/abc) 正在 [开发小队](sailry-bot://team/def) 处理。",
 		"",
 		"```tasks",
 		"T-1",

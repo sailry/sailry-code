@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Dispatch an independent task in the selected project. Call when the owner asks to start/dispatch work or hands over an actionable issue. A project mention, @mention, recipient choice, discussion, or progress question alone never authorizes dispatch. Pass the exact project ID and a self-contained task brief in message (covering goal, scope/boundaries, deliverables, confirmed decisions, and agreed acceptance criteria; never dump whole raw chat transcripts or treat chat suggestions as approval); omit worktree to use the project's main worktree. For execution target, pass the exact team (group collaborative session) or role (specialist Bot session) ID and revision; omit both for the default target. Optionally pass mode (code, flagship, or an enabled plugin mode key listed in context; defaults to code; standard code mode already handles research, review, and planning without plan-review popups). To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Dispatch an independent project task (1 task card = 1 primary execution session). Call immediately whenever the owner asks to review, audit, investigate, fix, implement, test, or do other work on a project (including when they @mention a project via project_ref—never refuse because you cannot read project files or diffs in this chat, as the dispatched execution session has full access to the project). Do not call when the user is only chatting or asking a progress/status question. Pass the exact project ID, a short clear title, and a self-contained task brief in message formatted as short structured Markdown sections (e.g. `### 目标`, `### 范围`, `### 交付`, `### 验收标准` with `- ` bullet points and line breaks—never a single dense wall-of-text paragraph; never dump whole raw chat transcripts or treat chat suggestions as approval). For workspace isolation: pass `isolation: \"worktree\"` (omitting `worktree`) for code-modifying tasks (bug fixes, features, refactoring, concurrent coding) so the Node automatically creates an isolated managed Git worktree and branch for clean review & merge; pass `isolation: \"main\"` (or omit both) for read-only tasks (review, audit, investigation, research, Q&A). The result includes the numeric board card `item` ID (and `branch` when isolated)—link it as `[#T-<item>](sailry-task://<item>)` in your reply. For single-goal parallelizable work, create ONE task in collaboration mode (`flagship`) so its primary session fans out subagents and returns one unified deliverable; split into multiple tasks (passing `parent_task` when breaking down an existing task's `work.id`) only for distinct modules/phases with independent deliverables. For execution target, choose for efficiency: pass a specific member role (ID and revision) for simple, fast, single-specialty tasks, OR pass the current group team (ID and revision) for long, parallelizable, or multi-role work; omit both for the default target. For mode, pick from the registered modes listed in context: prefer `code` for simple serial tasks, prefer `flagship` whenever work can be parallelized, and prefer a registered plugin mode when its specialty matches (defaults to `code`). To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. Never invent or replace IDs to retry. Wait for the actual result before reporting that work started. Use ordinary delegation for subagents inside a project, not this tool.",
       "initial": true,
       "display": {
         "label": "Dispatch project task",
@@ -409,7 +409,7 @@
     },
     {
       "name": "return_task_for_rework",
-      "description": "During owner pre-review of an in_review task, return the task to its execution session with concrete, actionable rework instructions when the delivery is incomplete, fails verification, or misses acceptance criteria. Automatically moves the task back to in_progress and resumes the execution session (capped at 2 automatic rework rounds; never marks a task Done).",
+      "description": "Send follow-up or continuation instructions back to a task's existing execution session: used during owner review when output is incomplete/fails verification/needs a retry, OR in interactive owner chat to reopen and resume a failed, interrupted, or cancelled task from its existing progress without discarding completed subagents. Moves the task back to in_progress and resumes its execution session (capped at 2 automatic rounds during background pre-review; never marks a task Done).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -440,12 +440,31 @@
     },
     {
       "name": "complete_task_pre_review",
-      "description": "Record that owner pre-review of an in_review task is complete (either passed or reached the automated rework cap) and submit a concise multi-line work report for human final acceptance. Keeps the task in in_review and never marks it Done.",
+      "description": "Finalize owner review of a completed or failed task run, explicitly setting the task's outcome state and publishing an adaptive, verification-first executive briefing for the boss (no rigid '做了/没做' chore template). Keep `summary` to ONE crisp TL;DR verdict sentence stating the concrete outcome or risk directly. Strongly prefer passing 2-4 focused `sections` (`[{title, desc, content}]`) adapted to the task type (e.g. Review: `关键发现` / `审查范围` / `验证与限制`; Build/Fix: `核心改动` / `验证结果` / `风险与后续`; Research/Design: `核心结论` / `依据与权衡` / `建议方案`)—each `desc` is a <=160-char takeaway shown by default and `content` preserves full lossless Markdown evidence. Use optional `done`/`skipped` only for concise high-signal outcomes and genuine caveats/verification gaps (omit `skipped` and `next` completely when empty; never write meta-chores or placeholders like '无'/'None'). Choose `outcome`: `done` (direct completion, preferred for read-only reviews, audits, investigations, Q&A, or verified tasks needing no boss action), `merge` ONLY when an isolated worktree branch awaits merge sign-off, `confirm` for explicit non-merge sign-off, `reply` when the boss must choose next steps in chat, or `failed` when unrecoverable. Set `owner_ask` to one short sentence whenever outcome is merge/confirm/reply/failed; leave empty for `done`.",
       "parameters": {
         "type": "object",
         "properties": {
           "item": {"type": "integer", "minimum": 1},
-          "summary": {"type": "string", "minLength": 1}
+          "outcome": {"type": "string", "enum": ["done", "confirm", "merge", "reply", "failed"]},
+          "summary": {"type": "string", "minLength": 1},
+          "sections": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string", "maxLength": 120},
+                "desc": {"type": "string", "maxLength": 200, "description": "Short plain-language summary (<= 200 chars) shown by default on the task card before expanding full content."},
+                "content": {"type": "string", "minLength": 1, "maxLength": 8192}
+              },
+              "required": ["content"],
+              "additionalProperties": false
+            }
+          },
+          "done": {"type": "array", "items": {"type": "string"}},
+          "skipped": {"type": "array", "items": {"type": "string"}},
+          "next": {"type": "string"},
+          "owner_ask": {"type": "string"}
         },
         "required": ["item", "summary"],
         "additionalProperties": false
@@ -457,8 +476,8 @@
         "label": "Complete pre-review",
         "locales": {
           "en": "Complete pre-review",
-          "zh-CN": "完成初审并提交验收",
-          "zh-TW": "完成初審並提交驗收",
+          "zh-CN": "完成初审并汇报",
+          "zh-TW": "完成初審並回報",
           "ja": "一次レビュー完了",
           "ko": "사전 검토 완료",
           "fr": "Terminer la pré-revue",
@@ -466,6 +485,124 @@
           "es": "Completar revisión previa",
           "pt-BR": "Concluir pré-revisão",
           "ru": "Завершить предварительную проверку"
+        }
+      }
+    },
+    {
+      "name": "complete_batch_synthesis",
+      "description": "Finalize a completed batch of parallel multi-Bot tasks (shared batch_id) and publish ONE unified cross-verified synthesis report to the group chat. Call after all sibling tasks in the batch finish: deduplicate overlapping findings, highlight consensus vs. disagreements (or compare competing proposals), and give ONE clear executive recommendation with 2-4 structured sections.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "batch_id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "outcome": {"type": "string", "enum": ["done", "confirm", "merge", "reply", "failed"]},
+          "summary": {"type": "string", "minLength": 1},
+          "sections": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string", "maxLength": 120},
+                "desc": {"type": "string", "maxLength": 200},
+                "content": {"type": "string", "minLength": 1, "maxLength": 8192}
+              },
+              "required": ["content"],
+              "additionalProperties": false
+            }
+          },
+          "done": {"type": "array", "items": {"type": "string"}},
+          "skipped": {"type": "array", "items": {"type": "string"}},
+          "next": {"type": "string"},
+          "owner_ask": {"type": "string"}
+        },
+        "required": ["batch_id", "summary"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Synthesize batch report",
+        "locales": {
+          "en": "Synthesize batch report",
+          "zh-CN": "汇总并行任务报告",
+          "zh-TW": "彙總並行任務報告",
+          "ja": "並列タスクを統合報告",
+          "ko": "병렬 작업 통합 보고",
+          "fr": "Synthétiser le lot",
+          "de": "Batch-Bericht zusammenfassen",
+          "es": "Sintetizar lote",
+          "pt-BR": "Sintetizar lote",
+          "ru": "Свести отчёт по пакету"
+        }
+      }
+    },
+    {
+      "name": "request_member_opinions",
+      "description": "Convene 1-4 group member Bots in the current group chat for a lightweight, single-round discussion when NO repository access or code execution is needed (e.g. comparing design directions or brainstorming), followed automatically by your coordinator wrap-up.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "members": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "topic": {"type": "string", "minLength": 1, "maxLength": 1200}
+        },
+        "required": ["members", "topic"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Ask group members",
+        "locales": {
+          "en": "Ask group members",
+          "zh-CN": "邀请群成员发言",
+          "zh-TW": "邀請群成員發言",
+          "ja": "グループメンバーに意見を求める",
+          "ko": "그룹 멤버 의견 요청",
+          "fr": "Consulter les membres",
+          "de": "Gruppenmitglieder befragen",
+          "es": "Consultar a miembros",
+          "pt-BR": "Consultar membros",
+          "ru": "Запросить мнения участников"
+        }
+      }
+    },
+    {
+      "name": "accept_task",
+      "description": "Accept the delivery the owner confirmed in the current interactive conversation. Use the exact item and card revision shown on its report or confirmation message (rN means revision N). For an older report without a revision, show the current delivery before requesting confirmation. If the revision has changed, present the new delivery for a fresh decision. Acceptance can merge the reviewed Git change and remove its checkout.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1},
+          "revision": {"type": "integer", "minimum": 1, "description": "Card revision of the delivery shown to the owner."},
+          "note": {"type": "string"}
+        },
+        "required": ["item", "revision"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Accept task",
+        "locales": {
+          "en": "Accept task",
+          "zh-CN": "确认完成任务",
+          "zh-TW": "確認完成任務",
+          "ja": "タスクを完了確認",
+          "ko": "작업 완료 확인",
+          "fr": "Valider la tâche",
+          "de": "Aufgabe abschließen",
+          "es": "Aceptar tarea",
+          "pt-BR": "Aceitar tarefa",
+          "ru": "Принять задачу"
         }
       }
     },
@@ -499,6 +636,68 @@
           "es": "Revisar permiso de tarea",
           "pt-BR": "Revisar permissão da tarefa",
           "ru": "Проверить разрешение задачи"
+        }
+      }
+    },
+    {
+      "name": "read_task_session",
+      "description": "Read recent visible messages and tool call summaries from a dispatched task's execution session so you can verify what actually ran before answering a question, requesting rework, or writing a work report.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 20}
+        },
+        "required": ["item"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Read task session",
+        "locales": {
+          "en": "Read task session",
+          "zh-CN": "查看任务执行记录",
+          "zh-TW": "查看任務執行記錄",
+          "ja": "タスク実行履歴を確認",
+          "ko": "작업 실행 기록 보기",
+          "fr": "Lire la session de tâche",
+          "de": "Aufgabensitzung lesen",
+          "es": "Leer sesión de tarea",
+          "pt-BR": "Ler sessão da tarefa",
+          "ru": "Прочитать сессию задачи"
+        }
+      }
+    },
+    {
+      "name": "request_task_input",
+      "description": "When an execution session stopped to ask a blocking question that only the human owner can decide, mark the task as waiting for input and post one concise question with concrete options and your recommendation to the owner.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1},
+          "question": {"type": "string", "minLength": 1}
+        },
+        "required": ["item", "question"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": true,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Request owner input",
+        "locales": {
+          "en": "Request owner input",
+          "zh-CN": "向老板提问确认",
+          "zh-TW": "向老闆提問確認",
+          "ja": "オーナーに確認を求める",
+          "ko": "오너에게 확인 요청",
+          "fr": "Demander l'avis du propriétaire",
+          "de": "Eingabe des Eigentümers anfordern",
+          "es": "Solicitar confirmación al propietario",
+          "pt-BR": "Solicitar confirmação do proprietário",
+          "ru": "Запросить ответ владельца"
         }
       }
     }

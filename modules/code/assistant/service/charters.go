@@ -28,7 +28,7 @@ const (
 )
 
 func (a Autonomy) valid() bool {
-	return a == AutonomyPropose || a == AutonomyAct
+	return a == AutonomyObserve || a == AutonomyPropose || a == AutonomyAct
 }
 
 // Health summarizes a project's current condition from its lead's reports.
@@ -146,7 +146,10 @@ type Charter struct {
 	HeartbeatCursor       uint64               `json:"heartbeat_cursor,omitempty"`
 	HeartbeatInboxCursor  uint64               `json:"heartbeat_inbox_cursor,omitempty"`
 	HeartbeatTriageCursor uint64               `json:"heartbeat_triage_cursor,omitempty"`
-	ScheduleError         string               `json:"schedule_error,omitempty"`
+	// FeedbackSummaryAt is when the lead last posted a feedback summary the
+	// owner has not replied to yet; zero once the owner writes to the lead.
+	FeedbackSummaryAt int64  `json:"feedback_summary_at,omitempty"`
+	ScheduleError     string `json:"schedule_error,omitempty"`
 	// ExecutorModel runs dispatched work whose team or role has no bound
 	// model; nil falls back to the Node default.
 	ExecutorModel *protocol.RoleModel `json:"executor_model,omitempty"`
@@ -263,7 +266,7 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 	if len(draft.Status) > maxCharterStatusBytes {
 		return Charter{}, fmt.Errorf("charter status exceeds %d bytes", maxCharterStatusBytes)
 	}
-	draft.ScheduleError = truncateUTF8Bytes(sanitizeSingleLine(draft.ScheduleError), maxCharterErrorBytes)
+	draft.ScheduleError = TruncateUTF8Bytes(sanitizeSingleLine(draft.ScheduleError), maxCharterErrorBytes)
 	return draft, nil
 }
 
@@ -492,6 +495,7 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 		normalized.HeartbeatCursor = 0
 		normalized.HeartbeatInboxCursor = 0
 		normalized.HeartbeatTriageCursor = 0
+		normalized.FeedbackSummaryAt = 0
 		normalized.ScheduleError = ""
 		normalized.LeadGeneration = prevGen + 1
 		if normalized.LeadChangedAt <= 0 {
@@ -556,6 +560,7 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 	next.HeartbeatCursor = existing.HeartbeatCursor
 	next.HeartbeatInboxCursor = existing.HeartbeatInboxCursor
 	next.HeartbeatTriageCursor = existing.HeartbeatTriageCursor
+	next.FeedbackSummaryAt = existing.FeedbackSummaryAt
 	next.ScheduleError = existing.ScheduleError
 	data.Charters[idx] = next
 	if err := s.save(data); err != nil {
@@ -667,7 +672,7 @@ func (s *Store) SetCharterScheduleError(project protocol.ProjectID, scheduleErr 
 	if project == (protocol.ProjectID{}) {
 		return Charter{}, errors.New("charter project is required")
 	}
-	clean := truncateUTF8Bytes(sanitizeSingleLine(scheduleErr), maxCharterErrorBytes)
+	clean := TruncateUTF8Bytes(sanitizeSingleLine(scheduleErr), maxCharterErrorBytes)
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
@@ -733,6 +738,48 @@ func (s *Store) AdvanceCharterHeartbeatCursors(project protocol.ProjectID, recor
 		return Charter{}, err
 	}
 	return cloneCharter(*existing), nil
+}
+
+// MarkFeedbackSummary records that project's lead posted a feedback summary
+// at, so the lead's chat waits on the owner until the owner replies.
+func (s *Store) MarkFeedbackSummary(project protocol.ProjectID, at int64) error {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	idx := data.charterIndex(project)
+	if idx < 0 {
+		return ErrCharterNotFound
+	}
+	data.Charters[idx].FeedbackSummaryAt = at
+	return s.save(data)
+}
+
+// ClearFeedbackSummaries marks every summary of the projects lead leads as
+// answered: the owner wrote to the lead after it.
+func (s *Store) ClearFeedbackSummaries(lead string) error {
+	if lead == "" {
+		return nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range data.Charters {
+		if data.Charters[i].Lead == lead && data.Charters[i].FeedbackSummaryAt != 0 {
+			data.Charters[i].FeedbackSummaryAt = 0
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.save(data)
 }
 
 // ProjectChangeCursors returns the current board record position and highest
@@ -886,7 +933,7 @@ func sanitizeSingleLine(s string) string {
 func firstLineSummary(s string, maxBytes int) string {
 	for _, line := range strings.Split(s, "\n") {
 		if clean := sanitizeSingleLine(line); clean != "" {
-			return truncateUTF8Bytes(clean, maxBytes)
+			return TruncateUTF8Bytes(clean, maxBytes)
 		}
 	}
 	return ""

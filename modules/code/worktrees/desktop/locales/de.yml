@@ -1,0 +1,4 @@
+worktree_fork_from_branch: "Von Branch abzweigen"
+worktree_location_created_changed: "Arbeitsbaum erstellt, aber der aktive Arbeitsbereich wurde gewechselt"
+worktree_create_and_use: "Arbeitsbaum erstellen und verwenden"
+worktree_fork_source: "Quell-Branch"

@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -59,7 +61,7 @@ func TestInspectGitResamplesChangingMetadata(t *testing.T) {
 				if calls != 2 {
 					t.Fatalf("inspect_git ran %d status commands: %v", calls, err)
 				}
-				if continuous {
+				if continuous && reason == protocol.GitInspectionHeadChanged {
 					var fault *protocol.Fault
 					if !errors.As(err, &fault) || fault.Code != protocol.ErrorCodeConflict || fault.GitInspectionReason != reason {
 						t.Fatalf("persistent metadata changes: %v", err)
@@ -180,4 +182,189 @@ func TestInspectGitFailureDiagnostics(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFreshStatusRetriesIndexChurn(t *testing.T) {
+	if readTimeout != 20*time.Second || statBudget != 3*time.Second || statusRetryBackoff != 25*time.Millisecond {
+		t.Fatalf("unexpected timeouts: read=%s stat=%s backoff=%s", readTimeout, statBudget, statusRetryBackoff)
+	}
+	for _, tc := range []struct {
+		name      string
+		churns    int
+		wantCalls int
+		wantErr   bool
+	}{
+		{name: "settles on third retry", churns: 3, wantCalls: 4, wantErr: false},
+		{name: "persistent churn fails after three retries", churns: 4, wantCalls: 4, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo, commit := fixture(t)
+			index := filepath.Join(root, ".git", "index")
+			original, err := os.ReadFile(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			service := New(Options{Run: func(_ context.Context, _ string, args []string, _ []byte) (CommandResult, error) {
+				if !slices.Equal(args, StatusArgs(nil)) {
+					return CommandResult{}, errors.New("unexpected Git command")
+				}
+				calls++
+				if calls <= tc.churns {
+					if calls%2 == 1 {
+						err = os.Remove(index)
+					} else {
+						err = os.WriteFile(index, original, 0o600)
+					}
+					if err != nil {
+						return CommandResult{}, err
+					}
+				}
+				return CommandResult{Stdout: []byte("# branch.oid " + commit + "\x00# branch.head main\x001 M. N... 100644 100644 100644 abc def file.txt\x00")}, nil
+			}})
+			started := time.Now()
+			status, err := service.FreshStatus(t.Context(), root)
+			elapsed := time.Since(started)
+			if calls != tc.wantCalls {
+				t.Fatalf("FreshStatus ran %d status commands, want %d (err=%v)", calls, tc.wantCalls, err)
+			}
+			if elapsed < 3*statusRetryBackoff {
+				t.Fatalf("FreshStatus did not apply 25ms retry backoff: elapsed=%s", elapsed)
+			}
+			if tc.wantErr {
+				var fault *protocol.Fault
+				if !errors.As(err, &fault) || fault.Code != protocol.ErrorCodeConflict || fault.GitInspectionReason != protocol.GitInspectionIndexChanged {
+					t.Fatalf("FreshStatus persistent churn = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision, err := indexRevision(root, repo)
+			if err != nil || status.IndexRevision == nil || *status.IndexRevision != revision || len(status.Entries) != 1 {
+				t.Fatalf("FreshStatus snapshot = %+v, err=%v", status, err)
+			}
+		})
+	}
+}
+
+func TestInspectGitLineStatsSubDeadline(t *testing.T) {
+	root, _, commit := fixture(t)
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("one\nchanged\nthree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	service := New(Options{Run: func(ctx context.Context, _ string, args []string, _ []byte) (CommandResult, error) {
+		if slices.Contains(args, "hash-object") {
+			<-ctx.Done()
+			return CommandResult{}, ctx.Err()
+		}
+		if slices.Equal(args, StatusArgs(nil)) {
+			return CommandResult{Stdout: []byte("# branch.oid " + commit + "\x00# branch.head main\x001 .M N... 100644 100644 100644 abc def file.txt\x00? added.txt\x00")}, nil
+		}
+		return CommandResult{}, errors.New("unexpected Git command")
+	}})
+	if err := os.WriteFile(filepath.Join(root, "added.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Outer context has 300ms; lineStats sub-deadline caps at <=150ms so status still succeeds.
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	status, err := service.FreshStatus(ctx, root)
+	if err != nil {
+		t.Fatalf("FreshStatus failed when lineStats timed out: %v", err)
+	}
+	if len(status.Entries) != 2 {
+		t.Fatalf("entries = %+v", status.Entries)
+	}
+	for _, entry := range status.Entries {
+		if entry.StagedDiff != (protocol.GitLineStats{}) || !entry.UnstagedDiff.Truncated || !entry.Diff.Truncated {
+			t.Fatalf("expected uncounted unstaged/total stats and zero staged stats for %s, got %+v", entry.Path, entry)
+		}
+	}
+}
+
+func TestReadGitDiffConcurrentDeletionAndErrorMapping(t *testing.T) {
+	t.Run("deleted file and directory-replaced-by-file render deletion diff", func(t *testing.T) {
+		root, r, _ := fixture(t)
+		nested := filepath.Join(root, "nested", "deep")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nested, "gone.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		w, err := r.Worktree()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Add("nested/deep/gone.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(root, "nested")); err != nil {
+			t.Fatal(err)
+		}
+		// Replace parent directory "nested" with a regular file in the working tree.
+		if err := os.WriteFile(filepath.Join(root, "nested"), []byte("replacement file\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := fixtureService()
+		diff, err := s.Diff(t.Context(), root, "nested/deep/gone.txt", protocol.GitDiffScopeUnstaged)
+		if err != nil {
+			t.Fatalf("Diff failed on deleted nested file: %v", err)
+		}
+		if diff.Deletions != 2 || diff.Additions != 0 || !strings.Contains(diff.Text, "-alpha\n-beta\n") {
+			t.Fatalf("unexpected deletion diff: %+v", diff)
+		}
+		if !isWorktreeFileGone(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "missing"}, filepath.Join(root, "nested", "deep", "gone.txt")) {
+			t.Fatal("expected concurrent ErrorCodeNotFound from worktree open to be treated as deleted file")
+		}
+	})
+
+	t.Run("missing worktree, missing blob, deadline, and unknown revisions map cleanly", func(t *testing.T) {
+		root, r, _ := fixture(t)
+		s := fixtureService()
+
+		// Missing worktree root -> ErrorCodeNotFound + GitInspectionWorktreeOpenFailed
+		_, err := s.Diff(t.Context(), filepath.Join(t.TempDir(), "absent"), "file.txt", protocol.GitDiffScopeAll)
+		var f *protocol.Fault
+		if !errors.As(err, &f) || f.Code != protocol.ErrorCodeNotFound || f.GitInspectionReason != protocol.GitInspectionWorktreeOpenFailed {
+			t.Fatalf("missing worktree diff = %#v (%v)", f, err)
+		}
+
+		// Deadline exceeded -> ErrorCodeBusy + GitInspectionDeadlineExceeded
+		expired, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+		defer cancel()
+		_, err = s.Diff(expired, root, "file.txt", protocol.GitDiffScopeAll)
+		if !errors.As(err, &f) || f.Code != protocol.ErrorCodeBusy || f.GitInspectionReason != protocol.GitInspectionDeadlineExceeded {
+			t.Fatalf("expired diff = %#v (%v)", f, err)
+		}
+
+		// Invalid scope -> ErrorCodeInvalidRequest
+		_, err = s.Diff(t.Context(), root, "file.txt", protocol.GitDiffScope("invalid"))
+		requireFault(t, err, protocol.ErrorCodeInvalidRequest)
+
+		// Unknown revision -> ErrorCodeNotFound; invalid revision syntax -> ErrorCodeInvalidRequest
+		if _, err := resolve(r, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); !errors.As(err, &f) || f.Code != protocol.ErrorCodeNotFound {
+			t.Fatalf("unknown commit revision = %#v (%v)", f, err)
+		}
+		if _, err := resolve(r, "HEAD~99"); !errors.As(err, &f) || f.Code != protocol.ErrorCodeNotFound {
+			t.Fatalf("unknown ancestor revision = %#v (%v)", f, err)
+		}
+		if _, err := resolve(r, "HEAD~notanumber"); !errors.As(err, &f) || f.Code != protocol.ErrorCodeInvalidRequest {
+			t.Fatalf("invalid revision syntax = %#v (%v)", f, err)
+		}
+
+		// Missing loose blob in index -> ErrorCodeNotFound (never ErrorCodeUnavailable)
+		idx, err := r.Storer.Index()
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx.Entries[0].Hash = plumbing.NewHash("1111111111111111111111111111111111111111")
+		if err := r.Storer.SetIndex(idx); err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Diff(t.Context(), root, "file.txt", protocol.GitDiffScopeUnstaged)
+		requireFault(t, err, protocol.ErrorCodeNotFound)
+	})
 }

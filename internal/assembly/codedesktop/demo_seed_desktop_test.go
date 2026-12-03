@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -18,32 +17,28 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/native/node"
-	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
-	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-// TestDemoSeedDesktopChecklist opens Work in both demo locales and answers a
-// seeded inbox decision through the shared Sailry conversation.
+// TestDemoSeedDesktopChecklist opens Work in both demo locales: the seeded
+// Bots and projects are in the sidebar under the Records entry, with no Board
+// or Inbox page left, and Records opens on the seeded history.
 func TestDemoSeedDesktopChecklist(t *testing.T) {
 	for _, tc := range []struct {
 		locale         string
 		wantBeacon     string
 		wantHarbor     string
-		wantOption     string
 		absentNavItems []string
 	}{
 		{
 			locale:         "zh-CN",
 			wantBeacon:     "灯塔文档",
 			wantHarbor:     "星港接口",
-			wantOption:     "方案 A",
 			absentNavItems: []string{"总览", "团队", "角色", "设计负责人", "平台负责人", "版本发布协作群"},
 		},
 		{
 			locale:         "en",
 			wantBeacon:     "Beacon Docs",
 			wantHarbor:     "Harbor API",
-			wantOption:     "Option A",
 			absentNavItems: []string{"Overview", "Teams", "Roles", "Design Lead", "Platform Lead", "Release Coordination"},
 		},
 	} {
@@ -58,7 +53,7 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			script := nodetest.NewScript(nodetest.Step{}, nodetest.Step{})
+			script := nodetest.NewScript(nodetest.Step{})
 			owner := nodetest.Start(t, profile, script, node.Options{
 				Assembly:    codehost.Assembly(),
 				ProjectRoot: projectRoot,
@@ -68,7 +63,6 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			sessionCfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionAsk)
 
 			workspace := desktop.DemoWorkspace{
 				Root:        root,
@@ -80,57 +74,6 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			if err := codedesktop.DemoSeed(t.Context(), workspace); err != nil {
 				t.Fatalf("DemoSeed(%s): %v", tc.locale, err)
 			}
-
-			store := workitems.NewStore(profile)
-			openBefore, err := store.ListInbox(nativeprotocol.ProjectID{}, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(openBefore) != 4 {
-				t.Fatalf("seeded open inbox items = %d, want 4", len(openBefore))
-			}
-			// The Inbox count leaves out briefs, as the navigation does.
-			pending := func(items []workitems.InboxItem) string {
-				n := 0
-				for _, it := range items {
-					if it.Kind != workitems.InboxBrief {
-						n++
-					}
-				}
-				return strconv.Itoa(n)
-			}
-			var decisionItem workitems.InboxItem
-			for _, it := range openBefore {
-				if it.Kind == workitems.InboxDecision {
-					decisionItem = it
-					break
-				}
-			}
-			if decisionItem.ID == 0 || decisionItem.Session == (nativeprotocol.SessionID{}) {
-				t.Fatalf("seeded decision inbox item missing ID or Sailry session: %+v", openBefore)
-			}
-
-			// Connect the seeded Sailry conversation to the scripted model for this reply.
-			snap := nodetest.Snapshot(t, owner)
-			var managerRevision uint64
-			for _, s := range snap.Sessions {
-				if s.ID != decisionItem.Session {
-					continue
-				}
-				a := s.Association
-				if a == nil || a.Namespace != "sailry-code" || a.Kind != nativeprotocol.GroupChatAssociationKind || a.ID != "sailry" {
-					t.Fatalf("decision target is not the Sailry conversation: %+v", a)
-				}
-				managerRevision = s.Revision
-			}
-			if managerRevision == 0 {
-				t.Fatalf("seeded Sailry session %s missing from Node snapshot", decisionItem.Session)
-			}
-			nodetest.Command(t, owner, nodetest.DecodeCommand(t, "set_session_config", map[string]any{
-				"session":           decisionItem.Session,
-				"expected_revision": managerRevision,
-				"config":            sessionCfg,
-			}))
 
 			n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 			w := n.Connect(codedesktop.ForProfile(profile))
@@ -148,28 +91,20 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return assistantSidebar(mainBounds())
 			}
 
-			// Board and Inbox open the navigation, then the seeded Bots
-			// follow, and the seeded projects follow after.
-			w.Await("Work navigation did not render the seeded projects and Inbox badge", func() bool {
+			// The Bots heading carries the Records entry; the seeded Bots
+			// follow it, and the seeded projects follow after.
+			firstBot := "Liam Park"
+			if tc.locale == "zh-CN" {
+				firstBot = "林舟"
+			}
+			w.Await("Work navigation did not render Records, the seeded Bots and projects", func() bool {
 				sb := sidebarBounds()
 				if sb.W <= 0 {
 					return false
 				}
-				firstBot := "Liam Park"
-				if tc.locale == "zh-CN" {
-					firstBot = "林舟"
-				}
-				order := []struct {
-					role ui.Role
-					name string
-				}{
-					{ui.RoleButton, asstLabel("assistant_board")},
-					{ui.RoleButton, asstLabel("assistant_contact_activity")},
-					{ui.RoleButton, firstBot},
-				}
 				var prevY float32 = -1
-				for _, want := range order {
-					entry, ok := assistantColumnControl(w, sb, want.role, want.name)
+				for _, name := range []string{asstLabel("assistant_records"), firstBot} {
+					entry, ok := assistantColumnControl(w, sb, ui.RoleButton, name)
 					if !ok || entry.Bounds.Y <= prevY {
 						return false
 					}
@@ -180,11 +115,11 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 						return false
 					}
 				}
-				return navCount(w, asstLabel("assistant_contact_activity")) == pending(openBefore)
+				return true
 			})
 
 			sb := sidebarBounds()
-			for _, absent := range tc.absentNavItems {
+			for _, absent := range append(slices.Clone(tc.absentNavItems), asstLabel("assistant_board"), asstLabel("assistant_contact_activity")) {
 				if _, ok := assistantColumnControl(w, sb, ui.RoleDisclosure, absent); ok {
 					t.Fatalf("navigation unexpectedly rendered disclosure %q", absent)
 				}
@@ -193,113 +128,27 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				}
 			}
 
-			// Open the Inbox and confirm every pending item is listed.
-			inbox, ok := assistantColumnControl(w, sb, ui.RoleButton, asstLabel("assistant_contact_activity"))
-			if !ok {
-				t.Fatal("missing Inbox nav button")
-			}
-			w.Click(inbox)
-			w.Await("the Inbox did not list every pending item", func() bool {
-				main := mainBounds()
-				for _, it := range openBefore {
-					if _, listed := assistantColumnControl(w, main, ui.RoleButton, it.Title); it.Kind != workitems.InboxBrief && !listed {
-						return false
-					}
-				}
-				return true
+			// Records opens as its own page with the seeded history and approval filter.
+			records, _ := assistantColumnControl(w, sb, ui.RoleButton, asstLabel("assistant_records"))
+			w.Click(records)
+			w.Await("Records did not open", func() bool {
+				return assistantColumnText(w, mainBounds(), asstLabel("assistant_records_subtitle"))
 			})
-
-			// Answer the decision from its detail in Sailry and verify it closes.
-			w.Click(awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, decisionItem.Title))
-			reqsBefore := len(script.Requests())
-			optBtn := awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, tc.wantOption)
-			w.Click(optBtn)
-			confirmBtn := awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, asstLabel("assistant_inbox_confirm"))
-			w.Click(confirmBtn)
-			w.Await("clicking decision option did not submit Sailry reply and resolve the decision item", func() bool {
-				if len(script.Requests()) <= reqsBefore {
-					return false
-				}
-				openNow, err := store.ListInbox(nativeprotocol.ProjectID{}, false)
-				if err != nil || len(openNow) != 3 {
-					return false
-				}
-				for _, it := range openNow {
-					if it.ID == decisionItem.ID {
-						return false
-					}
-				}
-				// The navigation's Inbox row carries the count.
-				main := mainBounds()
-				return navCount(w, asstLabel("assistant_contact_activity")) == pending(openNow) &&
-					!assistantColumnText(w, main, decisionItem.Title)
+			defaultGroup := "Default Group"
+			// The waiting row reads the owner ask, then who has the task.
+			wantOwnerAsk := "Confirm merging the seat-reservation concurrency fix into the v0.3 release branch · Liam Park"
+			if tc.locale == "zh-CN" {
+				defaultGroup = "默认群组"
+				wantOwnerAsk = "请确认合并订座并发修复并纳入 v0.3 发布分支 · 陆沉"
+			}
+			groupBtn, _ := assistantColumnControl(w, sidebarBounds(), ui.RoleButton, defaultGroup)
+			w.Click(groupBtn)
+			w.Await("Default Group contact card did not render #T-5 Boss Mode waiting state", func() bool {
+				return assistantColumnText(w, mainBounds(), wantOwnerAsk)
 			})
-
-			// Verify the decision option text was genuinely recorded as a user turn in the Sailry conversation.
-			w.Await("Sailry session did not finish the submitted option turn", func() bool {
-				h, err := w.Controller.ReadConversation(w.Ctx, decisionItem.Session, nil)
-				if err != nil {
-					return false
-				}
-				return len(h.Page.Runs) >= 2
-			})
-			history, err := w.Controller.ReadConversation(w.Ctx, decisionItem.Session, nil)
-			if err != nil {
-				t.Fatalf("read Sailry conversation: %v", err)
-			}
-			var userTexts []string
-			for _, entry := range history.Page.Entries {
-				if entry.Author != "user" {
-					continue
-				}
-				for _, part := range entry.Parts {
-					if part.Kind != "text" {
-						continue
-					}
-					if s, ok := nodetest.Payload[string](part.Data); ok && s != "" {
-						userTexts = append(userTexts, s)
-					} else if obj, ok := nodetest.Payload[struct {
-						Text string `json:"text"`
-					}](part.Data); ok && obj.Text != "" {
-						userTexts = append(userTexts, obj.Text)
-					}
-				}
-			}
-			if !slices.Contains(userTexts, tc.wantOption) {
-				t.Fatalf("Sailry session user turns %q did not contain clicked decision option %q", userTexts, tc.wantOption)
-			}
-
-			// Verify the closed decision item is persisted as resolved (not dismissed).
-			allInbox, err := store.ListInbox(nativeprotocol.ProjectID{}, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resolved := false
-			for _, it := range allInbox {
-				if it.ID == decisionItem.ID && it.State == workitems.InboxResolved {
-					resolved = true
-					break
-				}
-			}
-			if !resolved {
-				t.Fatalf("decision inbox item %d was not marked resolved: %+v", decisionItem.ID, allInbox)
+			if items, err := workitems.NewStore(profile).List(); err != nil || len(items) == 0 {
+				t.Fatalf("the demo seeded no work: %+v, %v", items, err)
 			}
 		})
 	}
-}
-
-// navCount is the count badge a navigation row shows after its name, or
-// empty without one. Badges are plain text, so equal counts on other rows
-// cannot be told apart by position alone.
-func navCount(w *support.Window, name string) string {
-	texts := w.Tester.Texts()
-	for i := 0; i+2 < len(texts); i++ {
-		if texts[i] == name && texts[i+1] == name {
-			if _, err := strconv.Atoi(texts[i+2]); err == nil {
-				return texts[i+2]
-			}
-			return ""
-		}
-	}
-	return ""
 }

@@ -1,2 +1,4 @@
+worktree_fork_from_branch: "Fork from branch"
+worktree_location_created_changed: "Worktree created, but the active workspace changed"
 worktree_create_and_use: "Create and use worktree"
 worktree_fork_source: "Source branch"

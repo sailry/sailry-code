@@ -17,7 +17,7 @@ var workspaceFactory = native.WorkspaceFactory[*Service]{Open: func(host native.
 	}
 	options.Profile, options.Lock = host.Profile, host.Lock
 	ctx, cancel := context.WithCancel(host.Context)
-	return newService(ctx, options), func() error { cancel(); return nil }, nil
+	return newService(ctx, options, host.ProcessCredential), func() error { cancel(); return nil }, nil
 }}
 
 // BindWorkspace shares the engine, but only binds the caller's handlers.

@@ -166,7 +166,7 @@ func receiveSlack(ctx context.Context, c *imConnection, env slackEnvelope, bot s
 	if profile.Name == "" {
 		profile.Name = profile.Real
 	}
-	profile.Name = truncateUTF8(compactLine(profile.Name, 128), 128)
+	profile.Name = assistant.TruncateUTF8Bytes(compactLine(profile.Name, 128), 128)
 	if !assistant.ValidSenderAvatar(profile.Avatar) {
 		profile.Avatar = ""
 	}
@@ -175,7 +175,7 @@ func receiveSlack(ctx context.Context, c *imConnection, env slackEnvelope, bot s
 		thread = e.Ts
 	}
 	return c.Receive(ctx, e.Channel, imMessage{EventID: e.Ts, MessageID: e.Ts, SenderID: e.User, Name: profile.Name, AvatarURL: profile.Avatar,
-		Text: truncateUTF8(text, 65536), ThreadID: thread, ReplyTo: e.Ts, Mentioned: strings.Contains(e.Text, mention), Direct: e.ChannelType == "im" || strings.HasPrefix(e.Channel, "D")})
+		Text: assistant.TruncateUTF8Bytes(text, 65536), ThreadID: thread, ReplyTo: e.Ts, Mentioned: strings.Contains(e.Text, mention), Direct: e.ChannelType == "im" || strings.HasPrefix(e.Channel, "D")})
 }
 
 var slackTimestamp = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)

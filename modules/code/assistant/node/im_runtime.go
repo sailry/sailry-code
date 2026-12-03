@@ -132,11 +132,11 @@ func (r *sourceSupervisor) receiveIM(ctx context.Context, w *imWorker, src assis
 		}
 	}
 	driver, _ := assistant.BuiltinChannelDriver(src.Driver)
-	msg.Name = truncateUTF8(compactLine(msg.Name, 128), 128)
+	msg.Name = assistant.TruncateUTF8Bytes(compactLine(msg.Name, 128), 128)
 	if !assistant.ValidSenderAvatar(msg.AvatarURL) {
 		msg.AvatarURL = ""
 	}
-	msg.Text = truncateUTF8(msg.Text, 65536)
+	msg.Text = assistant.TruncateUTF8Bytes(msg.Text, 65536)
 	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, Target: target, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
 	if err != nil {
 		if w != nil {

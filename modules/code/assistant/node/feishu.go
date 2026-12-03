@@ -182,7 +182,7 @@ func (r *sourceSupervisor) connect(ctx context.Context, app string) {
 			sources, _ := r.svc.store.ListProjectSources(protocol.ProjectID{})
 			for _, s := range sources {
 				if s.Kind == assistant.SourceKindFeishu && s.FeishuAppID == app && s.Enabled {
-					_, _ = r.svc.store.SetProjectSourceError(s.Project, s.ID, err.Error())
+					_, _ = r.svc.store.SetProjectSourceError(s.Project, s.ID, sanitizeExternalError(err))
 				}
 			}
 		}
@@ -276,9 +276,9 @@ func (s *BoardService) receiveFeishu(ctx context.Context, app, bot string, raw [
 		if body == "" {
 			body = "Feishu " + compactLine(m.Type, 56) + " message"
 		}
-		title := truncateUTF8(compactLine(body, 180), 240)
+		title := assistant.TruncateUTF8Bytes(compactLine(body, 180), 240)
 		if !owner {
-			body = truncateUTF8(body, 2048)
+			body = assistant.TruncateUTF8Bytes(body, 2048)
 		}
 		event := assistant.SourceReport{SourceID: src.ID, EventID: m.ID, ExternalID: m.ID, Title: title, Body: body}
 		now := nowOrWall(s.host)

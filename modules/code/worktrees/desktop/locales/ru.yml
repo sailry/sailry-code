@@ -1,0 +1,4 @@
+worktree_fork_from_branch: "Ответвить от ветки"
+worktree_location_created_changed: "Рабочее дерево создано, но активная рабочая область изменилась"
+worktree_create_and_use: "Создать и использовать рабочее дерево"
+worktree_fork_source: "Исходная ветка"

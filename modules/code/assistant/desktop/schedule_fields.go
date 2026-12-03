@@ -27,7 +27,7 @@ func scheduleRow(c *ui.Context, key, label string, controls func()) {
 // scheduleBlock indents a switch row's settings under its text.
 func scheduleBlock(c *ui.Context, key string, rows func()) {
 	m := metricsOf(c)
-	ui.Column(c.Key(key)).FillWidth().Gap(m.item).Padding(0, m.cardInset, m.cardInset, m.cardInset).Children(rows)
+	ui.Column(c.Key(key)).FillWidth().Gap(m.item).Padding(0, m.edge, m.edge, m.edge).Children(rows)
 }
 
 // renderScheduleTime is the 30 minute time select, keeping an earlier

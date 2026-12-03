@@ -34,7 +34,7 @@ func (e engineeringItem) triage(src assistant.ProjectSource, now time.Time) (ass
 		return assistant.TriageItem{}, false
 	}
 	at := parseRFC3339Millis(e.updated, now.UnixMilli())
-	ref := protocol.ExternalRef{Provider: src.Kind.Provider(), Kind: e.kind, ID: engineeringRefPrefix(src) + e.id, Key: truncateUTF8(e.key, 128), URL: safeHTTPURL(e.link), Revision: truncateUTF8(e.updated, 128), UpdatedAt: at}
+	ref := protocol.ExternalRef{Provider: src.Kind.Provider(), Kind: e.kind, ID: engineeringRefPrefix(src) + e.id, Key: assistant.TruncateUTF8Bytes(e.key, 128), URL: safeHTTPURL(e.link), Revision: assistant.TruncateUTF8Bytes(e.updated, 128), UpdatedAt: at}
 	it := assistant.TriageItem{Ref: ref, Title: e.title, Summary: e.summary, Author: e.author, UpdatedAt: at, Labels: e.labels}
 	if e.kind == "ci_run" {
 		it.CIState = "failed"

@@ -60,10 +60,11 @@ func (s *Store) BeginStart(id, revision uint64, draft Draft, key protocol.Reques
 		if bound := data.workIDs[identity]; bound != 0 && bound != id || item.WorkID != (protocol.RequestID{}) && item.WorkID != key {
 			return TaskRecord{}, ErrAssignmentConflict
 		}
-		if item.executionProjectLocked() && item.Project != draft.Project {
+		if item.executionProjectLocked() && (item.Project != draft.Project || item.ExecutionNode != draft.ExecutionNode) {
 			return TaskRecord{}, ErrExecutionProjectLocked
 		}
 		record := TaskRecord{Kind: RecordStartIntent, Owner: owner, PreviousOwner: item.Owner, Status: item.Status, WorkID: key}
+		item.ExecutionNode, item.ExecutionName = draft.ExecutionNode, draft.ExecutionName
 		item.Project, item.Owner, item.WorkID, item.PendingStart = draft.Project, owner, key, string(raw)
 		return record, nil
 	})
@@ -201,24 +202,80 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 	if err != nil {
 		return Item{}, Item{}, NodeWorkEffect{}, err
 	}
+	if retired, ok := data.retiredWork[key]; ok {
+		if retired.child != (protocol.SessionID{}) && child != (protocol.SessionID{}) && retired.child != child {
+			return Item{}, Item{}, NodeWorkEffect{}, ErrAssignmentConflict
+		}
+		if item, err := data.item(retired.itemID); err == nil {
+			before = *item
+		}
+		return before, before, NodeWorkEffect{}, nil
+	}
+	if work.BoardItem != 0 && work.BoardRevision != 0 && (work.ExecutionNode == nil || *work.ExecutionNode == node) {
+		target, err := data.item(work.BoardItem)
+		if err != nil {
+			if _, removed := data.DeletedItems[work.BoardItem]; removed {
+				return Item{}, Item{}, NodeWorkEffect{}, nil
+			}
+			return Item{}, Item{}, NodeWorkEffect{}, errProjectTaskUnavailable
+		}
+		if target.Node != node || target.Project != work.Project {
+			return Item{}, Item{}, NodeWorkEffect{}, errProjectTaskUnavailable
+		}
+		if target.WorkID != work.ID || target.Assignment == (protocol.SessionID{}) {
+			if target.Revision != work.BoardRevision {
+				return *target, *target, NodeWorkEffect{}, nil
+			}
+			if _, err := data.prepareCardBinding(projectTaskScope{node, work.Project}, target.ID, work.BoardRevision, work); err != nil {
+				return Item{}, Item{}, NodeWorkEffect{}, err
+			}
+		}
+	}
 	id := data.workIDs[key]
-	if assigned := data.assignments[assignmentKey{node, child}]; assigned != 0 {
-		item := &data.Items[assigned-1]
+	assigned := data.assignments[assignmentKey{node, child}]
+	if _, deleted := data.DeletedItems[id]; deleted {
+		return Item{}, Item{}, NodeWorkEffect{}, nil
+	}
+	if _, deleted := data.DeletedItems[assigned]; deleted || data.workIDs[nodeWorkKey{id: work.ID}] != 0 || data.assignments[assignmentKey{child: child}] != 0 {
+		return Item{}, Item{}, NodeWorkEffect{}, nil
+	}
+	if assigned != 0 {
+		item, err := data.item(assigned)
+		if err != nil {
+			return Item{}, Item{}, NodeWorkEffect{}, err
+		}
 		if (id != 0 && id != assigned) || item.Assignment != child || (item.WorkID != (protocol.RequestID{}) && item.WorkID != work.ID) {
 			return Item{}, Item{}, NodeWorkEffect{}, ErrAssignmentConflict
 		}
 		id = assigned
 	}
 	if id == 0 {
-		id = uint64(len(data.Items)) + 1
+		id = data.nextItemID()
 		data.Items = append(data.Items, Item{
 			ID: id, Node: node, Project: work.Project, Title: strings.TrimSpace(work.Title),
 			Description: work.Message, Status: Todo, CreatedAt: work.CreatedAt,
 		})
-	} else {
-		before = data.Items[id-1]
 	}
-	item := &data.Items[id-1]
+	item, err := data.item(id)
+	if err != nil {
+		return Item{}, Item{}, NodeWorkEffect{}, err
+	}
+	if item.Revision != 0 {
+		before = *item
+	}
+	if item.Status == Cancelled {
+		return before, before, NodeWorkEffect{}, nil
+	}
+	// Heal a reopened card whose WorkID already switched to work.ID while
+	// retaining the retired work's higher WorkRevision and empty Assignment.
+	if item.WorkID == work.ID && item.Assignment == (protocol.SessionID{}) && child != (protocol.SessionID{}) &&
+		item.WorkRevision != 0 && !data.hasNodeWorkRecord(item.ID, work.ID) {
+		item.WorkRevision = 0
+		item.ExecutionState = ""
+		item.WorkTurn = protocol.TurnID{}
+		item.WorkDeliveryTurn = protocol.TurnID{}
+		item.ReviewCommit = ""
+	}
 	if err := checkNodeWorkIdentity(*item, work, parent, child); err != nil {
 		return before, before, NodeWorkEffect{}, err
 	}
@@ -265,12 +322,27 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 	manual := false
 	var decision TaskRecord
 	if old.Revision != 0 && (!freshStart || hadPendingStart) {
-		_, manual, decision = data.executionCursor(id)
+		_, manual, decision = data.executionCursor(item)
+	}
+	if work.ExecutionNode != nil {
+		if item.ExecutionNode != (protocol.NodeID{}) && item.ExecutionNode != *work.ExecutionNode {
+			return before, before, NodeWorkEffect{}, ErrAssignmentConflict
+		}
+		item.ExecutionNode = *work.ExecutionNode
+		if work.ExecutionName != "" {
+			item.ExecutionName = work.ExecutionName
+		}
 	}
 	item.WorkID, item.WorkRevision = work.ID, work.Revision
 	// A projectless Node todo can lag behind a user's local selection.
 	if work.Project != (protocol.ProjectID{}) {
 		item.Project = work.Project
+	}
+	if child != (protocol.SessionID{}) && item.Status != Done && item.Status != Cancelled &&
+		(freshStart || work.Worktree != (protocol.WorktreeID{}) && item.Worktree == (protocol.WorktreeID{})) {
+		item.Worktree = work.Worktree
+		item.Branch = strings.TrimSpace(work.Branch)
+		item.ManagedWorktree = work.ManagedWorktree
 	}
 	item.Session, item.Assignment = parent, child
 	if child != (protocol.SessionID{}) && (old.Assignment != child || old.WorkExecutor == "") {
@@ -300,9 +372,6 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 		if item.ExecutionState == ExecutionDelivered {
 			item.ExecutionState = ExecutionLinked
 		}
-	}
-	if old.Status == Cancelled {
-		return before, before, NodeWorkEffect{}, nil
 	}
 	effect.Changed = true
 	effect.Started = freshStart
@@ -369,6 +438,11 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 		}
 		effect.InboxDelta.ClosedBlocked = data.resolveStaleTaskBlockedInboxDelta(item.ID, item.Project, keepKey, item.UpdatedAt)
 	}
+	if effect.AppliedDelivery || effect.AppliedLateDelivery ||
+		(old.Status != Done && item.Status == Done) ||
+		(old.Status != InReview && item.Status == InReview) {
+		effect.InboxDelta.ClosedApprovals = data.resolveTaskApprovalInboxDelta(item.ID, item.UpdatedAt)
+	}
 	return before, *item, effect, nil
 }
 
@@ -393,12 +467,12 @@ func readNodeWork(work protocol.ProjectTaskWork) (parent, child protocol.Session
 		if child != (protocol.SessionID{}) {
 			return parent, child, "", errors.New("a Node todo cannot have an execution session")
 		}
-	case protocol.ProjectTaskWorkQueued, protocol.ProjectTaskWorkInProgress, protocol.ProjectTaskWorkNeedsInput, protocol.ProjectTaskWorkSubmitted:
+	case protocol.ProjectTaskWorkQueued, protocol.ProjectTaskWorkInProgress, protocol.ProjectTaskWorkNeedsInput, protocol.ProjectTaskWorkSubmitted, protocol.ProjectTaskWorkFailed:
 		if work.Project == (protocol.ProjectID{}) || child == (protocol.SessionID{}) {
 			return parent, child, "", errors.New("executing work requires a project and work session")
 		}
-		if (work.State == protocol.ProjectTaskWorkNeedsInput || work.State == protocol.ProjectTaskWorkSubmitted) && strings.TrimSpace(work.Detail) == "" {
-			return parent, child, "", errors.New("a blocker or delivery requires report text")
+		if (work.State == protocol.ProjectTaskWorkNeedsInput || work.State == protocol.ProjectTaskWorkSubmitted || work.State == protocol.ProjectTaskWorkFailed) && strings.TrimSpace(work.Detail) == "" {
+			return parent, child, "", errors.New("a blocker, failure or delivery requires report text")
 		}
 	default:
 		return parent, child, "", errors.New("unknown task work state")
@@ -468,8 +542,15 @@ func checkNodeWorkIdentity(item Item, work protocol.ProjectTaskWork, parent, chi
 }
 
 func matchesTaskStart(input *protocol.StartProjectTaskInput, work protocol.ProjectTaskWork) bool {
-	if work.Message != input.Message || input.Worktree != nil && work.Worktree != *input.Worktree ||
-		strings.TrimSpace(input.Title) != "" && work.Title != strings.TrimSpace(input.Title) {
+	if work.Message != input.Message || strings.TrimSpace(input.Title) != "" && work.Title != strings.TrimSpace(input.Title) {
+		return false
+	}
+	if input.RequestsIsolatedWorktree() {
+		if !work.ManagedWorktree || work.Worktree == (protocol.WorktreeID{}) || strings.TrimSpace(work.Branch) == "" ||
+			input.Worktree != nil && *input.Worktree == work.Worktree {
+			return false
+		}
+	} else if input.Worktree != nil && work.Worktree != *input.Worktree {
 		return false
 	}
 	if input.Role != nil {
@@ -488,7 +569,14 @@ func matchesTaskStart(input *protocol.StartProjectTaskInput, work protocol.Proje
 func newReportAfterReturn(item Item, decision TaskRecord, work protocol.ProjectTaskWork) bool {
 	if decision.Kind != RecordReturned || decision.At <= 0 || item.Status != InProgress || item.Delivery == "" ||
 		item.Assignment == (protocol.SessionID{}) || work.Session == nil || item.Assignment != *work.Session ||
-		work.ReportTurn == nil || work.ReportTurnStartedAt <= decision.At {
+		work.ReportTurn == nil {
+		return false
+	}
+	if item.RoutedReworkRevision != 0 {
+		if work.FollowUpRevision != item.RoutedReworkRevision {
+			return false
+		}
+	} else if work.ReportTurnStartedAt <= decision.At {
 		return false
 	}
 	turn := *work.ReportTurn
@@ -496,7 +584,7 @@ func newReportAfterReturn(item Item, decision TaskRecord, work protocol.ProjectT
 		return false
 	}
 	switch work.State {
-	case protocol.ProjectTaskWorkInProgress, protocol.ProjectTaskWorkNeedsInput, protocol.ProjectTaskWorkSubmitted:
+	case protocol.ProjectTaskWorkInProgress, protocol.ProjectTaskWorkNeedsInput, protocol.ProjectTaskWorkSubmitted, protocol.ProjectTaskWorkFailed:
 		return true
 	default:
 		return false
@@ -516,11 +604,14 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 		if item.ExecutionState == ExecutionLinked {
 			item.ExecutionState = ExecutionQueued
 		}
+	case protocol.ProjectTaskWorkFailed:
+		item.markFailed(detail)
+		item.ExecutionState, item.RoutedReworkRevision = ExecutionTurnEnded, 0
 	case protocol.ProjectTaskWorkInProgress, protocol.ProjectTaskWorkNeedsInput:
 		if item.Owner == "" {
 			return
 		}
-		item.Status, item.ExecutionState, item.NeedsInput = InProgress, ExecutionStarted, ""
+		item.Status, item.ExecutionState, item.NeedsInput, item.FailureReason, item.RoutedReworkRevision = InProgress, ExecutionStarted, "", "", 0
 		if work.State == protocol.ProjectTaskWorkNeedsInput {
 			item.NeedsInput = detail
 		} else if detail != "" {
@@ -528,7 +619,11 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 		}
 	case protocol.ProjectTaskWorkSubmitted:
 		item.Status, item.ExecutionState, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.NeedsInput, item.ReviewNote = InReview, ExecutionDelivered, detail, "", protocol.TurnID{}, "", ""
-		item.PreReviewStatus, item.PreReviewNote = "", ""
+		item.PreReviewStatus, item.PreReviewNote, item.PreReviewTurn, item.OwnerAsk, item.OwnerAction, item.RoutedReworkRevision = "", "", protocol.TurnID{}, "", "", 0
+		item.ReviewCommit = item.deliveryCommit(work)
+		if _, hasDesk := item.HasDeskOwner(); hasDesk {
+			item.PreReviewStatus = PreReviewPending
+		}
 		item.WorkDeliveryTurn = item.WorkTurn
 		if work.ReportTurn != nil && *work.ReportTurn != (protocol.TurnID{}) {
 			item.WorkDeliveryTurn = *work.ReportTurn
@@ -556,7 +651,15 @@ func recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool
 	item.ExecutionState = ExecutionDelivered
 	item.NeedsInput = ""
 	if changed {
+		item.ReviewCommit = item.deliveryCommit(work)
 		item.DeliveryVersion++
 	}
 	return changed
+}
+
+func (i Item) deliveryCommit(work protocol.ProjectTaskWork) string {
+	if !i.ManagedWorktree || !work.ManagedWorktree || i.Worktree == (protocol.WorktreeID{}) || i.Worktree != work.Worktree || i.Branch == "" || i.Branch != work.Branch {
+		return ""
+	}
+	return work.DeliveryCommit
 }

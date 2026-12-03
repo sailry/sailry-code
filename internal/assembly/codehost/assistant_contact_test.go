@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
@@ -97,20 +98,35 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if _, f := callAssistantBoard[assistant.Charter](t, owner, "charter_save", first.ID, map[string]any{"project": first.ID, "expected_revision": 0, "autonomy": "act"}); f != nil {
 				t.Fatal(f)
 			}
+			// Bot and Squad chats dispatch local projects directly without a
+			// per-call approval prompt even when a project has a default propose charter.
+			if _, f := callAssistantBoard[assistant.Charter](t, owner, "charter_save", second.ID, map[string]any{"project": second.ID, "expected_revision": 0, "autonomy": "propose"}); f != nil {
+				t.Fatal(f)
+			}
 			association := map[string]any{"namespace": "sailry-code", "kind": kind, "id": contactID}
+			// The first message opens the contact's discussion; later ones
+			// continue it, as the owner typing in the same chat would.
+			var discussion protocol.SessionID
 			start := func(message string) protocol.QueuedTurn {
-				return nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{"association": association, "message": protocol.ConversationInput{Text: message}}))
+				if discussion != (protocol.SessionID{}) {
+					return submitAssistantTurn(t, owner, discussion, message)
+				}
+				turn := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{"association": association, "message": protocol.ConversationInput{Text: message}}))
+				discussion = turn.Session
+				return turn
 			}
 			hello := start("Hello")
 			assistantAwaitTurn(t, owner, hello, nil)
 			_, offered := desk.Observation("")
-			if len(offered) != 4 {
-				t.Fatalf("unexpected model tool surface for a contact: %v", offered)
+			// Every contact dispatches, reads its work and project feedback, and
+			// answers questions; a Group's lead also triages feedback and reviews
+			// deliveries and approvals before the owner sees them.
+			want := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "list_triage_items", "read_triage_detail", "answer_task_question", "read_task_session"}
+			if kind == assistant.SquadDeskAssociation {
+				want = append(want, "triage_external_item", "request_task_input", "return_task_for_rework", "complete_task_pre_review", "complete_batch_synthesis", "request_member_opinions", "accept_task", "review_task_approval")
 			}
-			for _, name := range []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "answer_task_question"} {
-				if !slices.Contains(offered, name) {
-					t.Errorf("desk does not offer %s: %v", name, offered)
-				}
+			if !slices.Equal(slices.Sorted(slices.Values(offered)), slices.Sorted(slices.Values(want))) {
+				t.Fatalf("unexpected model tool surface for a contact: %v, want %v", offered, want)
 			}
 			desk.mu.Lock()
 			prompt := desk.prompts[0]
@@ -156,14 +172,10 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			approvals := 0
 			assistantAwaitTurn(t, owner, turn, func(a protocol.ConversationApproval) string {
 				approvals++
-				items, err := board.List()
-				if err != nil || len(items) != 1 || items[0].Project != first.ID || items[0].ContactExecutor() != executor {
-					t.Fatalf("proposed project started before approval: %+v, %v", items, err)
-				}
 				return "approve"
 			})
-			if approvals != 1 {
-				t.Fatalf("wanted one owner approval, got %d", approvals)
+			if approvals != 0 {
+				t.Fatalf("contact chat should dispatch local projects without owner approval prompts, got %d", approvals)
 			}
 			for i, id := range []string{"first", "second"} {
 				job := readAssistantToolResult[nativeprotocol.ProjectTaskProgress](t, owner, turn, id, dispatchProjectTask)
@@ -177,13 +189,29 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 				}
 				assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: job.Turn, Session: job.Session}, nil)
 			}
+			// Wait for automatic turn-completion delivery and background pre-review
+			// on both tasks to settle before mutating the store directly in this test.
+			waitP1b(t, 10*time.Second, "contact tasks turn review to settle", func() bool {
+				list, err := board.List()
+				if err != nil || len(list) != 2 {
+					return false
+				}
+				for _, it := range list {
+					if it.PreReviewStatus == assistant.PreReviewPending || it.Delivery == "" {
+						return false
+					}
+				}
+				return true
+			})
 			items, err := board.List()
 			if err != nil || len(items) != 2 || items[0].Assignment == items[1].Assignment || items[1].ContactExecutor() != executor {
 				t.Fatalf("tasks lost their self assignment or project isolation: %+v, %v", items, err)
 			}
 			calls := len(desk.Requests())
-			if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_move", first.ID, map[string]any{"item": items[0].ID, "revision": items[0].Revision, "status": assistant.Done}); fault != nil {
-				t.Fatal(fault)
+			if items[0].Status != assistant.Done {
+				if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_move", first.ID, map[string]any{"item": items[0].ID, "revision": items[0].Revision, "status": assistant.Done}); fault != nil {
+					t.Fatal(fault)
+				}
 			}
 			if got := len(desk.Requests()); got != calls {
 				t.Fatalf("board update woke the contact: %d -> %d", calls, got)
@@ -217,52 +245,40 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			assistantAwaitTurn(t, owner, query, nil)
 			page := readAssistantToolResult[struct {
 				assistant.ProjectTaskCards
-				Projects map[protocol.ProjectID]struct {
-					Name     string
-					Autonomy assistant.Autonomy
-				}
+				Projects map[protocol.ProjectID]struct{ Name string }
 			}](t, owner, query, "mine", listProjectTasks)
-			if len(page.Tasks) != 2 || page.Projects[first.ID].Name != first.Name || page.Projects[first.ID].Autonomy != assistant.AutonomyAct ||
-				page.Projects[second.ID].Autonomy != assistant.AutonomyPropose || slices.ContainsFunc(page.Tasks, func(card assistant.ProjectTaskCard) bool { return card.Item == outsider.ID }) {
+			if len(page.Tasks) != 2 || page.Projects[first.ID].Name != first.Name || page.Projects[second.ID].Name != second.Name ||
+				slices.ContainsFunc(page.Tasks, func(card assistant.ProjectTaskCard) bool { return card.Item == outsider.ID }) {
 				t.Fatalf("missing contact's tasks across projects: %+v", page)
 			}
 			todo := func(id string, p protocol.Project) nodetest.Step {
 				return nodetest.Step{ID: id, Tool: "create_project_todo", Arguments: nodetest.Arguments(map[string]any{"project": p.ID, "title": "Check later", "message": "A task for this contact."})}
 			}
-			desk.Reset(todo("cancel-todo", second), nodetest.Step{})
-			draft := submitAssistantTurn(t, owner, hello.Session, "Prepare a todo for App.")
-			assistantAwaitTurn(t, owner, draft, func(protocol.ConversationApproval) string { return "deny" })
-			cards, err := board.List()
-			if err != nil || len(cards) != 3 {
-				t.Fatalf("cancelled proposal created a task: %+v %v", cards, err)
-			}
 			desk.Reset(todo("confirmed-todo", second), nodetest.Step{})
-			draft = submitAssistantTurn(t, owner, hello.Session, "Add a todo for App.")
-			assistantAwaitTurn(t, owner, draft, func(protocol.ConversationApproval) string { return "approve" })
+			draft := submitAssistantTurn(t, owner, hello.Session, "Add a todo for App.")
+			assistantAwaitTurn(t, owner, draft, nil)
 			created := readAssistantToolResult[assistant.ProjectTaskCard](t, owner, draft, "confirmed-todo", "create_project_todo")
 			saved, ok, err := board.Item(created.Item)
 			if err != nil || !ok || created.Project != second.ID || created.Owner != executor || saved.Assignment != (protocol.SessionID{}) {
 				t.Fatalf("todo was not bound to this contact: %+v", created)
 			}
-			// Keep already admitted project execution running while another
-			// project's draft still waits on the contact's owner.
+			// Keep already admitted project execution running even after the
+			// contact role or squad is removed.
 			lock.Lock()
 			holdWork = true
 			lock.Unlock()
-			desk.Reset(dispatch("independent", first, nil), dispatch("removed-draft", second, nil), nodetest.Step{})
+			desk.Reset(dispatch("independent", first, nil), nodetest.Step{})
 			session = readAssistantSession(t, owner, hello.Session)
 			last := nodetest.Do[protocol.QueuedTurn](t, owner, protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{Session: hello.Session, ExpectedRevision: session.Revision, Message: message}})
-			var pending nativeprotocol.ConversationApproval
-			waitP1b(t, nodetest.Wait, "contact proposal and independent project worker", func() bool {
+			waitP1b(t, nodetest.Wait, "independent project worker started", func() bool {
 				select {
 				case <-held.Started:
-					var ok bool
-					pending, ok = findPendingApproval(t, owner, hello.Session)
-					return ok && pending.Turn == last.ID
+					return true
 				default:
 					return false
 				}
 			})
+			assistantAwaitTurn(t, owner, last, nil)
 			active := readAssistantToolResult[nativeprotocol.ProjectTaskProgress](t, owner, last, "independent", dispatchProjectTask)
 			if kind == assistant.BotDeskAssociation {
 				nodetest.Command(t, owner, nodetest.DecodeCommand(t, "remove_role", map[string]any{"role": mine.ID, "expected_revision": mine.Revision}))
@@ -271,17 +287,6 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			}
 			close(held.Release)
 			assistantAwaitTurn(t, owner, protocol.QueuedTurn{Session: active.Session, ID: active.Turn}, nil)
-			assistantAwaitTurnStatus(t, owner, last, nil, func(run protocol.ConversationRun) {
-				if run.Status != protocol.ConversationStatusCancelled {
-					t.Fatalf("removed contact kept its unfinished proposal turn: %+v", run)
-				}
-			})
-			_, late := nodetest.Call[protocol.ConversationApproval](t, owner, protocol.Command{Kind: "resolve_approval", Data: protocol.CommandResolveApprovalPayload{
-				Session: hello.Session, Approval: pending.ID, Decision: protocol.ConversationDecision{Kind: "approve"},
-			}})
-			if late == nil || late.Code != nativeprotocol.ErrorCodeConflict {
-				t.Fatalf("removed contact's old proposal accepted: %v", late)
-			}
 			history := readAssistantSession(t, owner, hello.Session)
 			if !history.Archived {
 				t.Fatal("removed contact is still active")
@@ -336,8 +341,13 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 		model.Reset(nodetest.Step{})
 		current := nodetest.Do[protocol.QueuedTurn](t, owner, start("sailry-code", assistant.BotDeskAssociation, node.DirectoryRole))
 		assistantAwaitTurn(t, owner, current, nil)
-		if current.Session != first.Session || current.ID == first.ID {
-			t.Fatalf("new and earlier controllers did not reach the same contact: %v, %v", current, first)
+		// An interactive start opens a fresh conversation; both controllers
+		// still reach the same contact.
+		earlier, later := readAssistantSession(t, owner, first.Session), readAssistantSession(t, owner, current.Session)
+		if current.ID == first.ID || earlier.Association == nil || later.Association == nil ||
+			later.Association.Namespace != "sailry-code" || later.Association.Kind != assistant.BotDeskAssociation ||
+			later.Association.ID != earlier.Association.ID || later.Association.ID != recipient.String() {
+			t.Fatalf("new and earlier controllers did not reach the same contact: %+v, %+v", later.Association, earlier.Association)
 		}
 		for _, command := range []protocol.Command{
 			start("another-native-product", assistant.BotDeskAssociation, ""),

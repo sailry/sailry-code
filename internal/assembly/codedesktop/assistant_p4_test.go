@@ -2,8 +2,6 @@ package codedesktop_test
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -15,7 +13,6 @@ import (
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
-	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
@@ -26,19 +23,7 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 
 	cfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(cfg)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(),
-			"INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config",
-			body,
-		)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, cfg)
 
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
@@ -57,13 +42,9 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		return d.Bounds
 	}
 	w.Await("the responsible group did not open the saved Atlas charter", func() bool { return charterDialog().W > 0 })
-	// The heartbeat's after-triage choice is the project's autonomy.
-	clickAssistantNamed(w, charterDialog, assistantTaskCatalog.In("en", "assistant_charter_heartbeat"))
-	file, start := assistantTaskCatalog.In("en", "assistant_charter_heartbeat_file"), assistantTaskCatalog.In("en", "assistant_charter_heartbeat_start")
-	w.Await("the heartbeat did not default to filing tasks", func() bool {
-		entry, ok := assistantColumnControl(w, charterDialog(), ui.RoleRadio, file)
-		_, hasStart := assistantColumnControl(w, charterDialog(), ui.RoleRadio, start)
-		return ok && (entry.Selected || entry.Checked) && hasStart
+	// The project's autonomy defaults to Summarize and ask (propose).
+	w.Await("the charter did not default to Summarize and ask", func() bool {
+		return assistantColumnText(w, charterDialog(), assistantTaskCatalog.In("en", "assistant_charter_autonomy_propose"))
 	})
 	maxUses := uint64(10)
 	grant := nodetest.Do[nativeprotocol.StandingApproval](t, owner, protocol.Command{
@@ -71,9 +52,10 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 		Data: nativeprotocol.StandingApprovalDraft{Module: "assistant", Operation: nativeprotocol.ToolOperationStartProjectTask,
 			Scope: nativeprotocol.StandingApprovalScope{Project: &atlas.ID}, MaxUses: &maxUses},
 	})
-	w.Click(awaitAssistantTaskControl(w, charterDialog, ui.RoleRadio, start))
+	autonomyBtn := awaitAssistantTaskControl(w, charterDialog, ui.RoleMenuButton, assistantTaskCatalog.In("en", "assistant_charter_autonomy"))
+	clickAssistantProjectOption(w, autonomyBtn, assistantTaskCatalog.In("en", "assistant_charter_autonomy_act"))
 	clickAssistantTaskFormButton(w, charterDialog, assistantTaskLabel("save"))
-	w.Await("project settings did not save File and start", func() bool {
+	w.Await("project settings did not save Act directly", func() bool {
 		c, ok, err := store.ReadCharter(atlas.ID)
 		return charterDialog().W == 0 && ok && err == nil && c.Autonomy == workitems.AutonomyAct
 	})
@@ -85,6 +67,4 @@ func TestAssistantProjectAutonomyPreservesOwnerGrants(t *testing.T) {
 	if revoked.ID != grant.ID || revoked.Scope.Project == nil || *revoked.Scope.Project != atlas.ID {
 		t.Fatalf("unexpected revoked grant %+v", revoked)
 	}
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_board"), true))
-	awaitAssistantBoardOnly(w)
 }

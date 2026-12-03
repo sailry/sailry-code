@@ -90,7 +90,7 @@ func TestWorktreeControlsCoexistWithPackages(t *testing.T) {
 			thirdParty := variant == "same-name third party"
 
 			w.Await("the session is missing its native location and package controls", func() bool {
-				return controlCount(w, ui.RoleMenuButton, project.Name) == 1 && controlCount(w, ui.RoleMenuButton, "main") == 1 &&
+				return w.Tester.HasText(project.Name) && controlCount(w, ui.RoleMenuButton, project.Name) == 0 && controlCount(w, ui.RoleMenuButton, "main") == 1 &&
 					(!thirdParty || controlCount(w, ui.RoleMenuButton, "Third-party location") == 1 &&
 						controlCount(w, ui.RoleButton, "Third-party create") == 1 && controlCount(w, ui.RoleButton, "Third-party fork") == 1)
 			})

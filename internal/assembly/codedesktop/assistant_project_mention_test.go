@@ -94,8 +94,9 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 		return ok && w.App.Sidebar.Selected == parent.ID.String() && w.App.FocusedConversation() == parent.ID.String()
 	})
 	w.Tester.Key(ui.Cmd|ui.Shift, ui.KeyM)
+	// The card's team name opens the picker on its Groups.
 	w.Await("model settings did not expose the execution selector", func() bool {
-		if entry, found := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("composer_switch_execution")); found && !entry.Disabled {
+		if entry, found := assistantColumnControl(w, w.Bounds(), ui.RoleButton, support.Label("team_default")); found && !entry.Disabled {
 			teamMenu = entry
 			return true
 		}
@@ -138,7 +139,7 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	})
 	w.Click(editor)
 	w.Tester.Type(query)
-	awaitAssistantDraft(w, query, false)
+	awaitAssistantDraft(w, query)
 	var suggestion ui.AccessInfo
 	pickerReady := func() bool {
 		main, _ := assistantColumns(w)
@@ -167,7 +168,7 @@ func exerciseAssistantProjectMention(t *testing.T, capturePicker func(*support.W
 	}
 	before = state.Sessions[0]
 	w.Click(suggestion)
-	awaitAssistantDraft(w, "@"+member+" ", false)
+	awaitAssistantDraft(w, "@"+member+" ")
 	state = w.Controller.Snapshot()
 	if !parentSelected() || len(state.Sessions) != 1 || len(state.Turns) != 0 || len(parentModel.Requests()) != 0 || len(childModel.Requests()) != 0 {
 		t.Fatalf("selecting the role changed navigation or scheduled work: selected %q; %d sessions, %d turns, %d lead calls, %d child calls",

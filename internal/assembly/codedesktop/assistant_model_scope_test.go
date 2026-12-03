@@ -25,7 +25,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.T) {
+func TestBotModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.T) {
 	const roleName, roleKey = "Scope reviewer", "scope-reviewer"
 	const teamName, otherTeam = "Scope team", "Other team"
 	const leadName, alternativeName = "Fixture lead model", "Fixture alternate model"
@@ -161,21 +161,6 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 		}
 		return assistantColumnControl(w, column, role, name)
 	}
-	await := func(role ui.Role, name string, popup bool) ui.AccessInfo {
-		t.Helper()
-		var previous ui.AccessInfo
-		w.Await("no enabled control "+name, func() bool {
-			entry, ok := find(role, name, popup)
-			stable := entry.Bounds == previous.Bounds
-			previous = entry
-			return ok && !entry.Disabled && stable
-		})
-		return previous
-	}
-	button := func(name string) ui.AccessInfo {
-		t.Helper()
-		return await(ui.RoleButton, name, true)
-	}
 	assertNoModeControls := func(column ui.Rect) {
 		t.Helper()
 		for _, entry := range w.Tester.AccessAll() {
@@ -189,7 +174,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 		t.Helper()
 		w.Click(awaitAssistantButton(w, recipient, true))
 		awaitAssistantWorkspaceComposer(w, true, project.Name)
-		w.Await("the details header did not identify "+recipient, func() bool {
+		w.Await("the recipient header did not identify "+recipient, func() bool {
 			return assistantColumnText(w, assistantRecipientHeader(w), recipient)
 		})
 		assertNoModeControls(assistantMain(w))
@@ -201,8 +186,13 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 			return ok && !entry.Disabled && stable
 		})
 		w.Click(trigger)
-		button(*lead.DisplayName)
-		panel, _ := settingsPanel()
+		// A fixed Bot's popover is its info card: its name and saved model, no picker.
+		var panel ui.AccessInfo
+		w.Await("the Bot's info card did not show its saved model", func() bool {
+			var open bool
+			panel, open = settingsPanel()
+			return open && assistantColumnText(w, panel.Bounds, alternativeName+" · high")
+		})
 		assertNoModeControls(panel.Bounds)
 	}
 	noButtons := func(names ...string) {
@@ -213,23 +203,58 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 			}
 		}
 	}
-	selected := func(name string, want bool) {
-		t.Helper()
-		entry := button(name)
-		if got := entry.Selected || entry.Checked; got != want {
-			t.Fatalf("%q selected = %t, want %t", name, got, want)
-		}
-	}
-
 	fastLabel := support.Label("composer_feature_fast")
-	chooseAlternate := func() {
+	// roleModel is the Bot's saved model and its speed feature.
+	roleModel := func() (model, speed string) {
+		for _, role := range w.Controller.Snapshot().Roles {
+			if role.ID == roleID && role.Model != nil {
+				if role.Model.Features != nil {
+					speed = (*role.Model.Features)["speed"]
+				}
+				return role.Model.Model, speed
+			}
+		}
+		return "", ""
+	}
+	// The Bot's model is its saved RoleProfile's, set where Bot settings set
+	// it; the chat's card only flips Fast, which persists to the same profile.
+	useAlternate := func() {
 		t.Helper()
-		w.Click(button(*lead.DisplayName))
-		w.Click(button(alternativeName))
-		w.Click(await(ui.RoleOption, "high", true))
-		button(alternativeName)
-		w.Click(button(fastLabel))
-		selected(fastLabel, true)
+		var revision any
+		for _, role := range w.Controller.Snapshot().Roles {
+			if role.ID == roleID {
+				revision = role.Revision
+			}
+		}
+		selection := mustJSON(map[string]any{"provider": provider.ID, "model": alternative.ID, "effort": high})
+		w.Do(nodetest.DecodeCommand(t, "put_role", json.RawMessage(fmt.Sprintf(`{"expected_revision":%v,"role":{"id":%q,"key":%q,"name":%q,"revision":%v,"description":"","read_only":true,"skills":[],"instructions":"","model":%s}}`, revision, roleID.String(), roleKey, roleName, revision, selection))))
+		w.Await("the Bot did not take the alternate model", func() bool {
+			model, _ := roleModel()
+			return model == alternative.ID
+		})
+	}
+	toggleFast := func() {
+		t.Helper()
+		var fast ui.AccessInfo
+		w.Await("the Bot's card offered no Fast toggle", func() bool {
+			panel, open := settingsPanel()
+			if !open {
+				return false
+			}
+			for _, entry := range w.Tester.AccessAll() {
+				if entry.Role == ui.RoleButton && !entry.Offscreen && !entry.Disabled && inAssistantColumn(panel.Bounds, entry.Bounds) &&
+					strings.HasPrefix(entry.Name, fastLabel) {
+					fast = entry
+					return true
+				}
+			}
+			return false
+		})
+		w.Click(fast)
+		w.Await("Fast was not saved to the Bot", func() bool {
+			model, speed := roleModel()
+			return model == alternative.ID && speed == "fast"
+		})
 	}
 	send := func(text string) {
 		t.Helper()
@@ -279,7 +304,7 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 			{"remembered Desktop defaults", defaultComposer, string(mustJSON(w.Preferences.Data.Composer))},
 		} {
 			if !reflect.DeepEqual(check.before, check.after) {
-				t.Errorf("editing Sailry changed the %s", check.name)
+				t.Errorf("editing the Bot changed the %s", check.name)
 			}
 		}
 		// Editing a Bot's model in its chat persists to that Bot's saved RoleProfile.
@@ -333,9 +358,11 @@ func TestSailryModelOverrideLeavesProjectDefaultsAndDelegationIntact(t *testing.
 
 	w.Tester.SetSize(1568, 910)
 	w.App.Navigate(native.ConversationPage)
+	useAlternate()
 	open(roleName)
-	noButtons(teamName, otherTeam, support.Label("composer_execution_model"), support.Label("team_default"))
-	chooseAlternate()
+	noButtons(teamName, otherTeam, *lead.DisplayName, alternativeName, support.Label("composer_execution_model"),
+		support.Label("composer_switch_execution"), support.Label("team_default"))
+	toggleFast()
 	send("Check the release checklist directly.")
 	discussion := awaitDiscussion(roleID.String())
 	if discussion.Roles.Team != nil || len(discussion.Roles.Profiles) != 1 || discussion.Roles.Profiles[0].ID != roleID {

@@ -31,7 +31,7 @@ func TestPluginReceivesTaskDeliveryEventsAndRecoversPendingAtStartup(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, card, err := store.PromoteTriageItem(project, r.Triage, host.LocalNodeID(), "self", "user", "", "", "")
+		_, card, err := store.PromoteTriageItem(project, r.Triage, host.LocalNodeID(), "self", "user", "", "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

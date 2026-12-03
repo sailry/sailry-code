@@ -85,6 +85,7 @@ func (s ProjectSource) PublicChannel() ProjectSource {
 		}
 	}
 	slices.Sort(s.ConfiguredSecrets)
+	s.ConfiguredSecrets = slices.Compact(s.ConfiguredSecrets)
 	return s
 }
 

@@ -129,7 +129,7 @@ func telegramReceive(ctx context.Context, c *imConnection, update telegramUpdate
 	if name == "" {
 		name = m.From.Username
 	}
-	msg := imMessage{EventID: strconv.FormatInt(update.ID, 10), MessageID: strconv.FormatInt(m.ID, 10), SenderID: strconv.FormatInt(m.From.ID, 10), Name: truncateUTF8(compactLine(name, 128), 128), Text: m.Text, Direct: m.Chat.Type == "private", Mentioned: telegramAddressed(m, me)}
+	msg := imMessage{EventID: strconv.FormatInt(update.ID, 10), MessageID: strconv.FormatInt(m.ID, 10), SenderID: strconv.FormatInt(m.From.ID, 10), Name: assistant.TruncateUTF8Bytes(compactLine(name, 128), 128), Text: m.Text, Direct: m.Chat.Type == "private", Mentioned: telegramAddressed(m, me)}
 	if m.Thread > 0 {
 		msg.ThreadID = strconv.FormatInt(m.Thread, 10)
 	}

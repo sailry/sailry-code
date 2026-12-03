@@ -15,6 +15,17 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestRecordsTriageKeepsPublicSourceLinks(t *testing.T) {
+	const issue = "https://tracker.example/issues/42?view=owner#discussion"
+	rows := compactTriageForList([]assistant.TriageItem{
+		{Ref: protocol.ExternalRef{Provider: "jira", Kind: "issue", ID: "42", URL: issue, Revision: "rev-a"}},
+		{Ref: protocol.ExternalRef{Provider: "jira", Kind: "issue", ID: "43", URL: "https://user:password@tracker.example/issues/43"}},
+	})
+	if rows[0].Ref.URL != issue || rows[0].Ref.Revision != "" || rows[1].Ref.URL != "" {
+		t.Fatalf("unexpected public source links: %+v", rows)
+	}
+}
+
 type p3FakeHost struct {
 	p2FakeHost
 	accounts []native.ConnectorAccountSummary

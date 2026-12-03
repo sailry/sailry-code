@@ -75,7 +75,7 @@ func publishInboxNoticeWithOverride(
 	if title == "" {
 		title = heading
 	}
-	title = truncateUTF8(title, 512)
+	title = assistant.TruncateUTF8Bytes(title, 512)
 	if title == "" {
 		title = heading
 	}
@@ -87,7 +87,7 @@ func publishInboxNoticeWithOverride(
 	if msg == "" {
 		msg = title
 	}
-	msg = truncateUTF8(msg, 512)
+	msg = assistant.TruncateUTF8Bytes(msg, 512)
 
 	draft := protocol.NotificationDraft{
 		Title:   title,
@@ -166,6 +166,9 @@ func reconcileInboxTransitionNotices(
 	}
 	if len(delta.ClosedBlocked) > 0 {
 		resolveInboxNotices(ctx, host, delta.ClosedBlocked...)
+	}
+	if len(delta.ClosedApprovals) > 0 {
+		resolveInboxNotices(ctx, host, delta.ClosedApprovals...)
 	}
 	for _, it := range delta.OpenedReviews {
 		if lateDelivery {

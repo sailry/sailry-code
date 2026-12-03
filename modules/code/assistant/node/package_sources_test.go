@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -465,5 +466,319 @@ func TestExternalChannelMembersAndReplyRouting(t *testing.T) {
 	delivery, canSend, err := store.ClaimSourceEffect(source, "claim")
 	if err != nil || !canSend || delivery.ThreadID != "thread" || delivery.ReplyTo != "original" {
 		t.Fatalf("reply routing: %+v %v", delivery, err)
+	}
+}
+
+func TestClientSourceSecretRedactionWeixinQROwnerAndEarlyTurnCompletion(t *testing.T) {
+	proj := protocol.ProjectID{0x44, 1}
+	host, svc, store := newPluginChannelTestHost(t, map[protocol.ProjectID]string{proj: "Vault"})
+	team := protocol.NewTeamID()
+	host.teams = []protocol.TeamProfile{{ID: team, Name: "Ops", Revision: 1}}
+	teamKey := "team:" + team.String()
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+
+	const secretBotToken = "wx_super_secret_bot_token_999"
+	const secretAppSecret = "feishu_super_secret_app_secret_888"
+
+	// 1. Save QR-paired WeChat channel via source_save with owner_external_id in config:
+	// promotes OwnerExternalID + AllowOwnerCommands and redacts bot_token in RPC response.
+	wxPayload, _ := json.Marshal(map[string]any{
+		"project":          proj,
+		"kind":             assistant.SourceKindChannel,
+		"driver":           "weixin",
+		"target_recipient": teamKey,
+		"enabled":          true,
+		"config": map[string]string{
+			"bot_token":         secretBotToken,
+			"bot_id":            "bot@im.bot",
+			"base_url":          "https://ilinkai.weixin.qq.com",
+			"owner_external_id": "wx_owner_u1@im.wechat",
+		},
+	})
+	rawSave, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope:  protocol.NativeModuleScopeProfile,
+		Action: "source_save",
+		Input:  wxPayload,
+	})
+	if err != nil {
+		t.Fatalf("weixin source_save failed: %v", err)
+	}
+	if strings.Contains(string(rawSave), secretBotToken) {
+		t.Fatalf("source_save leaked bot_token in response: %s", rawSave)
+	}
+	var savedWX assistant.ProjectSource
+	if err := json.Unmarshal(rawSave, &savedWX); err != nil {
+		t.Fatal(err)
+	}
+	if !savedWX.AllowOwnerCommands || savedWX.OwnerExternalID != "wx_owner_u1@im.wechat" || !slices.Contains(savedWX.ConfiguredSecrets, "bot_token") {
+		t.Fatalf("unexpected saved weixin source: %+v", savedWX)
+	}
+
+	// Also save a Feishu channel with app_secret directly in store to verify command_center_list,
+	// source_contact_list, and source_poll_now never leak bot_token or app_secret.
+	if _, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project:         proj,
+		Kind:            assistant.SourceKindChannel,
+		Driver:          "feishu",
+		Target:          "oc_sec_1",
+		TargetRecipient: teamKey,
+		Enabled:         true,
+		Config:          map[string]string{"app_id": "cli_sec1", "app_secret": secretAppSecret},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	rawCC, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope: protocol.NativeModuleScopeProfile, Action: "command_center_list", ReadOnly: true, Input: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("command_center_list: %v", err)
+	}
+	if strings.Contains(string(rawCC), secretBotToken) || strings.Contains(string(rawCC), secretAppSecret) {
+		t.Fatalf("command_center_list leaked channel secret: %s", rawCC)
+	}
+	var ccRes struct {
+		Sources []assistant.ProjectSource `json:"sources"`
+	}
+	if err := json.Unmarshal(rawCC, &ccRes); err != nil || len(ccRes.Sources) != 2 {
+		t.Fatalf("unexpected command_center_list sources: %+v (%v)", ccRes.Sources, err)
+	}
+	for _, s := range ccRes.Sources {
+		if len(s.ConfiguredSecrets) == 0 {
+			t.Fatalf("expected ConfiguredSecrets populated in command_center_list, got %+v", s)
+		}
+	}
+
+	listIn, _ := json.Marshal(map[string]any{"recipient": teamKey})
+	rawContact, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope: protocol.NativeModuleScopeProfile, Action: "source_contact_list", ReadOnly: true, Input: listIn,
+	})
+	if err != nil {
+		t.Fatalf("source_contact_list: %v", err)
+	}
+	if strings.Contains(string(rawContact), secretBotToken) || strings.Contains(string(rawContact), secretAppSecret) {
+		t.Fatalf("source_contact_list leaked channel secret: %s", rawContact)
+	}
+	var contactRes struct {
+		Sources []assistant.ProjectSource `json:"sources"`
+	}
+	if err := json.Unmarshal(rawContact, &contactRes); err != nil || len(contactRes.Sources) != 2 {
+		t.Fatalf("unexpected source_contact_list: %+v (%v)", contactRes.Sources, err)
+	}
+	for _, s := range contactRes.Sources {
+		if len(s.ConfiguredSecrets) == 0 {
+			t.Fatalf("expected ConfiguredSecrets populated in source_contact_list, got %+v", s)
+		}
+	}
+
+	pollIn, _ := json.Marshal(map[string]any{"project": proj})
+	rawPoll, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope: protocol.NativeModuleScopeProfile, Action: "source_poll_now", Input: pollIn,
+	})
+	if err != nil {
+		t.Fatalf("source_poll_now: %v", err)
+	}
+	if strings.Contains(string(rawPoll), secretBotToken) || strings.Contains(string(rawPoll), secretAppSecret) {
+		t.Fatalf("source_poll_now leaked channel secret: %s", rawPoll)
+	}
+
+	// 2. Interactive local-user Sailry turn clears LeadBot FeedbackSummaries, and command_center_index returns waiting_counts.
+	if _, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFeedbackSummary(proj, 12345); err != nil {
+		t.Fatal(err)
+	}
+	sailryInv := &native.AgentInvocation{
+		Session: protocol.Session{
+			ID: protocol.SessionID{0x55},
+			Association: &protocol.ConversationAssociation{
+				Namespace: "sailry-code",
+				Kind:      "group_chat",
+				ID:        "sailry",
+			},
+		},
+	}
+	sailryInv.Session.Roles.Execution = protocol.ConversationExecutionModel
+	if _, err := (module{}).ToolsForTurn(t.Context(), host, sailryInv); err != nil {
+		t.Fatalf("ToolsForTurn Sailry: %v", err)
+	}
+	if ch, _, _ := store.ReadCharter(proj); ch.FeedbackSummaryAt != 0 {
+		t.Fatalf("expected Sailry interactive turn to clear FeedbackSummaryAt, got %d", ch.FeedbackSummaryAt)
+	}
+
+	// Verify command_center_index exposes waiting_counts via ComputeContactWaitingCounts.
+	if _, _, _, err := store.UpsertEscalation(assistant.InboxItem{
+		Key: "esc-idx-1", Kind: assistant.InboxDecision, Project: proj, Title: "Pick region", Body: "US or EU?", CreatedAt: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawIdx, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope: protocol.NativeModuleScopeProfile, Action: "command_center_index", ReadOnly: true, Input: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("command_center_index: %v", err)
+	}
+	var idxRes struct {
+		WaitingCounts map[string]int `json:"waiting_counts"`
+	}
+	if err := json.Unmarshal(rawIdx, &idxRes); err != nil || idxRes.WaitingCounts[assistant.LeadBot] < 1 {
+		t.Fatalf("expected waiting_counts[%q] >= 1 in command_center_index, got %+v (%v)", assistant.LeadBot, idxRes, err)
+	}
+
+	// 3. Routed task-linked InboxItem (whose project is not in allowed catalog) is accessible in local profile scope.
+	remoteProj := protocol.ProjectID{0x99, 0x99}
+	_, routedItem, _, err := store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID: protocol.RequestID{0x71}, Project: remoteProj, Session: new(protocol.SessionID{0x72}),
+		ExecutionNode: new(protocol.NodeID{9}), State: protocol.ProjectTaskWorkNeedsInput,
+		Detail: "Which credentials?", Title: "Routed question", Revision: 1, UpdatedAt: 100, ModelExecutor: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routedInbox, _, _, err := store.UpsertTaskBlockedInbox(remoteProj, routedItem.ID, 1, protocol.SessionID{0x72}, "Routed blocked", "Which credentials?", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolveIn, _ := json.Marshal(map[string]any{"id": routedInbox.ID})
+	if _, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Scope: protocol.NativeModuleScopeProfile, Action: "inbox_resolve", Input: resolveIn,
+	}); err != nil {
+		t.Fatalf("local profile inbox_resolve on routed task-linked inbox item failed: %v", err)
+	}
+
+	// 4. Synchronize preReviewTurns when OnTurnCompleted fires BEFORE QueueModuleTurn returns.
+	earlyTurn := protocol.TurnID{0xaa, 0x01}
+	svc.beginPreReviewQueue()
+	svc.handleOwnerPreReviewTurnCompleted(t.Context(), host, native.TurnCompletionEvent{
+		Turn: earlyTurn, Status: protocol.ConversationStatusCompleted, ReplyText: "Done early",
+	})
+	earlyEv, completedEarly := svc.finishPreReviewQueue(earlyTurn, 1, nil)
+	if !completedEarly || earlyEv.Turn != earlyTurn {
+		t.Fatalf("expected early completion captured before QueueModuleTurn returned, got completed=%v ev=%+v", completedEarly, earlyEv)
+	}
+	if _, leaked := svc.popPreReviewTurn(native.TurnCompletionEvent{Turn: earlyTurn}); leaked {
+		t.Fatal("early completed turn leaked into preReviewTurns")
+	}
+}
+
+func TestWeixinQRRePairingAndExplicitAllowOwnerCommandsFalse(t *testing.T) {
+	proj := protocol.ProjectID{0x45, 1}
+	host, svc, store := newPluginChannelTestHost(t, map[protocol.ProjectID]string{proj: "WeixinPair"})
+	team := protocol.NewTeamID()
+	host.teams = []protocol.TeamProfile{{ID: team, Name: "Ops", Revision: 1}}
+	teamKey := "team:" + team.String()
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+
+	saveSource := func(payload map[string]any) (assistant.ProjectSource, error) {
+		raw, _ := json.Marshal(payload)
+		out, _, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+			Scope:  protocol.NativeModuleScopeProfile,
+			Action: "source_save",
+			Input:  raw,
+		})
+		if err != nil {
+			return assistant.ProjectSource{}, err
+		}
+		var saved assistant.ProjectSource
+		if err := json.Unmarshal(out, &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved, nil
+	}
+
+	// 1. Explicit allow_owner_commands: false on initial QR save keeps AllowOwnerCommands=false while promoting OwnerExternalID.
+	explicitFalseSrc, err := saveSource(map[string]any{
+		"project":              proj,
+		"kind":                 assistant.SourceKindChannel,
+		"driver":               "weixin",
+		"target_recipient":     teamKey,
+		"enabled":              true,
+		"allow_owner_commands": false,
+		"config": map[string]string{
+			"bot_token":         "tok_false_init",
+			"bot_id":            "bot_false@im.bot",
+			"owner_external_id": "old_user@im.wechat",
+		},
+	})
+	if err != nil {
+		t.Fatalf("initial save with explicit allow_owner_commands=false failed: %v", err)
+	}
+	if explicitFalseSrc.OwnerExternalID != "old_user@im.wechat" || explicitFalseSrc.AllowOwnerCommands {
+		t.Fatalf("expected OwnerExternalID=old_user@im.wechat and AllowOwnerCommands=false, got %+v", explicitFalseSrc)
+	}
+
+	// 2. Re-pairing (ExpectedRevision > 0) when form still carries old OwnerExternalID updates OwnerExternalID to new QR user.
+	repaired, err := saveSource(map[string]any{
+		"id":                   explicitFalseSrc.ID,
+		"expected_revision":    explicitFalseSrc.Revision,
+		"project":              proj,
+		"kind":                 assistant.SourceKindChannel,
+		"driver":               "weixin",
+		"target_recipient":     teamKey,
+		"enabled":              true,
+		"owner_external_id":    "old_user@im.wechat",
+		"allow_owner_commands": true,
+		"config": map[string]string{
+			"bot_token":         "tok_repaired",
+			"bot_id":            "bot_false@im.bot",
+			"owner_external_id": "new_user@im.wechat",
+		},
+	})
+	if err != nil {
+		t.Fatalf("weixin QR re-pairing failed: %v", err)
+	}
+	if repaired.OwnerExternalID != "new_user@im.wechat" || !repaired.AllowOwnerCommands {
+		t.Fatalf("expected re-paired OwnerExternalID=new_user@im.wechat and AllowOwnerCommands=true, got %+v", repaired)
+	}
+
+	// 3. Re-pairing with explicit allow_owner_commands: false and empty owner_external_id updates owner and keeps false.
+	repairedFalse, err := saveSource(map[string]any{
+		"id":                   repaired.ID,
+		"expected_revision":    repaired.Revision,
+		"project":              proj,
+		"kind":                 assistant.SourceKindChannel,
+		"driver":               "weixin",
+		"target_recipient":     teamKey,
+		"enabled":              true,
+		"allow_owner_commands": false,
+		"config": map[string]string{
+			"bot_id":            "bot_false@im.bot",
+			"owner_external_id": "third_user@im.wechat",
+		},
+	})
+	if err != nil {
+		t.Fatalf("second weixin QR re-pairing failed: %v", err)
+	}
+	if repairedFalse.OwnerExternalID != "third_user@im.wechat" || repairedFalse.AllowOwnerCommands {
+		t.Fatalf("expected OwnerExternalID=third_user@im.wechat and AllowOwnerCommands=false, got %+v", repairedFalse)
+	}
+
+	// 4. Legacy channel guard still blocks promoting a group-less source via QR owner on ExpectedRevision > 0.
+	host.actionPkgs[sourcePackageAction] = []string{"weixin-plugin"}
+	groupless, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project:   proj,
+		Kind:      assistant.SourceKindPlugin,
+		PackageID: "weixin-plugin",
+		Target:    "room-no-group",
+		Enabled:   true,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveSource(map[string]any{
+		"id":                groupless.ID,
+		"expected_revision": groupless.Revision,
+		"project":           proj,
+		"kind":              assistant.SourceKindPlugin,
+		"package_id":        "weixin-plugin",
+		"driver":            "weixin",
+		"target":            "room-no-group",
+		"enabled":           true,
+		"config": map[string]string{
+			"owner_external_id": "sneaky_owner@im.wechat",
+		},
+	}); err == nil || !strings.Contains(err.Error(), "require a group") {
+		t.Fatalf("expected group-less weixin QR owner update to require a group, got %v", err)
 	}
 }

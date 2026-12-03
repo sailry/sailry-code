@@ -133,7 +133,8 @@ class _GitPageState extends State<GitPage> {
   /// Returns whether the Node accepted the mutation.
   Future<bool> _mutate(String kind, Map<String, dynamic> data) async {
     if (!_canWrite) return false;
-    final target = _target!;
+    final target = _target;
+    if (target == null) return false;
     setState(() => _busy = true);
     try {
       final result = await target.host.command(kind, {
@@ -287,7 +288,14 @@ class _GitPageState extends State<GitPage> {
   });
 
   Future<void> _branch(Entry branch) async {
-    if (branch['current'] == true || branch['remote'] == true) return;
+    final target = _target;
+    if (target == null ||
+        branch['current'] == true ||
+        branch['remote'] == true) {
+      return;
+    }
+    final identity = _identity;
+    final guard = _guard;
     final name = text(branch['name']);
     final action = await showAppSheet<String>(
       context,
@@ -309,7 +317,7 @@ class _GitPageState extends State<GitPage> {
         ),
       ),
     );
-    if (!mounted || action == null) return;
+    if (!mounted || identity != _identity || action == null) return;
     final confirmed = await _confirm(
       context.tr(
         {
@@ -320,53 +328,61 @@ class _GitPageState extends State<GitPage> {
       ),
       name,
     );
-    if (!mounted || !confirmed) return;
+    if (!mounted || identity != _identity || !confirmed) return;
     await _mutate('${action}_git_branch', {
       'name': name,
       'commit': branch['commit'],
-      if (action != 'delete') 'expected_index': _status['index_revision'],
-      'expected_head': _status['head'],
-      'expected_branch': _status['branch'],
+      if (action != 'delete') 'expected_index': guard['expected_index'],
+      'expected_head': guard['expected_head'],
+      'expected_branch': guard['expected_branch'],
     });
   }
 
   Future<void> _createBranch({bool worktree = false}) async {
+    final target = _target;
+    if (target == null) return;
+    final identity = _identity;
+    final guard = _guard;
     final branch = await askResourceText(context, 'gitBranchName');
-    if (!mounted || branch == null) return;
+    if (!mounted || identity != _identity || branch == null) return;
     await _mutate(
       worktree ? 'create_managed_worktree' : 'create_git_branch',
       worktree
           ? {
-              'project': _target!.worktree['project'],
-              'source': _target!.worktree['id'],
+              'project': target.worktree['project'],
+              'source': target.worktree['id'],
               'branch': branch,
-              'expected_head': _status['head'],
-              'expected_index': _status['index_revision'],
+              'expected_head': guard['expected_head'],
+              'expected_index': guard['expected_index'],
               'include_changes': false,
             }
-          : {'name': branch, 'commit': _status['head']},
+          : {'name': branch, 'commit': guard['expected_head']},
     );
   }
 
   Future<void> _history(Entry entry) async {
+    final target = _target;
+    if (target == null) return;
+    final identity = _identity;
     try {
-      final result = await _target!.host.command('read_git_commit', {
-        'worktree': _target!.worktree['id'],
+      final result = await target.host.command('read_git_commit', {
+        'worktree': target.worktree['id'],
         'commit': entry['id'],
       });
-      if (!mounted) return;
+      if (!mounted || identity != _identity) return;
       final commit = object(result['data']);
+      final files = objects(commit['files']);
       await showAppSheet<void>(
         context,
         text(entry['message']),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final diff in objects(commit['files']))
+            for (final diff in files)
               DiffFile(
                 key: ValueKey(diff['path']),
                 diff: diff,
-                initiallyExpanded: objects(commit['files']).length == 1,
+                initiallyExpanded: files.length == 1,
               ),
             if (commit['truncated'] == true)
               Text(context.tr('resourcePartial')),
@@ -374,20 +390,26 @@ class _GitPageState extends State<GitPage> {
         ),
       );
     } catch (error) {
-      _toast(error);
+      if (mounted && identity == _identity) _toast(error);
     }
   }
 
   Future<void> _more() async {
-    if (_log['next'] == null || _target == null) return;
+    final cursor = _log['next'];
+    final target = _target;
+    if (_busy || cursor == null || target == null) return;
+    final identity = _identity;
+    final generation = _generation;
     setState(() => _busy = true);
     try {
-      final result = await _target!.host.command('read_git_log', {
-        'worktree': _target!.worktree['id'],
+      final result = await target.host.command('read_git_log', {
+        'worktree': target.worktree['id'],
         'limit': 100,
-        'cursor': _log['next'],
+        'cursor': cursor,
       });
-      if (!mounted) return;
+      if (!mounted || identity != _identity || generation != _generation) {
+        return;
+      }
       final log = object(result['data']);
       setState(() {
         log['entries'] = [
@@ -397,9 +419,13 @@ class _GitPageState extends State<GitPage> {
         _log = log;
       });
     } catch (error) {
-      _toast(error);
+      if (mounted && identity == _identity && generation == _generation) {
+        _toast(error);
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && identity == _identity && generation == _generation) {
+        setState(() => _busy = false);
+      }
     }
   }
 

@@ -38,6 +38,57 @@ func nodeTaskStart(node protocol.NodeID, work protocol.ProjectTaskWork) protocol
 	return protocol.NewRequest(node, protocol.Command{Kind: "start_project_task", Data: input})
 }
 
+func TestPendingIsolatedStartBindsDerivedCheckout(t *testing.T) {
+	board := NewStore(t.TempDir())
+	node := protocol.NodeID{1}
+	work := nodeTaskFixture()
+	request := nodeTaskStart(node, work)
+	input := request.Command.Data.(*protocol.StartProjectTaskInput)
+	input.Worktree = new(work.Worktree)
+	input.Isolation = "worktree"
+	draft := Draft{Node: node, Project: work.Project, Owner: "role:" + work.Role.ID.String(), Title: work.Title}
+	card, err := board.Create(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = board.BeginStart(card.ID, card.Revision, draft, work.ID, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := board.ImportNodeWorkDetailed(node, work); !errors.Is(err, ErrAssignmentConflict) {
+		t.Fatalf("unmanaged source receipt = %v", err)
+	}
+	work.ManagedWorktree, work.Branch = true, "task/new"
+	if _, _, _, err := board.ImportNodeWorkDetailed(node, work); !errors.Is(err, ErrAssignmentConflict) {
+		t.Fatalf("source returned as isolated checkout = %v", err)
+	}
+	work.Worktree = protocol.WorktreeID{9}
+	_, bound, _, err := board.ImportNodeWorkDetailed(node, work)
+	if err != nil || bound.ID != card.ID || bound.PendingStart != "" || bound.Worktree != work.Worktree || bound.Branch != work.Branch {
+		t.Fatalf("derived checkout receipt = %+v, %v", bound, err)
+	}
+}
+
+func TestRoutedFailurePersistsOnDesktop(t *testing.T) {
+	dir := t.TempDir()
+	node := protocol.NodeID{1}
+	work := nodeTaskFixture()
+	work.ExecutionNode = new(protocol.NodeID{2})
+	s := NewStore(dir)
+	if _, _, _, err := s.ImportNodeWorkDetailed(node, work); err != nil {
+		t.Fatal(err)
+	}
+	work.Revision++
+	work.State, work.Detail = protocol.ProjectTaskWorkFailed, "Model unavailable on executor"
+	_, failed, effect, err := s.ImportNodeWorkDetailed(node, work)
+	if err != nil || !effect.Changed || failed.Status != Failed || failed.FailureReason != work.Detail || failed.ExecutionState != ExecutionTurnEnded {
+		t.Fatalf("failed execution was not recorded: %v, %s, %q", err, failed.Status, failed.FailureReason)
+	}
+	_, retained, effect, err := NewStore(dir).ImportNodeWorkDetailed(node, work)
+	if err != nil || effect.Changed || retained.FailureReason != work.Detail {
+		t.Fatalf("replayed failure after restart = %+v, %v", effect, err)
+	}
+}
+
 func TestDesktopNodeWorkLifecycle(t *testing.T) {
 	profile := t.TempDir()
 	desktop, nodeStore := NewStore(profile), NewStore(profile)
@@ -48,7 +99,7 @@ func TestDesktopNodeWorkLifecycle(t *testing.T) {
 	owner := "team:" + work.Team.ID.String()
 	manual, err := desktop.Create(Draft{
 		Node: node, Session: protocol.SessionID{7}, Title: "Local card title", Description: "Local task brief",
-		AcceptanceCriteria: "Report the failing step", Target: "group:coordination",
+		AcceptanceCriteria: []string{"Report the failing step"}, Target: "group:coordination",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +221,7 @@ func TestNodeWorkMergesLegacyAssignmentWithoutSource(t *testing.T) {
 	merged.Revision, merged.UpdatedAt, merged.WorkID, merged.WorkRevision = legacy.Revision+1, work.UpdatedAt, work.ID, work.Revision
 	merged.Owner, merged.Status, merged.ExecutionState = "role:"+work.Role.ID.String(), InProgress, ExecutionStarted
 	merged.WorkExecutor = merged.Owner
+	merged.Worktree = work.Worktree
 	assertItems(t, NewStore(profile), merged, old)
 	if err := store.ImportAssignments([]Assignment{{Node: node, Project: work.Project, Session: protocol.SessionID{9}, Child: *work.Session, Title: "Legacy replay"}}); err != nil {
 		t.Fatal(err)

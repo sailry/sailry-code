@@ -76,8 +76,8 @@ func (w *Window) OpenConversationDetails() {
 }
 
 func (w *Window) InDetails(entry ui.AccessInfo) bool {
-	b := entry.Bounds
-	return visible(entry) && b.X >= Width-w.App.PanelWidth && b.X+b.W <= Width
+	b, width := entry.Bounds, w.Bounds().W
+	return visible(entry) && b.X >= width-w.App.PanelWidth && b.X+b.W <= width
 }
 
 func (w *Window) DetailsLauncherButtons() []ui.AccessInfo {

@@ -1,7 +1,7 @@
 package desktop
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -22,14 +21,10 @@ type workspaceView int
 
 const (
 	viewRecipient workspaceView = iota
-	viewBoard
-	viewInbox
+	viewRecords
 )
 
 func (p *workbench) activeView() workspaceView {
-	if p.board {
-		return viewBoard
-	}
 	return p.view
 }
 
@@ -41,34 +36,10 @@ type deskProposal struct {
 	CreatedAt int64              `json:"created_at"`
 }
 
-func (proposal deskProposal) inboxRow(node protocol.NodeID, name string) inboxRow {
-	return inboxRow{Proposal: proposal.Approval, Node: node, LiveApproval: true, WaitingKind: "approval", ProjectName: name,
-		InboxItem: service.InboxItem{Kind: service.InboxApproval, Project: proposal.Project, Session: proposal.Session, Title: proposal.Title, CreatedAt: proposal.CreatedAt, State: service.InboxOpen}}
-}
-
-type inboxRow struct {
-	FeedbackKey, FeedbackProvider string
-	Proposal                      string
-	service.InboxItem
-	LiveApproval bool
-	ProjectName  string
-	WaitingKind  string
-	// Node and Host are set on another host's item: it is shown with its
-	// host's tag and opens by switching to that host.
-	Node protocol.NodeID
-	Host string
-}
-
-// remote reports whether the item belongs to a host that is not open.
-func (r inboxRow) remote() bool { return r.Node != (protocol.NodeID{}) }
-
 type projectNavRow struct {
 	ProjectID protocol.ProjectID
 	Name      string
 	Charter   service.Charter
-	OpenInbox int
-	Counts    service.LaneCounts
-	Waiting   bool
 }
 
 type charterDialogRequest struct {
@@ -111,104 +82,22 @@ func isProjectLeadSession(session view.Session, project protocol.ProjectID) bool
 	return ok && session.Association.Namespace == assistantNamespace && pid == project
 }
 
-func matchesLeadRoster(session view.Session, lead string) bool {
-	_, bot := service.LeadBotID(lead)
-	switch {
-	case lead == "" || bot:
-		return session.Roles.Execution == protocol.ConversationExecutionModel &&
-			session.Roles.Team == nil && len(session.Roles.Profiles) == 0
-	case strings.HasPrefix(lead, "team:"):
-		id := strings.TrimPrefix(lead, "team:")
-		return session.Roles.Execution == protocol.ConversationExecutionTeam &&
-			session.Roles.Team != nil && session.Roles.Team.ID.String() == id
-	case strings.HasPrefix(lead, "role:"):
-		id := strings.TrimPrefix(lead, "role:")
-		return session.Roles.Execution == protocol.ConversationExecutionTeam &&
-			session.Roles.Team == nil && len(session.Roles.Profiles) == 1 && session.Roles.Profiles[0].ID.String() == id
-	default:
-		return false
-	}
+func (p *workbench) showRecords(contactKey string) {
+	p.showRecordsFiltered(contactKey, recordStatusAll)
 }
 
-func isCurrentLeadSession(session view.Session, charter service.Charter) bool {
-	if session.Archived {
-		return false
-	}
-	if !isProjectLeadSession(session, charter.Project) || !matchesLeadRoster(session, charter.Lead) {
-		return false
-	}
-	if slices.Contains(charter.RetiredSessions, session.ID) {
-		return false
-	}
-	if charter.Session != (protocol.SessionID{}) {
-		return session.ID == charter.Session
-	}
-	return charter.LeadMinCreationOrder == 0 || session.CreationOrder > charter.LeadMinCreationOrder
-}
-
-func (p *workbench) leadSessionFor(charter service.Charter) (view.Session, bool) {
-	if charter.Session != (protocol.SessionID{}) {
-		if s, ok := p.data.sessions[charter.Session]; ok && isCurrentLeadSession(s, charter) {
-			return s, true
-		}
-		return view.Session{}, false
-	}
-	for _, s := range p.data.leadSessions[charter.Project] {
-		if isCurrentLeadSession(s, charter) {
-			return s, true
-		}
-	}
-	return view.Session{}, false
-}
-
-func (p *workbench) focusLeadSession(charter service.Charter, id protocol.SessionID) {
-	if id == (protocol.SessionID{}) {
-		p.selectRecipient(sailry)
-		return
-	}
-	if session, ok := p.data.sessions[id]; ok && isProjectLeadSession(session, charter.Project) {
-		p.focusConversation(id)
-	}
-}
-
-func (p *workbench) showInbox() {
-	p.view, p.board = viewInbox, false
-	p.revealed = false
+func (p *workbench) showRecordsFiltered(contactKey string, status recordStatusFilter) {
+	p.view = viewRecords
+	p.recordsFeedbackProject = protocol.ProjectID{}
+	p.recordsFilterContact = strings.TrimSpace(contactKey)
+	p.recordsFilterStatus = status
 	p.pendingFocus = protocol.SessionID{}
 	p.openedActivity = activityTarget{}
-	p.boardItem = 0
+	if p.visible != nil && !p.visible() && p.services.OpenPage != nil {
+		p.services.OpenPage(string(PageID))
+	}
 	p.reload()
 	p.invalidate()
-}
-
-func (p *workbench) openProject(projectID protocol.ProjectID) {
-	if projectID == (protocol.ProjectID{}) {
-		return
-	}
-	p.showBoard()
-	p.boardFilter = projectID.String()
-	p.ensureDefaultCharter(projectID)
-	p.invalidate()
-}
-
-func (p *workbench) ensureDefaultCharter(projectID protocol.ProjectID) {
-	if projectID == (protocol.ProjectID{}) || !p.loaded || !p.projection.CanWrite || p.charterDialogReq.seq != 0 && p.charterDialogReq.project == projectID {
-		return
-	}
-	if _, ok := p.charterFor(projectID); ok {
-		return
-	}
-	if _, listed := p.projectByKey(projectID.String()); !listed {
-		return
-	}
-	if p.autoChartered != nil && p.autoChartered[projectID] {
-		return
-	}
-	if p.autoChartered == nil {
-		p.autoChartered = make(map[protocol.ProjectID]bool)
-	}
-	p.autoChartered[projectID] = true
-	p.saveCharter(p.services.Node, defaultCharter(projectID), 0, nil)
 }
 
 func leadSessionsFingerprint(byProject map[protocol.ProjectID][]view.Session) string {
@@ -368,22 +257,28 @@ func (p *workbench) refreshSourceAccounts() {
 	}
 }
 
-func (p *workbench) startChannelQR(driver string, done func(qrToken, qrURL string, err error)) {
+func (p *workbench) startChannelQR(driver string, done func(qrToken, qrURL string, err error)) context.CancelFunc {
 	if !p.useNodeBoard() || p.services.Async == nil || p.services.Post == nil {
 		if done != nil {
 			done("", "", errors.New("assistant workspace unavailable"))
 		}
-		return
+		return nil
 	}
-	services, readCtx := p.services, p.readContext
-	if readCtx == nil {
-		readCtx = p.ctx
+	services, parentCtx := p.services, p.readContext
+	if parentCtx == nil {
+		parentCtx = p.ctx
 	}
+	reqCtx, cancel := context.WithCancel(parentCtx)
 	if !services.Async(func() {
 		res, err := callNodeBoard[struct {
 			QRCode    string `json:"qrcode"`
 			QRCodeURL string `json:"qrcode_url"`
-		}](services, readCtx, "channel_qr_start", protocol.ProjectID{}, map[string]any{"driver": driver})
+		}](services, reqCtx, "channel_qr_start", protocol.ProjectID{}, map[string]any{"driver": driver})
+		canceled := reqCtx.Err() != nil
+		cancel()
+		if canceled {
+			return
+		}
 		services.Post(func(*ui.Context) {
 			if p.closed {
 				return
@@ -394,28 +289,37 @@ func (p *workbench) startChannelQR(driver string, done func(qrToken, qrURL strin
 			p.invalidate()
 		})
 	}) {
+		cancel()
 		if done != nil {
 			done("", "", errors.New("assistant workspace unavailable"))
 		}
+		return nil
 	}
+	return cancel
 }
 
-func (p *workbench) pollChannelQR(driver, qrToken string, done func(status string, cfg map[string]string, err error)) {
+func (p *workbench) pollChannelQR(driver, qrToken string, done func(status string, cfg map[string]string, err error)) context.CancelFunc {
 	if !p.useNodeBoard() || p.services.Async == nil || p.services.Post == nil {
 		if done != nil {
 			done("", nil, errors.New("assistant workspace unavailable"))
 		}
-		return
+		return nil
 	}
-	services, readCtx := p.services, p.readContext
-	if readCtx == nil {
-		readCtx = p.ctx
+	services, parentCtx := p.services, p.readContext
+	if parentCtx == nil {
+		parentCtx = p.ctx
 	}
+	reqCtx, cancel := context.WithCancel(parentCtx)
 	if !services.Async(func() {
 		res, err := callNodeBoard[struct {
 			Status string            `json:"status"`
 			Config map[string]string `json:"config,omitempty"`
-		}](services, readCtx, "channel_qr_status", protocol.ProjectID{}, map[string]any{"driver": driver, "qrcode": qrToken})
+		}](services, reqCtx, "channel_qr_status", protocol.ProjectID{}, map[string]any{"driver": driver, "qrcode": qrToken})
+		canceled := reqCtx.Err() != nil
+		cancel()
+		if canceled {
+			return
+		}
 		services.Post(func(*ui.Context) {
 			if p.closed {
 				return
@@ -426,10 +330,13 @@ func (p *workbench) pollChannelQR(driver, qrToken string, done func(status strin
 			p.invalidate()
 		})
 	}) {
+		cancel()
 		if done != nil {
 			done("", nil, errors.New("assistant workspace unavailable"))
 		}
+		return nil
 	}
+	return cancel
 }
 
 func (p *workbench) saveProjectSource(draft service.ProjectSource, expectedRev uint64, done func(error)) {
@@ -524,50 +431,6 @@ func (p *workbench) deleteProjectSource(project protocol.ProjectID, id string, e
 		}
 		return store.DeleteProjectSource(project, id, expectedRev)
 	}, done)
-}
-
-func (p *workbench) readTriageDetail(project protocol.ProjectID, id uint64, refresh bool, done func(service.TriageDetail, string, error)) {
-	if done == nil || id == 0 {
-		return
-	}
-	localFallback := func() service.TriageDetail {
-		for _, it := range p.triage {
-			if it.ID == id && (project == (protocol.ProjectID{}) || it.Project == project) {
-				return service.FallbackTriageDetail(it)
-			}
-		}
-		return service.TriageDetail{ItemID: id}
-	}
-	services := p.services
-	if !p.useNodeBoard() || services.Async == nil || services.Post == nil {
-		done(localFallback(), "", nil)
-		return
-	}
-	readCtx := p.readContext
-	fallback := localFallback()
-	if !services.Async(func() {
-		res, err := callNodeBoard[struct {
-			Detail  service.TriageDetail `json:"detail"`
-			Warning string               `json:"warning,omitempty"`
-		}](services, readCtx, "triage_detail", project, map[string]any{
-			"project": project,
-			"id":      id,
-			"refresh": refresh,
-		})
-		services.Post(func(*ui.Context) {
-			if p.closed || !p.active {
-				return
-			}
-			if err != nil {
-				done(fallback, err.Error(), nil)
-			} else {
-				done(res.Detail, res.Warning, nil)
-			}
-			p.invalidate()
-		})
-	}) {
-		done(fallback, "", nil)
-	}
 }
 
 func (p *workbench) pollProjectSources(project protocol.ProjectID, sourceID string, done func(int, error)) {
@@ -684,7 +547,7 @@ func (p *workbench) promoteTriageItem(project protocol.ProjectID, id uint64, don
 		if store == nil {
 			return errors.New("assistant workspace unavailable")
 		}
-		_, card, err := store.PromoteTriageItem(project, id, services.Node, "", "", "", "", "")
+		_, card, err := store.PromoteTriageItem(project, id, services.Node, "", "", "", "", nil)
 		if err != nil {
 			return err
 		}
@@ -717,69 +580,6 @@ func (p *workbench) dismissTriageItem(project protocol.ProjectID, id uint64, don
 			return errors.New("assistant workspace unavailable")
 		}
 		_, err := store.DismissTriageItem(project, id)
-		return err
-	}, done)
-}
-
-// dismissTriageItems dismisses the listed open feedback, one call per project.
-func (p *workbench) dismissTriageItems(items []service.TriageItem, done func(int, error)) {
-	if !p.projection.CanWrite || len(items) == 0 {
-		if done != nil {
-			done(0, errors.New("assistant workspace unavailable"))
-		}
-		return
-	}
-	byProject := map[protocol.ProjectID][]uint64{}
-	for _, it := range items {
-		byProject[it.Project] = append(byProject[it.Project], it.ID)
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	dismissed := 0
-	p.runAfter(func() error {
-		for project, ids := range byProject {
-			if useNode {
-				res, err := callNodeBoard[struct {
-					Dismissed int `json:"dismissed"`
-				}](services, ctx, "triage_dismiss_open", project, map[string]any{"project": project, "ids": ids})
-				if err != nil {
-					return err
-				}
-				dismissed += res.Dismissed
-				continue
-			}
-			if store == nil {
-				return errors.New("assistant workspace unavailable")
-			}
-			closed, err := store.DismissOpenTriageItems(project, ids)
-			if err != nil {
-				return err
-			}
-			dismissed += len(closed)
-		}
-		return nil
-	}, func(err error) {
-		if done != nil {
-			done(dismissed, err)
-		}
-	})
-}
-
-// handoffTriageItem asks the project's lead to judge one open feedback item;
-// its conclusion comes back to the lead's chat.
-func (p *workbench) handoffTriageItem(project protocol.ProjectID, id uint64, done func(error)) {
-	if !p.projection.CanWrite || !p.useNodeBoard() || project == (protocol.ProjectID{}) || id == 0 {
-		if done != nil {
-			done(errors.New("node connection required to hand feedback to its lead"))
-		}
-		return
-	}
-	services, ctx, locale := p.services, p.ctx, p.locale
-	p.runAfter(func() error {
-		payload := map[string]any{"project": project, "id": id}
-		if locale != "" {
-			payload["locale"] = locale
-		}
-		_, err := callNodeBoard[json.RawMessage](services, ctx, "triage_handoff", project, payload)
 		return err
 	}, done)
 }
@@ -824,316 +624,7 @@ func (p *workbench) saveCharter(node protocol.NodeID, draft service.Charter, exp
 	})
 }
 
-func (p *workbench) resolveInbox(id uint64, state string) {
-	if !p.projection.CanWrite || id == 0 {
-		return
-	}
-	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
-	p.run(func() error {
-		if useNode {
-			_, err := callNodeBoard[service.InboxItem](services, ctx, "inbox_resolve", protocol.ProjectID{}, map[string]any{
-				"id":    id,
-				"state": state,
-			})
-			return err
-		}
-		if store == nil {
-			return errors.New("assistant workspace unavailable")
-		}
-		_, err := store.ResolveInboxItem(id, state)
-		return err
-	})
-}
-
-func (p *workbench) openTaskByID(itemID uint64) {
-	if itemID == 0 {
-		return
-	}
-	for _, it := range p.items {
-		if it.Node == p.services.Node && it.ID == itemID {
-			p.openItem(it)
-			return
-		}
-	}
-}
-
-func (p *workbench) openInboxItem(row inboxRow) {
-	if row.Proposal != "" {
-		if row.remote() && row.Node != p.services.Node {
-			p.switchHost(row.Node, func() { p.pendingDeskSession = row.Session })
-		} else {
-			p.openSession(p.services.Node, row.Session)
-		}
-		return
-	}
-	if row.Kind == service.InboxReview && row.Item != 0 {
-		p.openTaskByID(row.Item)
-		return
-	}
-	if row.Item != 0 && row.Session == (protocol.SessionID{}) && row.Project == (protocol.ProjectID{}) {
-		p.openTaskByID(row.Item)
-		return
-	}
-	if row.Session != (protocol.SessionID{}) {
-		if sess, ok := p.data.sessions[row.Session]; ok {
-			if pid, isLead := sess.Association.ProjectLeadID(); isLead {
-				if charter, hasCharter := p.charterFor(pid); hasCharter {
-					p.focusLeadSession(charter, row.Session)
-					return
-				}
-			}
-			p.openSession(p.services.Node, row.Session)
-			return
-		}
-		if row.Project != (protocol.ProjectID{}) {
-			if charter, hasCharter := p.charterFor(row.Project); hasCharter {
-				p.focusLeadSession(charter, row.Session)
-				return
-			}
-		}
-		p.openSession(p.services.Node, row.Session)
-		return
-	}
-	if row.Project != (protocol.ProjectID{}) {
-		if charter, hasCharter := p.charterFor(row.Project); hasCharter {
-			p.focusLeadSession(charter, protocol.SessionID{})
-			return
-		}
-	}
-	if row.Item != 0 {
-		p.openTaskByID(row.Item)
-	}
-}
-
-var errInboxDecisionUnavailable = errors.New("Sailry is unavailable to receive this reply")
-
-func formatDecisionOptionContext(c *ui.Context, title, option string) string {
-	title = strings.TrimSpace(title)
-	option = strings.TrimSpace(option)
-	if title == "" {
-		return option
-	}
-	if c != nil {
-		if formatted := i18n.T(c, "assistant_inbox_decision_context", "title", title, "option", option); formatted != "assistant_inbox_decision_context" {
-			return formatted
-		}
-	}
-	return fmt.Sprintf("Regarding: %s\n%s", title, option)
-}
-
-// A first inbox reply can precede the first saved composer selection.
-// Leave existing Node defaults authoritative; otherwise start with the
-// execution host's enabled provider and its default model.
-func firstSailryConfig(services view.Services) *protocol.SessionConfig {
-	if services.Snapshot == nil {
-		return nil
-	}
-	snap, ok := services.Snapshot(services.Node)
-	if !ok || snap == nil || snap.Defaults.Config != nil {
-		return nil
-	}
-	for _, provider := range snap.Providers {
-		if !provider.Enabled || len(provider.Models) == 0 || provider.Credential != nil && provider.Credential.Node != services.Node {
-			continue
-		}
-		model := provider.Models[0]
-		for _, candidate := range provider.Models {
-			if candidate.ID == provider.DefaultModel {
-				model = candidate
-				break
-			}
-		}
-		return &protocol.SessionConfig{Provider: provider.ID, Model: model.ID, Effort: model.DefaultEffort,
-			Permission: protocol.PermissionAsk, Mode: protocol.WorkModeCode, Credential: provider.Credential,
-			Options: map[string]map[string]json.RawMessage{}}
-	}
-	return nil
-}
-
-func (p *workbench) replyInboxOption(row inboxRow, option, contextualReply string, done func(error)) {
-	option = strings.TrimSpace(option)
-	if option == "" {
-		if done != nil {
-			done(errors.New("reply option is required"))
-		}
-		return
-	}
-	if !p.projection.CanWrite {
-		if done != nil {
-			done(errInboxDecisionUnavailable)
-		}
-		return
-	}
-	useNode, services, ctx := p.useNodeBoard(), p.services, p.ctx
-	if useNode {
-		sess, exists := p.conversationSession(p.scopeFor(sailry))
-		input := protocol.DefaultConversationInput()
-		input.Text = option
-		if !exists || sess.ID != row.Session {
-			input.Text = strings.TrimSpace(contextualReply)
-			if input.Text == "" {
-				input.Text = formatDecisionOptionContext(nil, row.Title, option)
-			}
-		}
-		var cmd protocol.Command
-		if exists {
-			var err error
-			cmd, err = nodeCommand("submit_turn", map[string]any{
-				"session": sess.ID, "expected_revision": sess.Revision, "message": input,
-			})
-			if err != nil {
-				if done != nil {
-					done(err)
-				}
-				return
-			}
-		} else {
-			start := protocol.DefaultConversationStart()
-			start.Execution = protocol.ConversationExecutionModel
-			start.Title, start.Config = "Sailry", firstSailryConfig(services)
-			start.Association = &view.ConversationAssociation{Namespace: assistantNamespace, Kind: view.GroupChatAssociationKind, ID: sailry}
-			start.Message = input
-			cmd = protocol.Command{Kind: "start_session", Data: &start}
-		}
-		p.runAfter(func() error {
-			// Resolve the inbox item first so a resolve failure never sends
-			// duplicate turns on retry; reopen it when the answer is not
-			// sent, so the owner's choice is never lost.
-			if row.ID != 0 {
-				if _, err := callNodeBoard[service.InboxItem](services, ctx, "inbox_resolve", protocol.ProjectID{}, map[string]any{
-					"id":    row.ID,
-					"state": service.InboxResolved,
-				}); err != nil {
-					return err
-				}
-			}
-			req := services.Prepare(cmd)
-			_, err := services.Execute(ctx, req)
-			if err != nil && services.Resolve != nil {
-				result, readErr := services.Resolve(ctx, req)
-				switch {
-				case readErr == nil && result.State == "applied":
-					return nil
-				case readErr != nil || result.State != "failed" && result.State != "absent":
-					return fmt.Errorf("reply outcome is unconfirmed for request %s: %w", req.ID, err)
-				}
-			}
-			if err != nil && row.ID != 0 {
-				_, _ = callNodeBoard[service.InboxItem](services, ctx, "inbox_reopen", protocol.ProjectID{}, map[string]any{"id": row.ID})
-			}
-			return err
-		}, done)
-		return
-	}
-	// Without a Node the answer cannot be sent, so the item stays open.
-	if done != nil {
-		done(errInboxDecisionUnavailable)
-	}
-}
-
-func pendingInboxCount(rows []inboxRow) int {
-	count := 0
-	for _, row := range rows {
-		if row.Kind != service.InboxBrief {
-			count++
-		}
-	}
-	return count
-}
-
-func (p *workbench) buildCommandCenterInbox() []inboxRow {
-	var out []inboxRow
-	proposed := make(map[protocol.SessionID]bool)
-	for _, proposal := range p.proposals {
-		if proposal.Approval == "" || proposal.Session == (protocol.SessionID{}) {
-			continue
-		}
-		proposed[proposal.Session] = true
-		out = append(out, proposal.inboxRow(protocol.NodeID{}, p.projectNameFor(proposal.Project)))
-	}
-	// Live approvals are read from the current conversation on this host.
-	if p.data.connected {
-		addApproval := func(s view.Session, project protocol.ProjectID, name string) {
-			if proposed[s.ID] || s.Activity.Waiting == nil || string(*s.Activity.Waiting) != "approval" {
-				return
-			}
-			title := strings.TrimSpace(s.Activity.Title)
-			if title == "" {
-				title = name
-			}
-			var at int64
-			if s.Activity.Run != nil && s.Activity.Run.StartedMs != nil {
-				at = *s.Activity.Run.StartedMs
-			}
-			out = append(out, inboxRow{
-				InboxItem:    service.InboxItem{Kind: service.InboxApproval, Project: project, Session: s.ID, Title: title, State: service.InboxOpen, CreatedAt: at},
-				LiveApproval: true, ProjectName: p.projectNameFor(project), WaitingKind: "approval",
-			})
-		}
-		for _, contact := range p.data.recipients {
-			if current, ok := p.conversationSession(p.scopeFor(contact.Key)); ok {
-				addApproval(current, protocol.ProjectID{}, contact.Name)
-			}
-		}
-		for _, charter := range p.charters {
-			if current, ok := p.leadSessionFor(charter); ok {
-				addApproval(current, charter.Project, p.projectNameFor(charter.Project))
-			}
-		}
-	}
-	for _, it := range p.inbox {
-		if it.State != service.InboxOpen {
-			continue
-		}
-		out = append(out, inboxRow{
-			InboxItem:   it,
-			ProjectName: p.projectNameFor(it.Project),
-		})
-	}
-	slices.SortStableFunc(out, compareInboxRows)
-	return out
-}
-
-func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
-	inboxByProject := make(map[protocol.ProjectID]int)
-	waitingByProject := make(map[protocol.ProjectID]bool)
-	for _, issue := range p.triage {
-		if issue.Status == service.TriageOpen {
-			inboxByProject[issue.Project]++
-		}
-	}
-	for _, row := range openInbox {
-		if row.Project != (protocol.ProjectID{}) {
-			inboxByProject[row.Project]++
-			if row.LiveApproval {
-				waitingByProject[row.Project] = true
-			}
-		}
-	}
-	countsByProject := make(map[protocol.ProjectID]service.LaneCounts)
-	for _, item := range p.items {
-		if item.Node != p.services.Node || item.Project == (protocol.ProjectID{}) {
-			continue
-		}
-		c := countsByProject[item.Project]
-		switch item.Status {
-		case service.Todo:
-			c.Todo++
-		case service.InProgress:
-			c.InProgress++
-		case service.InReview:
-			c.InReview++
-		case service.Done:
-			c.Done++
-		}
-		countsByProject[item.Project] = c
-	}
-
-	// The host's projects in its own order, so a row keeps its place when
-	// the charters load. A project without a charter is listed in the
-	// default mode (the default Bot leads it until its lead is set, saved
-	// when it is first opened: openProjectTab) once the charters are read,
-	// so a led project never shows as a default one meanwhile.
+func (p *workbench) buildProjectNavRows() []projectNavRow {
 	rows := make([]projectNavRow, 0, len(p.data.projects))
 	for _, project := range p.data.projects {
 		if project.id == (protocol.ProjectID{}) {
@@ -1154,9 +645,6 @@ func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 			ProjectID: project.id,
 			Name:      name,
 			Charter:   charter,
-			OpenInbox: inboxByProject[project.id],
-			Counts:    countsByProject[project.id],
-			Waiting:   waitingByProject[project.id],
 		})
 	}
 	return rows
@@ -1166,27 +654,6 @@ func (p *workbench) buildProjectNavRows(openInbox []inboxRow) []projectNavRow {
 // acts directly when assigned work; no brief, heartbeat or wakes.
 func defaultCharter(project protocol.ProjectID) service.Charter {
 	return service.Charter{Project: project, Lead: service.LeadBot, Autonomy: service.AutonomyAct}
-}
-
-func (p *workbench) projectActivityHistory(s screen) *recipientInfo {
-	info := &recipientInfo{}
-	byID := make(map[uint64]service.Item, len(s.ProjectItems))
-	var key strings.Builder
-	key.WriteString(s.Host.String())
-	for _, item := range s.ProjectItems {
-		byID[item.ID] = item
-		info.taskIDs = append(info.taskIDs, item.ID)
-		fmt.Fprintf(&key, "|%d:%d", item.ID, item.Revision)
-	}
-	info.historyKey = key.String()
-	if p.inspectorHistoryKey == info.historyKey {
-		for _, record := range p.inspectorHistory {
-			if item, found := byID[record.ItemID]; found {
-				info.Timeline = append(info.Timeline, inspectorEvent{Item: item, Record: record})
-			}
-		}
-	}
-	return info
 }
 
 func healthLabel(c *ui.Context, h service.Health) string {
@@ -1212,28 +679,6 @@ func healthTone(p *theme.Palette, h service.Health) ui.Color {
 		return p.Danger
 	default:
 		return p.MutedForeground
-	}
-}
-
-func healthBadgeTone(h service.Health) kit.Tone {
-	switch h {
-	case service.HealthOnTrack:
-		return kit.Positive
-	case service.HealthAtRisk:
-		return kit.Caution
-	case service.HealthOffTrack:
-		return kit.Negative
-	default:
-		return kit.Neutral
-	}
-}
-
-func autonomyLabel(c *ui.Context, a service.Autonomy) string {
-	switch a {
-	case service.AutonomyAct:
-		return i18n.T(c, "assistant_autonomy_act")
-	default:
-		return i18n.T(c, "assistant_autonomy_propose")
 	}
 }
 
@@ -1283,21 +728,4 @@ func heartbeatIntervalLabel(c *ui.Context, minutes int) string {
 		return i18n.T(c, "assistant_heartbeat_hours", "count", fmt.Sprint(minutes/60))
 	}
 	return i18n.T(c, "assistant_heartbeat_minutes", "count", fmt.Sprint(minutes))
-}
-
-func inboxKindLabel(c *ui.Context, k service.InboxKind) string {
-	switch k {
-	case service.InboxDecision:
-		return i18n.T(c, "assistant_inbox_kind_decision")
-	case service.InboxReview:
-		return i18n.T(c, "assistant_inbox_kind_review")
-	case service.InboxBlocked:
-		return i18n.T(c, "assistant_inbox_kind_blocked")
-	case service.InboxBrief:
-		return i18n.T(c, "assistant_inbox_kind_brief")
-	case service.InboxApproval:
-		return i18n.T(c, "assistant_inbox_kind_approval")
-	default:
-		return string(k)
-	}
 }

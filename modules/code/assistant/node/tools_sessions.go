@@ -232,7 +232,7 @@ func buildAnswerTaskQuestionTool(
 	leadProject protocol.ProjectID,
 	allowStanding bool,
 ) (native.Tool, error) {
-	spec.ReadOnly = false
+	spec.ReadOnly = inv != nil && codeContact(inv.Session.Association)
 	spec.Concurrent = false
 	spec.DiscussionAllowed = true
 	validateCall := func(ctx context.Context, call native.ToolRequest) (protocol.SessionID, string, assistant.Item, error) {
@@ -300,8 +300,8 @@ func buildAnswerTaskQuestionTool(
 		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
 			Session:        sessionID,
 			Message:        input,
-			Origin:         botLeadOrigin(),
-			IdempotencyKey: truncateUTF8(fmt.Sprintf("task-answer:%s:%s:%s", turnStr, strings.TrimSpace(call.ID), sessionID), 256),
+			Origin:         taskAnswerOrigin(),
+			IdempotencyKey: assistant.TruncateUTF8Bytes(fmt.Sprintf("task-answer:%s:%s:%s", turnStr, strings.TrimSpace(call.ID), sessionID), 256),
 			AutoStart:      true,
 		})
 		if err != nil {

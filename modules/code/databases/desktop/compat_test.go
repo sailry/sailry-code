@@ -48,7 +48,6 @@ func installDatabasePackage(w *databaseWindow, source string) {
 }
 
 func TestCodeDatabaseWithUnrelatedSameNamePackage(t *testing.T) {
-	t.Parallel()
 	source := t.TempDir()
 	files := map[string]string{
 		"plugin.json":                         `{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"databases","version":"0.1.26","extensions":{"dev.sailry.platform":{"api_version":"v1","actions":["databases.read"],"desktop":{"entry":"dev.sailry.platform/desktop/main.js","resources":["dev.sailry.platform/desktop/main.js"],"navigation":{"label":"Third-party Databases","icon":"reicon:ui/database"},"navigation_options":{"target":"node","pinned":true,"order":800,"details":true}}}}}`,
@@ -73,7 +72,6 @@ func TestCodeDatabaseWithUnrelatedSameNamePackage(t *testing.T) {
 }
 
 func TestCodeDatabaseInheritsArchivedPackagePreferences(t *testing.T) {
-	t.Parallel()
 	source := legacyDatabaseSource(t)
 	n := support.StartNode(t, databaseHost())
 	legacy := &databaseWindow{Window: n.Connect(native.Assembly{})}
@@ -101,7 +99,6 @@ func TestCodeDatabaseInheritsArchivedPackagePreferences(t *testing.T) {
 }
 
 func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
-	t.Parallel()
 	source := legacyDatabaseSource(t)
 	_, file := sqliteFixture(t)
 	script := &databaseModel{plans: make(chan databaseModelCall, 2), observed: make(chan databaseModelObservation, 8)}

@@ -17,6 +17,7 @@ type LaneCounts struct {
 	Todo       int `json:"todo"`
 	InProgress int `json:"in_progress"`
 	InReview   int `json:"in_review"`
+	Failed     int `json:"failed,omitempty"`
 	Done       int `json:"done"`
 }
 
@@ -27,15 +28,31 @@ type DigestTask struct {
 	WorkRevision    uint64             `json:"work_revision,omitempty"`
 	DeliveryVersion uint64             `json:"delivery_version,omitempty"`
 	Assignment      protocol.SessionID `json:"assignment,omitzero"`
+	Branch          string             `json:"branch,omitempty"`
+	ManagedWorktree bool               `json:"managed_worktree,omitempty"`
 	Title           string             `json:"title"`
 	Status          Status             `json:"status"`
 	Owner           string             `json:"owner,omitempty"`
+	SourceGroup     string             `json:"source_group,omitempty"`
+	PreReviewStatus string             `json:"pre_review_status,omitempty"`
+	OwnerAsk        string             `json:"owner_ask,omitempty"`
+	OwnerAction     string             `json:"owner_action,omitempty"`
+	FailureReason   string             `json:"failure_reason,omitempty"`
 	Progress        string             `json:"progress,omitempty"`
 	NeedsInput      string             `json:"needs_input,omitempty"`
 	NeedsInputAt    int64              `json:"needs_input_at,omitempty"`
 	Delivery        string             `json:"delivery,omitempty"`
 	PendingDelivery string             `json:"pending_delivery,omitempty"`
 	UpdatedAt       int64              `json:"updated_at,omitempty"`
+}
+
+// HasDeskOwner reports whether t belongs to a Group or Bot desk.
+func (t DigestTask) HasDeskOwner() bool {
+	if sg := strings.TrimSpace(t.SourceGroup); strings.HasPrefix(sg, "team:") {
+		return true
+	}
+	owner := strings.TrimSpace(t.Owner)
+	return strings.HasPrefix(owner, "team:") || strings.HasPrefix(owner, "role:")
 }
 
 func digestTask(item Item) DigestTask {
@@ -45,9 +62,16 @@ func digestTask(item Item) DigestTask {
 		WorkRevision:    item.WorkRevision,
 		DeliveryVersion: item.DeliveryVersion,
 		Assignment:      item.Assignment,
+		Branch:          item.Branch,
+		ManagedWorktree: item.ManagedWorktree,
 		Title:           item.Title,
 		Status:          item.Status,
 		Owner:           item.Owner,
+		SourceGroup:     item.SourceGroup,
+		PreReviewStatus: item.PreReviewStatus,
+		OwnerAsk:        item.OwnerAsk,
+		OwnerAction:     item.OwnerAction,
+		FailureReason:   item.FailureReason,
 		Progress:        item.Progress,
 		NeedsInput:      item.NeedsInput,
 		Delivery:        item.Delivery,
@@ -70,6 +94,7 @@ type ProjectDigest struct {
 	StaleProgress    []DigestTask       `json:"stale_in_progress,omitempty"`
 	NeedsInput       []DigestTask       `json:"needs_input,omitempty"`
 	FailedStarts     []DigestTask       `json:"failed_starts,omitempty"`
+	Failed           []DigestTask       `json:"failed,omitempty"`
 	InReview         []DigestTask       `json:"in_review,omitempty"`
 	RecentRecords    []TaskRecord       `json:"recent_records,omitempty"`
 	OpenInbox        []InboxItem        `json:"open_inbox,omitempty"`
@@ -184,6 +209,9 @@ func (s *Store) BuildProjectDigest(node protocol.NodeID, project protocol.Projec
 		case InReview:
 			digest.Counts.InReview++
 			digest.InReview = append(digest.InReview, summary)
+		case Failed:
+			digest.Counts.Failed++
+			digest.Failed = append(digest.Failed, summary)
 		case Done:
 			digest.Counts.Done++
 			if item.PendingDelivery != "" {
@@ -239,11 +267,14 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Board: todo=%d in_progress=%d in_review=%d done=%d",
 		d.Counts.Todo, d.Counts.InProgress, d.Counts.InReview, d.Counts.Done)
+	if d.Counts.Failed > 0 {
+		fmt.Fprintf(&b, " failed=%d", d.Counts.Failed)
+	}
 
 	if len(d.NeedsInput) > 0 {
 		b.WriteString("\nNeeds input:")
 		for _, t := range d.NeedsInput {
-			fmt.Fprintf(&b, "\n- #%d %s: %s", t.ID, sanitizeSingleLine(t.Title), truncateUTF8Bytes(sanitizeSingleLine(t.NeedsInput), 200))
+			fmt.Fprintf(&b, "\n- #%d %s: %s", t.ID, sanitizeSingleLine(t.Title), TruncateUTF8Bytes(sanitizeSingleLine(t.NeedsInput), 200))
 		}
 	}
 	if len(d.FailedStarts) > 0 {
@@ -256,6 +287,17 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 			}
 		}
 	}
+	if len(d.Failed) > 0 {
+		b.WriteString("\nAbnormal / failed:")
+		for _, t := range d.Failed {
+			reason := TruncateUTF8Bytes(sanitizeSingleLine(t.FailureReason), 200)
+			if reason != "" {
+				fmt.Fprintf(&b, "\n- #%d %s — %s", t.ID, sanitizeSingleLine(t.Title), reason)
+			} else {
+				fmt.Fprintf(&b, "\n- #%d %s", t.ID, sanitizeSingleLine(t.Title))
+			}
+		}
+	}
 	if len(d.InReview) > 0 {
 		b.WriteString("\nIn review:")
 		for _, t := range d.InReview {
@@ -263,10 +305,14 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 			if t.Status == Done && t.PendingDelivery != "" {
 				detail = t.PendingDelivery
 			}
-			if clean := truncateUTF8Bytes(sanitizeSingleLine(detail), 200); clean != "" {
-				fmt.Fprintf(&b, "\n- #%d %s — %s", t.ID, sanitizeSingleLine(t.Title), clean)
+			branchTag := ""
+			if t.ManagedWorktree && t.Branch != "" {
+				branchTag = fmt.Sprintf(" [branch %s, awaiting merge]", sanitizeSingleLine(t.Branch))
+			}
+			if clean := TruncateUTF8Bytes(sanitizeSingleLine(detail), 200); clean != "" {
+				fmt.Fprintf(&b, "\n- #%d %s%s — %s", t.ID, sanitizeSingleLine(t.Title), branchTag, clean)
 			} else {
-				fmt.Fprintf(&b, "\n- #%d %s", t.ID, sanitizeSingleLine(t.Title))
+				fmt.Fprintf(&b, "\n- #%d %s%s", t.ID, sanitizeSingleLine(t.Title), branchTag)
 			}
 		}
 	}
@@ -295,7 +341,7 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 	if len(d.RecentRecords) > 0 {
 		fmt.Fprintf(&b, "\nRecent activity (%d):", len(d.RecentRecords))
 		for _, rec := range d.RecentRecords {
-			text := truncateUTF8Bytes(sanitizeSingleLine(rec.Text), 160)
+			text := TruncateUTF8Bytes(sanitizeSingleLine(rec.Text), 160)
 			switch {
 			case rec.Status != "" && text != "":
 				fmt.Fprintf(&b, "\n- #%d %s (%s): %s", rec.ItemID, rec.Kind, rec.Status, text)
@@ -315,8 +361,8 @@ func (d ProjectDigest) FormatForPrompt(maxBytes int) string {
 	}
 	const suffix = "\n... (truncated)"
 	if maxBytes <= len(suffix) {
-		return truncateUTF8Bytes(out, maxBytes)
+		return TruncateUTF8Bytes(out, maxBytes)
 	}
-	prefix := truncateUTF8Bytes(out, maxBytes-len(suffix))
+	prefix := TruncateUTF8Bytes(out, maxBytes-len(suffix))
 	return prefix + suffix
 }

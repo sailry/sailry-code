@@ -9,7 +9,7 @@ settings_terminal_display: 显示与输入
 terminal_environment: 全局环境变量
 terminal_environment_add: 添加环境变量
 terminal_shell: 默认 Shell
-terminal_shell_default: 跟随主机默认
+terminal_shell_default: "桌面默认"
 terminal_shell_group: Shell
 terminal_value: 变量值
 terminal_variable: 变量名

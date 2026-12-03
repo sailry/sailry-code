@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -16,19 +15,16 @@ import (
 	testprotocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-func TestTextExceedsLines(t *testing.T) {
-	if textExceedsLines("", 3) {
-		t.Fatal("empty text should not exceed 3 lines")
-	}
-	if textExceedsLines("Line 1\nLine 2\nLine 3", 3) {
-		t.Fatal("exact 3 short lines should not exceed 3 lines")
-	}
-	if !textExceedsLines("Line 1\nLine 2\nLine 3\nLine 4", 3) {
-		t.Fatal("4 lines should exceed 3 lines")
-	}
-	longCJK := strings.Repeat("检查模型上下文溢出边界与错误映射证据并补充回归测试，", 6)
-	if !textExceedsLines(longCJK, 3) {
-		t.Fatal("long CJK paragraph should exceed 3 lines")
+const testBotID = "test-bot-1"
+
+func managerTestSession(id byte) view.Session {
+	return view.Session{
+		ID: protocol.SessionID{id},
+		Association: &view.ConversationAssociation{
+			Namespace: assistantNamespace,
+			Kind:      view.GroupChatAssociationKind,
+			ID:        sailry,
+		},
 	}
 }
 
@@ -113,7 +109,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	var mounts []view.ConversationSpec
 	p := workbench{
 		ctx: t.Context(), active: true, visible: func() bool { return true }, loaded: true,
-		selected: sailry, board: true, boardFilter: boardAllProjects, conversations: make(map[service.Scope]view.Conversation),
+		selected: sailry, view: viewRecords, conversations: make(map[service.Scope]view.Conversation),
 		items: []service.Item{{ID: 1, Node: node, Project: first}, {ID: 2, Node: node, Project: second}, {ID: 3, Node: node}},
 		services: view.Services{Node: node, MountConversation: func(spec view.ConversationSpec) view.Conversation {
 			mounts = append(mounts, spec)
@@ -136,13 +132,8 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		},
 	}
 	p.projectScreen()
-	if len(p.projection.Items) != 3 || len(p.projection.Projects) != 4 || len(mounts) != 0 {
-		t.Fatalf("board lost its project filters or mounted a recipient: %+v", p.projection)
-	}
-	p.selectProject(first.String())
-	p.projectScreen()
-	if got := p.projection.Items; len(got) != 1 || got[0].ID != 1 {
-		t.Fatalf("first project filter = %+v", got)
+	if len(p.projection.Items) != 3 || len(p.projection.Projects) != 3 || len(mounts) != 0 {
+		t.Fatalf("records view lost its items/projects or mounted a recipient: %+v", p.projection)
 	}
 	p.selectRecipient(sailry)
 	p.projectScreen()
@@ -162,7 +153,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	if !bot.Match(admitted) || bot.ReadOnlyHistory(admitted) {
 		t.Fatal("the group mount did not adopt its projectless admission")
 	}
-	if bot.SelectWorkspaceProject != nil || !bot.ProjectMentions || len(p.projection.Projects) != 4 || p.projection.Project != first.String() || !bot.CanSend() {
+	if bot.SelectWorkspaceProject != nil || !bot.ProjectMentions || len(p.projection.Projects) != 3 || !bot.CanSend() {
 		t.Fatal("bot should offer project references, not a project picker")
 	}
 
@@ -178,7 +169,7 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 		wantExecMentions := cc.kind != service.SquadDeskAssociation
 		if p.selected != cc.target || !desk.CanSend() || desk.Draft.Project != (protocol.ProjectID{}) ||
 			desk.Draft.Association.Kind != cc.kind || desk.Draft.Association.ID != cc.id || desk.Draft.Association.RequestedDirectory != cc.directory ||
-			!desk.ProjectMentions || !desk.HideWelcomeShortcuts || desk.HideNewSession || desk.ExecutorMentions != wantExecMentions || bot.CanSend() {
+			!desk.ProjectMentions || !desk.HideWelcomeShortcuts || !desk.HideNewSession || !desk.HideHistory || desk.ExecutorMentions != wantExecMentions || bot.CanSend() {
 			t.Fatalf("incorrect contact desk %s: %+v", cc.target, desk.Draft)
 		}
 	}
@@ -189,16 +180,13 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 	}
 	p.selectRecipient(sailry)
 	p.projectScreen()
-	p.selectProject(second.String())
-	p.projectScreen()
-	if p.boardFilter != second.String() || len(p.projection.Items) != 1 || p.projection.Items[0].ID != 2 || !bot.CanSend() || bot.Draft.Project != empty.Project {
-		t.Fatal("filtering the board changed the Sailry draft")
+	if len(p.projection.Items) != 3 || !bot.CanSend() || bot.Draft.Project != empty.Project {
+		t.Fatal("switching back to Sailry altered its draft")
 	}
-	p.showBoard()
-	p.selectProject(second.String())
+	p.showRecords("")
 	p.projectScreen()
-	if got := p.projection.Items; len(got) != 1 || got[0].ID != 2 {
-		t.Fatalf("second project filter = %+v", got)
+	if got := p.projection.Items; len(got) != 3 {
+		t.Fatalf("records items = %+v", got)
 	}
 	for i, mount := range mounts {
 		if !mount.HideModeControls || !mount.HideTurnMenus {
@@ -208,8 +196,8 @@ func TestRecipientDraftsStayProjectlessAcrossBoardFilters(t *testing.T) {
 
 	p.selectRecipient(sailry)
 	p.projectScreen()
-	if len(mounts) != 3 || !bot.CanSend() || p.boardFilter != second.String() || p.scope().Project != (protocol.ProjectID{}) {
-		t.Fatal("switching recipients or projects moved or replaced the bot draft")
+	if len(mounts) != 3 || !bot.CanSend() || p.scope().Project != (protocol.ProjectID{}) {
+		t.Fatal("switching recipients or views moved or replaced the bot draft")
 	}
 }
 
@@ -293,26 +281,6 @@ func TestGroupReadinessBlocksSendUntilCoordinatorOrMembersSet(t *testing.T) {
 	}
 }
 
-func TestBoardTaskDoesNotEnableProjectMentions(t *testing.T) {
-	id := protocol.SessionID{1}
-	mounted := false
-	p := workbench{services: view.Services{MountConversation: func(spec view.ConversationSpec) view.Conversation {
-		mounted = true
-		if spec.Session != id || spec.Draft != nil || spec.ProjectMentions || spec.HideModeControls {
-			t.Fatal("the fixed board task mount acquired recipient draft controls")
-		}
-		return view.Conversation{Render: func(*ui.Context) {}, Close: func() {}}
-	}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		// Exercise the fixed-session mount used after expanding task details.
-		p.renderTaskConversation(c, boardTask{session: id})
-	}, 400, 300)
-	tester.Frame()
-	if !mounted {
-		t.Fatal("the fixed board task mount did not open")
-	}
-}
-
 func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing.T) {
 	node, workspace, old := protocol.NodeID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}
 	global, associated := assignmentParent(4, sailry, nil), assignmentParent(5, sailry, &old)
@@ -331,7 +299,7 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	var selected, unavailable protocol.SessionID
 	p := workbench{
 		active: true, visible: func() bool { return true }, loaded: true,
-		selected: "role:current", boardFilter: workspace.String(), store: service.NewStore(t.TempDir()),
+		selected: "role:current", store: service.NewStore(t.TempDir()),
 		conversations: make(map[service.Scope]view.Conversation), bindings: []service.Binding{legacy, wrongNode},
 		items: []service.Item{{ID: 1, Node: node, Project: old, Session: bound.ID}},
 		services: view.Services{
@@ -367,7 +335,7 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	for _, history := range []view.Session{archived, associated, bound} {
 		p.openSession(node, history.ID)
 		p.projectScreen()
-		if p.selected != sailry || p.boardFilter != workspace.String() || p.projection.Session != history.ID || !p.projection.ReadOnly || p.projection.CanLink || spec.CanSend() {
+		if p.selected != sailry || p.projection.Session != history.ID || !p.projection.ReadOnly || spec.CanSend() {
 			t.Fatalf("history %v changed scope, selected the wrong session, or allowed writes: %+v", history.ID, p.projection)
 		}
 		if spec.Match(history) || !spec.ReadOnlyHistory(history) {
@@ -394,12 +362,12 @@ func TestSailryHistoryRequiresExplicitOwnershipAndFocusesExactSession(t *testing
 	}
 	p.openSession(node, global.ID)
 	p.projectScreen()
-	if !spec.Match(global) || !spec.CanSend() || !p.projection.CanLink || p.projection.Identity.nameKey != assistantBotNameKey || global.Association.Kind != assistantAssociation {
+	if !spec.Match(global) || !spec.CanSend() || p.projection.ReadOnly || p.projection.Identity.nameKey != assistantBotNameKey || global.Association.Kind != assistantAssociation {
 		t.Fatal("projectless Bot history lost its original type or write access")
 	}
 	p.openSession(node, group.ID)
 	p.projectScreen()
-	if selected != group.ID || p.boardFilter != workspace.String() || !spec.CanSend() || p.projection.Identity.nameKey != assistantBotNameKey {
+	if selected != group.ID || !spec.CanSend() || p.projection.Identity.nameKey != assistantBotNameKey {
 		t.Fatal("global group chat could not be opened by its exact activity ID")
 	}
 }
@@ -442,7 +410,7 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			var openedOutside bool
 			p := workbench{
 				active: true, visible: func() bool { return true }, loaded: true, selected: sailry,
-				boardFilter: project.String(), store: service.NewStore(t.TempDir()),
+				store:         service.NewStore(t.TempDir()),
 				conversations: make(map[service.Scope]view.Conversation),
 				bindings:      []service.Binding{{Scope: legacyScope, Session: bound.ID, Ready: true}},
 				items:         []service.Item{{ID: 1, Node: node, Project: other, Session: bound.ID}},
@@ -488,8 +456,8 @@ func TestRoleAndTeamProjectHistoryRequiresExactOwnership(t *testing.T) {
 			}
 			p.openSession(node, bound.ID)
 			p.projectScreen()
-			if p.projection.Session != bound.ID || !spec.ReadOnlyHistory(bound) || spec.Match(bound) || spec.CanSend() || p.projection.CanLink || !p.projection.ReadOnly || p.boardFilter != project.String() {
-				t.Fatalf("bound history did not retain its original project or stay separate from the board filter: %+v", p.projection)
+			if p.projection.Session != bound.ID || !spec.ReadOnlyHistory(bound) || spec.Match(bound) || spec.CanSend() || !p.projection.ReadOnly {
+				t.Fatalf("bound history did not retain its original project or stay read-only: %+v", p.projection)
 			}
 			if links := p.projection.Linked; len(links) != 1 || links[0].Project != other || links[0].Session != bound.ID {
 				t.Fatalf("stored board reference was lost: %+v", links)
@@ -571,7 +539,7 @@ func TestSailryNavigationAndWelcomeUseLocalizedIdentity(t *testing.T) {
 				}
 			})
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
-				renderTitle(c.Key("header"), p.projection, screenActions{})
+				renderTitle(c.Key("header"), p.projection)
 				p.projection.Conversation.Render(c.Key("welcome"))
 			})
 		})
@@ -612,7 +580,7 @@ func TestRecipientsDoNotRecoverProjectBoundLegacyCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := workbench{
-				selected: target, boardFilter: project.String(), store: store, active: true, loaded: true,
+				selected: target, store: store, active: true, loaded: true,
 				bindings: []service.Binding{pending}, readContext: t.Context(),
 				data: catalog{connected: true, recipients: []recipient{{recipientRow: recipientRow{Key: target}}}},
 				services: view.Services{
@@ -796,7 +764,7 @@ func TestContactDraftOpensWhenBoardReadFails(t *testing.T) {
 			t.Fatalf("board read blocked %s draft: %+v", target, p.projection)
 		}
 	}
-	p.showBoard()
+	p.showRecords("")
 	p.projectScreen()
 	if p.projection.Error != readErr.Error() || p.projection.CanWrite {
 		t.Fatalf("board lost its read failure: %+v", p.projection)

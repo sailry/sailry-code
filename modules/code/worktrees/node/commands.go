@@ -12,6 +12,9 @@ import (
 func bindWorkspace(repo *git.Service) native.WorkspaceBindings {
 	return native.WorkspaceBindings{
 		CaptureBoundary: repo.CaptureManaged,
+		PrepareIsolatedWorktree: func(ctx context.Context, source native.ProjectWorktree, id protocol.WorktreeID, title string) (native.PreparedWorktree, error) {
+			return prepareTaskWorktree(ctx, repo, source, id, title)
+		},
 		RemoveUnusedWorktree: func(ctx context.Context, capture native.ProjectWorktree, beforeRemove func()) (bool, error) {
 			tree := capture.Worktree
 			if tree.Path != native.ManagedWorktreePath(capture.Project.Path, tree.ID) {

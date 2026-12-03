@@ -204,19 +204,16 @@ func TestHistoricalMeetingMinutesAreReadOnly(t *testing.T) {
 		Todos: []ProposedTodo{{ID: 1, Title: "Run load test", Project: project}},
 	}
 	seedLegacyWork(t, store, storeData{Minutes: []MeetingMinutes{minutes}, NextMinutesID: 8})
-	if _, err := store.SaveMeetingMinutes(minutes); !errors.Is(err, errHistoricalMinutes) {
-		t.Fatalf("new group minutes were accepted: %v", err)
-	}
 	if _, _, err := store.ConfirmMeetingMinutes(minutes.ID, protocol.NodeID{1}, []uint64{1}, project, "local-user"); !errors.Is(err, errHistoricalMinutes) {
 		t.Fatalf("confirmed read-only group minutes: %v", err)
 	}
 	if _, err := store.DismissMeetingMinutes(minutes.ID); !errors.Is(err, errHistoricalMinutes) {
 		t.Fatalf("dismissed read-only group minutes: %v", err)
 	}
-	records, err := store.ListMeetingMinutes(session, true)
-	if err != nil || len(records) != 1 || records[0].State != MeetingMinutesPending || records[0].Title != minutes.Title ||
-		len(records[0].Todos) != 1 || records[0].Todos[0] != minutes.Todos[0] {
-		t.Fatalf("historical minutes %+v, %v", records, err)
+	loaded, err := store.load()
+	if err != nil || len(loaded.Minutes) != 1 || loaded.Minutes[0].State != MeetingMinutesPending || loaded.Minutes[0].Title != minutes.Title ||
+		len(loaded.Minutes[0].Todos) != 1 || loaded.Minutes[0].Todos[0] != minutes.Todos[0] {
+		t.Fatalf("historical minutes %+v, %v", loaded.Minutes, err)
 	}
 	items, err := store.List()
 	if err != nil || len(items) != 0 {

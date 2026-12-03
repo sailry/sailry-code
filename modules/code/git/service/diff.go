@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -117,8 +118,15 @@ func headTree(r *gogit.Repository) (*object.Tree, error) {
 }
 func indexSide(r *gogit.Repository, path string) (content, error) {
 	idx, err := r.Storer.Index()
+	if err != nil && !isMissingPathError(err) {
+		time.Sleep(15 * time.Millisecond)
+		idx, err = r.Storer.Index()
+	}
+	if isMissingPathError(err) {
+		return content{}, nil
+	}
 	if err != nil {
-		return content{}, mapError(err)
+		return content{}, statusFailure(mapError(err), protocol.GitInspectionIndexReadFailed)
 	}
 	entry, err := idx.Entry(path)
 	if err != nil {
@@ -133,13 +141,70 @@ func indexContent(r *gogit.Repository, path string, limit int) (content, error) 
 	}
 	return side.loadBlob(r, limit)
 }
+
+// workingTarget resolves path inside root for reading the working-tree side of
+// a diff or status. Missing intermediate directories and directories replaced
+// by regular files report present=false without failing, while symlink
+// ancestors are still rejected.
+func workingTarget(root, path string) (string, bool, error) {
+	if err := validPath(path); err != nil {
+		return "", false, err
+	}
+	target := filepath.Join(root, filepath.FromSlash(path))
+	present := true
+	for p := filepath.Dir(target); ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if isMissingPathError(err) || isNotDirError(err) {
+			if p == root {
+				return "", false, mapError(err)
+			}
+			present = false
+			continue
+		}
+		if err != nil {
+			return "", false, mapError(err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", false, invalid("repository path crosses an unsupported entry")
+		}
+		if !info.IsDir() {
+			if p == root {
+				return "", false, invalid("repository path crosses an unsupported entry")
+			}
+			present = false
+		}
+		if p == root {
+			break
+		}
+		if filepath.Dir(p) == p || !pathWithin(p, root) {
+			return "", false, invalid("repository path is outside worktree")
+		}
+	}
+	return target, present, nil
+}
+
+func isWorktreeFileGone(err error, target string) bool {
+	if err == nil {
+		return false
+	}
+	if isMissingPathError(err) || isNotDirError(err) {
+		return true
+	}
+	var f *protocol.Fault
+	if errors.As(err, &f) && f.Code == protocol.ErrorCodeNotFound {
+		return true
+	}
+	_, statErr := os.Lstat(target)
+	return isMissingPathError(statErr) || isNotDirError(statErr)
+}
+
 func workingContent(root, path string, limit int) (content, error) {
-	target, err := safePath(root, path)
-	if err != nil {
+	target, present, err := workingTarget(root, path)
+	if err != nil || !present {
 		return content{}, err
 	}
 	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
+	if isMissingPathError(err) || isNotDirError(err) {
 		return content{}, nil
 	}
 	if err != nil {
@@ -152,6 +217,9 @@ func workingContent(root, path string, limit int) (content, error) {
 		}
 		defer scope.Close()
 		link, err := scope.Readlink(path)
+		if isWorktreeFileGone(err, target) {
+			return content{}, nil
+		}
 		if err != nil {
 			return content{}, mapError(err)
 		}
@@ -171,12 +239,18 @@ func workingContent(root, path string, limit int) (content, error) {
 	defer scope.Close()
 	file, err := scope.Open(path)
 	if err != nil {
+		if isWorktreeFileGone(err, target) {
+			return content{}, nil
+		}
 		return content{}, err
 	}
 	defer file.Close()
 	if info.Size() > int64(limit) {
 		hash := plumbing.NewHasher(plumbing.BlobObject, info.Size())
 		if _, err := io.Copy(hash, file); err != nil {
+			if isWorktreeFileGone(err, target) {
+				return content{}, nil
+			}
 			return content{}, mapError(err)
 		}
 		mode := filemode.Regular
@@ -187,6 +261,9 @@ func workingContent(root, path string, limit int) (content, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
+		if isWorktreeFileGone(err, target) {
+			return content{}, nil
+		}
 		return content{}, mapError(err)
 	}
 	if len(data) > limit {
@@ -200,7 +277,7 @@ func workingContent(root, path string, limit int) (content, error) {
 }
 func (s *Service) contents(ctx context.Context, root, path string, r *gogit.Repository, scope protocol.GitDiffScope) (content, content, error) {
 	if err := checkContext(ctx); err != nil {
-		return content{}, content{}, err
+		return content{}, content{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
 	}
 	var before, after content
 	var err error
@@ -208,7 +285,7 @@ func (s *Service) contents(ctx context.Context, root, path string, r *gogit.Repo
 	case protocol.GitDiffScopeStaged:
 		tree, e := headTree(r)
 		if e != nil {
-			return before, after, e
+			return before, after, statusFailure(e, protocol.GitInspectionHeadReadFailed)
 		}
 		before, err = treeSide(tree, path)
 		if err == nil {
@@ -228,7 +305,7 @@ func (s *Service) contents(ctx context.Context, root, path string, r *gogit.Repo
 	case protocol.GitDiffScopeAll:
 		tree, e := headTree(r)
 		if e != nil {
-			return before, after, e
+			return before, after, statusFailure(e, protocol.GitInspectionHeadReadFailed)
 		}
 		before, err = treeContent(r, tree, path, statLimit)
 		if err == nil {
@@ -244,22 +321,24 @@ func (s *Service) Diff(ctx context.Context, root, path string, scope protocol.Gi
 		return protocol.GitDiff{}, err
 	}
 	if err := checkContext(ctx); err != nil {
-		return protocol.GitDiff{}, err
+		return protocol.GitDiff{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
 	}
 	r, err := s.openDiffWorktree(ctx, root)
 	if err != nil {
-		return protocol.GitDiff{}, err
+		return protocol.GitDiff{}, statusFailure(err, protocol.GitInspectionWorktreeOpenFailed)
 	}
 	a, b, err := s.contents(ctx, root, path, r, scope)
 	if err != nil {
 		return protocol.GitDiff{}, err
 	}
 	if err := checkContext(ctx); err != nil {
-		return protocol.GitDiff{}, err
+		return protocol.GitDiff{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
 	}
 	result, err := renderDiff(path, scope, a, b)
 	if err == nil {
-		err = checkContext(ctx)
+		if err = checkContext(ctx); err != nil {
+			err = statusFailure(err, protocol.GitInspectionDeadlineExceeded)
+		}
 	}
 	return result, err
 }
@@ -296,8 +375,10 @@ type patchSet []fdiff.FilePatch
 func (p patchSet) FilePatches() []fdiff.FilePatch { return p }
 func (p patchSet) Message() string                { return "" }
 
-// chunks diffs two texts by line within the read deadline its callers run under.
-func chunks(a, b []byte) []fdiff.Chunk { return chunksWithin(a, b, readTimeout) }
+const diffChunkBudget = 5 * time.Second
+
+// chunks diffs two texts by line within a bounded CPU share of the read deadline.
+func chunks(a, b []byte) []fdiff.Chunk { return chunksWithin(a, b, diffChunkBudget) }
 
 // chunksWithin stops refining at the limit: the text not yet compared becomes
 // one bulk delete and insert, which is a coarser but still correct diff.

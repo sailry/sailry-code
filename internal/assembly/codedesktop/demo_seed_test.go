@@ -107,6 +107,9 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			}
 			foundDefault, foundDesign := false, false
 			for _, team := range teams {
+				if len(team.Members) == 0 || team.Lead == nil || *team.Lead != team.Members[0] {
+					t.Fatalf("demo group %s has no designated coordinator among its members: %+v", team.Key, team)
+				}
 				if team.Name == tc.wantDefaultTeam {
 					foundDefault = true
 				}
@@ -193,20 +196,26 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 					openByKind[entry.Kind] = entry
 				}
 			}
-			for _, kind := range []workitems.InboxKind{workitems.InboxBrief, workitems.InboxDecision, workitems.InboxBlocked, workitems.InboxReview} {
+			for _, kind := range []workitems.InboxKind{workitems.InboxBrief, workitems.InboxDecision, workitems.InboxBlocked, workitems.InboxReview, workitems.InboxApproval} {
 				if kinds[kind] != 1 {
 					t.Fatalf("open inbox kinds = %v, want one %s", kinds, kind)
 				}
 			}
 			wantKeys := map[workitems.InboxKind]string{
 				workitems.InboxBrief:    workitems.BriefInboxKey(beaconProj.ID, briefReport.ID),
-				workitems.InboxReview:   workitems.ReviewInboxKey(harborProj.ID, reviewItem.ID, reviewItem.WorkRevision),
+				workitems.InboxReview:   workitems.ReviewInboxKey(harborProj.ID, reviewItem.ID, reviewItem.DeliveryVersion),
 				workitems.InboxDecision: workitems.EscalationInboxKey(beaconProj.ID, briefReport.Session, "focus-order"),
 				workitems.InboxBlocked:  workitems.EscalationInboxKey(harborProj.ID, briefReport.Session, "credentials"),
+				workitems.InboxApproval: workitems.TaskApprovalInboxKey(reviewItem.Assignment, demoApprovalID),
 			}
 			for kind, wantKey := range wantKeys {
 				if got := openByKind[kind].Key; got != wantKey {
 					t.Fatalf("open %s inbox key = %q, want service-owned key %q", kind, got, wantKey)
+				}
+			}
+			for _, kind := range []workitems.InboxKind{workitems.InboxDecision, workitems.InboxBlocked, workitems.InboxApproval} {
+				if openByKind[kind].Recipient == "" {
+					t.Fatalf("open %s record missing recipient: %+v", kind, openByKind[kind])
 				}
 			}
 
@@ -288,8 +297,10 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			if !strings.HasPrefix(needsInputItem.NeedsInput, tc.wantQuestionStart) {
 				t.Fatalf("#T-2 needs_input = %q, want prefix %q", needsInputItem.NeedsInput, tc.wantQuestionStart)
 			}
-			if reviewItem.ID == 0 || reviewItem.Delivery == "" || reviewItem.Assignment == (protocol.SessionID{}) {
-				t.Fatalf("#T-5 review card missing delivery/execution: %+v", reviewItem)
+			if reviewItem.ID == 0 || reviewItem.Delivery == "" || reviewItem.Session == (protocol.SessionID{}) || reviewItem.Assignment == (protocol.SessionID{}) ||
+				reviewItem.SourceGroup == "" || !reviewItem.BelongsToGroup(reviewItem.Owner) ||
+				reviewItem.PreReviewStatus != workitems.PreReviewPassed || reviewItem.OwnerAsk == "" {
+				t.Fatalf("#T-5 review card missing Boss Mode waiting state or group link: %+v", reviewItem)
 			}
 
 			// Verify linked execution session history reads cleanly.
@@ -305,7 +316,7 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				t.Fatalf("#T-5 conversation entries = %d, want >= 4", len(history.Page.Entries))
 			}
 
-			// Verify Node list_project_task_work & board_list stay canonical when re-imported.
+			// Re-importing the Node's work preserves the board's review state.
 			workOut, err := workspace.Do(t.Context(), protocol.Command{
 				Kind: "list_project_task_work",
 				Data: protocol.ListProjectTaskWorkInput{Limit: new(uint16(20))},
@@ -323,6 +334,10 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			reloaded, found, err := store.Item(needsInputItem.ID)
 			if err != nil || !found || reloaded.Owner != needsInputItem.Owner || reloaded.WorkExecutor != needsInputItem.WorkExecutor || reloaded.NeedsInput != needsInputItem.NeedsInput {
 				t.Fatalf("re-import mutated #T-2: before=%+v after=%+v err=%v", needsInputItem, reloaded, err)
+			}
+			reloadedReview, found, err := store.Item(reviewItem.ID)
+			if err != nil || !found || reloadedReview.PreReviewStatus != workitems.PreReviewPassed || reloadedReview.OwnerAsk != reviewItem.OwnerAsk || reloadedReview.SourceGroup != reviewItem.SourceGroup {
+				t.Fatalf("re-import mutated #T-5 waiting state: before=%+v after=%+v err=%v", reviewItem, reloadedReview, err)
 			}
 
 			// Verify SQLite DB & SSH profile registered.
@@ -440,8 +455,8 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 			openCount++
 		}
 	}
-	if openCount != 4 {
-		t.Fatalf("open inbox = %d, want 4", openCount)
+	if openCount != 5 {
+		t.Fatalf("open inbox = %d, want 5", openCount)
 	}
 	snap, err := readDemoSnapshot(t.Context(), workspace)
 	if err != nil {

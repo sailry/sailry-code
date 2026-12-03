@@ -30,7 +30,7 @@ func TestWeixinQRLoginAndBaseURLValidation(t *testing.T) {
 			if pollCount == 1 {
 				return chatFixtureResponse(`{"status":"wait"}`)
 			}
-			return chatFixtureResponse(`{"status":"confirmed","bot_token":"tok_secret","ilink_bot_id":"bot@im.bot","baseurl":"https://ilinkai.weixin.qq.com"}`)
+			return chatFixtureResponse(`{"status":"confirmed","bot_token":"tok_secret","ilink_bot_id":"bot@im.bot","ilink_user_id":"user_owner@im.wechat","baseurl":"https://ilinkai.weixin.qq.com"}`)
 		default:
 			t.Fatalf("unexpected path %s", r.URL.Path)
 			return nil, nil
@@ -46,7 +46,7 @@ func TestWeixinQRLoginAndBaseURLValidation(t *testing.T) {
 		t.Fatalf("poll 1 = %q, %+v, %v", status, cfg, err)
 	}
 	status, cfg, err = pollWeixinQRStatus(t.Context(), client, qrToken)
-	if err != nil || status != "confirmed" || cfg["bot_token"] != "tok_secret" || cfg["bot_id"] != "bot@im.bot" || cfg["base_url"] != "https://ilinkai.weixin.qq.com" {
+	if err != nil || status != "confirmed" || cfg["bot_token"] != "tok_secret" || cfg["bot_id"] != "bot@im.bot" || cfg["owner_external_id"] != "user_owner@im.wechat" || cfg["base_url"] != "https://ilinkai.weixin.qq.com" {
 		t.Fatalf("poll 2 = %q, %+v, %v", status, cfg, err)
 	}
 	if _, err := weixinBaseURL("https://evil.example.com"); err == nil {

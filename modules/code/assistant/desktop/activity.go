@@ -88,7 +88,7 @@ func activityKind(s view.Session, retainResult bool) string {
 				return string(run.Status)
 			}
 		}
-		if state.Queued != 0 || run != nil && !inherited && run.Status == protocol.ConversationStatusQueued {
+		if !state.QueuePaused && (state.Queued != 0 || run != nil && !inherited && run.Status == protocol.ConversationStatusQueued) {
 			return "queued"
 		}
 		if state.Background != 0 {
@@ -100,6 +100,9 @@ func activityKind(s view.Session, retainResult bool) string {
 		case "completed", "failed", "cancelled", "interrupted":
 			return string(run.Status)
 		}
+	}
+	if !s.Archived && state.QueuePaused && state.Queued != 0 {
+		return "paused"
 	}
 	return ""
 }
@@ -121,15 +124,54 @@ func (a *activityEntry) addItem(item service.Item) {
 	}
 }
 
+func (p *workbench) cardSource(item service.Item) *view.Session {
+	if item.Node != p.services.Node {
+		return nil
+	}
+	if item.Assignment != (protocol.SessionID{}) {
+		if s := p.data.cardSessions[item.Assignment]; s != nil {
+			if s.Delegation != nil && *s.Delegation != nil && item.Session != (protocol.SessionID{}) && (*s.Delegation).Session != item.Session {
+				return nil
+			}
+			return s
+		}
+	}
+	if item.Session != (protocol.SessionID{}) {
+		if s := p.data.cardSessions[item.Session]; s != nil {
+			return s
+		}
+	}
+	return nil
+}
+
+func (c catalog) cardPerson(key string, sessions ...*view.Session) (recipientRow, bool) {
+	if r, ok := c.recipient(key); ok {
+		return r.recipientRow, true
+	}
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		if session.Roles.Team != nil {
+			if r, ok := c.recipient("team:" + session.Roles.Team.ID.String()); ok {
+				return r.recipientRow, true
+			}
+		}
+		if len(session.Roles.Profiles) == 1 {
+			if r, ok := c.recipient("role:" + session.Roles.Profiles[0].ID.String()); ok {
+				return r.recipientRow, true
+			}
+		}
+	}
+	return recipientRow{}, false
+}
+
 // Activities span a recipient's admitted discussions, not the current draft or
 // history selection. Internal runs are shown only under the originating
 // discussion's owner, even when an individual role was asked to execute.
 func (p *workbench) projectActivities(current protocol.SessionID) []activityEntry {
 	var rows []activityEntry
 	target := p.selected
-	if target == sailry {
-		rows = append(rows, p.data.remoteAttention...)
-	}
 	if p.data.connected {
 		executionCards := make(map[protocol.SessionID]service.Item)
 		linked := make(map[protocol.SessionID][]service.Item)
@@ -287,30 +329,4 @@ func (c catalog) activityProject(id *protocol.ProjectID) string {
 		}
 	}
 	return id.String()
-}
-
-func remoteAttention(node protocol.NodeID, label string, snapProjects []protocol.Project, sessions []view.Session) []activityEntry {
-	var rows []activityEntry
-	for _, s := range sessions {
-		if s.Delegation != nil || s.ProjectTask != nil || s.ID == (protocol.SessionID{}) {
-			continue
-		}
-		kind := activityKind(s, false)
-		if kind != "approval" && kind != "input" {
-			continue
-		}
-		project := ""
-		if s.Project != nil {
-			project = s.Project.String()
-			if i := slices.IndexFunc(snapProjects, func(p protocol.Project) bool { return p.ID == *s.Project }); i >= 0 && snapProjects[i].Name != "" {
-				project = snapProjects[i].Name
-			}
-		}
-		row := newActivity(node, s, kind, project)
-		// The native mount is scoped to the current Node. Remote attention is
-		// useful here, but cannot be opened as a local assistant conversation.
-		row.Source, row.Other, row.CanOpen = label, true, false
-		rows = append(rows, row)
-	}
-	return rows
 }

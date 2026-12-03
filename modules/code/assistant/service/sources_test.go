@@ -259,7 +259,7 @@ func TestTriageDedupeBoardLinkPromoteDismissAndPrune(t *testing.T) {
 	}
 
 	// Promote #11 -> creates board card carrying ExternalRef and marks triage promoted + CardID.
-	promotedTriage, card, err := store.PromoteTriageItem(proj, delta[0].ID, nodeID, "self", "user-1", "", "", "")
+	promotedTriage, card, err := store.PromoteTriageItem(proj, delta[0].ID, nodeID, "self", "user-1", "", "", nil)
 	if err != nil {
 		t.Fatalf("PromoteTriageItem failed: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestTriageDedupeBoardLinkPromoteDismissAndPrune(t *testing.T) {
 		t.Fatalf("promoted card missing ExternalRef: %+v", card.ExternalRefs.Slice())
 	}
 	// Promoting again is idempotent and does not duplicate card.
-	promotedAgain, cardAgain, err := store.PromoteTriageItem(proj, delta[0].ID, nodeID, "self", "user-1", "", "", "")
+	promotedAgain, cardAgain, err := store.PromoteTriageItem(proj, delta[0].ID, nodeID, "self", "user-1", "", "", nil)
 	if err != nil || promotedAgain.CardID != card.ID || cardAgain.ID != card.ID {
 		t.Fatalf("idempotent promote failed: %+v %+v %v", promotedAgain, cardAgain, err)
 	}

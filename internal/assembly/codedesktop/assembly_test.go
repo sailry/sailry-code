@@ -54,7 +54,7 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "assistant_board", "assistant_bot", "assistant_contact_activity", "assistant_bots"} {
+		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "assistant_work", "assistant_bot", "assistant_waiting_badge", "assistant_bots"} {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)
 			}

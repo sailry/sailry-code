@@ -37,6 +37,9 @@ assert os.environ.get("SAILRY_HARNESS_REVISION", "") == os.environ["FIXTURE_EXPE
 Path(os.environ["FIXTURE_OUTPUT"]).write_text(json.dumps(sys.argv[1:]))
 raise SystemExit(int(os.environ.get("FIXTURE_STATUS", "0")))
 ''')
+            scanner = harness / "apps/mobile/platform/ios/PairingScanner.swift"
+            scanner.parent.mkdir(parents=True, exist_ok=True)
+            scanner.write_text("import Foundation\n")
 
     def build_ios(self, *, prepared_workspace, status=0):
         environment = {key: value for key, value in os.environ.items()
@@ -54,10 +57,28 @@ raise SystemExit(int(os.environ.get("FIXTURE_STATUS", "0")))
         })
         if prepared_workspace:
             environment.update(SAILRY_HARNESS_ROOT=str(harness), SAILRY_HARNESS_REVISION=revision)
+        def expand_setting(value):
+            while True:
+                expanded = re.sub(
+                    r"\$\(([^():]+)(?::default=([^()]*))?\)",
+                    lambda m: environment.get(m[1]) or (m[2] if m[2] is not None else ""),
+                    value,
+                )
+                if expanded == value:
+                    return expanded
+                value = expanded
+
         config = (ROOT / "apps/mobile/ios/Flutter/Sailry.xcconfig").read_text()
         for key, value in re.findall(r"(?m)^(SAILRY_[A-Z_]+) = *(.*)$", config):
-            environment[key] = re.sub(r"\$\(([^)]+)\)", lambda match: environment[match[1]], value)
+            environment[key] = expand_setting(value)
         project = (ROOT / 'apps/mobile/ios/Runner.xcodeproj/project.pbxproj').read_text()
+        scanner_ref = re.search(r'/\* PairingScanner\.swift \*/ = \{isa = PBXFileReference;([^}]+)\};', project)[1]
+        scanner_path = re.search(r'path = "?([^";]+)"?;', scanner_ref)[1]
+        scanner_tree = re.search(r'sourceTree = "?([^";]+)"?;', scanner_ref)[1]
+        scanner_base = environment[scanner_tree] if scanner_tree in environment else environment["SRCROOT"]
+        resolved_scanner = (Path(scanner_base) / expand_setting(scanner_path)).resolve()
+        self.assertEqual(resolved_scanner, (harness / "apps/mobile/platform/ios/PairingScanner.swift").resolve())
+        self.assertTrue(resolved_scanner.is_file())
         phase = re.search(r'/\* Build Sailry Native \*/ = \{(.*?)\n\s*\};', project, re.S)[1]
         inputs = re.search(r'inputPaths = \((.*?)\);', phase, re.S)[1]
         for item in re.findall(r'"([^"]+)"', inputs):

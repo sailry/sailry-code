@@ -54,7 +54,7 @@ func (feishuDriver) Run(ctx context.Context, c *imConnection) error {
 				} `json:"data"`
 			}
 			if call(lookup, "GET", "/open-apis/contact/v3/users/"+url.PathEscape(msg.SenderID)+"?user_id_type=open_id", token, nil, &profile) == nil {
-				msg.Name = truncateUTF8(compactLine(profile.Data.User.Name, 128), 128)
+				msg.Name = assistant.TruncateUTF8Bytes(compactLine(profile.Data.User.Name, 128), 128)
 				if assistant.ValidSenderAvatar(profile.Data.User.Avatar.URL) {
 					msg.AvatarURL = profile.Data.User.Avatar.URL
 				}

@@ -672,7 +672,7 @@ func fetchSentryTriageDetail(
 					continue
 				}
 				ts := formatSentryTimestamp(b.Timestamp)
-				body := truncateUTF8(msg, 512)
+				body := assistant.TruncateUTF8Bytes(msg, 512)
 				tone := sentryLevelTone(b.Level)
 				if n := len(breadcrumbs); n > 0 {
 					prev := &breadcrumbs[n-1]
@@ -736,7 +736,7 @@ func fetchSentryTriageDetail(
 			Kind:     assistant.TriageDetailSectionCode,
 			Title:    "Stack trace",
 			Language: sentryCodeLanguage(ev.Platform),
-			Code:     truncateUTF8(strings.Join(stackLines, "\n"), triageDetailMaxCodeBytes),
+			Code:     assistant.TruncateUTF8Bytes(strings.Join(stackLines, "\n"), triageDetailMaxCodeBytes),
 			Frames:   stackFrames,
 		})
 	}
@@ -966,7 +966,7 @@ func fetchGitHubTriageDetail(
 					events = append(events, assistant.TriageDetailEvent{
 						Time:   formatSentryTimestamp(cm.CreatedAt),
 						Author: author,
-						Body:   truncateUTF8(text, triageDetailMaxCommentBytes),
+						Body:   assistant.TruncateUTF8Bytes(text, triageDetailMaxCommentBytes),
 					})
 				}
 				if len(events) > 0 {

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sailry_code_mobile/assembly/code.dart';
 import 'package:sailry_code_mobile/features/resources/files/contribution.dart';
 import 'package:sailry_code_mobile/features/resources/git/contribution.dart';
+import 'package:sailry_code_mobile/features/resources/task_reports.dart';
 import 'package:sailry_mobile/app.dart';
 import 'package:sailry_mobile/assembly/pages.dart';
 import 'package:sailry_mobile/features/conversations/live/draft_settings.dart';
@@ -20,11 +21,11 @@ import 'package:sailry_mobile/ui/package_assets.dart';
 void main() {
   test('Code keeps its root routes and project resources in order', () {
     expect(codeAssembly.displayName, 'Sailry Code');
-    expect(codeAssembly.defaultRoute, chatRoute);
+    expect(codeAssembly.defaultRoute, botsRoute);
     expect(codeAssembly.pages.map((page) => page.id), [
+      botsRoute,
       chatRoute,
       hostsRoute,
-      projectsRoute,
       settingsRoute,
     ]);
     expect(codeAssembly.resources, [
@@ -32,7 +33,69 @@ void main() {
       filesResource,
       terminalResource,
       portsResource,
+      taskReportLinks,
     ]);
+  });
+
+  test(
+    'isHiddenCodeSession filters internal pre-review and silent sessions',
+    () {
+      expect(
+        isHiddenCodeSession({
+          'association': {
+            'namespace': 'sailry-code',
+            'kind': 'owner_pre_review',
+            'id': 'team:1',
+          },
+        }),
+        isTrue,
+      );
+      expect(
+        isHiddenCodeSession({
+          'association': {
+            'namespace': 'sailry-code',
+            'kind': 'owner_approval',
+            'id': 'team:1',
+          },
+        }),
+        isTrue,
+      );
+      expect(isHiddenCodeSession({'silent': true}), isTrue);
+      expect(
+        isHiddenCodeSession({
+          'association': {
+            'namespace': 'sailry-code',
+            'kind': 'squad_desk',
+            'id': 'team-1',
+          },
+        }),
+        isFalse,
+      );
+    },
+  );
+
+  test('groupChatAssociation maps coordinator-less and led groups alike', () {
+    final associate = codeAssembly.groupChatAssociation!;
+    expect(associate(const {'id': 'team-1'}), {
+      'namespace': 'sailry-code',
+      'kind': 'squad_desk',
+      'id': 'team-1',
+      'directory': 'team',
+    });
+    expect(associate(const {'id': 'team-2', 'lead': ''}), {
+      'namespace': 'sailry-code',
+      'kind': 'squad_desk',
+      'id': 'team-2',
+      'directory': 'team',
+    });
+    expect(associate(const {'id': 'team-3', 'lead': 'role-1'}), {
+      'namespace': 'sailry-code',
+      'kind': 'squad_desk',
+      'id': 'team-3',
+      'directory': 'team',
+    });
+    expect(associate(const {'id': ''}), isNull);
+    expect(associate(const {}), isNull);
   });
 
   testWidgets(

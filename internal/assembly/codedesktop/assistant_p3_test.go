@@ -2,7 +2,6 @@ package codedesktop_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,7 +50,7 @@ func (r *desktopP3Transport) RoundTrip(req *http.Request) (*http.Response, error
 	return target.Client().Transport.RoundTrip(cloned)
 }
 
-func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
+func TestAssistantProjectSourcesRawFeedbackAndWriteBack(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
 
@@ -116,16 +115,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	defer restore()
 
 	cfg := nodetest.SessionConfig(t, owner, 32000, protocol.PermissionFull)
-	if err := access.Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(cfg)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, cfg)
 
 	if _, err := access.ConnectBuiltInSecretAccount(t.Context(), nativeprotocol.ConnectorKindGitHub, ghToken, "", "octocat"); err != nil {
 		t.Fatalf("ConnectBuiltInSecretAccount failed: %v", err)
@@ -150,17 +140,17 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	}
 	w.Await("project settings did not open", func() bool { return sourcesDialog().W > 0 })
 
-	// 2. External sources -> Add source -> fill Owner/Repo + enable Close on Done -> Save source.
+	// External sources -> Add source -> fill Owner/Repo + enable Close on Done -> Save source.
 	clickAssistantNamed(w, sourcesDialog, assistantTaskCatalog.In("en", "assistant_charter_tab_sources"))
 
 	addLabel := assistantTaskCatalog.In("en", "assistant_source_add")
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, addLabel))
-	// The source opens in its own dialog over the project settings.
-	sourceForm := func() ui.Rect {
-		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, addLabel)
-		return d.Bounds
-	}
-	w.Await("the source form did not open", func() bool { return sourceForm().W > 0 })
+	// The source drills in within the project settings: choose its type, then fill its form.
+	sourceForm := sourcesDialog
+	clickAssistantNamed(w, sourceForm, "GitHub")
+	w.Await("the source form did not open", func() bool {
+		return assistantColumnText(w, sourceForm(), addLabel) && !assistantColumnText(w, sourceForm(), assistantTaskCatalog.In("en", "assistant_source_choose_kind"))
+	})
 	ownerInput := scrollToAssistantControl(w, sourceForm, ui.RoleTextField, assistantTaskCatalog.In("en", "assistant_source_owner"))
 	w.Click(ownerInput)
 	w.Tester.Type("sailry")
@@ -168,7 +158,8 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Click(repoInput)
 	w.Tester.Type("harbor")
 
-	// The write-back switches are at the form's end: scroll the form to each.
+	// The write-back switches are under the form's advanced options, at its end.
+	clickAssistantNamed(w, sourceForm, assistantTaskCatalog.In("en", "assistant_source_advanced"))
 	turnOn := func(label string) {
 		t.Helper()
 		var sw ui.AccessInfo
@@ -203,7 +194,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 			assistantColumnText(w, sourcesDialog(), "sailry/harbor")
 	})
 
-	// 3. Click Sync now inside Sources dialog -> polls #123 & PR #45 -> close dialog -> verify both records are stored.
+	// Sync now inside project settings polls #123 & PR #45 and stores both open feedback items.
 	w.Click(scrollToAssistantControl(w, sourcesDialog, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_source_sync_now")))
 	w.Await("sync now did not populate 2 open triage items", func() bool {
 		items, err := store.ListTriageItems(proj.ID, false)
@@ -213,56 +204,29 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 	w.Tester.KeyUp(ui.KeyEscape)
 	w.Await("sources dialog did not close", func() bool { return sourcesDialog().W == 0 })
 
-	w.Click(awaitAssistantButton(w, assistantTaskCatalog.In("en", "assistant_contact_activity"), true))
-	clickAssistantNamed(w, func() ui.Rect { return assistantMain(w) }, assistantTaskCatalog.In("en", "assistant_inbox_filter_feedback_count", "count", "2"))
-	w.Await("triage items did not render under Feedback", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, "Fix webhook signature check") &&
-			assistantColumnText(w, main, "Bump Go toolchain")
-	})
+	// The group lead dismisses the pull request as noise (its triage tool).
+	open, err := store.ListTriageItems(proj.ID, false)
+	if err != nil || len(open) != 2 {
+		t.Fatalf("open feedback = %+v, %v", open, err)
+	}
+	for _, tr := range open {
+		if strings.Contains(tr.Title, "Bump Go toolchain") {
+			callDesktopBoard[json.RawMessage](t, w, "triage_dismiss", proj.ID, map[string]any{"project": proj.ID, "id": tr.ID})
+		}
+	}
 
-	// Dismiss PR #45 from its detail; selecting a row shows its actions.
-	selectAssistantInboxRow(w, "Bump Go toolchain")
-	dismissBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_dismiss"))
-	w.Click(dismissBtn)
-	w.Await("dismissing the pull request did not remove it from the open issues", func() bool {
-		items, err := store.ListTriageItems(proj.ID, false)
-		return err == nil && len(items) == 1 && !assistantColumnText(w, assistantMain(w), "Bump Go toolchain")
-	})
-
-	// Create a task from #123 in its detail -> promotes into board card with ExternalRef!
-	selectAssistantInboxRow(w, "Fix webhook signature check")
-	createBtn := awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, assistantTaskCatalog.In("en", "assistant_triage_create_task"))
-	w.Click(createBtn)
-	w.Await("promoting #123 did not create board card with ExternalRef", func() bool {
+	// The group lead turns #123 into a task (its triage tool); the card keeps the external reference.
+	open, err = store.ListTriageItems(proj.ID, false)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("open feedback = %+v, %v", open, err)
+	}
+	callDesktopBoard[json.RawMessage](t, w, "triage_promote", proj.ID, map[string]any{"project": proj.ID, "id": open[0].ID})
+	w.Await("promoting #123 did not create a card with its external reference", func() bool {
 		cards, err := store.List()
 		return err == nil && len(cards) == 1 && cards[0].ExternalRefs.Len() == 1 && cards[0].ExternalRefs.At(0).Key == "#123"
 	})
 
-	// 5. Switch to Project Board tab -> verify compact #123 chip renders on card -> open Task Modal -> verify External links!
-	w.Click(awaitAssistantButton(w, "Board", true))
-	chooseAssistantProjectFilter(w, proj.Name)
-	w.Await("promoted card and #123 chip did not render on project board", func() bool {
-		main := assistantMain(w)
-		return assistantColumnText(w, main, "Fix webhook signature check") &&
-			assistantColumnText(w, main, "#123")
-	})
-
-	// Open task modal by clicking card title.
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleButton, "Fix webhook signature check"))
-	modalBounds := func() ui.Rect {
-		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, "#T-1 Fix webhook signature check")
-		return d.Bounds
-	}
-	w.Await("task modal did not display External links section with #123", func() bool {
-		b := modalBounds()
-		return b.W > 0 &&
-			assistantColumnText(w, b, assistantTaskCatalog.In("en", "assistant_task_external_refs")) &&
-			assistantColumnText(w, b, "#123") &&
-			assistantColumnText(w, b, assistantTaskCatalog.In("en", "assistant_ext_github_issue"))
-	})
-
-	// 6. Move promoted card to Done -> triggers async two-way GitHub comment + close!
+	// Completing the task comments on and closes the GitHub issue.
 	cards, _ := store.List()
 	callDesktopBoard[workitems.Item](t, w, "card_move", proj.ID, map[string]any{
 		"item": cards[0].ID, "revision": cards[0].Revision, "status": workitems.Done,
@@ -274,12 +238,7 @@ func TestAssistantP3SourcesTriageAndExternalRefChips(t *testing.T) {
 			len(ghClosedIssues) == 1 && strings.Contains(ghClosedIssues[0], `"closed"`)
 	})
 
-	// 7. Close task modal, flip upstream to 401 Unauthorized, and verify manual
-	// Sync now surfaces the sanitized error in project settings (not a false success).
-	w.Tester.KeyDown(ui.KeyEscape)
-	w.Tester.KeyUp(ui.KeyEscape)
-	w.Await("task modal did not close", func() bool { return modalBounds().W == 0 })
-
+	// A failing upstream surfaces its sanitized error on Sync now in project settings.
 	mu.Lock()
 	failPoll401 = true
 	mu.Unlock()

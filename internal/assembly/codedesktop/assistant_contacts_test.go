@@ -44,7 +44,7 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 	label := func(key string) string { return assistantTaskCatalog.In("en", key) }
 	w.Await("the Bots, group chats and project groups did not appear in sidebar order", func() bool {
 		last := float32(-1)
-		for _, name := range []string{support.Label("conversation"), label("assistant_board"), label("assistant_contact_activity"), support.Label("sidebar_pinned"), label("assistant_bots"), label("assistant_squads"), support.Label("projects")} {
+		for _, name := range []string{support.Label("conversation"), support.Label("sidebar_pinned"), label("assistant_bots"), label("assistant_squads"), support.Label("projects")} {
 			b, visible := assistantTextBounds(w, sidebar(), name)
 			if !visible || b.Y <= last {
 				return false
@@ -54,37 +54,45 @@ func TestAssistantChatSidebarInstallsTemplateAndCreatesBot(t *testing.T) {
 		return true
 	})
 	rail := ui.Rect{W: native.RailWidth, H: w.Bounds().H}
-	if entry, found := assistantColumnControl(w, rail, ui.RoleButton, label("code-assistant")); found {
+	if entry, found := assistantColumnControl(w, rail, ui.RoleButton, label("assistant_work")); found {
 		t.Fatalf("the Chat rail still exposes a separate Work entry: %+v", entry)
 	}
 	w.Click(awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add")))
 	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label("assistant_contact_template")))
-	preset := awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, "Tech Architect")
-	w.Click(preset)
+	w.Await("Install Bot did not navigate to the Market Bots tab", func() bool {
+		return w.App.Page == "page:settings_plugins" && w.App.Settings.MarketKind == 3
+	})
+	w.App.Navigate(assistant.PageID)
+	w.Click(awaitAssistantTaskControl(w, sidebar, ui.RoleMenuButton, label("assistant_contact_add")))
+	w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleMenuItem, label("assistant_contact_new_bot")))
 	presets := func() ui.Rect {
 		d, _ := assistantColumnControl(w, w.Bounds(), ui.RoleDialog, label("assistant_contact_new_bot"))
 		return d.Bounds
 	}
+	fillAssistantTaskField(w, presets, "Name", "Tech Architect")
+	fillAssistantTaskField(w, presets, "Identifier", "architect")
+	fillAssistantTaskField(w, presets, "Description", "Evaluates technical options and system boundaries.")
+	fillAssistantTaskField(w, presets, "Instructions", "Evaluate technical trade-offs and system boundaries.")
 	clickAssistantTaskFormButton(w, presets, "Save")
 	var architect protocol.RoleID
-	w.Await("installing the template did not persist the read-only Tech Architect Bot", func() bool {
+	w.Await("creating the custom Bot did not persist the Tech Architect Bot", func() bool {
 		roles := w.Controller.Snapshot().Roles
 		if len(roles) != 1 {
 			return false
 		}
 		r := roles[0]
 		architect = r.ID
-		return r.Revision == 1 && r.Key == "architect" && r.Name == "Tech Architect" && r.ReadOnly && r.Instructions != "" && r.Appearance != nil
+		return r.Revision == 1 && r.Key == "architect" && r.Name == "Tech Architect" && !r.ReadOnly && r.Instructions != "" && r.Appearance != nil
 	})
 
 	openAssistantSidebar(w, "Tech Architect")
 	field := awaitAssistantWorkspaceComposer(w, true)
 	w.Await("the installed Bot's desk did not show its identity, description and prompts", func() bool {
-		// The welcome names the Bot; its description is in the inspector.
-		main, details := assistantColumns(w)
+		// The welcome names the Bot; its description is in the Contact Card.
+		main, _ := assistantColumns(w)
 		return w.App.Page == assistant.PageID && assistantColumnText(w, assistantRecipientHeader(w), "Tech Architect") &&
-			assistantColumnText(w, details, w.Controller.Snapshot().Roles[0].Description) &&
-			assistantColumnText(w, main, label("assistant_contact_prompt_ability")) && assistantColumnText(w, sidebar(), "Tech Architect")
+			assistantColumnText(w, main, w.Controller.Snapshot().Roles[0].Description) &&
+			anyContactPrompt(w, main) && assistantColumnText(w, sidebar(), "Tech Architect")
 	})
 	if state := w.Controller.Snapshot(); len(state.Sessions) != 1 || state.Sessions[0].ID != ordinary.ID || len(model.Requests()) != 0 {
 		t.Fatal("opening the Bot admitted a conversation before its first message")
@@ -172,4 +180,15 @@ func TestSquadSidebarActionOpensOverTheCurrentConversation(t *testing.T) {
 		_, open := w.Tester.AccessByRole(ui.RoleDialog, "New group")
 		return !open && w.App.Page == native.ConversationPage && w.App.Sidebar.Selected == session.ID.String()
 	})
+}
+
+// anyContactPrompt reports whether the welcome shows one of a Bot's starter
+// prompts; the welcome picks a random few from the pool.
+func anyContactPrompt(w *support.Window, area ui.Rect) bool {
+	for _, key := range []string{"ability", "project", "bug", "feature", "review", "refactor", "test", "perf"} {
+		if assistantColumnText(w, area, assistantTaskCatalog.In("en", "assistant_contact_prompt_"+key)) {
+			return true
+		}
+	}
+	return false
 }

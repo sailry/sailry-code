@@ -36,3 +36,32 @@ vet:
 # Run closed script fixtures without compiling Go or native code.
 test-scripts:
     python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
+# List phones and running simulators recognized by Flutter.
+mobile-devices:
+    flutter devices
+
+# Prepare pinned Flutter dependencies and the Harness mobile bridge link.
+mobile-prepare:
+    sh apps/mobile/tool/prepare.sh
+
+# Run the mobile app; optionally pass a device ID from `just mobile-devices`.
+[working-directory('apps/mobile')]
+mobile device="": mobile-prepare
+    flutter run --no-pub --target lib/main.dart {{ if device == "" { "" } else { "-d " + quote(device) } }}
+
+# Analyze and test the Flutter mobile app.
+[working-directory('apps/mobile')]
+mobile-test: mobile-prepare
+    flutter analyze
+    flutter test --concurrency=4
+
+# Build the Android arm64 debug APK.
+[working-directory('apps/mobile')]
+mobile-apk: mobile-prepare
+    flutter build apk --debug --no-pub --target lib/main.dart --target-platform android-arm64
+
+# Build the iOS Simulator debug application.
+[working-directory('apps/mobile')]
+mobile-ios: mobile-prepare
+    flutter build ios --simulator --debug --no-pub --target lib/main.dart

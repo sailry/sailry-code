@@ -3,20 +3,11 @@ package desktop
 import (
 	"context"
 	"slices"
-	"strings"
-	"time"
 
-	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
-
-// The Work page lists every connected host's projects and Bots, as the Chat
-// sidebar lists projects. One host is open at a time: its board, chats and
-// dialogs work as before, through services bound to that host. Opening a
-// row of another host switches to it.
 
 // hostInfo is a connected host the navigation lists.
 type hostInfo struct {
@@ -25,22 +16,12 @@ type hostInfo struct {
 	Local bool
 }
 
-// hostIndex is what the navigation needs from a host that is not open: its
-// led projects and its Bots. The open host's come from the full board read.
-type hostIndex struct {
-	Projects                     []hostProject
-	Bots                         []service.Bot
-	Inbox                        int
-	RunningOwners, WaitingOwners []string
-	Items                        []inboxRow // open items of led projects, newest first
-}
-
-type hostProject struct {
-	ID      protocol.ProjectID
-	Name    string
-	Charter service.Charter
-	Waiting bool
-	Inbox   int
+// desktopNode owns the contact roster even while viewing an executor project.
+func (p *workbench) desktopNode() protocol.NodeID {
+	if p.hosts.base.Node != (protocol.NodeID{}) {
+		return p.hosts.base.Node
+	}
+	return p.services.Node
 }
 
 // connectedHosts lists the local host first, then the connected peers in
@@ -135,268 +116,32 @@ func hostConnected(base view.Services, node protocol.NodeID) bool {
 	return false
 }
 
-func compareInboxRows(a, b inboxRow) int {
-	if a.LiveApproval != b.LiveApproval {
-		if a.LiveApproval {
-			return -1
-		}
-		return 1
-	}
-	if a.CreatedAt != b.CreatedAt {
-		if a.CreatedAt > b.CreatedAt {
-			return -1
-		}
-		return 1
-	}
-	if a.ID != b.ID {
-		if a.ID > b.ID {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-type hostCommandCenterIndex struct {
-	Proposals     []deskProposal      `json:"proposals"`
-	Bots          []service.Bot       `json:"bots"`
-	Charters      []service.Charter   `json:"charters"`
-	OpenInbox     []service.InboxItem `json:"open_inbox"`
-	RunningOwners []string            `json:"running_owners"`
-	WaitingOwners []string            `json:"waiting_owners"`
-}
-
-func peerLeadSession(sessions []view.Session, charter service.Charter) (view.Session, bool) {
-	var fallback *view.Session
-	for i := range sessions {
-		s := sessions[i]
-		if !isCurrentLeadSession(s, charter) {
-			continue
-		}
-		if charter.Session != (protocol.SessionID{}) {
-			return s, true
-		}
-		if fallback == nil || s.CreationOrder > fallback.CreationOrder ||
-			(s.CreationOrder == fallback.CreationOrder && s.ID.String() > fallback.ID.String()) {
-			candidate := s
-			fallback = &candidate
-		}
-	}
-	if fallback != nil {
-		return *fallback, true
-	}
-	return view.Session{}, false
-}
-
-// readHostIndex reads a peer's projects, Bots, and open inbox items for the
-// navigation using the lightweight command_center_index RPC.
-func readHostIndex(ctx context.Context, base view.Services, node protocol.NodeID) (hostIndex, error) {
-	s := hostServices(base, node)
-	res, err := callNodeBoard[hostCommandCenterIndex](s, ctx, "command_center_index", protocol.ProjectID{}, nil)
-	if err != nil {
-		return hostIndex{}, err
-	}
-	names := map[protocol.ProjectID]string{}
-	type snapProj struct {
-		id   protocol.ProjectID
-		name string
-	}
-	var snapProjects []snapProj
-	var snapSessions []view.Session
-	if base.Snapshot != nil {
-		if snap, ok := base.Snapshot(node); ok && snap != nil {
-			snapSessions = snap.Sessions
-			for _, pr := range snap.Projects {
-				names[pr.ID] = pr.Name
-				snapProjects = append(snapProjects, snapProj{id: pr.ID, name: pr.Name})
-			}
-
-		}
-	}
-	charterByProject := make(map[protocol.ProjectID]service.Charter, len(res.Charters))
-	for _, c := range res.Charters {
-		charterByProject[c.Project] = c
-	}
-
-	open := map[protocol.ProjectID]int{}
-	waiting := map[protocol.ProjectID]bool{}
-	var out hostIndex
-	for _, proposal := range res.Proposals {
-		if proposal.Approval == "" || proposal.Session == (protocol.SessionID{}) {
-			continue
-		}
-		open[proposal.Project]++
-		out.Inbox++
-		out.Items = append(out.Items, proposal.inboxRow(node, names[proposal.Project]))
-	}
-	for _, c := range res.Charters {
-		leadSess, ok := peerLeadSession(snapSessions, c)
-		if !ok || leadSess.Activity.Waiting == nil || string(*leadSess.Activity.Waiting) != "approval" {
-			continue
-		}
-		waiting[c.Project] = true
-		open[c.Project]++
-		out.Inbox++
-		projName := names[c.Project]
-		title := strings.TrimSpace(leadSess.Activity.Title)
-		if title == "" {
-			title = projName
-		}
-		if title == "" {
-			title = c.Project.String()
-		}
-		var at int64
-		if leadSess.Activity.Run != nil && leadSess.Activity.Run.StartedMs != nil {
-			at = *leadSess.Activity.Run.StartedMs
-		}
-		out.Items = append(out.Items, inboxRow{
-			InboxItem: service.InboxItem{
-				Kind:      service.InboxApproval,
-				Project:   c.Project,
-				Session:   leadSess.ID,
-				Title:     title,
-				State:     service.InboxOpen,
-				CreatedAt: at,
-			},
-			LiveApproval: true,
-			ProjectName:  projName,
-			WaitingKind:  "approval",
-			Node:         node,
-		})
-	}
-	for _, item := range res.OpenInbox {
-		if item.State == service.InboxOpen {
-			open[item.Project]++
-			out.Inbox++
-			out.Items = append(out.Items, inboxRow{InboxItem: item, ProjectName: names[item.Project], Node: node})
-		}
-	}
-	slices.SortStableFunc(out.Items, compareInboxRows)
-
-	if len(snapProjects) > 0 {
-		for _, pr := range snapProjects {
-			c, chartered := charterByProject[pr.id]
-			if !chartered {
-				c = defaultCharter(pr.id)
-			}
-			out.Projects = append(out.Projects, hostProject{
-				ID:      pr.id,
-				Name:    pr.name,
-				Charter: c,
-				Waiting: waiting[pr.id],
-				Inbox:   open[pr.id],
-			})
-		}
-	} else {
-		for _, c := range res.Charters {
-			name, ok := names[c.Project]
-			if !ok {
-				continue
-			}
-			out.Projects = append(out.Projects, hostProject{
-				ID:      c.Project,
-				Name:    name,
-				Charter: c,
-				Waiting: waiting[c.Project],
-				Inbox:   open[c.Project],
-			})
-		}
-	}
-	slices.SortFunc(out.Projects, func(a, b hostProject) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	out.RunningOwners, out.WaitingOwners = res.RunningOwners, res.WaitingOwners
-	return out, nil
-}
-
-// hostState is the workbench's view of the other hosts.
+// hostState is the workbench's view of the connected hosts.
 type hostState struct {
 	base       view.Services
 	localStore *service.Store
 	list       []hostInfo
-	index      map[protocol.NodeID]hostIndex
-	reading    bool
-	dirty      bool
-	gen        uint64
-	readAt     time.Time
 }
 
-// hostIndexInterval spaces the peers' index reads; a host list change reads
-// at once.
-const hostIndexInterval = 5 * time.Second
-
-// syncHosts refreshes the host list and, when it changed or a host's state
-// may have, reads the peers' indexes in the background.
+// syncHosts refreshes the host list and falls back to this window's own host
+// if the open peer host disconnected.
 func (p *workbench) syncHosts() (switched bool) {
 	h := &p.hosts
 	if h.base.Node == (protocol.NodeID{}) {
-		// A workbench built without its window's services is the open host's.
 		h.base, h.localStore = p.services, p.store
 	}
 	list := connectedHosts(h.base)
 	if !slices.Equal(list, h.list) {
-		h.list, h.dirty = list, true
-		for node := range h.index {
-			if !slices.ContainsFunc(list, func(x hostInfo) bool { return x.Node == node }) {
-				delete(h.index, node)
-			}
-		}
+		h.list = list
 	}
-	// The open host may have gone; fall back to this window's own host.
 	if p.services.Node != h.base.Node && !slices.ContainsFunc(list, func(x hostInfo) bool { return x.Node == p.services.Node }) {
 		p.switchHost(h.base.Node, nil)
 		return true
 	}
-	if !h.dirty && time.Since(h.readAt) >= hostIndexInterval {
-		h.dirty = true
-	}
-	if !h.dirty || h.reading || len(list) < 2 || p.services.Async == nil || p.services.Post == nil {
-		return false
-	}
-	h.dirty, h.reading = false, true
-	h.gen++
-	gen, ctx, base := h.gen, p.readContext, h.base
-	services := p.services
-	open := services.Node
-	listCopy := slices.Clone(list)
-	if ctx == nil {
-		ctx = p.ctx
-	}
-	if !services.Async(func() {
-		index := map[protocol.NodeID]hostIndex{}
-		for _, host := range listCopy {
-			if host.Node == open {
-				continue
-			}
-			if got, err := readHostIndex(ctx, base, host.Node); err == nil {
-				index[host.Node] = got
-			}
-		}
-		services.Post(func(*ui.Context) {
-			if p.closed || !p.active || h.gen != gen {
-				return
-			}
-			h.reading = false
-			h.readAt = time.Now()
-			if h.index == nil {
-				h.index = make(map[protocol.NodeID]hostIndex, len(index))
-			}
-			for node, got := range index {
-				if slices.ContainsFunc(h.list, func(x hostInfo) bool { return x.Node == node }) {
-					h.index[node] = got
-				}
-			}
-			p.projectScreen()
-			p.invalidate()
-		})
-	}) {
-		h.reading = false
-	}
 	return false
 }
 
-// switchHost opens node's Work state; then runs once that host is bound,
-// with its rows to select (they appear after its board loads).
+// switchHost opens node's Work state; then runs once that host is bound.
 func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 	h := &p.hosts
 	if node == (protocol.NodeID{}) {
@@ -408,15 +153,23 @@ func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 		}
 		return
 	}
-	wasActive := p.active
-	if wasActive {
+	p.closeRecordTabs()
+	p.closeTaskTabs()
+	p.closeTimelineTabs()
+	p.closeFeedbackTabs()
+	p.closeSessionTabs()
+	p.triageDetails = nil
+	if p.active {
 		p.hide()
 	} else {
 		p.workGen++
 		p.reloadGen++
 		p.mutateGen++
 		p.reloading, p.mutating = false, false
-		p.autoChartered = nil
+		p.items, p.taskHistory = nil, nil
+		p.data = catalog{}
+		p.charters = nil
+		p.setHistoryBots(nil)
 	}
 	for key, mounted := range p.conversations {
 		if key.Node != node && (mounted.HasDraft == nil || !mounted.HasDraft()) {
@@ -431,69 +184,10 @@ func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 	if node == h.base.Node {
 		p.store = h.localStore
 	}
-	h.gen++
-	h.reading, h.dirty = false, true
 	p.selected, p.opened = sailry, nil
-	p.view, p.board, p.boardFilter, p.boardItem = viewBoard, true, boardAllProjects, 0
+	p.view = viewRecords
 	if then != nil {
 		then()
 	}
 	p.invalidate()
-}
-
-type remoteProject struct {
-	Node protocol.NodeID
-	Host string
-	hostProject
-}
-
-// multiHost reports whether rows carry host tags.
-func (s screen) multiHost() bool { return len(s.Hosts) > 1 }
-
-// projectRemoteRows lists the peers' projects and Bots in host order.
-func (p *workbench) projectRemoteRows(s *screen) {
-	for _, host := range p.hosts.list {
-		if host.Node == p.services.Node {
-			continue
-		}
-		idx, ok := p.hosts.index[host.Node]
-		if !ok {
-			continue
-		}
-		for _, pr := range idx.Projects {
-			s.RemoteProjects = append(s.RemoteProjects, remoteProject{Node: host.Node, Host: host.Label, hostProject: pr})
-		}
-		for _, item := range idx.Items {
-			item.Host = host.Label
-			s.Inbox = append(s.Inbox, item)
-		}
-		s.OpenInboxCount += pendingInboxCount(idx.Items)
-	}
-	if len(s.Inbox) > 0 && s.multiHost() {
-		// One list across hosts, newest first; live approvals stay on top.
-		slices.SortStableFunc(s.Inbox, compareInboxRows)
-	}
-}
-
-// openInboxOn opens another host's Inbox, where its item can be handled.
-func (p *workbench) openInboxOn(node protocol.NodeID) {
-	p.switchHost(node, p.showInbox)
-}
-
-// hostByKey finds a listed host by its ID's text.
-func (s screen) hostByKey(key string) (protocol.NodeID, bool) {
-	for _, h := range s.Hosts {
-		if h.Node.String() == key {
-			return h.Node, true
-		}
-	}
-	return protocol.NodeID{}, false
-}
-
-// modelOptions are the open host's enabled models.
-func (p *workbench) modelOptions() []kit.ModelOption {
-	if p.services.ModelOptions == nil {
-		return nil
-	}
-	return p.services.ModelOptions(p.services.Node)
 }

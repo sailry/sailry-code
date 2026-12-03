@@ -125,11 +125,11 @@ func TestCommandCenterReadsLegacyAcceptanceCriteriaAfterSave(t *testing.T) {
 		if err != nil || len(state.Items) == 0 {
 			t.Fatalf("could not load legacy board: %v", err)
 		}
-		minutes, found, err := store.ReadMeetingMinutes(1)
-		if err != nil || !found || len(minutes.Todos) != 1 {
-			t.Fatalf("could not load historical meeting minutes: found=%v, err=%v", found, err)
+		loaded, err := store.load()
+		if err != nil || len(loaded.Minutes) != 1 || len(loaded.Minutes[0].Todos) != 1 {
+			t.Fatalf("could not load historical meeting minutes: %+v, err=%v", loaded.Minutes, err)
 		}
-		if string(state.Items[0].AcceptanceCriteria) != text || string(minutes.Todos[0].AcceptanceCriteria) != text {
+		if string(state.Items[0].AcceptanceCriteria) != text || string(loaded.Minutes[0].Todos[0].AcceptanceCriteria) != text {
 			t.Fatal("legacy criteria were changed")
 		}
 	}

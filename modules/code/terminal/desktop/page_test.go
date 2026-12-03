@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -54,21 +55,24 @@ func TestTerminalVariableDraft(t *testing.T) {
 	h := settings.TerminalHost{Env: []settings.EnvVar{{Key: "EDITOR", Value: "vi"}}}
 	for _, c := range []struct {
 		index      int
-		key, want  string
+		key, val   string
+		want       string
 		wantLength int
 	}{
-		{-1, "1X", "terminal_variable_invalid", 1},
-		{-1, "EDITOR", "terminal_variable_duplicate", 1},
-		{0, " EDITOR ", "", 1},
-		{-1, "PATH_2", "", 2},
+		{-1, "1X", "v", "terminal_variable_invalid", 1},
+		{-1, "EDITOR", "v", "terminal_variable_duplicate", 1},
+		{0, " EDITOR ", "v", "", 1},
+		{-1, "PATH_2", "v", "", 2},
+		{-1, "NUL_VAR", "bad\x00val", "terminal_variable_invalid", 2},
+		{-1, "HUGE_VAR", strings.Repeat("a", maxTerminalEnvBytes), "terminal_variable_invalid", 2},
 	} {
-		if got := setVariable(&h, c.index, c.key, "v"); got != c.want || len(h.Env) != c.wantLength {
-			t.Errorf("%+v: %q %d", c, got, len(h.Env))
+		if got := setVariable(&h, c.index, c.key, c.val); got != c.want || len(h.Env) != c.wantLength {
+			t.Errorf("%+v: %q %d", c.key, got, len(h.Env))
 		}
 	}
 }
 
-func TestTerminalManagedNodeInHeader(t *testing.T) {
+func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 	state := settings.NewLive()
 	page := Page()
 	state.SetNativePages([]settings.NativePage{page})
@@ -87,15 +91,11 @@ func TestTerminalManagedNodeInHeader(t *testing.T) {
 	for _, lang := range []string{"en", "zh-CN"} {
 		tester.SetLocale(lang)
 		tester.Frame()
-		title, titled := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)))
-		description, described := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)+"_description"))
-		control, selectable := tester.AccessByRole(ui.RoleMenuButton, testCatalog.In(lang, "project_host"))
-		if !titled || !described || !selectable {
-			t.Fatalf("%s %s has no complete header: %q", lang, page.Section, tester.Texts())
-		}
-		middle := control.Bounds.Y + control.Bounds.H/2
-		if control.Bounds.X <= title.Bounds.X || middle < title.Bounds.Y || middle > description.Bounds.Y+description.Bounds.H {
-			t.Errorf("%s %s: host control is outside the page header: %v", lang, page.Section, control.Bounds)
+		_, titled := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)))
+		_, described := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)+"_description"))
+		_, selectable := tester.AccessByRole(ui.RoleMenuButton, testCatalog.In(lang, "project_host"))
+		if !titled || !described || selectable {
+			t.Fatalf("%s %s desktop settings header: %q", lang, page.Section, tester.Texts())
 		}
 	}
 }

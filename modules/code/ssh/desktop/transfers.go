@@ -362,7 +362,11 @@ func (v transferViews) access(raw json.RawMessage) (sshTransferAccess, error) {
 }
 
 func (v transferViews) uploadFiles(ctx context.Context, arguments []json.RawMessage, dropped bool) (json.RawMessage, error) {
-	if len(arguments) != 3 {
+	expected := 2
+	if dropped {
+		expected = 3
+	}
+	if len(arguments) != expected {
 		return nil, invalid("SSH upload requires a profile and destination")
 	}
 	access, err := v.access(arguments[0])
@@ -403,7 +407,7 @@ func (v transferViews) uploadFiles(ctx context.Context, arguments []json.RawMess
 }
 
 func (v transferViews) selectDownload(ctx context.Context, arguments []json.RawMessage) (json.RawMessage, error) {
-	if len(arguments) != 3 {
+	if len(arguments) != 2 {
 		return nil, invalid("SSH download requires a profile and files")
 	}
 	access, err := v.access(arguments[0])
@@ -465,11 +469,11 @@ func (v transferViews) previewFile(_ context.Context, arguments []json.RawMessag
 		if err != nil {
 			return nil, err
 		}
-		outcome, ok := payload[protocol.SshOutcome](out.Data)
+		outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data)
 		if !ok || out.Kind != "ssh_outcome" || outcome.Kind != "download" {
 			return nil, sshTransferUnavailable()
 		}
-		file, ok := payload[protocol.SshDownload](outcome.Data)
+		file, ok := protocol.DataAs[protocol.SshDownload](outcome.Data)
 		if !ok {
 			return nil, sshTransferUnavailable()
 		}

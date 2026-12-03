@@ -236,7 +236,7 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	// AI owner completes pre-review before the human-facing IM review menu is sent.
 	item2, _, _ = store.Item(item2.ID)
 	if item2.PreReviewStatus == assistant.PreReviewPending {
-		if updated, err := store.CompletePreReview(item2.ID, item2.Revision, item2.Delivery); err == nil {
+		if updated, err := store.CompletePreReviewWithAsk(item2.ID, item2.Revision, item2.Delivery, "请确认按钮样式"); err == nil {
 			svc.notifyOwnerIMTaskEvent(t.Context(), updated, protocol.TaskFeedbackDelivered, updated.Delivery)
 		}
 	}
@@ -246,15 +246,23 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	}
 	_, _ = store.AckSourceEffect(src, "claim-2", eff.ID, "succeeded", "r2")
 
+	turnsBeforeReturn := len(host.turns)
 	handled, reply, mutated, err := handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "打回 #T-2 补单测")
 	if err != nil || !handled || !mutated || !strings.Contains(reply, "已退回 #T-2") {
 		t.Fatalf("return #T-2 = (handled=%v, mutated=%v, err=%v) reply=%q", handled, mutated, err, reply)
+	}
+	if len(host.turns) != turnsBeforeReturn+1 || host.turns[len(host.turns)-1].Session != execSession2 || !strings.Contains(host.turns[len(host.turns)-1].Message.Text, "补单测") {
+		t.Fatalf("expected IM return to dispatch rework turn on execSession2, turns=%+v", host.turns)
 	}
 	item2, _, _ = store.Item(item2.ID)
 	if item2.Status != assistant.InProgress && item2.Status != assistant.Todo {
 		t.Fatalf("returned item2 status = %s, want todo/in_progress", item2.Status)
 	}
-	if _, err := store.Deliver(item2.ID, item2.Revision, "Added unit tests too"); err != nil {
+	item2, err = store.Deliver(item2.ID, item2.Revision, "Added unit tests too")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompletePreReviewWithAsk(item2.ID, item2.Revision, "Added unit tests too", "请确认单测覆盖"); err != nil {
 		t.Fatal(err)
 	}
 	handled, reply, mutated, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "通过 #T-2")
@@ -265,11 +273,49 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	if item2.Status != assistant.Done {
 		t.Fatalf("accepted item2 status = %s, want done", item2.Status)
 	}
+	// Completed task IM notification renders [已完成] without 1 / 2 action menu.
+	doneNotify := item2
+	doneNotify.WorkRevision = 99
+	svc.notifyOwnerIMTaskEvent(t.Context(), doneNotify, protocol.TaskFeedbackDelivered, "全部验证通过")
+	doneEff, ok, err := store.ClaimSourceEffect(src, "claim-done")
+	if err != nil || !ok || doneEff == nil || !strings.Contains(doneEff.Summary, "[已完成]") || strings.Contains(doneEff.Summary, "回复「1」") {
+		t.Fatalf("expected [已完成] without 1/2 menu for Done item, got (%+v, %v, %v)", doneEff, ok, err)
+	}
+	_, _ = store.AckSourceEffect(src, "claim-done", doneEff.ID, "succeeded", "r-done")
 
 	// 6. With no pending approvals/reviews/inbox decisions, bare "1" or prose falls through (handled=false).
 	handled, _, _, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "1")
 	if err != nil || handled {
 		t.Fatalf("bare 1 with no pending items should fall through, got handled=%v err=%v", handled, err)
+	}
+
+	// 7. InboxDecision option resolution resolves H3 notice and reports mutated=true; error reports mutated=false.
+	decisionInbox, _, _, err := store.UpsertEscalation(assistant.InboxItem{
+		Key:       "im-decision-1",
+		Kind:      assistant.InboxDecision,
+		Project:   proj,
+		Recipient: src.TargetRecipient,
+		Title:     "选择发布窗口",
+		Body:      "何时发布？",
+		Options:   []string{"今晚发布", "明日发布"},
+		CreatedAt: now.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedNoticesBefore := len(host.fakeCommandCenterHost.resolved)
+	handled, reply, mutated, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "1")
+	if err != nil || !handled || !mutated || !strings.Contains(reply, "今晚发布") {
+		t.Fatalf("IM inbox option resolve = (handled=%v, mutated=%v, err=%v) reply=%q", handled, mutated, err, reply)
+	}
+	if len(host.fakeCommandCenterHost.resolved) != resolvedNoticesBefore+1 || host.fakeCommandCenterHost.resolved[resolvedNoticesBefore] != inboxNoticeKey(decisionInbox) {
+		t.Fatalf("expected H3 notice %q resolved on IM inbox option, got %+v", inboxNoticeKey(decisionInbox), host.fakeCommandCenterHost.resolved)
+	}
+	missingInbox := decisionInbox
+	missingInbox.ID = 999999
+	errReply, errMutated, err := resolveIMInboxOption(t.Context(), host, svc, missingInbox, 1)
+	if err != nil || errMutated || !strings.Contains(errReply, "处理失败") {
+		t.Fatalf("expected missing inbox option to return mutated=false without error, got mutated=%v err=%v reply=%q", errMutated, err, errReply)
 	}
 	_ = item1
 }
@@ -311,15 +357,15 @@ func TestIMChannelCommandSecurityAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, item, _, err := store.ImportNodeWorkDetailed(nodeID, protocol.ProjectTaskWork{
-		ID:            protocol.RequestID{9},
-		Project:       proj,
-		Session:       &execSession,
-		Source:        &chatSession,
-		Title:         "Run migration",
-		State:         protocol.ProjectTaskWorkInProgress,
-		Revision:      1,
-		CreatedAt:     now.UnixMilli(),
-		UpdatedAt:     now.UnixMilli(),
+		ID:        protocol.RequestID{9},
+		Project:   proj,
+		Session:   &execSession,
+		Source:    &chatSession,
+		Title:     "Run migration",
+		State:     protocol.ProjectTaskWorkInProgress,
+		Revision:  1,
+		CreatedAt: now.UnixMilli(),
+		UpdatedAt: now.UnixMilli(),
 	})
 	if err != nil || item.ID == 0 {
 		t.Fatalf("ImportNodeWorkDetailed = (%+v, %v)", item, err)
@@ -333,6 +379,28 @@ func TestIMChannelCommandSecurityAndIdempotency(t *testing.T) {
 	}
 	if len(host.resolved) != 0 {
 		t.Fatalf("non-owner resolved approval: %+v", host.resolved)
+	}
+
+	// Open group channel with no configured owner must NEVER resolve approvals or execute owner commands.
+	openSrc, err := store.SaveProjectSource(assistant.ProjectSource{
+		Project:         proj,
+		Kind:            assistant.SourceKindChannel,
+		Driver:          "wecom",
+		Target:          "open-room",
+		TargetRecipient: "team:" + team.String(),
+		Enabled:         true,
+		Config:          map[string]string{"bot_id": "aibot_open", "secret": "sec_open"},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.receiveIM(t.Context(), nil, openSrc, openSrc.Target, imMessage{
+		EventID: "evt-open-cmd", MessageID: "m-open-cmd", SenderID: "stranger-u", Text: "同意 #T-1", Mentioned: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.resolved) != 0 || len(host.turns) != 0 {
+		t.Fatalf("open group channel unconfigured sender escalated privilege: resolved=%+v turns=%+v", host.resolved, host.turns)
 	}
 
 	// Owner sending "同意 #T-1" twice with same EventID resolves once, queues one reply, and queues zero LLM turns.

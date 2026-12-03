@@ -2,11 +2,17 @@ package assistantnode
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,77 +27,158 @@ import (
 // Bot tools, and future third-party channel/issue adapters (Feishu, GitHub,
 // Linear) all converge on this single service boundary.
 type BoardService struct {
-	profileDir       string
-	host             native.Host
-	store            *assistant.Store
-	channels         *assistant.FeedbackDispatcher
-	notices          *assistant.FeedbackDispatcher
-	sourceRuntime    *sourceSupervisor
-	channelAdmission sync.Mutex
-	sourcePollMu     sync.Mutex
-	detailCacheOnce  sync.Once
-	detailCache      *triageDetailCache
-	sourcePollLocks  map[string]*sync.Mutex
-	preReviewMu         sync.Mutex
-	preReviewTurns      map[protocol.TurnID]uint64
-	approvalReviewMu    sync.Mutex
-	approvalReviewTurns map[protocol.TurnID]pendingApprovalReview
+	profileDir             string
+	host                   native.Host
+	store                  *assistant.Store
+	channels               *assistant.FeedbackDispatcher
+	notices                *assistant.FeedbackDispatcher
+	sourceRuntime          *sourceSupervisor
+	channelAdmission       sync.Mutex
+	sourcePollMu           sync.Mutex
+	detailCacheOnce        sync.Once
+	detailCache            *triageDetailCache
+	boardPageMu            sync.Mutex
+	boardPage              cachedBoardDocument
+	summaryBoardPage       cachedBoardDocument
+	boardVersion           assistant.BoardFileVersion
+	boardVersionGen        uint64
+	boardVersionKnown      bool
+	boardVersionExists     bool
+	boardVersionEpoch      string
+	sourcePollLocks        map[string]*sync.Mutex
+	preReviewMu            sync.Mutex
+	preReviewQueueing      int
+	preReviewTurns         map[protocol.TurnID]uint64
+	preReviewEarlyDone     map[protocol.TurnID]native.TurnCompletionEvent
+	approvalReviewMu       sync.Mutex
+	approvalReviewQueueing int
+	approvalReviewTurns    map[protocol.TurnID]pendingApprovalReview
+	approvalEarlyDone      map[protocol.TurnID]native.TurnCompletionEvent
 }
 
-func (s *BoardService) trackApprovalReviewTurn(turn protocol.TurnID, pending pendingApprovalReview) {
-	if s == nil || turn == (protocol.TurnID{}) || pending.Item == 0 {
+type cachedBoardDocument struct {
+	owner    protocol.UserID
+	local    bool
+	projects map[protocol.ProjectID]string
+	version  assistant.BoardFileVersion
+	until    time.Time
+	document assistant.BoardDocument
+}
+
+func (s *BoardService) beginApprovalReviewQueue() {
+	if s == nil {
 		return
 	}
 	s.approvalReviewMu.Lock()
-	defer s.approvalReviewMu.Unlock()
-	if s.approvalReviewTurns == nil {
-		s.approvalReviewTurns = make(map[protocol.TurnID]pendingApprovalReview)
-	}
-	s.approvalReviewTurns[turn] = pending
+	s.approvalReviewQueueing++
+	s.approvalReviewMu.Unlock()
 }
 
-func (s *BoardService) popApprovalReviewTurn(turn protocol.TurnID) (pendingApprovalReview, bool) {
-	if s == nil || turn == (protocol.TurnID{}) {
+func (s *BoardService) finishApprovalReviewQueue(turn protocol.TurnID, pending pendingApprovalReview, err error) (native.TurnCompletionEvent, bool) {
+	if s == nil {
+		return native.TurnCompletionEvent{}, false
+	}
+	s.approvalReviewMu.Lock()
+	defer s.approvalReviewMu.Unlock()
+	if s.approvalReviewQueueing > 0 {
+		s.approvalReviewQueueing--
+	}
+	var early native.TurnCompletionEvent
+	var done bool
+	if err == nil && turn != (protocol.TurnID{}) && pending.Item != 0 {
+		if ev, ok := s.approvalEarlyDone[turn]; ok {
+			delete(s.approvalEarlyDone, turn)
+			early, done = ev, true
+		} else {
+			if s.approvalReviewTurns == nil {
+				s.approvalReviewTurns = make(map[protocol.TurnID]pendingApprovalReview)
+			}
+			s.approvalReviewTurns[turn] = pending
+		}
+	}
+	if s.approvalReviewQueueing == 0 && len(s.approvalEarlyDone) > 0 {
+		clear(s.approvalEarlyDone)
+	}
+	return early, done
+}
+
+func (s *BoardService) popApprovalReviewTurn(ev native.TurnCompletionEvent) (pendingApprovalReview, bool) {
+	if s == nil || ev.Turn == (protocol.TurnID{}) {
 		return pendingApprovalReview{}, false
 	}
 	s.approvalReviewMu.Lock()
 	defer s.approvalReviewMu.Unlock()
-	if s.approvalReviewTurns == nil {
-		return pendingApprovalReview{}, false
+	if s.approvalReviewTurns != nil {
+		if pending, ok := s.approvalReviewTurns[ev.Turn]; ok {
+			delete(s.approvalReviewTurns, ev.Turn)
+			return pending, true
+		}
 	}
-	pending, ok := s.approvalReviewTurns[turn]
-	if ok {
-		delete(s.approvalReviewTurns, turn)
+	if s.approvalReviewQueueing > 0 {
+		if s.approvalEarlyDone == nil {
+			s.approvalEarlyDone = make(map[protocol.TurnID]native.TurnCompletionEvent)
+		}
+		s.approvalEarlyDone[ev.Turn] = ev
 	}
-	return pending, ok
+	return pendingApprovalReview{}, false
 }
 
-func (s *BoardService) trackPreReviewTurn(turn protocol.TurnID, itemID uint64) {
-	if s == nil || turn == (protocol.TurnID{}) || itemID == 0 {
+func (s *BoardService) beginPreReviewQueue() {
+	if s == nil {
 		return
 	}
 	s.preReviewMu.Lock()
-	defer s.preReviewMu.Unlock()
-	if s.preReviewTurns == nil {
-		s.preReviewTurns = make(map[protocol.TurnID]uint64)
-	}
-	s.preReviewTurns[turn] = itemID
+	s.preReviewQueueing++
+	s.preReviewMu.Unlock()
 }
 
-func (s *BoardService) popPreReviewTurn(turn protocol.TurnID) (uint64, bool) {
-	if s == nil || turn == (protocol.TurnID{}) {
+func (s *BoardService) finishPreReviewQueue(turn protocol.TurnID, itemID uint64, err error) (native.TurnCompletionEvent, bool) {
+	if s == nil {
+		return native.TurnCompletionEvent{}, false
+	}
+	s.preReviewMu.Lock()
+	defer s.preReviewMu.Unlock()
+	if s.preReviewQueueing > 0 {
+		s.preReviewQueueing--
+	}
+	var early native.TurnCompletionEvent
+	var done bool
+	if err == nil && turn != (protocol.TurnID{}) && itemID != 0 {
+		if ev, ok := s.preReviewEarlyDone[turn]; ok {
+			delete(s.preReviewEarlyDone, turn)
+			early, done = ev, true
+		} else {
+			if s.preReviewTurns == nil {
+				s.preReviewTurns = make(map[protocol.TurnID]uint64)
+			}
+			s.preReviewTurns[turn] = itemID
+		}
+	}
+	if s.preReviewQueueing == 0 && len(s.preReviewEarlyDone) > 0 {
+		clear(s.preReviewEarlyDone)
+	}
+	return early, done
+}
+
+func (s *BoardService) popPreReviewTurn(ev native.TurnCompletionEvent) (uint64, bool) {
+	if s == nil || ev.Turn == (protocol.TurnID{}) {
 		return 0, false
 	}
 	s.preReviewMu.Lock()
 	defer s.preReviewMu.Unlock()
-	if s.preReviewTurns == nil {
-		return 0, false
+	if s.preReviewTurns != nil {
+		if id, ok := s.preReviewTurns[ev.Turn]; ok {
+			delete(s.preReviewTurns, ev.Turn)
+			return id, true
+		}
 	}
-	id, ok := s.preReviewTurns[turn]
-	if ok {
-		delete(s.preReviewTurns, turn)
+	if s.preReviewQueueing > 0 {
+		if s.preReviewEarlyDone == nil {
+			s.preReviewEarlyDone = make(map[protocol.TurnID]native.TurnCompletionEvent)
+		}
+		s.preReviewEarlyDone[ev.Turn] = ev
 	}
-	return id, ok
+	return 0, false
 }
 
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
@@ -119,6 +206,11 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 			slog.Error("assistant group migration is incomplete", "err", err)
 		}
 		svc.sourceRuntime = newSourceSupervisor(svc)
+		svc.deliverExecutionStops(ctx)
+		if err := svc.restoreRoutedRework(ctx); err != nil {
+			slog.Warn("assistant: restore pending executor rework failed", "err", err)
+		}
+		svc.recoverPendingPreReviews(ctx)
 		if err := reconcileAllAssistantSchedules(ctx, host, svc.store); err != nil {
 			slog.Warn("assistant wake: startup schedule reconcile failed", "err", err)
 		}
@@ -145,6 +237,16 @@ func (s *BoardService) lockSourcePoll(project protocol.ProjectID, sourceID strin
 	return mu.Unlock
 }
 
+func (s *BoardService) deleteSourcePollLock(project protocol.ProjectID, sourceID string) {
+	if s == nil {
+		return
+	}
+	key := project.String() + ":" + strings.TrimSpace(sourceID)
+	s.sourcePollMu.Lock()
+	delete(s.sourcePollLocks, key)
+	s.sourcePollMu.Unlock()
+}
+
 func deliveryTriageKey(project protocol.ProjectID, itemID, version uint64) string {
 	return fmt.Sprintf("%s:%d:%d", project.String(), itemID, version)
 }
@@ -154,6 +256,20 @@ func needsInputTriageKey(itemID, workRevision uint64) string {
 }
 
 func (s *BoardService) AllowProfileScope() bool { return true }
+
+var assistantSettingsCommands = map[string]native.CommandPolicy{
+	"source_save":            {ConfigurationWrite: true},
+	"source_delete":          {ConfigurationWrite: true},
+	"channel_qr_start":       {},
+	"channel_qr_status":      {},
+	"set_contact_permission": {ConfigurationWrite: true},
+}
+
+var _ native.CommandPolicies = (*BoardService)(nil)
+
+func (*BoardService) RegisteredCommands() map[string]native.CommandPolicy {
+	return assistantSettingsCommands
+}
 func (s *BoardService) Close() error {
 	if s.sourceRuntime != nil {
 		s.sourceRuntime.close()
@@ -206,21 +322,24 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 		return false
 	}
 	if !effect.Changed {
-		if after.WorkRevision == work.Revision && after.Status != assistant.Cancelled {
+		if after.WorkID == work.ID && after.WorkRevision == work.Revision && after.Status != assistant.Cancelled {
 			switch work.State {
 			case protocol.ProjectTaskWorkSubmitted:
-				if after.Status == assistant.InReview && after.Delivery != "" && after.PreReviewStatus != assistant.PreReviewPending {
+				if after.Status == assistant.InReview && after.Delivery != "" {
+					if after.PreReviewStatus == assistant.PreReviewPending {
+						if _, owned := taskHasDeskOwner(after); owned {
+							s.ensureOwnerPreReview(ctx, after)
+							return true
+						}
+						return false
+					}
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 				} else if after.Status == assistant.Done && after.PendingDelivery != "" {
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
 				}
 			case protocol.ProjectTaskWorkNeedsInput:
 				if after.NeedsInput != "" && after.Status != assistant.Done && after.Status != assistant.InReview {
-					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
-				}
-			case protocol.ProjectTaskWorkInProgress:
-				if after.Progress != "" && after.Status != assistant.Done && after.Status != assistant.InReview {
-					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
+					return s.handleTaskQuestion(ctx, after, work)
 				}
 			}
 		}
@@ -235,55 +354,9 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	}
 	if effect.AppliedProgress {
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackProgress, "Progress updated", after.Progress, false)
-		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
-		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
 	}
 	if effect.AppliedNeedsInput {
-		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
-		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
-		body := strings.TrimSpace(after.NeedsInput)
-		if body == "" {
-			body = strings.TrimSpace(work.Detail)
-		}
-		workRev := after.WorkRevision
-		if workRev == 0 {
-			workRev = work.Revision
-		}
-		if body != "" && after.Project != (protocol.ProjectID{}) {
-			charter, hasCharter, readErr := s.store.ReadCharter(after.Project)
-			now := nowOrWall(s.host)
-			waitingOver30m := work.UpdatedAt > 0 && now.Sub(time.UnixMilli(work.UpdatedAt)) > needsInputWaitThreshold
-			if readErr == nil && hasCharter && charter.Lead != "" {
-				if charter.Autonomy == assistant.AutonomyObserve || waitingOver30m {
-					removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
-					if _, _, active := escalateNeedsInputBlockedInbox(ctx, s.host, s, charter, after.ID, workRev, after.Title, body, after.Assignment, now); active {
-						_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
-						return true
-					}
-				} else {
-					// L9: Schedule a one-off 30-minute escalation timer (works
-					// even with heartbeat disabled) and publish deduped
-					// lead.event so the project lead triages first.
-					baseAtMs := work.UpdatedAt
-					if baseAtMs <= 0 {
-						baseAtMs = now.UnixMilli()
-					}
-					dueAtMs := baseAtMs + needsInputWaitThreshold.Milliseconds()
-					if schedErr := scheduleNeedsInputEscalation(ctx, s.host, after.Project, after.ID, workRev, dueAtMs); schedErr != nil {
-						slog.Warn("assistant wake: schedule needs-input escalation failed", "project", after.Project.String(), "item", after.ID, "err", schedErr)
-						_, _ = s.store.SetCharterScheduleError(after.Project, sanitizeExternalError(schedErr))
-					}
-					if err := publishLeadEventWake(ctx, s.host, after.Project, "needs_input", after.ID, workRev); err == nil {
-						_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
-						return true
-					}
-				}
-			} else if after.Project != (protocol.ProjectID{}) {
-				// Even without a project charter, surface human-blocking questions in Inbox.
-				_, _, _ = escalateNeedsInputBlockedInbox(ctx, s.host, s, assistant.Charter{Project: after.Project, Session: after.Session}, after.ID, workRev, after.Title, body, after.Assignment, now)
-			}
-		}
-		return s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, true)
+		return s.handleTaskQuestion(ctx, after, work)
 	}
 	if effect.AppliedLateDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackLateDelivery, "New delivery, not yet accepted", after.PendingDelivery, false)
@@ -297,11 +370,13 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	if effect.AppliedDelivery {
 		_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackDelivered, "Ready for review", after.Delivery, false)
 		if _, hasDeskOwner := taskHasDeskOwner(after); hasDeskOwner {
-			if eventID, werr := publishOwnerPreReviewWake(ctx, s.host, after); werr == nil && eventID != (protocol.EventID{}) {
-				if _, perr := s.store.StartPreReview(after.ID, after.Revision); perr == nil {
-					return true
+			if after.PreReviewStatus != assistant.PreReviewPending {
+				if started, perr := s.store.StartPreReview(after.ID, after.Revision); perr == nil {
+					after = started
 				}
 			}
+			s.ensureOwnerPreReview(ctx, after)
+			return true
 		}
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 		s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
@@ -311,6 +386,96 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	// Board authoritatively reconciled and fenced this report (e.g., already
 	// formally accepted or manually fenced); suppress Harness's fallback notice.
 	return true
+}
+
+func (s *BoardService) handleTaskQuestion(ctx context.Context, after assistant.Item, work protocol.ProjectTaskWork) bool {
+	s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
+	s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
+	body := strings.TrimSpace(after.NeedsInput)
+	if body == "" {
+		body = strings.TrimSpace(work.Detail)
+	}
+	workRev := after.WorkRevision
+	if workRev == 0 {
+		workRev = work.Revision
+	}
+	if body != "" && after.Project != (protocol.ProjectID{}) {
+		charter, hasCharter, readErr := s.store.ReadCharter(after.Project)
+		now := nowOrWall(s.host)
+		waitingOver30m := work.UpdatedAt > 0 && now.Sub(time.UnixMilli(work.UpdatedAt)) > needsInputWaitThreshold
+		if readErr == nil && hasCharter && charter.Lead != "" {
+			if charter.Autonomy == assistant.AutonomyObserve || waitingOver30m {
+				removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
+				if _, _, active := escalateNeedsInputBlockedInbox(ctx, s.host, s, charter, after.ID, workRev, after.Title, body, after.Assignment, now); active {
+					_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
+					return true
+				}
+			} else {
+				// L9: Schedule a one-off 30-minute escalation timer (works
+				// even with heartbeat disabled) and publish deduped
+				// lead.event so the project lead triages first.
+				baseAtMs := work.UpdatedAt
+				if baseAtMs <= 0 {
+					baseAtMs = now.UnixMilli()
+				}
+				dueAtMs := baseAtMs + needsInputWaitThreshold.Milliseconds()
+				schedErr := scheduleNeedsInputEscalation(ctx, s.host, after.Project, after.ID, workRev, dueAtMs)
+				if schedErr != nil {
+					slog.Warn("assistant wake: schedule needs-input escalation failed", "project", after.Project.String(), "item", after.ID, "err", schedErr)
+					_, _ = s.store.SetCharterScheduleError(after.Project, sanitizeExternalError(schedErr))
+				}
+				wakeKey := needsInputTriageKey(after.ID, workRev)
+				if handled, _ := s.store.HasWakeHandled(wakeKey, "needs_input_wake"); handled {
+					return true
+				}
+				if err := publishLeadEventWake(ctx, s.host, after.Project, "needs_input", after.ID, workRev); err == nil {
+					if schedErr == nil {
+						_, _ = s.store.RecordWakeHandled(wakeKey, "needs_input_wake", now)
+					}
+					_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
+					return true
+				}
+			}
+		} else if after.Project != (protocol.ProjectID{}) {
+			// Even without a project charter, surface human-blocking questions in Inbox.
+			_, _, _ = escalateNeedsInputBlockedInbox(ctx, s.host, s, assistant.Charter{Project: after.Project, Session: after.Session}, after.ID, workRev, after.Title, body, after.Assignment, now)
+		}
+	}
+	return s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, true)
+}
+
+func proposalWaitingRecipient(ctx context.Context, host native.Host, sessionID protocol.SessionID) string {
+	if host == nil || sessionID == (protocol.SessionID{}) {
+		return ""
+	}
+	sess, err := host.ReadSession(ctx, sessionID)
+	if err != nil {
+		return ""
+	}
+	if a := sess.Association; a != nil && a.Namespace == "sailry-code" {
+		id := strings.TrimSpace(a.ID)
+		switch a.Kind {
+		case assistant.SquadDeskAssociation:
+			if id != "" {
+				return "team:" + id
+			}
+		case assistant.BotDeskAssociation:
+			if id != "" {
+				return "role:" + id
+			}
+		case protocol.GroupChatAssociationKind, "assistant":
+			if id == "sailry" {
+				return assistant.LeadBot
+			}
+		}
+	}
+	if sess.Roles.Team != nil && sess.Roles.Team.ID != (protocol.TeamID{}) {
+		return "team:" + sess.Roles.Team.ID.String()
+	}
+	if sess.Roles.SelectedRole != (protocol.RoleID{}) {
+		return "role:" + sess.Roles.SelectedRole.String()
+	}
+	return ""
 }
 
 func (s *BoardService) maybePublishDeliveryLeadEvent(ctx context.Context, item assistant.Item) {
@@ -328,41 +493,69 @@ func (s *BoardService) maybePublishDeliveryLeadEvent(ctx context.Context, item a
 	_ = publishLeadEventWake(ctx, s.host, item.Project, "delivery", item.ID, ver)
 }
 
-func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, detail string) {
-	if s == nil || s.host == nil || item.ID == 0 {
-		return
-	}
-	body := strings.TrimSpace(detail)
-	if body == "" {
-		return
-	}
+// resolveDeskDeliveryTargets resolves the active visible Bot/Group/Sailry
+// conversation(s) that should receive new task reports or alerts. For Bot and
+// Group tasks it always routes to the latest active directory session so that
+// after a user starts a new Bot/Group session (archiving the old one), ongoing
+// task reports land in the new active session rather than archived history.
+func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assistant.Item, isProgress bool) []protocol.SessionID {
 	var targets []protocol.SessionID
 	addTarget := func(id protocol.SessionID) {
 		if id != (protocol.SessionID{}) && !slices.Contains(targets, id) {
 			targets = append(targets, id)
 		}
 	}
-	if item.Session != (protocol.SessionID{}) {
-		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
-			switch {
-			case sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation:
-				addTarget(item.Session)
-			case kind != protocol.TaskFeedbackProgress && activeSailryDiscussion(sess):
-				// Sailry hears what needs the owner, not every step of every project.
-				addTarget(item.Session)
-			}
+	resolveDirectory := func(kind, identity string, fallback protocol.SessionID, fallbackArchived bool) {
+		if latest, err := s.host.LatestDirectorySession(ctx, "sailry-code", kind, identity); err == nil && latest != (protocol.SessionID{}) {
+			addTarget(latest)
+			return
+		}
+		if fallback != (protocol.SessionID{}) && !fallbackArchived {
+			addTarget(fallback)
 		}
 	}
+
 	groupKey := strings.TrimSpace(item.SourceGroup)
 	if groupKey == "" && item.Session == (protocol.SessionID{}) && strings.HasPrefix(item.ContactExecutor(), "team:") {
 		groupKey = item.ContactExecutor()
 	}
 	if strings.HasPrefix(groupKey, "team:") {
-		teamID := strings.TrimPrefix(groupKey, "team:")
-		if groupSess, err := s.host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID); err == nil && groupSess != (protocol.SessionID{}) {
-			addTarget(groupSess)
+		resolveDirectory(assistant.SquadDeskAssociation, strings.TrimPrefix(groupKey, "team:"), protocol.SessionID{}, true)
+	}
+	if item.Session != (protocol.SessionID{}) {
+		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
+			switch {
+			case sess.Association.Kind == assistant.SquadDeskAssociation:
+				resolveDirectory(assistant.SquadDeskAssociation, sess.Association.ID, item.Session, sess.Archived)
+			case sess.Association.Kind == assistant.BotDeskAssociation:
+				resolveDirectory(assistant.BotDeskAssociation, sess.Association.ID, item.Session, sess.Archived)
+			case !sess.Archived && (!isProgress) && activeSailryDiscussion(sess):
+				// Sailry hears what needs the owner, not every step of every project.
+				addTarget(item.Session)
+			}
 		}
 	}
+	if len(targets) == 0 {
+		if owner := strings.TrimSpace(item.Owner); strings.HasPrefix(owner, "role:") {
+			resolveDirectory(assistant.BotDeskAssociation, strings.TrimPrefix(owner, "role:"), protocol.SessionID{}, true)
+		}
+	}
+	return targets
+}
+
+func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, detail string) {
+	if s == nil || s.host == nil || item.ID == 0 || kind == protocol.TaskFeedbackProgress {
+		return
+	}
+	body := strings.TrimSpace(detail)
+	waiting := (kind == protocol.TaskFeedbackDelivered || kind == protocol.TaskFeedbackLateDelivery) && item.NeedsOwnerReview()
+	if ask := strings.TrimSpace(item.OwnerAsk); waiting && ask != "" && !strings.Contains(body, ask) {
+		body = strings.TrimSpace(body + "\n\n" + ask)
+	}
+	if body == "" {
+		return
+	}
+	targets := s.resolveDeskDeliveryTargets(ctx, item, kind == protocol.TaskFeedbackProgress)
 	if len(targets) == 0 {
 		return
 	}
@@ -372,13 +565,18 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	if workRev == 0 {
 		workRev = item.Revision
 	}
+	version := fmt.Sprintf("w%d", workRev)
 	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
 	if title := strings.TrimSpace(item.Title); title != "" {
 		head += " **" + title + "**"
 	}
+	if waiting {
+		head += fmt.Sprintf(" · r%d", item.Revision)
+		version += fmt.Sprintf(":r%d", item.Revision)
+	}
 	text := head + "\n\n" + body
 	for _, target := range targets {
-		key := fmt.Sprintf("item:%d:%s:w%d:%s", item.ID, kind, workRev, target.String())
+		key := fmt.Sprintf("item:%d:%s:%s:%s", item.ID, kind, version, target.String())
 		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
@@ -399,32 +597,7 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 	if body == "" {
 		return
 	}
-	var targets []protocol.SessionID
-	addTarget := func(id protocol.SessionID) {
-		if id != (protocol.SessionID{}) && !slices.Contains(targets, id) {
-			targets = append(targets, id)
-		}
-	}
-	if item.Session != (protocol.SessionID{}) {
-		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
-			switch {
-			case sess.Association.Kind == assistant.SquadDeskAssociation || sess.Association.Kind == assistant.BotDeskAssociation:
-				addTarget(item.Session)
-			case activeSailryDiscussion(sess):
-				addTarget(item.Session)
-			}
-		}
-	}
-	groupKey := strings.TrimSpace(item.SourceGroup)
-	if groupKey == "" && item.Session == (protocol.SessionID{}) && strings.HasPrefix(item.ContactExecutor(), "team:") {
-		groupKey = item.ContactExecutor()
-	}
-	if strings.HasPrefix(groupKey, "team:") {
-		teamID := strings.TrimPrefix(groupKey, "team:")
-		if groupSess, err := s.host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID); err == nil && groupSess != (protocol.SessionID{}) {
-			addTarget(groupSess)
-		}
-	}
+	targets := s.resolveDeskDeliveryTargets(ctx, item, false)
 	if len(targets) == 0 {
 		return
 	}
@@ -452,25 +625,71 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if s == nil || s.store == nil || host == nil || ev.Session == (protocol.SessionID{}) {
 		return
 	}
+	if closed, _ := s.store.ResolveSessionApprovalInbox(ev.Session, protocol.ApprovalID{}, nowOrWall(host).UnixMilli()); len(closed) > 0 {
+		resolveInboxNotices(ctx, host, closed...)
+	}
 	item, found, err := s.store.ItemByAssignment(ev.Session)
 	if err != nil || !found || item.ID == 0 {
 		return
 	}
-	if item.Status == assistant.InReview || item.Status == assistant.Done || item.Status == assistant.Cancelled {
+	if item.Status == assistant.Done || item.Status == assistant.Cancelled {
+		return
+	}
+	if ev.Status == protocol.ConversationStatusCancelled || ev.Status == "stopped" {
+		// User manually stopped the execution session: mark the task failed
+		// (abnormal/stopped) silently without waking the owner Bot,
+		// auto-restarting, or spamming the group chat.
+		if item.Status != assistant.Failed {
+			if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, "执行会话已停止"); ferr == nil {
+				reconcileInboxTransitionNotices(ctx, host, delta, false)
+				if failedItem.BatchID != "" {
+					s.maybeTriggerBatchSynthesis(ctx, host, failedItem.BatchID)
+				}
+			}
+		}
+		return
+	}
+	if ev.Status == protocol.ConversationStatusCompleted {
+		if item.Status == assistant.InReview || item.PreReviewStatus == assistant.PreReviewPending || item.PreReviewTurn != (protocol.TurnID{}) {
+			// Harness CompleteProjectTaskTurn already synced the delivery and
+			// scheduled owner pre-review via OnProjectTaskWorkReported.
+			return
+		}
+		if (item.Status != assistant.InProgress && item.Status != assistant.Todo && item.Status != assistant.Failed) || strings.TrimSpace(item.NeedsInput) != "" {
+			return
+		}
+		now := nowOrWall(host)
+		dedupeKey := fmt.Sprintf("task-turn:%d:%s:completed", item.ID, ev.Turn.String())
+		alreadyHandled, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now)
+		if err != nil || alreadyHandled {
+			return
+		}
+		reply := strings.TrimSpace(ev.ReplyText)
+		if _, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner {
+			if started, perr := s.startOwnerTurnReview(ctx, host, item, reply); perr == nil {
+				item = started
+			}
+			if eventID, werr := publishOwnerTurnReviewWake(ctx, host, item, ev); werr == nil && eventID != (protocol.EventID{}) {
+				return
+			}
+			s.fallbackFinalizePreReview(ctx, item, item.Delivery)
+			return
+		}
+		if reply != "" {
+			s.postSignedTaskDelivery(ctx, item, protocol.TaskFeedbackDelivered, reply)
+			s.notifyOwnerIMTaskEvent(ctx, item, protocol.TaskFeedbackDelivered, reply)
+		}
+		return
+	}
+	if item.Status == assistant.InReview {
 		return
 	}
 	var reason, heading string
 	switch ev.Status {
-	case "failed":
+	case protocol.ConversationStatusFailed:
 		reason, heading = "failed", "执行出错"
-	case "interrupted":
+	case protocol.ConversationStatusInterrupted:
 		reason, heading = "interrupted", "执行中断"
-	case "stopped":
-		reason, heading = "stopped", "执行已停止"
-	case "completed":
-		if item.Status == assistant.InProgress && strings.TrimSpace(item.NeedsInput) == "" {
-			reason, heading = "stalled", "执行结束但未提交交付"
-		}
 	}
 	if reason == "" {
 		return
@@ -481,14 +700,28 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if err != nil || alreadyHandled {
 		return
 	}
-	snippet := compactLine(ev.ReplyText, 240)
-	detail := fmt.Sprintf("**问题说明**\n1. 任务执行会话%s（状态：%s）。", heading, reason)
-	if snippet != "" {
-		detail += fmt.Sprintf("\n2. 执行会话最后输出：%s", snippet)
+	snippet := compactLine(ev.Error, 240)
+	if snippet == "" {
+		snippet = compactLine(ev.ReplyText, 240)
 	}
-	detail += "\n\n**建议处理**\n1. 请查看任务会话详情，确认是否重试或补充说明。"
+	detail := fmt.Sprintf("任务%s。", heading)
+	if snippet != "" {
+		detail += fmt.Sprintf("\n%s", snippet)
+	}
 	if item.Assignment != (protocol.SessionID{}) {
-		detail += fmt.Sprintf(" [查看执行会话](sailry-session://%s)", item.Assignment.String())
+		detail += fmt.Sprintf("\n\n[查看过程](sailry-session://%s)", item.Assignment.String())
+	}
+	if _, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner {
+		if started, perr := s.startOwnerTurnReview(ctx, host, item, detail); perr == nil {
+			item = started
+		}
+		if eventID, werr := publishOwnerTurnReviewWake(ctx, host, item, ev); werr == nil && eventID != (protocol.EventID{}) {
+			return
+		}
+	}
+	if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, detail); ferr == nil {
+		item = failedItem
+		reconcileInboxTransitionNotices(ctx, host, delta, false)
 	}
 	workRev := item.WorkRevision
 	if workRev == 0 {
@@ -506,7 +739,9 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 			_ = publishLeadEventWake(ctx, host, item.Project, reason, item.ID, workRev)
 		}
 	}
-	s.postSignedTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), detail)
+	if reason == "failed" || reason == "interrupted" {
+		s.postSignedTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), detail)
+	}
 	s.notifyOwnerIMTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), fmt.Sprintf("#T-%d %s", item.ID, heading), detail)
 }
 
@@ -544,9 +779,10 @@ func (s *BoardService) escalateTaskApproval(ctx context.Context, host native.Hos
 			body += fmt.Sprintf("\n\n[查看执行会话](sailry-session://%s)", ev.Session.String())
 		}
 		if item.Project != (protocol.ProjectID{}) {
-			_, _, _, _ = s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli())
+			if approvalItem, created, changed, uerr := s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli()); uerr == nil && (created || changed) && approvalItem.State == assistant.InboxOpen {
+				publishInboxNotice(ctx, host, approvalItem)
+			}
 		}
-		s.postSignedTaskAlert(ctx, item, "approval:"+ev.Approval.ID.String(), body)
 	}
 	s.notifyOwnerIMApprovalPending(ctx, host, ev)
 }
@@ -620,18 +856,8 @@ func (s *BoardService) Call(ctx context.Context, caller protocol.NodeID, request
 	return out, err
 }
 
-func isReadOnlyAssistantAction(action string) bool {
-	switch action {
-	case "board_list", "board_history", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, requestID protocol.RequestID, call protocol.NativeModuleCall) (json.RawMessage, []protocol.Event, error) {
-	if call.ReadOnly && !isReadOnlyAssistantAction(call.Action) {
+	if call.ReadOnly && !assistant.ReadOnlyAction(call.Action) {
 		return nil, nil, permissionDenied("read-only module calls cannot mutate assistant state")
 	}
 	host, _, ok := native.ModuleCallEnvironment(ctx)
@@ -680,6 +906,17 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return nil
 	}
+	requireItemProject := func(item assistant.Item, write bool) error {
+		if item.ExecutionNode != (protocol.NodeID{}) && item.ExecutionNode != nodeID {
+			// A routed report belongs to the desktop owner even while its
+			// project is unreachable or has been removed from the directory.
+			if !user.Local || projectScoped {
+				return permissionDenied("work item is private to its controller")
+			}
+			return nil
+		}
+		return requireProject(item.Project, write)
+	}
 	requireItemAccess := func(id, expectedRev uint64, write bool) (assistant.Item, error) {
 		item, found, err := s.store.Item(id)
 		if err != nil {
@@ -691,7 +928,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if item.Node != nodeID {
 			return assistant.Item{}, permissionDenied("work item belongs to another Node")
 		}
-		if err := requireProject(item.Project, write); err != nil {
+		if err := requireItemProject(item, write); err != nil {
 			return assistant.Item{}, err
 		}
 		if expectedRev != 0 && item.Revision != expectedRev {
@@ -709,6 +946,37 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		_, ok := allowed[id]
 		return ok
+	}
+	inboxVisible := func(inb assistant.InboxItem, itemsByID map[uint64]assistant.Item) bool {
+		if projectVisible(inb.Project) {
+			return true
+		}
+		if !user.Local || projectScoped || inb.Item == 0 {
+			return false
+		}
+		var linked assistant.Item
+		var found bool
+		if itemsByID != nil {
+			linked, found = itemsByID[inb.Item]
+		} else {
+			var itemErr error
+			linked, found, itemErr = s.store.Item(inb.Item)
+			if itemErr != nil {
+				return false
+			}
+		}
+		return found && linked.Node == nodeID && linked.Project == inb.Project && requireItemProject(linked, false) == nil
+	}
+	requireInboxAccess := func(inb assistant.InboxItem, write bool) error {
+		err := requireProject(inb.Project, write)
+		if err == nil || !user.Local || projectScoped || inb.Item == 0 {
+			return err
+		}
+		linked, found, itemErr := s.store.Item(inb.Item)
+		if itemErr == nil && found && linked.Node == nodeID && linked.Project == inb.Project && requireItemProject(linked, write) == nil {
+			return nil
+		}
+		return err
 	}
 
 	historyBots := func() (map[string]assistant.HistoricalBotIdentity, error) {
@@ -728,31 +996,15 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Proposals []protocol.ProjectTaskProposal `json:"proposals"`
 		}{proposals}, nil)
 
-	case "board_list":
-		items, _, err := s.store.Read()
+	case "task_report":
+		item, err := s.linkedTask(call.Input, nodeID)
 		if err != nil {
 			return nil, nil, err
 		}
-		filtered := make([]assistant.Item, 0, len(items))
-		for _, it := range items {
-			if it.Node != nodeID {
-				continue
-			}
-			if projectScoped && it.Project != pinnedProject {
-				continue
-			}
-			if it.Project == (protocol.ProjectID{}) {
-				if !user.Local {
-					continue
-				}
-			} else if _, ok := allowed[it.Project]; !ok {
-				continue
-			}
-			filtered = append(filtered, it)
+		if err := requireItemProject(item, false); err != nil {
+			return nil, nil, err
 		}
-		return encodeJSON(struct {
-			Items []assistant.Item `json:"items"`
-		}{filtered}, nil)
+		return encodeJSON(taskReportFor(item), nil)
 
 	case "board_history":
 		var req struct {
@@ -779,7 +1031,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				if !found || item.Node != nodeID {
 					continue
 				}
-				if err := requireProject(item.Project, false); err != nil {
+				if err := requireItemProject(item, false); err != nil {
 					continue
 				}
 				allowedIDs = append(allowedIDs, id)
@@ -809,7 +1061,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Project            protocol.ProjectID     `json:"project,omitzero"`
 			Session            protocol.SessionID     `json:"session,omitzero"`
 			Description        string                 `json:"description,omitempty"`
-			AcceptanceCriteria string                 `json:"acceptance_criteria,omitempty"`
+			AcceptanceCriteria []string               `json:"acceptance_criteria,omitempty"`
 			Owner              string                 `json:"owner,omitempty"`
 			Acceptor           string                 `json:"acceptor,omitempty"`
 			ExternalRefs       []protocol.ExternalRef `json:"external_refs,omitempty"`
@@ -843,12 +1095,14 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 
 	case "card_edit":
 		var req struct {
+			ExecutionNode      protocol.NodeID    `json:"execution_node,omitzero"`
+			ExecutionName      string             `json:"execution_name,omitempty"`
 			Item               uint64             `json:"item"`
 			Revision           uint64             `json:"revision"`
 			Title              string             `json:"title"`
 			Project            protocol.ProjectID `json:"project,omitzero"`
 			Description        string             `json:"description,omitempty"`
-			AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
+			AcceptanceCriteria []string           `json:"acceptance_criteria,omitempty"`
 			Owner              string             `json:"owner,omitempty"`
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
@@ -858,13 +1112,13 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := requireProject(req.Project, true); err != nil {
+		if err := requireItemProject(assistant.Item{Project: req.Project, ExecutionNode: req.ExecutionNode}, true); err != nil {
 			return nil, nil, err
 		}
 		if err := validateOwnerCatalog(ctx, host, req.Owner, before.Owner); err != nil {
 			return nil, nil, err
 		}
-		item, err := s.store.Edit(req.Item, req.Revision, assistant.Draft{
+		item, delta, err := s.store.EditWithDelta(req.Item, req.Revision, assistant.Draft{ExecutionNode: req.ExecutionNode, ExecutionName: req.ExecutionName,
 			Title: req.Title, Node: nodeID, Project: req.Project,
 			Description: req.Description, AcceptanceCriteria: req.AcceptanceCriteria, Owner: req.Owner,
 		})
@@ -872,8 +1126,11 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, mapStoreErr(err)
 		}
 		changed := item.Revision != before.Revision
-		if changed && item.Owner != "" && item.Owner != before.Owner {
-			s.emitFeedback(ctx, item, protocol.TaskFeedbackAssigned, "Owner updated", "", false)
+		if changed {
+			reconcileInboxTransitionNotices(ctx, host, delta, false)
+			if item.Owner != "" && item.Owner != before.Owner {
+				s.emitFeedback(ctx, item, protocol.TaskFeedbackAssigned, "Owner updated", "", false)
+			}
 		}
 		return encodeJSON(item, changedEvents(changed))
 
@@ -893,11 +1150,16 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
-		item, err := s.store.Claim(req.Item, req.Revision, req.Project)
+		item, delta, err := s.store.ClaimWithDelta(req.Item, req.Revision, req.Project)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
-		return encodeJSON(item, changedEvents(item.Revision != before.Revision))
+		changed := item.Revision != before.Revision
+		if changed {
+			reconcileInboxTransitionNotices(ctx, host, delta, false)
+			removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
+		}
+		return encodeJSON(item, changedEvents(changed))
 
 	case "card_move":
 		var req struct {
@@ -933,6 +1195,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if item.Owner != "" && item.Owner != before.Owner {
 				s.emitFeedback(ctx, item, protocol.TaskFeedbackAssigned, "Owner updated", "", false)
 			}
+			if item.Status == assistant.Cancelled {
+				item = s.finishCancellation(ctx, host, before, item, delta)
+				return encodeJSON(item, changedEvents(true))
+			}
 			reconcileInboxTransitionNotices(ctx, host, delta, false)
 			if item.NeedsInput == "" {
 				removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
@@ -942,6 +1208,73 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			}
 		}
 		return encodeJSON(item, changedEvents(changed))
+
+	case "card_cancel":
+		// Cancelling ends the task where it stands: its run stops, what it
+		// waited on closes, and the card leaves the active lists.
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
+			return nil, nil, invalidCall("invalid card_cancel payload")
+		}
+		before, err := requireItemAccess(req.Item, req.Revision, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if before.Finished() {
+			return nil, nil, invalidCall("a finished task cannot be cancelled")
+		}
+		item, delta, err := s.store.MoveWithDelta(req.Item, req.Revision, assistant.Cancelled)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		item = s.finishCancellation(ctx, host, before, item, delta)
+		return encodeJSON(item, changedEvents(true))
+
+	case "card_delete":
+		var req struct {
+			IDs []uint64 `json:"ids"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || len(req.IDs) == 0 || slices.Contains(req.IDs, 0) {
+			return nil, nil, invalidCall("invalid card_delete payload")
+		}
+		for _, id := range req.IDs {
+			item, err := requireItemAccess(id, 0, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !item.Finished() {
+				return nil, nil, invalidCall("only finished tasks can be deleted; cancel the task first")
+			}
+		}
+		removed, inbox, err := s.store.DeleteFinishedItems(req.IDs)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		resolveInboxNotices(ctx, host, inbox...)
+		return encodeJSON(struct {
+			Deleted int `json:"deleted"`
+		}{len(removed)}, changedEvents(len(removed) > 0))
+
+	case "report_prune":
+		var req struct {
+			Before int64 `json:"before"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Before <= 0 {
+			return nil, nil, invalidCall("invalid report_prune payload")
+		}
+		if !user.Local || projectScoped {
+			return nil, nil, permissionDenied("only the local owner can delete reports")
+		}
+		removed, err := s.store.DeleteReportsBefore(req.Before)
+		if err != nil {
+			return nil, nil, err
+		}
+		return encodeJSON(struct {
+			Deleted int `json:"deleted"`
+		}{removed}, changedEvents(removed > 0))
 
 	case "card_reassign":
 		var req struct {
@@ -985,7 +1318,11 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if before.Owner != "" && before.Owner != "self" {
 			return nil, nil, permissionDenied("agent-owned tasks must be delivered by their execution session")
 		}
-		item, delta, err := s.store.DeliverWithDelta(req.Item, req.Revision, req.Text)
+		commit, err := captureReviewCommit(ctx, host, before)
+		if err != nil {
+			return nil, nil, err
+		}
+		item, delta, err := s.store.DeliverAtCommitWithDelta(req.Item, req.Revision, req.Text, commit)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
@@ -1013,17 +1350,11 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
-		item, delta, err := s.store.ReturnWithDelta(req.Item, req.Revision, req.Note)
+		item, _, err := s.returnTaskForRework(ctx, host, before, req.Note, false)
 		if err != nil {
-			return nil, nil, mapStoreErr(err)
+			return nil, nil, err
 		}
-		changed := item.Revision != before.Revision
-		if changed {
-			reconcileInboxTransitionNotices(ctx, host, delta, false)
-			removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
-			s.emitFeedback(ctx, item, protocol.TaskFeedbackReturned, "Returned for revision", item.ReviewNote, false)
-		}
-		return encodeJSON(item, changedEvents(changed))
+		return encodeJSON(item, changedEvents(item.Revision != before.Revision))
 
 	case "card_accept":
 		var req struct {
@@ -1034,21 +1365,33 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
 			return nil, nil, invalidCall("invalid card_accept payload")
 		}
-		before, err := requireItemAccess(req.Item, req.Revision, true)
+		before, err := requireItemAccess(req.Item, 0, true)
 		if err != nil {
 			return nil, nil, err
 		}
-		item, delta, err := s.store.AcceptWithDelta(req.Item, req.Revision, req.Note)
+		item, err := s.acceptReviewedTask(ctx, host, before, req.Revision, req.Note)
 		if err != nil {
-			return nil, nil, mapStoreErr(err)
+			return nil, nil, err
 		}
-		changed := item.Revision != before.Revision
-		if changed {
-			reconcileInboxTransitionNotices(ctx, host, delta, false)
-			removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
-			s.emitFeedback(ctx, item, protocol.TaskFeedbackAccepted, "Accepted", item.ReviewNote, false)
+		return encodeJSON(item, changedEvents(item.Revision != before.Revision))
+
+	case "task_merge_worktree":
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
 		}
-		return encodeJSON(item, changedEvents(changed))
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
+			return nil, nil, invalidCall("invalid task_merge_worktree payload")
+		}
+		before, err := requireItemAccess(req.Item, 0, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		res, err := s.mergeTaskWorktree(ctx, host, before, req.Revision)
+		if err != nil {
+			return nil, nil, err
+		}
+		return encodeJSON(res, changedEvents(res.Item.Revision != before.Revision))
 
 	case "card_attach_external_ref":
 		var req struct {
@@ -1070,16 +1413,76 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		return encodeJSON(item, changedEvents(item.Revision != before.Revision))
 
 	case "command_center_list":
+		var req struct {
+			assistant.BoardCursor
+			SummaryOnly  bool   `json:"summary_only,omitempty"`
+			SinceVersion string `json:"since_version,omitempty"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil {
+			return nil, nil, invalidCall("invalid board cursor")
+		}
+		cursor := req.BoardCursor
+		cacheable := !projectScoped
+		var version assistant.BoardFileVersion
+		var versionToken string
+		if cacheable {
+			version = s.store.BoardFileVersion()
+			versionToken = s.boardVersionToken(version, nodeID, user.ID, user.Local, allowed, req.SummaryOnly)
+			if req.SinceVersion != "" && cursor.Offset == 0 && cursor.Snapshot == "" && req.SinceVersion == versionToken {
+				return encodeJSON(struct {
+					Unchanged bool   `json:"unchanged"`
+					Version   string `json:"version"`
+				}{
+					Unchanged: true,
+					Version:   versionToken,
+				}, nil)
+			}
+			if cursor.Offset > 0 {
+				s.boardPageMu.Lock()
+				cached := s.boardPage
+				if req.SummaryOnly {
+					cached = s.summaryBoardPage
+				}
+				s.boardPageMu.Unlock()
+				if cached.owner == user.ID && cached.local == user.Local && version.Matches(cached.version) && time.Now().Before(cached.until) && maps.Equal(allowed, cached.projects) {
+					page, err := cached.document.Page(cursor)
+					return page, nil, err
+				}
+			}
+		}
 		state, err := s.store.ReadCommandCenterState(nowOrWall(host))
 		if err != nil {
 			return nil, nil, err
 		}
 		filteredItems := make([]assistant.Item, 0, len(state.Items))
+		itemsByID := make(map[uint64]assistant.Item, len(state.Items))
 		for _, it := range state.Items {
-			if it.Node != nodeID || !projectVisible(it.Project) {
+			itemsByID[it.ID] = it
+			if it.Node != nodeID || requireItemProject(it, false) != nil {
 				continue
 			}
 			filteredItems = append(filteredItems, it)
+		}
+		if req.SummaryOnly {
+			compactItems := make([]assistant.Item, len(filteredItems))
+			for i, it := range filteredItems {
+				compactItems[i] = compactItemForSummary(it)
+			}
+			document, err := json.Marshal(commandCenterSummaryPayload{
+				Version: versionToken,
+				Items:   compactItems,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			snapshot := assistant.NewBoardDocument(document)
+			if cacheable && cursor.Offset == 0 && len(document) > protocol.NativeModuleJSONLimit && len(document) <= 8<<20 {
+				s.boardPageMu.Lock()
+				s.summaryBoardPage = cachedBoardDocument{owner: user.ID, local: user.Local, projects: maps.Clone(allowed), version: version, until: time.Now().Add(time.Minute), document: snapshot}
+				s.boardPageMu.Unlock()
+			}
+			page, err := snapshot.Page(cursor)
+			return page, nil, err
 		}
 		visibleBindings := state.Bindings
 		visibleGroups := state.Groups
@@ -1105,7 +1508,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		slices.SortStableFunc(filteredReports, compareReportsNewestFirst)
 		filteredInbox := make([]assistant.InboxItem, 0, len(state.Inbox))
 		for _, it := range state.Inbox {
-			if projectVisible(it.Project) {
+			if inboxVisible(it, itemsByID) {
 				filteredInbox = append(filteredInbox, it)
 			}
 		}
@@ -1121,10 +1524,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			if !projectVisible(src.Project) || src.TargetRecipient != "" && !user.Local {
 				continue
 			}
-			if !user.Local {
-				src.Config, src.ExternalMembers, src.OwnerExternalID = nil, nil, ""
-			}
-			filteredSources = append(filteredSources, src)
+			filteredSources = append(filteredSources, redactClientSource(src, user.Local))
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
@@ -1162,70 +1562,87 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if user.Local && !projectScoped {
 			visibleContactPermissions = state.ContactPermissions
 		}
-		return encodeJSON(struct {
-			Proposals          []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
-			HistoryBots        map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
-			Bots               []assistant.Bot                            `json:"bots"`
-			Items              []assistant.Item                           `json:"items"`
-			Bindings           []assistant.Binding                        `json:"bindings,omitempty"`
-			Groups             []assistant.Group                          `json:"groups"`
-			Charters           []assistant.Charter                        `json:"charters"`
-			Reports            []assistant.Report                         `json:"reports"`
-			Inbox              []assistant.InboxItem                      `json:"inbox"`
-			WakeUsage          map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
-			Minutes            []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
-			Sources            []assistant.ProjectSource                  `json:"sources,omitempty"`
-			Triage             []assistant.TriageItem                     `json:"triage,omitempty"`
-			StandingGrants     []protocol.StandingApproval                `json:"standing_grants,omitempty"`
-			ContactPermissions map[string]protocol.Permission             `json:"contact_permissions,omitempty"`
-		}{proposals, history, bots, filteredItems, visibleBindings, visibleGroups, filteredCharters, filteredReports, filteredInbox, filteredWakeUsage, visibleMinutes, filteredSources, filteredTriage, standingGrants, visibleContactPermissions}, nil)
+		document, err := json.Marshal(commandCenterListPayload{
+			Version:            versionToken,
+			Proposals:          proposals,
+			HistoryBots:        history,
+			Bots:               bots,
+			Items:              filteredItems,
+			Bindings:           visibleBindings,
+			Groups:             visibleGroups,
+			Charters:           filteredCharters,
+			Reports:            filteredReports,
+			Inbox:              filteredInbox,
+			WakeUsage:          filteredWakeUsage,
+			Minutes:            visibleMinutes,
+			Sources:            filteredSources,
+			Triage:             compactTriageForList(filteredTriage),
+			StandingGrants:     standingGrants,
+			ContactPermissions: visibleContactPermissions,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		snapshot := assistant.NewBoardDocument(document)
+		if cacheable && cursor.Offset == 0 && len(document) > protocol.NativeModuleJSONLimit && len(document) <= 8<<20 {
+			s.boardPageMu.Lock()
+			s.boardPage = cachedBoardDocument{owner: user.ID, local: user.Local, projects: maps.Clone(allowed), version: version, until: time.Now().Add(time.Minute), document: snapshot}
+			s.boardPageMu.Unlock()
+		}
+		page, err := snapshot.Page(cursor)
+		return page, nil, err
 
 	case "command_center_index":
-		allBots, err := s.store.ListBots()
+		state, err := s.store.ReadCommandCenterState(nowOrWall(host))
 		if err != nil {
 			return nil, nil, err
 		}
-		bots := make([]assistant.Bot, 0, len(allBots))
-		for _, b := range allBots {
-			if b.VisibleTo(user.ID) {
-				bots = append(bots, b)
+		itemsByID := make(map[uint64]assistant.Item, len(state.Items))
+		visibleItems := make([]assistant.Item, 0, len(state.Items))
+		for _, it := range state.Items {
+			itemsByID[it.ID] = it
+			if it.Node == nodeID && requireItemProject(it, false) == nil {
+				visibleItems = append(visibleItems, it)
 			}
 		}
-		items, _, _, allCharters, _, allInbox, err := s.store.ReadCommandCenter()
-		if err != nil {
-			return nil, nil, err
-		}
-		charters := make([]assistant.Charter, 0, len(allCharters))
-		for _, c := range allCharters {
+		charters := make([]assistant.Charter, 0, len(state.Charters))
+		for _, c := range state.Charters {
 			if projectVisible(c.Project) {
 				charters = append(charters, c)
 			}
 		}
-		running, waiting := activeTaskOwners(items, nodeID, projectVisible)
-		openInbox := make([]assistant.InboxItem, 0, len(allInbox))
-		for _, it := range allInbox {
-			if it.State == assistant.InboxOpen && projectVisible(it.Project) {
+		openInbox := make([]assistant.InboxItem, 0, len(state.Inbox))
+		for _, it := range state.Inbox {
+			if it.State == assistant.InboxOpen && inboxVisible(it, itemsByID) {
 				openInbox = append(openInbox, it)
 			}
 		}
 		slices.SortStableFunc(openInbox, compareInboxOpenNewestFirst)
-		history, err := historyBots()
-		if err != nil {
-			return nil, nil, err
+		openTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
+		for _, it := range state.TriageItems {
+			if it.Status == assistant.TriageOpen && projectVisible(it.Project) {
+				openTriage = append(openTriage, it)
+			}
 		}
 		proposals, err := deskProposals(ctx, host, pinnedProject, projectVisible)
 		if err != nil {
 			return nil, nil, err
 		}
+		waitingProposals := make([]assistant.WaitingProposal, len(proposals))
+		for i, p := range proposals {
+			waitingProposals[i] = assistant.WaitingProposal{
+				Project:   p.Project,
+				Session:   p.Session,
+				Recipient: proposalWaitingRecipient(ctx, host, p.Session),
+			}
+		}
+		waitingCounts := assistant.ComputeContactWaitingCounts(nodeID, visibleItems, charters, waitingProposals, openInbox, openTriage)
 		return encodeJSON(struct {
-			Proposals     []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
-			RunningOwners []string                                   `json:"running_owners,omitempty"`
-			WaitingOwners []string                                   `json:"waiting_owners,omitempty"`
-			HistoryBots   map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
-			Bots          []assistant.Bot                            `json:"bots"`
-			Charters      []assistant.Charter                        `json:"charters"`
-			OpenInbox     []assistant.InboxItem                      `json:"open_inbox"`
-		}{proposals, running, waiting, history, bots, charters, openInbox}, nil)
+			Proposals     []protocol.ProjectTaskProposal `json:"proposals,omitempty"`
+			WaitingCounts map[string]int                 `json:"waiting_counts,omitempty"`
+			Charters      []assistant.Charter            `json:"charters"`
+			OpenInbox     []assistant.InboxItem          `json:"open_inbox"`
+		}{proposals, waitingCounts, charters, openInbox}, nil)
 
 	case "charter_save":
 		var req struct {
@@ -1482,14 +1899,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		filtered := make([]assistant.InboxItem, 0, len(all))
 		for _, it := range all {
-			if it.Project == (protocol.ProjectID{}) {
-				if !user.Local {
-					continue
-				}
-			} else if _, ok := allowed[it.Project]; !ok {
-				continue
+			if inboxVisible(it, nil) {
+				filtered = append(filtered, it)
 			}
-			filtered = append(filtered, it)
 		}
 		return encodeJSON(struct {
 			Inbox []assistant.InboxItem `json:"inbox"`
@@ -1515,7 +1927,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if idx < 0 {
 			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: fmt.Sprintf("inbox item %d not found", req.ID)}
 		}
-		if err := requireProject(all[idx].Project, true); err != nil {
+		if err := requireInboxAccess(all[idx], true); err != nil {
 			return nil, nil, err
 		}
 		resolved, err := s.store.ResolveInboxItem(req.ID, state)
@@ -1524,6 +1936,37 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		resolveInboxNotices(ctx, host, resolved)
 		return encodeJSON(resolved, changedEvents(true))
+
+	case "inbox_delete":
+		var req struct {
+			IDs         []uint64 `json:"ids"`
+			HandledOnly bool     `json:"handled_only"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || len(req.IDs) == 0 || slices.Contains(req.IDs, 0) {
+			return nil, nil, invalidCall("invalid inbox_delete payload")
+		}
+		all, err := s.store.ListInbox(protocol.ProjectID{}, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, id := range req.IDs {
+			idx := slices.IndexFunc(all, func(it assistant.InboxItem) bool { return it.ID == id })
+			if idx < 0 {
+				continue
+			}
+			if err := requireInboxAccess(all[idx], true); err != nil {
+				return nil, nil, err
+			}
+		}
+		removed, err := s.store.DeleteInboxItems(req.IDs, req.HandledOnly)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		// A deleted item's notification goes with it.
+		resolveInboxNotices(ctx, host, removed...)
+		return encodeJSON(struct {
+			Deleted int `json:"deleted"`
+		}{len(removed)}, changedEvents(len(removed) > 0))
 
 	case "inbox_reopen":
 		var req struct {
@@ -1540,7 +1983,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if idx < 0 {
 			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: fmt.Sprintf("inbox item %d not found", req.ID)}
 		}
-		if err := requireProject(all[idx].Project, true); err != nil {
+		if err := requireInboxAccess(all[idx], true); err != nil {
 			return nil, nil, err
 		}
 		reopened, changed, err := s.store.ReopenInboxItem(req.ID)
@@ -1725,7 +2168,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return encodeJSON(struct {
 			Sources []assistant.ProjectSource `json:"sources"`
-		}{redactNonLocalSources(sources, user.Local)}, nil)
+		}{redactClientSources(sources, user.Local)}, nil)
 
 	case "source_save":
 		var req struct {
@@ -1735,12 +2178,29 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := json.Unmarshal(call.Input, &req); err != nil {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
+		var rawOpts struct {
+			AllowOwnerCommands *bool `json:"allow_owner_commands"`
+		}
+		_ = json.Unmarshal(call.Input, &rawOpts)
+		var wxOwner string
+		if req.Driver == "weixin" && len(req.Config) > 0 {
+			wxOwner = strings.TrimSpace(req.Config["owner_external_id"])
+			delete(req.Config, "owner_external_id")
+		}
+		if req.ExpectedRevision == 0 && wxOwner != "" && strings.TrimSpace(req.OwnerExternalID) == "" {
+			req.OwnerExternalID = wxOwner
+			if rawOpts.AllowOwnerCommands == nil {
+				req.AllowOwnerCommands = true
+			}
+		}
 		targetRecipient := strings.TrimSpace(req.TargetRecipient)
 		if req.Kind == assistant.SourceKindFeishu {
 			return nil, nil, invalidCall("select the Feishu channel driver in a group")
 		}
-		legacyChannel := strings.HasPrefix(targetRecipient, "role:") || targetRecipient == "" && (req.AllowOwnerCommands || req.OwnerExternalID != "" || len(req.ExternalMembers) > 0)
-		if legacyChannel && req.ExpectedRevision == 0 {
+		isLegacyChannel := func() bool {
+			return strings.HasPrefix(targetRecipient, "role:") || targetRecipient == "" && (req.AllowOwnerCommands || strings.TrimSpace(req.OwnerExternalID) != "" || len(req.ExternalMembers) > 0)
+		}
+		if isLegacyChannel() && req.ExpectedRevision == 0 {
 			return nil, nil, invalidCall("new channel bindings require a group")
 		}
 		if req.Project == (protocol.ProjectID{}) && (!req.Kind.Channel() || targetRecipient == "") {
@@ -1761,7 +2221,13 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 				return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
 			}
 			req.RetainChannelSecrets(old)
-			if legacyChannel && (old.TargetRecipient != targetRecipient || targetRecipient == "" && !old.AllowOwnerCommands && old.OwnerExternalID == "" && len(old.ExternalMembers) == 0) {
+			if wxOwner != "" {
+				curOwner := strings.TrimSpace(req.OwnerExternalID)
+				if curOwner == "" || curOwner == strings.TrimSpace(old.OwnerExternalID) {
+					req.OwnerExternalID = wxOwner
+				}
+			}
+			if isLegacyChannel() && (old.TargetRecipient != targetRecipient || targetRecipient == "" && !old.AllowOwnerCommands && old.OwnerExternalID == "" && len(old.ExternalMembers) == 0) {
 				return nil, nil, invalidCall("new channel bindings require a group")
 			}
 			if (old.TargetRecipient != "" || old.Project != req.Project) && !user.Local {
@@ -1853,7 +2319,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if s.sourceRuntime != nil {
 			s.sourceRuntime.refresh()
 		}
-		return encodeJSON(saved, changedEvents(true))
+		return encodeJSON(redactClientSource(saved, user.Local), changedEvents(true))
 
 	case "source_delete":
 		var req struct {
@@ -1870,6 +2336,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err := s.store.DeleteProjectSource(req.Project, req.ID, req.ExpectedRevision); err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
+		s.deleteSourcePollLock(req.Project, req.ID)
 		if s.sourceRuntime != nil {
 			s.sourceRuntime.refresh()
 		}
@@ -1906,7 +2373,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}{
 			Polled:       pollRes.Polled,
 			NewOrChanged: len(pollRes.NewOrChanged),
-			Sources:      redactNonLocalSources(slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !user.Local && src.TargetRecipient != "" }), user.Local),
+			Sources:      redactClientSources(slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !user.Local && src.TargetRecipient != "" }), user.Local),
 			Triage:       triage,
 			Errors:       pollRes.Errors,
 		}, changedEvents(pollRes.Polled > 0))
@@ -1917,7 +2384,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			ID                 uint64             `json:"id"`
 			Title              string             `json:"title,omitempty"`
 			Description        string             `json:"description,omitempty"`
-			AcceptanceCriteria string             `json:"acceptance_criteria,omitempty"`
+			AcceptanceCriteria []string           `json:"acceptance_criteria,omitempty"`
 			Owner              string             `json:"owner,omitempty"`
 		}
 		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
@@ -2059,14 +2526,18 @@ func normalizeBotPermission(perm protocol.Permission) protocol.Permission {
 }
 
 func (s *BoardService) effectiveContactPermission(target string) protocol.Permission {
+	return normalizeBotPermission(s.contactExecutionPermission(target))
+}
+
+func (s *BoardService) contactExecutionPermission(target string) protocol.Permission {
 	if s == nil || s.store == nil {
-		return protocol.PermissionProject
+		return protocol.PermissionAsk
 	}
 	perm, err := s.store.ContactPermission(target)
 	if err != nil {
-		return protocol.PermissionProject
+		return protocol.PermissionAsk
 	}
-	return normalizeBotPermission(perm)
+	return perm
 }
 
 func (s *BoardService) executorPermissionForContact(target string) func(protocol.ProjectID) *protocol.Permission {
@@ -2074,7 +2545,7 @@ func (s *BoardService) executorPermissionForContact(target string) func(protocol
 		return nil
 	}
 	return func(protocol.ProjectID) *protocol.Permission {
-		perm := s.effectiveContactPermission(target)
+		perm := s.contactExecutionPermission(target)
 		return &perm
 	}
 }
@@ -2347,7 +2818,7 @@ func (s nodeNoticeSink) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFe
 	if title == "" {
 		title = heading
 	}
-	title = truncateUTF8(title, 512)
+	title = assistant.TruncateUTF8Bytes(title, 512)
 	if title == "" {
 		title = heading
 	}
@@ -2368,12 +2839,172 @@ func (s nodeNoticeSink) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFe
 	return err
 }
 
-func redactNonLocalSources(sources []assistant.ProjectSource, local bool) []assistant.ProjectSource {
+func redactClientSource(src assistant.ProjectSource, local bool) assistant.ProjectSource {
+	if !local {
+		src.Config, src.ConfiguredSecrets, src.ExternalMembers, src.OwnerExternalID = nil, nil, nil, ""
+		return src
+	}
+	return src.PublicChannel()
+}
+
+func redactClientSources(sources []assistant.ProjectSource, local bool) []assistant.ProjectSource {
+	out := make([]assistant.ProjectSource, len(sources))
+	for i, src := range sources {
+		out[i] = redactClientSource(src, local)
+	}
+	return out
+}
+
+type commandCenterListPayload struct {
+	Version            string                                     `json:"version,omitempty"`
+	Proposals          []protocol.ProjectTaskProposal             `json:"proposals,omitempty"`
+	HistoryBots        map[string]assistant.HistoricalBotIdentity `json:"history_bots,omitempty"`
+	Bots               []assistant.Bot                            `json:"bots"`
+	Items              []assistant.Item                           `json:"items"`
+	Bindings           []assistant.Binding                        `json:"bindings,omitempty"`
+	Groups             []assistant.Group                          `json:"groups"`
+	Charters           []assistant.Charter                        `json:"charters"`
+	Reports            []assistant.Report                         `json:"reports"`
+	Inbox              []assistant.InboxItem                      `json:"inbox"`
+	WakeUsage          map[protocol.ProjectID]int                 `json:"wake_usage,omitempty"`
+	Minutes            []assistant.MeetingMinutes                 `json:"minutes,omitempty"`
+	Sources            []assistant.ProjectSource                  `json:"sources,omitempty"`
+	Triage             []assistant.TriageItem                     `json:"triage,omitempty"`
+	StandingGrants     []protocol.StandingApproval                `json:"standing_grants,omitempty"`
+	ContactPermissions map[string]protocol.Permission             `json:"contact_permissions,omitempty"`
+}
+
+type commandCenterSummaryPayload struct {
+	Version string           `json:"version,omitempty"`
+	Items   []assistant.Item `json:"items"`
+}
+
+const summaryPreviewMaxRunes = 240
+
+func (s *BoardService) boardVersionToken(
+	version assistant.BoardFileVersion,
+	nodeID protocol.NodeID,
+	userID protocol.UserID,
+	local bool,
+	allowed map[protocol.ProjectID]string,
+	summaryOnly bool,
+) string {
+	exists := version.Matches(version)
+	s.boardPageMu.Lock()
+	if s.boardVersionEpoch == "" {
+		var raw [8]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			s.boardVersionEpoch = hex.EncodeToString(raw[:])
+		} else {
+			s.boardVersionEpoch = strconv.FormatInt(time.Now().UnixNano(), 16)
+		}
+	}
+	if !s.boardVersionKnown {
+		s.boardVersionKnown = true
+		s.boardVersionExists = exists
+		s.boardVersion = version
+		s.boardVersionGen = 1
+	} else if exists != s.boardVersionExists || (exists && !version.Matches(s.boardVersion)) {
+		s.boardVersionExists = exists
+		s.boardVersion = version
+		s.boardVersionGen++
+	}
+	epoch := s.boardVersionEpoch
+	gen := s.boardVersionGen
+	s.boardPageMu.Unlock()
+
+	h := sha256.New()
+	writePart := func(v string) {
+		_, _ = h.Write([]byte(v))
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(epoch)
+	writePart(strconv.FormatUint(gen, 10))
+	writePart(nodeID.String())
+	writePart(userID.String())
 	if local {
-		return sources
+		writePart("1")
+	} else {
+		writePart("0")
 	}
-	for i := range sources {
-		sources[i].Config, sources[i].ExternalMembers, sources[i].OwnerExternalID = nil, nil, ""
+	if summaryOnly {
+		writePart("1")
+	} else {
+		writePart("0")
 	}
-	return sources
+	if len(allowed) > 0 {
+		ids := make([]string, 0, len(allowed))
+		for pid := range allowed {
+			ids = append(ids, pid.String())
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			writePart(id)
+		}
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:16])
+}
+
+func compactSummaryPreview(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	collapsed := strings.Join(strings.Fields(s), " ")
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	return strings.TrimSpace(string(runes[:maxRunes]))
+}
+
+func compactItemForSummary(it assistant.Item) assistant.Item {
+	it.Description = compactSummaryPreview(it.Description, summaryPreviewMaxRunes)
+	it.Delivery = compactSummaryPreview(it.Delivery, summaryPreviewMaxRunes)
+	it.Progress = compactSummaryPreview(it.Progress, summaryPreviewMaxRunes)
+	it.FailureReason = compactSummaryPreview(it.FailureReason, summaryPreviewMaxRunes)
+	it.ReviewNote = compactSummaryPreview(it.ReviewNote, summaryPreviewMaxRunes)
+	it.PreReviewNote = compactSummaryPreview(it.PreReviewNote, summaryPreviewMaxRunes)
+	it.OwnerAsk = compactSummaryPreview(it.OwnerAsk, summaryPreviewMaxRunes)
+	it.NeedsInput = compactSummaryPreview(it.NeedsInput, summaryPreviewMaxRunes)
+	it.AcceptanceCriteria = ""
+	it.ReportSections = ""
+	it.PendingDelivery = ""
+	it.PendingStart = ""
+	return it
+}
+
+func compactTriageForList(items []assistant.TriageItem) []assistant.TriageItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]assistant.TriageItem, len(items))
+	for i, it := range items {
+		compact := assistant.TriageItem{
+			ID:       it.ID,
+			Key:      it.Key,
+			Project:  it.Project,
+			SourceID: it.SourceID,
+			Ref: protocol.ExternalRef{
+				Provider: it.Ref.Provider,
+				Kind:     it.Ref.Kind,
+				ID:       it.Ref.ID,
+				Key:      it.Ref.Key,
+			},
+			Title:       assistant.TruncateUTF8Bytes(it.Title, 200),
+			Status:      it.Status,
+			CIState:     it.CIState,
+			CardID:      it.CardID,
+			FirstSeenAt: it.FirstSeenAt,
+			UpdatedAt:   it.UpdatedAt,
+			UpdatedSeq:  it.UpdatedSeq,
+		}
+		compact.Summary = assistant.TruncateUTF8Bytes(it.Summary, 200)
+		if link, err := url.Parse(it.Ref.URL); err == nil && (link.Scheme == "http" || link.Scheme == "https") && link.Hostname() != "" && link.User == nil {
+			compact.Ref.URL = it.Ref.URL
+		}
+		out[i] = compact
+	}
+	return out
 }

@@ -16,7 +16,6 @@ import (
 	"charm.land/fantasy"
 	codehost "github.com/sailry/sailry-code/internal/assembly/codehost"
 	"github.com/sailry/sailry-code/internal/testsupport/node"
-	filesnode "github.com/sailry/sailry-harness/modules/files/node"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/process"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -420,8 +419,11 @@ func TestNativeHostAssemblyLifecycleAndOmission(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		filesOnly := slices.DeleteFunc(slices.Clone(native.HarnessAssembly().Modules), func(m native.Module) bool {
+			return m.ID() != "files"
+		})
 		n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
-			Assembly:    native.Assembly{Modules: []native.Module{filesnode.Module()}, BundledDefaults: []native.DefaultPlugin{}},
+			Assembly:    native.Assembly{Modules: filesOnly, BundledDefaults: []native.DefaultPlugin{}},
 			Environment: &env,
 			Model:       func(context.Context, sdktest.Binding) (fantasy.LanguageModel, error) { return script, nil },
 		})

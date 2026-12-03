@@ -15,7 +15,7 @@ func TestManualTaskPersistsWorkflowAndHistory(t *testing.T) {
 	store := NewStore(profile)
 	item, err := store.Create(Draft{
 		Title: "  Check the release  ", Description: " Read the build logs.\nReport unexpected output. ",
-		AcceptanceCriteria: " Installation succeeds. ", Owner: " self ", Target: "legacy target",
+		AcceptanceCriteria: []string{" Installation succeeds. "}, Owner: " self ", Target: "legacy target",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,10 +122,10 @@ func TestTaskEditIsAtomicAndKeepsExecutionProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft := Draft{Title: " Edit ", Description: "More detail", AcceptanceCriteria: "Checked", Owner: "self", Project: a.Project, Node: protocol.NodeID{9}}
+	draft := Draft{Title: " Edit ", Description: "More detail", AcceptanceCriteria: []string{"Checked"}, Owner: "self", Project: a.Project, Node: protocol.NodeID{9}}
 	edited, err := store.Edit(item.ID, item.Revision, draft)
 	if err != nil || edited.Revision != item.Revision+1 || edited.Title != "Edit" || edited.Description != draft.Description ||
-		edited.AcceptanceCriteria != draft.AcceptanceCriteria || edited.Owner != draft.Owner || edited.Project != a.Project ||
+		!slices.Equal(edited.AcceptanceCriteria.Items(), draft.AcceptanceCriteria) || edited.Owner != draft.Owner || edited.Project != a.Project ||
 		edited.Node != a.Node || edited.Target != item.Target || edited.Status != Todo {
 		t.Fatalf("edited = %+v, %v", edited, err)
 	}

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -387,18 +386,18 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 	if state.WakeUsage[projOK] != 2 || len(state.WakeUsage) != 1 {
 		t.Fatalf("expected only valid wake usage surviving, got %+v", state.WakeUsage)
 	}
-	minutes, err := store.ListMeetingMinutes(protocol.SessionID{}, true)
-	if err != nil || len(minutes) != 1 || minutes[0].ID != 1 {
-		t.Fatalf("valid historical minutes were lost: %+v, %v", minutes, err)
+	loadedBefore, err := store.load()
+	if err != nil || len(loadedBefore.Minutes) != 1 || loadedBefore.Minutes[0].ID != 1 {
+		t.Fatalf("valid historical minutes were lost: %+v, %v", loadedBefore.Minutes, err)
 	}
 
 	// A later write must keep the surviving historical records.
 	if _, err := store.BindSailryChat(protocol.SessionID{}, protocol.SessionID{7}); err != nil {
 		t.Fatalf("BindSailryChat after load failed: %v", err)
 	}
-	record, found, err := store.ReadMeetingMinutes(minutes[0].ID)
-	if err != nil || !found || record.Title != minutes[0].Title {
-		t.Fatalf("historical minutes changed after updating settings: %+v, %v", record, err)
+	loadedAfter, err := store.load()
+	if err != nil || len(loadedAfter.Minutes) != 1 || loadedAfter.Minutes[0].Title != loadedBefore.Minutes[0].Title {
+		t.Fatalf("historical minutes changed after updating settings: %+v, %v", loadedAfter.Minutes, err)
 	}
 }
 
@@ -529,13 +528,17 @@ func TestReviewBackfillReviewInboxRespectsClosedCanonicalAndLegacy(t *testing.T)
 		Detail: "Fixed edge case", Revision: 5, CreatedAt: 100, UpdatedAt: 500,
 		ReportTurn: new(protocol.TurnID{9}), ReportTurnStartedAt: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	if _, _, effect, err := store.ImportNodeWorkDetailed(node, newDelivery); err != nil || !effect.AppliedDelivery {
-		t.Fatalf("new delivery on rev 5 failed: effect=%+v err=%v", effect, err)
+	_, afterRev5, effect, err := store.ImportNodeWorkDetailed(node, newDelivery)
+	if err != nil || !effect.AppliedDelivery || afterRev5.PreReviewStatus != PreReviewPending {
+		t.Fatalf("new delivery on rev 5 failed: after=%+v effect=%+v err=%v", afterRev5, effect, err)
+	}
+	if _, _, err := store.CompletePreReviewWithAskDelta(afterRev5.ID, afterRev5.Revision, "Fixed edge case", "Confirm edge case"); err != nil {
+		t.Fatalf("CompletePreReviewWithAskDelta failed: %v", err)
 	}
 	openAfterNewRev, _ := store.ListInbox(proj, false)
 	var foundCard1Rev5 bool
 	for _, it := range openAfterNewRev {
-		if it.Item == 1 && it.Kind == InboxReview && it.Key == ReviewInboxKey(proj, 1, 5) {
+		if it.Item == 1 && it.Kind == InboxReview && it.Key == ReviewInboxKey(proj, 1, afterRev5.DeliveryVersion) {
 			foundCard1Rev5 = true
 		}
 	}
@@ -558,7 +561,7 @@ func (s *blockingFeedbackSink) EmitTaskFeedback(ctx context.Context, event proto
 	return nil
 }
 
-var _ native.TaskEventSink = (*blockingFeedbackSink)(nil)
+var _ TaskEventSink = (*blockingFeedbackSink)(nil)
 
 func TestStepAServiceHardeningInvariants(t *testing.T) {
 	t.Run("subscribe callback runs outside store lock and backup created on corrupt record", func(t *testing.T) {

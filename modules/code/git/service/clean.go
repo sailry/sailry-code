@@ -3,7 +3,6 @@ package git
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +29,9 @@ func (s *Service) storedIDs(ctx context.Context, root string, paths []string, li
 	ids := map[string]plumbing.Hash{}
 	regular := make([]string, 0, len(paths))
 	for _, path := range paths {
+		if ctx.Err() != nil {
+			return ids
+		}
 		// Git reads a line that starts with a quote as a quoted path.
 		if strings.HasPrefix(path, `"`) {
 			continue
@@ -92,12 +94,12 @@ func (s *Service) filtered(ctx context.Context, root string, r *gogit.Repository
 // opaque is a worktree file that is not compared as text: it changed, and its
 // size is all that is said of it. Nothing of it is read.
 func opaque(root, path string) (content, error) {
-	target, err := safePath(root, path)
-	if err != nil {
+	target, present, err := workingTarget(root, path)
+	if err != nil || !present {
 		return content{}, err
 	}
 	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
+	if isMissingPathError(err) || isNotDirError(err) {
 		return content{}, nil
 	}
 	if err != nil {

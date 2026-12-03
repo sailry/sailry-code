@@ -30,7 +30,7 @@ func openTransport(ctx context.Context, tunnel *SSH, tunnelled bool) (dialFunc, 
 		if errors.As(err, &required) {
 			return nil, nil, fault(protocol.ErrorCodePermissionDenied, "Verify the SSH connection host key before connecting to the database")
 		}
-		return nil, nil, err
+		return nil, nil, asNetworkUnavailable(err)
 	}
 	return client.DialContext, func() { _ = client.Close() }, nil
 }

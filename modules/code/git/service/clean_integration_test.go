@@ -39,7 +39,7 @@ func TestStoredContentIntegration(t *testing.T) {
 	}
 	const marker = "fixture clean filter ran\n"
 	var count atomic.Int64
-	native := nativeRunner(append(env, "XDG_CONFIG_HOME="+filepath.Join(os.Getenv("HOME"), ".config")), "")
+	native := nativeRunner(append(env, "XDG_CONFIG_HOME="+filepath.Join(os.Getenv("HOME"), ".config")), "", nil)
 	s := New(Options{Run: func(ctx context.Context, root string, args []string, input []byte) (CommandResult, error) {
 		result, err := native(ctx, root, args, input)
 		count.Add(int64(strings.Count(string(result.Stderr), marker)))

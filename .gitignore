@@ -6,6 +6,8 @@
 .DS_Store
 go.work
 go.work.sum
+/sailry-code-desktop
+/sailry-code-host
 /benchmarks/
 /cmd/sailry-code-desktop/resources/*-*/
 /plans/

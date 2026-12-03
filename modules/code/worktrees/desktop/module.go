@@ -44,7 +44,7 @@ func forkBranchOptions(c *ui.Context, menu *controls.Menu, branches []native.Wor
 	if !slices.ContainsFunc(branches, func(branch native.WorkspaceBranch) bool { return validForkBase(branch.Name, branch.Commit) }) {
 		return
 	}
-	menu.Submenu(i18n.T(c, "git_fork_from_branch"), func(menu *controls.Menu) {
+	menu.Submenu(i18n.T(c, "worktree_fork_from_branch"), func(menu *controls.Menu) {
 		for _, branch := range branches {
 			if validForkBase(branch.Name, branch.Commit) && menu.Item(branch.Name).Chosen() {
 				choose(c, branch.Name, branch.Commit)
@@ -55,7 +55,7 @@ func forkBranchOptions(c *ui.Context, menu *controls.Menu, branches []native.Wor
 
 func readLocations(project native.ProjectLocationReader) {
 	project.Read("git-worktrees", protocol.Command{Kind: "list_worktrees", Data: protocol.CommandListWorktreesPayload{Worktree: project.Main}}, func(out protocol.Output) {
-		if locations, ok := valueOf[protocol.GitWorktrees](out); ok {
+		if locations, ok := protocol.DataAs[protocol.GitWorktrees](out.Data); ok {
 			project.Publish(locations)
 		}
 	})
@@ -108,15 +108,4 @@ func projectMenu(host native.ProjectWorkflowHost) native.ProjectMenuAction {
 			}
 		},
 	}
-}
-
-func valueOf[T any](out protocol.Output) (T, bool) {
-	if value, ok := out.Data.(T); ok {
-		return value, true
-	}
-	if value, ok := out.Data.(*T); ok && value != nil {
-		return *value, true
-	}
-	var zero T
-	return zero, false
 }

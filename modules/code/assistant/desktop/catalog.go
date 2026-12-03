@@ -23,12 +23,6 @@ type projectEntry struct {
 	id protocol.ProjectID
 }
 
-type previewKey struct {
-	turn, status string
-	waiting      bool
-	attention    uint64
-}
-
 type teamMeta struct {
 	Key          string
 	Description  string
@@ -47,29 +41,25 @@ type roleMeta struct {
 }
 
 type catalog struct {
-	connected       bool
-	memoryRevision  uint64
-	user            protocol.UserID
-	workCursor      uint64
-	noticeKey       string
-	deskApprovals   string
-	activityOnline  bool
-	assignments     map[protocol.SessionID]service.Assignment
-	recipients      []recipient
-	groups          map[string]service.Group
-	bots            map[string]service.Bot
-	teamDetails     map[string]teamMeta
-	roleDetails     map[string]roleMeta
-	projects        []projectEntry
-	sessions        map[protocol.SessionID]view.Session
-	leadSessions    map[protocol.ProjectID][]view.Session
-	cardSessions    map[protocol.SessionID]*view.Session
-	associated      map[service.Scope]protocol.SessionID
-	previews        map[protocol.SessionID]previewKey
-	origins         map[protocol.SessionID]service.Scope
-	contacts        []contactRow
-	remoteContacts  []contactRow
-	remoteAttention []activityEntry
+	connected      bool
+	memoryRevision uint64
+	user           protocol.UserID
+	workCursor     uint64
+	noticeKey      string
+	deskApprovals  string
+	assignments    map[protocol.SessionID]service.Assignment
+	recipients     []recipient
+	groups         map[string]service.Group
+	bots           map[string]service.Bot
+	teamDetails    map[string]teamMeta
+	roleDetails    map[string]roleMeta
+	projects       []projectEntry
+	sessions       map[protocol.SessionID]view.Session
+	leadSessions   map[protocol.ProjectID][]view.Session
+	cardSessions   map[protocol.SessionID]*view.Session
+	associated     map[service.Scope]protocol.SessionID
+	origins        map[protocol.SessionID]service.Scope
+	contacts       []contactRow
 }
 
 func readCatalog(services view.Services, bindings []service.Binding, groups ...service.Group) catalog {
@@ -77,7 +67,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		recipients: []recipient{{recipientRow: recipientRow{Key: sailry, Name: "Sailry", nameKey: assistantBotNameKey}}},
 		projects:   []projectEntry{{}}, sessions: make(map[protocol.SessionID]view.Session),
 		leadSessions: make(map[protocol.ProjectID][]view.Session),
-		previews:     make(map[protocol.SessionID]previewKey), associated: make(map[service.Scope]protocol.SessionID),
+		associated:   make(map[service.Scope]protocol.SessionID),
 	}
 	out.groups = make(map[string]service.Group, len(groups))
 	for _, group := range groups {
@@ -90,8 +80,24 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		return out
 	}
 	local, ok := services.Snapshot(services.Node)
+	desktop, roster := services.Node, local
+	var nodes []view.NodeInfo
+	if services.Nodes != nil {
+		nodes = services.Nodes()
+		for _, node := range nodes {
+			if node.Local && node.ID != services.Node {
+				desktop = node.ID
+				roster, _ = services.Snapshot(desktop)
+				break
+			}
+		}
+	}
 	out.teamDetails = make(map[string]teamMeta)
 	out.roleDetails = make(map[string]roleMeta)
+	if roster != nil {
+		out.addRoster(roster.Roles, roster.Teams)
+		out.contacts = projectContacts(desktop, out.recipients, roster.Sessions)
+	}
 	if ok && local != nil {
 		out.memoryRevision = local.MemoryRevision
 		if local.User != nil {
@@ -99,10 +105,7 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		}
 		out.workCursor = local.ProjectTaskWorkCursor
 		out.noticeKey = assistantNoticesFingerprint(local.Notifications)
-		out.activityOnline = out.connected
 		out.origins = discussionOrigins(services.Node, local.Sessions, bindings)
-		out.addRoster(local.Roles, local.Teams)
-		out.contacts = projectContacts(services.Node, out.recipients, local.Sessions)
 		for _, project := range local.Projects {
 			row := projectRow{Key: project.ID.String(), Name: project.Name, Appearance: project.Appearance}
 			out.projects = append(out.projects, projectEntry{row, project.ID})
@@ -112,9 +115,6 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		for i := range local.Sessions {
 			session := &local.Sessions[i]
 			out.cardSessions[session.ID] = session
-			if run := session.Activity.Run; run != nil {
-				out.previews[session.ID] = previewKey{run.Turn.String(), string(run.Status), session.Activity.Waiting != nil, session.Activity.Attention.Revision}
-			}
 			target := associatedRecipient(*session)
 			scope := sessionScope(services.Node, *session, target)
 			if session.Delegation != nil {
@@ -154,24 +154,19 @@ func readCatalog(services view.Services, bindings []service.Binding, groups ...s
 		}
 		out.assignments = assignedWork(services.Node, local.Sessions, out.origins)
 	}
-	if services.Nodes != nil {
-		for _, node := range services.Nodes() {
-			if node.ID == services.Node || !node.Connected {
+	if len(nodes) > 0 {
+		for _, node := range nodes {
+			if node.ID == services.Node || node.Local {
 				continue
 			}
-			snap, ok := services.Snapshot(node.ID)
-			if !ok || snap == nil {
+			remote, ok := services.Snapshot(node.ID)
+			if !ok || remote == nil {
 				continue
 			}
-			out.activityOnline = true
-			remote := catalog{teamDetails: make(map[string]teamMeta), roleDetails: make(map[string]roleMeta)}
-			remote.addRoster(snap.Roles, snap.Teams)
-			out.remoteContacts = append(out.remoteContacts, projectContacts(node.ID, remote.recipients, snap.Sessions)...)
-			source := node.Label
-			if services.NodeLabel != nil {
-				source = services.NodeLabel(node.ID)
+			for _, project := range remote.Projects {
+				row := projectRow{Key: node.ID.String() + "/" + project.ID.String(), Name: project.Name, Appearance: project.Appearance, ExecutionNode: node.ID, ExecutionName: node.Label}
+				out.projects = append(out.projects, projectEntry{row, project.ID})
 			}
-			out.remoteAttention = append(out.remoteAttention, remoteAttention(node.ID, source, snap.Projects, snap.Sessions)...)
 		}
 	}
 	slices.SortStableFunc(out.recipients[firstLiveRecipient:], func(a, b recipient) int {

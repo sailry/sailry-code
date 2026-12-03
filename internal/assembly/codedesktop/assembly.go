@@ -2,6 +2,7 @@
 package codedesktop
 
 import (
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/product"
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
 	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -13,6 +14,7 @@ import (
 	worktrees "github.com/sailry/sailry-code/modules/code/worktrees/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/harness"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 )
 
 func Assembly() desktop.Assembly {
@@ -31,4 +33,10 @@ func ForProfile(profile string) desktop.Assembly {
 		git.Register, worktrees.Register, terminal.Register,
 	}
 	return desktop.Assemble(append(modules, harness.Modules()...)...)
+}
+
+// ComposerPlaceholder provides Sailry Code's default composer placeholder for
+// main conversations, localized by the active UI locale.
+func ComposerPlaceholder(c *ui.Context) string {
+	return i18n.T(c, "assistant_composer_placeholder")
 }

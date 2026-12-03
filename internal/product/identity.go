@@ -26,6 +26,6 @@ func Desktop() product.Desktop {
 			Downloads: "https://github.com/" + repository + "/releases/download", PublicKeys: publicKeys,
 			Package: product.Package{ID: "ai.sailry.desktop", Name: "Sailry", Executable: "sailry-desktop"},
 		},
-		HostRelease: product.CodeHost(),
+		HostRelease: product.SuccessorHost(repository),
 	}
 }

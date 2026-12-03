@@ -222,7 +222,8 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 		t.Fatalf("overdue needs_input unexpectedly spent a model turn")
 	}
 
-	// 4c. Worker reports submitted delivery -> creates review inbox item (for owner acceptance) AND publishes lead.event (capped by 2/2 budget -> 0 extra turns)!
+	// 4c. Worker reports submitted delivery -> pre-review wake falls back (unregistered role) into review inbox item AND spends 0 extra model turns!
+	callsBeforeDeliver := model.CallCount()
 	work1Delivered := work1
 	work1Delivered.State = nativeprotocol.ProjectTaskWorkSubmitted
 	work1Delivered.Detail = "Webhook replay returns 200 idempotently."
@@ -231,15 +232,17 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	if !boardSvc.OnProjectTaskWorkReported(t.Context(), work1Delivered) {
 		t.Fatal("OnProjectTaskWorkReported(submitted) returned false")
 	}
-	inbAfterDeliver, _ := store.ListInbox(alpha.ID, false)
-	hasReview := false
-	for _, it := range inbAfterDeliver {
-		if it.Kind == assistant.InboxReview {
-			hasReview = true
+	waitP1b(t, 5*time.Second, "worker delivery review inbox item", func() bool {
+		inbAfterDeliver, _ := store.ListInbox(alpha.ID, false)
+		for _, it := range inbAfterDeliver {
+			if it.Kind == assistant.InboxReview {
+				return true
+			}
 		}
-	}
-	if !hasReview {
-		t.Fatalf("worker delivery did not create review inbox item: %+v", inbAfterDeliver)
+		return false
+	})
+	if model.CallCount() != callsBeforeDeliver {
+		t.Fatalf("worker delivery fallback unexpectedly spent a model turn: before=%d after=%d", callsBeforeDeliver, model.CallCount())
 	}
 
 	// 5. Next heartbeat hits per-project daily cap (2/2) -> degrades gracefully with ZERO model calls!

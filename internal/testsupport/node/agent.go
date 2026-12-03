@@ -21,6 +21,7 @@ import (
 
 type Step struct {
 	ID, Tool  string
+	Text      string
 	Arguments func() string
 }
 
@@ -66,7 +67,11 @@ func (script *Script) Stream(_ context.Context, call fantasy.Call) (fantasy.Stre
 			}
 		}
 	}
-	part := fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "answer", Delta: "Done"}
+	reply := "Done"
+	if step.Text != "" {
+		reply = step.Text
+	}
+	part := fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "answer", Delta: reply}
 	if step.Tool != "" {
 		part = fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: step.ID, ToolCallName: step.Tool, ToolCallInput: step.Arguments()}
 	}
@@ -170,6 +175,21 @@ func SessionConfig(t *testing.T, node *native.Node, contextSize uint32, permissi
 	config := protocol.DefaultSessionConfig()
 	config.Provider, config.Model, config.Permission, config.Mode = provider.ID, "fixture", permission, protocol.WorkModeCode
 	return config
+}
+
+func SeedDefaults(t *testing.T, node *native.Node, config protocol.SessionConfig) {
+	t.Helper()
+	ctx := t.Context()
+	if err := sdktest.Inspect(node).Store().Node.Write(ctx, func(db *sql.Conn) error {
+		body, err := json.Marshal(config)
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(ctx, "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func ProjectSession(t *testing.T, node *native.Node, project protocol.ProjectID, permission protocol.Permission) protocol.Session {

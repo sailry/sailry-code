@@ -128,7 +128,7 @@ const zh = {
   "form_username_hint": "登录用户名",
   "form_database_hint": "数据库名称（可选）",
   "close": "关闭",
-  "connection": "主机管理",
+  "connection": "连接",
   "connection_assistant": "数据库助手",
   "conversation": "新会话",
   "database": "数据库",
@@ -226,5 +226,6 @@ const zh = {
   "sharing_projects": "项目共享",
   "sharing_title": "使用范围"
 };
-export const messages = locale => locale.startsWith('zh') ? {...en,...zh} : en;
+const isTraditionalZh = locale => /^zh[-_](tw|hk|mo|hant)\b/i.test(String(locale || ''));
+export const messages = locale => /^zh\b/i.test(String(locale || '')) && !isTraditionalZh(locale) ? {...en,...zh} : en;
 export const format = (text,values) => text.replace(/%\{([^}]+)\}/g,(token,key)=>Object.hasOwn(values,key) ? String(values[key]) : token);

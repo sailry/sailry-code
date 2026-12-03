@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -96,45 +94,4 @@ func saveConversationResult(store *service.Store, b service.Binding, r recipient
 		return b, view.Session{}, err
 	}
 	return next, session, nil
-}
-
-// ReadActivityPreviews admits up to 32 session IDs in one Node read.
-const previewBatchSize = 32
-
-type preview struct {
-	Session protocol.SessionID `json:"session"`
-	Text    *string            `json:"text"`
-}
-
-func readPreviews(ctx context.Context, services view.Services, sessions []protocol.SessionID) (map[protocol.SessionID]string, error) {
-	values := make(map[protocol.SessionID]string, len(sessions))
-	for batch := range slices.Chunk(sessions, previewBatchSize) {
-		command, err := nodeCommand("read_activity", struct {
-			Sessions []protocol.SessionID `json:"sessions"`
-		}{batch})
-		if err != nil {
-			return nil, err
-		}
-		out, err := services.Execute(ctx, services.Prepare(command))
-		if err != nil {
-			return nil, err
-		}
-		if out.Kind != "activity" {
-			return nil, errors.New("activity preview response expected")
-		}
-		body, err := json.Marshal(out.Data)
-		if err != nil {
-			return nil, err
-		}
-		var received []preview
-		if err := json.Unmarshal(body, &received); err != nil {
-			return nil, err
-		}
-		for _, row := range received {
-			if row.Text != nil && slices.Contains(batch, row.Session) {
-				values[row.Session] = strings.Join(strings.Fields(*row.Text), " ")
-			}
-		}
-	}
-	return values, nil
 }

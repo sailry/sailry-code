@@ -237,7 +237,7 @@ func normalizeLabels(raw []string, maxCount, maxBytes int, truncate bool) ([]str
 			continue
 		}
 		if len(clean) > maxBytes {
-			clean = truncateUTF8Bytes(clean, maxBytes)
+			clean = TruncateUTF8Bytes(clean, maxBytes)
 		}
 		if clean == "" {
 			continue
@@ -262,18 +262,18 @@ func normalizeLabels(raw []string, maxCount, maxBytes int, truncate bool) ([]str
 }
 
 func sanitizeSourceCursor(c SourceCursor) SourceCursor {
-	c.UpdatedSince = truncateUTF8Bytes(sanitizeSingleLine(c.UpdatedSince), maxSourceCursorBytes)
-	c.ETag = truncateUTF8Bytes(sanitizeSingleLine(c.ETag), maxSourceCursorBytes)
-	c.ActionsETag = truncateUTF8Bytes(sanitizeSingleLine(c.ActionsETag), maxSourceCursorBytes)
+	c.UpdatedSince = TruncateUTF8Bytes(sanitizeSingleLine(c.UpdatedSince), maxSourceCursorBytes)
+	c.ETag = TruncateUTF8Bytes(sanitizeSingleLine(c.ETag), maxSourceCursorBytes)
+	c.ActionsETag = TruncateUTF8Bytes(sanitizeSingleLine(c.ActionsETag), maxSourceCursorBytes)
 	for _, field := range []*string{&c.PullsETag, &c.LastModified, &c.PullsLastModified, &c.ActionsLastModified} {
-		*field = truncateUTF8Bytes(sanitizeSingleLine(*field), maxSourceCursorBytes)
+		*field = TruncateUTF8Bytes(sanitizeSingleLine(*field), maxSourceCursorBytes)
 	}
 	for _, page := range []*string{&c.Page, &c.PullsPage, &c.ActionsPage} {
 		if len(*page) > MaxSourcePageBytes || strings.ContainsFunc(*page, unicode.IsControl) {
 			*page = ""
 		}
 	}
-	c.LastError = truncateUTF8Bytes(sanitizeSingleLine(c.LastError), maxSourceErrorBytes)
+	c.LastError = TruncateUTF8Bytes(sanitizeSingleLine(c.LastError), maxSourceErrorBytes)
 	if c.LastPolledAt < 0 {
 		c.LastPolledAt = 0
 	}
@@ -985,7 +985,7 @@ func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError 
 	if project == (protocol.ProjectID{}) || id == "" {
 		return ProjectSource{}, ErrSourceNotFound
 	}
-	cleanErr := truncateUTF8Bytes(sanitizeSingleLine(lastError), maxSourceErrorBytes)
+	cleanErr := TruncateUTF8Bytes(sanitizeSingleLine(lastError), maxSourceErrorBytes)
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
@@ -1153,19 +1153,19 @@ func normalizeTriageDraft(project protocol.ProjectID, sourceID string, draft Tri
 	if err := draft.Ref.Validate(); err != nil {
 		return TriageItem{}, err
 	}
-	title := truncateUTF8Bytes(sanitizeSingleLine(draft.Title), maxTriageTitleBytes)
+	title := TruncateUTF8Bytes(sanitizeSingleLine(draft.Title), maxTriageTitleBytes)
 	if title == "" {
-		title = truncateUTF8Bytes(sanitizeSingleLine(draft.Ref.Key), maxTriageTitleBytes)
+		title = TruncateUTF8Bytes(sanitizeSingleLine(draft.Ref.Key), maxTriageTitleBytes)
 	}
 	if title == "" {
-		title = truncateUTF8Bytes(sanitizeSingleLine(draft.Ref.ID), maxTriageTitleBytes)
+		title = TruncateUTF8Bytes(sanitizeSingleLine(draft.Ref.ID), maxTriageTitleBytes)
 	}
 	if title == "" {
 		return TriageItem{}, errors.New("triage item title is required")
 	}
-	summary := truncateUTF8Bytes(strings.TrimSpace(draft.Summary), maxTriageSummaryBytes)
-	author := truncateUTF8Bytes(sanitizeSingleLine(draft.Author), maxTriageAuthorBytes)
-	ciState := truncateUTF8Bytes(sanitizeSingleLine(draft.CIState), maxTriageCIStateBytes)
+	summary := TruncateUTF8Bytes(strings.TrimSpace(draft.Summary), maxTriageSummaryBytes)
+	author := TruncateUTF8Bytes(sanitizeSingleLine(draft.Author), maxTriageAuthorBytes)
+	ciState := TruncateUTF8Bytes(sanitizeSingleLine(draft.CIState), maxTriageCIStateBytes)
 	labels, _ := normalizeLabels(draft.Labels, maxTriageLabels, maxTriageLabelBytes, true)
 	key := ExternalRefKey(draft.Ref)
 	if len(key) > maxTriageKeyBytes {
@@ -1252,7 +1252,7 @@ func (data *storeData) recordDismissedTriageRef(project protocol.ProjectID, it T
 	for i := range data.DismissedTriageRefs {
 		tb := &data.DismissedTriageRefs[i]
 		if tb.Project == project && tb.RefKey == key {
-			tb.Revision = truncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes)
+			tb.Revision = TruncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes)
 			tb.At = max(tb.At, at)
 			return
 		}
@@ -1260,7 +1260,7 @@ func (data *storeData) recordDismissedTriageRef(project protocol.ProjectID, it T
 	data.DismissedTriageRefs = append(data.DismissedTriageRefs, DismissedTriageRef{
 		Project:  project,
 		RefKey:   key,
-		Revision: truncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes),
+		Revision: TruncateUTF8Bytes(sanitizeSingleLine(it.Ref.Revision), maxSourceCursorBytes),
 		At:       at,
 	})
 	if len(data.DismissedTriageRefs) > maxDismissedTriageRefs {
@@ -1584,7 +1584,7 @@ func (s *Store) PromoteTriageItem(
 	project protocol.ProjectID,
 	triageID uint64,
 	node protocol.NodeID,
-	owner, createdBy, titleOverride, descOverride, criteriaOverride string,
+	owner, createdBy, titleOverride, descOverride string, criteriaOverride []string,
 ) (TriageItem, Item, error) {
 	return s.PromoteTriageItemInGroup(project, triageID, node, owner, "", createdBy, titleOverride, descOverride, criteriaOverride)
 }
@@ -1596,7 +1596,7 @@ func (s *Store) PromoteTriageItemInGroup(
 	project protocol.ProjectID,
 	triageID uint64,
 	node protocol.NodeID,
-	owner, sourceGroup, createdBy, titleOverride, descOverride, criteriaOverride string,
+	owner, sourceGroup, createdBy, titleOverride, descOverride string, criteriaOverride []string,
 ) (TriageItem, Item, error) {
 	if project == (protocol.ProjectID{}) || triageID == 0 {
 		return TriageItem{}, Item{}, ErrTriageItemNotFound
@@ -1670,14 +1670,14 @@ func (s *Store) PromoteTriageItemInGroup(
 		cleanGroup = ""
 	}
 	card := Item{
-		ID:                 uint64(len(data.Items)) + 1,
+		ID:                 data.nextItemID(),
 		Revision:           1,
 		Title:              draft.Title,
 		Status:             Todo,
 		Node:               draft.Node,
 		Project:            draft.Project,
 		Description:        draft.Description,
-		AcceptanceCriteria: draft.AcceptanceCriteria,
+		AcceptanceCriteria: criteriaOf(draft.AcceptanceCriteria),
 		Owner:              draft.Owner,
 		SourceGroup:        cleanGroup,
 		CreatedBy:          draft.CreatedBy,

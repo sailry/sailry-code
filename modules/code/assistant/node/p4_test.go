@@ -139,12 +139,12 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 	}
 
 	// 4. Heartbeat & lead.event prompts include standing grant status (active vs inactive) and Done owner-only rule.
-	hbActive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, []protocol.StandingApproval{projGrant}, now)
+	hbActive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, 0, []protocol.StandingApproval{projGrant}, now)
 	if !strings.Contains(hbActive, "triage and start the work") || !strings.Contains(hbActive, "ACTIVE") || !strings.Contains(hbActive, "3/5 uses remaining") || !strings.Contains(hbActive, "only the owner moves tasks to Done") {
 		t.Fatalf("unexpected active heartbeat prompt:\n%s", hbActive)
 	}
-	hbInactive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, nil, now)
-	if !strings.Contains(hbInactive, "INACTIVE") || !strings.Contains(hbInactive, "one-time owner approval") {
+	hbInactive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, 2, nil, now)
+	if !strings.Contains(hbInactive, "INACTIVE") || !strings.Contains(hbInactive, "one-time owner approval") || !strings.Contains(hbInactive, "上次还有 2 条没处理") {
 		t.Fatalf("unexpected inactive heartbeat prompt:\n%s", hbInactive)
 	}
 	evActive := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil, []protocol.StandingApproval{allGrant}, now)

@@ -133,6 +133,7 @@ jobs:
           unset GOROOT
           export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1
           go test -race -p 2 -parallel 4 \
+            ./modules/code/assistant/service ./modules/code/assistant/node \
             ./modules/code/ssh/service ./modules/code/databases/service \
             ./modules/code/git/service ./modules/code/terminal/node ./modules/code/worktrees/node
 
@@ -257,7 +258,7 @@ jobs:
           export GOPROXY=off
           packages=(./modules/code/git/service)
           if [ "$RUNNER_OS" = Linux ]; then
-            packages+=(./modules/code/git/node ./modules/code/worktrees/node)
+            packages+=(./modules/code/git/node ./modules/code/worktrees/node ./internal/assembly/codehost)
           fi
           go test -p 1 -timeout 20m -tags integration "${packages[@]}"
 

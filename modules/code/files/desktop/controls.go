@@ -25,7 +25,13 @@ func renderTree(project *native.Project, c *ui.Context, _ bool, open func(string
 				tree.renderSearch(c)
 				return
 			}
-			open = func(path string) { project.Actions.OpenManagedFile(path, 0) }
+			if project.Actions.OpenManagedFile != nil {
+				open = func(path string) {
+					if project.Actions != nil && project.Actions.OpenManagedFile != nil {
+						project.Actions.OpenManagedFile(path, 0)
+					}
+				}
+			}
 		}
 		tree.draw(c, open)
 	})

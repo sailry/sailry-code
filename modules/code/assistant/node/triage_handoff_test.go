@@ -231,16 +231,22 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 		t.Fatalf("ProjectWorkDefaults sailry fallback permission = %v, want ask", perm)
 	}
 
-	// Interactive Bot/Squad/Sailry dispatches should never pause for pre-execution
-	// confirmation on unconfigured, propose, or act projects.
+	// The owner's chats dispatch directly unless the charter explicitly restricts
+	// the project to read-only observe mode.
 	if direct, err := svc.directProjectTasks(protocol.ProjectID{88}); err != nil || !direct {
 		t.Fatalf("directProjectTasks(unconfigured) = %v, %v; want true, nil", direct, err)
 	}
 	if _, err := store.SaveCharter(assistant.Charter{Project: protocol.ProjectID{87}, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if direct, err := svc.directProjectTasks(protocol.ProjectID{87}); err != nil || !direct {
-		t.Fatalf("directProjectTasks(propose) = %v, %v; want true, nil", direct, err)
+	if direct, err := svc.directProjectTasks(protocol.ProjectID{87}); err != nil || direct {
+		t.Fatalf("directProjectTasks(propose) = %v, %v; want false, nil", direct, err)
+	}
+	if _, err := store.SaveCharter(assistant.Charter{Project: protocol.ProjectID{86}, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyObserve}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if direct, err := svc.directProjectTasks(protocol.ProjectID{86}); err != nil || direct {
+		t.Fatalf("directProjectTasks(observe) = %v, %v; want false, nil", direct, err)
 	}
 
 	// Verify prompts and tool descriptions do not mention removed concepts (fenced tasks/card blocks or pre-execution confirm)

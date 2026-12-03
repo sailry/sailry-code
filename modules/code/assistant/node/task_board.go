@@ -34,7 +34,10 @@ func (b taskBoard) syncHeartbeatCursors(store *assistant.Store, project protocol
 	_ = store.SyncHeartbeatCursorAfterSelfMutation(project, beforeRec, beforeInb)
 }
 
-func (b taskBoard) checkScope(project protocol.ProjectID) error {
+func (b taskBoard) checkScope(project protocol.ProjectID, write bool) error {
+	if write && b.contact.groupObserver {
+		return permissionDenied("only the designated group participant can act on this message")
+	}
 	if b.leadProject != (protocol.ProjectID{}) && project != b.leadProject {
 		return permissionDenied("task project does not match the project lead scope")
 	}
@@ -60,7 +63,7 @@ func (b taskBoard) emit(ctx context.Context, itemID uint64, kind protocol.TaskFe
 }
 
 func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoardScope, task protocol.RequestID) (bool, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, true); err != nil {
 		return false, err
 	}
 	if !b.contact.empty() {
@@ -91,7 +94,7 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 }
 
 func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, task *protocol.RequestID) (protocol.RequestID, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, true); err != nil {
 		return protocol.RequestID{}, err
 	}
 	if !b.contact.empty() {
@@ -106,8 +109,12 @@ func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskB
 	return b.storeFor(scope).CheckProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, task)
 }
 
+func (b taskBoard) GuardCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item uint64) (context.Context, func(), error) {
+	return b.storeFor(scope).GuardTask(ctx, item)
+}
+
 func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, work protocol.ProjectTaskWork) (bool, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, true); err != nil {
 		return false, err
 	}
 	store := b.storeFor(scope)
@@ -125,11 +132,16 @@ func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBo
 }
 
 func (b taskBoard) RecordStartedWork(ctx context.Context, scope native.ProjectTaskBoardScope, work protocol.ProjectTaskWork) (bool, error) {
-	if err := b.checkScope(scope.Project); err != nil {
-		return false, err
+	_, changed, err := b.RecordStartedWorkItem(ctx, scope, work)
+	return changed, err
+}
+
+func (b taskBoard) RecordStartedWorkItem(ctx context.Context, scope native.ProjectTaskBoardScope, work protocol.ProjectTaskWork) (uint64, bool, error) {
+	if err := b.checkScope(scope.Project, true); err != nil {
+		return 0, false, err
 	}
 	if work.Project != scope.Project {
-		return false, permissionDenied("task belongs to a different project")
+		return 0, false, permissionDenied("task belongs to a different project")
 	}
 	var (
 		item   assistant.Item
@@ -142,16 +154,16 @@ func (b taskBoard) RecordStartedWork(ctx context.Context, scope native.ProjectTa
 		_, item, effect, err = b.storeFor(scope).ImportNodeWorkDetailed(scope.Node, work)
 	}
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 	if effect.Started {
 		b.emit(ctx, item.ID, protocol.TaskFeedbackStarted, "Execution started", "")
 	}
-	return effect.Changed, nil
+	return item.ID, effect.Changed, nil
 }
 
 func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.CreateProjectTodoInput) (any, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, true); err != nil {
 		return nil, err
 	}
 	input.Project = scope.Project
@@ -173,7 +185,7 @@ func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoard
 }
 
 func (b taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.AssignProjectTaskOwnerInput) (any, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, true); err != nil {
 		return nil, err
 	}
 	input.Project = scope.Project
@@ -191,7 +203,7 @@ func (b taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoar
 }
 
 func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.ReadProjectTaskInput) (any, error) {
-	if err := b.checkScope(scope.Project); err != nil {
+	if err := b.checkScope(scope.Project, false); err != nil {
 		return nil, err
 	}
 	input.Project = &scope.Project
@@ -214,10 +226,9 @@ func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoar
 	}{page, autonomy, scope.Teams, scope.Roles, true}, nil
 }
 
-// directProjectTasks allows interactive Bot, Squad, and Sailry conversations to
-// dispatch project work immediately without a pre-execution confirmation gate.
-// Only legacy observe-only charters remain read-only.
+// directProjectTasks reports whether legacy Sailry conversations dispatch
+// project work without a per-call prompt (unconfigured or explicit AutonomyAct).
 func (s *BoardService) directProjectTasks(project protocol.ProjectID) (bool, error) {
 	c, ok, err := s.store.ReadCharter(project)
-	return err == nil && (!ok || c.Autonomy != assistant.AutonomyObserve), err
+	return err == nil && (!ok || c.Autonomy == assistant.AutonomyAct), err
 }

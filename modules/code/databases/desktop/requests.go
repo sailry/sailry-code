@@ -311,14 +311,3 @@ func (r *requests) read(ctx context.Context, command protocol.Command, kind stri
 	}
 	return output.Data, nil
 }
-
-func payload[T any](value any) (T, bool) {
-	if value, ok := value.(T); ok {
-		return value, true
-	}
-	if value, ok := value.(*T); ok && value != nil {
-		return *value, true
-	}
-	var zero T
-	return zero, false
-}

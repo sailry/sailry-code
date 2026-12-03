@@ -21,6 +21,7 @@ import (
 
 	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/sailry/sailry-harness/sdk/native/files"
+	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -51,11 +52,15 @@ func prepareGitCommand(ctx context.Context, git *exec.Cmd, args []string, enviro
 	if !transfer {
 		arguments = append(arguments, "--unshare-net", "--hostname", "localhost")
 	}
+	allowedProtocols := environment["GIT_ALLOW_PROTOCOL"]
+	if allowedProtocols == "" {
+		allowedProtocols = "file:git:http:https:ssh"
+	}
 	arguments = append(arguments, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/.sailry-git", "--dir", "/.sailry-git/home", "--clearenv",
 		"--setenv", "HOME", "/.sailry-git/home", "--setenv", "XDG_CONFIG_HOME", "/.sailry-git/home/.config", "--setenv", "TMPDIR", "/tmp",
 		"--setenv", "PATH", "/usr/bin:/bin:/usr/local/bin", "--setenv", "LC_ALL", "C", "--setenv", "GIT_TERMINAL_PROMPT", "0",
 		"--setenv", "GIT_EDITOR", "true", "--setenv", "GIT_SEQUENCE_EDITOR", "true", "--setenv", "GIT_PROTOCOL_FROM_USER", "0",
-		"--setenv", "GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
+		"--setenv", "GIT_ALLOW_PROTOCOL", allowedProtocols)
 	system := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/alternatives", "/etc/localtime", "/etc/gitconfig", "/etc/gitattributes"}
 	if transfer {
 		system = append(system, "/etc/hosts", "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/ssl/certs", "/etc/pki/tls/certs", "/etc/ssh/ssh_config", "/etc/ssh/ssh_config.d", "/etc/ssh/ssh_known_hosts")
@@ -180,7 +185,22 @@ func prepareGitCommand(ctx context.Context, git *exec.Cmd, args []string, enviro
 	}
 	arguments = append(arguments, "--info-fd", fmt.Sprint(3+len(files)))
 	files = append(files, sendInfo)
-	arguments = append(arguments, "--chdir", root, "--", git.Path, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+	credentials, scoped := ctx.Value(gitHelperKey{}).(*gitCredentialPipe)
+	if scoped {
+		arguments = append(arguments, "--setenv", "GIT_CONFIG_NOSYSTEM", "1")
+	}
+	if credentials != nil {
+		arguments = append(arguments, "--ro-bind", credentials.binary, "/.sailry-git/client", "--ro-bind", credentials.endpoint, "/.sailry-git/credential.sock")
+	}
+	arguments = append(arguments, "--chdir", root, "--", git.Path, "--no-pager", "-c", "core.fsmonitor=false")
+	if !native.IsLocalProcessOwner(ctx) {
+		arguments = append(arguments, "-c", "core.hooksPath=/dev/null")
+	}
+	if credentials != nil {
+		arguments = append(arguments, helperArguments(&gitCredentialPipe{binary: "/.sailry-git/client", endpoint: "/.sailry-git/credential.sock"})...)
+	} else if scoped {
+		arguments = append(arguments, helperArguments(nil)...)
+	}
 	arguments = append(arguments, args...)
 	command := exec.Command(bwrap, arguments...)
 	// In particular, do not pass loader or shell initialization variables to

@@ -119,19 +119,10 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 	feishu := &recordingChannelAdapter{provider: "feishu"}
 	bot := nodetest.NewScript()
 	worker1 := nodetest.NewScript(
-		nodetest.Step{ID: "rep-need", Tool: "report_project_task", Arguments: nodetest.Arguments(map[string]any{
-			"state": "needs_input", "detail": "Should we migrate legacy rows?",
-		})},
-		nodetest.Step{ID: "rep-submit", Tool: "report_project_task", Arguments: nodetest.Arguments(map[string]any{
-			"state": "submitted", "detail": "Migration ready and tests pass.",
-		})},
-		nodetest.Step{},
+		nodetest.Step{Text: "Migration ready and tests pass."},
 	)
 	worker2 := nodetest.NewScript(
-		nodetest.Step{ID: "rep-late", Tool: "report_project_task", Arguments: nodetest.Arguments(map[string]any{
-			"state": "submitted", "detail": "Late follow-up patch after manual Done.",
-		})},
-		nodetest.Step{},
+		nodetest.Step{Text: "Late follow-up patch after manual Done."},
 	)
 	models := []fantasy.LanguageModel{bot, worker1, worker2}
 	bindings := make(map[protocol.SessionID]fantasy.LanguageModel)
@@ -210,45 +201,40 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 	assistantAwaitTurn(t, owner, approvedTurn, func(a protocol.ConversationApproval) string { return "approve" })
 	started := readAssistantToolResult[nativeprotocol.ProjectTaskProgress](t, owner, approvedTurn, "approve-card-start", dispatchProjectTask)
 
-	// Wait for worker1 to complete both report_project_task calls (needs_input + submitted).
+	// Wait for worker1 to complete and for the headless Node board observer to
+	// reconcile the turn-completion delivery + durable Ready for review notice.
 	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: started.Turn, Session: started.Session}, nil)
-
-	items, err = board.List()
-	if err != nil || len(items) != 1 {
-		t.Fatalf("expected exactly 1 board card (no duplicate), got len=%d err=%v: %+v", len(items), err, items)
-	}
-	card1 := items[0]
+	var card1 assistant.Item
+	waitP1b(t, 10*time.Second, "reconciled turn-completion delivery onto #T-1", func() bool {
+		items, err := board.List()
+		if err != nil || len(items) != 1 {
+			return false
+		}
+		card1 = items[0]
+		return card1.Status == assistant.InReview && card1.Delivery == "Migration ready and tests pass."
+	})
 	if card1.ID != manualCard.ID || card1.WorkID == (protocol.RequestID{}) || card1.Assignment != started.Session {
 		t.Fatalf("manual card was not bound in place: %+v", card1)
 	}
-	if card1.Status != assistant.InReview || card1.Delivery != "Migration ready and tests pass." {
-		t.Fatalf("headless Node board observer did not reconcile submitted report onto #T-1: %+v", card1)
-	}
 
-	// Verify durable Node notifications for needs_input ("Waiting for reply") and submitted ("Ready for review").
-	snap := nodetest.Snapshot(t, owner)
-	var sawNeedsInput, sawSubmitted bool
-	for _, notice := range snap.Notifications {
-		if notice.Content.Session == nil || *notice.Content.Session != started.Session || notice.Content.Presentation == nil {
-			continue
-		}
-		switch notice.Content.Presentation.Heading {
-		case "Waiting for reply":
-			if notice.Content.Presentation.Locales["zh-CN"] == "等你回复" && strings.Contains(notice.Content.Message, "migrate legacy rows") {
-				sawNeedsInput = true
+	// Verify durable Node notification for turn-completion delivery ("Ready for review").
+	waitP1b(t, 10*time.Second, "durable Ready for review notification", func() bool {
+		snap := nodetest.Snapshot(t, owner)
+		for _, notice := range snap.Notifications {
+			if notice.Content.Session == nil || *notice.Content.Session != started.Session || notice.Content.Presentation == nil {
+				continue
 			}
-		case "Ready for review":
-			if notice.Content.Presentation.Locales["zh-CN"] == "待你验收" && strings.Contains(notice.Content.Message, "Migration ready") {
-				sawSubmitted = true
+			if notice.Content.Presentation.Heading == "Ready for review" &&
+				notice.Content.Presentation.Locales["zh-CN"] == "待你验收" &&
+				strings.Contains(notice.Content.Message, "Migration ready") {
+				return true
 			}
 		}
-	}
-	if !sawNeedsInput || !sawSubmitted {
-		t.Fatalf("missing durable task report notifications (needsInput=%v submitted=%v): %+v", sawNeedsInput, sawSubmitted, snap.Notifications)
-	}
+		return false
+	})
 
-	// Verify external ChannelAdapter received started, needs_input, and delivered events.
-	var sawChStarted, sawChNeedsInput, sawChDelivered bool
+	// Verify external ChannelAdapter received started and delivered events.
+	var sawChStarted, sawChDelivered bool
 	for _, ev := range feishu.Events() {
 		if ev.Item != card1.ID {
 			continue
@@ -256,14 +242,12 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 		switch ev.Kind {
 		case nativeprotocol.TaskFeedbackStarted:
 			sawChStarted = true
-		case nativeprotocol.TaskFeedbackNeedsInput:
-			sawChNeedsInput = true
 		case nativeprotocol.TaskFeedbackDelivered:
 			sawChDelivered = true
 		}
 	}
-	if !sawChStarted || !sawChNeedsInput || !sawChDelivered {
-		t.Fatalf("channel adapter missed lifecycle events (started=%v needsInput=%v delivered=%v): %+v", sawChStarted, sawChNeedsInput, sawChDelivered, feishu.Events())
+	if !sawChStarted || !sawChDelivered {
+		t.Fatalf("channel adapter missed lifecycle events (started=%v delivered=%v): %+v", sawChStarted, sawChDelivered, feishu.Events())
 	}
 
 	// 3. Late delivery after manual Done: create #T-2, start it, manually move to Done BEFORE worker2 submits.
@@ -300,42 +284,45 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 		t.Fatalf("manual move to Done failed: item=%+v fault=%+v", moved2, fault)
 	}
 
-	// Release worker2 to report submitted -> must keep Done and record PendingDelivery + late_delivery channel event.
+	// Release worker2 to complete -> must keep Done and record PendingDelivery + late_delivery channel event.
 	close(gate)
 	assistantAwaitTurn(t, owner, protocol.QueuedTurn{ID: started2.Turn, Session: started2.Session}, nil)
 
-	after2, ok, err := board.Item(card2.ID)
-	if err != nil || !ok {
-		t.Fatalf("read card2 after late delivery: ok=%v err=%v", ok, err)
-	}
+	var after2 assistant.Item
+	waitP1b(t, 10*time.Second, "late delivery reconciliation after manual Done", func() bool {
+		it, ok, err := board.Item(card2.ID)
+		if err != nil || !ok {
+			return false
+		}
+		after2 = it
+		return it.Status == assistant.Done && it.PendingDelivery == "Late follow-up patch after manual Done."
+	})
 	if after2.Status != assistant.Done || after2.PendingDelivery != "Late follow-up patch after manual Done." {
 		t.Fatalf("late delivery after manual Done did not preserve Done + PendingDelivery: %+v", after2)
 	}
-	var sawLateDelivery bool
-	for _, ev := range feishu.Events() {
-		if ev.Item == card2.ID && ev.Kind == nativeprotocol.TaskFeedbackLateDelivery {
-			sawLateDelivery = true
+	waitP1b(t, 10*time.Second, "TaskFeedbackLateDelivery channel event", func() bool {
+		for _, ev := range feishu.Events() {
+			if ev.Item == card2.ID && ev.Kind == nativeprotocol.TaskFeedbackLateDelivery {
+				return true
+			}
 		}
-	}
-	if !sawLateDelivery {
-		t.Fatalf("channel adapter did not receive TaskFeedbackLateDelivery: %+v", feishu.Events())
-	}
+		return false
+	})
 	// Verify durable Node notification for late delivery after manual Done uses the exact late-delivery heading.
-	snap2 := nodetest.Snapshot(t, owner)
-	var sawLateNotice bool
-	for _, notice := range snap2.Notifications {
-		if notice.Content.Session == nil || *notice.Content.Session != started2.Session || notice.Content.Presentation == nil {
-			continue
+	waitP1b(t, 10*time.Second, "durable late-delivery notification after manual Done", func() bool {
+		snap2 := nodetest.Snapshot(t, owner)
+		for _, notice := range snap2.Notifications {
+			if notice.Content.Session == nil || *notice.Content.Session != started2.Session || notice.Content.Presentation == nil {
+				continue
+			}
+			if notice.Content.Presentation.Heading == "New delivery, not yet accepted" &&
+				notice.Content.Presentation.Locales["zh-CN"] == "有新交付，尚未验收" &&
+				strings.Contains(notice.Content.Message, "Late follow-up patch") {
+				return true
+			}
 		}
-		if notice.Content.Presentation.Heading == "New delivery, not yet accepted" &&
-			notice.Content.Presentation.Locales["zh-CN"] == "有新交付，尚未验收" &&
-			strings.Contains(notice.Content.Message, "Late follow-up patch") {
-			sawLateNotice = true
-		}
-	}
-	if !sawLateNotice {
-		t.Fatalf("missing durable late-delivery notification after manual Done: %+v", snap2.Notifications)
-	}
+		return false
+	})
 }
 
 type gatedModel struct {
@@ -522,11 +509,10 @@ func TestAssistantNodeCanonicalBoardServiceAndExternalChannels(t *testing.T) {
 	}
 
 	listed, fault := callAssistantBoard[struct {
-		Items  []assistant.Item  `json:"items"`
-		Groups []assistant.Group `json:"groups"`
-	}](t, owner, "board_list", protocol.ProjectID{}, nil)
+		Items []assistant.Item `json:"items"`
+	}](t, owner, "command_center_list", protocol.ProjectID{}, nil)
 	if fault != nil || len(listed.Items) != 1 || listed.Items[0].ID != linked.ID {
-		t.Fatalf("board_list leaked unauthorized project card: items=%+v fault=%+v", listed.Items, fault)
+		t.Fatalf("board included unexpected project cards: items=%+v fault=%+v", listed.Items, fault)
 	}
 	if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_reassign", protocol.ProjectID{}, map[string]any{
 		"item": privCard.ID, "revision": privCard.Revision, "owner": "self",

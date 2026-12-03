@@ -128,8 +128,8 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 			Title:      ev.Title,
 			Summary:    ev.Summary,
 			Detail:     ev.Detail,
-			Delivery:   truncateUTF8(delivery, 2048),
-			ReviewNote: truncateUTF8(reviewNote, 1024),
+			Delivery:   assistant.TruncateUTF8Bytes(delivery, 2048),
+			ReviewNote: assistant.TruncateUTF8Bytes(reviewNote, 1024),
 			Ref:        ref,
 		}
 		raw, err := json.Marshal(payload)
@@ -139,7 +139,7 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 		}
 		dedupeKey := ev.Key
 		if len(ev.ExternalRefs) > 1 {
-			dedupeKey = truncateUTF8(fmt.Sprintf("%s:%s:%s:%s", ev.Key, a.provider, src.ID, ref.ID), 256)
+			dedupeKey = assistant.TruncateUTF8Bytes(fmt.Sprintf("%s:%s:%s:%s", ev.Key, a.provider, src.ID, ref.ID), 256)
 		}
 		if _, err := a.host.PublishWake(ctx, wakeTopicSourceSyncBack, raw, dedupeKey); err != nil {
 			joined = errors.Join(joined, err)
@@ -330,7 +330,7 @@ func formatGitHubSyncComment(p sourceSyncBackPayload) string {
 	}
 	if delivery := strings.TrimSpace(p.Delivery); delivery != "" {
 		b.WriteString("\n\nDelivery:\n")
-		b.WriteString(truncateUTF8(delivery, 1800))
+		b.WriteString(assistant.TruncateUTF8Bytes(delivery, 1800))
 	}
 	note := strings.TrimSpace(p.ReviewNote)
 	if note == "" && strings.TrimSpace(p.Detail) != "" && strings.TrimSpace(p.Detail) != strings.TrimSpace(p.Delivery) {
@@ -338,9 +338,9 @@ func formatGitHubSyncComment(p sourceSyncBackPayload) string {
 	}
 	if note != "" {
 		b.WriteString("\n\nNote:\n")
-		b.WriteString(truncateUTF8(note, 1000))
+		b.WriteString(assistant.TruncateUTF8Bytes(note, 1000))
 	}
-	return truncateUTF8(strings.TrimSpace(b.String()), 4000)
+	return assistant.TruncateUTF8Bytes(strings.TrimSpace(b.String()), 4000)
 }
 
 func isRetryableConnectorHTTP(statusCode int, headers http.Header, err error) bool {
@@ -391,7 +391,7 @@ type syncStep struct {
 func sourceSyncStepKey(eventKey, sourceID, refID, step string) syncStep {
 	raw, _ := json.Marshal([]string{eventKey, sourceID, refID, step})
 	return syncStep{
-		legacy: truncateUTF8(strings.Join([]string{eventKey, sourceID, refID, step}, ":"), 256),
+		legacy: assistant.TruncateUTF8Bytes(strings.Join([]string{eventKey, sourceID, refID, step}, ":"), 256),
 		id:     fmt.Sprintf("%x", sha256.Sum256(raw)),
 		target: refID,
 	}

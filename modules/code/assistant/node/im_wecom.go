@@ -244,14 +244,14 @@ func (d *weComDriver) Send(ctx context.Context, c *imConnection, source assistan
 	}
 	sendDirect := func() (string, error) {
 		id := "send." + rand.Text()
-		body := map[string]any{"chatid": target, "msgtype": "markdown", "markdown": map[string]string{"content": truncateUTF8(text, 2048)}}
+		body := map[string]any{"chatid": target, "msgtype": "markdown", "markdown": map[string]string{"content": assistant.TruncateUTF8Bytes(text, 2048)}}
 		if err := s.request(ctx, "aibot_send_msg", id, body); err != nil {
 			return "", err
 		}
 		return id, nil
 	}
 	if request := s.replyHandle(target, e.ExternalID); e.Event == "turn_reply" && request != "" {
-		body := map[string]any{"msgtype": "stream", "stream": map[string]any{"id": "reply." + rand.Text(), "content": truncateUTF8(text, 20480), "finish": true}}
+		body := map[string]any{"msgtype": "stream", "stream": map[string]any{"id": "reply." + rand.Text(), "content": assistant.TruncateUTF8Bytes(text, 20480), "finish": true}}
 		if err := s.request(ctx, "aibot_respond_msg", request, body); err == nil {
 			return request, nil
 		}

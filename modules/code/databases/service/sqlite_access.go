@@ -59,8 +59,15 @@ func sqliteAuthorize(_ *libc.TLS, db uintptr, action int32, filename, _, _, _ ui
 // Resolve missing destinations without creating their parents. A dangling link
 // is rejected rather than treated as a missing regular file outside the profile.
 func sqliteAttachedPath(name string) (string, error) {
-	// These connections leave SQLite URI handling disabled. Preserve dot
-	// segments until symlinks are resolved, just as the filesystem does.
+	// Reject dot segments upfront so missing intermediate directories followed
+	// by ".." cannot bypass symlink/junction resolution before EvalSymlinks.
+	for _, component := range strings.FieldsFunc(name, func(character rune) bool {
+		return character == '/' || character == filepath.Separator
+	}) {
+		if component == "." || component == ".." {
+			return "", invalid("Database path must be normalized")
+		}
+	}
 	path := filepath.FromSlash(name)
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()
@@ -87,7 +94,7 @@ func sqliteAttachedPath(name string) (string, error) {
 		}
 		missing = append([]string{path[index+1:]}, missing...)
 		path = path[:index+1]
-		if index > 0 {
+		if index > len(filepath.VolumeName(path)) {
 			path = path[:index]
 		}
 	}

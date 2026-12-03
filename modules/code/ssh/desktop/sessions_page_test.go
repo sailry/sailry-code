@@ -61,9 +61,10 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 
 	// New starts a draft on the same connection, then the composer creates it.
 	w.Click(w.control(ui.RoleButton, support.Label("chat_new")))
+	// A draft is already new: it offers its history but no New.
 	w.Await("New did not open an empty SSH resource draft", func() bool {
-		button, ok := w.Tester.AccessByRole(ui.RoleButton, support.Label("chat_new"))
-		return ok && button.Disabled && w.Tester.HasText(support.Label("chat_sidebar_empty"))
+		_, offered := w.Tester.AccessByRole(ui.RoleButton, support.Label("chat_new"))
+		return !offered && w.Tester.HasText(support.Label("chat_sidebar_empty"))
 	})
 	w.Click(w.control(ui.RoleTextField, support.Label("composer")))
 	w.Tester.Type(freshMessage)
@@ -94,7 +95,7 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	if len(titles) != 2 || !slices.Contains(titles, legacyTitle) || slices.Contains(titles, otherTitle) || slices.Contains(titles, ordinaryTitle) {
 		t.Fatalf("after creating a session the legacy connection's history = %q", titles)
 	}
-	w.Click(w.commandRows()[slices.Index(titles, legacyTitle)])
+	w.Click(w.historyRow(legacyTitle))
 	w.Await("choosing the legacy session did not close the history", func() bool { return !w.commandOpen() })
 	w.Await("choosing the legacy session did not leave the draft", func() bool {
 		button, ok := w.Tester.AccessByRole(ui.RoleButton, support.Label("chat_new"))
@@ -191,11 +192,26 @@ func (w *codeSSHWindow) sessionHistory() []string {
 		rows = w.commandRows()
 		return w.commandOpen() && (len(rows) != 0 || w.Tester.HasText(support.Label("chat_connection_history_empty")))
 	})
-	titles := make([]string, len(rows))
-	for i, row := range rows {
-		titles[i] = row.Name
+	// The picker leads with its New action; only sessions are history.
+	var titles []string
+	for _, row := range rows {
+		if row.Name != support.Label("chat_new") {
+			titles = append(titles, row.Name)
+		}
 	}
 	return titles
+}
+
+// historyRow is the open history's row for a session title.
+func (w *codeSSHWindow) historyRow(title string) ui.AccessInfo {
+	w.T.Helper()
+	for _, row := range w.commandRows() {
+		if row.Name == title {
+			return row
+		}
+	}
+	w.T.Fatalf("the session history has no row %q", title)
+	return ui.AccessInfo{}
 }
 
 func (w *codeSSHWindow) commandPopup() (ui.AccessInfo, bool) {

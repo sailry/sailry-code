@@ -228,10 +228,21 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	open, err := store.ListInbox(project, false)
-	wantKey1 := ReviewInboxKey(project, item.ID, item.Revision)
+	wantKey1 := ReviewInboxKey(project, item.ID, item.DeliveryVersion)
 	if err != nil || len(open) != 1 || open[0].Kind != InboxReview || open[0].Key != wantKey1 ||
 		open[0].Item != item.ID || open[0].Session != session || open[0].Body != "First manual delivery" {
 		t.Fatalf("after Deliver open inbox = %+v, %v", open, err)
+	}
+	// Editing title on an InReview card preserves the DeliveryVersion-scoped review key.
+	item, _, err = store.EditWithDelta(item.ID, item.Revision, Draft{
+		Node: node, Project: project, Title: "Edited review title", Owner: "self",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err = store.ListInbox(project, false)
+	if err != nil || len(open) != 1 || open[0].Key != wantKey1 || open[0].Title != "Edited review title" {
+		t.Fatalf("after EditWithDelta open inbox = %+v, %v", open, err)
 	}
 
 	item, err = store.Return(item.ID, item.Revision, "Needs tests")
@@ -247,7 +258,7 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	open, err = store.ListInbox(project, false)
-	wantKey2 := ReviewInboxKey(project, item.ID, item.Revision)
+	wantKey2 := ReviewInboxKey(project, item.ID, item.DeliveryVersion)
 	if err != nil || len(open) != 1 || open[0].Key != wantKey2 || open[0].Body != "Second manual delivery" {
 		t.Fatalf("after second Deliver open inbox = %+v, %v", open, err)
 	}
@@ -291,13 +302,20 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 		Revision: 2, CreatedAt: 100, UpdatedAt: 200,
 	}
 	_, after, effect, err := store.ImportNodeWorkDetailed(node, work)
-	if err != nil || !effect.AppliedDelivery {
+	if err != nil || !effect.AppliedDelivery || after.PreReviewStatus != PreReviewPending || len(effect.InboxDelta.OpenedReviews) != 0 {
 		t.Fatalf("ImportNodeWorkDetailed = %+v effect=%+v err=%v", after, effect, err)
 	}
+	if open, err = store.ListInbox(project, false); err != nil || len(open) != 0 {
+		t.Fatalf("expected no premature InboxReview while PreReviewPending, got %+v, %v", open, err)
+	}
+	after, preDelta, err := store.CompletePreReviewWithAskDelta(after.ID, after.Revision, "Node delivery v1", "Please review before merge")
+	if err != nil || len(preDelta.OpenedReviews) != 1 {
+		t.Fatalf("CompletePreReviewWithAskDelta = %+v delta=%+v err=%v", after, preDelta, err)
+	}
 	open, err = store.ListInbox(project, false)
-	wantNodeKey := ReviewInboxKey(project, after.ID, after.WorkRevision)
+	wantNodeKey := ReviewInboxKey(project, after.ID, after.DeliveryVersion)
 	if err != nil || len(open) != 1 || open[0].Key != wantNodeKey || open[0].Session != child || open[0].Body != "Node delivery v1" {
-		t.Fatalf("after Node delivery open inbox = %+v, %v", open, err)
+		t.Fatalf("after pre-review completion open inbox = %+v, %v", open, err)
 	}
 
 	// Manual move to Done resolves the initial review item, then late delivery opens a new review item.
@@ -319,7 +337,7 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 		t.Fatalf("late delivery = %+v eff=%+v err=%v", afterLate, lateEff, err)
 	}
 	open, err = store.ListInbox(project, false)
-	wantLateKey := ReviewInboxKey(project, afterLate.ID, 3)
+	wantLateKey := ReviewInboxKey(project, afterLate.ID, afterLate.DeliveryVersion)
 	if err != nil || len(open) != 1 || open[0].Key != wantLateKey || open[0].Body != "Late formal delivery" {
 		t.Fatalf("after late delivery open inbox = %+v, %v", open, err)
 	}

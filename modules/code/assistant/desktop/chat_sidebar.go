@@ -2,9 +2,8 @@ package desktop
 
 import (
 	"cmp"
-	"encoding/hex"
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -24,6 +22,90 @@ type contactRow struct {
 	Node             protocol.NodeID
 	LastActivity     int64
 	Chatted, Running bool
+	Failed           bool
+	WaitingCount     int
+	Unread           bool
+	// Replying is whether one of the contact's conversations has a turn
+	// queued or running: its avatar turns a ring meanwhile.
+	Replying bool
+}
+
+// itemNeedsOwnerAction reports whether a task is waiting on the human boss.
+func itemNeedsOwnerAction(item service.Item) bool {
+	return item.NeedsOwnerAction()
+}
+
+// itemContactKey attributes a task to its owning contact: SourceGroup first,
+// then ContactExecutor, then the project's charter lead.
+func itemContactKey(item service.Item, leadByProj map[protocol.ProjectID]string) string {
+	if key := service.NormalizeContactKey(item.SourceGroup); key != "" {
+		return key
+	}
+	if key := service.NormalizeContactKey(item.ContactExecutor()); key != "" {
+		return key
+	}
+	return service.NormalizeContactKey(leadByProj[item.Project])
+}
+
+func (p *workbench) contactWaitingCounts() map[string]int {
+	proposals := make([]service.WaitingProposal, 0, len(p.proposals))
+	for _, prop := range p.proposals {
+		proposals = append(proposals, service.WaitingProposal{
+			Project:   prop.Project,
+			Session:   prop.Session,
+			Recipient: deskRecipient(p.data.sessions[prop.Session]),
+		})
+	}
+	var openInbox []service.InboxItem
+	for _, inb := range p.inbox {
+		if inb.State == service.InboxOpen {
+			openInbox = append(openInbox, inb)
+		}
+	}
+	awaitingSummary := make(map[protocol.ProjectID]bool, len(p.charters))
+	for _, ch := range p.charters {
+		if ch.FeedbackSummaryAt > 0 && strings.TrimSpace(ch.Lead) != "" {
+			awaitingSummary[ch.Project] = true
+		}
+	}
+	var openTriage []service.TriageItem
+	for _, tr := range p.triage {
+		if tr.Status == service.TriageOpen && awaitingSummary[tr.Project] {
+			openTriage = append(openTriage, tr)
+		}
+	}
+	counts := service.ComputeContactWaitingCounts(
+		p.services.Node,
+		p.items,
+		p.charters,
+		proposals,
+		openInbox,
+		openTriage,
+	)
+	if counts == nil {
+		counts = make(map[string]int)
+	}
+	if n := counts[service.LeadBot]; n > 0 {
+		counts[sailry] = n
+	}
+	for _, row := range p.data.contacts {
+		if row.Node == p.services.Node && row.Waiting && counts[row.Key] == 0 {
+			counts[row.Key] = 1
+		}
+	}
+	if p.data.connected {
+		for _, r := range p.data.recipients {
+			if r.Group != "role" && r.Group != "team" {
+				continue
+			}
+			if counts[r.Key] == 0 {
+				if sess, ok := p.conversationSession(p.scopeFor(r.Key)); ok && sess.Activity.Waiting != nil {
+					counts[r.Key] = 1
+				}
+			}
+		}
+	}
+	return counts
 }
 
 func sailryRow(s screen) recipientRow {
@@ -38,8 +120,9 @@ func sailryRow(s screen) recipientRow {
 
 func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.Session) []contactRow {
 	type activity struct {
-		last    int64
-		current *view.Session
+		last     int64
+		current  *view.Session
+		replying bool
 	}
 	desks := make(map[string]activity)
 	for i := range sessions {
@@ -53,6 +136,7 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 			info.current = session
 		}
 		if run := session.Activity.Run; run != nil {
+			info.replying = info.replying || !session.Archived && replyingRun(run.Status)
 			if run.StartedMs != nil {
 				info.last = max(info.last, *run.StartedMs)
 			}
@@ -69,46 +153,66 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 		}
 		row := contactRow{recipientRow: r.recipientRow, Node: node}
 		if desk, found := desks[r.Key]; found {
-			row.Chatted, row.LastActivity = true, desk.last
+			row.Chatted, row.LastActivity, row.Replying = true, desk.last, desk.replying
 			row.Waiting = desk.current != nil && desk.current.Activity.Waiting != nil
+			row.Unread = desk.current != nil && desk.current.Activity.Attention.Unread
+			if desk.current != nil && desk.current.Activity.Run != nil {
+				switch desk.current.Activity.Run.Status {
+				case protocol.ConversationStatusFailed, protocol.ConversationStatusInterrupted:
+					row.Failed = true
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
 	return rows
 }
 
+// replyingRun reports whether a run is still producing its reply.
+func replyingRun(status protocol.ConversationStatus) bool {
+	switch status {
+	case "queued", "running", "stopping":
+		return true
+	}
+	return false
+}
+
 func (p *workbench) sidebarContacts() []contactRow {
-	running, waiting := make(map[string]bool), make(map[string]bool)
-	mark := func(key string, status service.Status) {
-		if key == "" {
-			return
-		}
-		switch status {
-		case service.InProgress:
-			running[key] = true
-		case service.InReview:
-			waiting[key] = true
+	running := make(map[string]bool)
+	abnormal := make(map[string]bool)
+	leadByProj := make(map[protocol.ProjectID]string, len(p.charters))
+	for _, ch := range p.charters {
+		if strings.TrimSpace(ch.Lead) != "" {
+			leadByProj[ch.Project] = ch.Lead
 		}
 	}
 	for _, item := range p.items {
 		if item.Node != p.services.Node {
 			continue
 		}
-		mark(item.ContactExecutor(), item.Status)
-		if item.SourceGroup != "" {
-			mark(item.SourceGroup, item.Status)
+		key := itemContactKey(item, leadByProj)
+		if key == "" {
+			continue
+		}
+		_, blocked := p.itemOpenInbox(item)
+		switch p.classifyTaskState(item, blocked) {
+		case taskStateRunning:
+			running[key] = true
+		case taskStateAbnormal:
+			abnormal[key] = true
 		}
 	}
-	rows := slices.Concat(p.data.contacts, p.data.remoteContacts)
+	waitingCount := p.contactWaitingCounts()
+	rows := slices.Clone(p.data.contacts)
 	for i := range rows {
 		row := &rows[i]
-		if row.Node == p.services.Node {
-			row.Running, row.Waiting = running[row.Key], row.Waiting || waiting[row.Key]
-		} else {
-			index := p.hosts.index[row.Node]
-			row.Running = slices.Contains(index.RunningOwners, row.Key)
-			row.Waiting = row.Waiting || slices.Contains(index.WaitingOwners, row.Key)
+		if row.Node != p.services.Node {
+			continue
 		}
+		row.Running = running[row.Key]
+		row.Failed = row.Failed || abnormal[row.Key]
+		row.WaitingCount = waitingCount[row.Key]
+		row.Waiting = row.WaitingCount > 0
 	}
 	slices.SortFunc(rows, func(a, b contactRow) int {
 		if a.Chatted != b.Chatted {
@@ -141,31 +245,41 @@ func contactTime(c *ui.Context, at int64) string {
 
 func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native.SidebarSection {
 	s := p.projection
-	count := func(n int) func(*ui.Context) {
-		if n == 0 {
-			return nil
-		}
-		return func(c *ui.Context) { kit.Badge(c.Key("count"), fmt.Sprint(n), kit.Neutral) }
-	}
-	top := native.SidebarSection{Key: "assistant-navigation", Top: true, Rows: []native.SidebarSectionRow{
-		{Key: "board", Title: i18n.T(c, "assistant_board"), Selected: s.View == viewBoard, Leading: func(c *ui.Context) { ui.Icon(c, boardNavIcon).FontSize(16) }, Trailing: count(s.BoardActiveCount), Open: a.ShowBoard},
-		{Key: "activity", Title: i18n.T(c, "assistant_contact_activity"), Selected: s.View == viewInbox, Leading: func(c *ui.Context) { ui.Icon(c, icons.Inbox).FontSize(16) }, Trailing: count(s.OpenInboxCount), Open: a.ShowInbox},
-	}}
 	open := func(kind string) func() {
 		return func() {
 			if p.services.OpenRosterEditor != nil {
-				p.services.OpenRosterEditor(p.services.Node, kind, "")
+				p.services.OpenRosterEditor(p.desktopNode(), kind, "")
 			}
 		}
 	}
 	entries := []native.SidebarMenuEntry{
 		{Label: i18n.T(c, "assistant_contact_new_bot"), Run: open("bot")},
 		{Label: i18n.T(c, "assistant_contact_new_squad"), Run: open("group")},
-		{Label: i18n.T(c, "assistant_contact_template"), Run: open("bot")},
+		{Label: i18n.T(c, "assistant_contact_template"), Run: open("market-bots")},
+	}
+	recordsAction := func(c *ui.Context) {
+		pal := theme.Of(c)
+		active := (p.visible == nil || p.visible()) && s.View == viewRecords
+		btn := kit.IconButton(c.Key("records"), recordsNavIcon, i18n.T(c, "assistant_records"), 20, active).
+			OnClick(func() {
+				if a.OpenRecords != nil {
+					a.OpenRecords("")
+				}
+			})
+		if !active {
+			btn.TextColor(pal.HeadingInk())
+		}
 	}
 	// Bots lists user-configured Bots (capped at 5 before "Show more") and keeps
-	// its section header and "+" menu even when empty.
-	section := native.SidebarSection{Key: "assistant-bots", Title: i18n.T(c, "assistant_bots"), AddLabel: i18n.T(c, "assistant_contact_add"), AddMenu: entries, Limit: 5}
+	// its section header, permanent Records button, and "+" menu even when empty.
+	section := native.SidebarSection{
+		Key:          "assistant-bots",
+		Title:        i18n.T(c, "assistant_bots"),
+		HeaderAction: recordsAction,
+		AddLabel:     i18n.T(c, "assistant_contact_add"),
+		AddMenu:      entries,
+		Limit:        5,
+	}
 	// Group chats always keep their section heading and add button even when empty.
 	squads := native.SidebarSection{Key: "assistant-squads", Title: i18n.T(c, "assistant_squads"), AddLabel: entries[1].Label, Add: entries[1].Run, AddInPlace: true}
 	for _, contact := range s.Contacts {
@@ -173,40 +287,58 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 		if contact.Group == "team" {
 			into = &squads
 		}
+		contactKey := contact.Key
 		var menu []native.SidebarMenuEntry
+		if a.OpenRecords != nil {
+			menu = append(menu, native.SidebarMenuEntry{
+				Label: i18n.T(c, "assistant_records_view"),
+				Run:   func() { a.OpenRecords(contactKey) },
+			})
+		}
 		if contact.ID != "" && p.services.OpenRosterEditor != nil {
 			node, id := contact.Node, contact.ID
 			editKind, deleteKind := "bot", "delete-bot"
 			if contact.Group == "team" {
 				editKind, deleteKind = "group", "delete-group"
 			}
-			menu = []native.SidebarMenuEntry{
-				{Label: i18n.T(c, "assistant_contact_edit"), Run: func() { p.services.OpenRosterEditor(node, editKind, id) }},
-				{Label: i18n.T(c, "assistant_contact_delete"), Danger: true, Run: func() { p.services.OpenRosterEditor(node, deleteKind, id) }},
-			}
+			menu = append(menu,
+				native.SidebarMenuEntry{Label: i18n.T(c, "assistant_contact_edit"), Run: func() { p.services.OpenRosterEditor(node, editKind, id) }},
+				native.SidebarMenuEntry{Label: i18n.T(c, "assistant_contact_delete"), Danger: true, Run: func() { p.services.OpenRosterEditor(node, deleteKind, id) }},
+			)
 		}
 		into.Rows = append(into.Rows, native.SidebarSectionRow{
-			Key: contact.Node.String() + "/" + contact.Key, Title: contact.Name,
+			Key: contact.Node.String() + "/" + contact.Key, Title: contact.displayName(c),
 			Selected: s.View == viewRecipient && s.Host == contact.Node && s.Selected == contact.Key,
-			Leading:  func(c *ui.Context) { renderAvatarAt(c, contact.recipientRow, 16) },
+			Unread:   contact.Unread,
+			Leading: func(c *ui.Context) {
+				renderAvatarReplying(c, contact.recipientRow, 16, contact.Replying || contact.Running)
+			},
 			Trailing: func(c *ui.Context) {
-				pal, m := theme.Of(c), metricsOf(c)
+				pal := theme.Of(c)
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					if contact.Running || contact.Waiting {
-						tone := pal.Success
-						label := "assistant_running_badge"
-						if contact.Waiting {
-							tone = pal.Warning
-							label = "assistant_waiting_badge"
+					dotSlot := func(key string, tone ui.Color, tip string) {
+						// Match the 14px glyph slot of sidebar header buttons and project
+						// row end chevrons so dots stay centered on the same vertical axis.
+						slot := ui.Box(c.Key(key)).Size(14, 14).Shrink(0).Center()
+						slot.Children(func() {
+							ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone)
+						})
+						kit.Tooltip(c, slot, tip)
+					}
+					switch {
+					case contact.WaitingCount == 1:
+						dotSlot("waiting-dot", pal.Warning, i18n.T(c, "assistant_waiting_badge"))
+					case contact.WaitingCount > 1:
+						badge := kit.Badge(c.Key("waiting"), waitingLabel(contact.WaitingCount), kit.Caution)
+						kit.Tooltip(c, badge, i18n.T(c, "assistant_waiting_badge"))
+					case contact.Failed:
+						dotSlot("failed-dot", pal.Danger, i18n.T(c, "assistant_status_abnormal"))
+					case contact.Replying || contact.Running:
+						dotSlot("running-dot", pal.Primary, i18n.T(c, "assistant_card_running"))
+					default:
+						if label := contactTime(c, contact.LastActivity); label != "" {
+							ui.Text(c.Key("time"), label).FontSize(12).TextColor(pal.SecondaryInk()).SingleLine()
 						}
-						dot := ui.Box(c.Key("status")).Size(6, 6).Radius(3).Background(tone)
-						kit.Tooltip(c, dot, i18n.T(c, label))
-					}
-					if label := s.hostTag(contact.Node); label != "" {
-						ui.Text(c.Key("host"), label).FontSize(m.title).TextColor(pal.Description()).SingleLine()
-					}
-					if label := contactTime(c, contact.LastActivity); label != "" {
-						ui.Text(c.Key("time"), label).FontSize(12).TextColor(pal.MutedForeground.Alpha(0.6)).SingleLine()
 					}
 				})
 			},
@@ -214,68 +346,13 @@ func (p *workbench) chatSidebarSections(c *ui.Context, a screenActions) []native
 			Menu: menu,
 		})
 	}
-	return []native.SidebarSection{top, section, squads}
+	return []native.SidebarSection{section, squads}
 }
 
-func (p *workbench) projectOwner(pr *native.ProjectMenuProject) (protocol.NodeID, protocol.ProjectID, bool) {
-	if pr == nil {
-		return protocol.NodeID{}, protocol.ProjectID{}, false
+// waitingLabel is a waiting count as its badge reads, capped at 99+.
+func waitingLabel(n int) string {
+	if n > 99 {
+		return "99+"
 	}
-	project, err := protocol.ParseProjectID(pr.ID)
-	node := p.hosts.base.Node
-	if node == (protocol.NodeID{}) {
-		node = p.services.Node
-	}
-	if pr.Host != "" {
-		peer, parseErr := hex.DecodeString(pr.Host)
-		if parseErr != nil || len(peer) != len(node) {
-			return protocol.NodeID{}, protocol.ProjectID{}, false
-		}
-		copy(node[:], peer)
-	}
-	return node, project, err == nil
-}
-
-func (p *workbench) projectBadge(c *ui.Context, pr *native.ProjectMenuProject) string {
-	node, project, valid := p.projectOwner(pr)
-	if !valid {
-		return ""
-	}
-	health := service.HealthUnknown
-	if node == p.services.Node {
-		if charter, found := p.charterFor(project); found {
-			health = charter.Health
-		}
-	} else {
-		for _, row := range p.hosts.index[node].Projects {
-			if row.ID == project {
-				health = row.Charter.Health
-				break
-			}
-		}
-	}
-	// Only a project that needs a look is marked, so a mark stands out; on
-	// track and not yet judged leave the row plain.
-	if health != service.HealthAtRisk && health != service.HealthOffTrack {
-		return ""
-	}
-	label := healthLabel(c, health)
-	dot := ui.Box(c).Role(ui.RoleImage).Label(label).Size(6, 6).Radius(3).Background(healthTone(theme.Of(c), health))
-	kit.Tooltip(c, dot, label)
-	return label
-}
-
-var boardNavIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16M15 4v16"/></svg>`))
-
-// hostTag is node's tag on navigation rows: empty with a single host.
-func (s screen) hostTag(node protocol.NodeID) string {
-	if !s.multiHost() {
-		return ""
-	}
-	for _, h := range s.Hosts {
-		if h.Node == node {
-			return h.Label
-		}
-	}
-	return ""
+	return strconv.Itoa(n)
 }

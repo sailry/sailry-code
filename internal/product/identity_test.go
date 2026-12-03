@@ -98,7 +98,7 @@ func TestExplicitDataDirectoryDoesNotRequireHome(t *testing.T) {
 
 func TestDesktopUsesCodeHostFeedWithCompatibleInstalledHost(t *testing.T) {
 	host := product.Desktop().HostRelease
-	if host != sdkproduct.CodeHost() || !host.Published() || host.Independent() {
+	if host != sdkproduct.SuccessorHost("sailry/sailry-code") || !host.Published() || host.Independent() {
 		t.Fatal("Code desktop did not select its trusted successor Host binding")
 	}
 	if host.Releases() != "https://api.github.com/repos/sailry/sailry-code/releases" ||

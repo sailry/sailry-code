@@ -1,12 +1,45 @@
 package assistantnode
 
 import (
+	"strings"
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestGroupObserverReadsExistingTasksWithoutDispatchTools(t *testing.T) {
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Key: "writer", Name: "Writer"}
+	// A lead change after enqueue must never promote an observer to the acting speaker.
+	team := protocol.TeamProfile{ID: protocol.NewTeamID(), Members: []protocol.RoleID{role.ID}, Lead: &role.ID}
+	host := &stage2ToolHost{}
+	host.teams = []protocol.TeamProfile{team}
+	host.roles = []protocol.RoleProfile{role}
+	host.svc = &BoardService{host: host, store: assistant.NewStore(t.TempDir())}
+	inv := &native.AgentInvocation{}
+	inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: team.ID.String()}
+	inv.Turn.Roles.Team = &protocol.TeamReference{ID: team.ID}
+	inv.Turn.Roles.SelectedRole = role.ID
+	inv.Turn.Roles.ReplySpeaker = role.Name
+	inv.Turn.Roles.GroupObserver = true
+	tools, err := (module{}).ToolsForTurn(t.Context(), host, inv)
+	if err != nil || len(tools) != 1 || tools[0].Definition.Name != "list_project_tasks" {
+		t.Fatalf("observer tools: %v, %v", tools, err)
+	}
+	if !strings.Contains(tools[0].TurnInstruction.Text, groupObserverInstructions) {
+		t.Fatalf("observer instructions: %s", tools[0].TurnInstruction.Text)
+	}
+	identity, err := liveContact(t.Context(), host, inv)
+	if err != nil || identity.ownsTask(assistant.Item{SourceGroup: "team:" + team.ID.String(), Owner: "role:" + role.ID.String()}) {
+		t.Fatalf("observer could act on its group assignment: %+v, %v", identity, err)
+	}
+	board := taskBoard{svc: host.svc, contact: identity}
+	project := protocol.ProjectID{1}
+	if _, err := board.CreateTodo(t.Context(), native.ProjectTaskBoardScope{Project: project}, protocol.CreateProjectTodoInput{Project: project, Title: "Proposal", Message: "Create a task"}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("observer created a task card directly: %v", err)
+	}
+}
 
 func TestGroupAssignmentPolicy(t *testing.T) {
 	lead := protocol.RoleReference{ID: protocol.RoleID{1}, Revision: 2}

@@ -31,7 +31,6 @@ func databaseHost() node.Assembly {
 }
 
 func TestCodeDatabaseWorkspace(t *testing.T) {
-	t.Parallel()
 	w := openRecordedWorkspace(t, native.Assemble(databases.Register))
 	if installed := w.Controller.Snapshot().Plugins; len(installed) != 0 {
 		t.Fatalf("native workspace has an external plugin dependency: %+v", installed)
@@ -40,7 +39,6 @@ func TestCodeDatabaseWorkspace(t *testing.T) {
 }
 
 func TestLegacyDatabaseWorkspace(t *testing.T) {
-	t.Parallel()
 	source := legacyDatabaseSource(t)
 	w := openRecordedWorkspace(t, native.Assembly{})
 	installDatabasePackage(w, source)

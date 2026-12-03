@@ -189,7 +189,7 @@ func triageHandoffTurnInstruction(ctx context.Context, host native.Host, svc *Bo
 						var memberBots []string
 						for _, mid := range t.Members {
 							if name := roleNames[mid]; name != "" {
-								memberBots = append(memberBots, fmt.Sprintf("[%s](sailry-bot://role:%s)", name, mid.String()))
+								memberBots = append(memberBots, fmt.Sprintf("[%s](sailry-bot://role/%s)", name, mid.String()))
 							}
 						}
 						if len(memberBots) > 0 {
@@ -278,7 +278,7 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 				Type:    "triage",
 				ID:      strconv.FormatUint(item.ID, 10),
 				Project: project.String(),
-				Summary: truncateUTF8(triageSummary, 500),
+				Summary: assistant.TruncateUTF8Bytes(triageSummary, 500),
 			},
 		},
 		Label: triageLabel,
@@ -287,7 +287,7 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 		Session:        session,
 		Message:        msg,
 		Origin:         triageHandoffOrigin(),
-		IdempotencyKey: truncateUTF8(key, 256),
+		IdempotencyKey: assistant.TruncateUTF8Bytes(key, 256),
 		AutoStart:      true,
 	})
 }

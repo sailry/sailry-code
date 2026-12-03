@@ -19,7 +19,9 @@ func TestSQLiteStorageStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := map[string]string{
-		"direct": filepath.Join(storage, "copy.sqlite"),
+		"direct":              filepath.Join(storage, "copy.sqlite"),
+		"case-varied storage": filepath.Join(root, "PROFILE", "copy.sqlite"),
+		"dotdot traversal":    filepath.Join(root, "missing") + string(filepath.Separator) + ".." + string(filepath.Separator) + "profile" + string(filepath.Separator) + "copy.sqlite",
 	}
 	if runtime.GOOS != "windows" {
 		alias := filepath.Join(root, "alias")
@@ -43,13 +45,35 @@ func TestSQLiteStorageStatements(t *testing.T) {
 					if _, err := Execute(t.Context(), operation); err == nil {
 						t.Error("SQL accessed Node storage")
 					}
-					if _, err := os.Stat(target); !os.IsNotExist(err) {
+					if _, err := os.Stat(filepath.Join(storage, "copy.sqlite")); !os.IsNotExist(err) {
 						t.Errorf("SQL created a Node profile file: %v", err)
 					}
 				})
 			}
 		})
 	}
+	t.Run("case-varied and uncreated Node storage cannot be opened directly", func(t *testing.T) {
+		for name, candidate := range map[string]struct {
+			storage string
+			target  string
+		}{
+			"existing storage with uppercased path": {
+				storage: storage,
+				target:  filepath.Join(root, "PROFILE", "direct.sqlite"),
+			},
+			"uncreated storage with uppercased path": {
+				storage: filepath.Join(root, "uncreated-profile"),
+				target:  filepath.Join(root, "UNCREATED-PROFILE", "direct.sqlite"),
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				operation := sqliteOperation(candidate.target, false, &Query{SQL: "CREATE TABLE t (id INTEGER)", RowLimit: 1, TimeoutMS: 1000})
+				operation.Storage = candidate.storage
+				_, err := Execute(t.Context(), operation)
+				requireFault(t, err, protocol.ErrorCodePermissionDenied)
+			})
+		}
+	})
 	for name, sql := range map[string]string{
 		"vacuum":    "VACUUM",
 		"export":    "VACUUM INTO '" + strings.ReplaceAll(filepath.Join(root, "export.sqlite"), "'", "''") + "'",

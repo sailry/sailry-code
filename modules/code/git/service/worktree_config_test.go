@@ -172,7 +172,7 @@ func TestServiceReadWorktreeConfigGuards(t *testing.T) {
 					} else {
 						index := filepath.Join(admin, "index")
 						from, to := index, index+".saved"
-						if statusCalls == 2 {
+						if statusCalls%2 == 0 {
 							from, to = to, from
 						}
 						err = os.Rename(from, to)
@@ -199,15 +199,22 @@ func TestServiceReadWorktreeConfigGuards(t *testing.T) {
 						requireFault(t, err, protocol.ErrorCodeInvalidRequest)
 					}
 				}
+			case "changed_index":
+				got, err := s.Status(context.Background(), root)
+				if err != nil || statusCalls != 2 || got.IndexRevision == nil {
+					t.Fatalf("%d status calls, status=%+v, err=%v, want 2 calls and snapshot", statusCalls, got, err)
+				}
+				statusCalls = 0
+				_, err = s.FreshStatus(context.Background(), root)
+				var f *protocol.Fault
+				if !errors.As(err, &f) || f.Code != protocol.ErrorCodeConflict || f.GitInspectionReason != protocol.GitInspectionIndexChanged || statusCalls != 4 {
+					t.Fatalf("%d FreshStatus calls, fault %+v, want 4 calls and conflict/index_changed", statusCalls, f)
+				}
 			default:
 				_, err := s.Status(context.Background(), root)
-				want := protocol.GitInspectionHeadChanged
-				if name == "changed_index" {
-					want = protocol.GitInspectionIndexChanged
-				}
 				var f *protocol.Fault
-				if !errors.As(err, &f) || f.Code != protocol.ErrorCodeConflict || f.GitInspectionReason != want || statusCalls != 2 {
-					t.Fatalf("%d status calls, fault %+v, want 2 calls and conflict/%s", statusCalls, f, want)
+				if !errors.As(err, &f) || f.Code != protocol.ErrorCodeConflict || f.GitInspectionReason != protocol.GitInspectionHeadChanged || statusCalls != 2 {
+					t.Fatalf("%d status calls, fault %+v, want 2 calls and conflict/head_changed", statusCalls, f)
 				}
 			}
 		})

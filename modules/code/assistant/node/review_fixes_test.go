@@ -739,8 +739,8 @@ func TestStepBReadOnlyRPCGuardAndCommandCenterIndex(t *testing.T) {
 	if len(idx.OpenInbox) != 1 || idx.OpenInbox[0].ID != openItem.ID {
 		t.Fatalf("unexpected open inbox in command_center_index: %+v", idx.OpenInbox)
 	}
-	if len(idx.Bots) != 1 || idx.Bots[0].ID != assistant.DefaultBotID || len(idx.History) != 1 || idx.History["shared"].Name != "Shared Bot" {
-		t.Fatalf("unexpected visible Work roster and historical identities: %+v, %+v", idx.Bots, idx.History)
+	if len(idx.Bots) != 0 || len(idx.History) != 0 {
+		t.Fatalf("project index included an executor roster: %+v, %+v", idx.Bots, idx.History)
 	}
 }
 

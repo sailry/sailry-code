@@ -12,29 +12,34 @@ type requestOperation = func(context.Context, []json.RawMessage) (json.RawMessag
 
 type requestHost struct {
 	read   func(context.Context, protocol.Command) (protocol.Output, error)
-	create func(protocol.Command) (string, error)
+	drafts *requestDrafts
 	secret func(string) (protocol.Secret, error)
 	launch func() (any, error)
 }
 
 func (h requestHost) prepareRequest(_ context.Context, args []json.RawMessage) (json.RawMessage, error) {
-	return h.prepare(parseWorkspaceCommand(args))
-}
-
-func parseWorkspaceCommand(args []json.RawMessage) (protocol.Command, error) {
 	value, err := argument[struct {
 		Kind string                     `json:"kind"`
 		Data map[string]json.RawMessage `json:"data"`
 	}](args, 0)
 	if err != nil {
-		return protocol.Command{}, err
+		return nil, err
 	}
 	switch value.Kind {
 	case "remove_ssh", "check_ssh", "trust_ssh", "close_ssh_terminal", "inspect_terminal",
-		"run_ssh", "transfer_ssh", "modify_ssh_file", "cancel_ssh":
-		return decodeCommand(value.Kind, value.Data)
+		"run_ssh", "transfer_ssh", "modify_ssh_file":
+		return h.prepare(decodeCommand(value.Kind, value.Data))
+	case "cancel_ssh":
+		var id protocol.RequestID
+		if json.Unmarshal(value.Data["request"], &id) != nil {
+			return nil, invalid("invalid SSH cancellation target")
+		}
+		if h.drafts == nil || !h.drafts.canCancel(id) {
+			return nil, invalid("SSH operation is not owned by this workspace")
+		}
+		return h.prepare(protocol.Command{Kind: value.Kind, Data: protocol.CommandCancelSshPayload{Request: id}}, nil)
 	default:
-		return protocol.Command{}, invalid("command is not available in this SSH workspace")
+		return nil, invalid("command is not available in this SSH workspace")
 	}
 }
 
@@ -50,7 +55,7 @@ func (h requestHost) listConnections(ctx context.Context, _ []json.RawMessage) (
 	if output.Kind != "ssh_profiles" {
 		return nil, invalid("invalid SSH profile response")
 	}
-	profiles, ok := payload[[]protocol.SshProfile](output.Data)
+	profiles, ok := protocol.DataAs[[]protocol.SshProfile](output.Data)
 	if !ok {
 		return nil, invalid("invalid SSH profiles")
 	}
@@ -160,7 +165,10 @@ func (h requestHost) prepare(command protocol.Command, err error) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	id, err := h.create(command)
+	if h.drafts == nil {
+		return nil, invalid("SSH workspace is closed")
+	}
+	id, err := h.drafts.create(command)
 	if err != nil {
 		return nil, err
 	}
@@ -228,17 +236,6 @@ func argument[T any](args []json.RawMessage, i int) (T, error) {
 		return result, invalid("invalid SSH workspace argument")
 	}
 	return result, nil
-}
-
-func payload[T any](value any) (T, bool) {
-	if direct, ok := value.(T); ok {
-		return direct, true
-	}
-	if pointer, ok := value.(*T); ok && pointer != nil {
-		return *pointer, true
-	}
-	var zero T
-	return zero, false
 }
 
 func invalid(message string) *protocol.Fault {

@@ -18,9 +18,9 @@ commands. Framework contracts and core runtime rules belong to upstream
   and the seven developer modules under `modules/code/`.
 - Depend one-way on `github.com/sailry/sailry-harness` solely through its public
   `sdk/*` Go facades and `apps/mobile` Dart packages (`sailry_mobile`, `sailry_bridge`).
-  Never import Harness `internal/*` packages, fork Harness internals into this
-  repository, or add `replace` directives for `sailry-harness` in `go.mod` or
-  `apps/mobile/pubspec_overrides.yaml`.
+  Never import Harness `internal/*` or `modules/*` packages (in production or
+  test code), fork Harness internals into this repository, or add `replace`
+  directives for `sailry-harness` in `go.mod` or `apps/mobile/pubspec_overrides.yaml`.
 - Keep the Harness revision synchronized: `go.mod` and `apps/mobile/pubspec.yaml`
   (with `pubspec.lock`) must pin the exact same `sailry-harness` Git commit SHA
   (enforced by `.github/actions/mobile/action.yml`).
@@ -41,8 +41,12 @@ commands. Framework contracts and core runtime rules belong to upstream
   `apps/mobile/lib/main.dart`) thin; isolate product identity in
   `internal/product` and assembly wiring in `internal/assembly/*`.
 - Organize each developer feature under `modules/code/<name>/{desktop,node,service}`
-  with tests and fixtures beside the code they test. Keep shared Go test helpers
-  scoped to `internal/testsupport/`.
+  with tests and fixtures beside the code they test. Preserve a strict one-way
+  intra-module DAG: `service` never imports `node`, `desktop`, or `sdk/desktop/*`;
+  `node` never imports `desktop` or `sdk/desktop/*`; `desktop` production code
+  never imports `node` or `sdk/native/node`; and `internal/product` imports no
+  `modules/code/*` or `internal/assembly/*`. Keep shared Go test helpers scoped
+  strictly to `internal/testsupport/`.
 - Keep `internal/product/identity.go` (`ID`, `Version`) and
   `cmd/sailry-code-desktop/mygo.json` (`.version`) synchronized; `release.yml`
   enforces exact parity with the release tag `v<Version>`.
@@ -85,9 +89,15 @@ commands. Framework contracts and core runtime rules belong to upstream
 
 - Preserve accepted shell layout, columns, widths, and shared components from
   `sdk/desktop/controls` and `sdk/desktop/theme`. Modules own page/panel content
-  and release listeners, watches and buffers when unmounted or closed.
+  (`14px` default UI text, `12px` timestamps only, semantic theme tokens only),
+  pre-resolve `i18n.T(c, ...)` strings before async callbacks instead of retaining
+  a render-frame `*ui.Context`, and release listeners, watches, panel tabs and
+  buffers when unmounted or closed. Do not call raw `t.Parallel()` inside headless
+  MyGo `ui.Tester` tests.
 - Keep `modules/code/<name>/desktop/locales/*.yml` aligned with all locale keys
-  registered by that module, and keep user-facing copy short and actionable.
+  registered by that module under a unique module prefix (`assistant_*`,
+  `worktree_*`, `git_*`, etc.) so combined assembly catalogs never collide, and
+  keep user-facing copy short and actionable.
 - Source, comments, logs, diagnostics and public docs are English (except
   `README.zh-CN.md`); user reports are Chinese.
 
@@ -95,9 +105,16 @@ commands. Framework contracts and core runtime rules belong to upstream
 
 - Enforce real boundaries inside each Code service:
   - **Databases**: enforce SQL/row/result bounds (`64 KiB` SQL, `10_000` rows,
-    `512 KiB` output), force `database_query` read-only, gate `database_execute`
-    under session permissions, block SQLite files inside Node storage, and keep
-    passwords/keys out of agent payloads.
+    `512 KiB` serialized output), force `database_query` read-only, gate
+    `database_execute` under session permissions, block SQLite files and attached
+    databases inside Node storage (combining `os.SameFile` ancestor checks,
+    `EvalSymlinks`, and case-folded containment), and keep passwords/keys out of
+    agent payloads.
+  - **Assistant & External Channels**: redact channel credentials via
+    `PublicChannel()` before returning source configurations to clients, verify
+    authenticated external owner bindings (`AllowOwnerCommands` +
+    `ExternalMemberOwner`) before admitting IM commands, and run automated
+    pre-reviews and approval triage in `Silent: true` internal sessions.
   - **SSH**: verify pinned host keys and use connection IDs without exposing
     secrets or `HostPath` / agent sockets across Nodes.
   - **Terminal**: reject reserved environment variables (`SAILRY_*`, `DMUX_*`,

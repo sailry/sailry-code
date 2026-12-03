@@ -205,24 +205,6 @@ func (f *charterDialogState) buildBrief() service.BriefSchedule {
 	}
 }
 
-func charterProjectSelectOptions(s screen, editing bool) []kit.SelectOption {
-	chartered := make(map[string]bool, len(s.Charters))
-	for _, ch := range s.Charters {
-		chartered[ch.Project.String()] = true
-	}
-	var options []kit.SelectOption
-	for _, proj := range s.AvailableProjects {
-		if !editing && chartered[proj.Key] {
-			continue
-		}
-		options = append(options, kit.SelectOption{
-			Value: proj.Key,
-			Label: proj.Name,
-		})
-	}
-	return options
-}
-
 // charterDraft is what Save writes; the dialog compares it with the one it
 // opened with, so Save stays off until something changed.
 func (f *charterDialogState) draft() service.Charter {
@@ -323,6 +305,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 			f.problem = i18n.T(c, "assistant_charter_project_required")
 			return
 		}
+		savedMsg := i18n.T(c, "assistant_charter_saved")
 		f.busy, f.problem = true, ""
 		attempt := f.attempt
 		a.SaveCharter(s.Host, draft, f.expectedRevision, func(err error) {
@@ -334,7 +317,7 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				f.problem = err.Error()
 				return
 			}
-			tasks.finish(c, nil, i18n.T(c, "assistant_charter_saved"))
+			tasks.finish(nil, savedMsg)
 			cancel()
 		})
 	}
@@ -394,9 +377,9 @@ func renderCharterDialog(c *ui.Context, s screen, a screenActions) {
 				ui.Row(c.Key("actions")).FillWidth().Shrink(0).Gap(m.item).Padding(m.item, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 					switch {
 					case f.problem != "":
-						ui.Text(c.Key("problem"), f.problem).FontSize(kit.CaptionFont).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+						ui.Text(c.Key("problem"), f.problem).FontSize(14).TextColor(p.Danger).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
 					case f.editing && changed:
-						ui.Text(c.Key("unsaved"), i18n.T(c, "assistant_charter_unsaved")).FontSize(kit.CaptionFont).TextColor(p.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+						ui.Text(c.Key("unsaved"), i18n.T(c, "assistant_charter_unsaved")).FontSize(14).TextColor(p.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 					default:
 						ui.Box(c.Key("gap")).Grow(1)
 					}
@@ -423,6 +406,21 @@ func renderCharterSettings(c *ui.Context, s screen, f *charterDialogState, locke
 	brief := len(selectedWeekdays(f.briefDays)) > 0
 	check := f.heartbeat > 0
 	kit.Card(c, func() {
+		kit.WideRow(c, "autonomy", i18n.T(c, "assistant_charter_autonomy"), i18n.T(c, "assistant_charter_autonomy_hint"), func() {
+			options := []kit.SelectOption{
+				{Value: string(service.AutonomyObserve), Label: i18n.T(c, "assistant_charter_autonomy_observe")},
+				{Value: string(service.AutonomyPropose), Label: i18n.T(c, "assistant_charter_autonomy_propose")},
+				{Value: string(service.AutonomyAct), Label: i18n.T(c, "assistant_charter_autonomy_act")},
+			}
+			value := string(f.autonomy)
+			el, changed := kit.SelectField(c.Key("autonomy-dd"), "assistant-charter-autonomy", &value, kit.SelectProps{
+				Label: i18n.T(c, "assistant_charter_autonomy"), Options: options, Disabled: locked,
+			})
+			el.Width(c.Theme().Space(40))
+			if changed {
+				f.autonomy = service.Autonomy(value)
+			}
+		})
 		if kit.SwitchRow(c, "brief", i18n.T(c, "assistant_charter_brief"), i18n.T(c, "assistant_charter_brief_hint"), &brief) && !locked {
 			if brief {
 				f.briefDays = [7]bool{true, true, true, true, true, false, false}
@@ -440,7 +438,7 @@ func renderCharterSettings(c *ui.Context, s screen, f *charterDialogState, locke
 					renderScheduleTimezone(c, "brief-tz", &f.briefTimezone, locked)
 				})
 				if f.scheduleError != "" {
-					ui.Text(c.Key("schedule-error"), f.scheduleError).FillWidth().FontSize(kit.CaptionFont).TextColor(p.Danger)
+					ui.Text(c.Key("schedule-error"), f.scheduleError).FillWidth().FontSize(14).TextColor(p.Danger)
 				}
 			})
 		}

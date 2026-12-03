@@ -15,14 +15,14 @@ const (
 	MeetingMinutesConfirmed = "confirmed"
 	MeetingMinutesDismissed = "dismissed"
 
-	maxMeetingTitleBytes        = 200
-	maxMeetingSummaryBytes      = 4096
-	maxMeetingDecisions         = 20
-	maxMeetingDecisionBytes     = 512
-	maxMeetingProposedTodos     = 20
-	maxMeetingTodoTitleBytes    = 200
-	maxMeetingTodoDescBytes     = 2048
-	maxMeetingTodoCriteriaBytes = 1024
+	maxMeetingTitleBytes       = 200
+	maxMeetingSummaryBytes     = 4096
+	maxMeetingDecisions        = 20
+	maxMeetingDecisionBytes    = 512
+	maxMeetingProposedTodos    = 20
+	maxMeetingTodoTitleBytes   = 200
+	maxMeetingTodoDescBytes    = 2048
+	maxLegacyTodoCriteriaBytes = 1024
 )
 
 var errHistoricalMinutes = errors.New("historical group minutes are read-only")
@@ -92,7 +92,10 @@ func validateStoredMeetingMinutes(m MeetingMinutes) error {
 	seenTodos := make(map[uint64]bool, len(m.Todos))
 	for _, td := range m.Todos {
 		if td.ID == 0 || seenTodos[td.ID] || strings.TrimSpace(td.Title) == "" || len(td.Title) > maxMeetingTodoTitleBytes ||
-			len(td.Description) > maxMeetingTodoDescBytes || len(td.AcceptanceCriteria) > maxMeetingTodoCriteriaBytes || !validOwner(td.Owner) {
+			len(td.Description) > maxMeetingTodoDescBytes || !validOwner(td.Owner) {
+			return errors.New("invalid meeting minutes proposed todo")
+		}
+		if len(td.AcceptanceCriteria) > maxLegacyTodoCriteriaBytes && !validCriteria(td.AcceptanceCriteria.Items()) {
 			return errors.New("invalid meeting minutes proposed todo")
 		}
 		seenTodos[td.ID] = true
@@ -198,77 +201,6 @@ func (data *storeData) validateP2() (bool, error) {
 	}
 	droppedP3, err := data.validateP3()
 	return dropped || droppedP3, err
-}
-
-func sortMeetingMinutes(list []MeetingMinutes) {
-	slices.SortStableFunc(list, func(a, b MeetingMinutes) int {
-		aPending, bPending := a.State == MeetingMinutesPending, b.State == MeetingMinutesPending
-		if aPending != bPending {
-			if aPending {
-				return -1
-			}
-			return 1
-		}
-		if a.CreatedAt != b.CreatedAt {
-			if a.CreatedAt > b.CreatedAt {
-				return -1
-			}
-			return 1
-		}
-		if a.ID > b.ID {
-			return -1
-		}
-		if a.ID < b.ID {
-			return 1
-		}
-		return 0
-	})
-}
-
-// SaveMeetingMinutes rejects new entries in the historical Work minutes.
-func (*Store) SaveMeetingMinutes(MeetingMinutes) (MeetingMinutes, error) {
-	return MeetingMinutes{}, errHistoricalMinutes
-}
-
-// ReadMeetingMinutes returns a single stored meeting minutes entry by ID.
-func (s *Store) ReadMeetingMinutes(id uint64) (MeetingMinutes, bool, error) {
-	if id == 0 {
-		return MeetingMinutes{}, false, nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return MeetingMinutes{}, false, err
-	}
-	idx := slices.IndexFunc(data.Minutes, func(m MeetingMinutes) bool { return m.ID == id })
-	if idx < 0 {
-		return MeetingMinutes{}, false, nil
-	}
-	return cloneMeetingMinutes(data.Minutes[idx]), true, nil
-}
-
-// ListMeetingMinutes returns meeting minutes filtered by optional session and
-// closed state, pending newest-first.
-func (s *Store) ListMeetingMinutes(session protocol.SessionID, includeClosed bool) ([]MeetingMinutes, error) {
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return nil, err
-	}
-	var out []MeetingMinutes
-	for _, m := range data.Minutes {
-		if session != (protocol.SessionID{}) && m.Session != session {
-			continue
-		}
-		if !includeClosed && m.State != MeetingMinutesPending {
-			continue
-		}
-		out = append(out, cloneMeetingMinutes(m))
-	}
-	sortMeetingMinutes(out)
-	return out, nil
 }
 
 // ConfirmMeetingMinutes preserves historical proposals and their board links.

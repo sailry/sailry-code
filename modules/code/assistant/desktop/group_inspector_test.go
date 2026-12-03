@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -80,7 +81,7 @@ func TestGroupChannelStatusUsesSharedPluginConnection(t *testing.T) {
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		renderGroupChannels(c, s, group, screenActions{})
+		renderGroupMembers(c, s, group, nil, screenActions{}, nil)
 	}, 420, 540)
 	tester.SetLocale("en")
 	tester.Frame()
@@ -280,7 +281,7 @@ func TestRenderBodyUsesToastInsteadOfTopErrorBanner(t *testing.T) {
 	tester := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		renderBody(c, screen{Error: "boom error", ErrorSeq: 1}, screenActions{}, func(c *ui.Context) {
+		renderBody(c, screen{Error: "boom error", ErrorSeq: 1}, func(c *ui.Context) {
 			ui.Text(c, "body-content")
 		})
 	}, 480, 320)
@@ -307,18 +308,23 @@ func TestWeixinChannelDialogQRLoginAndSave(t *testing.T) {
 	var form *channelDialogState
 	var saved *service.ProjectSource
 	var pollDone func(string, map[string]string, error)
+	var pollCanceled bool
+	var pollCalls int
 	a := screenActions{
-		StartChannelQR: func(driver string, done func(string, string, error)) {
+		StartChannelQR: func(driver string, done func(string, string, error)) context.CancelFunc {
 			if driver != "weixin" {
 				t.Fatalf("unexpected driver %q", driver)
 			}
 			done("qrc_1", "https://liteapp.weixin.qq.com/q/test", nil)
+			return nil
 		},
-		PollChannelQR: func(driver, token string, done func(string, map[string]string, error)) {
+		PollChannelQR: func(driver, token string, done func(string, map[string]string, error)) context.CancelFunc {
 			if driver != "weixin" || token != "qrc_1" {
 				t.Fatalf("unexpected poll args %q %q", driver, token)
 			}
+			pollCalls++
 			pollDone = done
+			return func() { pollCanceled = true }
 		},
 		SaveProjectSource: func(src service.ProjectSource, _ uint64, done func(error)) {
 			saved = &src
@@ -348,8 +354,26 @@ func TestWeixinChannelDialogQRLoginAndSave(t *testing.T) {
 	}
 	settle()
 	click(ui.RoleButton, cat.In("en", "assistant_channel_qr_fetch"))
-	if !tester.HasText(cat.In("en", "assistant_channel_qr_wait")) || pollDone == nil {
-		t.Fatalf("expected QR wait state and active poll: %q", tester.Texts())
+	if !tester.HasText(cat.In("en", "assistant_channel_qr_wait")) || pollDone == nil || pollCalls != 1 {
+		t.Fatalf("expected QR wait state and single active poll (calls=%d): %q", pollCalls, tester.Texts())
+	}
+	pollDone("wait", nil, nil)
+	tester.Frame()
+	tester.Frame()
+	if pollCalls != 1 || form.qrNextPoll.IsZero() {
+		t.Fatalf("expected PollChannelQR throttled across render frames (calls=%d, nextPoll=%v)", pollCalls, form.qrNextPoll)
+	}
+	form.qrNextPoll = time.Now().Add(-time.Millisecond)
+	tester.Frame()
+	if pollCalls != 2 || pollCanceled {
+		t.Fatalf("expected second poll after throttle window elapsed (calls=%d, canceled=%v)", pollCalls, pollCanceled)
+	}
+	click(ui.RoleButton, cat.In("en", "assistant_channel_qr_refresh"))
+	if !pollCanceled {
+		t.Fatal("expected refresh/resetQR to cancel in-flight PollChannelQR")
+	}
+	if pollCalls != 3 || pollDone == nil {
+		t.Fatalf("expected fresh poll after refresh (calls=%d)", pollCalls)
 	}
 	pollDone("confirmed", map[string]string{
 		"bot_token": "tok_qr_1",
@@ -382,7 +406,7 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		renderCharterDialog(c.Key("dlg"), s, screenActions{})
-	}, 900, 760)
+	}, 900, 1200)
 	tester.SetLocale("en")
 	settle := func() { tester.Frame(); tester.Advance(200 * time.Millisecond); tester.Frame() }
 	settle()
@@ -390,13 +414,11 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 	if !tester.HasText("sailry-go") || !tester.HasText(cat.In("en", "assistant_charter_tab_settings")) || !tester.HasText(cat.In("en", "assistant_charter_tab_sources")) {
 		t.Fatalf("missing project title or tabs in %q", tester.Texts())
 	}
-	for _, hidden := range []string{
-		cat.In("en", "assistant_charter_autonomy"),
-		cat.In("en", "assistant_charter_goal"),
-	} {
-		if slices.Contains(tester.Texts(), hidden) {
-			t.Fatalf("project settings should not render %q in %q", hidden, tester.Texts())
-		}
+	if !tester.HasText(cat.In("en", "assistant_charter_autonomy")) {
+		t.Fatalf("project settings should render Autonomy selector in %q", tester.Texts())
+	}
+	if slices.Contains(tester.Texts(), "Goal") {
+		t.Fatalf("project settings should not render %q in %q", "Goal", tester.Texts())
 	}
 	if err := tester.Click(cat.In("en", "assistant_charter_tab_sources")); err != nil {
 		t.Fatalf("failed to click Sources tab: %v (%q)", err, tester.Texts())
@@ -414,6 +436,21 @@ func TestProjectSettingsHeaderAndStackedSourceModal(t *testing.T) {
 	if err := tester.Click("GitHub"); err != nil {
 		t.Fatalf("failed to pick GitHub source kind: %v (%q)", err, tester.Texts())
 	}
+	settle()
+	// Write-backs are optional and fold under Advanced options.
+	if tester.HasText(cat.In("en", "assistant_source_two_way")) {
+		t.Fatal("two-way sync should start folded under Advanced options")
+	}
+	// Scroll the dialog body down so Advanced options is clear of the footer, then expand it.
+	tester.Scroll(450, 500, 0, 2000)
+	settle()
+	advanced, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", "assistant_source_advanced"))
+	if !ok || advanced.Offscreen {
+		t.Fatalf("missing Advanced options: %+v (%q)", advanced, tester.Texts())
+	}
+	tester.ClickAt(advanced.Bounds.X+advanced.Bounds.W/2, advanced.Bounds.Y+advanced.Bounds.H/2)
+	settle()
+	tester.Scroll(450, 500, 0, 2000)
 	settle()
 	for _, want := range []string{
 		cat.In("en", "assistant_source_enabled"),
@@ -488,230 +525,5 @@ func TestSourcesPaneNeverDuplicatesErrorsBelowCards(t *testing.T) {
 	}
 	if tester.HasText("sentry error; github error") {
 		t.Fatalf("sources pane should not duplicate joined poll error below cards: %q", tester.Texts())
-	}
-}
-
-func TestInboxIssueDetailPreservesMultilineSummaryAndMetadata(t *testing.T) {
-	cat := i18n.New(Locales)
-	project := protocol.ProjectID{12}
-	summary := "desktop.inspect_git:busy: git status timed out\nLocation: internal/desktop/git/control.go ((*Control).Record)\nlevel=error · 4 events · 2 users"
-	s := screen{
-		PageLifetime:      1,
-		CanWrite:          true,
-		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
-		ProjectTriage: []service.TriageItem{
-			{
-				ID:        1,
-				Project:   project,
-				SourceID:  "src-sentry",
-				Status:    service.TriageOpen,
-				Title:     "SailryError: desktop.inspect_git:busy",
-				Summary:   summary,
-				Author:    "Alice",
-				Labels:    []string{"error", "high", "go"},
-				UpdatedAt: 1796045400000,
-				Ref: protocol.ExternalRef{
-					Provider: "sentry",
-					Kind:     "issue",
-					ID:       "sailry/sailry-harness/778899",
-					Key:      "SAILRY-HARNESS-77",
-					URL:      "https://sentry.io/organizations/sailry/issues/778899/",
-				},
-			},
-		},
-	}
-	rows := []inboxEntry{{key: "triage-1", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		renderInboxDetail(c, s, screenActions{}, &projectTriageUIState{}, rows, 0, false, nil, nil)
-	}, 960, 720)
-	tester.SetLocale("en")
-	tester.Frame()
-	texts := tester.Texts()
-	for _, want := range []string{"Sentry", "SAILRY-HARNESS-77", "Alice", "error", "high", "go"} {
-		if !slices.Contains(texts, want) {
-			t.Fatalf("inbox issue detail missing %q in %q", want, texts)
-		}
-	}
-	if !tester.HasText("desktop.inspect_git:busy: git status timed out") {
-		t.Fatalf("inbox issue detail missing summary body in %q", texts)
-	}
-}
-
-func TestInboxIssueDetailRendersUnifiedSectionsAndRetry(t *testing.T) {
-	cat := i18n.New(Locales)
-	project := protocol.ProjectID{13}
-	s := screen{
-		PageLifetime:      1,
-		CanWrite:          true,
-		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
-		ProjectTriage: []service.TriageItem{
-			{
-				ID:        7,
-				Project:   project,
-				SourceID:  "src-sentry",
-				Status:    service.TriageOpen,
-				Title:     "SailryError: desktop.inspect_git:busy",
-				Summary:   "fallback summary",
-				UpdatedAt: 1796045400000,
-				Ref: protocol.ExternalRef{
-					Provider: "sentry",
-					Kind:     "issue",
-					ID:       "sailry/sailry-harness/778899",
-					Key:      "SAILRY-HARNESS-77",
-					Revision: "rev-7",
-				},
-			},
-		},
-	}
-	calls := 0
-	actions := screenActions{
-		ReadTriageDetail: func(_ protocol.ProjectID, id uint64, refresh bool, done func(service.TriageDetail, string, error)) {
-			calls++
-			if !refresh {
-				done(service.TriageDetail{
-					ItemID:       id,
-					Live:         true,
-					Facts:        []service.TriageDetailFact{{Label: "Environment", Value: "production", Tone: service.TriageDetailToneInfo}},
-					BodyMarkdown: "**SailryError**: git status timed out",
-					Sections: []service.TriageDetailSection{
-						{ID: "stack", Kind: service.TriageDetailSectionCode, Title: "Stack trace", Language: "go", Code: "control.go:88 (*Control).Record"},
-						{ID: "ctx", Kind: service.TriageDetailSectionKV, Title: "Context & Tags", Items: []service.TriageDetailKV{{Key: "os.name", Value: "macOS"}}},
-						{ID: "bc", Kind: service.TriageDetailSectionTimeline, Title: "Breadcrumbs", Events: []service.TriageDetailEvent{{Kind: "git", Time: "2026-11-30 21:39 UTC", Body: "started git status"}}},
-					},
-				}, "partial warning", nil)
-				return
-			}
-			done(service.TriageDetail{ItemID: id, Live: true, BodyMarkdown: "Refreshed body"}, "", nil)
-		},
-	}
-	rows := []inboxEntry{{key: "triage-7", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
-	}, 960, 760)
-	tester.SetLocale("en")
-	tester.Frame()
-	tester.Frame()
-	if calls != 1 {
-		t.Fatalf("expected 1 ReadTriageDetail call, got %d", calls)
-	}
-	for _, want := range []string{
-		"Environment",
-		"production",
-		"Stack trace",
-		"Context & Tags",
-		"os.name",
-		"macOS",
-		"Breadcrumbs",
-		"started git status",
-		cat.In("en", "assistant_triage_detail_retry"),
-	} {
-		if !tester.HasText(want) {
-			t.Fatalf("unified inbox detail missing %q in %q", want, tester.Texts())
-		}
-	}
-	if err := tester.Click(cat.In("en", "assistant_triage_detail_retry")); err != nil {
-		t.Fatalf("click Retry: %v", err)
-	}
-	tester.Frame()
-	if calls != 2 || !tester.HasText("Refreshed body") {
-		t.Fatalf("expected retry to refresh detail: calls=%d texts=%q", calls, tester.Texts())
-	}
-}
-
-func TestInboxFiltersToolbarActionsAndOwnerAvatars(t *testing.T) {
-	cat := i18n.New(Locales)
-	project := protocol.ProjectID{14}
-	teamKey := "team:dev"
-	s := screen{
-		PageLifetime:      1,
-		CanWrite:          true,
-		AvailableProjects: []projectRow{{Key: project.String(), Name: "sailry-go"}},
-		Charters:          []service.Charter{{Project: project, Lead: teamKey}},
-		Recipients: []recipientRow{{
-			Key:           teamKey,
-			ID:            "dev",
-			Name:          "Dev Squad",
-			Group:         "team",
-			MemberAvatars: []string{"bot:a", "bot:b"},
-		}},
-		ProjectTriage: []service.TriageItem{
-			{
-				ID:        9,
-				Project:   project,
-				SourceID:  "src-sentry",
-				Status:    service.TriageOpen,
-				Title:     "desktop.inspect_git:busy",
-				Summary:   "summary text",
-				Labels:    []string{"SailryError", "error", "native"},
-				UpdatedAt: 1796045400000,
-				Ref: protocol.ExternalRef{
-					Provider: "sentry",
-					Kind:     "issue",
-					ID:       "sailry/sailry-harness/778899",
-					Key:      "SAILRY-HARNESS-77",
-					URL:      "https://sentry.io/organizations/sailry/issues/778899/",
-					Revision: "rev-9",
-				},
-			},
-		},
-	}
-	actions := screenActions{
-		PromoteTriageItem: func(protocol.ProjectID, uint64, func(service.Item, error)) {},
-		HandoffTriageItem: func(protocol.ProjectID, uint64, func(error)) {},
-		DismissTriageItem: func(protocol.ProjectID, uint64, func(error)) {},
-		ReadTriageDetail: func(_ protocol.ProjectID, id uint64, _ bool, done func(service.TriageDetail, string, error)) {
-			done(service.TriageDetail{
-				ItemID: id,
-				Live:   true,
-				Facts: []service.TriageDetailFact{
-					{Label: "Level", Value: "error"},
-					{Label: "Platform", Value: "native"},
-					{Label: "Environment", Value: "beta"},
-				},
-			}, "", nil)
-		},
-	}
-	rows := []inboxEntry{{key: "triage-9", feed: workFeedEntry{kind: inboxIssues, index: 0, at: 1796045400000}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, cat)
-		theme.Apply(c, "", theme.Light)
-		ui.Column(c.Key("wrap")).Fill().Children(func() {
-			renderInboxHeader(c, s, actions)
-			renderInboxDetail(c, s, actions, &projectTriageUIState{}, rows, 0, false, nil, nil)
-		})
-	}, 1100, 720)
-	tester.SetLocale("en")
-	tester.Frame()
-	tester.Frame()
-	texts := tester.Texts()
-	for _, want := range []string{
-		cat.In("en", "assistant_project"),
-		"Dev Squad",
-		"Environment",
-		"beta",
-	} {
-		if !tester.HasText(want) {
-			t.Fatalf("inbox header/detail missing %q in %q", want, texts)
-		}
-	}
-	for _, label := range []string{
-		cat.In("en", "assistant_triage_create_task"),
-		cat.In("en", "assistant_triage_handoff"),
-		cat.In("en", "assistant_triage_dismiss"),
-		cat.In("en", "assistant_triage_open_link"),
-	} {
-		if _, ok := tester.AccessByRole(ui.RoleButton, label); !ok {
-			t.Fatalf("inbox detail toolbar missing icon button %q", label)
-		}
-	}
-	// Duplicate facts whose values already appear in item.Labels ("error", "native") must be omitted.
-	for _, dup := range []string{"Level", "Platform"} {
-		if tester.HasText(dup) {
-			t.Fatalf("inbox detail should deduplicate %q in %q", dup, texts)
-		}
 	}
 }

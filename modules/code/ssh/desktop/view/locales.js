@@ -25,6 +25,8 @@ const en = {
   "files_cut": "Cut",
   "files_directory_empty": "Empty directory",
   "files_download": "Save as",
+  "files_download_changed": "Remote file changed during download",
+  "files_download_conflict": "Destination file already exists or changed",
   "files_download_destination": "Could not save the download",
   "files_download_failed": "Download failed",
   "files_load_more": "Load more",
@@ -34,6 +36,7 @@ const en = {
   "files_rename": "Rename",
   "files_upload": "Upload",
   "files_upload_cancelled": "Upload cancelled",
+  "files_upload_changed": "Selected file changed during upload",
   "files_upload_failed": "Upload failed",
   "files_upload_name": "Invalid file name",
   "files_upload_picker": "Could not open the file picker",
@@ -153,6 +156,8 @@ const zh = {
   "files_cut": "剪切",
   "files_directory_empty": "空文件夹",
   "files_download": "另存为",
+  "files_download_changed": "下载过程中远程文件已变更，请重试",
+  "files_download_conflict": "目标文件已存在或已变更，请重新选择保存位置",
   "files_download_destination": "无法保存下载，请检查目标路径和权限",
   "files_download_failed": "下载失败，请检查文件和连接后重试",
   "files_extend_down": "向下扩展选择",
@@ -164,6 +169,7 @@ const zh = {
   "files_rename": "重命名",
   "files_upload": "上传",
   "files_upload_cancelled": "上传已取消",
+  "files_upload_changed": "上传过程中所选文件已变更，请重试",
   "files_upload_failed": "上传失败，请检查文件和连接后重试",
   "files_upload_name": "文件名无效",
   "files_upload_picker": "无法打开文件选择窗口",
@@ -185,9 +191,9 @@ const zh = {
   "settings_edit": "编辑",
   "settings_name": "名称",
   "settings_save": "保存",
-  "shortcut_sync": "刷新主机状态",
+  "shortcut_sync": "同步",
   "ssh": "SSH",
-  "ssh_agent": "执行主机的 SSH Agent",
+  "ssh_agent": "执行端的 SSH Agent",
   "ssh_agent_short": "SSH Agent",
   "ssh_assistant": "SSH 助手",
   "ssh_auth_failed": "认证失败，请检查凭据",
@@ -266,5 +272,6 @@ const zh = {
   "sharing_projects": "项目共享",
   "sharing_title": "使用范围"
 };
-export const messages = locale => locale.startsWith('zh') ? {...en,...zh} : en;
+const isTraditionalZh = locale => /^zh[-_](tw|hk|mo|hant)\b/i.test(String(locale || ''));
+export const messages = locale => /^zh\b/i.test(String(locale || '')) && !isTraditionalZh(locale) ? {...en,...zh} : en;
 export const format = (text,values) => text.replace(/%\{([^}]+)\}/g,(token,key)=>Object.hasOwn(values,key) ? String(values[key]) : token);

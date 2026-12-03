@@ -27,7 +27,7 @@ export class Request {
     } finally { this.running=false; cx.notify(); }
   }
   async cancel() {
-    if (!['run_ssh','check_ssh','open_ssh_terminal','transfer_ssh','install_host'].includes(this.command?.kind)) return;
+    if (!['run_ssh','check_ssh','open_ssh_terminal','transfer_ssh'].includes(this.command?.kind)) return;
     const id=prepareRequest({kind:'cancel_ssh',data:{request:this.id}});
     try { await completeRequest(id); } finally { forgetRequest(id); }
   }

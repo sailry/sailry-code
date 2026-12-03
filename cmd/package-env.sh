@@ -10,5 +10,3 @@ export SAILRY_PRODUCT=code
 export SAILRY_DESKTOP_DIR=cmd/sailry-code-desktop
 export SAILRY_HOST_COMMAND=./cmd/sailry-code-host
 export SAILRY_RELEASE_REPOSITORY=https://github.com/sailry/sailry-code
-version=$(jq -er .version cmd/sailry-code-desktop/mygo.json)
-export SAILRY_PACKAGE_LDFLAGS="${SAILRY_PACKAGE_LDFLAGS:-} -X github.com/sailry/sailry-harness/internal/link.ProductVersion=$version"

@@ -197,6 +197,9 @@ func pollWeixinQRStatus(ctx context.Context, client *http.Client, qrToken string
 	if botID := strings.TrimSpace(resp.ILinkBotID); botID != "" {
 		cfg["bot_id"] = botID
 	}
+	if userID := strings.TrimSpace(resp.ILinkUserID); userID != "" {
+		cfg["owner_external_id"] = userID
+	}
 	return status, cfg, nil
 }
 

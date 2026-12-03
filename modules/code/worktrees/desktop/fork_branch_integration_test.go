@@ -3,6 +3,7 @@ package worktreesdesktop_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,10 +60,10 @@ func TestForkFromBranchRequiresBothModules(t *testing.T) {
 			baseCommit := runGit(t, root, "rev-parse", "HEAD")
 			runGit(t, root, "switch", "main")
 			project := w.CreateProject("Fork fixture", root)
-			var calls atomic.Int32
+			var turnCalls atomic.Int32
 			var session protocol.Session
 			if variant.git && variant.worktrees {
-				session = completedForkSource(t, w, project.ID, &calls)
+				session = completedForkSource(t, w, project.ID, &turnCalls)
 			} else {
 				session = w.OpenProjectSession(project.ID)
 			}
@@ -158,18 +159,17 @@ func TestForkFromBranchRequiresBothModules(t *testing.T) {
 			if len(original.Page.Runs) != 1 || len(copied.Page.Runs) != 1 || original.Page.Runs[0].Status != protocol.ConversationStatusCompleted ||
 				copied.Page.Runs[0].Status != protocol.ConversationStatusCompleted || copied.Page.Runs[0].Turn != original.Page.Runs[0].Turn ||
 				forked.Fork.Through != original.Page.Runs[0].Turn ||
-				len(copied.Page.Queue.Items) != 0 || calls.Load() != 1 {
-				t.Fatalf("fork did not copy history without replay: original=%+v fork=%+v model requests=%d", original.Page.Runs, copied.Page.Runs, calls.Load())
+				len(copied.Page.Queue.Items) != 0 || turnCalls.Load() != 1 {
+				t.Fatalf("fork did not copy history without replay: original=%+v fork=%+v turn model requests=%d", original.Page.Runs, copied.Page.Runs, turnCalls.Load())
 			}
 		})
 	}
 }
 
-func completedForkSource(t *testing.T, w *support.Window, project protocol.ProjectID, calls *atomic.Int32) protocol.Session {
+func completedForkSource(t *testing.T, w *support.Window, project protocol.ProjectID, turnCalls *atomic.Int32) protocol.Session {
 	t.Helper()
 	const key = "fixture-key"
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		calls.Add(1)
 		if request.Method != http.MethodPost || request.URL.Path != "/v1/chat/completions" {
 			t.Errorf("unexpected model request: %s %s", request.Method, request.URL.Path)
 			writer.WriteHeader(http.StatusNotFound)
@@ -180,8 +180,27 @@ func completedForkSource(t *testing.T, w *support.Window, project protocol.Proje
 			writer.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Errorf("read model request body: %v", err)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		isTurn := strings.Contains(string(body), "Keep this saved turn") && strings.Contains(string(body), `"set_session_title"`)
+		if isTurn {
+			turnCalls.Add(1)
+		}
+		if !isTurn && !strings.Contains(string(body), `"stream":true`) {
+			writer.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(writer, `{"id":"fixture","object":"chat.completion","model":"fixture","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"[]"},"finish_reason":"stop"}]}`)
+			return
+		}
+		answer := "[]"
+		if isTurn {
+			answer = "History fixture answer"
+		}
 		writer.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(writer, `data: {"id":"fixture","object":"chat.completion.chunk","model":"fixture","created":1,"choices":[{"index":0,"delta":{"role":"assistant","content":"History fixture answer"},"finish_reason":null}]}`+"\n\n")
+		fmt.Fprintf(writer, `data: {"id":"fixture","object":"chat.completion.chunk","model":"fixture","created":1,"choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", answer)
 		fmt.Fprint(writer, `data: {"id":"fixture","object":"chat.completion.chunk","model":"fixture","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}`+"\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(server.Close)
@@ -226,8 +245,8 @@ func completedForkSource(t *testing.T, w *support.Window, project protocol.Proje
 	awaitSourceTurn(t, w, session, queued.ID, changed)
 	history := readForkHistory(t, w, session.ID)
 	if len(history.Page.Runs) != 1 || history.Page.Runs[0].Turn != queued.ID || history.Page.Runs[0].Status != protocol.ConversationStatusCompleted ||
-		len(history.Page.Queue.Items) != 0 || calls.Load() != 1 {
-		t.Fatalf("source conversation has unexpected saved history: runs=%+v queue=%+v model requests=%d", history.Page.Runs, history.Page.Queue.Items, calls.Load())
+		len(history.Page.Queue.Items) != 0 || turnCalls.Load() != 1 {
+		t.Fatalf("source conversation has unexpected saved history: runs=%+v queue=%+v turn model requests=%d", history.Page.Runs, history.Page.Queue.Items, turnCalls.Load())
 	}
 
 	w.OpenSession(session.ID.String())

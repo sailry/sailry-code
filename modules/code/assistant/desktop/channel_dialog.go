@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/assistant/service"
@@ -12,21 +14,27 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+const (
+	qrPollInterval = 1500 * time.Millisecond
+	qrErrorBackoff = 3 * time.Second
+)
+
 type channelDialogState struct {
-	form                 sourcesDialogState
-	members              []service.ExternalMember
-	deleting             *service.ProjectSource
-	projectKey           string
-	previous             service.ProjectSource
-	hadTaskNotifications bool
-	host                 protocol.NodeID
-	lifetime             uint64
-	qrToken              string
-	qrURL                string
-	qrStatus             string
-	qrErr                string
-	qrBusy               bool
-	qrAttempt            int
+	form       sourcesDialogState
+	members    []service.ExternalMember
+	deleting   *service.ProjectSource
+	projectKey string
+	previous   service.ProjectSource
+	host       protocol.NodeID
+	lifetime   uint64
+	qrToken    string
+	qrURL      string
+	qrStatus   string
+	qrErr      string
+	qrBusy     bool
+	qrAttempt  int
+	qrNextPoll time.Time
+	qrCancel   context.CancelFunc
 }
 type channelDialogKey struct{}
 
@@ -35,8 +43,13 @@ func channelUIOf(c *ui.Context) *channelDialogState {
 }
 
 func (d *channelDialogState) resetQR() {
+	if d.qrCancel != nil {
+		d.qrCancel()
+		d.qrCancel = nil
+	}
 	d.qrToken, d.qrURL, d.qrStatus, d.qrErr = "", "", "", ""
 	d.qrBusy = false
+	d.qrNextPoll = time.Time{}
 	d.qrAttempt++
 }
 
@@ -46,7 +59,6 @@ func (d *channelDialogState) edit(s screen, recipient string, src service.Projec
 	d.host, d.lifetime = s.Host, s.PageLifetime
 	d.members = slices.Clone(src.ExternalMembers)
 	d.previous = service.ProjectSource{Kind: src.Kind, Driver: src.Driver, ConfiguredSecrets: slices.Clone(src.ConfiguredSecrets), Config: map[string]string{"app_id": src.Config["app_id"], "bot_id": src.Config["bot_id"]}}
-	d.hadTaskNotifications = src.TwoWay.CommentOnDelivered || src.TwoWay.CommentOnDone
 	d.projectKey = ""
 	if src.Project != (protocol.ProjectID{}) {
 		d.projectKey = src.Project.String()
@@ -204,36 +216,61 @@ func missingPluginField(c *ui.Context, s screen, f *sourcesDialogState) string {
 func renderChannelQRLogin(c *ui.Context, a screenActions, d *channelDialogState, f *sourcesDialogState, driverID string, locked bool) {
 	p := theme.Of(c)
 	if d.qrToken != "" && (d.qrStatus == "wait" || d.qrStatus == "scaned") && !d.qrBusy && a.PollChannelQR != nil {
-		d.qrBusy = true
-		attempt := d.qrAttempt
-		token := d.qrToken
-		a.PollChannelQR(driverID, token, func(status string, cfg map[string]string, err error) {
-			if d.qrAttempt != attempt {
-				return
+		if wait := time.Until(d.qrNextPoll); wait > 0 {
+			c.After(wait)
+		} else {
+			if d.qrCancel != nil {
+				d.qrCancel()
+				d.qrCancel = nil
 			}
-			d.qrBusy = false
-			if err != nil {
-				d.qrErr = err.Error()
-				d.qrStatus = ""
-				return
-			}
-			d.qrErr = ""
-			d.qrStatus = status
-			if status == "confirmed" {
-				if f.pluginConfig == nil {
-					f.pluginConfig = map[string]string{}
+			d.qrBusy = true
+			attempt := d.qrAttempt
+			token := d.qrToken
+			cancel := a.PollChannelQR(driverID, token, func(status string, cfg map[string]string, err error) {
+				if d.qrAttempt != attempt {
+					return
 				}
-				for k, v := range cfg {
-					if tv := strings.TrimSpace(v); tv != "" {
-						f.pluginConfig[k] = tv
+				d.qrBusy = false
+				d.qrCancel = nil
+				if err != nil {
+					d.qrErr = err.Error()
+					d.qrNextPoll = time.Now().Add(qrErrorBackoff)
+					return
+				}
+				d.qrErr = ""
+				d.qrStatus = status
+				switch status {
+				case "confirmed":
+					if f.pluginConfig == nil {
+						f.pluginConfig = map[string]string{}
 					}
+					for k, v := range cfg {
+						if tv := strings.TrimSpace(v); tv != "" {
+							f.pluginConfig[k] = tv
+							if k == "owner_external_id" {
+								f.ownerExternalID = tv
+								if f.expectedRevision == 0 {
+									f.allowOwnerCommands = true
+								}
+							}
+						}
+					}
+					d.qrToken, d.qrURL = "", ""
+					d.qrNextPoll = time.Time{}
+					f.problem = ""
+				case "expired":
+					d.qrToken = ""
+					d.qrNextPoll = time.Time{}
+				case "wait", "scaned":
+					d.qrNextPoll = time.Now().Add(qrPollInterval)
 				}
-				d.qrToken, d.qrURL = "", ""
-				f.problem = ""
-			} else if status == "expired" {
-				d.qrToken = ""
+			})
+			if d.qrAttempt == attempt && d.qrBusy {
+				d.qrCancel = cancel
+			} else if cancel != nil {
+				cancel()
 			}
-		})
+		}
 	}
 	btnLabel := i18n.T(c, "assistant_channel_qr_fetch")
 	if d.qrURL != "" || d.qrStatus == "expired" || d.qrStatus == "confirmed" {
@@ -247,18 +284,25 @@ func renderChannelQRLogin(c *ui.Context, a screenActions, d *channelDialogState,
 		d.qrStatus = "loading"
 		d.qrBusy = true
 		attempt := d.qrAttempt
-		a.StartChannelQR(driverID, func(qrToken, qrURL string, err error) {
+		cancel := a.StartChannelQR(driverID, func(qrToken, qrURL string, err error) {
 			if d.qrAttempt != attempt {
 				return
 			}
 			d.qrBusy = false
+			d.qrCancel = nil
 			if err != nil {
 				d.qrStatus = ""
 				d.qrErr = err.Error()
 				return
 			}
 			d.qrToken, d.qrURL, d.qrStatus, d.qrErr = qrToken, qrURL, "wait", ""
+			d.qrNextPoll = time.Time{}
 		})
+		if d.qrAttempt == attempt && d.qrBusy {
+			d.qrCancel = cancel
+		} else if cancel != nil {
+			cancel()
+		}
 	}
 	ui.Column(c.Key("qr-login")).FillWidth().Gap(10).Padding(12, 14).Radius(p.Radius).Border(1, p.Primary.Alpha(0.24)).Background(p.Background.Mix(p.Primary, 0.06)).Children(func() {
 		ui.Row(c.Key("qr-head")).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
@@ -296,6 +340,9 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 		d.deleting = nil
 	}
 	if !f.open {
+		if d.qrCancel != nil {
+			d.resetQR()
+		}
 		return
 	}
 	if d.host != s.Host || d.lifetime != s.PageLifetime || s.View != viewRecipient || f.targetRecipient != s.Identity.Key {
@@ -358,6 +405,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 		} else {
 			src.Kind, src.PackageID = service.SourceKindPlugin, f.packageID
 		}
+		savedMsg := i18n.T(c, "assistant_source_saved")
 		f.busy, f.problem = true, ""
 		f.attempt++
 		attempt := f.attempt
@@ -373,7 +421,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 			if a.RefreshSourceAccounts != nil {
 				a.RefreshSourceAccounts()
 			}
-			tasks.finish(c, nil, i18n.T(c, "assistant_source_saved"))
+			tasks.finish(nil, savedMsg)
 			closeDialog()
 		})
 	}
@@ -390,7 +438,7 @@ func renderChannelDialog(c *ui.Context, s screen, a screenActions) {
 				})
 			})
 			if f.problem != "" {
-				ui.Text(c.Key("error"), f.problem).FontSize(kit.CaptionFont).TextColor(theme.Of(c).Danger)
+				ui.Text(c.Key("error"), f.problem).FontSize(14).TextColor(theme.Of(c).Danger)
 			}
 			ui.Row(c.Key("actions")).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "assistant_group_cancel")).Disabled(f.busy).OnClick(closeDialog)

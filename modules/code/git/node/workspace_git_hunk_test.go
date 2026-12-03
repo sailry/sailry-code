@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/sailry/sailry-code/internal/testsupport/node"
 	gitnode "github.com/sailry/sailry-code/modules/code/git/node"
-	filesnode "github.com/sailry/sailry-harness/modules/files/node"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"os"
 	"path/filepath"
@@ -23,7 +22,8 @@ import (
 
 func TestManualGitHunkAdmission(t *testing.T) {
 	t.Parallel()
-	assembly := native.Assembly{Modules: []native.Module{gitnode.Module(), filesnode.Module()}}
+	assembly := native.HarnessAssembly()
+	assembly.Modules = append(assembly.Modules, gitnode.Module())
 	node := nodetest.Start(t, filepath.Join(t.TempDir(), "profile"), nil, native.Options{Assembly: assembly})
 	t.Cleanup(func() {
 		if err := node.Stop(context.Background()); err != nil {

@@ -87,7 +87,7 @@ func matchesDatabaseSession(session view.Session, id protocol.DatabaseID) bool {
 		!view.IsLegacyPackage(assistant.Package.Name, assistant.Package.Digest)) {
 		return false
 	}
-	got, ok := payload[protocol.DatabaseID](resource.Data)
+	got, ok := protocol.DataAs[protocol.DatabaseID](resource.Data)
 	return ok && got == id
 }
 

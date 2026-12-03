@@ -74,6 +74,12 @@ func TestSailryDispatchesMentionedExecutorsUnderProjectAutonomy(t *testing.T) {
 		decisions++
 		return "deny"
 	}
+	// A project that asks to propose confirms each task; one without a
+	// charter would dispatch directly.
+	proposed, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", proj.ID, map[string]any{"project": proj.ID, "expected_revision": 0, "autonomy": "propose"})
+	if fault != nil {
+		t.Fatal(fault)
+	}
 	before := send("Prepare a task for Storefront.", true)
 	assistantAwaitTurn(t, owner, before, deny)
 	board := assistant.NewStore(profile)
@@ -81,7 +87,7 @@ func TestSailryDispatchesMentionedExecutorsUnderProjectAutonomy(t *testing.T) {
 	if err != nil || len(cards) != 0 || decisions != 1 {
 		t.Fatalf("propose created work before confirmation: cards=%+v decisions=%d error=%v", cards, decisions, err)
 	}
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", proj.ID, map[string]any{"project": proj.ID, "expected_revision": 0, "autonomy": "act"}); fault != nil {
+	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", proj.ID, map[string]any{"project": proj.ID, "expected_revision": proposed.Revision, "autonomy": "act"}); fault != nil {
 		t.Fatal(fault)
 	}
 	create.ID = "untagged"

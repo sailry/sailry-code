@@ -61,10 +61,7 @@ func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input pro
 			target = strings.TrimSpace(charter.Lead)
 		}
 	}
-	perm, err := svc.store.ContactPermission(target)
-	if err != nil {
-		perm = protocol.PermissionProject
-	}
+	perm := svc.contactExecutionPermission(target)
 	return model, &perm
 }
 
@@ -135,7 +132,7 @@ func emitPluginWorkDelivery(ctx context.Context, host native.Host, pkg, sourceID
 }
 
 func (module) ID() string                    { return assistantModuleID }
-func (module) ReplacesPlugins() []string     { return nil }
+func (module) ReplacesPlugins() []string     { return []string{"assistant"} }
 func (module) ProvidesDiscussionTools() bool { return true }
 
 func (m module) OpenModuleService(ctx context.Context, profilePath string) (native.ModuleService, error) {
@@ -192,7 +189,8 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		return nil, nil
 	}
 	if inv != nil && isOwnerPreReviewSession(inv.Session) {
-		if !isOwnerPreReviewTurn(inv) {
+		batchSynth := isBatchSynthesisTurn(inv)
+		if !isOwnerPreReviewTurn(inv) && !batchSynth {
 			return nil, nil
 		}
 		if host != nil {
@@ -209,14 +207,44 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		var tools []native.Tool
 		for _, spec := range catalog.Tools {
 			switch spec.Name {
+			case "read_task_session":
+				tool, err := buildReadTaskSessionTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+			case "request_task_input":
+				if batchSynth {
+					continue
+				}
+				tool, err := buildRequestTaskInputTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
 			case "return_task_for_rework":
+				if batchSynth {
+					continue
+				}
 				tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
 				if err != nil {
 					return nil, err
 				}
 				tools = append(tools, tool)
 			case "complete_task_pre_review":
+				if batchSynth {
+					continue
+				}
 				tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+			case "complete_batch_synthesis":
+				if !batchSynth {
+					continue
+				}
+				tool, err := buildCompleteBatchSynthesisTool(spec, host, svc, inv)
 				if err != nil {
 					return nil, err
 				}
@@ -296,6 +324,9 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			return nil, nil
 		}
 
+		if localUser && inv.Run.TurnOrigin == nil {
+			_ = svc.store.ClearFeedbackSummaries(charter.Lead)
+		}
 		observeOnly := charter.Autonomy == assistant.AutonomyObserve
 		endMeeting := isEndMeetingTurn(inv)
 		planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
@@ -447,6 +478,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	}
 
 	if localUser && svc != nil && svc.store != nil && inv.Run.TurnOrigin == nil && inv.Session.ID != (protocol.SessionID{}) {
+		_ = svc.store.ClearFeedbackSummaries(assistant.LeadBot)
 		chat, err := svc.store.ReadSailryChat()
 		if err != nil {
 			return nil, err
@@ -511,6 +543,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				continue
 			}
 			tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, protocol.ProjectID{})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
+		case "accept_task":
+			if !localUser || planMode || roleReadOnly || !ownerConfirmationTurn(inv) {
+				continue
+			}
+			tool, err := buildAcceptTaskTool(spec, host, svc, inv, protocol.ProjectID{})
 			if err != nil {
 				return nil, err
 			}
@@ -589,11 +631,13 @@ func (s *BoardService) executorModel(project protocol.ProjectID) *protocol.RoleM
 	return charter.ExecutorModel
 }
 
+func hasAssistantTurnOrigin(inv *native.AgentInvocation, label string) bool {
+	return inv != nil && inv.Run.TurnOrigin != nil &&
+		inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == label
+}
+
 func isBriefWakeTurn(inv *native.AgentInvocation) bool {
-	if inv == nil || inv.Run.TurnOrigin == nil {
-		return false
-	}
-	return inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == dailyBriefOriginLabel
+	return hasAssistantTurnOrigin(inv, dailyBriefOriginLabel)
 }
 
 func extractBriefWakeEventID(inv *native.AgentInvocation) string {
@@ -614,17 +658,11 @@ func extractBriefWakeEventID(inv *native.AgentInvocation) string {
 }
 
 func isHeartbeatWakeTurn(inv *native.AgentInvocation) bool {
-	if inv == nil || inv.Run.TurnOrigin == nil {
-		return false
-	}
-	return inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == "Heartbeat"
+	return hasAssistantTurnOrigin(inv, "Heartbeat")
 }
 
 func isEndMeetingTurn(inv *native.AgentInvocation) bool {
-	if inv == nil || inv.Run.TurnOrigin == nil {
-		return false
-	}
-	return inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == endMeetingOriginLabel
+	return hasAssistantTurnOrigin(inv, endMeetingOriginLabel)
 }
 
 func sessionMatchesLeadRoster(session protocol.Session, lead string) bool {
@@ -784,4 +822,4 @@ func botConversation(inv *native.AgentInvocation) bool {
 	return activeSailryDiscussion(s)
 }
 
-const managerInstructions = "You are Sailry, the sole Work manager across the user's projects. A mentioned Bot or Squad is an executor: it never replies in this conversation. For each requested task, look up the exact target project and the selected Bot or Squad ID and revision with list_project_tasks. Use dispatch_project_task once per independent assignment, omitting team and role to use the default model. Use the project's structured reference when selecting it. " + coordinatorRules
+const managerInstructions = "You manage work across the user's projects. In this conversation, a mentioned Bot or Squad is an executor. For each requested task, look up the exact target project and the selected Bot or Squad ID and revision with list_project_tasks. Use dispatch_project_task once per independent assignment, omitting team and role to use the default model. Use the project's structured reference when selecting it. " + coordinatorRules

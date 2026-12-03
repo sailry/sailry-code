@@ -184,8 +184,8 @@ func handleOwnerIMCommand(
 		if len(inboxOnly) != 1 {
 			return false, "", false, nil
 		}
-		reply, err := resolveIMInboxOption(svc, *inboxOnly[0].Inbox, cmd.OptionIdx)
-		return true, reply, true, err
+		reply, mutated, err := resolveIMInboxOption(ctx, host, svc, *inboxOnly[0].Inbox, cmd.OptionIdx)
+		return true, reply, mutated, err
 	}
 	if len(candidates) > 1 {
 		var b strings.Builder
@@ -204,16 +204,16 @@ func handleOwnerIMCommand(
 		return executeIMReviewCandidate(ctx, host, svc, cand.Task, cmd)
 	case "inbox":
 		if cmd.OptionIdx > 0 && cmd.OptionIdx <= len(cand.Inbox.Options) {
-			reply, err := resolveIMInboxOption(svc, *cand.Inbox, cmd.OptionIdx)
-			return true, reply, true, err
+			reply, mutated, err := resolveIMInboxOption(ctx, host, svc, *cand.Inbox, cmd.OptionIdx)
+			return true, reply, mutated, err
 		}
 		if cmd.Kind == imActionApprove && len(cand.Inbox.Options) >= 1 {
-			reply, err := resolveIMInboxOption(svc, *cand.Inbox, 1)
-			return true, reply, true, err
+			reply, mutated, err := resolveIMInboxOption(ctx, host, svc, *cand.Inbox, 1)
+			return true, reply, mutated, err
 		}
 		if (cmd.Kind == imActionDeny || cmd.Kind == imActionReturn) && len(cand.Inbox.Options) >= 2 {
-			reply, err := resolveIMInboxOption(svc, *cand.Inbox, 2)
-			return true, reply, true, err
+			reply, mutated, err := resolveIMInboxOption(ctx, host, svc, *cand.Inbox, 2)
+			return true, reply, mutated, err
 		}
 		return false, "", false, nil
 	default:
@@ -258,7 +258,7 @@ func collectPendingIMCandidates(
 				approvals = append(approvals, pendingIMCandidate{Kind: "approval", Task: item, Approval: &p})
 			}
 		}
-		if item.Status == assistant.InReview {
+		if item.NeedsOwnerReview() {
 			reviews = append(reviews, pendingIMCandidate{Kind: "review", Task: item})
 		}
 	}
@@ -301,7 +301,7 @@ func executeExplicitTaskIMCommand(
 		if len(pending) > 0 {
 			return executeIMApprovalCandidate(ctx, host, item, pending[0], cmd)
 		}
-		if item.Status == assistant.InReview {
+		if item.NeedsOwnerReview() {
 			return executeIMReviewCandidate(ctx, host, svc, item, ownerIMCommand{Kind: imActionAccept, TaskID: item.ID})
 		}
 		return true, fmt.Sprintf("#T-%d 当前没有待审批或待验收项（当前状态：%s）。", item.ID, imTaskStatusLabel(item)), false, nil
@@ -309,12 +309,12 @@ func executeExplicitTaskIMCommand(
 		if len(pending) > 0 {
 			return executeIMApprovalCandidate(ctx, host, item, pending[0], cmd)
 		}
-		if item.Status == assistant.InReview {
+		if item.NeedsOwnerReview() {
 			return executeIMReviewCandidate(ctx, host, svc, item, ownerIMCommand{Kind: imActionReturn, TaskID: item.ID, Reason: cmd.Reason})
 		}
 		return true, fmt.Sprintf("#T-%d 当前没有待审批或待验收项（当前状态：%s）。", item.ID, imTaskStatusLabel(item)), false, nil
 	case imActionAccept, imActionReturn:
-		if item.Status != assistant.InReview {
+		if !item.NeedsOwnerReview() {
 			return true, fmt.Sprintf("#T-%d 当前状态为「%s」，仅待验收任务可执行此操作。", item.ID, imTaskStatusLabel(item)), false, nil
 		}
 		return executeIMReviewCandidate(ctx, host, svc, item, cmd)
@@ -354,6 +354,11 @@ func executeIMApprovalCandidate(
 		}
 		return true, fmt.Sprintf("#T-%d 审批处理失败：%s", item.ID, sanitizeExternalError(err)), false, nil
 	}
+	if svc, ok := boardServiceFor(host); ok && svc.store != nil {
+		if closed, _ := svc.store.ResolveSessionApprovalInbox(item.Assignment, pending.Approval.ID, nowOrWall(host).UnixMilli()); len(closed) > 0 {
+			resolveInboxNotices(ctx, host, closed...)
+		}
+	}
 	toolSummary := summarizeApprovalTool(pending.Tool, pending.Arguments)
 	if resolved.State == protocol.ConversationApprovalStateApproved {
 		if item.ID == 0 {
@@ -376,38 +381,37 @@ func executeIMReviewCandidate(
 ) (bool, string, bool, error) {
 	switch cmd.Kind {
 	case imActionAccept, imActionApprove:
-		accepted, delta, err := svc.store.AcceptWithDelta(item.ID, item.Revision, cmd.Reason)
+		accepted, err := svc.acceptReviewedTask(ctx, host, item, item.Revision, cmd.Reason)
 		if err != nil {
 			return true, fmt.Sprintf("#T-%d 验收失败：%s", item.ID, sanitizeExternalError(err)), false, nil
 		}
-		reconcileInboxTransitionNotices(ctx, host, delta, false)
-		removeNeedsInputSchedulesForItem(ctx, host, accepted.ID, "")
-		svc.emitFeedback(ctx, accepted, protocol.TaskFeedbackAccepted, "Accepted", accepted.ReviewNote, false)
 		return true, fmt.Sprintf("已验收完成 #T-%d：%s", accepted.ID, compactLine(accepted.Title, 80)), true, nil
 	case imActionReturn, imActionDeny:
 		reason := strings.TrimSpace(cmd.Reason)
 		if reason == "" {
 			return true, fmt.Sprintf("请补充退回原因，例如：打回 #T-%d 补充单元测试", item.ID), false, nil
 		}
-		returned, delta, err := svc.store.ReturnWithDelta(item.ID, item.Revision, reason)
+		returned, _, err := svc.returnTaskForRework(ctx, host, item, reason, false)
 		if err != nil {
+			if returned.ID != 0 {
+				return true, fmt.Sprintf("已退回 #T-%d（唤醒执行会话失败：%s）：%s", returned.ID, sanitizeExternalError(err), compactLine(reason, 100)), true, nil
+			}
 			return true, fmt.Sprintf("#T-%d 退回失败：%s", item.ID, sanitizeExternalError(err)), false, nil
 		}
-		reconcileInboxTransitionNotices(ctx, host, delta, false)
-		removeNeedsInputSchedulesForItem(ctx, host, returned.ID, "")
-		svc.emitFeedback(ctx, returned, protocol.TaskFeedbackReturned, "Returned for revision", returned.ReviewNote, false)
 		return true, fmt.Sprintf("已退回 #T-%d 继续修改：%s", returned.ID, compactLine(reason, 100)), true, nil
 	default:
 		return false, "", false, nil
 	}
 }
 
-func resolveIMInboxOption(svc *BoardService, item assistant.InboxItem, optionIdx int) (string, error) {
+func resolveIMInboxOption(ctx context.Context, host native.Host, svc *BoardService, item assistant.InboxItem, optionIdx int) (string, bool, error) {
 	chosen := strings.TrimSpace(item.Options[optionIdx-1])
-	if _, err := svc.store.ResolveInboxItem(item.ID, assistant.InboxResolved); err != nil {
-		return fmt.Sprintf("决策 #%d 处理失败：%s", item.ID, sanitizeExternalError(err)), nil
+	resolved, err := svc.store.ResolveInboxItem(item.ID, assistant.InboxResolved)
+	if err != nil {
+		return fmt.Sprintf("决策 #%d 处理失败：%s", item.ID, sanitizeExternalError(err)), false, nil
 	}
-	return fmt.Sprintf("已确认决策 #%d（%s）：选择「%d. %s」", item.ID, compactLine(item.Title, 60), optionIdx, chosen), nil
+	resolveInboxNotices(ctx, host, resolved)
+	return fmt.Sprintf("已确认决策 #%d（%s）：选择「%d. %s」", item.ID, compactLine(item.Title, 60), optionIdx, chosen), true, nil
 }
 
 func summarizeApprovalTool(tool string, args json.RawMessage) string {
@@ -533,23 +537,31 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 	var body, title string
 	switch kind {
 	case protocol.TaskFeedbackDelivered, protocol.TaskFeedbackLateDelivery:
-		title = fmt.Sprintf("#T-%d Ready for review", item.ID)
-		body = fmt.Sprintf("📋 #T-%d %s [待验收]", item.ID, compactLine(item.Title, 80))
-		if cleanDetail != "" {
-			body += "\n" + truncateUTF8(cleanDetail, 800)
+		if item.Status == assistant.Done && strings.TrimSpace(item.PendingDelivery) == "" {
+			title = fmt.Sprintf("#T-%d Completed", item.ID)
+			body = fmt.Sprintf("✅ #T-%d %s [已完成]", item.ID, compactLine(item.Title, 80))
+			if cleanDetail != "" {
+				body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
+			}
+		} else {
+			title = fmt.Sprintf("#T-%d Ready for review", item.ID)
+			body = fmt.Sprintf("📋 #T-%d %s [待验收]", item.ID, compactLine(item.Title, 80))
+			if cleanDetail != "" {
+				body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
+			}
+			body += fmt.Sprintf("\n\n回复「1」或「通过 #T-%d」验收完成\n回复「2 修改意见」或「打回 #T-%d 修改意见」退回修改", item.ID, item.ID)
 		}
-		body += fmt.Sprintf("\n\n回复「1」或「通过 #T-%d」验收完成\n回复「2 修改意见」或「打回 #T-%d 修改意见」退回修改", item.ID, item.ID)
 	case protocol.TaskFeedbackProgress:
 		if cleanDetail == "" {
 			return
 		}
 		title = fmt.Sprintf("#T-%d Progress", item.ID)
-		body = fmt.Sprintf("🔄 #T-%d %s [进展更新]\n%s", item.ID, compactLine(item.Title, 80), truncateUTF8(cleanDetail, 600))
+		body = fmt.Sprintf("🔄 #T-%d %s [进展更新]\n%s", item.ID, compactLine(item.Title, 80), assistant.TruncateUTF8Bytes(cleanDetail, 600))
 	case protocol.TaskFeedbackNeedsInput:
 		title = fmt.Sprintf("#T-%d Needs reply", item.ID)
 		body = fmt.Sprintf("❓ #T-%d %s 需要你确认", item.ID, compactLine(item.Title, 80))
 		if cleanDetail != "" {
-			body += "\n" + truncateUTF8(cleanDetail, 800)
+			body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
 		}
 		body += "\n\n直接回复内容即可转达处理"
 	default:
@@ -597,7 +609,7 @@ func (s *BoardService) notifyOwnerIMTaskAlert(ctx context.Context, item assistan
 	})
 	body := fmt.Sprintf("⚠️ #T-%d %s", item.ID, compactLine(item.Title, 80))
 	if cleanDetail != "" {
-		body += "\n" + truncateUTF8(cleanDetail, 800)
+		body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
 	}
 	dedupeKey := fmt.Sprintf("task-alert:%d:%s", item.ID, dedupeSuffix)
 	queuedAny := false

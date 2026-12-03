@@ -8,9 +8,13 @@ import (
 	"sync"
 	"unicode"
 
-	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+// TaskEventSink receives deduplicated canonical task feedback events.
+type TaskEventSink interface {
+	EmitTaskFeedback(ctx context.Context, event protocol.TaskFeedbackEvent) error
+}
 
 func sanitizeFeedbackTitle(title, fallback string) string {
 	clean := strings.Map(func(r rune) rune {
@@ -26,10 +30,13 @@ func sanitizeFeedbackTitle(title, fallback string) string {
 	if clean == "" {
 		clean = "Task update"
 	}
-	return truncateUTF8Bytes(clean, 512)
+	return TruncateUTF8Bytes(clean, 512)
 }
 
-func truncateUTF8Bytes(s string, maxBytes int) string {
+func TruncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
@@ -47,8 +54,8 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // from an item snapshot. Key binds the event to (item, kind, revision, work_revision)
 // so retries and reconnects never emit duplicate alerts.
 func BuildFeedbackEvent(item Item, kind protocol.TaskFeedbackKind, summary, detail string, at int64) protocol.TaskFeedbackEvent {
-	cleanSummary := truncateUTF8Bytes(strings.TrimSpace(summary), 512)
-	cleanDetail := truncateUTF8Bytes(strings.TrimSpace(detail), 8192)
+	cleanSummary := TruncateUTF8Bytes(strings.TrimSpace(summary), 512)
+	cleanDetail := TruncateUTF8Bytes(strings.TrimSpace(detail), 8192)
 	return protocol.TaskFeedbackEvent{
 		Key:           fmt.Sprintf("task:%d:%s:r%d:w%d", item.ID, kind, item.Revision, item.WorkRevision),
 		Kind:          kind,
@@ -76,7 +83,7 @@ func BuildFeedbackEvent(item Item, kind protocol.TaskFeedbackKind, summary, deta
 const maxDedupKeys = 1024
 
 type sinkEntry struct {
-	sink     native.TaskEventSink
+	sink     TaskEventSink
 	seen     map[string]struct{}
 	inFlight map[string]bool
 	ring     [maxDedupKeys]string
@@ -110,7 +117,7 @@ type FeedbackDispatcher struct {
 	sinks []*sinkEntry
 }
 
-func NewFeedbackDispatcher(sinks ...native.TaskEventSink) *FeedbackDispatcher {
+func NewFeedbackDispatcher(sinks ...TaskEventSink) *FeedbackDispatcher {
 	d := &FeedbackDispatcher{}
 	for _, s := range sinks {
 		d.Register(s)
@@ -120,7 +127,7 @@ func NewFeedbackDispatcher(sinks ...native.TaskEventSink) *FeedbackDispatcher {
 
 // Register adds a sink or ChannelAdapter dynamically without changing core
 // board logic.
-func (d *FeedbackDispatcher) Register(sink native.TaskEventSink) {
+func (d *FeedbackDispatcher) Register(sink TaskEventSink) {
 	if sink == nil {
 		return
 	}

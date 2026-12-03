@@ -33,7 +33,7 @@ func (p *workbench) renderActivityConversation(c *ui.Context, row activityEntry)
 			Match:   func(s view.Session) bool { return !s.Archived && target.matches(s) },
 			CanSend: func() bool {
 				current := p.projection.ActivityView
-				return p.active && p.visible() && !p.board && p.data.connected && current != nil &&
+				return p.active && p.visible() && p.data.connected && current != nil &&
 					p.openedActivity == target && current.target == target
 			},
 		})

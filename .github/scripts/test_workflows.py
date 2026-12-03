@@ -311,7 +311,7 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
         self.assertIn('test -f "$SAILRY_TURSO_LIB"', job)
         script = textwrap.dedent(job.split("      - name: Git engine and Node module integration tests\n", 1)[1].split("        run: |\n", 1)[1])
         engine = "./modules/code/git/service"
-        modules = ["./modules/code/git/node", "./modules/code/worktrees/node"]
+        modules = ["./modules/code/git/node", "./modules/code/worktrees/node", "./internal/assembly/codehost"]
         for package in [engine, *modules]:
             self.assertTrue(any((ROOT / package).glob("*integration_test.go")), package)
         with tempfile.TemporaryDirectory(prefix="code-repository-integration-") as temporary:
@@ -417,7 +417,7 @@ print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
             result = subprocess.run(["bash", "-eu", "-c", command, "fixture", str(ROOT / "cmd/package-env.sh")], cwd=root, env=environment, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout.splitlines(), [
                 "code", "fixture-dsn", "fixture-telemetry-key", "cmd/sailry-code-desktop", "./cmd/sailry-code-host",
-                "https://github.com/sailry/sailry-code", f" -X {MODULE}/internal/link.ProductVersion=0.1.0",
+                "https://github.com/sailry/sailry-code", "",
             ])
 
     def test_only_actual_secret_and_variable_names_are_referenced(self):

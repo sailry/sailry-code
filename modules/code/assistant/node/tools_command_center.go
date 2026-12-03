@@ -826,7 +826,7 @@ func formatTriageDetailForModel(item assistant.TriageItem, detail assistant.Tria
 	text := escapeUntrustedExternal(strings.TrimSpace(b.String()))
 	if limit := triageDetailToolMaxBytes - len(open) - len(closing); len(text) > limit {
 		const suffix = "\n... (truncated)"
-		text = truncateUTF8(text, limit-len(suffix)) + suffix
+		text = assistant.TruncateUTF8Bytes(text, limit-len(suffix)) + suffix
 	}
 	return open + text + closing
 }
@@ -873,6 +873,9 @@ func buildTriageExternalItemToolWithLeadKey(
 	spec.Concurrent = false
 	spec.DiscussionAllowed = true
 	tool, err := native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
+		if inv != nil && inv.Turn.Roles.GroupObserver {
+			return toolFaultResult(permissionDenied("only the designated group participant can act on this message"))
+		}
 		if svc == nil || svc.store == nil || host == nil {
 			return toolFaultResult(permissionDenied("assistant command center is unavailable"))
 		}
@@ -880,13 +883,13 @@ func buildTriageExternalItemToolWithLeadKey(
 			return toolFaultResult(err)
 		}
 		var req struct {
-			Project            string `json:"project"`
-			ID                 uint64 `json:"id"`
-			Action             string `json:"action"`
-			Title              string `json:"title"`
-			Description        string `json:"description"`
-			AcceptanceCriteria string `json:"acceptance_criteria"`
-			Owner              string `json:"owner"`
+			Project            string   `json:"project"`
+			ID                 uint64   `json:"id"`
+			Action             string   `json:"action"`
+			Title              string   `json:"title"`
+			Description        string   `json:"description"`
+			AcceptanceCriteria []string `json:"acceptance_criteria"`
+			Owner              string   `json:"owner"`
 		}
 		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
 			return toolFaultResult(err)

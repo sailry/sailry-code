@@ -13,7 +13,6 @@ import (
 )
 
 func TestSSHComposerMentionFollowsAssembly(t *testing.T) {
-	t.Parallel()
 	host := node.HarnessAssembly()
 	host.Modules = append(host.Modules, sshnode.Module())
 	for _, variant := range []struct {
@@ -26,7 +25,6 @@ func TestSSHComposerMentionFollowsAssembly(t *testing.T) {
 		{name: "databases and ssh", assembly: native.Assemble(databases.Register, ssh.Register), wantDatabases: true, ssh: true},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
-			t.Parallel()
 			w := support.Open(t, host, variant.assembly)
 			project := w.CreateProject("Mentions fixture", t.TempDir())
 			w.OpenProjectSession(project.ID)

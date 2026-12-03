@@ -36,7 +36,7 @@ func (t *fileTree) toggleSearch() {
 
 func (t *fileTree) runSearch() {
 	t.resetSearch()
-	if strings.TrimSpace(t.search.query.Query) == "" || t.project.Actions.Search == nil {
+	if strings.TrimSpace(t.search.query.Query) == "" || t.project.Actions == nil || t.project.Actions.Search == nil {
 		return
 	}
 	generation := t.search.generation
@@ -70,7 +70,7 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 				value     *bool
 			}{{"file_search_case", "Aa", &query.CaseSensitive}, {"file_search_regex", ".*", &query.Regex}} {
 				controls.Ghost(c.Key(toggle.key), i18n.T(c, toggle.key), *toggle.value).Height(28).PaddingX(8).Children(func() {
-					ui.Text(c, toggle.text).FontSize(13)
+					ui.Text(c, toggle.text).FontSize(14)
 				}).OnClick(func() { *toggle.value = !*toggle.value; t.resetSearch() })
 			}
 			ui.Spacer(c)
@@ -85,9 +85,9 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 	result, running := t.search.result, t.search.running
 	muted := theme.MutedForeground(c)
 	if running {
-		ui.Text(c, i18n.T(c, "file_search_running")).FontSize(12).PaddingX(12).TextColor(muted)
+		ui.Text(c, i18n.T(c, "file_search_running")).FontSize(14).PaddingX(12).TextColor(muted)
 	} else if result != nil && result.Partial {
-		ui.Text(c, i18n.T(c, "file_search_partial")).FontSize(12).PaddingX(12).TextColor(muted)
+		ui.Text(c, i18n.T(c, "file_search_partial")).FontSize(14).PaddingX(12).TextColor(muted)
 	}
 	ui.Scroll(c.Key("search-results")).Grow(1).MinHeight(0).Padding(8).Children(func() {
 		if result == nil || result.Failed {
@@ -102,10 +102,12 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 			controls.Ghost(c.Key(index), label, false).FillWidth().Padding(6, 8).Justify(ui.Start).Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Text(c, label).FontSize(14).SingleLine()
-					ui.Text(c, match.Text).FontSize(12).SingleLine().TextColor(muted)
+					ui.Text(c, match.Text).FontSize(14).SingleLine().TextColor(muted)
 				})
 			}).OnClick(func() {
-				t.project.Actions.OpenManagedFile(match.Path, match.Line)
+				if t.project.Actions != nil && t.project.Actions.OpenManagedFile != nil {
+					t.project.Actions.OpenManagedFile(match.Path, match.Line)
+				}
 			})
 		}
 	})

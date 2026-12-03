@@ -282,8 +282,16 @@ func TestP2NeedsInputRoutingAndLeadEventTriage(t *testing.T) {
 	}
 
 	// 1. Fresh needs_input in propose project publishes lead.event (NO blocked inbox item yet!).
+	if err := store.ImportNodeWork(nodeID, []protocol.ProjectTaskWork{work1}); err != nil {
+		t.Fatal(err)
+	}
 	if !svc.OnProjectTaskWorkReported(context.Background(), work1) {
 		t.Fatal("OnProjectTaskWorkReported returned false")
+	}
+	svc.OnProjectTaskWorkReported(context.Background(), work1)
+	card, found, err := store.ItemByAssignment(child1)
+	if _, scheduled := host.schedules[needsInputScheduleKey(card.ID, work1.Revision)]; !scheduled || !found || err != nil {
+		t.Fatalf("recovered question has no escalation timer: card %d, scheduled %v, error %v", card.ID, scheduled, err)
 	}
 	if len(host.publishedWakes) != 1 || host.publishedWakes[0].Topic != wakeTopicLeadEvent ||
 		host.publishedWakes[0].DedupeKey != leadEventDedupeKey(projPropose) {

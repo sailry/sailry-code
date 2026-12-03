@@ -1,8 +1,11 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,7 +36,7 @@ type ProjectTaskCard struct {
 	Project            protocol.ProjectID     `json:"project"`
 	Title              string                 `json:"title"`
 	Message            string                 `json:"message,omitempty"`
-	AcceptanceCriteria string                 `json:"acceptance_criteria,omitempty"`
+	AcceptanceCriteria Criteria               `json:"acceptance_criteria,omitzero"`
 	Owner              string                 `json:"owner,omitempty"`
 	Status             Status                 `json:"status"`
 	Progress           string                 `json:"progress,omitempty"`
@@ -126,6 +129,214 @@ func (s *Store) ReadProjectTaskCards(ctx context.Context, node protocol.NodeID, 
 	return s.readMatchingCards(input, scope.matches)
 }
 
+// HasDeskOwner reports whether i is owned by a Group or Bot desk that runs
+// automated background pre-review and approval triage.
+func (i Item) HasDeskOwner() (string, bool) {
+	if sg := strings.TrimSpace(i.SourceGroup); strings.HasPrefix(sg, "team:") {
+		return sg, true
+	}
+	if owner := strings.TrimSpace(i.Owner); strings.HasPrefix(owner, "team:") || strings.HasPrefix(owner, "role:") {
+		return owner, true
+	}
+	return "", false
+}
+
+// NeedsOwnerReview reports whether i requires human acceptance review right now.
+func (i Item) NeedsOwnerReview() bool {
+	_, hasDesk := i.HasDeskOwner()
+	return (i.Status == InReview && i.PreReviewStatus != PreReviewPending && (!hasDesk || strings.TrimSpace(i.OwnerAsk) != "")) ||
+		(i.Status == Done && strings.TrimSpace(i.PendingDelivery) != "")
+}
+
+// RequestedReviewAction includes older deliveries saved before owner_action
+// was recorded. A managed checkout on those cards used the Merge action.
+func (i Item) RequestedReviewAction() string {
+	if i.Status != InReview && !(i.Status == Done && strings.TrimSpace(i.PendingDelivery) != "") {
+		return ""
+	}
+	switch action := strings.ToLower(strings.TrimSpace(i.OwnerAction)); action {
+	case OwnerActionMerge, OwnerActionConfirm, OwnerActionReply:
+		return action
+	}
+	if !i.NeedsOwnerReview() {
+		return ""
+	}
+	if strings.TrimSpace(i.OwnerAsk) == "Auto pre-review did not complete; please review before merging." {
+		return OwnerActionReply
+	}
+	if i.Status == InReview && i.ManagedWorktree && strings.TrimSpace(i.Branch) != "" {
+		return OwnerActionMerge
+	}
+	return OwnerActionConfirm
+}
+
+// NeedsOwnerAction reports whether i is actively waiting on human input or confirmation.
+func (i Item) NeedsOwnerAction() bool {
+	return i.NeedsOwnerReview() ||
+		(i.Status != Done && i.Status != Cancelled && strings.TrimSpace(i.NeedsInput) != "")
+}
+
+// WaitingProposal identifies an unconfirmed task proposal awaiting owner action.
+type WaitingProposal struct {
+	Project   protocol.ProjectID
+	Session   protocol.SessionID
+	Recipient string
+}
+
+// NormalizeContactKey normalizes raw contact or executor identifiers into
+// canonical contact keys ("bot", "role:<id>", "team:<id>", "bot:<id>"), or ""
+// when raw does not address a contact desk.
+func NormalizeContactKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	switch s {
+	case "", "self", OwnerModel:
+		return ""
+	case "sailry", LeadBot, "bot:" + DefaultBotID:
+		return LeadBot
+	}
+	if strings.HasPrefix(s, "team:") || strings.HasPrefix(s, "role:") || strings.HasPrefix(s, "bot:") {
+		return s
+	}
+	return ""
+}
+
+// ComputeContactWaitingCounts aggregates deduplicated human-blocking items
+// per contact key ("bot", "role:<id>", "team:<id>") across tasks, proposals,
+// open inbox items, and open external triage projects.
+func ComputeContactWaitingCounts(
+	node protocol.NodeID,
+	items []Item,
+	charters []Charter,
+	proposals []WaitingProposal,
+	openInbox []InboxItem,
+	openTriage []TriageItem,
+) map[string]int {
+	counts := make(map[string]int)
+	leadByProj := make(map[protocol.ProjectID]string, len(charters))
+	sessionContact := make(map[protocol.SessionID]string)
+	for _, c := range charters {
+		if c.Project == (protocol.ProjectID{}) {
+			continue
+		}
+		if lead := NormalizeContactKey(c.Lead); lead != "" {
+			leadByProj[c.Project] = lead
+			if c.Session != (protocol.SessionID{}) {
+				sessionContact[c.Session] = lead
+			}
+		}
+	}
+
+	itemContact := func(it Item) string {
+		if sg := NormalizeContactKey(it.SourceGroup); sg != "" {
+			return sg
+		}
+		if exec := NormalizeContactKey(it.ContactExecutor()); exec != "" {
+			return exec
+		}
+		return leadByProj[it.Project]
+	}
+
+	itemsByID := make(map[uint64]Item, len(items))
+	countedItems := make(map[uint64]bool)
+	for _, it := range items {
+		if node != (protocol.NodeID{}) && it.Node != node {
+			continue
+		}
+		itemsByID[it.ID] = it
+		c := itemContact(it)
+		if c != "" {
+			if it.Assignment != (protocol.SessionID{}) {
+				sessionContact[it.Assignment] = c
+			}
+			if it.Session != (protocol.SessionID{}) {
+				if _, exists := sessionContact[it.Session]; !exists {
+					sessionContact[it.Session] = c
+				}
+			}
+		}
+		if it.NeedsOwnerAction() && c != "" {
+			countedItems[it.ID] = true
+			counts[c]++
+		}
+	}
+
+	proposalSessions := make(map[protocol.SessionID]bool, len(proposals))
+	for _, p := range proposals {
+		if p.Session != (protocol.SessionID{}) {
+			if proposalSessions[p.Session] {
+				continue
+			}
+			proposalSessions[p.Session] = true
+		}
+		c := NormalizeContactKey(p.Recipient)
+		if c == "" {
+			c = sessionContact[p.Session]
+		}
+		if c == "" {
+			c = leadByProj[p.Project]
+		}
+		if c == "" {
+			c = LeadBot
+		}
+		counts[c]++
+	}
+
+	for _, inb := range openInbox {
+		if inb.State != "" && inb.State != InboxOpen {
+			continue
+		}
+		if inb.Item != 0 && countedItems[inb.Item] {
+			continue
+		}
+		switch inb.Kind {
+		case InboxBrief:
+			continue
+		case InboxReview:
+			linked, ok := itemsByID[inb.Item]
+			if !ok || !linked.NeedsOwnerReview() {
+				continue
+			}
+		case InboxApproval:
+			if inb.Session != (protocol.SessionID{}) && proposalSessions[inb.Session] {
+				continue
+			}
+		case InboxBlocked, InboxDecision:
+		default:
+			continue
+		}
+		c := NormalizeContactKey(inb.Recipient)
+		if c == "" && inb.Item != 0 {
+			if linked, ok := itemsByID[inb.Item]; ok {
+				c = itemContact(linked)
+			}
+		}
+		if c == "" && inb.Session != (protocol.SessionID{}) {
+			c = sessionContact[inb.Session]
+		}
+		if c == "" {
+			c = leadByProj[inb.Project]
+		}
+		if c != "" {
+			counts[c]++
+			if inb.Item != 0 {
+				countedItems[inb.Item] = true
+			}
+		}
+	}
+
+	triageProjects := make(map[protocol.ProjectID]bool)
+	for _, tr := range openTriage {
+		if tr.Status != TriageOpen || tr.Project == (protocol.ProjectID{}) || triageProjects[tr.Project] {
+			continue
+		}
+		triageProjects[tr.Project] = true
+		if lead := leadByProj[tr.Project]; lead != "" {
+			counts[lead]++
+		}
+	}
+	return counts
+}
+
 // ContactExecutor is the actual execution identity of a started card and the
 // selected owner of an unstarted one. A reassigned board label cannot transfer
 // access to another contact's execution conversation.
@@ -173,19 +384,22 @@ func (s *Store) ReadGroupCards(ctx context.Context, node protocol.NodeID, groupK
 
 func (s *Store) readMatchingCards(input protocol.ReadProjectTaskInput, matches func(Item) bool) (ProjectTaskCards, error) {
 	page := ProjectTaskCards{Tasks: []ProjectTaskCard{}}
+	if input.Item != nil {
+		item, found, err := s.Item(*input.Item)
+		if err != nil {
+			return page, err
+		}
+		if !found || !matches(item) {
+			return page, errProjectTaskUnavailable
+		}
+		page.Tasks = append(page.Tasks, taskCard(item))
+		return page, nil
+	}
 	items, err := s.List()
 	if err != nil {
 		return page, err
 	}
-	if input.Item != nil {
-		id := *input.Item
-		if id == 0 || id > uint64(len(items)) || !matches(items[id-1]) {
-			return page, errProjectTaskUnavailable
-		}
-		page.Tasks = append(page.Tasks, taskCard(items[id-1]))
-		return page, nil
-	}
-	limit, upper := 20, uint64(len(items))
+	limit := 20
 	if input.Limit != nil {
 		limit = int(*input.Limit)
 		if limit < 1 || limit > 50 {
@@ -197,10 +411,10 @@ func (s *Store) readMatchingCards(input protocol.ReadProjectTaskInput, matches f
 		if err != nil || before == 0 || strconv.FormatUint(before, 10) != *input.Before {
 			return page, invalidTaskBoard("invalid project task list cursor")
 		}
-		upper = min(upper, before-1)
+		index, _ := slices.BinarySearchFunc(items, before, func(item Item, id uint64) int { return cmp.Compare(item.ID, id) })
+		items = items[:index]
 	}
-	for id := upper; id > 0; id-- {
-		item := items[id-1]
+	for _, item := range slices.Backward(items) {
 		if matches(item) {
 			if len(page.Tasks) == limit {
 				cursor := strconv.FormatUint(page.Tasks[len(page.Tasks)-1].Item, 10)
@@ -236,11 +450,17 @@ func (s *Store) CheckProjectTaskStart(ctx context.Context, node protocol.NodeID,
 	if err != nil {
 		return false, err
 	}
+	if _, retired := data.retiredWork[nodeWorkKey{node, task}]; retired {
+		return false, invalidTaskBoard("task work has been superseded by a newer execution")
+	}
 	id := data.workIDs[nodeWorkKey{node, task}]
 	if id == 0 {
 		return false, nil
 	}
-	item := data.Items[id-1]
+	item, err := data.item(id)
+	if err != nil {
+		return false, nil
+	}
 	if item.Project == (protocol.ProjectID{}) && item.WorkRevision != 0 {
 		return false, nil // The legacy Node todo can choose its first project.
 	}
@@ -284,10 +504,20 @@ func (s *Store) CheckProjectTaskCardStart(ctx context.Context, node protocol.Nod
 		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task has a pending start; inspect that start instead"}
 	}
 	if item.Assignment != (protocol.SessionID{}) {
-		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task already has an execution session"}
+		// Reopening a cancelled or failed task with a fresh execution session is
+		// allowed when the Bot explicitly re-dispatches the card (for example
+		// after the prior session was archived or unrecoverable). Active tasks
+		// must continue on their existing session via return_task_for_rework.
+		if item.Status == Cancelled || item.Status == Failed {
+			if task != nil {
+				return protocol.RequestID{}, invalidTaskBoard("omit task_id when reopening a cancelled or failed card with a new execution session, or call return_task_for_rework to resume the existing session")
+			}
+			return protocol.RequestID{}, nil
+		}
+		return protocol.RequestID{}, invalidTaskBoard(fmt.Sprintf("task #%d already has an execution session; call return_task_for_rework to continue it", item.ID))
 	}
-	if item.Status != Todo && item.Status != InProgress {
-		return protocol.RequestID{}, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "task is no longer available to start"}
+	if item.Status != Todo && item.Status != InProgress && item.Status != Failed && item.Status != Cancelled {
+		return protocol.RequestID{}, invalidTaskBoard("task is no longer available to start")
 	}
 	if task != nil {
 		if item.WorkID == (protocol.RequestID{}) || *task != item.WorkID {
@@ -314,39 +544,103 @@ func (s *Store) BindProjectTaskCardStart(ctx context.Context, node protocol.Node
 	if err != nil {
 		return false, err
 	}
-	item, err := data.item(itemID)
-	if err != nil || !scope.matches(*item) {
-		return false, errProjectTaskUnavailable
+	data.guard = guardFromContext(ctx)
+	bind, err := data.prepareCardBinding(scope, itemID, revision, work)
+	if err != nil || !bind {
+		return false, err
 	}
-	// Idempotent replay: already bound to this exact work ID.
-	if item.WorkID == work.ID {
-		_, _, effect, err := data.mergeNodeWork(node, work)
-		if err != nil || !effect.Changed {
-			return false, err
-		}
-		if err := s.save(data); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	// Because SQLite has already committed the execution session, allow binding
-	// whenever the card is still open without an execution/pending start, even if
-	// a non-execution metadata edit bumped Revision in the narrow window.
-	if item.Status == Done || item.Status == InReview || item.Status == Cancelled || item.WorkID != (protocol.RequestID{}) || item.Assignment != (protocol.SessionID{}) || item.PendingStart != "" {
-		return false, ErrAssignmentConflict
-	}
-	key := nodeWorkKey{node, work.ID}
-	if existing := data.workIDs[key]; existing != 0 && existing != item.ID {
-		return false, ErrAssignmentConflict
-	}
-	item.WorkID = work.ID
-	data.workIDs[key] = item.ID
-	if _, _, _, err := data.mergeNodeWork(node, work); err != nil {
+	work.BoardItem, work.BoardRevision = 0, 0
+	_, _, effect, err := data.mergeNodeWork(node, work)
+	if err != nil || !effect.Changed {
 		return false, err
 	}
 	if err := s.save(data); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+func (data *storeData) prepareCardBinding(scope projectTaskScope, itemID, revision uint64, work protocol.ProjectTaskWork) (bool, error) {
+	item, err := data.item(itemID)
+	if err != nil || !scope.matches(*item) {
+		return false, errProjectTaskUnavailable
+	}
+	if item.Revision != revision {
+		// An acknowledged start can be replayed after later user decisions.
+		// Replaying a receipt may never reopen or replace an execution.
+		if item.WorkID == work.ID && work.Session != nil && item.Assignment == *work.Session {
+			return false, nil
+		}
+		return false, ErrRevisionConflict
+	}
+	// Idempotent replay: already bound to this exact work ID.
+	if item.WorkID == work.ID {
+		if (item.Status == Cancelled || item.Status == Failed) && item.Assignment == (protocol.SessionID{}) {
+			item.Status = InProgress
+			item.FailureReason = ""
+			item.OwnerAsk = ""
+			item.OwnerAction = ""
+			item.NeedsInput = ""
+		}
+		return true, nil
+	}
+	// Because SQLite has already committed the execution session, allow binding
+	// whenever the card is open without an execution/pending start, OR when
+	// reopening a cancelled/failed card onto a new execution session.
+	reopening := item.Status == Cancelled || item.Status == Failed
+	if !reopening && (item.Status == Done || item.Status == InReview || item.WorkID != (protocol.RequestID{}) || item.Assignment != (protocol.SessionID{}) || item.PendingStart != "") {
+		return false, ErrAssignmentConflict
+	}
+	if reopening && item.PendingStart != "" {
+		return false, ErrAssignmentConflict
+	}
+	key := nodeWorkKey{scope.node, work.ID}
+	if existing := data.workIDs[key]; existing != 0 && existing != item.ID {
+		return false, ErrAssignmentConflict
+	}
+	if _, retired := data.retiredWork[key]; retired {
+		return false, ErrAssignmentConflict
+	}
+	if reopening && item.WorkID != (protocol.RequestID{}) && item.WorkID != work.ID {
+		oldKey := nodeWorkKey{scope.node, item.WorkID}
+		delete(data.workIDs, oldKey)
+		if data.retiredWork == nil {
+			data.retiredWork = make(map[nodeWorkKey]retiredWorkBinding)
+		}
+		data.retiredWork[oldKey] = retiredWorkBinding{itemID: item.ID, child: item.Assignment}
+	}
+	if reopening {
+		item.Status = InProgress
+		item.FailureReason = ""
+		item.OwnerAsk = ""
+		item.OwnerAction = ""
+		item.NeedsInput = ""
+		item.Progress = ""
+		item.Delivery = ""
+		item.PendingDelivery = ""
+		item.PendingDeliveryTurn = protocol.TurnID{}
+		item.ReviewNote = ""
+		item.ReviewCommit = ""
+		item.PreReviewStatus = ""
+		item.PreReviewNote = ""
+		item.PreReviewTurn = protocol.TurnID{}
+		item.RoutedReworkRevision = 0
+		item.ReportSections = ""
+		item.ExecutionState = ""
+		item.ExecutionNode = protocol.NodeID{}
+		item.ExecutionName = ""
+		item.Worktree = protocol.WorktreeID{}
+		item.Branch = ""
+		item.ManagedWorktree = false
+		item.Session = protocol.SessionID{}
+		item.Assignment = protocol.SessionID{}
+		item.WorkRevision = 0
+		item.WorkExecutor = ""
+		item.WorkTurn = protocol.TurnID{}
+		item.WorkDeliveryTurn = protocol.TurnID{}
+	}
+	item.WorkID = work.ID
+	data.workIDs[key] = item.ID
 	return true, nil
 }
 

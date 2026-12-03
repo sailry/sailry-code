@@ -215,15 +215,13 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	member, known := src.ExternalMemberByID(in.SenderID)
 	if !known {
 		if openGroupChannel && (in.MentionedBot || in.Direct) {
-			member = assistant.ExternalMember{ExternalID: in.SenderID, Role: assistant.ExternalMemberOwner}
-			known = true
+			member = assistant.ExternalMember{ExternalID: in.SenderID, Role: assistant.ExternalMemberMember}
 		} else {
 			return nil, permissionDenied("sender is not authorized for this binding")
 		}
 	}
-	owner := member.Role == assistant.ExternalMemberOwner
-	if owner {
-		if (!openGroupChannel && !src.AllowOwnerCommands) || (!in.MentionedBot && !in.Direct) {
+	if member.Role == assistant.ExternalMemberOwner {
+		if !src.AllowOwnerCommands || (!in.MentionedBot && !in.Direct) {
 			return nil, permissionDenied("owner commands require an enabled binding and a mention or direct message")
 		}
 		if src.Kind == assistant.SourceKindPlugin {
@@ -238,6 +236,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	} else if !strings.HasPrefix(src.TargetRecipient, "team:") {
 		return nil, permissionDenied("external member messages require a group")
 	}
+	owner := src.AllowOwnerCommands && known && member.Role == assistant.ExternalMemberOwner
 	if len(in.SenderName) > 128 || len(in.ChannelName) > 64 || strings.ContainsFunc(in.SenderName+in.ChannelName, unicode.IsControl) || !assistant.ValidSenderAvatar(in.SenderAvatar) ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.SenderID)), "system:") {
 		return nil, invalidCall("invalid external sender information")
@@ -261,7 +260,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 			}
 			for _, p := range plugins {
 				if p.Package == pkg && p.Declaration != nil && p.Declaration.Label.Label != "" {
-					sender.Channel = truncateUTF8(p.Declaration.Label.Label, 128)
+					sender.Channel = assistant.TruncateUTF8Bytes(p.Declaration.Label.Label, 128)
 					break
 				}
 			}
@@ -273,7 +272,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	svc.channelAdmission.Lock()
 	defer svc.channelAdmission.Unlock()
 	now := nowOrWall(host)
-	title := truncateUTF8(compactLine(body, 120), 256)
+	title := assistant.TruncateUTF8Bytes(compactLine(body, 120), 256)
 	receipt, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, assistant.SourceReport{
 		Sender:     &sender,
 		Role:       member.Role,
@@ -326,33 +325,35 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	if now.Sub(time.UnixMilli(receipt.FirstSeenAt)) >= 7*24*time.Hour {
 		return nil, invalidCall("owner message replay window expired")
 	}
-	if handled, replyText, mutatedBoard, cmdErr := handleOwnerIMCommand(ctx, host, svc, src, sessionID, body); cmdErr != nil {
-		return nil, cmdErr
-	} else if handled {
-		replyTo := in.ReplyTo
-		if replyTo == "" {
-			replyTo = in.ExternalID
-		}
-		if eff, queued, qerr := svc.store.QueueChannelEffect(src, in.Target, in.ThreadID, replyTo, in.EventID, "turn_reply", "Action", replyText); qerr == nil && queued {
-			if svc.sourceRuntime != nil {
-				svc.sourceRuntime.refresh()
-			} else {
-				_ = emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+	if owner && src.AllowOwnerCommands && known && member.Role == assistant.ExternalMemberOwner {
+		if handled, replyText, mutatedBoard, cmdErr := handleOwnerIMCommand(ctx, host, svc, src, sessionID, body); cmdErr != nil {
+			return nil, cmdErr
+		} else if handled {
+			replyTo := in.ReplyTo
+			if replyTo == "" {
+				replyTo = in.ExternalID
 			}
-		}
-		if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
-			return nil, mapStoreErr(err)
-		}
-		if mutatedBoard {
-			if pub, ok := host.(native.ProjectTaskWorkPublisher); ok {
-				_ = pub.NotifyProjectTaskWorkChanged(ctx)
+			if eff, queued, qerr := svc.store.QueueChannelEffect(src, in.Target, in.ThreadID, replyTo, in.EventID, "turn_reply", "Action", replyText); qerr == nil && queued {
+				if svc.sourceRuntime != nil {
+					svc.sourceRuntime.refresh()
+				} else {
+					_ = emitPluginWorkDelivery(ctx, host, src.PackageID, src.ID, eff.Event, eff.ExternalID)
+				}
 			}
+			if err = svc.store.RecordChannelSession(src, in.EventID, sessionID, true); err != nil {
+				return nil, mapStoreErr(err)
+			}
+			if mutatedBoard {
+				if pub, ok := host.(native.ProjectTaskWorkPublisher); ok {
+					_ = pub.NotifyProjectTaskWorkChanged(ctx)
+				}
+			}
+			return json.Marshal(map[string]any{
+				"handled":          true,
+				"session":          sessionID.String(),
+				"target_recipient": src.TargetRecipient,
+			})
 		}
-		return json.Marshal(map[string]any{
-			"handled":          true,
-			"session":          sessionID.String(),
-			"target_recipient": src.TargetRecipient,
-		})
 	}
 	input := protocol.DefaultConversationInput()
 	input.Text = body

@@ -55,7 +55,7 @@ func (r *requests) listDatabases(ctx context.Context, _ []json.RawMessage) (json
 	if err != nil {
 		return nil, err
 	}
-	profiles, ok := payload[[]protocol.DatabaseProfile](data)
+	profiles, ok := protocol.DataAs[[]protocol.DatabaseProfile](data)
 	if !ok {
 		return nil, fault("invalid database profiles")
 	}
@@ -71,7 +71,7 @@ func (r *requests) listSsh(ctx context.Context, _ []json.RawMessage) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	profiles, ok := payload[[]protocol.SshProfile](data)
+	profiles, ok := protocol.DataAs[[]protocol.SshProfile](data)
 	if !ok {
 		return nil, fault("invalid SSH profiles")
 	}

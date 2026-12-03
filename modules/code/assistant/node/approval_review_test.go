@@ -292,6 +292,34 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		t.Fatalf("approval escalation must NEVER post approval reports to the group chat, got %+v", host.deliveries)
 	}
 
+	// 7b. Resolving already-escalated approvals via review_task_approval (approve & deny)
+	// closes their InboxApproval records and resolves their H3 notifications.
+	noticesResolvedBefore := len(host.fakeCommandCenterHost.resolved)
+	approveFallbackArgs, _ := json.Marshal(map[string]any{
+		"session":     execSess.String(),
+		"approval_id": approvalFallback.String(),
+		"decision":    "approve",
+	})
+	if res := reviewTool.Execute(ctx, native.ToolRequest{Arguments: approveFallbackArgs}); res.Failure != nil {
+		t.Fatalf("review_task_approval approve escalated fallback failed: %+v", res.Failure)
+	}
+	denyEscalatedArgs, _ := json.Marshal(map[string]any{
+		"session":     execSess.String(),
+		"approval_id": approvalEscalate.String(),
+		"decision":    "deny",
+		"reason":      "Prod deploy denied during freeze",
+	})
+	if res := reviewTool.Execute(ctx, native.ToolRequest{Arguments: denyEscalatedArgs}); res.Failure != nil {
+		t.Fatalf("review_task_approval deny escalated approval failed: %+v", res.Failure)
+	}
+	openInboxAfterResolve, err := store.ListInbox(project, false)
+	if err != nil || len(openInboxAfterResolve) != 0 {
+		t.Fatalf("expected 0 open InboxApproval items after review_task_approval approve/deny, got %+v (err=%v)", openInboxAfterResolve, err)
+	}
+	if got := len(host.fakeCommandCenterHost.resolved) - noticesResolvedBefore; got != 2 {
+		t.Fatalf("expected 2 H3 inbox notifications resolved on review_task_approval approve/deny, got %d (%+v)", got, host.fakeCommandCenterHost.resolved)
+	}
+
 	// 8. PermissionFull bypasses Smart Permission wake interception.
 	if err := store.SetContactPermission(teamKey, protocol.PermissionFull); err != nil {
 		t.Fatal(err)

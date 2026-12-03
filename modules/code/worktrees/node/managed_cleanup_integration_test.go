@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,40 @@ import (
 	protocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 	"lukechampine.com/blake3"
 )
+
+func TestIsolatedProjectTaskProvisionsAndCompensatesRealCheckout(t *testing.T) {
+	f := newManagedFixture(t, worktreesnode.Module(), gitnode.Module())
+	start := func(id nativeprotocol.RequestID) protocol.Command {
+		return protocol.Command{Kind: "start_project_task", Data: &nativeprotocol.StartProjectTaskInput{
+			Task: &id, Project: f.project, Title: "Review checkout", Message: "Inspect the fixture.", Isolation: "worktree",
+		}}
+	}
+	failed := start(nativeprotocol.NewRequestID())
+	if _, fault := nodetest.Request[nativeprotocol.ProjectTaskWork](t, f.owner, protocol.NewRequest(f.owner.ID(), failed), 10*time.Second); fault == nil {
+		t.Fatal("task unexpectedly started before model defaults were configured")
+	}
+	branches := nodetest.Do[nativeprotocol.GitBranches](t, f.owner, protocol.Command{Kind: "list_git_branches", Data: nativeprotocol.CommandListGitBranchesPayload{Worktree: f.main}})
+	if slices.ContainsFunc(branches.Entries, func(b nativeprotocol.GitBranch) bool { return strings.HasPrefix(b.Name, "task/") }) {
+		t.Fatalf("failed admission leaked a branch: %+v", branches.Entries)
+	}
+	dir := filepath.Join(f.root, ".sailry", "worktrees")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed admission leaked a checkout: %v, %v", entries, err)
+	}
+	nodetest.SeedDefaults(t, f.owner, f.config)
+	cmd := start(nativeprotocol.NewRequestID())
+	work := nodetest.Do[nativeprotocol.ProjectTaskWork](t, f.owner, cmd)
+	if work.Session == nil || !work.ManagedWorktree || work.Worktree == f.main || !strings.HasPrefix(work.Branch, "task/review-checkout-") {
+		t.Fatalf("unexpected isolated task %+v", work)
+	}
+	worktreeGit(t, filepath.Join(dir, work.Worktree.String()), "rev-parse", "--verify", "refs/heads/"+work.Branch)
+	replay := nodetest.Do[nativeprotocol.ProjectTaskWork](t, f.owner, cmd)
+	entries, err = os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || replay.Session == nil || *replay.Session != *work.Session || replay.Worktree != work.Worktree {
+		t.Fatalf("replay = %+v, checkouts %v, %v", replay, entries, err)
+	}
+}
 
 func TestWorktreesOnlyManagedSessionCleanup(t *testing.T) {
 	f := newManagedFixture(t, worktreesnode.Module())

@@ -1,0 +1,4 @@
+worktree_fork_from_branch: "Crear desde rama"
+worktree_location_created_changed: "Árbol de trabajo creado, pero el espacio activo cambió"
+worktree_create_and_use: "Crear y usar árbol de trabajo"
+worktree_fork_source: "Rama de origen"

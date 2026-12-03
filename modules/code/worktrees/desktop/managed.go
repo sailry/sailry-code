@@ -52,7 +52,7 @@ func forkSession(conversation native.WorkflowConversation) {
 			report(conversation, c, err)
 			return
 		}
-		history, ok := valueOf[protocol.ConversationHistory](out)
+		history, ok := protocol.DataAs[protocol.ConversationHistory](out.Data)
 		if !ok {
 			return
 		}
@@ -90,7 +90,7 @@ func openManaged(conversation native.WorkflowConversation, fork bool) {
 			reportKey(workspace, c, "worktree_open_busy", nil)
 			return
 		}
-		status, ok := valueOf[protocol.GitStatus](out)
+		status, ok := protocol.DataAs[protocol.GitStatus](out.Data)
 		if !ok {
 			return
 		}
@@ -139,7 +139,7 @@ func promptManaged(conversation native.WorkflowConversation, workspace native.Wo
 				done(false)
 				return
 			}
-			value, ok := valueOf[protocol.Session](out)
+			value, ok := protocol.DataAs[protocol.Session](out.Data)
 			if !ok || base != "" && (value.ID == session.ID || value.Worktree != target.ID || value.Project == nil || *value.Project != *workspace.Worktree.Project) {
 				done(false)
 				return
@@ -198,7 +198,7 @@ func promptManaged(conversation native.WorkflowConversation, workspace native.Wo
 				done(false)
 				return
 			}
-			value, ok := valueOf[protocol.Worktree](out)
+			value, ok := protocol.DataAs[protocol.Worktree](out.Data)
 			if !ok || base != "" && (value.ID == workspace.Worktree.ID || value.Project == nil || *value.Project != *workspace.Worktree.Project) {
 				done(false)
 				return
@@ -206,7 +206,7 @@ func promptManaged(conversation native.WorkflowConversation, workspace native.Wo
 			target = &value
 			workspace.Admit(value)
 			if !workspace.Current() {
-				reportKey(workspace, c, "location_created_changed", contextChanged)
+				reportKey(workspace, c, "worktree_location_created_changed", contextChanged)
 				done(false)
 				return
 			}

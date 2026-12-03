@@ -166,7 +166,7 @@ func dingTalkMessage(app, raw string) (string, imMessage) {
 		}
 		target = "dm:" + m.StaffID
 	}
-	return target, imMessage{EventID: m.MessageID, MessageID: m.MessageID, ReplyTo: m.MessageID, SenderID: sender, Name: truncateUTF8(compactLine(m.Name, 128), 128), Text: body, Mentioned: mentioned, Direct: direct}
+	return target, imMessage{EventID: m.MessageID, MessageID: m.MessageID, ReplyTo: m.MessageID, SenderID: sender, Name: assistant.TruncateUTF8Bytes(compactLine(m.Name, 128), 128), Text: body, Mentioned: mentioned, Direct: direct}
 }
 
 func (dingTalkDriver) Send(ctx context.Context, c *imConnection, source assistant.ProjectSource, e assistant.SourceEffect) (string, error) {

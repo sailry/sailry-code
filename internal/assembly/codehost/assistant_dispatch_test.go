@@ -71,16 +71,7 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 	config.Mode = protocol.WorkModeFlagship
 	// The independent worker takes its execution mode from the user's project
 	// defaults, not from the source discussion's hidden mode selection.
-	if err := sdktest.Inspect(owner).Store().Node.Write(t.Context(), func(db *sql.Conn) error {
-		body, err := json.Marshal(config)
-		if err != nil {
-			return err
-		}
-		_, err = db.ExecContext(t.Context(), "INSERT INTO defaults(singleton,revision,config) VALUES(1,1,?1) ON CONFLICT(singleton) DO UPDATE SET config=excluded.config", body)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	nodetest.SeedDefaults(t, owner, config)
 	startBot := func(message protocol.ConversationInput) protocol.QueuedTurn {
 		t.Helper()
 		return nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
