@@ -1,7 +1,6 @@
 package git
 
 import (
-	"errors"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -9,24 +8,12 @@ import (
 
 func localCredentialPeer(fd uintptr) int {
 	// SIO_AF_UNIX_GETPEERPID (_WSAIOR(IOC_VENDOR, 256)) on Win10+ AF_UNIX sockets.
-	// Go sockets use WSA_FLAG_OVERLAPPED bound to the runtime IOCP; setting the
-	// low bit on Overlapped.HEvent keeps completion off the poller port.
+	// Windows afunix.sys populates pid without setting lpcbBytesReturned, so
+	// check err == nil && pid != 0 rather than returned == sizeof(pid).
 	const peerPID = windows.IOC_OUT | windows.IOC_VENDOR | 256
-	var pid, returned, flags uint32
-	if ev, err := windows.CreateEvent(nil, 1, 0, nil); err == nil {
-		defer windows.CloseHandle(ev)
-		ov := windows.Overlapped{HEvent: ev | 1}
-		err = windows.WSAIoctl(windows.Handle(fd), peerPID, nil, 0, (*byte)(unsafe.Pointer(&pid)), uint32(unsafe.Sizeof(pid)), &returned, &ov, 0)
-		if errors.Is(err, windows.ERROR_IO_PENDING) {
-			err = windows.WSAGetOverlappedResult(windows.Handle(fd), &ov, &returned, true, &flags)
-		}
-		if err == nil && returned == uint32(unsafe.Sizeof(pid)) {
-			return int(pid)
-		}
-	}
-	pid, returned = 0, 0
+	var pid, returned uint32
 	err := windows.WSAIoctl(windows.Handle(fd), peerPID, nil, 0, (*byte)(unsafe.Pointer(&pid)), uint32(unsafe.Sizeof(pid)), &returned, nil, 0)
-	if err != nil || returned != uint32(unsafe.Sizeof(pid)) {
+	if err != nil || pid == 0 {
 		return 0
 	}
 	return int(pid)
