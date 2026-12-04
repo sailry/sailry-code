@@ -112,12 +112,13 @@ func TestCodeSSHImportCardDismissAndModalImport(t *testing.T) {
 		return w.hasControl(ui.RoleButton, sshText("ssh_import_card_title"))
 	})
 
-	// Clicking the card opens the import modal and scans our temp ~/.ssh.
+	// Clicking the card opens the import modal, displays the scanned location and host (without extra note line).
 	w.Click(w.control(ui.RoleButton, sshText("ssh_import_card_title")))
-	w.Await("import modal did not display scanned host", func() bool {
+	w.Await("import modal did not display scanned location and host", func() bool {
 		return w.Tester.HasText(sshText("ssh_import_title")) &&
+			w.Tester.HasText(sshDir) &&
 			w.Tester.HasText("staging-api") &&
-			w.Tester.HasText("Staging API box")
+			!w.Tester.HasText("Staging API box")
 	})
 
 	// Click import confirm button and verify profile is saved as private_key with notes.
@@ -142,5 +143,28 @@ func TestCodeSSHImportCardDismissAndModalImport(t *testing.T) {
 	w.Await("dismissing import card did not hide it", func() bool {
 		return !w.hasControl(ui.RoleButton, sshText("ssh_import_card_title")) &&
 			!w.Tester.HasText(sshText("ssh_import_title"))
+	})
+}
+
+func TestCodeSSHImportModalEmptyStateOpensManualEditor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+
+	w := newCodeSSHWindow(t)
+	w.openSSHPage()
+
+	w.Click(w.control(ui.RoleButton, sshText("ssh_import_card_title")))
+	w.Await("empty import modal did not render location and manual-new CTA", func() bool {
+		return w.Tester.HasText(sshText("ssh_import_title")) &&
+			w.Tester.HasText(sshDir) &&
+			w.Tester.HasText(sshText("ssh_import_empty")) &&
+			w.hasControl(ui.RoleButton, sshText("ssh_import_manual_new"))
+	})
+
+	w.Click(w.control(ui.RoleButton, sshText("ssh_import_manual_new")))
+	w.Await("manual-new button did not open the connection editor", func() bool {
+		return !w.Tester.HasText(sshText("ssh_import_title")) &&
+			w.hasControl(ui.RoleTextField, sshText("ssh_host"))
 	})
 }

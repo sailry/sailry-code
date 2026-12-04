@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -30,6 +33,8 @@ type sshImportEntry struct {
 }
 
 type sshImportDialog struct {
+	scanDir       string
+	pickingDir    bool
 	scanning      bool
 	scanErr       string
 	keys          []sshImportKey
@@ -65,9 +70,39 @@ func (p *sshPage) openImportDialog() {
 		return
 	}
 	p.closeDialog()
-	dlg := &sshImportDialog{scanning: true}
+	dir := ""
+	if d, _, _, err := defaultSSHDir(); err == nil {
+		dir = d
+	}
+	dlg := &sshImportDialog{scanDir: dir, scanning: true}
 	p.importDlg = dlg
 	p.startSSHImportScan(dlg)
+}
+
+func (p *sshPage) pickImportDir(c *ui.Context, dlg *sshImportDialog) {
+	if p.importDlg != dlg || p.services.PickFolder == nil || dlg.pickingDir || dlg.importing || dlg.scanning || p.locked() {
+		return
+	}
+	dlg.pickingDir = true
+	p.goAsync(func() {
+		dir, err := p.services.PickFolder(p.ctx)
+		p.post(func(c *ui.Context) {
+			dlg.pickingDir = false
+			if p.importDlg != dlg {
+				return
+			}
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					dlg.scanErr = err.Error()
+				}
+				return
+			}
+			if trimmed := strings.TrimSpace(dir); trimmed != "" {
+				dlg.scanDir = trimmed
+				p.startSSHImportScan(dlg)
+			}
+		})
+	})
 }
 
 func (p *sshPage) startSSHImportScan(dlg *sshImportDialog) {
@@ -80,9 +115,16 @@ func (p *sshPage) startSSHImportScan(dlg *sshImportDialog) {
 	dlg.keys = nil
 	dlg.importedCount = 0
 	dlg.failedCount = 0
+	targetDir := strings.TrimSpace(dlg.scanDir)
 	scanner := p.scanSSH
 	if scanner == nil {
-		scanner = scanDefaultLocalSSH
+		if targetDir != "" {
+			scanner = func() (sshScanResult, error) {
+				return scanCustomSSHDir(targetDir)
+			}
+		} else {
+			scanner = scanDefaultLocalSSH
+		}
 	}
 	p.goAsync(func() {
 		res, err := scanner()
@@ -94,6 +136,9 @@ func (p *sshPage) startSSHImportScan(dlg *sshImportDialog) {
 			if err != nil {
 				dlg.scanErr = err.Error()
 				return
+			}
+			if res.Dir != "" {
+				dlg.scanDir = res.Dir
 			}
 			dlg.keys = res.Keys
 			entries := make([]sshImportEntry, 0, len(res.Hosts))
@@ -280,11 +325,32 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 	pal := theme.Of(c)
 	locked := p.locked() || dlg.importing
 	title := i18n.T(c, "ssh_import_title")
+	emptyState := !dlg.scanning && dlg.scanErr == "" && len(dlg.entries) == 0
 
-	p.renderDialogFrame(c, "ssh-import-dialog", title, 580, func() {
+	p.renderDialogFrame(c, "ssh-import-dialog", title, 560, func() {
 		ui.Column(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Gap(12).Children(func() {
+			// Explicit Scan Location Bar so users always see where is being scanned.
+			ui.Row(c.Key("scan-location")).FillWidth().AlignItems(ui.Center).Gap(8).
+				Padding(7, 10).Radius(pal.Radius).Background(pal.Muted).Border(1, pal.Border).Children(func() {
+				ui.Text(c, i18n.T(c, "ssh_import_location")).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+				pathText := dlg.scanDir
+				if pathText == "" {
+					pathText = "~/.ssh"
+				}
+				ui.Text(c, pathText).FontSize(14).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				if p.services.PickFolder != nil {
+					kit.Secondary(c.Key("pick-dir"), i18n.T(c, "ssh_import_change_dir")).
+						Disabled(dlg.pickingDir || dlg.scanning || locked).OnClick(func() {
+						p.pickImportDir(c, dlg)
+					})
+				}
+			})
+
 			if dlg.scanning {
-				ui.Text(c, i18n.T(c, "ssh_import_scanning")).FontSize(14).TextColor(pal.MutedForeground)
+				ui.Column(c.Key("scanning")).FillWidth().Padding(28, 20).Radius(pal.Radius).
+					Background(pal.Muted).Border(1, pal.Border).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, i18n.T(c, "ssh_import_scanning")).FontSize(14).TextColor(pal.MutedForeground)
+				})
 				return
 			}
 			if dlg.scanErr != "" {
@@ -292,16 +358,30 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 				return
 			}
 			if len(dlg.entries) == 0 {
-				ui.Text(c, i18n.T(c, "ssh_import_empty")).FontSize(14).TextColor(pal.MutedForeground)
-				if len(dlg.keys) > 0 {
-					ui.Text(c, i18n.T(c, "ssh_import_keys_found", "count", len(dlg.keys))).
-						FontSize(14).TextColor(pal.MutedForeground)
-				}
+				ui.Column(c.Key("empty")).FillWidth().Padding(32, 20).Radius(pal.Radius).
+					Background(pal.Muted).Border(1, pal.Border).AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Box(c.Key("icon")).Size(40, 40).Radius(pal.Radius).Center().
+						Background(pal.Foreground.Alpha(0.05)).Border(1, pal.Border).Children(func() {
+						ui.Icon(c, icons.Terminal).FontSize(18).TextColor(pal.MutedForeground)
+					})
+					ui.Text(c, i18n.T(c, "ssh_import_empty")).FontSize(14).FontWeight(500).TextColor(pal.Foreground)
+				})
 				return
 			}
 
-			// Top controls: select all + target folder + detected keys count.
-			ui.Row(c.Key("controls")).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+			// Compact single-row toolbar: Select all + inline target folder dropdown.
+			folders := p.sidebar.allFolders(p.profiles, dlg.folder)
+			folderOpts := make([]kit.SelectOption, 0, len(folders)+1)
+			folderOpts = append(folderOpts, kit.SelectOption{Value: ungroupedFolderOption, Label: i18n.T(c, "ssh_folder_none")})
+			for _, f := range folders {
+				folderOpts = append(folderOpts, kit.SelectOption{Value: f, Label: f})
+			}
+			chosenFolder := dlg.folder
+			if chosenFolder == "" {
+				chosenFolder = ungroupedFolderOption
+			}
+
+			ui.Row(c.Key("controls")).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 				selectable, selected := 0, 0
 				for i := range dlg.entries {
 					if dlg.entries[i].status == "imported" {
@@ -325,35 +405,21 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 					}
 				})
 				ui.Spacer(c)
-				if len(dlg.keys) > 0 {
-					ui.Text(c, i18n.T(c, "ssh_import_keys_found", "count", len(dlg.keys))).
-						FontSize(14).TextColor(pal.MutedForeground).SingleLine()
-				}
-			})
-
-			folders := p.sidebar.allFolders(p.profiles, dlg.folder)
-			folderOpts := make([]kit.SelectOption, 0, len(folders)+1)
-			folderOpts = append(folderOpts, kit.SelectOption{Value: ungroupedFolderOption, Label: i18n.T(c, "ssh_folder_none")})
-			for _, f := range folders {
-				folderOpts = append(folderOpts, kit.SelectOption{Value: f, Label: f})
-			}
-			chosenFolder := dlg.folder
-			if chosenFolder == "" {
-				chosenFolder = ungroupedFolderOption
-			}
-			kit.Field(c, "import-folder", i18n.T(c, "ssh_import_folder"), "", func() {
-				if _, changed := kit.SelectField(c, "ssh-import-folder", &chosenFolder, kit.SelectProps{
-					Label:       i18n.T(c, "ssh_import_folder"),
-					Placeholder: i18n.T(c, "ssh_folder_none"),
-					Options:     folderOpts,
-					Disabled:    locked,
-				}); changed {
-					if chosenFolder == ungroupedFolderOption {
-						dlg.folder = ""
-					} else {
-						dlg.folder = chosenFolder
+				ui.Text(c, i18n.T(c, "ssh_import_folder")).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+				ui.Box(c.Key("folder-box")).Width(150).Shrink(0).Children(func() {
+					if _, changed := kit.SelectField(c, "ssh-import-folder", &chosenFolder, kit.SelectProps{
+						Label:       i18n.T(c, "ssh_import_folder"),
+						Placeholder: i18n.T(c, "ssh_folder_none"),
+						Options:     folderOpts,
+						Disabled:    locked,
+					}); changed {
+						if chosenFolder == ungroupedFolderOption {
+							dlg.folder = ""
+						} else {
+							dlg.folder = chosenFolder
+						}
 					}
-				}
+				})
 			})
 
 			keyOpts := make([]kit.SelectOption, 0, len(dlg.keys)+1)
@@ -362,103 +428,121 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 				keyOpts = append(keyOpts, kit.SelectOption{Value: k.Path, Label: k.Name})
 			}
 
-			ui.Scroll(c.Key("list")).FillWidth().MaxHeight(320).Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c.Key("rows")).FillWidth().Gap(8).Children(func() {
-					for i := range dlg.entries {
-						idx := i
-						entry := &dlg.entries[idx]
-						ui.Column(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Radius(pal.Radius).
-							Border(1, pal.Border).Background(pal.Foreground.Alpha(0.03)).Gap(6).Children(func() {
-							ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								checked := entry.selected
-								ui.Checkbox(c.Key("sel"), &checked, entry.host.Alias).
-									Disabled(locked || entry.status == "imported").OnChange(func() {
-									if !locked {
-										entry.selected = checked
+			// Unified flat bordered host list with 1px horizontal dividers.
+			ui.Column(c.Key("list-frame")).FillWidth().Shrink(1).MinHeight(0).
+				Radius(pal.Radius).Background(pal.Muted).Border(1, pal.Border).Clip().Children(func() {
+				ui.Scroll(c.Key("list")).FillWidth().MaxHeight(320).Shrink(1).MinHeight(0).Children(func() {
+					ui.Column(c.Key("rows")).FillWidth().Children(func() {
+						for i := range dlg.entries {
+							idx := i
+							entry := &dlg.entries[idx]
+							if idx > 0 {
+								ui.Box(c.Key(fmt.Sprintf("sep-%d", idx))).FillWidth().Height(1).Background(pal.Border)
+							}
+							rowCol := ui.Column(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(6)
+							if entry.selected {
+								rowCol.Background(pal.Foreground.Alpha(0.035))
+							}
+							rowCol.Children(func() {
+								ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+									checked := entry.selected
+									ui.Checkbox(c.Key("sel"), &checked, entry.host.Alias).
+										Disabled(locked || entry.status == "imported").OnChange(func() {
+										if !locked {
+											entry.selected = checked
+										}
+									})
+									target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
+									if entry.host.Username == "" {
+										target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
+									}
+									ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+									if entry.keyName != "" {
+										renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06))
+									} else {
+										renderImportBadge(c, "auth", i18n.T(c, "ssh_import_password_auth"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
+									}
+									if entry.encrypted {
+										renderImportBadge(c, "enc", i18n.T(c, "ssh_import_encrypted_key"), pal.Warning, pal.Warning.Alpha(0.12))
+									}
+									if entry.host.UnsupportedProxy {
+										renderImportBadge(c, "proxy", i18n.T(c, "ssh_import_proxy_warn"), pal.Warning, pal.Warning.Alpha(0.12))
+									}
+									if entry.status == "imported" {
+										renderImportBadge(c, "done", i18n.T(c, "ssh_import_imported"), pal.Success, pal.Success.Alpha(0.12))
+									} else if entry.exists {
+										renderImportBadge(c, "exists", i18n.T(c, "ssh_import_exists"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
 									}
 								})
-								ui.Spacer(c)
-								if entry.keyName != "" {
-									renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06))
-								} else {
-									renderImportBadge(c, "auth", i18n.T(c, "ssh_import_password_auth"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
-								}
-								if entry.encrypted {
-									renderImportBadge(c, "enc", i18n.T(c, "ssh_import_encrypted_key"), pal.Warning, pal.Warning.Alpha(0.12))
-								}
-								if entry.host.UnsupportedProxy {
-									renderImportBadge(c, "proxy", i18n.T(c, "ssh_import_proxy_warn"), pal.Warning, pal.Warning.Alpha(0.12))
-								}
-								if entry.status == "imported" {
-									renderImportBadge(c, "done", i18n.T(c, "ssh_import_imported"), pal.Success, pal.Success.Alpha(0.12))
-								} else if entry.exists {
-									renderImportBadge(c, "exists", i18n.T(c, "ssh_import_exists"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
-								}
-							})
 
-							target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
-							if entry.host.Username == "" {
-								target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
-							}
-							ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
-							if entry.host.Notes != "" {
-								ui.Text(c, entry.host.Notes).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
-							}
-
-							if entry.selected && entry.status != "imported" {
-								if entry.keyPath != "" && entry.encrypted {
-									kit.SecretInput(c.Key("passphrase"), &entry.passphrase, &entry.showPass, kit.SecretInputProps{
-										Label:       i18n.T(c, "ssh_passphrase"),
-										Placeholder: i18n.T(c, "ssh_form_passphrase_hint"),
-										Disabled:    locked,
-									})
-								} else if entry.keyPath == "" {
-									if len(dlg.keys) > 0 {
-										chosenKey := importKeyNoneOption
-										if _, changed := kit.SelectField(c, "key-pick", &chosenKey, kit.SelectProps{
-											Label:       i18n.T(c, "ssh_key_path"),
-											Placeholder: i18n.T(c, "ssh_import_password_auth"),
-											Options:     keyOpts,
-											Disabled:    locked,
-										}); changed && chosenKey != importKeyNoneOption {
-											if kIdx := slices.IndexFunc(dlg.keys, func(k sshImportKey) bool { return k.Path == chosenKey }); kIdx >= 0 {
-												entry.keyPath = dlg.keys[kIdx].Path
-												entry.keyName = dlg.keys[kIdx].Name
-												entry.encrypted = dlg.keys[kIdx].Encrypted
+								if entry.selected && entry.status != "imported" {
+									if entry.keyPath != "" && entry.encrypted {
+										ui.Column(c.Key("sub")).FillWidth().PaddingStart(24).Children(func() {
+											kit.SecretInput(c.Key("passphrase"), &entry.passphrase, &entry.showPass, kit.SecretInputProps{
+												Label:       i18n.T(c, "ssh_passphrase"),
+												Placeholder: i18n.T(c, "ssh_form_passphrase_hint"),
+												Disabled:    locked,
+											})
+										})
+									} else if entry.keyPath == "" {
+										ui.Column(c.Key("sub")).FillWidth().PaddingStart(24).Gap(6).Children(func() {
+											if len(dlg.keys) > 0 {
+												chosenKey := importKeyNoneOption
+												if _, changed := kit.SelectField(c, "key-pick", &chosenKey, kit.SelectProps{
+													Label:       i18n.T(c, "ssh_key_path"),
+													Placeholder: i18n.T(c, "ssh_import_password_auth"),
+													Options:     keyOpts,
+													Disabled:    locked,
+												}); changed && chosenKey != importKeyNoneOption {
+													if kIdx := slices.IndexFunc(dlg.keys, func(k sshImportKey) bool { return k.Path == chosenKey }); kIdx >= 0 {
+														entry.keyPath = dlg.keys[kIdx].Path
+														entry.keyName = dlg.keys[kIdx].Name
+														entry.encrypted = dlg.keys[kIdx].Encrypted
+													}
+												}
 											}
-										}
-									}
-									if entry.keyPath == "" {
-										kit.SecretInput(c.Key("password"), &entry.password, &entry.showPwd, kit.SecretInputProps{
-											Label:       i18n.T(c, "ssh_password"),
-											Placeholder: i18n.T(c, "ssh_form_password_hint"),
-											Disabled:    locked,
+											if entry.keyPath == "" {
+												kit.SecretInput(c.Key("password"), &entry.password, &entry.showPwd, kit.SecretInputProps{
+													Label:       i18n.T(c, "ssh_password"),
+													Placeholder: i18n.T(c, "ssh_form_password_hint"),
+													Disabled:    locked,
+												})
+											}
 										})
 									}
 								}
-							}
-							if entry.status == "failed" && entry.errMsg != "" {
-								ui.Text(c, entry.errMsg).FontSize(14).TextColor(pal.Danger)
-							}
-						})
-					}
+								if entry.status == "failed" && entry.errMsg != "" {
+									ui.Text(c, entry.errMsg).FontSize(14).TextColor(pal.Danger).PaddingStart(24)
+								}
+							})
+						}
+					})
 				})
 			})
 		})
 	}, func() {
-		kit.Secondary(c.Key("rescan"), i18n.T(c, "ssh_import_rescan")).Disabled(dlg.scanning || locked).OnClick(func() {
+		kit.Secondary(c.Key("rescan"), i18n.T(c, "ssh_import_rescan")).Disabled(dlg.scanning || dlg.pickingDir || locked).OnClick(func() {
 			p.startSSHImportScan(dlg)
 		})
 		ui.Spacer(c)
 		kit.Secondary(c.Key("cancel"), i18n.T(c, "settings_cancel")).Disabled(dlg.importing).OnClick(func() {
 			p.closeDialog()
 		})
+		if emptyState {
+			newLabel := i18n.T(c, "ssh_import_manual_new")
+			kit.Primary(c.Key("manual-new"), newLabel, locked).Children(func() {
+				ui.Text(c, newLabel).FontSize(14).SingleLine()
+			}).OnClick(func() {
+				p.openEditor(nil, "")
+			})
+			return
+		}
 		count := dlg.selectedCount()
 		confirmLabel := i18n.T(c, "ssh_import_confirm", "count", count)
 		if dlg.importing {
 			confirmLabel = i18n.T(c, "ssh_import_importing")
 		}
-		kit.Primary(c.Key("import"), confirmLabel, dlg.scanning || locked || count == 0).Children(func() {
+		kit.Primary(c.Key("import"), confirmLabel, dlg.scanning || dlg.pickingDir || locked || count == 0).Children(func() {
 			ui.Text(c, confirmLabel).FontSize(14).SingleLine()
 		}).OnClick(func() {
 			p.runSSHImport(c, dlg)

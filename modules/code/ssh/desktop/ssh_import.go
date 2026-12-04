@@ -43,15 +43,16 @@ type sshImportHost struct {
 }
 
 type sshScanResult struct {
+	Dir         string
 	Hosts       []sshImportHost
 	Keys        []sshImportKey
 	ConfigFound bool
 }
 
-func scanDefaultLocalSSH() (sshScanResult, error) {
+func defaultSSHDir() (string, string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return sshScanResult{}, err
+		return "", "", "", err
 	}
 	defaultUser := strings.TrimSpace(os.Getenv("USER"))
 	if cur, uErr := user.Current(); uErr == nil && strings.TrimSpace(cur.Username) != "" {
@@ -60,11 +61,31 @@ func scanDefaultLocalSSH() (sshScanResult, error) {
 			defaultUser = defaultUser[idx+1:]
 		}
 	}
-	return scanLocalSSH(home, defaultUser)
+	return filepath.Join(home, ".ssh"), home, defaultUser, nil
+}
+
+func scanDefaultLocalSSH() (sshScanResult, error) {
+	sshDir, home, defaultUser, err := defaultSSHDir()
+	if err != nil {
+		return sshScanResult{}, err
+	}
+	return scanSSHDir(sshDir, home, defaultUser)
+}
+
+func scanCustomSSHDir(dir string) (sshScanResult, error) {
+	_, home, defaultUser, err := defaultSSHDir()
+	if err != nil {
+		home = ""
+	}
+	return scanSSHDir(dir, home, defaultUser)
 }
 
 func scanLocalSSH(homeDir, defaultUser string) (sshScanResult, error) {
-	sshDir := filepath.Join(homeDir, ".ssh")
+	return scanSSHDir(filepath.Join(homeDir, ".ssh"), homeDir, defaultUser)
+}
+
+func scanSSHDir(sshDir, homeDir, defaultUser string) (sshScanResult, error) {
+	sshDir = filepath.Clean(sshDir)
 	keys := scanSSHKeys(sshDir)
 	keyByPath := make(map[string]sshImportKey, len(keys))
 	for _, k := range keys {
@@ -142,6 +163,7 @@ func scanLocalSSH(homeDir, defaultUser string) (sshScanResult, error) {
 	}
 
 	return sshScanResult{
+		Dir:         sshDir,
 		Hosts:       hosts,
 		Keys:        keys,
 		ConfigFound: parser.configFound,

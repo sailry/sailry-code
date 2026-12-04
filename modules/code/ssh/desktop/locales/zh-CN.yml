@@ -101,20 +101,23 @@ ssh_sidebar_search_empty: 未找到匹配的服务器
 ssh_notes: 备注
 ssh_form_notes_hint: 可选备注，例如：生产环境主库
 ssh_import_action: 导入本机配置
-ssh_import_card_title: 导入本机 SSH 配置
-ssh_import_card_desc: 扫描 ~/.ssh 中的主机与密钥，一键批量导入
-ssh_import_title: 导入本机 SSH 配置
-ssh_import_scanning: 正在扫描 ~/.ssh…
-ssh_import_empty: 未在 ~/.ssh/config 中发现可导入的主机配置
+ssh_import_card_title: 一键导入 SSH
+ssh_import_card_desc: 导入本机配置与密钥
+ssh_import_title: 导入 SSH 连接
+ssh_import_location: 扫描位置
+ssh_import_change_dir: 更换目录
+ssh_import_manual_new: 手动新建
+ssh_import_scanning: 正在扫描…
+ssh_import_empty: 未发现可导入的主机
 ssh_import_keys_found: "检测到 %{count} 个本机私钥"
 ssh_import_select_all: 全选
-ssh_import_folder: 导入到文件夹
+ssh_import_folder: 导入至
 ssh_import_exists: 已存在
-ssh_import_proxy_warn: 含代理配置
-ssh_import_encrypted_key: 加密私钥
+ssh_import_proxy_warn: 含代理
+ssh_import_encrypted_key: 加密
 ssh_import_password_auth: 密码认证
 ssh_import_rescan: 重新扫描
-ssh_import_confirm: "导入所选 (%{count})"
+ssh_import_confirm: "导入 (%{count})"
 ssh_import_importing: 正在导入…
 ssh_import_done: "已导入 %{count} 个 SSH 连接"
 ssh_import_failed: 导入失败

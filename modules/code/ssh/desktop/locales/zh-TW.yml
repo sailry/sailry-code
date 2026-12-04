@@ -101,20 +101,23 @@ ssh_sidebar_search_empty: 找不到相符的伺服器
 ssh_notes: 備註
 ssh_form_notes_hint: 選填備註，例如：正式環境主庫
 ssh_import_action: 匯入本機設定
-ssh_import_card_title: 匯入本機 SSH 設定
-ssh_import_card_desc: 掃描 ~/.ssh 中的主機與金鑰，一鍵批次匯入
-ssh_import_title: 匯入本機 SSH 設定
-ssh_import_scanning: 正在掃描 ~/.ssh…
-ssh_import_empty: 在 ~/.ssh/config 中找不到可匯入的主機設定
+ssh_import_card_title: 一鍵匯入 SSH
+ssh_import_card_desc: 匯入本機設定與金鑰
+ssh_import_title: 匯入 SSH 連線
+ssh_import_location: 掃描位置
+ssh_import_change_dir: 更換目錄
+ssh_import_manual_new: 手動新建
+ssh_import_scanning: 正在掃描…
+ssh_import_empty: 未發現可匯入的主機
 ssh_import_keys_found: "偵測到 %{count} 個本機私鑰"
 ssh_import_select_all: 全選
-ssh_import_folder: 匯入至資料夾
+ssh_import_folder: 匯入至
 ssh_import_exists: 已存在
-ssh_import_proxy_warn: 含代理設定
-ssh_import_encrypted_key: 加密私鑰
+ssh_import_proxy_warn: 含代理
+ssh_import_encrypted_key: 加密
 ssh_import_password_auth: 密碼驗證
 ssh_import_rescan: 重新掃描
-ssh_import_confirm: "匯入已選 (%{count})"
+ssh_import_confirm: "匯入 (%{count})"
 ssh_import_importing: 正在匯入…
 ssh_import_done: "已匯入 %{count} 個 SSH 連線"
 ssh_import_failed: 匯入失敗

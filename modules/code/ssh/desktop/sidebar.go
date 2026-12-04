@@ -382,26 +382,38 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 	pal := theme.Of(c)
 	title := i18n.T(c, "ssh_import_card_title")
 	desc := i18n.T(c, "ssh_import_card_desc")
+	bgAlpha, hoverAlpha := float32(0.11), float32(0.16)
+	borderAlpha, hoverBorderAlpha := float32(0.34), float32(0.50)
+	iconBgAlpha, iconBorderAlpha := float32(0.18), float32(0.28)
+	if !pal.Dark {
+		bgAlpha, hoverAlpha = 0.07, 0.11
+		borderAlpha, hoverBorderAlpha = 0.26, 0.42
+		iconBgAlpha, iconBorderAlpha = 0.12, 0.22
+	}
 	ui.Box(c.Key("ssh-import-card")).FillWidth().Margin(0, 0, 8, 0).Children(func() {
 		card := ui.ButtonBase(c.Key("open")).Label(title).FillWidth().
-			Padding(10, 32, 10, 12).Radius(pal.Radius + 2).
-			Border(1, pal.Primary.Alpha(0.24)).Cursor(ui.CursorPointer).Disabled(locked)
+			Padding(10, 28, 10, 10).Radius(pal.Radius + 2).
+			Cursor(ui.CursorPointer).Disabled(locked)
 		if card.Hovered() && !locked {
-			card.Background(pal.Primary.Alpha(0.13))
+			card.Background(pal.Primary.Alpha(hoverAlpha)).Border(1, pal.Primary.Alpha(hoverBorderAlpha))
 		} else {
-			card.Background(pal.Primary.Alpha(0.08))
+			card.Background(pal.Primary.Alpha(bgAlpha)).Border(1, pal.Primary.Alpha(borderAlpha))
 		}
 		card.OnClick(func() {
 			if cb.Import != nil {
 				cb.Import(c)
 			}
 		}).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Icon(c, icons.Download).FontSize(15).TextColor(pal.Primary).Shrink(0)
-					ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Box(c.Key("icon")).Size(34, 34).Radius(pal.Radius).Shrink(0).Center().
+					Background(pal.Primary.Alpha(iconBgAlpha)).
+					Border(1, pal.Primary.Alpha(iconBorderAlpha)).Children(func() {
+					ui.Icon(c, icons.Download).FontSize(16).TextColor(pal.Primary)
 				})
-				ui.Text(c, desc).FontSize(14).TextColor(pal.MutedForeground).MaxLines(2).Ellipsis("…")
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
+					ui.Text(c, desc).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
+				})
 			})
 		})
 		kit.IconButton(c.Key("dismiss"), icons.Close, i18n.T(c, "close"), 20, false).
