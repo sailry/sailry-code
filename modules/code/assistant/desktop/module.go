@@ -200,7 +200,6 @@ type workbench struct {
 	checkedLegacy   protocol.RequestID
 	lastPalette     atomic.Pointer[theme.Palette]
 	sidebarQuery    string
-	sidebarFilter   botSidebarFilter
 	sessionPreviews map[protocol.SessionID]sessionPreviewEntry
 	previewFetchGen uint64
 	projection      screen

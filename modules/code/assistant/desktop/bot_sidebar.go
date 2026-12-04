@@ -13,18 +13,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// botFilterIcon is Lucide's funnel icon (ISC, see NOTICE).
-var botFilterIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></svg>`))
-
-type botSidebarFilter uint8
-
-const (
-	botFilterAll botSidebarFilter = iota
-	botFilterBots
-	botFilterGroups
-	botFilterWaiting
-)
-
 type sessionPreviewEntry struct {
 	rev  uint64
 	text string
@@ -186,10 +174,9 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 	}
 
 	ui.Column(c.Key("bot-sidebar")).Fill().Children(func() {
-		// Top bar: Search input + Filter menu + Add (+) menu.
-		ui.Row(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-			// Compact search box
-			searchBox := ui.Row(c.Key("search-box")).Grow(1).MinWidth(0).Height(30).PaddingX(8).Gap(6).
+		// Top bar: unified search input group with trailing "+" menu inside the right edge.
+		ui.Box(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Children(func() {
+			searchBox := ui.Row(c.Key("search-box")).FillWidth().Height(32).Padding(0, 4, 0, 8).Gap(6).
 				AlignItems(ui.Center).Radius(8).Background(pal.Muted).Border(1, pal.Input)
 			searchBox.Children(func() {
 				ui.Icon(c, icons.Search).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
@@ -201,68 +188,30 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 						p.sidebarQuery = ""
 					})
 				}
+				ui.Box(c.Key("sep")).Width(1).Height(16).Background(pal.Border).Shrink(0)
+				const addMenuID = "bot-sidebar-add"
+				kit.MenuButton(c.Key("add"), addMenuID, func(b ui.Element) {
+					open := kit.MenuOpen(c, addMenuID)
+					kit.IconLook(c, b, icons.Plus, i18n.T(c, "assistant_contact_add"), "", 24, open)
+					b.Radius(6)
+				}, func(m *kit.Menu) {
+					if m.Item(i18n.T(c, "assistant_contact_new_bot")).Chosen() {
+						openEditor("bot")()
+					}
+					if m.Item(i18n.T(c, "assistant_contact_new_squad")).Chosen() {
+						openEditor("group")()
+					}
+					if m.Item(i18n.T(c, "assistant_contact_template")).Chosen() {
+						openEditor("market-bots")()
+					}
+				}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 			})
-
-			// Filter menu button
-			const filterMenuID = "bot-sidebar-filter"
-			filterActive := p.sidebarFilter != botFilterAll
-			kit.MenuButton(c.Key("filter"), filterMenuID, func(b ui.Element) {
-				open := kit.MenuOpen(c, filterMenuID)
-				kit.IconLook(c, b, botFilterIcon, i18n.T(c, "assistant_filter"), "", 28, open || filterActive)
-				if filterActive && !open {
-					b.TextColor(pal.Primary)
-				}
-			}, func(m *kit.Menu) {
-				if m.Item(i18n.T(c, "assistant_filter_all")).Checked(p.sidebarFilter == botFilterAll).Chosen() {
-					p.sidebarFilter = botFilterAll
-				}
-				if m.Item(i18n.T(c, "assistant_filter_bots")).Checked(p.sidebarFilter == botFilterBots).Chosen() {
-					p.sidebarFilter = botFilterBots
-				}
-				if m.Item(i18n.T(c, "assistant_filter_groups")).Checked(p.sidebarFilter == botFilterGroups).Chosen() {
-					p.sidebarFilter = botFilterGroups
-				}
-				if m.Item(i18n.T(c, "assistant_filter_waiting")).Checked(p.sidebarFilter == botFilterWaiting).Chosen() {
-					p.sidebarFilter = botFilterWaiting
-				}
-			}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-
-			// Add (+) menu button
-			const addMenuID = "bot-sidebar-add"
-			kit.MenuButton(c.Key("add"), addMenuID, func(b ui.Element) {
-				open := kit.MenuOpen(c, addMenuID)
-				kit.IconLook(c, b, icons.Plus, i18n.T(c, "assistant_contact_add"), "", 28, open)
-			}, func(m *kit.Menu) {
-				if m.Item(i18n.T(c, "assistant_contact_new_bot")).Chosen() {
-					openEditor("bot")()
-				}
-				if m.Item(i18n.T(c, "assistant_contact_new_squad")).Chosen() {
-					openEditor("group")()
-				}
-				if m.Item(i18n.T(c, "assistant_contact_template")).Chosen() {
-					openEditor("market-bots")()
-				}
-			}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 		})
 
-		// Filter contacts
+		// Filter contacts by search query.
 		query := strings.ToLower(strings.TrimSpace(p.sidebarQuery))
 		filtered := make([]contactRow, 0, len(s.Contacts))
 		for _, contact := range s.Contacts {
-			switch p.sidebarFilter {
-			case botFilterBots:
-				if contact.Group == "team" {
-					continue
-				}
-			case botFilterGroups:
-				if contact.Group != "team" {
-					continue
-				}
-			case botFilterWaiting:
-				if contact.WaitingCount == 0 && !contact.Unread && !contact.Failed {
-					continue
-				}
-			}
 			if query != "" {
 				name := strings.ToLower(contact.displayName(c))
 				prev := strings.ToLower(p.contactPreview(c, contact))
@@ -289,7 +238,6 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 					ui.Text(c, i18n.T(c, "assistant_sidebar_no_matches")).FontSize(14).TextColor(pal.MutedForeground)
 					kit.Secondary(c.Key("reset-filter"), i18n.T(c, "assistant_filter_clear")).OnClick(func() {
 						p.sidebarQuery = ""
-						p.sidebarFilter = botFilterAll
 					})
 				})
 				return
