@@ -20,7 +20,9 @@ const importKeyNoneOption = "__password__"
 type sshImportEntry struct {
 	host       sshImportHost
 	selected   bool
+	expanded   bool
 	exists     bool
+	notes      string
 	keyPath    string
 	keyName    string
 	encrypted  bool
@@ -148,6 +150,7 @@ func (p *sshPage) startSSHImportScan(dlg *sshImportDialog) {
 					host:      host,
 					selected:  !exists,
 					exists:    exists,
+					notes:     host.Notes,
 					keyPath:   host.KeyPath,
 					keyName:   host.KeyName,
 					encrypted: host.KeyEncrypted,
@@ -179,6 +182,7 @@ func (p *sshPage) runSSHImport(c *ui.Context, dlg *sshImportDialog) {
 	type importJob struct {
 		index      int
 		host       sshImportHost
+		notes      string
 		folder     string
 		keyPath    string
 		passphrase string
@@ -196,6 +200,7 @@ func (p *sshPage) runSSHImport(c *ui.Context, dlg *sshImportDialog) {
 		jobs = append(jobs, importJob{
 			index:      i,
 			host:       e.host,
+			notes:      strings.TrimSpace(e.notes),
 			folder:     folder,
 			keyPath:    e.keyPath,
 			passphrase: e.passphrase,
@@ -221,7 +226,7 @@ func (p *sshPage) runSSHImport(c *ui.Context, dlg *sshImportDialog) {
 			profile := protocol.SshProfile{
 				ID:       protocol.NewSshID(),
 				Name:     job.host.Alias,
-				Notes:    job.host.Notes,
+				Notes:    job.notes,
 				Folder:   job.folder,
 				Host:     job.host.Host,
 				Port:     job.host.Port,
@@ -439,83 +444,115 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 							if idx > 0 {
 								ui.Box(c.Key(fmt.Sprintf("sep-%d", idx))).FillWidth().Height(1).Background(pal.Border)
 							}
-							rowCol := ui.Column(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(4)
+							row := ui.Row(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Start)
 							if entry.selected {
-								rowCol.Background(pal.Foreground.Alpha(0.035))
+								row.Background(pal.Foreground.Alpha(0.035))
 							}
-							rowCol.Children(func() {
-								ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+							row.Children(func() {
+								ui.Box(c.Key("cb-wrap")).Padding(2, 0, 0, 0).Shrink(0).Children(func() {
 									checked := entry.selected
-									ui.Checkbox(c.Key("sel"), &checked, entry.host.Alias).
+									ui.Checkbox(c.Key("sel"), &checked, "").Label(entry.host.Alias).
 										Disabled(locked || entry.status == "imported").OnChange(func() {
 										if !locked {
 											entry.selected = checked
 										}
 									})
-									ui.Spacer(c)
-									if entry.keyName != "" {
-										renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06))
-									} else {
-										renderImportBadge(c, "auth", i18n.T(c, "ssh_import_password_auth"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
-									}
-									if entry.encrypted {
-										renderImportBadge(c, "enc", i18n.T(c, "ssh_import_encrypted_key"), pal.Warning, pal.Warning.Alpha(0.12))
-									}
-									if entry.host.UnsupportedProxy {
-										renderImportBadge(c, "proxy", i18n.T(c, "ssh_import_proxy_warn"), pal.Warning, pal.Warning.Alpha(0.12))
-									}
-									if entry.status == "imported" {
-										renderImportBadge(c, "done", i18n.T(c, "ssh_import_imported"), pal.Success, pal.Success.Alpha(0.12))
-									} else if entry.exists {
-										renderImportBadge(c, "exists", i18n.T(c, "ssh_import_exists"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
-									}
 								})
 
-								target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
-								if entry.host.Username == "" {
-									target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
-								}
-								ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").PaddingStart(24)
-
-								if entry.selected && entry.status != "imported" {
-									if entry.keyPath != "" && entry.encrypted {
-										ui.Column(c.Key("sub")).FillWidth().Padding(4, 0, 0, 24).Children(func() {
-											kit.SecretInput(c.Key("passphrase"), &entry.passphrase, &entry.showPass, kit.SecretInputProps{
-												Label:       i18n.T(c, "ssh_passphrase"),
-												Placeholder: i18n.T(c, "ssh_form_passphrase_hint"),
-												Disabled:    locked,
-											})
+								ui.Column(c.Key("content")).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+									ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+										ui.Text(c, entry.host.Alias).FontSize(14).FontWeight(500).TextColor(pal.Foreground).
+											SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+										if entry.keyName != "" {
+											renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06))
+										} else {
+											renderImportBadge(c, "auth", i18n.T(c, "ssh_import_password_auth"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
+										}
+										if entry.encrypted {
+											renderImportBadge(c, "enc", i18n.T(c, "ssh_import_encrypted_key"), pal.Warning, pal.Warning.Alpha(0.12))
+										}
+										if entry.host.UnsupportedProxy {
+											renderImportBadge(c, "proxy", i18n.T(c, "ssh_import_proxy_warn"), pal.Warning, pal.Warning.Alpha(0.12))
+										}
+										if entry.status == "imported" {
+											renderImportBadge(c, "done", i18n.T(c, "ssh_import_imported"), pal.Success, pal.Success.Alpha(0.12))
+										} else if entry.exists {
+											renderImportBadge(c, "exists", i18n.T(c, "ssh_import_exists"), pal.MutedForeground, pal.Foreground.Alpha(0.06))
+										}
+										chevron := icons.ChevronRight
+										if entry.expanded {
+											chevron = icons.ChevronDown
+										}
+										kit.IconButton(c.Key("toggle"), chevron, entry.host.Alias, 22, false).
+											TextColor(pal.MutedForeground).OnClick(func() {
+											entry.expanded = !entry.expanded
 										})
-									} else if entry.keyPath == "" {
-										ui.Column(c.Key("sub")).FillWidth().Padding(4, 0, 0, 24).Gap(6).Children(func() {
-											if len(dlg.keys) > 0 {
-												chosenKey := importKeyNoneOption
-												if _, changed := kit.SelectField(c, "key-pick", &chosenKey, kit.SelectProps{
-													Label:       i18n.T(c, "ssh_key_path"),
-													Placeholder: i18n.T(c, "ssh_import_password_auth"),
-													Options:     keyOpts,
-													Disabled:    locked,
-												}); changed && chosenKey != importKeyNoneOption {
-													if kIdx := slices.IndexFunc(dlg.keys, func(k sshImportKey) bool { return k.Path == chosenKey }); kIdx >= 0 {
-														entry.keyPath = dlg.keys[kIdx].Path
-														entry.keyName = dlg.keys[kIdx].Name
-														entry.encrypted = dlg.keys[kIdx].Encrypted
-													}
+									})
+
+									target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
+									if entry.host.Username == "" {
+										target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
+									}
+									ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
+
+									if entry.expanded {
+										rowLocked := locked || entry.status == "imported"
+										rowKeyOpts := slices.Clone(keyOpts)
+										if entry.host.KeyPath != "" && !slices.ContainsFunc(rowKeyOpts, func(opt kit.SelectOption) bool { return opt.Value == entry.host.KeyPath }) {
+											rowKeyOpts = append(rowKeyOpts, kit.SelectOption{Value: entry.host.KeyPath, Label: entry.host.KeyName})
+										}
+										chosenKey := entry.keyPath
+										if chosenKey == "" {
+											chosenKey = importKeyNoneOption
+										}
+										ui.Column(c.Key("details")).FillWidth().Padding(6, 0, 0, 0).Gap(8).Children(func() {
+											if _, changed := kit.SelectField(c, "key-pick", &chosenKey, kit.SelectProps{
+												Label:       i18n.T(c, "ssh_key_path"),
+												Placeholder: i18n.T(c, "ssh_import_password_auth"),
+												Options:     rowKeyOpts,
+												Disabled:    rowLocked,
+											}); changed {
+												if chosenKey == importKeyNoneOption {
+													entry.keyPath = ""
+													entry.keyName = ""
+													entry.encrypted = false
+													entry.passphrase = ""
+												} else if kIdx := slices.IndexFunc(dlg.keys, func(k sshImportKey) bool { return k.Path == chosenKey }); kIdx >= 0 {
+													entry.keyPath = dlg.keys[kIdx].Path
+													entry.keyName = dlg.keys[kIdx].Name
+													entry.encrypted = dlg.keys[kIdx].Encrypted
+													entry.password = ""
+												} else if chosenKey == entry.host.KeyPath {
+													entry.keyPath = entry.host.KeyPath
+													entry.keyName = entry.host.KeyName
+													entry.encrypted = entry.host.KeyEncrypted
+													entry.password = ""
 												}
 											}
-											if entry.keyPath == "" {
+											if entry.keyPath != "" && entry.encrypted {
+												kit.SecretInput(c.Key("passphrase"), &entry.passphrase, &entry.showPass, kit.SecretInputProps{
+													Label:       i18n.T(c, "ssh_passphrase"),
+													Placeholder: i18n.T(c, "ssh_form_passphrase_hint"),
+													Disabled:    rowLocked,
+												})
+											} else if entry.keyPath == "" {
 												kit.SecretInput(c.Key("password"), &entry.password, &entry.showPwd, kit.SecretInputProps{
 													Label:       i18n.T(c, "ssh_password"),
 													Placeholder: i18n.T(c, "ssh_form_password_hint"),
-													Disabled:    locked,
+													Disabled:    rowLocked,
 												})
 											}
+											ui.TextInput(c.Key("notes"), &entry.notes).
+												Label(i18n.T(c, "ssh_notes")).
+												Placeholder(i18n.T(c, "ssh_form_notes_hint")).
+												Disabled(rowLocked).FillWidth()
 										})
 									}
-								}
-								if entry.status == "failed" && entry.errMsg != "" {
-									ui.Text(c, entry.errMsg).FontSize(14).TextColor(pal.Danger).PaddingStart(24)
-								}
+
+									if entry.status == "failed" && entry.errMsg != "" {
+										ui.Text(c, entry.errMsg).FontSize(14).TextColor(pal.Danger)
+									}
+								})
 							})
 						}
 					})
