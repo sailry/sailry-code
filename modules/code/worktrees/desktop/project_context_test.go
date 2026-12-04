@@ -56,8 +56,8 @@ func TestProjectWorktreeContextAndCreate(t *testing.T) {
 		}
 		return
 	}
-	w.Await("the initial chat has more than its project selector", func() bool {
-		return slices.Equal(names(), []string{support.Label("composer_no_project")}) && len(w.App.Data.Projects) == 2
+	w.Await("the initial chat did not default to the most recent project", func() bool {
+		return slices.Equal(names(), []string{"Plain folder"}) && len(w.App.Data.Projects) == 2
 	})
 	choose := func(project string) {
 		t.Helper()

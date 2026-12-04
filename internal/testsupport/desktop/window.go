@@ -62,6 +62,7 @@ type Window struct {
 // the profile's saved Desktop preferences as startup does.
 func (n *Node) Connect(desktop native.Assembly) *Window {
 	n.T.Helper()
+	desktop.EnableProjects = true
 	window, err := fixtures.Connect(n.Ctx, n.Owner, n.Profile, desktop)
 	if err != nil {
 		n.T.Fatal(err)

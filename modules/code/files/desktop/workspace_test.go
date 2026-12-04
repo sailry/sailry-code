@@ -68,7 +68,7 @@ func TestFilesWorkspaceReadsAndOpensSearchResult(t *testing.T) {
 	if w.App.Page != native.FilesPage || w.App.PanelOpen {
 		t.Fatal("a search result opened behind the Files page")
 	}
-	w.Click(w.control(ui.RoleButton, "shell_sessions"))
+	w.Click(w.control(ui.RoleButton, "projects"))
 	w.OpenConversationDetails()
 	w.Await("the conversation did not share the opened file tab", func() bool {
 		return slices.Contains(w.App.Panel.Tabs, native.PanelTab{Kind: native.Files, ID: "notes.txt"})
