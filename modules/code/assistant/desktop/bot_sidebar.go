@@ -259,7 +259,7 @@ func (p *workbench) renderBotSidebar(c *ui.Context, _ screenActions) {
 				selected := s.View == viewRecipient && s.Host == ct.Node && s.Selected == ct.Key
 				rowKey := ct.Node.String() + "/" + ct.Key
 				row := ui.ButtonBase(c.Key(rowKey)).Label(ct.displayName(c)).FillWidth().
-					Padding(10, 10).Gap(12).Radius(10).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+					Padding(10, 10).Gap(12).Radius(16).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 					AccessSelected(selected)
 				switch {
 				case selected:
