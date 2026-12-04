@@ -163,7 +163,8 @@ func TestCodeSSHNativeSidebarFolders(t *testing.T) {
 	w.openSSHPage()
 
 	// Create a folder from the native left sidebar.
-	w.Click(w.control(ui.RoleButton, codeSSHCatalog().In("en", "ssh_sidebar_new_folder")))
+	w.Click(w.control(ui.RoleMenuButton, codeSSHCatalog().In("en", "ssh_sidebar_more")))
+	w.Click(w.control(ui.RoleMenuItem, codeSSHCatalog().In("en", "ssh_sidebar_new_folder")))
 	folderField := codeSSHCatalog().In("en", "ssh_sidebar_folder_name")
 	w.replaceText(folderField, "Production")
 	w.Click(w.control(ui.RoleButton, codeSSHCatalog().In("en", "ssh_sidebar_save")))

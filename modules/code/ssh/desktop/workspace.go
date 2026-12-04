@@ -1906,18 +1906,11 @@ func (p *sshPage) renderTerminalWithSFTP(c *ui.Context, active protocol.Terminal
 }
 
 func (p *sshPage) renderLanding(c *ui.Context) {
-	ui.Column(c.Key("ssh-landing")).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(16).Padding(24).Children(func() {
+	ui.Column(c.Key("ssh-landing")).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Children(func() {
 		if p.moduleMissing {
 			kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "ssh_unavailable")})
 			return
 		}
 		kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "ssh_workspace_empty")})
-		label := i18n.T(c, "ssh_new")
-		kit.Primary(c.Key("ssh-new"), label, p.locked()).Padding(0, 20).Gap(6).Children(func() {
-			ui.Icon(c, icons.Plus).FontSize(14)
-			ui.Text(c, label).FontSize(14).SingleLine()
-		}).OnClick(func() {
-			p.openEditor(nil, "")
-		})
 	})
 }

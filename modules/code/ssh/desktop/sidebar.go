@@ -258,20 +258,17 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 						s.searchQuery = ""
 					}
 				})
-				kit.IconButton(c.Key("import"), icons.Download, i18n.T(c, "ssh_import_action"), 20, false).
-					TextColor(muted).Disabled(locked).OnClick(func() {
-					if cb.Import != nil {
+				kit.MenuButton(c.Key("more"), "ssh-servers-more", func(b ui.Element) {
+					kit.IconLook(c, b.Disabled(locked), icons.Ellipsis, i18n.T(c, "ssh_sidebar_more"), "", 20, false)
+					b.TextColor(muted)
+				}, func(m *kit.Menu) {
+					if m.Item(i18n.T(c, "ssh_sidebar_new_folder")).Disabled(locked).Chosen() {
+						s.openCreateFolder()
+					}
+					if m.Item(i18n.T(c, "ssh_import_action")).Disabled(locked).Chosen() && cb.Import != nil {
 						cb.Import(c)
 					}
-				})
-				kit.IconButton(c.Key("new-folder"), icons.FolderPlus, i18n.T(c, "ssh_sidebar_new_folder"), 20, false).
-					TextColor(muted).Disabled(locked).OnClick(func() { s.openCreateFolder() })
-				kit.IconButton(c.Key("new-conn"), icons.Plus, i18n.T(c, "ssh_sidebar_new_connection"), 20, false).
-					TextColor(muted).Disabled(locked).OnClick(func() {
-					if cb.NewConnection != nil {
-						cb.NewConnection(c, "")
-					}
-				})
+				}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 			},
 		}.Draw(c, func() {
 			ui.Column(c).Gap(2).Children(func() {

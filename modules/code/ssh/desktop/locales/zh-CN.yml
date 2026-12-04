@@ -122,3 +122,4 @@ ssh_import_importing: 正在导入…
 ssh_import_done: "已导入 %{count} 个 SSH 连接"
 ssh_import_failed: 导入失败
 ssh_import_imported: 已导入
+ssh_sidebar_more: 更多

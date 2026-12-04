@@ -336,7 +336,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 		ui.Column(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Gap(12).Children(func() {
 			// Explicit Scan Location Bar so users always see where is being scanned.
 			ui.Row(c.Key("scan-location")).FillWidth().AlignItems(ui.Center).Gap(8).
-				Padding(7, 10).Radius(pal.Radius).Background(pal.Muted).Border(1, pal.Border).Children(func() {
+				Padding(7, 10).Radius(pal.Radius).Background(pal.Background).Border(1, pal.Border).Children(func() {
 				ui.Text(c, i18n.T(c, "ssh_import_location")).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
 				pathText := dlg.scanDir
 				if pathText == "" {
@@ -353,7 +353,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 
 			if dlg.scanning {
 				ui.Column(c.Key("scanning")).FillWidth().Padding(28, 20).Radius(pal.Radius).
-					Background(pal.Muted).Border(1, pal.Border).AlignItems(ui.Center).Children(func() {
+					Background(pal.Background).Border(1, pal.Border).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, i18n.T(c, "ssh_import_scanning")).FontSize(14).TextColor(pal.MutedForeground)
 				})
 				return
@@ -364,7 +364,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 			}
 			if len(dlg.entries) == 0 {
 				ui.Column(c.Key("empty")).FillWidth().Padding(32, 20).Radius(pal.Radius).
-					Background(pal.Muted).Border(1, pal.Border).AlignItems(ui.Center).Gap(10).Children(func() {
+					Background(pal.Background).Border(1, pal.Border).AlignItems(ui.Center).Gap(10).Children(func() {
 					ui.Box(c.Key("icon")).Size(40, 40).Radius(pal.Radius).Center().
 						Background(pal.Foreground.Alpha(0.05)).Border(1, pal.Border).Children(func() {
 						ui.Icon(c, icons.Terminal).FontSize(18).TextColor(pal.MutedForeground)
@@ -435,7 +435,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 
 			// Unified flat bordered host list with 1px horizontal dividers.
 			ui.Column(c.Key("list-frame")).FillWidth().Shrink(1).MinHeight(0).
-				Radius(pal.Radius).Background(pal.Muted).Border(1, pal.Border).Clip().Children(func() {
+				Radius(pal.Radius).Background(pal.Background).Border(1, pal.Border).Clip().Children(func() {
 				ui.Scroll(c.Key("list")).FillWidth().MaxHeight(320).Shrink(1).MinHeight(0).Children(func() {
 					ui.Column(c.Key("rows")).FillWidth().Children(func() {
 						for i := range dlg.entries {
@@ -446,7 +446,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 							}
 							row := ui.Row(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Start)
 							if entry.selected {
-								row.Background(pal.Foreground.Alpha(0.035))
+								row.Background(pal.Foreground.Alpha(0.02))
 							}
 							row.Children(func() {
 								ui.Box(c.Key("cb-wrap")).Padding(2, 0, 0, 0).Shrink(0).Children(func() {

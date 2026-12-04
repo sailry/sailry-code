@@ -19,7 +19,8 @@ func TestCodeSSHFolderDialogCancelCloses(t *testing.T) {
 	w := newCodeSSHWindow(t)
 	w.openSSHPage()
 
-	w.Click(w.control(ui.RoleButton, sshText("ssh_sidebar_new_folder")))
+	w.Click(w.control(ui.RoleMenuButton, sshText("ssh_sidebar_more")))
+	w.Click(w.control(ui.RoleMenuItem, sshText("ssh_sidebar_new_folder")))
 	w.Await("new folder dialog did not open", func() bool {
 		return w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_folder_name")) &&
 			w.hasControl(ui.RoleButton, sshText("ssh_sidebar_cancel"))
