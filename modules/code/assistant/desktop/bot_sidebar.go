@@ -52,7 +52,7 @@ func (p *workbench) contactPreview(c *ui.Context, contact contactRow) string {
 			return entry.text
 		}
 	}
-	if s := normalizePreviewText(contact.SessionTitle); s != "" {
+	if s := normalizePreviewText(contact.SessionTitle); s != "" && !strings.EqualFold(s, strings.TrimSpace(contact.displayName(c))) {
 		return s
 	}
 	if s := normalizePreviewText(contact.Description); s != "" {
@@ -280,8 +280,11 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 				})
 				row.Children(func() {
 					motion := kit.BotIdle
-					if ct.Replying || ct.Running {
+					switch {
+					case ct.Replying || ct.Running:
 						motion = kit.BotWorking
+					case ct.Unread || ct.WaitingCount > 0:
+						motion = kit.BotUnread
 					}
 					renderAvatarMoving(c, ct.recipientRow, 40, motion)
 					ui.Column(c.Key("meta")).Grow(1).MinWidth(0).Gap(3).Children(func() {
