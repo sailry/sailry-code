@@ -117,7 +117,7 @@ func (r *taskLinkRouter) openTimeline(contactKey string, initial timelineFilter)
 	}
 	services := r.bv.getServices()
 	if services.OpenPanelTab != nil {
-		title := "Timeline"
+		title := "Tasks"
 		if meta, ok := r.bv.executorInfo(contactKey); ok && meta.Name != "" {
 			title = meta.Name
 		}
@@ -292,7 +292,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 	// and Terminal (20).
 	assembly.RegisterPanelResource(native.PanelResource{
 		Kind:      panelKindTimeline,
-		Label:     "tasks_timeline_title",
+		Label:     "tasks_tab_tasks",
 		Icon:      icons.Tasks,
 		Order:     25,
 		Available: isBotChatPanelScope,
