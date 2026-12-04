@@ -316,9 +316,8 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 								ui.Box(c.Key("fail-dot")).Size(7, 7).Radius(4).Background(pal.Danger).Shrink(0)
 							case ct.Replying || ct.Running:
 								ui.Box(c.Key("run-dot")).Size(7, 7).Radius(4).Background(pal.Primary).Shrink(0)
-							}
-							if ts := formatBotTimestamp(c, ct.LastActivity); ts != "" {
-								ui.Text(c.Key("ts"), ts).FontSize(12).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+							case ct.Unread:
+								ui.Box(c.Key("unread-dot")).Size(7, 7).Radius(4).Background(pal.Primary).Shrink(0)
 							}
 						})
 						preview := p.contactPreview(c, ct)
@@ -326,8 +325,13 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 						if ct.Unread {
 							previewColor = pal.Foreground.Alpha(0.8)
 						}
-						ui.Text(c.Key("preview"), preview).FontSize(13).TextColor(previewColor).
-							SingleLine().Ellipsis("…").FillWidth()
+						ui.Row(c.Key("bottom-line")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c.Key("preview"), preview).FontSize(13).TextColor(previewColor).
+								SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							if ts := formatBotTimestamp(c, ct.LastActivity); ts != "" {
+								ui.Text(c.Key("ts"), ts).FontSize(12).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+							}
+						})
 					})
 				})
 			}
