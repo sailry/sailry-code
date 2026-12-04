@@ -538,6 +538,10 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 				}
 
 				// Sharing scope selector.
+				hasProjects := len(p.projects) > 0
+				if !hasProjects && ed.sharingScope == "projects" && len(ed.projects) == 0 {
+					ed.sharingScope = "private"
+				}
 				scopes := []string{"private", "global", "projects"}
 				scopeIdx := slices.Index(scopes, ed.sharingScope)
 				if scopeIdx < 0 {
@@ -548,38 +552,35 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 						ui.RadioGroup(c.Key("scope"), func() {
 							for i, sc := range scopes {
 								idx := i
+								disabled := locked || (sc == "projects" && !hasProjects)
 								ui.Radio(c.Key(sc), &scopeIdx, idx, i18n.T(c, "ssh_sharing_"+sc)).
-									Disabled(locked).OnChange(func() {
-									if !locked {
+									Disabled(disabled).OnChange(func() {
+									if !disabled {
 										ed.sharingScope = scopes[scopeIdx]
 									}
 								})
 							}
 						}).Row().Gap(16)
 
-						if ed.sharingScope == "projects" {
+						if ed.sharingScope == "projects" && hasProjects {
 							ui.Scroll(c.Key("projects")).FillWidth().MaxHeight(192).Children(func() {
 								ui.Column(c).FillWidth().Gap(6).Padding(4, 0).Children(func() {
-									if len(p.projects) == 0 {
-										ui.Text(c, i18n.T(c, "ssh_sharing_empty")).FontSize(13).TextColor(pal.MutedForeground)
-									} else {
-										for _, proj := range p.projects {
-											projID := proj.ID
-											checked := slices.Contains(ed.projects, projID)
-											ui.Checkbox(c.Key(projID.String()), &checked, proj.Name).
-												Disabled(locked).OnChange(func() {
-												if locked {
-													return
+									for _, proj := range p.projects {
+										projID := proj.ID
+										checked := slices.Contains(ed.projects, projID)
+										ui.Checkbox(c.Key(projID.String()), &checked, proj.Name).
+											Disabled(locked).OnChange(func() {
+											if locked {
+												return
+											}
+											if checked {
+												if !slices.Contains(ed.projects, projID) {
+													ed.projects = append(ed.projects, projID)
 												}
-												if checked {
-													if !slices.Contains(ed.projects, projID) {
-														ed.projects = append(ed.projects, projID)
-													}
-												} else {
-													ed.projects = slices.DeleteFunc(ed.projects, func(id protocol.ProjectID) bool { return id == projID })
-												}
-											})
-										}
+											} else {
+												ed.projects = slices.DeleteFunc(ed.projects, func(id protocol.ProjectID) bool { return id == projID })
+											}
+										})
 									}
 								})
 							})

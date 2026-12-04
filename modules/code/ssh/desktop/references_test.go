@@ -9,6 +9,7 @@ import (
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	sshnode "github.com/sailry/sailry-code/modules/code/ssh/node"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/projects"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 )
 
@@ -20,9 +21,9 @@ func TestSSHComposerMentionFollowsAssembly(t *testing.T) {
 		assembly           native.Assembly
 		wantDatabases, ssh bool
 	}{
-		{name: "omitted", assembly: native.Assembly{}},
-		{name: "ssh only", assembly: native.Assemble(ssh.Register), ssh: true},
-		{name: "databases and ssh", assembly: native.Assemble(databases.Register, ssh.Register), wantDatabases: true, ssh: true},
+		{name: "omitted", assembly: native.Assemble(projects.Register)},
+		{name: "ssh only", assembly: native.Assemble(projects.Register, ssh.Register), ssh: true},
+		{name: "databases and ssh", assembly: native.Assemble(projects.Register, databases.Register, ssh.Register), wantDatabases: true, ssh: true},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			w := support.Open(t, host, variant.assembly)
