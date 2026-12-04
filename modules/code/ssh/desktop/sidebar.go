@@ -387,7 +387,7 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 		borderAlpha, hoverBorderAlpha = 0.26, 0.42
 		iconBgAlpha, iconBorderAlpha = 0.12, 0.22
 	}
-	accent := pal.Info
+	accent := pal.Primary
 	ui.Box(c.Key("ssh-import-card")).FillWidth().Margin(0, 0, 8, 0).Children(func() {
 		card := ui.ButtonBase(c.Key("open")).Label(title).FillWidth().
 			Padding(10, 28, 10, 10).Radius(pal.Radius + 2).
