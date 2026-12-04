@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
-	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
 	databases "github.com/sailry/sailry-code/modules/code/databases/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
 	"github.com/sailry/sailry-harness/sdk/desktop/harness"

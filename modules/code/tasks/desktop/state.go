@@ -49,14 +49,14 @@ type connectorAccountOption struct {
 // and integrates with live view.Services for real project names, Bot/Group
 // identities, native module RPCs, and right-panel tabs.
 type boardView struct {
-	mu            sync.Mutex
-	store         *service.Store
-	services      view.Services
-	invalidateFn  func()
-	version       service.BoardFileVersion
-	loaded   bool
-	state    service.CommandCenterState
-	router   *taskLinkRouter
+	mu           sync.Mutex
+	store        *service.Store
+	services     view.Services
+	invalidateFn func()
+	version      service.BoardFileVersion
+	loaded       bool
+	state        service.CommandCenterState
+	router       *taskLinkRouter
 
 	// Active modal dialog requests triggered from the Projects tab.
 	charterDialogSeq  uint64

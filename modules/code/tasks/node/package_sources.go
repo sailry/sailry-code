@@ -192,20 +192,20 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 }
 
 type channelMessageInput struct {
-	SourceID     string `json:"source_id"`
-	EventID      string `json:"event_id"`
-	ExternalID   string `json:"external_id"`
+	SourceID       string `json:"source_id"`
+	EventID        string `json:"event_id"`
+	ExternalID     string `json:"external_id"`
 	SenderID       string `json:"sender_id"`
 	SenderName     string `json:"sender_name,omitempty"`
 	OpaqueSenderID bool   `json:"-"`
-	SenderAvatar string `json:"sender_avatar,omitempty"`
-	ChannelName  string `json:"channel_name,omitempty"`
-	Target       string `json:"target,omitempty"`
-	ThreadID     string `json:"thread_id,omitempty"`
-	ReplyTo      string `json:"reply_to,omitempty"`
-	MentionedBot bool   `json:"mentioned_bot,omitempty"`
-	Direct       bool   `json:"direct,omitempty"`
-	Text         string `json:"text"`
+	SenderAvatar   string `json:"sender_avatar,omitempty"`
+	ChannelName    string `json:"channel_name,omitempty"`
+	Target         string `json:"target,omitempty"`
+	ThreadID       string `json:"thread_id,omitempty"`
+	ReplyTo        string `json:"reply_to,omitempty"`
+	MentionedBot   bool   `json:"mentioned_bot,omitempty"`
+	Direct         bool   `json:"direct,omitempty"`
+	Text           string `json:"text"`
 }
 
 func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardService, src assistant.ProjectSource, pkg string, in channelMessageInput) (json.RawMessage, error) {

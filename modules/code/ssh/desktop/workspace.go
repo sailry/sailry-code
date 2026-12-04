@@ -96,10 +96,10 @@ type sshPage struct {
 	scanSSH                  func() (sshScanResult, error)
 	importHintDismissedLocal bool
 	confirmation             *confirmationDialog
-	fileEdit     *fileEditDialog
-	transfer     *transferDialogState
-	commandOpen  bool
-	commandText  string
+	fileEdit                 *fileEditDialog
+	transfer                 *transferDialogState
+	commandOpen              bool
+	commandText              string
 
 	jobs              []transferSnapshot
 	transfersObserved bool
