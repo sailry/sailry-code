@@ -188,8 +188,8 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 	ui.Column(c.Key("bot-sidebar")).Fill().Children(func() {
 		// Top bar: unified search input group with trailing "+" menu inside the right edge.
 		ui.Box(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Children(func() {
-			searchBox := ui.Row(c.Key("search-box")).FillWidth().Height(32).Padding(0, 4, 0, 8).Gap(6).
-				AlignItems(ui.Center).Radius(8).Background(pal.Muted).Border(1, pal.Input)
+			searchBox := ui.Row(c.Key("search-box")).FillWidth().Height(32).Padding(0, 4, 0, 12).Gap(6).
+				AlignItems(ui.Center).Radius(16).Border(1, pal.Input)
 			searchBox.Children(func() {
 				ui.Icon(c, icons.Search).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
 				ui.TextInputBase(c.Key("search-input"), &p.sidebarQuery).
@@ -205,7 +205,7 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 				kit.MenuButton(c.Key("add"), addMenuID, func(b ui.Element) {
 					open := kit.MenuOpen(c, addMenuID)
 					kit.IconLook(c, b, icons.Plus, i18n.T(c, "assistant_contact_add"), "", 24, open)
-					b.Radius(6)
+					b.Radius(12)
 				}, func(m *kit.Menu) {
 					if m.Item(i18n.T(c, "assistant_contact_new_bot")).Chosen() {
 						openEditor("bot")()
