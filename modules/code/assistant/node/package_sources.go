@@ -194,8 +194,9 @@ type channelMessageInput struct {
 	SourceID     string `json:"source_id"`
 	EventID      string `json:"event_id"`
 	ExternalID   string `json:"external_id"`
-	SenderID     string `json:"sender_id"`
-	SenderName   string `json:"sender_name,omitempty"`
+	SenderID       string `json:"sender_id"`
+	SenderName     string `json:"sender_name,omitempty"`
+	OpaqueSenderID bool   `json:"-"`
 	SenderAvatar string `json:"sender_avatar,omitempty"`
 	ChannelName  string `json:"channel_name,omitempty"`
 	Target       string `json:"target,omitempty"`
@@ -245,7 +246,7 @@ func receiveChannelMessage(ctx context.Context, host native.Host, svc *BoardServ
 	if sender.Name == "" {
 		sender.Name = member.Name
 	}
-	if sender.Name == "" && !strings.HasSuffix(strings.ToLower(in.SenderID), "@im.wechat") {
+	if sender.Name == "" && !in.OpaqueSenderID {
 		sender.Name = in.SenderID
 	}
 	if sender.AvatarURL == "" {

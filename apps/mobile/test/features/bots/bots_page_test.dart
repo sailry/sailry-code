@@ -224,7 +224,7 @@ void main() {
       )..cache = firstCache;
       final seeded = await loadAssistantBoardItems(seededHost);
       expect(seeded, hasLength(1));
-      expect(disk['${seededHost.cacheScope}assistant/board_v1'], isNotNull);
+      expect(disk['${seededHost.cacheScope}metadata/assistant_board_v1'], isNotNull);
       seededHost.dispose();
       await firstCache.close();
 
@@ -326,7 +326,7 @@ void main() {
       final liveReport = await readTaskReport(seededHost, {'item': 42});
       expect(liveReport?['delivery'], 'Cached delivery body');
       expect(
-        disk['${seededHost.cacheScope}assistant/task_report/42'],
+        disk['${seededHost.cacheScope}detail/assistant_task_report/42'],
         isNotNull,
       );
       seededHost.dispose();

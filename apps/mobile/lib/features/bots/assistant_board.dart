@@ -37,10 +37,10 @@ Future<Map<String, dynamic>> readAssistantData(
 }
 
 String _boardCacheKey(HostConnection desktop) =>
-    '${desktop.cacheScope}assistant/board_v1';
+    '${desktop.cacheScope}metadata/assistant_board_v1';
 
 String _taskReportCacheKey(HostConnection desktop, int id) =>
-    '${desktop.cacheScope}assistant/task_report/$id';
+    '${desktop.cacheScope}detail/assistant_task_report/$id';
 
 final Expando<List<Map<String, dynamic>>> _boardItemsCache = Expando();
 final Expando<String> _boardVersionCache = Expando();

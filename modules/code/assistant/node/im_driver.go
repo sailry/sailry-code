@@ -25,7 +25,7 @@ type imDriver interface {
 
 type imMessage struct {
 	EventID, MessageID, SenderID, Name, AvatarURL, Text, ThreadID, ReplyTo string
-	Mentioned, Direct                                                      bool
+	Mentioned, Direct, OpaqueSenderID                                      bool
 }
 
 var errIMNotConnected = errors.New("channel has no authenticated connection")

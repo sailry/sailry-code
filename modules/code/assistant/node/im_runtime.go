@@ -137,7 +137,7 @@ func (r *sourceSupervisor) receiveIM(ctx context.Context, w *imWorker, src assis
 		msg.AvatarURL = ""
 	}
 	msg.Text = assistant.TruncateUTF8Bytes(msg.Text, 65536)
-	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, Target: target, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, ChannelName: driver.Label})
+	_, err = receiveChannelMessage(ctx, host, r.svc, src, src.ChannelKey(), channelMessageInput{SourceID: src.ID, EventID: msg.EventID, ExternalID: msg.MessageID, SenderID: msg.SenderID, SenderName: msg.Name, SenderAvatar: msg.AvatarURL, Text: msg.Text, Target: target, ThreadID: msg.ThreadID, ReplyTo: msg.ReplyTo, MentionedBot: msg.Mentioned, Direct: msg.Direct, OpaqueSenderID: msg.OpaqueSenderID, ChannelName: driver.Label})
 	if err != nil {
 		if w != nil {
 			r.setIMState(w, true, sanitizeExternalError(err))

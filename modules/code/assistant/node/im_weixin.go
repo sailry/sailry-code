@@ -492,13 +492,14 @@ func (d *weixinDriver) Run(ctx context.Context, c *imConnection) error {
 				eventID = fmt.Sprintf("%d-%d", m.Seq, m.CreateTimeMs)
 			}
 			if err := c.Receive(ctx, from, imMessage{
-				EventID:   eventID,
-				MessageID: eventID,
-				SenderID:  from,
-				Name:      "",
-				Text:      text,
-				ReplyTo:   eventID,
-				Direct:    true,
+				EventID:        eventID,
+				MessageID:      eventID,
+				SenderID:       from,
+				Name:           "",
+				Text:           text,
+				ReplyTo:        eventID,
+				Direct:         true,
+				OpaqueSenderID: true,
 			}); err != nil {
 				return err
 			}

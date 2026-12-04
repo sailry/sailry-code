@@ -21,6 +21,7 @@ const preferenceKey = string(PageID) + "/ssh-workspace"
 func Register(assembly *native.Assembly) {
 	assembly.WorkspacePages = append(assembly.WorkspacePages, Page())
 	assembly.Locales = append(assembly.Locales, Locales)
+	assembly.SSHHostInstall = true
 	assembly.RegisterComposerReference(native.ComposerReferenceSSH)
 	registerLinks(assembly)
 }
