@@ -16,16 +16,21 @@ const botDeskAssociationKind = 'bot_desk';
 const squadDeskAssociationKind = 'squad_desk';
 
 bool isHiddenCodeSession(Map<String, dynamic> session) {
-  if (session['silent'] == true ||
-      object(session['config'])['silent'] == true) {
-    return true;
-  }
   final association = object(session['association']);
-  return association['namespace'] == assistantNamespace &&
+  if (association['namespace'] == assistantNamespace &&
       const {
         'owner_pre_review',
         'owner_approval',
-      }.contains(association['kind']);
+      }.contains(association['kind'])) {
+    return true;
+  }
+  final silent =
+      session['silent'] == true || object(session['config'])['silent'] == true;
+  if (!silent) return false;
+  // Project task sessions created by Bot/Board dispatch set `config.silent` to
+  // suppress duplicate OS notifications while staying visible in both Desktop
+  // and Mobile project session lists.
+  return session['project'] == null || association.isNotEmpty;
 }
 
 /// Identifies a Sailry Code Bot DM, Group chat, or default Sailry assistant
@@ -246,6 +251,8 @@ Future<void> openBotConversation(
   Map<String, dynamic>? team,
   Map<String, dynamic>? session,
 }) async {
+  // Ignore duplicate taps once this route is already covered by a pushed route.
+  if (ModalRoute.of(context)?.isCurrent == false) return;
   final draft = NewConversationPage(
     host: host,
     initialRole: role,

@@ -332,13 +332,19 @@ func (s *Store) ClaimWithDelta(id, revision uint64, project protocol.ProjectID) 
 // Entering InProgress manually requires an owner, but legacy work already
 // there can still be read and moved out without reassigning it first.
 func (s *Store) Move(id, revision uint64, status Status) (Item, error) {
-	item, _, err := s.moveWithDelta(id, revision, status, nil)
+	item, _, err := s.moveWithDelta(id, revision, status, nil, "")
 	return item, err
 }
 
 // MoveWithDelta moves the work item and returns exact inbox delta transitions.
 func (s *Store) MoveWithDelta(id, revision uint64, status Status) (Item, InboxTransition, error) {
-	return s.moveWithDelta(id, revision, status, nil)
+	return s.moveWithDelta(id, revision, status, nil, "")
+}
+
+// CancelWithDelta cancels the work item with an optional audit reason and
+// returns exact inbox delta transitions.
+func (s *Store) CancelWithDelta(id, revision uint64, reason string) (Item, InboxTransition, error) {
+	return s.moveWithDelta(id, revision, Cancelled, nil, reason)
 }
 
 // MoveOwned updates status and primary owner together at the given revision.
@@ -354,10 +360,10 @@ func (s *Store) MoveOwnedWithDelta(id, revision uint64, status Status, owner str
 	if err != nil {
 		return Item{}, InboxTransition{}, err
 	}
-	return s.moveWithDelta(id, revision, status, &owner)
+	return s.moveWithDelta(id, revision, status, &owner, "")
 }
 
-func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string) (Item, InboxTransition, error) {
+func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string, note string) (Item, InboxTransition, error) {
 	if !status.valid() {
 		return Item{}, InboxTransition{}, fmt.Errorf("invalid work item status %q", status)
 	}
@@ -372,7 +378,14 @@ func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string)
 		if err := checkWorkOwner(*item, status, nextOwner); err != nil {
 			return TaskRecord{}, err
 		}
-		record := TaskRecord{Kind: RecordMoved, PreviousStatus: item.Status, Status: status, PreviousOwner: item.Owner, Owner: nextOwner}
+		record := TaskRecord{
+			Kind:           RecordMoved,
+			PreviousStatus: item.Status,
+			Status:         status,
+			PreviousOwner:  item.Owner,
+			Owner:          nextOwner,
+			Text:           strings.TrimSpace(note),
+		}
 		if item.Status != status {
 			item.NeedsInput = ""
 			item.ReviewCommit = ""

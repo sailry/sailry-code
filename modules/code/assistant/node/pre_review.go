@@ -22,8 +22,8 @@ const (
 	wakeHandledKindPreReview      = "owner_pre_review"
 	maxAutoPreReviewRounds        = 2
 	maxPreReviewTextBytes         = 8192
-	maxPreReviewPreviewBytes      = 6000
-	maxPreReviewPromptBytes       = 12288
+	maxPreReviewPreviewBytes      = 12000
+	maxPreReviewPromptBytes       = 24576
 	fallbackPreReviewOwnerAsk     = "自动复核未完成，请查看交付结果并在会话中决定后续处理"
 )
 
@@ -173,7 +173,8 @@ func ownerPreReviewPrompt(projectName string, item assistant.Item, isGroupLead b
 		b.WriteString("You are the task owner responsible for reviewing this execution session silently in the background before the human owner sees it. Check whether the execution satisfied the task goal, acceptance criteria, and verification requirements. Call read_task_session if the final reply is brief or ambiguous so you report verified facts.\n")
 	}
 	const briefingRules = "Reporting rules (adaptive executive briefing + structured task card; verification-first, NO rigid done/not-done chore lists; write all section headings, summaries, and body text in the owner's current language):\n" +
-		"   - NEVER treat a preview truncation notice as an incomplete execution reply: ALWAYS call `read_task_session` first if the preview is truncated or brief.\n" +
+		"   - NEVER treat a preview truncation notice as an incomplete execution reply and NEVER tell the boss that a preview was truncated: ALWAYS call `read_task_session` first if the preview is truncated or brief so you report complete, verified facts.\n" +
+		"   - Handoff details (critical—you are the delivery proxy between the execution session and the boss): whenever the execution session started or produced live preview URLs / localhost addresses, listening ports, running background processes/servers (state clearly whether still running or stopped), generated screenshots/deliverables, or branch/commit info, carry those concrete details verbatim into the visible briefing (`done` when used, otherwise `sections[].desc`, and `next` whenever inviting the boss to preview)—NEVER tell the boss vaguely to 'check the local preview' without the exact URL/port and process status.\n" +
 		"   - `summary`: ONE crisp TL;DR verdict sentence in the owner's language stating the concrete outcome or risk directly (e.g. key findings count/severity, what was shipped/fixed, or core conclusion; never meta-process filler like 'the executor reported...').\n" +
 		"   - `sections`: STRONGLY RECOMMENDED array of 2-4 focused `{title, desc, content}` sections (all titles, descriptions, and content in the owner's language) adapted to the task type so the task detail card is cleanly structured (do NOT dump everything into one section):\n" +
 		"     * Code review / audit -> e.g. Key Findings (severity-ranked with impact & file:line), Review Scope, Verification & Limits (honestly disclose unrun tests/checks).\n" +
@@ -421,14 +422,14 @@ func validatePreReviewTask(
 	return item, nil
 }
 
-func validateOwnerTaskAction(
+func loadAuthorizedOwnerItem(
 	ctx context.Context,
 	host native.Host,
 	svc *BoardService,
 	inv *native.AgentInvocation,
 	leadProject protocol.ProjectID,
 	itemID uint64,
-	allowResumeActive bool,
+	action string,
 ) (assistant.Item, error) {
 	if svc == nil || svc.store == nil || host == nil {
 		return assistant.Item{}, permissionDenied("assistant command center is unavailable")
@@ -446,7 +447,23 @@ func validateOwnerTaskAction(
 	if !found || item.Project == (protocol.ProjectID{}) {
 		return assistant.Item{}, invalidCall(fmt.Sprintf("task #%d was not found", itemID))
 	}
-	if err := authorizeTaskOwnerAction(ctx, host, svc, inv, item, leadProject, ownerPreReviewAssociationKind, "pre-review", true); err != nil {
+	if err := authorizeTaskOwnerAction(ctx, host, svc, inv, item, leadProject, ownerPreReviewAssociationKind, action, true); err != nil {
+		return assistant.Item{}, err
+	}
+	return item, nil
+}
+
+func validateOwnerTaskAction(
+	ctx context.Context,
+	host native.Host,
+	svc *BoardService,
+	inv *native.AgentInvocation,
+	leadProject protocol.ProjectID,
+	itemID uint64,
+	allowResumeActive bool,
+) (assistant.Item, error) {
+	item, err := loadAuthorizedOwnerItem(ctx, host, svc, inv, leadProject, itemID, "pre-review")
+	if err != nil {
 		return assistant.Item{}, err
 	}
 	canResume := allowResumeActive && !isOwnerPreReviewTurn(inv) && (item.Status == assistant.Failed || item.Status == assistant.InProgress || item.Status == assistant.Cancelled)
@@ -454,6 +471,41 @@ func validateOwnerTaskAction(
 		return assistant.Item{}, invalidCall(fmt.Sprintf("task #%d is not in review", item.ID))
 	}
 	return item, nil
+}
+
+func validateCancellableTask(
+	ctx context.Context,
+	host native.Host,
+	svc *BoardService,
+	inv *native.AgentInvocation,
+	leadProject protocol.ProjectID,
+	itemID uint64,
+) (assistant.Item, error) {
+	if !ownerConfirmationTurn(inv) {
+		return assistant.Item{}, permissionDenied("cancelling a task requires an interactive owner turn")
+	}
+	item, err := loadAuthorizedOwnerItem(ctx, host, svc, inv, leadProject, itemID, "cancel")
+	if err != nil {
+		return assistant.Item{}, err
+	}
+	if item.Finished() {
+		return assistant.Item{}, invalidCall("a finished task cannot be cancelled")
+	}
+	return item, nil
+}
+
+func (s *BoardService) cancelOwnedTask(ctx context.Context, host native.Host, before assistant.Item, revision uint64, reason string) (assistant.Item, error) {
+	if before.Finished() {
+		return assistant.Item{}, invalidCall("a finished task cannot be cancelled")
+	}
+	if revision == 0 {
+		revision = before.Revision
+	}
+	item, delta, err := s.store.CancelWithDelta(before.ID, revision, reason)
+	if err != nil {
+		return assistant.Item{}, mapStoreErr(err)
+	}
+	return s.finishCancellation(ctx, host, before, item, delta), nil
 }
 
 func buildReadTaskSessionTool(
@@ -1154,6 +1206,60 @@ func buildAcceptTaskTool(
 	}
 	tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
 		_, _, err := validate(ctx, call)
+		return err
+	}
+	return tool, nil
+}
+
+func buildCancelTaskTool(
+	spec native.ToolSpec,
+	host native.Host,
+	svc *BoardService,
+	inv *native.AgentInvocation,
+	leadProject protocol.ProjectID,
+) (native.Tool, error) {
+	spec.ReadOnly = false
+	spec.Concurrent = false
+	spec.DiscussionAllowed = true
+	validate := func(ctx context.Context, call native.ToolRequest) (assistant.Item, uint64, string, error) {
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
+			Reason   string `json:"reason"`
+		}
+		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
+			return assistant.Item{}, 0, "", err
+		}
+		item, err := validateCancellableTask(ctx, host, svc, inv, leadProject, req.Item)
+		if err != nil {
+			return assistant.Item{}, 0, "", err
+		}
+		if req.Revision != 0 && req.Revision != item.Revision {
+			return assistant.Item{}, 0, "", mapStoreErr(assistant.ErrRevisionConflict)
+		}
+		return item, req.Revision, strings.TrimSpace(req.Reason), nil
+	}
+	tool, err := native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
+		item, revision, reason, err := validate(ctx, call)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		cancelled, err := svc.cancelOwnedTask(ctx, host, item, revision, reason)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		return native.ToolResult{Value: struct {
+			OK       bool             `json:"ok"`
+			Item     uint64           `json:"item"`
+			Revision uint64           `json:"revision"`
+			Status   assistant.Status `json:"status"`
+		}{true, cancelled.ID, cancelled.Revision, cancelled.Status}}
+	})
+	if err != nil {
+		return native.Tool{}, err
+	}
+	tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
+		_, _, _, err := validate(ctx, call)
 		return err
 	}
 	return tool, nil

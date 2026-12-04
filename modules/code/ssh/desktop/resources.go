@@ -103,6 +103,31 @@ func (v *resourceViews) releaseConversation(id protocol.SshID) {
 	}
 }
 
+// releaseMounted closes mounted views when the page is hidden while allowing
+// them to re-mount automatically when the page becomes visible again.
+func (v *resourceViews) releaseMounted() {
+	if v == nil {
+		return
+	}
+	terminals, conversations := v.terminals, v.conversations
+	if terminals != nil {
+		v.terminals = map[protocol.TerminalID]view.Terminal{}
+	}
+	if conversations != nil {
+		v.conversations = map[protocol.SshID]view.Conversation{}
+	}
+	for _, mounted := range terminals {
+		if mounted.Close != nil {
+			mounted.Close()
+		}
+	}
+	for _, mounted := range conversations {
+		if mounted.Close != nil {
+			mounted.Close()
+		}
+	}
+}
+
 func (v *resourceViews) release() {
 	if v == nil {
 		return

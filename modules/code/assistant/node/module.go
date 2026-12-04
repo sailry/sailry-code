@@ -339,7 +339,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		tools := make([]native.Tool, 0, len(catalog.Tools))
 		for _, spec := range catalog.Tools {
 			switch spec.Name {
-			case "list_project_reports":
+			case "list_project_reports", "cancel_task":
 				continue
 			case "list_project_sessions":
 				tool, err := buildListProjectSessionsTool(spec, host, svc, leadProj)
@@ -556,6 +556,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			}
 			tools = append(tools, tool)
 			continue
+		case "cancel_task":
+			if !localUser || planMode || roleReadOnly || !ownerConfirmationTurn(inv) {
+				continue
+			}
+			tool, err := buildCancelTaskTool(spec, host, svc, inv, protocol.ProjectID{})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
 		case "review_task_approval":
 			if !localUser || planMode || roleReadOnly {
 				continue
@@ -614,6 +624,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		}
 		switch spec.Operation {
 		case protocol.ToolOperationStartProjectTask:
+			tool = wrapOrchestratedDispatchTool(tool, host, svc, inv, false)
 			tool = wrapAsyncDispatchTool(tool, pollGuard)
 		case protocol.ToolOperationReadProjectTask:
 			tool = wrapBoardReadPollGuard(tool, pollGuard)

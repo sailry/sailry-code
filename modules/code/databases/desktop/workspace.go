@@ -72,7 +72,7 @@ type dbWorkspace struct {
 	visible   func() bool
 	services  view.Services
 	reqs      *requestManager
-	entries   visibility
+	entries   *view.Visibility
 	sidebar   *dbSidebar
 	assistant *assistantView
 
@@ -128,7 +128,7 @@ func newWorkspace(parent context.Context, visible func() bool, services view.Ser
 		visible:         visible,
 		services:        services,
 		reqs:            newRequestManager(services),
-		entries:         newVisibility(),
+		entries:         view.NewVisibility(),
 		connected:       true,
 		histories:       map[protocol.DatabaseID]view.ConversationToolHistory{},
 		catalogOpen:     true,
@@ -154,7 +154,7 @@ func (w *dbWorkspace) start() {
 func (w *dbWorkspace) watchChanges() {
 	seen := ""
 	for w.ctx.Err() == nil {
-		change, err := w.entries.nextChange(w.ctx, w.services, seen)
+		change, err := w.entries.NextChange(w.ctx, w.services, seen)
 		if err != nil {
 			if w.ctx.Err() != nil {
 				return
@@ -176,7 +176,7 @@ func (w *dbWorkspace) watchChanges() {
 	}
 }
 
-func (w *dbWorkspace) applyChange(change changeEvent) {
+func (w *dbWorkspace) applyChange(change view.ChangeEvent) {
 	entered := w.hasEntry && w.lastEntry != change.Entry
 	w.hasEntry = true
 	w.lastEntry = change.Entry
@@ -204,14 +204,14 @@ func (w *dbWorkspace) post(fn func(*ui.Context)) {
 
 func (w *dbWorkspace) sync() {
 	shown := w.visible != nil && w.visible()
-	w.entries.set(w.ctx, shown)
+	w.entries.Set(w.ctx, shown)
 	if !shown && w.assistant != nil {
 		w.assistant.releaseCurrent()
 	}
 }
 
 func (w *dbWorkspace) close() {
-	w.entries.set(w.ctx, false)
+	w.entries.Set(w.ctx, false)
 	if w.assistant != nil {
 		w.assistant.close()
 	}

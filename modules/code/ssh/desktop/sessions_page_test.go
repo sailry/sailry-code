@@ -111,8 +111,10 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	}
 	w.closeSessionHistory()
 
-	// Leaving the page releases its views without closing the remote
-	// terminals or changing any session; returning shows the history again.
+	// Leaving the page releases its mounted views without closing the remote
+	// terminals or losing open tabs/active connection; returning restores the
+	// active tab and its session history immediately without clicking the
+	// sidebar again.
 	w.App.Navigate(native.ConversationPage)
 	w.Await("leaving SSH did not release the page", func() bool { return !w.Tester.HasText(sshText("ssh_assistant")) })
 	running := 0
@@ -128,14 +130,37 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	shells := peer.shells.Load()
 	w.Click(w.sshRail())
 	w.checkSSHResourceEntry()
-	// Reopening a connection from the sidebar selects its running terminal.
-	w.openSSHTerminal(other)
-	w.checkSSHResourceEntry()
 	if started := peer.shells.Load(); started != shells {
 		t.Fatalf("returning to SSH started %d remote shells, want none", started-shells)
 	}
 	if titles := w.sessionHistory(); !slices.Equal(titles, []string{otherTitle}) {
-		t.Fatalf("after returning the other connection's history = %q, want %q", titles, otherTitle)
+		t.Fatalf("after returning the active other connection's history = %q, want %q", titles, otherTitle)
+	}
+	w.closeSessionHistory()
+	// Both tabs remain open in the title bar after returning; clicking the
+	// primary tab switches back to its running terminal without spawning a shell.
+	var primaryTab, otherTab ui.AccessInfo
+	for _, entry := range w.Tester.AccessAll() {
+		if entry.Role != ui.RoleButton || entry.Offscreen || entry.Bounds.W <= 0 || entry.Bounds.Y >= 60 {
+			continue
+		}
+		switch entry.Name {
+		case primary.Name:
+			primaryTab = entry
+		case other.Name:
+			otherTab = entry
+		}
+	}
+	if primaryTab.Bounds.W <= 0 || otherTab.Bounds.W <= 0 {
+		t.Fatalf("returning to SSH did not preserve both open tabs (%q, %q)", primary.Name, other.Name)
+	}
+	w.Click(primaryTab)
+	w.checkSSHResourceEntry()
+	if started := peer.shells.Load(); started != shells {
+		t.Fatalf("switching back to the preserved primary tab started %d remote shells, want none", started-shells)
+	}
+	if titles := w.sessionHistory(); len(titles) != 2 || !slices.Contains(titles, legacyTitle) || slices.Contains(titles, otherTitle) {
+		t.Fatalf("after clicking the preserved primary tab, history = %q", titles)
 	}
 	w.closeSessionHistory()
 }

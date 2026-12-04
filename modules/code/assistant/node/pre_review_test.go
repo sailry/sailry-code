@@ -56,7 +56,13 @@ type preReviewTestHost struct {
 	nextEventSeq   byte
 	nextTurnSeq    byte
 	published      []native.WakeEvent
+	stopped        []protocol.SessionID
 	queueErr       error
+}
+
+func (h *preReviewTestHost) StopSession(_ context.Context, session protocol.SessionID) error {
+	h.stopped = append(h.stopped, session)
+	return nil
 }
 
 func (h *preReviewTestHost) ReadSessionTranscript(_ context.Context, session protocol.SessionID, limit int) ([]native.SessionTranscriptEntry, error) {

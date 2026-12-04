@@ -55,6 +55,8 @@ type sshPage struct {
 	views     *resourceViews
 	transfers transferClient
 	sidebar   *sshSidebar
+	vis       *view.Visibility
+	shown     bool
 
 	connected     bool
 	loaded        bool
@@ -114,17 +116,30 @@ func newSSHPage(parent context.Context, services view.Services, store *transferS
 		views:            newResourceViews(services),
 		transfers:        newTransferClient(parent, store, services),
 		sidebar:          sidebar,
+		vis:              view.NewVisibility(),
+		shown:            true,
 		connected:        connected,
 		closingTerminals: map[protocol.TerminalID]bool{},
 		ended:            map[protocol.TerminalID]bool{},
 		dismissed:        map[protocol.TerminalID]bool{},
 		browsers:         map[protocol.SshID]*sftpBrowser{},
 	}
+	p.vis.Set(ctx, true)
 	p.startWatchers()
 	return p
 }
 
+func (p *sshPage) setVisible(shown bool) {
+	p.shown = shown
+	p.vis.Set(p.ctx, shown)
+	if !shown {
+		p.views.releaseMounted()
+	}
+}
+
 func (p *sshPage) close() {
+	p.shown = false
+	p.vis.Set(p.ctx, false)
 	p.cancel()
 	if p.editor != nil {
 		p.editor.clearSecrets()
@@ -164,7 +179,7 @@ func (p *sshPage) startWatchers() {
 		p.goAsync(func() {
 			seen := ""
 			for p.ctx.Err() == nil {
-				change, err := p.services.Next(p.ctx, seen)
+				change, err := p.vis.NextChange(p.ctx, p.services, seen)
 				if err != nil {
 					if p.ctx.Err() != nil {
 						return
@@ -382,6 +397,7 @@ func (p *sshPage) runNextRefresh() {
 	rev := p.refreshRevision
 	p.refreshAgain = false
 	known := slices.Clone(p.terminals)
+	initialLoad := !p.loaded
 	selected := p.selected
 	activeTerm := p.activeTerminal
 	termIdx := slices.IndexFunc(known, func(info protocol.TerminalInfo) bool { return info.ID == activeTerm })
@@ -413,13 +429,19 @@ func (p *sshPage) runNextRefresh() {
 			profSet[prof.ID] = true
 		}
 		ids := map[protocol.SshID]bool{}
-		for _, info := range known {
-			if info.Ssh != nil && profSet[*info.Ssh] {
-				ids[*info.Ssh] = true
+		if initialLoad {
+			for _, prof := range profiles {
+				ids[prof.ID] = true
 			}
-		}
-		if nextSelected != (protocol.SshID{}) && profSet[nextSelected] {
-			ids[nextSelected] = true
+		} else {
+			for _, info := range known {
+				if info.Ssh != nil && profSet[*info.Ssh] {
+					ids[*info.Ssh] = true
+				}
+			}
+			if nextSelected != (protocol.SshID{}) && profSet[nextSelected] {
+				ids[nextSelected] = true
+			}
 		}
 		termMap := map[protocol.TerminalID]protocol.TerminalInfo{}
 		for id := range ids {
@@ -463,7 +485,7 @@ func (p *sshPage) runNextRefresh() {
 }
 
 func (p *sshPage) finishRefreshCycle() {
-	if p.refreshAgain && p.ctx.Err() == nil {
+	if p.refreshAgain && p.shown && p.ctx.Err() == nil {
 		p.runNextRefresh()
 		return
 	}
@@ -907,7 +929,9 @@ func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
 	if focus {
 		p.terminalSelection++
 		p.terminalClose = nil
-		p.views.focus(id)
+		if p.shown {
+			p.views.focus(id)
+		}
 	}
 }
 

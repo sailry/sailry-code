@@ -34,9 +34,9 @@ func Page() native.NativePage {
 	}
 }
 
-// window is the SSH page in one live window. The page state exists while the
-// page is shown; transfers and sidebar folder state belong to the window and
-// persist across hiding and reopening.
+// window is the SSH page in one live window. Workspace state (open tabs, active
+// terminal, SFTP state, transfers, and sidebar folders) persists across hiding
+// and reopening; Node observations and mounted views are released while hidden.
 type window struct {
 	ctx       context.Context
 	visible   func() bool
@@ -71,6 +71,8 @@ func (p *window) current() *sshPage {
 	}
 	if p.page == nil {
 		p.page = newSSHPage(p.ctx, p.services, p.transfers, p.sidebar)
+	} else {
+		p.page.setVisible(true)
 	}
 	return p.page
 }
@@ -100,14 +102,15 @@ func (p *window) slots() native.WorkspaceSlots {
 	return page.slots()
 }
 
-// sync releases the page and its mounted views when the page is no longer shown.
+// sync updates page visibility so hidden pages release mounted views and pause
+// Node subscriptions without dropping open tabs or workspace state.
 func (p *window) sync() {
-	if p.visible() {
-		return
-	}
+	shown := p.ctx.Err() == nil && p.visible()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.release()
+	if p.page != nil {
+		p.page.setVisible(shown)
+	}
 }
 
 func (p *window) close() {

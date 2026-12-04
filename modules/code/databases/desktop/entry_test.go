@@ -93,7 +93,7 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	defer w.close()
 
 	// Initial entry loads profiles/ssh/projects.
-	w.applyChange(changeEvent{Cursor: "0/7:true", Entry: "0", Connected: true})
+	w.applyChange(view.ChangeEvent{Cursor: "0/7:true", Entry: "0", Connected: true})
 	drain()
 
 	// Set up an opened connection with expanded catalog, results, drafts, and selection.
@@ -118,7 +118,7 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	w.page = 3
 
 	// Re-entry refreshes root + expanded catalog without losing state or running SQL.
-	w.applyChange(changeEvent{Cursor: "1/7:true", Entry: "1", Connected: true})
+	w.applyChange(view.ChangeEvent{Cursor: "1/7:true", Entry: "1", Connected: true})
 	drain()
 
 	mu.Lock()
@@ -140,7 +140,7 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	// Re-entry while an unknown pending request exists must NOT browse or clear pending.
 	pending := &pendingOp{id: protocol.NewRequestID(), commandKind: "query_database", unknown: true}
 	w.pending = pending
-	w.applyChange(changeEvent{Cursor: "2/7:true", Entry: "2", Connected: true})
+	w.applyChange(view.ChangeEvent{Cursor: "2/7:true", Entry: "2", Connected: true})
 	drain()
 
 	mu.Lock()

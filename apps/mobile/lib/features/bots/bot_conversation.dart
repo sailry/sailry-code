@@ -95,7 +95,9 @@ _resolveSessionContact(HostConnection? desktop, Map<String, dynamic> session) {
 }
 
 HostConnection? _desktopFor(BuildContext context, HostConnection host) {
-  final directory = AppSession.maybeOf(context);
+  final directory = context
+      .getInheritedWidgetOfExactType<SessionScope>()
+      ?.notifier;
   if (directory == null) return host.routed ? null : host;
   final desktop = directory.host(host.entryId);
   return desktop != null && !directory.isRemovingHost(desktop) ? desktop : null;

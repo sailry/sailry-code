@@ -38,9 +38,10 @@ type dispatchOrchestrationArgs struct {
 	BatchID      string `json:"batch_id,omitempty"`
 	BatchGoal    string `json:"batch_goal,omitempty"`
 	ReviewerRole string `json:"reviewer_role,omitempty"`
+	Supersedes   uint64 `json:"supersedes,omitempty"`
 }
 
-func extractDispatchOrchestration(raw json.RawMessage) (dispatchOrchestrationArgs, json.RawMessage, error) {
+func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dispatchOrchestrationArgs, json.RawMessage, error) {
 	var orch dispatchOrchestrationArgs
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -51,24 +52,41 @@ func extractDispatchOrchestration(raw json.RawMessage) (dispatchOrchestrationArg
 		return orch, raw, nil
 	}
 	changed := false
-	for _, key := range []string{"batch_id", "batch_goal", "reviewer_role"} {
-		val, ok := obj[key]
-		if !ok {
-			continue
+	if allowGroupOrch {
+		for _, key := range []string{"batch_id", "batch_goal", "reviewer_role"} {
+			val, ok := obj[key]
+			if !ok {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(val, &s); err != nil {
+				return orch, nil, invalidCall(fmt.Sprintf("%s must be a string", key))
+			}
+			switch key {
+			case "batch_id":
+				orch.BatchID = s
+			case "batch_goal":
+				orch.BatchGoal = s
+			case "reviewer_role":
+				orch.ReviewerRole = s
+			}
+			delete(obj, key)
+			changed = true
 		}
-		var s string
-		if err := json.Unmarshal(val, &s); err != nil {
-			return orch, nil, invalidCall(fmt.Sprintf("%s must be a string", key))
+	}
+	if val, ok := obj["supersedes"]; ok {
+		var id uint64
+		if err := json.Unmarshal(val, &id); err != nil || id == 0 {
+			return orch, nil, invalidCall("supersedes must be a positive integer task item ID")
 		}
-		switch key {
-		case "batch_id":
-			orch.BatchID = s
-		case "batch_goal":
-			orch.BatchGoal = s
-		case "reviewer_role":
-			orch.ReviewerRole = s
+		if rawItem, hasItem := obj["item"]; hasItem {
+			var target uint64
+			if json.Unmarshal(rawItem, &target) == nil && target == id {
+				return orch, nil, invalidCall("cannot supersede the same task item being dispatched")
+			}
 		}
-		delete(obj, key)
+		orch.Supersedes = id
+		delete(obj, "supersedes")
 		changed = true
 	}
 	if !changed {
@@ -81,7 +99,7 @@ func extractDispatchOrchestration(raw json.RawMessage) (dispatchOrchestrationArg
 	return orch, cleaned, nil
 }
 
-func augmentDispatchSchemaWithOrchestration(schema json.RawMessage) json.RawMessage {
+func augmentDispatchSchemaWithOrchestration(schema json.RawMessage, allowGroupOrch bool) json.RawMessage {
 	if len(bytes.TrimSpace(schema)) == 0 {
 		return schema
 	}
@@ -93,19 +111,26 @@ func augmentDispatchSchemaWithOrchestration(schema json.RawMessage) json.RawMess
 	if !ok {
 		return schema
 	}
-	props["batch_id"] = map[string]any{
-		"type":        "string",
-		"maxLength":   64,
-		"description": "Optional shared identifier grouping 2-5 parallel tasks dispatched together for automatic barrier synthesis into one unified report once all complete.",
+	if allowGroupOrch {
+		props["batch_id"] = map[string]any{
+			"type":        "string",
+			"maxLength":   64,
+			"description": "Optional shared identifier grouping 2-5 parallel tasks dispatched together for automatic barrier synthesis into one unified report once all complete.",
+		}
+		props["batch_goal"] = map[string]any{
+			"type":        "string",
+			"enum":        []string{assistant.BatchGoalReview, assistant.BatchGoalProposals, assistant.BatchGoalParallel},
+			"description": "Optional synthesis mode for batch_id: cross_review (cross-verify findings), compare_proposals (compare competing designs/plans), or parallel_delivery.",
+		}
+		props["reviewer_role"] = map[string]any{
+			"type":        "string",
+			"description": "Optional independent peer reviewer Bot role ID (UUID or role:<uuid>) from the group roster to review the execution session's output before coordinator reporting.",
+		}
 	}
-	props["batch_goal"] = map[string]any{
-		"type":        "string",
-		"enum":        []string{assistant.BatchGoalReview, assistant.BatchGoalProposals, assistant.BatchGoalParallel},
-		"description": "Optional synthesis mode for batch_id: cross_review (cross-verify findings), compare_proposals (compare competing designs/plans), or parallel_delivery.",
-	}
-	props["reviewer_role"] = map[string]any{
-		"type":        "string",
-		"description": "Optional independent peer reviewer Bot role ID (UUID or role:<uuid>) from the group roster to review the execution session's output before coordinator reporting.",
+	props["supersedes"] = map[string]any{
+		"type":        "integer",
+		"minimum":     1,
+		"description": "Optional unfinished task item ID (owned by this Bot or Group) being replaced from scratch by this new task. Once the new task starts, the superseded task is automatically cancelled and its abandoned temporary worktree is cleaned up.",
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -150,15 +175,34 @@ func extractDispatchedItemID(val any) uint64 {
 	return 0
 }
 
+func mergeReceiptFields(val any, extra map[string]any) any {
+	if val == nil || len(extra) == 0 {
+		return val
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return val
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return val
+	}
+	for k, v := range extra {
+		obj[k] = v
+	}
+	return obj
+}
+
 // wrapOrchestratedDispatchTool extends Harness's dispatch_project_task tool
-// with optional batch_id, batch_goal, and reviewer_role parameters while
-// stripping them before calling the strict Harness StartProjectTaskInput schema.
-func wrapOrchestratedDispatchTool(tool native.Tool, svc *BoardService, inv *native.AgentInvocation) native.Tool {
-	tool.SchemaJSON = augmentDispatchSchemaWithOrchestration(tool.SchemaJSON)
+// with optional supersedes (and, for group leads, batch_id, batch_goal, and
+// reviewer_role) parameters while stripping them before calling the strict
+// Harness StartProjectTaskInput schema.
+func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *BoardService, inv *native.AgentInvocation, allowGroupOrch bool) native.Tool {
+	tool.SchemaJSON = augmentDispatchSchemaWithOrchestration(tool.SchemaJSON, allowGroupOrch)
 	innerPrepare := tool.Prepare
 	innerExecute := tool.Execute
-	validateOrch := func(raw json.RawMessage) (dispatchOrchestrationArgs, json.RawMessage, error) {
-		orch, cleaned, err := extractDispatchOrchestration(raw)
+	validateOrch := func(ctx context.Context, raw json.RawMessage) (dispatchOrchestrationArgs, json.RawMessage, error) {
+		orch, cleaned, err := extractDispatchOrchestration(raw, allowGroupOrch)
 		if err != nil {
 			return orch, nil, err
 		}
@@ -182,11 +226,16 @@ func wrapOrchestratedDispatchTool(tool native.Tool, svc *BoardService, inv *nati
 				return orch, nil, err
 			}
 		}
+		if orch.Supersedes != 0 {
+			if _, err = validateCancellableTask(ctx, host, svc, inv, protocol.ProjectID{}, orch.Supersedes); err != nil {
+				return orch, nil, err
+			}
+		}
 		return orch, cleaned, nil
 	}
 	if innerPrepare != nil {
 		tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
-			_, cleaned, err := validateOrch(call.Arguments)
+			_, cleaned, err := validateOrch(ctx, call.Arguments)
 			if err != nil {
 				return err
 			}
@@ -195,7 +244,7 @@ func wrapOrchestratedDispatchTool(tool native.Tool, svc *BoardService, inv *nati
 		}
 	}
 	tool.Execute = func(ctx context.Context, call native.ToolRequest) native.ToolResult {
-		orch, cleaned, err := validateOrch(call.Arguments)
+		orch, cleaned, err := validateOrch(ctx, call.Arguments)
 		if err != nil {
 			return toolFaultResult(err)
 		}
@@ -204,10 +253,29 @@ func wrapOrchestratedDispatchTool(tool native.Tool, svc *BoardService, inv *nati
 		if res.Error || res.Failure != nil || svc == nil || svc.store == nil {
 			return res
 		}
+		itemID := extractDispatchedItemID(res.Value)
 		if orch.BatchID != "" || orch.BatchGoal != "" || orch.ReviewerRole != "" {
-			if itemID := extractDispatchedItemID(res.Value); itemID != 0 {
+			if itemID != 0 {
 				if _, aerr := svc.store.AttachOrchestration(itemID, orch.BatchID, orch.BatchGoal, orch.ReviewerRole); aerr != nil {
 					slog.Warn("assistant: failed to attach batch/reviewer orchestration metadata", "item", itemID, "batch", orch.BatchID, "err", aerr)
+				}
+			}
+		}
+		if orch.Supersedes != 0 && itemID != orch.Supersedes {
+			if oldItem, found, gerr := svc.store.Item(orch.Supersedes); gerr == nil && found && !oldItem.Finished() {
+				reason := ""
+				if itemID != 0 {
+					reason = fmt.Sprintf("superseded by #%d", itemID)
+				}
+				cancelled, cerr := svc.cancelOwnedTask(ctx, host, oldItem, oldItem.Revision, reason)
+				if cerr != nil {
+					slog.Warn("assistant: failed to cancel superseded task", "item", itemID, "supersedes", orch.Supersedes, "err", cerr)
+					res.Value = mergeReceiptFields(res.Value, map[string]any{"supersede_warning": cerr.Error()})
+				} else {
+					res.Value = mergeReceiptFields(res.Value, map[string]any{
+						"superseded_item":   cancelled.ID,
+						"superseded_status": cancelled.Status,
+					})
 				}
 			}
 		}
@@ -262,7 +330,7 @@ func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string,
 	default:
 		b.WriteString("Synthesis goal: PARALLEL DELIVERY. Consolidate all parallel task outcomes into one coherent executive briefing with clear risks and next steps.\n")
 	}
-	b.WriteString("Instructions:\n1. Call `read_task_session` on any task whose delivery preview is brief or truncated before concluding.\n2. Call `complete_batch_synthesis` ONCE with `batch_id`, `outcome`, a crisp 1-sentence TL;DR `summary`, and 2-4 structured `sections` (e.g. `核心共识` / `关键分歧` / `综合建议` or `方案对比` / `推荐方案`) so the owner receives ONE unified report in chat.\n3. Mention each task as `[#T-<id>](sailry-task://<id>)` where relevant.\n")
+	b.WriteString("Instructions:\n1. Call `read_task_session` on any task whose delivery preview is brief or truncated before concluding (never complain about preview truncation to the boss).\n2. Call `complete_batch_synthesis` ONCE with `batch_id`, `outcome`, a crisp 1-sentence TL;DR `summary`, and 2-4 structured `sections` (e.g. `核心共识` / `关键分歧` / `综合建议` or `方案对比` / `推荐方案`) so the owner receives ONE unified report in chat.\n3. Carry forward concrete handoff details from any task that started or produced live preview URLs, listening ports, running background processes/servers (noting running vs. stopped), generated screenshots/files, or branch/commit references.\n4. Mention each task as `[#T-<id>](sailry-task://<id>)` where relevant.\n")
 	b.WriteString(workReportFormatRules + " " + inlineLinkFormatRules + "\n")
 	perItemLimit := max(1200, 4800/max(1, len(items)))
 	for _, it := range items {

@@ -63,6 +63,32 @@ void main() {
       expect(isHiddenCodeSession({'silent': true}), isTrue);
       expect(
         isHiddenCodeSession({
+          'project': 'project-1',
+          'config': {'silent': true},
+        }),
+        isFalse,
+      );
+      expect(
+        isHiddenFromChatTab({
+          'project': 'project-1',
+          'config': {'silent': true},
+        }),
+        isFalse,
+      );
+      expect(
+        isHiddenCodeSession({
+          'project': 'project-1',
+          'association': {
+            'namespace': 'sailry-code',
+            'kind': 'bot_desk',
+            'id': 'role-1',
+          },
+          'config': {'silent': true},
+        }),
+        isTrue,
+      );
+      expect(
+        isHiddenCodeSession({
           'association': {
             'namespace': 'sailry-code',
             'kind': 'squad_desk',

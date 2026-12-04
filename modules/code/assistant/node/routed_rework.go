@@ -27,6 +27,9 @@ func (s *BoardService) finishCancellation(ctx context.Context, host native.Host,
 		resolveInboxNotices(ctx, host, closed...)
 	}
 	if before.ExecutionNode != (protocol.NodeID{}) && before.ExecutionNode != host.LocalNodeID() {
+		if item.BatchID != "" {
+			s.maybeTriggerBatchSynthesis(ctx, host, item.BatchID)
+		}
 		return item
 	}
 	if before.Assignment != (protocol.SessionID{}) {
@@ -36,8 +39,11 @@ func (s *BoardService) finishCancellation(ctx context.Context, host native.Host,
 	}
 	if before.ManagedWorktree && s.cleanupManagedWorktreeBestEffort(ctx, host, before) {
 		if fresh, found, err := s.store.Item(item.ID); err == nil && found {
-			return fresh
+			item = fresh
 		}
+	}
+	if item.BatchID != "" {
+		s.maybeTriggerBatchSynthesis(ctx, host, item.BatchID)
 	}
 	return item
 }

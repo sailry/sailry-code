@@ -1223,14 +1223,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		if err != nil {
 			return nil, nil, err
 		}
-		if before.Finished() {
-			return nil, nil, invalidCall("a finished task cannot be cancelled")
-		}
-		item, delta, err := s.store.MoveWithDelta(req.Item, req.Revision, assistant.Cancelled)
+		item, err := s.cancelOwnedTask(ctx, host, before, req.Revision, "")
 		if err != nil {
-			return nil, nil, mapStoreErr(err)
+			return nil, nil, err
 		}
-		item = s.finishCancellation(ctx, host, before, item, delta)
 		return encodeJSON(item, changedEvents(true))
 
 	case "card_delete":
