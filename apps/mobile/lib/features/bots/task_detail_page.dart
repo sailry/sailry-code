@@ -131,7 +131,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     setState(() => _acting = true);
     try {
       final result = await widget.host.command('call_native_module', {
-        'module': 'assistant',
+        'module': 'tasks',
         'scope': 'profile',
         'action': action,
         'input': {'item': widget.itemId, 'revision': revision, 'note': ?note},

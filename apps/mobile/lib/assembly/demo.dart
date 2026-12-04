@@ -217,7 +217,7 @@ class CodeDemoConnection extends DemoConnection {
     String action,
     Map<String, dynamic> input,
   ) {
-    if (module != 'assistant') {
+    if (module != 'tasks') {
       return super.callDemoModule(module, action, input);
     }
     switch (action) {

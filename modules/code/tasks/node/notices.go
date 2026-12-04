@@ -12,7 +12,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-const assistantNoticePage = "page:code-assistant"
+const assistantNoticePage = "page:bot"
 
 // inboxNoticeKey returns the stable Harness notification key for an inbox item.
 func inboxNoticeKey(item assistant.InboxItem) string {

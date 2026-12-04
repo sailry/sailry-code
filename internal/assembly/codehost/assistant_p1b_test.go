@@ -290,7 +290,7 @@ func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected Monday brief TurnOrigin: %+v", origin)
 	}
 
-	// Verify actionable H3 notice was published with Target.Page == "page:code-assistant" and stable Key.
+	// Verify actionable H3 notice was published with Target.Page == "page:bot" and stable Key.
 	mondayNoticeKey := "brief:" + alpha.ID.String() + ":1"
 	var mondayNotice nativeprotocol.NotificationNotice
 	waitP1b(t, 5*time.Second, "Monday brief H3 notice", func() bool {
@@ -298,7 +298,7 @@ func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
 		mondayNotice, found = findNoticeByKey(nodetest.Snapshot(t, owner), mondayNoticeKey)
 		return found
 	})
-	if mondayNotice.Content.Target == nil || mondayNotice.Content.Target.Page != "page:code-assistant" {
+	if mondayNotice.Content.Target == nil || mondayNotice.Content.Target.Page != "page:bot" {
 		t.Fatalf("Monday notice missing Target.Page: %+v", mondayNotice.Content)
 	}
 	var payload assistant.NoticePayload
@@ -344,7 +344,7 @@ func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
 	tuesdayNoticeKey := "brief:" + alpha.ID.String() + ":2"
 	waitP1b(t, 5*time.Second, "Tuesday no-change brief H3 notice", func() bool {
 		n, found := findNoticeByKey(nodetest.Snapshot(t, owner), tuesdayNoticeKey)
-		return found && n.Content.Target != nil && n.Content.Target.Page == "page:code-assistant"
+		return found && n.Content.Target != nil && n.Content.Target.Page == "page:bot"
 	})
 
 	// 3. Duplicate / restarted delivery with the SAME WakeEvent.ID runs only once!
@@ -496,7 +496,7 @@ func TestAssistantProjectReviewNoticesAndScheduleRemoval(t *testing.T) {
 		return found
 	})
 	target := review.Content.Target
-	if target == nil || target.Page != "page:code-assistant" {
+	if target == nil || target.Page != "page:bot" {
 		t.Fatalf("review did not target the Code route: %+v", target)
 	}
 	var payload assistant.NoticePayload

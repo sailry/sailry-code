@@ -42,7 +42,7 @@ type connectorAccountOption struct {
 	ID      protocol.ConnectorAccountID `json:"id"`
 	Kind    string                      `json:"kind"`
 	Label   string                      `json:"label"`
-	Account string                      `json:"account"`
+	Account string                      `json:"account_name"`
 }
 
 // boardView caches the latest CommandCenterState from a profile's tasks.Store

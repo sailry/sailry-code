@@ -313,7 +313,7 @@ func (p *sshPage) renderDialogFrame(c *ui.Context, key string, title string, wid
 			kit.DialogHeader(c, title)
 			body()
 			if footer != nil {
-				ui.Row(c.Key("footer")).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(8).Children(footer)
+				kit.DialogFooter(c, footer)
 			}
 		})
 	}).Label(title)

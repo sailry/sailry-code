@@ -23,7 +23,7 @@ Future<Map<String, dynamic>> readAssistantData(
   Map<String, dynamic> input,
 ) async {
   final result = await desktop.command('call_native_module', {
-    'module': 'assistant',
+    'module': 'tasks',
     'scope': 'profile',
     'read_only': true,
     'action': action,

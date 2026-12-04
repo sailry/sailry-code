@@ -64,7 +64,7 @@ void main() {
       Map<String, dynamic> input,
     ) async {
       final result = await desktop.command('call_native_module', {
-        'module': 'assistant',
+        'module': 'tasks',
         'scope': 'profile',
         'action': name,
         'input': input,
