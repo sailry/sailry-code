@@ -1,15 +1,20 @@
 package desktop
 
 import (
+	"io/fs"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	sdkproto "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
@@ -36,17 +41,42 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 			"tasks_waiting",
 			"tasks_running",
 			"tasks_prompt_today",
+			"tasks_charter_title",
+			"tasks_sources_title",
 		} {
 			if got := catalog.In(lang, key); got == key {
 				t.Errorf("locale %s missing key %q", lang, key)
 			}
 		}
+		if got := catalog.In(lang, "tasks_detail_title", "id", 5); strings.ContainsAny(got, "{}") {
+			t.Errorf("locale %s tasks_detail_title left raw braces: %q", lang, got)
+		}
+		if got := catalog.In(lang, "tasks_sources_count", "count", 3); strings.ContainsAny(got, "{}") {
+			t.Errorf("locale %s tasks_sources_count left raw braces: %q", lang, got)
+		}
 	}
 }
 
-func TestBotSlotsReflectLiveTaskStore(t *testing.T) {
+func TestLocalesHaveNoDoubleBraces(t *testing.T) {
+	entries, err := fs.ReadDir(Locales, "locales")
+	if err != nil {
+		t.Fatalf("ReadDir locales: %v", err)
+	}
+	for _, entry := range entries {
+		data, err := fs.ReadFile(Locales, "locales/"+entry.Name())
+		if err != nil {
+			t.Fatalf("ReadFile %s: %v", entry.Name(), err)
+		}
+		if strings.Contains(string(data), "{{") || strings.Contains(string(data), "}}") {
+			t.Errorf("%s contains double-brace placeholders; Harness i18n uses single {var}", entry.Name())
+		}
+	}
+}
+
+func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	store := service.NewStore(t.TempDir())
-	proj := protocol.ProjectID{1}
+	nodeID := protocol.NodeID{1}
+	proj := protocol.ProjectID{1, 2, 3}
 	team := protocol.NewTeamID()
 	contactKey := "team:" + team.String()
 	sess := protocol.SessionID{42}
@@ -73,7 +103,28 @@ func TestBotSlotsReflectLiveTaskStore(t *testing.T) {
 		t.Fatalf("SaveCharter: %v", err)
 	}
 
-	bv := newBoardView(store)
+	var openedTabs []view.PanelTabSpec
+	services := view.Services{
+		Node: nodeID,
+		Snapshot: func(id protocol.NodeID) (*sdkproto.Snapshot, bool) {
+			return &sdkproto.Snapshot{
+				Projects: []protocol.Project{
+					{ID: proj, Name: "Harbor API"},
+				},
+				Teams: []protocol.TeamProfile{
+					{ID: team, Name: "Default Group"},
+				},
+			}, true
+		},
+		OpenPanelTab: func(spec view.PanelTabSpec) bool {
+			openedTabs = append(openedTabs, spec)
+			return true
+		},
+	}
+
+	bv, router := boardViewFor(store)
+	bv.attachSlotContext(services, nil)
+
 	badge := bv.decorateSidebarItem(nil, bot.ContactView{Key: contactKey, SessionID: sess})
 	if !badge.Running || badge.Failed || badge.WaitingCount != 0 {
 		t.Fatalf("unexpected sidebar badge: %+v", badge)
@@ -83,18 +134,22 @@ func TestBotSlotsReflectLiveTaskStore(t *testing.T) {
 		t.Fatal("BotOptions returned empty slice")
 	}
 
-	// Verify slots and markdown block render cleanly inside a headless MyGo ui.Tester.
 	catalog := i18n.New(Locales)
 	var renderedSections []bot.InspectorSection
 	var renderedStats []bot.ProfileStat
+	var renderedMeta *bot.OverviewMeta
 	var renderedPrompts int
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
 		sctx := bot.SlotContext{
-			Contact: bot.ContactView{Key: contactKey, SessionID: sess},
+			Node:     nodeID,
+			CanWrite: true,
+			Services: services,
+			Contact:  bot.ContactView{Key: contactKey, Kind: "group", SessionID: sess},
 		}
 		ui.Column(c.Key("root")).Fill().Children(func() {
+			renderedMeta = bv.buildOverviewMeta(c, sctx)
 			bv.renderAboveChatChips(c, sctx)
 			renderedSections = bv.buildInspectorSections(c, sctx)
 			for _, sec := range renderedSections {
@@ -102,20 +157,45 @@ func TestBotSlotsReflectLiveTaskStore(t *testing.T) {
 			}
 			renderedStats = bv.buildProfileStats(c, sctx)
 			renderedPrompts = len(bv.buildPromptStarters(c, sctx.Contact))
-			if !renderTasksMarkdownBlock(c, bv, nil, "#T-1") {
+			if !renderTasksMarkdownBlock(c, bv, router, "#T-1") {
 				t.Error("renderTasksMarkdownBlock returned false for #T-1")
 			}
-			renderTaskDetailPanel(c, bv, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+			renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 		})
-	}, 640, 480, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tester.SetLocale("en")
 	tester.Frame()
 
-	if len(renderedSections) != 2 {
-		t.Fatalf("inspector sections = %d, want 2 (Tasks + Projects)", len(renderedSections))
+	// OverviewMeta uses icons.Tasks and reflects active running task.
+	if renderedMeta == nil || renderedMeta.Icon != icons.Tasks || !renderedMeta.Active || renderedMeta.Badge != 1 {
+		t.Fatalf("unexpected OverviewMeta: %+v", renderedMeta)
 	}
-	if renderedSections[0].Badge != 1 || renderedSections[1].Badge != 1 {
-		t.Fatalf("unexpected section badges: tasks=%d projects=%d", renderedSections[0].Badge, renderedSections[1].Badge)
+	// Inspector sections: Tasks (Order 10, GroupOnly false) + Projects (Order 30, GroupOnly true).
+	if len(renderedSections) != 2 {
+		t.Fatalf("inspector sections = %d, want 2", len(renderedSections))
+	}
+	if renderedSections[0].Order != 10 || renderedSections[0].GroupOnly || renderedSections[0].Empty {
+		t.Fatalf("unexpected tasks section metadata: %+v", renderedSections[0])
+	}
+	if renderedSections[1].Order != 30 || !renderedSections[1].GroupOnly || renderedSections[1].Badge != 1 {
+		t.Fatalf("unexpected projects section metadata: %+v", renderedSections[1])
+	}
+	// Real project name must render, never raw UUID!
+	if !tester.HasText("Harbor API") {
+		t.Fatal("Projects tab did not render real project name 'Harbor API'")
+	}
+	if tester.HasText(proj.String()) {
+		t.Fatalf("UI leaked raw project UUID %q", proj.String())
+	}
+	// Clicking a task row opens the task detail panel via services.OpenPanelTab.
+	if btn, ok := tester.AccessByRole(ui.RoleButton, "Refactor parser"); !ok {
+		t.Fatal("missing clickable task row button 'Refactor parser'")
+	} else {
+		tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+		tester.Frame()
+	}
+	if len(openedTabs) == 0 || openedTabs[0].Kind != string(panelKindTaskDetail) {
+		t.Fatalf("clicking task row did not open task detail panel: %+v", openedTabs)
 	}
 	if len(renderedStats) != 2 || renderedStats[1].Value != "1" {
 		t.Fatalf("unexpected profile stats: %+v", renderedStats)
@@ -123,7 +203,61 @@ func TestBotSlotsReflectLiveTaskStore(t *testing.T) {
 	if renderedPrompts != 4 {
 		t.Fatalf("prompt starters = %d, want 4", renderedPrompts)
 	}
-	_ = item
+}
+
+func TestEmptyBotTasksSectionReportsEmpty(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	bv, _ := boardViewFor(store)
+	catalog := i18n.New(Locales)
+	var sections []bot.InspectorSection
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		sections = bv.buildInspectorSections(c, bot.SlotContext{
+			Contact: bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot"},
+		})
+	}, 400, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("en")
+	tester.Frame()
+
+	if len(sections) != 2 || !sections[0].Empty || !sections[1].GroupOnly {
+		t.Fatalf("empty 1-on-1 bot should mark tasks Empty=true and projects GroupOnly=true, got %+v", sections)
+	}
+}
+
+func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	proj := protocol.ProjectID{7, 8, 9}
+	bv, _ := boardViewFor(store)
+	bv.attachSlotContext(view.Services{
+		Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
+			return &sdkproto.Snapshot{Projects: []protocol.Project{{ID: proj, Name: "Beacon Docs"}}}, true
+		},
+	}, nil)
+	bv.openCharterDialog(proj)
+
+	catalog := i18n.New(Locales)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		renderCharterDialog(c, bv, true)
+		renderSourcesDialog(c, bv, true)
+	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("zh-CN")
+	tester.Frame()
+
+	for _, want := range []string{"项目章程", "Beacon Docs", "项目目标", "自主级别", "保存"} {
+		if !tester.HasText(want) {
+			t.Errorf("charter dialog missing expected text %q", want)
+		}
+	}
+
+	// Verify engineering sources list excludes generic IM channels.
+	for _, k := range engineeringSourceKinds {
+		if k.Channel() {
+			t.Fatalf("engineeringSourceKinds unexpectedly contains IM channel kind %q", k)
+		}
+	}
 }
 
 func TestParseTaskTokens(t *testing.T) {

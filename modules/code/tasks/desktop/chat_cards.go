@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
@@ -74,11 +75,17 @@ func renderTasksMarkdownBlock(c *ui.Context, bv *boardView, router *taskLinkRout
 			item, found := bv.item(id)
 			title := fmt.Sprintf("#T-%d", id)
 			status := ""
+			projName := ""
+			var execMeta executorMeta
+			hasExec := false
 			if found {
 				if t := strings.TrimSpace(item.Title); t != "" {
 					title = fmt.Sprintf("#T-%d %s", id, t)
 				}
 				status = statusLabel(c, item.Status)
+				projName = bv.projectName(item.Project)
+				execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
+				execMeta, hasExec = bv.executorInfo(execKey)
 			}
 			taskID := id
 			row := ui.ButtonBase(c.Key(id)).Label(title).FillWidth().Padding(8, 12).Radius(10).Gap(8).
@@ -93,11 +100,21 @@ func renderTasksMarkdownBlock(c *ui.Context, bv *boardView, router *taskLinkRout
 			}
 			row.Children(func() {
 				if found {
-					renderStatusDot(c, item.Status)
+					if bv.itemHasRunningSession(item) {
+						kit.Loader(c, 12)
+					} else {
+						renderStatusDot(c, item.Status)
+					}
 				}
 				ui.Text(c.Key("title"), title).FontSize(14).TextColor(pal.Foreground).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				if projName != "" {
+					kit.Badge(c.Key("proj"), projName, kit.Neutral).Shrink(0)
+				}
+				if hasExec {
+					renderExecutorAvatar(c, execMeta, 18)
+				}
 				if status != "" {
-					ui.Text(c.Key("status"), status).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
+					ui.Text(c.Key("status"), status).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
 				}
 			})
 		}
@@ -112,6 +129,10 @@ func renderLeadReportBlock(c *ui.Context, bv *boardView, code string) bool {
 	}
 	ui.Column(c.Key("lead-report")).FillWidth().MinWidth(0).Gap(8).Children(func() {
 		for i, project := range report.Projects {
+			name := strings.TrimSpace(project.Name)
+			if name == "" && bv != nil {
+				name = bv.projectName(project.Project)
+			}
 			var rows []view.CardRow
 			section := func(key, label string, tone view.CardTone, lines []string) {
 				for j, line := range lines[:min(len(lines), leadReportSectionRows)] {
@@ -140,7 +161,7 @@ func renderLeadReportBlock(c *ui.Context, bv *boardView, code string) bool {
 				}
 			}
 			(view.ActionCard{
-				Title:      cmp.Or(project.Name, i18n.T(c, "tasks_no_project")),
+				Title:      cmp.Or(name, i18n.T(c, "tasks_no_project")),
 				Status:     healthLabel(c, project.Health),
 				StatusTone: leadReportTone(project.Health),
 				Detail:     strings.TrimSpace(project.Summary),

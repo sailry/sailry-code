@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -9,10 +10,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 const (
@@ -22,6 +26,16 @@ const (
 	panelKindSession    native.PanelKind = "tasks_session"
 )
 
+type timelineFilter int
+
+const (
+	timelineFilterAll timelineFilter = iota
+	timelineFilterWaiting
+	timelineFilterRunning
+	timelineFilterAbnormal
+	timelineFilterDone
+)
+
 type taskLinkRouter struct {
 	bv    *boardView
 	mu    sync.RWMutex
@@ -29,7 +43,11 @@ type taskLinkRouter struct {
 }
 
 func newTaskLinkRouter(bv *boardView) *taskLinkRouter {
-	return &taskLinkRouter{bv: bv}
+	r := &taskLinkRouter{bv: bv}
+	if bv != nil {
+		bv.router = r
+	}
+	return r
 }
 
 func (r *taskLinkRouter) attachApp(app *native.App) {
@@ -59,31 +77,116 @@ func (r *taskLinkRouter) activeApp() *native.App {
 }
 
 func (r *taskLinkRouter) openTask(id uint64) {
-	app := r.activeApp()
-	if app == nil || id == 0 {
+	if r == nil || id == 0 {
 		return
 	}
-	tabID := fmt.Sprintf("task:%d", id)
-	app.Panel.Show(native.PanelTab{Kind: panelKindTaskDetail, ID: tabID})
-	app.PanelOpen = true
-}
-
-func (r *taskLinkRouter) openInbox(id uint64) {
+	services := r.bv.getServices()
+	if services.OpenPanelTab != nil {
+		item, found := r.bv.item(id)
+		title := fmt.Sprintf("#%d", id)
+		busy := false
+		if found {
+			if t := strings.TrimSpace(item.Title); t != "" {
+				title = fmt.Sprintf("#%d %s", item.ID, t)
+			}
+			busy = r.bv.itemHasRunningSession(item)
+		}
+		services.OpenPanelTab(view.PanelTabSpec{
+			Kind:  string(panelKindTaskDetail),
+			Key:   fmt.Sprintf("task:%d", id),
+			Title: title,
+			Icon:  icons.Tasks,
+			Busy:  busy,
+			Render: func(c *ui.Context) {
+				renderTaskDetailPanel(c, r.bv, r, native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", id)})
+			},
+		})
+		return
+	}
 	app := r.activeApp()
 	if app == nil {
 		return
 	}
-	tabID := fmt.Sprintf("inbox:%d", id)
-	app.Panel.Show(native.PanelTab{Kind: panelKindFeedback, ID: tabID})
+	app.Panel.Show(native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", id)})
 	app.PanelOpen = true
 }
 
-func (r *taskLinkRouter) openSession(sessionID string) {
-	app := r.activeApp()
-	if app == nil || strings.TrimSpace(sessionID) == "" {
+func (r *taskLinkRouter) openTimeline(contactKey string, initial timelineFilter) {
+	if r == nil || strings.TrimSpace(contactKey) == "" {
 		return
 	}
-	app.Panel.Show(native.PanelTab{Kind: panelKindSession, ID: sessionID})
+	services := r.bv.getServices()
+	if services.OpenPanelTab != nil {
+		title := "Timeline"
+		if meta, ok := r.bv.executorInfo(contactKey); ok && meta.Name != "" {
+			title = meta.Name
+		}
+		services.OpenPanelTab(view.PanelTabSpec{
+			Kind:  string(panelKindTimeline),
+			Key:   "timeline:" + contactKey,
+			Title: title,
+			Icon:  icons.Tasks,
+			Render: func(c *ui.Context) {
+				renderTimelinePanel(c, r.bv, r, contactKey, initial)
+			},
+		})
+		return
+	}
+	app := r.activeApp()
+	if app == nil {
+		return
+	}
+	app.Panel.Show(native.PanelTab{Kind: panelKindTimeline, ID: contactKey})
+	app.PanelOpen = true
+}
+
+func (r *taskLinkRouter) openProjectFeedback(project protocol.ProjectID) {
+	if r == nil {
+		return
+	}
+	services := r.bv.getServices()
+	if services.OpenPanelTab != nil {
+		title := cmp.Or(r.bv.projectName(project), "Feedback")
+		services.OpenPanelTab(view.PanelTabSpec{
+			Kind:  string(panelKindFeedback),
+			Key:   "feedback:" + project.String(),
+			Title: title,
+			Icon:  icons.Inbox,
+			Render: func(c *ui.Context) {
+				renderFeedbackPanel(c, r.bv, project)
+			},
+		})
+		return
+	}
+	app := r.activeApp()
+	if app == nil {
+		return
+	}
+	app.Panel.Show(native.PanelTab{Kind: panelKindFeedback, ID: project.String()})
+	app.PanelOpen = true
+}
+
+func (r *taskLinkRouter) openInbox(id uint64) {
+	r.openProjectFeedback(protocol.ProjectID{})
+}
+
+func (r *taskLinkRouter) openSession(node protocol.NodeID, sessionID protocol.SessionID) {
+	if r == nil || sessionID == (protocol.SessionID{}) {
+		return
+	}
+	services := r.bv.getServices()
+	if services.OpenSession != nil {
+		if node == (protocol.NodeID{}) {
+			node = services.Node
+		}
+		services.OpenSession(node, sessionID)
+		return
+	}
+	app := r.activeApp()
+	if app == nil {
+		return
+	}
+	app.Panel.Show(native.PanelTab{Kind: panelKindSession, ID: sessionID.String()})
 	app.PanelOpen = true
 }
 
@@ -148,7 +251,10 @@ func (r *taskLinkRouter) handleSessionScheme(_ *ui.Context, target native.LinkTa
 	if !ok {
 		return nil
 	}
-	r.openSession(candidate)
+	var sid protocol.SessionID
+	if err := sid.UnmarshalText([]byte(candidate)); err == nil {
+		r.openSession(target.Node, sid)
+	}
 	return nil
 }
 
@@ -168,7 +274,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Icon:      icons.Tasks,
 		Available: botScope,
 		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderTaskDetailPanel(c, bv, tab)
+			renderTaskDetailPanel(c, bv, router, tab)
 		},
 	}, bind)
 	assembly.RegisterPanelResource(native.PanelResource{
@@ -177,7 +283,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Icon:      icons.Tasks,
 		Available: botScope,
 		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderTimelinePanel(c, bv, tab)
+			renderTimelinePanel(c, bv, router, tab.ID, timelineFilterAll)
 		},
 	}, bind)
 	assembly.RegisterPanelResource(native.PanelResource{
@@ -186,7 +292,9 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Icon:      icons.Inbox,
 		Available: botScope,
 		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderFeedbackPanel(c, bv, tab)
+			var pid protocol.ProjectID
+			_ = pid.UnmarshalText([]byte(tab.ID))
+			renderFeedbackPanel(c, bv, pid)
 		},
 	}, bind)
 	assembly.RegisterPanelResource(native.PanelResource{
@@ -200,7 +308,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 	}, bind)
 }
 
-func renderTaskDetailPanel(c *ui.Context, bv *boardView, tab native.PanelTab) {
+func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter, tab native.PanelTab) {
 	pal := theme.Of(c)
 	rawID := strings.TrimPrefix(tab.ID, "task:")
 	id, _ := strconv.ParseUint(rawID, 10, 64)
@@ -211,14 +319,69 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, tab native.PanelTab) {
 		})
 		return
 	}
+	projName := bv.projectName(item.Project)
+	records := bv.taskRecords(item.ID)
 	ui.Scroll(c.Key("task-detail-scroll")).Fill().Children(func() {
 		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(12).Children(func() {
 			ui.Row(c.Key("head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				renderStatusDot(c, item.Status)
+				if bv.itemHasRunningSession(item) {
+					kit.Loader(c, 12)
+				} else {
+					renderStatusDot(c, item.Status)
+				}
 				ui.Text(c.Key("title"), fmt.Sprintf("#T-%d %s", item.ID, strings.TrimSpace(item.Title))).
 					FontSize(16).FontWeight(600).TextColor(pal.Foreground).Grow(1).MinWidth(0)
-				ui.Text(c.Key("status"), statusLabel(c, item.Status)).FontSize(14).TextColor(pal.MutedForeground)
+				kit.Badge(c.Key("status"), statusLabel(c, item.Status), statusTone(item.Status)).Shrink(0)
 			})
+			ui.Row(c.Key("meta")).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				if projName != "" {
+					kit.Badge(c.Key("proj"), projName, kit.Neutral)
+				}
+				if item.Branch != "" {
+					kit.Badge(c.Key("branch"), item.Branch, kit.Neutral)
+				}
+				if item.Assignment != (protocol.SessionID{}) && router != nil {
+					kit.Secondary(c.Key("proc"), i18n.T(c, "tasks_menu_view_process")).OnClick(func() {
+						router.openSession(cmp.Or(item.ExecutionNode, item.Node), item.Assignment)
+					})
+				}
+			})
+
+			// Decision box when waiting on owner confirmation or reply.
+			if item.NeedsOwnerAction() {
+				ui.Column(c.Key("decision")).FillWidth().Gap(8).Padding(12).Radius(10).
+					Background(pal.Warning.Alpha(0.10)).Border(1, pal.Warning.Alpha(0.35)).Children(func() {
+					ask := cmp.Or(strings.TrimSpace(item.OwnerAsk), strings.TrimSpace(item.NeedsInput))
+					if ask != "" {
+						ui.Text(c.Key("ask"), ask).FontSize(14).TextColor(pal.Foreground)
+					}
+					if item.Status == service.InReview && item.NeedsOwnerReview() {
+						ui.Row(c.Key("actions")).Gap(8).Children(func() {
+							label := i18n.T(c, "tasks_menu_confirm")
+							if item.OwnerAction == service.OwnerActionMerge {
+								label = i18n.T(c, "tasks_menu_merge")
+							}
+							kit.Primary(c.Key("accept"), label, false).OnClick(func() {
+								bv.acceptTask(item, func(err error) {
+									if err != nil {
+										kit.Toast(c, kit.Failed, err.Error())
+									}
+								})
+							})
+							if !item.Finished() {
+								kit.Secondary(c.Key("cancel"), i18n.T(c, "tasks_menu_cancel")).OnClick(func() {
+									bv.cancelTask(item, func(err error) {
+										if err != nil {
+											kit.Toast(c, kit.Failed, err.Error())
+										}
+									})
+								})
+							}
+						})
+					}
+				})
+			}
+
 			if desc := strings.TrimSpace(item.Description); desc != "" {
 				ui.Text(c.Key("desc"), desc).FontSize(14).TextColor(pal.Foreground)
 			}
@@ -232,50 +395,129 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, tab native.PanelTab) {
 					ui.Text(c.Key("v"), value).FontSize(14).TextColor(pal.Foreground)
 				})
 			}
-			field("branch", i18n.T(c, "tasks_detail_branch"), item.Branch)
-			field("ask", i18n.T(c, "tasks_detail_owner_ask"), item.OwnerAsk)
-			field("input", i18n.T(c, "tasks_detail_needs_input"), item.NeedsInput)
 			field("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason)
 			field("progress", i18n.T(c, "tasks_detail_progress"), item.Progress)
 			field("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery)
+
+			// Structured report sections (Done / Skipped).
+			if sections := item.ReportSections.Items(); len(sections) > 0 {
+				for idx, sec := range sections {
+					ui.Column(c.Key(fmt.Sprintf("sec-%d", idx))).FillWidth().Gap(4).Padding(10, 12).Radius(8).
+						Background(pal.Foreground.Alpha(0.04)).Children(func() {
+						ui.Text(c.Key("h"), sec.Title).FontSize(14).FontWeight(600).TextColor(pal.HeadingInk())
+						if sec.Desc != "" {
+							ui.Text(c.Key("d"), sec.Desc).FontSize(14).TextColor(pal.MutedForeground)
+						}
+						if sec.Content != "" {
+							ui.Text(c.Key("body"), sec.Content).FontSize(14).TextColor(pal.Foreground)
+						}
+					})
+				}
+			}
+
+			// Chronological task activity timeline.
+			if len(records) > 0 {
+				ui.Column(c.Key("timeline")).FillWidth().Gap(4).Children(func() {
+					ui.Text(c.Key("h"), i18n.T(c, "tasks_detail_timeline")).FontSize(14).FontWeight(600).TextColor(pal.HeadingInk())
+					for idx, rec := range records {
+						ui.Row(c.Key(idx)).FillWidth().Gap(8).Padding(4, 0).AlignItems(ui.Center).Children(func() {
+							ui.Text(c.Key("kind"), string(rec.Kind)).FontSize(14).FontWeight(500).TextColor(pal.Foreground).SingleLine()
+							if rec.Text != "" {
+								ui.Text(c.Key("note"), rec.Text).FontSize(14).TextColor(pal.MutedForeground).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+							} else {
+								ui.Spacer(c)
+							}
+							if stamp := kit.FormatTimestampMs(rec.At); stamp != "" {
+								ui.Text(c.Key("at"), stamp).FontSize(12).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+							}
+						})
+					}
+				})
+			}
 		})
 	})
 }
 
-func renderTimelinePanel(c *ui.Context, bv *boardView, tab native.PanelTab) {
+func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, contactKey string, initial timelineFilter) {
 	pal := theme.Of(c)
-	waiting, abnormal, running, recentDone := bv.contactTasks(tab.ID)
-	ui.Scroll(c.Key("timeline-scroll")).Fill().Children(func() {
-		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(8).Children(func() {
+	waiting, abnormal, running, recentDone := bv.contactTasks(contactKey)
+	root := ui.Column(c.Key("timeline-" + contactKey)).Fill()
+	filter := ui.Local(root, "filter", func() int { return int(initial) })
+	root.Children(func() {
+		ui.Column(c.Key("head")).FillWidth().Padding(14, 16, 8, 16).Gap(8).Children(func() {
 			ui.Text(c.Key("title"), i18n.T(c, "tasks_timeline_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
-			renderInspectorTasks(c, waiting, abnormal, running, recentDone)
+			labels := []string{
+				i18n.T(c, "tasks_timeline_all"),
+				i18n.T(c, "tasks_waiting"),
+				i18n.T(c, "tasks_running"),
+				i18n.T(c, "tasks_abnormal"),
+				i18n.T(c, "tasks_done"),
+			}
+			kit.Segmented(c.Key("seg"), "tasks-timeline-filter-"+contactKey, filter, labels, kit.SegmentedProps{Block: true}).FillWidth()
+		})
+		ui.Scroll(c.Key("scroll")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c.Key("body")).FillWidth().Padding(0, 12, 16, 12).Gap(4).Children(func() {
+				switch timelineFilter(*filter) {
+				case timelineFilterWaiting:
+					renderTaskGroups(c, bv, router, contactKey, waiting, nil, nil, nil, nil, nil, true)
+				case timelineFilterRunning:
+					renderTaskGroups(c, bv, router, contactKey, nil, nil, running, nil, nil, nil, true)
+				case timelineFilterAbnormal:
+					renderTaskGroups(c, bv, router, contactKey, nil, abnormal, nil, nil, nil, nil, true)
+				case timelineFilterDone:
+					renderTaskGroups(c, bv, router, contactKey, nil, nil, nil, recentDone, nil, nil, true)
+				default:
+					renderTaskGroups(c, bv, router, contactKey, waiting, abnormal, running, recentDone, nil, nil, true)
+				}
+			})
 		})
 	})
 }
 
-func renderFeedbackPanel(c *ui.Context, bv *boardView, _ native.PanelTab) {
+func renderFeedbackPanel(c *ui.Context, bv *boardView, project protocol.ProjectID) {
 	pal := theme.Of(c)
 	st := bv.snapshot()
 	var openTriage []service.TriageItem
 	for _, tr := range st.TriageItems {
-		if tr.Status == service.TriageOpen {
-			openTriage = append(openTriage, tr)
+		if tr.Status != service.TriageOpen {
+			continue
 		}
+		if project != (protocol.ProjectID{}) && tr.Project != project {
+			continue
+		}
+		openTriage = append(openTriage, tr)
 	}
 	ui.Scroll(c.Key("feedback-scroll")).Fill().Children(func() {
-		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(8).Children(func() {
+		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(10).Children(func() {
 			ui.Text(c.Key("title"), i18n.T(c, "tasks_feedback_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
 			if len(openTriage) == 0 {
 				ui.Text(c.Key("empty"), i18n.T(c, "tasks_feedback_empty")).FontSize(14).TextColor(pal.MutedForeground)
 				return
 			}
 			for _, tr := range openTriage {
-				ui.Column(c.Key(tr.ID)).FillWidth().Gap(2).Padding(8, 10).Radius(8).
+				item := tr
+				ui.Column(c.Key(item.ID)).FillWidth().Gap(6).Padding(10, 12).Radius(8).
 					Background(pal.Foreground.Alpha(0.04)).Children(func() {
-					ui.Text(c.Key("t"), tr.Title).FontSize(14).FontWeight(600).TextColor(pal.Foreground)
-					if tr.Summary != "" {
-						ui.Text(c.Key("s"), tr.Summary).FontSize(14).TextColor(pal.MutedForeground).MaxLines(2).Ellipsis("…")
+					ui.Text(c.Key("t"), item.Title).FontSize(14).FontWeight(600).TextColor(pal.Foreground)
+					if item.Summary != "" {
+						ui.Text(c.Key("s"), item.Summary).FontSize(14).TextColor(pal.MutedForeground).MaxLines(3).Ellipsis("…")
 					}
+					ui.Row(c.Key("actions")).Gap(8).Children(func() {
+						kit.Primary(c.Key("promote"), i18n.T(c, "tasks_feedback_promote"), false).OnClick(func() {
+							bv.promoteTriage(item.Project, item.ID, func(err error) {
+								if err != nil {
+									kit.Toast(c, kit.Failed, err.Error())
+								}
+							})
+						})
+						kit.Secondary(c.Key("dismiss"), i18n.T(c, "tasks_feedback_dismiss")).OnClick(func() {
+							bv.dismissTriage(item.Project, item.ID, func(err error) {
+								if err != nil {
+									kit.Toast(c, kit.Failed, err.Error())
+								}
+							})
+						})
+					})
 				})
 			}
 		})
