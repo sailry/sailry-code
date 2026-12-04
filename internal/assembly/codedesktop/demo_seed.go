@@ -67,12 +67,20 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		return fmt.Errorf("create harbor project: %w", err)
 	}
 
+	// 1b. Synthetic enabled demo model provider so demo Bots have assigned models
+	// and never display the "no model configured" warning banner.
+	demoProvider, err := ensureDemoProvider(ctx, w)
+	if err != nil {
+		return fmt.Errorf("seed demo provider: %w", err)
+	}
+
 	// 2. Bots and squads available for assignment.
 	maya, err := ensureDemoRole(ctx, w, roleSpec{
 		key:          "ux_designer",
 		name:         copy.mayaName,
 		description:  copy.mayaDesc,
 		instructions: copy.mayaInstructions,
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "claude-sonnet-4.6"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed ux_designer role: %w", err)
@@ -82,6 +90,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		name:         copy.liamName,
 		description:  copy.liamDesc,
 		instructions: copy.liamInstructions,
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "gpt-6.2-astra"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed backend_architect role: %w", err)
@@ -91,6 +100,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		name:         copy.noahName,
 		description:  copy.noahDesc,
 		instructions: copy.noahInstructions,
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "gpt-6.2-astra"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed release_qa role: %w", err)
@@ -268,14 +278,14 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		Turns: []desktop.DemoTurn{
 			{
 				User:       copy.squadDeskTurn1User,
-				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5ID, t5ID, t5ID, t3ID, t6ID),
+				Assistant:  fmt.Sprintf(copy.squadDeskTurn1AssistantFmt, t5ID, t5ID, t3ID, t3ID, noah.ID.String(), t6ID, t6ID),
 				Speaker:    copy.liamName,
 				StartedAt:  now.Add(-10 * time.Minute),
 				FinishedAt: now.Add(-9*time.Minute - 25*time.Second),
 			},
 			{
 				User:       copy.squadDeskTurn2User,
-				Assistant:  fmt.Sprintf(copy.squadDeskTurn2AssistantFmt, t6ID, t6ID, t5ID, t5ID),
+				Assistant:  fmt.Sprintf(copy.squadDeskTurn2AssistantFmt, t6ID, t6ID, liam.ID.String(), t5ID, t5ID),
 				Speaker:    copy.noahName,
 				StartedAt:  now.Add(-8 * time.Minute),
 				FinishedAt: now.Add(-7*time.Minute - 30*time.Second),
@@ -476,7 +486,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	}
 
 	// 4b. Direct Bot desk conversations (Maya & Liam) and Squad group chat
-	// showcasing @ task mention chips, live ```tasks strips, and ```card blocks.
+	// showcasing @ task mention chips, clickable task links, Bot badges, and tables.
 	taskEntityRef := func(item workitems.Item, label, projName string) protocol.ConversationReference {
 		return protocol.ConversationReference{
 			Label: label,
@@ -504,7 +514,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		Turns: []desktop.DemoTurn{
 			{
 				User:       fmt.Sprintf(copy.mayaDeskUserFmt, mayaTaskRefLabel),
-				Assistant:  fmt.Sprintf(copy.mayaDeskAssistantFmt, t2Item.ID, t2Item.ID, t2Item.ID, t1.ID, t2Item.ID, t2Item.ID),
+				Assistant:  fmt.Sprintf(copy.mayaDeskAssistantFmt, t2Item.ID, t2Item.ID, t1.ID, t1.ID, noah.ID.String()),
 				Speaker:    copy.mayaName,
 				References: []protocol.ConversationReference{taskEntityRef(t2Item, mayaTaskRefLabel, copy.beaconName)},
 				StartedAt:  now.Add(-22 * time.Minute),
@@ -528,7 +538,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		Turns: []desktop.DemoTurn{
 			{
 				User:       fmt.Sprintf(copy.liamDeskUserFmt, liamTaskRefLabel),
-				Assistant:  fmt.Sprintf(copy.liamDeskAssistantFmt, t5Item.ID, t3.ID, t5Item.ID, t5Item.ID, t3.ID),
+				Assistant:  fmt.Sprintf(copy.liamDeskAssistantFmt, t5Item.ID, t5Item.ID, t3.ID, t3.ID, noah.ID.String()),
 				Speaker:    copy.liamName,
 				References: []protocol.ConversationReference{taskEntityRef(t5Item, liamTaskRefLabel, copy.harborName)},
 				StartedAt:  now.Add(-16 * time.Minute),
@@ -570,6 +580,7 @@ type roleSpec struct {
 	name         string
 	description  string
 	instructions string
+	model        *protocol.RoleModel
 }
 
 type teamSpec struct {
@@ -592,9 +603,10 @@ func canonicalDemoPath(path string) string {
 }
 
 type demoSnapshot struct {
-	Projects      []protocol.Project            `json:"projects"`
-	Sessions      []protocol.Session            `json:"sessions"`
-	Notifications []protocol.NotificationNotice `json:"notifications"`
+	Providers     []protocol.ConversationProvider `json:"providers"`
+	Projects      []protocol.Project              `json:"projects"`
+	Sessions      []protocol.Session              `json:"sessions"`
+	Notifications []protocol.NotificationNotice   `json:"notifications"`
 }
 
 func readDemoSnapshot(ctx context.Context, w desktop.DemoWorkspace) (demoSnapshot, error) {
@@ -763,6 +775,57 @@ func ensureDemoProject(ctx context.Context, w desktop.DemoWorkspace, existing ma
 	return proj, nil
 }
 
+func ensureDemoProvider(ctx context.Context, w desktop.DemoWorkspace) (protocol.ConversationProvider, error) {
+	snap, err := readDemoSnapshot(ctx, w)
+	if err != nil {
+		return protocol.ConversationProvider{}, err
+	}
+	for _, prov := range snap.Providers {
+		if prov.Name == "Sailry Demo" && prov.Enabled {
+			return prov, nil
+		}
+	}
+	provider := protocol.DefaultConversationProvider()
+	provider.ID = protocol.NewProviderID()
+	provider.Name = "Sailry Demo"
+	provider.Enabled = true
+	provider.Api = protocol.ConversationModelApiChatCompletions
+	provider.Authentication = protocol.AuthenticationApiKey
+	provider.Endpoint = "https://demo.invalid/v1"
+	provider.DefaultModel = "gpt-6.2-astra"
+	gptName := "GPT-6.2 Astra"
+	gpt := protocol.DefaultConversationModel()
+	gpt.ID = "gpt-6.2-astra"
+	gpt.DisplayName = &gptName
+	gpt.Context = 200000
+	gpt.Output = 16384
+	gpt.Tools = true
+	claudeName := "Claude Sonnet 4.6"
+	claude := protocol.DefaultConversationModel()
+	claude.ID = "claude-sonnet-4.6"
+	claude.DisplayName = &claudeName
+	claude.Context = 200000
+	claude.Output = 16384
+	claude.Tools = true
+	provider.Models = []protocol.ConversationModel{gpt, claude}
+	secret := protocol.NewSecret("demo-placeholder-not-a-secret")
+	out, err := w.Do(ctx, protocol.Command{
+		Kind: "save_provider",
+		Data: protocol.CommandSaveProviderPayload{
+			Provider: provider,
+			Secret:   &secret,
+		},
+	})
+	if err != nil {
+		return protocol.ConversationProvider{}, err
+	}
+	saved, ok := out.Data.(protocol.ConversationProvider)
+	if !ok {
+		return protocol.ConversationProvider{}, fmt.Errorf("unexpected save_provider output %T", out.Data)
+	}
+	return saved, nil
+}
+
 func ensureDemoRole(ctx context.Context, w desktop.DemoWorkspace, spec roleSpec) (protocol.RoleProfile, error) {
 	listOut, err := w.Do(ctx, protocol.Command{Kind: "list_roles"})
 	if err != nil {
@@ -771,6 +834,19 @@ func ensureDemoRole(ctx context.Context, w desktop.DemoWorkspace, spec roleSpec)
 	if existing, ok := listOut.Data.([]protocol.RoleProfile); ok {
 		for _, role := range existing {
 			if role.Key == spec.key {
+				if role.Model == nil && spec.model != nil {
+					role.Model = spec.model
+					out, err := w.Do(ctx, protocol.Command{
+						Kind: "put_role",
+						Data: protocol.CommandPutRolePayload{Role: role},
+					})
+					if err != nil {
+						return protocol.RoleProfile{}, err
+					}
+					if updated, ok := out.Data.(protocol.RoleProfile); ok {
+						return updated, nil
+					}
+				}
 				return role, nil
 			}
 		}
@@ -781,6 +857,7 @@ func ensureDemoRole(ctx context.Context, w desktop.DemoWorkspace, spec roleSpec)
 	profile.Name = spec.name
 	profile.Description = spec.description
 	profile.Instructions = spec.instructions
+	profile.Model = spec.model
 	profile.Appearance = &protocol.ProjectsAppearance{Icon: protocol.BotAvatarFor(profile.ID.String()), Color: "none"}
 	out, err := w.Do(ctx, protocol.Command{
 		Kind: "put_role",
@@ -1349,29 +1426,35 @@ func zhDemoCatalog() demoCatalog {
 		botSourceUser:      "请核对帮助文档中的键盘步骤和窄窗截图。请把这项工作派发给许棠。",
 		botSourceAssistant: "已派发窄窗口的键盘流程核对，并关联至灯塔文档项目，由体验设计组的许棠跟进。",
 		botSourceTurn2User: "帮我汇总一下当前所有活跃任务的进度和待处理事项。",
-		botSourceTurn2Assistant: "当前共有 4 项活跃任务，其中 [#T-2](sailry-task://2) 正在等待你的交互确认，[#T-5](sailry-task://5) 已交付待验收：\n\n" +
-			"```tasks\nT-2\nT-5\nT-1\nT-3\n```\n\n" +
-			"```card\n{\n  \"code\": \"v0.3\",\n  \"badge\": \"发布就绪\",\n  \"title\": \"桌面端 v0.3 发布总览\",\n  \"status\": \"1 项待确认 · 1 项待验收\",\n  \"tone\": \"warning\",\n  \"description\": \"订座竞态修复已通过 1,000 次压力回归；窄窗口 Tab 首焦确认后即可封板。\",\n  \"meta\": [\"灯塔文档\", \"星港接口\"],\n  \"buttons\": [\n    {\"label\": \"验收 #T-5\", \"url\": \"sailry-task://5\", \"primary\": true},\n    {\"label\": \"回复 #T-2\", \"url\": \"sailry-task://2\"}\n  ]\n}\n```",
+		botSourceTurn2Assistant: "当前共有 **4 项活跃任务**，关键进展如下：\n\n" +
+			"- **待你回复**：[#T-2 窄窗口操作说明与焦点审计](sailry-task://2)（灯塔文档）需要确认窄窗口下的 Tab 首焦方案。\n" +
+			"- **待你验收**：[#T-5 修复订座并发测试的竞态条件](sailry-task://5)（星港接口）已通过 1,000 次压力回归。\n" +
+			"- **推进中**：[#T-1 复核桌面版发布清单](sailry-task://1) 与 [#T-3 POST /bookings 限流中间件](sailry-task://3) 正在按计划排期。",
 
 		mayaDeskTitle:     "窄窗口键盘焦点顺序核对",
 		mayaDeskTaskShort: "窄窗口操作说明与焦点审计",
 		mayaDeskUserFmt:   "帮我看下 @%s 目前卡在哪个交互决策上，顺便列出你手头相关任务。",
-		mayaDeskAssistantFmt: "我已核对完 [#T-%d](sailry-task://%d) 的窄窗引导文档与焦点顺序，相关任务实时状态如下：\n\n" +
-			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"灯塔文档\",\n  \"title\": \"窄窗口 Tab 首焦方案确认\",\n  \"status\": \"待回复\",\n  \"tone\": \"warning\",\n  \"description\": \"A：先聚焦项目列表，与宽窗一致；B：直接进入任务标题，少按一次 Tab。\",\n  \"meta\": [\"许棠\", \"体验设计组\"],\n  \"buttons\": [\n    {\"label\": \"打开任务详情\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
+		mayaDeskAssistantFmt: "我已核对完 [#T-%d](sailry-task://%d) 的窄窗引导文档与焦点顺序，目前只剩一个交互取舍需要你拍板：\n\n" +
+			"- **方案 A（推荐）**：先聚焦侧栏联系人列表，与宽窗口心智保持一致。\n" +
+			"- **方案 B**：直接进入任务标题，少按一次 Tab。\n\n" +
+			"另外 [#T-%d](sailry-task://%d) 正在进行中，确认后我会同步给 [林舟](sailry-bot://role/%s) 安排最后一轮回归检查。",
 
 		liamDeskTitle:     "星港接口并发修复与限流排期",
 		liamDeskTaskShort: "修复订座并发测试竞态条件",
 		liamDeskUserFmt:   "@%s 的回归测试都过了吗？接下来限流中间件怎么安排？",
-		liamDeskAssistantFmt: "并发竞态修复已提交验收，下一步即可启动按客户端限流中间件：\n\n" +
-			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"星港接口\",\n  \"title\": \"订座竞态修复已交付\",\n  \"status\": \"待验收\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 与 -race x 20 全部通过，等待验收通过后合并。\",\n  \"meta\": [\"陆沉\", \"默认群组\"],\n  \"buttons\": [\n    {\"label\": \"去验收\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"查看限流任务\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
+		liamDeskAssistantFmt: "[#T-%d](sailry-task://%d) 并发竞态修复已提交验收，回归指标全部通过：\n\n" +
+			"| 验证项 | 结果 | 备注 |\n" +
+			"| --- | --- | --- |\n" +
+			"| `TestReserveSeat` × 1,000 | **0 次失败** | 互斥事务边界消除超卖 |\n" +
+			"| `go test -race` × 20 | **全部通过** | 64 并发协程回归 |\n" +
+			"| P95 订座延迟 | **110ms** | 目标 < 120ms |\n\n" +
+			"验收合并后我立即启动 [#T-%d](sailry-task://%d) 按客户端限流中间件，并通知 [林舟](sailry-bot://role/%s) 做发布前冒烟。",
 
 		squadDeskTitle:             "默认群组 · v0.3 后端与发布同步",
 		squadDeskTurn1User:         "群组同步一下当前后端稳定性和发布清单的状态。",
-		squadDeskTurn1AssistantFmt: "后端这边 [#T-%d](sailry-task://%d) 已完成压测并提交验收，下面是本组关联任务：\n\n```tasks\nT-%d\nT-%d\nT-%d\n```",
+		squadDeskTurn1AssistantFmt: "后端这边 [#T-%d](sailry-task://%d) 已完成压测并提交验收，下一步紧接 [#T-%d](sailry-task://%d)。请 [林舟](sailry-bot://role/%s) 同步下 [#T-%d](sailry-task://%d) 的核对进展。",
 		squadDeskTurn2User:         "林舟，对比度巡检和发布清单这边还有阻塞项吗？",
-		squadDeskTurn2AssistantFmt: "深浅色主题对比度巡检 [#T-%d](sailry-task://%d) 已验收完成，等 [#T-%d](sailry-task://%d) 合并后我来做最后一轮发布冒烟。",
+		squadDeskTurn2AssistantFmt: "深浅色主题对比度巡检 [#T-%d](sailry-task://%d) 已验收完成，等 [陆沉](sailry-bot://role/%s) 的 [#T-%d](sailry-task://%d) 合并后我来做最后一轮发布冒烟。",
 
 		t1Title:    "复核桌面版的发布清单",
 		t1Desc:     "逐项确认 v0.3 桌面端打包、签名与更新通道配置，核对中英文发布说明是否一致。",
@@ -1513,29 +1596,35 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		botSourceUser:      "Please audit the onboarding keyboard flow and narrow-window screenshots. Assign this task to Maya Chen.",
 		botSourceAssistant: "Dispatched the narrow-window keyboard audit under Beacon Docs to Maya Chen in Experience Design.",
 		botSourceTurn2User: "Give me a quick overview of all active tasks and what needs my attention.",
-		botSourceTurn2Assistant: "There are 4 active tasks right now — [#T-2](sailry-task://2) is waiting for your input and [#T-5](sailry-task://5) is ready for review:\n\n" +
-			"```tasks\nT-2\nT-5\nT-1\nT-3\n```\n\n" +
-			"```card\n{\n  \"code\": \"v0.3\",\n  \"badge\": \"Release\",\n  \"title\": \"Desktop v0.3 Release Readiness\",\n  \"status\": \"1 waiting · 1 in review\",\n  \"tone\": \"warning\",\n  \"description\": \"Seat-reservation race fix passed 1,000 stress runs; narrow-window Tab focus decision is the last open question.\",\n  \"meta\": [\"Beacon Docs\", \"Harbor API\"],\n  \"buttons\": [\n    {\"label\": \"Review #T-5\", \"url\": \"sailry-task://5\", \"primary\": true},\n    {\"label\": \"Reply to #T-2\", \"url\": \"sailry-task://2\"}\n  ]\n}\n```",
+		botSourceTurn2Assistant: "There are **4 active tasks** right now:\n\n" +
+			"- **Waiting for reply**: [#T-2 Narrow-window onboarding & focus audit](sailry-task://2) (Beacon Docs) needs a decision on compact-window Tab focus.\n" +
+			"- **Ready for review**: [#T-5 Fix race condition in seat reservation test](sailry-task://5) (Harbor API) passed 1,000 stress runs.\n" +
+			"- **In flight**: [#T-1 Desktop release checklist](sailry-task://1) and [#T-3 POST /bookings rate limiting](sailry-task://3) are on track.",
 
 		mayaDeskTitle:     "Narrow-window keyboard focus audit",
 		mayaDeskTaskShort: "Narrow-window onboarding & focus audit",
 		mayaDeskUserFmt:   "Can you check what @%s is blocked on and summarize your current items?",
-		mayaDeskAssistantFmt: "I finished auditing [#T-%d](sailry-task://%d) and updated compact-mode focus filtering. Live status for my items:\n\n" +
-			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"Beacon Docs\",\n  \"title\": \"Confirm narrow-window Tab focus order\",\n  \"status\": \"Needs reply\",\n  \"tone\": \"warning\",\n  \"description\": \"Option A: focus project list first (matches wide windows). Option B: jump straight to task title (saves one Tab).\",\n  \"meta\": [\"Maya Chen\", \"Experience Design\"],\n  \"buttons\": [\n    {\"label\": \"Open task details\", \"url\": \"sailry-task://%d\", \"primary\": true}\n  ]\n}\n```",
+		mayaDeskAssistantFmt: "I finished auditing [#T-%d](sailry-task://%d) and updated compact-mode focus filtering. One interaction choice needs your call:\n\n" +
+			"- **Option A (recommended)**: Focus the sidebar contact list first, matching wide windows.\n" +
+			"- **Option B**: Jump straight to the task title to save one Tab.\n\n" +
+			"[#T-%d](sailry-task://%d) is also in progress; once confirmed, I will sync with [Noah Brooks](sailry-bot://role/%s) for final QA.",
 
 		liamDeskTitle:     "Harbor API race fix & rate limiting",
 		liamDeskTaskShort: "Fix seat reservation race condition",
 		liamDeskUserFmt:   "Did all regression tests pass for @%s? What is next for rate limiting?",
-		liamDeskAssistantFmt: "The concurrency fix is delivered for review, and per-client rate limiting is queued right behind it:\n\n" +
-			"```tasks\nT-%d\nT-%d\n```\n\n" +
-			"```card\n{\n  \"code\": \"#T-%d\",\n  \"badge\": \"Harbor API\",\n  \"title\": \"Seat reservation race fix delivered\",\n  \"status\": \"In review\",\n  \"tone\": \"info\",\n  \"description\": \"TestReserveSeat x 1,000 and -race x 20 passed with zero failures; ready for acceptance.\",\n  \"meta\": [\"Liam Park\", \"Default Group\"],\n  \"buttons\": [\n    {\"label\": \"Review delivery\", \"url\": \"sailry-task://%d\", \"primary\": true},\n    {\"label\": \"View rate-limit task\", \"url\": \"sailry-task://%d\"}\n  ]\n}\n```",
+		liamDeskAssistantFmt: "[#T-%d](sailry-task://%d) is delivered for review with all concurrency checks green:\n\n" +
+			"| Check | Result | Notes |\n" +
+			"| --- | --- | --- |\n" +
+			"| `TestReserveSeat` × 1,000 | **0 failures** | Serialized transaction boundary |\n" +
+			"| `go test -race` × 20 | **Passed** | 64-goroutine regression suite |\n" +
+			"| P95 reservation latency | **110ms** | Target < 120ms |\n\n" +
+			"Once merged, I will start [#T-%d](sailry-task://%d) for per-client rate limiting and ping [Noah Brooks](sailry-bot://role/%s) for release smoke checks.",
 
 		squadDeskTitle:             "Default Group · v0.3 backend & release sync",
 		squadDeskTurn1User:         "Let's sync on backend stability and release checklist status.",
-		squadDeskTurn1AssistantFmt: "Backend side: [#T-%d](sailry-task://%d) passed stress tests and is awaiting review. Current group items:\n\n```tasks\nT-%d\nT-%d\nT-%d\n```",
+		squadDeskTurn1AssistantFmt: "Backend side: [#T-%d](sailry-task://%d) passed stress tests and is ready for review, with [#T-%d](sailry-task://%d) queued next. [Noah Brooks](sailry-bot://role/%s), how is [#T-%d](sailry-task://%d) looking?",
 		squadDeskTurn2User:         "Noah, any blockers left on contrast checks or the release checklist?",
-		squadDeskTurn2AssistantFmt: "Light/dark contrast audit [#T-%d](sailry-task://%d) is accepted. Once [#T-%d](sailry-task://%d) is accepted, I'll run the final release smoke pass.",
+		squadDeskTurn2AssistantFmt: "Light/dark contrast audit [#T-%d](sailry-task://%d) is accepted. Once [Liam Park](sailry-bot://role/%s)'s [#T-%d](sailry-task://%d) merges, I'll run the final release smoke pass.",
 
 		t1Title:    "Review desktop release checklist",
 		t1Desc:     "Walk through the v0.3 desktop packaging, signing, and update-channel checklist and verify bilingual release notes.",

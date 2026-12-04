@@ -50,7 +50,7 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 		}
 		kit.MenuButton(c.Key("actions"), "git-actions-"+pr.ID, func(b ui.Element) {
 			b.Disabled(!pr.gitWritable())
-			kit.IconLook(c, b, icons.Ellipsis, i18n.T(c, "git_actions"), "", 28, false)
+			kit.IconLook(c, b, icons.EllipsisVertical, i18n.T(c, "git_actions"), "", 28, false)
 		}, func(m *kit.Menu) { fill(c, m, g.root()) }, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 		if pr.gitBusy() {
 			kit.BusyAction(c.Key("refresh"), i18n.T(c, "git_refresh"))

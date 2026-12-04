@@ -90,8 +90,8 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return assistantSidebar(mainBounds())
 			}
 
-			// Harness modules/bot renders the flat Bot & Group sidebar, live
-			// ```tasks cards, and Sailry Code's Tasks/Projects inspector slots.
+			// Harness modules/bot renders the flat Bot & Group sidebar, clickable
+			// task links, and Sailry Code's Tasks/Projects inspector slots.
 			firstBot := "Liam Park"
 			defaultGroup := "Default Group"
 			if tc.locale == "zh-CN" {

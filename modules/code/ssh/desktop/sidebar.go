@@ -259,7 +259,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 					}
 				})
 				kit.MenuButton(c.Key("more"), "ssh-servers-more", func(b ui.Element) {
-					kit.IconLook(c, b.Disabled(locked), icons.Ellipsis, i18n.T(c, "ssh_sidebar_more"), "", 20, false)
+					kit.IconLook(c, b.Disabled(locked), icons.EllipsisVertical, i18n.T(c, "ssh_sidebar_more"), "", 20, false)
 					b.TextColor(muted)
 				}, func(m *kit.Menu) {
 					if m.Item(i18n.T(c, "ssh_sidebar_new_folder")).Disabled(locked).Chosen() {

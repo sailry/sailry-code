@@ -58,15 +58,13 @@ func BotOptions(store *service.Store) []bot.Option {
 	}
 }
 
-// Module registers Sailry Code's task Markdown blocks (`tasks`, `lead-report`),
-// panel resources (task detail, timeline, project feedback, execution session),
-// deep link handlers (`sailry-task://`, `sailry-inbox://`, `sailry-session://`),
-// and embedded locales on the Desktop assembly.
+// Module registers Sailry Code's task panel resources (timeline, project
+// feedback), link schemes (`sailry-task://`, `sailry-inbox://`,
+// `sailry-session://`), and embedded locales on the Desktop assembly.
 func Module(store *service.Store) native.Module {
 	bv, router := boardViewFor(store)
 	return func(assembly *native.Assembly) {
 		router.register(assembly)
-		registerChatTaskBlocks(assembly, bv, router)
 		registerTaskPanelResources(assembly, bv, router)
 		assembly.Locales = append(assembly.Locales, Locales)
 	}

@@ -133,6 +133,9 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				if role.Appearance == nil || !protocol.ValidBotAvatar(role.Appearance.Icon) {
 					t.Fatalf("demo Bot %s has invalid portrait: %+v", role.Key, role.Appearance)
 				}
+				if role.Model == nil || role.Model.Model == "" {
+					t.Fatalf("demo Bot %s missing assigned demo model: %+v", role.Key, role)
+				}
 			}
 
 			store := workitems.NewStore(profileDir)
@@ -252,7 +255,8 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				t.Fatalf("seeded conversations: sailry=%d botDesks=%d groupDesks=%d total=%d, want 1/2/1/7",
 					managers, botDesks, groupDesks, len(snap.Sessions))
 			}
-			// Verify Bot desk session retains @ entity task reference and ```tasks / ```card demo blocks.
+			// Verify Bot desk session retains @ entity task reference, clickable task links,
+			// Bot avatar badges, and no obsolete ```tasks / ```card blocks.
 			deskHistOut, err := workspace.Do(t.Context(), protocol.Command{
 				Kind: "read_conversation",
 				Data: protocol.CommandReadConversationPayload{Session: firstBotDesk, Limit: 20},
@@ -261,7 +265,7 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				t.Fatalf("read seeded bot desk conversation: %v", err)
 			}
 			deskHistory := deskHistOut.Data.(protocol.ConversationHistory)
-			var sawEntityRef, sawTasksBlock, sawCardBlock bool
+			var sawEntityRef, sawTaskLink, sawBotBadge, sawObsoleteCard bool
 			for _, run := range deskHistory.Page.Runs {
 				if run.Input != nil {
 					for _, ref := range run.Input.Message.References {
@@ -279,17 +283,20 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 						}
 					}
 					if text, ok := part.Data.(string); ok {
-						if strings.Contains(text, "```tasks") {
-							sawTasksBlock = true
+						if strings.Contains(text, "sailry-task://") {
+							sawTaskLink = true
 						}
-						if strings.Contains(text, "```card") {
-							sawCardBlock = true
+						if strings.Contains(text, "sailry-bot://") {
+							sawBotBadge = true
+						}
+						if strings.Contains(text, "```tasks") || strings.Contains(text, "```card") {
+							sawObsoleteCard = true
 						}
 					}
 				}
 			}
-			if !sawEntityRef || !sawTasksBlock || !sawCardBlock {
-				t.Fatalf("bot desk demo missing features: entityRef=%v tasksBlock=%v cardBlock=%v", sawEntityRef, sawTasksBlock, sawCardBlock)
+			if !sawEntityRef || !sawTaskLink || !sawBotBadge || sawObsoleteCard {
+				t.Fatalf("bot desk demo features: entityRef=%v taskLink=%v botBadge=%v obsoleteCard=%v", sawEntityRef, sawTaskLink, sawBotBadge, sawObsoleteCard)
 			}
 			if needsInputItem.ID == 0 || needsInputItem.Session == (protocol.SessionID{}) || needsInputItem.Assignment == (protocol.SessionID{}) || needsInputItem.WorkExecutor == "" {
 				t.Fatalf("#T-2 needs-input card missing links: %+v", needsInputItem)

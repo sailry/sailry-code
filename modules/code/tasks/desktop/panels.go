@@ -260,6 +260,22 @@ func (r *taskLinkRouter) register(assembly *native.Assembly) {
 	})
 }
 
+func parseTaskToken(raw string) (uint64, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimLeft(s, "#")
+	if len(s) >= 2 && (s[0] == 'T' || s[0] == 't') && s[1] == '-' {
+		s = s[2:]
+	}
+	if s == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 func extractSchemeTarget(rawURL, wantScheme string) (string, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || !strings.EqualFold(parsed.Scheme, wantScheme) {
@@ -420,8 +436,18 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 					kit.Badge(c.Key("branch"), item.Branch, kit.Neutral)
 				}
 				if item.Assignment != (protocol.SessionID{}) && router != nil {
-					kit.Secondary(c.Key("proc"), i18n.T(c, "tasks_menu_view_process")).OnClick(func() {
-						router.openSession(cmp.Or(item.ExecutionNode, item.Node), item.Assignment)
+					procLabel := i18n.T(c, "tasks_menu_view_process")
+					link := pal.LinkInk()
+					btn := ui.ButtonBase(c.Key("proc")).Label(procLabel).Height(22).Padding(0, 8).Radius(11).
+						AlignItems(ui.Center).Cursor(ui.CursorPointer).Background(link.Alpha(0.12)).
+						OnClick(func() {
+							router.openSession(cmp.Or(item.ExecutionNode, item.Node), item.Assignment)
+						})
+					if btn.Hovered() {
+						btn.Background(link.Alpha(0.22))
+					}
+					btn.Children(func() {
+						ui.Text(c, procLabel).FontSize(12).FontWeight(500).TextColor(link).SingleLine()
 					})
 				}
 			})
@@ -440,7 +466,9 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 							if item.OwnerAction == service.OwnerActionMerge {
 								label = i18n.T(c, "tasks_menu_merge")
 							}
-							kit.Primary(c.Key("accept"), label, false).OnClick(func() {
+							kit.Primary(c.Key("accept"), label, false).Children(func() {
+								ui.Text(c, label)
+							}).OnClick(func() {
 								bv.acceptTask(item, func(err error) {
 									if err != nil {
 										kit.Toast(c, kit.Failed, err.Error())
@@ -582,7 +610,10 @@ func renderFeedbackPanel(c *ui.Context, bv *boardView, project protocol.ProjectI
 						ui.Text(c.Key("s"), item.Summary).FontSize(14).TextColor(pal.MutedForeground).MaxLines(3).Ellipsis("…")
 					}
 					ui.Row(c.Key("actions")).Gap(8).Children(func() {
-						kit.Primary(c.Key("promote"), i18n.T(c, "tasks_feedback_promote"), false).OnClick(func() {
+						promoteLabel := i18n.T(c, "tasks_feedback_promote")
+						kit.Primary(c.Key("promote"), promoteLabel, false).Children(func() {
+							ui.Text(c, promoteLabel)
+						}).OnClick(func() {
 							bv.promoteTriage(item.Project, item.ID, func(err error) {
 								if err != nil {
 									kit.Toast(c, kit.Failed, err.Error())

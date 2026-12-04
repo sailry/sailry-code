@@ -162,9 +162,6 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			}
 			renderedStats = bv.buildProfileStats(c, sctx)
 			renderedPrompts = len(bv.buildPromptStarters(c, sctx.Contact))
-			if !renderTasksMarkdownBlock(c, bv, router, "#T-1") {
-				t.Error("renderTasksMarkdownBlock returned false for #T-1")
-			}
 			renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 		})
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
@@ -266,9 +263,22 @@ func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
 }
 
 func TestParseTaskTokens(t *testing.T) {
-	got := parseTaskBlockIDs("#T-1, T-2\n3 #t-2")
-	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
-		t.Fatalf("parseTaskBlockIDs = %v, want [1 2 3]", got)
+	for _, tc := range []struct {
+		in   string
+		want uint64
+		ok   bool
+	}{
+		{"#T-1", 1, true},
+		{"T-2", 2, true},
+		{"3", 3, true},
+		{"#t-42", 42, true},
+		{"", 0, false},
+		{"abc", 0, false},
+	} {
+		got, ok := parseTaskToken(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseTaskToken(%q) = (%d, %v), want (%d, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 
