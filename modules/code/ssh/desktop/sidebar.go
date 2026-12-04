@@ -387,14 +387,15 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 		borderAlpha, hoverBorderAlpha = 0.26, 0.42
 		iconBgAlpha, iconBorderAlpha = 0.12, 0.22
 	}
+	accent := pal.Info
 	ui.Box(c.Key("ssh-import-card")).FillWidth().Margin(0, 0, 8, 0).Children(func() {
 		card := ui.ButtonBase(c.Key("open")).Label(title).FillWidth().
 			Padding(10, 28, 10, 10).Radius(pal.Radius + 2).
 			Cursor(ui.CursorPointer).Disabled(locked)
 		if card.Hovered() && !locked {
-			card.Background(pal.Primary.Alpha(hoverAlpha)).Border(1, pal.Primary.Alpha(hoverBorderAlpha))
+			card.Background(accent.Alpha(hoverAlpha)).Border(1, accent.Alpha(hoverBorderAlpha))
 		} else {
-			card.Background(pal.Primary.Alpha(bgAlpha)).Border(1, pal.Primary.Alpha(borderAlpha))
+			card.Background(accent.Alpha(bgAlpha)).Border(1, accent.Alpha(borderAlpha))
 		}
 		card.OnClick(func() {
 			if cb.Import != nil {
@@ -403,9 +404,9 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 		}).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 				ui.Box(c.Key("icon")).Size(34, 34).Radius(pal.Radius).Shrink(0).Center().
-					Background(pal.Primary.Alpha(iconBgAlpha)).
-					Border(1, pal.Primary.Alpha(iconBorderAlpha)).Children(func() {
-					ui.Icon(c, icons.Download).FontSize(16).TextColor(pal.Primary)
+					Background(accent.Alpha(iconBgAlpha)).
+					Border(1, accent.Alpha(iconBorderAlpha)).Children(func() {
+					ui.Icon(c, icons.Download).FontSize(16).TextColor(accent)
 				})
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
