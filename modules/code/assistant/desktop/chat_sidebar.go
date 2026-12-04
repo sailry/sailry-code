@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,19 +20,38 @@ import (
 
 type contactRow struct {
 	recipientRow
-	Node             protocol.NodeID
-	SessionID        protocol.SessionID
-	SessionRev       uint64
-	SessionTitle     string
-	Description      string
-	LastActivity     int64
-	Chatted, Running bool
-	Failed           bool
-	WaitingCount     int
-	Unread           bool
+	Node               protocol.NodeID
+	SessionID          protocol.SessionID
+	SessionFingerprint string
+	SessionTitle       string
+	Description        string
+	LastActivity       int64
+	Chatted, Running   bool
+	Failed             bool
+	WaitingCount       int
+	Unread             bool
 	// Replying is whether one of the contact's conversations has a turn
 	// queued or running: its avatar turns a ring meanwhile.
 	Replying bool
+}
+
+func sessionPreviewFingerprint(s *view.Session) string {
+	if s == nil {
+		return ""
+	}
+	var turn, status string
+	var started, finished int64
+	if r := s.Activity.Run; r != nil {
+		turn = r.Turn.String()
+		status = string(r.Status)
+		if r.StartedMs != nil {
+			started = *r.StartedMs
+		}
+		if r.FinishedMs != nil {
+			finished = *r.FinishedMs
+		}
+	}
+	return fmt.Sprintf("%d/%s/%s/%d/%d/%d", s.Revision, turn, status, started, finished, s.Activity.Attention.Revision)
 }
 
 // itemNeedsOwnerAction reports whether a task is waiting on the human boss.
@@ -160,7 +180,7 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 			row.Chatted, row.LastActivity, row.Replying = true, desk.last, desk.replying
 			if desk.current != nil {
 				row.SessionID = desk.current.ID
-				row.SessionRev = desk.current.Revision
+				row.SessionFingerprint = sessionPreviewFingerprint(desk.current)
 				row.SessionTitle = desk.current.Activity.Title
 				row.Waiting = desk.current.Activity.Waiting != nil
 				row.Unread = desk.current.Activity.Attention.Unread

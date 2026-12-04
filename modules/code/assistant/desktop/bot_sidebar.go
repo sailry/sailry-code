@@ -14,7 +14,7 @@ import (
 )
 
 type sessionPreviewEntry struct {
-	rev  uint64
+	fp   string
 	text string
 }
 
@@ -70,7 +70,7 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 		if contact.SessionID == (protocol.SessionID{}) {
 			continue
 		}
-		if cached, ok := p.sessionPreviews[contact.SessionID]; ok && cached.rev == contact.SessionRev {
+		if cached, ok := p.sessionPreviews[contact.SessionID]; ok && cached.fp == contact.SessionFingerprint {
 			continue
 		}
 		byNode[contact.Node] = append(byNode[contact.Node], contact)
@@ -81,16 +81,15 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 	if p.sessionPreviews == nil {
 		p.sessionPreviews = make(map[protocol.SessionID]sessionPreviewEntry)
 	}
-	// Mark in-flight revisions so identical frames don't re-queue duplicate reads.
+	// Mark in-flight activity fingerprints so identical frames don't re-queue duplicate reads.
 	for _, list := range byNode {
 		for _, contact := range list {
 			cur := p.sessionPreviews[contact.SessionID]
-			cur.rev = contact.SessionRev
+			cur.fp = contact.SessionFingerprint
 			p.sessionPreviews[contact.SessionID] = cur
 		}
 	}
 	p.previewFetchGen++
-	gen := p.previewFetchGen
 	readCtx := p.readContext
 	services := p.services
 	if readCtx == nil {
@@ -98,6 +97,7 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 	}
 	services.Async(func() {
 		fetched := make(map[protocol.SessionID]string)
+		failed := make(map[protocol.SessionID]bool)
 		for node, list := range byNode {
 			// Node caps read_activity to 8 sessions per call.
 			for start := 0; start < len(list); start += 8 {
@@ -111,10 +111,16 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 					Data: &protocol.CommandReadActivityPayload{Sessions: ids},
 				})
 				if err != nil {
+					for _, id := range ids {
+						failed[id] = true
+					}
 					continue
 				}
 				out, err := services.ExecuteOn(readCtx, node, req)
 				if err != nil || out.Kind != "activity" {
+					for _, id := range ids {
+						failed[id] = true
+					}
 					continue
 				}
 				var previews []protocol.ActivityPreview
@@ -135,15 +141,21 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 				}
 			}
 		}
-		if len(fetched) == 0 {
+		if len(fetched) == 0 && len(failed) == 0 {
 			return
 		}
 		services.Post(func(*ui.Context) {
-			if p.closed || !p.active || p.previewFetchGen != gen {
+			if p.closed || !p.active {
 				return
 			}
 			if p.sessionPreviews == nil {
 				p.sessionPreviews = make(map[protocol.SessionID]sessionPreviewEntry)
+			}
+			for sid := range failed {
+				if cur, ok := p.sessionPreviews[sid]; ok {
+					cur.fp = ""
+					p.sessionPreviews[sid] = cur
+				}
 			}
 			changed := false
 			for sid, txt := range fetched {
