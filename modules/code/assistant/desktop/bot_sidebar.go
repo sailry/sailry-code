@@ -186,9 +186,9 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 	}
 
 	ui.Column(c.Key("bot-sidebar")).Fill().Children(func() {
-		// Top bar: unified search input group with trailing "+" menu inside the right edge.
-		ui.Box(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Children(func() {
-			searchBox := ui.Row(c.Key("search-box")).FillWidth().Height(32).Padding(0, 4, 0, 12).Gap(6).
+		// Top bar: transparent full-radius search+add pill with a compact Records icon button on the right.
+		ui.Row(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+			searchBox := ui.Row(c.Key("search-box")).Grow(1).MinWidth(0).Height(32).Padding(0, 4, 0, 12).Gap(6).
 				AlignItems(ui.Center).Radius(16).Border(1, pal.Input)
 			searchBox.Children(func() {
 				ui.Icon(c, icons.Search).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
@@ -218,6 +218,13 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 					}
 				}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 			})
+			recordsBtn := kit.IconButton(c.Key("records"), recordsNavIcon, i18n.T(c, "assistant_records"), 28, s.View == viewRecords).
+				OnClick(func() {
+					if a.OpenRecords != nil {
+						a.OpenRecords("")
+					}
+				})
+			kit.Tooltip(c, recordsBtn, i18n.T(c, "assistant_records"))
 		})
 
 		// Filter contacts by search query.
@@ -335,30 +342,6 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 					})
 				})
 			}
-		})
-
-		// Bottom sticky Records button so Records stays 1 click away.
-		ui.Box(c.Key("footer")).FillWidth().Padding(8, 10).BorderWidth(1, 0, 0, 0).BorderColor(pal.SidebarBorder).Children(func() {
-			active := s.View == viewRecords
-			btn := ui.ButtonBase(c.Key("records")).Label(i18n.T(c, "assistant_records")).FillWidth().
-				Height(32).PaddingX(10).Gap(8).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-				AccessSelected(active)
-			switch {
-			case active:
-				btn.Background(pal.Foreground.Alpha(0.08)).TextColor(pal.Foreground)
-			case btn.Hovered():
-				btn.Background(pal.Foreground.Alpha(0.04)).TextColor(pal.Foreground)
-			default:
-				btn.TextColor(pal.MutedForeground)
-			}
-			btn.OnClick(func() {
-				if a.OpenRecords != nil {
-					a.OpenRecords("")
-				}
-			}).Children(func() {
-				ui.Icon(c, recordsNavIcon).FontSize(15).Shrink(0)
-				ui.Text(c, i18n.T(c, "assistant_records")).FontSize(14).FontWeight(500).SingleLine().Grow(1)
-			})
 		})
 	})
 }
