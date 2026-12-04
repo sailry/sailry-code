@@ -194,9 +194,70 @@ func (r *taskLinkRouter) register(assembly *native.Assembly) {
 	if assembly == nil {
 		return
 	}
-	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-task"}, r.handleTaskScheme)
-	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-inbox"}, r.handleInboxScheme)
-	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkScheme, Name: "sailry-session"}, r.handleSessionScheme)
+	assembly.RegisterLinkScheme(native.LinkSchemeSpec{
+		Scheme:    "sailry-task",
+		Clickable: true,
+		Handler:   r.handleTaskScheme,
+		Decorate: func(c *ui.Context, _ protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+			tip := ""
+			if candidate, ok := extractSchemeTarget(dest, "sailry-task"); ok && r.bv != nil {
+				if id, ok := parseTaskToken(candidate); ok {
+					if it, found := r.bv.item(id); found {
+						tip = strings.TrimSpace(it.Title)
+					}
+				} else if it, found := r.bv.itemByWorkID(candidate); found {
+					tip = strings.TrimSpace(it.Title)
+				}
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_timeline_title")
+			}
+			return native.LinkDecoration{
+				Icon:    icons.ListChecks,
+				Tooltip: tip,
+			}, true
+		},
+	})
+	assembly.RegisterLinkScheme(native.LinkSchemeSpec{
+		Scheme:    "sailry-inbox",
+		Clickable: true,
+		Handler:   r.handleInboxScheme,
+		Decorate: func(c *ui.Context, _ protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+			tip := ""
+			if candidate, ok := extractSchemeTarget(dest, "sailry-inbox"); ok && r.bv != nil {
+				if id, err := strconv.ParseUint(candidate, 10, 64); err == nil && id != 0 {
+					for _, inb := range r.bv.snapshot().Inbox {
+						if inb.ID == id {
+							tip = strings.TrimSpace(inb.Title)
+							break
+						}
+					}
+				}
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_feedback_title")
+			}
+			return native.LinkDecoration{
+				Icon:    icons.Inbox,
+				Tooltip: tip,
+			}, true
+		},
+	})
+	assembly.RegisterLinkScheme(native.LinkSchemeSpec{
+		Scheme:    "sailry-session",
+		Clickable: true,
+		Handler:   r.handleSessionScheme,
+		Decorate: func(c *ui.Context, _ protocol.NodeID, _ string) (native.LinkDecoration, bool) {
+			tip := ""
+			if c != nil {
+				tip = i18n.T(c, "tasks_session_title")
+			}
+			return native.LinkDecoration{
+				Icon:    icons.Terminal,
+				Tooltip: tip,
+			}, true
+		},
+	})
 }
 
 func extractSchemeTarget(rawURL, wantScheme string) (string, bool) {
