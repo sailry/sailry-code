@@ -123,7 +123,7 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			// deliveries and approvals before the owner sees them.
 			want := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "list_triage_items", "read_triage_detail", "answer_task_question", "read_task_session"}
 			if kind == assistant.SquadDeskAssociation {
-				want = append(want, "triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "review_task_approval")
+				want = append(want, "triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "cancel_task", "review_task_approval")
 			}
 			if !slices.Equal(slices.Sorted(slices.Values(offered)), slices.Sorted(slices.Values(want))) {
 				t.Fatalf("unexpected model tool surface for a contact: %v, want %v", offered, want)
