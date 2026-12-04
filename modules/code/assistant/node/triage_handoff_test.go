@@ -212,8 +212,8 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 		})
 		return out, err
 	}
-	if perm, err := store.ContactPermission("team:" + group.String()); err != nil || perm != protocol.PermissionProject {
-		t.Fatalf("default contact permission = %q (%v), want project", perm, err)
+	if perm, err := store.ContactPermission("team:" + group.String()); err != nil || perm != protocol.PermissionSmart {
+		t.Fatalf("default contact permission = %q (%v), want smart", perm, err)
 	}
 	if _, err := callProfile("set_contact_permission", map[string]any{"target": "team:" + group.String(), "permission": protocol.PermissionFull}); err != nil {
 		t.Fatalf("set_contact_permission squad: %v", err)

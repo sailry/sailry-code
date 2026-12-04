@@ -128,12 +128,12 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 	host.svc = svc
 	ctx := t.Context()
 
-	// Legacy PermissionAsk must normalize to PermissionProject (Smart Permission).
-	if err := store.SetContactPermission(teamKey, protocol.PermissionAsk); err != nil {
+	// Legacy PermissionProject must normalize to PermissionSmart (Smart Permission).
+	if err := store.SetContactPermission(teamKey, protocol.PermissionProject); err != nil {
 		t.Fatal(err)
 	}
-	if perm := svc.effectiveContactPermission(teamKey); perm != protocol.PermissionProject {
-		t.Fatalf("effectiveContactPermission(ask) = %q, want %q", perm, protocol.PermissionProject)
+	if perm := svc.effectiveContactPermission(teamKey); perm != protocol.PermissionSmart {
+		t.Fatalf("effectiveContactPermission(project) = %q, want %q", perm, protocol.PermissionSmart)
 	}
 
 	// Create a group-owned task with execSess linked.
