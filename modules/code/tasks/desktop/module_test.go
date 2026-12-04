@@ -303,3 +303,81 @@ func TestPanelPickerResourcesScopeAndOrder(t *testing.T) {
 		t.Fatalf("scopeContactKey(group) = %q, want team:team-1", got)
 	}
 }
+
+func TestOpenSessionEmbedsInRightPanelWithoutJumping(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	bv, router := boardViewFor(store)
+	nodeID := protocol.NodeID{1}
+	proj := protocol.ProjectID{2}
+	sessID := protocol.SessionID{3}
+	_, err := store.Create(service.Draft{
+		Title:       "Fix seat race",
+		Node:        nodeID,
+		Project:     proj,
+		Description: "`TestReserveSeat` fails intermittently.",
+		Owner:       "role:bot-1",
+		Session:     sessID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var openedTabs []view.PanelTabSpec
+	openSessionCalls := 0
+	mountedCalls := 0
+	bv.attachSlotContext(view.Services{
+		Node:      nodeID,
+		Connected: func() bool { return true },
+		OpenPanelTab: func(spec view.PanelTabSpec) bool {
+			openedTabs = append(openedTabs, spec)
+			return true
+		},
+		OpenSession: func(protocol.NodeID, protocol.SessionID) {
+			openSessionCalls++
+		},
+		MountConversation: func(spec view.ConversationSpec) view.Conversation {
+			mountedCalls++
+			return view.Conversation{
+				Render: func(c *ui.Context) {
+					ui.Text(c.Key("mounted-session"), "Embedded session transcript")
+				},
+				Close: func() {},
+			}
+		},
+	}, nil)
+
+	router.openSession(nodeID, sessID)
+	if openSessionCalls != 0 {
+		t.Fatalf("openSession jumped to full page (%d calls), want embedded panel tab", openSessionCalls)
+	}
+	if len(openedTabs) != 1 || openedTabs[0].Kind != string(panelKindSession) {
+		t.Fatalf("openedTabs = %+v, want single embedded session tab", openedTabs)
+	}
+
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		openedTabs[0].Render(c)
+	}, 420, 600)
+	tt.SetLocale("en")
+	tt.Frame()
+	if mountedCalls != 1 || !tt.HasText("Embedded session transcript") {
+		t.Fatalf("embedded session tab did not mount conversation: mounted=%d texts=%v", mountedCalls, tt.Texts())
+	}
+
+	// Verify Task Detail renders Markdown without raw backticks.
+	ttDetail := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+	}, 460, 640)
+	ttDetail.SetLocale("en")
+	ttDetail.Frame()
+	if !ttDetail.HasText("TestReserveSeat") {
+		t.Fatalf("task detail missing rendered Markdown code span: %v", ttDetail.Texts())
+	}
+	if ttDetail.HasText("`TestReserveSeat`") {
+		t.Fatalf("task detail leaked raw Markdown backticks: %v", ttDetail.Texts())
+	}
+}
