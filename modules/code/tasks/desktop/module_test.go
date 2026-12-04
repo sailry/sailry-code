@@ -183,6 +183,22 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 		t.Fatalf("unexpected projects section metadata: %+v", renderedSections[1])
 	}
 	// Real project name must render, never raw UUID!
+	// Also verify renderAboveChatChips does not render any floating #T- chips above chat.
+	chipTester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Light)
+		bv.renderAboveChatChips(c, bot.SlotContext{
+			Node:     nodeID,
+			CanWrite: true,
+			Services: services,
+			Contact:  bot.ContactView{Key: contactKey, Kind: "group", SessionID: sess},
+		})
+	}, 900, 200, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	chipTester.SetLocale("en")
+	chipTester.Frame()
+	if chipTester.HasText("#T-1") || chipTester.HasText("Implement auth") {
+		t.Fatalf("renderAboveChatChips unexpectedly rendered floating task chips: %q", chipTester.Texts())
+	}
 	if !tester.HasText("Harbor API") {
 		t.Fatal("Projects tab did not render real project name 'Harbor API'")
 	}

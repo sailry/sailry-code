@@ -53,42 +53,9 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.attachSlotContext(sctx.Services, sctx.Invalidate)
-	// Render active Charter / Engineering Sources dialogs over the window.
+	// Render active Project Reports / External Sources dialogs over the window.
 	renderCharterDialog(c, b, sctx.CanWrite)
 	renderSourcesDialog(c, b, sctx.CanWrite)
-
-	linked := b.itemsForSession(sctx.Contact.SessionID)
-	if len(linked) == 0 {
-		return
-	}
-	pal := theme.Of(c)
-	ui.Row(c.Key("tasks-linked-chips")).FillWidth().Wrap().Gap(6).Padding(4, 12, 4, 12).Children(func() {
-		for _, item := range linked {
-			it := item
-			label := fmt.Sprintf("#T-%d %s", it.ID, strings.TrimSpace(it.Title))
-			chip := ui.ButtonBase(c.Key(it.ID)).Label(label).Padding(4, 8).Radius(8).Gap(6).AlignItems(ui.Center).
-				Background(pal.Foreground.Alpha(0.05)).Cursor(ui.CursorPointer).
-				OnClick(func() {
-					if b.router != nil {
-						b.router.openTask(it.ID)
-					}
-				})
-			if chip.Hovered() {
-				chip.Background(pal.Hover)
-			}
-			chip.Children(func() {
-				if b.itemHasRunningSession(it) {
-					kit.Loader(c, 10)
-				} else {
-					renderStatusDot(c, it.Status)
-				}
-				ui.Text(c.Key("id"), fmt.Sprintf("#T-%d", it.ID)).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine()
-				if title := strings.TrimSpace(it.Title); title != "" {
-					ui.Text(c.Key("t"), title).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
-				}
-			})
-		}
-	})
 }
 
 func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) []bot.InspectorSection {
