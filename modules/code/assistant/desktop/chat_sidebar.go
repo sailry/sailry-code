@@ -20,6 +20,10 @@ import (
 type contactRow struct {
 	recipientRow
 	Node             protocol.NodeID
+	SessionID        protocol.SessionID
+	SessionRev       uint64
+	SessionTitle     string
+	Description      string
 	LastActivity     int64
 	Chatted, Running bool
 	Failed           bool
@@ -154,8 +158,13 @@ func projectContacts(node protocol.NodeID, roster []recipient, sessions []view.S
 		row := contactRow{recipientRow: r.recipientRow, Node: node}
 		if desk, found := desks[r.Key]; found {
 			row.Chatted, row.LastActivity, row.Replying = true, desk.last, desk.replying
-			row.Waiting = desk.current != nil && desk.current.Activity.Waiting != nil
-			row.Unread = desk.current != nil && desk.current.Activity.Attention.Unread
+			if desk.current != nil {
+				row.SessionID = desk.current.ID
+				row.SessionRev = desk.current.Revision
+				row.SessionTitle = desk.current.Activity.Title
+				row.Waiting = desk.current.Activity.Waiting != nil
+				row.Unread = desk.current.Activity.Attention.Unread
+			}
 			if desk.current != nil && desk.current.Activity.Run != nil {
 				switch desk.current.Activity.Run.Status {
 				case protocol.ConversationStatusFailed, protocol.ConversationStatusInterrupted:
@@ -213,6 +222,13 @@ func (p *workbench) sidebarContacts() []contactRow {
 		row.Failed = row.Failed || abnormal[row.Key]
 		row.WaitingCount = waitingCount[row.Key]
 		row.Waiting = row.WaitingCount > 0
+		if row.Description == "" {
+			if meta, ok := p.data.roleDetails[row.Key]; ok {
+				row.Description = meta.Description
+			} else if meta, ok := p.data.teamDetails[row.Key]; ok {
+				row.Description = meta.Description
+			}
+		}
 	}
 	slices.SortFunc(rows, func(a, b contactRow) int {
 		if a.Chatted != b.Chatted {

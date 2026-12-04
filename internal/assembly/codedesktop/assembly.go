@@ -29,7 +29,8 @@ func ForProfile(profile string) desktop.Assembly {
 		items = workitems.NewStore(profile)
 	}
 	modules := []desktop.Module{
-		assistant.Module(items), databases.Register, ssh.Register, files.Register,
+		assistant.Module(items), desktop.DefaultPage(assistant.PageID),
+		databases.Register, ssh.Register, files.Register,
 		git.Register, worktrees.Register, terminal.Register,
 	}
 	return desktop.Assemble(append(modules, harness.Modules()...)...)

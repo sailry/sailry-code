@@ -16,6 +16,25 @@ import (
 func (p *workbench) renderChat(c *ui.Context, a screenActions) {
 	s := p.projection
 	if s.Conversation.Render == nil {
+		if s.Selected == "" && len(s.Contacts) == 0 {
+			pal := theme.Of(c)
+			open := func(kind string) {
+				if p.services.OpenRosterEditor != nil {
+					p.services.OpenRosterEditor(p.desktopNode(), kind, "")
+				}
+			}
+			ui.Column(c.Key("chat-empty")).Fill().Center().Gap(12).Padding(32).Children(func() {
+				kit.BotAvatarCustom(c, kit.BotAvatarOptions{Shape: "clover", Size: 56, Interactive: true})
+				ui.Text(c, i18n.T(c, "assistant_sidebar_empty")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
+				ui.Text(c, i18n.T(c, "assistant_sidebar_empty_hint")).FontSize(14).TextColor(pal.MutedForeground)
+				ui.Row(c.Key("actions")).Gap(8).Padding(4, 0, 0, 0).Children(func() {
+					kit.Primary(c.Key("new-bot"), i18n.T(c, "assistant_contact_new_bot"), false).OnClick(func() { open("bot") })
+					kit.Secondary(c.Key("new-group"), i18n.T(c, "assistant_contact_new_squad")).OnClick(func() { open("group") })
+					kit.Secondary(c.Key("templates"), i18n.T(c, "assistant_contact_template")).OnClick(func() { open("market-bots") })
+				})
+			})
+			return
+		}
 		if !p.loaded && s.Error == "" {
 			ui.Column(c.Key("chat-loading")).Fill().Center().Children(func() { kit.Loader(c, metricsOf(c).mark) })
 			return

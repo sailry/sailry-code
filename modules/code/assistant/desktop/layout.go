@@ -68,18 +68,18 @@ func statusDot(c *ui.Context, status service.Status) {
 }
 
 func renderAvatarAt(c *ui.Context, entry recipientRow, size float32) {
-	renderAvatarMoving(c, entry, size, kit.BotStill)
+	renderAvatarMoving(c, entry, size, kit.BotIdle)
 }
 
 // renderAvatarReplying is renderAvatarAt with, while the contact replies,
-// Kit's spectrum replying ring around the avatar.
+// working avatar animation and Kit's spectrum replying ring around the avatar.
 func renderAvatarReplying(c *ui.Context, entry recipientRow, size float32, replying bool) {
 	if !replying {
 		renderAvatarAt(c, entry, size)
 		return
 	}
 	kit.ReplyingRing(c, size, func() {
-		renderAvatarAt(c, entry, size)
+		renderAvatarMoving(c, entry, size, kit.BotWorking)
 	})
 }
 
@@ -114,10 +114,10 @@ func botAvatarValue(builtin bool, id, avatar string) string {
 	return kit.BotAvatarFor("bot:" + id)
 }
 
-// renderSquadPortrait renders the shared squad avatar (kit.SquadAvatar)
+// renderSquadPortrait renders the shared squad avatar (kit.SquadAvatarMoving)
 // without a trailing +N overflow counter.
-func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, _ kit.BotMotion) {
-	kit.SquadAvatar(c, entry.ID, entry.MemberAvatars, size)
+func renderSquadPortrait(c *ui.Context, entry recipientRow, size float32, motion kit.BotMotion) {
+	kit.SquadAvatarMoving(c, entry.ID, entry.MemberAvatars, size, motion)
 }
 
 // Kit's inset Dialog pads its content 20 DIP inside a 1 DIP edge. These are

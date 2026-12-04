@@ -19,10 +19,10 @@ import (
 
 const PageID native.Page = "page:code-assistant"
 
-// assistantIcon identifies the workspace using Lucide's briefcase-business icon (ISC, see NOTICE).
-var assistantIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12h.01"/><path d="M16 6V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><path d="M22 13a18.15 18.15 0 0 1-20 0"/><rect width="20" height="14" x="2" y="6" rx="2"/></svg>`))
+// assistantIcon identifies the Bot workspace using Lucide's bot-message-square icon (ISC, see NOTICE).
+var assistantIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6V2H8"/><path d="M15 11v2"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M20 16a2 2 0 0 1-2 2H8.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 4 20.286V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/><path d="M9 11v2"/></svg>`))
 
-// Module registers the workspace opened from the conversation sidebar and its deep links.
+// Module registers the standalone Bot workspace page and its deep links.
 func Module(store *service.Store) native.Module {
 	return func(assembly *native.Assembly) {
 		router := &assistantLinkRouter{}
@@ -32,8 +32,7 @@ func Module(store *service.Store) native.Module {
 		registerFeedbackPanelResource(assembly, router)
 		assembly.WorkspacePages = append(assembly.WorkspacePages, native.NativePage{
 			Page:       PageID,
-			HideRail:   true,
-			Feature:    native.Feature{ID: string(PageID), Icon: assistantIcon, Label: "assistant_work"},
+			Feature:    native.Feature{ID: string(PageID), Icon: assistantIcon, Label: "assistant_bots", DefaultPinned: true},
 			BindWindow: func(binding native.WindowContext) native.WindowBinding { return bindWindow(binding, store, router) },
 		})
 		assembly.Locales = append(assembly.Locales, Locales)
@@ -193,14 +192,18 @@ type workbench struct {
 	boardReadError       bool
 	errSeq               uint64
 
-	conversations  map[service.Scope]view.Conversation
-	opened         *protocol.SessionID // nil uses the default; zero selects an unsent draft
-	openedActivity activityTarget
-	chatLifetime   uint64 // advances when a chat closes or the page hides
-	pageLifetime   uint64 // advances when the assistant page hides
-	checkedLegacy  protocol.RequestID
-	lastPalette    atomic.Pointer[theme.Palette]
-	projection     screen
+	conversations   map[service.Scope]view.Conversation
+	opened          *protocol.SessionID // nil uses the default; zero selects an unsent draft
+	openedActivity  activityTarget
+	chatLifetime    uint64 // advances when a chat closes or the page hides
+	pageLifetime    uint64 // advances when the assistant page hides
+	checkedLegacy   protocol.RequestID
+	lastPalette     atomic.Pointer[theme.Palette]
+	sidebarQuery    string
+	sidebarFilter   botSidebarFilter
+	sessionPreviews map[protocol.SessionID]sessionPreviewEntry
+	previewFetchGen uint64
+	projection      screen
 }
 
 func bindWindow(binding native.WindowContext, store *service.Store, router *assistantLinkRouter) native.WindowBinding {
@@ -211,8 +214,8 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	p := &workbench{
 		ctx: binding.Context, visible: binding.Visible, sidebarVisible: binding.SidebarVisible, services: s, store: store, router: router,
 		linkNode:      s.Node,
-		view:          viewRecords,
-		selected:      sailry,
+		view:          viewRecipient,
+		selected:      "",
 		conversations: make(map[service.Scope]view.Conversation),
 	}
 	p.hosts.base, p.hosts.localStore = s, store
@@ -240,10 +243,6 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	p.actions = actions
 	return native.WindowBinding{
 		Sync: p.sync, Close: p.close, SessionMenuEntry: p.sessionMenuEntry,
-		SidebarSections: func(c *ui.Context) []native.SidebarSection {
-			p.lastPalette.Store(theme.Of(c))
-			return p.chatSidebarSections(c, actions)
-		},
 		Render: func(c *ui.Context) {
 			p.locale = c.Locale()
 			p.lastPalette.Store(theme.Of(c))
@@ -270,7 +269,11 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 		Slots: func() native.WorkspaceSlots {
 			s := p.projection
 			slots := native.WorkspaceSlots{
-				PreferenceKey: string(PageID), MinDetailsWidth: 320,
+				PreferenceKey: string(PageID), MinNavigationWidth: 240, MinDetailsWidth: 320,
+				Navigation: func(c *ui.Context) {
+					p.lastPalette.Store(theme.Of(c))
+					p.renderBotSidebar(c, actions)
+				},
 				// Records and each chat keep their own right panel.
 				PanelScope: p.panelScope,
 			}
@@ -447,6 +450,8 @@ func (p *workbench) hide() {
 	p.builtinDrivers, p.sourcePlugins, p.sourceWSStatuses = nil, nil, nil
 	p.sourceAccountsGen++
 	p.proposals = nil
+	p.sessionPreviews = nil
+	p.previewFetchGen++
 }
 
 func (p *workbench) contactPermission(target string) protocol.Permission {
@@ -613,6 +618,12 @@ func (p *workbench) projectScreen() {
 		WakeUsage:             p.wakeUsage,
 	}
 	s.Contacts = p.sidebarContacts()
+	if activeView == viewRecipient && p.selected == "" && len(s.Contacts) > 0 {
+		p.selected = s.Contacts[0].Key
+		s.Selected = p.selected
+		scope = p.scope()
+	}
+	p.refreshSessionPreviews(s.Contacts)
 	p.syncTaskDetailTabs()
 	p.refreshOpenTaskHistories()
 	if p.visible != nil && !p.visible() {
