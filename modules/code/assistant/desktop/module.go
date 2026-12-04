@@ -246,20 +246,13 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 			p.locale = c.Locale()
 			p.lastPalette.Store(theme.Of(c))
 			s := p.projection
-			switch s.View {
-			case viewRecords:
-				renderBody(c, s, func(c *ui.Context) {
-					p.renderRecordsView(c, actions)
-				})
-			default:
-				renderBody(c, s, func(c *ui.Context) {
-					if activity := s.ActivityView; activity != nil {
-						p.renderActivityConversation(c, *activity)
-						return
-					}
-					p.renderChat(c, actions)
-				})
-			}
+			renderBody(c, s, func(c *ui.Context) {
+				if activity := s.ActivityView; activity != nil {
+					p.renderActivityConversation(c, *activity)
+					return
+				}
+				p.renderChat(c, actions)
+			})
 			// Charter setup/settings and Channel dialogs render over any view.
 			renderCharterDialog(c, s, actions)
 			renderChannelDialog(c, s, actions)
@@ -273,14 +266,8 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 					p.lastPalette.Store(theme.Of(c))
 					p.renderBotSidebar(c, actions)
 				},
-				// Records and each chat keep their own right panel.
+				// Each chat keeps its own right panel.
 				PanelScope: p.panelScope,
-			}
-			switch s.View {
-			case viewRecords:
-				slots.Title = p.renderRecordsTitle
-				slots.Header = func(c *ui.Context) { renderRecordsHeader(c, p, actions) }
-				return slots
 			}
 			if activity := s.ActivityView; activity != nil {
 				slots.Title = func(c *ui.Context) { renderActivityHeader(c, *activity, p.closeActivity) }
@@ -294,13 +281,10 @@ func bindWindow(binding native.WindowContext, store *service.Store, router *assi
 	}
 }
 
-// panelScope is the part of the page whose right panel shows: Records, an
-// opened activity, or the chat with the selected contact.
+// panelScope is the part of the page whose right panel shows: an opened
+// activity, or the chat with the selected contact.
 func (p *workbench) panelScope() string {
-	switch {
-	case p.view == viewRecords:
-		return "records"
-	case p.openedActivity != (activityTarget{}):
+	if p.openedActivity != (activityTarget{}) {
 		return "activity"
 	}
 	return chatPanelScope(p.scope())
@@ -586,7 +570,7 @@ func (p *workbench) projectScreen() {
 			p.selected = sailry
 			p.focusConversation(*p.opened)
 		} else if p.services.OpenSession != nil && (p.visible == nil || p.visible()) {
-			p.selected, p.view = sailry, viewRecords
+			p.selected, p.view = "", viewRecipient
 			p.pendingFocus, p.opened, p.openedActivity = protocol.SessionID{}, nil, activityTarget{}
 			p.services.OpenSession(p.services.Node, protocol.SessionID{})
 		}

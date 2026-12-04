@@ -73,47 +73,6 @@ type recordsViewState struct {
 
 var recordsNavIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>`))
 
-func (p *workbench) recordsTitle(c *ui.Context) string {
-	if p.recordsFeedbackProject != (protocol.ProjectID{}) {
-		title := i18n.T(c, "assistant_records_type_feedback")
-		if name := p.projectNameFor(p.recordsFeedbackProject); name != "" {
-			return name + " · " + title
-		}
-		return title
-	}
-	return i18n.T(c, "assistant_records_title")
-}
-
-func (p *workbench) renderRecordsTitle(c *ui.Context) {
-	pal := theme.Of(c)
-	ui.Text(c.Key("records-title"), p.recordsTitle(c)).FontSize(14).FontWeight(500).TextColor(pal.Foreground).SingleLine()
-}
-
-// renderRecordsHeader offers the page's cleanup: finished tasks, handled
-// approvals and old reports are history the owner can let go of. Tasks still
-// under way are cancelled, never deleted.
-func renderRecordsHeader(c *ui.Context, p *workbench, _ screenActions) {
-	if p.recordsFeedbackProject != (protocol.ProjectID{}) {
-		return
-	}
-	finished, handled, oldReports := p.recordCleanupSets()
-	label := i18n.T(c, "assistant_records_cleanup")
-	empty := len(finished)+len(handled)+oldReports == 0
-	kit.MenuButton(c.Key("records-cleanup"), "assistant-records-cleanup", func(b ui.Element) {
-		kit.IconLook(c, b.Disabled(!p.projection.CanWrite || empty), icons.Trash, label, "", 28, false)
-	}, func(m *kit.Menu) {
-		if len(finished) > 0 && m.Item(i18n.T(c, "assistant_records_cleanup_finished", "count", len(finished))).Danger().Chosen() {
-			p.deleteTaskRecords(c, finished)
-		}
-		if len(handled) > 0 && m.Item(i18n.T(c, "assistant_records_cleanup_handled", "count", len(handled))).Danger().Chosen() {
-			p.deleteInboxRecords(c, handled, true)
-		}
-		if oldReports > 0 && m.Item(i18n.T(c, "assistant_records_cleanup_reports", "count", oldReports)).Danger().Chosen() {
-			p.pruneReports(c)
-		}
-	}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-}
-
 // deleteInboxRecords removes approval records for good in a single profile-scoped
 // call and closes their open tabs.
 func (p *workbench) deleteInboxRecords(c *ui.Context, items []service.InboxItem, handledOnly bool) {
@@ -135,186 +94,6 @@ func (p *workbench) deleteInboxRecords(c *ui.Context, items []service.InboxItem,
 	})
 }
 
-func (p *workbench) renderRecordsView(c *ui.Context, a screenActions) {
-	pal := theme.Of(c)
-	root := ui.Row(c.Key("records-page")).Fill().MinHeight(0).AlignItems(ui.Stretch)
-	st := ui.Local(root, "state", func() recordsViewState { return recordsViewState{} })
-
-	entries := p.collectRecordEntries(c, st)
-
-	root.Children(func() {
-		// Main scrollable list column (.rmain), its content capped and centered.
-		ui.Scroll(c.Key("main-scroll")).Grow(1).Shrink(1).MinWidth(0).FillHeight().MinHeight(0).AlignItems(ui.Center).Children(func() {
-			ui.Column(c.Key("rmain")).FillWidth().MaxWidth(recordsMaxWidth).Padding(24, 32, 32, 32).Gap(18).Children(func() {
-				// Page header (.rhead)
-				ui.Row(c.Key("rhead")).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-					ui.Column(c.Key("titles")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c.Key("h1"), p.recordsTitle(c)).FontSize(20).FontWeight(600).TextColor(pal.Foreground).SingleLine()
-						if p.recordsFeedbackProject == (protocol.ProjectID{}) {
-							ui.Text(c.Key("sub"), i18n.T(c, "assistant_records_subtitle")).FontSize(14).TextColor(pal.MutedForeground).FillWidth()
-						}
-					})
-				})
-
-				ui.Row(c.Key("filters")).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					if p.recordsFeedbackProject == (protocol.ProjectID{}) {
-						p.renderRecordsContactFilter(c)
-						p.renderRecordsStatusFilter(c)
-					}
-					timeValue := fmt.Sprint(int(st.timeRange))
-					var timeOptions []kit.SelectOption
-					for _, tr := range []recordTimeRange{recordTimeAll, recordTimeToday, recordTimeWeek, recordTimeMonth} {
-						timeOptions = append(timeOptions, kit.SelectOption{Value: fmt.Sprint(int(tr)), Label: recordTimeLabel(c, tr)})
-					}
-					field, changed := kit.SelectField(c.Key("time-filter"), "records-time", &timeValue, kit.SelectProps{Label: recordTimeLabel(c, recordTimeAll), Options: timeOptions})
-					field.Width(140)
-					if changed {
-						fmt.Sscan(timeValue, (*int)(&st.timeRange))
-					}
-					ui.TextInput(c.Key("search"), &st.search).Label(i18n.T(c, "assistant_records_search")).
-						Placeholder(i18n.T(c, "assistant_records_search")).Width(220)
-					if p.recordsFeedbackProject != (protocol.ProjectID{}) {
-						return
-					}
-					ui.Spacer(c)
-					ui.Row(c.Key("internal")).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Switch(c.Key("internal-toggle"), &st.showInternal).Label(i18n.T(c, "assistant_records_show_internal"))
-						ui.Text(c.Key("internal-label"), i18n.T(c, "assistant_records_show_internal")).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
-					})
-				})
-
-				// Day-grouped bordered list cards (.rday + .list)
-				if len(entries) == 0 {
-					ui.Column(c.Key("empty")).FillWidth().PaddingY(48).Center().Gap(8).
-						Radius(12).Border(1, pal.Border).Background(recordsListFill(pal)).Children(func() {
-						ui.Icon(c, recordsNavIcon).FontSize(22).TextColor(pal.MutedForeground)
-						ui.Text(c, i18n.T(c, "assistant_records_empty")).FontSize(14).TextColor(pal.MutedForeground)
-					})
-				} else {
-					type dayGroup struct {
-						label   string
-						entries []recordEntry
-					}
-					var groups []dayGroup
-					for _, e := range entries {
-						day := recordDayLabel(c, e.At)
-						if len(groups) == 0 || groups[len(groups)-1].label != day {
-							groups = append(groups, dayGroup{label: day})
-						}
-						groups[len(groups)-1].entries = append(groups[len(groups)-1].entries, e)
-					}
-					ui.Column(c.Key("days")).FillWidth().Gap(18).Children(func() {
-						for _, g := range groups {
-							group := g
-							ui.Column(c.Key("day-" + group.label)).FillWidth().Gap(8).Children(func() {
-								ui.Text(c.Key("label"), group.label).FontSize(14).TextColor(pal.MutedForeground).Padding(0, 4, 0, 4)
-								ui.Column(c.Key("list")).FillWidth().Radius(12).Border(1, pal.Border).Background(recordsListFill(pal)).Clip().Children(func() {
-									for i, entry := range group.entries {
-										e := entry
-										last := i == len(group.entries)-1
-										isSelected := p.recordTabs[e.Key]
-										row := ui.ButtonBase(c.Key(e.Key)).FillWidth().Padding(10, 14, 10, 14).Gap(12).
-											AlignItems(ui.Center).Cursor(ui.CursorPointer).
-											OnClick(func() { p.openRecordPanel(e, a) })
-										if e.Kind == recordKindTask && e.Item != nil && !e.Internal {
-											item := *e.Item
-											row.ContextMenu(func(m *ui.Menu) {
-												p.taskMenu(c, m, item, nil)
-												if item.Finished() && p.projection.CanWrite {
-													m.Separator()
-													if m.Item(i18n.T(c, "assistant_records_delete")).Danger().Chosen() {
-														p.deleteTaskRecords(c, []service.Item{item})
-													}
-												}
-											})
-										}
-										if e.Kind == recordKindApproval && e.Approval != nil && e.Approval.ID != 0 && p.projection.CanWrite {
-											ap := *e.Approval
-											row.ContextMenu(func(m *ui.Menu) {
-												if m.Item(i18n.T(c, "assistant_records_delete")).Danger().Chosen() {
-													p.deleteInboxRecords(c, []service.InboxItem{ap}, false)
-												}
-											})
-										}
-										if e.Kind == recordKindFeedback && e.Feedback != nil {
-											fb := *e.Feedback
-											row.ContextMenu(func(m *ui.Menu) {
-												p.feedbackContextMenu(c, m, fb, false)
-											})
-										}
-										if !last {
-											row.BorderWidth(0, 0, 1, 0).BorderColor(pal.Border)
-										}
-										if isSelected {
-											row.Background(pal.Hover)
-										} else if row.Hovered() {
-											row.Background(pal.Hover.Alpha(0.55))
-										}
-										row.Children(func() {
-											p.renderRecordRow(c, e)
-										})
-									}
-								})
-							})
-						}
-					})
-				}
-
-			})
-		})
-
-	})
-}
-
-func (p *workbench) renderRecordRow(c *ui.Context, e recordEntry) {
-	pal := theme.Of(c)
-
-	// The kind is a neutral glyph on a faint tile; color is left to the status.
-	ui.Box(c.Key("kind-ic")).Size(22, 22).Radius(6).Background(pal.Foreground.Alpha(0.06)).Center().Shrink(0).Children(func() {
-		ui.Icon(c, recordKindIcon(e)).FontSize(13).TextColor(pal.HeadingInk())
-	})
-
-	stamp := "--:--"
-	if e.At > 0 {
-		stamp = time.UnixMilli(e.At).Local().Format("15:04")
-	}
-	ui.Text(c.Key("at"), stamp).FontSize(14).TextColor(pal.HeadingInk()).Width(46).SingleLine().Shrink(0)
-
-	ui.Row(c.Key("contact")).Width(140).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-		if r, ok := p.data.recipient(e.ContactKey); ok {
-			renderAvatarAt(c, r.recipientRow, 22)
-			ui.Text(c.Key("name"), r.displayName(c)).FontSize(14).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-		} else {
-			name := p.recordContactDisplayName(c, e.ContactKey)
-			if name == "" {
-				name = cmp.Or(e.Contact, "—")
-			}
-			ui.Text(c.Key("name"), name).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-		}
-	})
-
-	desc := e.Title
-	if e.Internal && e.InternalKind != "" {
-		desc = "[" + recordInternalLabel(c, e.InternalKind) + "] " + desc
-	} else if e.Kind == recordKindTask && e.Item != nil {
-		desc = fmt.Sprintf("#%d %s", e.Item.ID, e.Title)
-	}
-	ui.Text(c.Key("desc"), desc).FontSize(14).TextColor(pal.Foreground.Alpha(0.86)).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-
-	statusLabel, statusTone, spinning := p.recordEntryStatusFor(c, e)
-	if statusLabel != "" {
-		ui.Row(c.Key("status")).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			if spinning {
-				kit.Loader(c, 12)
-			} else {
-				ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(statusTone).Shrink(0)
-			}
-			ui.Text(c.Key("st"), statusLabel).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
-		})
-	}
-	ui.Icon(c.Key("chev"), icons.ChevronRight).FontSize(14).TextColor(pal.HeadingInk()).Shrink(0)
-}
-
 // recordKindIcon is a record's kind as a glyph.
 func recordKindIcon(e recordEntry) *ui.SVG {
 	switch e.Kind {
@@ -327,12 +106,6 @@ func recordKindIcon(e recordEntry) *ui.SVG {
 	}
 	return recordsNavIcon
 }
-
-// recordsMaxWidth caps the Records list so its rows stay readable on a wide window.
-const recordsMaxWidth = 1040
-
-// recordsListFill is the day lists' surface: a step above the page, below a card.
-func recordsListFill(pal *theme.Palette) ui.Color { return pal.Foreground.Alpha(0.025) }
 
 const recordPanelKind = "assistant-record"
 
@@ -671,32 +444,6 @@ func feedbackStatus(item *service.TriageItem) recordStatusFilter {
 	}
 }
 
-func (p *workbench) renderRecordsStatusFilter(c *ui.Context) {
-	statusValue := fmt.Sprint(int(p.recordsFilterStatus))
-	var options []kit.SelectOption
-	for _, st := range []recordStatusFilter{
-		recordStatusAll,
-		recordStatusWaiting,
-		recordStatusRunning,
-		recordStatusAbnormal,
-		recordStatusDone,
-		recordStatusCancelled,
-	} {
-		options = append(options, kit.SelectOption{Value: fmt.Sprint(int(st)), Label: recordStatusFilterLabel(c, st)})
-	}
-	field, changed := kit.SelectField(c.Key("status-filter"), "records-status", &statusValue, kit.SelectProps{
-		Label: recordStatusFilterLabel(c, recordStatusAll), Options: options,
-	})
-	field.Width(130)
-	if changed {
-		var next int
-		if _, err := fmt.Sscan(statusValue, &next); err == nil {
-			p.recordsFilterStatus = recordStatusFilter(next)
-			p.invalidate()
-		}
-	}
-}
-
 func (p *workbench) recordEntryMatchesStatus(e recordEntry, filter recordStatusFilter) bool {
 	if filter == recordStatusAll {
 		return true
@@ -739,22 +486,6 @@ func (p *workbench) recordEntryMatchesStatus(e recordEntry, filter recordStatusF
 		return e.Feedback != nil && filter == feedbackStatus(e.Feedback)
 	}
 	return false
-}
-
-func (p *workbench) renderRecordsContactFilter(c *ui.Context) {
-	options := []kit.SelectOption{{Value: "", Label: i18n.T(c, "assistant_records_all_contacts")}}
-	for _, ct := range p.projection.Contacts {
-		options = append(options, kit.SelectOption{Value: ct.Key, Label: ct.displayName(c)})
-	}
-	chosen := p.recordsFilterContact
-	field, changed := kit.SelectField(c.Key("contact-filter"), "records-contact", &chosen, kit.SelectProps{
-		Label: i18n.T(c, "assistant_records_all_contacts"), Options: options,
-	})
-	field.Width(180)
-	if changed {
-		p.recordsFilterContact = chosen
-		p.invalidate()
-	}
 }
 
 func (p *workbench) collectRecordEntries(c *ui.Context, st *recordsViewState) []recordEntry {

@@ -173,7 +173,7 @@ func (p *workbench) refreshSessionPreviews(contacts []contactRow) {
 	})
 }
 
-func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
+func (p *workbench) renderBotSidebar(c *ui.Context, _ screenActions) {
 	pal := theme.Of(c)
 	s := p.projection
 
@@ -186,7 +186,7 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 	}
 
 	ui.Column(c.Key("bot-sidebar")).Fill().Children(func() {
-		// Top bar: transparent full-radius search+add pill with a compact Records icon button on the right.
+		// Top bar: transparent full-radius search+add pill.
 		ui.Row(c.Key("top")).FillWidth().Padding(10, 10, 8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
 			searchBox := ui.Row(c.Key("search-box")).Grow(1).MinWidth(0).Height(32).Padding(0, 4, 0, 12).Gap(6).
 				AlignItems(ui.Center).Radius(16).Border(1, pal.Input)
@@ -218,13 +218,6 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 					}
 				}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 			})
-			recordsBtn := kit.IconButton(c.Key("records"), recordsNavIcon, i18n.T(c, "assistant_records"), 28, s.View == viewRecords).
-				OnClick(func() {
-					if a.OpenRecords != nil {
-						a.OpenRecords("")
-					}
-				})
-			kit.Tooltip(c, recordsBtn, i18n.T(c, "assistant_records"))
 		})
 
 		// Filter contacts by search query.
@@ -277,13 +270,8 @@ func (p *workbench) renderBotSidebar(c *ui.Context, a screenActions) {
 				row.OnClick(func() {
 					p.switchHost(ct.Node, func() { p.selectRecipient(ct.Key) })
 				})
-				// Context menu for Records / Edit / Delete
+				// Context menu for Edit / Delete
 				row.ContextMenu(func(m *ui.Menu) {
-					if a.OpenRecords != nil {
-						if m.Item(i18n.T(c, "assistant_records_view")).Chosen() {
-							a.OpenRecords(ct.Key)
-						}
-					}
 					if ct.ID != "" && p.services.OpenRosterEditor != nil {
 						editKind, deleteKind := "bot", "delete-bot"
 						if ct.Group == "team" {

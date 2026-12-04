@@ -184,8 +184,8 @@ func (p *workbench) switchHost(node protocol.NodeID, then func()) {
 	if node == h.base.Node {
 		p.store = h.localStore
 	}
-	p.selected, p.opened = sailry, nil
-	p.view = viewRecords
+	p.selected, p.opened = "", nil
+	p.view = viewRecipient
 	if then != nil {
 		then()
 	}
