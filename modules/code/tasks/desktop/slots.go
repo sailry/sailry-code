@@ -267,8 +267,8 @@ func renderTaskGroups(
 
 	hasAny := len(waiting)+len(abnormal)+len(running)+len(recentDone) > 0
 	if showEmpty && !hasAny {
-		ui.Column(c.Key("empty")).FillWidth().Center().Padding(24, 12).Children(func() {
-			ui.Text(c, i18n.T(c, "tasks_empty")).FontSize(14).TextColor(pal.MutedForeground)
+		ui.Box(c.Key("empty-wrap")).FillWidth().Padding(4, 8).Children(func() {
+			kit.EmptyBox(c, "empty", i18n.T(c, "tasks_empty"))
 		})
 	}
 	return hasAny
@@ -391,8 +391,8 @@ func renderProjectsTab(
 		})
 
 		if len(bound) == 0 {
-			ui.Column(c.Key("empty")).FillWidth().Center().Padding(20, 12).Children(func() {
-				ui.Text(c, i18n.T(c, "tasks_projects_empty")).FontSize(14).TextColor(pal.MutedForeground)
+			ui.Box(c.Key("empty-wrap")).FillWidth().Padding(4, 8).Children(func() {
+				kit.EmptyBox(c, "empty", i18n.T(c, "tasks_projects_empty"))
 			})
 			return
 		}

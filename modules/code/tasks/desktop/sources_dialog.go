@@ -269,7 +269,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 					}
 
 					if len(sources) == 0 {
-						ui.Text(c.Key("empty"), i18n.T(c, "tasks_sources_empty")).FontSize(14).TextColor(pal.MutedForeground).Padding(12, 0)
+						kit.EmptyBox(c, "empty", i18n.T(c, "tasks_sources_empty"))
 						return
 					}
 					for _, s := range sources {

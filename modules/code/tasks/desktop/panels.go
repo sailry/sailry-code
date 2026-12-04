@@ -295,6 +295,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Label:     "tasks_tab_tasks",
 		Icon:      icons.Tasks,
 		Order:     25,
+		Keystroke: "secondary-shift-k",
 		Available: isBotChatPanelScope,
 		Open: func(state *native.PanelState) {
 			state.Show(native.PanelTab{Kind: panelKindTimeline})
@@ -312,6 +313,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Label:     "tasks_feedback_title",
 		Icon:      icons.Inbox,
 		Order:     30,
+		Keystroke: "secondary-shift-j",
 		Available: isGroupChatPanelScope,
 		Open: func(state *native.PanelState) {
 			state.Show(native.PanelTab{Kind: panelKindFeedback})
@@ -507,7 +509,7 @@ func renderFeedbackPanel(c *ui.Context, bv *boardView, project protocol.ProjectI
 		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(10).Children(func() {
 			ui.Text(c.Key("title"), i18n.T(c, "tasks_feedback_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
 			if len(openTriage) == 0 {
-				ui.Text(c.Key("empty"), i18n.T(c, "tasks_feedback_empty")).FontSize(14).TextColor(pal.MutedForeground)
+				kit.EmptyBox(c, "empty", i18n.T(c, "tasks_feedback_empty"))
 				return
 			}
 			for _, tr := range openTriage {
