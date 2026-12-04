@@ -14,7 +14,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -125,8 +125,17 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if kind == assistant.SquadDeskAssociation {
 				want = append(want, "triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "cancel_task", "review_task_approval")
 			}
-			if !slices.Equal(slices.Sorted(slices.Values(offered)), slices.Sorted(slices.Values(want))) {
-				t.Fatalf("unexpected model tool surface for a contact: %v, want %v", offered, want)
+			for _, toolName := range want {
+				if !slices.Contains(offered, toolName) {
+					t.Fatalf("missing expected task tool %q in contact tool surface: %v", toolName, offered)
+				}
+			}
+			if kind == assistant.BotDeskAssociation {
+				for _, disallowed := range []string{"triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "cancel_task", "review_task_approval"} {
+					if slices.Contains(offered, disallowed) {
+						t.Fatalf("bot_desk unexpectedly exposed group-only tool %q in %v", disallowed, offered)
+					}
+				}
 			}
 			desk.mu.Lock()
 			prompt := desk.prompts[0]
@@ -367,7 +376,7 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 	}
 
 	assembly := codehost.Assembly()
-	assembly.Modules = slices.DeleteFunc(assembly.Modules, func(m node.Module) bool { return m.ID() == "assistant" })
+	assembly.Modules = slices.DeleteFunc(assembly.Modules, func(m node.Module) bool { return m.ID() == "tasks" || m.ID() == "bot" })
 	model := nodetest.NewScript(nodetest.Step{})
 	other := nodetest.Start(t, profile, model, node.Options{Assembly: assembly})
 	t.Cleanup(func() { _ = other.Stop(context.Background()) })

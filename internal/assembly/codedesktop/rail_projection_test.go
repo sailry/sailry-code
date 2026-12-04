@@ -90,7 +90,7 @@ func TestRailFilesAndGitProjection(t *testing.T) {
 			t.Fatalf("the %s page opened the conversation panel", surface.feature)
 		}
 	}
-	rail("shell_sessions")
+	rail("projects")
 	w.OpenConversationDetails()
 	w.Await("the conversation panel did not share the file and diff opened on the rail pages", func() bool {
 		var file, diff bool

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	workitems "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	_ "modernc.org/sqlite"

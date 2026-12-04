@@ -11,6 +11,7 @@ import (
 	git "github.com/sailry/sailry-code/modules/code/git/desktop"
 	worktrees "github.com/sailry/sailry-code/modules/code/worktrees/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/projects"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
@@ -21,6 +22,7 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 		t.Fatalf("a fresh Code profile must have zero plugins: %+v", plugins)
 	}
 	project := w.CreateProject("Code workspace", t.TempDir())
+	w.App.Navigate(native.ConversationPage)
 	label := support.Label
 	wantMenu := []string{label("workspace_project"), label("project_edit"), "-", label("workspace_new_session"),
 		label("workspace_new_terminal"), label("worktree_manage"), "-", label("workspace_copy_path"), "-", label("project_remove")}
@@ -51,7 +53,7 @@ func TestCodeTerminalWithoutModule(t *testing.T) {
 	host := codehost.Assembly()
 	host.Terminal = nil
 	host.Modules = slices.DeleteFunc(host.Modules, func(module node.Module) bool { return module.ID() == "terminal" })
-	w := support.Open(t, host, native.Assemble(git.Register, worktrees.Register))
+	w := support.Open(t, host, native.Assemble(projects.Register, git.Register, worktrees.Register))
 	project := w.CreateProject("No terminal module", t.TempDir())
 	w.App.Navigate(native.ConversationPage)
 	w.App.Sidebar.NewChat()

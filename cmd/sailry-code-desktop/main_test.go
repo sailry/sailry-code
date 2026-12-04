@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 )
 

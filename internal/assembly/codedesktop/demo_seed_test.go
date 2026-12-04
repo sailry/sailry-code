@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
-	workitems "github.com/sailry/sailry-code/modules/code/assistant/service"
+	workitems "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"

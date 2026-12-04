@@ -13,6 +13,7 @@ import (
 	files "github.com/sailry/sailry-code/modules/code/files/desktop"
 	git "github.com/sailry/sailry-code/modules/code/git/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/projects"
 )
 
 func TestWorkspaceResourcesAssembleIndependently(t *testing.T) {
@@ -47,7 +48,7 @@ func TestWorkspaceResourcesAssembleIndependently(t *testing.T) {
 					t.Errorf("inspect_git dispatched %d times, Git assembled = %t", count, test.git)
 				}
 			})
-			w := support.Open(t, codehost.Assembly(), native.Assemble(test.modules...))
+			w := support.Open(t, codehost.Assembly(), native.Assemble(append([]native.Module{projects.Register}, test.modules...)...))
 			w.Controller.OnDispatch(func(kind string) {
 				switch kind {
 				case "list_directory":

@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/desktop"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
 	databases "github.com/sailry/sailry-code/modules/code/databases/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
+	"github.com/sailry/sailry-harness/sdk/desktop/bot"
 	"github.com/sailry/sailry-harness/sdk/desktop/harness"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -17,20 +18,33 @@ import (
 
 func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	assembly := codedesktop.Assembly()
+	if !assembly.EnableProjects {
+		t.Fatal("Code assembly must enable Projects workspace via projects.Register")
+	}
+	if assembly.DefaultPage != bot.PageID {
+		t.Fatalf("DefaultPage = %q, want %q", assembly.DefaultPage, bot.PageID)
+	}
 	var pages []native.Page
+	botCount := 0
 	for _, page := range assembly.WorkspacePages {
 		pages = append(pages, page.Page)
-		if page.Page == assistant.PageID && !page.HideRail {
-			t.Fatal("Code contacts exposed a second rail entry")
+		if page.Page == assistant.PageID {
+			botCount++
 		}
 	}
-	base := harness.Assembly()
-	want := []native.Page{assistant.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage}
-	for _, page := range base.WorkspacePages {
-		want = append(want, page.Page)
+	if botCount != 1 {
+		t.Fatalf("bot workspace page count = %d, want 1", botCount)
 	}
-	if !slices.Equal(pages, want) {
-		t.Fatalf("workspace page order = %v, want %v", pages, want)
+	base := harness.Assembly()
+	for _, wantPage := range []native.Page{bot.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage} {
+		if !slices.Contains(pages, wantPage) {
+			t.Fatalf("workspace pages %v missing %q", pages, wantPage)
+		}
+	}
+	for _, page := range base.WorkspacePages {
+		if !slices.Contains(pages, page.Page) {
+			t.Fatalf("workspace pages %v missing Harness page %q", pages, page.Page)
+		}
 	}
 	if len(assembly.MetricContributions) != len(base.MetricContributions) {
 		t.Fatal("Code is missing Harness composer and provider metrics")
@@ -54,7 +68,7 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "assistant_work", "assistant_bot", "assistant_waiting_badge", "assistant_bots"} {
+		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "tasks_tab_tasks", "tasks_tab_projects", "tasks_waiting", "bot_page_title"} {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)
 			}

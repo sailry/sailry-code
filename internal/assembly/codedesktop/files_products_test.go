@@ -12,8 +12,9 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
+	"github.com/sailry/sailry-harness/sdk/desktop/harness"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	fixtures "github.com/sailry/sailry-harness/sdk/desktop/testing"
+	"github.com/sailry/sailry-harness/sdk/desktop/projects"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 )
 
@@ -27,7 +28,7 @@ func TestFilesAcrossDesktopAndNodeProducts(t *testing.T) {
 				name     string
 				assembly native.Assembly
 				manage   bool
-			}{{"Harness Desktop", fixtures.HarnessAssembly(), false}, {"Code Desktop", codedesktop.Assembly(), true}} {
+			}{{"Harness Desktop", native.Assemble(append(harness.Modules(), projects.Register)...), false}, {"Code Desktop", codedesktop.Assembly(), true}} {
 				t.Run(desktop.name, func(t *testing.T) {
 					w := support.Open(t, host.assembly, desktop.assembly)
 					w.App.SetWelcome(true)

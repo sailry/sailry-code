@@ -14,7 +14,7 @@ import (
 
 func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 	base := node.HarnessAssembly()
-	development := map[string]bool{"assistant": false, "git": false, "worktrees": false, "databases": false, "ssh": false, "terminal": false}
+	development := map[string]bool{"projects": false, "tasks": false, "git": false, "worktrees": false, "databases": false, "ssh": false, "terminal": false}
 	for _, module := range base.Modules {
 		if _, ok := development[module.ID()]; ok {
 			t.Fatalf("Harness assembly includes Code module %q", module.ID())

@@ -132,7 +132,7 @@ jobs:
           unset GOROOT
           export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1
           go test -race -p 2 -parallel 4 \
-            ./modules/code/assistant/service ./modules/code/assistant/node \
+            ./modules/code/tasks/service ./modules/code/tasks/node \
             ./modules/code/ssh/service ./modules/code/databases/service \
             ./modules/code/git/service ./modules/code/terminal/node ./modules/code/worktrees/node
 

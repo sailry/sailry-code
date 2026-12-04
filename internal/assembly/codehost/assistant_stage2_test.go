@@ -10,8 +10,8 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistantnode "github.com/sailry/sailry-code/modules/code/tasks/node"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -65,7 +65,7 @@ func TestAssistantStage2L1L2ProjectDispatchScopeAndAllProjectStandingGrantGating
 	allGrant := nodetest.Do[nativeprotocol.StandingApproval](t, owner, protocol.Command{
 		Kind: "create_standing_approval",
 		Data: nativeprotocol.StandingApprovalDraft{
-			Module:    "assistant",
+			Module:    "tasks",
 			Operation: nativeprotocol.ToolOperationStartProjectTask,
 			Scope:     nativeprotocol.StandingApprovalScope{}, // All projects
 			Note:      "All-projects autonomous grant",
@@ -129,7 +129,7 @@ func TestAssistantStage2L1L2ProjectDispatchScopeAndAllProjectStandingGrantGating
 	// Verify allGrant has 0 uses and Beta has 0 task sessions!
 	grantsAfterL1 := nodetest.Do[[]nativeprotocol.StandingApproval](t, owner, protocol.Command{
 		Kind: "list_standing_approvals",
-		Data: nativeprotocol.CommandListStandingApprovalsPayload{Module: "assistant", IncludeHistory: true},
+		Data: nativeprotocol.CommandListStandingApprovalsPayload{Module: "tasks", IncludeHistory: true},
 	})
 	if len(grantsAfterL1) != 1 || grantsAfterL1[0].Uses != 0 {
 		t.Fatalf("L1 rejected calls consumed standing grant: %+v", grantsAfterL1)
@@ -273,7 +273,7 @@ func TestAssistantStage2L4L9NeedsInputTimerChatNoAutoResolveAndWorkClose(t *test
 		t.Fatalf("charter_save failed: %+v", fault)
 	}
 
-	rawSvc, ok := node.ServiceFor(spy.Host(), "assistant")
+	rawSvc, ok := node.ServiceFor(spy.Host(), "tasks")
 	if !ok {
 		t.Fatal("missing assistant BoardService")
 	}

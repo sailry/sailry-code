@@ -13,8 +13,8 @@ import (
 	"charm.land/fantasy"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistantnode "github.com/sailry/sailry-code/modules/code/tasks/node"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -45,7 +45,7 @@ func (a *recordingChannelAdapter) Events() []nativeprotocol.TaskFeedbackEvent {
 func assemblyWithAdapter(adapter node.ChannelAdapter) node.Assembly {
 	asm := codehost.Assembly()
 	for i, mod := range asm.Modules {
-		if mod.ID() == "assistant" {
+		if mod.ID() == "tasks" {
 			asm.Modules[i] = assistantnode.ModuleWithAdapters(adapter)
 			break
 		}
@@ -96,7 +96,7 @@ func callAssistantBoard[T any](t *testing.T, owner *node.Node, action string, pr
 	res, fault := nodetest.Call[nativeprotocol.NativeModuleResult](t, owner, protocol.Command{
 		Kind: nativeprotocol.CallNativeModule,
 		Data: &nativeprotocol.NativeModuleCall{
-			Module:    "assistant",
+			Module:    "tasks",
 			Scope:     nativeprotocol.NativeModuleScopeProfile,
 			ProjectID: project,
 			Action:    action,

@@ -16,8 +16,8 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistantnode "github.com/sailry/sailry-code/modules/code/tasks/node"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -43,7 +43,10 @@ func (s *spyWakeModule) ReadOnlyConversation(a nativeprotocol.ConversationAssoci
 	return ok && p.ReadOnlyConversation(a)
 }
 func (s *spyWakeModule) DirectoryDiscussions() []node.DirectoryDiscussion {
-	return s.inner.(node.DirectoryDiscussionProvider).DirectoryDiscussions()
+	if p, ok := s.inner.(node.DirectoryDiscussionProvider); ok {
+		return p.DirectoryDiscussions()
+	}
+	return nil
 }
 func (s *spyWakeModule) ToolsForTurn(ctx context.Context, host node.Host, inv *node.AgentInvocation) ([]node.Tool, error) {
 	return s.inner.ToolsForTurn(ctx, host, inv)
@@ -96,7 +99,7 @@ func assemblyWithAssistantSpy(spy *spyWakeModule) node.Assembly {
 	base := codehost.Assembly()
 	out := make([]node.Module, 0, len(base.Modules))
 	for _, m := range base.Modules {
-		if m.ID() == "assistant" {
+		if m.ID() == "tasks" {
 			spy.inner = m
 			out = append(out, spy)
 			continue

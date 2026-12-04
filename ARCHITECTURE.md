@@ -57,7 +57,7 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 
 Code registers its application links in the Harness desktop assembly. Mobile resource features can register URI schemes through `ProjectLinkContribution.scheme`. Desktop card actions and Markdown links use the desktop registry. Mobile Markdown links use the mobile registry.
 
-## Assistant and Work architecture (`modules/code/assistant`)
+## Project Tasks and Bot Extension Architecture (`modules/code/tasks`)
 
 ### Bots, Groups, and contact discussions
 
@@ -74,7 +74,7 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 
 ### Task execution, pre-review, and lifecycle
 
-- **Isolated execution**: Admitted tasks run in dedicated project execution sessions with revisioned task records (`modules/code/assistant/service`), linking the originating discussion, executor identity, work receipt, acceptance criteria, progress, blockers (`NeedsInput`), owner confirmation prompt (`OwnerAsk`), and delivery.
+- **Isolated execution**: Admitted tasks run in dedicated project execution sessions with revisioned task records (`modules/code/tasks/service`), linking the originating discussion, executor identity, work receipt, acceptance criteria, progress, blockers (`NeedsInput`), owner confirmation prompt (`OwnerAsk`), and delivery.
 - Desktop dispatches a project task to the Node that owns the project. It retains the assignment and delivery report, and reconciles the executor receipt after reconnection. The process transcript stays on the executor. The detail panel uses the saved execution Node and its availability to open the transcript or explain an offline or removed executor. New dispatches to offline executors are rejected.
 - A Bot can dispatch from a conversation with an explicitly selected model even when the Bot and executor have no configured default. Harness carries the source turn's model selection and resolves it against the paired user's channel on the executor.
 - Code supplies the desktop contact's saved task permission independently of the chat model and chat permission. Harness captures it in the approved dispatch so a task on an executor observes the same contact policy as local work.
@@ -105,7 +105,7 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 ### Conversation cards, live task strips, and `@` entity references
 
 - **Declarative data cards**: Structured summaries and task cards build on Harness's generic `view.ActionCard` (frosted surface material, unified `kit.RowFont` typography, status tones, badges, metadata rows, and action buttons) and Harness's built-in Markdown `` ```card `` JSON block.
-- **Live task strips (` ```tasks `)**: `modules/code/assistant/desktop` registers a custom Markdown block via Harness's `Assembly.RegisterMarkdownBlock` that resolves task IDs (`T-2`, `#T-5`) into live frosted strips showing status dot, project badge, assignee avatar, and live state.
+- **Live task strips (` ```tasks `)**: `modules/code/tasks/desktop` registers custom Markdown blocks via Harness's `Assembly.RegisterMarkdownBlock` (`tasks` and `lead-report`) and mounts Code's project-task UI slots (sidebar badges, linked task chips, Tasks/Projects inspector tabs, profile stats, starter prompts) onto Harness's `sdk/desktop/bot` workspace.
 - **Cross-page task links (`sailry-task://`)**: Clicking a `sailry-task://<id>` link or card button opens the task detail tab directly in the window's right panel (`OpenPanelTab`).
 - **`@` task entity references**: Registers a `task` provider through Harness's generic `"entity"` `EntityReferenceProvider` protocol (`@T-2` or title search across projects). Composer and transcripts render atomic inline rounded `@xxxx` chips that resolve to structured entity references for the model and open the referenced task in the right panel on click.
 

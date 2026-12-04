@@ -15,7 +15,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -222,7 +222,7 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 	grant1 := nodetest.Do[nativeprotocol.StandingApproval](t, owner, protocol.Command{
 		Kind: "create_standing_approval",
 		Data: nativeprotocol.StandingApprovalDraft{
-			Module:    "assistant",
+			Module:    "tasks",
 			Operation: nativeprotocol.ToolOperationStartProjectTask,
 			Scope:     nativeprotocol.StandingApprovalScope{Project: &alpha.ID},
 			MaxUses:   &max2,
@@ -309,7 +309,7 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 	}
 	listedAfter1 := nodetest.Do[[]nativeprotocol.StandingApproval](t, owner, protocol.Command{
 		Kind: "list_standing_approvals",
-		Data: nativeprotocol.CommandListStandingApprovalsPayload{Module: "assistant", IncludeHistory: true},
+		Data: nativeprotocol.CommandListStandingApprovalsPayload{Module: "tasks", IncludeHistory: true},
 	})
 	if len(listedAfter1) != 1 || listedAfter1[0].Uses != 1 {
 		t.Fatalf("expected grant1 uses=1 after dispatch #1, got %+v", listedAfter1)
@@ -417,7 +417,7 @@ func TestAssistantP4ActStandingGrantDispatchRevocationExhaustionAndProjectUsage(
 	grant2 := nodetest.Do[nativeprotocol.StandingApproval](t, owner, protocol.Command{
 		Kind: "create_standing_approval",
 		Data: nativeprotocol.StandingApprovalDraft{
-			Module:    "assistant",
+			Module:    "tasks",
 			Operation: nativeprotocol.ToolOperationStartProjectTask,
 			Scope:     nativeprotocol.StandingApprovalScope{Project: &alpha.ID},
 			MaxUses:   &max5,

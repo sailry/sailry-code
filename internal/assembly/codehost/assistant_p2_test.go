@@ -11,8 +11,8 @@ import (
 	"charm.land/fantasy"
 	"github.com/jonboulle/clockwork"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
-	assistantnode "github.com/sailry/sailry-code/modules/code/assistant/node"
-	assistant "github.com/sailry/sailry-code/modules/code/assistant/service"
+	assistantnode "github.com/sailry/sailry-code/modules/code/tasks/node"
+	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	nativeprotocol "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -153,7 +153,7 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	}
 
 	// 4. Worker reports fresh needs_input (<= 30m, propose) -> NO blocked inbox item yet, publishes lead.event -> "Lead triage" turn runs (budget 2/2)!
-	rawSvc, ok := node.ServiceFor(spy.Host(), "assistant")
+	rawSvc, ok := node.ServiceFor(spy.Host(), "tasks")
 	if !ok {
 		t.Fatal("assistant BoardService missing from Host")
 	}
