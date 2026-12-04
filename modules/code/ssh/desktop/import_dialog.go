@@ -439,7 +439,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 							if idx > 0 {
 								ui.Box(c.Key(fmt.Sprintf("sep-%d", idx))).FillWidth().Height(1).Background(pal.Border)
 							}
-							rowCol := ui.Column(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(6)
+							rowCol := ui.Column(c.Key(fmt.Sprintf("host-%d", idx))).FillWidth().Padding(10, 12).Gap(4)
 							if entry.selected {
 								rowCol.Background(pal.Foreground.Alpha(0.035))
 							}
@@ -452,11 +452,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 											entry.selected = checked
 										}
 									})
-									target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
-									if entry.host.Username == "" {
-										target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
-									}
-									ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+									ui.Spacer(c)
 									if entry.keyName != "" {
 										renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06))
 									} else {
@@ -475,9 +471,15 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 									}
 								})
 
+								target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
+								if entry.host.Username == "" {
+									target = fmt.Sprintf("%s:%d", entry.host.Host, entry.host.Port)
+								}
+								ui.Text(c, target).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").PaddingStart(24)
+
 								if entry.selected && entry.status != "imported" {
 									if entry.keyPath != "" && entry.encrypted {
-										ui.Column(c.Key("sub")).FillWidth().PaddingStart(24).Children(func() {
+										ui.Column(c.Key("sub")).FillWidth().Padding(4, 0, 0, 24).Children(func() {
 											kit.SecretInput(c.Key("passphrase"), &entry.passphrase, &entry.showPass, kit.SecretInputProps{
 												Label:       i18n.T(c, "ssh_passphrase"),
 												Placeholder: i18n.T(c, "ssh_form_passphrase_hint"),
@@ -485,7 +487,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 											})
 										})
 									} else if entry.keyPath == "" {
-										ui.Column(c.Key("sub")).FillWidth().PaddingStart(24).Gap(6).Children(func() {
+										ui.Column(c.Key("sub")).FillWidth().Padding(4, 0, 0, 24).Gap(6).Children(func() {
 											if len(dlg.keys) > 0 {
 												chosenKey := importKeyNoneOption
 												if _, changed := kit.SelectField(c, "key-pick", &chosenKey, kit.SelectProps{
