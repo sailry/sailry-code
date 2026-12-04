@@ -29,7 +29,7 @@ func ForProfile(profile string) desktop.Assembly {
 		items = workitems.NewStore(profile)
 	}
 	modules := []desktop.Module{
-		assistant.Module(items), desktop.DefaultPage(assistant.PageID),
+		assistant.Module(items), desktop.DefaultPage(assistant.PageID), desktop.DisableStandaloneChats(),
 		databases.Register, ssh.Register, files.Register,
 		git.Register, worktrees.Register, terminal.Register,
 	}

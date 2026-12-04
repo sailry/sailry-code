@@ -2496,7 +2496,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, invalidCall("invalid contact permission target")
 		}
 		switch req.Permission {
-		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+		case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
+		case protocol.PermissionProject:
+			req.Permission = protocol.PermissionSmart
 		default:
 			return nil, nil, invalidCall("invalid contact permission")
 		}
@@ -2515,10 +2517,12 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 }
 
 func normalizeBotPermission(perm protocol.Permission) protocol.Permission {
-	if perm == protocol.PermissionFull {
-		return protocol.PermissionFull
+	switch perm {
+	case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
+		return perm
+	default:
+		return protocol.PermissionSmart
 	}
-	return protocol.PermissionProject
 }
 
 func (s *BoardService) effectiveContactPermission(target string) protocol.Permission {

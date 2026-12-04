@@ -51,8 +51,8 @@ var _ native.DirectoryDiscussionProvider = module{}
 
 func (module) DirectoryDiscussions() []native.DirectoryDiscussion {
 	return []native.DirectoryDiscussion{
-		{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, Directory: native.DirectoryRole, ResolveTaskOwner: contactAssignment},
-		{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, Directory: native.DirectoryTeam, ResolveTaskOwner: contactAssignment, ResolveGroupTaskOwner: groupAssignment},
+		{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, Directory: native.DirectoryRole, FullConversationTools: true, ResolveTaskOwner: contactAssignment},
+		{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, Directory: native.DirectoryTeam, FullConversationTools: true, ResolveTaskOwner: contactAssignment, ResolveGroupTaskOwner: groupAssignment},
 	}
 }
 

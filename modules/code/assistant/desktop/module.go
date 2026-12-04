@@ -440,17 +440,21 @@ func (p *workbench) hide() {
 func (p *workbench) contactPermission(target string) protocol.Permission {
 	key := service.NormalizeContactPermissionTarget(target)
 	if perm, ok := p.contactPermissions[key]; ok {
-		if perm == protocol.PermissionFull {
-			return protocol.PermissionFull
+		switch perm {
+		case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
+			return perm
 		}
 	}
-	return protocol.PermissionProject
+	return protocol.PermissionSmart
 }
 
 func (p *workbench) setContactPermission(target string, perm protocol.Permission) {
 	useNode, services, store, ctx := p.useNodeBoard(), p.services, p.store, p.ctx
 	if !p.projection.CanWrite || !p.data.connected || p.mutating || (store == nil && !useNode) || services.Post == nil || services.Async == nil {
 		return
+	}
+	if perm == protocol.PermissionProject {
+		perm = protocol.PermissionSmart
 	}
 	key := service.NormalizeContactPermissionTarget(target)
 	if p.contactPermission(key) == perm {
@@ -460,7 +464,7 @@ func (p *workbench) setContactPermission(target string, perm protocol.Permission
 	if p.contactPermissions == nil {
 		p.contactPermissions = map[string]protocol.Permission{}
 	}
-	if perm == protocol.PermissionProject {
+	if perm == protocol.PermissionSmart {
 		delete(p.contactPermissions, key)
 	} else {
 		p.contactPermissions[key] = perm

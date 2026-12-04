@@ -443,6 +443,9 @@ func (p *workbench) mountConversation(scope service.Scope, recipient recipient, 
 			}
 			return notice
 		},
+		Permission: func() protocol.Permission {
+			return p.contactPermission(scope.Target)
+		},
 		ComposerToolbar: func(c *ui.Context) {
 			p.renderDispatchPermissionPicker(c, scope, false)
 		},
@@ -497,26 +500,32 @@ type dispatchPermissionOption struct {
 
 var dispatchPermissionOptions = []dispatchPermissionOption{
 	{
-		value:    protocol.PermissionProject,
-		labelKey: "assistant_permission_smart",
-		descKey:  "assistant_permission_smart_description",
-		icon:     icons.CircleCheck,
-		tint:     theme.Tints[2],
+		value:    protocol.PermissionAsk,
+		labelKey: "composer_permission_ask",
+		descKey:  "composer_permission_ask_description",
+		icon:     icons.ShieldQuestion,
+	},
+	{
+		value:    protocol.PermissionSmart,
+		labelKey: "composer_permission_smart",
+		descKey:  "composer_permission_smart_description",
+		icon:     icons.ShieldCheck,
+		tint:     theme.Tints[0],
 	},
 	{
 		value:    protocol.PermissionFull,
 		labelKey: "composer_permission_full",
 		descKey:  "composer_permission_full_description",
-		icon:     icons.TriangleAlert,
+		icon:     icons.ShieldAlert,
 		tint:     theme.Tints[3],
 		warning:  true,
 	},
 }
 
-func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.Scope, compact bool) {
+func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.Scope, _ bool) {
 	target := scope.Target
 	current := p.contactPermission(target)
-	active := dispatchPermissionOptions[0]
+	active := dispatchPermissionOptions[1]
 	for _, opt := range dispatchPermissionOptions {
 		if opt.value == current {
 			active = opt
@@ -535,19 +544,11 @@ func (p *workbench) renderDispatchPermissionPicker(c *ui.Context, scope service.
 		kit.OpenMenu(c, menuID, false)
 	}
 	kit.MenuButton(c.Key("dispatch-permission"), menuID, func(b ui.Element) {
-		if compact {
-			kit.Tooltip(c, kit.GhostLook(c, b.Disabled(disabled), kit.MenuOpen(c, menuID)).
-				Label(label).Size(32, 32).Radius(16).TextColor(ink).Shrink(0).
-				Children(func() {
-					ui.Icon(c, active.icon).FontSize(16)
-				}), label)
-			return
-		}
-		kit.Tooltip(c, kit.Subtle(c, b.Disabled(disabled), kit.SubtleProps{
-			Text:  label,
-			Icon:  active.icon,
-			Color: ink,
-		}), label)
+		kit.Tooltip(c, kit.GhostLook(c, b.Disabled(disabled), kit.MenuOpen(c, menuID)).
+			Label(label).Size(32, 32).Radius(16).TextColor(ink).Shrink(0).
+			Children(func() {
+				ui.Icon(c, active.icon).FontSize(16)
+			}), label)
 	}, func(menu *kit.Menu) {
 		for _, opt := range dispatchPermissionOptions {
 			item := menu.Item(i18n.T(c, opt.labelKey)).

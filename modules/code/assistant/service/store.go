@@ -1057,10 +1057,10 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 			}
 		}
 		switch v {
-		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
-			if v != protocol.PermissionProject {
-				perms[norm] = v
-			}
+		case protocol.PermissionAsk, protocol.PermissionFull:
+			perms[norm] = v
+		case protocol.PermissionSmart, protocol.PermissionProject:
+			// Smart is the default permission and omitted from sparse maps.
 		}
 	}
 	if len(perms) == 0 {
@@ -1113,43 +1113,49 @@ func ValidContactPermissionTarget(target string) bool {
 	}
 }
 
-// ContactPermission returns the saved dispatched-session permission for a
-// Bot, Squad, or Sailry chat target, defaulting to PermissionProject.
+// ContactPermission returns the saved permission for a Bot, Squad, or Sailry
+// chat target, defaulting to PermissionSmart.
 func (s *Store) ContactPermission(target string) (protocol.Permission, error) {
 	key := NormalizeContactPermissionTarget(target)
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
-		return protocol.PermissionProject, err
+		return protocol.PermissionSmart, err
 	}
 	if perm, ok := data.ContactPermissions[key]; ok {
 		switch perm {
-		case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+		case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
 			return perm, nil
+		case protocol.PermissionProject:
+			return protocol.PermissionSmart, nil
 		}
 	}
 	// Honor any legacy "sailry" key written before target normalization.
 	if key == LeadBot {
 		if perm, ok := data.ContactPermissions["sailry"]; ok {
 			switch perm {
-			case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+			case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
 				return perm, nil
+			case protocol.PermissionProject:
+				return protocol.PermissionSmart, nil
 			}
 		}
 	}
-	return protocol.PermissionProject, nil
+	return protocol.PermissionSmart, nil
 }
 
-// SetContactPermission persists the execution permission inherited by project
-// tasks dispatched from a Bot, Squad, or Sailry chat target.
+// SetContactPermission persists the unified permission for a Bot, Squad, or
+// Sailry chat target (ask, smart, full).
 func (s *Store) SetContactPermission(target string, perm protocol.Permission) error {
 	if !ValidContactPermissionTarget(target) {
 		return fmt.Errorf("invalid contact permission target %q", target)
 	}
 	key := NormalizeContactPermissionTarget(target)
 	switch perm {
-	case protocol.PermissionAsk, protocol.PermissionProject, protocol.PermissionFull:
+	case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
+	case protocol.PermissionProject:
+		perm = protocol.PermissionSmart
 	default:
 		return fmt.Errorf("invalid contact permission %q", perm)
 	}
@@ -1165,7 +1171,7 @@ func (s *Store) SetContactPermission(target string, perm protocol.Permission) er
 	if key == LeadBot {
 		delete(data.ContactPermissions, "sailry")
 	}
-	if perm == protocol.PermissionProject {
+	if perm == protocol.PermissionSmart {
 		delete(data.ContactPermissions, key)
 	} else {
 		data.ContactPermissions[key] = perm
