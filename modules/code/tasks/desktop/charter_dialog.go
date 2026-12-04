@@ -2,7 +2,8 @@ package desktop
 
 import (
 	"cmp"
-	"strconv"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -19,10 +20,13 @@ type charterDialogState struct {
 	project          protocol.ProjectID
 	lead             string
 	expectedRevision uint64
-	goal             string
-	autonomy         service.Autonomy
-	heartbeatText    string
-	wakeLimitText    string
+	briefDays        [7]bool // index 0 = Mon (1) .. 6 = Sun (7)
+	briefHour        int
+	briefMinute      int
+	briefTimezone    string
+	scheduleError    string
+	heartbeat        int
+	initial          string
 	busy             bool
 	problem          string
 }
@@ -44,18 +48,44 @@ func (d *charterDialogState) sync(b *boardView) {
 	d.project = proj
 	d.lead = cmp.Or(strings.TrimSpace(ch.Lead), service.LeadBot)
 	d.expectedRevision = ch.Revision
-	d.goal = ch.Goal
-	d.autonomy = cmp.Or(ch.Autonomy, service.AutonomyPropose)
-	d.heartbeatText = ""
-	if ch.Heartbeat > 0 {
-		d.heartbeatText = strconv.Itoa(ch.Heartbeat)
-	}
-	d.wakeLimitText = ""
-	if ch.DailyWakeLimit > 0 {
-		d.wakeLimitText = strconv.Itoa(ch.DailyWakeLimit)
-	}
+	d.loadBrief(ch.Brief)
+	d.scheduleError = ch.ScheduleError
+	d.heartbeat = ch.Heartbeat
 	d.busy = false
 	d.problem = ""
+	d.initial = d.draftKey()
+}
+
+func (d *charterDialogState) loadBrief(b service.BriefSchedule) {
+	d.briefTimezone = b.Timezone
+	if b.Enabled {
+		d.briefDays = weekdaysArray(b.Weekdays)
+	} else {
+		d.briefDays = [7]bool{}
+	}
+	if b.Enabled || b.Hour > 0 || b.Minute > 0 {
+		d.briefHour = b.Hour
+		d.briefMinute = b.Minute
+	} else {
+		d.briefHour = 9
+		d.briefMinute = 0
+	}
+}
+
+func (d *charterDialogState) buildBrief() service.BriefSchedule {
+	days := selectedWeekdays(d.briefDays)
+	return service.BriefSchedule{
+		Enabled:  len(days) > 0,
+		Weekdays: days,
+		Hour:     d.briefHour,
+		Minute:   d.briefMinute,
+		Timezone: strings.TrimSpace(d.briefTimezone),
+	}
+}
+
+func (d *charterDialogState) draftKey() string {
+	brief := d.buildBrief()
+	return fmt.Sprint(d.project, brief.Enabled, brief.Weekdays, brief.Hour, brief.Minute, brief.Timezone, d.heartbeat)
 }
 
 func renderStackedField(c *ui.Context, key, label string, required bool, body func()) {
@@ -79,41 +109,28 @@ func renderCharterDialog(c *ui.Context, b *boardView, canWrite bool) {
 	}
 	pal := theme.Of(c)
 	w, h := c.Size()
-	width := min(w-64, float32(480))
-	projName := cmp.Or(b.projectName(d.project), i18n.T(c, "tasks_no_project"))
+	width := min(w-64, float32(520))
+	locked := !canWrite || d.busy
+	changed := d.draftKey() != d.initial
+	saveDisabled := locked || (d.expectedRevision > 0 && !changed)
 	open := d.open
 	closeDialog := func() {
+		if d.busy {
+			return
+		}
 		d.open = false
-		d.busy = false
 		d.problem = ""
 	}
 	save := func() {
-		if !canWrite || d.busy {
+		if saveDisabled {
 			return
 		}
 		ch := b.charterFor(d.project)
 		ch.Project = d.project
 		ch.Lead = d.lead
-		ch.Goal = strings.TrimSpace(d.goal)
-		ch.Autonomy = d.autonomy
-		ch.Heartbeat = 0
-		if raw := strings.TrimSpace(d.heartbeatText); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 {
-				d.problem = "Heartbeat must be a non-negative integer"
-				return
-			}
-			ch.Heartbeat = n
-		}
-		ch.DailyWakeLimit = 0
-		if raw := strings.TrimSpace(d.wakeLimitText); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 {
-				d.problem = "Daily wake limit must be a non-negative integer"
-				return
-			}
-			ch.DailyWakeLimit = n
-		}
+		ch.Autonomy = service.AutonomyPropose
+		ch.Brief = d.buildBrief()
+		ch.Heartbeat = d.heartbeat
 		d.busy = true
 		d.problem = ""
 		savedMsg := i18n.T(c, "tasks_charter_saved")
@@ -129,53 +146,77 @@ func renderCharterDialog(c *ui.Context, b *boardView, canWrite bool) {
 	}
 
 	kit.Dialog(c.Key("tasks-charter-dialog"), &open, func() {
-		ui.Column(c.Key("frame")).Width(width).MaxHeight(min(h-96, 560)).Gap(14).Children(func() {
-			ui.Column(c.Key("head")).FillWidth().Gap(2).Children(func() {
-				ui.Text(c.Key("title"), i18n.T(c, "tasks_charter_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
-				ui.Text(c.Key("proj"), projName).FontSize(14).TextColor(pal.MutedForeground)
-			})
+		ui.Column(c.Key("frame")).Width(width).MaxHeight(min(h-96, 560)).Gap(0).Children(func() {
+			kit.DialogHeader(c, i18n.T(c, "tasks_charter_title"))
 			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("fields")).FillWidth().Gap(12).Children(func() {
-					renderStackedField(c, "goal", i18n.T(c, "tasks_charter_goal"), false, func() {
-						ui.TextInput(c.Key("in"), &d.goal).Label(i18n.T(c, "tasks_charter_goal")).
-							Placeholder(i18n.T(c, "tasks_charter_goal_placeholder")).
-							Multiline(true).MinHeight(72).FillWidth().Disabled(!canWrite || d.busy)
-					})
-					renderStackedField(c, "autonomy", i18n.T(c, "tasks_charter_autonomy"), false, func() {
-						opts := []kit.SelectOption{
-							{Value: string(service.AutonomyObserve), Label: i18n.T(c, "tasks_charter_autonomy_observe")},
-							{Value: string(service.AutonomyPropose), Label: i18n.T(c, "tasks_charter_autonomy_propose")},
-							{Value: string(service.AutonomyAct), Label: i18n.T(c, "tasks_charter_autonomy_act")},
+					brief := len(selectedWeekdays(d.briefDays)) > 0
+					check := d.heartbeat > 0
+					kit.Card(c, func() {
+						if kit.SwitchRow(c, "brief", i18n.T(c, "tasks_report_brief"), i18n.T(c, "tasks_report_brief_hint"), &brief) && !locked {
+							if brief {
+								d.briefDays = [7]bool{true, true, true, true, true, false, false}
+							} else {
+								d.briefDays = [7]bool{}
+							}
 						}
-						val := string(d.autonomy)
-						kit.SelectField(c.Key("sel"), "tasks-charter-autonomy", &val, kit.SelectProps{
-							Options:  opts,
-							Disabled: !canWrite || d.busy,
-						})
-						d.autonomy = service.Autonomy(val)
-					})
-					ui.Row(c.Key("schedule")).FillWidth().Gap(10).Children(func() {
-						ui.Column(c.Key("hb")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-							renderStackedField(c, "hb-f", i18n.T(c, "tasks_charter_heartbeat"), false, func() {
-								ui.TextInput(c.Key("in"), &d.heartbeatText).Label(i18n.T(c, "tasks_charter_heartbeat")).
-									Placeholder("30").FillWidth().Disabled(!canWrite || d.busy)
+						if brief {
+							scheduleBlock(c, "brief-when", func() {
+								scheduleRow(c, "days", i18n.T(c, "tasks_schedule_days"), func() {
+									renderWeekdayToggles(c, "brief-days", &d.briefDays, locked, func() { d.problem = "" })
+								})
+								scheduleRow(c, "time", i18n.T(c, "tasks_schedule_time"), func() {
+									renderScheduleTime(c, "brief-at", &d.briefHour, &d.briefMinute, locked)
+									renderScheduleTimezone(c, "brief-tz", &d.briefTimezone, locked)
+								})
+								if d.scheduleError != "" {
+									ui.Text(c.Key("schedule-error"), d.scheduleError).FillWidth().FontSize(14).TextColor(pal.Danger)
+								}
 							})
-						})
-						ui.Column(c.Key("wl")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-							renderStackedField(c, "wl-f", i18n.T(c, "tasks_charter_wake_limit"), false, func() {
-								ui.TextInput(c.Key("in"), &d.wakeLimitText).Label(i18n.T(c, "tasks_charter_wake_limit")).
-									Placeholder("12").FillWidth().Disabled(!canWrite || d.busy)
+						}
+						if kit.SwitchRow(c, "heartbeat", i18n.T(c, "tasks_report_heartbeat"), i18n.T(c, "tasks_report_heartbeat_hint"), &check) && !locked {
+							d.heartbeat = 0
+							if check {
+								d.heartbeat = 30
+							}
+						}
+						if check {
+							scheduleBlock(c, "heartbeat-when", func() {
+								scheduleRow(c, "interval", i18n.T(c, "tasks_schedule_interval"), func() {
+									intervals := []int{15, 30, 60, 120}
+									if !slices.Contains(intervals, d.heartbeat) {
+										intervals = append(intervals, d.heartbeat)
+										slices.Sort(intervals)
+									}
+									options := make([]kit.SelectOption, len(intervals))
+									for i, mins := range intervals {
+										options[i] = kit.SelectOption{Value: fmt.Sprint(mins), Label: heartbeatIntervalLabel(c, mins)}
+									}
+									value := fmt.Sprint(d.heartbeat)
+									el, selChanged := kit.SelectField(c.Key("heartbeat-dd"), "tasks-report-heartbeat", &value, kit.SelectProps{
+										Label: i18n.T(c, "tasks_report_heartbeat"), Options: options, Disabled: locked,
+									})
+									el.Width(140)
+									if selChanged {
+										fmt.Sscanf(value, "%d", &d.heartbeat)
+									}
+								})
 							})
-						})
+						}
 					})
 					if d.problem != "" {
 						ui.Text(c.Key("err"), d.problem).FontSize(14).TextColor(pal.Danger)
 					}
 				})
 			})
-			ui.Row(c.Key("foot")).FillWidth().Gap(8).Justify(ui.End).Children(func() {
+			kit.DialogFooter(c, func() {
+				if d.expectedRevision > 0 && changed {
+					ui.Text(c.Key("unsaved"), i18n.T(c, "tasks_charter_unsaved")).FontSize(14).TextColor(pal.Description()).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				} else {
+					ui.Box(c.Key("gap")).Grow(1)
+				}
 				kit.Secondary(c.Key("cancel"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(closeDialog)
-				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "tasks_charter_save"), !canWrite || d.busy, d.busy).OnClick(save)
+				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "tasks_charter_save"), saveDisabled, d.busy).OnClick(save)
 			})
 		})
 	}, kit.DialogOptions{Close: closeDialog})

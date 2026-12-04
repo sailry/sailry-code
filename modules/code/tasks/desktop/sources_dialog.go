@@ -145,7 +145,6 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 	pal := theme.Of(c)
 	w, h := c.Size()
 	width := min(w-64, float32(520))
-	projName := cmp.Or(b.projectName(d.project), i18n.T(c, "tasks_no_project"))
 	sources := b.projectEngineeringSources(d.project)
 	open := d.open
 	closeDialog := func() {
@@ -216,18 +215,8 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 	}
 
 	kit.Dialog(c.Key("tasks-sources-dialog"), &open, func() {
-		ui.Column(c.Key("frame")).Width(width).MaxHeight(min(h-96, 580)).Gap(14).Children(func() {
-			ui.Row(c.Key("head")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Column(c.Key("titles")).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c.Key("title"), i18n.T(c, "tasks_sources_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
-					ui.Text(c.Key("proj"), projName).FontSize(14).TextColor(pal.MutedForeground)
-				})
-				if !d.editing {
-					kit.Secondary(c.Key("add"), i18n.T(c, "tasks_sources_add")).Disabled(!canWrite || d.busy).OnClick(func() {
-						d.startAdd()
-					})
-				}
-			})
+		ui.Column(c.Key("frame")).Width(width).MaxHeight(min(h-96, 580)).Gap(0).Children(func() {
+			kit.DialogHeader(c, i18n.T(c, "tasks_sources_title"))
 
 			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 				ui.Column(c.Key("content")).FillWidth().Gap(10).Children(func() {
@@ -276,7 +265,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 						src := s
 						ui.Row(c.Key(src.ID)).FillWidth().Padding(8, 10).Radius(8).Gap(8).AlignItems(ui.Center).
 							Background(pal.Foreground.Alpha(0.04)).Children(func() {
-							ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 								ui.Text(c.Key("target"), cmp.Or(engineeringSourceTarget(src), src.ID)).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
 								ui.Text(c.Key("kind"), engineeringSourceLabel(c, src.Kind)).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
 							})
@@ -310,7 +299,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 				})
 			})
 
-			ui.Row(c.Key("foot")).FillWidth().Gap(8).Justify(ui.End).Children(func() {
+			kit.DialogFooter(c, func() {
 				if d.editing {
 					kit.Secondary(c.Key("back"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(func() {
 						d.editing = false
@@ -319,6 +308,12 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 					kit.PrimaryBusy(c.Key("save"), i18n.T(c, "tasks_charter_save"), !canWrite || d.busy, d.busy).OnClick(save)
 				} else {
 					kit.Secondary(c.Key("close"), i18n.T(c, "tasks_charter_cancel")).OnClick(closeDialog)
+					addLabel := i18n.T(c, "tasks_sources_add")
+					kit.Primary(c.Key("add"), addLabel, !canWrite || d.busy).OnClick(func() {
+						d.startAdd()
+					}).Children(func() {
+						ui.Text(c, addLabel).FontSize(14)
+					})
 				}
 			})
 		})

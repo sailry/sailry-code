@@ -248,10 +248,26 @@ func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
 	tester.SetLocale("zh-CN")
 	tester.Frame()
 
-	for _, want := range []string{"项目章程", "Beacon Docs", "项目目标", "自主级别", "保存"} {
+	for _, want := range []string{"项目报告", "定时简报", "定时巡检", "保存"} {
 		if !tester.HasText(want) {
-			t.Errorf("charter dialog missing expected text %q", want)
+			t.Errorf("report dialog missing expected text %q", want)
 		}
+	}
+	for _, unwanted := range []string{"Beacon Docs", "项目目标", "自主级别"} {
+		if tester.HasText(unwanted) {
+			t.Errorf("report dialog unexpectedly rendered %q", unwanted)
+		}
+	}
+
+	bv.openSourcesDialog(proj)
+	tester.Frame()
+	for _, want := range []string{"外部来源", "添加来源"} {
+		if !tester.HasText(want) {
+			t.Errorf("sources dialog missing expected text %q", want)
+		}
+	}
+	if tester.HasText("Beacon Docs") {
+		t.Errorf("sources dialog unexpectedly rendered project subtitle")
 	}
 
 	// Verify engineering sources list excludes generic IM channels.

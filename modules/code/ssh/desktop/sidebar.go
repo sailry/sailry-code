@@ -232,8 +232,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 		}.Draw(c, func() {
 			ui.Column(c).Gap(2).Children(func() {
 				if len(connectedProfiles) == 0 {
-					ui.Text(c, i18n.T(c, "ssh_sidebar_connected_empty")).
-						FontSize(14).TextColor(pal.MutedForeground).Padding(4, 8)
+					kit.EmptyBox(c, "connected-empty", i18n.T(c, "ssh_sidebar_connected_empty"))
 				} else {
 					for _, item := range connectedProfiles {
 						s.renderRow(c, item, true, true, selectedID, folders, locked, false, cb)
@@ -294,8 +293,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 					})
 				}
 				if searching && matchedTotal == 0 {
-					ui.Text(c, i18n.T(c, "ssh_sidebar_search_empty")).
-						FontSize(14).TextColor(pal.MutedForeground).Padding(4, 8)
+					kit.EmptyBox(c, "search-empty", i18n.T(c, "ssh_sidebar_search_empty"))
 					return
 				}
 				visibleFolders := 0
@@ -408,7 +406,7 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 					Border(1, accent.Alpha(iconBorderAlpha)).Children(func() {
 					ui.Icon(c, icons.Download).FontSize(16).TextColor(accent)
 				})
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
 					ui.Text(c, desc).FontSize(14).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
 				})

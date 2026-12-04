@@ -213,7 +213,7 @@ func renderTaskGroups(
 									ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(tone).Shrink(0)
 								}
 							})
-							ui.Column(c.Key("lines")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Column(c.Key("lines")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 								ui.Row(c.Key("top")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 									ui.Text(c.Key("t"), item.Title).FontSize(kit.RowFont).TextColor(pal.BodyInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 									ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
@@ -402,7 +402,7 @@ func renderProjectsTab(
 			sources := bv.projectEngineeringSources(project.ProjectID)
 			ui.Row(c.Key(project.ProjectID.String())).FillWidth().Padding(6, 8).Radius(8).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c.Key("folder"), icons.Folder).FontSize(16).TextColor(pal.HeadingInk()).Shrink(0)
-				ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
 					ui.Text(c.Key("name"), cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).FontSize(14).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
 					if len(sources) > 0 {
 						ui.Text(c.Key("src"), i18n.T(c, "tasks_sources_count", "count", len(sources))).FontSize(12).TextColor(pal.MutedForeground).SingleLine()
