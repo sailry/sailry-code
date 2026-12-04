@@ -474,10 +474,7 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 					})
 
 					// Read-only switch
-					ui.Row(c.Key("read-only")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-						ui.Text(c, i18n.T(c, "db_read_only")).FontSize(14).FontWeight(500).TextColor(p.PopoverForeground)
-						ui.Switch(c.Key("db-read-only"), &ed.readOnly).Label(i18n.T(c, "db_read_only")).Disabled(locked)
-					})
+					kit.FormSwitch(c, "read-only", i18n.T(c, "db_read_only"), "", &ed.readOnly, locked)
 
 					// Unknown pending outcome check (never a noisy "Working" bar)
 					if w.pending != nil && w.pending.unknown {

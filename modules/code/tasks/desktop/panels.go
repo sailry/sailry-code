@@ -258,6 +258,26 @@ func (r *taskLinkRouter) handleSessionScheme(_ *ui.Context, target native.LinkTa
 	return nil
 }
 
+func scopeContactKey(scope string) string {
+	_, rest, ok := strings.Cut(scope, "#bot:")
+	if !ok {
+		return ""
+	}
+	_, contactKey, ok := strings.Cut(rest, ":")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(contactKey)
+}
+
+func isBotChatPanelScope(state *native.PanelState) bool {
+	return state != nil && strings.HasPrefix(state.Scope, "page/"+string(PageID)+"#bot:")
+}
+
+func isGroupChatPanelScope(state *native.PanelState) bool {
+	return isBotChatPanelScope(state) && strings.Contains(state.Scope, ":team:")
+}
+
 func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router *taskLinkRouter) {
 	if assembly == nil {
 		return
@@ -265,45 +285,41 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 	bind := func(host native.PanelResourceHost) {
 		router.attachApp(host.App)
 	}
-	botScope := func(state *native.PanelState) bool {
-		return state != nil && strings.HasPrefix(state.Scope, "page/"+string(PageID))
-	}
-	assembly.RegisterPanelResource(native.PanelResource{
-		Kind:      panelKindTaskDetail,
-		Label:     "tasks_tab_tasks",
-		Icon:      icons.Tasks,
-		Available: botScope,
-		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderTaskDetailPanel(c, bv, router, tab)
-		},
-	}, bind)
+	// Task detail and execution session tabs open dynamically on click via
+	// services.OpenPanelTab and are intentionally NOT registered as manual
+	// right-panel "+" picker entries. Only Timeline (Order 25) and Group-only
+	// Project Feedback (Order 30) appear in the picker, after Browser (10)
+	// and Terminal (20).
 	assembly.RegisterPanelResource(native.PanelResource{
 		Kind:      panelKindTimeline,
 		Label:     "tasks_timeline_title",
 		Icon:      icons.Tasks,
-		Available: botScope,
-		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderTimelinePanel(c, bv, router, tab.ID, timelineFilterAll)
+		Order:     25,
+		Available: isBotChatPanelScope,
+		Open: func(state *native.PanelState) {
+			state.Show(native.PanelTab{Kind: panelKindTimeline})
+		},
+		Render: func(c *ui.Context, state *native.PanelState, tab native.PanelTab) {
+			contactKey := strings.TrimSpace(tab.ID)
+			if contactKey == "" && state != nil {
+				contactKey = scopeContactKey(state.Scope)
+			}
+			renderTimelinePanel(c, bv, router, contactKey, timelineFilterAll)
 		},
 	}, bind)
 	assembly.RegisterPanelResource(native.PanelResource{
 		Kind:      panelKindFeedback,
 		Label:     "tasks_feedback_title",
 		Icon:      icons.Inbox,
-		Available: botScope,
+		Order:     30,
+		Available: isGroupChatPanelScope,
+		Open: func(state *native.PanelState) {
+			state.Show(native.PanelTab{Kind: panelKindFeedback})
+		},
 		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
 			var pid protocol.ProjectID
 			_ = pid.UnmarshalText([]byte(tab.ID))
 			renderFeedbackPanel(c, bv, pid)
-		},
-	}, bind)
-	assembly.RegisterPanelResource(native.PanelResource{
-		Kind:      panelKindSession,
-		Label:     "tasks_session_title",
-		Icon:      icons.Terminal,
-		Available: botScope,
-		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			renderSessionPanel(c, tab)
 		},
 	}, bind)
 }

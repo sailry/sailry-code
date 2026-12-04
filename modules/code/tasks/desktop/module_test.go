@@ -27,9 +27,14 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 	if len(assembly.WorkspacePages) != 0 {
 		t.Fatalf("tasks module should not register a duplicate workspace page, got %d", len(assembly.WorkspacePages))
 	}
-	for _, kind := range []native.PanelKind{panelKindTaskDetail, panelKindTimeline, panelKindFeedback, panelKindSession} {
+	for _, kind := range []native.PanelKind{panelKindTimeline, panelKindFeedback} {
 		if !assembly.HasPanelResource(kind) {
 			t.Fatalf("missing panel resource %q", kind)
+		}
+	}
+	for _, kind := range []native.PanelKind{panelKindTaskDetail, panelKindSession} {
+		if assembly.HasPanelResource(kind) {
+			t.Fatalf("dynamic panel tab %q must not be registered as a picker resource", kind)
 		}
 	}
 	catalog := i18n.New(assembly.Locales...)
@@ -264,5 +269,27 @@ func TestParseTaskTokens(t *testing.T) {
 	got := parseTaskBlockIDs("#T-1, T-2\n3 #t-2")
 	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
 		t.Fatalf("parseTaskBlockIDs = %v, want [1 2 3]", got)
+	}
+}
+
+func TestPanelPickerResourcesScopeAndOrder(t *testing.T) {
+	botState := &native.PanelState{Scope: "page/" + string(PageID) + "#bot:node-1:role:role-1"}
+	groupState := &native.PanelState{Scope: "page/" + string(PageID) + "#bot:node-1:team:team-1"}
+	otherState := &native.PanelState{Scope: "page/page:conversation"}
+
+	if !isBotChatPanelScope(botState) || !isBotChatPanelScope(groupState) || isBotChatPanelScope(otherState) {
+		t.Fatal("isBotChatPanelScope did not match bot/group scopes strictly")
+	}
+	if isGroupChatPanelScope(botState) {
+		t.Fatal("isGroupChatPanelScope must be false for 1-on-1 bot chat")
+	}
+	if !isGroupChatPanelScope(groupState) {
+		t.Fatal("isGroupChatPanelScope must be true for group chat")
+	}
+	if got := scopeContactKey(botState.Scope); got != "role:role-1" {
+		t.Fatalf("scopeContactKey(bot) = %q, want role:role-1", got)
+	}
+	if got := scopeContactKey(groupState.Scope); got != "team:team-1" {
+		t.Fatalf("scopeContactKey(group) = %q, want team:team-1", got)
 	}
 }
