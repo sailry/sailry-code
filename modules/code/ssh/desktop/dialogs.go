@@ -24,6 +24,7 @@ const (
 type connectionEditor struct {
 	original       protocol.SshProfile
 	name           string
+	notes          string
 	folder         string
 	host           string
 	port           string
@@ -75,6 +76,7 @@ func newConnectionEditor(profile *protocol.SshProfile, defaultFolder string) *co
 	return &connectionEditor{
 		original:       orig,
 		name:           orig.Name,
+		notes:          orig.Notes,
 		folder:         folder,
 		host:           orig.Host,
 		port:           strconv.FormatUint(uint64(orig.Port), 10),
@@ -148,6 +150,7 @@ func (e *connectionEditor) buildSavePayload() (protocol.CommandSaveSshPayload, e
 
 	profile := e.original
 	profile.Name = e.name
+	profile.Notes = strings.TrimSpace(e.notes)
 	profile.Folder = strings.TrimSpace(e.folder)
 	profile.Host = e.host
 	profile.Port = uint16(portNum)
@@ -271,6 +274,10 @@ func (p *sshPage) renderDialogs(c *ui.Context) {
 	}
 	if p.editor != nil {
 		p.renderEditorDialog(c, p.editor)
+		return
+	}
+	if p.importDlg != nil {
+		p.renderImportDialog(c, p.importDlg)
 		return
 	}
 	if p.fileEdit != nil {
@@ -432,6 +439,13 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 					ui.TextInput(c.Key("in"), &ed.name).
 						Label(i18n.T(c, "settings_name")).
 						Placeholder(i18n.T(c, "form_name_hint")).
+						Disabled(locked).FillWidth()
+				})
+
+				kit.Field(c, "notes", i18n.T(c, "ssh_notes"), "", func() {
+					ui.TextInput(c.Key("in"), &ed.notes).
+						Label(i18n.T(c, "ssh_notes")).
+						Placeholder(i18n.T(c, "ssh_form_notes_hint")).
 						Disabled(locked).FillWidth()
 				})
 

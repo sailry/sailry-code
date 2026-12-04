@@ -1,0 +1,146 @@
+package desktop_test
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
+	protocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
+	cryptossh "golang.org/x/crypto/ssh"
+)
+
+func TestCodeSSHFolderDialogCancelCloses(t *testing.T) {
+	w := newCodeSSHWindow(t)
+	w.openSSHPage()
+
+	w.Click(w.control(ui.RoleButton, sshText("ssh_sidebar_new_folder")))
+	w.Await("new folder dialog did not open", func() bool {
+		return w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_folder_name")) &&
+			w.hasControl(ui.RoleButton, sshText("ssh_sidebar_cancel"))
+	})
+
+	w.Click(w.control(ui.RoleButton, sshText("ssh_sidebar_cancel")))
+	w.Await("clicking cancel did not close the new folder dialog", func() bool {
+		return !w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_folder_name"))
+	})
+}
+
+func TestCodeSSHConnectedGroupNotesAndSearch(t *testing.T) {
+	peer := newCodeSSHPeer(t)
+	w := newCodeSSHWindow(t)
+	first := w.saveSSHProfile("Alpha Server", peer.port)
+	second := w.saveSSHProfile("Beta Server", peer.port)
+
+	// Save notes on Alpha Server via protocol so we verify both persistence and UI rendering.
+	first.Notes = "Production East Primary"
+	first = support.Result[protocol.SshProfile](t, w.Do(protocol.Command{
+		Kind: "save_ssh",
+		Data: protocol.CommandSaveSshPayload{Profile: first, ExpectedRevision: first.Revision},
+	}))
+	first = support.Result[protocol.SshProfile](t, w.Do(protocol.Command{
+		Kind: "trust_ssh",
+		Data: protocol.CommandTrustSshPayload{Profile: first.ID, ExpectedRevision: first.Revision, Key: peer.key},
+	}))
+
+	w.openSSHPage()
+	w.Await("connected group empty state and server notes did not render", func() bool {
+		return w.Tester.HasText(sshText("ssh_sidebar_connected")) &&
+			w.Tester.HasText(sshText("ssh_sidebar_connected_empty")) &&
+			w.Tester.HasText("Production East Primary")
+	})
+
+	// Open connection to Alpha Server and verify it appears under Connected group.
+	w.openSSHTerminal(first)
+	w.Await("connected server did not replace empty connected hint", func() bool {
+		return !w.Tester.HasText(sshText("ssh_sidebar_connected_empty")) &&
+			w.Tester.HasText(first.Name)
+	})
+
+	// Toggle search bar from Servers group header and filter by note text.
+	w.Click(w.control(ui.RoleButton, sshText("ssh_sidebar_search")))
+	w.Await("search input did not open", func() bool {
+		return w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_search"))
+	})
+	w.Click(w.control(ui.RoleTextField, sshText("ssh_sidebar_search")))
+	w.Tester.Type("East Primary")
+	w.Await("search did not filter servers by notes", func() bool {
+		return w.Tester.HasText(first.Name) && !w.Tester.HasText(second.Name)
+	})
+
+	// Clear and collapse search by clicking the header search toggle again.
+	w.Click(w.control(ui.RoleButton, sshText("ssh_sidebar_search")))
+	w.Await("collapsing search did not restore all servers", func() bool {
+		return !w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_search")) &&
+			w.Tester.HasText(second.Name)
+	})
+}
+
+func TestCodeSSHImportCardDismissAndModalImport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := cryptossh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "id_ed25519"), pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "# Staging API box\nHost staging-api\n  HostName 192.0.2.10\n  Port 2222\n  User ops\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := newCodeSSHWindow(t)
+	w.openSSHPage()
+
+	// Import reminder card should appear initially.
+	w.Await("import reminder card did not appear", func() bool {
+		return w.hasControl(ui.RoleButton, sshText("ssh_import_card_title"))
+	})
+
+	// Clicking the card opens the import modal and scans our temp ~/.ssh.
+	w.Click(w.control(ui.RoleButton, sshText("ssh_import_card_title")))
+	w.Await("import modal did not display scanned host", func() bool {
+		return w.Tester.HasText(sshText("ssh_import_title")) &&
+			w.Tester.HasText("staging-api") &&
+			w.Tester.HasText("Staging API box")
+	})
+
+	// Click import confirm button and verify profile is saved as private_key with notes.
+	w.Click(w.control(ui.RoleButton, strings.ReplaceAll(sshText("ssh_import_confirm"), "%{count}", "1")))
+	w.Await("imported SSH profile did not appear in sidebar", func() bool {
+		return !w.Tester.HasText(sshText("ssh_import_title")) &&
+			w.Tester.HasText("staging-api")
+	})
+
+	profiles := support.Result[[]protocol.SshProfile](t, w.Do(protocol.Command{Kind: "list_ssh"}))
+	if len(profiles) != 1 {
+		t.Fatalf("len(profiles) = %d, want 1", len(profiles))
+	}
+	got := profiles[0]
+	if got.Name != "staging-api" || got.Notes != "Staging API box" || got.Host != "192.0.2.10" ||
+		got.Port != 2222 || got.Username != "ops" || got.Authentication != "private_key" || got.HostKey != nil {
+		t.Fatalf("unexpected imported SSH profile: %+v", got)
+	}
+
+	// Dismiss the import reminder card and verify it stays hidden without reopening the modal.
+	w.Click(w.control(ui.RoleButton, support.Label("close")))
+	w.Await("dismissing import card did not hide it", func() bool {
+		return !w.hasControl(ui.RoleButton, sshText("ssh_import_card_title")) &&
+			!w.Tester.HasText(sshText("ssh_import_title"))
+	})
+}

@@ -91,8 +91,11 @@ type sshPage struct {
 	refreshing      bool
 	refreshAgain    bool
 
-	editor       *connectionEditor
-	confirmation *confirmationDialog
+	editor                   *connectionEditor
+	importDlg                *sshImportDialog
+	scanSSH                  func() (sshScanResult, error)
+	importHintDismissedLocal bool
+	confirmation             *confirmationDialog
 	fileEdit     *fileEditDialog
 	transfer     *transferDialogState
 	commandOpen  bool
@@ -1305,6 +1308,10 @@ func (p *sshPage) closeDialog() {
 		p.editor.clearSecrets()
 		p.editor = nil
 	}
+	if p.importDlg != nil {
+		p.importDlg.clearSecrets()
+		p.importDlg = nil
+	}
 	p.fileEdit = nil
 	p.transfer = nil
 	p.confirmation = nil
@@ -1645,10 +1652,53 @@ func (p *sshPage) handleTransferAction(c *ui.Context, id protocol.RequestID, act
 
 // Sidebar callbacks and Shell workspace slots.
 
+func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
+	for _, info := range p.terminals {
+		if info.Status.Kind == "running" && info.Ssh != nil && *info.Ssh == id {
+			p.selectTerminal(info.ID, true)
+			return
+		}
+	}
+}
+
+func (p *sshPage) disconnectProfile(c *ui.Context, id protocol.SshID) {
+	if p.locked() {
+		return
+	}
+	var ids []protocol.TerminalID
+	for _, info := range p.terminals {
+		if info.Status.Kind == "running" && info.Ssh != nil && *info.Ssh == id {
+			ids = append(ids, info.ID)
+		}
+	}
+	for _, termID := range ids {
+		p.closeTerminal(c, termID)
+	}
+}
+
+func (p *sshPage) importHintDismissed() bool {
+	if p.importHintDismissedLocal {
+		return true
+	}
+	if p.services.HintDismissed != nil {
+		return p.services.HintDismissed(sshImportHintKey)
+	}
+	return false
+}
+
+func (p *sshPage) dismissImportHint() {
+	p.importHintDismissedLocal = true
+	if p.services.DismissHint != nil {
+		p.services.DismissHint(sshImportHintKey)
+	}
+}
+
 func (p *sshPage) sidebarCallbacks() sshSidebarCallbacks {
 	return sshSidebarCallbacks{
-		NewConnection: func(_ *ui.Context, folder string) { p.openEditor(nil, folder) },
-		Open:          func(c *ui.Context, id protocol.SshID) { p.openProfile(c, id) },
+		NewConnection:  func(_ *ui.Context, folder string) { p.openEditor(nil, folder) },
+		Open:           func(c *ui.Context, id protocol.SshID) { p.openProfile(c, id) },
+		FocusConnected: func(_ *ui.Context, id protocol.SshID) { p.focusConnectedProfile(id) },
+		Disconnect:     func(c *ui.Context, id protocol.SshID) { p.disconnectProfile(c, id) },
 		Edit: func(_ *ui.Context, id protocol.SshID) {
 			if prof, ok := p.findProfile(id); ok {
 				p.openEditor(&prof, "")
@@ -1660,11 +1710,13 @@ func (p *sshPage) sidebarCallbacks() sshSidebarCallbacks {
 				p.checkProfile(c, prof)
 			}
 		},
-		Run:          func(_ *ui.Context, id protocol.SshID) { p.openCommandDialog(id) },
-		Transfer:     func(_ *ui.Context, id protocol.SshID) { p.openTransferDialog(id) },
-		Remove:       func(c *ui.Context, id protocol.SshID) { p.promptRemoveProfile(c, id) },
-		RenameFolder: func(c *ui.Context, oldName, newName string) { p.renameFolder(c, oldName, newName) },
-		DeleteFolder: func(c *ui.Context, name string) { p.renameFolder(c, name, "") },
+		Run:               func(_ *ui.Context, id protocol.SshID) { p.openCommandDialog(id) },
+		Transfer:          func(_ *ui.Context, id protocol.SshID) { p.openTransferDialog(id) },
+		Remove:            func(c *ui.Context, id protocol.SshID) { p.promptRemoveProfile(c, id) },
+		RenameFolder:      func(c *ui.Context, oldName, newName string) { p.renameFolder(c, oldName, newName) },
+		DeleteFolder:      func(c *ui.Context, name string) { p.renameFolder(c, name, "") },
+		Import:            func(_ *ui.Context) { p.openImportDialog() },
+		DismissImportHint: func() { p.dismissImportHint() },
 	}
 }
 
@@ -1679,7 +1731,7 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 			if prof, ok := p.activeProfile(); ok {
 				activeID = prof.ID
 			}
-			p.sidebar.render(c, p.profiles, p.connectedProfileSet(), activeID, p.locked(), p.sidebarCallbacks())
+			p.sidebar.render(c, p.profiles, p.connectedProfileSet(), activeID, p.locked(), p.importHintDismissed(), p.sidebarCallbacks())
 		},
 		Title:  p.renderTitle,
 		Header: p.renderHeader,

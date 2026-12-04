@@ -96,7 +96,7 @@ func (p *window) slots() native.WorkspaceSlots {
 			MinDetailsWidth:    320,
 			DetailsLabel:       "ssh_assistant",
 			Navigation: func(c *ui.Context) {
-				p.sidebar.render(c, nil, nil, [16]byte{}, true, sshSidebarCallbacks{})
+				p.sidebar.render(c, nil, nil, [16]byte{}, true, true, sshSidebarCallbacks{})
 			},
 		}
 	}
