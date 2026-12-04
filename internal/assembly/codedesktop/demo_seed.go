@@ -838,7 +838,10 @@ func ensureDemoRole(ctx context.Context, w desktop.DemoWorkspace, spec roleSpec)
 					role.Model = spec.model
 					out, err := w.Do(ctx, protocol.Command{
 						Kind: "put_role",
-						Data: protocol.CommandPutRolePayload{Role: role},
+						Data: protocol.CommandPutRolePayload{
+							Role:             role,
+							ExpectedRevision: role.Revision,
+						},
 					})
 					if err != nil {
 						return protocol.RoleProfile{}, err

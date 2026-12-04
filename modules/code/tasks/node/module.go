@@ -67,7 +67,7 @@ func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input pro
 	}
 	perm := svc.contactExecutionPermission(target)
 	if _, hasBot := native.ServiceFor(host, bot.ModuleID); hasBot {
-		if botPerm := bot.ContactExecutionPermission(host, target); botPerm != "" && perm == "" {
+		if botPerm := bot.ContactExecutionPermission(host, target); botPerm != "" {
 			perm = botPerm
 		}
 	}
@@ -86,6 +86,10 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
 	svc.handleOwnerPreReviewTurnCompleted(ctx, host, ev)
 	svc.handleOwnerApprovalReviewTurnCompleted(ctx, host, ev)
+	svc.handleChannelTurnReply(ctx, host, ev)
+}
+
+func (svc *BoardService) handleChannelTurnReply(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
 	if strings.TrimSpace(ev.ReplyText) == "" {
 		return
 	}

@@ -38,6 +38,13 @@ type taskRecordCache struct {
 	loaded  bool
 }
 
+type connectorAccountOption struct {
+	ID      protocol.ConnectorAccountID `json:"id"`
+	Kind    string                      `json:"kind"`
+	Label   string                      `json:"label"`
+	Account string                      `json:"account"`
+}
+
 // boardView caches the latest CommandCenterState from a profile's tasks.Store
 // and integrates with live view.Services for real project names, Bot/Group
 // identities, native module RPCs, and right-panel tabs.
@@ -59,6 +66,11 @@ type boardView struct {
 
 	// Cached per-item activity records fetched asynchronously for task detail tabs.
 	records map[uint64]*taskRecordCache
+
+	// Cached connector accounts for External Sources dialog.
+	sourceAccounts       []connectorAccountOption
+	sourceAccountsLoaded bool
+	sourceAccountsBusy   bool
 }
 
 func newBoardView(store *service.Store) *boardView {
@@ -109,6 +121,7 @@ func (b *boardView) forceReload() {
 	}
 	b.mu.Lock()
 	b.loaded = false
+	clear(b.records)
 	b.mu.Unlock()
 	b.invalidate()
 }
@@ -622,12 +635,21 @@ func (b *boardView) pollEngineeringSources(project protocol.ProjectID, sourceID 
 			return 0, errors.New("tasks service unavailable")
 		}
 		res, err := callTasksModule[struct {
-			Polled int `json:"polled"`
+			Polled int               `json:"polled"`
+			Errors map[string]string `json:"errors,omitempty"`
 		}](services, context.Background(), "source_poll_now", project, map[string]any{
 			"project":   project,
 			"source_id": sourceID,
 		})
-		return res.Polled, err
+		if err != nil {
+			return res.Polled, err
+		}
+		for _, msg := range res.Errors {
+			if strings.TrimSpace(msg) != "" {
+				return res.Polled, errors.New(msg)
+			}
+		}
+		return res.Polled, nil
 	}
 	if services.Async == nil || services.Post == nil {
 		n, err := run()
@@ -665,6 +687,31 @@ func (b *boardView) cancelTask(item service.Item, done func(error)) {
 	}, done)
 }
 
+func (b *boardView) acceptOrMergeTask(item service.Item, done func(error)) {
+	if item.OwnerAction == service.OwnerActionMerge {
+		b.mergeTask(item, done)
+		return
+	}
+	b.acceptTask(item, done)
+}
+
+func (b *boardView) mergeTask(item service.Item, done func(error)) {
+	b.runAsyncMutation(func(services view.Services) error {
+		if services.Execute != nil && services.Prepare != nil {
+			_, err := callTasksModule[json.RawMessage](services, context.Background(), "task_merge_worktree", item.Project, map[string]any{
+				"item":     item.ID,
+				"revision": item.Revision,
+			})
+			return err
+		}
+		if b.store == nil {
+			return errors.New("tasks store unavailable")
+		}
+		_, err := b.store.Accept(item.ID, item.Revision, "")
+		return err
+	}, done)
+}
+
 func (b *boardView) acceptTask(item service.Item, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
@@ -686,8 +733,8 @@ func (b *boardView) promoteTriage(project protocol.ProjectID, triageID uint64, d
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			_, err := callTasksModule[service.Item](services, context.Background(), "triage_promote", project, map[string]any{
-				"project":   project,
-				"triage_id": triageID,
+				"project": project,
+				"id":      triageID,
 			})
 			return err
 		}
@@ -699,8 +746,8 @@ func (b *boardView) dismissTriage(project protocol.ProjectID, triageID uint64, d
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			_, err := callTasksModule[json.RawMessage](services, context.Background(), "triage_dismiss", project, map[string]any{
-				"project":   project,
-				"triage_id": triageID,
+				"project": project,
+				"id":      triageID,
 			})
 			return err
 		}
@@ -723,24 +770,25 @@ func (b *boardView) taskRecords(itemID uint64) []service.TaskRecord {
 		b.mu.Unlock()
 		return out
 	}
-	entry = &taskRecordCache{loading: true}
-	b.records[itemID] = entry
 	services := b.services
-	b.mu.Unlock()
-
 	if services.Execute == nil || services.Prepare == nil || services.Async == nil || services.Post == nil {
+		b.mu.Unlock()
 		return nil
 	}
+	entry = &taskRecordCache{loading: true}
+	b.records[itemID] = entry
+	b.mu.Unlock()
+
 	services.Async(func() {
 		res, err := callTasksModule[struct {
 			Records []service.TaskRecord `json:"records"`
-		}](services, context.Background(), "task_records", protocol.ProjectID{}, map[string]any{
+		}](services, context.Background(), "board_history", protocol.ProjectID{}, map[string]any{
 			"item": itemID,
 		})
 		services.Post(func(_ *ui.Context) {
 			b.mu.Lock()
 			entry.loading = false
-			entry.loaded = err == nil
+			entry.loaded = true
 			if err == nil {
 				entry.records = res.Records
 			}
@@ -749,4 +797,47 @@ func (b *boardView) taskRecords(itemID uint64) []service.TaskRecord {
 		})
 	})
 	return nil
+}
+
+func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	if !refresh && (b.sourceAccountsLoaded || b.sourceAccountsBusy) {
+		out := slices.Clone(b.sourceAccounts)
+		b.mu.Unlock()
+		return out
+	}
+	if b.sourceAccountsBusy {
+		out := slices.Clone(b.sourceAccounts)
+		b.mu.Unlock()
+		return out
+	}
+	services := b.services
+	if services.Execute == nil || services.Prepare == nil || services.Async == nil || services.Post == nil {
+		out := slices.Clone(b.sourceAccounts)
+		b.mu.Unlock()
+		return out
+	}
+	b.sourceAccountsBusy = true
+	out := slices.Clone(b.sourceAccounts)
+	b.mu.Unlock()
+
+	services.Async(func() {
+		res, err := callTasksModule[struct {
+			Accounts []connectorAccountOption `json:"accounts"`
+		}](services, context.Background(), "source_accounts", protocol.ProjectID{}, map[string]any{})
+		services.Post(func(_ *ui.Context) {
+			b.mu.Lock()
+			b.sourceAccountsBusy = false
+			b.sourceAccountsLoaded = true
+			if err == nil {
+				b.sourceAccounts = res.Accounts
+			}
+			b.mu.Unlock()
+			b.invalidate()
+		})
+	})
+	return out
 }

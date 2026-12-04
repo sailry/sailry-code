@@ -266,18 +266,16 @@ func renderTaskContextMenu(c *ui.Context, m *ui.Menu, bv *boardView, router *tas
 		}
 		if m.Item(label).Chosen() {
 			run(func() {
-				bv.acceptTask(item, func(err error) {
+				bv.acceptOrMergeTask(item, func(err error) {
 					if err != nil {
 						kit.Toast(c, kit.Failed, err.Error())
 					}
 				})
 			})
 		}
-		if m.Item(i18n.T(c, "tasks_menu_rework")).Chosen() {
+		if sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_rework")).Chosen() {
 			run(func() {
-				if sctx != nil && sctx.Mention != nil {
-					sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
-				}
+				sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
 			})
 		}
 	}
@@ -477,21 +475,6 @@ func statusLabel(c *ui.Context, status service.Status) string {
 	}
 }
 
-func statusTone(status service.Status) kit.Tone {
-	switch status {
-	case service.Done:
-		return kit.Positive
-	case service.InProgress:
-		return kit.Caution
-	case service.InReview:
-		return kit.Info
-	case service.Failed:
-		return kit.Negative
-	default:
-		return kit.Neutral
-	}
-}
-
 func renderStatusDot(c *ui.Context, status service.Status) {
 	pal := theme.Of(c)
 	dot := ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Shrink(0)
@@ -506,18 +489,5 @@ func renderStatusDot(c *ui.Context, status service.Status) {
 		dot.Background(pal.Danger)
 	default:
 		dot.Border(1, pal.MutedForeground)
-	}
-}
-
-func healthLabel(c *ui.Context, h service.Health) string {
-	switch h {
-	case service.HealthOnTrack:
-		return i18n.T(c, "tasks_health_on_track")
-	case service.HealthAtRisk:
-		return i18n.T(c, "tasks_health_at_risk")
-	case service.HealthOffTrack:
-		return i18n.T(c, "tasks_health_off_track")
-	default:
-		return i18n.T(c, "tasks_health_unknown")
 	}
 }

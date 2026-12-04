@@ -167,6 +167,18 @@ func (r *taskLinkRouter) openProjectFeedback(project protocol.ProjectID) {
 }
 
 func (r *taskLinkRouter) openInbox(id uint64) {
+	if r != nil && r.bv != nil && id != 0 {
+		for _, inb := range r.bv.snapshot().Inbox {
+			if inb.ID == id {
+				if inb.Item != 0 {
+					r.openTask(inb.Item)
+					return
+				}
+				r.openProjectFeedback(inb.Project)
+				return
+			}
+		}
+	}
 	r.openProjectFeedback(protocol.ProjectID{})
 }
 
@@ -675,7 +687,7 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 							kit.Primary(c.Key("accept"), label, false).Children(func() {
 								ui.Text(c, label)
 							}).OnClick(func() {
-								bv.acceptTask(item, func(err error) {
+								bv.acceptOrMergeTask(item, func(err error) {
 									if err != nil {
 										kit.Toast(c, kit.Failed, err.Error())
 									}
@@ -847,13 +859,5 @@ func renderFeedbackPanel(c *ui.Context, bv *boardView, project protocol.ProjectI
 				})
 			}
 		})
-	})
-}
-
-func renderSessionPanel(c *ui.Context, tab native.PanelTab) {
-	pal := theme.Of(c)
-	ui.Column(c.Key("session-panel")).Fill().Padding(16).Gap(8).Children(func() {
-		ui.Text(c.Key("title"), i18n.T(c, "tasks_session_title")).FontSize(16).FontWeight(600).TextColor(pal.Foreground)
-		ui.Text(c.Key("id"), tab.ID).FontSize(14).TextColor(pal.MutedForeground)
 	})
 }

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -36,6 +37,7 @@ type sourcesDialogState struct {
 	sourceID           string
 	expectedRev        uint64
 	kind               service.SourceKind
+	accountKey         string
 	target             string
 	branch             string
 	commentOnDelivered bool
@@ -66,6 +68,7 @@ func (d *sourcesDialogState) sync(b *boardView) {
 	d.sourceID = ""
 	d.expectedRev = 0
 	d.kind = service.SourceKindGitHubRepo
+	d.accountKey = ""
 	d.target = ""
 	d.branch = ""
 	d.commentOnDelivered = false
@@ -81,6 +84,7 @@ func (d *sourcesDialogState) startAdd() {
 	d.sourceID = ""
 	d.expectedRev = 0
 	d.kind = service.SourceKindGitHubRepo
+	d.accountKey = ""
 	d.target = ""
 	d.branch = ""
 	d.commentOnDelivered = false
@@ -94,6 +98,11 @@ func (d *sourcesDialogState) startEdit(src service.ProjectSource) {
 	d.sourceID = src.ID
 	d.expectedRev = src.Revision
 	d.kind = src.Kind
+	if src.Account != (protocol.ConnectorAccountID{}) {
+		d.accountKey = src.Account.String()
+	} else {
+		d.accountKey = ""
+	}
 	d.target = engineeringSourceTarget(src)
 	d.branch = src.Branch
 	d.commentOnDelivered = src.TwoWay.CommentOnDelivered
@@ -136,6 +145,45 @@ func engineeringSourceLabel(c *ui.Context, kind service.SourceKind) string {
 	return i18n.T(c, "tasks_source_"+string(kind))
 }
 
+func connectorKindForSource(kind service.SourceKind) string {
+	switch kind {
+	case service.SourceKindGitHubRepo:
+		return "github"
+	case service.SourceKindGitLabProject:
+		return "gitlab"
+	case service.SourceKindGiteeRepo:
+		return "gitee"
+	case service.SourceKindGiteaRepo:
+		return "gitea"
+	case service.SourceKindBitbucketRepo:
+		return "bitbucket"
+	case service.SourceKindLinearTeam:
+		return "linear"
+	case service.SourceKindJiraProject:
+		return "jira"
+	case service.SourceKindSentryProject:
+		return "sentry"
+	case service.SourceKindRSSFeed:
+		return "http"
+	default:
+		return ""
+	}
+}
+
+func matchingConnectorAccounts(all []connectorAccountOption, kind service.SourceKind) []connectorAccountOption {
+	want := connectorKindForSource(kind)
+	if want == "" {
+		return nil
+	}
+	var out []connectorAccountOption
+	for _, acc := range all {
+		if strings.EqualFold(strings.TrimSpace(acc.Kind), want) {
+			out = append(out, acc)
+		}
+	}
+	return out
+}
+
 func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 	d := sourcesDialogOf(c)
 	d.sync(b)
@@ -148,9 +196,11 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 	sources := b.projectEngineeringSources(d.project)
 	open := d.open
 	closeDialog := func() {
+		if d.busy {
+			return
+		}
 		d.open = false
 		d.editing = false
-		d.busy = false
 		d.problem = ""
 	}
 
@@ -163,18 +213,32 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 			d.problem = "Target is required"
 			return
 		}
-		src := service.ProjectSource{
-			ID:      d.sourceID,
-			Project: d.project,
-			Kind:    d.kind,
-			Enabled: true,
-			Target:  target,
-			Branch:  strings.TrimSpace(d.branch),
-			TwoWay: service.SourceTwoWay{
-				CommentOnDelivered: d.commentOnDelivered,
-				CommentOnDone:      d.commentOnDone,
-				CloseIssueOnDone:   d.closeIssueOnDone,
-			},
+		var src service.ProjectSource
+		if d.sourceID != "" {
+			for _, existing := range sources {
+				if existing.ID == d.sourceID {
+					src = existing
+					break
+				}
+			}
+		}
+		src.ID = d.sourceID
+		src.Project = d.project
+		src.Kind = d.kind
+		if rawAcc := strings.TrimSpace(d.accountKey); rawAcc != "" {
+			if accID, err := protocol.ParseConnectorAccountID(rawAcc); err == nil {
+				src.Account = accID
+			}
+		} else if d.kind == service.SourceKindRSSFeed {
+			src.Account = protocol.ConnectorAccountID{}
+		}
+		src.Enabled = true
+		src.Target = target
+		src.Branch = strings.TrimSpace(d.branch)
+		src.TwoWay = service.SourceTwoWay{
+			CommentOnDelivered: d.commentOnDelivered,
+			CommentOnDone:      d.commentOnDone,
+			CloseIssueOnDone:   d.closeIssueOnDone,
 		}
 		switch d.kind {
 		case service.SourceKindGitHubRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo:
@@ -227,12 +291,39 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 								opts = append(opts, kit.SelectOption{Value: string(k), Label: engineeringSourceLabel(c, k)})
 							}
 							val := string(d.kind)
-							kit.SelectField(c.Key("sel"), "tasks-source-kind", &val, kit.SelectProps{
+							_, changed := kit.SelectField(c.Key("sel"), "tasks-source-kind", &val, kit.SelectProps{
 								Options:  opts,
 								Disabled: d.sourceID != "" || d.busy,
 							})
-							d.kind = service.SourceKind(val)
+							if changed {
+								d.kind = service.SourceKind(val)
+								d.accountKey = ""
+							}
 						})
+						accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
+						if d.kind != service.SourceKindRSSFeed || len(accounts) > 0 {
+							renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
+								if len(accounts) == 0 {
+									ui.Text(c.Key("no-acc"), i18n.T(c, "tasks_sources_no_account")).FontSize(14).TextColor(pal.MutedForeground)
+									return
+								}
+								accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
+								if d.kind == service.SourceKindRSSFeed {
+									accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
+								}
+								for _, acc := range accounts {
+									label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
+									accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
+								}
+								if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
+									d.accountKey = accounts[0].ID.String()
+								}
+								kit.SelectField(c.Key("acc-sel"), "tasks-source-account", &d.accountKey, kit.SelectProps{
+									Options:  accOpts,
+									Disabled: !canWrite || d.busy,
+								})
+							})
+						}
 						renderStackedField(c, "target", i18n.T(c, "tasks_sources_target"), true, func() {
 							ui.TextInput(c.Key("in"), &d.target).Label(i18n.T(c, "tasks_sources_target")).
 								Placeholder(i18n.T(c, "tasks_sources_target_placeholder")).
@@ -272,21 +363,24 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 							kit.IconButton(c.Key("poll"), icons.RotateCw, i18n.T(c, "tasks_sources_poll_now"), 28, false).
 								Disabled(d.polling).OnClick(func() {
 								d.polling = true
+								polledTpl := i18n.T(c, "tasks_sources_polled", "count", "__COUNT__")
 								b.pollEngineeringSources(src.Project, src.ID, func(count int, err error) {
 									d.polling = false
 									if err != nil {
 										kit.Toast(c, kit.Failed, err.Error())
 										return
 									}
-									kit.Toast(c, kit.Done, i18n.T(c, "tasks_sources_polled", "count", count))
+									kit.Toast(c, kit.Done, strings.ReplaceAll(polledTpl, "__COUNT__", fmt.Sprint(count)))
 								})
 							})
 							kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "tasks_project_configure"), 28, false).
 								Disabled(!canWrite).OnClick(func() { d.startEdit(src) })
 							kit.IconButton(c.Key("del"), icons.Trash, i18n.T(c, "tasks_sources_delete"), 28, false).
 								Disabled(!canWrite || d.busy).OnClick(func() {
+								d.busy = true
 								deletedMsg := i18n.T(c, "tasks_sources_deleted")
 								b.deleteEngineeringSource(src.Project, src.ID, src.Revision, func(err error) {
+									d.busy = false
 									if err != nil {
 										kit.Toast(c, kit.Failed, err.Error())
 										return

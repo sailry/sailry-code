@@ -309,8 +309,8 @@ func (p *sshPage) renderDialogFrame(c *ui.Context, key string, title string, wid
 		maxH = h - 96
 	}
 	kit.Dialog(c.Key(key), &open, func() {
-		ui.Column(c.Key("frame")).Width(p.dialogWidth(c, width)).MaxHeight(maxH).MinHeight(0).Gap(16).Children(func() {
-			ui.Text(c.Key("title"), title).FontSize(16).FontWeight(600).TextColor(theme.Of(c).Foreground)
+		ui.Column(c.Key("frame")).Width(p.dialogWidth(c, width)).MaxHeight(maxH).MinHeight(0).Gap(0).Children(func() {
+			kit.DialogHeader(c, title)
 			body()
 			if footer != nil {
 				ui.Row(c.Key("footer")).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(8).Children(footer)

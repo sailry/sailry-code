@@ -3,6 +3,7 @@ package tasksnode
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/bot"
@@ -22,8 +23,19 @@ func BotOptions() []bot.Option {
 		bot.WithTurnOriginMatcher(isTaskTurnOrigin),
 		bot.WithIMCommandHandler(taskIMCommandHandler),
 		bot.WithIMReplyFormatter(formatTaskIMReply),
-		bot.WithTurnCompletionObserver(module{}.OnTurnCompleted),
+		bot.WithTurnCompletionObserver(onBotTurnCompleted),
 	}
+}
+
+func onBotTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
+	if host == nil || ev.Turn == (protocol.TurnID{}) || strings.TrimSpace(ev.ReplyText) == "" {
+		return
+	}
+	svc, ok := boardServiceFor(host)
+	if !ok || svc == nil || svc.store == nil {
+		return
+	}
+	svc.handleChannelTurnReply(ctx, host, ev)
 }
 
 func isTaskTurnOrigin(inv *native.AgentInvocation) bool {
