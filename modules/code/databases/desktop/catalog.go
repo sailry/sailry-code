@@ -130,7 +130,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 					}
 					row.Children(func() {
 						ui.Icon(c, icons.Database).Size(15, 15).Shrink(0).TextColor(p.MutedForeground)
-						ui.Text(c, dbName).FontSize(14).SingleLine().Grow(1).MinWidth(0).TextColor(p.Foreground)
+						ui.Text(c, dbName).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.Foreground)
 					})
 					if row.Clicked() {
 						cat.current = dbID
@@ -155,7 +155,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 								}
 								rRow.Children(func() {
 									ui.Icon(c, icons.RotateCw).Size(14, 14).Shrink(0).TextColor(p.MutedForeground)
-									ui.Text(c, i18n.T(c, "db_refresh")).FontSize(14).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
+									ui.Text(c, i18n.T(c, "db_refresh")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
 								})
 								if rRow.Clicked() {
 									target := dbName
@@ -168,7 +168,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 								lRow := lParts.Row.Label(i18n.T(c, "db_catalog_loading")).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius).Disabled(true)
 								lRow.Children(func() {
 									kit.BusySized(c, 13)
-									ui.Text(c, i18n.T(c, "db_catalog_loading")).FontSize(14).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
+									ui.Text(c, i18n.T(c, "db_catalog_loading")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
 								})
 							}
 							return
@@ -179,7 +179,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 							eParts := tree.Item(nil)
 							eRow := eParts.Row.Label(i18n.T(c, "db_tables_empty")).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius).Disabled(true)
 							eRow.Children(func() {
-								ui.Text(c, i18n.T(c, "db_tables_empty")).FontSize(14).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
+								ui.Text(c, i18n.T(c, "db_tables_empty")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
 							})
 							return
 						}
@@ -199,7 +199,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 							}
 							tRow.Children(func() {
 								ui.Icon(c, icons.Table).Size(15, 15).Shrink(0).TextColor(p.MutedForeground)
-								ui.Text(c, label).FontSize(14).SingleLine().Grow(1).MinWidth(0).TextColor(p.Foreground)
+								ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.Foreground)
 							})
 							if tRow.Clicked() {
 								cat.current = tableID

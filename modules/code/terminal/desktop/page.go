@@ -101,7 +101,7 @@ func render(c *ui.Context, s *settings.State) {
 					// hundredth of the range, which the rounding below undid.
 					ui.Slider(c.Key("slider"), &m.FontSize, 8, 32).Step(1).Label(title).Grow(1)
 					m.FontSize = float64(int(m.FontSize + 0.5))
-					ui.Textf(c, "%d", int(m.FontSize)).FontSize(14).TextColor(foreground)
+					ui.Textf(c, "%d", int(m.FontSize)).FontSize(kit.RowFont).TextColor(foreground)
 				})
 			})
 			title = i18n.T(c, "settings_font_family")

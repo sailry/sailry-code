@@ -8,8 +8,82 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	cryptossh "golang.org/x/crypto/ssh"
 )
+
+func TestSSHImportBannerSVGsSupported(t *testing.T) {
+	if u := sshImportBannerDarkSVG.Unsupported(); len(u) > 0 {
+		t.Fatalf("sshImportBannerDarkSVG has unsupported features: %v", u)
+	}
+	if u := sshImportBannerLightSVG.Unsupported(); len(u) > 0 {
+		t.Fatalf("sshImportBannerLightSVG has unsupported features: %v", u)
+	}
+}
+
+func TestSSHImportHintCardRendersTextAndHandlesActions(t *testing.T) {
+	cat := i18n.New(Locales)
+	var sidebar sshSidebar
+	imported := 0
+	dismissed := 0
+	cb := sshSidebarCallbacks{
+		Import: func(*ui.Context) {
+			imported++
+		},
+		DismissImportHint: func() {
+			dismissed++
+		},
+	}
+
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		sidebar.renderImportHintCard(c, false, cb)
+	}, 360, 140, ui.TesterOptions{})
+	tester.SetLocale("zh-CN")
+	tester.Frame()
+
+	title := cat.In("zh-CN", "ssh_import_card_title")
+	desc := cat.In("zh-CN", "ssh_import_card_desc")
+	if !tester.HasText(title) {
+		t.Fatalf("expected import card title %q in rendered texts %v", title, tester.Texts())
+	}
+	if !tester.HasText(desc) {
+		t.Fatalf("expected import card desc %q in rendered texts %v", desc, tester.Texts())
+	}
+
+	cardInfo, ok := tester.AccessByRole(ui.RoleButton, title)
+	if !ok {
+		t.Fatalf("missing import card button with label %q", title)
+	}
+	tester.ClickAt(
+		cardInfo.Bounds.X+cardInfo.Bounds.W/2,
+		cardInfo.Bounds.Y+cardInfo.Bounds.H/2,
+	)
+	tester.Frame()
+	if imported != 1 {
+		t.Fatalf("clicking import card invoked Import %d times, want 1", imported)
+	}
+
+	closeLabel := cat.In("zh-CN", "close")
+	if closeLabel == "close" {
+		closeLabel = i18n.In("zh-CN", "close")
+	}
+	dismissInfo, ok := tester.AccessByRole(ui.RoleButton, closeLabel)
+	if !ok {
+		t.Fatalf("missing dismiss button with label %q", closeLabel)
+	}
+	tester.ClickAt(
+		dismissInfo.Bounds.X+dismissInfo.Bounds.W/2,
+		dismissInfo.Bounds.Y+dismissInfo.Bounds.H/2,
+	)
+	tester.Frame()
+	if dismissed != 1 {
+		t.Fatalf("clicking dismiss button invoked DismissImportHint %d times, want 1", dismissed)
+	}
+}
 
 func writeTestEd25519Key(t *testing.T, path string, passphrase string) {
 	t.Helper()

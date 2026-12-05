@@ -40,7 +40,7 @@ func renderTree(project *native.Project, c *ui.Context, _ bool, open func(string
 func (t *fileTree) toolbar(c *ui.Context) {
 	p := theme.Of(c)
 	ui.Row(c.Key("file-header")).Height(40).Shrink(0).PaddingX(8).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-		ui.Text(c, i18n.T(c, "file_tree")).FontSize(14).SingleLine().Grow(1).Shrink(1)
+		ui.Text(c, i18n.T(c, "file_tree")).FontSize(controls.RowFont).SingleLine().Grow(1).Shrink(1)
 		controls.MenuButton(c.Key("create"), "file-create-"+t.project.ID, func(b ui.Element) {
 			controls.IconLook(c, b, icons.Plus, i18n.T(c, "files_create"), "", 28, false)
 		}, func(m *controls.Menu) { t.createMenu(c, m) }, controls.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})

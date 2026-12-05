@@ -67,7 +67,7 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 	if state.Kind == "directory" && details {
 		initialize = func() {
 			label := i18n.T(c, "git_initialize")
-			kit.Primary(c.Key("initialize"), label, false).Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(func() { pr.dispatch(c, native.GitAction{Kind: "git_initialize"}) })
+			kit.Primary(c.Key("initialize"), label, false).Children(func() { ui.Text(c, label).FontSize(kit.RowFont) }).OnClick(func() { pr.dispatch(c, native.GitAction{Kind: "git_initialize"}) })
 		}
 	}
 	ui.Column(c.Key("git-empty")).Grow(1).Center().Padding(16).Gap(12).Children(func() {
@@ -79,7 +79,10 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 		if len(state.Repositories) > 0 {
 			ui.Column(c.Key("repositories")).FillWidth().MaxWidth(384).Border(1, theme.Of(c).Border).Radius(theme.Of(c).Radius).Children(func() {
 				for index, name := range state.Repositories {
-					ui.Row(c.Key(index)).Padding(8, 12).Gap(8).Children(func() { ui.Icon(c, icons.Folder).FontSize(14); ui.Text(c, name).FontSize(14).SingleLine() })
+					ui.Row(c.Key(index)).Padding(8, 12).Gap(8).Children(func() {
+						ui.Icon(c, icons.Folder).FontSize(kit.RowFont)
+						ui.Text(c, name).FontSize(kit.RowFont).SingleLine()
+					})
 				}
 			})
 			if initialize != nil {

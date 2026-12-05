@@ -314,7 +314,10 @@ func (w *dbWorkspace) notice(key string) {
 
 func (w *dbWorkspace) writeClipboard(text string) {
 	if w.services.WriteClipboard != nil {
-		_ = w.services.WriteClipboard(text)
+		if err := w.services.WriteClipboard(text); err != nil {
+			f := requestFault(err)
+			w.reportFault(&f)
+		}
 	}
 }
 
@@ -1262,7 +1265,7 @@ func (w *dbWorkspace) slots() native.WorkspaceSlots {
 		Navigation:         w.sidebar.render,
 		Title: func(c *ui.Context) {
 			if current == nil {
-				ui.Text(c, i18n.T(c, "db_title")).FontSize(14).FontWeight(600).SingleLine()
+				ui.Text(c, i18n.T(c, "db_title")).FontSize(kit.RowFont).SingleLine()
 				return
 			}
 			selected := ""
@@ -1354,7 +1357,7 @@ func (w *dbWorkspace) render(c *ui.Context) {
 								label := i18n.T(c, "db_new")
 								kit.Primary(c.Key("db-new"), label, w.locked()).Children(func() {
 									ui.Icon(c, icons.Plus).FontSize(15).Shrink(0)
-									ui.Text(c, label).FontSize(14).SingleLine()
+									ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
 								}).OnClick(func() {
 									w.openEditor(nil, "")
 								})

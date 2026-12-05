@@ -271,10 +271,7 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 
 	kit.Dialog(c.Key("db-editor-dialog"), &w.editorOpen, func() {
 		ui.Column(c.Key("db-editor-root")).Width(width).Gap(12).Children(func() {
-			// Header
-			ui.Column(c.Key("head")).FillWidth().Shrink(0).Padding(0, 32, 8, 0).Children(func() {
-				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.PopoverForeground)
-			})
+			kit.DialogHeader(c, title)
 
 			// Scrollable form body
 			ui.Scroll(c.Key("body")).FillWidth().MaxHeight(dialogBodyMaxHeight(c)).Children(func() {
@@ -451,7 +448,7 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 								ui.Scroll(c.Key("db-sharing-projects")).FillWidth().MaxHeight(160).Children(func() {
 									ui.Column(c).FillWidth().Gap(6).PaddingY(4).Children(func() {
 										if len(w.projects) == 0 {
-											ui.Text(c, i18n.T(c, "db_sharing_empty")).FontSize(14).TextColor(p.MutedForeground)
+											ui.Text(c, i18n.T(c, "db_sharing_empty")).FontSize(kit.RowFont).TextColor(p.MutedForeground)
 											return
 										}
 										for _, proj := range w.projects {
@@ -497,7 +494,7 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 				})
 				saveLabel := i18n.T(c, "db_save")
 				kit.Primary(c.Key("db-save"), saveLabel, locked).Children(func() {
-					ui.Text(c, saveLabel).FontSize(14).SingleLine()
+					ui.Text(c, saveLabel).FontSize(kit.RowFont).SingleLine()
 				}).OnClick(func() {
 					if !w.locked() {
 						w.saveEditor(false)
@@ -519,10 +516,7 @@ func (w *dbWorkspace) renderSQLDialog(c *ui.Context) {
 
 	kit.Dialog(c.Key("db-sql-dialog"), &w.sqlOpen, func() {
 		ui.Column(c.Key("db-sql-root")).Width(width).Gap(12).Children(func() {
-			// Header
-			ui.Column(c.Key("head")).FillWidth().Shrink(0).Padding(0, 32, 8, 0).Children(func() {
-				ui.Text(c, i18n.T(c, "db_new_query")).FontSize(14).FontWeight(600).TextColor(p.PopoverForeground)
-			})
+			kit.DialogHeader(c, i18n.T(c, "db_new_query"))
 
 			// SQL Code editor
 			box := ui.Column(c.Key("db-sql")).FillWidth().MinWidth(0).Height(12*20+16).PaddingY(8).
@@ -554,7 +548,7 @@ func (w *dbWorkspace) renderSQLDialog(c *ui.Context) {
 			ui.Row(c.Key("db-sql-footer")).FillWidth().Shrink(0).MinWidth(0).Gap(8).AlignItems(ui.Center).Padding(12, 0, 0, 0).Children(func() {
 				ui.Row(c.Key("db-execution-target")).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, icons.Database).Size(15, 15).Shrink(0).TextColor(p.MutedForeground)
-					ui.Text(c, w.targetDatabaseName()).FontSize(14).TextColor(p.MutedForeground).SingleLine().MinWidth(0)
+					ui.Text(c, w.targetDatabaseName()).FontSize(kit.RowFont).TextColor(p.MutedForeground).SingleLine().MinWidth(0)
 				})
 				kit.Secondary(c.Key("db-sql-cancel"), i18n.T(c, "db_cancel")).OnClick(func() {
 					w.sqlOpen = false
@@ -587,7 +581,7 @@ func (w *dbWorkspace) renderUnknownRecoveryBar(c *ui.Context) {
 	p := theme.Of(c)
 	ui.Row(c.Key("db-pending-bar")).FillWidth().Shrink(0).Padding(8, 12).Gap(8).
 		AlignItems(ui.Center).Background(p.Muted).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
-		ui.Text(c, i18n.T(c, "db_unknown")).FontSize(14).TextColor(p.Foreground).Grow(1).MinWidth(0)
+		ui.Text(c, i18n.T(c, "db_unknown")).FontSize(kit.RowFont).TextColor(p.Foreground).Grow(1).MinWidth(0)
 		w.renderPendingRecoveryControls(c)
 	})
 }
@@ -607,11 +601,9 @@ func (w *dbWorkspace) renderConfirmDialog(c *ui.Context) {
 
 	kit.Dialog(c.Key("db-confirm-dialog"), &w.confirmOpen, func() {
 		ui.Column(c.Key("db-confirm-root")).Width(width).Gap(12).Children(func() {
-			ui.Column(c.Key("head")).FillWidth().Shrink(0).Padding(0, 32, 8, 0).Children(func() {
-				ui.Text(c, conf.title).FontSize(14).FontWeight(600).TextColor(p.PopoverForeground)
-			})
+			kit.DialogHeader(c, conf.title)
 			ui.Column(c.Key("db-confirm")).FillWidth().Gap(8).Children(func() {
-				ui.Text(c, conf.message).FontSize(14).TextColor(p.PopoverForeground)
+				ui.Text(c, conf.message).FontSize(kit.RowFont).TextColor(p.PopoverForeground)
 			})
 			ui.Row(c.Key("footer")).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.End).Padding(12, 0, 0, 0).Children(func() {
 				kit.Secondary(c.Key("db-confirm-cancel"), i18n.T(c, "db_cancel")).OnClick(func() {

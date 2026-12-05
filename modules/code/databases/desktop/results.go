@@ -125,7 +125,7 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 					}
 				}
 				w.resultsTable.list.HeaderCell = func(cell ui.Element, _ int) {
-					cell.FontSize(12).TextColor(p.MutedForeground)
+					cell.FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
 				}
 				w.resultsTable.list.CellMenu = func(m *ui.Menu, row, col int) {
 					absRow := first + row
@@ -153,7 +153,7 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 							if val.Kind == "null" {
 								color = p.MutedForeground
 							}
-							ui.Text(c, text).FontSize(14).FontFeatures("tnum").TextColor(color).SingleLine()
+							ui.Text(c, text).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(color).SingleLine()
 						})
 					}).Grow(1).FillWidth()
 				})
@@ -184,11 +184,11 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 		ui.Row(c.Key("db-results-footer")).Height(40).FillWidth().Shrink(0).PaddingX(12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			if len(columns) > 0 {
-				ui.Text(c, i18n.T(c, "db_rows", "count", totalRows)).FontSize(13).FontFeatures("tnum").
+				ui.Text(c, i18n.T(c, "db_rows", "count", totalRows)).FontSize(kit.RowFont).FontFeatures("tnum").
 					TextColor(p.MutedForeground).SingleLine().Shrink(0)
 				if result != nil && result.Truncated {
-					ui.Text(c, i18n.T(c, "db_truncated")).FontSize(12).TextColor(p.MutedForeground).
-						Padding(2, 8).Radius(6).Background(p.Muted).SingleLine().Shrink(0)
+					ui.Text(c, i18n.T(c, "db_truncated")).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).
+						Padding(2, 8).Radius(p.Radius).Background(p.Muted).SingleLine().Shrink(0)
 				}
 			}
 			if runningQuery {
@@ -204,7 +204,7 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 				Height(28).PaddingX(8).Gap(6).Radius(p.Radius).Center().Shrink(0).Cursor(ui.CursorPointer), w.historyOpen)
 			histBtn.Children(func() {
 				ui.Icon(c, icons.Clock).FontSize(14).Shrink(0)
-				ui.Text(c, historyLabel).FontSize(13).SingleLine()
+				ui.Text(c, historyLabel).FontSize(kit.RowFont).SingleLine()
 			})
 			histBtn.OnClick(func() {
 				w.historyOpen = !w.historyOpen
@@ -215,7 +215,7 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 				Height(28).PaddingX(8).Gap(6).Radius(p.Radius).Center().Shrink(0).Disabled(w.locked()).Cursor(ui.CursorPointer), false)
 			newBtn.Children(func() {
 				ui.Icon(c, icons.Plus).FontSize(14).Shrink(0)
-				ui.Text(c, newQueryLabel).FontSize(13).SingleLine()
+				ui.Text(c, newQueryLabel).FontSize(kit.RowFont).SingleLine()
 			})
 			newBtn.OnClick(func() {
 				if !w.locked() && w.openedProfile() != nil && w.catalog != nil {
@@ -292,7 +292,7 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 				{Title: i18n.T(c, "db_log_duration"), ID: "duration", Width: 84, MinWidth: 64, MaxWidth: 200, Align: ui.End},
 			}
 			w.historyTable.list.HeaderCell = func(cell ui.Element, _ int) {
-				cell.FontSize(12).TextColor(p.MutedForeground)
+				cell.FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
 			}
 			w.historyTable.list.CellMenu = func(m *ui.Menu, row, _ int) {
 				abs := first + row
@@ -336,15 +336,15 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 					cell.Children(func() {
 						switch col {
 						case 0:
-							ui.Text(c, entry.sql).FontSize(14).TextColor(p.Foreground).SingleLine()
+							ui.Text(c, entry.sql).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine()
 						case 1:
 							tone := p.Foreground
 							if isErr {
 								tone = p.Warning
 							}
-							ui.Text(c, statusText).FontSize(14).FontFeatures("tnum").TextColor(tone).SingleLine()
+							ui.Text(c, statusText).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(tone).SingleLine()
 						case 2:
-							ui.Text(c, durText).FontSize(14).FontFeatures("tnum").TextColor(p.MutedForeground).SingleLine()
+							ui.Text(c, durText).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(p.MutedForeground).SingleLine()
 						}
 					})
 				}).Grow(1).FillWidth()
@@ -458,7 +458,7 @@ func renderPagination(c *ui.Context, key string, current, total, visible int, on
 	ui.Row(c.Key(key)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 		prev := kit.Ghost(c.Key("prev"), "‹", false).Label(i18n.T(c, "db_prev_page")).Height(26).PaddingX(6).Disabled(current <= 1)
 		prev.Children(func() {
-			ui.Text(c, "‹").FontSize(14).SingleLine()
+			ui.Text(c, "‹").FontSize(kit.RowFont).SingleLine()
 		})
 		prev.OnClick(func() { onChange(max(1, current-1)) })
 
@@ -468,14 +468,14 @@ func renderPagination(c *ui.Context, key string, current, total, visible int, on
 			label := strconv.Itoa(pg)
 			btn := kit.Ghost(c.Key(pg), label, pg == current).Height(26).PaddingX(8)
 			btn.Children(func() {
-				ui.Text(c, label).FontSize(14).SingleLine()
+				ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
 			})
 			btn.OnClick(func() { onChange(pg) })
 		}
 
 		next := kit.Ghost(c.Key("next"), "›", false).Label(i18n.T(c, "db_next_page")).Height(26).PaddingX(6).Disabled(current >= total)
 		next.Children(func() {
-			ui.Text(c, "›").FontSize(14).SingleLine()
+			ui.Text(c, "›").FontSize(kit.RowFont).SingleLine()
 		})
 		next.OnClick(func() { onChange(min(total, current+1)) })
 	})

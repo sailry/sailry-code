@@ -49,7 +49,7 @@ func (pr *repository) history(c *ui.Context, own bool) {
 			return
 		}
 		if v.log.Partial {
-			ui.Text(c, i18n.T(c, "git_history_partial")).FontSize(14).Padding(8).TextColor(p.MutedForeground)
+			ui.Text(c, i18n.T(c, "git_history_partial")).FontSize(kit.RowFont).Padding(8).TextColor(p.MutedForeground)
 		}
 		switch {
 		case v.log.Loading:
@@ -57,7 +57,7 @@ func (pr *repository) history(c *ui.Context, own bool) {
 		case v.log.Next:
 			label := i18n.T(c, "files_load_more")
 			kit.Ghost(c.Key("more"), label, false).FillWidth().Height(32).TextColor(p.MutedForeground).Children(func() {
-				ui.Text(c, label).FontSize(14).SingleLine()
+				ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
 			}).OnClick(func() {
 				if pr.host.Read != nil {
 					pr.gitHistoryMore()
@@ -453,13 +453,13 @@ func (pr *repository) historyList(c *ui.Context) {
 				ui.Box(c).Absolute().Left(5.5).Top(0).Bottom(0).Width(1).Background(p.MutedForeground)
 				ui.Box(c).Size(8, 8).Radius(4).Background(p.MutedForeground)
 			})
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).PaddingY(6).Children(func() {
-				ui.Text(c, subject).FontSize(14).SingleLine()
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).PaddingY(6).Children(func() {
+				ui.Text(c, subject).FontSize(kit.RowFont).SingleLine()
 				ui.Row(c).Gap(8).MinWidth(0).TextColor(p.MutedForeground).Children(func() {
 					field := func(icon *ui.SVG, value string, shrink float32) {
 						ui.Row(c).Gap(4).MinWidth(0).Shrink(shrink).Children(func() {
 							ui.Icon(c, icon).FontSize(12).Shrink(0)
-							ui.Text(c, value).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
+							ui.Text(c, value).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0)
 						})
 					}
 					field(icons.Hash, cm.ID[:min(8, len(cm.ID))], 0)

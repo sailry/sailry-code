@@ -184,7 +184,7 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 						}
 					}
 					ui.Icon(c, icon).FontSize(16).TextColor(p.MutedForeground)
-					ui.Text(c, entry.name).FontSize(14).SingleLine().Shrink(1)
+					ui.Text(c, entry.name).FontSize(controls.RowFont).SingleLine().Shrink(1)
 				})
 				if folder != nil {
 					item.Group(func() {
@@ -212,7 +212,7 @@ func (t *fileTree) tail(c *ui.Context, name string) {
 	button := func(key string, disabled bool, choose func()) {
 		label := i18n.T(c, key)
 		controls.Ghost(c.Key(key), label, false).Disabled(disabled).Height(28).PaddingX(12).
-			Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(choose)
+			Children(func() { ui.Text(c, label).FontSize(controls.RowFont) }).OnClick(choose)
 	}
 	if state.failed {
 		button("refresh", false, func() { t.refresh(name) })
@@ -221,7 +221,7 @@ func (t *fileTree) tail(c *ui.Context, name string) {
 		button("files_load_more", state.read != nil, func() { t.more(name) })
 	}
 	if state.partial {
-		ui.Text(c.Key("partial"), i18n.T(c, "files_listing_partial")).FontSize(14).PaddingX(12).TextColor(theme.Of(c).MutedForeground)
+		ui.Text(c.Key("partial"), i18n.T(c, "files_listing_partial")).FontSize(controls.RowFont).PaddingX(12).TextColor(theme.Of(c).MutedForeground)
 	}
 }
 

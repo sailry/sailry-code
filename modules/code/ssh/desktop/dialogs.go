@@ -354,7 +354,7 @@ func (p *sshPage) renderUnknownRecoveryBar(c *ui.Context) {
 	pal := theme.Of(c)
 	ui.Row(c.Key("ssh-pending-bar")).FillWidth().Shrink(0).Padding(8, 12).Gap(8).
 		AlignItems(ui.Center).Background(pal.Muted).BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-		ui.Text(c, i18n.T(c, "ssh_unknown")).FontSize(14).TextColor(pal.Foreground).Grow(1).MinWidth(0)
+		ui.Text(c, i18n.T(c, "ssh_unknown")).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).MinWidth(0)
 		p.renderPendingRecoveryControls(c)
 	})
 }
@@ -369,8 +369,8 @@ func (p *sshPage) renderHostKeyDialog(c *ui.Context, hk protocol.SshOutcomeHostK
 			if hk.Changed {
 				msgKey, color = "ssh_key_changed", pal.Danger
 			}
-			ui.Text(c, i18n.T(c, msgKey)).FontSize(14).TextColor(color)
-			ui.Text(c, hk.Key.Fingerprint).FontSize(13).TextColor(pal.MutedForeground).Selectable()
+			ui.Text(c, i18n.T(c, msgKey)).FontSize(kit.RowFont).TextColor(color)
+			ui.Text(c, hk.Key.Fingerprint).FontSize(kit.RowFont).TextColor(pal.MutedForeground).Selectable()
 			p.renderUncertainFeedback(c)
 		})
 	}, func() {
@@ -379,7 +379,7 @@ func (p *sshPage) renderHostKeyDialog(c *ui.Context, hk protocol.SshOutcomeHostK
 		})
 		trustLabel := i18n.T(c, "ssh_trust")
 		kit.Primary(c.Key("trust"), trustLabel, locked).Children(func() {
-			ui.Text(c, trustLabel).FontSize(14).SingleLine()
+			ui.Text(c, trustLabel).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			p.trustHostKey(c, hk.Key)
 		})
@@ -390,7 +390,7 @@ func (p *sshPage) renderConfirmDialog(c *ui.Context, dlg *confirmationDialog) {
 	locked := p.locked()
 	title := i18n.T(c, dlg.titleKey)
 	p.renderDialogFrame(c, "ssh-confirm-dialog", title, 480, func() {
-		ui.Text(c, dlg.text).FontSize(14).TextColor(theme.Of(c).Foreground)
+		ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(theme.Of(c).Foreground)
 	}, func() {
 		kit.Secondary(c.Key("cancel"), i18n.T(c, "settings_cancel")).OnClick(func() {
 			p.closeDialog()
@@ -589,7 +589,7 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 				})
 
 				if ed.original.Revision > 0 {
-					ui.Text(c, i18n.T(c, "ssh_keep_credential")).FontSize(13).TextColor(pal.MutedForeground)
+					ui.Text(c, i18n.T(c, "ssh_keep_credential")).FontSize(kit.RowFont).TextColor(pal.MutedForeground)
 				}
 				p.renderUncertainFeedback(c)
 			})
@@ -604,7 +604,7 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 		})
 		saveLabel := i18n.T(c, "settings_save")
 		kit.Primary(c.Key("save"), saveLabel, locked || picking).Children(func() {
-			ui.Text(c, saveLabel).FontSize(14).SingleLine()
+			ui.Text(c, saveLabel).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			p.saveEditor(c, ed)
 		})
@@ -634,7 +634,7 @@ func (p *sshPage) renderFileEditDialog(c *ui.Context, dlg *fileEditDialog) {
 		})
 		saveLabel := i18n.T(c, "settings_save")
 		kit.Primary(c.Key("save"), saveLabel, locked).Children(func() {
-			ui.Text(c, saveLabel).FontSize(14).SingleLine()
+			ui.Text(c, saveLabel).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			p.submitFileEdit(c)
 		})
@@ -665,7 +665,7 @@ func (p *sshPage) renderCommandDialog(c *ui.Context) {
 						})
 					}
 					if completed.Truncated {
-						ui.Text(c, i18n.T(c, "ssh_command_truncated")).FontSize(13).TextColor(theme.Of(c).MutedForeground)
+						ui.Text(c, i18n.T(c, "ssh_command_truncated")).FontSize(kit.RowFont).TextColor(theme.Of(c).MutedForeground)
 					}
 				}
 			}
@@ -676,7 +676,7 @@ func (p *sshPage) renderCommandDialog(c *ui.Context) {
 			p.closeDialog()
 		})
 		kit.Primary(c.Key("run"), title, locked || strings.TrimSpace(p.commandText) == "").Children(func() {
-			ui.Text(c, title).FontSize(14).SingleLine()
+			ui.Text(c, title).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			p.runSSHCommand(c)
 		})
@@ -748,7 +748,7 @@ func (p *sshPage) renderTransferDialog(c *ui.Context, dlg *transferDialogState) 
 		})
 		uploadLabel := i18n.T(c, "ssh_upload")
 		kit.Primary(c.Key("upload"), uploadLabel, locked || noTree).Children(func() {
-			ui.Text(c, uploadLabel).FontSize(14).SingleLine()
+			ui.Text(c, uploadLabel).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			p.submitTransferFile(c, protocol.SshDirectionUpload)
 		})

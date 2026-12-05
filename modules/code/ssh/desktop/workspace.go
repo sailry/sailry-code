@@ -1435,7 +1435,9 @@ func (p *sshPage) runFileAction(c *ui.Context, b *sftpBrowser, action, target st
 		p.loadBrowser(b, b.path, false)
 	case "copy_path":
 		if len(paths) > 0 && p.services.WriteClipboard != nil {
-			_ = p.services.WriteClipboard(strings.Join(paths, "\n"))
+			if err := p.services.WriteClipboard(strings.Join(paths, "\n")); err != nil {
+				p.toast(c, "clipboard-error", "error", err.Error())
+			}
 		}
 	case "copy", "cut":
 		if len(paths) > 0 {
@@ -1761,7 +1763,7 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 
 func (p *sshPage) renderTitle(c *ui.Context) {
 	if len(p.terminals) == 0 {
-		ui.Text(c.Key("title"), i18n.T(c, "ssh")).FontSize(14).SingleLine().Shrink(1).TextColor(theme.Of(c).Foreground)
+		ui.Text(c.Key("title"), i18n.T(c, "ssh")).FontSize(kit.RowFont).SingleLine().Shrink(1).TextColor(theme.Of(c).Foreground)
 		return
 	}
 	tabs := make([]kit.NavigationTab, 0, len(p.terminals))

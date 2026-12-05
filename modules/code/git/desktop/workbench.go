@@ -40,7 +40,7 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 		b := kit.Ghost(c.Key("branch"), branch, false).Height(28).PaddingX(8).Gap(6).Shrink(1).MinWidth(0).Justify(ui.Start).Disabled(!pr.gitWritable())
 		b.Children(func() {
 			ui.Icon(c, icons.Network).FontSize(14).Shrink(0)
-			ui.Text(c, branch).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, branch).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0)
 			ui.Icon(c, icons.ChevronDown).FontSize(12).Shrink(0).TextColor(p.MutedForeground)
 		}).OnClick(func() { g.choose("git_checkout", g.checkout(), "git_checkout").run(c) })
 		ui.Spacer(c)
@@ -111,7 +111,7 @@ func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) {
 		label := i18n.T(c, "git_diff")
 		b := kit.Ghost(c.Key("diff"), label, false).Height(28).PaddingX(8).Disabled(len(entries) == 0)
 		kit.Tooltip(c, b, i18n.T(c, "git_view_diff"))
-		b.Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(func() { open(allChanges) })
+		b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont) }).OnClick(func() { open(allChanges) })
 		stats(c, p, add, del)
 		ui.Spacer(c)
 		g := pr.menus(c)
@@ -166,10 +166,10 @@ func (pr *repository) stageState(row *changeRow) (checked, mixed, enabled bool) 
 // stats is a change's +N −M, each only when not 0.
 func stats(c *ui.Context, p *theme.Palette, add, del int) {
 	if add > 0 {
-		ui.Textf(c, "+%d", add).FontSize(12).Shrink(0).TextColor(p.Success)
+		ui.Textf(c, "+%d", add).FontSize(kit.CaptionFont).Shrink(0).TextColor(p.Success)
 	}
 	if del > 0 {
-		ui.Textf(c, "−%d", del).FontSize(12).Shrink(0).TextColor(p.Danger)
+		ui.Textf(c, "−%d", del).FontSize(kit.CaptionFont).Shrink(0).TextColor(p.Danger)
 	}
 }
 
@@ -269,15 +269,15 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 					switch {
 					case r.entry != nil:
 						k := kind(*r.entry, r.scope())
-						ui.Text(c, k).FontSize(12).FontWeight(600).Width(12).TextAlign(ui.Center).Shrink(0).TextColor(statusColor(p, k))
+						ui.Text(c, k).FontSize(kit.CaptionFont).Width(12).TextAlign(ui.Center).Shrink(0).TextColor(statusColor(p, k))
 					case !group:
 						ui.Icon(c, icons.Folder).FontSize(16).Shrink(0).TextColor(p.MutedForeground)
 					}
 					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
-						ui.Text(c, label).FontSize(14).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						if r.entry != nil && !v.nav.hierarchical {
 							if dir := parentDir(r.entry.Path); dir != "" {
-								ui.Text(c, dir).FontSize(14).SingleLine().Shrink(1).MinWidth(0).MaxWidthPercent(40).TextColor(p.MutedForeground)
+								ui.Text(c, dir).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0).MaxWidthPercent(40).TextColor(p.MutedForeground)
 							}
 						}
 					})
@@ -360,13 +360,13 @@ func (pr *repository) commitBox(c *ui.Context, stacked bool) {
 				if v.amend {
 					label := i18n.T(c, "git_amend")
 					kit.Ghost(c.Key("amend"), label, false).Height(20).PaddingX(6).
-						Children(func() { ui.Text(c, label).FontSize(14) }).OnClick(func() { pr.toggleAmend() })
+						Children(func() { ui.Text(c, label).FontSize(kit.RowFont) }).OnClick(func() { pr.toggleAmend() })
 				}
 				if v.signoff {
-					ui.Text(c, i18n.T(c, "git_signoff")).FontSize(14)
+					ui.Text(c, i18n.T(c, "git_signoff")).FontSize(kit.RowFont)
 				}
 				if v.skip {
-					ui.Text(c, i18n.T(c, "git_skip_hooks")).FontSize(14)
+					ui.Text(c, i18n.T(c, "git_skip_hooks")).FontSize(kit.RowFont)
 				}
 			})
 		}
@@ -393,7 +393,7 @@ func (pr *repository) commitBox(c *ui.Context, stacked bool) {
 			}
 			box.Children(func() {
 				label := i18n.T(c, "git_commit_message")
-				area := ui.TextAreaBase(c.Key("message"), &v.commit).Placeholder(label).Label(label).FillWidth().Height(h).FontSize(14)
+				area := ui.TextAreaBase(c.Key("message"), &v.commit).Placeholder(label).Label(label).FillWidth().Height(h).FontSize(kit.RowFont)
 				top := float32(0)
 				if line {
 					area.PaddingY(6)
@@ -575,9 +575,9 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 					}
 					ui.Icon(c, arrow).FontSize(12).Shrink(0).TextColor(p.MutedForeground)
 					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
-						ui.Text(c, baseName(ch.Path)).FontSize(14).SingleLine().Shrink(1).MinWidth(0)
+						ui.Text(c, baseName(ch.Path)).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0)
 						if dir := parentDir(ch.Path); dir != "" {
-							ui.Text(c, dir).FontSize(14).SingleLine().Shrink(1).MinWidth(0).TextColor(p.MutedForeground)
+							ui.Text(c, dir).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0).TextColor(p.MutedForeground)
 						}
 					})
 					stats(c, p, ch.Added, ch.Removed)
@@ -595,14 +595,14 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 				if open {
 					metadata := ch.Diff
 					if metadata.Scope == "all" && metadata.Binary {
-						ui.Text(c, native.BinaryDiff(c, metadata.Size)).FontSize(14).Padding(8, 12).TextColor(p.MutedForeground)
+						ui.Text(c, native.BinaryDiff(c, metadata.Size)).FontSize(kit.RowFont).Padding(8, 12).TextColor(p.MutedForeground)
 					} else {
 						box := ui.Column(c.Key("diff")).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
 						old, next := native.DiffTexts(box, *ch)
 						kit.Diff(c, box, old, next,
 							kit.DiffOptions{Language: editor.LanguageFor(ch.Path), Fit: true, Split: native.DiffSplit(c, narrow)})
 						if metadata.Scope == "all" && metadata.Partial {
-							ui.Text(c, i18n.T(c, "git_diff_partial")).FontSize(14).Padding(8, 12).TextColor(p.MutedForeground)
+							ui.Text(c, i18n.T(c, "git_diff_partial")).FontSize(kit.RowFont).Padding(8, 12).TextColor(p.MutedForeground)
 						}
 					}
 				}

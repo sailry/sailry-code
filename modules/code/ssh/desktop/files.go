@@ -230,7 +230,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				pathBox.Children(func() {
 					label := i18n.T(c, "ssh_remote_path")
 					in := ui.TextInputBase(c.Key("path-input"), &b.pathInput).
-						Grow(1).FontSize(13).TextColor(pal.Foreground).PlaceholderColor(pal.MutedForeground).
+						Grow(1).FontSize(kit.RowFont).TextColor(pal.Foreground).PlaceholderColor(pal.MutedForeground).
 						Label(label).Placeholder(label).Disabled(busy)
 					if b.needFocusPath {
 						in.Focus()
@@ -305,7 +305,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 					kit.Ghost(c.Key("retry"), i18n.T(c, "refresh"), false).Disabled(busy).OnClick(func() {
 						p.loadBrowser(b, b.path, false)
 					}).Children(func() {
-						ui.Text(c, i18n.T(c, "refresh")).FontSize(14).SingleLine()
+						ui.Text(c, i18n.T(c, "refresh")).FontSize(kit.RowFont).SingleLine()
 					})
 				})
 			case empty && !busy:
@@ -350,7 +350,7 @@ func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 	b.listState.Selected = &b.selectedRow
 	b.listState.Selection = &b.selected
 	b.listState.HeaderCell = func(cell ui.Element, _ int) {
-		cell.FontSize(12).TextColor(pal.MutedForeground)
+		cell.FontSize(kit.CaptionFont).TextColor(pal.MutedForeground)
 	}
 	b.listState.CellMenu = func(m *ui.Menu, row, _ int) {
 		target := ""
@@ -390,14 +390,14 @@ func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 						}
 						ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icon).FontSize(15).Shrink(0).TextColor(pal.MutedForeground)
-							ui.Text(c, entry.Name).FontSize(14).TextColor(textColor).SingleLine().MinWidth(0)
+							ui.Text(c, entry.Name).FontSize(kit.RowFont).TextColor(textColor).SingleLine().MinWidth(0)
 						})
 					case 1:
-						ui.Text(c, formatFileSize(entry)).FontSize(13).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(c, formatFileSize(entry)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					case 2:
-						ui.Text(c, formatFileMode(entry.Mode)).FontSize(13).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(c, formatFileMode(entry.Mode)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					case 3:
-						ui.Text(c, formatFileModified(entry.ModifiedMs)).FontSize(13).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(c, formatFileModified(entry.ModifiedMs)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					}
 				})
 			}).Grow(1).FillWidth()
@@ -414,7 +414,9 @@ func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 		}
 		if table.Shortcut(ui.Cmd, ui.KeyC) {
 			if paths := b.selectedPaths(); len(paths) > 0 && p.services.WriteClipboard != nil {
-				_ = p.services.WriteClipboard(strings.Join(paths, "\n"))
+				if err := p.services.WriteClipboard(strings.Join(paths, "\n")); err != nil {
+					p.toast(c, "clipboard-error", "error", err.Error())
+				}
 			}
 		}
 	})
@@ -471,7 +473,7 @@ func (p *sshPage) renderTransferJob(c *ui.Context, job transferSnapshot) {
 	pal := theme.Of(c)
 	ui.Column(c.Key("ssh-transfer-"+job.ID.String())).FillWidth().Shrink(0).Padding(8, 12).Gap(4).
 		BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-		ui.Text(c, job.Source).FontSize(12).TextColor(pal.Foreground).SingleLine()
+		ui.Text(c, job.Source).FontSize(kit.CaptionFont).TextColor(pal.Foreground).SingleLine()
 		if job.HasProgress {
 			frac := 1.0
 			if job.Size > 0 {
@@ -480,7 +482,7 @@ func (p *sshPage) renderTransferJob(c *ui.Context, job transferSnapshot) {
 			ui.Progress(c.Key("progress"), frac).FillWidth().Height(4).Label(i18n.T(c, "ssh_transfer"))
 		}
 		if job.CanReplace {
-			ui.Text(c, i18n.T(c, "ssh_files_exists")).FontSize(12).TextColor(pal.MutedForeground)
+			ui.Text(c, i18n.T(c, "ssh_files_exists")).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground)
 		}
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if job.CanReplace {
@@ -507,7 +509,7 @@ func (p *sshPage) renderTransferJob(c *ui.Context, job transferSnapshot) {
 			kit.Ghost(c.Key("close"), closeLabel, false).OnClick(func() {
 				p.handleTransferAction(c, job.ID, closeAction)
 			}).Children(func() {
-				ui.Text(c, closeLabel).FontSize(12).SingleLine()
+				ui.Text(c, closeLabel).FontSize(kit.CaptionFont).SingleLine()
 			})
 		})
 	})

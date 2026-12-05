@@ -367,7 +367,7 @@ func (s *dbSidebar) renderDialogs(c *ui.Context) {
 		})
 		saveLabel := i18n.T(c, "db_sidebar_save")
 		kit.Primary(c.Key("save"), saveLabel, strings.TrimSpace(s.dialogDraft) == "").Children(func() {
-			ui.Text(c, saveLabel).FontSize(14).SingleLine()
+			ui.Text(c, saveLabel).FontSize(kit.RowFont).SingleLine()
 		}).OnClick(func() {
 			s.submitFolderDialog(c)
 		})
