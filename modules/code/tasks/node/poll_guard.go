@@ -356,6 +356,19 @@ func wrapAsyncResumeTool(tool native.Tool, guard *turnTaskPollGuard) native.Tool
 			if json.Unmarshal(raw, &meta) == nil && (meta.Item != 0 || meta.Session != (protocol.SessionID{})) {
 				guard.recordStarted(meta.Item, meta.Session, protocol.RequestID{})
 			}
+			var obj map[string]any
+			if json.Unmarshal(raw, &obj) == nil && obj != nil {
+				obj["delivery_mode"] = "async_event_driven"
+				if meta.Item != 0 {
+					obj["next_step"] = fmt.Sprintf(
+						"Execution resumed asynchronously for #T-%d. Completion, failures, questions, and approvals will notify automatically via events. End your turn immediately—do NOT call list_project_tasks or read_task_session to poll or wait.",
+						meta.Item,
+					)
+				} else {
+					obj["next_step"] = "Execution resumed asynchronously. Completion, failures, questions, and approvals will notify automatically via events. End your turn immediately—do NOT call list_project_tasks or read_task_session to poll or wait."
+				}
+				res.Value = obj
+			}
 		}
 		return res
 	}

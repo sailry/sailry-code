@@ -665,10 +665,15 @@ func TestStepBAnswerTaskQuestionPrepareValidation(t *testing.T) {
 		t.Fatal("Prepare should reject non-local user before standing approval")
 	}
 	host.user = protocol.User{ID: protocol.UserID{1}, Local: true}
-	if err := tool.Prepare(context.Background(), native.ToolRequest{
-		ID: "ok", Name: "answer_task_question",
-		Arguments: json.RawMessage(`{"session":"` + alphaSess.String() + `","answer":"us-east"}`),
-	}); err != nil {
+	valid := native.ToolRequest{ID: "ok", Name: "answer_task_question", Arguments: json.RawMessage(`{"session":"` + alphaSess.String() + `","answer":"us-east"}`)}
+	if err := tool.Prepare(t.Context(), valid); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("plain Host prepare did not reject unisolated follow-up: %v", err)
+	}
+	tool, err = buildAnswerTaskQuestionTool(catalogSpec(t, "answer_task_question"), &isolatedWorkHost{workHost: host}, svc, inv, alpha, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tool.Prepare(t.Context(), valid); err != nil {
 		t.Fatalf("Prepare should accept valid in-scope waiting task, got %v", err)
 	}
 }

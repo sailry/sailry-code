@@ -37,21 +37,24 @@ func imTaskStatusLabel(item assistant.Item) string {
 type ownerIMActionKind string
 
 const (
-	imActionApprove ownerIMActionKind = "approve"
-	imActionDeny    ownerIMActionKind = "deny"
-	imActionAccept  ownerIMActionKind = "accept"
-	imActionReturn  ownerIMActionKind = "return"
-	imActionOption  ownerIMActionKind = "option"
+	imActionApprove         ownerIMActionKind = "approve"
+	imActionDeny            ownerIMActionKind = "deny"
+	imActionAccept          ownerIMActionKind = "accept"
+	imActionReturn          ownerIMActionKind = "return"
+	imActionOption          ownerIMActionKind = "option"
+	imActionInvalidApproval ownerIMActionKind = "invalid_approval"
 )
 
 type ownerIMCommand struct {
-	Kind      ownerIMActionKind
-	TaskID    uint64 // non-zero when explicitly targeted (e.g. "同意 #T-3")
-	OptionIdx int    // 1-based when numeric menu selection (e.g. "1", "2", "3")
-	Reason    string
+	Kind       ownerIMActionKind
+	TaskID     uint64 // non-zero when explicitly targeted (e.g. "同意 #T-3")
+	ApprovalID protocol.ApprovalID
+	OptionIdx  int // 1-based when numeric menu selection (e.g. "1", "2", "3")
+	Reason     string
 }
 
 var (
+	imBoundApprovalRe   = regexp.MustCompile(`(?i)^(1|同意|批准|允许|确认|approve|2|拒绝|取消|不通过|不同意|deny)\s+(?:#?(?:t-)?(\d+)\s+)?#a-(\S*)(?:\s+(.+))?$`)
 	imExplicitAcceptRe  = regexp.MustCompile(`(?i)^(通过|验收|完成|合并|accept)\s+#?(?:t-)?(\d+)(?:\s+(.+))?$`)
 	imExplicitReturnRe  = regexp.MustCompile(`(?i)^(打回|退回|重做|return|reject)\s+#?(?:t-)?(\d+)(?:\s+(.+))?$`)
 	imExplicitApproveRe = regexp.MustCompile(`(?i)^(同意|批准|允许|确认|approve)\s+#?(?:t-)?(\d+)$`)
@@ -64,6 +67,24 @@ func parseOwnerIMCommand(raw string) (ownerIMCommand, bool) {
 	body := strings.TrimSpace(raw)
 	if body == "" || strings.ContainsRune(body, '\n') {
 		return ownerIMCommand{}, false
+	}
+	if m := imBoundApprovalRe.FindStringSubmatch(body); m != nil {
+		cmd := ownerIMCommand{Kind: imActionApprove, Reason: strings.TrimSpace(m[4])}
+		switch strings.ToLower(m[1]) {
+		case "2", "拒绝", "取消", "不通过", "不同意", "deny":
+			cmd.Kind = imActionDeny
+		}
+		if m[2] != "" {
+			id, err := strconv.ParseUint(m[2], 10, 64)
+			if err != nil || id == 0 {
+				return ownerIMCommand{Kind: imActionInvalidApproval}, true
+			}
+			cmd.TaskID = id
+		}
+		if err := cmd.ApprovalID.UnmarshalText([]byte(m[3])); err != nil || cmd.ApprovalID == (protocol.ApprovalID{}) || (cmd.Kind == imActionApprove && cmd.Reason != "") {
+			return ownerIMCommand{Kind: imActionInvalidApproval}, true
+		}
+		return cmd, true
 	}
 	if m := imExplicitAcceptRe.FindStringSubmatch(body); len(m) >= 3 {
 		if id, err := strconv.ParseUint(m[2], 10, 64); err == nil && id > 0 {
@@ -129,10 +150,11 @@ type pendingIMCandidate struct {
 func (c pendingIMCandidate) label() string {
 	switch c.Kind {
 	case "approval":
+		ref := "#A-" + c.Approval.Approval.ID.String()
 		if c.Task.ID == 0 {
-			return fmt.Sprintf("• [待审批] %s", summarizeApprovalTool(c.Approval.Tool, c.Approval.Arguments))
+			return fmt.Sprintf("• %s [待审批] %s", ref, summarizeApprovalTool(c.Approval.Tool, c.Approval.Arguments))
 		}
-		return fmt.Sprintf("• #T-%d [待审批] %s（%s）", c.Task.ID, compactLine(c.Task.Title, 50), summarizeApprovalTool(c.Approval.Tool, c.Approval.Arguments))
+		return fmt.Sprintf("• #T-%d %s [待审批] %s（%s）", c.Task.ID, ref, compactLine(c.Task.Title, 50), summarizeApprovalTool(c.Approval.Tool, c.Approval.Arguments))
 	case "review":
 		return fmt.Sprintf("• #T-%d [待验收] %s", c.Task.ID, compactLine(c.Task.Title, 60))
 	case "inbox":
@@ -161,6 +183,9 @@ func handleOwnerIMCommand(
 	if !ok {
 		return false, "", false, nil
 	}
+	if cmd.Kind == imActionInvalidApproval {
+		return true, "审批指令无效，请复制通知中的完整指令。", false, nil
+	}
 	allowedProjects, err := authorizedProjects(ctx, host)
 	if err != nil {
 		return false, "", false, err
@@ -187,6 +212,10 @@ func handleOwnerIMCommand(
 		}
 		return executeExplicitTaskIMCommand(ctx, host, svc, item, cmd)
 	}
+	if cmd.ApprovalID != (protocol.ApprovalID{}) {
+		// A notice without a task was sent for the chat session itself.
+		return executeExplicitTaskIMCommand(ctx, host, svc, assistant.Item{Assignment: sessionID}, cmd)
+	}
 
 	// Context-aware short replies (e.g. "1", "同意", "2 修改意见", "拒绝"):
 	// only intercept when there is at least one pending owner action in scope.
@@ -209,7 +238,7 @@ func handleOwnerIMCommand(
 	}
 	if len(candidates) > 1 {
 		var b strings.Builder
-		b.WriteString("当前有多个待处理项，请带上任务编号回复（例如「同意 #T-2」「通过 #T-2」或「打回 #T-2 修改意见」）：\n")
+		b.WriteString("当前有多个待处理项，请复制审批通知中的完整指令，或用「通过 #T-编号」「打回 #T-编号 修改意见」处理验收：\n")
 		for _, c := range candidates {
 			b.WriteString(c.label())
 			b.WriteByte('\n')
@@ -219,9 +248,9 @@ func handleOwnerIMCommand(
 	cand := candidates[0]
 	switch cand.Kind {
 	case "approval":
-		return executeIMApprovalCandidate(ctx, host, cand.Task, *cand.Approval, cmd)
+		return true, imApprovalNeedsID, false, nil
 	case "review":
-		return executeIMReviewCandidate(ctx, host, svc, cand.Task, cmd)
+		return true, fmt.Sprintf("请用「通过 #T-%d」验收，或用「打回 #T-%d 修改意见」退回。", cand.Task.ID, cand.Task.ID), false, nil
 	case "inbox":
 		if cmd.OptionIdx > 0 && cmd.OptionIdx <= len(cand.Inbox.Options) {
 			reply, mutated, err := resolveIMInboxOption(ctx, host, svc, *cand.Inbox, cmd.OptionIdx)
@@ -273,9 +302,10 @@ func collectPendingIMCandidates(
 		}
 		if hasApprovalHost && item.Assignment != (protocol.SessionID{}) && item.Status != assistant.Done {
 			checkedSessions[item.Assignment] = true
-			if pending, err := approvalHost.ListPendingSessionApprovals(ctx, item.Assignment); err == nil && len(pending) > 0 {
-				p := pending[0]
-				approvals = append(approvals, pendingIMCandidate{Kind: "approval", Task: item, Approval: &p})
+			if pending, err := approvalHost.ListPendingSessionApprovals(ctx, item.Assignment); err == nil {
+				for _, p := range pending {
+					approvals = append(approvals, pendingIMCandidate{Kind: "approval", Task: item, Approval: &p})
+				}
 			}
 		}
 		if item.NeedsOwnerReview() {
@@ -283,9 +313,10 @@ func collectPendingIMCandidates(
 		}
 	}
 	if hasApprovalHost && sessionID != (protocol.SessionID{}) && !checkedSessions[sessionID] {
-		if pending, err := approvalHost.ListPendingSessionApprovals(ctx, sessionID); err == nil && len(pending) > 0 {
-			p := pending[0]
-			approvals = append(approvals, pendingIMCandidate{Kind: "approval", Task: assistant.Item{Assignment: sessionID}, Approval: &p})
+		if pending, err := approvalHost.ListPendingSessionApprovals(ctx, sessionID); err == nil {
+			for _, p := range pending {
+				approvals = append(approvals, pendingIMCandidate{Kind: "approval", Task: assistant.Item{Assignment: sessionID}, Approval: &p})
+			}
 		}
 	}
 	var inboxCands []pendingIMCandidate
@@ -304,6 +335,9 @@ func collectPendingIMCandidates(
 	return out
 }
 
+const imApprovalNeedsID = "请复制审批通知中的完整指令，审批必须带原审批编号 #A-…。"
+const imApprovalUnavailable = "此审批已处理、已过期或不在当前范围内。"
+
 func executeExplicitTaskIMCommand(
 	ctx context.Context,
 	host native.Host,
@@ -311,28 +345,23 @@ func executeExplicitTaskIMCommand(
 	item assistant.Item,
 	cmd ownerIMCommand,
 ) (bool, string, bool, error) {
-	approvalHost, hasApprovalHost := host.(native.SessionApprovalHost)
-	var pending []native.PendingSessionApproval
-	if hasApprovalHost && item.Assignment != (protocol.SessionID{}) {
-		pending, _ = approvalHost.ListPendingSessionApprovals(ctx, item.Assignment)
-	}
 	switch cmd.Kind {
-	case imActionApprove:
-		if len(pending) > 0 {
-			return executeIMApprovalCandidate(ctx, host, item, pending[0], cmd)
+	case imActionApprove, imActionDeny:
+		if cmd.ApprovalID == (protocol.ApprovalID{}) {
+			return true, imApprovalNeedsID, false, nil
 		}
-		if item.NeedsOwnerReview() {
-			return executeIMReviewCandidate(ctx, host, svc, item, ownerIMCommand{Kind: imActionAccept, TaskID: item.ID})
+		if h, ok := host.(native.SessionApprovalHost); ok && item.Assignment != (protocol.SessionID{}) {
+			pending, err := h.ListPendingSessionApprovals(ctx, item.Assignment)
+			if err != nil {
+				return true, fmt.Sprintf("审批查询失败：%s", sanitizeExternalError(err)), false, nil
+			}
+			for _, p := range pending {
+				if p.Approval.ID == cmd.ApprovalID {
+					return executeIMApprovalCandidate(ctx, host, item, p, cmd)
+				}
+			}
 		}
-		return true, fmt.Sprintf("#T-%d 当前没有待审批或待验收项（当前状态：%s）。", item.ID, imTaskStatusLabel(item)), false, nil
-	case imActionDeny:
-		if len(pending) > 0 {
-			return executeIMApprovalCandidate(ctx, host, item, pending[0], cmd)
-		}
-		if item.NeedsOwnerReview() {
-			return executeIMReviewCandidate(ctx, host, svc, item, ownerIMCommand{Kind: imActionReturn, TaskID: item.ID, Reason: cmd.Reason})
-		}
-		return true, fmt.Sprintf("#T-%d 当前没有待审批或待验收项（当前状态：%s）。", item.ID, imTaskStatusLabel(item)), false, nil
+		return true, imApprovalUnavailable, false, nil
 	case imActionAccept, imActionReturn:
 		if !item.NeedsOwnerReview() {
 			return true, fmt.Sprintf("#T-%d 当前状态为「%s」，仅待验收任务可执行此操作。", item.ID, imTaskStatusLabel(item)), false, nil
@@ -356,9 +385,9 @@ func executeIMApprovalCandidate(
 	}
 	var decision protocol.ConversationDecision
 	switch cmd.Kind {
-	case imActionApprove, imActionAccept:
+	case imActionApprove:
 		decision = protocol.ConversationDecision{Kind: "approve"}
-	case imActionDeny, imActionReturn:
+	case imActionDeny:
 		if reason := strings.TrimSpace(cmd.Reason); reason != "" {
 			decision = protocol.ConversationDecision{Kind: "deny_with_reason", Data: &reason}
 		} else {
@@ -367,7 +396,10 @@ func executeIMApprovalCandidate(
 	default:
 		return false, "", false, nil
 	}
-	resolved, err := approvalHost.ResolveSessionApproval(ctx, item.Assignment, pending.Approval.ID, decision)
+	if cmd.ApprovalID == (protocol.ApprovalID{}) || pending.Approval.ID != cmd.ApprovalID {
+		return true, imApprovalUnavailable, false, nil
+	}
+	resolved, err := approvalHost.ResolveSessionApproval(ctx, item.Assignment, cmd.ApprovalID, decision)
 	if err != nil {
 		if item.ID == 0 {
 			return true, fmt.Sprintf("审批处理失败：%s", sanitizeExternalError(err)), false, nil
@@ -400,13 +432,13 @@ func executeIMReviewCandidate(
 	cmd ownerIMCommand,
 ) (bool, string, bool, error) {
 	switch cmd.Kind {
-	case imActionAccept, imActionApprove:
+	case imActionAccept:
 		accepted, err := svc.acceptReviewedTask(ctx, host, item, item.Revision, cmd.Reason)
 		if err != nil {
 			return true, fmt.Sprintf("#T-%d 验收失败：%s", item.ID, sanitizeExternalError(err)), false, nil
 		}
 		return true, fmt.Sprintf("已验收完成 #T-%d：%s", accepted.ID, compactLine(accepted.Title, 80)), true, nil
-	case imActionReturn, imActionDeny:
+	case imActionReturn:
 		reason := strings.TrimSpace(cmd.Reason)
 		if reason == "" {
 			return true, fmt.Sprintf("请补充退回原因，例如：打回 #T-%d 补充单元测试", item.ID), false, nil
@@ -513,18 +545,12 @@ func (s *BoardService) notifyOwnerIMApprovalPending(ctx context.Context, host na
 	}
 	summary := summarizeApprovalTool(ev.Tool, ev.Arguments)
 	riskLevel, riskAdvice := summarizeApprovalRisk(ev.Tool, ev.Arguments)
-	var body string
+	prefix := ""
 	if found {
-		body = fmt.Sprintf(
-			"⚠️ #T-%d 等待权限审批：%s\n风险评估：%s（%s）\n\n回复「1」或「同意 #T-%d」批准本次执行\n回复「2」或「拒绝 #T-%d」拒绝执行",
-			matched.ID, summary, riskLevel, riskAdvice, matched.ID, matched.ID,
-		)
-	} else {
-		body = fmt.Sprintf(
-			"⚠️ 等待权限审批：%s\n风险评估：%s（%s）\n\n回复「1」或「同意」批准本次执行\n回复「2」或「拒绝」拒绝执行",
-			summary, riskLevel, riskAdvice,
-		)
+		prefix = fmt.Sprintf("#T-%d ", matched.ID)
 	}
+	ref := prefix + "#A-" + ev.Approval.ID.String()
+	body := fmt.Sprintf("⚠️ %s等待权限审批：%s\n风险评估：%s（%s）\n\n回复「同意 %s」批准本次执行\n回复「拒绝 %s」拒绝执行", prefix, summary, riskLevel, riskAdvice, ref, ref)
 	dedupeKey := "approval:" + ev.Approval.ID.String()
 	for _, route := range routes {
 		eff, queued, qerr := s.store.QueueChannelEffect(route.Source, route.Target, route.ThreadID, route.ReplyTo, dedupeKey, "turn_reply", "Approval required", body)
@@ -559,7 +585,7 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 			if cleanDetail != "" {
 				body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
 			}
-			body += fmt.Sprintf("\n\n回复「1」或「通过 #T-%d」验收完成\n回复「2 修改意见」或「打回 #T-%d 修改意见」退回修改", item.ID, item.ID)
+			body += fmt.Sprintf("\n\n回复「通过 #T-%d」验收完成\n回复「打回 #T-%d 修改意见」退回修改", item.ID, item.ID)
 		}
 	case protocol.TaskFeedbackProgress:
 		if cleanDetail == "" {

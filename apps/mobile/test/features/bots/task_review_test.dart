@@ -195,7 +195,13 @@ void main() {
                 'source_group': 'team:g',
                 'title': 'Dispatched by group',
               },
-              {'id': 14, 'target': 'team:g', 'title': 'Assigned to group'},
+              {
+                'id': 14,
+                'target': 'team:g',
+                'title': 'Assigned to group',
+                'status': 'done',
+                'needs_owner_review': true,
+              },
               {'id': 15, 'target': 'team:other', 'title': 'Unrelated task'},
             ],
           });
@@ -228,6 +234,10 @@ void main() {
       expect(find.byKey(const ValueKey('bot-task-item-13')), findsOneWidget);
       expect(find.byKey(const ValueKey('bot-task-item-14')), findsOneWidget);
       expect(find.byKey(const ValueKey('bot-task-item-15')), findsNothing);
+      await tester.tap(find.text('Review'));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('bot-task-item-14')), findsOneWidget);
+      expect(find.byKey(const ValueKey('bot-task-item-13')), findsNothing);
       await _close(tester, owner);
     },
   );
@@ -307,6 +317,72 @@ void main() {
     });
   }
 
+  for (final dismiss in [false, true]) {
+    testWidgets(
+      'late delivery ${dismiss ? 'dismiss' : 'accept'} never reopens the finished task',
+      (tester) async {
+        final calls = <String>[];
+        var pending = true;
+        final host = HostConnection.test(
+          id: 'desktop',
+          label: 'Desktop',
+          command: (_, data) async {
+            final action = data!['action'] as String;
+            calls.add(action);
+            if (action == 'task_report') {
+              return _result({
+                ..._item,
+                // A stale instruction from the original delivery.
+                'owner_action': 'merge',
+                'status': 'done',
+                'acceptance_criteria': ['Verify redelivery'],
+                if (pending) 'pending_delivery': 'New result awaiting review',
+              });
+            }
+            expect(
+              action,
+              dismiss ? 'card_dismiss_late_delivery' : 'card_accept',
+            );
+            expect(data['input'], {'item': 17, 'revision': 8});
+            pending = false;
+            return _result({'id': 17, 'status': 'done', 'revision': 9});
+          },
+        );
+        final owner = AppSession.test(hosts: [host]);
+        await _show(
+          tester,
+          owner,
+          BotTaskDetailPage(
+            host: host,
+            itemId: 17,
+            initialItem: {
+              ..._item,
+              'revision': 1,
+              'acceptance_criteria': ['Wrong cached criterion'],
+            },
+          ),
+        );
+        expect(find.text('Verify redelivery'), findsOneWidget);
+        expect(find.text('Wrong cached criterion'), findsNothing);
+        expect(find.byKey(const ValueKey('task-detail-return')), findsNothing);
+        await tester.tap(
+          find.byKey(
+            ValueKey(dismiss ? 'task-detail-dismiss' : 'task-detail-accept'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(calls, [
+          'task_report',
+          dismiss ? 'card_dismiss_late_delivery' : 'card_accept',
+          'task_report',
+        ]);
+        expect(find.byKey(const ValueKey('task-detail-accept')), findsNothing);
+        expect(find.byKey(const ValueKey('task-detail-dismiss')), findsNothing);
+        await _close(tester, owner);
+      },
+    );
+  }
   testWidgets(
     'a rejected merge shows the error and reloads without accepting',
     (tester) async {

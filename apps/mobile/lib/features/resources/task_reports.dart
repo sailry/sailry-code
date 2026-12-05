@@ -12,6 +12,7 @@ import 'package:sailry_mobile/ui/toast.dart';
 
 import '../bots/assistant_board.dart';
 import '../bots/contact_sessions.dart';
+import '../bots/bots_l10n.dart';
 
 const taskReportLinks = ProjectResourceFeature(
   links: [
@@ -140,23 +141,23 @@ Future<void> _openFeedback(
   }
   final desktop = _desktop(context, link);
   if (desktop == null) return;
-  final board = await readAssistantBoard(desktop);
+  final Map<String, dynamic> detail;
+  try {
+    detail = await readAssistantData(desktop, 'inbox_detail', {'id': id});
+  } on CommandFailure catch (error) {
+    if (context.mounted && identical(_desktop(context, link), desktop)) {
+      showToast(
+        context,
+        error.code == 'not_found'
+            ? context.tr('noResults')
+            : assistantFailureText(error, context.tr),
+      );
+    }
+    return;
+  }
   if (!context.mounted || !identical(_desktop(context, link), desktop)) return;
-  final feedback = objects(board['triage']);
-  final direct = feedback.where((r) => r['id'] == id).firstOrNull;
-  final inbox = direct == null
-      ? objects(board['inbox']).where((r) => r['id'] == id).firstOrNull
-      : null;
-  final triage =
-      direct ??
-      feedback
-          .where(
-            (r) =>
-                inbox?['triage_id'] != null &&
-                r['id'] == inbox?['triage_id'] &&
-                r['project'] == inbox?['project'],
-          )
-          .firstOrNull;
+  final inbox = detail['inbox'] is Map ? object(detail['inbox']) : null;
+  final triage = detail['triage'] is Map ? object(detail['triage']) : null;
   final item =
       inbox?['item'] ??
       (triage?['status'] == 'dismissed' ? null : triage?['card_id']);
@@ -353,6 +354,21 @@ class _TaskReportPage extends StatelessWidget {
           if (text(report['owner_ask']).isNotEmpty)
             Text(text(report['owner_ask'])),
           if (text(report['failure']).isNotEmpty) Text(text(report['failure'])),
+          if (report['acceptance_criteria'] case final List criteria
+              when criteria.whereType<String>().any(
+                (v) => v.trim().isNotEmpty,
+              )) ...[
+            Text(BotsL10n.of(context).acceptanceCriteriaHeading),
+            for (final line in criteria.whereType<String>())
+              if (line.trim().isNotEmpty) Text('• $line'),
+          ],
+          if (text(report['pending_delivery']).trim().isNotEmpty) ...[
+            Text(BotsL10n.of(context).pendingDelivery),
+            MarkdownContent(
+              text(report['pending_delivery']),
+              onOpenLink: links.openUri,
+            ),
+          ],
           if (sections.isEmpty && summary != null)
             MarkdownContent(summary, onOpenLink: links.openUri),
           for (final section in sections) ...[

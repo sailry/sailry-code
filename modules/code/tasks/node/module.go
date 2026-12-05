@@ -49,7 +49,8 @@ var _ native.ProjectWorkDefaultsProvider = module{}
 func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input protocol.StartProjectTaskInput) (*protocol.RoleModel, *protocol.Permission) {
 	svc, ok := boardServiceFor(host)
 	if !ok || svc == nil || svc.store == nil {
-		return nil, nil
+		ask := protocol.PermissionAsk
+		return nil, &ask
 	}
 	model := svc.executorModel(input.Project)
 	target := assistant.LeadBot
@@ -61,16 +62,16 @@ func (module) ProjectWorkDefaults(_ context.Context, host native.Host, input pro
 	case input.Role != nil && input.Role.ID != (protocol.RoleID{}):
 		target = "role:" + input.Role.ID.String()
 	default:
-		if charter, ok, err := svc.store.ReadCharter(input.Project); err == nil && ok && strings.TrimSpace(charter.Lead) != "" {
+		charter, ok, err := svc.store.ReadCharter(input.Project)
+		if err != nil {
+			ask := protocol.PermissionAsk
+			return model, &ask
+		}
+		if ok && strings.TrimSpace(charter.Lead) != "" {
 			target = strings.TrimSpace(charter.Lead)
 		}
 	}
-	perm := svc.contactExecutionPermission(target)
-	if _, hasBot := native.ServiceFor(host, bot.ModuleID); hasBot {
-		if botPerm := bot.ContactExecutionPermission(host, target); botPerm != "" {
-			perm = botPerm
-		}
-	}
+	perm := svc.resolveContactPermission(host, target)
 	return model, &perm
 }
 
@@ -475,7 +476,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				// Harness PrepareProjectTaskApproval verification still holds.
 				cfg.PrepareArgs = prepareLeadDispatchArgs(leadProj)
 				cfg.ExecutorModel = svc.executorModel
-				cfg.ExecutorPermission = svc.executorPermissionForContact(charter.Lead)
+				cfg.ExecutorPermission = svc.executorPermissionForContact(host, charter.Lead)
 				// L2: Opt into standing approvals ONLY for the verified current
 				// lead session with autonomy == act and L1 scoping attached.
 				cfg.AllowStandingApproval = charter.Autonomy == assistant.AutonomyAct
@@ -623,7 +624,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			cfg.ProjectTaskAutonomy = svc.directProjectTasks
 			cfg.ExecutorModel = svc.executorModel
 			if spec.Operation == protocol.ToolOperationStartProjectTask {
-				cfg.ExecutorPermission = svc.executorPermissionForContact(assistant.LeadBot)
+				cfg.ExecutorPermission = svc.executorPermissionForContact(host, assistant.LeadBot)
 			}
 		}
 		if spec.Operation == protocol.ToolOperationReadProjectTask && ownerContext.Text != "" {

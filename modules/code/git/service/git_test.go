@@ -882,3 +882,12 @@ func TestManagedWorktreeExcluded(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishClassifiesStdoutMergeConflictAsConflict(t *testing.T) {
+	s := fixtureService()
+	_, err := s.finish(t.TempDir(), []string{"merge", "--no-edit", "deadbeef"}, false, CommandResult{
+		ExitCode: 1,
+		Stdout:   []byte("Auto-merging main.go\nCONFLICT (content): Merge conflict in main.go\nAutomatic merge failed; fix conflicts and then commit the result.\n"),
+	}, nil)
+	requireFault(t, err, protocol.ErrorCodeConflict)
+}

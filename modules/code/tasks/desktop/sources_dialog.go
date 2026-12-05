@@ -204,13 +204,17 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		d.problem = ""
 	}
 
+	targetRequiredMsg := i18n.T(c, "tasks_sources_err_target_required")
+	ownerRepoErrMsg := i18n.T(c, "tasks_sources_err_owner_repo")
+	orgProjErrMsg := i18n.T(c, "tasks_sources_err_org_project")
+	savedMsg := i18n.T(c, "tasks_sources_saved")
 	save := func() {
 		if !canWrite || d.busy {
 			return
 		}
 		target := strings.TrimSpace(d.target)
 		if target == "" {
-			d.problem = "Target is required"
+			d.problem = targetRequiredMsg
 			return
 		}
 		var src service.ProjectSource
@@ -244,7 +248,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		case service.SourceKindGitHubRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo:
 			owner, repo, ok := strings.Cut(target, "/")
 			if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" {
-				d.problem = "Enter owner/repo"
+				d.problem = ownerRepoErrMsg
 				return
 			}
 			src.Owner, src.Repo = strings.TrimSpace(owner), strings.TrimSpace(repo)
@@ -257,7 +261,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		case service.SourceKindSentryProject:
 			org, proj, ok := strings.Cut(target, "/")
 			if !ok || strings.TrimSpace(org) == "" || strings.TrimSpace(proj) == "" {
-				d.problem = "Enter org/project"
+				d.problem = orgProjErrMsg
 				return
 			}
 			src.SentryOrg, src.SentryProject = strings.TrimSpace(org), strings.TrimSpace(proj)
@@ -266,7 +270,6 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		}
 		d.busy = true
 		d.problem = ""
-		savedMsg := i18n.T(c, "tasks_sources_saved")
 		b.saveEngineeringSource(src, d.expectedRev, func(err error) {
 			d.busy = false
 			if err != nil {
@@ -274,144 +277,143 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 				return
 			}
 			d.editing = false
-			kit.Toast(c, kit.Done, savedMsg)
+			b.postToast(kit.Done, savedMsg)
 		})
 	}
 
+	title := i18n.T(c, "tasks_sources_title")
 	kit.Dialog(c.Key("tasks-sources-dialog"), &open, func() {
-		ui.Column(c.Key("frame")).Width(width).MaxHeight(min(h-96, 580)).Gap(0).Children(func() {
-			kit.DialogHeader(c, i18n.T(c, "tasks_sources_title"))
+		kit.DialogHeader(c, title)
 
-			ui.Scroll(c.Key("body")).FillWidth().Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c.Key("content")).FillWidth().Gap(10).Children(func() {
-					if d.editing {
-						renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
-							opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
-							for _, k := range engineeringSourceKinds {
-								opts = append(opts, kit.SelectOption{Value: string(k), Label: engineeringSourceLabel(c, k)})
-							}
-							val := string(d.kind)
-							_, changed := kit.SelectField(c.Key("sel"), "tasks-source-kind", &val, kit.SelectProps{
-								Options:  opts,
-								Disabled: d.sourceID != "" || d.busy,
-							})
-							if changed {
-								d.kind = service.SourceKind(val)
-								d.accountKey = ""
-							}
+		ui.Scroll(c.Key("body")).FillWidth().MaxHeight(min(max(h-220, 220), 480)).Children(func() {
+			ui.Column(c.Key("content")).FillWidth().Gap(10).Children(func() {
+				if d.editing {
+					renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
+						opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
+						for _, k := range engineeringSourceKinds {
+							opts = append(opts, kit.SelectOption{Value: string(k), Label: engineeringSourceLabel(c, k)})
+						}
+						val := string(d.kind)
+						_, changed := kit.SelectField(c.Key("sel"), "tasks-source-kind", &val, kit.SelectProps{
+							Options:  opts,
+							Disabled: d.sourceID != "" || d.busy,
 						})
-						accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
-						if d.kind != service.SourceKindRSSFeed || len(accounts) > 0 {
-							renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
-								if len(accounts) == 0 {
-									ui.Text(c.Key("no-acc"), i18n.T(c, "tasks_sources_no_account")).FontSize(14).TextColor(pal.MutedForeground)
+						if changed {
+							d.kind = service.SourceKind(val)
+							d.accountKey = ""
+						}
+					})
+					accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
+					if d.kind != service.SourceKindRSSFeed || len(accounts) > 0 {
+						renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
+							if len(accounts) == 0 {
+								ui.Text(c.Key("no-acc"), i18n.T(c, "tasks_sources_no_account")).FontSize(kit.RowFont).TextColor(pal.MutedForeground)
+								return
+							}
+							accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
+							if d.kind == service.SourceKindRSSFeed {
+								accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
+							}
+							for _, acc := range accounts {
+								label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
+								accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
+							}
+							if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
+								d.accountKey = accounts[0].ID.String()
+							}
+							kit.SelectField(c.Key("acc-sel"), "tasks-source-account", &d.accountKey, kit.SelectProps{
+								Options:  accOpts,
+								Disabled: !canWrite || d.busy,
+							})
+						})
+					}
+					renderStackedField(c, "target", i18n.T(c, "tasks_sources_target"), true, func() {
+						ui.TextInput(c.Key("in"), &d.target).Label(i18n.T(c, "tasks_sources_target")).
+							Placeholder(i18n.T(c, "tasks_sources_target_placeholder")).
+							FillWidth().Disabled(!canWrite || d.busy)
+					})
+					if d.kind == service.SourceKindGitHubRepo || d.kind == service.SourceKindGitLabProject {
+						renderStackedField(c, "branch", i18n.T(c, "tasks_sources_branch"), false, func() {
+							ui.TextInput(c.Key("in"), &d.branch).Label(i18n.T(c, "tasks_sources_branch")).
+								Placeholder("main").FillWidth().Disabled(!canWrite || d.busy)
+						})
+					}
+					if d.kind != service.SourceKindRSSFeed {
+						ui.Column(c.Key("twoway")).FillWidth().Gap(6).Children(func() {
+							ui.Checkbox(c.Key("deliv"), &d.commentOnDelivered, i18n.T(c, "tasks_sources_two_way_delivered")).Disabled(!canWrite || d.busy)
+							ui.Checkbox(c.Key("done"), &d.commentOnDone, i18n.T(c, "tasks_sources_two_way_done")).Disabled(!canWrite || d.busy)
+							ui.Checkbox(c.Key("close"), &d.closeIssueOnDone, i18n.T(c, "tasks_sources_two_way_close")).Disabled(!canWrite || d.busy)
+						})
+					}
+					if d.problem != "" {
+						ui.Text(c.Key("err"), d.problem).FontSize(kit.RowFont).TextColor(pal.Danger)
+					}
+					return
+				}
+
+				if len(sources) == 0 {
+					kit.EmptyBox(c, "empty", i18n.T(c, "tasks_sources_empty"))
+					return
+				}
+				for _, s := range sources {
+					src := s
+					ui.Row(c.Key(src.ID)).FillWidth().Padding(8, 10).Radius(pal.Radius).Gap(8).AlignItems(ui.Center).
+						Background(pal.Foreground.Alpha(0.04)).Children(func() {
+						ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
+							ui.Text(c.Key("target"), cmp.Or(engineeringSourceTarget(src), src.ID)).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
+							ui.Text(c.Key("kind"), engineeringSourceLabel(c, src.Kind)).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine()
+						})
+						polledTpl := i18n.T(c, "tasks_sources_polled", "count", "__COUNT__")
+						deletedMsg := i18n.T(c, "tasks_sources_deleted")
+						kit.IconButton(c.Key("poll"), icons.RotateCw, i18n.T(c, "tasks_sources_poll_now"), 28, false).
+							Disabled(d.polling).OnClick(func() {
+							d.polling = true
+							b.pollEngineeringSources(src.Project, src.ID, func(count int, err error) {
+								d.polling = false
+								if err != nil {
+									b.postFailedToast(err.Error())
 									return
 								}
-								accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
-								if d.kind == service.SourceKindRSSFeed {
-									accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
-								}
-								for _, acc := range accounts {
-									label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
-									accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
-								}
-								if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
-									d.accountKey = accounts[0].ID.String()
-								}
-								kit.SelectField(c.Key("acc-sel"), "tasks-source-account", &d.accountKey, kit.SelectProps{
-									Options:  accOpts,
-									Disabled: !canWrite || d.busy,
-								})
-							})
-						}
-						renderStackedField(c, "target", i18n.T(c, "tasks_sources_target"), true, func() {
-							ui.TextInput(c.Key("in"), &d.target).Label(i18n.T(c, "tasks_sources_target")).
-								Placeholder(i18n.T(c, "tasks_sources_target_placeholder")).
-								FillWidth().Disabled(!canWrite || d.busy)
-						})
-						if d.kind == service.SourceKindGitHubRepo || d.kind == service.SourceKindGitLabProject {
-							renderStackedField(c, "branch", i18n.T(c, "tasks_sources_branch"), false, func() {
-								ui.TextInput(c.Key("in"), &d.branch).Label(i18n.T(c, "tasks_sources_branch")).
-									Placeholder("main").FillWidth().Disabled(!canWrite || d.busy)
-							})
-						}
-						if d.kind != service.SourceKindRSSFeed {
-							ui.Column(c.Key("twoway")).FillWidth().Gap(6).Children(func() {
-								ui.Checkbox(c.Key("deliv"), &d.commentOnDelivered, i18n.T(c, "tasks_sources_two_way_delivered")).Disabled(!canWrite || d.busy)
-								ui.Checkbox(c.Key("done"), &d.commentOnDone, i18n.T(c, "tasks_sources_two_way_done")).Disabled(!canWrite || d.busy)
-								ui.Checkbox(c.Key("close"), &d.closeIssueOnDone, i18n.T(c, "tasks_sources_two_way_close")).Disabled(!canWrite || d.busy)
-							})
-						}
-						if d.problem != "" {
-							ui.Text(c.Key("err"), d.problem).FontSize(14).TextColor(pal.Danger)
-						}
-						return
-					}
-
-					if len(sources) == 0 {
-						kit.EmptyBox(c, "empty", i18n.T(c, "tasks_sources_empty"))
-						return
-					}
-					for _, s := range sources {
-						src := s
-						ui.Row(c.Key(src.ID)).FillWidth().Padding(8, 10).Radius(8).Gap(8).AlignItems(ui.Center).
-							Background(pal.Foreground.Alpha(0.04)).Children(func() {
-							ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
-								ui.Text(c.Key("target"), cmp.Or(engineeringSourceTarget(src), src.ID)).FontSize(14).FontWeight(600).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
-								ui.Text(c.Key("kind"), engineeringSourceLabel(c, src.Kind)).FontSize(14).TextColor(pal.MutedForeground).SingleLine()
-							})
-							kit.IconButton(c.Key("poll"), icons.RotateCw, i18n.T(c, "tasks_sources_poll_now"), 28, false).
-								Disabled(d.polling).OnClick(func() {
-								d.polling = true
-								polledTpl := i18n.T(c, "tasks_sources_polled", "count", "__COUNT__")
-								b.pollEngineeringSources(src.Project, src.ID, func(count int, err error) {
-									d.polling = false
-									if err != nil {
-										kit.Toast(c, kit.Failed, err.Error())
-										return
-									}
-									kit.Toast(c, kit.Done, strings.ReplaceAll(polledTpl, "__COUNT__", fmt.Sprint(count)))
-								})
-							})
-							kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "tasks_project_configure"), 28, false).
-								Disabled(!canWrite).OnClick(func() { d.startEdit(src) })
-							kit.IconButton(c.Key("del"), icons.Trash, i18n.T(c, "tasks_sources_delete"), 28, false).
-								Disabled(!canWrite || d.busy).OnClick(func() {
-								d.busy = true
-								deletedMsg := i18n.T(c, "tasks_sources_deleted")
-								b.deleteEngineeringSource(src.Project, src.ID, src.Revision, func(err error) {
-									d.busy = false
-									if err != nil {
-										kit.Toast(c, kit.Failed, err.Error())
-										return
-									}
-									kit.Toast(c, kit.Done, deletedMsg)
-								})
+								b.postToast(kit.Done, strings.ReplaceAll(polledTpl, "__COUNT__", fmt.Sprint(count)))
 							})
 						})
-					}
-				})
-			})
-
-			kit.DialogFooter(c, func() {
-				if d.editing {
-					kit.Secondary(c.Key("back"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(func() {
-						d.editing = false
-						d.problem = ""
-					})
-					kit.PrimaryBusy(c.Key("save"), i18n.T(c, "tasks_charter_save"), !canWrite || d.busy, d.busy).OnClick(save)
-				} else {
-					kit.Secondary(c.Key("close"), i18n.T(c, "tasks_charter_cancel")).OnClick(closeDialog)
-					addLabel := i18n.T(c, "tasks_sources_add")
-					kit.Primary(c.Key("add"), addLabel, !canWrite || d.busy).OnClick(func() {
-						d.startAdd()
-					}).Children(func() {
-						ui.Text(c, addLabel).FontSize(14)
+						kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "tasks_project_configure"), 28, false).
+							Disabled(!canWrite).OnClick(func() { d.startEdit(src) })
+						kit.IconButton(c.Key("del"), icons.Trash, i18n.T(c, "tasks_sources_delete"), 28, false).
+							Disabled(!canWrite || d.busy).OnClick(func() {
+							d.busy = true
+							b.deleteEngineeringSource(src.Project, src.ID, src.Revision, func(err error) {
+								d.busy = false
+								if err != nil {
+									b.postFailedToast(err.Error())
+									return
+								}
+								b.postToast(kit.Done, deletedMsg)
+							})
+						})
 					})
 				}
 			})
 		})
-	}, kit.DialogOptions{Close: closeDialog})
+
+		kit.DialogFooter(c, func() {
+			if d.editing {
+				kit.Secondary(c.Key("back"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(func() {
+					d.editing = false
+					d.problem = ""
+				})
+				kit.PrimaryBusy(c.Key("save"), i18n.T(c, "tasks_charter_save"), !canWrite || d.busy, d.busy).OnClick(save)
+			} else {
+				kit.Secondary(c.Key("close"), i18n.T(c, "tasks_charter_cancel")).OnClick(closeDialog)
+				addLabel := i18n.T(c, "tasks_sources_add")
+				kit.Primary(c.Key("add"), addLabel, !canWrite || d.busy).OnClick(func() {
+					d.startAdd()
+				}).Children(func() {
+					ui.Text(c, addLabel).FontSize(kit.RowFont)
+				})
+			}
+		})
+	}, kit.DialogOptions{Close: closeDialog}).Width(width).Label(title)
 	if !open {
 		closeDialog()
 	}

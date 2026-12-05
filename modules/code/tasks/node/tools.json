@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Dispatch an independent project task (1 task card = 1 primary execution session). Call immediately whenever the owner asks to review, audit, investigate, fix, implement, test, or do other work on a project (including when they @mention a project via project_ref—never refuse because you cannot read project files or diffs in this chat, as the dispatched execution session has full access to the project). Do not call when the user is only chatting or asking a progress/status question. Pass the exact project ID, a short clear title, and a self-contained task brief in message formatted as short structured Markdown sections (e.g. `### 目标`, `### 范围`, `### 交付`, `### 验收标准` with `- ` bullet points and line breaks—never a single dense wall-of-text paragraph; never dump whole raw chat transcripts or treat chat suggestions as approval). For workspace isolation: pass `isolation: \"worktree\"` (omitting `worktree`) for code-modifying tasks (bug fixes, features, refactoring, concurrent coding) so the Node automatically creates an isolated managed Git worktree and branch for clean review & merge; pass `isolation: \"main\"` (or omit both) for read-only tasks (review, audit, investigation, research, Q&A). The result includes the numeric board card `item` ID (and `branch` when isolated)—link it as `[#T-<item>](sailry-task://<item>)` in your reply. For single-goal parallelizable work, create ONE task in collaboration mode (`flagship`) so its primary session fans out subagents and returns one unified deliverable; split into multiple tasks (passing `parent_task` when breaking down an existing task's `work.id`) only for distinct modules/phases with independent deliverables. For execution target, choose for efficiency: pass a specific member role (ID and revision) for simple, fast, single-specialty tasks, OR pass the current group team (ID and revision) for long, parallelizable, or multi-role work; omit both for the default target. For mode, pick from the registered modes listed in context: prefer `code` for simple serial tasks, prefer `flagship` whenever work can be parallelized, and prefer a registered plugin mode when its specialty matches (defaults to `code`). To start an existing board card: pass task=work_id if it has one, OR pass item and revision from list_project_tasks to bind and start the existing card without creating a duplicate. When starting a fresh replacement task from scratch that supersedes an unfinished task card (for example, a full redesign from the main branch instead of continuing the old branch), pass `supersedes` with the old card's `item` ID so the superseded card is automatically cancelled and its temporary worktree cleaned up. Never invent or replace IDs to retry. Execution runs asynchronously in its own session and pushes completion, error, question, and approval events automatically: as soon as this tool returns the started receipt, IMMEDIATELY end your turn and report `[#T-<item>](sailry-task://<item>)` to the owner—NEVER call list_project_tasks or read_task_session in the same turn to wait, poll, or watch progress. Use ordinary delegation for subagents inside a project, not this tool.",
+      "description": "Dispatch an independent project task (1 task card = 1 primary execution session). Call whenever the owner asks to review, audit, investigate, fix, implement, or test work on a project (never refuse because you cannot read project files in chat—the dispatched session has full project access). Pass the exact `project` ID, a short `title`, and a self-contained `message` in the owner's language structured as a concise ordered numbered list (`1. ...`, `2. ...`) preserving the owner's exact goals and authorizations (never dump raw chat transcripts). Set `isolation: \"worktree\"` for code-modifying tasks (auto-merged and cleaned up on completion) and `isolation: \"main\"` (or omit) for read-only work. Pick executor (`role` for single-specialty, `team` for multi-role, omit for default) and `mode` (`code` for simple serial tasks, `flagship` for parallelizable work, or a matching plugin mode). To start an existing card, pass `task` or `item`+`revision`. Pass `resolves` to close related open cards on completion, or `supersedes` to replace and cancel an unfinished card from scratch. After receiving the started receipt, IMMEDIATELY end your turn and report `[#T-<item>](sailry-task://<item>)`—never poll with list_project_tasks or read_task_session.",
       "initial": true,
       "display": {
         "label": "Dispatch project task",
@@ -409,7 +409,7 @@
     },
     {
       "name": "return_task_for_rework",
-      "description": "Send follow-up or continuation instructions back to a task's existing execution session: used during owner review when output is incomplete/fails verification/needs a retry, OR in interactive owner chat to reopen and resume a failed, interrupted, or cancelled task from its existing progress without discarding completed subagents. Moves the task back to in_progress and resumes its execution session (capped at 2 automatic rounds during background pre-review; never marks a task Done).",
+      "description": "Send follow-up or continuation instructions back to a task's existing execution session: in background pre-review ONLY for transient execution failures, objective mechanical worktree/merge blockers (uncommitted edits or Git merge conflict), or explicit peer-review (`reviewer_role`) defects; in interactive owner chat when the owner requests rework or resuming a failed, interrupted, or cancelled task from its existing progress. Moves the task back to in_progress and resumes its execution session asynchronously (capped at 2 automatic rounds during background pre-review; never marks a task Done).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -440,7 +440,7 @@
     },
     {
       "name": "complete_task_pre_review",
-      "description": "Finalize owner review of a completed or failed task run, explicitly setting the task's outcome state and publishing an adaptive, verification-first executive briefing for the boss (no rigid '做了/没做' chore template). You are the boss's delivery proxy: preserve concrete handoff details (live preview URLs / localhost addresses, listening ports, running background processes/servers and whether still running or stopped, generated screenshots/deliverables, branch/commit) directly in visible `done` / `sections[].desc` and `next` whenever present. Keep `summary` to ONE crisp TL;DR verdict sentence stating the concrete outcome or risk directly. Strongly prefer passing 2-4 focused `sections` (`[{title, desc, content}]`) adapted to the task type (e.g. Review: `关键发现` / `审查范围` / `验证与限制`; Build/Fix: `核心改动` / `验证结果` / `风险与后续`; Research/Design: `核心结论` / `依据与权衡` / `建议方案`)—each `desc` is a <=160-char takeaway shown by default and `content` preserves full lossless Markdown evidence. Use optional `done`/`skipped` only for concise high-signal outcomes and genuine caveats/verification gaps (omit `skipped` and `next` completely when empty; never write meta-chores or placeholders like '无'/'None', and never report internal preview truncation as a caveat). Choose `outcome`: `done` (direct completion, preferred for read-only reviews, audits, investigations, Q&A, or verified tasks needing no boss action), `merge` ONLY when an isolated worktree branch awaits merge sign-off, `confirm` for explicit non-merge sign-off, `reply` when the boss must choose next steps in chat, or `failed` when unrecoverable. Set `owner_ask` to one short sentence whenever outcome is merge/confirm/reply/failed; leave empty for `done`.",
+      "description": "Settle a completed or failed task run and publish a concise Evidence-Pack briefing in the owner's language. Keep `summary` to 1 outcome-first conclusion sentence; use `done`/`skipped` for 2-4 crisp bullets (key changes, verification results, verbatim URLs/ports/commits/artifacts when present, genuine caveats only; omit empty fields) and optional 2-3 `sections` (`{title, desc <=200 chars, content}`) for card detail. Choose `outcome`: `done` for completed work (automatically merges clean isolated worktree branches into main and cleans up), `merge` ONLY if pre-merge owner sign-off was explicitly requested, `confirm`/`reply` when owner sign-off or choice is required, or `failed` when unrecoverable. Set one-sentence `owner_ask` for merge/confirm/reply/failed; leave empty for `done`.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -673,7 +673,7 @@
     },
     {
       "name": "read_task_session",
-      "description": "Read a point-in-time snapshot of recent visible messages and tool call summaries from a dispatched task's execution session (at most once per turn) when verifying a completed/failed delivery, recovering an interrupted task, or answering an explicit status question from the owner. NEVER call this tool in the same turn right after dispatching or resuming a task, and NEVER call it repeatedly to poll or watch a running session—completion, errors, questions, and approvals trigger automatic event callbacks.",
+      "description": "Read a point-in-time snapshot of recent visible messages and tool call summaries from a dispatched task's execution session (at most once per turn) ONLY when a completed/failed delivery preview is truncated or unclear, recovering a stopped/interrupted task, or answering an explicit status question from the owner. NEVER call this right after dispatching or resuming a task, and NEVER poll a running session.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -704,12 +704,17 @@
     },
     {
       "name": "request_task_input",
-      "description": "When an execution session stopped to ask a blocking question that only the human owner can decide, mark the task as waiting for input and post one concise question with concrete options and your recommendation to the owner.",
+      "description": "When an execution session is blocked on a genuinely unresolved decision or ungranted authorization that only the human owner can decide, mark the task as waiting for input and post one concise question. Always pass 2-4 concise choice labels in `options` (putting the recommended option first with `(Recommended)` / `（推荐）` in the owner's language) whenever the owner is choosing among options so the UI renders interactive Ask buttons.",
       "parameters": {
         "type": "object",
         "properties": {
           "item": {"type": "integer", "minimum": 1},
-          "question": {"type": "string", "minLength": 1}
+          "question": {"type": "string", "minLength": 1},
+          "options": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {"type": "string", "minLength": 1}
+          }
         },
         "required": ["item", "question"],
         "additionalProperties": false

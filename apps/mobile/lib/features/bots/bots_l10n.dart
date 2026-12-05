@@ -157,6 +157,10 @@ final class BotsL10n {
     'cancelled' => _pick(en: 'Cancelled', zh: '已取消', zhHant: '已取消'),
     _ => status,
   };
+  String get pendingDelivery =>
+      _pick(en: 'Delivery awaiting review', zh: '待审交付', zhHant: '待審交付');
+  String get keepCompleted =>
+      _pick(en: 'Keep completed', zh: '保留完成状态', zhHant: '保留完成狀態');
   String get taskMergedToast =>
       _pick(en: 'Task merged', zh: '已合并', zhHant: '已合併');
   String get taskMergedWorktreeKeptToast => _pick(

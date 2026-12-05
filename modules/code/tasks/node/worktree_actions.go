@@ -2,8 +2,10 @@ package tasksnode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -26,6 +28,9 @@ func (s *BoardService) acceptReviewedTask(ctx context.Context, host native.Host,
 	// revision after acceptance, even if checkout cleanup is still pending.
 	if before.RequestedReviewAction() == assistant.OwnerActionMerge || before.Status == assistant.Done && before.Revision != revision {
 		merged, err := s.mergeTaskWorktree(ctx, host, before, revision)
+		if err == nil && merged.Item.Status == assistant.Done {
+			s.finalizeCompletedTaskFollowUps(ctx, host, merged.Item)
+		}
 		return merged.Item, err
 	}
 	item, delta, err := s.store.AcceptWithDelta(before.ID, revision, note)
@@ -36,6 +41,9 @@ func (s *BoardService) acceptReviewedTask(ctx context.Context, host native.Host,
 		reconcileInboxTransitionNotices(ctx, host, delta, false)
 		removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
 		s.emitFeedback(ctx, item, protocol.TaskFeedbackAccepted, "Accepted", item.ReviewNote, false)
+	}
+	if item.Status == assistant.Done {
+		s.finalizeCompletedTaskFollowUps(ctx, host, item)
 	}
 	return item, nil
 }
@@ -103,6 +111,23 @@ func cleanBranch(status protocol.GitStatus) bool {
 	return status.Branch != nil && status.CleanBranchCommit(*status.Branch) != ""
 }
 
+// cleanTargetBranch checks that the merge target worktree is on a named branch
+// with no staged or unstaged changes to tracked files. Unrelated untracked
+// files (e.g. local go.work or scratch files) do not block merge; Git itself
+// safely aborts if an untracked file collides with an incoming merged path.
+func cleanTargetBranch(status protocol.GitStatus) bool {
+	if status.Kind != protocol.RepositoryKindReady || status.Branch == nil || *status.Branch == "" ||
+		status.Head == nil || status.Truncated || status.OmittedPaths != 0 {
+		return false
+	}
+	for _, entry := range status.Entries {
+		if !entry.Untracked || entry.Staged != nil || entry.Unstaged != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (w taskWorkspace) taskBranchCommit(ctx context.Context, item assistant.Item) (string, error) {
 	source, err := w.inspect(ctx, item.Worktree)
 	if err != nil {
@@ -146,8 +171,11 @@ func (w taskWorkspace) prepareMerge(ctx context.Context, item assistant.Item, ex
 	if err != nil {
 		return empty, target, err
 	}
-	if !cleanBranch(target) || target.IndexRevision == nil || *target.IndexRevision == "" || *target.Branch == item.Branch {
-		return empty, target, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "the project main worktree must be clean and on a separate branch"}
+	if target.Branch != nil && *target.Branch == item.Branch {
+		return empty, target, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "cannot merge task branch into itself; switch the project main worktree to another branch"}
+	}
+	if !cleanTargetBranch(target) || target.IndexRevision == nil || *target.IndexRevision == "" {
+		return empty, target, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "the project main worktree has uncommitted changes or is not on a branch; commit or stash local changes before merging"}
 	}
 	return assistant.TaskMerge{Revision: item.Revision, Source: item.Worktree, Target: main, Branch: item.Branch, Commit: commit, TargetBranch: *target.Branch}, target, nil
 }
@@ -184,7 +212,9 @@ func (s *BoardService) cleanTaskWorktree(ctx context.Context, w taskWorkspace, i
 }
 
 // A cancelled or automatically accepted task can still have committed work.
-// Only reclaim a clean, unchanged checkout at the same commit as its target.
+// Only reclaim a clean checkout whose commit is already contained in the
+// project's main branch (without requiring main itself to be clean or pinned
+// to the exact same commit).
 func (s *BoardService) cleanupManagedWorktreeBestEffort(ctx context.Context, host native.Host, before assistant.Item) bool {
 	if !before.ManagedWorktree {
 		return false
@@ -202,11 +232,167 @@ func (s *BoardService) cleanupManagedWorktreeBestEffort(ctx context.Context, hos
 	if err != nil {
 		return false
 	}
-	receipt, target, err := w.prepareMerge(ctx, item, "")
-	return err == nil && receipt.Commit == *target.Head && s.cleanTaskWorktree(ctx, w, item, receipt)
+	main, err := w.main(ctx, item.Project)
+	if err != nil || main == (protocol.WorktreeID{}) || main == item.Worktree {
+		return false
+	}
+	commit, err := w.taskBranchCommit(ctx, item)
+	if err != nil {
+		return false
+	}
+	target, err := w.inspect(ctx, main)
+	if err != nil || target.Branch == nil || *target.Branch == "" || *target.Branch == item.Branch || target.Head == nil || *target.Head == "" {
+		return false
+	}
+	if commit != *target.Head {
+		rev, rerr := workspaceResult[protocol.OutputGitRevisionPayload](w.run(ctx, protocol.Command{
+			Kind: "resolve_git_revision",
+			Data: &protocol.CommandResolveGitRevisionPayload{
+				Worktree: main, Revision: "refs/heads/" + *target.Branch, Contains: commit,
+			},
+		}))
+		if rerr != nil || rev.Commit == "" || rev.Commit != *target.Head || rev.Contains == nil || !*rev.Contains {
+			return false
+		}
+	}
+	receipt := assistant.TaskMerge{
+		Revision:     item.Revision,
+		Source:       item.Worktree,
+		Target:       main,
+		Branch:       item.Branch,
+		Commit:       commit,
+		TargetBranch: *target.Branch,
+	}
+	return s.cleanTaskWorktree(ctx, w, item, receipt)
+}
+
+// A missing checkout is not evidence of a merge. Only accept an externally
+// cleaned delivery when its pinned commit is reachable from the executor's
+// actual project main branch. Persist the proof as an ordinary merge receipt.
+func (w taskWorkspace) externallyMerged(ctx context.Context, item assistant.Item) (assistant.TaskMerge, error) {
+	var empty assistant.TaskMerge
+	page, err := w.catalog(ctx)
+	if err != nil {
+		return empty, err
+	}
+	if slices.ContainsFunc(page.Worktrees, func(t protocol.Worktree) bool { return t.ID == item.Worktree }) {
+		return empty, nil
+	}
+	for _, main := range page.Worktrees {
+		if !main.Main || main.Project == nil || *main.Project != item.Project {
+			continue
+		}
+		target, err := w.inspect(ctx, main.ID)
+		if err != nil {
+			return empty, err
+		}
+		if !cleanTargetBranch(target) || target.IndexRevision == nil || *target.IndexRevision == "" || *target.Branch == item.Branch || item.ReviewCommit == "" {
+			return empty, mergeNeedsReview()
+		}
+		branch, head, index := *target.Branch, *target.Head, *target.IndexRevision
+		rev, err := workspaceResult[protocol.OutputGitRevisionPayload](w.run(ctx, protocol.Command{Kind: "resolve_git_revision", Data: &protocol.CommandResolveGitRevisionPayload{Worktree: main.ID, Revision: "refs/heads/" + *target.Branch, Contains: item.ReviewCommit}}))
+		if err != nil {
+			return empty, err
+		}
+		if rev.Commit == "" || rev.Commit != head || (rev.Commit != item.ReviewCommit && (rev.Contains == nil || !*rev.Contains)) {
+			return empty, mergeNeedsReview()
+		}
+		after, err := w.inspect(ctx, main.ID)
+		if err != nil {
+			return empty, err
+		}
+		if !cleanTargetBranch(after) || *after.Branch != branch || *after.Head != head || after.IndexRevision == nil || *after.IndexRevision != index {
+			return empty, mergeNeedsReview()
+		}
+		return assistant.TaskMerge{Revision: item.Revision, Source: item.Worktree, Target: main.ID, Branch: item.Branch, Commit: item.ReviewCommit, TargetBranch: branch, ExpectedHead: head, ExpectedIndex: index}, nil
+	}
+	return empty, mergeNeedsReview()
+}
+
+func (s *BoardService) finalizeCompletedTaskFollowUps(ctx context.Context, host native.Host, completed assistant.Item) []uint64 {
+	if s == nil || s.store == nil || completed.Status != assistant.Done {
+		return nil
+	}
+	var resolved []uint64
+	owner, ok := taskHasDeskOwner(completed)
+	if !ok {
+		return nil
+	}
+	for _, oldID := range completed.Resolves.Slice() {
+		other, found, err := s.store.Item(oldID)
+		if err != nil || !found || other.ID == completed.ID || other.Project != completed.Project || other.Node != completed.Node || other.Finished() || other.Status == assistant.InReview || other.NeedsOwnerAction() || other.ManagedWorktree {
+			continue
+		}
+		if key, ok := taskHasDeskOwner(other); !ok || owner != key {
+			continue
+		}
+		note := fmt.Sprintf("Resolved by #T-%d", completed.ID)
+		done, delta, err := s.store.ResolveLinkedWithDelta(ctx, completed, other.ID, other.Revision, note, false)
+		if err != nil {
+			continue
+		}
+		resolved = append(resolved, other.ID)
+		reconcileInboxTransitionNotices(ctx, host, delta, false)
+		removeNeedsInputSchedulesForItem(ctx, host, other.ID, "")
+		s.emitFeedback(ctx, done, protocol.TaskFeedbackAccepted, "Resolved", note, false)
+	}
+	// Retry cleanup for any already-Done sibling task whose temporary managed
+	// worktree removal previously failed due to a transient lock or restart.
+	if completed.Project != (protocol.ProjectID{}) {
+		if items, err := s.store.List(); err == nil {
+			for _, other := range items {
+				if other.ID == completed.ID || other.Project != completed.Project || other.Status != assistant.Done ||
+					!other.ManagedWorktree || other.Worktree == (protocol.WorktreeID{}) || strings.TrimSpace(other.Branch) == "" {
+					continue
+				}
+				if receipt, rerr := s.store.TaskMerge(other.ID); rerr == nil && receipt.Accepted && receipt.Source == other.Worktree && receipt.Branch == other.Branch {
+					if w, werr := taskWorkspaceFor(host, other); werr == nil {
+						s.cleanTaskWorktree(ctx, w, other, receipt)
+					}
+				} else {
+					s.cleanupManagedWorktreeBestEffort(ctx, host, other)
+				}
+			}
+		}
+	}
+	return resolved
+}
+
+func (s *BoardService) canAutoMergeWorkspace(host native.Host, item assistant.Item) bool {
+	if s == nil || host == nil || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) || strings.TrimSpace(item.Branch) == "" {
+		return false
+	}
+	if _, hasRunner := host.(native.WorkspaceRequestHost); !hasRunner {
+		return false
+	}
+	_, err := taskWorkspaceFor(host, item)
+	return err == nil
+}
+
+func isMainWorktreeBlockedMergeErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "main worktree has uncommitted changes") ||
+		strings.Contains(msg, "switch the project main worktree")
+}
+
+func isRetryableMergeConflictErr(err error) bool {
+	if err == nil || isMainWorktreeBlockedMergeErr(err) {
+		return false
+	}
+	if f, ok := errors.AsType[*protocol.Fault](err); ok {
+		return f.Code == protocol.ErrorCodeConflict || f.Code == protocol.ErrorCodeRevisionConflict
+	}
+	return false
 }
 
 func (s *BoardService) mergeTaskWorktree(ctx context.Context, host native.Host, before assistant.Item, revision uint64) (taskWorktreeMergeResult, error) {
+	return s.mergeTaskWorktreeWithOptions(ctx, host, before, revision, true, false)
+}
+
+func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host native.Host, before assistant.Item, revision uint64, postAlert, abortOnConflict bool) (taskWorktreeMergeResult, error) {
 	var result taskWorktreeMergeResult
 	ctx, release, err := s.store.GuardTask(ctx, before.ID)
 	if err != nil {
@@ -239,7 +425,27 @@ func (s *BoardService) mergeTaskWorktree(ctx context.Context, host native.Host, 
 		return result, err
 	}
 	if !accepted {
-		receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt)
+		if receipt == (assistant.TaskMerge{}) {
+			receipt, err = w.externallyMerged(ctx, item)
+			if err != nil {
+				return result, err
+			}
+			if receipt != (assistant.TaskMerge{}) {
+				err = s.store.SetTaskMerge(ctx, item.ID, receipt)
+			} else {
+				receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, abortOnConflict)
+			}
+		} else if receipt.RequestID == (protocol.RequestID{}) {
+			// No local merge request exists. On restart re-prove the external
+			// merge against the same named main branch before accepting it.
+			var proof assistant.TaskMerge
+			proof, err = w.externallyMerged(ctx, item)
+			if err == nil && (proof.Target != receipt.Target || proof.TargetBranch != receipt.TargetBranch || proof.Commit != receipt.Commit || proof.Revision != receipt.Revision || proof.Source != receipt.Source || proof.Branch != receipt.Branch) {
+				err = mergeNeedsReview()
+			}
+		} else {
+			receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, abortOnConflict)
+		}
 		if err != nil {
 			return result, err
 		}
@@ -252,7 +458,9 @@ func (s *BoardService) mergeTaskWorktree(ctx context.Context, host native.Host, 
 		reconcileInboxTransitionNotices(ctx, host, delta, false)
 		removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
 		s.emitFeedback(ctx, item, protocol.TaskFeedbackAccepted, "Merged", note, false)
-		s.postSignedTaskAlert(ctx, item, fmt.Sprintf("merged:%d:%s", item.ID, receipt.Branch), fmt.Sprintf("[#T-%d](sailry-task://%d) %s.", item.ID, item.ID, note))
+		if postAlert {
+			s.postSignedTaskAlert(ctx, item, fmt.Sprintf("merged:%d:%s", item.ID, receipt.Branch), fmt.Sprintf("[#T-%d](sailry-task://%d) %s.", item.ID, item.ID, note))
+		}
 	}
 	removed := item.Worktree == receipt.Source && item.Branch == receipt.Branch && s.cleanTaskWorktree(ctx, w, item, receipt)
 	if removed {

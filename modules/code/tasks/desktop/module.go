@@ -6,9 +6,11 @@ package desktop
 import (
 	"sync"
 
+	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 // PageID is the Bot workspace page onto which Sailry Code mounts its task UI.
@@ -66,6 +68,9 @@ func Module(store *service.Store) native.Module {
 	return func(assembly *native.Assembly) {
 		router.register(assembly)
 		registerTaskPanelResources(assembly, bv, router)
+		assembly.RegisterMarkdownBlock("sailry-task-ask", func(c *ui.Context, node protocol.NodeID, code string) bool {
+			return renderTaskAskBlock(c, bv, router, node, code)
+		})
 		assembly.Locales = append(assembly.Locales, Locales)
 	}
 }

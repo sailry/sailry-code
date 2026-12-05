@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -15,9 +16,10 @@ import (
 
 type reworkExecutorFixture struct {
 	preReviewTestHost
-	submits []string
-	offline bool
-	stops   []assistant.ExecutionStop
+	submits   []string
+	rejection error
+	offline   bool
+	stops     []assistant.ExecutionStop
 }
 
 func (h *reworkExecutorFixture) QueueProjectTaskStop(_ context.Context, work protocol.RequestID, session protocol.SessionID) error {
@@ -60,8 +62,15 @@ func TestCancelledRemoteExecutionSurvivesCardDeletionUntilStopIsRecorded(t *test
 	}
 }
 
+func (h *reworkExecutorFixture) QueueModuleTurnWithPermission(ctx context.Context, req native.ModuleTurn, _ protocol.Permission) (protocol.TurnID, error) {
+	return h.QueueModuleTurn(ctx, req)
+}
+
 func (h *reworkExecutorFixture) SubmitProjectTaskFollowUp(_ context.Context, work protocol.RequestID, revision uint64, message string) (protocol.TurnID, error) {
 	h.submits = append(h.submits, work.String()+":"+message)
+	if h.rejection != nil {
+		return protocol.TurnID{}, h.rejection
+	}
 	if h.offline {
 		return protocol.TurnID{}, errors.New("executor is offline")
 	}
@@ -71,10 +80,39 @@ func (h *reworkExecutorFixture) SubmitProjectTaskFollowUp(_ context.Context, wor
 	return protocol.TurnID{4}, nil
 }
 
+type isolatedRoutedFixture struct {
+	*reworkExecutorFixture
+	botSvc native.ModuleService
+	checks int
+}
+
+func (h *isolatedRoutedFixture) ModuleService(id string) (native.ModuleService, bool) {
+	if id == bot.ModuleID {
+		return h.botSvc, h.botSvc != nil
+	}
+	return h.svc, id == assistantModuleID && h.svc != nil
+}
+
+func (h *isolatedRoutedFixture) CheckProjectTaskFollowUp(context.Context, protocol.RequestID, uint64) error {
+	h.checks++
+	if h.offline {
+		return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "executor is offline"}
+	}
+	return h.rejection
+}
+
+func (h *isolatedRoutedFixture) SubmitIsolatedProjectTaskFollowUp(_ context.Context, work protocol.RequestID, rev uint64, body string) (protocol.TurnID, error) {
+	if rev != 2 {
+		return protocol.TurnID{}, permissionDenied("wrong delivery")
+	}
+	h.submits = append(h.submits, work.String()+":"+body)
+	return protocol.TurnID{4}, nil
+}
+
 func TestRoutedReworkRestoresAfterRestartAndDisconnect(t *testing.T) {
 	ctx := t.Context()
 	path := t.TempDir()
-	host := &reworkExecutorFixture{offline: true}
+	host := &isolatedRoutedFixture{reworkExecutorFixture: &reworkExecutorFixture{offline: true}, botSvc: openTaskBotAuthority(t)}
 	store := assistant.NewStore(path)
 	role := protocol.RoleReference{ID: protocol.RoleID{9}, Revision: 1}
 	task := protocol.ProjectTaskWork{ID: protocol.RequestID{2}, Project: protocol.ProjectID{3}, Role: &role, Session: new(protocol.SessionID{4}),
@@ -84,38 +122,112 @@ func TestRoutedReworkRestoresAfterRestartAndDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.ReturnPreReviewWithDelta(initial.ID, initial.Revision, "Verify the missing case"); err != nil {
-		t.Fatal(err)
+	svc := &BoardService{store: store, host: host}
+	host.svc = svc
+	returned, receipt, err := svc.returnTaskForRework(ctx, host, initial, "Verify the missing case", true)
+	if err != nil || returned.RoutedReworkRevision != task.Revision || receipt.Queued == (protocol.EventID{}) || len(host.submits) != 0 {
+		t.Fatalf("offline decision must be durable but not disclose the correction: %+v, %+v, %v", returned, receipt, err)
 	}
 	// Reopen with only the saved decision; the process stopped before its first wake.
+	host.published = nil
 	host.svc = &BoardService{store: assistant.NewStore(path), host: host}
 	if err := host.svc.restoreRoutedRework(ctx); err != nil || len(host.published) != 1 {
 		t.Fatalf("restore wakes %v, error %v", host.published, err)
 	}
 	event := host.published[0]
-	if err := (module{}).OnWake(ctx, host, event); err != nil || len(host.schedules) != 1 {
+	if err := handleRoutedReworkWake(ctx, host, event); err != nil || len(host.schedules) != 1 || len(host.submits) != 0 {
 		t.Fatalf("offline retry schedules %v, error %v", host.schedules, err)
 	}
 	host.offline = false
 	event.Schedule = new(protocol.ScheduleID{8})
-	if err := (module{}).OnWake(ctx, host, event); err != nil || len(host.schedules) != 0 {
+	if err := handleRoutedReworkWake(ctx, host, event); err != nil || len(host.schedules) != 0 {
 		t.Fatalf("reconnected retry schedules %v, error %v", host.schedules, err)
 	}
-	if len(host.submits) != 2 || host.submits[0] != host.submits[1] || !strings.Contains(host.submits[1], "Verify the missing case") {
+	if len(host.submits) != 1 || host.checks != 3 || !strings.Contains(host.submits[0], "Verify the missing case") {
 		t.Fatalf("retries changed the submitted work or message: %v", host.submits)
 	}
+	perm := func(rev uint64, session protocol.SessionID) (protocol.Permission, error) {
+		return (module{}).ProjectTaskFollowUpPermission(ctx, host, task.ID, rev, session)
+	}
+	if p, err := perm(2, *task.Session); err != nil || p != protocol.PermissionSmart {
+		t.Fatalf("queued execution pull lost live permission: %q %v", p, err)
+	}
+	if _, err := perm(2, protocol.SessionID{5}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("wrong executor session accepted: %v", err)
+	}
+	botSvc := host.botSvc
+	host.botSvc = nil
+	if _, err := perm(2, *task.Session); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("authority loss after admission was ignored: %v", err)
+	}
+	host.botSvc = botSvc
 	task.FollowUpRevision, task.Revision, task.ReportTurn, task.ReportTurnStartedAt = 2, 3, new(protocol.TurnID{4}), 1
 	task.Detail = "The missing case passed"
 	_, item, effect, err := host.svc.store.ImportNodeWorkDetailed(host.LocalNodeID(), task)
 	if err != nil || !effect.AppliedDelivery || item.Status != assistant.InReview || item.Delivery != task.Detail {
 		t.Fatalf("revised delivery with skewed executor clock: %+v, %v", item, err)
 	}
-	if err := (module{}).OnWake(ctx, host, event); err != nil || len(host.submits) != 2 {
+	if _, err := perm(2, *task.Session); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("old delivery still authorized: %v", err)
+	}
+	if err := handleRoutedReworkWake(ctx, host, event); err != nil || len(host.submits) != 1 {
 		t.Fatalf("stale wake sent again: %v, %v", host.submits, err)
 	}
 }
 
-func TestInteractiveDeskOwnerCanReturnRoutedTaskForRework(t *testing.T) {
+func TestRoutedReworkRefusalIsTerminalForOnlyOriginalRevision(t *testing.T) {
+	host := &isolatedRoutedFixture{reworkExecutorFixture: &reworkExecutorFixture{rejection: permissionDenied("executor denied follow-up")}, botSvc: openTaskBotAuthority(t)}
+	st := assistant.NewStore(t.TempDir())
+	svc := &BoardService{store: st, host: host}
+	host.svc = svc
+	work := protocol.ProjectTaskWork{ID: protocol.RequestID{2}, Project: protocol.ProjectID{3}, Role: &protocol.RoleReference{ID: protocol.RoleID{9}, Revision: 1}, Session: new(protocol.SessionID{4}), ExecutionNode: new(protocol.NodeID{2}), Turn: new(protocol.TurnID{2}), State: protocol.ProjectTaskWorkSubmitted, Detail: "Update", Title: "Inspect", Revision: 2}
+	_, item, _, err := st.ImportNodeWorkDetailed(host.LocalNodeID(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.returnTaskForRework(t.Context(), host, item, "Check again", true); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("interactive preflight ignored the executor rejection: %v", err)
+	}
+	if saved, _, _ := st.Item(item.ID); saved != item || len(host.submits) != 0 || len(host.published) != 0 {
+		t.Fatal("preflight rejection persisted a decision or sent feedback")
+	}
+	item, _, err = st.ReturnPreReviewWithDelta(item.ID, item.Revision, "Check again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.restoreRoutedRework(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	event := host.published[0]
+	var p taskReworkWake
+	if err = json.Unmarshal(event.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.WorkRevision++
+	stale := event
+	stale.Payload, _ = json.Marshal(p)
+	if err = handleRoutedReworkWake(t.Context(), host, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.Item(item.ID); got != item || len(host.submits) != 0 {
+		t.Fatal("stale rejection mutated task")
+	}
+	for range 2 {
+		if err = handleRoutedReworkWake(t.Context(), host, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _, _ := st.Item(item.ID)
+	if got.Status != assistant.Failed || got.RoutedReworkRevision != 0 || !strings.Contains(got.FailureReason, "executor denied") || len(host.submits) != 0 || host.checks != 2 || len(host.turns) != 0 || len(host.schedules) != 0 {
+		t.Fatalf("refusal: %+v submissions=%v", got, host.submits)
+	}
+	rows, err := st.ListInbox(work.Project, false)
+	if err != nil || len(rows) != 1 || rows[0].Item != got.ID {
+		t.Fatalf("refusal inbox: %v %v", rows, err)
+	}
+}
+
+func TestInteractiveDeskOwnerCannotSendUnisolatedRoutedRework(t *testing.T) {
 	ctx := t.Context()
 	path := t.TempDir()
 	roleID := protocol.RoleID{9}
@@ -158,17 +270,11 @@ func TestInteractiveDeskOwnerCanReturnRoutedTaskForRework(t *testing.T) {
 	}
 	args, _ := json.Marshal(map[string]any{"item": initial.ID, "feedback": "Add retry backoff on timeout"})
 	res := reworkTool.Execute(ctx, native.ToolRequest{ID: "interactive-rw", Name: "return_task_for_rework", Arguments: args})
-	if res.Error || res.Failure != nil {
-		t.Fatalf("interactive return_task_for_rework on routed task failed: %+v", res)
+	if res.Failure == nil || len(host.published) != 0 || len(host.submits) != 0 || len(host.turns) != 0 {
+		t.Fatalf("unisolated executor received feedback: %+v", res)
 	}
-	if len(host.published) != 1 || host.published[0].Topic != wakeTopicRoutedRework {
-		t.Fatalf("expected 1 routed rework wake, got %+v", host.published)
-	}
-	if err := (module{}).OnWake(ctx, host, host.published[0]); err != nil {
-		t.Fatalf("OnWake routed rework: %v", err)
-	}
-	if len(host.submits) != 1 || !strings.Contains(host.submits[0], "Add retry backoff on timeout") {
-		t.Fatalf("expected SubmitProjectTaskFollowUp with interactive feedback, got %+v", host.submits)
+	if card, _, err := store.Item(initial.ID); err != nil || card != initial {
+		t.Fatal("failed admission changed card", err)
 	}
 }
 
@@ -183,6 +289,7 @@ func TestCardReturnDispatchesOnceToTheAssignedExecutor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			project, session := protocol.ProjectID{3}, protocol.SessionID{4}
 			host := &reworkExecutorFixture{}
+			host.sessionsByID = map[protocol.SessionID]protocol.Session{session: {ID: session, Config: protocol.SessionConfig{Permission: protocol.PermissionAsk}}}
 			host.projects = map[protocol.ProjectID]string{project: "Project"}
 			store := assistant.NewStore(t.TempDir())
 			svc := &BoardService{store: store, host: host}
@@ -220,6 +327,12 @@ func TestCardReturnDispatchesOnceToTheAssignedExecutor(t *testing.T) {
 			}
 			host.user = protocol.User{ID: protocol.UserID{1}, Local: true}
 			returned, err := call(card.Revision, note)
+			if remote {
+				if !faultIs(err, protocol.ErrorCodePermissionDenied) || len(host.published) != 0 || len(host.submits) != 0 || len(host.turns) != 0 {
+					t.Fatalf("unisolated remote rework: %v", err)
+				}
+				return
+			}
 			if err != nil || returned.Status != assistant.InProgress || returned.ReviewNote != note {
 				t.Fatalf("owner return: %+v, %v", returned, err)
 			}
@@ -229,17 +342,7 @@ func TestCardReturnDispatchesOnceToTheAssignedExecutor(t *testing.T) {
 			if noop, err := call(returned.Revision, note); err != nil || noop.Revision != returned.Revision {
 				t.Fatalf("same instruction: %+v, %v", noop, err)
 			}
-			if remote {
-				if _, err := call(returned.Revision, "Change an outstanding request"); !faultIs(err, protocol.ErrorCodeConflict) {
-					t.Fatalf("replaced an outstanding executor instruction: %v", err)
-				}
-				if len(host.published) != 1 || len(host.turns) != 0 || host.published[0].Topic != wakeTopicRoutedRework {
-					t.Fatalf("routed return created wakes %v, turns %v", host.published, host.turns)
-				}
-				if err := (module{}).OnWake(ctx, host, host.published[0]); err != nil || len(host.submits) != 1 || !strings.Contains(host.submits[0], note) {
-					t.Fatalf("routed follow-up: %v, %v", host.submits, err)
-				}
-			} else if len(host.published) != 0 || len(host.turns) != 1 || host.turns[0].Session != session ||
+			if len(host.published) != 0 || len(host.turns) != 1 || host.turns[0].Session != session ||
 				!host.turns[0].AutoStart || !strings.Contains(host.turns[0].Message.Text, note) {
 				t.Fatalf("local return created wakes %v, turns %v", host.published, host.turns)
 			}
@@ -267,6 +370,7 @@ func TestLocalReworkRetriesTheSameAdmissionAfterRestart(t *testing.T) {
 	project, session := protocol.ProjectID{3}, protocol.SessionID{4}
 	dir := t.TempDir()
 	host := &lostReworkReplyHost{}
+	host.sessionsByID = map[protocol.SessionID]protocol.Session{session: {ID: session, Config: protocol.SessionConfig{Permission: protocol.PermissionAsk}}}
 	store := assistant.NewStore(dir)
 	svc := &BoardService{store: store, host: host}
 	host.svc = svc
@@ -300,7 +404,7 @@ func TestLocalReworkRetriesTheSameAdmissionAfterRestart(t *testing.T) {
 }
 
 func TestRejectedLocalReworkRecordsTheAdmissionFailure(t *testing.T) {
-	host := &preReviewTestHost{}
+	host := newIsolatedPreReviewHost(t, &preReviewTestHost{})
 	svc := &BoardService{store: assistant.NewStore(t.TempDir()), host: host}
 	host.svc = svc
 	_, card, _, err := svc.store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
@@ -310,6 +414,7 @@ func TestRejectedLocalReworkRecordsTheAdmissionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	host.sessionsByID = map[protocol.SessionID]protocol.Session{card.Assignment: {ID: card.Assignment, Config: protocol.SessionConfig{Permission: protocol.PermissionAsk}}}
 	host.queueErr = &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "execution session was removed"}
 	if _, _, err := svc.returnTaskForRework(t.Context(), host, card, "Check again", false); !faultIs(err, protocol.ErrorCodeNotFound) {
 		t.Fatalf("lost the admission failure: %v", err)

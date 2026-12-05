@@ -2,7 +2,6 @@ package tasksnode
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -39,7 +38,8 @@ func onBotTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCom
 }
 
 func isTaskTurnOrigin(inv *native.AgentInvocation) bool {
-	return isTriageHandoffTurn(inv) || isOwnerPreReviewTurn(inv) || isOwnerApprovalReviewTurn(inv)
+	return isTriageHandoffTurn(inv) || isOwnerPreReviewTurn(inv) || isOwnerApprovalReviewTurn(inv) ||
+		isMemberOpinionsTurn(inv) || isExternalChannelTurn(inv)
 }
 
 func taskPromptContributor(ctx context.Context, host native.Host, inv *native.AgentInvocation, contact bot.ContactInfo) ([]string, error) {
@@ -50,25 +50,27 @@ func taskPromptContributor(ctx context.Context, host native.Host, inv *native.Ag
 	if !ok || svc == nil || svc.store == nil {
 		return nil, nil
 	}
+	// Keep ephemeral ModelContextForTurn strictly limited to compact per-turn
+	// live state; static role/dispatcher instructions and mode catalogs live in
+	// contactTools' TurnInstruction ("contact_discussion") so Harness persists
+	// them once and preserves KV-cache prefix stability across turns.
 	var sections []string
 	if projects := managerProjects(ctx, host, svc); projects != "" {
 		sections = append(sections, projects)
 	}
-	title := inv.Turn.Roles.ReplySpeaker
+	if part := triageHandoffTurnInstruction(ctx, host, svc, inv); part.Text != "" {
+		sections = append(sections, part.Text)
+	}
 	if contact.GroupObserver {
-		sections = append(sections, fmt.Sprintf("You are %s. %s", title, groupObserverInstructions))
 		return sections, nil
 	}
-	instructions := contactInstructions
-	if contact.Kind == "group" {
-		if contact.IsGroupLead {
-			instructions = groupLeadInstructions
-		} else {
-			instructions = groupMemberInstructions
-		}
+	executorFilter := ""
+	if strings.HasPrefix(contact.Key, "team:") && !contact.IsGroupLead && contact.Speaker != "" {
+		executorFilter = contact.Speaker
 	}
-	modeCatalog := availableExecutionModesHint(ctx, host)
-	sections = append(sections, fmt.Sprintf("%s%s", instructions, modeCatalog))
+	if openTasks := openContactTasksSummaryForExecutor(svc, contact.Key, executorFilter, protocol.ProjectID{}, 0); openTasks != "" {
+		sections = append(sections, "Open project tasks:\n"+openTasks+"\nPass `resolves: [<id>]` (or `supersedes: <id>` to replace from scratch) on `dispatch_project_task` when closing out an earlier task.")
+	}
 	return sections, nil
 }
 

@@ -32,7 +32,7 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 	deskSession.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	deskSession.Roles.SelectedRole = leadID
 
-	host := &preReviewTestHost{
+	base := &preReviewTestHost{
 		p2FakeHost: p2FakeHost{
 			fakeCommandCenterHost: fakeCommandCenterHost{
 				projects: map[protocol.ProjectID]string{project: "sailry-code"},
@@ -44,9 +44,10 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 				},
 			},
 		},
-		sessionsByID: map[protocol.SessionID]protocol.Session{deskSess: deskSession},
+		sessionsByID: map[protocol.SessionID]protocol.Session{deskSess: deskSession, execSess: {ID: execSess, Config: protocol.SessionConfig{Permission: protocol.PermissionSmart}}},
 		latestDesk:   map[string]protocol.SessionID{assistant.SquadDeskAssociation + ":" + teamID.String(): deskSess},
 	}
+	host := newIsolatedPreReviewHost(t, base)
 	host.now = now
 	svc := &BoardService{store: store, host: host}
 	host.svc = svc
@@ -78,10 +79,17 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 		t.Fatalf("after first submit = (%+v, %v, %v)", item, found, err)
 	}
 
-	// Verify ownerPreReviewPrompt guides pre-review to request_task_input on verified upstream blockers.
+	// Verify ownerPreReviewPrompt frames the Bot as a delivery coordinator (not a
+	// subjective code reviewer), avoids re-asking already-granted authorizations,
+	// guides request_task_input with structured options on ungranted blockers,
+	// and forbids bouncing ungranted authorization blockers back with return_task_for_rework.
 	prompt := ownerPreReviewPrompt("sailry-code", item, true, ownerPreReviewPayload{Item: item.ID, ReplyText: workSubmit1.Detail})
-	if !strings.Contains(prompt, "upstream-repository, or cross-project authorization blocker") || !strings.Contains(prompt, "NEVER bounce it back with return_task_for_rework") {
-		t.Fatalf("pre-review prompt missing upstream blocker guidance: %q", prompt)
+	if !strings.Contains(prompt, "NOT a code reviewer") ||
+		!strings.Contains(prompt, "re-ask authorization the owner already granted") ||
+		!strings.Contains(prompt, "ungranted authorization") ||
+		!strings.Contains(prompt, "never for ungranted authorization blockers") ||
+		!strings.Contains(prompt, "2-4 concise `options`") {
+		t.Fatalf("pre-review prompt missing expected guidance: %q", prompt)
 	}
 
 	// Pre-review calls request_task_input -> Status=InProgress, NeedsInput set, ExecutionState reset from ExecutionDelivered, RecordNeedsInput written.
@@ -108,13 +116,31 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 			inputTool = tl
 		}
 	}
-	qArgs, _ := json.Marshal(map[string]any{"item": item.ID, "question": "授权在本地 Harness 分支实现共享接口吗？"})
+	// Reject >6 structured options cleanly.
+	tooManyArgs, _ := json.Marshal(map[string]any{
+		"item":     item.ID,
+		"question": "Too many options?",
+		"options":  []string{"1", "2", "3", "4", "5", "6", "7"},
+	})
+	if res := inputTool.Execute(t.Context(), native.ToolRequest{ID: "req-input-bad", Name: "request_task_input", Arguments: tooManyArgs}); !res.Error && res.Failure == nil {
+		t.Fatalf("expected error for >6 options, got %+v", res)
+	}
+
+	wantOpts := []string{"A (推荐) 本地提交", "B 提上游评审", "C 暂停"}
+	qArgs, _ := json.Marshal(map[string]any{
+		"item":     item.ID,
+		"question": "授权在本地 Harness 分支实现共享接口吗？",
+		"options":  wantOpts,
+	})
 	if res := inputTool.Execute(t.Context(), native.ToolRequest{ID: "req-input-1", Name: "request_task_input", Arguments: qArgs}); res.Error {
 		t.Fatalf("request_task_input failed: %+v", res)
 	}
 	waiting, _, _ := store.Item(item.ID)
 	if waiting.Status != assistant.InProgress || waiting.NeedsInput == "" || waiting.ExecutionState != assistant.ExecutionStarted {
 		t.Fatalf("after request_task_input = %+v", waiting)
+	}
+	if gotOpts := waiting.NeedsInputOptions.Slice(); len(gotOpts) != len(wantOpts) || gotOpts[0] != wantOpts[0] || gotOpts[2] != wantOpts[2] {
+		t.Fatalf("NeedsInputOptions = %v, want %v", gotOpts, wantOpts)
 	}
 	if openInboxes, _ := store.ListInbox(project, false); len(openInboxes) != 1 {
 		t.Fatalf("expected 1 open blocked inbox item, got %+v", openInboxes)
@@ -130,16 +156,26 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 		t.Fatalf("buildAnswerTaskQuestionTool: %v", err)
 	}
 	aArgs, _ := json.Marshal(map[string]any{"session": execSess.String(), "answer": "授权在本地 Harness 联调并完成接入。"})
-	if res := answerTool.Execute(t.Context(), native.ToolRequest{ID: "ans-1", Name: "answer_task_question", Arguments: aArgs}); res.Error {
+	if res := answerTool.Execute(t.Context(), native.ToolRequest{ID: "ans-1", Name: "answer_task_question", Arguments: aArgs}); res.Error || res.Failure != nil {
 		t.Fatalf("answer_task_question failed: %+v", res)
 	}
 
 	resumed, _, _ := store.Item(item.ID)
-	if resumed.Status != assistant.InProgress || resumed.NeedsInput != "" || resumed.ExecutionState != assistant.ExecutionStarted {
-		t.Fatalf("after answer_task_question expected cleared NeedsInput and ExecutionStarted, got %+v", resumed)
+	if resumed.Status != assistant.InProgress || resumed.NeedsInput != "" || resumed.NeedsInputOptions.Len() != 0 || resumed.ExecutionState != assistant.ExecutionStarted {
+		t.Fatalf("after answer_task_question expected cleared NeedsInput/NeedsInputOptions and ExecutionStarted, got %+v", resumed)
 	}
 	if openInboxes, _ := store.ListInbox(project, false); len(openInboxes) != 0 {
 		t.Fatalf("expected blocked inbox item closed after answer_task_question, got %+v", openInboxes)
+	}
+	firstKey := host.turns[len(host.turns)-1].IdempotencyKey
+	if _, _, err := store.MarkNeedsInputWithDelta(item.ID, resumed.Revision, "What about the second change?"); err != nil {
+		t.Fatal(err)
+	}
+	if res := answerTool.Execute(t.Context(), native.ToolRequest{ID: "ans-1", Name: "answer_task_question", Arguments: aArgs}); res.Failure != nil {
+		t.Fatal(res.Failure)
+	}
+	if last := host.turns[len(host.turns)-1]; firstKey == "" || last.IdempotencyKey == firstKey {
+		t.Fatal("an old receipt can acknowledge the reply to a newer question")
 	}
 
 	// Subsequent progress & submitted delivery from the resumed execution turn must NOT be dropped.

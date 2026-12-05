@@ -74,6 +74,7 @@ void main() {
                 'title': 'Release checks',
                 'status': 'done',
                 'delivery': 'Eight checks passed',
+                'acceptance_criteria': ['Exercise cold restart'],
                 'project': 'project',
                 'worktree': 'branch',
                 'session': _process,
@@ -134,6 +135,7 @@ void main() {
       ]);
       switch (testCase) {
         case 'report':
+          expect(find.text('• Exercise cold restart'), findsOneWidget);
           expect(find.text('#17 Release checks'), findsOneWidget);
           expect(
             find.text('Eight checks passed', findRichText: true),
@@ -200,6 +202,7 @@ void main() {
     'source',
     'gone',
     'closed approval',
+    'denied',
   ]) {
     testWidgets('historical feedback opens its surviving $target destination', (
       tester,
@@ -221,28 +224,30 @@ void main() {
           calls.add((action, input));
           expect(data['read_only'], true);
           Map<String, dynamic> output;
-          if (action == 'command_center_list') {
+          if (action == 'inbox_detail') {
+            expect(input, {'id': 7});
+            if (target == 'denied') {
+              throw const CommandFailure(
+                'permission_denied',
+                detail: 'Inbox access denied',
+              );
+            }
+            if (target == 'gone') throw const CommandFailure('not_found');
             output = {
-              'items': [],
-              'triage': [
-                if (target == 'task') {'id': 7, 'card_id': 17},
-                if (target == 'source')
-                  {
-                    'id': 7,
-                    'status': 'dismissed',
-                    'ref': {'url': source},
-                  },
-              ],
-              'inbox': [
-                if (target == 'task') {'id': 7, 'item': 999},
-                if (target == 'session' || target == 'closed approval')
-                  {
-                    'id': 7,
-                    'kind': 'approval',
-                    'state': target == 'session' ? 'open' : 'closed',
-                    'session': _process,
-                  },
-              ],
+              if (target == 'task') 'inbox': {'id': 7, 'item': 17},
+              if (target == 'source')
+                'triage': {
+                  'id': 7,
+                  'status': 'dismissed',
+                  'ref': {'url': source},
+                },
+              if (target == 'session' || target == 'closed approval')
+                'inbox': {
+                  'id': 7,
+                  'kind': 'approval',
+                  'state': target == 'session' ? 'open' : 'closed',
+                  'session': _process,
+                },
             };
           } else {
             expect(action, 'task_report');
@@ -284,7 +289,7 @@ void main() {
         ],
       );
       expect(calls.map((call) => call.$1), [
-        'command_center_list',
+        'inbox_detail',
         if (target == 'task' || target == 'session') 'task_report',
       ]);
       switch (target) {
@@ -297,6 +302,9 @@ void main() {
           );
           expect(page.host, same(desktop));
           expect(calls.last.$2, {'session': _process});
+        case 'denied':
+          expect(find.text('Inbox access denied'), findsOneWidget);
+          expect(opens, isEmpty);
         case 'source':
           expect(opens, [Uri.parse(source)]);
         default:

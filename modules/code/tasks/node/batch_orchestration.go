@@ -3,10 +3,14 @@ package tasksnode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -24,7 +28,9 @@ const (
 )
 
 type batchSynthesisPayload struct {
-	BatchID string `json:"batch_id"`
+	BatchID  string               `json:"batch_id"`
+	Scope    assistant.BatchScope `json:"scope"`
+	Snapshot string               `json:"snapshot"`
 }
 
 type memberOpinionsPayload struct {
@@ -35,10 +41,14 @@ type memberOpinionsPayload struct {
 }
 
 type dispatchOrchestrationArgs struct {
-	BatchID      string `json:"batch_id,omitempty"`
-	BatchGoal    string `json:"batch_goal,omitempty"`
-	ReviewerRole string `json:"reviewer_role,omitempty"`
-	Supersedes   uint64 `json:"supersedes,omitempty"`
+	BatchID      string             `json:"batch_id,omitempty"`
+	BatchGoal    string             `json:"batch_goal,omitempty"`
+	ReviewerRole string             `json:"reviewer_role,omitempty"`
+	Supersedes   uint64             `json:"supersedes,omitempty"`
+	Resolves     []uint64           `json:"resolves,omitempty"`
+	Repair       uint64             `json:"repair_item,omitempty"`
+	Project      protocol.ProjectID `json:"-"`
+	repairWork   protocol.RequestID // Local identity captured from the authorized original card.
 }
 
 func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dispatchOrchestrationArgs, json.RawMessage, error) {
@@ -74,19 +84,51 @@ func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dis
 			changed = true
 		}
 	}
+	if val, ok := obj["repair_item"]; ok {
+		if err := json.Unmarshal(val, &orch.Repair); err != nil || orch.Repair == 0 {
+			return orch, nil, invalidCall("repair_item must be the original dispatched task ID")
+		}
+		delete(obj, "repair_item")
+		changed = true
+	}
+	_ = json.Unmarshal(obj["project"], &orch.Project)
+	var targetItem uint64
+	if rawItem, hasItem := obj["item"]; hasItem {
+		_ = json.Unmarshal(rawItem, &targetItem)
+	}
 	if val, ok := obj["supersedes"]; ok {
 		var id uint64
 		if err := json.Unmarshal(val, &id); err != nil || id == 0 {
 			return orch, nil, invalidCall("supersedes must be a positive integer task item ID")
 		}
-		if rawItem, hasItem := obj["item"]; hasItem {
-			var target uint64
-			if json.Unmarshal(rawItem, &target) == nil && target == id {
-				return orch, nil, invalidCall("cannot supersede the same task item being dispatched")
-			}
+		if targetItem != 0 && targetItem == id {
+			return orch, nil, invalidCall("cannot supersede the same task item being dispatched")
 		}
 		orch.Supersedes = id
 		delete(obj, "supersedes")
+		changed = true
+	}
+	if val, ok := obj["resolves"]; ok {
+		var ids []uint64
+		if err := json.Unmarshal(val, &ids); err != nil {
+			var single uint64
+			if err2 := json.Unmarshal(val, &single); err2 != nil || single == 0 {
+				return orch, nil, invalidCall("resolves must be a non-empty array of positive integer task item IDs")
+			}
+			ids = []uint64{single}
+		}
+		if len(ids) == 0 {
+			return orch, nil, invalidCall("resolves must be a non-empty array of positive integer task item IDs")
+		}
+		clean, err := assistant.NormalizeResolves(ids, targetItem)
+		if err != nil {
+			return orch, nil, invalidCall(err.Error())
+		}
+		if orch.Supersedes != 0 && slices.Contains(clean, orch.Supersedes) {
+			return orch, nil, invalidCall("the same task item cannot appear in both supersedes and resolves")
+		}
+		orch.Resolves = clean
+		delete(obj, "resolves")
 		changed = true
 	}
 	if !changed {
@@ -127,10 +169,23 @@ func augmentDispatchSchemaWithOrchestration(schema json.RawMessage, allowGroupOr
 			"description": "Optional independent peer reviewer Bot role ID (UUID or role:<uuid>) from the group roster to review the execution session's output before coordinator reporting.",
 		}
 	}
+	// A repair has no new execution brief. Preserve the inner requirements for
+	// every ordinary dispatch, including calls without orchestration metadata.
+	if required, ok := doc["required"]; ok {
+		delete(doc, "required")
+		doc["anyOf"] = []any{map[string]any{"required": required}, map[string]any{"required": []string{"project", "repair_item"}}}
+	}
+	props["repair_item"] = map[string]any{"type": "integer", "minimum": 1, "description": "Retry attaching metadata to this previously dispatched card only. Never starts a task. Repeat the original project and orchestration arguments."}
 	props["supersedes"] = map[string]any{
 		"type":        "integer",
 		"minimum":     1,
 		"description": "Optional unfinished task item ID (owned by this Bot or Group) being replaced from scratch by this new task. Once the new task starts, the superseded task is automatically cancelled and its abandoned temporary worktree is cleaned up.",
+	}
+	props["resolves"] = map[string]any{
+		"type":        "array",
+		"items":       map[string]any{"type": "integer", "minimum": 1},
+		"maxItems":    8,
+		"description": "Optional unfinished or awaiting-review task item IDs (owned by this Bot or Group) that this follow-up, verification, or cleanup task will close out. Only eligible same-project tasks without a pending owner decision are closed.",
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -139,21 +194,29 @@ func augmentDispatchSchemaWithOrchestration(schema json.RawMessage, allowGroupOr
 	return out
 }
 
-func resolveReviewerRoleInGroup(inv *native.AgentInvocation, raw string) (string, error) {
+func resolveReviewerRoleInGroup(ctx context.Context, host native.Host, inv *native.AgentInvocation, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
 	}
-	if norm, err := assistant.NormalizeReviewerRole(trimmed); err == nil {
-		return norm, nil
+	normalized, _ := assistant.NormalizeReviewerRole(trimmed)
+	if host == nil || inv == nil || inv.Turn.Roles.Team == nil {
+		return "", permissionDenied("group roster is unavailable")
 	}
-	// Also allow passing a group member's key or exact name for convenience.
-	if inv != nil {
+	teams, err := host.ListTeams(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, team := range teams {
+		if team.ID != inv.Turn.Roles.Team.ID {
+			continue
+		}
 		for _, prof := range inv.Turn.Roles.Profiles {
-			if strings.EqualFold(prof.Key, trimmed) || strings.EqualFold(prof.Name, trimmed) {
+			if slices.Contains(team.Members, prof.ID) && (normalized == "role:"+prof.ID.String() || strings.EqualFold(prof.Key, trimmed) || strings.EqualFold(prof.Name, trimmed)) {
 				return "role:" + prof.ID.String(), nil
 			}
 		}
+		break
 	}
 	return "", invalidCall(fmt.Sprintf("unknown reviewer_role %q; pass a group member role ID or key", raw))
 }
@@ -199,8 +262,11 @@ func mergeReceiptFields(val any, extra map[string]any) any {
 // Harness StartProjectTaskInput schema.
 func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *BoardService, inv *native.AgentInvocation, allowGroupOrch bool) native.Tool {
 	tool.SchemaJSON = augmentDispatchSchemaWithOrchestration(tool.SchemaJSON, allowGroupOrch)
-	innerPrepare := tool.Prepare
-	innerExecute := tool.Execute
+	var schema map[string]any
+	if json.Unmarshal(tool.SchemaJSON, &schema) == nil {
+		tool.Definition.InputSchema = schema
+	}
+	inner := tool
 	validateOrch := func(ctx context.Context, raw json.RawMessage) (dispatchOrchestrationArgs, json.RawMessage, error) {
 		orch, cleaned, err := extractDispatchOrchestration(raw, allowGroupOrch)
 		if err != nil {
@@ -210,10 +276,16 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			if orch.BatchID, err = assistant.NormalizeBatchID(orch.BatchID); err != nil {
 				return orch, nil, invalidCall(err.Error())
 			}
-			if svc != nil && svc.store != nil {
-				if existing, lerr := svc.store.ListBatchItems(orch.BatchID); lerr == nil && len(existing) >= assistant.MaxBatchItems {
-					return orch, nil, invalidCall(fmt.Sprintf("batch %q already has %d tasks (maximum %d)", orch.BatchID, len(existing), assistant.MaxBatchItems))
-				}
+			if svc == nil || svc.store == nil || inv == nil || inv.Turn.Roles.Team == nil || orch.Project == (protocol.ProjectID{}) {
+				return orch, nil, invalidCall("batch dispatch requires an explicit project and group")
+			}
+			scope := assistant.BatchScope{Group: "team:" + inv.Turn.Roles.Team.ID.String(), Project: orch.Project}
+			existing, lerr := svc.store.ListBatchItems(orch.BatchID, scope)
+			if lerr != nil {
+				return orch, nil, lerr
+			}
+			if orch.Repair == 0 && len(existing) >= assistant.MaxBatchItems {
+				return orch, nil, invalidCall("batch already contains the maximum number of tasks")
 			}
 		}
 		if orch.BatchGoal != "" {
@@ -222,55 +294,241 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			}
 		}
 		if orch.ReviewerRole != "" {
-			if orch.ReviewerRole, err = resolveReviewerRoleInGroup(inv, orch.ReviewerRole); err != nil {
+			if orch.ReviewerRole, err = resolveReviewerRoleInGroup(ctx, host, inv, orch.ReviewerRole); err != nil {
 				return orch, nil, err
 			}
 		}
 		if orch.Supersedes != 0 {
-			if _, err = validateCancellableTask(ctx, host, svc, inv, protocol.ProjectID{}, orch.Supersedes); err != nil {
+			already := false
+			if orch.Repair != 0 {
+				old, e := loadAuthorizedOwnerItem(ctx, host, svc, inv, protocol.ProjectID{}, orch.Supersedes, "repair supersession")
+				if e != nil {
+					return orch, nil, e
+				}
+				already = old.Project == orch.Project && old.Status == assistant.Cancelled
+			}
+			if !already {
+				old, e := validateCancellableTask(ctx, host, svc, inv, protocol.ProjectID{}, orch.Supersedes)
+				err = e
+				if err == nil && old.Project != orch.Project {
+					err = permissionDenied("superseded task must be in the same project")
+				}
+				if err != nil {
+					return orch, nil, err
+				}
+			}
+		}
+		for _, rid := range orch.Resolves {
+			old, e := validateResolvableTask(ctx, host, svc, inv, protocol.ProjectID{}, rid)
+			err = e
+			if err == nil && old.Project != orch.Project {
+				err = permissionDenied("resolved task must be in the same project")
+			}
+			if err != nil {
 				return orch, nil, err
+			}
+		}
+		if orch.Repair != 0 {
+			if !ownerConfirmationTurn(inv) || inv.Turn.Config.Mode == protocol.WorkModePlan || inv.Turn.Roles.GroupObserver || contactRoleReadOnly(inv) {
+				return orch, nil, permissionDenied("repair requires a writable owner turn")
+			}
+			item, err := loadAuthorizedOwnerItem(ctx, host, svc, inv, protocol.ProjectID{}, orch.Repair, "repair task binding")
+			if err != nil {
+				return orch, nil, err
+			}
+			if item.WorkID == (protocol.RequestID{}) || orch.Project == (protocol.ProjectID{}) || item.Project != orch.Project || (item.Node != (protocol.NodeID{}) && item.Node != host.LocalNodeID()) {
+				return orch, nil, permissionDenied("repair requires the original dispatched task in this project")
+			}
+			orch.repairWork = item.WorkID
+			if item.BatchID != "" && orch.BatchID != "" && item.BatchID != orch.BatchID || item.BatchGoal != "" && orch.BatchGoal != "" && item.BatchGoal != orch.BatchGoal || item.ReviewerRole != "" && orch.ReviewerRole != "" && item.ReviewerRole != orch.ReviewerRole || item.Resolves.Len() != 0 && len(orch.Resolves) != 0 && !slices.Equal(item.Resolves.Slice(), orch.Resolves) {
+				return orch, nil, invalidCall("task has different orchestration metadata")
 			}
 		}
 		return orch, cleaned, nil
 	}
-	if innerPrepare != nil {
-		tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
-			_, cleaned, err := validateOrch(ctx, call.Arguments)
-			if err != nil {
-				return err
-			}
-			call.Arguments = cleaned
-			return innerPrepare(ctx, call)
+	// The scoped StartProjectTask callbacks expect an inner prepared start.
+	// Repairs instead claim one fresh approval for this exact binding request.
+	type repairCall struct {
+		args      string
+		work      protocol.RequestID
+		challenge protocol.ApprovalID
+		approved  bool
+	}
+	var mu sync.Mutex
+	repairs := make(map[string]*repairCall)
+	isRepair := func(call native.ToolRequest) bool {
+		var r struct {
+			Repair uint64 `json:"repair_item"`
 		}
+		return json.Unmarshal(call.Arguments, &r) == nil && r.Repair != 0
+	}
+	tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
+		orch, cleaned, err := validateOrch(ctx, call.Arguments)
+		if err != nil {
+			return err
+		}
+		if orch.Repair != 0 {
+			mu.Lock()
+			defer mu.Unlock()
+			if call.ID == "" || repairs[call.ID] != nil {
+				return invalidCall("repair needs a fresh tool call")
+			}
+			repairs[call.ID] = &repairCall{args: string(call.Arguments), work: orch.repairWork}
+			return nil
+		}
+		if inner.Prepare == nil {
+			return nil
+		}
+		call.Arguments = cleaned
+		return inner.Prepare(ctx, call)
+	}
+	if !tool.Approval {
+		tool.Confirm = func(call native.ToolRequest) bool {
+			return isRepair(call) || inner.Confirm != nil && inner.Confirm(call)
+		}
+	}
+	tool.ConfigureApproval = func(ctx context.Context, db *sql.Conn, call native.ToolRequest, v protocol.ConversationApproval) (protocol.ConversationApproval, error) {
+		if !isRepair(call) {
+			if inner.ConfigureApproval != nil {
+				return inner.ConfigureApproval(ctx, db, call, v)
+			}
+			return v, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		r := repairs[call.ID]
+		if r == nil || r.args != string(call.Arguments) || r.challenge != (protocol.ApprovalID{}) ||
+			v.ID == (protocol.ApprovalID{}) || v.State != protocol.ConversationApprovalStatePending ||
+			v.Source != protocol.ConversationApprovalSourceUser || v.CanRemember {
+			return v, permissionDenied("repair needs a new one-time approval")
+		}
+		r.challenge = v.ID
+		// No prepared project start is published to the dispatch standing-grant
+		// matcher, nor is the inner auto-approval policy invoked.
+		return v, nil
+	}
+	tool.Approved = func(call native.ToolRequest, approval protocol.ApprovalID, request protocol.RequestID) {
+		if !isRepair(call) {
+			if inner.Approved != nil {
+				inner.Approved(call, approval, request)
+			}
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r := repairs[call.ID]; r != nil && r.args == string(call.Arguments) && r.challenge == approval && approval != (protocol.ApprovalID{}) && request != (protocol.RequestID{}) {
+			r.approved = true
+		}
+	}
+	tool.ReleasePrepared = func(call native.ToolRequest) {
+		if !isRepair(call) {
+			if inner.ReleasePrepared != nil {
+				inner.ReleasePrepared(call)
+			}
+			return
+		}
+		mu.Lock()
+		delete(repairs, call.ID)
+		mu.Unlock()
 	}
 	tool.Execute = func(ctx context.Context, call native.ToolRequest) native.ToolResult {
 		orch, cleaned, err := validateOrch(ctx, call.Arguments)
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		call.Arguments = cleaned
-		res := innerExecute(ctx, call)
-		if res.Error || res.Failure != nil || svc == nil || svc.store == nil {
+		res := native.ToolResult{Value: map[string]any{"item": orch.Repair}}
+		if orch.Repair == 0 {
+			call.Arguments = cleaned
+			res = inner.Execute(ctx, call)
+		} else {
+			mu.Lock()
+			r := repairs[call.ID]
+			delete(repairs, call.ID)
+			ok := r != nil && r.approved && r.args == string(call.Arguments) && r.work == orch.repairWork
+			mu.Unlock()
+			if !ok {
+				return toolFaultResult(permissionDenied("repair was not approved for this call"))
+			}
+		}
+		if res.Error || res.Failure != nil {
+			return res
+		}
+		if svc == nil || svc.store == nil {
+			if orch.BatchID != "" || orch.BatchGoal != "" || orch.ReviewerRole != "" || orch.Supersedes != 0 || len(orch.Resolves) != 0 {
+				res.Value = mergeReceiptFields(res.Value, map[string]any{"binding_status": "incomplete", "binding_error": "task board unavailable; do not dispatch again", "repair_item": extractDispatchedItemID(res.Value)})
+			}
 			return res
 		}
 		itemID := extractDispatchedItemID(res.Value)
-		if orch.BatchID != "" || orch.BatchGoal != "" || orch.ReviewerRole != "" {
-			if itemID != 0 {
-				if _, aerr := svc.store.AttachOrchestration(itemID, orch.BatchID, orch.BatchGoal, orch.ReviewerRole); aerr != nil {
-					slog.Warn("assistant: failed to attach batch/reviewer orchestration metadata", "item", itemID, "batch", orch.BatchID, "err", aerr)
+		if itemID != 0 {
+			if dispatched, found, e := svc.store.Item(itemID); e == nil && found {
+				res.Value = mergeReceiptFields(res.Value, map[string]any{"execution_node": executionNodeFor(dispatched)})
+			}
+		}
+		if orch.BatchID == "" && orch.BatchGoal == "" && orch.ReviewerRole == "" && orch.Supersedes == 0 && len(orch.Resolves) == 0 {
+			return res
+		}
+		partial := func(err error) native.ToolResult {
+			res.Value = mergeReceiptFields(res.Value, map[string]any{"binding_status": "incomplete", "repair_item": itemID, "binding_error": err.Error(), "next_step": "Do not dispatch again. Retry only the original card with repair_item and the original orchestration arguments."})
+			return res
+		}
+		var receipt struct {
+			Work *struct {
+				ID protocol.RequestID `json:"id"`
+			} `json:"work"`
+		}
+		raw, _ := json.Marshal(res.Value)
+		_ = json.Unmarshal(raw, &receipt)
+		if itemID == 0 {
+			if receipt.Work != nil && receipt.Work.ID != (protocol.RequestID{}) {
+				lookup, _ := json.Marshal(map[string]any{"work": receipt.Work.ID})
+				if it, e := svc.linkedTask(lookup, host.LocalNodeID()); e == nil {
+					itemID = it.ID
+					res.Value = mergeReceiptFields(res.Value, map[string]any{"item": itemID, "execution_node": executionNodeFor(it)})
 				}
 			}
 		}
+		if itemID == 0 {
+			return partial(invalidCall("execution started without a board ID; locate the original work receipt before repairing"))
+		}
+		item, found, e := svc.store.Item(itemID)
+		if e != nil {
+			return partial(e)
+		}
+		if !found || item.Node != (protocol.NodeID{}) && item.Node != host.LocalNodeID() || orch.Project != (protocol.ProjectID{}) && item.Project != orch.Project || receipt.Work != nil && receipt.Work.ID != (protocol.RequestID{}) && receipt.Work.ID != item.WorkID {
+			return partial(invalidCall("dispatch receipt does not match the original task"))
+		}
+		if orch.BatchID != "" || orch.BatchGoal != "" || orch.ReviewerRole != "" {
+			if inv == nil || inv.Turn.Roles.Team == nil || item.BatchScope().Group != "team:"+inv.Turn.Roles.Team.ID.String() {
+				return partial(permissionDenied("cannot attach to a task outside the dispatch group"))
+			}
+			if _, e := svc.store.AttachOrchestration(itemID, orch.BatchID, orch.BatchGoal, orch.ReviewerRole, assistant.BatchScope{Group: "team:" + inv.Turn.Roles.Team.ID.String(), Project: orch.Project}); e != nil {
+				return partial(e)
+			}
+		}
+		if len(orch.Resolves) > 0 {
+			if _, e := svc.store.AttachResolves(itemID, orch.Resolves); e != nil {
+				return partial(e)
+			}
+			res.Value = mergeReceiptFields(res.Value, map[string]any{"resolves_items": orch.Resolves})
+		}
+
 		if orch.Supersedes != 0 && itemID != orch.Supersedes {
-			if oldItem, found, gerr := svc.store.Item(orch.Supersedes); gerr == nil && found && !oldItem.Finished() {
+			oldItem, err := loadAuthorizedOwnerItem(ctx, host, svc, inv, protocol.ProjectID{}, orch.Supersedes, "supersede")
+			if err != nil {
+				return partial(err)
+			}
+			if orch.Project != (protocol.ProjectID{}) && oldItem.Project != orch.Project {
+				return partial(permissionDenied("superseded task is outside the project"))
+			}
+			if !oldItem.Finished() {
 				reason := ""
 				if itemID != 0 {
 					reason = fmt.Sprintf("superseded by #%d", itemID)
 				}
 				cancelled, cerr := svc.cancelOwnedTask(ctx, host, oldItem, oldItem.Revision, reason)
 				if cerr != nil {
-					slog.Warn("assistant: failed to cancel superseded task", "item", itemID, "supersedes", orch.Supersedes, "err", cerr)
-					res.Value = mergeReceiptFields(res.Value, map[string]any{"supersede_warning": cerr.Error()})
+					return partial(cerr)
 				} else {
 					res.Value = mergeReceiptFields(res.Value, map[string]any{
 						"superseded_item":   cancelled.ID,
@@ -287,20 +545,22 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 func batchDeliverySignature(items []assistant.Item) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
-		parts = append(parts, fmt.Sprintf("%d:v%d", it.ID, it.DeliverySequence()))
+		parts = append(parts, fmt.Sprintf("%d:r%d:v%d", it.ID, it.Revision, it.DeliverySequence()))
 	}
-	return strings.Join(parts, ",")
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, ","))))
 }
 
-func (s *BoardService) maybeTriggerBatchSynthesis(ctx context.Context, host native.Host, batchID string) bool {
+func (s *BoardService) maybeTriggerBatchSynthesis(ctx context.Context, host native.Host, item assistant.Item) bool {
+	batchID := item.BatchID
 	if s == nil || s.store == nil || host == nil || strings.TrimSpace(batchID) == "" {
 		return false
 	}
-	items, ready, err := s.store.BatchReadyForSynthesis(batchID)
+	items, ready, err := s.store.BatchReadyForSynthesis(batchID, item.BatchScope())
 	if err != nil || !ready || len(items) == 0 {
 		return false
 	}
-	raw, err := json.Marshal(batchSynthesisPayload{BatchID: batchID})
+	sig := batchDeliverySignature(items)
+	raw, err := json.Marshal(batchSynthesisPayload{BatchID: batchID, Scope: item.BatchScope(), Snapshot: sig})
 	if err != nil {
 		return false
 	}
@@ -310,6 +570,10 @@ func (s *BoardService) maybeTriggerBatchSynthesis(ctx context.Context, host nati
 		return false
 	}
 	return true
+}
+
+func isMemberOpinionsTurn(inv *native.AgentInvocation) bool {
+	return hasAssistantTurnOrigin(inv, memberOpinionsOriginLabel)
 }
 
 func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string, items []assistant.Item) string {
@@ -328,10 +592,10 @@ func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string,
 	case assistant.BatchGoalProposals:
 		b.WriteString("Synthesis goal: COMPARE PROPOSALS. Compare each specialist's proposal on architecture, trade-offs, risk, and effort, then give ONE clear recommendation.\n")
 	default:
-		b.WriteString("Synthesis goal: PARALLEL DELIVERY. Consolidate all parallel task outcomes into one coherent executive briefing with clear risks and next steps.\n")
+		b.WriteString("Role: You are the group's delivery coordinator. Consolidate all parallel task outcomes into one coherent Evidence-Pack briefing with clear risks and next steps.\n")
 	}
-	b.WriteString("Instructions:\n1. Call `read_task_session` on any task whose delivery preview is brief or truncated before concluding (never complain about preview truncation to the boss).\n2. Call `complete_batch_synthesis` ONCE with `batch_id`, `outcome`, a crisp 1-sentence TL;DR `summary`, and 2-4 structured `sections` (e.g. `核心共识` / `关键分歧` / `综合建议` or `方案对比` / `推荐方案`) so the owner receives ONE unified report in chat.\n3. Carry forward concrete handoff details from any task that started or produced live preview URLs, listening ports, running background processes/servers (noting running vs. stopped), generated screenshots/files, or branch/commit references.\n4. Mention each task as `[#T-<id>](sailry-task://<id>)` where relevant.\n")
-	b.WriteString(workReportFormatRules + " " + inlineLinkFormatRules + "\n")
+	b.WriteString("Do:\n1. Call `read_task_session` only if a task's delivery preview is truncated or unclear.\n2. Call `complete_batch_synthesis` ONCE in the owner's language with `batch_id`, `outcome`, a crisp 1-sentence conclusion `summary`, and 2-3 focused `sections` (adaptive titles in the owner's language).\n3. Preserve concrete handoff details verbatim (live preview URLs, ports, running/stopped processes, screenshots/artifacts, branch/commit) and cite tasks as `[#T-<id>](sailry-task://<id>)` where relevant.\n")
+	b.WriteString(inlineLinkFormatRules + "\n")
 	perItemLimit := max(1200, 4800/max(1, len(items)))
 	for _, it := range items {
 		projName := projectNameFromCatalog(ctx, host, it.Project)
@@ -375,8 +639,8 @@ func handleBatchSynthesisWake(ctx context.Context, host native.Host, event nativ
 	if !ok || svc.store == nil {
 		return nil
 	}
-	items, ready, err := svc.store.BatchReadyForSynthesis(payload.BatchID)
-	if err != nil || !ready || len(items) == 0 {
+	items, ready, err := svc.store.BatchReadyForSynthesis(payload.BatchID, payload.Scope)
+	if err != nil || !ready || len(items) == 0 || batchDeliverySignature(items) != payload.Snapshot {
 		return err
 	}
 	var ownerKey string
@@ -398,14 +662,16 @@ func handleBatchSynthesisWake(ctx context.Context, host native.Host, event nativ
 	sessionID, err := resolveOwnerPreReviewSession(ctx, host, items[0], ownerKey)
 	if err != nil || sessionID == (protocol.SessionID{}) {
 		slog.Warn("assistant batch synthesis: could not resolve coordinator session; falling back to direct report", "batch", payload.BatchID, "owner", ownerKey, "err", err)
-		_, _ = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
-		svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items)
-		return nil
+		if err := svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items); err != nil {
+			return err
+		}
+		_, err = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
+		return err
 	}
 	msg := protocol.DefaultConversationInput()
 	msg.Text = batchSynthesisPrompt(ctx, host, payload.BatchID, items)
 	msg.ExternalSender = &protocol.ConversationExternalSender{
-		ExternalID: batchSynthesisSenderPrefix + payload.BatchID + ":" + sig,
+		ExternalID: batchSynthesisSenderPrefix + payload.Scope.Project.String() + ":" + sig + ":" + payload.BatchID,
 		Name:       batchSynthesisOriginLabel,
 	}
 	_, err = host.QueueModuleTurn(ctx, native.ModuleTurn{
@@ -418,13 +684,13 @@ func handleBatchSynthesisWake(ctx context.Context, host native.Host, event nativ
 	if err != nil {
 		return err
 	}
-	_, _ = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
-	return nil
+	_, err = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
+	return err
 }
 
-func (s *BoardService) fallbackFinalizeBatchSynthesis(ctx context.Context, host native.Host, batchID string, items []assistant.Item) {
+func (s *BoardService) fallbackFinalizeBatchSynthesis(ctx context.Context, host native.Host, batchID string, items []assistant.Item) error {
 	if s == nil || s.store == nil || len(items) == 0 {
-		return
+		return invalidCall("missing batch snapshot")
 	}
 	var lines []string
 	for _, it := range items {
@@ -440,15 +706,16 @@ func (s *BoardService) fallbackFinalizeBatchSynthesis(ctx context.Context, host 
 	if report == "" {
 		report = fallbackPreReviewOwnerAsk
 	}
-	updated, delta, err := s.store.CompleteBatchSynthesisWithDelta(batchID, report, assistant.OwnerActionReply, fallbackPreReviewOwnerAsk, nil)
+	updated, delta, err := s.store.CompleteScopedBatchSynthesisWithDelta(items[0].BatchScope(), batchID, items, report, assistant.OwnerActionReply, fallbackPreReviewOwnerAsk, nil)
 	if err != nil {
-		return
+		return err
 	}
 	reconcileInboxTransitionNotices(ctx, host, delta, false)
 	s.postBatchSynthesisReport(ctx, batchID, updated, report, fallbackPreReviewOwnerAsk)
 	if len(updated) > 0 {
 		s.notifyOwnerIMTaskEvent(ctx, updated[0], protocol.TaskFeedbackDelivered, report)
 	}
+	return nil
 }
 
 func buildCompleteBatchSynthesisTool(
@@ -497,12 +764,25 @@ func buildCompleteBatchSynthesisTool(
 		if svc == nil || svc.store == nil {
 			return parsedBatch{}, invalidCall("task board store is unavailable")
 		}
-		items, err := svc.store.ListBatchItems(batchID)
+		if !isBatchSynthesisTurn(inv) || !isOwnerPreReviewSession(inv.Session) || inv.Message.ExternalSender == nil {
+			return parsedBatch{}, permissionDenied("batch synthesis requires a group snapshot")
+		}
+		group := inv.Session.Association.ID
+		binding, ok := strings.CutPrefix(inv.Message.ExternalSender.ExternalID, batchSynthesisSenderPrefix)
+		parts := strings.SplitN(binding, ":", 3)
+		if !ok || len(parts) != 3 || parts[2] != batchID {
+			return parsedBatch{}, permissionDenied("batch synthesis turn does not match this batch")
+		}
+		project, err := protocol.ParseProjectID(parts[0])
+		if err != nil {
+			return parsedBatch{}, permissionDenied("invalid batch project")
+		}
+		items, ready, err := svc.store.BatchReadyForSynthesis(batchID, assistant.BatchScope{Group: group, Project: project})
 		if err != nil {
 			return parsedBatch{}, mapStoreErr(err)
 		}
-		if len(items) == 0 {
-			return parsedBatch{}, invalidCall(fmt.Sprintf("batch %q not found", batchID))
+		if !ready || len(items) == 0 || batchDeliverySignature(items) != parts[1] {
+			return parsedBatch{}, mapStoreErr(assistant.ErrRevisionConflict)
 		}
 		allDone := true
 		for _, it := range items {
@@ -561,17 +841,54 @@ func buildCompleteBatchSynthesisTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		updated, delta, err := svc.store.CompleteBatchSynthesisWithDelta(req.batchID, req.report, req.outcome, req.ownerAsk, req.sections)
+		effectiveOutcome := req.outcome
+		if effectiveOutcome == "" && req.ownerAsk == "" {
+			effectiveOutcome = "done"
+		}
+		hasAutoMerge := false
+		if effectiveOutcome == "done" {
+			for _, it := range req.items {
+				if it.Status != assistant.Failed && it.Status != assistant.Cancelled && it.ReviewCommit != "" && svc.canAutoMergeWorkspace(host, it) {
+					hasAutoMerge = true
+					break
+				}
+			}
+		}
+		batchOutcome, batchAsk := req.outcome, req.ownerAsk
+		if hasAutoMerge {
+			batchOutcome, batchAsk = assistant.OwnerActionMerge, ""
+		}
+		updated, delta, err := svc.store.CompleteScopedBatchSynthesisWithDelta(req.items[0].BatchScope(), req.batchID, req.items, req.report, batchOutcome, batchAsk, req.sections)
 		if err != nil {
 			return toolFaultResult(mapStoreErr(err))
 		}
+		var autoResolved []uint64
 		for i, it := range updated {
+			if hasAutoMerge && it.Status == assistant.InReview {
+				if it.ReviewCommit != "" && svc.canAutoMergeWorkspace(host, it) {
+					merged, merr := svc.mergeTaskWorktreeWithOptions(ctx, host, it, it.Revision, false, true)
+					if merr == nil {
+						updated[i] = merged.Item
+					} else {
+						deferredAsk := fmt.Sprintf("代码与验收已通过，暂存在隔离分支 `%s`（暂未自动合并：%s）。处理后告知即可合并。", it.Branch, merr.Error())
+						if def, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, req.report, assistant.OwnerActionMerge, deferredAsk, req.sections); derr == nil {
+							updated[i] = def
+						}
+					}
+				} else if doneItem, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, req.report, "done", "", req.sections); derr == nil {
+					updated[i] = doneItem
+				}
+			}
+			it = updated[i]
 			if it.Status == assistant.Done && it.ManagedWorktree && it.ReviewCommit == "" {
 				if svc.cleanupManagedWorktreeBestEffort(ctx, host, it) {
 					if fresh, found, ferr := svc.store.Item(it.ID); ferr == nil && found {
 						updated[i] = fresh
 					}
 				}
+			}
+			if updated[i].Status == assistant.Done {
+				autoResolved = append(autoResolved, svc.finalizeCompletedTaskFollowUps(ctx, host, updated[i])...)
 			}
 		}
 		reconcileInboxTransitionNotices(ctx, host, delta, false)
@@ -590,12 +907,16 @@ func buildCompleteBatchSynthesisTool(
 		for _, it := range updated {
 			ids = append(ids, it.ID)
 		}
-		return native.ToolResult{Value: map[string]any{
+		resp := map[string]any{
 			"ok":       true,
 			"batch_id": req.batchID,
 			"items":    ids,
 			"count":    len(ids),
-		}}
+		}
+		if len(autoResolved) > 0 {
+			resp["auto_resolved_items"] = autoResolved
+		}
+		return native.ToolResult{Value: resp}
 	})
 	if err != nil {
 		return native.Tool{}, err

@@ -148,7 +148,7 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 		t.Fatalf("unexpected inactive heartbeat prompt:\n%s", hbInactive)
 	}
 	evActive := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil, []protocol.StandingApproval{allGrant}, now)
-	if !strings.Contains(evActive, "Autonomy is act") || !strings.Contains(evActive, "ACTIVE") || !strings.Contains(evActive, "all-projects") || !strings.Contains(evActive, "unlimited uses") || !strings.Contains(evActive, "owner reviews and moves tasks to Done") {
+	if !strings.Contains(evActive, "Autonomy is act") || !strings.Contains(evActive, "ACTIVE") || !strings.Contains(evActive, "all-projects") || !strings.Contains(evActive, "unlimited uses") || !strings.Contains(evActive, "Never call accept_task directly") {
 		t.Fatalf("unexpected active lead.event prompt:\n%s", evActive)
 	}
 	evInactive := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil, nil, now)

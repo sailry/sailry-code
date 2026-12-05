@@ -80,21 +80,17 @@ func TestManualDoneRetainsLateFormalDeliveryUntilReviewed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if returned.Status != InProgress || returned.PendingDelivery != "" || returned.Delivery != work.Detail || returned.ReviewNote != "Please cover narrow viewports too." {
+	if returned.Status != Done || returned.PendingDelivery != "" || returned.Delivery != got.Delivery || returned.ReviewNote != got.ReviewNote {
 		t.Fatalf("return late delivery = %+v", returned)
 	}
 
-	// Manually move to Done again and receive a third late delivery, then formally Accept it.
-	moved3, err := store.Move(returned.ID, returned.Revision, Done)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The card stayed Done. A third late delivery can still be formally accepted.
 	turn3 := protocol.TurnID{10}
 	work.Revision = 4
 	work.Detail = "Updated with narrow viewport verification."
 	work.ReportTurn = &turn3
-	work.ReportTurnStartedAt = moved3.UpdatedAt + 10
-	work.UpdatedAt = moved3.UpdatedAt + 20
+	work.ReportTurnStartedAt = returned.UpdatedAt + 10
+	work.UpdatedAt = returned.UpdatedAt + 20
 	if err := store.ImportNodeWork(node, []protocol.ProjectTaskWork{work}); err != nil {
 		t.Fatal(err)
 	}

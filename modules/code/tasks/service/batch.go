@@ -3,6 +3,7 @@ package tasks
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,7 @@ import (
 const (
 	MaxBatchItems      = 5
 	maxBatchIDBytes    = 64
+	maxResolvesItems   = 8
 	BatchGoalReview    = "cross_review"
 	BatchGoalProposals = "compare_proposals"
 	BatchGoalParallel  = "parallel_delivery"
@@ -88,22 +90,92 @@ func (item Item) NeedsPeerReview() bool {
 	return item.PeerReviewedVersion < item.DeliverySequence()
 }
 
-// AttachOrchestration binds optional batch synthesis metadata and/or an
-// independent peer reviewer role to an existing board item.
-func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole string) (Item, error) {
-	cleanBatch, err := NormalizeBatchID(batchID)
+// ItemIDs is a bounded JSON-array value container for task item IDs that keeps
+// Item a comparable Go value type.
+type ItemIDs struct {
+	n     uint8
+	items [maxResolvesItems]uint64
+}
+
+func (r ItemIDs) IsZero() bool { return r.n == 0 }
+func (r ItemIDs) Len() int     { return int(r.n) }
+
+func (r ItemIDs) Slice() []uint64 {
+	if r.n == 0 {
+		return nil
+	}
+	return append([]uint64(nil), r.items[:r.n]...)
+}
+
+func itemIDsFromSlice(ids []uint64) ItemIDs {
+	var out ItemIDs
+	for i := 0; i < len(ids) && i < maxResolvesItems; i++ {
+		out.items[i] = ids[i]
+		out.n++
+	}
+	return out
+}
+
+func (r ItemIDs) MarshalJSON() ([]byte, error) {
+	if r.n == 0 {
+		return []byte("null"), nil
+	}
+	return json.Marshal(r.items[:r.n])
+}
+
+func (r *ItemIDs) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*r = ItemIDs{}
+		return nil
+	}
+	var ids []uint64
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return err
+	}
+	clean, err := NormalizeResolves(ids, 0)
+	if err != nil {
+		return err
+	}
+	*r = itemIDsFromSlice(clean)
+	return nil
+}
+
+// NormalizeResolves validates and deduplicates task item IDs that a follow-up
+// task will automatically close out once completed.
+func NormalizeResolves(ids []uint64, self uint64) ([]uint64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[uint64]struct{}, len(ids))
+	out := make([]uint64, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return nil, errors.New("resolves must contain positive integer task item IDs")
+		}
+		if self != 0 && id == self {
+			return nil, errors.New("a task cannot resolve itself")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		if len(out) > maxResolvesItems {
+			return nil, fmt.Errorf("resolves cannot exceed %d task items", maxResolvesItems)
+		}
+	}
+	return out, nil
+}
+
+// AttachResolves binds earlier task item IDs to be automatically marked Done
+// when item id completes.
+func (s *Store) AttachResolves(id uint64, resolves []uint64) (Item, error) {
+	clean, err := NormalizeResolves(resolves, id)
 	if err != nil {
 		return Item{}, err
 	}
-	cleanGoal, err := NormalizeBatchGoal(batchGoal)
-	if err != nil {
-		return Item{}, err
-	}
-	cleanReviewer, err := NormalizeReviewerRole(reviewerRole)
-	if err != nil {
-		return Item{}, err
-	}
-	if cleanBatch == "" && cleanGoal == "" && cleanReviewer == "" {
+	if len(clean) == 0 {
 		item, ok, err := s.Item(id)
 		if err != nil {
 			return Item{}, err
@@ -119,10 +191,72 @@ func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole 
 	if err != nil {
 		return Item{}, err
 	}
-	if cleanBatch != "" {
+	item, err := data.item(id)
+	if err != nil {
+		return Item{}, err
+	}
+	if item.Finished() {
+		return Item{}, ErrRevisionConflict
+	}
+	for _, linked := range clean {
+		target, err := data.item(linked)
+		if err != nil || !item.canResolve(*target) {
+			return Item{}, errors.New("linked task is unavailable for this contact and project")
+		}
+	}
+	merged, err := NormalizeResolves(append(item.Resolves.Slice(), clean...), id)
+	if err != nil {
+		return Item{}, err
+	}
+	previous := *item
+	item.Resolves = itemIDsFromSlice(merged)
+	if sameItem(previous, *item) {
+		return previous, nil
+	}
+	committed, _, err := s.commitItemDelta(data, previous, item, TaskRecord{Kind: RecordEdited, Status: item.Status})
+	return committed, err
+}
+
+func (item Item) canResolve(target Item) bool {
+	owner, ok := item.HasDeskOwner()
+	other, hasOther := target.HasDeskOwner()
+	return ok && hasOther && owner == other && item.Project != (protocol.ProjectID{}) &&
+		item.Project == target.Project && item.Node == target.Node && target.ID < item.ID &&
+		!target.Finished() && target.PendingStart == ""
+}
+
+// AttachOrchestration binds optional batch synthesis metadata and/or an
+// independent peer reviewer role to an existing board item.
+func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole string, scopes ...BatchScope) (Item, error) {
+	cleanBatch, err := NormalizeBatchID(batchID)
+	if err != nil {
+		return Item{}, err
+	}
+	cleanGoal, err := NormalizeBatchGoal(batchGoal)
+	if err != nil {
+		return Item{}, err
+	}
+	cleanReviewer, err := NormalizeReviewerRole(reviewerRole)
+	if err != nil {
+		return Item{}, err
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return Item{}, err
+	}
+	item, err := data.item(id)
+	if err != nil {
+		return Item{}, err
+	}
+	if len(scopes) > 1 || len(scopes) == 1 && item.BatchScope() != scopes[0] {
+		return Item{}, ErrRevisionConflict
+	}
+	if cleanBatch != "" && cleanBatch != item.BatchID {
 		count := 0
 		for _, other := range data.Items {
-			if other.BatchID == cleanBatch && other.ID != id {
+			if other.BatchID == cleanBatch && other.BatchScope() == item.BatchScope() && other.ID != id {
 				count++
 			}
 		}
@@ -130,12 +264,8 @@ func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole 
 			return Item{}, fmt.Errorf("batch %q already reached the maximum of %d parallel tasks", cleanBatch, MaxBatchItems)
 		}
 	}
-	item, err := data.item(id)
-	if err != nil {
-		return Item{}, err
-	}
 	previous := *item
-	if cleanBatch != "" {
+	if cleanBatch != "" && item.BatchID != cleanBatch {
 		item.BatchID = cleanBatch
 		item.BatchSynthesized = false
 	}
@@ -145,12 +275,27 @@ func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole 
 	if cleanReviewer != "" {
 		item.ReviewerRole = cleanReviewer
 	}
+	if sameItem(previous, *item) {
+		return previous, nil
+	}
 	committed, _, err := s.commitItemDelta(data, previous, item, TaskRecord{Kind: RecordEdited, Status: item.Status})
 	return committed, err
 }
 
-// ListBatchItems returns all items belonging to batchID ordered by item ID.
-func (s *Store) ListBatchItems(batchID string) ([]Item, error) {
+// BatchScope identifies a coordinator and project. Legacy team-owned cards
+// that predate SourceGroup use their team owner without rewriting the file.
+type BatchScope struct {
+	Group   string             `json:"group"`
+	Project protocol.ProjectID `json:"project"`
+}
+
+func (item Item) BatchScope() BatchScope {
+	group, _ := item.HasDeskOwner()
+	return BatchScope{Group: group, Project: item.Project}
+}
+
+// ListBatchItems rejects ambiguous unscoped legacy lookups.
+func (s *Store) ListBatchItems(batchID string, scopes ...BatchScope) ([]Item, error) {
 	cleanBatch := strings.TrimSpace(batchID)
 	if cleanBatch == "" {
 		return nil, nil
@@ -161,11 +306,22 @@ func (s *Store) ListBatchItems(batchID string) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	return data.batchItems(cleanBatch, scopes)
+}
+
+func (data *storeData) batchItems(cleanBatch string, scopes []BatchScope) ([]Item, error) {
+	if len(scopes) > 1 {
+		return nil, errors.New("expected one batch scope")
+	}
 	var out []Item
 	for _, it := range data.Items {
-		if it.BatchID == cleanBatch {
-			out = append(out, it)
+		if it.BatchID != cleanBatch || len(scopes) == 1 && it.BatchScope() != scopes[0] {
+			continue
 		}
+		if len(scopes) == 0 && len(out) > 0 && it.BatchScope() != out[0].BatchScope() {
+			return nil, errors.New("batch scope is ambiguous")
+		}
+		out = append(out, it)
 	}
 	slices.SortFunc(out, func(a, b Item) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
@@ -191,8 +347,8 @@ func ItemReadyForBatchBarrier(item Item) bool {
 
 // BatchReadyForSynthesis reports whether all items in batchID are ready for a
 // single coordinator synthesis turn and have not already been synthesized.
-func (s *Store) BatchReadyForSynthesis(batchID string) ([]Item, bool, error) {
-	items, err := s.ListBatchItems(batchID)
+func (s *Store) BatchReadyForSynthesis(batchID string, scopes ...BatchScope) ([]Item, bool, error) {
+	items, err := s.ListBatchItems(batchID, scopes...)
 	if err != nil || len(items) == 0 {
 		return items, false, err
 	}
@@ -222,6 +378,8 @@ func (s *Store) RecordPeerReviewPassed(id, revision, deliveryVersion uint64, not
 		}
 		if deliveryVersion == 0 {
 			deliveryVersion = item.DeliverySequence()
+		} else if deliveryVersion != item.DeliverySequence() {
+			return TaskRecord{}, ErrRevisionConflict
 		}
 		if item.DeliveryVersion == 0 {
 			item.DeliveryVersion = deliveryVersion
@@ -248,6 +406,19 @@ func mergeInboxTransition(dst *InboxTransition, add InboxTransition) {
 // CompleteBatchSynthesisWithDelta marks all items in batchID synthesized and
 // applies the coordinator's unified outcome and structured sections.
 func (s *Store) CompleteBatchSynthesisWithDelta(batchID, summary, outcome, ownerAsk string, sections []TaskSection) ([]Item, InboxTransition, error) {
+	items, err := s.ListBatchItems(batchID)
+	if err != nil {
+		return nil, InboxTransition{}, err
+	}
+	if len(items) == 0 {
+		return nil, InboxTransition{}, errors.New("batch not found")
+	}
+	return s.CompleteScopedBatchSynthesisWithDelta(items[0].BatchScope(), batchID, items, summary, outcome, ownerAsk, sections)
+}
+
+// CompleteScopedBatchSynthesisWithDelta compares the complete authorized member
+// snapshot under the profile lock and publishes the batch in a single write.
+func (s *Store) CompleteScopedBatchSynthesisWithDelta(scope BatchScope, batchID string, expected []Item, summary, outcome, ownerAsk string, sections []TaskSection) ([]Item, InboxTransition, error) {
 	cleanBatch := strings.TrimSpace(batchID)
 	if cleanBatch == "" {
 		return nil, InboxTransition{}, errors.New("batch_id is required")
@@ -270,75 +441,100 @@ func (s *Store) CompleteBatchSynthesisWithDelta(batchID, summary, outcome, owner
 	if err != nil {
 		return nil, InboxTransition{}, err
 	}
-	items, err := s.ListBatchItems(cleanBatch)
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
 	if err != nil {
 		return nil, InboxTransition{}, err
 	}
-	if len(items) == 0 {
-		return nil, InboxTransition{}, errors.New("batch not found")
+	items, err := data.batchItems(cleanBatch, []BatchScope{scope})
+	if err != nil {
+		return nil, InboxTransition{}, err
+	}
+	if len(items) == 0 || !slices.EqualFunc(items, expected, sameItem) || !slices.ContainsFunc(items, func(it Item) bool { return !it.BatchSynthesized }) {
+		return nil, InboxTransition{}, ErrRevisionConflict
+	}
+	for _, it := range items {
+		if !ItemReadyForBatchBarrier(it) {
+			return nil, InboxTransition{}, ErrRevisionConflict
+		}
 	}
 	var updated []Item
 	var combined InboxTransition
 	for pos, existing := range items {
-		next, delta, err := s.updateScopedWithDelta(context.Background(), existing.ID, existing.Revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
-			previousStatus := item.Status
-			item.BatchSynthesized = true
-			item.PreReviewTurn = protocol.TurnID{}
-			if item.Status != Failed && item.Status != Cancelled {
-				item.PreReviewStatus = PreReviewPassed
-				if cleanSummary != "" {
-					item.PreReviewNote = cleanSummary
-				}
-				if pos == 0 && len(normSections) > 0 {
-					item.ReportSections = SectionsOf(normSections)
-				}
-				itemKind := kind
-				itemAsk := ask
-				if itemKind == OwnerActionMerge {
-					if !item.ManagedWorktree {
-						if itemAsk == "" {
-							itemKind = "done"
-						} else {
-							itemKind = OwnerActionReply
-						}
-					} else if item.ReviewCommit == "" {
+		item, err := data.item(existing.ID)
+		if err != nil {
+			return nil, InboxTransition{}, err
+		}
+		if item.BatchSynthesized {
+			updated = append(updated, *item)
+			continue
+		}
+		previousStatus := item.Status
+		item.BatchSynthesized = true
+		item.PreReviewTurn = protocol.TurnID{}
+		if !item.Finished() && item.Status != Failed {
+			item.PreReviewStatus = PreReviewPassed
+			if cleanSummary != "" {
+				item.PreReviewNote = cleanSummary
+			}
+			if pos == 0 && len(normSections) > 0 {
+				item.ReportSections = SectionsOf(normSections)
+			}
+			itemKind := kind
+			itemAsk := ask
+			if itemKind == OwnerActionMerge {
+				if !item.ManagedWorktree {
+					if itemAsk == "" {
+						itemKind = "done"
+					} else {
 						itemKind = OwnerActionReply
 					}
-				} else if itemKind == "done" && item.ManagedWorktree && item.ReviewCommit != "" {
-					// Preserve unmerged isolated-worktree commits for explicit owner merge.
-					itemKind = OwnerActionMerge
+				} else if item.ReviewCommit == "" {
+					itemKind = OwnerActionReply
 				}
-				switch itemKind {
-				case "done":
-					item.Status = Done
-					item.OwnerAsk = ""
-					item.OwnerAction = ""
-					item.FailureReason = ""
-					item.NeedsInput = ""
-				case "failed":
-					item.Status = Failed
-					item.FailureReason = cmp.Or(itemAsk, cleanSummary)
-					item.OwnerAsk = ""
-					item.OwnerAction = ""
-				default:
-					item.Status = InReview
-					item.OwnerAction = itemKind
-					item.OwnerAsk = itemAsk
-				}
+			} else if itemKind == "done" && item.ManagedWorktree && item.ReviewCommit != "" {
+				// Preserve unmerged isolated-worktree commits for explicit owner merge.
+				itemKind = OwnerActionMerge
 			}
-			recKind := RecordEdited
-			if item.Status == Done && previousStatus != Done {
-				recKind = RecordAccepted
-			} else if item.Status != previousStatus {
-				recKind = RecordMoved
+			switch itemKind {
+			case "done":
+				item.Status = Done
+				item.OwnerAsk = ""
+				item.OwnerAction = ""
+				item.FailureReason = ""
+				item.NeedsInput = ""
+				item.NeedsInputOptions = InputOptions{}
+			case "failed":
+				item.Status = Failed
+				item.FailureReason = cmp.Or(itemAsk, cleanSummary)
+				item.OwnerAsk = ""
+				item.OwnerAction = ""
+				item.NeedsInput = ""
+				item.NeedsInputOptions = InputOptions{}
+			default:
+				item.Status = InReview
+				item.OwnerAction = itemKind
+				item.OwnerAsk = itemAsk
+				item.NeedsInput = ""
+				item.NeedsInputOptions = InputOptions{}
 			}
-			return TaskRecord{Kind: recKind, PreviousStatus: previousStatus, Status: item.Status, Text: cleanSummary}, nil
-		})
+		}
+		recKind := RecordEdited
+		if item.Status == Done && previousStatus != Done {
+			recKind = RecordAccepted
+		} else if item.Status != previousStatus {
+			recKind = RecordMoved
+		}
+		next, delta, err := data.applyItemDelta(existing, item, TaskRecord{Kind: recKind, PreviousStatus: previousStatus, Status: item.Status, Text: cleanSummary})
 		if err != nil {
 			return nil, InboxTransition{}, err
 		}
 		mergeInboxTransition(&combined, delta)
 		updated = append(updated, next)
+	}
+	if err := s.save(data); err != nil {
+		return nil, InboxTransition{}, err
 	}
 	return updated, combined, nil
 }

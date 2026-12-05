@@ -3,19 +3,32 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type imActionTestHost struct {
 	*pluginChannelTestHost
+	botSvc    native.ModuleService
 	pending   map[protocol.SessionID][]native.PendingSessionApproval
 	resolved  []resolvedApprovalCall
 	workNotif int
+}
+
+func (h *imActionTestHost) ModuleService(id string) (native.ModuleService, bool) {
+	if id == bot.ModuleID && h.botSvc != nil {
+		return h.botSvc, true
+	}
+	if id == assistantModuleID && h.svc != nil {
+		return h.svc, true
+	}
+	return nil, false
 }
 
 type resolvedApprovalCall struct {
@@ -34,13 +47,17 @@ func (h *imActionTestHost) ResolveSessionApproval(_ context.Context, session pro
 	if decision.Kind == "deny" || decision.Kind == "deny_with_reason" {
 		state = protocol.ConversationApprovalStateDenied
 	}
-	delete(h.pending, session)
+	h.pending[session] = slices.DeleteFunc(h.pending[session], func(p native.PendingSessionApproval) bool { return p.Approval.ID == approval })
 	return protocol.ConversationApproval{ID: approval, Session: session, State: state}, nil
 }
 
 func (h *imActionTestHost) NotifyProjectTaskWorkChanged(context.Context) error {
 	h.workNotif++
 	return nil
+}
+
+func (h *imActionTestHost) QueueModuleTurnWithPermission(ctx context.Context, turn native.ModuleTurn, _ protocol.Permission) (protocol.TurnID, error) {
+	return h.QueueModuleTurn(ctx, turn)
 }
 
 func TestParseOwnerIMCommand(t *testing.T) {
@@ -126,9 +143,53 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	if err := store.RecordSourceTurn(src, "evt-init", protocol.TurnID{1}, chatSession); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("standalone chat notice round-trip", func(t *testing.T) {
+		id := protocol.ApprovalID{4}
+		event := native.ApprovalPendingEvent{Session: chatSession, Approval: protocol.ConversationApproval{ID: id, Session: chatSession}, Tool: "test_tool"}
+		svc.notifyOwnerIMApprovalPending(t.Context(), host, event)
+		eff, ok, err := store.ClaimSourceEffect(src, "chat-notice")
+		if err != nil || !ok || eff == nil {
+			t.Fatalf("missing chat approval notice: %+v, %v", eff, err)
+		}
+		ref := "#A-" + id.String()
+		for _, verb := range []string{"同意", "拒绝"} {
+			if !strings.Contains(eff.Summary, "「"+verb+" "+ref+"」") {
+				t.Fatalf("chat notice lacks bound %s: %s", verb, eff.Summary)
+			}
+		}
+		if _, err := store.AckSourceEffect(src, "chat-notice", eff.ID, "succeeded", "chat-receipt"); err != nil {
+			t.Fatal(err)
+		}
+		replacement := native.PendingSessionApproval{Approval: protocol.ConversationApproval{ID: protocol.ApprovalID{5}, Session: chatSession}}
+		host.pending[chatSession] = []native.PendingSessionApproval{replacement, {Approval: event.Approval}}
+		body := "拒绝 " + ref
+		for i := range 2 {
+			handled, reply, mutated, err := handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, body)
+			if err != nil || !handled || mutated || len(host.resolved) != 1 || host.resolved[0].Approval != id || host.resolved[0].Decision.Kind != "deny" || (i == 1 && reply != imApprovalUnavailable) {
+				t.Fatalf("chat reply %d: %q, resolved=%+v err=%v", i, reply, host.resolved, err)
+			}
+		}
+		delete(host.pending, chatSession)
+		host.resolved = nil
+	})
 
 	// Create two active cards bound to execSession1 and execSession2 via node work import.
 	execRole := protocol.RoleReference{ID: [16]byte{5}, Revision: 1}
+	authority, err := bot.Module().(native.ModuleServiceProvider).OpenModuleService(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authority.Close() })
+	host.botSvc = authority
+	raw, err := json.Marshal(map[string]any{"target": "role:" + execRole.ID.String(), "permission": protocol.PermissionSmart})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authority.Call(t.Context(), nodeID, protocol.NewRequestID(), protocol.NativeModuleCall{
+		Module: bot.ModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "set_permission", Input: raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, item1, _, err := store.ImportNodeWorkDetailed(nodeID, protocol.ProjectTaskWork{
 		ID:        protocol.RequestID{1},
 		Project:   proj,
@@ -188,7 +249,9 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 	if err != nil || !ok || eff == nil {
 		t.Fatalf("ClaimSourceEffect after OnApprovalPending = (%+v, %v, %v)", eff, ok, err)
 	}
-	if !strings.Contains(eff.Summary, "#T-1") || !strings.Contains(eff.Summary, "run_command (rm -rf build)") || !strings.Contains(eff.Summary, "同意 #T-1") {
+	ref1 := "#T-1 #A-" + approval1.String()
+	ref2 := "#T-2 #A-" + approval2.String()
+	if !strings.Contains(eff.Summary, "run_command (rm -rf build)") || !strings.Contains(eff.Summary, "「同意 "+ref1+"」") || !strings.Contains(eff.Summary, "「拒绝 "+ref1+"」") || strings.Contains(eff.Summary, "「1」") {
 		t.Fatalf("unexpected approval prompt:\n%s", eff.Summary)
 	}
 	if _, err := store.AckSourceEffect(src, "claim-1", eff.ID, "succeeded", "r1"); err != nil {
@@ -205,14 +268,33 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 		t.Fatalf("ambiguous bare 1 = (handled=%v, resolved=%d, err=%v) reply=%q", handled, len(host.resolved), err, reply)
 	}
 
-	// 3. Explicit "同意 #T-1" resolves approval1 cleanly.
-	handled, reply, _, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "同意 #T-1")
+	assertNoAction := func(body string) {
+		t.Helper()
+		before := len(host.resolved)
+		handled, reply, mutated, err := handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, body)
+		if err != nil || !handled || mutated || reply == "" || len(host.resolved) != before {
+			t.Fatalf("unsafe result for %q: handled=%t reply=%q mutated=%t resolved=%+v err=%v", body, handled, reply, mutated, host.resolved, err)
+		}
+	}
+	// Select the exact ID, even when it is not the first pending approval.
+	replacement := native.PendingSessionApproval{Approval: protocol.ConversationApproval{ID: protocol.ApprovalID{3}, Session: execSession1}, Tool: "new_tool"}
+	host.pending[execSession1] = append([]native.PendingSessionApproval{replacement}, host.pending[execSession1]...)
+	assertNoAction("同意 #T-1 #A-" + approval2.String())
+	assertNoAction("同意 #A-" + approval1.String()) // task approval is not a chat approval
+	handled, reply, _, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "同意 "+ref1)
 	if err != nil || !handled || len(host.resolved) != 1 || host.resolved[0].Approval != approval1 || host.resolved[0].Decision.Kind != "approve" {
 		t.Fatalf("explicit approve #T-1 = (handled=%v, resolved=%+v, err=%v) reply=%q", handled, host.resolved, err, reply)
 	}
 
-	// 4. Now only approval2 remains -> bare "2 暂不修改" resolves approval2 with deny_with_reason.
-	handled, reply, _, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "2 暂不修改")
+	for _, body := range []string{"同意 " + ref1, "2 " + ref1 + " 不允许", "同意 #T-1", "拒绝 #T-1 不允许"} {
+		assertNoAction(body)
+	}
+	delete(host.pending, execSession1)
+	// A single candidate still requires its original ID, including numeric shorthand.
+	for _, body := range []string{"1", "2 暂不修改", "同意", "拒绝", "同意 #T-2", "拒绝 #T-2", "1 #A-", "拒绝 #T-2 #A-不完整"} {
+		assertNoAction(body)
+	}
+	handled, reply, _, err = handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "2 "+ref2+" 暂不修改")
 	if err != nil || !handled || len(host.resolved) != 2 || host.resolved[1].Approval != approval2 || host.resolved[1].Decision.Kind != "deny_with_reason" {
 		t.Fatalf("short deny with reason = (handled=%v, resolved=%+v, err=%v) reply=%q", handled, host.resolved, err, reply)
 	}
@@ -245,6 +327,15 @@ func TestOwnerIMApprovalAndReviewFlow(t *testing.T) {
 		t.Fatalf("ClaimSourceEffect after InReview = (%+v, %v, %v)", eff, ok, err)
 	}
 	_, _ = store.AckSourceEffect(src, "claim-2", eff.ID, "succeeded", "r2")
+	// Stale approvals and old ID-less menus cannot be reinterpreted as acceptance/return.
+	beforeReview, _, _ := store.Item(item2.ID)
+	for _, body := range []string{"同意 " + ref2, "拒绝 " + ref2 + " 不允许", "同意 #T-2", "拒绝 #T-2 不允许", "1", "2 暂不修改", "同意", "拒绝"} {
+		assertNoAction(body)
+	}
+	afterReview, _, _ := store.Item(item2.ID)
+	if afterReview.Revision != beforeReview.Revision || !afterReview.NeedsOwnerReview() {
+		t.Fatalf("stale approval changed review: before=%+v after=%+v", beforeReview, afterReview)
+	}
 
 	turnsBeforeReturn := len(host.turns)
 	handled, reply, mutated, err := handleOwnerIMCommand(t.Context(), host, svc, src, chatSession, "打回 #T-2 补单测")

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -389,7 +390,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 }
 
 func (s *BoardService) handleTaskQuestion(ctx context.Context, after assistant.Item, work protocol.ProjectTaskWork) bool {
-	s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
+	s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackNeedsInput, formatTaskAskBlock(after, after.NeedsInput, after.NeedsInputOptions.Slice()))
 	s.notifyOwnerIMTaskEvent(ctx, after, protocol.TaskFeedbackNeedsInput, after.NeedsInput)
 	body := strings.TrimSpace(after.NeedsInput)
 	if body == "" {
@@ -625,11 +626,14 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if s == nil || s.store == nil || host == nil || ev.Session == (protocol.SessionID{}) {
 		return
 	}
+	item, found, err := s.localTaskBySession(host.LocalNodeID(), ev.Session)
+	if err != nil {
+		return
+	}
 	if closed, _ := s.store.ResolveSessionApprovalInbox(ev.Session, protocol.ApprovalID{}, nowOrWall(host).UnixMilli()); len(closed) > 0 {
 		resolveInboxNotices(ctx, host, closed...)
 	}
-	item, found, err := s.store.ItemByAssignment(ev.Session)
-	if err != nil || !found || item.ID == 0 {
+	if !found {
 		return
 	}
 	if item.Status == assistant.Done || item.Status == assistant.Cancelled {
@@ -643,7 +647,7 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 			if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, "执行会话已停止"); ferr == nil {
 				reconcileInboxTransitionNotices(ctx, host, delta, false)
 				if failedItem.BatchID != "" {
-					s.maybeTriggerBatchSynthesis(ctx, host, failedItem.BatchID)
+					s.maybeTriggerBatchSynthesis(ctx, host, failedItem)
 				}
 			}
 		}
@@ -749,9 +753,12 @@ func (s *BoardService) handleTaskApprovalPending(ctx context.Context, host nativ
 	if s == nil || s.store == nil || host == nil || ev.Session == (protocol.SessionID{}) || ev.Approval.ID == (protocol.ApprovalID{}) {
 		return
 	}
-	item, found, _ := s.store.ItemByAssignment(ev.Session)
+	item, found, err := s.localTaskBySession(host.LocalNodeID(), ev.Session)
+	if err != nil {
+		return
+	}
 	if found && item.ID != 0 {
-		if ownerKey, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner && s.effectiveContactPermission(ownerKey) != protocol.PermissionFull {
+		if ownerKey, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner && s.resolveContactPermission(host, ownerKey) == protocol.PermissionSmart {
 			if eventID, err := publishOwnerApprovalReviewWake(ctx, host, item, ev); err == nil && eventID != (protocol.EventID{}) {
 				return
 			}
@@ -800,7 +807,7 @@ func (s *BoardService) resolveTaskSpeaker(ctx context.Context, item assistant.It
 	}
 	roles, _ := s.host.ListRoles(ctx)
 	var captured []protocol.RoleProfile
-	if item.Assignment != (protocol.SessionID{}) {
+	if item.Assignment != (protocol.SessionID{}) && (executionNodeFor(item) == (protocol.NodeID{}) || executionNodeFor(item) == s.host.LocalNodeID()) {
 		if execSess, err := s.host.ReadSession(ctx, item.Assignment); err == nil {
 			captured = execSess.Roles.Profiles
 		}
@@ -947,12 +954,25 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		_, ok := allowed[id]
 		return ok
 	}
-	inboxVisible := func(inb assistant.InboxItem, itemsByID map[uint64]assistant.Item) bool {
-		if projectVisible(inb.Project) {
-			return true
+	requireFeedbackSource := func(project protocol.ProjectID, source string) error {
+		if user.Local || source == "" {
+			return nil
 		}
-		if !user.Local || projectScoped || inb.Item == 0 {
+		src, exists, err := s.store.ReadProjectSource(project, source)
+		if err != nil {
+			return err
+		}
+		if !exists || src.TargetRecipient != "" {
+			return permissionDenied("feedback source is private")
+		}
+		return nil
+	}
+	inboxVisible := func(inb assistant.InboxItem, itemsByID map[uint64]assistant.Item) bool {
+		if requireFeedbackSource(inb.Project, inb.SourceID) != nil {
 			return false
+		}
+		if inb.Item == 0 {
+			return projectVisible(inb.Project)
 		}
 		var linked assistant.Item
 		var found bool
@@ -968,15 +988,20 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		return found && linked.Node == nodeID && linked.Project == inb.Project && requireItemProject(linked, false) == nil
 	}
 	requireInboxAccess := func(inb assistant.InboxItem, write bool) error {
-		err := requireProject(inb.Project, write)
-		if err == nil || !user.Local || projectScoped || inb.Item == 0 {
+		if err := requireFeedbackSource(inb.Project, inb.SourceID); err != nil {
 			return err
 		}
-		linked, found, itemErr := s.store.Item(inb.Item)
-		if itemErr == nil && found && linked.Node == nodeID && linked.Project == inb.Project && requireItemProject(linked, write) == nil {
-			return nil
+		if inb.Item == 0 {
+			return requireProject(inb.Project, write)
 		}
-		return err
+		linked, found, err := s.store.Item(inb.Item)
+		if err != nil {
+			return err
+		}
+		if !found || linked.Node != nodeID || linked.Project != inb.Project {
+			return permissionDenied("feedback task is unavailable")
+		}
+		return requireItemProject(linked, write)
 	}
 
 	historyBots := func() (map[string]assistant.HistoricalBotIdentity, error) {
@@ -1352,6 +1377,24 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return encodeJSON(item, changedEvents(item.Revision != before.Revision))
 
+	case "card_dismiss_late_delivery":
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
+			return nil, nil, invalidCall("invalid card_dismiss_late_delivery payload")
+		}
+		if _, err := requireItemAccess(req.Item, req.Revision, true); err != nil {
+			return nil, nil, err
+		}
+		item, delta, err := s.store.DismissLateDeliveryWithDelta(req.Item, req.Revision, "")
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		reconcileInboxTransitionNotices(ctx, host, delta, false)
+		return encodeJSON(item, changedEvents(true))
+
 	case "card_accept":
 		var req struct {
 			Item     uint64 `json:"item"`
@@ -1386,6 +1429,9 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		res, err := s.mergeTaskWorktree(ctx, host, before, req.Revision)
 		if err != nil {
 			return nil, nil, err
+		}
+		if res.Item.Status == assistant.Done {
+			s.finalizeCompletedTaskFollowUps(ctx, host, res.Item)
 		}
 		return encodeJSON(res, changedEvents(res.Item.Revision != before.Revision))
 
@@ -1524,7 +1570,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
-			if projectVisible(it.Project) {
+			if inboxVisible(assistant.InboxItem{Project: it.Project, Item: it.CardID, SourceID: it.SourceID}, nil) {
 				filteredTriage = append(filteredTriage, it)
 			}
 		}
@@ -1854,6 +1900,48 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		return encodeJSON(struct {
 			Reports []assistant.Report `json:"reports"`
 		}{filtered}, nil)
+
+	case "inbox_detail":
+		var req struct {
+			ID uint64 `json:"id"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
+			return nil, nil, invalidCall("invalid inbox_detail payload")
+		}
+		var detail struct {
+			Inbox  *assistant.InboxItem  `json:"inbox,omitempty"`
+			Triage *assistant.TriageItem `json:"triage,omitempty"`
+		}
+		row, found, err := s.readInboxItem(req.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		triageID := req.ID
+		if found {
+			if err := requireInboxAccess(row, false); err != nil {
+				return nil, nil, err
+			}
+			detail.Inbox = &row
+			triageID = row.TriageID
+		}
+		if triageID != 0 {
+			triage, exists, err := s.store.ReadTriageItem(triageID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if exists && (!found || triage.Project == row.Project && (row.SourceID == "" || row.SourceID == triage.SourceID)) {
+				gate := requireInboxAccess(assistant.InboxItem{Project: triage.Project, Item: triage.CardID, SourceID: triage.SourceID}, false)
+				if gate == nil {
+					detail.Triage = &triage
+				} else if !found {
+					return nil, nil, gate
+				}
+			}
+		}
+		if !found && detail.Triage == nil {
+			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "feedback is unavailable"}
+		}
+		return encodeJSON(detail, nil)
 
 	case "inbox_list":
 		var req struct {
@@ -2448,14 +2536,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		default:
 			return nil, nil, invalidCall("invalid contact permission")
 		}
-		target := assistant.NormalizeContactPermissionTarget(req.Target)
-		if err := s.store.SetContactPermission(target, req.Permission); err != nil {
-			return nil, nil, mapStoreErr(err)
-		}
-		return encodeJSON(struct {
-			Target     string              `json:"target"`
-			Permission protocol.Permission `json:"permission"`
-		}{Target: target, Permission: req.Permission}, changedEvents(true))
+		return nil, nil, invalidCall("update the contact permission in Bot or Group settings")
 
 	default:
 		return nil, nil, invalidCall(fmt.Sprintf("unsupported assistant action %q", call.Action))
@@ -2467,31 +2548,51 @@ func normalizeBotPermission(perm protocol.Permission) protocol.Permission {
 	case protocol.PermissionAsk, protocol.PermissionSmart, protocol.PermissionFull:
 		return perm
 	default:
-		return protocol.PermissionSmart
-	}
-}
-
-func (s *BoardService) effectiveContactPermission(target string) protocol.Permission {
-	return normalizeBotPermission(s.contactExecutionPermission(target))
-}
-
-func (s *BoardService) contactExecutionPermission(target string) protocol.Permission {
-	if s == nil || s.store == nil {
 		return protocol.PermissionAsk
 	}
-	perm, err := s.store.ContactPermission(target)
-	if err != nil {
-		return protocol.PermissionAsk
-	}
-	return perm
 }
 
-func (s *BoardService) executorPermissionForContact(target string) func(protocol.ProjectID) *protocol.Permission {
+func (s *BoardService) resolveContactPermission(host native.Host, target string) protocol.Permission {
+	perm, _ := readTaskContactPermission(context.Background(), host, target)
+	return perm // Dispatch defaults to Ask when no authority is available.
+}
+
+func readTaskContactPermission(ctx context.Context, host native.Host, target string) (protocol.Permission, error) {
+	if target == assistant.LeadBot {
+		target = "bot:" + bot.DefaultBotID
+	}
+	key := bot.NormalizeContactKey(target)
+	if host == nil || key == "" {
+		return protocol.PermissionAsk, permissionDenied("invalid task permission authority")
+	}
+	authority, ok := native.ServiceFor(host, bot.ModuleID)
+	if !ok || authority == nil {
+		return protocol.PermissionAsk, permissionDenied("task permission authority is unavailable")
+	}
+	// The scalar SDK getter returns Smart on storage failures. Only a readable
+	// authority snapshot can distinguish an unset preference from loss of authority.
+	raw, err := authority.Call(ctx, host.LocalNodeID(), protocol.NewRequestID(), protocol.NativeModuleCall{Module: bot.ModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "get_state", ReadOnly: true})
+	var state struct {
+		Permissions map[string]protocol.Permission `json:"contact_permissions"`
+	}
+	if err != nil || json.Unmarshal(raw, &state) != nil || state.Permissions == nil {
+		return protocol.PermissionAsk, permissionDenied("task permission authority is unavailable")
+	}
+	if perm, ok := state.Permissions[key]; ok {
+		if normalizeBotPermission(perm) != perm {
+			return protocol.PermissionAsk, permissionDenied("invalid task execution permission")
+		}
+		return perm, nil
+	}
+	return protocol.PermissionSmart, nil
+}
+
+func (s *BoardService) executorPermissionForContact(host native.Host, target string) func(protocol.ProjectID) *protocol.Permission {
 	if s == nil || s.store == nil {
 		return nil
 	}
 	return func(protocol.ProjectID) *protocol.Permission {
-		perm := s.contactExecutionPermission(target)
+		perm := s.resolveContactPermission(host, target)
 		return &perm
 	}
 }
@@ -2916,7 +3017,12 @@ func compactItemForSummary(it assistant.Item) assistant.Item {
 	it.NeedsInput = compactSummaryPreview(it.NeedsInput, summaryPreviewMaxRunes)
 	it.AcceptanceCriteria = ""
 	it.ReportSections = ""
-	it.PendingDelivery = ""
+	// The mobile review queue needs presence, not the late delivery's contents.
+	if it.Status == assistant.Done && it.NeedsOwnerReview() {
+		it.PendingDelivery = "…"
+	} else {
+		it.PendingDelivery = ""
+	}
 	it.PendingStart = ""
 	return it
 }

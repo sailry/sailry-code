@@ -1,0 +1,192 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	service "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+func TestScheduleSavePreservesAutonomy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing bool
+		want     service.Autonomy
+	}{{"existing act", true, service.AutonomyAct}, {"new project", false, service.AutonomyPropose}} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := service.NewStore(t.TempDir())
+			project := protocol.ProjectID{1}
+			if tc.existing {
+				if _, err := store.SaveCharter(service.Charter{Project: project, Autonomy: service.AutonomyAct}, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := newBoardView(store)
+			b.openCharterDialog(project)
+			cat := i18n.New(Locales)
+			tt := ui.NewTesterWith(func(c *ui.Context) {
+				i18n.Bind(c, cat)
+				theme.Apply(c, "", theme.Light)
+				renderCharterDialog(c, b, true)
+			}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			tt.SetLocale("en")
+			tt.Frame()
+			check, ok := tt.AccessByRole(ui.RoleSwitch, "Periodic check")
+			if !ok {
+				t.Fatal("periodic check switch missing")
+			}
+			tt.ClickAt(check.Bounds.X+check.Bounds.W/2, check.Bounds.Y+check.Bounds.H/2)
+			tt.Frame()
+			save, ok := tt.AccessByRole(ui.RoleButton, "Save")
+			if !ok {
+				t.Fatal("save button missing")
+			}
+			tt.ClickAt(save.Bounds.X+save.Bounds.W/2, save.Bounds.Y+save.Bounds.H/2)
+			tt.Frame()
+			got, ok, err := store.ReadCharter(project)
+			if err != nil || !ok || got.Autonomy != tc.want || got.Heartbeat != 30 {
+				t.Fatalf("saved autonomy=%q heartbeat=%d, found=%v err=%v; want %q and 30", got.Autonomy, got.Heartbeat, ok, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	item, err := store.Create(service.Draft{Title: "Review", Owner: "role:demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, router := boardViewFor(store)
+	var jobs []func()
+	var posts []func(*ui.Context)
+	var calls, invalidations int
+	var reply string
+	b.attachSlotContext(view.Services{
+		Async:   func(fn func()) bool { jobs = append(jobs, fn); return true },
+		Post:    func(fn func(*ui.Context)) bool { posts = append(posts, fn); return true },
+		Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(protocol.NodeID{1}, cmd) },
+		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+			calls++
+			call, ok := req.Command.Data.(*protocol.NativeModuleCall)
+			var in struct{ Item uint64 }
+			if !ok || call.Action != "board_history" || json.Unmarshal(call.Input, &in) != nil || in.Item != item.ID {
+				t.Fatalf("unexpected history request: %+v", req.Command)
+			}
+			if reply == "" {
+				return protocol.Output{}, errors.New("unavailable")
+			}
+			return protocol.Output{Data: protocol.NativeModuleResult{Output: json.RawMessage(reply)}}, nil
+		},
+	}, func() { invalidations++ })
+	cat := i18n.New(Locales)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		renderTaskDetailPanel(c, b, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tt.SetLocale("en")
+	const retry = "Retry loading activity"
+	runJob := func() {
+		t.Helper()
+		if len(jobs) != 1 {
+			t.Fatalf("queued jobs = %d, want 1", len(jobs))
+		}
+		fn := jobs[0]
+		jobs = nil
+		fn()
+	}
+	tt.Frame()
+	tt.Frame()
+	runJob() // transient error
+	if len(posts) != 1 || invalidations != 0 {
+		t.Fatalf("worker did not post error to UI: posts=%d invalidations=%d", len(posts), invalidations)
+	}
+	posts[0](nil)
+	posts = nil
+	for range 10 {
+		tt.Frame()
+	}
+	if calls != 1 || len(jobs) != 0 || len(posts) != 0 || invalidations != 1 {
+		t.Fatalf("error triggered a render loop: calls=%d jobs=%d posts=%d invalidations=%d", calls, len(jobs), len(posts), invalidations)
+	}
+	btn, ok := tt.AccessByRole(ui.RoleButton, retry)
+	if !ok {
+		t.Fatal("retry button missing after failure")
+	}
+	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.Frame()
+	reply = `{"records":[]}`
+	runJob()
+	posts[0](nil)
+	posts = nil
+	for range 3 {
+		tt.Frame()
+		if _, visible := tt.AccessByRole(ui.RoleButton, retry); visible || len(jobs) != 0 {
+			t.Fatalf("successful empty result was not cached: retry=%v jobs=%d", visible, len(jobs))
+		}
+	}
+	item, err = store.Move(item.ID, item.Revision, service.InProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	reply = `{"records":[{"text":"older"}]}`
+	runJob() // defer publishing until the next snapshot and fetch complete
+	if _, err := store.Move(item.ID, item.Revision, service.InReview); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	reply = `{"records":[{"text":"latest"}]}`
+	runJob()
+	if len(posts) != 2 {
+		t.Fatalf("queued responses = %d, want 2", len(posts))
+	}
+	posts[1](nil)
+	posts[0](nil)
+	tt.Frame()
+	if got, failed := b.taskRecords(item.ID); failed || len(got) != 1 || got[0].Text != "latest" || calls != 4 || invalidations != 4 || len(jobs) != 0 {
+		t.Fatalf("stale reply or refetch: records=%v calls=%d invalidations=%d jobs=%d", got, calls, invalidations, len(jobs))
+	}
+}
+
+func TestTaskRecordsRejectedDispatch(t *testing.T) {
+	for _, reject := range []string{"async", "post"} {
+		t.Run(reject, func(t *testing.T) {
+			b := newBoardView(service.NewStore(t.TempDir()))
+			var jobs, calls, posts, wakes, invalidations int
+			var worker func()
+			b.attachSlotContext(view.Services{
+				Async:   func(fn func()) bool { jobs++; worker = fn; return reject != "async" },
+				Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(protocol.NodeID{1}, cmd) },
+				Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+					calls++
+					return protocol.Output{}, errors.New("offline")
+				},
+				Post: func(func(*ui.Context)) bool { posts++; return false },
+				Wake: func() { wakes++ },
+			}, func() { invalidations++ })
+			b.taskRecords(1)
+			if reject == "post" {
+				worker()
+			}
+			for range 10 {
+				if _, failed := b.taskRecords(1); !failed {
+					t.Fatal("dispatch rejection was not cached")
+				}
+			}
+			if jobs != 1 || (reject == "async" && (calls != 0 || posts != 0 || invalidations != 1 || wakes != 0)) || (reject == "post" && (calls != 1 || posts != 1 || invalidations != 0 || wakes != 1)) {
+				t.Fatalf("reject %s: jobs=%d calls=%d posts=%d invalidations=%d wakes=%d", reject, jobs, calls, posts, invalidations, wakes)
+			}
+		})
+	}
+}

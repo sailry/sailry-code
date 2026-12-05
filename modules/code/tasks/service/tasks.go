@@ -324,6 +324,7 @@ func (s *Store) ClaimWithDelta(id, revision uint64, project protocol.ProjectID) 
 		}
 		record := TaskRecord{Kind: RecordMoved, PreviousStatus: item.Status, Status: InProgress, PreviousOwner: item.Owner, Owner: "self"}
 		item.Owner, item.Project, item.Status, item.NeedsInput = "self", project, InProgress, ""
+		item.NeedsInputOptions = InputOptions{}
 		return record, nil
 	})
 }
@@ -388,6 +389,7 @@ func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string,
 		}
 		if item.Status != status {
 			item.NeedsInput = ""
+			item.NeedsInputOptions = InputOptions{}
 			item.ReviewCommit = ""
 			item.PendingDelivery = ""
 			item.PendingDeliveryTurn = protocol.TurnID{}
@@ -395,6 +397,8 @@ func (s *Store) moveWithDelta(id, revision uint64, status Status, owner *string,
 			if status == Done || status == Cancelled {
 				item.OwnerAsk = ""
 				item.PreReviewStatus = ""
+				item.RoutedReworkRevision = 0
+				item.LocalReworkRevision = 0
 			}
 		}
 		item.Status, item.Owner = status, nextOwner
@@ -461,6 +465,7 @@ func (s *Store) DeliverAtCommitWithDelta(id, revision uint64, text, commit strin
 			return TaskRecord{}, errors.New("work item is not ready for delivery")
 		}
 		item.Status, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.ReviewNote, item.NeedsInput = InReview, text, "", protocol.TurnID{}, "", ""
+		item.NeedsInputOptions = InputOptions{}
 		item.PreReviewStatus, item.PreReviewNote, item.PreReviewTurn, item.OwnerAsk, item.OwnerAction = "", "", protocol.TurnID{}, "", ""
 		item.ReviewCommit = commit
 		item.DeliveryVersion++
@@ -492,6 +497,83 @@ func (s *Store) AcceptWithDelta(id, revision uint64, note string) (Item, InboxTr
 	return s.reviewWithDelta(context.Background(), id, revision, Done, RecordAccepted, note)
 }
 
+// ResolveWithDelta closes an eligible task without bypassing owner or worktree
+// actions. The legacy cleanup flag no longer authorizes detaching a checkout.
+func (s *Store) ResolveWithDelta(ctx context.Context, id, revision uint64, note string, _ bool) (Item, InboxTransition, error) {
+	return s.resolveWithDelta(ctx, id, revision, note, nil)
+}
+
+// ResolveLinkedWithDelta rechecks the completed card, its explicit link and
+// both cards' current authorization scope at the point of mutation.
+func (s *Store) ResolveLinkedWithDelta(ctx context.Context, completed Item, id, revision uint64, note string, _ bool) (Item, InboxTransition, error) {
+	return s.resolveWithDelta(ctx, id, revision, note, &completed)
+}
+
+func (s *Store) resolveWithDelta(ctx context.Context, id, revision uint64, note string, completed *Item) (Item, InboxTransition, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.updateScopedWithDelta(ctx, id, revision, nil, func(data *storeData, item *Item) (TaskRecord, error) {
+		if completed != nil {
+			current, err := data.item(completed.ID)
+			if err != nil || !sameItem(*current, *completed) || current.Status != Done || !slices.Contains(current.Resolves.Slice(), id) || !current.canResolve(*item) {
+				return TaskRecord{}, ErrRevisionConflict
+			}
+		}
+		// Follow-up completion is not an owner review, a reply to an open
+		// question, or authorization to clean a checkout or merge receipt.
+		if item.Finished() || item.Status == InReview || item.NeedsOwnerAction() || item.PendingStart != "" ||
+			item.ManagedWorktree || data.WorktreeMerges[id] != (TaskMerge{}) {
+			return TaskRecord{}, ErrRevisionConflict
+		}
+		cleanNote := strings.TrimSpace(note)
+		item.Status = Done
+		item.ReviewNote = cleanNote
+		item.NeedsInput = ""
+		item.NeedsInputOptions = InputOptions{}
+		item.OwnerAsk = ""
+		item.OwnerAction = ""
+		item.FailureReason = ""
+		item.PreReviewTurn = protocol.TurnID{}
+		item.PreReviewStatus = ""
+		item.PreReviewNote = ""
+		item.PreReviewRound = 0
+		item.RoutedReworkRevision = 0
+		item.ReviewCommit = ""
+
+		return TaskRecord{Kind: RecordAccepted, Status: Done, Text: cleanNote}, nil
+	})
+}
+
+// DismissLateDeliveryWithDelta acknowledges the pending report without changing
+// the manual Done decision or promoting it to the accepted delivery. The
+// execution receipt remains in task history.
+func (s *Store) DismissLateDeliveryWithDelta(id, revision uint64, note string) (Item, InboxTransition, error) {
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status != Done || item.PendingDelivery == "" {
+			return TaskRecord{}, ErrRevisionConflict
+		}
+		return item.finishLateDelivery(false, note), nil
+	})
+}
+
+func (item *Item) finishLateDelivery(accepted bool, note string) TaskRecord {
+	action := "Dismissed late delivery"
+	if accepted {
+		action = "Accepted late delivery"
+		if item.Delivery == "" {
+			item.Delivery, item.WorkDeliveryTurn = item.PendingDelivery, item.PendingDeliveryTurn
+		}
+	}
+	if note = strings.TrimSpace(note); note != "" {
+		action += ": " + note
+	}
+	record := TaskRecord{Kind: RecordEdited, Status: Done, Text: action, ReportTurn: item.PendingDeliveryTurn}
+	item.PendingDelivery = ""
+	item.PendingDeliveryTurn = protocol.TurnID{}
+	return record
+}
+
 // AcceptTaskMerge commits the card transition and the receipt for the same
 // reviewed revision in a single write, before its checkout can be removed.
 func (s *Store) AcceptTaskMerge(ctx context.Context, id, revision uint64, note string) (Item, InboxTransition, error) {
@@ -516,8 +598,12 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 			data.WorktreeMerges[id] = receipt
 		}
 		latePending := item.Status == Done && item.PendingDelivery != ""
+		if latePending {
+			// Only the late submission is under review, not the completed card.
+			return item.finishLateDelivery(kind == RecordAccepted, note), nil
+		}
 		resumeActive := status == InProgress && kind == RecordReturned && (item.Status == Failed || item.Status == InProgress || item.Status == Cancelled)
-		if item.Status != InReview && !latePending && !resumeActive {
+		if item.Status != InReview && !resumeActive {
 			return TaskRecord{}, errors.New("work item is not in review")
 		}
 		if err := checkWorkOwner(*item, status, item.Owner); err != nil {
@@ -529,14 +615,6 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 				return TaskRecord{}, nil
 			}
 			return TaskRecord{}, ErrRevisionConflict
-		}
-		if latePending {
-			item.Delivery = item.PendingDelivery
-			if item.PendingDeliveryTurn != (protocol.TurnID{}) {
-				item.WorkDeliveryTurn = item.PendingDeliveryTurn
-			}
-			item.PendingDelivery = ""
-			item.PendingDeliveryTurn = protocol.TurnID{}
 		}
 		item.Status, item.ReviewNote, item.NeedsInput, item.OwnerAsk, item.OwnerAction, item.FailureReason, item.PreReviewTurn = status, strings.TrimSpace(note), "", "", "", "", protocol.TurnID{}
 		if status == InProgress {
@@ -572,6 +650,35 @@ func (s *Store) FinishLocalRework(id, revision uint64, failure string) (InboxTra
 	if failure == "" {
 		return InboxTransition{}, s.save(data)
 	}
+	item.markFailed(failure)
+	_, delta, err := s.commitItemDelta(data, previous, item, TaskRecord{Kind: RecordMoved, PreviousStatus: previous.Status, Status: Failed, Text: failure})
+	return delta, err
+}
+
+// FinishRoutedRework settles only a definitive refusal for the still-pending
+// remote work and follow-up version. Obsolete wakes are harmless.
+func (s *Store) FinishRoutedRework(id uint64, work protocol.RequestID, workRevision uint64, failure string) (InboxTransition, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return InboxTransition{}, err
+	}
+	item, err := data.item(id)
+	if err != nil || work == (protocol.RequestID{}) || item.WorkID != work || workRevision == 0 ||
+		item.RoutedReworkRevision != workRevision || item.WorkRevision != workRevision || item.Status != InProgress ||
+		item.ExecutionNode == (protocol.NodeID{}) || item.ExecutionNode == item.Node {
+		return InboxTransition{}, nil
+	}
+	if _, _, decision := data.executionCursor(item); decision.Kind != RecordReturned {
+		return InboxTransition{}, nil
+	}
+	failure = strings.TrimSpace(failure)
+	if failure == "" {
+		return InboxTransition{}, errors.New("remote rework failure is required")
+	}
+	previous := *item
+	item.RoutedReworkRevision = 0
 	item.markFailed(failure)
 	_, delta, err := s.commitItemDelta(data, previous, item, TaskRecord{Kind: RecordMoved, PreviousStatus: previous.Status, Status: Failed, Text: failure})
 	return delta, err
@@ -619,9 +726,19 @@ func (s *Store) StartTurnReviewAtCommit(id, revision uint64, delivery, commit st
 // owner input, clearing pending pre-review state and closing any open review
 // inbox item.
 func (s *Store) MarkNeedsInputWithDelta(id, revision uint64, question string) (Item, InboxTransition, error) {
+	return s.MarkNeedsInputWithOptionsDelta(id, revision, question, nil)
+}
+
+// MarkNeedsInputWithOptionsDelta pauses an active or in-review task as waiting
+// for owner input with optional structured choice buttons.
+func (s *Store) MarkNeedsInputWithOptionsDelta(id, revision uint64, question string, options []string) (Item, InboxTransition, error) {
 	clean := strings.TrimSpace(question)
 	if clean == "" {
 		return Item{}, InboxTransition{}, errors.New("question is required")
+	}
+	opts, err := NormalizeInputOptions(options)
+	if err != nil {
+		return Item{}, InboxTransition{}, err
 	}
 	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if item.Status != InReview && item.Status != InProgress {
@@ -632,6 +749,7 @@ func (s *Store) MarkNeedsInputWithDelta(id, revision uint64, question string) (I
 			item.ExecutionState = ExecutionStarted
 		}
 		item.NeedsInput = clean
+		item.NeedsInputOptions = opts
 		item.ReviewCommit = ""
 		item.OwnerAsk = ""
 		item.OwnerAction = ""
@@ -661,6 +779,7 @@ func (s *Store) AnswerNeedsInputWithDelta(id, revision uint64, answer string) (I
 			item.ExecutionState = ExecutionStarted
 		}
 		item.NeedsInput = ""
+		item.NeedsInputOptions = InputOptions{}
 		item.OwnerAsk = ""
 		item.OwnerAction = ""
 		item.FailureReason = ""
@@ -711,6 +830,7 @@ func (s *Store) MarkFailedWithDelta(id, revision uint64, reason string) (Item, I
 
 func (item *Item) markFailed(reason string) {
 	item.Status, item.FailureReason, item.NeedsInput = Failed, reason, ""
+	item.NeedsInputOptions = InputOptions{}
 	item.ReviewCommit = ""
 	item.OwnerAsk, item.OwnerAction = "", ""
 	item.PreReviewStatus, item.PreReviewTurn = "", protocol.TurnID{}
@@ -864,6 +984,7 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 			item.FailureReason = ""
 			item.ReviewNote = ""
 			item.NeedsInput = ""
+			item.NeedsInputOptions = InputOptions{}
 			item.RoutedReworkRevision = 0
 			return TaskRecord{Kind: RecordAccepted, Status: Done, Text: clean}, nil
 		case "failed":
@@ -877,6 +998,7 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 			item.OwnerAsk = ""
 			item.OwnerAction = ""
 			item.NeedsInput = ""
+			item.NeedsInputOptions = InputOptions{}
 			item.RoutedReworkRevision = 0
 			return TaskRecord{Kind: RecordMoved, Status: Failed, Text: reason}, nil
 		default:
@@ -885,8 +1007,33 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 			item.OwnerAction = kind
 			item.FailureReason = ""
 			item.NeedsInput = ""
+			item.NeedsInputOptions = InputOptions{}
 			return TaskRecord{Kind: RecordEdited, Status: InReview, Text: clean}, nil
 		}
+	})
+}
+
+// RecordCompletedPreReviewReport attaches the coordinator's summary and
+// structured report sections to an already-Done item after an automatic
+// worktree merge accepted it.
+func (s *Store) RecordCompletedPreReviewReport(id uint64, summary string, sections []TaskSection) (Item, error) {
+	clean := strings.TrimSpace(summary)
+	normSections, err := NormalizeSections(sections)
+	if err != nil {
+		return Item{}, err
+	}
+	return s.update(id, 0, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.Status != Done {
+			return TaskRecord{}, errors.New("work item is not done")
+		}
+		item.PreReviewNote = clean
+		if len(normSections) > 0 {
+			item.ReportSections = SectionsOf(normSections)
+		}
+		if clean != "" && strings.TrimSpace(item.Delivery) == "" {
+			item.Delivery = clean
+		}
+		return TaskRecord{}, nil
 	})
 }
 

@@ -8,12 +8,14 @@ import (
 	"time"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 type approvalReviewTestHost struct {
 	preReviewTestHost
+	botSvc   native.ModuleService
 	started  []native.ModuleSessionStart
 	hiddenID protocol.SessionID
 	pending  map[protocol.SessionID][]native.PendingSessionApproval
@@ -22,6 +24,13 @@ type approvalReviewTestHost struct {
 		Approval protocol.ApprovalID
 		Decision protocol.ConversationDecision
 	}
+}
+
+func (h *approvalReviewTestHost) ModuleService(id string) (native.ModuleService, bool) {
+	if id == bot.ModuleID {
+		return h.botSvc, h.botSvc != nil
+	}
+	return nil, false
 }
 
 func (h *approvalReviewTestHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
@@ -128,11 +137,25 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 	host.svc = svc
 	ctx := t.Context()
 
-	// Legacy PermissionProject must normalize to PermissionSmart (Smart Permission).
+	authority, err := bot.Module().(native.ModuleServiceProvider).OpenModuleService(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authority.Close() })
+	host.botSvc = authority
+	setPermission := func(p protocol.Permission) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"target": teamKey, "permission": p})
+		_, err := authority.Call(ctx, host.LocalNodeID(), protocol.NewRequestID(), protocol.NativeModuleCall{Module: bot.ModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "set_permission", Input: raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The live Bot authority defaults to Smart; legacy mirrors do not grant it.
 	if err := store.SetContactPermission(teamKey, protocol.PermissionProject); err != nil {
 		t.Fatal(err)
 	}
-	if perm := svc.effectiveContactPermission(teamKey); perm != protocol.PermissionSmart {
+	if perm := svc.resolveContactPermission(host, teamKey); perm != protocol.PermissionSmart {
 		t.Fatalf("effectiveContactPermission(project) = %q, want %q", perm, protocol.PermissionSmart)
 	}
 
@@ -199,6 +222,7 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		},
 	}
 	inv := &native.AgentInvocation{Session: hiddenSession}
+	inv.Turn.Config.Permission = protocol.PermissionSmart
 	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: ownerApprovalReviewOriginLabel}
 	inv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	inv.Turn.Roles.SelectedRole = leadID
@@ -217,6 +241,16 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		"approval_id": approvalApprove.String(),
 		"decision":    "approve",
 	})
+	setPermission(protocol.PermissionAsk)
+	if res := reviewTool.Execute(ctx, native.ToolRequest{Arguments: approveArgs}); res.Failure == nil || len(host.resolved) != 0 {
+		t.Fatal("approved after live downgrade")
+	}
+	setPermission(protocol.PermissionSmart)
+	inv.Turn.Config.Permission = protocol.PermissionAsk
+	if res := reviewTool.Execute(ctx, native.ToolRequest{Arguments: approveArgs}); res.Failure == nil || len(host.resolved) != 0 {
+		t.Fatal("captured Ask was promoted to Smart")
+	}
+	inv.Turn.Config.Permission = protocol.PermissionSmart
 	if res := reviewTool.Execute(ctx, native.ToolRequest{Arguments: approveArgs}); res.Failure != nil {
 		t.Fatalf("review_task_approval approve failed: %+v", res.Failure)
 	}
@@ -320,7 +354,7 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		t.Fatalf("expected 2 H3 inbox notifications resolved on review_task_approval approve/deny, got %d (%+v)", got, host.fakeCommandCenterHost.resolved)
 	}
 
-	// 8. PermissionFull bypasses Smart Permission wake interception.
+	// A legacy Full mirror cannot disable the authority's default Smart review.
 	if err := store.SetContactPermission(teamKey, protocol.PermissionFull); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +366,25 @@ func TestSmartPermissionOwnerApprovalReviewLifecycle(t *testing.T) {
 		Tool:      "run_command",
 		Arguments: json.RawMessage(`{"CommandLine":"echo ok"}`),
 	})
-	if len(host.published) != wakesBefore {
-		t.Fatalf("PermissionFull should not publish owner.approval_review wake; published grew from %d to %d", wakesBefore, len(host.published))
+	if len(host.published) != wakesBefore+1 || host.published[wakesBefore].Topic != wakeTopicOwnerApprovalReview {
+		t.Fatalf("legacy Full mirror disabled Smart approval review: %+v", host.published[wakesBefore:])
+	}
+	host.pending[execSess] = append(host.pending[execSess], native.PendingSessionApproval{Approval: protocol.ConversationApproval{ID: approvalFull}})
+	setPermission(protocol.PermissionAsk)
+	turns := len(host.turns)
+	if err := (module{}).OnWake(ctx, host, host.published[wakesBefore]); err != nil || len(host.turns) != turns {
+		t.Fatal("wake started an autonomous review after downgrade", err)
+	}
+	for i, p := range []protocol.Permission{protocol.PermissionAsk, protocol.PermissionFull, ""} {
+		if p == "" {
+			host.botSvc = nil
+		} else {
+			setPermission(p)
+		}
+		n := len(host.published)
+		svc.handleTaskApprovalPending(ctx, host, native.ApprovalPendingEvent{Session: execSess, Approval: protocol.ConversationApproval{ID: protocol.ApprovalID{0x71, byte(i + 1)}}, Tool: "test_tool"})
+		if len(host.published) != n {
+			t.Fatalf("queued automatic review without Smart authority: %q", p)
+		}
 	}
 }

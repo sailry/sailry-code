@@ -80,7 +80,11 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
 
   Future<void> _restoreCached() async {
     final restored = await restoreTaskReport(widget.host, widget.itemId);
-    if (!mounted || _loadedLive) return;
+    if (!mounted ||
+        _loadedLive ||
+        (_failure != null && _isAuthoritativeFailure(_failure!))) {
+      return;
+    }
     setState(() {
       if (restored != null) {
         _report = restored;
@@ -113,6 +117,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     } catch (error) {
       if (mounted && request == _reading) {
         final authoritativeFailure = _isAuthoritativeFailure(error);
+        _loadedLive = false;
         setState(() {
           if (authoritativeFailure || _report == null) {
             _report = null;
@@ -156,6 +161,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
                 ? l10n.taskMergedToast
                 : l10n.taskMergedWorktreeKeptToast,
           'card_return' => l10n.taskReturnedToast,
+          'card_dismiss_late_delivery' => l10n.keepCompleted,
           _ => l10n.taskAcceptedToast,
         };
         showToast(context, message);
@@ -262,25 +268,24 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
       _report?['description'],
       text(widget.initialItem?['description']),
     );
-    final criteria =
-        (_report?['acceptance_criteria'] as List? ??
-                widget.initialItem?['acceptance_criteria'] as List? ??
-                const [])
-            .whereType<String>()
-            .where((v) => v.trim().isNotEmpty)
-            .toList();
+    final criteria = (data['acceptance_criteria'] as List? ?? const [])
+        .whereType<String>()
+        .where((v) => v.trim().isNotEmpty)
+        .toList();
     final summary = taskReportSummary(data);
     final revision = _report?['revision'];
     final ownerAction = _report?['owner_action'];
-    final merge = ownerAction == 'merge';
+    final merge = status == 'in_review' && ownerAction == 'merge';
+    final pending = text(_report?['pending_delivery']).trim();
+    final late = status == 'done' && pending.isNotEmpty;
     final canReview =
         !removed &&
         _loadedLive &&
-        status == 'in_review' &&
+        (status == 'in_review' || late) &&
         _report?['needs_owner_review'] == true &&
         revision is int &&
         revision > 0 &&
-        (merge || ownerAction == 'confirm' || ownerAction == 'reply') &&
+        (late || merge || ownerAction == 'confirm' || ownerAction == 'reply') &&
         widget.host.connected;
     final failed = _failure;
     final offlineWithoutCache = !widget.host.connected && _report == null;
@@ -409,14 +414,25 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
                   Row(
                     spacing: 10,
                     children: [
-                      if (ownerAction != 'reply')
+                      if (late || ownerAction != 'reply')
                         Expanded(
                           child: OutlinedButton(
-                            key: const ValueKey('task-detail-return'),
+                            key: ValueKey(
+                              late
+                                  ? 'task-detail-dismiss'
+                                  : 'task-detail-return',
+                            ),
                             onPressed: _acting
                                 ? null
+                                : late
+                                ? () => _act(
+                                    'card_dismiss_late_delivery',
+                                    revision,
+                                  )
                                 : () => _returnForRework(revision),
-                            child: Text(l10n.returnAction),
+                            child: Text(
+                              late ? l10n.keepCompleted : l10n.returnAction,
+                            ),
                           ),
                         ),
                       Expanded(
@@ -448,6 +464,16 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
               ],
             ),
           ),
+          if (late)
+            Surface(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l10n.pendingDelivery),
+                  MarkdownContent(pending, onOpenLink: links.openUri),
+                ],
+              ),
+            ),
           if (text(data['owner_ask']).isNotEmpty)
             Surface(
               child: Column(

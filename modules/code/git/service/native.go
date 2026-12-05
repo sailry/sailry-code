@@ -346,6 +346,7 @@ func (s *Service) finish(root string, args []string, read bool, result CommandRe
 	if result.ExitCode != 0 {
 		code := protocol.ErrorCodeInvalidRequest
 		message := strings.ToLower(string(result.Stderr))
+		combined := message + "\n" + strings.ToLower(string(result.Stdout))
 		switch {
 		case len(args) >= 2 && args[0] == "worktree" && args[1] == "remove" && result.ExitCode == 128 &&
 			strings.TrimSpace(message) == "fatal: working trees containing submodules cannot be moved or removed":
@@ -357,7 +358,7 @@ func (s *Service) finish(root string, args []string, read bool, result CommandRe
 			code = protocol.ErrorCodeUnavailable
 		case strings.Contains(message, "empty ident") || strings.Contains(message, "user.email") || strings.Contains(message, "user.name"):
 			code = protocol.ErrorCodeNotConfigured
-		case strings.Contains(message, "conflict") || strings.Contains(message, "would be overwritten"):
+		case strings.Contains(combined, "conflict") || strings.Contains(combined, "would be overwritten"):
 			code = protocol.ErrorCodeConflict
 		case strings.Contains(message, "authentication") || strings.Contains(message, "permission denied"):
 			code = protocol.ErrorCodePermissionDenied

@@ -583,6 +583,7 @@ func (data *storeData) prepareCardBinding(scope projectTaskScope, itemID, revisi
 			item.OwnerAsk = ""
 			item.OwnerAction = ""
 			item.NeedsInput = ""
+			item.NeedsInputOptions = InputOptions{}
 		}
 		return true, nil
 	}
@@ -617,6 +618,7 @@ func (data *storeData) prepareCardBinding(scope projectTaskScope, itemID, revisi
 		item.OwnerAsk = ""
 		item.OwnerAction = ""
 		item.NeedsInput = ""
+		item.NeedsInputOptions = InputOptions{}
 		item.Progress = ""
 		item.Delivery = ""
 		item.PendingDelivery = ""

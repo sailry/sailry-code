@@ -495,3 +495,101 @@ func TestOwnerAcceptanceUsesRequestedAction(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareMergeAllowsUntrackedFilesOnMainButBlocksTrackedChanges(t *testing.T) {
+	project, mainWT, taskWT := protocol.ProjectID{11}, protocol.WorktreeID{12}, protocol.WorktreeID{13}
+	host, svc, store := newWorktreeTestHost(t, project, mainWT, taskWT)
+	host.mainStatus = protocol.GitStatus{
+		Kind:          protocol.RepositoryKindReady,
+		Branch:        new("main"),
+		Head:          new("base"),
+		IndexRevision: new("idx"),
+		Entries: []protocol.GitEntry{
+			{Path: "go.work", Untracked: true},
+			{Path: ".claude/settings.local.json", Untracked: true},
+		},
+	}
+	host.taskStatus = protocol.GitStatus{
+		Kind:   protocol.RepositoryKindReady,
+		Branch: new("task/fix"),
+		Head:   new("tip"),
+	}
+	_, card, _, err := store.ImportNodeWorkDetailedWithOwner(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID: protocol.NewRequestID(), Revision: 1, Project: project,
+		Worktree: taskWT, Branch: "task/fix", ManagedWorktree: true, Title: "Fix", State: protocol.ProjectTaskWorkSubmitted,
+		DeliveryCommit: "tip",
+		Session:        new(protocol.SessionID{15}), Turn: new(protocol.TurnID{16}), Detail: "Done",
+	}, "role:lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, _, err = store.CompletePreReviewOutcomeWithDelta(card.ID, card.Revision, "Done", assistant.OwnerActionMerge, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+
+	// 1. Source task worktree with untracked files must still fail clean check (no data loss).
+	host.taskStatus.Entries = []protocol.GitEntry{{Path: "leftover.tmp", Untracked: true}}
+	if _, err := svc.mergeTaskWorktree(ctx, host, card, card.Revision); err == nil {
+		t.Fatal("expected merge to fail when source task worktree has untracked files")
+	}
+	host.taskStatus.Entries = nil
+
+	// 2. Main worktree with tracked modification must still block merge.
+	mod := protocol.GitChangeKindModified
+	host.mainStatus.Entries = append(host.mainStatus.Entries, protocol.GitEntry{Path: "README.md", Unstaged: &mod})
+	if _, err := svc.mergeTaskWorktree(ctx, host, card, card.Revision); err == nil {
+		t.Fatal("expected merge to fail when main worktree has tracked unstaged changes")
+	}
+
+	// 3. Main worktree with ONLY untracked files must allow merge and cleanup cleanly.
+	host.mainStatus.Entries = []protocol.GitEntry{
+		{Path: "go.work", Untracked: true},
+		{Path: ".claude/settings.local.json", Untracked: true},
+	}
+	res, err := svc.mergeTaskWorktree(ctx, host, card, card.Revision)
+	if err != nil || !res.Merged || !res.WorktreeRemoved || res.Item.Status != assistant.Done {
+		t.Fatalf("merge with untracked files on main = (%+v, %v), want merged & cleaned", res, err)
+	}
+}
+
+func TestCleanupManagedWorktreeBestEffortAllowsDirtyMainAndAdvancedHead(t *testing.T) {
+	project := protocol.ProjectID{22}
+	mainWT, taskWT := protocol.WorktreeID{23}, protocol.WorktreeID{24}
+	host, svc, store := newWorktreeTestHost(t, project, mainWT, taskWT)
+	mod := protocol.GitChangeKindModified
+	host.mainStatus = protocol.GitStatus{
+		Kind:          protocol.RepositoryKindReady,
+		Branch:        new("main"),
+		Head:          new("main-newer"),
+		IndexRevision: new("idx-dirty"),
+		Entries:       []protocol.GitEntry{{Path: "README.md", Unstaged: &mod}},
+	}
+	host.taskStatus = protocol.GitStatus{
+		Kind:   protocol.RepositoryKindReady,
+		Branch: new("task/cancelled"),
+		Head:   new("base-commit"),
+	}
+	host.ancestors = []string{"base-commit"}
+
+	_, card, _, err := store.ImportNodeWorkDetailedWithOwner(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID: protocol.NewRequestID(), Revision: 1, Project: project,
+		Worktree: taskWT, Branch: "task/cancelled", ManagedWorktree: true, Title: "Cancelled", State: protocol.ProjectTaskWorkSubmitted,
+		Session: new(protocol.SessionID{25}), Turn: new(protocol.TurnID{26}), Detail: "Stopped",
+	}, "role:lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, _, err = store.CancelWithDelta(card.ID, card.Revision, "cancelled by owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+	if !svc.cleanupManagedWorktreeBestEffort(ctx, host, card) {
+		t.Fatal("expected cleanupManagedWorktreeBestEffort to reclaim clean ancestor worktree even when main is dirty and advanced")
+	}
+	if !host.removed || !slices.Contains(host.commands, "delete_git_branch") {
+		t.Fatalf("expected worktree removed and branch deleted, got removed=%v commands=%v", host.removed, host.commands)
+	}
+}

@@ -706,9 +706,7 @@ class _BotsPageState extends State<BotsPage> {
         ? const <_BotContact>[]
         : _buildContacts(host, context);
     final waiting = contacts.where((c) => c.lane == 'waiting').toList();
-    final reviewTasks = _boardItems
-        .where((i) => i['status'] == 'in_review')
-        .toList();
+    final reviewTasks = _boardItems.where(taskInReviewQueue).toList();
     final pendingTotal = reviewTasks.length + waiting.length;
     final pendingSummary = [
       for (final t in reviewTasks.take(2)) '#T-${t['id']} ${text(t['title'])}',

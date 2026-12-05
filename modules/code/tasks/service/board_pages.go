@@ -120,7 +120,7 @@ func ReadBoardDocument(ctx context.Context, fetch func(BoardCursor) (json.RawMes
 func ReadOnlyAction(action string) bool {
 	switch action {
 	case "board_history", "task_report", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
+		"report_list", "inbox_list", "inbox_detail", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
 		return true
 	default:
 		return false

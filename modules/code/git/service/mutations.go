@@ -297,6 +297,15 @@ func (s *Service) SwitchBranch(ctx context.Context, root string, input protocol.
 	_, err = s.command(ctx, root, []string{"switch", input.Name}, nil, false)
 	return result, err
 }
+func hasTrackedChanges(status protocol.GitStatus) bool {
+	for _, entry := range status.Entries {
+		if !entry.Untracked || entry.Staged != nil || entry.Unstaged != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) MergeBranch(ctx context.Context, root string, input protocol.CommandMergeGitBranchPayload) (protocol.GitMerge, error) {
 	result := protocol.GitMerge{}
 	if err := s.Check(ctx, root, input.ExpectedIndex, &input.ExpectedHead, &input.ExpectedBranch); err != nil {
@@ -323,7 +332,7 @@ func (s *Service) MergeBranch(ctx context.Context, root string, input protocol.C
 	if err != nil {
 		return result, err
 	}
-	if len(status.Entries) > 0 || status.Truncated || status.OmittedPaths > 0 {
+	if hasTrackedChanges(status) || status.Truncated || status.OmittedPaths > 0 {
 		return result, fault(protocol.ErrorCodeConflict, "commit or stash target worktree changes before merging")
 	}
 	defer s.Invalidate(root)

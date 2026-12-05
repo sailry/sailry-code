@@ -48,11 +48,16 @@ func (s *Store) GuardTask(ctx context.Context, id uint64) (context.Context, func
 	}), nil
 }
 
+// Item is intentionally a comparable value, including its bounded collections.
+// Compare the entire value: some receipt metadata is saved without advancing
+// the public revision and still has to respect an in-flight guard.
+func sameItem(a, b Item) bool { return a == b }
+
 func (s *Store) checkTaskGuards(data *storeData) error {
 	for id, guard := range s.lockEntry().taskGuards {
 		if data.guard != guard {
 			item, err := data.item(id)
-			if err != nil || *item != guard.item {
+			if err != nil || !sameItem(*item, guard.item) {
 				return &protocol.Fault{Code: protocol.ErrorCodeBusy, Message: "task operation is in progress"}
 			}
 		}

@@ -283,6 +283,14 @@ Future<List<Map<String, dynamic>>> loadAssistantBoardItems(
   HostConnection desktop,
 ) async => objects((await readAssistantBoard(desktop))['items']);
 
+// Review is a queue, not a task status: a manually completed task can
+// receive another delivery without becoming active again.
+bool taskInReviewQueue(Map<String, dynamic> item) =>
+    item['status'] == 'in_review' ||
+    item['status'] == 'done' &&
+        (item['needs_owner_review'] == true ||
+            text(item['pending_delivery']).trim().isNotEmpty);
+
 String? taskReportSummary(Map<String, dynamic> report) => [
   report['delivery'],
   report['progress'],

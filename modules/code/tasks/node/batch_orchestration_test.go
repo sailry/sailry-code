@@ -3,6 +3,7 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -71,8 +72,8 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 		Execute: func(_ context.Context, call native.ToolRequest) native.ToolResult {
 			_ = json.Unmarshal(call.Arguments, &innerArgs)
 			card, err := store.Create(assistant.Draft{
-				Project:     project,
-				Title:       "Wrapped task",
+				Project: project,
+				Title:   "Wrapped task", Owner: teamKey,
 				Description: "Check",
 			})
 			if err != nil {
@@ -83,8 +84,9 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 		},
 	}
 	coordInv := &native.AgentInvocation{
-		Session: protocol.Session{ID: deskSess},
+		Session: deskSession,
 	}
+	coordInv.Turn.Roles.Team = deskSession.Roles.Team
 	coordInv.Turn.Roles.Profiles = host.roles
 	coordInv.Turn.Roles.SelectedRole = leadID
 	wrapped := wrapOrchestratedDispatchTool(baseTool, host, svc, coordInv, true)
@@ -218,6 +220,7 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 			},
 		},
 	}
+	synthInv.Message.ExternalSender = lastTurn.Message.ExternalSender
 	synthInv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: batchSynthesisOriginLabel}
 	synthTool, err := buildCompleteBatchSynthesisTool(catalogSpec(t, "complete_batch_synthesis"), host, svc, synthInv)
 	if err != nil {
@@ -232,6 +235,53 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 			{"title": "综合建议", "desc": "优先修复鉴权后再补并发锁", "content": "建议按优先级顺序分两步修复"},
 		},
 	})
+	// Even a trusted coordinator invocation may not choose another batch in its group.
+	otherArgs := json.RawMessage(`{"batch_id":"wrap-test-1","outcome":"done","summary":"wrong batch"}`)
+	if res := synthTool.Execute(t.Context(), native.ToolRequest{Arguments: otherArgs}); res.Failure == nil {
+		t.Fatalf("trusted wake switched batches: %+v", res)
+	}
+	// Other projects and groups may reuse the same batch ID and remain untouched.
+	for i, scope := range []assistant.BatchScope{{Project: project, Group: "team:" + protocol.TeamID{99}.String()}, {Project: protocol.ProjectID{98}, Group: teamKey}} {
+		outsider, e := store.Create(assistant.Draft{Project: scope.Project, Owner: scope.Group, Title: fmt.Sprintf("outside %d", i)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = store.AttachOrchestration(outsider.ID, "aula-xreview", assistant.BatchGoalReview, "", scope); e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() {
+			row, _, e := store.Item(outsider.ID)
+			if e != nil || row.Status != assistant.Todo {
+				t.Errorf("foreign batch changed: %+v %v", row, e)
+			}
+		})
+	}
+	// A board edit invalidates both the model completion and the direct fallback.
+	before, _, e := store.BatchReadyForSynthesis("aula-xreview", itemB.BatchScope())
+	if e != nil {
+		t.Fatal(e)
+	}
+	current, _, e := store.Item(itemB.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.SetProgress(current.ID, current.Revision, "new evidence"); e != nil {
+		t.Fatal(e)
+	}
+	if res := synthTool.Execute(t.Context(), native.ToolRequest{Arguments: synthArgs}); res.Failure == nil {
+		t.Fatal("stale snapshot completed by model")
+	}
+	if e = svc.fallbackFinalizeBatchSynthesis(t.Context(), host, "aula-xreview", before); e == nil {
+		t.Fatal("stale snapshot completed by fallback")
+	}
+	if len(host.deliveries) != 0 {
+		t.Fatal("stale report delivered")
+	}
+	fresh, ready, e := store.BatchReadyForSynthesis("aula-xreview", itemB.BatchScope())
+	if e != nil || !ready {
+		t.Fatalf("fresh scope: %v %v", ready, e)
+	}
+	synthInv.Message.ExternalSender = &protocol.ConversationExternalSender{ExternalID: batchSynthesisSenderPrefix + project.String() + ":" + batchDeliverySignature(fresh) + ":aula-xreview"}
 	synthRes := synthTool.Execute(t.Context(), native.ToolRequest{ID: "syn-1", Name: "complete_batch_synthesis", Arguments: synthArgs})
 	if synthRes.Error || synthRes.Failure != nil {
 		t.Fatalf("complete_batch_synthesis failed: %+v", synthRes)

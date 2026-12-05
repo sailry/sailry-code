@@ -663,7 +663,8 @@ class _BotTasksSheetState extends State<_BotTasksSheet> {
       _ => 6,
     };
     matched.sort((a, b) {
-      final order = rank(text(a['status'])).compareTo(rank(text(b['status'])));
+      final order = (taskInReviewQueue(a) ? 0 : rank(text(a['status'])))
+          .compareTo(taskInReviewQueue(b) ? 0 : rank(text(b['status'])));
       if (order != 0) return order;
       return number(b['id']).compareTo(number(a['id']));
     });
@@ -696,7 +697,7 @@ class _BotTasksSheetState extends State<_BotTasksSheet> {
   Widget build(BuildContext context) {
     final l10n = BotsL10n.of(context);
     final colors = Theme.of(context).colorScheme;
-    final reviewCount = _items.where((i) => i['status'] == 'in_review').length;
+    final reviewCount = _items.where(taskInReviewQueue).length;
     final runningCount = _items
         .where((i) => i['status'] == 'in_progress')
         .length;
@@ -708,7 +709,13 @@ class _BotTasksSheetState extends State<_BotTasksSheet> {
         .where((i) => i['status'] != 'cancelled')
         .toList();
     final visible = _statusFilter != null
-        ? _items.where((i) => i['status'] == _statusFilter).toList()
+        ? _items
+              .where(
+                (i) => _statusFilter == 'in_review'
+                    ? taskInReviewQueue(i)
+                    : i['status'] == _statusFilter,
+              )
+              .toList()
         : (_showCancelled || activeItems.isEmpty ? _items : activeItems);
 
     Widget statTile(String statusKey, String label, int value, Color tone) {

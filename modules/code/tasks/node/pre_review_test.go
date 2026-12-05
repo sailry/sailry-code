@@ -144,7 +144,7 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 	deskSession.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	deskSession.Roles.SelectedRole = leadID
 
-	host := &preReviewTestHost{
+	base := &preReviewTestHost{
 		p2FakeHost: p2FakeHost{
 			fakeCommandCenterHost: fakeCommandCenterHost{
 				projects: map[protocol.ProjectID]string{project: "Demo"},
@@ -159,11 +159,13 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		},
 		sessionsByID: map[protocol.SessionID]protocol.Session{
 			deskSess: deskSession,
+			execSess: {ID: execSess, Config: protocol.SessionConfig{Permission: protocol.PermissionSmart}},
 		},
 		latestDesk: map[string]protocol.SessionID{
 			assistant.SquadDeskAssociation + ":" + teamID.String(): deskSess,
 		},
 	}
+	host := newIsolatedPreReviewHost(t, base)
 	host.now = now
 	svc := &BoardService{host: host, store: store}
 	host.svc = svc
@@ -511,7 +513,7 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 	deskSession.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
 	deskSession.Roles.SelectedRole = leadID
 
-	host := &preReviewTestHost{
+	base := &preReviewTestHost{
 		p2FakeHost: p2FakeHost{
 			fakeCommandCenterHost: fakeCommandCenterHost{
 				projects: map[protocol.ProjectID]string{project: "sailry-code"},
@@ -524,7 +526,7 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 				},
 			},
 		},
-		sessionsByID: map[protocol.SessionID]protocol.Session{deskSess: deskSession},
+		sessionsByID: map[protocol.SessionID]protocol.Session{deskSess: deskSession, execSess: {ID: execSess, Config: protocol.SessionConfig{Permission: protocol.PermissionSmart}}},
 		latestDesk:   map[string]protocol.SessionID{assistant.SquadDeskAssociation + ":" + teamID.String(): deskSess},
 		transcripts: map[protocol.SessionID][]native.SessionTranscriptEntry{
 			execSess: {
@@ -532,6 +534,7 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 			},
 		},
 	}
+	host := newIsolatedPreReviewHost(t, base)
 	host.now = now
 	svc := &BoardService{store: store, host: host}
 	host.svc = svc
@@ -731,6 +734,7 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 			t.Fatalf("outcome=failed failure_reason=%q, want %q", after.FailureReason, tc.ask)
 		}
 		if tc.outcome == "failed" {
+			host.sessionsByID[sID] = protocol.Session{ID: sID, Config: protocol.SessionConfig{Permission: protocol.PermissionSmart}}
 			// Verify interactive owner can resume a Failed task on its existing execution session.
 			deskInv := &native.AgentInvocation{
 				Session: protocol.Session{

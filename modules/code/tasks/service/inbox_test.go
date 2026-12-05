@@ -338,7 +338,7 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 	}
 	open, err = store.ListInbox(project, false)
 	wantLateKey := ReviewInboxKey(project, afterLate.ID, afterLate.DeliveryVersion)
-	if err != nil || len(open) != 1 || open[0].Key != wantLateKey || open[0].Body != "Late formal delivery" {
+	if err != nil || wantLateKey == wantNodeKey || len(open) != 1 || open[0].Key != wantLateKey || open[0].Body != "Late formal delivery" {
 		t.Fatalf("after late delivery open inbox = %+v, %v", open, err)
 	}
 	if _, err := store.Accept(afterLate.ID, afterLate.Revision, "Accepted late"); err != nil {
@@ -346,6 +346,24 @@ func TestAutomaticTaskReviewInboxHooks(t *testing.T) {
 	}
 	if open, err := store.ListInbox(project, false); err != nil || len(open) != 0 {
 		t.Fatalf("after accepting late delivery open inbox = %+v, %v", open, err)
+	}
+
+	// Replaying either submission at a higher transport revision must not
+	// allocate a fresh review key or resurrect either closed inbox entry.
+	for _, replay := range []struct {
+		detail  string
+		turn    *protocol.TurnID
+		started int64
+	}{
+		{"Late formal delivery", &turn2, work.ReportTurnStartedAt},
+		{"Node delivery v1", nil, 0}, // original legacy receipt without ReportTurn
+	} {
+		work.Revision++
+		work.Detail, work.ReportTurn, work.ReportTurnStartedAt = replay.detail, replay.turn, replay.started
+		_, got, eff, err := store.ImportNodeWorkDetailed(node, work)
+		if err != nil || eff.AppliedLateDelivery || len(eff.InboxDelta.OpenedReviews) != 0 || got.PendingDelivery != "" || got.Delivery != doneItem.Delivery || got.DeliveryVersion != afterLate.DeliveryVersion {
+			t.Fatalf("replay changed late review: %+v, %+v, %v", got, eff, err)
+		}
 	}
 
 	// 4. Verify review:1:* resolution never resolves review:10:* (prefix collision safety).

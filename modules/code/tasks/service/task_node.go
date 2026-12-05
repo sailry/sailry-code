@@ -279,11 +279,14 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 	if err := checkNodeWorkIdentity(*item, work, parent, child); err != nil {
 		return before, before, NodeWorkEffect{}, err
 	}
-	if work.Revision <= item.WorkRevision {
+	if work.Revision < item.WorkRevision {
+		return before, *item, NodeWorkEffect{}, nil
+	}
+	if work.Revision == item.WorkRevision {
 		// Backfill metadata for the exact bound execution without replaying
 		// the observation or adding a task history entry.
 		changed := false
-		if work.Revision == item.WorkRevision && child != (protocol.SessionID{}) &&
+		if child != (protocol.SessionID{}) &&
 			item.Assignment == child && item.WorkExecutor == "" && owner != "" {
 			item.WorkExecutor = owner
 			changed = true
@@ -397,7 +400,7 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 	} else if item.Status == Done && work.State == protocol.ProjectTaskWorkSubmitted && data.enteredDoneManually(id) {
 		// Preserve the user's manual Done column while retaining a formal
 		// delivery that arrived without an explicit acceptance decision.
-		if recordLateDeliveryAfterDone(item, work) {
+		if data.recordLateDeliveryAfterDone(item, work) {
 			effect.AppliedLateDelivery = true
 		}
 	}
@@ -567,7 +570,7 @@ func matchesTaskStart(input *protocol.StartProjectTaskInput, work protocol.Proje
 // returned work. A later report timestamp or revision alone is not evidence
 // that a user started a new turn after returning the task.
 func newReportAfterReturn(item Item, decision TaskRecord, work protocol.ProjectTaskWork) bool {
-	if decision.Kind != RecordReturned || decision.At <= 0 || item.Status != InProgress || item.Delivery == "" ||
+	if decision.Kind != RecordReturned || decision.At <= 0 || item.Status != InProgress ||
 		item.Assignment == (protocol.SessionID{}) || work.Session == nil || item.Assignment != *work.Session ||
 		work.ReportTurn == nil {
 		return false
@@ -612,6 +615,7 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 			return
 		}
 		item.Status, item.ExecutionState, item.NeedsInput, item.FailureReason, item.RoutedReworkRevision = InProgress, ExecutionStarted, "", "", 0
+		item.NeedsInputOptions = InputOptions{}
 		if work.State == protocol.ProjectTaskWorkNeedsInput {
 			item.NeedsInput = detail
 		} else if detail != "" {
@@ -619,6 +623,7 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 		}
 	case protocol.ProjectTaskWorkSubmitted:
 		item.Status, item.ExecutionState, item.Delivery, item.PendingDelivery, item.PendingDeliveryTurn, item.NeedsInput, item.ReviewNote = InReview, ExecutionDelivered, detail, "", protocol.TurnID{}, "", ""
+		item.NeedsInputOptions = InputOptions{}
 		item.PreReviewStatus, item.PreReviewNote, item.PreReviewTurn, item.OwnerAsk, item.OwnerAction, item.RoutedReworkRevision = "", "", protocol.TurnID{}, "", "", 0
 		item.ReviewCommit = item.deliveryCommit(work)
 		if _, hasDesk := item.HasDeskOwner(); hasDesk {
@@ -632,7 +637,7 @@ func applyNodeWork(item *Item, work protocol.ProjectTaskWork, owner string) {
 	}
 }
 
-func recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool {
+func (data *storeData) recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool {
 	detail := strings.TrimSpace(work.Detail)
 	if detail == "" {
 		return false
@@ -640,6 +645,21 @@ func recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool
 	reportTurn := item.WorkTurn
 	if work.ReportTurn != nil && *work.ReportTurn != (protocol.TurnID{}) {
 		reportTurn = *work.ReportTurn
+	}
+	// A transport may publish the same submission at a higher work revision.
+	// Check stored provenance even after the owner dismissed the pending card.
+	for i := len(data.Records) - 1; i >= 0; i-- {
+		r := data.Records[i]
+		if r.ItemID != item.ID || r.WorkID != work.ID || r.Assignment != item.Assignment || r.WorkState != protocol.ProjectTaskWorkSubmitted {
+			continue
+		}
+		turn := r.ReportTurn
+		if turn == (protocol.TurnID{}) {
+			turn = item.WorkTurn
+		}
+		if turn == reportTurn && r.Text == detail || work.ReportTurnStartedAt > 0 && r.ReportTurnStartedAt > work.ReportTurnStartedAt {
+			return false
+		}
 	}
 	// Do not re-flag a delivery that was already explicitly accepted.
 	if item.Delivery == detail && item.WorkDeliveryTurn != (protocol.TurnID{}) && item.WorkDeliveryTurn == reportTurn {
@@ -650,8 +670,16 @@ func recordLateDeliveryAfterDone(item *Item, work protocol.ProjectTaskWork) bool
 	item.PendingDeliveryTurn = reportTurn
 	item.ExecutionState = ExecutionDelivered
 	item.NeedsInput = ""
+	item.NeedsInputOptions = InputOptions{}
 	if changed {
-		item.ReviewCommit = item.deliveryCommit(work)
+		if item.Delivery == "" {
+			item.ReviewCommit = item.deliveryCommit(work)
+		} else if item.DeliveryVersion == 0 {
+			// Older reviews used work/card revisions before delivery sequences.
+			item.DeliveryVersion = max(item.WorkRevision, item.Revision)
+		}
+		// Every distinct submission has its own inbox identity, even when the
+		// owner's existing delivery and reviewed commit are retained.
 		item.DeliveryVersion++
 	}
 	return changed

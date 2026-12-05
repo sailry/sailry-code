@@ -195,7 +195,7 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{alpha: "Alpha", beta: "Beta"})
 	alphaTask := protocol.SessionID{0x20, 1}
 	betaTask := protocol.SessionID{0x20, 2}
-	importWaitingTask(t, store, host.nodeID, alpha, alphaTask, "Alpha task", "Which schema?")
+	alphaCard := importWaitingTask(t, store, host.nodeID, alpha, alphaTask, "Alpha task", "Which schema?")
 	importWaitingTask(t, store, host.nodeID, beta, betaTask, "Beta task", "Which port?")
 	if _, err := store.SaveCharter(assistant.Charter{Project: alpha, Autonomy: assistant.AutonomyAct}, 0); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,25 @@ func TestAnswerTaskQuestionScopeApprovalAndDelivery(t *testing.T) {
 		t.Fatalf("refused answers queued turns: %+v", host.turns)
 	}
 
-	res := runTool(t, tool, `{"session":"`+alphaTask.String()+`","answer":"Use schema v3."}`)
+	args := `{"session":"` + alphaTask.String() + `","answer":"Use schema v3."}`
+	denied := runTool(t, tool, args)
+	if denied.Failure == nil || denied.Failure.Code != protocol.ErrorCodePermissionDenied || len(host.turns) != 0 {
+		t.Fatalf("plain Host admitted task answer: %+v", denied)
+	}
+	if row, _, err := store.Item(alphaCard.ID); err != nil || row.NeedsInput != "Which schema?" {
+		t.Fatalf("plain Host acknowledged undelivered answer: %+v %v", row, err)
+	}
+	// An unbound model task is capped at Ask regardless of the session setting.
+	host.storedSessions = map[protocol.SessionID]protocol.Session{alphaTask: {ID: alphaTask, Config: protocol.SessionConfig{Permission: protocol.PermissionFull}}}
+	enhanced := &isolatedWorkHost{workHost: host}
+	tool, err = buildAnswerTaskQuestionTool(spec, enhanced, svc, inv, alpha, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := runTool(t, tool, args)
+	if enhanced.permission != protocol.PermissionAsk {
+		t.Fatalf("unbound task admitted with %q", enhanced.permission)
+	}
 	if res.Failure != nil {
 		t.Fatalf("answer failed: %+v", res.Failure)
 	}

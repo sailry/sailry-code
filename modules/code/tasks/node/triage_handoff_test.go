@@ -142,8 +142,16 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if readTool == nil || triageTool == nil {
 		t.Fatalf("expected read_triage_detail and triage_external_item on squad hand-off, got %d tools", len(tools))
 	}
-	if !strings.Contains(readTool.TurnInstruction.Text, project.String()) || !strings.Contains(readTool.TurnInstruction.Text, "role:"+lead.ID.String()) {
-		t.Fatalf("expected triage hand-off TurnInstruction with project UUID and valid owner ID, got %q", readTool.TurnInstruction.Text)
+	if readTool.TurnInstruction.Text != "" {
+		t.Fatalf("expected transient triage hand-off instruction out of persisted TurnInstruction, got %q", readTool.TurnInstruction.Text)
+	}
+	ephemeralCtx, err := (module{}).ModelContextForTurn(t.Context(), toolHost, inv)
+	if err != nil {
+		t.Fatalf("ModelContextForTurn on squad hand-off: %v", err)
+	}
+	joinedCtx := strings.Join(ephemeralCtx, "\n")
+	if !strings.Contains(joinedCtx, project.String()) || !strings.Contains(joinedCtx, "role:"+lead.ID.String()) {
+		t.Fatalf("expected triage hand-off ModelContextForTurn with project UUID and valid owner ID, got %q", joinedCtx)
 	}
 	if triageTool.Approval {
 		t.Fatalf("expected direct triage_external_item (Approval=false) for led project hand-off")
@@ -215,20 +223,20 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	if perm, err := store.ContactPermission("team:" + group.String()); err != nil || perm != protocol.PermissionSmart {
 		t.Fatalf("default contact permission = %q (%v), want smart", perm, err)
 	}
-	if _, err := callProfile("set_contact_permission", map[string]any{"target": "team:" + group.String(), "permission": protocol.PermissionFull}); err != nil {
-		t.Fatalf("set_contact_permission squad: %v", err)
+	if _, err := callProfile("set_contact_permission", map[string]any{"target": "team:" + group.String(), "permission": protocol.PermissionFull}); !faultIs(err, protocol.ErrorCodeInvalidRequest) {
+		t.Fatalf("legacy squad permission change must reject: %v", err)
 	}
-	if _, err := callProfile("set_contact_permission", map[string]any{"target": "sailry", "permission": protocol.PermissionAsk}); err != nil {
-		t.Fatalf("set_contact_permission sailry: %v", err)
+	if _, err := callProfile("set_contact_permission", map[string]any{"target": "sailry", "permission": protocol.PermissionAsk}); !faultIs(err, protocol.ErrorCodeInvalidRequest) {
+		t.Fatalf("legacy Sailry permission change must reject: %v", err)
 	}
-	if perm, err := store.ContactPermission(assistant.LeadBot); err != nil || perm != protocol.PermissionAsk {
-		t.Fatalf("LeadBot contact permission after setting sailry = %q (%v), want ask", perm, err)
+	if perm, err := store.ContactPermission(assistant.LeadBot); err != nil || perm != protocol.PermissionSmart {
+		t.Fatalf("LeadBot contact permission after refused change = %q (%v), want smart", perm, err)
 	}
-	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: project, SourceGroup: &group}); perm == nil || *perm != protocol.PermissionFull {
-		t.Fatalf("ProjectWorkDefaults squad permission = %v, want full", perm)
+	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: project, SourceGroup: &group}); perm == nil || *perm != protocol.PermissionAsk {
+		t.Fatalf("ProjectWorkDefaults squad permission without authority = %v, want ask", perm)
 	}
 	if _, perm := (module{}).ProjectWorkDefaults(t.Context(), toolHost, protocol.StartProjectTaskInput{Project: protocol.ProjectID{99}}); perm == nil || *perm != protocol.PermissionAsk {
-		t.Fatalf("ProjectWorkDefaults sailry fallback permission = %v, want ask", perm)
+		t.Fatalf("ProjectWorkDefaults Sailry fallback permission without authority = %v, want ask", perm)
 	}
 
 	// The owner's chats dispatch directly unless the charter explicitly restricts

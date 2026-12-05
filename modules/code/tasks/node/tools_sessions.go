@@ -3,7 +3,7 @@ package tasksnode
 import (
 	"cmp"
 	"context"
-	"errors"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -166,12 +166,39 @@ func linkedTasks(svc *BoardService, node protocol.NodeID) (map[protocol.SessionI
 		return nil, err
 	}
 	out := make(map[protocol.SessionID]assistant.Item)
+	seen := make(map[protocol.SessionID]bool)
 	for _, it := range items {
-		if it.Node == node && it.Assignment != (protocol.SessionID{}) {
+		if it.Node != node || it.Assignment == (protocol.SessionID{}) || it.Status == assistant.Cancelled {
+			continue
+		}
+		if seen[it.Assignment] || executionNodeFor(it) != node {
+			delete(out, it.Assignment)
+		} else {
 			out[it.Assignment] = it
 		}
+		seen[it.Assignment] = true
 	}
 	return out, nil
+}
+
+// A session-only observer must not act on an executor on another Node, or
+// guess a board card when more than one live card has that session ID.
+func (s *BoardService) localTaskBySession(node protocol.NodeID, session protocol.SessionID) (assistant.Item, bool, error) {
+	items, err := s.store.List()
+	if err != nil {
+		return assistant.Item{}, false, err
+	}
+	var result assistant.Item
+	for _, it := range items {
+		if it.Assignment != session || it.Status == assistant.Cancelled {
+			continue
+		}
+		if it.Node != node || executionNodeFor(it) != node || result.ID != 0 {
+			return assistant.Item{}, false, permissionDenied("task session is remote or ambiguous")
+		}
+		result = it
+	}
+	return result, result.ID != 0, nil
 }
 
 func projectSessionView(ps native.ProjectSession, project protocol.ProjectID, name string, tasks map[protocol.SessionID]assistant.Item) projectSessionRow {
@@ -285,6 +312,9 @@ func buildAnswerTaskQuestionTool(
 				return protocol.SessionID{}, "", assistant.Item{}, permissionDenied("observe autonomy does not permit answering task questions")
 			}
 		}
+		if _, ok := host.(permissionedTurnHost); !ok {
+			return protocol.SessionID{}, "", assistant.Item{}, isolatedTaskTurnUnavailable()
+		}
 		return sessionID, answer, item, nil
 	}
 	tool, err := native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
@@ -292,32 +322,27 @@ func buildAnswerTaskQuestionTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		var turnStr string
-		if inv != nil && inv.Run.Turn != (protocol.TurnID{}) {
-			turnStr = inv.Run.Turn.String()
-		}
 		input := protocol.DefaultConversationInput()
 		input.Text = answer
-		turn, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
+		// Harness replays a key without replacing the frozen input. Bind it to
+		// the exact question and answer, not a possibly reused tool call ID.
+		turn, err := svc.queueTaskSessionTurn(ctx, host, item, native.ModuleTurn{
 			Session:        sessionID,
 			Message:        input,
 			Origin:         taskAnswerOrigin(),
-			IdempotencyKey: assistant.TruncateUTF8Bytes(fmt.Sprintf("task-answer:%s:%s:%s", turnStr, strings.TrimSpace(call.ID), sessionID), 256),
+			IdempotencyKey: fmt.Sprintf("task-answer:%d:%d:%x", item.ID, item.Revision, sha256.Sum256([]byte(answer))),
 			AutoStart:      true,
 		})
 		if err != nil {
 			return toolFaultResult(err)
 		}
 		updated, delta, uerr := svc.store.AnswerNeedsInputWithDelta(item.ID, item.Revision, answer)
-		if errors.Is(uerr, assistant.ErrRevisionConflict) {
-			if latest, found, rerr := svc.store.Item(item.ID); rerr == nil && found && strings.TrimSpace(latest.NeedsInput) != "" {
-				updated, delta, uerr = svc.store.AnswerNeedsInputWithDelta(latest.ID, latest.Revision, answer)
-			}
+		if uerr != nil {
+			// The execution turn was admitted, but it cannot acknowledge a newer question.
+			return toolFaultResult(mapStoreErr(uerr))
 		}
-		if uerr == nil {
-			reconcileInboxTransitionNotices(ctx, host, delta, false)
-			removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
-		}
+		reconcileInboxTransitionNotices(ctx, host, delta, false)
+		removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
 		return native.ToolResult{Value: struct {
 			OK      bool               `json:"ok"`
 			Session protocol.SessionID `json:"session"`
@@ -328,6 +353,9 @@ func buildAnswerTaskQuestionTool(
 	})
 	if err != nil {
 		return native.Tool{}, err
+	}
+	if contactHasFullPermission(host, svc, inv) {
+		tool.Approval = false
 	}
 	// Run validation in Prepare so invalid, cross-project, or observe-mode
 	// calls fail before consuming any standing approval grant or prompting.

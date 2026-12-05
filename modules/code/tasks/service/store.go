@@ -104,6 +104,7 @@ type Item struct {
 	SourceTurn           protocol.TurnID     `json:"source_turn,omitzero"`        // Originating discussion turn, if dispatched from a chat.
 	SourceGroup          string              `json:"source_group,omitempty"`      // Originating or assigned group ("team:<id>"), separate from member executor.
 	ParentTask           protocol.RequestID  `json:"parent_task,omitzero"`        // Optional parent task ID when split into subtasks.
+	Resolves             ItemIDs             `json:"resolves,omitzero"`           // Optional older task IDs owned by the same contact to mark Done when this task completes.
 	BatchID              string              `json:"batch_id,omitempty"`          // Groups parallel multi-Bot tasks for barrier synthesis.
 	BatchGoal            string              `json:"batch_goal,omitempty"`        // Synthesis goal: cross_review, compare_proposals, parallel_delivery.
 	BatchSynthesized     bool                `json:"batch_synthesized,omitempty"` // True once coordinator synthesis finalized this batch.
@@ -111,6 +112,7 @@ type Item struct {
 	PeerReviewedVersion  uint64              `json:"peer_reviewed_version,omitempty"`
 	DeliveryVersion      uint64              `json:"delivery_version,omitempty"` // Monotonic formal delivery sequence (Node or manual Deliver).
 	NeedsInput           string              `json:"needs_input,omitempty"`
+	NeedsInputOptions    InputOptions        `json:"needs_input_options,omitzero"`
 	PendingStart         string              `json:"pending_start,omitempty"` // Original prepared request, for inspection.
 	ExternalRefs         ExternalRefs        `json:"external_refs,omitzero"`  // Optional links to external issues or channels (Feishu, GitHub, Linear).
 }
@@ -736,7 +738,7 @@ func (s *Store) updateScopedWithDelta(ctx context.Context, id, revision uint64, 
 	if err := ctx.Err(); err != nil {
 		return Item{}, InboxTransition{}, err
 	}
-	if *item == previous {
+	if sameItem(*item, previous) {
 		return *item, InboxTransition{}, nil
 	}
 	return s.commitItemDelta(data, previous, item, record)
@@ -748,6 +750,17 @@ func (s *Store) commitItem(data storeData, previous Item, item *Item, record Tas
 }
 
 func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, record TaskRecord) (Item, InboxTransition, error) {
+	out, delta, err := data.applyItemDelta(previous, item, record)
+	if err != nil {
+		return Item{}, InboxTransition{}, err
+	}
+	if err := s.save(data); err != nil {
+		return Item{}, InboxTransition{}, err
+	}
+	return out, delta, nil
+}
+
+func (data *storeData) applyItemDelta(previous Item, item *Item, record TaskRecord) (Item, InboxTransition, error) {
 	var delta InboxTransition
 	merge := data.WorktreeMerges[item.ID]
 	if merge.Accepted && previous.Status == Done && item.Status != Done ||
@@ -768,7 +781,7 @@ func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, recor
 	case RecordDelivered:
 		delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
 	case RecordEdited:
-		if item.Status == InReview || (item.Status == Done && item.PendingDelivery != "") {
+		if item.Status == InReview || (item.Status == Done && (item.PendingDelivery != "" || previous.PendingDelivery != "")) {
 			delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
 		}
 	case RecordReturned, RecordAccepted:
@@ -797,9 +810,6 @@ func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, recor
 		(previous.Status != Cancelled && item.Status == Cancelled) ||
 		(previous.Status != InReview && item.Status == InReview) {
 		delta.ClosedApprovals = data.resolveTaskApprovalInboxDelta(item.ID, item.UpdatedAt)
-	}
-	if err := s.save(data); err != nil {
-		return Item{}, InboxTransition{}, err
 	}
 	return *item, delta, nil
 }
