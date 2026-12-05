@@ -22,6 +22,7 @@ type editorDraft struct {
 	sshID         string
 	folder        string
 	name          string
+	notes         string
 	path          string
 	host          string
 	port          string
@@ -55,6 +56,7 @@ func newEditorDraft(profile *protocol.DatabaseProfile, defaultFolder string) *ed
 		tls:          string(protocol.DatabaseTlsDisable),
 		folder:       orig.Folder,
 		name:         orig.Name,
+		notes:        orig.Notes,
 		port:         "3306",
 		readOnly:     orig.ReadOnly,
 		sharingScope: "private",
@@ -228,6 +230,7 @@ func (ed *editorDraft) buildProfile(sshChoices []sshChoice) (protocol.DatabasePr
 
 	out := cloneProfile(ed.original)
 	out.Name = ed.name
+	out.Notes = strings.TrimSpace(ed.notes)
 	out.Folder = strings.TrimSpace(ed.folder)
 	out.Connection = conn
 	out.ReadOnly = ed.readOnly
@@ -315,6 +318,14 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 						ui.TextInput(c.Key("input"), &ed.name).
 							Label(i18n.T(c, "db_field_name")).
 							Placeholder(i18n.T(c, "db_form_name_hint")).
+							Disabled(locked).FillWidth()
+					})
+
+					// Notes
+					kit.Field(c, "notes", i18n.T(c, "db_notes"), "", func() {
+						ui.TextInput(c.Key("input"), &ed.notes).
+							Label(i18n.T(c, "db_notes")).
+							Placeholder(i18n.T(c, "db_form_notes_hint")).
 							Disabled(locked).FillWidth()
 					})
 

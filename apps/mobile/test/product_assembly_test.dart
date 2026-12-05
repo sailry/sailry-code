@@ -10,7 +10,7 @@ import 'package:sailry_mobile/assembly/pages.dart';
 import 'package:sailry_mobile/features/conversations/live/draft_settings.dart';
 import 'package:sailry_mobile/features/conversations/live/team.dart';
 import 'package:sailry_mobile/features/resources/ports_contribution.dart';
-import 'package:sailry_mobile/features/terminal/project_resource.dart';
+import 'package:sailry_code_mobile/features/terminal/project_resource.dart';
 import 'package:sailry_mobile/l10n/strings.dart';
 import 'package:sailry_mobile/runtime/json.dart';
 import 'package:sailry_mobile/runtime/session.dart';

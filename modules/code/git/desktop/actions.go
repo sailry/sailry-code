@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -69,7 +70,7 @@ func (p *repository) gitAction(c *ui.Context, a native.GitAction) {
 		if len(paths) == 0 {
 			return
 		}
-		p.mutateNamed(gitIndex, protocol.Command{Kind: "update_git_index", Data: protocol.CommandUpdateGitIndexPayload{Worktree: p.host.Worktree, Paths: paths, Operation: operation, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head}}, nil)
+		p.mutateNamed(gitIndex, codecmd.MustCommand("git", "update_git_index", false, protocol.CommandUpdateGitIndexPayload{Worktree: p.host.Worktree, Paths: paths, Operation: operation, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head}), nil)
 	case "git_commit":
 		for _, entry := range status.Entries {
 			if entry.Conflicted {
@@ -120,13 +121,13 @@ func (p *repository) gitAction(c *ui.Context, a native.GitAction) {
 			pushRemote = &a.Remote
 		}
 		tracked, all := workspaceCommitScope(status, a.Scope)
-		command := protocol.Command{Kind: "create_git_commit", Data: protocol.CommandCreateGitCommitPayload{Worktree: p.host.Worktree, Message: a.Message, Amend: a.Amend, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head, ExpectedBranch: status.Branch, Options: protocol.GitCommitOptions{Signoff: a.Signoff, SkipHooks: a.SkipHooks, Tracked: tracked, All: all, After: after, PushRemote: pushRemote}}}
+		command := codecmd.MustCommand("git", "create_git_commit", false, protocol.CommandCreateGitCommitPayload{Worktree: p.host.Worktree, Message: a.Message, Amend: a.Amend, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head, ExpectedBranch: status.Branch, Options: protocol.GitCommitOptions{Signoff: a.Signoff, SkipHooks: a.SkipHooks, Tracked: tracked, All: all, After: after, PushRemote: pushRemote}})
 		p.mutateNamed(gitCommit, command, func(c *ui.Context, out protocol.Output) {
 			if out.Kind == "" {
 				return
 			}
 			p.commitSaved(a.Message)
-			if result, ok := protocol.DataAs[protocol.OutputGitCommitCreatedPayload](out.Data); ok && result.FollowUp != nil {
+			if result, ok := codecmd.Decode[protocol.OutputGitCommitCreatedPayload](out); ok && result.FollowUp != nil {
 				p.host.Report(c, result.FollowUp)
 				return
 			}
@@ -183,12 +184,12 @@ func (p *repository) gitAction(c *ui.Context, a native.GitAction) {
 			}
 			if a.Kind == "branch_rename" {
 				kind = gitRename
-				command = protocol.Command{Kind: "rename_git_branch", Data: protocol.CommandRenameGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, NewName: v[0], Commit: commit}}
+				command = codecmd.MustCommand("git", "rename_git_branch", false, protocol.CommandRenameGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, NewName: v[0], Commit: commit})
 			} else if commit == "" {
 				runAs(gitCreate, protocol.GitAction{Kind: "start_branch", Data: protocol.GitActionStartBranchPayload{Name: v[0]}}, done)
 				return
 			} else {
-				command = protocol.Command{Kind: "create_git_branch", Data: protocol.CommandCreateGitBranchPayload{Worktree: p.host.Worktree, Name: v[0], Commit: commit}}
+				command = codecmd.MustCommand("git", "create_git_branch", false, protocol.CommandCreateGitBranchPayload{Worktree: p.host.Worktree, Name: v[0], Commit: commit})
 			}
 			p.mutateNamed(kind, command, func(c *ui.Context, out protocol.Output) {
 				done(out.Kind != "")
@@ -200,7 +201,7 @@ func (p *repository) gitAction(c *ui.Context, a native.GitAction) {
 	case "branch_switch":
 		p.switchBranch(a, status)
 	case "branch_delete":
-		p.mutateNamed(gitDelete, protocol.Command{Kind: "delete_git_branch", Data: protocol.CommandDeleteGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, Commit: a.Secondary, ExpectedHead: workspaceString(status.Head), ExpectedBranch: status.Branch}}, nil)
+		p.mutateNamed(gitDelete, codecmd.MustCommand("git", "delete_git_branch", false, protocol.CommandDeleteGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, Commit: a.Secondary, ExpectedHead: workspaceString(status.Head), ExpectedBranch: status.Branch}), nil)
 	case "branch_merge":
 		for _, branch := range p.branches.Entries {
 			if branch.Name == a.Target && branch.Remote {
@@ -208,7 +209,7 @@ func (p *repository) gitAction(c *ui.Context, a native.GitAction) {
 				return
 			}
 		}
-		p.mutateNamed(gitMerge, protocol.Command{Kind: "merge_git_branch", Data: protocol.CommandMergeGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, Commit: a.Secondary, ExpectedHead: workspaceString(status.Head), ExpectedBranch: workspaceString(status.Branch), ExpectedIndex: workspaceIndex(status)}}, nil)
+		p.mutateNamed(gitMerge, codecmd.MustCommand("git", "merge_git_branch", false, protocol.CommandMergeGitBranchPayload{Worktree: p.host.Worktree, Name: a.Target, Commit: a.Secondary, ExpectedHead: workspaceString(status.Head), ExpectedBranch: workspaceString(status.Branch), ExpectedIndex: workspaceIndex(status)}), nil)
 	case "branch_rebase":
 		p.Project.Confirm("git_rebase", a.Target, func(done func(bool)) {
 			run(protocol.GitAction{Kind: "rebase", Data: protocol.GitActionRebasePayload{Commit: a.Secondary}}, done)
@@ -308,8 +309,8 @@ func workspaceCommitScope(status protocol.GitStatus, scope string) (tracked, all
 	return true, false
 }
 func (p *repository) readRemoteTags(remote string, done func(*ui.Context, []protocol.GitTag)) {
-	p.read("remote-tags/"+remote, protocol.Command{Kind: "list_git_remote_tags", Data: protocol.CommandListGitRemoteTagsPayload{Worktree: p.host.Worktree, Remote: remote}}, func(c *ui.Context, out protocol.Output) {
-		if value, ok := protocol.DataAs[[]protocol.GitTag](out.Data); ok {
+	p.read("remote-tags/"+remote, codecmd.MustCommand("git", "list_git_remote_tags", true, protocol.CommandListGitRemoteTagsPayload{Worktree: p.host.Worktree, Remote: remote}), func(c *ui.Context, out protocol.Output) {
+		if value, ok := codecmd.Decode[[]protocol.GitTag](out); ok {
 			done(c, value)
 		}
 	})

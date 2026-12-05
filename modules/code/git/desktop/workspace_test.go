@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	fixtures "github.com/sailry/sailry-harness/sdk/desktop/testing"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
@@ -45,13 +47,20 @@ func TestGitWorkspaceScopesReleaseAndIgnoreLateReads(t *testing.T) {
 		}
 		first, second := open(main), open(linked)
 		commandWorktree := func(r read) protocol.WorktreeID {
-			if r.command.Kind != "inspect_git" {
+			module, action, ok := codecmd.ActionOf(r.command)
+			if !ok || module != "git" || action != "inspect_git" {
 				t.Fatalf("unexpected request: %v", r.command)
 			}
-			return r.command.Data.(protocol.CommandInspectGitPayload).Worktree
+			call := r.command.Data.(*protocol.NativeModuleCall)
+			var payload protocol.CommandInspectGitPayload
+			if err := json.Unmarshal(call.Input, &payload); err != nil {
+				t.Fatalf("decode inspect_git input: %v", err)
+			}
+			return payload.Worktree
 		}
 		status := func(path string) protocol.Output {
-			return protocol.Output{Kind: "git_status", Data: protocol.GitStatus{Kind: protocol.RepositoryKindReady, Entries: []protocol.GitEntry{{Path: path, Untracked: true}}}}
+			raw, _ := json.Marshal(protocol.GitStatus{Kind: protocol.RepositoryKindReady, Entries: []protocol.GitEntry{{Path: path, Untracked: true}}})
+			return protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}}
 		}
 		for range 3 {
 			before := len(reads)
@@ -107,15 +116,19 @@ func TestGitIndexMutationAndBusyBelongToTheWorkbench(t *testing.T) {
 		request, complete = command, done
 	}
 	p.gitAction(nil, native.GitAction{Kind: "git_stage_all"})
-	input, ok := protocol.DataAs[protocol.CommandUpdateGitIndexPayload](request.Data)
-	if !ok || input.Worktree != id || input.ExpectedIndex != "index" || input.ExpectedHead == nil || *input.ExpectedHead != "head" || len(input.Paths) != 1 || input.Paths[0] != "untracked" {
+	module, action, ok := codecmd.ActionOf(request)
+	var input protocol.CommandUpdateGitIndexPayload
+	if ok && module == "git" && action == "update_git_index" {
+		_ = json.Unmarshal(request.Data.(*protocol.NativeModuleCall).Input, &input)
+	}
+	if !ok || module != "git" || action != "update_git_index" || input.Worktree != id || input.ExpectedIndex != "index" || input.ExpectedHead == nil || *input.ExpectedHead != "head" || len(input.Paths) != 1 || input.Paths[0] != "untracked" {
 		t.Fatalf("stage all lost its checkout, index or conflict scope: %#v", request)
 	}
 	if p.running != 0 {
 		t.Fatal("index staging changed the run-action spinner contract")
 	}
 	p.gitAction(nil, native.GitAction{Kind: "git_fetch"})
-	if !p.gitBusy() || request.Kind != "run_git_action" {
+	if _, fetchAction, _ := codecmd.ActionOf(request); !p.gitBusy() || fetchAction != "run_git_action" {
 		t.Fatal("admitted Git action did not own the busy state")
 	}
 	window := ui.NewTester(func(c *ui.Context) {

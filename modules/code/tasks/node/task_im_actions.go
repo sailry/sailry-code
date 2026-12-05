@@ -579,6 +579,12 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 			if cleanDetail != "" {
 				body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
 			}
+		} else if item.Status == assistant.Failed {
+			title = fmt.Sprintf("#T-%d Failed", item.ID)
+			body = fmt.Sprintf("❌ #T-%d %s [异常]", item.ID, compactLine(item.Title, 80))
+			if cleanDetail != "" {
+				body += "\n" + assistant.TruncateUTF8Bytes(cleanDetail, 800)
+			}
 		} else {
 			title = fmt.Sprintf("#T-%d Ready for review", item.ID)
 			body = fmt.Sprintf("📋 #T-%d %s [待验收]", item.ID, compactLine(item.Title, 80))
@@ -607,7 +613,7 @@ func (s *BoardService) notifyOwnerIMTaskEvent(ctx context.Context, item assistan
 	if workRev == 0 {
 		workRev = item.Revision
 	}
-	dedupeKey := fmt.Sprintf("task:%d:%s:w%d", item.ID, kind, workRev)
+	dedupeKey := fmt.Sprintf("task:%d:%s:w%d:r%d", item.ID, kind, workRev, item.Revision)
 	for _, route := range routes {
 		// Avoid duplicating a ticket already notified via non-owner request two-way feedback.
 		if kind == protocol.TaskFeedbackDelivered && route.Source.TwoWay.CommentOnDelivered &&

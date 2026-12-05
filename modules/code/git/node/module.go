@@ -21,21 +21,29 @@ var loadCatalog = sync.OnceValues(func() (native.CatalogSpec, error) {
 	return native.LoadCatalog(catalogJSON)
 })
 
-type module struct{}
-
-var _ native.WorkspaceServiceProvider = module{}
-
-// Module returns the native Node module providing workspace Git services and inspection tools.
-func Module() native.Module { return module{} }
-
-func (module) ID() string                { return "git" }
-func (module) ReplacesPlugins() []string { return []string{"git"} }
-
-func (module) WorkspaceServices() native.WorkspaceServices {
-	return native.WorkspaceServices{Git: true, Bind: git.BindWorkspace(bindWorkspace)}
+type module struct {
+	mu   sync.Mutex
+	repo *git.Service
 }
 
-func (module) Catalog() []native.ToolMeta {
+var _ native.WorkspaceExtension = (*module)(nil)
+
+// Module returns the native Node module providing workspace Git services and inspection tools.
+func Module() native.Module { return &module{} }
+
+func (*module) ID() string                { return "git" }
+func (*module) ReplacesPlugins() []string { return []string{"git"} }
+
+func (m *module) BindWorkspace(runtime *native.WorkspaceRuntime) (native.WorkspaceBindings, error) {
+	return git.BindWorkspace(func(svc *git.Service) native.WorkspaceBindings {
+		m.mu.Lock()
+		m.repo = svc
+		m.mu.Unlock()
+		return bindWorkspace(svc)
+	})(runtime)
+}
+
+func (*module) Catalog() []native.ToolMeta {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil
@@ -47,7 +55,7 @@ func (module) Catalog() []native.ToolMeta {
 	return metas
 }
 
-func (module) ToolsForTurn(_ context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
+func (*module) ToolsForTurn(_ context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil, err

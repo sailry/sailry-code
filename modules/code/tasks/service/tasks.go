@@ -98,6 +98,7 @@ const (
 	RecordDelivered       TaskRecordKind = "delivered"
 	RecordReturned        TaskRecordKind = "returned"
 	RecordAccepted        TaskRecordKind = "accepted"
+	RecordHandoff         TaskRecordKind = "handoff"
 )
 
 // TaskRecord records a work item change. At is Unix milliseconds, or zero
@@ -183,7 +184,7 @@ func (data *storeData) indexRecord(record TaskRecord, latest map[uint64]uint64) 
 			return errors.New("invalid execution event")
 		}
 		data.indexRetiredWork(*item, record)
-	case RecordCreated, RecordEdited, RecordMoved, RecordSessionLinked, RecordReassigned, RecordStartIntent, RecordStartFailed, RecordProgress, RecordNeedsInput, RecordInputAnswered, RecordDelivered, RecordReturned, RecordAccepted:
+	case RecordCreated, RecordEdited, RecordMoved, RecordSessionLinked, RecordReassigned, RecordStartIntent, RecordStartFailed, RecordProgress, RecordNeedsInput, RecordInputAnswered, RecordDelivered, RecordReturned, RecordAccepted, RecordHandoff:
 	default:
 		return errors.New("unknown action")
 	}
@@ -483,6 +484,84 @@ func (s *Store) Return(id, revision uint64, note string) (Item, error) {
 // ReturnWithDelta sends work back for revision and returns exact inbox delta transitions.
 func (s *Store) ReturnWithDelta(id, revision uint64, note string) (Item, InboxTransition, error) {
 	return s.reviewWithDelta(context.Background(), id, revision, InProgress, RecordReturned, note)
+}
+
+// ContinueTaskWithDelta continues an existing task card in-place (optionally
+// replacing its owner/executor, execution session, and/or worktree) and returns
+// exact inbox delta transitions. Unlike manual Reassign, this starts a new
+// execution cycle so subsequent deliveries transition InProgress -> InReview.
+func (s *Store) ContinueTaskWithDelta(id, revision uint64, owner, workExecutor string, session protocol.SessionID, worktree protocol.WorktreeID, branch, note string) (Item, InboxTransition, error) {
+	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(data *storeData, item *Item) (TaskRecord, error) {
+		if item.Status == Cancelled || item.PendingStart != "" {
+			return TaskRecord{}, ErrRevisionConflict
+		}
+		prevOwner := item.Owner
+		prevAssignment := item.Assignment
+		nextOwner := item.Owner
+		if trimmed := strings.TrimSpace(owner); trimmed != "" {
+			norm, err := normalizeOwner(trimmed)
+			if err != nil {
+				return TaskRecord{}, err
+			}
+			nextOwner = norm
+		}
+		if err := checkWorkOwner(*item, InProgress, nextOwner); err != nil {
+			return TaskRecord{}, err
+		}
+		item.Status = InProgress
+		item.Owner = nextOwner
+		if trimmedExec := strings.TrimSpace(workExecutor); trimmedExec != "" {
+			item.WorkExecutor = trimmedExec
+		}
+		item.ReviewNote = strings.TrimSpace(note)
+		item.ReviewCommit = ""
+		item.ReportSections = ""
+		item.NeedsInput = ""
+		item.NeedsInputOptions = InputOptions{}
+		item.OwnerAsk = ""
+		item.OwnerAction = ""
+		item.FailureReason = ""
+		item.PreReviewTurn = protocol.TurnID{}
+		item.PreReviewStatus = ""
+		item.PreReviewNote = ""
+		item.PreReviewRound = 0
+		item.RoutedReworkRevision = 0
+		item.LocalReworkRevision = 0
+		item.WorkRevision++
+		execNode := item.ExecutionNode
+		if execNode == (protocol.NodeID{}) {
+			execNode = item.Node
+		}
+		if session != (protocol.SessionID{}) && session != item.Assignment {
+			if item.Assignment != (protocol.SessionID{}) {
+				oldKey := assignmentKey{execNode, item.Assignment}
+				if data.assignments[oldKey] == item.ID {
+					delete(data.assignments, oldKey)
+				}
+			}
+			item.Assignment = session
+			item.ExecutionState = ExecutionLinked
+			if execNode != (protocol.NodeID{}) {
+				data.assignments[assignmentKey{execNode, session}] = item.ID
+			}
+		} else if item.ExecutionState == ExecutionDelivered {
+			item.ExecutionState = ExecutionLinked
+		}
+		if worktree != (protocol.WorktreeID{}) && worktree != item.Worktree {
+			item.Worktree = worktree
+			item.Branch = strings.TrimSpace(branch)
+			item.ManagedWorktree = false
+		}
+		return TaskRecord{
+			Kind:               RecordHandoff,
+			Status:             InProgress,
+			Owner:              item.Owner,
+			PreviousOwner:      prevOwner,
+			Assignment:         item.Assignment,
+			PreviousAssignment: prevAssignment,
+			Text:               item.ReviewNote,
+		}, nil
+	})
 }
 
 // Accept completes work under review (or formally accepts a late unaccepted

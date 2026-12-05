@@ -15,6 +15,7 @@ import (
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	sshnode "github.com/sailry/sailry-code/modules/code/ssh/node"
+	terminaldesktop "github.com/sailry/sailry-code/modules/code/terminal/desktop"
 	terminalnode "github.com/sailry/sailry-code/modules/code/terminal/node"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -203,7 +204,9 @@ func sshHost() node.Assembly {
 }
 
 // sshDesktop is the shared Desktop with Projects and this module's page.
-func sshDesktop() native.Assembly { return native.Assemble(projects.Register, ssh.Register) }
+func sshDesktop() native.Assembly {
+	return native.Assemble(projects.Register, terminaldesktop.Register, ssh.Register)
+}
 
 // codeSSHCatalog includes the Code modules' own labels and shared Harness copy.
 var codeSSHCatalog = sync.OnceValue(func() *i18n.Catalog { return i18n.New(sshDesktop().Locales...) })

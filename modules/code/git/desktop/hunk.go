@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -55,8 +56,8 @@ func (p *repository) manualGitHunk(c *ui.Context, relative string, displayed nat
 		if action != "stage" {
 			kind = gitOperation
 		}
-		p.mutateNamed(kind, protocol.Command{Kind: "apply_git_hunk", Data: input}, func(c *ui.Context, out protocol.Output) {
-			if _, ok := protocol.DataAs[protocol.GitHunkApplied](out.Data); out.Kind == "git_hunk_applied" && ok {
+		p.mutateNamed(kind, codecmd.MustCommand("git", "apply_git_hunk", false, input), func(c *ui.Context, out protocol.Output) {
+			if _, ok := codecmd.Decode[protocol.GitHunkApplied](out); ok {
 				if p.readContext != nil {
 					p.host.Refresh()
 				}

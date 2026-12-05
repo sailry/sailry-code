@@ -1,12 +1,14 @@
 package worktreesdesktop
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -95,8 +97,9 @@ func TestManagerRowsAndRegistration(t *testing.T) {
 			SelectLocation:    func(_ *ui.Context, tree protocol.Worktree) { selected = tree },
 			Report:            func(_ *ui.Context, _ error, key, _, _ string) { keys = append(keys, key) },
 			Execute: func(_ string, command protocol.Command, done func(*ui.Context, protocol.Output, error)) {
-				sent = append(sent, command.Kind)
-				switch command.Kind {
+				_, action, _ := codecmd.ActionOf(command)
+				sent = append(sent, action)
+				switch action {
 				case "list_worktrees":
 					done(c, protocol.Output{}, errors.New("offline"))
 				case "register_worktree":
@@ -109,7 +112,7 @@ func TestManagerRowsAndRegistration(t *testing.T) {
 						done(c, protocol.Output{Kind: "worktree", Data: linked}, nil)
 					}
 				default:
-					t.Fatalf("unexpected request %q", command.Kind)
+					t.Fatalf("unexpected request %q", action)
 				}
 			},
 		}
@@ -260,14 +263,15 @@ func TestManagerCreateAndUseRechecksLocationAfterCreation(t *testing.T) {
 					SelectLocation:     func(_ *ui.Context, tree protocol.Worktree) { selected = tree.ID },
 					Refresh:            func() {},
 					Execute: func(_ string, command protocol.Command, done func(*ui.Context, protocol.Output, error)) {
-						commands = append(commands, command.Kind)
-						switch command.Kind {
+						_, action, _ := codecmd.ActionOf(command)
+						commands = append(commands, action)
+						switch action {
 						case "resolve_git_revision":
-							done(c, protocol.Output{Kind: "git_revision", Data: protocol.OutputGitRevisionPayload{Commit: "commit"}}, nil)
+							done(c, protocol.Output{Kind: protocol.NativeModuleResultKind, Data: protocol.NativeModuleResult{Output: json.RawMessage(`{"commit":"commit"}`)}}, nil)
 						case "create_worktree":
 							settle = done
 						default:
-							t.Fatalf("unexpected command %q", command.Kind)
+							t.Fatalf("unexpected command %q", action)
 						}
 					},
 				}

@@ -105,10 +105,8 @@ func (trashFixture) ToolsForTurn(context.Context, node.Host, *node.AgentInvocati
 	return nil, nil
 }
 
-func (f trashFixture) WorkspaceServices() node.WorkspaceServices {
-	return node.WorkspaceServices{Bind: func(*node.WorkspaceRuntime) (node.WorkspaceBindings, error) {
-		return node.WorkspaceBindings{Commands: map[string]node.WorkspaceCommand{"trash_entry": {Run: f.trash}}}, nil
-	}}
+func (f trashFixture) BindWorkspace(*node.WorkspaceRuntime) (node.WorkspaceBindings, error) {
+	return node.WorkspaceBindings{Commands: map[string]node.WorkspaceCommand{"trash_entry": {Run: f.trash}}}, nil
 }
 
 func (f trashFixture) trash(_ context.Context, scope node.WorkspaceCommandScope, command protocol.Command) (protocol.Output, error) {

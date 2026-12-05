@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -67,21 +68,30 @@ func (r *requestManager) prepare(command protocol.Command) (protocol.RequestID, 
 }
 
 func (r *requestManager) prepareCommand(command protocol.Command) (protocol.RequestID, error) {
-	switch command.Kind {
+	_, action, _ := codecmd.ActionOf(command)
+	switch action {
 	case "query_database", "check_database", "remove_database":
 		return r.prepare(command)
 	case "cancel_database":
-		payload, ok := protocol.DataAs[protocol.CommandCancelDatabasePayload](command.Data)
-		if !ok || payload.Request == (protocol.RequestID{}) {
+		var payload protocol.CommandCancelDatabasePayload
+		if call, ok := command.Data.(*protocol.NativeModuleCall); ok && call != nil {
+			if err := json.Unmarshal(call.Input, &payload); err != nil {
+				return protocol.RequestID{}, invalid("invalid database cancellation target")
+			}
+		} else if p, ok := protocol.DataAs[protocol.CommandCancelDatabasePayload](command.Data); ok {
+			payload = p
+		}
+		if payload.Request == (protocol.RequestID{}) {
 			return protocol.RequestID{}, invalid("invalid database cancellation target")
 		}
 		r.mu.Lock()
 		draft, exists := r.drafts[payload.Request]
 		r.mu.Unlock()
-		if !exists || !draft.started || (draft.request.Command.Kind != "query_database" && draft.request.Command.Kind != "check_database") {
+		_, draftAction, _ := codecmd.ActionOf(draft.request.Command)
+		if !exists || !draft.started || (draftAction != "query_database" && draftAction != "check_database") {
 			return protocol.RequestID{}, invalid("database operation is not owned by this workspace")
 		}
-		return r.prepare(protocol.Command{Kind: "cancel_database", Data: protocol.CommandCancelDatabasePayload{Request: payload.Request}})
+		return r.prepare(cancelCommand(payload.Request))
 	default:
 		return protocol.RequestID{}, invalid("command is not available in this database workspace")
 	}
@@ -107,14 +117,15 @@ func (r *requestManager) prepareDatabase(profile protocol.DatabaseProfile, passw
 		secret = &s
 	}
 	if testing {
-		return r.prepare(protocol.Command{
-			Kind: "test_database",
-			Data: protocol.CommandTestDatabasePayload{
-				Profile:          profile,
-				ExpectedRevision: profile.Revision,
-				Password:         secret,
-			},
+		cmd, err := codecmd.Command("databases", "test_database", false, protocol.CommandTestDatabasePayload{
+			Profile:          profile,
+			ExpectedRevision: profile.Revision,
+			Password:         secret,
 		})
+		if err != nil {
+			return protocol.RequestID{}, err
+		}
+		return r.prepare(cmd)
 	}
 	return r.prepare(protocol.Command{
 		Kind: "save_database",
@@ -235,18 +246,22 @@ func (r *requestManager) readProjects(ctx context.Context) ([]protocol.Project, 
 }
 
 func (r *requestManager) browseDatabase(ctx context.Context, id protocol.DatabaseID, rev uint64, database *string) (protocol.DatabaseCatalog, error) {
-	data, err := r.read(ctx, protocol.Command{
-		Kind: "browse_database",
-		Data: protocol.CommandBrowseDatabasePayload{
-			Profile:          id,
-			ExpectedRevision: rev,
-			Database:         database,
-		},
-	}, "database_outcome")
+	if r.services.Prepare == nil || r.services.Execute == nil {
+		return protocol.DatabaseCatalog{}, fault("database workspace is closed")
+	}
+	cmd, err := codecmd.Command("databases", "browse_database", true, protocol.CommandBrowseDatabasePayload{
+		Profile:          id,
+		ExpectedRevision: rev,
+		Database:         database,
+	})
 	if err != nil {
 		return protocol.DatabaseCatalog{}, err
 	}
-	outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](data)
+	output, err := r.services.Execute(ctx, r.services.Prepare(cmd))
+	if err != nil {
+		return protocol.DatabaseCatalog{}, err
+	}
+	outcome, ok := codecmd.Decode[protocol.DatabaseOutcome](output)
 	if !ok || outcome.Kind != "catalog" {
 		return protocol.DatabaseCatalog{}, fault("invalid catalog response")
 	}
@@ -270,21 +285,21 @@ func decodeCommand(kind string, payload any) (protocol.Command, error) {
 }
 
 func queryCommand(profile protocol.DatabaseProfile, database *string, sqlText string, readOnly bool) (protocol.Command, error) {
-	return decodeCommand("query_database", map[string]any{
-		"profile":           profile.ID,
-		"expected_revision": profile.Revision,
-		"database":          database,
-		"sql":               sqlText,
-		"read_only":         readOnly,
-		"row_limit":         1000,
-		"timeout_ms":        30000,
+	return codecmd.Command("databases", "query_database", false, protocol.CommandQueryDatabasePayload{
+		Profile:          profile.ID,
+		ExpectedRevision: profile.Revision,
+		Database:         database,
+		Sql:              sqlText,
+		ReadOnly:         readOnly,
+		RowLimit:         1000,
+		TimeoutMs:        30000,
 	})
 }
 
 func checkCommand(profile protocol.DatabaseProfile) (protocol.Command, error) {
-	return decodeCommand("check_database", map[string]any{
-		"profile":           profile.ID,
-		"expected_revision": profile.Revision,
+	return codecmd.Command("databases", "check_database", false, protocol.CommandCheckDatabasePayload{
+		Profile:          profile.ID,
+		ExpectedRevision: profile.Revision,
 	})
 }
 
@@ -296,10 +311,7 @@ func removeCommand(profile protocol.DatabaseProfile) (protocol.Command, error) {
 }
 
 func cancelCommand(target protocol.RequestID) protocol.Command {
-	return protocol.Command{
-		Kind: "cancel_database",
-		Data: protocol.CommandCancelDatabasePayload{Request: target},
-	}
+	return codecmd.MustCommand("databases", "cancel_database", false, protocol.CommandCancelDatabasePayload{Request: target})
 }
 
 func requestFault(err error) protocol.Fault {

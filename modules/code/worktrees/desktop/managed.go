@@ -2,10 +2,12 @@ package worktreesdesktop
 
 import (
 	"encoding/hex"
+	"errors"
 	"strings"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -85,12 +87,12 @@ func openManaged(conversation native.WorkflowConversation, fork bool) {
 	if !ok || workspace.Worktree.Project == nil {
 		return
 	}
-	workspace.Read("managed-worktree-status", protocol.Command{Kind: "inspect_git", Data: protocol.CommandInspectGitPayload{Worktree: workspace.Worktree.ID}}, func(c *ui.Context, out protocol.Output) {
+	workspace.Read("managed-worktree-status", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: workspace.Worktree.ID}), func(c *ui.Context, out protocol.Output) {
 		if conversation.Session != nil && !workspace.CanSelectLocation() {
 			reportKey(workspace, c, "worktree_open_busy", nil)
 			return
 		}
-		status, ok := protocol.DataAs[protocol.GitStatus](out.Data)
+		status, ok := codecmd.Decode[protocol.GitStatus](out)
 		if !ok {
 			return
 		}
@@ -112,6 +114,10 @@ func promptManaged(conversation native.WorkflowConversation, workspace native.Wo
 	var target *protocol.Worktree
 	var createCommand *protocol.Command
 	var uncertain bool
+	var expectedRev uint64
+	if conversation.Session != nil {
+		expectedRev = conversation.Session.Revision
+	}
 	complete := false
 	finish := func(done func(bool)) {
 		if conversation.Session == nil {
@@ -122,12 +128,25 @@ func promptManaged(conversation native.WorkflowConversation, workspace native.Wo
 			return
 		}
 		session := conversation.Session
-		command := protocol.Command{Kind: "move_conversation", Data: protocol.CommandMoveConversationPayload{Session: session.ID, Worktree: target.ID, ExpectedRevision: session.Revision}}
+		command := protocol.Command{Kind: "move_conversation", Data: protocol.CommandMoveConversationPayload{Session: session.ID, Worktree: target.ID, ExpectedRevision: expectedRev}}
 		if fork {
-			command = protocol.Command{Kind: "fork_conversation_at", Data: protocol.CommandForkConversationAtPayload{Session: session.ID, Worktree: target.ID, ExpectedRevision: session.Revision}}
+			command = protocol.Command{Kind: "fork_conversation_at", Data: protocol.CommandForkConversationAtPayload{Session: session.ID, Worktree: target.ID, Through: conversation.Through, ExpectedRevision: expectedRev}}
 		}
 		conversation.Execute("managed-conversation/"+session.ID.String(), command, func(c *ui.Context, out protocol.Output, err error) {
 			if err != nil {
+				var fault protocol.Fault
+				var faultPtr *protocol.Fault
+				isConflict := (errors.As(err, &fault) && fault.Code == protocol.ErrorCodeRevisionConflict) ||
+					(errors.As(err, &faultPtr) && faultPtr != nil && faultPtr.Code == protocol.ErrorCodeRevisionConflict)
+				if isConflict && workspace.Locations != nil {
+					_, sessions := workspace.Locations()
+					for _, live := range sessions {
+						if live.ID == session.ID && live.Revision > expectedRev {
+							expectedRev = live.Revision
+							break
+						}
+					}
+				}
 				if base != "" {
 					uncertain = native.MutationRetained(err)
 					if workspace.Current() {

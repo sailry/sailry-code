@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -256,6 +257,9 @@ type storeLockEntry struct {
 	taskGuards      map[uint64]*taskGuard
 	pendingNotify   bool
 	hasCache        bool
+	db              native.ModuleDB
+	initDB          native.ModuleDB
+	dbSeq           uint64
 	fileInfo        fs.FileInfo
 	modTimeNano     int64
 	size            int64
@@ -274,6 +278,9 @@ func storeLockFor(path string) *storeLockEntry {
 	clean := ""
 	if strings.TrimSpace(path) != "" {
 		clean = filepath.Clean(path)
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+			clean = filepath.Join(resolved, filepath.Base(clean))
+		}
 	}
 	storeLocksMu.Lock()
 	defer storeLocksMu.Unlock()
@@ -339,11 +346,11 @@ type storeData struct {
 	NextTriageSeq         uint64                         `json:"next_triage_seq,omitempty"`
 	DismissedTriageRefs   []DismissedTriageRef           `json:"dismissed_triage_refs,omitempty"`
 	ContactPermissions    map[string]protocol.Permission `json:"contact_permissions,omitempty"`
+	LastDeletedID         uint64                         `json:"last_deleted_id,omitempty"`
 
 	assignments map[assignmentKey]uint64           // Current and historical assignment owners, rebuilt on load.
 	workIDs     map[nodeWorkKey]uint64             // Active Node work IDs and pending start reservations, rebuilt on load.
 	retiredWork map[nodeWorkKey]retiredWorkBinding // Superseded Node work IDs of reopened items, rebuilt on load.
-	lastDeleted uint64
 	guard       *taskGuard
 }
 
@@ -533,16 +540,70 @@ func validateWeeklySchedule(enabled bool, hour, minute int, tz string, weekdays 
 type Store struct {
 	path    string
 	pathErr error
+	db      native.ModuleDB
 }
 
 // NewStore uses the supplied profile directory. Store operations reject an
 // empty argument instead of defaulting to the working directory.
 func NewStore(profileDir string) *Store {
+	return NewStoreWithDB(profileDir, nil)
+}
+
+// NewStoreWithDB backs the profile's tasks store with a Turso ModuleDB while
+// retaining profileDir for one-shot migration from legacy assistant-work-items.json.
+func NewStoreWithDB(profileDir string, db native.ModuleDB) *Store {
 	if strings.TrimSpace(profileDir) == "" {
-		return &Store{}
+		return &Store{db: db}
 	}
 	path, err := filepath.Abs(filepath.Join(profileDir, storeFilename))
-	return &Store{path: path, pathErr: err}
+	st := &Store{path: path, pathErr: err, db: db}
+	if err == nil && db != nil {
+		entry := storeLockFor(path)
+		entry.mu.Lock()
+		storeLocksMu.Lock()
+		entry.db = db
+		entry.initDB = nil
+		entry.hasCache = false
+		entry.dbSeq = 0
+		storeLocksMu.Unlock()
+		entry.mu.Unlock()
+	}
+	return st
+}
+
+// DetachDB clears the profile-level ModuleDB registration when a Node closes.
+func (s *Store) DetachDB() {
+	if s == nil || s.db == nil || s.path == "" {
+		return
+	}
+	entry := storeLockFor(s.path)
+	entry.mu.Lock()
+	storeLocksMu.Lock()
+	if entry.db == s.db {
+		entry.db = nil
+		entry.initDB = nil
+		entry.hasCache = false
+		entry.dbSeq = 0
+	}
+	storeLocksMu.Unlock()
+	entry.mu.Unlock()
+}
+
+func (s *Store) activeDB() native.ModuleDB {
+	if s == nil {
+		return nil
+	}
+	if s.db != nil {
+		return s.db
+	}
+	if s.path == "" {
+		return nil
+	}
+	entry := storeLockFor(s.path)
+	storeLocksMu.Lock()
+	db := entry.db
+	storeLocksMu.Unlock()
+	return db
 }
 
 // List returns work items in creation order.
@@ -560,7 +621,7 @@ func (s *Store) Item(id uint64) (Item, bool, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -579,7 +640,7 @@ func (s *Store) ItemByAssignment(session protocol.SessionID) (Item, bool, error)
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -600,7 +661,7 @@ func (s *Store) ItemsByIDs(ids []uint64) (map[uint64]Item, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -686,9 +747,15 @@ func (data *storeData) item(id uint64) (*Item, error) {
 }
 
 func (data *storeData) nextItemID() uint64 {
-	last := data.lastDeleted
+	last := data.LastDeletedID
 	if n := len(data.Items); n > 0 {
 		last = max(last, data.Items[n-1].ID)
+	}
+	for id := range data.DeletedItems {
+		last = max(last, id)
+	}
+	for _, rec := range data.Records {
+		last = max(last, rec.ItemID)
 	}
 	return last + 1
 }
@@ -856,7 +923,48 @@ func (data *storeData) recordChange(item *Item, record TaskRecord) error {
 	return nil
 }
 
+// loadReadOnly returns a pointer to the cached storeData without deep-cloning.
+// Callers MUST hold s.lock() and MUST NOT mutate any slice or map in the result.
+func (s *Store) loadReadOnly() (*storeData, error) {
+	if db := s.activeDB(); db != nil {
+		return s.loadReadOnlyDB(db)
+	}
+	if s.pathErr != nil {
+		return nil, s.pathErr
+	}
+	if s.path == "" {
+		return nil, errors.New("assistant profile directory is required")
+	}
+	entry := s.lockEntry()
+	if info, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
+		entry.hasCache = false
+		entry.fileInfo = nil
+		empty := &storeData{
+			Version:     storeVersion,
+			Items:       []Item{},
+			assignments: make(map[assignmentKey]uint64),
+			workIDs:     make(map[nodeWorkKey]uint64),
+			retiredWork: make(map[nodeWorkKey]retiredWorkBinding),
+		}
+		return empty, nil
+	} else if statErr == nil && entry.hasCache && entry.fileInfo != nil &&
+		os.SameFile(entry.fileInfo, info) && info.ModTime().UnixNano() == entry.modTimeNano && info.Size() == entry.size {
+		return &entry.data, nil
+	}
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	if entry.hasCache {
+		return &entry.data, nil
+	}
+	return &data, nil
+}
+
 func (s *Store) load() (storeData, error) {
+	if db := s.activeDB(); db != nil {
+		return s.loadDB(db)
+	}
 	if s.pathErr != nil {
 		return storeData{}, s.pathErr
 	}
@@ -1009,6 +1117,7 @@ type CommandCenterState struct {
 	Sources            []ProjectSource
 	TriageItems        []TriageItem
 	ContactPermissions map[string]protocol.Permission
+	SailryChat         *SailryChat
 }
 
 // ReadCommandCenter returns one consistent snapshot of the board, conversation
@@ -1076,6 +1185,11 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 	if len(perms) == 0 {
 		perms = nil
 	}
+	var sailryChat *SailryChat
+	if data.SailryChat != nil && data.SailryChat.Session != (protocol.SessionID{}) {
+		sc := SailryChat{Session: data.SailryChat.Session}
+		sailryChat = &sc
+	}
 	return CommandCenterState{
 		Bots:               data.botsWithDefault(),
 		Items:              data.Items,
@@ -1089,6 +1203,7 @@ func (s *Store) ReadCommandCenterState(now time.Time) (CommandCenterState, error
 		Sources:            sources,
 		TriageItems:        triage,
 		ContactPermissions: perms,
+		SailryChat:         sailryChat,
 	}, nil
 }
 
@@ -1207,6 +1322,9 @@ func (s *Store) save(data storeData) error {
 	}
 	data.pruneSourceState(time.Now().UnixMilli())
 	data.Version = storeVersion
+	if db := s.activeDB(); db != nil {
+		return s.saveDB(db, data)
+	}
 	file, err := os.CreateTemp(filepath.Dir(s.path), ".assistant-work-items-*.tmp")
 	if err != nil {
 		return err
@@ -1298,9 +1416,11 @@ func (data *storeData) rebuildIndexes() {
 		}
 	}
 	for id, deleted := range data.DeletedItems {
+		data.LastDeletedID = max(data.LastDeletedID, id)
 		data.indexDeletedIdentity(id, deleted.Node, deleted.Work, deleted.Assignment)
 	}
 	for _, record := range data.Records {
+		data.LastDeletedID = max(data.LastDeletedID, record.ItemID)
 		if deleted, ok := data.DeletedItems[record.ItemID]; ok {
 			data.indexDeletedIdentity(record.ItemID, deleted.Node, record.WorkID, record.Assignment, record.PreviousAssignment)
 			continue

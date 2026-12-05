@@ -55,6 +55,11 @@ func TestCodeSSHConnectedGroupNotesAndSearch(t *testing.T) {
 			w.Tester.HasText(sshText("ssh_sidebar_connected_empty")) &&
 			w.Tester.HasText("Production East Primary")
 	})
+	alphaRow := w.control(ui.RoleButton, first.Name)
+	betaRow := w.control(ui.RoleButton, second.Name)
+	if alphaRow.Bounds.H != betaRow.Bounds.H || alphaRow.Bounds.H > 32 {
+		t.Fatalf("server row with notes should stay single-line: alpha.H=%.1f beta.H=%.1f", alphaRow.Bounds.H, betaRow.Bounds.H)
+	}
 
 	// Open connection to Alpha Server and verify it appears under Connected group.
 	w.openSSHTerminal(first)

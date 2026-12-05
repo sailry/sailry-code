@@ -19,14 +19,11 @@ import (
 	protocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-type legacyWorkspaceModule struct{ native.Module }
-
 func TestPublicNodeModuleSelection(t *testing.T) {
 	for _, selection := range []struct {
-		name            string
-		module          native.Module
-		service         string
-		legacyWorkspace bool
+		name    string
+		module  native.Module
+		service string
 	}{
 		{name: "none"},
 		{name: "ssh", module: sshnode.Module(), service: "ssh"},
@@ -34,11 +31,10 @@ func TestPublicNodeModuleSelection(t *testing.T) {
 		{name: "git", module: gitnode.Module(), service: "git"},
 		{name: "worktrees", module: worktreesnode.Module(), service: "worktrees"},
 		{name: "terminal", module: terminalnode.Module(), service: "terminal"},
-		{name: "legacy-worktrees", module: legacyWorkspaceModule{worktreesnode.Module()}, legacyWorkspace: true},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			t.Parallel()
-			assembly := native.Assembly{LegacyWorkspaceModules: selection.legacyWorkspace}
+			assembly := native.Assembly{}
 			if selection.module != nil {
 				assembly.Modules = []native.Module{selection.module}
 			}

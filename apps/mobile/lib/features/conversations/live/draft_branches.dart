@@ -22,11 +22,14 @@ class DraftBranches extends ChangeNotifier {
     notifyListeners();
     if (worktree == null || project == null || !host.connected) return;
     try {
-      final result = await host.command('list_worktrees', {
-        'worktree': worktree['id'],
-      });
+      final result = await host.callModule(
+        'worktrees',
+        'list_worktrees',
+        readOnly: true,
+        input: {'worktree': worktree['id']},
+      );
       if (generation != _generation) return;
-      for (final entry in objects(object(result['data'])['entries'])) {
+      for (final entry in objects(result['entries'])) {
         _entries[text(entry['path'])] = entry;
       }
     } catch (failure) {

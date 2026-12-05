@@ -3,7 +3,7 @@ package tasks
 import (
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"maps"
 	"math"
 	"slices"
@@ -529,17 +529,17 @@ func (data *storeData) validateP3() (bool, error) {
 	keptSources := data.Sources[:0]
 	for _, src := range data.Sources {
 		if seenSources[src.ID] {
-			slog.Warn("assistant store: dropping duplicate project source", "source_id", src.ID)
+			sdklogging.Warn("tasks", "drop_duplicate_source", sdklogging.Reason("duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredProjectSource(src); err != nil {
-			slog.Warn("assistant store: dropping invalid project source", "source_id", src.ID, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_source", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
 		if sourcesPerScope[src.budgetScope()] >= MaxProjectSources {
-			slog.Warn("assistant store: dropping project source over limit", "source_id", src.ID, "project", src.Project.String())
+			sdklogging.Warn("tasks", "drop_source_over_limit", sdklogging.Reason("over_limit"))
 			dropped = true
 			continue
 		}
@@ -559,18 +559,18 @@ func (data *storeData) validateP3() (bool, error) {
 	keptTriage := data.TriageItems[:0]
 	for _, it := range data.TriageItems {
 		if seenTriageID[it.ID] {
-			slog.Warn("assistant store: dropping duplicate triage item ID", "id", it.ID)
+			sdklogging.Warn("tasks", "drop_duplicate_triage_id", sdklogging.Reason("duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredTriageItem(it); err != nil {
-			slog.Warn("assistant store: dropping invalid triage item", "id", it.ID, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_triage_item", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
 		k := triageKey{project: it.Project, key: externalRefMatchKey(it.Ref)}
 		if seenTriageKey[k] {
-			slog.Warn("assistant store: dropping duplicate triage item key", "id", it.ID, "key", k.key)
+			sdklogging.Warn("tasks", "drop_duplicate_triage_key", sdklogging.Reason("duplicate"))
 			dropped = true
 			continue
 		}
@@ -587,7 +587,7 @@ func (data *storeData) validateP3() (bool, error) {
 	data.TriageItems = keptTriage
 	data.restoreSourceInboxLinks()
 	if data.NextTriageID != 0 && data.NextTriageID <= maxTriageID {
-		slog.Warn("assistant store: repairing triage ID counter", "next", data.NextTriageID, "max", maxTriageID)
+		sdklogging.Warn("tasks", "repair_triage_counter", sdklogging.Reason("counter_below_max"))
 		data.NextTriageID = maxTriageID + 1
 	}
 	if data.NextTriageSeq != 0 && data.NextTriageSeq <= maxTriageSeq {

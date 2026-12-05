@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"maps"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -105,7 +105,7 @@ func (s *Store) migrateSingleMemberGroup(ctx context.Context, host groupMigratio
 			team.Model = nil
 			_, err = host.PutTeam(ctx, *team, team.Revision)
 			if err == nil && staleModel != nil {
-				slog.Warn("migrating single-member group without invalid model override", "team", team.ID.String(), "provider", staleModel.Provider.String(), "model", staleModel.Model)
+				sdklogging.Warn("tasks", "migrate_group_drop_model", sdklogging.Reason("invalid_model_override"))
 			}
 		}
 		if errors.Is(err, ErrRevisionConflict) || (errors.As(err, &fault) && fault.Code == protocol.ErrorCodeRevisionConflict) {

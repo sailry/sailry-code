@@ -322,7 +322,7 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		t.Fatalf("after complete_task_pre_review(with owner_ask): %+v", finalItem)
 	}
 	if len(host.deliveries) != 1 || host.deliveries[0].Session != deskSess || !strings.Contains(host.deliveries[0].Text, "实现缓存层") || !strings.Contains(host.deliveries[0].Text, "限制与待确认") ||
-		!strings.Contains(host.deliveries[0].Text, fmt.Sprintf(" · r%d", finalItem.Revision)) || !strings.Contains(host.deliveries[0].Text, finalItem.OwnerAsk) {
+		!strings.Contains(host.deliveries[0].Text, fmt.Sprintf(" r%d", finalItem.Revision)) || !strings.Contains(host.deliveries[0].Text, finalItem.OwnerAsk) {
 		t.Fatalf("expected 1 structured Chinese delivery post to deskSess, got %+v", host.deliveries)
 	}
 	// A duplicate/stale pre-review turn cannot finalize the same delivery a second time.
@@ -399,7 +399,7 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		t.Fatalf("missing owner review for the text-only turn: %+v, %v", reviews, err)
 	}
 	if len(host.deliveries) != 2 || !strings.Contains(host.deliveries[1].Text, fallbackPreReviewOwnerAsk) ||
-		!strings.Contains(host.deliveries[1].Text, fmt.Sprintf(" · r%d", undecided.Revision)) {
+		!strings.Contains(host.deliveries[1].Text, fmt.Sprintf(" r%d", undecided.Revision)) {
 		t.Fatalf("missing versioned fallback report in the owner chat: %+v", host.deliveries)
 	}
 

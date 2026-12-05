@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -46,7 +47,8 @@ func (p *repository) runMutation(key string, operation *gitMutation) {
 		return
 	}
 	operation.running = true
-	tracked := operation.command.Kind == "run_git_action"
+	_, action, _ := codecmd.ActionOf(operation.command)
+	tracked := action == "run_git_action"
 	if tracked {
 		p.running++
 	}
@@ -64,7 +66,7 @@ func (p *repository) runMutation(key string, operation *gitMutation) {
 			code, message := p.host.Fault(err)
 			outcome, label := mutationFailure(operation.kind, code, message)
 			kit.Toast(c, outcome, i18n.T(c, label))
-			kit.RecordFailure(operation.command.Kind, outcome, err, slog.String("stage", "workspace_mutation"), slog.String("reason", label))
+			kit.RecordFailure(action, outcome, err, slog.String("stage", "workspace_mutation"), slog.String("reason", label))
 			for _, notify := range operation.failed {
 				notify(c, err)
 			}

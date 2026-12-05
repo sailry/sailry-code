@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -733,34 +734,32 @@ func (p *sshPage) finishPending(c *ui.Context) {
 		return
 	}
 	output := *outPtr
-	if output.Kind == "ssh_outcome" {
-		if outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data); ok {
-			p.outcome = &outcome
-			switch outcome.Kind {
-			case "connected":
-				p.toast(c, "success", "info", i18n.T(c, "ssh_connected"))
-			case "transferred":
-				if payload, ok := protocol.DataAs[protocol.SshOutcomeTransferredPayload](outcome.Data); ok {
-					p.toast(c, "success", "info", i18n.T(c, "ssh_transferred", "size", payload.Bytes))
+	if outcome, ok := decodeSshOutcome(output); ok {
+		p.outcome = &outcome
+		switch outcome.Kind {
+		case "connected":
+			p.toast(c, "success", "info", i18n.T(c, "ssh_connected"))
+		case "transferred":
+			if payload, ok := protocol.DataAs[protocol.SshOutcomeTransferredPayload](outcome.Data); ok {
+				p.toast(c, "success", "info", i18n.T(c, "ssh_transferred", "size", payload.Bytes))
+			}
+		case "terminal":
+			if info, ok := protocol.DataAs[protocol.TerminalInfo](outcome.Data); ok {
+				if !slices.ContainsFunc(p.terminals, func(t protocol.TerminalInfo) bool { return t.ID == info.ID }) {
+					p.terminals = append(p.terminals, info)
 				}
-			case "terminal":
-				if info, ok := protocol.DataAs[protocol.TerminalInfo](outcome.Data); ok {
-					if !slices.ContainsFunc(p.terminals, func(t protocol.TerminalInfo) bool { return t.ID == info.ID }) {
-						p.terminals = append(p.terminals, info)
-					}
-					p.selectTerminal(info.ID, true)
-					p.refresh(c)
+				p.selectTerminal(info.ID, true)
+				p.refresh(c)
+			}
+		case "host_key_required":
+			p.target = op.target
+		case "completed":
+			if completed, ok := protocol.DataAs[protocol.SshOutcomeCompletedPayload](outcome.Data); ok {
+				kind := "info"
+				if completed.ExitCode != 0 {
+					kind = "error"
 				}
-			case "host_key_required":
-				p.target = op.target
-			case "completed":
-				if completed, ok := protocol.DataAs[protocol.SshOutcomeCompletedPayload](outcome.Data); ok {
-					kind := "info"
-					if completed.ExitCode != 0 {
-						kind = "error"
-					}
-					p.toast(c, "command-result", kind, i18n.T(c, "ssh_command_exited", "code", completed.ExitCode))
-				}
+				p.toast(c, "command-result", kind, i18n.T(c, "ssh_command_exited", "code", completed.ExitCode))
 			}
 		}
 	}
@@ -804,13 +803,31 @@ func (p *sshPage) cancelPending() {
 	p.goAsync(func() {
 		op.task.cancel(p.ctx)
 		if unknown {
+			op.task.check(p.ctx, func() {
+				p.post(func(*ui.Context) {})
+			})
 			p.post(func(c *ui.Context) {
-				if p.pending == op && op.task.isUnknown() && !op.task.isRunning() {
-					p.inspectPending(c)
+				if p.pending != op {
+					return
 				}
+				if op.task.isUnknown() && !op.task.isRunning() {
+					op.task.dismiss()
+					op.silentError = true
+				}
+				p.finishPending(c)
 			})
 		}
 	})
+}
+
+func (p *sshPage) dismissPending(c *ui.Context) {
+	op := p.pending
+	if op == nil || !op.task.isUnknown() || op.task.isRunning() {
+		return
+	}
+	op.task.dismiss()
+	op.silentError = true
+	p.finishPending(c)
 }
 
 func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
@@ -877,7 +894,7 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 			p.terminalSelection++
 			p.terminalClose = nil
 
-			cmd, cmdErr := dataCommand("open_ssh_terminal", map[string]any{
+			cmd, cmdErr := sshModuleCommand("open_ssh_terminal", false, map[string]any{
 				"profile":           profile.ID,
 				"expected_revision": profile.Revision,
 				"launch":            launchVal,
@@ -957,7 +974,7 @@ func (p *sshPage) focusSuccessor() {
 }
 
 func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
-	if p.locked() {
+	if id == (protocol.TerminalID{}) || p.closingTerminals[id] {
 		return
 	}
 	prevTerminals := slices.Clone(p.terminals)
@@ -994,14 +1011,17 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 		p.reportError(c, err, "")
 		return
 	}
-	var ref *profileRef
-	if prof, ok := p.selectedProfile(); ok {
-		ref = &profileRef{id: prof.ID, revision: prof.Revision}
-	}
-	p.executeTask(c, req, ref, true, func(c *ui.Context) {
-		delete(p.closingTerminals, id)
-		if req.resultOutput() == nil {
-			if fault := req.resultError(); fault != nil {
+	// Run close_ssh_terminal independently of p.pending so closing a tab is never
+	// blocked by an unrelated pending or unconfirmed SSH operation.
+	p.goAsync(func() {
+		defer p.drafts.forgetNative(req.id)
+		_, fault, callErr := p.drafts.completeNative(p.ctx, req.id)
+		p.post(func(c *ui.Context) {
+			delete(p.closingTerminals, id)
+			if callErr != nil {
+				fault = &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: callErr.Error()}
+			}
+			if fault != nil {
 				msg := strings.ToLower(fault.Message)
 				alreadyGone := fault.Code == protocol.ErrorCodeNotFound ||
 					strings.Contains(msg, "not running") ||
@@ -1012,13 +1032,18 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 					p.activeTerminal = prevActive
 					p.home = prevHome
 					p.reportFault(c, fault, "")
+					return
 				}
 			}
-		} else if active && selection == p.terminalSelection {
-			p.terminalClose = &pendingTerminalClose{id: id, selection: selection}
-			p.focusSuccessor()
-		}
-	}, nil)
+			if active && selection == p.terminalSelection {
+				p.terminalClose = &pendingTerminalClose{id: id, selection: selection}
+				p.focusSuccessor()
+			}
+			if p.connected {
+				p.refresh(c)
+			}
+		})
+	})
 }
 
 func (p *sshPage) trustHostKey(c *ui.Context, key protocol.SshHostKey) {
@@ -1120,10 +1145,7 @@ func (p *sshPage) checkProfile(c *ui.Context, profile protocol.SshProfile) {
 	}
 	p.resume = false
 	ref := &profileRef{id: profile.ID, revision: profile.Revision}
-	cmd := protocol.Command{
-		Kind: "check_ssh",
-		Data: protocol.CommandCheckSshPayload{Profile: profile.ID, ExpectedRevision: profile.Revision},
-	}
+	cmd := codecmd.MustCommand("ssh", "check_ssh", false, protocol.CommandCheckSshPayload{Profile: profile.ID, ExpectedRevision: profile.Revision})
 	p.executeCommand(c, cmd, ref, false, nil)
 }
 
@@ -1225,15 +1247,12 @@ func (p *sshPage) runSSHCommand(c *ui.Context) {
 	}
 	p.resume = false
 	ref := &profileRef{id: profile.ID, revision: profile.Revision}
-	p.executeCommand(c, protocol.Command{
-		Kind: "run_ssh",
-		Data: protocol.CommandRunSshPayload{
-			Profile:          profile.ID,
-			ExpectedRevision: profile.Revision,
-			Command:          p.commandText,
-			TimeoutMs:        300000,
-		},
-	}, ref, false, nil)
+	p.executeCommand(c, codecmd.MustCommand("ssh", "run_ssh", false, protocol.CommandRunSshPayload{
+		Profile:          profile.ID,
+		ExpectedRevision: profile.Revision,
+		Command:          p.commandText,
+		TimeoutMs:        300000,
+	}), ref, false, nil)
 }
 
 func (p *sshPage) openTransferDialog(id protocol.SshID) {
@@ -1263,20 +1282,17 @@ func (p *sshPage) submitTransferFile(c *ui.Context, direction protocol.SshDirect
 		return
 	}
 	p.resume = false
-	cmd := protocol.Command{
-		Kind: "transfer_ssh",
-		Data: protocol.CommandTransferSshPayload{
-			Profile:          dlg.profile.ID,
-			ExpectedRevision: dlg.profile.Revision,
-			Transfer: protocol.SshTransfer{
-				Worktree:   dlg.worktree,
-				Path:       dlg.projectPath,
-				RemotePath: dlg.remotePath,
-				Direction:  direction,
-			},
-			TimeoutMs: 300000,
+	cmd := codecmd.MustCommand("ssh", "transfer_ssh", false, protocol.CommandTransferSshPayload{
+		Profile:          dlg.profile.ID,
+		ExpectedRevision: dlg.profile.Revision,
+		Transfer: protocol.SshTransfer{
+			Worktree:   dlg.worktree,
+			Path:       dlg.projectPath,
+			RemotePath: dlg.remotePath,
+			Direction:  direction,
 		},
-	}
+		TimeoutMs: 300000,
+	})
 	ref := &profileRef{id: dlg.profile.ID, revision: dlg.profile.Revision}
 	run := func(c *ui.Context) {
 		p.executeCommand(c, cmd, ref, false, nil)
@@ -1340,15 +1356,12 @@ func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool
 	}
 	profile := b.profile
 	p.goAsync(func() {
-		out, err := p.readCommand(p.ctx, protocol.Command{
-			Kind: "browse_ssh_directory",
-			Data: protocol.CommandBrowseSshDirectoryPayload{
-				Profile:          profile.ID,
-				ExpectedRevision: profile.Revision,
-				Path:             targetPath,
-				After:            after,
-			},
-		})
+		out, err := p.readCommand(p.ctx, codecmd.MustCommand("ssh", "browse_ssh_directory", true, protocol.CommandBrowseSshDirectoryPayload{
+			Profile:          profile.ID,
+			ExpectedRevision: profile.Revision,
+			Path:             targetPath,
+			After:            after,
+		}))
 		p.post(func(c *ui.Context) {
 			if b.isClosed() || gen != b.generation {
 				return
@@ -1359,12 +1372,7 @@ func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool
 				p.reportError(c, err, "ssh_files_failed")
 				return
 			}
-			if out.Kind != "ssh_outcome" {
-				b.errorKey = "ssh_files_failed"
-				p.reportFault(c, invalid("invalid directory response"), "ssh_files_failed")
-				return
-			}
-			outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data)
+			outcome, ok := decodeSshOutcome(out)
 			if !ok {
 				b.errorKey = "ssh_files_failed"
 				p.reportFault(c, invalid("invalid directory response"), "ssh_files_failed")
@@ -1457,15 +1465,12 @@ func (p *sshPage) runFileAction(c *ui.Context, b *sftpBrowser, action, target st
 			} else {
 				fileAct = protocol.SshFileAction{Kind: "copy", Data: protocol.SshFileActionCopyPayload{Destination: dest}}
 			}
-			cmds = append(cmds, protocol.Command{
-				Kind: "modify_ssh_file",
-				Data: protocol.CommandModifySshFilePayload{
-					Profile:          scope.profile.ID,
-					ExpectedRevision: scope.profile.Revision,
-					Path:             src,
-					Action:           fileAct,
-				},
-			})
+			cmds = append(cmds, codecmd.MustCommand("ssh", "modify_ssh_file", false, protocol.CommandModifySshFilePayload{
+				Profile:          scope.profile.ID,
+				ExpectedRevision: scope.profile.Revision,
+				Path:             src,
+				Action:           fileAct,
+			}))
 		}
 		p.mutateFiles(c, scope, cmds, func() {
 			if clip.cut {
@@ -1547,15 +1552,12 @@ func (p *sshPage) runFileAction(c *ui.Context, b *sftpBrowser, action, target st
 			run: func(c *ui.Context) {
 				cmds := make([]protocol.Command, 0, len(paths))
 				for _, item := range paths {
-					cmds = append(cmds, protocol.Command{
-						Kind: "modify_ssh_file",
-						Data: protocol.CommandModifySshFilePayload{
-							Profile:          scope.profile.ID,
-							ExpectedRevision: scope.profile.Revision,
-							Path:             item,
-							Action:           protocol.SshFileAction{Kind: "remove"},
-						},
-					})
+					cmds = append(cmds, codecmd.MustCommand("ssh", "modify_ssh_file", false, protocol.CommandModifySshFilePayload{
+						Profile:          scope.profile.ID,
+						ExpectedRevision: scope.profile.Revision,
+						Path:             item,
+						Action:           protocol.SshFileAction{Kind: "remove"},
+					}))
 				}
 				p.mutateFiles(c, scope, cmds, nil)
 			},
@@ -1573,31 +1575,25 @@ func (p *sshPage) submitFileEdit(c *ui.Context) {
 	}
 	var cmd protocol.Command
 	if dlg.action == "rename" {
-		cmd = protocol.Command{
-			Kind: "modify_ssh_file",
-			Data: protocol.CommandModifySshFilePayload{
-				Profile:          dlg.scope.profile.ID,
-				ExpectedRevision: dlg.scope.profile.Revision,
-				Path:             dlg.path,
-				Action: protocol.SshFileAction{
-					Kind: "move",
-					Data: protocol.SshFileActionMovePayload{Destination: remoteJoin(remoteParent(dlg.path), dlg.value)},
-				},
+		cmd = codecmd.MustCommand("ssh", "modify_ssh_file", false, protocol.CommandModifySshFilePayload{
+			Profile:          dlg.scope.profile.ID,
+			ExpectedRevision: dlg.scope.profile.Revision,
+			Path:             dlg.path,
+			Action: protocol.SshFileAction{
+				Kind: "move",
+				Data: protocol.SshFileActionMovePayload{Destination: remoteJoin(remoteParent(dlg.path), dlg.value)},
 			},
-		}
+		})
 	} else {
-		cmd = protocol.Command{
-			Kind: "modify_ssh_file",
-			Data: protocol.CommandModifySshFilePayload{
-				Profile:          dlg.scope.profile.ID,
-				ExpectedRevision: dlg.scope.profile.Revision,
-				Path:             remoteJoin(dlg.directory, dlg.value),
-				Action: protocol.SshFileAction{
-					Kind: "create",
-					Data: protocol.SshFileActionCreatePayload{Directory: dlg.action == "new_directory"},
-				},
+		cmd = codecmd.MustCommand("ssh", "modify_ssh_file", false, protocol.CommandModifySshFilePayload{
+			Profile:          dlg.scope.profile.ID,
+			ExpectedRevision: dlg.scope.profile.Revision,
+			Path:             remoteJoin(dlg.directory, dlg.value),
+			Action: protocol.SshFileAction{
+				Kind: "create",
+				Data: protocol.SshFileActionCreatePayload{Directory: dlg.action == "new_directory"},
 			},
-		}
+		})
 	}
 	scope := dlg.scope
 	p.closeDialog()
@@ -1621,10 +1617,8 @@ func (p *sshPage) mutateFiles(c *ui.Context, scope fileScope, commands []protoco
 			p.loadBrowser(scope.browser, scope.browser.path, false)
 		}
 	}, func(_ *ui.Context, out protocol.Output) {
-		if out.Kind == "ssh_outcome" {
-			if outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data); ok && outcome.Kind == "files_changed" && onSuccess != nil {
-				onSuccess()
-			}
+		if outcome, ok := decodeSshOutcome(out); ok && outcome.Kind == "files_changed" && onSuccess != nil {
+			onSuccess()
 		}
 	})
 }
@@ -1664,9 +1658,6 @@ func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
 }
 
 func (p *sshPage) disconnectProfile(c *ui.Context, id protocol.SshID) {
-	if p.locked() {
-		return
-	}
 	var ids []protocol.TerminalID
 	for _, info := range p.terminals {
 		if info.Status.Kind == "running" && info.Ssh != nil && *info.Ssh == id {
@@ -1738,7 +1729,7 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 		Title:  p.renderTitle,
 		Header: p.renderHeader,
 		Close: func(c *ui.Context) {
-			if !p.home && p.activeTerminal != (protocol.TerminalID{}) && !p.locked() {
+			if !p.home && p.activeTerminal != (protocol.TerminalID{}) {
 				p.closeTerminal(c, p.activeTerminal)
 			}
 		},

@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"strings"
 	"time"
 
@@ -35,7 +35,7 @@ func scheduleLeadReport(ctx context.Context, host native.Host, lead string) {
 	now := nowOrWall(host)
 	existing, err := host.ListWakeSchedules(ctx, key)
 	if err != nil {
-		slog.Warn("assistant wake: schedule lead report failed", "lead", lead, "err", err)
+		sdklogging.Warn("tasks", "schedule_lead_report", sdklogging.ErrorDetail(err))
 		return
 	}
 	var rev uint64
@@ -58,7 +58,7 @@ func scheduleLeadReport(ctx context.Context, host native.Host, lead string) {
 		Timing:   protocol.DispatchTiming{Kind: "once", Data: protocol.DispatchTimingOncePayload{AtMs: now.Add(leadReportCollectInterval).UnixMilli()}},
 		Missed:   native.WakeMissedCoalesce,
 	}); err != nil {
-		slog.Warn("assistant wake: schedule lead report failed", "lead", lead, "err", err)
+		sdklogging.Warn("tasks", "schedule_lead_report", sdklogging.ErrorDetail(err))
 	}
 }
 

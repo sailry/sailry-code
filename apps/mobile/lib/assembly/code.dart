@@ -5,7 +5,7 @@ import 'package:sailry_mobile/features/resources/contributions.dart';
 import 'package:sailry_mobile/features/resources/hosts_page.dart';
 import 'package:sailry_mobile/features/resources/ports_contribution.dart';
 import 'package:sailry_mobile/features/resources/projects_page.dart';
-import 'package:sailry_mobile/features/terminal/project_resource.dart';
+import 'package:sailry_code_mobile/features/terminal/project_resource.dart';
 import 'package:sailry_mobile/features/updates/service.dart';
 import 'package:sailry_mobile/shell/assembly.dart';
 

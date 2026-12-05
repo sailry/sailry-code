@@ -39,33 +39,37 @@ func walkGoFiles(t *testing.T, root string, fn func(rel string, abs string, isTe
 		".runtime": true,
 		".sailry":  true,
 		".claude":  true,
-		"agy-hud":  true,
-		"apps":     true,
 		"testdata": true,
 	}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, top := range []string{"cmd", "internal", "modules"} {
+		base := filepath.Join(root, top)
+		if _, err := os.Stat(base); os.IsNotExist(err) {
+			continue
 		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] {
-				return filepath.SkipDir
+		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
+			if d.IsDir() {
+				if skipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			fn(rel, path, strings.HasSuffix(d.Name(), "_test.go"))
 			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".go") {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
+		})
 		if err != nil {
-			return err
+			t.Fatalf("walk Go files under %s: %v", top, err)
 		}
-		rel = filepath.ToSlash(rel)
-		fn(rel, path, strings.HasSuffix(d.Name(), "_test.go"))
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk Go files: %v", err)
 	}
 }
 
@@ -492,6 +496,82 @@ func TestModuleLocaleCatalogs(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("scan desktop i18n keys in %s: %v", desktopDir, err)
+		}
+	}
+}
+
+func TestNoRawSlogInProductionCode(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+	for _, base := range []string{"modules", "internal"} {
+		dir := filepath.Join(root, base)
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return err
+			}
+			f, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				id, ok := sel.X.(*ast.Ident)
+				if !ok || id.Name != "slog" {
+					return true
+				}
+				switch sel.Sel.Name {
+				case "Debug", "Info", "Warn", "Error", "DebugContext", "InfoContext", "WarnContext", "ErrorContext", "Log", "LogAttrs":
+					t.Errorf("%s: direct slog.%s call is forbidden in production code; use github.com/sailry/sailry-harness/sdk/logging", fset.Position(call.Pos()), sel.Sel.Name)
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", base, err)
+		}
+	}
+}
+
+func TestCodedesktopNoDirectTaskStoreAccess(t *testing.T) {
+	root := repoRoot(t)
+	dirs := []string{filepath.Join(root, "internal/assembly/codedesktop")}
+	matches, err := filepath.Glob(filepath.Join(root, "modules/code/*/desktop"))
+	if err != nil {
+		t.Fatalf("glob desktop modules: %v", err)
+	}
+	dirs = append(dirs, matches...)
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return err
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			text := string(body)
+			rel, _ := filepath.Rel(root, path)
+			if filepath.ToSlash(rel) == "internal/assembly/codedesktop/demo_seed.go" {
+				return nil
+			}
+			if strings.Contains(text, "NewStore(") || strings.Contains(text, "NewStoreWithDB(") || strings.Contains(text, "*service.Store") {
+				t.Errorf("%s: desktop code must not instantiate or hold a direct disk tasks store; use native module RPCs", filepath.ToSlash(rel))
+			}
+			if strings.Contains(text, "assistant-work-items.json") {
+				t.Errorf("%s: desktop code must not reference assistant-work-items.json directly", filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
 }

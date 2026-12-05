@@ -15,8 +15,10 @@ import (
 const (
 	dispatchModeSelectionRules = "Dispatching (`dispatch_project_task`): " +
 		"Structure the owner's request into a clear Markdown `message` in the owner's language using an ordered numbered list (`1. ...`, `2. ...`) with a short `title`, preserving the owner's exact goals and authorizations. " +
-		"Set `isolation: \"worktree\"` for code changes (auto-merged and cleaned up on completion) and `\"main\"` (or omit) for read-only work. " +
-		"Keep one cohesive goal in one task; only split (`parent_task`) when deliverables are independent; carry forward verified paths/findings from prior tasks when relevant. "
+		"Worktree isolation is on-demand: default to `\"main\"` (or follow the existing session's worktree when continuing an `item`) and use `isolation: \"worktree\"` only when separate branch isolation is needed. " +
+		"Keep one cohesive goal in one task; only split (`parent_task`) when deliverables are independent. " +
+		"When continuing the same work stream and context is modest, pass `item` (+ `revision`) on `dispatch_project_task` to reuse the existing session (with optional `role` to switch Bot). " +
+		"When opening a new task or new session based on prior work, distill the prior task's verified findings, file paths, and constraints into a self-contained `message` (call `read_task_session` yourself first if the prior summary was truncated)—never paste raw prior session UUIDs into `message` or instruct the executor to read a previous session. "
 	contactInstructions   = "Assign project work to yourself via `dispatch_project_task` (you can only assign yourself; direct the owner to the default assistant for other Bots). " + dispatchModeSelectionRules + "Use `list_project_tasks` when asked to summarize tasks. " + coordinatorRules
 	groupLeadInstructions = "You coordinate this group chat. Answer simple questions directly; for project work, call `dispatch_project_task`: " +
 		"pass a member's role ID/revision for single-specialty work; " +
@@ -31,7 +33,7 @@ const (
 // inlineLinkFormatRules is the single shared entity-link convention across
 // interactive chats, Inbox handoffs, and background wakes.
 const inlineLinkFormatRules = "Entity links (when exact IDs are in context; never invent IDs): " +
-	"Bots `[<Name>](sailry-bot://role/<uuid>)`, groups `[<Name>](sailry-bot://team/<uuid>)`, task cards `[#T-<number>](sailry-task://<number>)`, sessions `[<Title>](sailry-session://<uuid>)`, Inbox `[<key>](sailry-inbox://<id>)`."
+	"Bots `[<Name>](sailry-bot://role/<uuid>)`, groups `[<Name>](sailry-bot://team/<uuid>)`, task cards `[#T-<number>](sailry-task://<number>)`, sessions `[<Title>](sailry-session://<uuid>)`, artifacts `[<Title>](sailry-artifact://<session_uuid>/<artifact_uuid>)`, Inbox `[<key>](sailry-inbox://<id>)`."
 
 // workReportFormatRules defines a concise, evidence-pack reporting norm in the
 // owner's language without rigid boilerplate.
@@ -274,23 +276,6 @@ func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocat
 	return contactIdentity{}, permissionDenied("this contact was removed; its conversation is read-only")
 }
 
-func contactRoleReadOnly(inv *native.AgentInvocation) bool {
-	if inv == nil {
-		return false
-	}
-	if inv.Turn.Roles.SelectedRole != (protocol.RoleID{}) {
-		for _, r := range inv.Turn.Roles.Profiles {
-			if r.ID == inv.Turn.Roles.SelectedRole {
-				return r.ReadOnly
-			}
-		}
-	}
-	if len(inv.Turn.Roles.Profiles) == 1 {
-		return inv.Turn.Roles.Profiles[0].ReadOnly
-	}
-	return false
-}
-
 func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
 	owner, err := liveContact(ctx, host, inv)
 	if err != nil {
@@ -315,6 +300,10 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 	planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
 	pollGuard := newTurnTaskPollGuard(inv)
 	board := taskBoard{svc: svc, contact: owner}
+	taskHost := host
+	if svc.host != nil {
+		taskHost = svc.host
+	}
 	var tools []native.Tool
 	for _, spec := range catalog.Tools {
 		if owner.groupObserver && spec.Name != "list_project_tasks" {
@@ -337,14 +326,14 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 			}
 			tool, err = host.ScopedTool(inv, cfg)
 			if err == nil && spec.Name == "dispatch_project_task" {
-				tool = wrapOrchestratedDispatchTool(tool, host, svc, inv, owner.isGroupLead)
+				tool = wrapOrchestratedDispatchTool(tool, taskHost, svc, inv, owner.isGroupLead)
 				tool = wrapAsyncDispatchTool(tool, pollGuard)
 			}
 		case "answer_task_question":
 			if !user.Local || planMode {
 				continue
 			}
-			tool, err = buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
+			tool, err = buildAnswerTaskQuestionTool(spec, taskHost, svc, inv, protocol.ProjectID{}, false)
 			if err == nil {
 				tool = wrapAsyncResumeTool(tool, pollGuard)
 			}
@@ -352,17 +341,17 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 			if !user.Local {
 				continue
 			}
-			tool, err = buildReadTaskSessionToolWithGuard(spec, host, svc, inv, protocol.ProjectID{}, pollGuard)
-		case "request_task_input", "complete_task_pre_review", "complete_batch_synthesis":
+			tool, err = buildReadTaskSessionToolWithGuard(spec, taskHost, svc, inv, protocol.ProjectID{}, pollGuard)
+		case "request_task_input", "complete_task_pre_review", "complete_batch_synthesis", "read_project_task":
 			// Background pre-review and batch synthesis run exclusively in hidden
 			// owner_pre_review wakes; hiding them from interactive chat turns
 			// prevents models from polling running tasks to review inline.
 			continue
 		case "return_task_for_rework":
-			if !user.Local || planMode || contactRoleReadOnly(inv) {
+			if !user.Local || planMode {
 				continue
 			}
-			tool, err = buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
+			tool, err = buildReturnTaskForReworkTool(spec, taskHost, svc, inv, protocol.ProjectID{})
 			if err == nil {
 				tool = wrapAsyncResumeTool(tool, pollGuard)
 			}
@@ -370,28 +359,28 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 			if !user.Local || planMode || !owner.isGroupLead || inv.Turn.Roles.GroupReplyTo != nil || isMemberOpinionsTurn(inv) {
 				continue
 			}
-			tool, err = buildRequestMemberOpinionsTool(spec, host, inv, owner)
+			tool, err = buildRequestMemberOpinionsTool(spec, taskHost, inv, owner)
 		case "accept_task":
-			if !user.Local || planMode || contactRoleReadOnly(inv) {
+			if !user.Local || planMode {
 				continue
 			}
-			tool, err = buildAcceptTaskTool(spec, host, svc, inv, protocol.ProjectID{})
+			tool, err = buildAcceptTaskTool(spec, taskHost, svc, inv, protocol.ProjectID{})
 		case "cancel_task":
-			if !user.Local || planMode || contactRoleReadOnly(inv) {
+			if !user.Local || planMode {
 				continue
 			}
-			tool, err = buildCancelTaskTool(spec, host, svc, inv, protocol.ProjectID{})
+			tool, err = buildCancelTaskTool(spec, taskHost, svc, inv, protocol.ProjectID{})
 		case "review_task_approval":
-			if !user.Local || planMode || contactRoleReadOnly(inv) {
+			if !user.Local || planMode {
 				continue
 			}
-			tool, err = buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
+			tool, err = buildReviewTaskApprovalTool(spec, taskHost, svc, inv, protocol.ProjectID{})
 		case "list_triage_items":
 			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
 		case "read_triage_detail":
 			tool, err = buildReadTriageDetailTool(spec, host, svc, protocol.ProjectID{})
 		case "triage_external_item":
-			if !user.Local || planMode || contactRoleReadOnly(inv) {
+			if !user.Local || planMode {
 				continue
 			}
 			if strings.HasPrefix(owner.key, "team:") && !owner.isGroupLead {

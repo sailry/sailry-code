@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -138,8 +138,21 @@ func publishOwnerTurnReviewWake(ctx context.Context, host native.Host, item assi
 	return host.PublishWake(ctx, wakeTopicOwnerPreReview, raw, dedupe)
 }
 
+const preReviewRotateMaxContextTokens uint64 = 40_000
+
 func resolveOwnerPreReviewSession(ctx context.Context, host native.Host, _ assistant.Item, ownerKey string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSession(ctx, host, ownerPreReviewAssociationKind, ownerKey, "Owner pre-review")
+	sid, err := resolveHiddenOwnerSession(ctx, host, ownerPreReviewAssociationKind, ownerKey, "Owner pre-review")
+	if err != nil {
+		return protocol.SessionID{}, err
+	}
+	if handoffHost, ok := host.(native.SessionHandoffHost); ok {
+		if stats, serr := handoffHost.ReadSessionContextStats(ctx, sid); serr == nil && !stats.Running && (stats.ContextTokens >= preReviewRotateMaxContextTokens || stats.Compacted) {
+			if fresh, ferr := resolveHiddenOwnerSessionFresh(ctx, host, ownerPreReviewAssociationKind, ownerKey, "Owner pre-review"); ferr == nil && fresh != (protocol.SessionID{}) {
+				return fresh, nil
+			}
+		}
+	}
+	return sid, nil
 }
 
 func ownerPreReviewPrompt(projectName string, item assistant.Item, isGroupLead bool, payload ownerPreReviewPayload) string {
@@ -204,7 +217,7 @@ func ownerPreReviewPromptWithMode(projectName string, item assistant.Item, isGro
 		case failed:
 			fmt.Fprintf(&b, "Do:\n1. Retry limit (%d/%d) reached—do not call `return_task_for_rework`.\n2. Call `complete_task_pre_review` with `outcome=\"failed\"` and the concrete cause.\n%s", item.PreReviewRound, maxAutoPreReviewRounds, briefingRules)
 		case item.PreReviewRound < maxAutoPreReviewRounds:
-			b.WriteString("Do (3-way triage):\n1. Completed: call `complete_task_pre_review` with `outcome=\"done\"` (auto-merges clean isolated worktree branches and cleans up).\n2. Needs owner decision: if blocked on an unresolved choice or ungranted authorization, call `request_task_input` with ONE concise question and 2-4 concise `options` (recommended first).\n3. Failed/aborted: call `complete_task_pre_review` with `outcome=\"failed\"` and the concrete cause.\nDon't:\n- Do not critique code style, bounce completed work back subjectively, or re-ask authorization the owner already granted.\n- Call `return_task_for_rework` ONLY for objective mechanical merge blockers (uncommitted worktree edits or a Git merge conflict)—never for ungranted authorization blockers.\n" + briefingRules)
+			b.WriteString("Do (4-way triage):\n1. Completed: call `complete_task_pre_review` with `outcome=\"done\"` (auto-merges clean isolated worktree branches and cleans up).\n2. Incomplete / premature stop or mechanical blocker: if the executor stopped early without performing the requested edits or verification (e.g. only proposed a plan or asked to re-confirm scope/authorization the owner already granted), OR left uncommitted worktree edits or a Git merge conflict, call `return_task_for_rework` with a direct instruction to proceed and finish now.\n3. Needs genuine owner decision: if blocked on a real unresolved choice or ungranted authorization not covered by the task description, call `request_task_input` with ONE concise question and 2-4 concise `options` (recommended first).\n4. Unrecoverable failure: call `complete_task_pre_review` with `outcome=\"failed\"` and the concrete cause.\nDon't:\n- Do not critique code style, bounce completed work back subjectively, or re-ask authorization the owner already granted.\n- Call `return_task_for_rework` only for incomplete/premature stops or objective mechanical merge blockers—never for ungranted authorization blockers.\n" + briefingRules)
 		default:
 			fmt.Fprintf(&b, "Do:\n1. Retry limit (%d/%d) reached—do not call `return_task_for_rework`.\n2. If blocked on an owner decision or ungranted authorization, call `request_task_input` with ONE concise question and 2-4 concise `options` (recommended first); otherwise call `complete_task_pre_review`.\n%s", item.PreReviewRound, maxAutoPreReviewRounds, briefingRules)
 		}
@@ -281,7 +294,7 @@ func handleOwnerPreReviewWake(ctx context.Context, host native.Host, event nativ
 	}
 	sessionID, err := resolveOwnerPreReviewSession(ctx, host, item, reviewerKey)
 	if err != nil || sessionID == (protocol.SessionID{}) {
-		slog.Warn("assistant pre-review: resolve owner desk session failed; falling back to direct delivery", "item", item.ID, "owner", reviewerKey, "err", err)
+		sdklogging.Warn("tasks", "pre_review_resolve_session", sdklogging.Reason("fallback_direct_delivery"), sdklogging.ErrorDetail(err))
 		svc.fallbackFinalizePreReview(ctx, item, item.Delivery)
 		return nil
 	}
@@ -328,7 +341,7 @@ func handleOwnerPreReviewWake(ctx context.Context, host native.Host, event nativ
 		return nil
 	}
 	if err != nil {
-		slog.Warn("assistant pre-review: could not track owner review turn", "item", item.ID, "session", sessionID.String(), "err", err)
+		sdklogging.Warn("tasks", "pre_review_track_turn", sdklogging.Session(sessionID.String()), sdklogging.ErrorDetail(err))
 		svc.fallbackFinalizePreReview(ctx, item, item.Delivery)
 		return nil
 	}
@@ -358,6 +371,15 @@ func (s *BoardService) recoverPendingPreReviews(ctx context.Context) {
 		peerReview := item.NeedsPeerReview()
 		if !peerReview && item.BatchID != "" {
 			s.maybeTriggerBatchSynthesis(ctx, s.host, item)
+			continue
+		}
+		if item.PreReviewTurn != (protocol.TurnID{}) {
+			s.preReviewMu.Lock()
+			_, tracked := s.preReviewTurns[item.PreReviewTurn]
+			s.preReviewMu.Unlock()
+			if !tracked {
+				s.fallbackFinalizePreReview(ctx, item, item.Delivery)
+			}
 			continue
 		}
 		dedupeKey := fmt.Sprintf("owner-pre-review:%d:v%d", item.ID, itemDeliveryKeyVersion(item))
@@ -785,7 +807,7 @@ func buildRequestTaskInputTool(
 		if updated.Project != (protocol.ProjectID{}) {
 			title := fmt.Sprintf("#T-%d 等待确认", updated.ID)
 			if t := strings.TrimSpace(updated.Title); t != "" {
-				title = fmt.Sprintf("#T-%d %s · 等待确认", updated.ID, compactLine(t, 80))
+				title = fmt.Sprintf("#T-%d %s 等待确认", updated.ID, compactLine(t, 80))
 			}
 			if blockedItem, created, changed, uerr := svc.store.UpsertTaskBlockedInbox(updated.Project, updated.ID, workRev, updated.Assignment, title, deliveryText, now.UnixMilli()); uerr == nil && (created || changed) && blockedItem.State == assistant.InboxOpen {
 				publishInboxNotice(ctx, host, blockedItem)
@@ -821,37 +843,78 @@ func buildReturnTaskForReworkTool(
 	spec.ReadOnly = true
 	spec.Concurrent = false
 	spec.DiscussionAllowed = true
-	validate := func(ctx context.Context, call native.ToolRequest) (assistant.Item, string, error) {
+	validate := func(ctx context.Context, call native.ToolRequest) (assistant.Item, string, *continueTaskRequest, error) {
 		var req struct {
-			Item     uint64 `json:"item"`
-			Feedback string `json:"feedback"`
+			Item     uint64                  `json:"item"`
+			Feedback string                  `json:"feedback"`
+			Role     *protocol.RoleReference `json:"role"`
+			Mode     string                  `json:"mode"`
+			Worktree string                  `json:"worktree"`
 		}
-		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
-			return assistant.Item{}, "", err
+		if err := decodeStrictArgs(normalizeRoleTeamIDPrefixes(call.Arguments), &req); err != nil {
+			return assistant.Item{}, "", nil, err
 		}
 		feedback := strings.TrimSpace(req.Feedback)
 		if feedback == "" {
-			return assistant.Item{}, "", invalidCall("feedback is required")
+			return assistant.Item{}, "", nil, invalidCall("feedback is required")
 		}
 		if len(feedback) > maxPreReviewTextBytes {
-			return assistant.Item{}, "", invalidCall(fmt.Sprintf("feedback exceeds %d bytes", maxPreReviewTextBytes))
+			return assistant.Item{}, "", nil, invalidCall(fmt.Sprintf("feedback exceeds %d bytes", maxPreReviewTextBytes))
 		}
 		item, err := validateOwnerTaskAction(ctx, host, svc, inv, leadProject, req.Item, true)
 		if err != nil {
-			return assistant.Item{}, "", err
+			return assistant.Item{}, "", nil, err
 		}
 		if item.Assignment == (protocol.SessionID{}) {
-			return assistant.Item{}, "", invalidCall(fmt.Sprintf("task #%d has no execution session to resume", item.ID))
+			return assistant.Item{}, "", nil, invalidCall(fmt.Sprintf("task #%d has no execution session to resume", item.ID))
 		}
-		if isOwnerPreReviewTurn(inv) && item.PreReviewRound >= maxAutoPreReviewRounds {
-			return assistant.Item{}, "", invalidCall(fmt.Sprintf("automated pre-review rework limit (%d/%d) reached; call complete_task_pre_review so the human owner can decide", item.PreReviewRound, maxAutoPreReviewRounds))
+		switchRequested := req.Role != nil || strings.TrimSpace(req.Mode) != "" || strings.TrimSpace(req.Worktree) != ""
+		if isOwnerPreReviewTurn(inv) {
+			if switchRequested {
+				return assistant.Item{}, "", nil, permissionDenied("automated pre-review cannot switch task Bot, mode, or worktree")
+			}
+			if item.PreReviewRound >= maxAutoPreReviewRounds {
+				return assistant.Item{}, "", nil, invalidCall(fmt.Sprintf("automated pre-review rework limit (%d/%d) reached; call complete_task_pre_review so the human owner can decide", item.PreReviewRound, maxAutoPreReviewRounds))
+			}
 		}
-		return item, feedback, nil
+		if !switchRequested {
+			return item, feedback, nil, nil
+		}
+		mode, err := parseOptionalWorkMode(req.Mode)
+		if err != nil {
+			return assistant.Item{}, "", nil, err
+		}
+		wt, err := parseOptionalWorktreeID(req.Worktree)
+		if err != nil {
+			return assistant.Item{}, "", nil, err
+		}
+		return item, feedback, &continueTaskRequest{
+			Message:  feedback,
+			Role:     req.Role,
+			Mode:     mode,
+			Worktree: wt,
+		}, nil
 	}
 	tool, err := native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
-		item, feedback, err := validate(ctx, call)
+		item, feedback, contReq, err := validate(ctx, call)
 		if err != nil {
 			return toolFaultResult(err)
+		}
+		if contReq != nil {
+			cont, err := svc.continueTaskSession(ctx, host, inv, item, *contReq)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			return native.ToolResult{Value: map[string]any{
+				"ok":             true,
+				"item":           cont.Item.ID,
+				"revision":       cont.Item.Revision,
+				"session":        cont.Session,
+				"reused_session": cont.ReusedSession,
+				"turn":           cont.Turn,
+				"worktree":       cont.Worktree,
+				"execution_node": executionNodeFor(cont.Item),
+			}}
 		}
 		returned, dispatched, err := svc.returnTaskForRework(ctx, host, item, feedback, isOwnerPreReviewTurn(inv))
 		if err != nil {
@@ -875,8 +938,12 @@ func buildReturnTaskForReworkTool(
 		return native.Tool{}, err
 	}
 	tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
-		item, _, err := validate(ctx, call)
+		item, _, contReq, err := validate(ctx, call)
 		if err != nil {
+			return err
+		}
+		if contReq != nil {
+			_, err := svc.validateContinueTaskSession(ctx, host, inv, item, *contReq)
 			return err
 		}
 		return checkTaskRework(ctx, host, item)

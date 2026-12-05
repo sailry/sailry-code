@@ -29,7 +29,7 @@ func TestCodeSSHNativeAssemblyIsExplicit(t *testing.T) {
 	if app := fixtures.NewLive(&fixtures.Data{Workspace: &fixtures.Workspace{}}, native.Assemble()); app.NativePageEnabled(pages[0]) {
 		t.Fatal("the shared Desktop exposed SSH without a product contribution")
 	}
-	if host := node.HarnessAssembly(); host.SSH != nil || slices.ContainsFunc(host.Modules, func(module node.Module) bool { return module.ID() == "ssh" }) {
+	if host := node.HarnessAssembly(); slices.ContainsFunc(host.Modules, func(module node.Module) bool { return module.ID() == "ssh" }) {
 		t.Fatal("the Harness Node assembly includes the Code SSH workflow")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -66,12 +67,12 @@ func worktreeName(path string) string {
 
 // Manage opens the checkout picker for the captured workspace.
 func Manage(workspace native.WorkflowWorkspace) {
-	command := protocol.Command{Kind: "list_worktrees", Data: protocol.CommandListWorktreesPayload{Worktree: workspace.Worktree.ID}}
+	command := codecmd.MustCommand("worktrees", "list_worktrees", true, protocol.CommandListWorktreesPayload{Worktree: workspace.Worktree.ID})
 	workspace.Execute("list-worktrees", command, func(c *ui.Context, out protocol.Output, err error) {
 		if !workspace.Current() {
 			return
 		}
-		trees, ok := protocol.DataAs[protocol.GitWorktrees](out.Data)
+		trees, ok := codecmd.Decode[protocol.GitWorktrees](out)
 		switch {
 		case err != nil || !ok:
 			reportKey(workspace, c, "worktree_load_failed", err)
@@ -253,9 +254,9 @@ func confirmPrune(c *ui.Context, workspace native.WorkflowWorkspace, tree protoc
 		return
 	}
 	workspace.Confirm("worktree_prune", tree.Path, retryChange(workspace, "prune_worktree", func(run func(protocol.Command), done func(bool)) {
-		inspect := protocol.Command{Kind: "inspect_git", Data: protocol.CommandInspectGitPayload{Worktree: workspace.Worktree.ID}}
+		inspect := codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: workspace.Worktree.ID})
 		workspace.Execute("worktree-prune/inspect", inspect, func(c *ui.Context, out protocol.Output, err error) {
-			status, ok := protocol.DataAs[protocol.GitStatus](out.Data)
+			status, ok := codecmd.Decode[protocol.GitStatus](out)
 			if err != nil || !ok {
 				reportKey(workspace, c, "worktree_prune_failed", err)
 				done(false)
@@ -265,10 +266,10 @@ func confirmPrune(c *ui.Context, workspace native.WorkflowWorkspace, tree protoc
 				done(false)
 				return
 			}
-			run(protocol.Command{Kind: "run_git_action", Data: protocol.CommandRunGitActionPayload{
+			run(codecmd.MustCommand("git", "run_git_action", false, protocol.CommandRunGitActionPayload{
 				Worktree: workspace.Worktree.ID, ExpectedHead: status.Head, ExpectedBranch: status.Branch, ExpectedIndex: text(status.IndexRevision),
 				Action: protocol.GitAction{Kind: "prune_worktree", Data: protocol.GitActionPruneWorktreePayload{Path: tree.Path}},
-			}})
+			}))
 		})
 	}, func(c *ui.Context, _ protocol.Output) bool {
 		workspace.RefreshLocations()
@@ -307,9 +308,9 @@ func createAt(c *ui.Context, workspace native.WorkflowWorkspace, branch, commit 
 	var inputs []string
 	submit := retryChange(workspace, "create_worktree", func(run func(protocol.Command), done func(bool)) {
 		revision, branch, path := strings.TrimSpace(inputs[0]), strings.TrimSpace(inputs[1]), strings.TrimSpace(inputs[2])
-		resolve := protocol.Command{Kind: "resolve_git_revision", Data: protocol.CommandResolveGitRevisionPayload{Worktree: workspace.Worktree.ID, Revision: revision}}
+		resolve := codecmd.MustCommand("git", "resolve_git_revision", true, protocol.CommandResolveGitRevisionPayload{Worktree: workspace.Worktree.ID, Revision: revision})
 		workspace.Execute("create-worktree/resolve", resolve, func(c *ui.Context, out protocol.Output, err error) {
-			resolved, ok := protocol.DataAs[protocol.OutputGitRevisionPayload](out.Data)
+			resolved, ok := codecmd.Decode[protocol.OutputGitRevisionPayload](out)
 			if err != nil || !ok {
 				reportKey(workspace, c, "worktree_revision_failed", err)
 				done(false)

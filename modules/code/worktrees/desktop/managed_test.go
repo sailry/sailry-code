@@ -1,11 +1,13 @@
 package worktreesdesktop
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	fixtures "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -33,10 +35,16 @@ func TestManagedForkReusesCreatedCheckoutAfterFailedFork(t *testing.T) {
 			Current:           func() bool { return true },
 			CanSelectLocation: func() bool { return true },
 			Read: func(_ string, command protocol.Command, done func(*ui.Context, protocol.Output)) {
-				if input, ok := command.Data.(protocol.CommandInspectGitPayload); command.Kind != "inspect_git" || !ok || input.Worktree != source.ID {
+				mod, act, isMod := codecmd.ActionOf(command)
+				var input protocol.CommandInspectGitPayload
+				if isMod && mod == "git" && act == "inspect_git" {
+					_ = json.Unmarshal(command.Data.(*protocol.NativeModuleCall).Input, &input)
+				}
+				if !isMod || mod != "git" || act != "inspect_git" || input.Worktree != source.ID {
 					t.Fatalf("workspace inspection = %+v", command)
 				}
-				done(c, protocol.Output{Data: protocol.GitStatus{Head: new("head"), IndexRevision: new("index")}})
+				raw, _ := json.Marshal(protocol.GitStatus{Kind: protocol.RepositoryKindReady, Head: new("head"), IndexRevision: new("index")})
+				done(c, protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}})
 			},
 			Prompt: func(title string, labels, values []string, submit func([]string, func(bool)), toggles ...native.WorkspacePromptToggle) {
 				if title != "location_fork" || !slices.Equal(labels, []string{"git_new_branch"}) || len(values) != 1 || !strings.HasPrefix(values[0], "sailry/task-") ||
@@ -178,4 +186,80 @@ func TestForkFromBranchRetainsUncertainRequests(t *testing.T) {
 			t.Fatalf("confirmation replayed a side effect: requests=%q effects=%q finished=%v opened=%v", sent, effects, finished, opened)
 		}
 	})
+}
+
+func TestManagedCheckoutForwardsThroughAndRefreshesLiveRevisionOnConflict(t *testing.T) {
+	project := protocol.ProjectID{9}
+	source := protocol.Worktree{ID: protocol.WorktreeID{9}, Project: &project}
+	target := protocol.Worktree{ID: protocol.WorktreeID{10}, Project: &project}
+	session := protocol.Session{ID: protocol.SessionID{9}, Project: &project, Worktree: source.ID, Revision: 1}
+	liveSession := session
+	liveSession.Revision = 2
+	forked := protocol.Session{ID: protocol.SessionID{10}, Project: &project, Worktree: target.ID}
+	through := protocol.TurnID{7}
+	head, index := "head", "index"
+
+	var forkRevs []uint64
+	var gotThrough []*protocol.TurnID
+	refreshedAfterFirstFail := false
+	ran := false
+	managerFrame(t, func(c *ui.Context) {
+		if ran {
+			return
+		}
+		ran = true
+		var submitted func([]string, func(bool))
+		refreshed := false
+		workspace := native.WorkflowWorkspace{
+			Worktree: source, Session: &session, Current: func() bool { return true }, CanSelectLocation: func() bool { return true },
+			Read: func(_ string, _ protocol.Command, done func(*ui.Context, protocol.Output)) {
+				raw, _ := json.Marshal(protocol.GitStatus{Kind: protocol.RepositoryKindReady, Head: &head, IndexRevision: &index})
+				done(c, protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}})
+			},
+			Prompt: func(_ string, _, _ []string, action func([]string, func(bool)), _ ...native.WorkspacePromptToggle) {
+				submitted = action
+			},
+			Locations: func() ([]protocol.Worktree, []protocol.Session) {
+				return []protocol.Worktree{source, target}, []protocol.Session{liveSession}
+			},
+			SetPromptUncertain: func(bool) {}, LockPrompt: func(bool) {}, Admit: func(protocol.Worktree) {},
+			UseLocation: func(protocol.Worktree) {}, OpenSession: func(protocol.SessionID) {},
+			Refresh: func() { refreshed = true },
+		}
+		conversation := native.WorkflowConversation{
+			Session:       &session,
+			Through:       &through,
+			OpenWorkspace: func() (native.WorkflowWorkspace, bool) { return workspace, true },
+			Report:        func(*ui.Context, error, string, string, string) {},
+			Execute: func(_ string, command protocol.Command, done func(*ui.Context, protocol.Output, error)) {
+				switch command.Kind {
+				case "create_managed_worktree":
+					done(c, protocol.Output{Data: target}, nil)
+				case "fork_conversation_at":
+					input := command.Data.(protocol.CommandForkConversationAtPayload)
+					forkRevs = append(forkRevs, input.ExpectedRevision)
+					gotThrough = append(gotThrough, input.Through)
+					if len(forkRevs) == 1 {
+						done(c, protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeRevisionConflict})
+					} else {
+						done(c, protocol.Output{Data: forked}, nil)
+					}
+				}
+			},
+		}
+		openManaged(conversation, true)
+		submitted([]string{"feature-through"}, func(bool) {})
+		refreshedAfterFirstFail = refreshed
+		submitted([]string{"feature-through"}, func(bool) {})
+	})
+
+	if refreshedAfterFirstFail {
+		t.Fatal("failed fork must not call workspace.Refresh()")
+	}
+	if !slices.Equal(forkRevs, []uint64{1, 2}) {
+		t.Fatalf("fork expected revisions = %v, want [1 2]", forkRevs)
+	}
+	if len(gotThrough) != 2 || gotThrough[0] == nil || *gotThrough[0] != through || gotThrough[1] == nil || *gotThrough[1] != through {
+		t.Fatalf("fork Through = %+v, want %v on both attempts", gotThrough, through)
+	}
 }

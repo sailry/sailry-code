@@ -33,14 +33,23 @@ class GitSummary extends ChangeNotifier {
     final generation = ++_generation;
     try {
       final data = {'worktree': worktree};
-      final result = await host.command('inspect_git', data);
+      final next = await host.callModule(
+        'git',
+        'inspect_git',
+        readOnly: true,
+        input: data,
+      );
       if (generation != _generation) return;
-      final next = object(result['data']);
       BranchSync? branches;
       if (next['kind'] != 'directory') {
-        final listed = await host.command('list_git_branches', data);
+        final listed = await host.callModule(
+          'git',
+          'list_git_branches',
+          readOnly: true,
+          input: data,
+        );
         if (generation != _generation) return;
-        final value = object(object(listed['data'])['sync']);
+        final value = object(listed['sync']);
         branches = (
           upstream: value['upstream'] as String?,
           ahead: number(value['ahead']).toInt(),

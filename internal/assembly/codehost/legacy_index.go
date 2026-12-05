@@ -1,9 +1,10 @@
 package codehost
 
 import (
+	"context"
 	"errors"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,18 +17,17 @@ import (
 
 type gitWithLegacyIndexCleanup struct{ node.Module }
 
-func (module gitWithLegacyIndexCleanup) WorkspaceServices() node.WorkspaceServices {
-	services := module.Module.(node.WorkspaceServiceProvider).WorkspaceServices()
-	bindGit := services.Bind
-	services.Bind = func(runtime *node.WorkspaceRuntime) (node.WorkspaceBindings, error) {
-		bindings, err := bindGit(runtime)
-		if err != nil {
-			return bindings, err
-		}
-		_, err = bindLegacyIndexCleanup(runtime)
+func (module gitWithLegacyIndexCleanup) BindWorkspace(runtime *node.WorkspaceRuntime) (node.WorkspaceBindings, error) {
+	bindings, err := module.Module.(node.WorkspaceExtension).BindWorkspace(runtime)
+	if err != nil {
 		return bindings, err
 	}
-	return services
+	_, err = bindLegacyIndexCleanup(runtime)
+	return bindings, err
+}
+
+func (module gitWithLegacyIndexCleanup) OpenModuleService(ctx context.Context, profilePath string) (node.ModuleService, error) {
+	return module.Module.(node.ModuleServiceProvider).OpenModuleService(ctx, profilePath)
 }
 
 // Workspace factories open synchronously under the Node's profile lock, for
@@ -36,7 +36,7 @@ func (module gitWithLegacyIndexCleanup) WorkspaceServices() node.WorkspaceServic
 var bindLegacyIndexCleanup = (&node.WorkspaceFactory[struct{}]{
 	Open: func(options node.WorkspaceOptions) (struct{}, func() error, error) {
 		if err := cleanLegacyIndex(options.Profile); err != nil {
-			slog.Warn("Legacy code index cleanup incomplete", "error", err)
+			sdklogging.Warn("codehost", "clean_legacy_index", sdklogging.Reason("incomplete"), sdklogging.ErrorDetail(err))
 		}
 		return struct{}{}, nil, nil
 	},

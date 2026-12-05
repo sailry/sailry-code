@@ -61,7 +61,13 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 	role.ID, role.Key, role.Name = nativeprotocol.NewRoleID(), "reviewer", "Reviewer"
 	role.Model = &nativeprotocol.RoleModel{Provider: cfg.Provider, Model: cfg.Model}
 	role = nodetest.Do[nativeprotocol.RoleProfile](t, desk, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": role, "expected_revision": 0}))
-	if _, fault := callAssistantBoard[any](t, desk, "set_contact_permission", protocol.ProjectID{}, map[string]any{"target": "role:" + role.ID.String(), "permission": protocol.PermissionFull}); fault != nil {
+	if _, fault := nodetest.Call[nativeprotocol.NativeModuleResult](t, desk, protocol.Command{
+		Kind: nativeprotocol.CallNativeModule,
+		Data: &nativeprotocol.NativeModuleCall{
+			Module: "bot", Scope: nativeprotocol.NativeModuleScopeProfile, Action: "set_permission",
+			Input: json.RawMessage(nodetest.Arguments(map[string]any{"target": "role:" + role.ID.String(), "permission": protocol.PermissionFull})()),
+		},
+	}); fault != nil {
 		t.Fatal(fault)
 	}
 	project := nodetest.Do[protocol.Project](t, executor, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{Name: "Remote review", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()}})
@@ -235,7 +241,13 @@ func TestRoutedBotUsesSourceTurnModelWithoutDefaults(t *testing.T) {
 	role := nativeprotocol.DefaultRoleProfile()
 	role.ID, role.Key, role.Name = nativeprotocol.NewRoleID(), "reviewer", "Reviewer"
 	role = nodetest.Do[nativeprotocol.RoleProfile](t, desk, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": role, "expected_revision": 0}))
-	if _, fault := callAssistantBoard[any](t, desk, "set_contact_permission", protocol.ProjectID{}, map[string]any{"target": "role:" + role.ID.String(), "permission": protocol.PermissionAsk}); fault != nil {
+	if _, fault := nodetest.Call[nativeprotocol.NativeModuleResult](t, desk, protocol.Command{
+		Kind: nativeprotocol.CallNativeModule,
+		Data: &nativeprotocol.NativeModuleCall{
+			Module: "bot", Scope: nativeprotocol.NativeModuleScopeProfile, Action: "set_permission",
+			Input: json.RawMessage(nodetest.Arguments(map[string]any{"target": "role:" + role.ID.String(), "permission": protocol.PermissionAsk})()),
+		},
+	}); fault != nil {
 		t.Fatal(fault)
 	}
 	project := nodetest.Do[protocol.Project](t, executor, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{Name: "Review", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()}})

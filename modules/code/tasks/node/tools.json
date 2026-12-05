@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Dispatch an independent project task (1 task card = 1 primary execution session). Call whenever the owner asks to review, audit, investigate, fix, implement, or test work on a project (never refuse because you cannot read project files in chat—the dispatched session has full project access). Pass the exact `project` ID, a short `title`, and a self-contained `message` in the owner's language structured as a concise ordered numbered list (`1. ...`, `2. ...`) preserving the owner's exact goals and authorizations (never dump raw chat transcripts). Set `isolation: \"worktree\"` for code-modifying tasks (auto-merged and cleaned up on completion) and `isolation: \"main\"` (or omit) for read-only work. Pick executor (`role` for single-specialty, `team` for multi-role, omit for default) and `mode` (`code` for simple serial tasks, `flagship` for parallelizable work, or a matching plugin mode). To start an existing card, pass `task` or `item`+`revision`. Pass `resolves` to close related open cards on completion, or `supersedes` to replace and cancel an unfinished card from scratch. After receiving the started receipt, IMMEDIATELY end your turn and report `[#T-<item>](sailry-task://<item>)`—never poll with list_project_tasks or read_task_session.",
+      "description": "Dispatch an independent project task (1 task card = 1 primary execution session). Call whenever the owner asks to review, audit, investigate, fix, implement, or test work on a project (never refuse because you cannot read project files in chat—the dispatched session has full project access). Pass the exact `project` ID, a short `title`, and a self-contained `message` in the owner's language structured as a concise ordered numbered list (`1. ...`, `2. ...`) preserving the owner's exact goals and authorizations (never dump raw chat transcripts). When building on a prior task in a new card, distill the prior task's verified findings, file paths, and constraints directly into `message` (call `read_task_session` yourself first if the prior summary was truncated)—never paste a raw prior session UUID into `message` or tell the executor to read a previous session. `isolation` defaults to `\"main\"` (or follows the existing session's worktree when continuing a task); use `isolation: \"worktree\"` only on demand when parallel branch isolation is needed. Pick executor (`role` for single-specialty, `team` for multi-role, omit for default) and `mode` (`code` for simple serial tasks, `flagship` for parallelizable work, or a matching plugin mode). To continue the same work stream on an existing card, pass `task` or `item` (+ `revision`); if the card already has an idle session, it reuses that session in-place (switching Bot if `role` is specified, keeping the original Bot if omitted, and opening a fresh linked session only if context is too large), and if the session is currently running (without switching role, mode, or worktree), it delivers mid-flight steering guidance directly to the active turn. Pass `resolves` to close related open cards on completion, or `supersedes` to replace and cancel an unfinished card from scratch. After receiving the started receipt, IMMEDIATELY end your turn and report `[#T-<item>](sailry-task://<item>)`—never poll with list_project_tasks or read_task_session.",
       "initial": true,
       "display": {
         "label": "Dispatch project task",
@@ -414,7 +414,10 @@
         "type": "object",
         "properties": {
           "item": {"type": "integer", "minimum": 1},
-          "feedback": {"type": "string", "minLength": 1}
+          "feedback": {"type": "string", "minLength": 1},
+          "role": {"type": "object", "properties": {"id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id"], "additionalProperties": false},
+          "mode": {"type": "string", "enum": ["plan", "code", "flagship"]},
+          "worktree": {"type": "string"}
         },
         "required": ["item", "feedback"],
         "additionalProperties": false
@@ -735,6 +738,35 @@
           "es": "Solicitar confirmación al propietario",
           "pt-BR": "Solicitar confirmação do proprietário",
           "ru": "Запросить ответ владельца"
+        }
+      }
+    },
+    {
+      "name": "read_project_task",
+      "description": "Read the metadata, description, delivery summary, artifacts, recent activity records, and exact local session_id of a task card in the current project by item number (e.g. item=12 for #T-12). Use when a task references another same-project task and you need its exact session_id or delivery context. Strictly read-only and scoped to the current project.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item": {"type": "integer", "minimum": 1}
+        },
+        "required": ["item"],
+        "additionalProperties": false
+      },
+      "initial": false,
+      "read_only": true,
+      "display": {
+        "label": "Read project task",
+        "locales": {
+          "en": "Read project task",
+          "zh-CN": "查看项目任务",
+          "zh-TW": "檢視專案任務",
+          "ja": "プロジェクトタスクを読む",
+          "ko": "프로젝트 작업 보기",
+          "fr": "Lire la tâche du projet",
+          "de": "Projektaufgabe lesen",
+          "es": "Leer tarea del proyecto",
+          "pt-BR": "Ler tarefa do projeto",
+          "ru": "Прочитать задачу проекта"
         }
       }
     }

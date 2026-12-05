@@ -22,7 +22,7 @@ func (data *storeData) rememberDeleted(id uint64, value deletedTask) {
 		data.DeletedItems = make(map[uint64]deletedTask)
 	}
 	data.DeletedItems[id] = value
-	data.lastDeleted = max(data.lastDeleted, id)
+	data.LastDeletedID = max(data.LastDeletedID, id)
 }
 
 func (data *storeData) indexDeletedIdentity(id uint64, node protocol.NodeID, work protocol.RequestID, assignments ...protocol.SessionID) {
@@ -58,7 +58,7 @@ func (data *storeData) restoreDeletedItems() error {
 		if item, _ := data.item(id); id == 0 || item != nil {
 			return fmt.Errorf("invalid deleted task identity %d", id)
 		}
-		data.lastDeleted = max(data.lastDeleted, id)
+		data.LastDeletedID = max(data.LastDeletedID, id)
 		data.indexDeletedIdentity(id, value.Node, value.Work, value.Assignment)
 	}
 	return nil

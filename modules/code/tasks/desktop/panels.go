@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -225,11 +227,10 @@ func (r *taskLinkRouter) openSession(node protocol.NodeID, sessionID protocol.Se
 			mounted = services.MountConversation(view.ConversationSpec{
 				Node:           node,
 				Session:        sessionID,
+				ReadOnly:       true,
 				HideNewSession: true,
 				HideHistory:    true,
-				CanSend: func() bool {
-					return services.Connected == nil || services.Connected()
-				},
+				HideTurnMenus:  true,
 			})
 			if mounted.Render != nil {
 				r.sessionTabs[tabKey] = mounted
@@ -273,6 +274,20 @@ func (r *taskLinkRouter) openSession(node protocol.NodeID, sessionID protocol.Se
 	app.PanelOpen = true
 }
 
+func (r *taskLinkRouter) openArtifact(node protocol.NodeID, sessionID protocol.SessionID, artifactID protocol.ArtifactID, title string) {
+	if r == nil || sessionID == (protocol.SessionID{}) || artifactID == (protocol.ArtifactID{}) {
+		return
+	}
+	services := r.bv.getServices()
+	if node == (protocol.NodeID{}) {
+		node = services.Node
+	}
+	if services.OpenArtifact != nil && services.OpenArtifact(node, sessionID, artifactID, title) {
+		return
+	}
+	r.openSession(node, sessionID)
+}
+
 func renderEmbeddedSessionPanel(c *ui.Context, bv *boardView, node protocol.NodeID, sessionID protocol.SessionID, mounted view.Conversation) {
 	pal := theme.Of(c)
 	services := bv.getServices()
@@ -305,6 +320,79 @@ func renderEmbeddedSessionPanel(c *ui.Context, bv *boardView, node protocol.Node
 			mounted.Render(c)
 		})
 	})
+}
+
+func (r *taskLinkRouter) markdownProps(c *ui.Context, node protocol.NodeID) kit.MarkdownProps {
+	props := kit.MarkdownProps{Variant: kit.MarkdownChat}
+	if r == nil {
+		return props
+	}
+	props.DecorateLink = func(dest string) (*ui.SVG, ui.Color, string, bool) {
+		switch {
+		case strings.HasPrefix(dest, "sailry-task:"):
+			tip := ""
+			if candidate, ok := extractSchemeTarget(dest, "sailry-task"); ok && r.bv != nil {
+				if id, ok := parseTaskToken(candidate); ok {
+					if it, found := r.bv.item(id); found {
+						tip = strings.TrimSpace(it.Title)
+					}
+				} else if it, found := r.bv.itemByWorkID(candidate); found {
+					tip = strings.TrimSpace(it.Title)
+				}
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_timeline_title")
+			}
+			return icons.ListChecks, ui.Color{}, tip, true
+		case strings.HasPrefix(dest, "sailry-session:"):
+			tip := ""
+			if c != nil {
+				tip = i18n.T(c, "tasks_session_title")
+			}
+			return icons.Terminal, ui.Color{}, tip, true
+		case strings.HasPrefix(dest, "sailry-artifact:"):
+			tip := ""
+			if sid, aid, ok := parseArtifactLinkTarget(dest); ok && r.bv != nil {
+				tip = r.bv.cachedArtifactTitle(sid, aid)
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_artifact_title")
+			}
+			return icons.FileText, ui.Color{}, tip, true
+		case strings.HasPrefix(dest, "sailry-inbox:"):
+			tip := ""
+			if candidate, ok := extractSchemeTarget(dest, "sailry-inbox"); ok && r.bv != nil {
+				if id, err := strconv.ParseUint(candidate, 10, 64); err == nil && id != 0 {
+					for _, inb := range r.bv.snapshot().Inbox {
+						if inb.ID == id {
+							tip = strings.TrimSpace(inb.Title)
+							break
+						}
+					}
+				}
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_feedback_title")
+			}
+			return icons.Inbox, ui.Color{}, tip, true
+		}
+		return nil, ui.Color{}, "", false
+	}
+	props.OnLink = func(dest string) {
+		switch {
+		case strings.HasPrefix(dest, "sailry-task:"):
+			_ = r.handleTaskScheme(c, native.LinkTarget{Node: node, URL: dest}, native.LinkActions{})
+		case strings.HasPrefix(dest, "sailry-session:"):
+			_ = r.handleSessionScheme(c, native.LinkTarget{Node: node, URL: dest}, native.LinkActions{})
+		case strings.HasPrefix(dest, "sailry-artifact:"):
+			_ = r.handleArtifactScheme(c, native.LinkTarget{Node: node, URL: dest}, native.LinkActions{})
+		case strings.HasPrefix(dest, "sailry-inbox:"):
+			_ = r.handleInboxScheme(c, native.LinkTarget{Node: node, URL: dest}, native.LinkActions{})
+		case ui.SafeToOpen(dest):
+			c.OpenURL(dest)
+		}
+	}
+	return props
 }
 
 func (r *taskLinkRouter) register(assembly *native.Assembly) {
@@ -375,6 +463,24 @@ func (r *taskLinkRouter) register(assembly *native.Assembly) {
 			}, true
 		},
 	})
+	assembly.RegisterLinkScheme(native.LinkSchemeSpec{
+		Scheme:    "sailry-artifact",
+		Clickable: true,
+		Handler:   r.handleArtifactScheme,
+		Decorate: func(c *ui.Context, _ protocol.NodeID, dest string) (native.LinkDecoration, bool) {
+			tip := ""
+			if sid, aid, ok := parseArtifactLinkTarget(dest); ok && r.bv != nil {
+				tip = r.bv.cachedArtifactTitle(sid, aid)
+			}
+			if tip == "" && c != nil {
+				tip = i18n.T(c, "tasks_artifact_title")
+			}
+			return native.LinkDecoration{
+				Icon:    icons.FileText,
+				Tooltip: tip,
+			}, true
+		},
+	})
 }
 
 func parseTaskToken(raw string) (uint64, bool) {
@@ -437,6 +543,59 @@ func (r *taskLinkRouter) handleInboxScheme(_ *ui.Context, target native.LinkTarg
 		return nil
 	}
 	r.openInbox(id)
+	return nil
+}
+
+func parseArtifactLinkTarget(rawURL string) (protocol.SessionID, protocol.ArtifactID, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "sailry-artifact") {
+		return protocol.SessionID{}, protocol.ArtifactID{}, false
+	}
+	var sessionRaw, artifactRaw string
+	if host := strings.Trim(parsed.Host, "/"); host != "" {
+		sessionRaw = host
+		artifactRaw = strings.Trim(parsed.Path, "/")
+	} else {
+		raw := strings.Trim(cmp.Or(parsed.Opaque, parsed.Path), "/")
+		var ok bool
+		sessionRaw, artifactRaw, ok = strings.Cut(raw, "/")
+		if !ok {
+			return protocol.SessionID{}, protocol.ArtifactID{}, false
+		}
+	}
+	if slash := strings.IndexByte(artifactRaw, '/'); slash >= 0 {
+		artifactRaw = artifactRaw[:slash]
+	}
+	var sid protocol.SessionID
+	var aid protocol.ArtifactID
+	if err := sid.UnmarshalText([]byte(strings.TrimSpace(sessionRaw))); err != nil || sid == (protocol.SessionID{}) {
+		return protocol.SessionID{}, protocol.ArtifactID{}, false
+	}
+	if err := aid.UnmarshalText([]byte(strings.TrimSpace(artifactRaw))); err != nil || aid == (protocol.ArtifactID{}) {
+		return protocol.SessionID{}, protocol.ArtifactID{}, false
+	}
+	return sid, aid, true
+}
+
+func (r *taskLinkRouter) handleArtifactScheme(_ *ui.Context, target native.LinkTarget, _ native.LinkActions) error {
+	sid, aid, ok := parseArtifactLinkTarget(target.URL)
+	if !ok {
+		return nil
+	}
+	node := cmp.Or(target.Node, r.bv.getServices().Node)
+	var route protocol.NodeID
+	for _, it := range r.bv.snapshot().Items {
+		n, id := r.bv.process(it)
+		if id != sid || (it.Node != node && n != node) {
+			continue
+		}
+		if route != (protocol.NodeID{}) && route != n {
+			return nil
+		}
+		route = n
+	}
+	title := r.bv.cachedArtifactTitle(sid, aid)
+	r.openArtifact(cmp.Or(route, node), sid, aid, title)
 	return nil
 }
 
@@ -549,8 +708,7 @@ func statusPillColors(pal *theme.Palette, status service.Status) (fg, bg ui.Colo
 
 func renderTaskDetailSection(c *ui.Context, key, heading string, body func()) {
 	pal := theme.Of(c)
-	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(10).Margin(18, 0, 0, 0).Padding(14, 0, 0, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
+	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(8).Margin(18, 0, 0, 0).Children(func() {
 		ui.Text(c.Key("h"), heading).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine()
 		body()
 	})
@@ -712,8 +870,11 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 	waitingInput := !item.Finished() && strings.TrimSpace(item.NeedsInput) != ""
 	ui.Scroll(c.Key("task-detail-scroll")).Fill().Children(func() {
 		ui.Column(c.Key("body")).FillWidth().MinWidth(0).Padding(20, 22, 28, 22).Children(func() {
-			// Top bar: status pill + monospace #ID + optional vertical overflow menu.
-			ui.Row(c.Key("top")).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
+			// Top bar: #ID + title + status tag on one row, with optional right-aligned overflow menu.
+			ui.Row(c.Key("top")).FillWidth().MinWidth(0).MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.PageTitleFont).Font("monospace").TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+				ui.Text(c.Key("title"), strings.TrimSpace(item.Title)).
+					FontSize(kit.PageTitleFont).LineHeight(1.4).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				var fg, bg ui.Color
 				var pillLabel string
 				switch {
@@ -735,9 +896,8 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 					}
 					ui.Text(c, pillLabel).FontSize(kit.RowFont).TextColor(fg).SingleLine()
 				})
-				ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.RowFont).Font("monospace").TextColor(faint).SingleLine().Shrink(0)
-				ui.Spacer(c)
 				if !item.Finished() {
+					ui.Spacer(c)
 					menuID := fmt.Sprintf("task-detail-more-%d", item.ID)
 					cancelLabel := i18n.T(c, "tasks_menu_cancel")
 					kit.MenuButton(c.Key("more"), menuID, func(b ui.Element) {
@@ -755,10 +915,6 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 					})
 				}
 			})
-
-			// Title: clean editorial size (regular weight).
-			ui.Text(c.Key("title"), strings.TrimSpace(item.Title)).
-				FontSize(kit.PageTitleFont).LineHeight(1.4).TextColor(pal.Foreground).FillWidth().Margin(12, 0, 0, 0)
 
 			// Muted metadata line: icon + text items separated by spacing (no middots).
 			ui.Row(c.Key("meta")).FillWidth().Wrap().Gap(12).AlignItems(ui.Center).Margin(8, 0, 0, 0).Children(func() {
@@ -848,58 +1004,25 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 			}
 
 			// Decision box when waiting on owner confirmation or reply.
+			mdProps := router.markdownProps(c, item.Node)
 			if item.NeedsOwnerAction() {
-				ui.Column(c.Key("decision")).FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg).Margin(18, 0, 0, 0).
-					Background(pal.Warning.Alpha(0.06)).Border(1, pal.Warning.Alpha(0.35)).Children(func() {
+				decision := ui.Column(c.Key("decision")).FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg).Margin(18, 0, 0, 0).
+					Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border)
+				decision.Children(func() {
 					headKey := "tasks_detail_owner_ask"
 					if strings.TrimSpace(item.OwnerAsk) == "" && strings.TrimSpace(item.NeedsInput) != "" {
 						headKey = "tasks_detail_needs_input"
 					}
-					ui.Text(c.Key("ask-head"), i18n.T(c, headKey)).FontSize(kit.RowFont).TextColor(pal.Warning).SingleLine()
+					ui.Row(c.Key("ask-head-row")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.TriangleAlert).FontSize(14).TextColor(pal.Warning).Shrink(0)
+						ui.Text(c.Key("ask-head"), i18n.T(c, headKey)).FontSize(kit.RowFont).TextColor(pal.Warning).SingleLine()
+					})
 					ask := cmp.Or(strings.TrimSpace(item.OwnerAsk), strings.TrimSpace(item.NeedsInput))
 					if ask != "" {
-						kit.Markdown(c.Key("ask"), ask, kit.MarkdownProps{Variant: kit.MarkdownChat}).FillWidth()
+						kit.Markdown(c.Key("ask"), ask, mdProps).FillWidth()
 					}
-					if strings.TrimSpace(item.NeedsInput) != "" && item.NeedsInputOptions.Len() > 0 && !item.NeedsOwnerReview() {
-						replyPrompt := i18n.T(c, "tasks_prompt_reply", "id", item.ID)
-						otherLabel := i18n.T(c, "tasks_ask_other")
-						cancelLabel := i18n.T(c, "tasks_menu_cancel")
-						fillUnavailable := i18n.T(c, "tasks_prompt_unavailable")
-						ui.Row(c.Key("ask-options")).FillWidth().Wrap().Gap(8).Margin(4, 0, 0, 0).Children(func() {
-							for i, opt := range item.NeedsInputOptions.Slice() {
-								optLabel := opt
-								optPrompt := i18n.T(c, "tasks_prompt_reply_option", "id", item.ID, "option", optLabel)
-								if i == 0 {
-									kit.Primary(c.Key(fmt.Sprintf("opt-%d", i)), optLabel, false).Children(func() {
-										ui.Text(c, optLabel).FontSize(kit.RowFont).SingleLine()
-									}).OnClick(func() {
-										if !bv.sendTaskPrompt(item, optPrompt) {
-											kit.Toast(c, kit.Failed, fillUnavailable)
-										}
-									})
-								} else {
-									kit.Secondary(c.Key(fmt.Sprintf("opt-%d", i)), optLabel).OnClick(func() {
-										if !bv.sendTaskPrompt(item, optPrompt) {
-											kit.Toast(c, kit.Failed, fillUnavailable)
-										}
-									})
-								}
-							}
-							kit.Secondary(c.Key("reply-other"), otherLabel).OnClick(func() {
-								if !bv.fillTaskPrompt(item, replyPrompt) {
-									kit.Toast(c, kit.Failed, fillUnavailable)
-								}
-							})
-							if !item.Finished() {
-								kit.Secondary(c.Key("cancel"), cancelLabel).OnClick(func() {
-									bv.cancelTask(item, func(err error) {
-										if err != nil {
-											bv.postFailedToast(err.Error())
-										}
-									})
-								})
-							}
-						})
+					if strings.TrimSpace(item.NeedsInput) != "" && !item.NeedsOwnerReview() {
+						renderTaskAskOptions(c, decision, bv, item, item.NeedsInputOptions.Slice(), nil)
 					} else if label, act := taskReviewAction(c, bv, item); act != nil {
 						unavailable := i18n.T(c, "tasks_prompt_unavailable")
 						cancelLabel := i18n.T(c, "tasks_menu_cancel")
@@ -923,33 +1046,73 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 				})
 			}
 
-			// Description rendered as Markdown so inline code / backticks look crisp.
+			// Description rendered as Markdown; long or structured descriptions start collapsed.
 			if desc := strings.TrimSpace(item.Description); desc != "" {
 				ui.Column(c.Key("desc")).FillWidth().MinWidth(0).Margin(20, 0, 0, 0).Children(func() {
-					kit.Markdown(c.Key("md"), desc, kit.MarkdownProps{Variant: kit.MarkdownChat}).FillWidth()
+					renderCollapsibleTaskMarkdown(c, "md", desc, 220, mdProps)
 				})
 			}
 
-			mdSection := func(key, label, value string) {
+			mdSection := func(key, label, value string, collapseRunes int) {
 				trimmed := strings.TrimSpace(value)
 				if trimmed == "" {
 					return
 				}
 				renderTaskDetailSection(c, key, label, func() {
-					kit.Markdown(c.Key("md"), trimmed, kit.MarkdownProps{Variant: kit.MarkdownChat}).FillWidth()
+					if collapseRunes > 0 {
+						renderCollapsibleTaskMarkdown(c, "md", trimmed, collapseRunes, mdProps)
+						return
+					}
+					kit.Markdown(c.Key("md"), trimmed, mdProps).FillWidth()
 				})
 			}
-			mdSection("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason)
-			mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress)
-			mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery)
-			mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery)
+			mdSection("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason, 0)
+			mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress, 0)
+
+			// Published HTML artifacts from the execution session (above delivery so deliverables stay easy to reach).
+			if artifacts := bv.taskArtifacts(item); len(artifacts) > 0 {
+				renderTaskDetailSection(c, "artifacts", i18n.T(c, "tasks_detail_artifacts"), func() {
+					ui.Column(c.Key("artifact-cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
+						for _, art := range artifacts {
+							a := art
+							title := cmp.Or(strings.TrimSpace(a.Title), i18n.T(c, "tasks_artifact_title"))
+							summary := strings.TrimSpace(a.Summary)
+							card := ui.ButtonBase(c.Key(a.ID.String())).Label(title).FillWidth().MinWidth(0).
+								Padding(10, 12).Radius(pal.RadiusLg).
+								Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).
+								Cursor(ui.CursorPointer)
+							if card.Hovered() {
+								card.Background(pal.Hover)
+							}
+							card.OnClick(func() {
+								node, _ := bv.process(item)
+								router.openArtifact(node, item.Assignment, a.ID, title)
+							}).Children(func() {
+								ui.Row(c.Key("row")).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(10).Children(func() {
+									ui.Icon(c.Key("icon"), icons.FileText).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
+									ui.Column(c.Key("meta")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+										ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").FillWidth()
+										if summary != "" {
+											ui.Text(c.Key("summary"), summary).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").FillWidth()
+										}
+									})
+									ui.Icon(c.Key("open"), icons.ChevronRight).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
+								})
+							})
+						}
+					})
+				})
+			}
+
+			mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery, 260)
+			mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery, 260)
 
 			// Structured report sections (collapsible: title + desc shown by default, full content on click).
 			if sections := item.ReportSections.Items(); len(sections) > 0 {
 				renderTaskDetailSection(c, "sections", i18n.T(c, "tasks_detail_sections"), func() {
 					ui.Column(c.Key("cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
 						for idx, sec := range sections {
-							renderTaskReportSection(c, idx, sec)
+							renderTaskReportSection(c, idx, sec, mdProps)
 						}
 					})
 				})
@@ -969,29 +1132,178 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 						kit.Secondary(c.Key("retry"), i18n.T(c, "tasks_detail_retry_activity")).OnClick(func() { bv.retryTaskRecords(item.ID) })
 						return
 					}
-					renderTaskActivity(c, bv, records)
+					renderTaskActivity(c, bv, records, mdProps)
 				})
 			}
 		})
 	})
 }
 
-// The timeline is task-owned presentation; the released controls API supplies
-// typography and the palette, not a timeline widget.
-func renderTaskActivity(c *ui.Context, bv *boardView, records []service.TaskRecord) {
+const taskActivityCollapseRuneLimit = 120
+
+func shouldCollapseTaskMarkdown(raw string, maxRunes int) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if maxRunes > 0 && len([]rune(trimmed)) > maxRunes {
+		return true
+	}
+	if strings.Contains(trimmed, "```") {
+		return true
+	}
+	lines := 0
+	for _, line := range strings.Split(trimmed, "\n") {
+		lt := strings.TrimSpace(line)
+		if lt == "" {
+			continue
+		}
+		lines++
+		if lines > 4 {
+			return true
+		}
+		if strings.HasPrefix(lt, "|") && strings.Contains(lt, "---") {
+			return true
+		}
+	}
+	return false
+}
+
+func taskMarkdownPreview(raw string) string {
+	return taskRecordPreviewLine(raw)
+}
+
+func renderCollapsibleTaskMarkdown(c *ui.Context, key, raw string, maxRunes int, mdProps kit.MarkdownProps) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return
+	}
+	if !shouldCollapseTaskMarkdown(trimmed, maxRunes) {
+		kit.Markdown(c.Key(key), trimmed, mdProps).FillWidth()
+		return
+	}
+	pal := theme.Of(c)
+	card := ui.Column(c.Key(key)).FillWidth().MinWidth(0).
+		Radius(pal.RadiusLg).Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).Clip()
+	expanded := ui.Local(card, "expanded", func() bool { return false })
+	preview := taskMarkdownPreview(trimmed)
+	card.Children(func() {
+		btn := ui.ButtonBase(c.Key("toggle")).Label(preview).FillWidth().MinWidth(0).
+			Padding(10, 12).Cursor(ui.CursorPointer)
+		if btn.Hovered() {
+			btn.Background(pal.Hover)
+		}
+		btn.OnClick(func() { *expanded = !*expanded }).Children(func() {
+			ui.Row(c.Key("row")).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c.Key("preview"), preview).FontSize(kit.RowFont).TextColor(pal.MutedForeground).
+					SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				chev := icons.ChevronRight
+				if *expanded {
+					chev = icons.ChevronDown
+				}
+				ui.Icon(c.Key("chev"), chev).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
+			})
+		})
+		if *expanded {
+			ui.Column(c.Key("body")).FillWidth().MinWidth(0).Padding(10, 12, 12, 12).
+				BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
+				kit.Markdown(c.Key("md"), trimmed, mdProps).FillWidth()
+			})
+		}
+	})
+}
+
+var markdownLinkPattern = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+
+func taskRecordPreviewLine(note string) string {
+	for _, line := range strings.Split(note, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		trimmed = strings.TrimLeft(trimmed, "#>-* ")
+		trimmed = markdownLinkPattern.ReplaceAllString(trimmed, "$1")
+		trimmed = strings.ReplaceAll(trimmed, "**", "")
+		trimmed = strings.ReplaceAll(trimmed, "__", "")
+		trimmed = strings.ReplaceAll(trimmed, "`", "")
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return strings.TrimSpace(note)
+}
+
+func renderTaskActivity(c *ui.Context, bv *boardView, records []service.TaskRecord, mdProps kit.MarkdownProps) {
 	p := theme.Of(c)
-	ui.Column(c.Key("activity-list")).Role(ui.RoleList).Label(i18n.T(c, "tasks_detail_timeline")).FillWidth().Gap(8).Children(func() {
-		for idx, rec := range records {
+	const nodeSize float32 = 22
+	ui.Column(c.Key("activity-list")).Role(ui.RoleList).Label(i18n.T(c, "tasks_detail_timeline")).FillWidth().Shrink(0).Children(func() {
+		for pos := 0; pos < len(records); pos++ {
+			idx := len(records) - 1 - pos
+			rec := records[idx]
 			icon, tone := taskRecordVisual(p, rec)
-			ui.Row(c.Key(idx)).Role(ui.RoleListItem).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
-				ui.Icon(c.Key("icon"), icon).FontSize(14).TextColor(tone)
-				ui.Column(c.Key("record")).Grow(1).MinWidth(0).Children(func() {
-					ui.Row(c.Key("head")).FillWidth().Gap(8).Children(func() {
-						ui.Text(c.Key("title"), taskRecordTitle(c, rec, bv)).FontSize(kit.RowFont).Grow(1)
-						ui.Text(c.Key("at"), kit.FormatTimestampMs(rec.At)).FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
+			last := pos == len(records)-1
+			bottomPad := float32(14)
+			if last {
+				bottomPad = 0
+			}
+			note := strings.TrimSpace(rec.Text)
+			ui.Row(c.Key(idx)).Role(ui.RoleListItem).FillWidth().Shrink(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
+				ui.Column(c.Key("rail")).Width(nodeSize).Shrink(0).AlignItems(ui.Center).Children(func() {
+					ui.Box(c.Key("node")).Size(nodeSize, nodeSize).Shrink(0).Radius(nodeSize/2).
+						Background(p.Secondary).Border(1, p.Border).Center().Children(func() {
+						ui.Icon(c.Key("icon"), icon).FontSize(12).TextColor(tone)
 					})
-					if note := strings.TrimSpace(rec.Text); note != "" {
-						ui.Text(c.Key("note"), note).FontSize(kit.RowFont).FillWidth().TextColor(p.MutedForeground)
+					if !last {
+						ui.Box(c.Key("line")).Width(1).Grow(1).Margin(4, 0, 4, 0).Background(p.Border)
+					}
+				})
+				ui.Column(c.Key("record")).Grow(1).Shrink(1).MinWidth(0).Gap(6).Padding(0, 0, bottomPad, 0).Children(func() {
+					ui.Row(c.Key("head")).FillWidth().MinHeight(nodeSize).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c.Key("title"), taskRecordTitle(c, rec, bv)).FontSize(kit.RowFont).TextColor(p.Foreground).
+							SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+						if stamp := kit.FormatTimestampMs(rec.At); stamp != "" {
+							ui.Text(c.Key("at"), stamp).FontSize(kit.CaptionFont).FontFeatures("tnum").
+								TextColor(p.MutedForeground).SingleLine().Shrink(0)
+						}
+					})
+					if note != "" {
+						collapsible := strings.Contains(note, "\n") || utf8.RuneCountInString(note) > taskActivityCollapseRuneLimit
+						if !collapsible {
+							ui.Column(c.Key("note-box")).FillWidth().MinWidth(0).Padding(8, 12).Radius(p.Radius).
+								Background(p.Foreground.Alpha(0.03)).Border(1, p.Border).Children(func() {
+								kit.Markdown(c.Key("note"), note, mdProps).FillWidth()
+							})
+						} else {
+							card := ui.Column(c.Key("note-card")).FillWidth().MinWidth(0).Radius(p.Radius).
+								Background(p.Foreground.Alpha(0.03)).Border(1, p.Border).Clip()
+							expanded := ui.Local(card, "expanded", func() bool { return false })
+							preview := taskRecordPreviewLine(note)
+							card.Children(func() {
+								btn := ui.ButtonBase(c.Key("toggle")).Label(preview).FillWidth().MinWidth(0).
+									Padding(8, 10).Cursor(ui.CursorPointer)
+								if btn.Hovered() {
+									btn.Background(p.Hover)
+								}
+								btn.OnClick(func() { *expanded = !*expanded }).Children(func() {
+									ui.Row(c.Key("toggle-row")).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
+										ui.Text(c.Key("preview"), preview).FontSize(kit.RowFont).TextColor(p.MutedForeground).
+											SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+										chev := icons.ChevronRight
+										if *expanded {
+											chev = icons.ChevronDown
+										}
+										ui.Icon(c.Key("chev"), chev).FontSize(14).TextColor(p.MutedForeground).Shrink(0)
+									})
+								})
+								if *expanded {
+									ui.Column(c.Key("body")).FillWidth().MinWidth(0).Padding(8, 10, 10, 10).
+										BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+										kit.Markdown(c.Key("note"), note, mdProps).FillWidth()
+									})
+								}
+							})
+						}
 					}
 				})
 			})
@@ -999,7 +1311,7 @@ func renderTaskActivity(c *ui.Context, bv *boardView, records []service.TaskReco
 	})
 }
 
-func renderTaskReportSection(c *ui.Context, idx int, sec service.TaskSection) {
+func renderTaskReportSection(c *ui.Context, idx int, sec service.TaskSection, mdProps kit.MarkdownProps) {
 	pal := theme.Of(c)
 	title := strings.TrimSpace(sec.Title)
 	desc := strings.TrimSpace(sec.Desc)
@@ -1048,7 +1360,7 @@ func renderTaskReportSection(c *ui.Context, idx int, sec service.TaskSection) {
 		if *expanded {
 			ui.Column(c.Key("body-wrap")).FillWidth().MinWidth(0).Padding(10, 12, 12, 12).
 				BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-				kit.Markdown(c.Key("body"), content, kit.MarkdownProps{Variant: kit.MarkdownChat}).FillWidth()
+				kit.Markdown(c.Key("body"), content, mdProps).FillWidth()
 			})
 		}
 	})

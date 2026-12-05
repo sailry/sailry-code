@@ -247,6 +247,32 @@ func projectSessionView(ps native.ProjectSession, project protocol.ProjectID, na
 	return row
 }
 
+func (s *BoardService) answerTaskQuestion(ctx context.Context, host native.Host, item assistant.Item, answer string) (assistant.Item, protocol.TurnID, error) {
+	updated, delta, uerr := s.store.AnswerNeedsInputWithDelta(item.ID, item.Revision, answer)
+	if uerr != nil {
+		return assistant.Item{}, protocol.TurnID{}, mapStoreErr(uerr)
+	}
+	input := protocol.DefaultConversationInput()
+	input.Text = answer
+	// Harness replays a key without replacing the frozen input. Bind it to
+	// the exact question and answer, not a possibly reused tool call ID.
+	turn, err := s.queueTaskSessionTurn(ctx, host, updated, native.ModuleTurn{
+		Session:        updated.Assignment,
+		Message:        input,
+		Origin:         taskAnswerOrigin(),
+		IdempotencyKey: fmt.Sprintf("task-answer:%d:%d:%x", item.ID, item.Revision, sha256.Sum256([]byte(answer))),
+		AutoStart:      true,
+	})
+	if err != nil {
+		// Restore NeedsInput so the owner can retry if queueing the turn failed.
+		_, _, _ = s.store.MarkNeedsInputWithOptionsDelta(updated.ID, updated.Revision, item.NeedsInput, item.NeedsInputOptions.Slice())
+		return assistant.Item{}, protocol.TurnID{}, err
+	}
+	reconcileInboxTransitionNotices(ctx, host, delta, false)
+	removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
+	return updated, turn, nil
+}
+
 // buildAnswerTaskQuestionTool replies to the question a dispatched task
 // reported, in that task's own conversation. It is limited to sessions
 // linked to a board card of a project in scope, prompts for one-time
@@ -322,34 +348,17 @@ func buildAnswerTaskQuestionTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		input := protocol.DefaultConversationInput()
-		input.Text = answer
-		// Harness replays a key without replacing the frozen input. Bind it to
-		// the exact question and answer, not a possibly reused tool call ID.
-		turn, err := svc.queueTaskSessionTurn(ctx, host, item, native.ModuleTurn{
-			Session:        sessionID,
-			Message:        input,
-			Origin:         taskAnswerOrigin(),
-			IdempotencyKey: fmt.Sprintf("task-answer:%d:%d:%x", item.ID, item.Revision, sha256.Sum256([]byte(answer))),
-			AutoStart:      true,
-		})
+		updated, turn, err := svc.answerTaskQuestion(ctx, host, item, answer)
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		updated, delta, uerr := svc.store.AnswerNeedsInputWithDelta(item.ID, item.Revision, answer)
-		if uerr != nil {
-			// The execution turn was admitted, but it cannot acknowledge a newer question.
-			return toolFaultResult(mapStoreErr(uerr))
-		}
-		reconcileInboxTransitionNotices(ctx, host, delta, false)
-		removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
 		return native.ToolResult{Value: struct {
 			OK      bool               `json:"ok"`
 			Session protocol.SessionID `json:"session"`
 			Turn    protocol.TurnID    `json:"turn"`
 			Item    uint64             `json:"item"`
 			Project protocol.ProjectID `json:"project"`
-		}{true, sessionID, turn, item.ID, item.Project}}
+		}{true, sessionID, turn, updated.ID, updated.Project}}
 	})
 	if err != nil {
 		return native.Tool{}, err
@@ -390,4 +399,75 @@ func answerableTask(svc *BoardService, node protocol.NodeID, session protocol.Se
 		return assistant.Item{}, invalidCall(fmt.Sprintf("task #%d is not waiting for an answer", item.ID))
 	}
 	return item, nil
+}
+
+// buildReadProjectTaskTool exposes read-only same-project task inspection to
+// primary task execution sessions so they can resolve referenced #T-N cards
+// and obtain exact local session_ids without scanning list_sessions.
+func buildReadProjectTaskTool(
+	spec native.ToolSpec,
+	host native.Host,
+	svc *BoardService,
+	projectID protocol.ProjectID,
+) (native.Tool, error) {
+	spec.ReadOnly = true
+	spec.Concurrent = true
+	return native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
+		if svc == nil || svc.store == nil || host == nil || projectID == (protocol.ProjectID{}) {
+			return toolFaultResult(permissionDenied("project task board is unavailable"))
+		}
+		var req struct {
+			Item uint64 `json:"item"`
+		}
+		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
+			return toolFaultResult(err)
+		}
+		if req.Item == 0 {
+			return toolFaultResult(invalidCall("item must be a positive task number"))
+		}
+		item, found, err := svc.store.Item(req.Item)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		if !found {
+			return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: fmt.Sprintf("task #%d was not found", req.Item)})
+		}
+		if item.Project != projectID {
+			return toolFaultResult(permissionDenied("cannot read a task from another project"))
+		}
+		var sessionID string
+		if item.Assignment != (protocol.SessionID{}) && executionNodeFor(item) == host.LocalNodeID() {
+			sessionID = item.Assignment.String()
+		}
+		type recordView struct {
+			Kind   string `json:"kind"`
+			Status string `json:"status,omitempty"`
+			Note   string `json:"note,omitempty"`
+			At     int64  `json:"at,omitempty"`
+		}
+		var recentRecords []recordView
+		if recs, rerr := svc.store.History(item.ID); rerr == nil && len(recs) > 0 {
+			start := 0
+			if len(recs) > 10 {
+				start = len(recs) - 10
+			}
+			for _, rec := range recs[start:] {
+				recentRecords = append(recentRecords, recordView{
+					Kind:   string(rec.Kind),
+					Status: string(rec.Status),
+					Note:   assistant.TruncateUTF8Bytes(strings.TrimSpace(rec.Text), 240),
+					At:     rec.At,
+				})
+			}
+		}
+		return native.ToolResult{Value: map[string]any{
+			"item":        item.ID,
+			"title":       item.Title,
+			"status":      item.Status,
+			"session_id":  sessionID,
+			"description": assistant.TruncateUTF8Bytes(strings.TrimSpace(item.Description), 2000),
+			"delivery":    assistant.TruncateUTF8Bytes(strings.TrimSpace(item.Delivery), 4000),
+			"records":     recentRecords,
+		}}
+	})
 }

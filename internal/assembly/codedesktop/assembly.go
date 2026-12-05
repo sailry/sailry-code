@@ -9,7 +9,6 @@ import (
 	git "github.com/sailry/sailry-code/modules/code/git/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	tasksdesktop "github.com/sailry/sailry-code/modules/code/tasks/desktop"
-	workitems "github.com/sailry/sailry-code/modules/code/tasks/service"
 	terminal "github.com/sailry/sailry-code/modules/code/terminal/desktop"
 	worktrees "github.com/sailry/sailry-code/modules/code/worktrees/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop"
@@ -23,23 +22,21 @@ func Assembly() desktop.Assembly {
 	return ForProfile("")
 }
 
-// ForProfile assembles the same pages with the live desktop's local work-item store.
-func ForProfile(profile string) desktop.Assembly {
+// ForProfile assembles the native pages for a desktop profile. Task data flows
+// exclusively through the Node's native tasks module RPC boundary.
+func ForProfile(_ string) desktop.Assembly {
 	product.RegisterPortraits()
-	var items *workitems.Store
-	if profile != "" {
-		items = workitems.NewStore(profile)
-	}
+	board := tasksdesktop.NewBoard()
 	modules := []desktop.Module{
 		projects.Register,
-		tasksdesktop.Module(items),
+		tasksdesktop.Module(board),
 		databases.Register, ssh.Register, files.Register,
 		git.Register, worktrees.Register, terminal.Register,
 	}
 	all := make([]desktop.Module, 0, len(modules)+len(harness.Modules())+2)
 	all = append(all, modules...)
 	all = append(all, harness.Modules()...)
-	all = append(all, bot.Register(tasksdesktop.BotOptions(items)...), desktop.DefaultPage(bot.PageID))
+	all = append(all, bot.Register(tasksdesktop.BotOptions(board)...), desktop.DefaultPage(bot.PageID))
 	return desktop.Assemble(all...)
 }
 

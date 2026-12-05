@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"maps"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,6 +90,12 @@ func (s *BoardService) finishApprovalReviewQueue(turn protocol.TurnID, pending p
 	if s.approvalReviewQueueing > 0 {
 		s.approvalReviewQueueing--
 	}
+	now := time.Now()
+	for tid, existing := range s.approvalReviewTurns {
+		if !existing.QueuedAt.IsZero() && now.Sub(existing.QueuedAt) > 10*time.Minute {
+			delete(s.approvalReviewTurns, tid)
+		}
+	}
 	var early native.TurnCompletionEvent
 	var done bool
 	if err == nil && turn != (protocol.TurnID{}) && pending.Item != 0 {
@@ -97,6 +105,9 @@ func (s *BoardService) finishApprovalReviewQueue(turn protocol.TurnID, pending p
 		} else {
 			if s.approvalReviewTurns == nil {
 				s.approvalReviewTurns = make(map[protocol.TurnID]pendingApprovalReview)
+			}
+			if pending.QueuedAt.IsZero() {
+				pending.QueuedAt = now
 			}
 			s.approvalReviewTurns[turn] = pending
 		}
@@ -186,19 +197,50 @@ func (s *BoardService) popPreReviewTurn(ev native.TurnCompletionEvent) (uint64, 
 	return 0, false
 }
 
+func hasMigratedTasksSQLite(profilePath string) bool {
+	if strings.TrimSpace(profilePath) == "" {
+		return false
+	}
+	candidates := []string{
+		filepath.Join(profilePath, "assistant-work-items.json.migrated"),
+		filepath.Join(profilePath, "storage", "modules", "sailry-code-tasks.turso"),
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func openBoardService(ctx context.Context, profilePath string) (*BoardService, error) {
 	if strings.TrimSpace(profilePath) == "" {
 		return nil, errors.New("assistant module requires a profile path")
 	}
 	host, _, _ := native.ModuleCallEnvironment(ctx)
+	var taskStore *assistant.Store
+	if host != nil {
+		db, err := host.OpenModuleDB(ctx, "sailry-code-tasks")
+		if err != nil {
+			if hasMigratedTasksSQLite(profilePath) {
+				return nil, fmt.Errorf("open migrated tasks sqlite database: %w", err)
+			}
+			sdklogging.Warn("tasks", "open_module_db", sdklogging.ErrorDetail(err))
+		} else if db != nil {
+			taskStore = assistant.NewStoreWithDB(profilePath, db)
+		}
+	}
+	if taskStore == nil {
+		taskStore = assistant.NewStore(profilePath)
+	}
 	svc := &BoardService{
 		profileDir: profilePath,
 		host:       host,
-		store:      assistant.NewStore(profilePath),
+		store:      taskStore,
 		channels:   assistant.NewFeedbackDispatcher(),
 	}
 	if err := svc.store.BackfillReviewInbox(); err != nil {
-		slog.Warn("assistant store: review inbox backfill failed", "err", err)
+		sdklogging.Warn("tasks", "backfill_review_inbox", sdklogging.ErrorDetail(err))
 	}
 	if host != nil {
 		svc.notices = assistant.NewFeedbackDispatcher(nodeNoticeSink{host: host})
@@ -208,18 +250,18 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 		if err := svc.store.MigrateWork(ctx, host); err != nil {
 			// Old identities and their reserved role IDs survive an unavailable
 			// provider or storage failure and are retried at the next startup.
-			slog.Error("assistant Work migration is incomplete", "err", err)
+			sdklogging.Error("tasks", "migrate_work", sdklogging.Reason("incomplete"), sdklogging.ErrorDetail(err))
 		}
 		if err := svc.store.MigrateGroups(ctx, host); err != nil {
-			slog.Error("assistant group migration is incomplete", "err", err)
+			sdklogging.Error("tasks", "migrate_groups", sdklogging.Reason("incomplete"), sdklogging.ErrorDetail(err))
 		}
 		svc.deliverExecutionStops(ctx)
 		if err := svc.restoreRoutedRework(ctx); err != nil {
-			slog.Warn("assistant: restore pending executor rework failed", "err", err)
+			sdklogging.Warn("tasks", "restore_routed_rework", sdklogging.ErrorDetail(err))
 		}
 		svc.recoverPendingPreReviews(ctx)
 		if err := reconcileAllAssistantSchedules(ctx, host, svc.store); err != nil {
-			slog.Warn("assistant wake: startup schedule reconcile failed", "err", err)
+			sdklogging.Warn("tasks", "reconcile_startup_schedules", sdklogging.ErrorDetail(err))
 		}
 	}
 	return svc, nil
@@ -278,6 +320,9 @@ func (*BoardService) RegisteredCommands() map[string]native.CommandPolicy {
 	return assistantSettingsCommands
 }
 func (s *BoardService) Close() error {
+	if s != nil && s.store != nil {
+		s.store.DetachDB()
+	}
 	return nil
 }
 
@@ -422,7 +467,7 @@ func (s *BoardService) handleTaskQuestion(ctx context.Context, after assistant.I
 				dueAtMs := baseAtMs + needsInputWaitThreshold.Milliseconds()
 				schedErr := scheduleNeedsInputEscalation(ctx, s.host, after.Project, after.ID, workRev, dueAtMs)
 				if schedErr != nil {
-					slog.Warn("assistant wake: schedule needs-input escalation failed", "project", after.Project.String(), "item", after.ID, "err", schedErr)
+					sdklogging.Warn("tasks", "schedule_needs_input_escalation", sdklogging.ErrorDetail(schedErr))
 					_, _ = s.store.SetCharterScheduleError(after.Project, sanitizeExternalError(schedErr))
 				}
 				wakeKey := needsInputTriageKey(after.ID, workRev)
@@ -544,6 +589,59 @@ func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assi
 	return targets
 }
 
+func escapeMarkdownLinkLabel(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "[", "(")
+	s = strings.ReplaceAll(s, "]", ")")
+	return strings.TrimSpace(s)
+}
+
+func formatTaskHeaderTitle(item assistant.Item) string {
+	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
+	if title := strings.TrimSpace(item.Title); title != "" {
+		if item.Assignment != (protocol.SessionID{}) {
+			head += fmt.Sprintf(" [%s](sailry-session://%s)", escapeMarkdownLinkLabel(title), item.Assignment.String())
+		} else {
+			head += " " + title
+		}
+	}
+	return head
+}
+
+const maxDeliveryArtifactLinks = 5
+
+func (s *BoardService) formatTaskArtifactLinks(ctx context.Context, item assistant.Item, body string) string {
+	if s == nil || s.host == nil || item.Assignment == (protocol.SessionID{}) {
+		return ""
+	}
+	artifactHost, ok := s.host.(native.SessionArtifactHost)
+	if !ok {
+		return ""
+	}
+	artifacts, err := artifactHost.ListSessionArtifacts(ctx, item.Assignment)
+	if err != nil || len(artifacts) == 0 {
+		return ""
+	}
+	sessionStr := item.Assignment.String()
+	links := make([]string, 0, min(len(artifacts), maxDeliveryArtifactLinks))
+	for _, art := range artifacts {
+		title := escapeMarkdownLinkLabel(art.Title)
+		if title == "" || art.ID == (protocol.ArtifactID{}) {
+			continue
+		}
+		dest := fmt.Sprintf("sailry-artifact://%s/%s", sessionStr, art.ID.String())
+		if strings.Contains(body, dest) {
+			continue
+		}
+		links = append(links, fmt.Sprintf("[%s](%s)", title, dest))
+		if len(links) >= maxDeliveryArtifactLinks {
+			break
+		}
+	}
+	return strings.Join(links, "\n")
+}
+
 func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, detail string) {
 	if s == nil || s.host == nil || item.ID == 0 || kind == protocol.TaskFeedbackProgress {
 		return
@@ -556,6 +654,11 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	if body == "" {
 		return
 	}
+	if kind == protocol.TaskFeedbackDelivered || kind == protocol.TaskFeedbackLateDelivery || kind == protocol.TaskFeedbackNeedsInput {
+		if artLinks := s.formatTaskArtifactLinks(ctx, item, body); artLinks != "" {
+			body = body + "\n\n" + artLinks
+		}
+	}
 	targets := s.resolveDeskDeliveryTargets(ctx, item, kind == protocol.TaskFeedbackProgress)
 	if len(targets) == 0 {
 		return
@@ -567,12 +670,11 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 		workRev = item.Revision
 	}
 	version := fmt.Sprintf("w%d", workRev)
-	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
-	if title := strings.TrimSpace(item.Title); title != "" {
-		head += " **" + title + "**"
-	}
+	head := formatTaskHeaderTitle(item)
 	if waiting {
-		head += fmt.Sprintf(" · r%d", item.Revision)
+		head += fmt.Sprintf(" r%d", item.Revision)
+		version += fmt.Sprintf(":r%d", item.Revision)
+	} else if kind == protocol.TaskFeedbackNeedsInput {
 		version += fmt.Sprintf(":r%d", item.Revision)
 	}
 	text := head + "\n\n" + body
@@ -585,7 +687,7 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 			SpeakerRole: speakerRole,
 			Text:        text,
 		}); err != nil {
-			slog.Warn("assistant: signed task delivery post failed", "item", item.ID, "kind", kind, "session", target.String(), "err", err)
+			sdklogging.Warn("tasks", "post_signed_delivery", sdklogging.Session(target.String()), sdklogging.ErrorDetail(err))
 		}
 	}
 }
@@ -603,10 +705,7 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 		return
 	}
 	speaker, speakerRole := s.resolveTaskSpeaker(ctx, item)
-	head := fmt.Sprintf("[#T-%d](sailry-task://%d)", item.ID, item.ID)
-	if title := strings.TrimSpace(item.Title); title != "" {
-		head += " **" + title + "**"
-	}
+	head := formatTaskHeaderTitle(item)
 	text := head + "\n\n" + body
 	for _, target := range targets {
 		key := fmt.Sprintf("alert:%d:%s:%s", item.ID, dedupeKey, target.String())
@@ -617,7 +716,7 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 			SpeakerRole: speakerRole,
 			Text:        text,
 		}); err != nil {
-			slog.Warn("assistant: signed task alert post failed", "item", item.ID, "dedupe", dedupeKey, "session", target.String(), "err", err)
+			sdklogging.Warn("tasks", "post_signed_alert", sdklogging.Session(target.String()), sdklogging.ErrorDetail(err))
 		}
 	}
 }
@@ -734,7 +833,7 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if item.Project != (protocol.ProjectID{}) {
 		title := fmt.Sprintf("#T-%d %s", item.ID, heading)
 		if t := strings.TrimSpace(item.Title); t != "" {
-			title = fmt.Sprintf("#T-%d %s · %s", item.ID, compactLine(t, 80), heading)
+			title = fmt.Sprintf("#T-%d %s %s", item.ID, compactLine(t, 80), heading)
 		}
 		if blockedItem, created, changed, uerr := s.store.UpsertTaskBlockedInbox(item.Project, item.ID, workRev, item.Assignment, title, detail, now.UnixMilli()); uerr == nil && (created || changed) && blockedItem.State == assistant.InboxOpen {
 			publishInboxNotice(ctx, host, blockedItem)
@@ -779,7 +878,7 @@ func (s *BoardService) escalateTaskApproval(ctx context.Context, host native.Hos
 		now := nowOrWall(host)
 		title := fmt.Sprintf("#T-%d 等待权限审批", item.ID)
 		if t := strings.TrimSpace(item.Title); t != "" {
-			title = fmt.Sprintf("#T-%d %s · 等待权限审批", item.ID, compactLine(t, 80))
+			title = fmt.Sprintf("#T-%d %s 等待权限审批", item.ID, compactLine(t, 80))
 		}
 		body := fmt.Sprintf("**审批操作**\n1. %s\n\n**风险评估**\n1. %s：%s", summary, riskLevel, riskAdvice)
 		if ev.Session != (protocol.SessionID{}) {
@@ -1234,6 +1333,38 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		}
 		return encodeJSON(item, changedEvents(changed))
 
+	case "card_answer":
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
+			Answer   string `json:"answer"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
+			return nil, nil, invalidCall("invalid card_answer payload")
+		}
+		answer := strings.TrimSpace(req.Answer)
+		if answer == "" {
+			return nil, nil, invalidCall("answer is required")
+		}
+		if len(answer) > maxTaskAnswerBytes {
+			return nil, nil, invalidCall(fmt.Sprintf("answer exceeds %d bytes", maxTaskAnswerBytes))
+		}
+		before, err := requireItemAccess(req.Item, req.Revision, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if before.NeedsInput == "" || before.Finished() || before.Status == assistant.InReview {
+			return nil, nil, invalidCall(fmt.Sprintf("task #%d is not waiting for an answer", before.ID))
+		}
+		if before.Assignment == (protocol.SessionID{}) {
+			return nil, nil, invalidCall("task has no active execution session")
+		}
+		updated, _, err := s.answerTaskQuestion(ctx, host, before, answer)
+		if err != nil {
+			return nil, nil, err
+		}
+		return encodeJSON(updated, changedEvents(true))
+
 	case "card_cancel":
 		// Cancelling ends the task where it stands: its run stops, what it
 		// waited on closes, and the card leaves the active lists.
@@ -1601,8 +1732,10 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			return nil, nil, err
 		}
 		var visibleContactPermissions map[string]protocol.Permission
+		var visibleSailryChat *assistant.SailryChat
 		if user.Local && !projectScoped {
 			visibleContactPermissions = state.ContactPermissions
+			visibleSailryChat = state.SailryChat
 		}
 		document, err := json.Marshal(commandCenterListPayload{
 			Version:            versionToken,
@@ -1621,6 +1754,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			Triage:             compactTriageForList(filteredTriage),
 			StandingGrants:     standingGrants,
 			ContactPermissions: visibleContactPermissions,
+			SailryChat:         visibleSailryChat,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -1839,7 +1973,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 			reconcileCharterSchedules(ctx, host, assistant.Charter{Project: req.Project}),
 			removeNeedsInputSchedulesForProject(ctx, host, req.Project),
 		); rmErr != nil {
-			slog.Warn("assistant wake: failed removing schedules on charter delete", "project", req.Project.String(), "err", rmErr)
+			sdklogging.Warn("tasks", "remove_charter_schedules", sdklogging.ErrorDetail(rmErr))
 		}
 		return encodeJSON(struct {
 			Deleted bool `json:"deleted"`
@@ -2919,6 +3053,7 @@ type commandCenterListPayload struct {
 	Triage             []assistant.TriageItem                     `json:"triage,omitempty"`
 	StandingGrants     []protocol.StandingApproval                `json:"standing_grants,omitempty"`
 	ContactPermissions map[string]protocol.Permission             `json:"contact_permissions,omitempty"`
+	SailryChat         *assistant.SailryChat                      `json:"sailry_chat,omitempty"`
 }
 
 type commandCenterSummaryPayload struct {

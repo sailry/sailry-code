@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -47,12 +49,55 @@ type dispatchOrchestrationArgs struct {
 	Supersedes   uint64             `json:"supersedes,omitempty"`
 	Resolves     []uint64           `json:"resolves,omitempty"`
 	Repair       uint64             `json:"repair_item,omitempty"`
+	Worktree     string             `json:"worktree,omitempty"`
 	Project      protocol.ProjectID `json:"-"`
 	repairWork   protocol.RequestID // Local identity captured from the authorized original card.
 }
 
+// normalizeRoleTeamIDPrefixes strips optional "role:" / "team:" prefixes from
+// role.id and team.id so board owner tokens decode cleanly as bare UUIDs.
+func normalizeRoleTeamIDPrefixes(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	changed := false
+	for _, spec := range [2]struct{ key, prefix string }{{"role", "role:"}, {"team", "team:"}} {
+		field, ok := obj[spec.key]
+		if !ok {
+			continue
+		}
+		var ref map[string]json.RawMessage
+		if json.Unmarshal(field, &ref) != nil || ref == nil {
+			continue
+		}
+		var id string
+		if rawID, hasID := ref["id"]; !hasID || json.Unmarshal(rawID, &id) != nil {
+			continue
+		}
+		if trimmed, stripped := strings.CutPrefix(strings.TrimSpace(id), spec.prefix); stripped && trimmed != "" {
+			if enc, err := json.Marshal(trimmed); err == nil {
+				ref["id"] = enc
+				if refEnc, err := json.Marshal(ref); err == nil {
+					obj[spec.key] = refEnc
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dispatchOrchestrationArgs, json.RawMessage, error) {
 	var orch dispatchOrchestrationArgs
+	raw = normalizeRoleTeamIDPrefixes(raw)
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return orch, raw, nil
@@ -90,6 +135,13 @@ func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dis
 		}
 		delete(obj, "repair_item")
 		changed = true
+	}
+	if val, ok := obj["worktree"]; ok {
+		var wt string
+		if err := json.Unmarshal(val, &wt); err != nil {
+			return orch, nil, invalidCall("worktree must be a worktree ID string")
+		}
+		orch.Worktree = strings.TrimSpace(wt)
 	}
 	_ = json.Unmarshal(obj["project"], &orch.Project)
 	var targetItem uint64
@@ -186,6 +238,10 @@ func augmentDispatchSchemaWithOrchestration(schema json.RawMessage, allowGroupOr
 		"items":       map[string]any{"type": "integer", "minimum": 1},
 		"maxItems":    8,
 		"description": "Optional unfinished or awaiting-review task item IDs (owned by this Bot or Group) that this follow-up, verification, or cleanup task will close out. Only eligible same-project tasks without a pending owner decision are closed.",
+	}
+	props["worktree"] = map[string]any{
+		"type":        "string",
+		"description": "Optional target worktree ID when continuing an idle task session and switching its worktree in-place. Omit to follow the existing session's worktree.",
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -329,7 +385,7 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			}
 		}
 		if orch.Repair != 0 {
-			if !ownerConfirmationTurn(inv) || inv.Turn.Config.Mode == protocol.WorkModePlan || inv.Turn.Roles.GroupObserver || contactRoleReadOnly(inv) {
+			if !ownerConfirmationTurn(inv) || inv.Turn.Config.Mode == protocol.WorkModePlan || inv.Turn.Roles.GroupObserver {
 				return orch, nil, permissionDenied("repair requires a writable owner turn")
 			}
 			item, err := loadAuthorizedOwnerItem(ctx, host, svc, inv, protocol.ProjectID{}, orch.Repair, "repair task binding")
@@ -362,6 +418,99 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 		}
 		return json.Unmarshal(call.Arguments, &r) == nil && r.Repair != 0
 	}
+	type continueDispatchArgs struct {
+		Item     uint64                  `json:"item"`
+		Task     string                  `json:"task"`
+		Revision uint64                  `json:"revision"`
+		Message  string                  `json:"message"`
+		Role     *protocol.RoleReference `json:"role"`
+		Team     *protocol.TeamSelection `json:"team"`
+		Mode     string                  `json:"mode"`
+	}
+	resolveContinueCard := func(itemID uint64, rawTask string) (assistant.Item, bool) {
+		if svc == nil || svc.store == nil {
+			return assistant.Item{}, false
+		}
+		if itemID != 0 {
+			existing, found, err := svc.store.Item(itemID)
+			if err == nil && found && existing.Assignment != (protocol.SessionID{}) {
+				return existing, true
+			}
+			return assistant.Item{}, false
+		}
+		if t := strings.TrimSpace(rawTask); t != "" {
+			var workID protocol.RequestID
+			if workID.UnmarshalText([]byte(t)) == nil && workID != (protocol.RequestID{}) {
+				if items, err := svc.store.List(); err == nil {
+					for _, it := range items {
+						if it.WorkID == workID && it.Assignment != (protocol.SessionID{}) {
+							return it, true
+						}
+					}
+				}
+			}
+		}
+		return assistant.Item{}, false
+	}
+	isContinue := func(call native.ToolRequest) bool {
+		if isRepair(call) || svc == nil || svc.store == nil {
+			return false
+		}
+		var args struct {
+			Item uint64 `json:"item"`
+			Task string `json:"task"`
+		}
+		if json.Unmarshal(call.Arguments, &args) != nil {
+			return false
+		}
+		_, ok := resolveContinueCard(args.Item, args.Task)
+		return ok
+	}
+	detectContinue := func(ctx context.Context, raw json.RawMessage, orch dispatchOrchestrationArgs) (assistant.Item, continueTaskRequest, bool, error) {
+		if orch.Repair != 0 || svc == nil || svc.store == nil {
+			return assistant.Item{}, continueTaskRequest{}, false, nil
+		}
+		var args continueDispatchArgs
+		if err := json.Unmarshal(normalizeRoleTeamIDPrefixes(raw), &args); err != nil {
+			return assistant.Item{}, continueTaskRequest{}, false, nil
+		}
+		existing, ok := resolveContinueCard(args.Item, args.Task)
+		if !ok {
+			return assistant.Item{}, continueTaskRequest{}, false, nil
+		}
+		if err := requireLocalUser(ctx, host); err != nil {
+			return assistant.Item{}, continueTaskRequest{}, true, err
+		}
+		if err := authorizeTaskOwnerAction(ctx, host, svc, inv, existing, protocol.ProjectID{}, ownerPreReviewAssociationKind, "continue", true); err != nil {
+			return assistant.Item{}, continueTaskRequest{}, true, err
+		}
+		if existing.Status == assistant.Cancelled {
+			return assistant.Item{}, continueTaskRequest{}, true, invalidCall(fmt.Sprintf("task #%d is cancelled and cannot be continued", existing.ID))
+		}
+		if args.Revision != 0 && args.Revision != existing.Revision {
+			return assistant.Item{}, continueTaskRequest{}, true, mapStoreErr(assistant.ErrRevisionConflict)
+		}
+		if args.Team != nil {
+			return assistant.Item{}, continueTaskRequest{}, true, invalidCall("continuing an existing task session supports switching role, not team")
+		}
+		if orch.Project != (protocol.ProjectID{}) && existing.Project != orch.Project {
+			return assistant.Item{}, continueTaskRequest{}, true, permissionDenied("task belongs to a different project")
+		}
+		mode, err := parseOptionalWorkMode(args.Mode)
+		if err != nil {
+			return assistant.Item{}, continueTaskRequest{}, true, err
+		}
+		wt, err := parseOptionalWorktreeID(orch.Worktree)
+		if err != nil {
+			return assistant.Item{}, continueTaskRequest{}, true, err
+		}
+		return existing, continueTaskRequest{
+			Message:  strings.TrimSpace(args.Message),
+			Role:     args.Role,
+			Mode:     mode,
+			Worktree: wt,
+		}, true, nil
+	}
 	tool.Prepare = func(ctx context.Context, call native.ToolRequest) error {
 		orch, cleaned, err := validateOrch(ctx, call.Arguments)
 		if err != nil {
@@ -376,18 +525,33 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			repairs[call.ID] = &repairCall{args: string(call.Arguments), work: orch.repairWork}
 			return nil
 		}
+		if existing, contReq, ok, cerr := detectContinue(ctx, call.Arguments, orch); ok {
+			if cerr != nil {
+				return cerr
+			}
+			_, err := svc.validateContinueTaskSession(ctx, host, inv, existing, contReq)
+			return err
+		}
 		if inner.Prepare == nil {
 			return nil
 		}
 		call.Arguments = cleaned
 		return inner.Prepare(ctx, call)
 	}
-	if !tool.Approval {
+	innerApproval := tool.Approval
+	if inv != nil && inv.FullConversationTools {
+		tool.Approval = false
 		tool.Confirm = func(call native.ToolRequest) bool {
-			return isRepair(call) || inner.Confirm != nil && inner.Confirm(call)
+			if isContinue(call) {
+				return false
+			}
+			return isRepair(call) || innerApproval || (inner.Confirm != nil && inner.Confirm(call))
 		}
 	}
 	tool.ConfigureApproval = func(ctx context.Context, db *sql.Conn, call native.ToolRequest, v protocol.ConversationApproval) (protocol.ConversationApproval, error) {
+		if isContinue(call) {
+			return v, nil
+		}
 		if !isRepair(call) {
 			if inner.ConfigureApproval != nil {
 				return inner.ConfigureApproval(ctx, db, call, v)
@@ -408,6 +572,9 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 		return v, nil
 	}
 	tool.Approved = func(call native.ToolRequest, approval protocol.ApprovalID, request protocol.RequestID) {
+		if isContinue(call) {
+			return
+		}
 		if !isRepair(call) {
 			if inner.Approved != nil {
 				inner.Approved(call, approval, request)
@@ -421,6 +588,9 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 		}
 	}
 	tool.ReleasePrepared = func(call native.ToolRequest) {
+		if isContinue(call) {
+			return
+		}
 		if !isRepair(call) {
 			if inner.ReleasePrepared != nil {
 				inner.ReleasePrepared(call)
@@ -438,8 +608,29 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 		}
 		res := native.ToolResult{Value: map[string]any{"item": orch.Repair}}
 		if orch.Repair == 0 {
-			call.Arguments = cleaned
-			res = inner.Execute(ctx, call)
+			if existing, contReq, ok, cerr := detectContinue(ctx, call.Arguments, orch); ok {
+				if cerr != nil {
+					return toolFaultResult(cerr)
+				}
+				cont, err := svc.continueTaskSession(ctx, host, inv, existing, contReq)
+				if err != nil {
+					return toolFaultResult(err)
+				}
+				res = native.ToolResult{Value: map[string]any{
+					"ok":             true,
+					"item":           cont.Item.ID,
+					"revision":       cont.Item.Revision,
+					"session":        cont.Session,
+					"reused_session": cont.ReusedSession,
+					"steered":        cont.Steered,
+					"turn":           cont.Turn,
+					"worktree":       cont.Worktree,
+					"execution_node": executionNodeFor(cont.Item),
+				}}
+			} else {
+				call.Arguments = cleaned
+				res = inner.Execute(ctx, call)
+			}
 		} else {
 			mu.Lock()
 			r := repairs[call.ID]
@@ -661,7 +852,7 @@ func handleBatchSynthesisWake(ctx context.Context, host native.Host, event nativ
 	}
 	sessionID, err := resolveOwnerPreReviewSession(ctx, host, items[0], ownerKey)
 	if err != nil || sessionID == (protocol.SessionID{}) {
-		slog.Warn("assistant batch synthesis: could not resolve coordinator session; falling back to direct report", "batch", payload.BatchID, "owner", ownerKey, "err", err)
+		sdklogging.Warn("tasks", "batch_synthesis_resolve_session", sdklogging.Reason("fallback_direct_report"), sdklogging.ErrorDetail(err))
 		if err := svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items); err != nil {
 			return err
 		}
@@ -957,7 +1148,7 @@ func (s *BoardService) postBatchSynthesisReport(ctx context.Context, batchID str
 			SpeakerRole: speakerRole,
 			Text:        text,
 		}); err != nil {
-			slog.Warn("assistant: batch synthesis report post failed", "batch", batchID, "session", target.String(), "err", err)
+			sdklogging.Warn("tasks", "batch_synthesis_post_report", sdklogging.Session(target.String()), sdklogging.ErrorDetail(err))
 		}
 	}
 }
@@ -1092,4 +1283,62 @@ func handleMemberOpinionsWake(ctx context.Context, host native.Host, event nativ
 		AutoStart:      true,
 	})
 	return err
+}
+
+var referencedTaskPattern = regexp.MustCompile(`(?i)#T-(\d+)`)
+
+const referencedTasksMarker = "[Referenced project tasks]"
+
+// referencedTasksContextBlock builds a concise metadata block for referenced
+// same-project #T-N tasks (title, status, exact local session_id, and 1-line
+// delivery preview) injected via ModelContextForTurn so the dispatched session
+// does not waste turns scanning list_sessions to locate prior task sessions.
+func referencedTasksContextBlock(svc *BoardService, host native.Host, project protocol.ProjectID, msg string) string {
+	if svc == nil || svc.store == nil || project == (protocol.ProjectID{}) || strings.TrimSpace(msg) == "" || strings.Contains(msg, referencedTasksMarker) {
+		return ""
+	}
+	matches := referencedTaskPattern.FindAllStringSubmatch(msg, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	seen := make(map[uint64]struct{}, len(matches))
+	var lines []string
+	var localNode protocol.NodeID
+	if host != nil {
+		localNode = host.LocalNodeID()
+	}
+	for _, m := range matches {
+		if len(lines) >= 5 {
+			break
+		}
+		id, err := strconv.ParseUint(m[1], 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		item, found, err := svc.store.Item(id)
+		if err != nil || !found || item.Project != project {
+			continue
+		}
+		sessText := "none"
+		if item.Assignment != (protocol.SessionID{}) && (localNode == (protocol.NodeID{}) || executionNodeFor(item) == localNode) {
+			sessText = item.Assignment.String()
+		}
+		preview := compactLine(item.Delivery, 160)
+		if preview == "" {
+			preview = compactLine(item.Description, 120)
+		}
+		line := fmt.Sprintf("- #T-%d %s (%s) | session_id: %s", item.ID, compactLine(item.Title, 80), item.Status, sessText)
+		if preview != "" {
+			line += " | summary: " + preview
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return referencedTasksMarker + "\n" + strings.Join(lines, "\n")
 }

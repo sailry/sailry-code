@@ -71,13 +71,25 @@ void main() {
     tester,
   ) async {
     final host = source(
-      command: (kind, data) async => {
-        'data': {
-          if (kind == 'inspect_git') ...{
-            'kind': 'repository',
-            'branch': 'branch-${data!['worktree']}',
-          },
-        },
+      command: (kind, data) async {
+        if (kind == 'call_native_module' &&
+            data?['module'] == 'git' &&
+            data?['action'] == 'inspect_git') {
+          final input = data?['input'] as Map<String, dynamic>?;
+          return {
+            'kind': 'native_module_result',
+            'data': {
+              'output': {
+                'kind': 'repository',
+                'branch': 'branch-${input?['worktree']}',
+              },
+            },
+          };
+        }
+        return {
+          'kind': 'native_module_result',
+          'data': {'output': <String, dynamic>{}},
+        };
       },
     );
     final session = AppSession.test(hosts: [host]);

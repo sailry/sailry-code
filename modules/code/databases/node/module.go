@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 
-	databasesservice "github.com/sailry/sailry-code/modules/code/databases/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -46,22 +45,21 @@ type dbSummary struct {
 	ReadOnly bool
 }
 
-type module struct{}
-
-var _ native.DatabaseServiceProvider = module{}
-
-// Module returns the native Node module providing database connection and query
-// tools.
-func Module() native.Module { return module{} }
-
-func (module) ID() string                { return "databases" }
-func (module) ReplacesPlugins() []string { return []string{"databases"} }
-
-func (module) ExecuteDatabase(ctx context.Context, operation native.DatabaseOperation) (protocol.DatabaseOutcome, error) {
-	return databasesservice.ExecuteOperation(ctx, operation)
+type module struct {
+	mu     sync.Mutex
+	active map[databaseOwner]databaseActive
 }
 
-func (module) Catalog() []native.ToolMeta {
+var _ native.CommandHandler = (*module)(nil)
+
+// Module returns the native Node module providing database connection and query
+// tools and command handlers.
+func Module() native.Module { return &module{} }
+
+func (*module) ID() string                { return "databases" }
+func (*module) ReplacesPlugins() []string { return []string{"databases"} }
+
+func (*module) Catalog() []native.ToolMeta {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil
@@ -73,7 +71,7 @@ func (module) Catalog() []native.ToolMeta {
 	return metas
 }
 
-func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
+func (*module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil, err

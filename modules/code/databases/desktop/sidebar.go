@@ -18,9 +18,13 @@ type dbSidebar struct {
 	owner         *dbWorkspace
 	selectedID    protocol.DatabaseID
 	customFolders []string
+	openConnected *bool
 	openDatabases *bool
 	openUngrouped *bool
 	openFolders   map[string]*bool
+
+	searchOpen  bool
+	searchQuery string
 
 	dialogOpen  bool
 	dialogKind  string // "create" | "rename"
@@ -30,9 +34,10 @@ type dbSidebar struct {
 }
 
 func newDBSidebar(owner *dbWorkspace) *dbSidebar {
-	openDatabases, openUngrouped := true, true
+	openConnected, openDatabases, openUngrouped := true, true, true
 	return &dbSidebar{
 		owner:         owner,
+		openConnected: &openConnected,
 		openDatabases: &openDatabases,
 		openUngrouped: &openUngrouped,
 		openFolders:   map[string]*bool{},
@@ -159,6 +164,39 @@ func dbEngineTag(engine string) string {
 	}
 }
 
+func matchesDBSearch(profile protocol.DatabaseProfile, query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(profile.Name), q) ||
+		strings.Contains(strings.ToLower(profile.Notes), q) {
+		return true
+	}
+	switch profile.Connection.Kind {
+	case "sqlite":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSqlitePayload](profile.Connection.Data); ok {
+			return strings.Contains(strings.ToLower(p.Path), q)
+		}
+	case "socket":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSocketPayload](profile.Connection.Data); ok {
+			return strings.Contains(strings.ToLower(p.Path), q) ||
+				strings.Contains(strings.ToLower(p.Database), q)
+		}
+	case "network":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionNetworkPayload](profile.Connection.Data); ok {
+			return strings.Contains(strings.ToLower(p.Host), q) ||
+				strings.Contains(strings.ToLower(p.Database), q)
+		}
+	case "ssh":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSshPayload](profile.Connection.Data); ok {
+			return strings.Contains(strings.ToLower(p.Host), q) ||
+				strings.Contains(strings.ToLower(p.Database), q)
+		}
+	}
+	return false
+}
+
 func (s *dbSidebar) render(c *ui.Context) {
 	s.syncSelection()
 	profiles := s.owner.profiles
@@ -168,10 +206,21 @@ func (s *dbSidebar) render(c *ui.Context) {
 		selectedID = s.owner.activeProfileID()
 	}
 	locked := s.owner.locked()
+	query := strings.TrimSpace(s.searchQuery)
+	searching := query != ""
 
 	byFolder := map[string][]protocol.DatabaseProfile{}
 	var ungrouped []protocol.DatabaseProfile
+	var connectedProfiles []protocol.DatabaseProfile
+	matchedTotal := 0
 	for _, p := range profiles {
+		if !matchesDBSearch(p, query) {
+			continue
+		}
+		matchedTotal++
+		if p.ID == s.owner.opened {
+			connectedProfiles = append(connectedProfiles, p)
+		}
 		if f := strings.TrimSpace(p.Folder); f != "" {
 			byFolder[f] = append(byFolder[f], p)
 		} else {
@@ -187,11 +236,40 @@ func (s *dbSidebar) render(c *ui.Context) {
 			})
 		},
 	}.Draw(c, func() {
+		pal := theme.Of(c)
+
+		kit.SidebarGroup{
+			Key:   "db-connected",
+			Title: i18n.T(c, "db_sidebar_connected"),
+			Open:  s.openConnected,
+		}.Draw(c, func() {
+			ui.Column(c).Gap(2).Children(func() {
+				if len(connectedProfiles) == 0 {
+					kit.EmptyBox(c, "connected-empty", i18n.T(c, "db_sidebar_connected_empty"))
+				} else {
+					for _, item := range connectedProfiles {
+						s.renderRow(c, item, true, selectedID, folders, locked, false)
+					}
+				}
+			})
+		})
+
 		kit.SidebarGroup{
 			Key:   "db-databases",
 			Title: i18n.T(c, "db_sidebar_databases"),
 			Open:  s.openDatabases,
 			Actions: func(muted ui.Color) {
+				searchColor := muted
+				if s.searchOpen || searching {
+					searchColor = pal.Foreground
+				}
+				kit.IconButton(c.Key("search"), icons.Search, i18n.T(c, "db_sidebar_search"), 20, false).
+					TextColor(searchColor).OnClick(func() {
+					s.searchOpen = !s.searchOpen
+					if !s.searchOpen {
+						s.searchQuery = ""
+					}
+				})
 				kit.IconButton(c.Key("new-folder"), icons.FolderPlus, i18n.T(c, "db_sidebar_new_folder"), 20, false).
 					TextColor(muted).Disabled(locked).OnClick(func() { s.openCreateFolder() })
 				kit.IconButton(c.Key("new-conn"), icons.Plus, i18n.T(c, "db_sidebar_new_connection"), 20, false).
@@ -199,10 +277,44 @@ func (s *dbSidebar) render(c *ui.Context) {
 			},
 		}.Draw(c, func() {
 			ui.Column(c).Gap(2).Children(func() {
+				if s.searchOpen {
+					bar := ui.Row(c.Key("db-search-bar")).FillWidth().AlignItems(ui.Center).Gap(4).Padding(2, 0, 6, 0)
+					bar.OnShortcut(0, ui.KeyEscape, func() {
+						s.searchQuery = ""
+						s.searchOpen = false
+					})
+					bar.Children(func() {
+						ui.TextInput(c.Key("db-search-input"), &s.searchQuery).
+							Label(i18n.T(c, "db_sidebar_search")).
+							Placeholder(i18n.T(c, "db_sidebar_search_placeholder")).
+							FillWidth().Grow(1).Shrink(1).MinWidth(0)
+						kit.IconButton(c.Key("db-search-clear"), icons.Close, i18n.T(c, "db_close"), 20, false).
+							TextColor(pal.MutedForeground).OnClick(func() {
+							if s.searchQuery != "" {
+								s.searchQuery = ""
+							} else {
+								s.searchOpen = false
+							}
+						})
+					})
+				}
+				if searching && matchedTotal == 0 {
+					kit.EmptyBox(c, "search-empty", i18n.T(c, "db_sidebar_search_empty"))
+					return
+				}
+				visibleFolders := 0
 				for _, folder := range folders {
 					folderName := folder
 					items := byFolder[folderName]
+					if searching && len(items) == 0 {
+						continue
+					}
+					visibleFolders++
 					open := s.folderOpen(folderName)
+					if searching {
+						forceOpen := true
+						open = &forceOpen
+					}
 					kit.SidebarFolderRow{
 						Key:   "folder/" + folderName,
 						Title: folderName,
@@ -238,18 +350,18 @@ func (s *dbSidebar) render(c *ui.Context) {
 						},
 					}.Draw(c, func() {
 						for _, item := range items {
-							s.renderRow(c, item, selectedID, folders, locked, true)
+							s.renderRow(c, item, false, selectedID, folders, locked, true)
 						}
 					})
 				}
-				if len(folders) == 0 {
+				if visibleFolders == 0 {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, selectedID, folders, locked, false)
+						s.renderRow(c, item, false, selectedID, folders, locked, false)
 					}
 				}
 			})
 		})
-		if len(folders) > 0 && len(ungrouped) > 0 {
+		if len(folders) > 0 && len(ungrouped) > 0 && (!searching || matchedTotal > 0) {
 			kit.SidebarGroup{
 				Key:   "db-ungrouped",
 				Title: i18n.T(c, "db_sidebar_ungrouped"),
@@ -257,7 +369,7 @@ func (s *dbSidebar) render(c *ui.Context) {
 			}.Draw(c, func() {
 				ui.Column(c).Gap(2).Children(func() {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, selectedID, folders, locked, false)
+						s.renderRow(c, item, false, selectedID, folders, locked, false)
 					}
 				})
 			})
@@ -265,17 +377,23 @@ func (s *dbSidebar) render(c *ui.Context) {
 	})
 }
 
-func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, selectedID protocol.DatabaseID, folders []string, locked, nested bool) {
+func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inConnectedGroup bool, selectedID protocol.DatabaseID, folders []string, locked, nested bool) {
 	p := theme.Of(c)
 	profile := item
 	connected := profile.ID == s.owner.opened
 	engine := profileEngine(profile)
+	keyPrefix := "db/"
+	if inConnectedGroup {
+		keyPrefix = "connected/"
+	}
 	kit.SidebarListRow{
-		Key:      "db/" + profile.ID.String(),
-		Title:    profile.Name,
-		Selected: profile.ID == selectedID,
-		Active:   connected,
-		Nested:   nested,
+		Key:          keyPrefix + profile.ID.String(),
+		Title:        profile.Name,
+		Detail:       strings.TrimSpace(profile.Notes),
+		InlineDetail: true,
+		Selected:     profile.ID == selectedID,
+		Active:       connected,
+		Nested:       nested,
 		Leading: func() {
 			dotColor := p.MutedForeground.Alpha(0.45)
 			if connected {
@@ -285,9 +403,17 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, sele
 		},
 		Trailing: func(hovered bool) {
 			if hovered && !locked {
-				kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "db_sidebar_edit"), 20, false).
-					TextColor(p.MutedForeground).OnClick(func() {
-					s.owner.openEditor(&profile, "")
+				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if inConnectedGroup {
+						kit.IconButton(c.Key("disconnect"), icons.Close, i18n.T(c, "db_sidebar_disconnect"), 20, false).
+							TextColor(p.MutedForeground).OnClick(func() {
+							s.owner.closeOpenedTab()
+						})
+					}
+					kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "db_sidebar_edit"), 20, false).
+						TextColor(p.MutedForeground).OnClick(func() {
+						s.owner.openEditor(&profile, "")
+					})
 				})
 				return
 			}
@@ -299,6 +425,11 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, sele
 			if m.Item(i18n.T(c, "db_sidebar_open")).Disabled(locked).Chosen() {
 				s.selectProfile(c, profile.ID)
 				s.owner.openProfile(profile)
+			}
+			if connected {
+				if m.Item(i18n.T(c, "db_sidebar_disconnect")).Disabled(locked).Chosen() {
+					s.owner.closeOpenedTab()
+				}
 			}
 			if m.Item(i18n.T(c, "db_sidebar_edit")).Disabled(locked).Chosen() {
 				s.owner.openEditor(&profile, "")
@@ -327,6 +458,9 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, sele
 		},
 		OnClick: func() {
 			s.selectProfile(c, profile.ID)
+			if inConnectedGroup && !locked {
+				s.owner.home = false
+			}
 		},
 		OnDoubleClick: func() {
 			if locked {

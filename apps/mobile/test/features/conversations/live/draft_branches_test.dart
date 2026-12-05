@@ -20,14 +20,19 @@ void main() {
         id: 'host',
         label: 'Host',
         command: (kind, data) async {
-          expect(kind, 'list_worktrees');
-          commands.add(data!);
+          expect(kind, 'call_native_module');
+          expect(data?['module'], 'worktrees');
+          expect(data?['action'], 'list_worktrees');
+          commands.add(data!['input'] as Map<String, dynamic>);
           return {
+            'kind': 'native_module_result',
             'data': {
-              'entries': [
-                {'path': '/repo', 'branch': 'main'},
-                {'path': feature['path'], 'branch': 'feature/teams'},
-              ],
+              'output': {
+                'entries': [
+                  {'path': '/repo', 'branch': 'main'},
+                  {'path': feature['path'], 'branch': 'feature/teams'},
+                ],
+              },
             },
           };
         },
@@ -52,10 +57,13 @@ void main() {
         id: 'host',
         label: 'Host',
         command: (_, _) async => {
+          'kind': 'native_module_result',
           'data': {
-            'entries': [
-              {'path': '/repo', 'branch': null, 'head': '123456789abcdef'},
-            ],
+            'output': {
+              'entries': [
+                {'path': '/repo', 'branch': null, 'head': '123456789abcdef'},
+              ],
+            },
           },
         },
       );
@@ -77,7 +85,9 @@ void main() {
       id: 'host',
       label: 'Host',
       command: (_, data) =>
-          data!['worktree'] == 'main' ? first.future : second.future,
+          (data?['input'] as Map<String, dynamic>?)?['worktree'] == 'main'
+          ? first.future
+          : second.future,
     );
     final branches = DraftBranches(host);
     addTearDown(branches.dispose);
@@ -86,18 +96,24 @@ void main() {
     final other = {'id': 'other', 'project': 'other', 'path': '/other'};
     final latest = branches.load(other);
     second.complete({
+      'kind': 'native_module_result',
       'data': {
-        'entries': [
-          {'path': '/other', 'branch': 'next'},
-        ],
+        'output': {
+          'entries': [
+            {'path': '/other', 'branch': 'next'},
+          ],
+        },
       },
     });
     await latest;
     first.complete({
+      'kind': 'native_module_result',
       'data': {
-        'entries': [
-          {'path': '/repo', 'branch': 'old'},
-        ],
+        'output': {
+          'entries': [
+            {'path': '/repo', 'branch': 'old'},
+          ],
+        },
       },
     });
     await pending;
@@ -117,10 +133,13 @@ void main() {
     final pending = branches.load(primary);
     branches.dispose();
     reply.complete({
+      'kind': 'native_module_result',
       'data': {
-        'entries': [
-          {'path': '/repo', 'branch': 'main'},
-        ],
+        'output': {
+          'entries': [
+            {'path': '/repo', 'branch': 'main'},
+          ],
+        },
       },
     });
     await pending;
@@ -135,10 +154,13 @@ void main() {
       command: (_, _) async {
         if (failed) throw const CommandFailure('unavailable');
         return {
+          'kind': 'native_module_result',
           'data': {
-            'entries': [
-              {'path': '/repo', 'branch': 'main'},
-            ],
+            'output': {
+              'entries': [
+                {'path': '/repo', 'branch': 'main'},
+              ],
+            },
           },
         };
       },

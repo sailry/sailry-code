@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"strings"
+	"time"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
@@ -86,6 +87,14 @@ func authorizeTaskOwnerAction(
 }
 
 func resolveHiddenOwnerSession(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
+	return resolveHiddenOwnerSessionWithReuse(ctx, host, assocKind, ownerKey, titlePrefix, true)
+}
+
+func resolveHiddenOwnerSessionFresh(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
+	return resolveHiddenOwnerSessionWithReuse(ctx, host, assocKind, ownerKey, titlePrefix, false)
+}
+
+func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string, reuse bool) (protocol.SessionID, error) {
 	ownerKey = strings.TrimSpace(ownerKey)
 	if host == nil || ownerKey == "" || strings.TrimSpace(assocKind) == "" {
 		return protocol.SessionID{}, invalidCall("owner key is required")
@@ -139,10 +148,11 @@ func resolveHiddenOwnerSession(ctx context.Context, host native.Host, assocKind,
 	default:
 		return protocol.SessionID{}, invalidCall("unsupported owner key")
 	}
-	return host.StartModuleSession(ctx, native.ModuleSessionStart{
-		Start:                   start,
-		ReuseActiveAssociations: []protocol.ConversationAssociation{assoc},
-	})
+	req := native.ModuleSessionStart{Start: start}
+	if reuse {
+		req.ReuseActiveAssociations = []protocol.ConversationAssociation{assoc}
+	}
+	return host.StartModuleSession(ctx, req)
 }
 
 func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey string) (protocol.SessionID, error) {
@@ -155,6 +165,7 @@ type pendingApprovalReview struct {
 	Approval  protocol.ApprovalID
 	Tool      string
 	Arguments json.RawMessage
+	QueuedAt  time.Time
 }
 
 type ownerApprovalReviewPayload struct {
@@ -217,7 +228,7 @@ func ownerApprovalReviewPrompt(projectName string, item assistant.Item, sessionI
 	}
 	fmt.Fprintf(&b, "Risk assessment: %s\n\n", riskTag)
 	b.WriteString("You are the task owner operating under Smart Permission (project baseline + autonomous owner approval). Decide this pending permission request yourself by calling `review_task_approval` right away so the user is not interrupted:\n")
-	b.WriteString("1. `decision=\"approve\"`: safe actions within task scope or explicitly authorized in the task description (tests, builds, linters, read-only checks, scoped commands/paths).\n")
+	b.WriteString("1. `decision=\"approve\"`: safe actions within task scope or explicitly authorized in the task description (tests, builds, linters, read-only checks, scoped commands/paths, including read-only inspection or builds/tests involving linked local sibling repositories such as `go.work` or local path dependencies).\n")
 	b.WriteString("2. `decision=\"deny\"` (with a clear `reason`): destructive, out-of-scope, or unauthorized actions, or touching secrets/credentials.\n")
 	b.WriteString("3. `decision=\"escalate\"`: ONLY irreversible or high-impact external actions requiring owner sign-off (pushing remote, production deploy, external account/billing changes).\n")
 	b.WriteString("After calling review_task_approval, keep any reply to one short line (or omit extra commentary); never copy raw approval blocks or ask the user to confirm unless you escalated.\n")
@@ -294,9 +305,15 @@ func handleOwnerApprovalReviewWake(ctx context.Context, host native.Host, event 
 		svc.escalateTaskApproval(ctx, host, item, ev)
 		return nil
 	}
+	// Never let the automated reviewer approve arguments truncated past the
+	// prompt inspection limit; escalate directly to the owner inbox.
+	if len(strings.TrimSpace(string(payload.Arguments))) > 1200 {
+		svc.escalateTaskApproval(ctx, host, item, ev)
+		return nil
+	}
 	reviewSession, err := resolveOwnerApprovalSession(ctx, host, ownerKey)
 	if err != nil || reviewSession == (protocol.SessionID{}) {
-		slog.Warn("assistant approval-review: resolve hidden owner approval session failed; escalating to inbox", "item", item.ID, "owner", ownerKey, "err", err)
+		sdklogging.Warn("tasks", "approval_review_resolve_session", sdklogging.Reason("escalating_to_inbox"), sdklogging.ErrorDetail(err))
 		svc.escalateTaskApproval(ctx, host, item, ev)
 		return nil
 	}
@@ -314,17 +331,19 @@ func handleOwnerApprovalReviewWake(ctx context.Context, host native.Host, event 
 		Tool:      payload.Tool,
 		Arguments: payload.Arguments,
 	}
+	smartPerm := protocol.PermissionSmart
 	svc.beginApprovalReviewQueue()
 	turnID, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
 		Session:        reviewSession,
 		Message:        msg,
 		Origin:         ownerApprovalReviewOrigin(),
 		IdempotencyKey: assistant.TruncateUTF8Bytes(dedupeKey, 256),
+		Permission:     &smartPerm,
 		AutoStart:      true,
 	})
 	_, completedEarly := svc.finishApprovalReviewQueue(turnID, pending, err)
 	if err != nil {
-		slog.Warn("assistant approval-review: queue owner review turn failed; escalating to inbox", "item", item.ID, "session", reviewSession.String(), "err", err)
+		sdklogging.Warn("tasks", "approval_review_queue_turn", sdklogging.Session(reviewSession.String()), sdklogging.Reason("escalating_to_inbox"), sdklogging.ErrorDetail(err))
 		svc.escalateTaskApproval(ctx, host, item, ev)
 		return nil
 	}

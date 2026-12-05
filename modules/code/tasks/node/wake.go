@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"os"
 	"path/filepath"
 	"slices"
@@ -721,7 +721,7 @@ func handleNeedsInputWake(ctx context.Context, host native.Host, event native.Wa
 		if err := reconcileSingleSchedule(ctx, host, schedKey, func(uint64) (native.WakeSchedule, bool) {
 			return native.WakeSchedule{}, false
 		}); err != nil && !faultIs(err, protocol.ErrorCodeNotFound) {
-			slog.Warn("assistant wake: failed to remove needs-input schedule", "key", schedKey, "err", err)
+			sdklogging.Warn("tasks", "remove_needs_input_schedule", sdklogging.ErrorDetail(err))
 		}
 	}
 
@@ -805,7 +805,7 @@ func removeNeedsInputSchedulesForItem(ctx context.Context, host native.Host, ite
 	prefix := needsInputItemSchedulePrefix(itemID)
 	existingList, err := host.ListWakeSchedules(ctx, prefix)
 	if err != nil {
-		slog.Warn("assistant wake: list needs-input schedules failed", "item", itemID, "err", err)
+		sdklogging.Warn("tasks", "list_needs_input_schedules", sdklogging.ErrorDetail(err))
 		return
 	}
 	for _, s := range existingList {
@@ -813,7 +813,7 @@ func removeNeedsInputSchedulesForItem(ctx context.Context, host native.Host, ite
 			continue
 		}
 		if err := host.RemoveWakeSchedule(ctx, s.Key, s.Revision); err != nil && !faultIs(err, protocol.ErrorCodeNotFound) {
-			slog.Warn("assistant wake: remove needs-input schedule failed", "key", s.Key, "err", err)
+			sdklogging.Warn("tasks", "remove_needs_input_schedule", sdklogging.ErrorDetail(err))
 		}
 	}
 }
@@ -1695,7 +1695,7 @@ func reconcileCharterAndRecordError(
 		return charter, err
 	}
 	if err != nil {
-		slog.Warn("assistant wake: charter schedule reconcile failed", "project", charter.Project.String(), "err", err)
+		sdklogging.Warn("tasks", "reconcile_charter_schedule", sdklogging.ErrorDetail(err))
 		if updated, saveErr := store.SetCharterScheduleError(charter.Project, sanitizeExternalError(err)); saveErr == nil {
 			return updated, err
 		}
@@ -1767,7 +1767,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 	for _, charter := range charters {
 		exists, existsErr := host.ProjectExists(ctx, charter.Project.String())
 		if existsErr != nil {
-			slog.Warn("assistant wake: project lookup failed during schedule reconcile", "project", charter.Project.String(), "err", existsErr)
+			sdklogging.Warn("tasks", "reconcile_project_lookup", sdklogging.ErrorDetail(existsErr))
 			_, _ = store.SetCharterScheduleError(charter.Project, sanitizeExternalError(existsErr))
 			joined = errors.Join(joined, existsErr)
 			// Keep existing schedules on transient lookup failure.
@@ -1780,7 +1780,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 					reconcileCharterSchedules(ctx, host, assistant.Charter{Project: charter.Project}),
 					removeNeedsInputSchedulesForProject(ctx, host, charter.Project),
 				); rmErr != nil {
-					slog.Warn("assistant wake: failed removing schedules for missing project", "project", charter.Project.String(), "err", rmErr)
+					sdklogging.Warn("tasks", "remove_missing_project_schedules", sdklogging.ErrorDetail(rmErr))
 					joined = errors.Join(joined, rmErr)
 				}
 			}
@@ -1797,7 +1797,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 			})
 			recErr = errors.Join(briefErr, hbErr)
 			if recErr != nil {
-				slog.Warn("assistant wake: charter schedule reconcile failed", "project", charter.Project.String(), "err", recErr)
+				sdklogging.Warn("tasks", "reconcile_charter_schedule", sdklogging.ErrorDetail(recErr))
 				_, _ = store.SetCharterScheduleError(charter.Project, sanitizeExternalError(recErr))
 			} else if charter.ScheduleError != "" {
 				_, _ = store.SetCharterScheduleError(charter.Project, "")
@@ -1825,7 +1825,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 			switch {
 			case s.Key == retiredDigestScheduleKey:
 				if rmErr := host.RemoveWakeSchedule(ctx, s.Key, s.Revision); rmErr != nil && !faultIs(rmErr, protocol.ErrorCodeNotFound) {
-					slog.Warn("assistant wake: remove retired daily report schedule failed", "err", rmErr)
+					sdklogging.Warn("tasks", "remove_retired_daily_schedule", sdklogging.ErrorDetail(rmErr))
 					joined = errors.Join(joined, rmErr)
 				}
 			case strings.HasPrefix(s.Key, briefSchedulePrefix), strings.HasPrefix(s.Key, heartbeatSchedulePrefix):
@@ -1838,7 +1838,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 					continue
 				}
 				if rmErr := host.RemoveWakeSchedule(ctx, s.Key, s.Revision); rmErr != nil && !faultIs(rmErr, protocol.ErrorCodeNotFound) {
-					slog.Warn("assistant wake: remove orphan schedule failed", "key", s.Key, "err", rmErr)
+					sdklogging.Warn("tasks", "remove_orphan_schedule", sdklogging.ErrorDetail(rmErr))
 					joined = errors.Join(joined, rmErr)
 				}
 			case strings.HasPrefix(s.Key, needsInputSchedulePrefix):
@@ -1859,7 +1859,7 @@ func reconcileAllAssistantSchedules(ctx context.Context, host native.Host, store
 				}
 				if !keep {
 					if rmErr := host.RemoveWakeSchedule(ctx, s.Key, s.Revision); rmErr != nil && !faultIs(rmErr, protocol.ErrorCodeNotFound) {
-						slog.Warn("assistant wake: remove orphan needs-input schedule failed", "key", s.Key, "err", rmErr)
+						sdklogging.Warn("tasks", "remove_orphan_needs_input_schedule", sdklogging.ErrorDetail(rmErr))
 						joined = errors.Join(joined, rmErr)
 					}
 				}

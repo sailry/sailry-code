@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -22,7 +23,7 @@ import (
 
 func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 	store := service.NewStore(t.TempDir())
-	assembly := native.Assemble(Module(store))
+	assembly := native.Assemble(Module(boardForTestStore(store)))
 
 	if PageID != bot.PageID {
 		t.Fatalf("PageID = %q, want %q", PageID, bot.PageID)
@@ -138,7 +139,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 		t.Fatalf("unexpected sidebar badge: %+v", badge)
 	}
 
-	if opts := BotOptions(store); len(opts) == 0 {
+	if opts := BotOptions(boardForTestStore(store)); len(opts) == 0 {
 		t.Fatal("BotOptions returned empty slice")
 	}
 
@@ -860,9 +861,23 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	}
 
 	bv, router := boardViewFor(store)
-	var filled []string
+	var answered []string
+	base := storeBackedTestServices(store)
 	services := view.Services{
-		Node: nodeID,
+		Node:    nodeID,
+		Prepare: base.Prepare,
+		Async:   base.Async,
+		Post:    base.Post,
+		Execute: func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
+			if call, ok := req.Command.Data.(*protocol.NativeModuleCall); ok && call != nil && call.Action == "card_answer" {
+				var p struct {
+					Answer string `json:"answer"`
+				}
+				_ = json.Unmarshal(call.Input, &p)
+				answered = append(answered, p.Answer)
+			}
+			return base.Execute(ctx, req)
+		},
 		Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
 			return &sdkproto.Snapshot{
 				Projects: []protocol.Project{{ID: projID, Name: "sailry-code-product"}},
@@ -871,10 +886,6 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 		},
 	}
 	bv.attachSlotContext(services, nil)
-	bv.setFillContactPrompt(func(_ protocol.NodeID, _, text string) bool {
-		filled = append(filled, text)
-		return true
-	})
 
 	cat := i18n.New(Locales)
 	detailTester := ui.NewTesterWith(func(c *ui.Context) {
@@ -893,25 +904,41 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !detailTester.HasText("Waiting for reply") {
 		t.Fatalf("expected Waiting for reply status in task detail, got %v", detailTester.Texts())
 	}
+	// Selecting an option row does not submit until Confirm is clicked.
 	btn, ok := detailTester.AccessByRole(ui.RoleButton, opts[0])
 	if !ok {
-		t.Fatalf("missing structured option button %q in task detail", opts[0])
+		t.Fatalf("missing structured option row %q in task detail", opts[0])
 	}
 	detailTester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
 	detailTester.Frame()
-	wantPrompt := fmt.Sprintf("Reply to #T-%d: %s", item.ID, opts[0])
-	if len(filled) != 1 || filled[0] != wantPrompt {
-		t.Fatalf("detail option click filled %v, want [%q]", filled, wantPrompt)
+	if len(answered) != 0 {
+		t.Fatalf("selecting option row should not submit before Confirm: %v", answered)
+	}
+	confirmBtn, ok := detailTester.AccessByRole(ui.RoleButton, "Confirm")
+	if !ok {
+		t.Fatalf("missing Confirm button in task detail: %v", detailTester.Texts())
+	}
+	detailTester.ClickAt(confirmBtn.Bounds.X+confirmBtn.Bounds.W/2, confirmBtn.Bounds.Y+confirmBtn.Bounds.H/2)
+	detailTester.Frame()
+	if len(answered) != 1 || answered[0] != opts[0] {
+		t.Fatalf("detail Confirm submitted %v, want [%q]", answered, opts[0])
+	}
+	afterDetail, _, _ := store.Item(item.ID)
+	if afterDetail.NeedsInput != "" {
+		t.Fatalf("expected card_answer to clear NeedsInput, got %+v", afterDetail)
 	}
 
-	var sent []string
+	// Re-arm NeedsInput to test in-message sailry-task-ask card + Other inline input flow.
+	item, _, err = store.MarkNeedsInputWithOptionsDelta(afterDetail.ID, afterDetail.Revision, "[#T-1](sailry-task://1) choose how to proceed.", opts)
+	if err != nil {
+		t.Fatalf("MarkNeedsInputWithOptionsDelta 2: %v", err)
+	}
+	bv.forceReload()
 	bv.bindTaskContact(bot.SlotContext{
-		Node:              nodeID,
-		CanWrite:          true,
-		Services:          services,
-		Contact:           bot.ContactView{Key: contactKey, Kind: "group"},
-		FillContactPrompt: func(_ protocol.NodeID, _, text string) bool { filled = append(filled, text); return true },
-		SendContactPrompt: func(_ protocol.NodeID, _, text string) bool { sent = append(sent, text); return true },
+		Node:     nodeID,
+		CanWrite: true,
+		Services: services,
+		Contact:  bot.ContactView{Key: contactKey, Kind: "group"},
 	})
 	askJSON := fmt.Sprintf(`{"item":%d,"revision":%d,"title":%q,"question":%q,"options":[%q,%q]}`, item.ID, item.Revision, item.Title, item.NeedsInput, opts[0], opts[1])
 
@@ -921,28 +948,43 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 		if !renderTaskAskBlock(c, bv, router, nodeID, askJSON) {
 			t.Fatal("renderTaskAskBlock returned false")
 		}
-	}, 760, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	}, 760, 420, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	cardTester.SetLocale("en")
 	cardTester.Frame()
 
+	// Selecting Other reveals inline input; switching to option 1 and clicking Confirm submits directly.
+	otherBtn, ok := cardTester.AccessByRole(ui.RoleButton, "Other")
+	if !ok {
+		t.Fatalf("missing Other option row in sailry-task-ask card: %v", cardTester.Texts())
+	}
+	cardTester.ClickAt(otherBtn.Bounds.X+otherBtn.Bounds.W/2, otherBtn.Bounds.Y+otherBtn.Bounds.H/2)
+	cardTester.Frame()
+	if _, hasInput := cardTester.Access("Enter your reply…"); !hasInput {
+		t.Fatalf("selecting Other should reveal inline reply input: %v", cardTester.Texts())
+	}
+
 	cardBtn, ok := cardTester.AccessByRole(ui.RoleButton, opts[1])
 	if !ok {
-		t.Fatalf("missing structured option button %q in sailry-task-ask in-message card", opts[1])
+		t.Fatalf("missing structured option row %q in sailry-task-ask in-message card", opts[1])
 	}
 	cardTester.ClickAt(cardBtn.Bounds.X+cardBtn.Bounds.W/2, cardBtn.Bounds.Y+cardBtn.Bounds.H/2)
 	cardTester.Frame()
-	wantPrompt2 := fmt.Sprintf("Reply to #T-%d: %s", item.ID, opts[1])
-	if len(sent) != 1 || sent[0] != wantPrompt2 {
-		t.Fatalf("in-message card option click sent %v, want [%q]", sent, wantPrompt2)
+	cardConfirm, ok := cardTester.AccessByRole(ui.RoleButton, "Confirm")
+	if !ok {
+		t.Fatalf("missing Confirm button in sailry-task-ask card: %v", cardTester.Texts())
 	}
-	// After clicking an option, the in-message card flips to read-only resolved state.
+	cardTester.ClickAt(cardConfirm.Bounds.X+cardConfirm.Bounds.W/2, cardConfirm.Bounds.Y+cardConfirm.Bounds.H/2)
+	cardTester.Frame()
+	if len(answered) != 2 || answered[1] != opts[1] {
+		t.Fatalf("in-message card Confirm submitted %v, want second [%q]", answered, opts[1])
+	}
+	// After confirming, the in-message card flips to read-only resolved state and store is cleared.
 	if _, stillOpen := cardTester.AccessByRole(ui.RoleButton, opts[0]); stillOpen {
-		t.Fatal("expected sailry-task-ask card to hide option buttons after selection")
+		t.Fatal("expected sailry-task-ask card to hide option rows after confirmation")
 	}
-	// Clicking option buttons must not mutate store directly.
-	after, _, _ := store.Item(item.ID)
-	if after.NeedsInput == "" || after.NeedsInputOptions.Len() != len(opts) {
-		t.Fatalf("store was unexpectedly mutated by UI click: %+v", after)
+	afterCard, _, _ := store.Item(item.ID)
+	if afterCard.NeedsInput != "" {
+		t.Fatalf("expected card_answer from in-message card to clear NeedsInput, got %+v", afterCard)
 	}
 }
 
@@ -1170,6 +1212,7 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 	var staged []string
 	var cancelled bool
 	bv, r := boardViewFor(store)
+	var answered []string
 	services := view.Services{
 		Node: node,
 		FillSessionDraft: func(protocol.NodeID, protocol.SessionID, string) bool {
@@ -1179,8 +1222,19 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 			return protocol.NewRequest(node, cmd)
 		},
 		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
-			if strings.Contains(fmt.Sprintf("%+v", req.Command.Data), "card_cancel") {
-				cancelled = true
+			if call, ok := req.Command.Data.(*protocol.NativeModuleCall); ok && call != nil {
+				switch call.Action {
+				case "card_cancel":
+					cancelled = true
+				case "card_answer":
+					var p struct {
+						Answer string `json:"answer"`
+					}
+					_ = json.Unmarshal(call.Input, &p)
+					answered = append(answered, p.Answer)
+					raw, _ := json.Marshal(item)
+					return protocol.Output{Kind: "native_module_result", Data: protocol.NativeModuleResult{Output: raw}}, nil
+				}
 			}
 			return protocol.Output{}, nil
 		},
@@ -1204,6 +1258,9 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 			return true
 		},
 	})
+	if !bv.fillTaskPrompt(item, "Option A") || len(staged) != 1 || staged[0] != "Option A" {
+		t.Fatalf("expected brand-new contact FillContactPrompt fallback, got %q", staged)
+	}
 
 	tt := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, cat)
@@ -1215,12 +1272,18 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 
 	optBtn, ok := tt.AccessByRole(ui.RoleButton, "Option A")
 	if !ok {
-		t.Fatal("missing Option A button")
+		t.Fatal("missing Option A option row")
 	}
 	tt.ClickAt(optBtn.Bounds.X+optBtn.Bounds.W/2, optBtn.Bounds.Y+optBtn.Bounds.H/2)
 	tt.Frame()
-	if len(staged) != 1 || !strings.Contains(staged[0], "Option A") {
-		t.Fatalf("expected Option A staged via FillContactPrompt fallback, got %q", staged)
+	confirmBtn, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_ask_confirm"))
+	if !ok {
+		t.Fatal("missing Confirm button in structured ask-options decision box")
+	}
+	tt.ClickAt(confirmBtn.Bounds.X+confirmBtn.Bounds.W/2, confirmBtn.Bounds.Y+confirmBtn.Bounds.H/2)
+	tt.Frame()
+	if len(answered) != 1 || answered[0] != "Option A" {
+		t.Fatalf("expected Option A submitted via card_answer, got %q", answered)
 	}
 
 	cancelBtn, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_menu_cancel"))

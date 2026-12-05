@@ -118,8 +118,13 @@ func TestSSHDispatchPrivacy(t *testing.T) {
 			if fault.ReportRef != "" {
 				t.Fatal("cancelled SSH operation has a report reference")
 			}
-		} else if !sdktest.ValidReportRef(fault.ReportRef) {
-			t.Fatal("SSH refusal has no valid report reference")
+		} else {
+			if reason == protocol.SSHAuthFailed {
+				level = "WARN"
+			}
+			if !sdktest.ValidReportRef(fault.ReportRef) {
+				t.Fatal("SSH refusal has no valid report reference")
+			}
 		}
 		outcomes = append(outcomes, sshLogOutcome{request: request, ref: fault.ReportRef, level: level, fields: map[string]string{
 			"area": "command", "operation": request.Command.Kind, "phase": phase, "code": string(code),
@@ -315,7 +320,7 @@ func assertSSHReports(t *testing.T, ctx context.Context, node *native.Node, serv
 	t.Helper()
 	wanted := make(map[string]sshLogOutcome)
 	for _, outcome := range outcomes {
-		if outcome.ref == "" {
+		if outcome.ref == "" || outcome.level != "ERROR" {
 			continue
 		}
 		if _, exists := wanted[outcome.ref]; exists {

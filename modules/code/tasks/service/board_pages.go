@@ -31,15 +31,26 @@ func boardDigest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// BoardFileVersion identifies the atomic file replacement behind a projection.
-type BoardFileVersion struct{ info fs.FileInfo }
+// BoardFileVersion identifies the atomic file replacement or database write
+// generation behind a projection.
+type BoardFileVersion struct {
+	info  fs.FileInfo
+	dbSeq uint64
+	useDB bool
+}
 
 func (s *Store) BoardFileVersion() BoardFileVersion {
+	if db := s.activeDB(); db != nil {
+		return BoardFileVersion{dbSeq: db.WriteSequence(), useDB: true}
+	}
 	info, _ := os.Stat(s.path)
-	return BoardFileVersion{info}
+	return BoardFileVersion{info: info}
 }
 
 func (v BoardFileVersion) Matches(other BoardFileVersion) bool {
+	if v.useDB || other.useDB {
+		return v.useDB && other.useDB && v.dbSeq != 0 && v.dbSeq == other.dbSeq
+	}
 	return v.info != nil && other.info != nil && os.SameFile(v.info, other.info) &&
 		v.info.Size() == other.info.Size() && v.info.ModTime().Equal(other.info.ModTime())
 }

@@ -121,9 +121,9 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			// Every contact dispatches, reads its work and project feedback, and
 			// answers questions; a Group's lead also triages feedback and reviews
 			// deliveries and approvals before the owner sees them.
-			want := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "list_triage_items", "read_triage_detail", "answer_task_question", "read_task_session"}
+			want := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "list_triage_items", "read_triage_detail", "answer_task_question", "read_task_session", "triage_external_item", "return_task_for_rework", "accept_task", "cancel_task", "review_task_approval"}
 			if kind == assistant.SquadDeskAssociation {
-				want = append(want, "triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "cancel_task", "review_task_approval")
+				want = append(want, "request_member_opinions")
 			}
 			for _, toolName := range want {
 				if !slices.Contains(offered, toolName) {
@@ -131,10 +131,8 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 				}
 			}
 			if kind == assistant.BotDeskAssociation {
-				for _, disallowed := range []string{"triage_external_item", "return_task_for_rework", "request_member_opinions", "accept_task", "cancel_task", "review_task_approval"} {
-					if slices.Contains(offered, disallowed) {
-						t.Fatalf("bot_desk unexpectedly exposed group-only tool %q in %v", disallowed, offered)
-					}
+				if slices.Contains(offered, "request_member_opinions") {
+					t.Fatalf("bot_desk unexpectedly exposed group-only tool %q in %v", "request_member_opinions", offered)
 				}
 			}
 			desk.mu.Lock()
@@ -148,7 +146,7 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			if bytes.Count(prompt, []byte("Private guidance for designer")) != wantPrivate || bytes.Contains(prompt, []byte("Private guidance for reviewer")) {
 				t.Fatal("the model received the wrong contact's private memories")
 			}
-			if !bytes.Contains(prompt, []byte("This is your own discussion with the owner")) || bytes.Contains(prompt, []byte(mine.Instructions)) != bot || bytes.Contains(prompt, []byte(other.Instructions)) || !bot && !bytes.Contains(prompt, []byte(squad.Instructions)) {
+			if !bytes.Contains(prompt, []byte("Assign project work to yourself")) || bytes.Contains(prompt, []byte(mine.Instructions)) != bot || bytes.Contains(prompt, []byte(other.Instructions)) || !bot && !bytes.Contains(prompt, []byte(squad.Instructions)) {
 				t.Fatal("the contact did not use its own instructions")
 			}
 			dispatch := func(id string, p protocol.Project, extra map[string]any) nodetest.Step {
@@ -243,11 +241,10 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			}
 			desk.Reset(dispatch("takeover", first, map[string]any{"item": outsider.ID, "revision": outsider.Revision}), nodetest.Step{})
 			attempt := submitAssistantTurn(t, owner, hello.Session, "Start another Bot's card.")
-			assistantAwaitTurnStatus(t, owner, attempt, func(protocol.ConversationApproval) string { return "approve" }, func(run protocol.ConversationRun) {
-				if run.Turn != attempt.ID || run.Status != protocol.ConversationStatusFailed || run.Error == nil || run.Error.Code != nativeprotocol.ErrorCodePermissionDenied || run.Error.Message != "the task is outside this contact's assignments" {
-					t.Fatalf("unexpected outcome of foreign card dispatch: %+v", run)
-				}
-			})
+			assistantAwaitTurn(t, owner, attempt, nil)
+			if output, _ := desk.Observation("takeover"); !strings.Contains(output, "the task is outside this contact's assignments") {
+				t.Fatalf("foreign card dispatch did not return the contact-scope denial: %q", output)
+			}
 
 			desk.Reset(nodetest.Step{ID: "mine", Tool: listProjectTasks, Arguments: nodetest.Arguments(map[string]any{})}, nodetest.Step{})
 			query := submitAssistantTurn(t, owner, hello.Session, "How is my work doing?")

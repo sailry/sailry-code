@@ -137,7 +137,7 @@ func (data *storeData) executionCursor(item *Item) (sequence uint64, manual bool
 				}
 				failedStart = false
 			}
-		case RecordExecutionLinked:
+		case RecordExecutionLinked, RecordHandoff:
 			if record.Assignment == item.Assignment {
 				return sequence, manual, decision
 			}

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -55,7 +56,7 @@ func (p *repository) switchBranch(action native.GitAction, status protocol.GitSt
 	branches := p.branches
 	p.Project.Confirm("git_switch_confirm", action.Target, func(done func(bool)) {
 		if !remote {
-			command := protocol.Command{Kind: "switch_git_branch", Data: protocol.CommandSwitchGitBranchPayload{Worktree: p.host.Worktree, Name: action.Target, Commit: action.Secondary, ExpectedHead: status.Head, ExpectedBranch: status.Branch, ExpectedIndex: workspaceIndex(status)}}
+			command := codecmd.MustCommand("git", "switch_git_branch", false, protocol.CommandSwitchGitBranchPayload{Worktree: p.host.Worktree, Name: action.Target, Commit: action.Secondary, ExpectedHead: status.Head, ExpectedBranch: status.Branch, ExpectedIndex: workspaceIndex(status)})
 			p.runBranchSwitch(command, action, "", done)
 			return
 		}
@@ -78,7 +79,7 @@ func (p *repository) switchBranch(action native.GitAction, status protocol.GitSt
 	p.Project.SetPromptAction("git_switch_confirm_action")
 }
 func (p *repository) gitCommand(status protocol.GitStatus, action protocol.GitAction) protocol.Command {
-	return protocol.Command{Kind: "run_git_action", Data: protocol.CommandRunGitActionPayload{Worktree: p.host.Worktree, Action: action, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head, ExpectedBranch: status.Branch}}
+	return codecmd.MustCommand("git", "run_git_action", false, protocol.CommandRunGitActionPayload{Worktree: p.host.Worktree, Action: action, ExpectedIndex: workspaceIndex(status), ExpectedHead: status.Head, ExpectedBranch: status.Branch})
 }
 func (p *repository) runBranchSwitch(command protocol.Command, branch native.GitAction, local string, finish func(bool)) {
 	p.view.switchPending = nil
@@ -96,8 +97,8 @@ func (p *repository) runBranchSwitch(command protocol.Command, branch native.Git
 		} else if code, _ := p.host.Fault(err); code == protocol.ErrorCodeConflict {
 			p.view.switchPending = []native.WorkspaceOperation{{Label: "git_stash_switch", Run: func(*ui.Context) {
 				delete(p.failedReads, "git-stash-switch")
-				p.read("git-stash-switch", protocol.Command{Kind: "inspect_git", Data: protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}}, func(c *ui.Context, out protocol.Output) {
-					status, ok := protocol.DataAs[protocol.GitStatus](out.Data)
+				p.read("git-stash-switch", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) {
+					status, ok := codecmd.Decode[protocol.GitStatus](out)
 					if !ok {
 						return
 					}

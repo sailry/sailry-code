@@ -6,7 +6,7 @@
 
 ```text
 cmd/sailry-code-desktop ─▶ codedesktop.Assembly() ─▶ Harness sdk/desktop + 7 Code desktop modules
-                         └▶ codehost.Assembly()    ─▶ Harness sdk/native/node + 6 Code node modules
+                         └▶ codehost.Assembly()    ─▶ Harness sdk/native/node + Code node modules
 
 cmd/sailry-code-host    ─▶ codehost.Assembly()    ─▶ Headless Host runtime + Code node modules
 
@@ -30,16 +30,16 @@ Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its pu
 
 | Component | Responsibility |
 | --- | --- |
-| `cmd/sailry-code-desktop` | Desktop binary (`mygo.json` v`0.4.0-alpha.6`, `ai.sailry.desktop`, bilingual `--demo` workspace seeder, macOS/Windows packaging scripts) |
+| `cmd/sailry-code-desktop` | Desktop binary (`mygo.json` v`0.4.0`, `ai.sailry.desktop`, bilingual `--demo` workspace seeder, macOS/Windows packaging scripts) |
 | `cmd/sailry-code-host` | Headless `sailry-host` binary and Host archive packaging wrapper |
 | `cmd/update-feed` | Ed25519 Desktop update catalog signer using `sdk/release.PublishDesktop` |
 | `cmd/package-env.sh` | Packaging environment (`SAILRY_PRODUCT=code`, Desktop/Host entry paths, release repository) |
 | `internal/product` | Product identity (`ID="code"`, `~/.sailry-code`, `~/.sailry` legacy migration, embedded update public key) |
 | `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
-| `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` with Code's 7 Node modules |
+| `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` with Code's native Node modules |
 | `modules/code/*` | Native Code Desktop, Node, and backend service implementations |
 | `apps/mobile` | Flutter controller (`sailry_code_mobile`), `codeAssembly`, Code `git` & `files` project resources |
-| `internal/testsupport`, `internal/visualparity` | Shared Go test fixtures and visual parity comparisons against legacy plugin baselines |
+| `internal/testsupport` | Shared Go test fixtures |
 
 ## Native developer modules (`modules/code/`)
 
@@ -48,10 +48,10 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 | Module | Replaces | Desktop (`codedesktop`) | Node (`codehost`) & Backend Service |
 | --- | --- | --- | --- |
 | `tasks` | — | Shared sidebar (Bots with `Records` header action, Groups, Projects), Contact Card (`ConversationSpec.Overview`), right-panel Task Detail tab (`PanelTabSpec`), Records page, live conversation task strips (` ```tasks `), in-message ask cards (` ```sailry-task-ask `), `sailry-task://` links, and `@` task entity references | Stores task records, project charters, reports, approval/blocked inbox records, and external sources; registers `bot_desk`/`squad_desk` discussions, silent internal pre-review/approval sessions, task tools, scheduled checks and briefs, and source sync while Harness owns the roster, conversation history, permissions, and execution |
-| `databases` | `databases` | `page:databases` (default-pinned, `moejs` view, `database` link handler, `@` mention registration via `RegisterComposerReference`) | `databasesnode.Module()` (`DatabaseServiceProvider`), MySQL (`go-sql-driver/mysql`), PostgreSQL (`pgx/v5`), SQLite (`modernc.org/sqlite`), optional SSH tunnel, 5 tools (`database_catalog`, `database_query`, `database_execute`, `database_connections`, `database_save_connection`) |
+| `databases` | `databases` | `page:databases` (default-pinned, native Go `mygo/ui` view, `database` link handler, `@` mention registration via `RegisterComposerReference`) | `databasesnode.Module()` (`DatabaseServiceProvider`), MySQL (`go-sql-driver/mysql`), PostgreSQL (`pgx/v5`), SQLite (`modernc.org/sqlite`), optional SSH tunnel, 5 tools (`database_catalog`, `database_query`, `database_execute`, `database_connections`, `database_save_connection`) |
 | `files` | `files` / `files-workspace` | `native.FilesPage` (default-pinned), `native.Files` conversation panel (`Cmd+P`), file tree/search/tabs/trash/transfers, `file`/`directory` links | Uses Harness's `modules/files/node` via `HarnessAssembly()` for `find_files`, `search_files`, `read_file`, and other file tools |
 | `git` | `git` | `page:git` (`Ctrl+Shift+G`, default-pinned, checkpoint history), project context menu, replaces `git` slot controls (`branch`, `manage`, `changes`) | `gitnode.Module()` (`WorkspaceServiceProvider{Git: true}`), native Git + `go-git/v5` engine, repo watch, `clone` preparer, hunk checkpoints, workspace commands, 2 read-only tools (`git_status`, `git_diff`) using the same Git service |
-| `ssh` | `ssh` | `page:ssh` (default-pinned, `moejs` view, `@` mention registration via `RegisterComposerReference`), SFTP transfer worker, session tabs, `ssh` link handler | `sshnode.Module()` (`SSHServiceProvider`), `x/crypto/ssh` + `pkg/sftp` pool, remote command & file transfers, remote `sailry-host` install/update, 4 tools (`ssh_run`, `ssh_transfer`, `ssh_connections`, `ssh_save_connection`) |
+| `ssh` | `ssh` | `page:ssh` (default-pinned, native Go `mygo/ui` view, `@` mention registration via `RegisterComposerReference`), SFTP transfer worker, session tabs, `ssh` link handler | `sshnode.Module()` (`SSHServiceProvider`), `x/crypto/ssh` + `pkg/sftp` pool, remote command & file transfers, remote `sailry-host` install/update, 4 tools (`ssh_run`, `ssh_transfer`, `ssh_connections`, `ssh_save_connection`) |
 | `terminal` | `commands` slots | Registered main-workspace terminal pane for project rows and header tabs, `native.Terminal` panel (`Ctrl+\``), project "new terminal" action, `settings.Terminal` page, replaces `commands` terminal slots (`terminal-cli`, `terminal-menu-new`, `terminal-menu-cli`) | `terminalnode.Module()` (`TerminalServiceProvider` via `node.NewTerminalService`) + embedded `python` skill (`$SAILRY_PYTHON`, Python 3.12.13) |
 | `worktrees` | `worktrees` | Project/conversation worktree workflows (`worktree_create`, `worktree_manage`, `worktree_fork_from`, branch forks), replaces `worktrees` controls (`location`, `manage`, `create`, `fork`) | `worktreesnode.Module()` (`WorkspaceServiceProvider{Worktrees: true}`), managed `.sailry/worktrees/<id>` lifecycle & cleanup, 5 workspace commands, 4 tools (`list_worktrees`, `create_worktree`, `register_worktree`, `remove_worktree`) |
 
@@ -123,13 +123,13 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 
 ## Product identity, profiles, and legacy migration
 
-- **Identity (`internal/product/identity.go`)**: Sets `ID = "code"`, `Name = "Sailry Code"`, `Version = "0.4.0-alpha.6"`, and preserves installed package compatibility (`ai.sailry.desktop`, `sailry-desktop`, and `product.SuccessorHost("sailry/sailry-code")` keeping `sailry-host` / `~/.sailry-host` service layout while switching release feeds to `sailry/sailry-code`). Automated boundary, DAG, UI token, version parity, clipboard error, and locale rules are enforced by `internal/archcheck/rules_test.go`.
+- **Identity (`internal/product/identity.go`)**: Sets `ID = "code"`, `Name = "Sailry Code"`, `Version = "0.4.0"`, and preserves installed package compatibility (`ai.sailry.desktop`, `sailry-desktop`, and `product.SuccessorHost("sailry/sailry-code")` keeping `sailry-host` / `~/.sailry-host` service layout while switching release feeds to `sailry/sailry-code`). Automated boundary, DAG, UI token, version parity, clipboard error, and locale rules are enforced by `internal/archcheck/rules_test.go`.
 - **Profiles**: Default Desktop and foreground Host profile is `~/.sailry-code`; `just desktop dev` uses `~/.sailry-code-dev`; `just desktop <name>` uses `.runtime/profiles/<name>`.
 - **Crash-safe legacy adoption**: With `LegacyProfile = "~/.sailry"`, starting Desktop without `--data-dir` when `~/.sailry-code` is absent and `~/.sailry` is stopped runs Harness's journaled migration (`~/.sailry-code.legacy-profile/`), relocating stored profile paths, keeping database backups, and repairing linked Git worktree metadata.
 
 ## Mobile architecture (`apps/mobile`)
 
-- Package `sailry_code_mobile` (`0.4.0-alpha.6+42`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
+- Package `sailry_code_mobile` (`0.4.0+43`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
 - `lib/assembly/code.dart` registers Bots, chat, devices and settings. The devices page opens project resources. The assembly also registers `DraftWorkspace` for worktree and branch selection and `ModePicker` for the `code`, `plan` and `flagship` modes. Its `createDemo` factory supplies Code's sample contacts, group conversations, task reports and review commands to the local demo host.
 - Pairing scans the desktop's remote invitation. Mobile reaches executor projects through that desktop and shows desktop availability when the connection drops.
 - Mobile report links read one authorized task from the originating desktop. The execution link follows that task's saved Node through the same desktop. An offline executor leaves the delivered report readable, and a removed session on an online executor opens a new conversation in its original project and worktree.

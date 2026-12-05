@@ -22,9 +22,6 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 	}
 
 	assembly := codehost.Assembly()
-	if assembly.Terminal != nil || assembly.Databases != nil || assembly.SSH != nil || assembly.LegacyWorkspaceModules {
-		t.Fatal("Code assembly should select modules without service overrides or legacy selection")
-	}
 	if assembly.BundledDefaults == nil || len(assembly.BundledDefaults) != 0 {
 		t.Fatalf("Code must explicitly select no default plugins: %#v", assembly.BundledDefaults)
 	}
@@ -35,8 +32,7 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 		t.Fatalf("Code assembly has %d modules, want %d", len(assembly.Modules), len(base.Modules)+len(development))
 	}
 	seen := make(map[string]bool, len(assembly.Modules))
-	var workspace node.WorkspaceServices
-	var database, ssh, terminal bool
+	var hasGit, hasWorktrees, database, ssh, terminal bool
 	for _, module := range assembly.Modules {
 		id := module.ID()
 		if seen[id] {
@@ -46,20 +42,24 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 		if _, ok := development[id]; ok {
 			development[id] = true
 		}
-		if provider, ok := module.(node.WorkspaceServiceProvider); ok {
-			services := provider.WorkspaceServices()
-			if services.Bind == nil {
-				t.Fatalf("workspace provider %q has no handler binding", id)
+		if _, ok := module.(node.WorkspaceExtension); ok {
+			if id == "git" {
+				hasGit = true
 			}
-			workspace.Git = workspace.Git || services.Git
-			workspace.Worktrees = workspace.Worktrees || services.Worktrees
+			if id == "worktrees" {
+				hasWorktrees = true
+			}
 		}
-		_, hasDatabase := module.(node.DatabaseServiceProvider)
-		_, hasSSH := module.(node.SSHServiceProvider)
-		_, hasTerminal := module.(node.TerminalServiceProvider)
+		hasDatabase, hasSSH, hasTerminal := false, false, false
+		if handler, ok := module.(node.CommandHandler); ok {
+			cmds := handler.RegisteredCommands()
+			_, hasDatabase = cmds["query_database"]
+			_, hasSSH = cmds["check_ssh"]
+			_, hasTerminal = cmds["create_terminal"]
+		}
 		database, ssh, terminal = database || hasDatabase, ssh || hasSSH, terminal || hasTerminal
 	}
-	if !workspace.Git || !workspace.Worktrees || !database || !ssh || !terminal {
+	if !hasGit || !hasWorktrees || !database || !ssh || !terminal {
 		t.Fatal("Code modules did not provide all development services")
 	}
 	for id, present := range development {

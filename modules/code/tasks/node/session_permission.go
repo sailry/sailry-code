@@ -58,17 +58,82 @@ func (s *BoardService) queueTaskSessionTurn(ctx context.Context, host native.Hos
 	return admitted, err
 }
 
+func (s *BoardService) guideTaskSessionTurn(ctx context.Context, host native.Host, item assistant.Item, turn native.ModuleTurn) (protocol.TurnID, bool, error) {
+	if host == nil || s == nil || s.store == nil {
+		return protocol.TurnID{}, false, permissionDenied("task permission authority is unavailable")
+	}
+	if item.ID == 0 || item.Node != host.LocalNodeID() || item.Assignment == (protocol.SessionID{}) || turn.Session != item.Assignment || executionNodeFor(item) != host.LocalNodeID() {
+		return protocol.TurnID{}, false, permissionDenied("open the task on its execution node")
+	}
+	guidanceHost, ok := host.(native.TaskTurnGuidanceHost)
+	if !ok {
+		return protocol.TurnID{}, false, &protocol.Fault{
+			Code:    protocol.ErrorCodeBusy,
+			Message: fmt.Sprintf("task #%d session is currently running; wait for it to finish or stop it first", item.ID),
+		}
+	}
+	if err := host.CheckProjectAccess(ctx, item.Project, true); err != nil {
+		return protocol.TurnID{}, false, err
+	}
+	if err := host.CheckSessionAccess(ctx, item.Assignment); err != nil {
+		return protocol.TurnID{}, false, err
+	}
+	expected, err := s.reusedTaskPermission(ctx, host, item)
+	if err != nil {
+		return protocol.TurnID{}, false, err
+	}
+	turn.Message.ExternalSender = &protocol.ConversationExternalSender{ExternalID: fmt.Sprintf("%s%d:%s:%s", taskPermissionSender, item.ID, expected, taskClaimDigest(item, turn.Message.Text)), Channel: "Tasks"}
+	admitted, guided, err := guidanceHost.GuideModuleTurnWithPermission(ctx, turn, expected)
+	if err == nil && admitted == (protocol.TurnID{}) {
+		return admitted, guided, invalidCall("execution node returned no queued turn")
+	}
+	return admitted, guided, err
+}
+
 func isolatedTaskTurnUnavailable() error {
 	return permissionDenied("this Node cannot isolate a task follow-up from conversation guidance; the input was not queued")
 }
 
+func taskPermissionRank(p protocol.Permission) int {
+	switch p {
+	case protocol.PermissionAsk:
+		return 0
+	case protocol.PermissionProject:
+		return 1
+	case protocol.PermissionSmart:
+		return 2
+	case protocol.PermissionFull:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func minTaskPermission(a, b protocol.Permission) protocol.Permission {
+	if taskPermissionRank(b) < taskPermissionRank(a) {
+		if b == protocol.PermissionProject {
+			return protocol.PermissionAsk
+		}
+		return b
+	}
+	return a
+}
+
 func (s *BoardService) reusedTaskPermission(ctx context.Context, host native.Host, item assistant.Item) (protocol.Permission, error) {
 	perm, err := s.boundTaskPermission(ctx, host, item)
-	if err == nil && perm == "" {
-		// Legacy local tasks can only continue in a separately captured Ask turn.
-		return protocol.PermissionAsk, nil
+	if err != nil {
+		return "", err
 	}
-	return perm, err
+	if perm == "" {
+		// Legacy local tasks can only continue in a separately captured Ask turn.
+		perm = protocol.PermissionAsk
+	}
+	if host != nil && item.Assignment != (protocol.SessionID{}) {
+		if sess, serr := host.ReadSession(ctx, item.Assignment); serr == nil && sess.Config.Permission != "" {
+			perm = minTaskPermission(perm, sess.Config.Permission)
+		}
+	}
+	return perm, nil
 }
 
 func (s *BoardService) boundTaskPermission(ctx context.Context, host native.Host, item assistant.Item) (protocol.Permission, error) {
@@ -153,8 +218,22 @@ func (module) ModelContextForTurn(ctx context.Context, host native.Host, inv *na
 			})
 		}
 	}
-	if inv == nil || !(hasAssistantTurnOrigin(inv, taskAnswerOrigin().Label) || hasAssistantTurnOrigin(inv, taskFollowUpOrigin().Label) || hasAssistantTurnOrigin(inv, preReviewReworkOrigin().Label)) {
+	if inv == nil {
 		return nil, nil
+	}
+	referencedTaskCtx := func() []string {
+		if host == nil || inv.ProjectTask == nil || inv.Session.Project == nil || *inv.Session.Project == (protocol.ProjectID{}) || inv.Session.Delegation != nil {
+			return nil
+		}
+		if svc, ok := boardServiceFor(host); ok && svc != nil && svc.store != nil {
+			if block := referencedTasksContextBlock(svc, host, *inv.Session.Project, inv.Message.Text); block != "" {
+				return []string{block}
+			}
+		}
+		return nil
+	}
+	if !(hasAssistantTurnOrigin(inv, taskAnswerOrigin().Label) || hasAssistantTurnOrigin(inv, taskFollowUpOrigin().Label) || hasAssistantTurnOrigin(inv, preReviewReworkOrigin().Label)) {
+		return referencedTaskCtx(), nil
 	}
 	if inv.Message.ExternalSender == nil {
 		return nil, permissionDenied("missing task permission binding")
@@ -198,5 +277,5 @@ func (module) ModelContextForTurn(ctx context.Context, host native.Host, inv *na
 	if err != nil || live != inv.Turn.Config.Permission {
 		return nil, permissionDenied("execution permission changed before this turn started")
 	}
-	return nil, nil
+	return referencedTaskCtx(), nil
 }

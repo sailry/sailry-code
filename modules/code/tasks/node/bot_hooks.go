@@ -94,7 +94,11 @@ func taskIMCommandHandler(ctx context.Context, host native.Host, channel bot.Cha
 		TargetRecipient:    channel.TargetRecipient,
 		AllowOwnerCommands: channel.AllowOwnerCommands,
 	}
-	handled, replyText, mutatedBoard, err := handleOwnerIMCommand(ctx, host, svc, src, session, text)
+	taskHost := host
+	if svc.host != nil {
+		taskHost = svc.host
+	}
+	handled, replyText, mutatedBoard, err := handleOwnerIMCommand(ctx, taskHost, svc, src, session, text)
 	if err != nil {
 		return false, "", err
 	}

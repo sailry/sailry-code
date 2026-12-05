@@ -2,10 +2,12 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -19,7 +21,8 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 		Settle: func(_ context.Context, request protocol.Request) (protocol.Output, error) {
 			runs++
 			sent = request.ID
-			if request.Target != node || request.Plugin != nil || request.Command.Kind != "query_database" {
+			mod, act, isMod := codecmd.ActionOf(request.Command)
+			if request.Target != node || request.Plugin != nil || !isMod || mod != "databases" || act != "query_database" {
 				t.Fatalf("unexpected request: %+v", request)
 			}
 			return protocol.Output{}, &protocol.Fault{Code: protocol.ErrorCodeOutcomeUnknown, Message: "Fixture lost the reply"}
@@ -28,9 +31,10 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 			if request.ID != sent || request.Target != node {
 				t.Fatalf("inspection changed request: %+v", request)
 			}
-			return view.Receipt{State: "applied", Output: protocol.Output{Kind: "database_outcome", Data: protocol.DatabaseOutcome{
+			raw, _ := json.Marshal(protocol.DatabaseOutcome{
 				Kind: "query", Data: protocol.DatabaseResultSet{Columns: []string{"large"}, Rows: [][]protocol.DatabaseValue{{{Kind: "integer", Data: int64(math.MaxInt64)}}}},
-			}}}, nil
+			})
+			return view.Receipt{State: "applied", Output: protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}}}, nil
 		},
 	})
 	profile := protocol.DatabaseProfile{ID: protocol.NewDatabaseID(), Revision: math.MaxUint64}
@@ -52,7 +56,7 @@ func TestDatabaseReceiptUsesOriginalRequestWithoutReplaying(t *testing.T) {
 	if err != nil || flt != nil || kind != outcomeCompleted {
 		t.Fatalf("inspection failed: kind=%v, fault=%+v, err=%v", kind, flt, err)
 	}
-	outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](output.Data)
+	outcome, ok := codecmd.Decode[protocol.DatabaseOutcome](output)
 	if !ok || outcome.Kind != "query" {
 		t.Fatalf("unexpected outcome: %+v", output)
 	}
@@ -99,8 +103,12 @@ func TestDatabasePreparedConnectionUsesNativeSecretHandle(t *testing.T) {
 	if err != nil || id == (protocol.RequestID{}) {
 		t.Fatalf("prepareDatabase failed: %v", err)
 	}
-	command, ok := captured.Data.(protocol.CommandTestDatabasePayload)
-	if !ok || captured.Kind != "test_database" || command.ExpectedRevision != math.MaxUint64 || command.Password == nil || command.Password.Expose() != password {
+	mod, act, isMod := codecmd.ActionOf(captured)
+	var command protocol.CommandTestDatabasePayload
+	if isMod && mod == "databases" && act == "test_database" {
+		_ = json.Unmarshal(captured.Data.(*protocol.NativeModuleCall).Input, &command)
+	}
+	if !isMod || mod != "databases" || act != "test_database" || command.ExpectedRevision != math.MaxUint64 || command.Password == nil || command.Password.Expose() != password {
 		t.Fatal("protected credential or exact revision did not reach the native test command")
 	}
 }

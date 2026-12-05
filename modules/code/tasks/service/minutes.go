@@ -2,7 +2,7 @@ package tasks
 
 import (
 	"errors"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"slices"
 	"strings"
 	"unicode"
@@ -113,13 +113,13 @@ func (data *storeData) validateP2() (bool, error) {
 	keptWake := data.WakeUsage[:0]
 	for _, u := range data.WakeUsage {
 		if err := validateStoredWakeUsage(u); err != nil {
-			slog.Warn("assistant store: dropping invalid project wake usage entry", "project", u.Project.String(), "day", u.Day, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_wake_usage", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
 		k := wakeKey{u.Project, u.Day}
 		if seenWake[k] {
-			slog.Warn("assistant store: dropping duplicate project wake usage entry", "project", u.Project.String(), "day", u.Day)
+			sdklogging.Warn("tasks", "drop_duplicate_wake_usage", sdklogging.Reason("duplicate"))
 			dropped = true
 			continue
 		}
@@ -133,12 +133,12 @@ func (data *storeData) validateP2() (bool, error) {
 	keptMinutes := data.Minutes[:0]
 	for _, m := range data.Minutes {
 		if m.ID == 0 || seenMinutes[m.ID] {
-			slog.Warn("assistant store: dropping invalid or duplicate meeting minutes", "id", m.ID)
+			sdklogging.Warn("tasks", "drop_invalid_minutes", sdklogging.Reason("invalid_or_duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredMeetingMinutes(m); err != nil {
-			slog.Warn("assistant store: dropping invalid meeting minutes", "id", m.ID, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_minutes", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
@@ -150,7 +150,7 @@ func (data *storeData) validateP2() (bool, error) {
 	}
 	data.Minutes = keptMinutes
 	if data.NextMinutesID != 0 && data.NextMinutesID <= maxMinutesID {
-		slog.Warn("assistant store: repairing minutes ID counter", "next", data.NextMinutesID, "max", maxMinutesID)
+		sdklogging.Warn("tasks", "repair_minutes_counter", sdklogging.Reason("counter_below_max"))
 		data.NextMinutesID = maxMinutesID + 1
 	}
 	if len(data.WakeHandled) > 0 {
@@ -162,7 +162,7 @@ func (data *storeData) validateP2() (bool, error) {
 		kept := data.WakeHandled[:0]
 		for _, w := range data.WakeHandled {
 			if err := validateStoredWakeHandled(w); err != nil {
-				slog.Warn("assistant store: dropping invalid wake_handled entry", "event_id", w.EventID, "kind", w.Kind, "err", err)
+				sdklogging.Warn("tasks", "drop_invalid_wake_handled", sdklogging.ErrorDetail(err))
 				dropped = true
 				continue
 			}
@@ -185,7 +185,7 @@ func (data *storeData) validateP2() (bool, error) {
 		keptPending := data.PendingBriefWakes[:0]
 		for _, p := range data.PendingBriefWakes {
 			if err := validateStoredPendingBriefWake(p); err != nil {
-				slog.Warn("assistant store: dropping invalid pending_brief_wake entry", "project", p.Project.String(), "event_id", p.EventID, "err", err)
+				sdklogging.Warn("tasks", "drop_invalid_pending_brief_wake", sdklogging.ErrorDetail(err))
 				dropped = true
 				continue
 			}

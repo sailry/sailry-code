@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -48,7 +49,8 @@ func (d *requestDrafts) canCancel(id protocol.RequestID) bool {
 	if !ok || !draft.started {
 		return false
 	}
-	switch draft.request.Command.Kind {
+	_, action, _ := codecmd.ActionOf(draft.request.Command)
+	switch action {
 	case "run_ssh", "check_ssh", "open_ssh_terminal", "transfer_ssh":
 		return true
 	default:
@@ -97,7 +99,7 @@ func (d *requestDrafts) cancelNative(ctx context.Context, id string) error {
 	if !ok || !draft.started || !d.canCancel(draft.request.ID) {
 		return invalid("SSH operation is not owned by this workspace")
 	}
-	cancelID, err := d.create(protocol.Command{Kind: "cancel_ssh", Data: protocol.CommandCancelSshPayload{Request: draft.request.ID}})
+	cancelID, err := d.create(codecmd.MustCommand("ssh", "cancel_ssh", false, protocol.CommandCancelSshPayload{Request: draft.request.ID}))
 	if err != nil {
 		return err
 	}
@@ -110,6 +112,24 @@ func (d *requestDrafts) forgetNative(id string) {
 	d.mu.Lock()
 	delete(d.requests, id)
 	d.mu.Unlock()
+}
+
+func decodeSshOutcome(output protocol.Output) (protocol.SshOutcome, bool) {
+	if outcome, ok := codecmd.Decode[protocol.SshOutcome](output); ok {
+		return outcome, true
+	}
+	if output.Kind == "ssh_outcome" {
+		return protocol.DataAs[protocol.SshOutcome](output.Data)
+	}
+	return protocol.SshOutcome{}, false
+}
+
+func sshModuleCommand(action string, readOnly bool, data any) (protocol.Command, error) {
+	cmd, err := codecmd.Command("ssh", action, readOnly, data)
+	if err != nil {
+		return protocol.Command{}, invalid("invalid SSH command")
+	}
+	return cmd, nil
 }
 
 func dataCommand(kind string, data any) (protocol.Command, error) {
@@ -144,6 +164,7 @@ type pendingTask interface {
 	start(ctx context.Context, notify func())
 	check(ctx context.Context, notify func())
 	cancel(ctx context.Context)
+	dismiss()
 	release()
 }
 
@@ -168,7 +189,10 @@ func newSSHRequest(drafts *requestDrafts, command protocol.Command) (*sshRequest
 	return &sshRequest{drafts: drafts, command: command, id: id}, nil
 }
 
-func (r *sshRequest) commandKind() string { return r.command.Kind }
+func (r *sshRequest) commandKind() string {
+	_, action, _ := codecmd.ActionOf(r.command)
+	return action
+}
 
 func (r *sshRequest) isRunning() bool {
 	r.mu.Lock()
@@ -290,7 +314,13 @@ func (r *sshRequest) check(ctx context.Context, notify func()) {
 			if result.Ok != nil {
 				r.accept(result.Ok, nil)
 			} else if result.Err != nil {
-				r.accept(nil, result.Err)
+				// The Node has finalized this request; settle even when the
+				// recorded fault code is OutcomeUnknown so checking cannot loop.
+				r.mu.Lock()
+				f := *result.Err
+				r.fault = &f
+				r.unknown = false
+				r.mu.Unlock()
 			}
 		}
 	case "not_admitted":
@@ -299,9 +329,26 @@ func (r *sshRequest) check(ctx context.Context, notify func()) {
 }
 
 func (r *sshRequest) cancel(ctx context.Context) {
-	switch r.command.Kind {
+	switch r.commandKind() {
 	case "run_ssh", "check_ssh", "open_ssh_terminal", "transfer_ssh":
 		_ = r.drafts.cancelNative(ctx, r.id)
+	}
+}
+
+func (r *sshRequest) dismiss() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.unknown {
+		return
+	}
+	r.unknown = false
+	if r.output == nil && r.fault == nil {
+		if r.uncertainty != nil {
+			f := *r.uncertainty
+			r.fault = &f
+		} else {
+			r.fault = &protocol.Fault{Code: protocol.ErrorCodeCancelled}
+		}
 	}
 }
 
@@ -352,8 +399,14 @@ func normalizeRemotePath(path string) string {
 }
 
 func mutationPathAccess(cmd protocol.Command) pathAccess {
-	payload, ok := protocol.DataAs[protocol.CommandModifySshFilePayload](cmd.Data)
-	if !ok {
+	var payload protocol.CommandModifySshFilePayload
+	if call, ok := cmd.Data.(*protocol.NativeModuleCall); ok && call != nil {
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return pathAccess{}
+		}
+	} else if p, ok := protocol.DataAs[protocol.CommandModifySshFilePayload](cmd.Data); ok {
+		payload = p
+	} else {
 		return pathAccess{}
 	}
 	switch payload.Action.Kind {
@@ -399,10 +452,10 @@ func accessConflicts(left, right pathAccess) bool {
 
 func requestFilesChanged(r *sshRequest) bool {
 	out := r.resultOutput()
-	if out == nil || out.Kind != "ssh_outcome" {
+	if out == nil {
 		return false
 	}
-	outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data)
+	outcome, ok := decodeSshOutcome(*out)
 	return ok && outcome.Kind == "files_changed"
 }
 
@@ -465,6 +518,12 @@ func (b *fileMutationBatch) uncertaintyFault() *protocol.Fault {
 		}
 	}
 	return nil
+}
+
+func (b *fileMutationBatch) dismiss() {
+	for _, r := range b.requests {
+		r.dismiss()
+	}
 }
 
 func (b *fileMutationBatch) resultError() *protocol.Fault {

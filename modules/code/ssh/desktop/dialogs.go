@@ -334,6 +334,10 @@ func (p *sshPage) renderPendingRecoveryControls(c *ui.Context) {
 		kit.Secondary(c.Key("stop"), i18n.T(c, "ssh_stop")).OnClick(func() {
 			p.cancelPending()
 		})
+	} else {
+		kit.Secondary(c.Key("dismiss"), i18n.T(c, "close")).Disabled(running).OnClick(func() {
+			p.dismissPending(c)
+		})
 	}
 }
 
@@ -698,7 +702,7 @@ func (p *sshPage) renderTransferDialog(c *ui.Context, dlg *transferDialogState) 
 		}
 		label := tree.Path
 		if name := projectNames[*tree.Project]; name != "" {
-			label = name + " · " + tree.Path
+			label = name + " (" + tree.Path + ")"
 		}
 		opts = append(opts, kit.SelectOption{Value: tree.ID.String(), Label: label})
 	}

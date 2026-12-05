@@ -274,7 +274,7 @@ func renderTaskGroups(
 	})
 	renderGroup("running", i18n.T(c, "tasks_running"), pal.Primary, timelineFilterRunning, running, func(it service.Item) (string, int64) {
 		if bv.itemIsPreReviewing(it) {
-			return i18n.T(c, "tasks_reviewing"), it.UpdatedAt
+			return "", it.UpdatedAt
 		}
 		return "", it.CreatedAt
 	})
@@ -569,9 +569,8 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 		if !ok || snap == nil || (snap.Node != (protocol.NodeID{}) && snap.Node != node) {
 			return false
 		}
-		if key == service.LeadBot && b.store != nil {
-			chat, err := b.store.ReadSailryChat()
-			if err == nil && chat.Session != (protocol.SessionID{}) {
+		if key == service.LeadBot {
+			if chat := b.snapshot().SailryChat; chat != nil && chat.Session != (protocol.SessionID{}) {
 				for _, sess := range snap.Sessions {
 					if sess.ID == chat.Session && !sess.Archived {
 						return s.Services.FillSessionDraft(node, sess.ID, draft)
@@ -630,8 +629,8 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 		if !ok || snap == nil || (snap.Node != (protocol.NodeID{}) && snap.Node != node) {
 			return false
 		}
-		if key == service.LeadBot && b.store != nil {
-			if chat, err := b.store.ReadSailryChat(); err == nil && chat.Session != (protocol.SessionID{}) {
+		if key == service.LeadBot {
+			if chat := b.snapshot().SailryChat; chat != nil && chat.Session != (protocol.SessionID{}) {
 				for _, sess := range snap.Sessions {
 					if sess.ID == chat.Session && !sess.Archived {
 						return s.Services.SendMessage(node, sess.ID, view.SendMessageRequest{Text: text})

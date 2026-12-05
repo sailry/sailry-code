@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -24,7 +24,7 @@ func (s *BoardService) finishCancellation(ctx context.Context, host native.Host,
 	removeReworkSchedulesForItem(ctx, host, item)
 	closed, err := s.store.DismissOpenInboxForItem(item.ID)
 	if err != nil {
-		slog.Warn("assistant: close notices for cancelled task", "item", item.ID, "err", err)
+		sdklogging.Warn("tasks", "close_cancelled_notices", sdklogging.ErrorDetail(err))
 	} else {
 		resolveInboxNotices(ctx, host, closed...)
 	}
@@ -36,7 +36,7 @@ func (s *BoardService) finishCancellation(ctx context.Context, host native.Host,
 	}
 	if before.Assignment != (protocol.SessionID{}) {
 		if err := host.StopSession(ctx, before.Assignment); err != nil {
-			slog.Warn("assistant: stop cancelled task session", "item", item.ID, "err", err)
+			sdklogging.Warn("tasks", "stop_cancelled_session", sdklogging.ErrorDetail(err))
 		}
 	}
 	if before.ManagedWorktree && s.cleanupManagedWorktreeBestEffort(ctx, host, before) {
@@ -60,7 +60,7 @@ func (s *BoardService) deliverExecutionStops(ctx context.Context) {
 			_, wakeErr := s.host.PublishWake(ctx, wakeTopicRoutedStop, json.RawMessage(`{}`), "stop:"+stop.Work.String()+":"+stop.Session.String())
 			err = errors.Join(err, wakeErr)
 		}
-		slog.Warn("assistant: pending executor stop", "err", err)
+		sdklogging.Warn("tasks", "pending_executor_stop", sdklogging.ErrorDetail(err))
 	}
 }
 
@@ -109,12 +109,12 @@ func removeReworkSchedulesForItem(ctx context.Context, host native.Host, item as
 	for _, prefix := range prefixes {
 		schedules, err := host.ListWakeSchedules(ctx, prefix)
 		if err != nil {
-			slog.Warn("assistant wake: list rework schedules failed", "item", item.ID, "prefix", prefix, "err", err)
+			sdklogging.Warn("tasks", "list_rework_schedules", sdklogging.ErrorDetail(err))
 			continue
 		}
 		for _, s := range schedules {
 			if err := host.RemoveWakeSchedule(ctx, s.Key, s.Revision); err != nil && !faultIs(err, protocol.ErrorCodeNotFound) {
-				slog.Warn("assistant wake: remove rework schedule failed", "key", s.Key, "err", err)
+				sdklogging.Warn("tasks", "remove_rework_schedule", sdklogging.ErrorDetail(err))
 			}
 		}
 	}

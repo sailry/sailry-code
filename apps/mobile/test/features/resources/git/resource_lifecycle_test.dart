@@ -23,9 +23,12 @@ void main() {
         id: 'entry/fixture',
         label: 'Fixture host',
         command: (kind, data) async {
-          calls.add(kind);
-          if (kind == 'inspect_git') {
-            expect(data?['worktree'], _worktree);
+          final action = kind == 'call_native_module'
+              ? '${data?['module']}.${data?['action']}'
+              : kind;
+          calls.add(action);
+          if (action == 'git.inspect_git') {
+            expect((data?['input'] as Map?)?['worktree'], _worktree);
             return inspect.future;
           }
           return {'data': {}};
@@ -61,16 +64,18 @@ void main() {
       await tester.tap(find.text('Fixture project'));
       await tester.pumpAndSettle();
       expect(find.byType(GitOverviewCard), findsOneWidget);
-      expect(calls.where((kind) => kind == 'inspect_git'), hasLength(1));
+      expect(calls.where((action) => action == 'git.inspect_git'), hasLength(1));
 
       Navigator.of(tester.element(find.byType(ResourcesPage))).pop();
       await tester.pumpAndSettle();
       expect(find.byType(GitOverviewCard, skipOffstage: false), findsNothing);
       inspect.complete({
-        'data': {'kind': 'repository', 'branch': 'main'},
+        'data': {
+          'output': {'kind': 'repository', 'branch': 'main'},
+        },
       });
       await tester.pumpAndSettle();
-      expect(calls, isNot(contains('list_git_branches')));
+      expect(calls, isNot(contains('git.list_git_branches')));
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox.shrink());

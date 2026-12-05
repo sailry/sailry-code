@@ -51,7 +51,6 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 
 func TestCodeTerminalWithoutModule(t *testing.T) {
 	host := codehost.Assembly()
-	host.Terminal = nil
 	host.Modules = slices.DeleteFunc(host.Modules, func(module node.Module) bool { return module.ID() == "terminal" })
 	w := support.Open(t, host, native.Assemble(projects.Register, git.Register, worktrees.Register))
 	project := w.CreateProject("No terminal module", t.TempDir())

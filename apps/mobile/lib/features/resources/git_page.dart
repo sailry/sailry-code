@@ -90,27 +90,42 @@ class _GitPageState extends State<GitPage> {
     try {
       final data = {'worktree': target.worktree['id']};
       if (refresh || _status.isEmpty) {
-        final status = await target.host.command('inspect_git', data);
+        final status = await target.host.callModule(
+          'git',
+          'inspect_git',
+          readOnly: true,
+          input: data,
+        );
         if (!mounted || generation != _generation) return;
-        _status = object(status['data']);
+        _status = status;
         _branches = {};
         _log = {};
       }
       if (_status['kind'] == 'directory') return;
       // The branch card needs upstream sync on every tab.
       if (_branches.isEmpty) {
-        final branches = await target.host.command('list_git_branches', data);
+        final branches = await target.host.callModule(
+          'git',
+          'list_git_branches',
+          readOnly: true,
+          input: data,
+        );
         if (!mounted || generation != _generation) return;
-        _branches = object(branches['data']);
+        _branches = branches;
       }
       if (_tab == 'history' && _log.isEmpty) {
-        final log = await target.host.command('read_git_log', {
-          ...data,
-          'limit': 100,
-          'cursor': null,
-        });
+        final log = await target.host.callModule(
+          'git',
+          'read_git_log',
+          readOnly: true,
+          input: {
+            ...data,
+            'limit': 100,
+            'cursor': null,
+          },
+        );
         if (!mounted || generation != _generation) return;
-        _log = object(log['data']);
+        _log = log;
       }
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -137,13 +152,17 @@ class _GitPageState extends State<GitPage> {
     if (target == null) return false;
     setState(() => _busy = true);
     try {
-      final result = await target.host.command(kind, {
-        if (kind != 'create_managed_worktree')
-          'worktree': target.worktree['id'],
-        ...data,
-      });
+      final result = kind == 'create_managed_worktree'
+          ? object(
+              (await target.host.command(kind, data))['data'],
+            )
+          : await target.host.callModule(
+              'git',
+              kind,
+              input: {'worktree': target.worktree['id'], ...data},
+            );
       if (!mounted) return true;
-      final followUp = object(result['data'])['follow_up'];
+      final followUp = result['follow_up'];
       await _load();
       if (mounted && followUp != null) {
         showToast(context, text(object(followUp)['message']));
@@ -210,17 +229,22 @@ class _GitPageState extends State<GitPage> {
     final guard = _guard;
     try {
       final path = text(entry['path']);
-      final result = await target.host.command('read_git_diff', {
-        'worktree': target.worktree['id'],
-        'path': path,
-        'scope': staged ? 'staged' : 'unstaged',
-      });
+      final diff = await target.host.callModule(
+        'git',
+        'read_git_diff',
+        readOnly: true,
+        input: {
+          'worktree': target.worktree['id'],
+          'path': path,
+          'scope': staged ? 'staged' : 'unstaged',
+        },
+      );
       if (!mounted || identity != _identity) return;
       final action = await showDiffSheet(
         context,
         entry: entry,
         staged: staged,
-        diff: object(result['data']),
+        diff: diff,
         enabled: _canWrite,
       );
       if (!mounted || identity != _identity || action == null) return;
@@ -365,12 +389,16 @@ class _GitPageState extends State<GitPage> {
     if (target == null) return;
     final identity = _identity;
     try {
-      final result = await target.host.command('read_git_commit', {
-        'worktree': target.worktree['id'],
-        'commit': entry['id'],
-      });
+      final commit = await target.host.callModule(
+        'git',
+        'read_git_commit',
+        readOnly: true,
+        input: {
+          'worktree': target.worktree['id'],
+          'commit': entry['id'],
+        },
+      );
       if (!mounted || identity != _identity) return;
-      final commit = object(result['data']);
       final files = objects(commit['files']);
       await showAppSheet<void>(
         context,
@@ -402,15 +430,19 @@ class _GitPageState extends State<GitPage> {
     final generation = _generation;
     setState(() => _busy = true);
     try {
-      final result = await target.host.command('read_git_log', {
-        'worktree': target.worktree['id'],
-        'limit': 100,
-        'cursor': cursor,
-      });
+      final log = await target.host.callModule(
+        'git',
+        'read_git_log',
+        readOnly: true,
+        input: {
+          'worktree': target.worktree['id'],
+          'limit': 100,
+          'cursor': cursor,
+        },
+      );
       if (!mounted || identity != _identity || generation != _generation) {
         return;
       }
-      final log = object(result['data']);
       setState(() {
         log['entries'] = [
           ...objects(_log['entries']),

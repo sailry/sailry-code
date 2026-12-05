@@ -48,8 +48,163 @@ func parseTaskAskBlock(raw string) (taskAskBlockSpec, bool) {
 	return spec, true
 }
 
-func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, _ protocol.NodeID, raw string) bool {
-	spec, ok := parseTaskAskBlock(raw)
+type cachedTaskAskParse struct {
+	raw  string
+	spec taskAskBlockSpec
+	ok   bool
+}
+
+type taskAskSelectionState struct {
+	itemRev    uint64
+	selected   int
+	custom     string
+	submitting bool
+	cancelling bool
+}
+
+func renderAskOptionRow(c *ui.Context, key, label string, selected, disabled bool, onClick func()) {
+	pal := theme.Of(c)
+	row := ui.ButtonBase(c.Key(key)).Label(label).FillWidth().Padding(10, 12).Radius(pal.Radius).
+		Gap(10).AlignItems(ui.Center).Cursor(ui.CursorPointer).Disabled(disabled).AccessSelected(selected)
+	if selected {
+		row.Background(pal.Primary.Alpha(0.08)).Border(1, pal.Primary)
+	} else {
+		row.Border(1, pal.Border)
+		if row.Hovered() && !disabled {
+			row.Background(pal.Hover)
+		}
+	}
+	row.Children(func() {
+		radio := ui.Box(c.Key("radio")).Size(16, 16).Radius(8).Shrink(0).Center()
+		if selected {
+			radio.Border(1.5, pal.Primary).Children(func() {
+				ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Background(pal.Primary)
+			})
+		} else {
+			radio.Border(1.5, pal.MutedForeground.Alpha(0.5))
+		}
+		ui.Text(c.Key("label"), label).FontSize(kit.RowFont).LineHeight(1.45).Grow(1).MinWidth(0).TextColor(pal.Foreground)
+	}).OnClick(onClick)
+}
+
+func renderTaskAskOptions(c *ui.Context, scope ui.Element, bv *boardView, item service.Item, options []string, onAnswered func(string)) {
+	pal := theme.Of(c)
+	st := ui.Local(scope, "ask-state", func() taskAskSelectionState {
+		return taskAskSelectionState{itemRev: item.Revision, selected: -1}
+	})
+	if st != nil && st.itemRev != item.Revision {
+		st.itemRev = item.Revision
+		st.selected = -1
+		st.custom = ""
+		st.submitting = false
+		st.cancelling = false
+	}
+
+	otherIdx := len(options)
+	otherLabel := i18n.T(c, "tasks_ask_other")
+	otherPlaceholder := i18n.T(c, "tasks_ask_other_placeholder")
+	confirmLabel := i18n.T(c, "tasks_ask_confirm")
+	cancelLabel := i18n.T(c, "tasks_menu_cancel")
+	answerFailed := i18n.T(c, "tasks_ask_answer_failed")
+
+	busy := st != nil && (st.submitting || st.cancelling)
+	selected := -1
+	if st != nil {
+		selected = st.selected
+	}
+
+	ui.Column(c.Key("opts")).FillWidth().Gap(6).Margin(4, 0, 0, 0).Children(func() {
+		for i, opt := range options {
+			idx := i
+			optLabel := opt
+			renderAskOptionRow(c, fmt.Sprintf("opt-%d", i), optLabel, selected == idx, busy, func() {
+				if st != nil {
+					st.selected = idx
+				}
+			})
+		}
+		renderAskOptionRow(c, "opt-other", otherLabel, selected == otherIdx, busy, func() {
+			if st != nil {
+				st.selected = otherIdx
+			}
+		})
+		if st != nil && st.selected == otherIdx {
+			ui.TextAreaBase(c.Key("other-input"), &st.custom).
+				FillWidth().Label(otherPlaceholder).Placeholder(otherPlaceholder).PlaceholderColor(pal.MutedForeground).
+				Lines(2, 4).FontSize(kit.RowFont).Padding(8, 10).Radius(pal.Radius).Border(1, pal.Border).
+				Disabled(busy)
+		}
+	})
+
+	finalAnswer := ""
+	if st != nil {
+		switch {
+		case st.selected >= 0 && st.selected < len(options):
+			finalAnswer = strings.TrimSpace(options[st.selected])
+		case st.selected == otherIdx:
+			finalAnswer = strings.TrimSpace(st.custom)
+		}
+	}
+	canConfirm := !busy && finalAnswer != "" && bv != nil
+
+	ui.Row(c.Key("actions")).FillWidth().Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+		reqRev := item.Revision
+		if !item.Finished() {
+			kit.Secondary(c.Key("cancel"), cancelLabel).Disabled(busy || bv == nil).OnClick(func() {
+				if bv == nil || st == nil {
+					return
+				}
+				st.cancelling = true
+				bv.cancelTask(item, func(err error) {
+					if st.itemRev == reqRev {
+						st.cancelling = false
+					}
+					if err != nil {
+						bv.postFailedToast(err.Error())
+					}
+				})
+			})
+		}
+		submitting := st != nil && st.submitting
+		kit.PrimaryBusy(c.Key("confirm"), confirmLabel, !canConfirm, submitting).OnClick(func() {
+			if bv == nil || st == nil || finalAnswer == "" {
+				return
+			}
+			answer := finalAnswer
+			st.submitting = true
+			bv.answerTaskQuestion(item, answer, func(err error) {
+				if st.itemRev == reqRev {
+					st.submitting = false
+				}
+				if err != nil {
+					msg := strings.TrimSpace(err.Error())
+					if msg == "" {
+						msg = answerFailed
+					}
+					bv.postFailedToast(msg)
+					return
+				}
+				if onAnswered != nil {
+					onAnswered(answer)
+				}
+			})
+		})
+	})
+}
+
+func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, node protocol.NodeID, raw string) bool {
+	slot := ui.Column(c.Key("task-ask-wrap")).FillWidth()
+	cache := ui.Local(slot, "parsed", func() cachedTaskAskParse { return cachedTaskAskParse{} })
+	var spec taskAskBlockSpec
+	var ok bool
+	if cache != nil && cache.raw == raw {
+		spec, ok = cache.spec, cache.ok
+	} else {
+		spec, ok = parseTaskAskBlock(raw)
+		if cache != nil {
+			*cache = cachedTaskAskParse{raw: raw, spec: spec, ok: ok}
+		}
+	}
 	if !ok {
 		return false
 	}
@@ -61,18 +216,20 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, _ 
 		liveItem, found = bv.item(spec.Item)
 	}
 	active := found && !liveItem.Finished() && strings.TrimSpace(liveItem.NeedsInput) != "" &&
-		(spec.Revision == 0 || liveItem.Revision == spec.Revision)
+		(spec.Revision == 0 || liveItem.Revision == spec.Revision || strings.TrimSpace(liveItem.NeedsInput) == spec.Question)
 
 	card := ui.Column(c.Key(fmt.Sprintf("task-ask-%d-%d", spec.Item, spec.Revision))).
-		FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg)
-	sentChoice := ui.Local(card, "sent", func() string { return "" })
-	isActive := active && (sentChoice == nil || *sentChoice == "")
-
-	if isActive {
-		card.Background(pal.Warning.Alpha(0.06)).Border(1, pal.Warning.Alpha(0.35))
-	} else {
-		card.Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border)
+		FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg).
+		Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border)
+	type sentState struct {
+		rev    uint64
+		choice string
 	}
+	sent := ui.Local(card, "sent", func() sentState { return sentState{} })
+	if sent != nil && spec.Revision == 0 && active && liveItem.Revision != sent.rev && sent.choice != "" {
+		sent.choice = ""
+	}
+	isActive := active && (sent == nil || sent.choice == "")
 
 	headLabel := i18n.T(c, "tasks_detail_needs_input")
 	resolvedLabel := i18n.T(c, "tasks_ask_resolved")
@@ -81,13 +238,9 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, _ 
 	} else if found && liveItem.Status == service.Done {
 		resolvedLabel = i18n.T(c, "tasks_done")
 	}
-	if sentChoice != nil && *sentChoice != "" {
-		resolvedLabel = *sentChoice
+	if sent != nil && sent.choice != "" {
+		resolvedLabel = sent.choice
 	}
-	replyPrompt := i18n.T(c, "tasks_prompt_reply", "id", spec.Item)
-	otherLabel := i18n.T(c, "tasks_ask_other")
-	cancelLabel := i18n.T(c, "tasks_menu_cancel")
-	unavailableMsg := i18n.T(c, "tasks_prompt_unavailable")
 
 	title := strings.TrimSpace(spec.Title)
 	if title == "" && found {
@@ -101,11 +254,11 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, _ 
 	card.Children(func() {
 		ui.Row(c.Key("head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if isActive {
-				ui.Icon(c, icons.TriangleAlert).FontSize(13).TextColor(pal.Warning).Shrink(0)
-				ui.Text(c.Key("status"), headLabel).FontSize(kit.CaptionFont).TextColor(pal.Warning).SingleLine()
+				ui.Icon(c, icons.TriangleAlert).FontSize(14).TextColor(pal.Warning).Shrink(0)
+				ui.Text(c.Key("status"), headLabel).FontSize(kit.RowFont).TextColor(pal.Warning).SingleLine()
 			} else {
-				ui.Icon(c, icons.Check).FontSize(13).TextColor(pal.Success).Shrink(0)
-				ui.Text(c.Key("status"), resolvedLabel).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
+				ui.Icon(c, icons.Check).FontSize(14).TextColor(pal.Success).Shrink(0)
+				ui.Text(c.Key("status"), resolvedLabel).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
 			}
 			idLabel := fmt.Sprintf("#T-%d", spec.Item)
 			openBtn := ui.ButtonBase(c.Key("open-task")).Label(idLabel).Padding(2, 6).Radius(pal.Radius).
@@ -119,50 +272,19 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, _ 
 				openBtn.Background(pal.Hover)
 			}
 			openBtn.Children(func() {
-				ui.Text(c.Key("id"), idLabel).FontSize(kit.CaptionFont).Font("monospace").TextColor(pal.HeadingInk()).SingleLine()
+				ui.Text(c.Key("id"), idLabel).FontSize(kit.RowFont).Font("monospace").TextColor(pal.HeadingInk()).SingleLine()
 				if title != "" {
-					ui.Text(c.Key("title"), title).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…")
+					ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…")
 				}
 			})
 		})
-		kit.Markdown(c.Key("q"), spec.Question, kit.MarkdownProps{Variant: kit.MarkdownChat}).FillWidth()
+		kit.Markdown(c.Key("q"), spec.Question, router.markdownProps(c, node)).FillWidth()
 		if isActive {
-			ui.Row(c.Key("opts")).FillWidth().Wrap().Gap(8).Margin(2, 0, 0, 0).Children(func() {
-				for i, opt := range options {
-					optLabel := opt
-					optPrompt := i18n.T(c, "tasks_prompt_reply_option", "id", spec.Item, "option", optLabel)
-					send := func() {
-						if bv == nil || !bv.sendTaskPrompt(liveItem, optPrompt) {
-							kit.Toast(c, kit.Failed, unavailableMsg)
-							return
-						}
-						if sentChoice != nil {
-							*sentChoice = optLabel
-						}
-					}
-					if i == 0 {
-						kit.Primary(c.Key(fmt.Sprintf("opt-%d", i)), optLabel, false).Children(func() {
-							ui.Text(c, optLabel).FontSize(kit.RowFont).SingleLine()
-						}).OnClick(send)
-					} else {
-						kit.Secondary(c.Key(fmt.Sprintf("opt-%d", i)), optLabel).OnClick(send)
-					}
+			renderTaskAskOptions(c, card, bv, liveItem, options, func(choice string) {
+				if sent != nil {
+					sent.rev = liveItem.Revision
+					sent.choice = choice
 				}
-				kit.Secondary(c.Key("other"), otherLabel).OnClick(func() {
-					if bv == nil || !bv.fillTaskPrompt(liveItem, replyPrompt) {
-						kit.Toast(c, kit.Failed, unavailableMsg)
-					}
-				})
-				kit.Secondary(c.Key("cancel"), cancelLabel).OnClick(func() {
-					if bv == nil {
-						return
-					}
-					bv.cancelTask(liveItem, func(err error) {
-						if err != nil {
-							bv.postFailedToast(err.Error())
-						}
-					})
-				})
 			})
 		}
 	})

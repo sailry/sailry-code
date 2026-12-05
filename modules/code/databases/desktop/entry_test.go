@@ -2,12 +2,14 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -51,7 +53,8 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 			return protocol.NewRequest(protocol.NodeID{1}, cmd)
 		},
 		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
-			switch req.Command.Kind {
+			_, action, _ := codecmd.ActionOf(req.Command)
+			switch action {
 			case "list_databases":
 				return protocol.Output{Kind: "database_profiles", Data: []protocol.DatabaseProfile{profile}}, nil
 			case "list_ssh":
@@ -59,7 +62,10 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 			case "read_project_catalog":
 				return protocol.Output{Kind: "project_catalog", Data: protocol.ProjectsCatalog{}}, nil
 			case "browse_database":
-				payload, _ := protocol.DataAs[protocol.CommandBrowseDatabasePayload](req.Command.Data)
+				var payload protocol.CommandBrowseDatabasePayload
+				if call, ok := req.Command.Data.(*protocol.NativeModuleCall); ok && call != nil {
+					_ = json.Unmarshal(call.Input, &payload)
+				}
 				key := "<root>"
 				if payload.Database != nil {
 					key = *payload.Database
@@ -68,18 +74,20 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 				browsed = append(browsed, key)
 				mu.Unlock()
 				if payload.Database == nil {
-					return protocol.Output{Kind: "database_outcome", Data: protocol.DatabaseOutcome{
+					raw, _ := json.Marshal(protocol.DatabaseOutcome{
 						Kind: "catalog", Data: protocol.DatabaseCatalog{Kind: "databases", Data: []string{"main"}},
-					}}, nil
+					})
+					return protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}}, nil
 				}
-				return protocol.Output{Kind: "database_outcome", Data: protocol.DatabaseOutcome{
+				raw, _ := json.Marshal(protocol.DatabaseOutcome{
 					Kind: "catalog", Data: protocol.DatabaseCatalog{Kind: "tables", Data: protocol.DatabaseCatalogTablesPayload{
 						Database: *payload.Database,
 						Tables:   []protocol.DatabaseTable{{Schema: "main", Name: "items"}},
 					}},
-				}}, nil
+				})
+				return protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}}, nil
 			default:
-				t.Errorf("entry refresh must not execute SQL or replay request: %s", req.Command.Kind)
+				t.Errorf("entry refresh must not execute SQL or replay request: %s", action)
 				return protocol.Output{}, nil
 			}
 		},

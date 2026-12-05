@@ -3,7 +3,7 @@ package tasks
 import (
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"maps"
 	"math"
 	"slices"
@@ -317,7 +317,7 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 		for rawKey, gen := range data.LeadGenerations {
 			pid, err := protocol.ParseProjectID(rawKey)
 			if err != nil || pid == (protocol.ProjectID{}) || gen == 0 {
-				slog.Warn("assistant store: dropping invalid lead generation entry", "project", rawKey, "generation", gen)
+				sdklogging.Warn("tasks", "drop_invalid_lead_generation", sdklogging.Reason("invalid_entry"))
 				dropped = true
 				continue
 			}
@@ -337,12 +337,12 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 	keptCharters := data.Charters[:0]
 	for _, c := range data.Charters {
 		if seenCharters[c.Project] {
-			slog.Warn("assistant store: dropping duplicate project charter", "project", c.Project.String())
+			sdklogging.Warn("tasks", "drop_duplicate_charter", sdklogging.Reason("duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredCharter(c); err != nil {
-			slog.Warn("assistant store: dropping invalid project charter", "project", c.Project.String(), "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_charter", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
@@ -356,12 +356,12 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 	keptReports := data.Reports[:0]
 	for _, r := range data.Reports {
 		if r.ID == 0 || seenReports[r.ID] {
-			slog.Warn("assistant store: dropping invalid or duplicate project report", "id", r.ID)
+			sdklogging.Warn("tasks", "drop_invalid_report", sdklogging.Reason("invalid_or_duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredReport(r); err != nil {
-			slog.Warn("assistant store: dropping invalid project report", "id", r.ID, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_report", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
@@ -373,7 +373,7 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 	}
 	data.Reports = keptReports
 	if data.NextReportID != 0 && data.NextReportID <= maxReportID {
-		slog.Warn("assistant store: repairing report ID counter", "next", data.NextReportID, "max", maxReportID)
+		sdklogging.Warn("tasks", "repair_report_counter", sdklogging.Reason("counter_below_max"))
 		data.NextReportID = maxReportID + 1
 	}
 
@@ -382,12 +382,12 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 	keptInbox := data.Inbox[:0]
 	for _, it := range data.Inbox {
 		if it.ID == 0 || seenInbox[it.ID] {
-			slog.Warn("assistant store: dropping invalid or duplicate inbox item", "id", it.ID)
+			sdklogging.Warn("tasks", "drop_invalid_inbox_item", sdklogging.Reason("invalid_or_duplicate"))
 			dropped = true
 			continue
 		}
 		if err := validateStoredInboxItem(it); err != nil {
-			slog.Warn("assistant store: dropping invalid inbox item", "id", it.ID, "err", err)
+			sdklogging.Warn("tasks", "drop_invalid_inbox_item", sdklogging.ErrorDetail(err))
 			dropped = true
 			continue
 		}
@@ -399,7 +399,7 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 	}
 	data.Inbox = keptInbox
 	if data.NextInboxID != 0 && data.NextInboxID <= maxInboxID {
-		slog.Warn("assistant store: repairing inbox ID counter", "next", data.NextInboxID, "max", maxInboxID)
+		sdklogging.Warn("tasks", "repair_inbox_counter", sdklogging.Reason("counter_below_max"))
 		data.NextInboxID = maxInboxID + 1
 	}
 	droppedP2, err := data.validateP2()

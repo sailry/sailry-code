@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -54,8 +55,8 @@ func forkBranchOptions(c *ui.Context, menu *controls.Menu, branches []native.Wor
 }
 
 func readLocations(project native.ProjectLocationReader) {
-	project.Read("git-worktrees", protocol.Command{Kind: "list_worktrees", Data: protocol.CommandListWorktreesPayload{Worktree: project.Main}}, func(out protocol.Output) {
-		if locations, ok := protocol.DataAs[protocol.GitWorktrees](out.Data); ok {
+	project.Read("git-worktrees", codecmd.MustCommand("worktrees", "list_worktrees", true, protocol.CommandListWorktreesPayload{Worktree: project.Main}), func(out protocol.Output) {
+		if locations, ok := codecmd.Decode[protocol.GitWorktrees](out); ok {
 			project.Publish(locations)
 		}
 	})

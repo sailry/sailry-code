@@ -24,3 +24,8 @@ var workspaceFactory = native.WorkspaceFactory[*Service]{Open: func(host native.
 func BindWorkspace(bind func(*Service) native.WorkspaceBindings) native.WorkspaceBinder {
 	return workspaceFactory.Bind(bind)
 }
+
+// NewService opens a standalone Git service for native module RPC calls.
+func NewService(ctx context.Context, options Options) *Service {
+	return newService(ctx, options, nil)
+}

@@ -40,6 +40,13 @@ type taskRecordCache struct {
 	failed  bool
 }
 
+type taskArtifactCache struct {
+	revision uint64
+	items    []protocol.ArtifactSummary
+	loaded   bool
+	failed   bool
+}
+
 type connectorAccountOption struct {
 	ID      protocol.ConnectorAccountID `json:"id"`
 	Kind    string                      `json:"kind"`
@@ -52,14 +59,17 @@ type connectorAccountOption struct {
 // identities, native module RPCs, and right-panel tabs.
 type boardView struct {
 	mu                sync.Mutex
-	store             *service.Store
 	services          view.Services
 	invalidateFn      func()
 	fillContactPrompt func(node protocol.NodeID, contactKey, text string) bool
 	sendContactPrompt func(node protocol.NodeID, contactKey, text string) bool
 	openContact       func(node protocol.NodeID, contactKey string) bool
 	activeContactKey  string
-	version           service.BoardFileVersion
+	rpcVersion        string
+	fetching          bool
+	reloadNeeded      bool
+	fetchedAt         time.Time
+	pollInterval      time.Duration
 	loaded            bool
 	state             service.CommandCenterState
 	router            *taskLinkRouter
@@ -73,16 +83,20 @@ type boardView struct {
 	// Cached per-item activity records fetched asynchronously for task detail tabs.
 	records map[uint64]*taskRecordCache
 
+	// Cached per-session HTML artifacts fetched asynchronously for task detail tabs.
+	artifacts map[protocol.SessionID]*taskArtifactCache
+
 	// Cached connector accounts for External Sources dialog.
 	sourceAccounts       []connectorAccountOption
 	sourceAccountsLoaded bool
 	sourceAccountsBusy   bool
 }
 
-func newBoardView(store *service.Store) *boardView {
+func newBoardView() *boardView {
 	return &boardView{
-		store:   store,
-		records: make(map[uint64]*taskRecordCache),
+		records:      make(map[uint64]*taskRecordCache),
+		artifacts:    make(map[protocol.SessionID]*taskArtifactCache),
+		pollInterval: 2 * time.Second,
 	}
 }
 
@@ -92,6 +106,18 @@ func (b *boardView) attachSlotContext(services view.Services, inv func()) {
 	}
 	b.mu.Lock()
 	if services.Snapshot != nil || services.OpenPanelTab != nil || services.Execute != nil {
+		if services.Execute == nil && b.services.Execute != nil {
+			services.Execute = b.services.Execute
+		}
+		if services.Prepare == nil && b.services.Prepare != nil {
+			services.Prepare = b.services.Prepare
+		}
+		if services.Async == nil && b.services.Async != nil {
+			services.Async = b.services.Async
+		}
+		if services.Post == nil && b.services.Post != nil {
+			services.Post = b.services.Post
+		}
 		b.services = services
 	}
 	if inv != nil {
@@ -243,33 +269,137 @@ func (b *boardView) forceReload() {
 	}
 	b.mu.Lock()
 	b.loaded = false
+	b.reloadNeeded = true
 	clear(b.records)
 	b.mu.Unlock()
 	b.invalidate()
 }
 
+type commandCenterRPCResponse struct {
+	Unchanged          bool                           `json:"unchanged,omitempty"`
+	Version            string                         `json:"version,omitempty"`
+	Bots               []service.Bot                  `json:"bots,omitempty"`
+	Items              []service.Item                 `json:"items,omitempty"`
+	Bindings           []service.Binding              `json:"bindings,omitempty"`
+	Groups             []service.Group                `json:"groups,omitempty"`
+	Charters           []service.Charter              `json:"charters,omitempty"`
+	Reports            []service.Report               `json:"reports,omitempty"`
+	Inbox              []service.InboxItem            `json:"inbox,omitempty"`
+	WakeUsage          map[protocol.ProjectID]int     `json:"wake_usage,omitempty"`
+	Minutes            []service.MeetingMinutes       `json:"minutes,omitempty"`
+	Sources            []service.ProjectSource        `json:"sources,omitempty"`
+	Triage             []service.TriageItem           `json:"triage,omitempty"`
+	ContactPermissions map[string]protocol.Permission `json:"contact_permissions,omitempty"`
+	SailryChat         *service.SailryChat            `json:"sailry_chat,omitempty"`
+}
+
 func (b *boardView) snapshot() service.CommandCenterState {
-	if b == nil || b.store == nil {
+	if b == nil {
 		return service.CommandCenterState{}
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	ver := b.store.BoardFileVersion()
-	if b.loaded && ver.Matches(b.version) {
-		return b.state
+	st := b.state
+	services := b.services
+	shouldFetch := !b.fetching && services.Execute != nil && services.Prepare != nil &&
+		(!b.loaded || b.reloadNeeded || time.Since(b.fetchedAt) >= b.pollInterval)
+	var sinceVersion string
+	if shouldFetch {
+		b.fetching = true
+		b.reloadNeeded = false
+		sinceVersion = b.rpcVersion
 	}
-	st, err := b.store.ReadCommandCenterState(time.Now())
-	if err != nil {
-		return b.state
+	b.mu.Unlock()
+	if shouldFetch {
+		b.fetchCommandCenterStateAsync(services, sinceVersion)
+		b.mu.Lock()
+		st = b.state
+		b.mu.Unlock()
 	}
-	if b.loaded && len(b.records) != 0 && !ver.Matches(b.version) {
-		// History is fetched separately, but belongs to the board snapshot.
-		clear(b.records)
+	return st
+}
+
+func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVersion string) {
+	run := func() {
+		raw, err := service.ReadBoardDocument(context.Background(), func(cursor service.BoardCursor) (json.RawMessage, error) {
+			req := struct {
+				service.BoardCursor
+				SinceVersion string `json:"since_version,omitempty"`
+			}{
+				BoardCursor: cursor,
+			}
+			if cursor.Offset == 0 {
+				req.SinceVersion = sinceVersion
+			}
+			return callTasksModule[json.RawMessage](services, context.Background(), "command_center_list", protocol.ProjectID{}, req)
+		})
+		if err != nil {
+			b.mu.Lock()
+			b.fetching = false
+			b.fetchedAt = time.Now()
+			b.mu.Unlock()
+			return
+		}
+		var resp commandCenterRPCResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			b.mu.Lock()
+			b.fetching = false
+			b.fetchedAt = time.Now()
+			b.mu.Unlock()
+			return
+		}
+		changed := false
+		needRefetch := false
+		b.mu.Lock()
+		b.fetching = false
+		b.fetchedAt = time.Now()
+		b.loaded = true
+		if resp.Unchanged {
+			if resp.Version != "" {
+				b.rpcVersion = resp.Version
+			}
+			if b.reloadNeeded {
+				needRefetch = true
+			}
+		} else {
+			if resp.Version != b.rpcVersion && len(b.records) != 0 {
+				clear(b.records)
+			}
+			b.rpcVersion = resp.Version
+			b.state = service.CommandCenterState{
+				Bots:               resp.Bots,
+				Items:              resp.Items,
+				Bindings:           resp.Bindings,
+				Groups:             resp.Groups,
+				Charters:           resp.Charters,
+				Reports:            resp.Reports,
+				Inbox:              resp.Inbox,
+				WakeUsage:          resp.WakeUsage,
+				Minutes:            resp.Minutes,
+				Sources:            resp.Sources,
+				TriageItems:        resp.Triage,
+				ContactPermissions: resp.ContactPermissions,
+				SailryChat:         resp.SailryChat,
+			}
+			changed = true
+		}
+		b.mu.Unlock()
+		if needRefetch {
+			b.fetchCommandCenterStateAsync(services, "")
+			return
+		}
+		if changed {
+			if services.Post != nil {
+				services.Post(func(_ *ui.Context) { b.invalidate() })
+			} else {
+				b.invalidate()
+			}
+		}
 	}
-	b.version = ver
-	b.state = st
-	b.loaded = true
-	return b.state
+	if services.Async != nil {
+		services.Async(run)
+		return
+	}
+	go run()
 }
 
 type liveCatalog struct {
@@ -502,7 +632,7 @@ func (b *boardView) itemOpenInbox(item service.Item) (service.InboxItem, bool) {
 }
 
 func (b *boardView) item(id uint64) (service.Item, bool) {
-	if b == nil || b.store == nil || id == 0 {
+	if b == nil || id == 0 {
 		return service.Item{}, false
 	}
 	st := b.snapshot()
@@ -515,7 +645,7 @@ func (b *boardView) item(id uint64) (service.Item, bool) {
 }
 
 func (b *boardView) itemByWorkID(workID string) (service.Item, bool) {
-	if b == nil || b.store == nil || strings.TrimSpace(workID) == "" {
+	if b == nil || strings.TrimSpace(workID) == "" {
 		return service.Item{}, false
 	}
 	st := b.snapshot()
@@ -722,6 +852,27 @@ func callTasksModule[T any](services view.Services, ctx context.Context, action 
 	return value, nil
 }
 
+func (b *boardView) applyUpdatedItem(updated service.Item) {
+	if b == nil || updated.ID == 0 {
+		return
+	}
+	b.mu.Lock()
+	replaced := false
+	for i := range b.state.Items {
+		if b.state.Items[i].ID == updated.ID {
+			b.state.Items[i] = updated
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		b.state.Items = append(b.state.Items, updated)
+	}
+	b.rpcVersion = ""
+	b.mu.Unlock()
+	b.invalidate()
+}
+
 func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done func(error)) {
 	services := b.getServices()
 	if services.Async == nil || services.Post == nil {
@@ -732,15 +883,24 @@ func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done
 		}
 		return
 	}
-	services.Async(func() {
+	if !services.Async(func() {
 		err := fn(services)
-		services.Post(func(_ *ui.Context) {
+		if !services.Post(func(_ *ui.Context) {
 			b.forceReload()
 			if done != nil {
 				done(err)
 			}
-		})
-	})
+		}) {
+			b.forceReload()
+			if done != nil {
+				done(err)
+			}
+		}
+	}) {
+		if done != nil {
+			done(errors.New("tasks service unavailable"))
+		}
+	}
 }
 
 func (b *boardView) saveCharter(ch service.Charter, expectedRev uint64, done func(error)) {
@@ -752,11 +912,7 @@ func (b *boardView) saveCharter(ch service.Charter, expectedRev uint64, done fun
 			}{ch, expectedRev})
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.SaveCharter(ch, expectedRev)
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -772,11 +928,7 @@ func (b *boardView) saveEngineeringSource(src service.ProjectSource, expectedRev
 			}{src, expectedRev})
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.SaveProjectSource(src, expectedRev)
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -790,10 +942,7 @@ func (b *boardView) deleteEngineeringSource(project protocol.ProjectID, id strin
 			})
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		return b.store.DeleteProjectSource(project, id, expectedRev)
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -839,20 +988,43 @@ func (b *boardView) pollEngineeringSources(project protocol.ProjectID, sourceID 
 	})
 }
 
+func taskMutationProject(item service.Item) protocol.ProjectID {
+	if item.ExecutionNode != (protocol.NodeID{}) && item.ExecutionNode != item.Node {
+		return protocol.ProjectID{}
+	}
+	return item.Project
+}
+
+func (b *boardView) answerTaskQuestion(item service.Item, answer string, done func(error)) {
+	b.runAsyncMutation(func(services view.Services) error {
+		if services.Execute != nil && services.Prepare != nil {
+			updated, err := callTasksModule[service.Item](services, context.Background(), "card_answer", taskMutationProject(item), map[string]any{
+				"item":     item.ID,
+				"revision": item.Revision,
+				"answer":   answer,
+			})
+			if err == nil && updated.ID != 0 {
+				b.applyUpdatedItem(updated)
+			}
+			return err
+		}
+		return errors.New("tasks service unavailable")
+	}, done)
+}
+
 func (b *boardView) cancelTask(item service.Item, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[service.Item](services, context.Background(), "card_cancel", item.Project, map[string]any{
+			updated, err := callTasksModule[service.Item](services, context.Background(), "card_cancel", taskMutationProject(item), map[string]any{
 				"item":     item.ID,
 				"revision": item.Revision,
 			})
+			if err == nil && updated.ID != 0 {
+				b.applyUpdatedItem(updated)
+			}
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.Move(item.ID, item.Revision, service.Cancelled)
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -867,34 +1039,29 @@ func (b *boardView) acceptOrMergeTask(item service.Item, done func(error)) {
 func (b *boardView) mergeTask(item service.Item, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[json.RawMessage](services, context.Background(), "task_merge_worktree", item.Project, map[string]any{
+			_, err := callTasksModule[json.RawMessage](services, context.Background(), "task_merge_worktree", taskMutationProject(item), map[string]any{
 				"item":     item.ID,
 				"revision": item.Revision,
 			})
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.Accept(item.ID, item.Revision, "")
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
 func (b *boardView) acceptTask(item service.Item, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[service.Item](services, context.Background(), "card_accept", item.Project, map[string]any{
+			updated, err := callTasksModule[service.Item](services, context.Background(), "card_accept", taskMutationProject(item), map[string]any{
 				"item":     item.ID,
 				"revision": item.Revision,
 			})
+			if err == nil && updated.ID != 0 {
+				b.applyUpdatedItem(updated)
+			}
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.Accept(item.ID, item.Revision, "")
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -920,11 +1087,7 @@ func (b *boardView) dismissTriage(project protocol.ProjectID, triageID uint64, d
 			})
 			return err
 		}
-		if b.store == nil {
-			return errors.New("tasks store unavailable")
-		}
-		_, err := b.store.DismissTriageItem(project, triageID)
-		return err
+		return errors.New("tasks service unavailable")
 	}, done)
 }
 
@@ -986,6 +1149,115 @@ func (b *boardView) retryTaskRecords(itemID uint64) {
 	delete(b.records, itemID)
 	b.mu.Unlock()
 	b.invalidate()
+}
+
+func (b *boardView) cachedArtifactTitle(sessionID protocol.SessionID, artifactID protocol.ArtifactID) string {
+	if b == nil || sessionID == (protocol.SessionID{}) || artifactID == (protocol.ArtifactID{}) {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	entry := b.artifacts[sessionID]
+	if entry == nil {
+		return ""
+	}
+	for _, art := range entry.items {
+		if art.ID == artifactID {
+			return strings.TrimSpace(art.Title)
+		}
+	}
+	return ""
+}
+
+func decodeArtifactPage(data any) (protocol.ArtifactPage, bool) {
+	switch v := data.(type) {
+	case protocol.ArtifactPage:
+		return v, true
+	case *protocol.ArtifactPage:
+		if v != nil {
+			return *v, true
+		}
+	default:
+		if raw, err := json.Marshal(data); err == nil {
+			var page protocol.ArtifactPage
+			if json.Unmarshal(raw, &page) == nil {
+				return page, true
+			}
+		}
+	}
+	return protocol.ArtifactPage{}, false
+}
+
+func (b *boardView) taskArtifacts(item service.Item) []protocol.ArtifactSummary {
+	if b == nil || item.Assignment == (protocol.SessionID{}) {
+		return nil
+	}
+	sessionID := item.Assignment
+	node, _ := b.process(item)
+	b.mu.Lock()
+	if b.artifacts == nil {
+		b.artifacts = make(map[protocol.SessionID]*taskArtifactCache)
+	}
+	entry := b.artifacts[sessionID]
+	if entry != nil && entry.revision == item.Revision {
+		out := entry.items
+		b.mu.Unlock()
+		return out
+	}
+	var prev []protocol.ArtifactSummary
+	if entry != nil {
+		prev = entry.items
+	}
+	services := b.services
+	if services.ExecuteOn == nil || services.PrepareOn == nil || services.Async == nil || services.Post == nil {
+		b.mu.Unlock()
+		return prev
+	}
+	next := &taskArtifactCache{revision: item.Revision, items: prev}
+	b.artifacts[sessionID] = next
+	b.mu.Unlock()
+
+	if node == (protocol.NodeID{}) {
+		node = services.Node
+	}
+	finish := func(items []protocol.ArtifactSummary, failed bool) bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.artifacts[sessionID] != next || next.loaded || next.failed {
+			return false
+		}
+		if !failed {
+			next.items = items
+		}
+		next.loaded, next.failed = !failed, failed
+		return true
+	}
+	if !services.Async(func() {
+		req, err := services.PrepareOn(node, protocol.Command{
+			Kind: "list_artifacts",
+			Data: &protocol.CommandListArtifactsPayload{Session: sessionID, Limit: 32},
+		})
+		var items []protocol.ArtifactSummary
+		if err == nil {
+			var out protocol.Output
+			out, err = services.ExecuteOn(context.Background(), node, req)
+			if err == nil {
+				if page, ok := decodeArtifactPage(out.Data); ok {
+					items = page.Items
+				}
+			}
+		}
+		if !services.Post(func(_ *ui.Context) {
+			if finish(items, err != nil) {
+				b.invalidate()
+			}
+		}) && finish(nil, true) && services.Wake != nil {
+			services.Wake()
+		}
+	}) && finish(nil, true) {
+		b.invalidate()
+	}
+	return prev
 }
 
 func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {

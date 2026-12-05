@@ -23,13 +23,37 @@ import (
 	protocol "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
-type sshResourceSessionService struct {
-	options native.SSHServiceOptions
-	key     protocol.SshHostKey
-	runs    atomic.Int32
+type sshResourceSessionModule struct {
+	native.Module
+	key  protocol.SshHostKey
+	runs *atomic.Int32
 }
 
-func (s *sshResourceSessionService) Execute(ctx context.Context, _ protocol.NodeID, request protocol.Request) (protocol.Output, error) {
+func (m sshResourceSessionModule) SchemaDDL() []string {
+	if ext, ok := m.Module.(native.SchemaExtension); ok {
+		return ext.SchemaDDL()
+	}
+	return nil
+}
+
+func (sshResourceSessionModule) RegisteredCommands() map[string]native.CommandPolicy {
+	return map[string]native.CommandPolicy{
+		"check_ssh":            {},
+		"install_host":         {},
+		"update_ssh_host":      {},
+		"browse_ssh_directory": {},
+		"download_ssh_file":    {},
+		"stage_ssh_upload":     {},
+		"finish_ssh_upload":    {},
+		"modify_ssh_file":      {},
+		"run_ssh":              {},
+		"transfer_ssh":         {},
+		"cancel_ssh":           {},
+		"open_ssh_terminal":    {},
+	}
+}
+
+func (m sshResourceSessionModule) ExecuteCommand(ctx context.Context, host native.Host, _ protocol.NodeID, request protocol.Request) (protocol.Output, []nativeprotocol.Event, error) {
 	var profileID protocol.SshID
 	var revision uint64
 	switch input := request.Command.Data.(type) {
@@ -38,42 +62,31 @@ func (s *sshResourceSessionService) Execute(ctx context.Context, _ protocol.Node
 	case *protocol.CommandRunSshPayload:
 		profileID, revision = input.Profile, input.ExpectedRevision
 	default:
-		return protocol.Output{}, fmt.Errorf("unexpected SSH worker command: %s", request.Command.Kind)
+		return protocol.Output{}, nil, fmt.Errorf("unexpected SSH worker command: %s", request.Command.Kind)
 	}
-	profile, _, err := s.options.ReadSSH(ctx, profileID, revision)
+	profile, _, err := host.ReadSSHProfile(ctx, profileID, revision)
 	if err != nil {
-		return protocol.Output{}, err
+		return protocol.Output{}, nil, err
 	}
-	trusted := profile.HostKey != nil && *profile.HostKey == s.key
+	trusted := profile.HostKey != nil && *profile.HostKey == m.key
 	outcome := protocol.SshOutcome{Kind: "connected"}
 	if request.Command.Kind == "run_ssh" {
-		s.runs.Add(1)
+		m.runs.Add(1)
 		if !trusted {
-			return protocol.Output{}, errors.New("SSH run reached worker without the approved key")
+			return protocol.Output{}, nil, errors.New("SSH run reached worker without the approved key")
 		}
 		outcome = protocol.SshOutcome{Kind: "completed", Data: &protocol.SshOutcomeCompletedPayload{Stdout: "fixture"}}
 	} else if !trusted {
-		outcome = protocol.SshOutcome{Kind: "host_key_required", Data: &nativeprotocol.SshOutcomeHostKeyRequiredPayload{Key: s.key, Changed: profile.HostKey != nil}}
+		outcome = protocol.SshOutcome{Kind: "host_key_required", Data: &nativeprotocol.SshOutcomeHostKeyRequiredPayload{Key: m.key, Changed: profile.HostKey != nil}}
 	}
-	return protocol.Output{Kind: "ssh_outcome", Data: outcome}, nil
+	return protocol.Output{Kind: "ssh_outcome", Data: outcome}, nil, nil
 }
-
-func (*sshResourceSessionService) OpenTerminal(context.Context, protocol.NodeID, protocol.Request, nativeprotocol.CommandOpenSshTerminalPayload) (protocol.SshOutcome, error) {
-	return protocol.SshOutcome{}, errors.New("unexpected SSH terminal open")
-}
-
-func (*sshResourceSessionService) Invalidate(protocol.SshID) {}
-func (*sshResourceSessionService) Close() error              { return nil }
 
 func TestNativeSSHResourceSession(t *testing.T) {
 	t.Parallel()
 	key := protocol.SshHostKey{Algorithm: "ssh-ed25519", Fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(make([]byte, 32))}
-	service := &sshResourceSessionService{key: key}
-	assembly := native.Assembly{Modules: []native.Module{sshnode.Module()}}
-	assembly.SSH = func(options native.SSHServiceOptions) native.SSHService {
-		service.options = options
-		return service
-	}
+	service := &struct{ runs atomic.Int32 }{}
+	assembly := native.Assembly{Modules: []native.Module{sshResourceSessionModule{Module: sshnode.Module(), key: key, runs: &service.runs}}}
 	script := nodetest.NewScript()
 	node := nodetest.Start(t, filepath.Join(t.TempDir(), "profile"), script, native.Options{Assembly: assembly})
 	t.Cleanup(func() {

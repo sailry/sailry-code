@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -30,7 +31,7 @@ func TestScheduleSavePreservesAutonomy(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			b := newBoardView(store)
+			b := newTestBoardView(store)
 			b.openCharterDialog(project)
 			cat := i18n.New(Locales)
 			tt := ui.NewTesterWith(func(c *ui.Context) {
@@ -67,17 +68,26 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, router := boardViewFor(store)
+	_ = b.snapshot()
+	b.pollInterval = time.Hour
 	var jobs []func()
 	var posts []func(*ui.Context)
 	var calls, invalidations int
 	var reply string
 	b.attachSlotContext(view.Services{
-		Async:   func(fn func()) bool { jobs = append(jobs, fn); return true },
+		Async: func(fn func()) bool {
+			// Run command_center_list polls synchronously; queue board_history jobs for the test assertions.
+			jobs = append(jobs, fn)
+			return true
+		},
 		Post:    func(fn func(*ui.Context)) bool { posts = append(posts, fn); return true },
 		Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(protocol.NodeID{1}, cmd) },
-		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
-			calls++
+		Execute: func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
 			call, ok := req.Command.Data.(*protocol.NativeModuleCall)
+			if ok && call.Action == "command_center_list" {
+				return storeBackedTestServices(store).Execute(ctx, req)
+			}
+			calls++
 			var in struct{ Item uint64 }
 			if !ok || call.Action != "board_history" || json.Unmarshal(call.Input, &in) != nil || in.Item != item.ID {
 				t.Fatalf("unexpected history request: %+v", req.Command)
@@ -135,16 +145,23 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 			t.Fatalf("successful empty result was not cached: retry=%v jobs=%d", visible, len(jobs))
 		}
 	}
+	syncBoard := func() {
+		before := invalidations
+		b.fetchCommandCenterStateAsync(storeBackedTestServices(store), b.rpcVersion)
+		invalidations = before
+	}
 	item, err = store.Move(item.ID, item.Revision, service.InProgress)
 	if err != nil {
 		t.Fatal(err)
 	}
+	syncBoard()
 	tt.Frame()
 	reply = `{"records":[{"text":"older"}]}`
 	runJob() // defer publishing until the next snapshot and fetch complete
 	if _, err := store.Move(item.ID, item.Revision, service.InReview); err != nil {
 		t.Fatal(err)
 	}
+	syncBoard()
 	tt.Frame()
 	reply = `{"records":[{"text":"latest"}]}`
 	runJob()
@@ -162,7 +179,7 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 func TestTaskRecordsRejectedDispatch(t *testing.T) {
 	for _, reject := range []string{"async", "post"} {
 		t.Run(reject, func(t *testing.T) {
-			b := newBoardView(service.NewStore(t.TempDir()))
+			b := newTestBoardView(service.NewStore(t.TempDir()))
 			var jobs, calls, posts, wakes, invalidations int
 			var worker func()
 			b.attachSlotContext(view.Services{

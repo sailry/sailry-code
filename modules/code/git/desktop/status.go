@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -32,8 +33,8 @@ func (p *repository) readGit() {
 	p.inspectGit()
 }
 func (p *repository) inspectGit() {
-	p.read("git-status", protocol.Command{Kind: "inspect_git", Data: protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}}, func(c *ui.Context, out protocol.Output) {
-		if value, ok := protocol.DataAs[protocol.GitStatus](out.Data); ok {
+	p.read("git-status", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) {
+		if value, ok := codecmd.Decode[protocol.GitStatus](out); ok {
 			p.status = value
 			p.badge = p.changeBadge(value)
 			p.host.PublishStatus(value, true)
@@ -53,8 +54,8 @@ func (p *repository) inspectGit() {
 	})
 }
 func (p *repository) readGitBranches() {
-	p.read("git-branches", protocol.Command{Kind: "list_git_branches", Data: protocol.CommandListGitBranchesPayload{Worktree: p.host.Worktree}}, func(c *ui.Context, out protocol.Output) {
-		if value, ok := protocol.DataAs[protocol.GitBranches](out.Data); ok {
+	p.read("git-branches", codecmd.MustCommand("git", "list_git_branches", true, protocol.CommandListGitBranchesPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) {
+		if value, ok := codecmd.Decode[protocol.GitBranches](out); ok {
 			p.branches = value
 			p.projectBranches(c, value)
 		}

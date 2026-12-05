@@ -31,7 +31,7 @@ func TestScheduleMouseSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := newBoardView(store)
+	b := newTestBoardView(store)
 	b.openCharterDialog(project)
 	catalog := i18n.New(Locales)
 	canWrite := false

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -482,12 +483,12 @@ func (c transferClient) previewFile(profile protocol.SshProfile, path string) er
 	}
 	return c.services.Preview(path, func(ctx context.Context, limit uint64, progress func(uint64, uint64)) ([]byte, error) {
 		p := access.profile
-		out, err := access.execute(ctx, protocol.Command{Kind: "download_ssh_file", Data: protocol.CommandDownloadSshFilePayload{Profile: p.ID, ExpectedRevision: p.Revision, Path: path}})
+		out, err := access.execute(ctx, codecmd.MustCommand("ssh", "download_ssh_file", true, protocol.CommandDownloadSshFilePayload{Profile: p.ID, ExpectedRevision: p.Revision, Path: path}))
 		if err != nil {
 			return nil, err
 		}
-		outcome, ok := protocol.DataAs[protocol.SshOutcome](out.Data)
-		if !ok || out.Kind != "ssh_outcome" || outcome.Kind != "download" {
+		outcome, ok := decodeSshOutcome(out)
+		if !ok || outcome.Kind != "download" {
 			return nil, sshTransferUnavailable()
 		}
 		file, ok := protocol.DataAs[protocol.SshDownload](outcome.Data)

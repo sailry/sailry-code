@@ -3,6 +3,7 @@ package desktop
 import "github.com/sailry/sailry-harness/sdk/desktop/native"
 
 func Register(assembly *native.Assembly) {
+	assembly.TerminalRuntime = mountRuntime
 	assembly.RegisterWorkspacePane(native.TerminalWorkspacePane())
 	registerPanel(assembly)
 	assembly.PluginControlReplacements = append(assembly.PluginControlReplacements,

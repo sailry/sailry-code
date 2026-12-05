@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -31,9 +32,9 @@ func (p *repository) readGitLog(cursor *protocol.GitLogCursor) {
 	}
 	delete(p.failedReads, "git-log")
 	p.view.log.Loading = true
-	p.read("git-log", protocol.Command{Kind: "read_git_log", Data: protocol.CommandReadGitLogPayload{Worktree: p.host.Worktree, Limit: 100, Cursor: cursor}}, func(c *ui.Context, out protocol.Output) {
+	p.read("git-log", codecmd.MustCommand("git", "read_git_log", true, protocol.CommandReadGitLogPayload{Worktree: p.host.Worktree, Limit: 100, Cursor: cursor}), func(c *ui.Context, out protocol.Output) {
 		p.view.log.Loading = false
-		if page, ok := protocol.DataAs[protocol.GitLog](out.Data); ok && p.status.Kind != protocol.RepositoryKindDirectory {
+		if page, ok := codecmd.Decode[protocol.GitLog](out); ok && p.status.Kind != protocol.RepositoryKindDirectory {
 			p.projectGitHistory(page, cursor == nil)
 		}
 	}, func(*ui.Context, error) { p.view.log.Loading = false })

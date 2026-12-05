@@ -512,12 +512,13 @@ func (s *sshSidebar) renderRow(c *ui.Context, item protocol.SshProfile, isConnec
 		keyPrefix = "connected/"
 	}
 	kit.SidebarListRow{
-		Key:      keyPrefix + profile.ID.String(),
-		Title:    profile.Name,
-		Detail:   strings.TrimSpace(profile.Notes),
-		Selected: profile.ID == selectedID,
-		Active:   isConnected,
-		Nested:   nested,
+		Key:          keyPrefix + profile.ID.String(),
+		Title:        profile.Name,
+		Detail:       strings.TrimSpace(profile.Notes),
+		InlineDetail: true,
+		Selected:     profile.ID == selectedID,
+		Active:       isConnected,
+		Nested:       nested,
 		Leading: func() {
 			dotColor := p.MutedForeground.Alpha(0.45)
 			if isConnected {

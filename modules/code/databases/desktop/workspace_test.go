@@ -81,18 +81,109 @@ type databaseOperation struct {
 	err  error
 }
 
+type recordingDatabaseModule struct {
+	node.Module
+	operations chan<- databaseOperation
+}
+
+func (m recordingDatabaseModule) SchemaDDL() []string {
+	if ext, ok := m.Module.(node.SchemaExtension); ok {
+		return ext.SchemaDDL()
+	}
+	return nil
+}
+
+func (m recordingDatabaseModule) OpenModuleService(ctx context.Context, profilePath string) (node.ModuleService, error) {
+	return &recordingDatabaseService{mod: m}, nil
+}
+
+type recordingDatabaseService struct {
+	mod recordingDatabaseModule
+}
+
+func (*recordingDatabaseService) AllowProfileScope() bool { return true }
+func (*recordingDatabaseService) Close() error            { return nil }
+
+func (s *recordingDatabaseService) Call(ctx context.Context, caller nativeprotocol.NodeID, requestID nativeprotocol.RequestID, call nativeprotocol.NativeModuleCall) (json.RawMessage, error) {
+	host, _, ok := node.ModuleCallEnvironment(ctx)
+	if !ok || host == nil {
+		return nil, &nativeprotocol.Fault{Code: nativeprotocol.ErrorCodeUnavailable, Message: "databases host is unavailable"}
+	}
+	var data any
+	switch call.Action {
+	case "test_database":
+		var payload nativeprotocol.CommandTestDatabasePayload
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return nil, err
+		}
+		data = &payload
+	case "check_database":
+		var payload nativeprotocol.CommandCheckDatabasePayload
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return nil, err
+		}
+		data = &payload
+	case "browse_database":
+		var payload nativeprotocol.CommandBrowseDatabasePayload
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return nil, err
+		}
+		data = &payload
+	case "query_database":
+		var payload nativeprotocol.CommandQueryDatabasePayload
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return nil, err
+		}
+		data = &payload
+	case "cancel_database":
+		var payload nativeprotocol.CommandCancelDatabasePayload
+		if err := json.Unmarshal(call.Input, &payload); err != nil {
+			return nil, err
+		}
+		data = &payload
+	default:
+		return nil, &nativeprotocol.Fault{Code: nativeprotocol.ErrorCodeInvalidRequest, Message: "unknown databases action"}
+	}
+	out, _, err := s.mod.ExecuteCommand(ctx, host, caller, nativeprotocol.Request{
+		ID:      requestID,
+		Target:  host.LocalNodeID(),
+		Command: nativeprotocol.Command{Kind: call.Action, Data: data},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out.Data)
+}
+
+func (m recordingDatabaseModule) RegisteredCommands() map[string]node.CommandPolicy {
+	return m.Module.(node.CommandHandler).RegisteredCommands()
+}
+
+func (m recordingDatabaseModule) ExecuteCommand(ctx context.Context, host node.Host, caller nativeprotocol.NodeID, request nativeprotocol.Request) (nativeprotocol.Output, []nativeprotocol.Event, error) {
+	if request.Command.Kind == "cancel_database" {
+		return m.Module.(node.CommandHandler).ExecuteCommand(ctx, host, caller, request)
+	}
+	input, err := host.PrepareDatabaseOperation(ctx, request.Command)
+	if err != nil {
+		return nativeprotocol.Output{}, nil, err
+	}
+	output, err := databasesservice.ExecuteOperation(ctx, input)
+	var query string
+	if input.Query != nil {
+		query = input.Query.Sql
+	}
+	m.operations <- databaseOperation{kind: output.Kind, name: input.Profile.Name, sql: query, err: err}
+	return nativeprotocol.Output{Kind: "database_outcome", Data: output}, nil, err
+}
+
 func openRecordedWorkspace(t *testing.T, assembly native.Assembly) *databaseWindow {
 	t.Helper()
 	host := databaseHost()
 	operations := make(chan databaseOperation, 64)
-	host.Databases = func(ctx context.Context, input node.DatabaseOperation) (nativeprotocol.DatabaseOutcome, error) {
-		output, err := databasesservice.ExecuteOperation(ctx, input)
-		var query string
-		if input.Query != nil {
-			query = input.Query.Sql
+	for i, mod := range host.Modules {
+		if mod != nil && mod.ID() == "databases" {
+			host.Modules[i] = recordingDatabaseModule{Module: mod, operations: operations}
 		}
-		operations <- databaseOperation{kind: output.Kind, name: input.Profile.Name, sql: query, err: err}
-		return output, err
 	}
 	return &databaseWindow{Window: support.Open(t, host, assembly), operations: operations}
 }

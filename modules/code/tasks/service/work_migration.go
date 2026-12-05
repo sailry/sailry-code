@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log/slog"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"slices"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -182,7 +182,7 @@ func (s *Store) migrateBot(ctx context.Context, host migrationHost, id string) e
 				role.Model = nil
 				_, err = host.PutRole(ctx, role, 0)
 				if err == nil {
-					slog.Warn("migrating Bot with the default model", "bot", bot.ID, "provider", model.Provider.String(), "model", model.Model)
+					sdklogging.Warn("tasks", "migrate_work_default_model", sdklogging.Reason("fallback_default_model"))
 				}
 			}
 			if err != nil {

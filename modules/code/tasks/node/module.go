@@ -91,6 +91,10 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 }
 
 func (svc *BoardService) handleChannelTurnReply(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
+	switch ev.Status {
+	case protocol.ConversationStatusFailed, protocol.ConversationStatusCancelled, protocol.ConversationStatusInterrupted:
+		return
+	}
 	if strings.TrimSpace(ev.ReplyText) == "" {
 		return
 	}
@@ -265,6 +269,27 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		}
 		return tools, nil
 	}
+	if inv.ProjectTask != nil && inv.Session.Project != nil && *inv.Session.Project != (protocol.ProjectID{}) && inv.Session.Delegation == nil {
+		svc, ok := boardServiceFor(host)
+		if !ok || svc == nil || svc.store == nil {
+			return nil, nil
+		}
+		catalog, err := loadCatalog()
+		if err != nil {
+			return nil, err
+		}
+		for _, spec := range catalog.Tools {
+			if spec.Name != "read_project_task" {
+				continue
+			}
+			tool, err := buildReadProjectTaskTool(spec, host, svc, *inv.Session.Project)
+			if err != nil {
+				return nil, err
+			}
+			return []native.Tool{tool}, nil
+		}
+		return nil, nil
+	}
 	if !botConversation(inv) {
 		return nil, nil
 	}
@@ -342,8 +367,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		observeOnly := charter.Autonomy == assistant.AutonomyObserve
 		endMeeting := isEndMeetingTurn(inv)
 		planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
-		roleReadOnly := turnRoleReadOnly(inv)
-		leadWriteBlocked := !localUser || observeOnly || endMeeting || planMode || roleReadOnly
+		leadWriteBlocked := !localUser || observeOnly || endMeeting || planMode
 		customLeadWriteBlocked := !localUser || endMeeting
 		leadContext := buildLeadTurnContext(ctx, host, svc, leadProj, projectName, charter, true)
 		pollGuard := newTurnTaskPollGuard(inv)
@@ -351,7 +375,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		tools := make([]native.Tool, 0, len(catalog.Tools))
 		for _, spec := range catalog.Tools {
 			switch spec.Name {
-			case "list_project_reports", "cancel_task":
+			case "list_project_reports", "cancel_task", "read_project_task":
 				continue
 			case "list_project_sessions":
 				tool, err := buildListProjectSessionsTool(spec, host, svc, leadProj)
@@ -516,13 +540,12 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		ownerContext.Text += "\n" + instructions
 	}
 	planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
-	roleReadOnly := turnRoleReadOnly(inv)
 	pollGuard := newTurnTaskPollGuard(inv)
 	board := taskBoard{svc: svc}
 	tools := make([]native.Tool, 0, len(catalog.Tools))
 	for _, spec := range catalog.Tools {
 		switch spec.Name {
-		case "post_project_report", "escalate_to_owner", "resolve_escalation", "complete_task_pre_review", "complete_batch_synthesis", "request_task_input":
+		case "post_project_report", "escalate_to_owner", "resolve_escalation", "complete_task_pre_review", "complete_batch_synthesis", "request_task_input", "read_project_task":
 			continue
 		case "list_project_reports":
 			tool, err := buildListProjectReportsTool(spec, host, svc)
@@ -539,7 +562,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		case "answer_task_question":
-			if !localUser || planMode || roleReadOnly {
+			if !localUser || planMode {
 				continue
 			}
 			tool, err := buildAnswerTaskQuestionTool(spec, host, svc, inv, protocol.ProjectID{}, false)
@@ -549,7 +572,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 			continue
 		case "return_task_for_rework":
-			if !localUser || planMode || roleReadOnly {
+			if !localUser || planMode {
 				continue
 			}
 			tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
@@ -559,7 +582,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 			continue
 		case "accept_task":
-			if !localUser || planMode || roleReadOnly || !ownerConfirmationTurn(inv) {
+			if !localUser || planMode || !ownerConfirmationTurn(inv) {
 				continue
 			}
 			tool, err := buildAcceptTaskTool(spec, host, svc, inv, protocol.ProjectID{})
@@ -569,7 +592,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		case "cancel_task":
-			if !localUser || planMode || roleReadOnly || !ownerConfirmationTurn(inv) {
+			if !localUser || planMode || !ownerConfirmationTurn(inv) {
 				continue
 			}
 			tool, err := buildCancelTaskTool(spec, host, svc, inv, protocol.ProjectID{})
@@ -579,7 +602,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		case "review_task_approval":
-			if !localUser || planMode || roleReadOnly {
+			if !localUser || planMode {
 				continue
 			}
 			tool, err := buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
@@ -606,7 +629,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		case "triage_external_item":
-			if !localUser || planMode || roleReadOnly {
+			if !localUser || planMode {
 				continue
 			}
 			tool, err := buildTriageExternalItemToolWithLeadKey(spec, host, svc, inv, protocol.ProjectID{}, assistant.LeadBot)
@@ -616,7 +639,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		}
-		if !spec.Available(inv) || (!spec.ReadOnly && (!localUser || planMode || roleReadOnly)) {
+		if !spec.Available(inv) || (!spec.ReadOnly && (!localUser || planMode)) {
 			continue
 		}
 		cfg := native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: board}
@@ -747,33 +770,6 @@ func sessionEligibleForCharterBind(session protocol.Session, charter assistant.C
 		return permissionDenied("session predates the current project lead")
 	}
 	return nil
-}
-
-func turnRoleReadOnly(inv *native.AgentInvocation) bool {
-	if inv == nil {
-		return false
-	}
-	if inv.Turn.Roles.Team != nil && inv.Turn.Roles.SelectedRole != (protocol.RoleID{}) {
-		for _, p := range inv.Turn.Roles.Profiles {
-			if p.ID == inv.Turn.Roles.SelectedRole {
-				return p.ReadOnly
-			}
-		}
-	}
-	if len(inv.Turn.Roles.Profiles) == 1 && inv.Turn.Roles.Team == nil {
-		return inv.Turn.Roles.Profiles[0].ReadOnly
-	}
-	if inv.Session.Roles.Team != nil && inv.Session.Roles.SelectedRole != (protocol.RoleID{}) {
-		for _, p := range inv.Session.Roles.Profiles {
-			if p.ID == inv.Session.Roles.SelectedRole {
-				return p.ReadOnly
-			}
-		}
-	}
-	if len(inv.Session.Roles.Profiles) == 1 && inv.Session.Roles.Team == nil {
-		return inv.Session.Roles.Profiles[0].ReadOnly
-	}
-	return false
 }
 
 type boardServiceLookup interface {

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sailry/sailry-code/internal/codecmd"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -89,13 +91,13 @@ func sshTransferLocalName(name string) bool {
 }
 
 func sshTransferPublished(output protocol.Output) bool {
-	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
-	return ok && output.Kind == "ssh_outcome" && (outcome.Kind == "transferred" || outcome.Kind == "files_changed")
+	outcome, ok := decodeSshOutcome(output)
+	return ok && (outcome.Kind == "transferred" || outcome.Kind == "files_changed")
 }
 
 func sshTransferDirectory(output protocol.Output) (protocol.SshDirectory, bool) {
-	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
-	if !ok || output.Kind != "ssh_outcome" || outcome.Kind != "directory" {
+	outcome, ok := decodeSshOutcome(output)
+	if !ok || outcome.Kind != "directory" {
 		return protocol.SshDirectory{}, false
 	}
 	return protocol.DataAs[protocol.SshDirectory](outcome.Data)
@@ -163,8 +165,15 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 			plan.copied += plan.entries[plan.index].size
 			plan.index++
 		case "absent":
-			if finish, ok := protocol.DataAs[protocol.CommandFinishSshUploadPayload](plan.pending.Command.Data); ok && plan.pending.Command.Kind == "finish_ssh_upload" {
-				access.release(finish.Stream)
+			if _, action, _ := codecmd.ActionOf(plan.pending.Command); action == "finish_ssh_upload" {
+				if call, ok := plan.pending.Command.Data.(*protocol.NativeModuleCall); ok && call != nil {
+					var finish protocol.CommandFinishSshUploadPayload
+					if json.Unmarshal(call.Input, &finish) == nil {
+						access.release(finish.Stream)
+					}
+				} else if finish, ok := protocol.DataAs[protocol.CommandFinishSshUploadPayload](plan.pending.Command.Data); ok {
+					access.release(finish.Stream)
+				}
 			}
 			plan.pending = nil
 			return sshTransferKey("upload publication was not admitted")
@@ -191,23 +200,23 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 		}
 		var request protocol.Request
 		if entry.directory {
-			request = access.request(protocol.Command{Kind: "modify_ssh_file", Data: protocol.CommandModifySshFilePayload{
+			request = access.request(codecmd.MustCommand("ssh", "modify_ssh_file", false, protocol.CommandModifySshFilePayload{
 				Profile: profile.ID, ExpectedRevision: profile.Revision, Path: entry.remote,
 				Action: protocol.SshFileAction{Kind: "create", Data: protocol.SshFileActionCreatePayload{Directory: true}},
-			}})
+			}))
 		} else {
 			local, err := host.openSource(ctx, entry.local, sshUploadMaximum)
 			if err != nil {
 				return sshUploadSourceFault(ctx, err)
 			}
 			spec := protocol.SshUploadSpec{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: entry.remote, Size: local.Size, Revision: local.Revision, Overwrite: plan.overwrite}
-			output, err := access.execute(ctx, protocol.Command{Kind: "stage_ssh_upload", Data: spec})
+			output, err := access.execute(ctx, codecmd.MustCommand("ssh", "stage_ssh_upload", false, spec))
 			if err != nil {
 				local.Reader.Close()
 				return sshTransferFault(err)
 			}
-			staged, ok := protocol.DataAs[protocol.SshUpload](output.Data)
-			if !ok || output.Kind != "ssh_upload" {
+			staged, ok := codecmd.Decode[protocol.SshUpload](output)
+			if !ok {
 				local.Reader.Close()
 				return sshTransferKey("files_upload_failed")
 			}
@@ -222,6 +231,7 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 			})
 			local.Reader.Close()
 			if err != nil {
+				access.release(staged.Stream)
 				if ctx.Err() != nil {
 					return sshTransferCancelled()
 				}
@@ -231,18 +241,18 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 				access.release(staged.Stream)
 				return sshTransferCancelled()
 			}
-			request = access.request(protocol.Command{Kind: "finish_ssh_upload", Data: protocol.CommandFinishSshUploadPayload{
+			request = access.request(codecmd.MustCommand("ssh", "finish_ssh_upload", false, protocol.CommandFinishSshUploadPayload{
 				Profile: profile.ID, ExpectedRevision: profile.Revision, Path: spec.Path, Stream: staged.Stream,
-			}})
+			}))
 		}
 		update(sshTransferStatus{stage: sshTransferPublishing})
 		plan.pending = &request
 		// Publication is durable and not cancellable: its outcome is always observed.
 		output, err := host.execute(host.context, request)
-		outcome, _ := protocol.DataAs[protocol.SshOutcome](output.Data)
+		outcome, outcomeOK := decodeSshOutcome(output)
 		switch {
 		case err == nil && sshTransferPublished(output):
-		case err == nil && output.Kind == "ssh_outcome" && outcome.Kind == "host_key_required":
+		case err == nil && outcomeOK && outcome.Kind == "host_key_required":
 			plan.pending = nil
 			return sshTransferKey("ssh_key_changed")
 		case err == nil:
@@ -250,7 +260,7 @@ func (access sshTransferAccess) uploadEntries(ctx context.Context, source, remot
 			return sshTransferKey("files_upload_failed")
 		case faultCode(err) == protocol.ErrorCodeConflict && entry.directory && plan.overwrite:
 			plan.pending = nil
-			listed, err := access.execute(ctx, protocol.Command{Kind: "browse_ssh_directory", Data: protocol.CommandBrowseSshDirectoryPayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: entry.remote}})
+			listed, err := access.execute(ctx, codecmd.MustCommand("ssh", "browse_ssh_directory", true, protocol.CommandBrowseSshDirectoryPayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: entry.remote}))
 			if err != nil {
 				return sshTransferFault(err)
 			}
@@ -381,7 +391,7 @@ func (access sshTransferAccess) downloadEntries(ctx context.Context, remote, loc
 		}
 		var after *protocol.SshCursor
 		for {
-			output, err := access.execute(ctx, protocol.Command{Kind: "browse_ssh_directory", Data: protocol.CommandBrowseSshDirectoryPayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: current.remote, After: after}})
+			output, err := access.execute(ctx, codecmd.MustCommand("ssh", "browse_ssh_directory", true, protocol.CommandBrowseSshDirectoryPayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: current.remote, After: after}))
 			if err != nil {
 				if ctx.Err() != nil {
 					return sshTransferCancelled()
@@ -443,15 +453,15 @@ func (access sshTransferAccess) downloadFile(ctx context.Context, remote, local 
 	}
 	defer target.Close()
 	profile := access.profile
-	output, err := access.execute(ctx, protocol.Command{Kind: "download_ssh_file", Data: protocol.CommandDownloadSshFilePayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: remote}})
+	output, err := access.execute(ctx, codecmd.MustCommand("ssh", "download_ssh_file", true, protocol.CommandDownloadSshFilePayload{Profile: profile.ID, ExpectedRevision: profile.Revision, Path: remote}))
 	if err != nil {
 		if cancelled(err) {
 			return "files_download_cancelled"
 		}
 		return "files_download_failed"
 	}
-	outcome, ok := protocol.DataAs[protocol.SshOutcome](output.Data)
-	if !ok || output.Kind != "ssh_outcome" || outcome.Kind != "download" {
+	outcome, ok := decodeSshOutcome(output)
+	if !ok || outcome.Kind != "download" {
 		return "files_download_failed"
 	}
 	download, ok := protocol.DataAs[protocol.SshDownload](outcome.Data)

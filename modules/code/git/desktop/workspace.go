@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -88,7 +89,8 @@ func (p *repository) read(key string, command protocol.Command, done func(*ui.Co
 		} else {
 			done(c, out)
 		}
-		p.reportRead(c, key, command.Kind, err)
+		_, action, _ := codecmd.ActionOf(command)
+		p.reportRead(c, key, action, err)
 	})
 }
 

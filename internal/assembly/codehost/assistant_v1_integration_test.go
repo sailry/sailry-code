@@ -521,16 +521,16 @@ func TestAssistantNodeCanonicalBoardServiceAndExternalChannels(t *testing.T) {
 	}
 
 	// 4. Modules without a profile-scoped ModuleService MUST still fail closed on Scope="profile".
-	_, gitFault := nodetest.Call[nativeprotocol.NativeModuleResult](t, owner, protocol.Command{
+	_, filesFault := nodetest.Call[nativeprotocol.NativeModuleResult](t, owner, protocol.Command{
 		Kind: nativeprotocol.CallNativeModule,
 		Data: &nativeprotocol.NativeModuleCall{
-			Module: "git",
+			Module: "files",
 			Scope:  nativeprotocol.NativeModuleScopeProfile,
-			Action: "status",
+			Action: "read",
 			Input:  json.RawMessage(`{}`),
 		},
 	})
-	if gitFault == nil || (gitFault.Code != protocol.ErrorCodePermissionDenied && gitFault.Code != protocol.ErrorCodeNotConfigured) {
-		t.Fatalf("non-profile module allowed profile scope: %+v", gitFault)
+	if filesFault == nil || (filesFault.Code != protocol.ErrorCodePermissionDenied && filesFault.Code != protocol.ErrorCodeNotConfigured) {
+		t.Fatalf("non-profile module allowed profile scope: %+v", filesFault)
 	}
 }

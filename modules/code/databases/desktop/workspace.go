@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -570,7 +571,8 @@ func (w *dbWorkspace) executeCommand(cmd protocol.Command, sqlText string, datab
 		w.reportError(err)
 		return
 	}
-	w.executePrepared(id, cmd.Kind, sqlText, database, origin, present, after)
+	_, action, _ := codecmd.ActionOf(cmd)
+	w.executePrepared(id, action, sqlText, database, origin, present, after)
 }
 
 func (w *dbWorkspace) finishPending(c *ui.Context) {
@@ -582,12 +584,13 @@ func (w *dbWorkspace) finishPending(c *ui.Context) {
 	w.reqs.forget(op.id)
 
 	var queryResult *protocol.DatabaseResultSet
-	if op.fault == nil && op.output.Kind == "database_outcome" {
-		if outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](op.output.Data); ok {
-			if outcome.Kind == "query" {
-				if rs, ok := protocol.DataAs[protocol.DatabaseResultSet](outcome.Data); ok {
-					queryResult = &rs
-				}
+	var outcome protocol.DatabaseOutcome
+	hasOutcome := false
+	if op.fault == nil {
+		outcome, hasOutcome = codecmd.Decode[protocol.DatabaseOutcome](op.output)
+		if hasOutcome && outcome.Kind == "query" {
+			if rs, ok := protocol.DataAs[protocol.DatabaseResultSet](outcome.Data); ok {
+				queryResult = &rs
 			}
 		}
 	}
@@ -618,8 +621,8 @@ func (w *dbWorkspace) finishPending(c *ui.Context) {
 		w.origin = op.origin
 		w.epoch++
 		w.page = 0
-	} else if op.output.Kind == "database_outcome" {
-		if outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](op.output.Data); ok && outcome.Kind == "connected" {
+	} else if hasOutcome {
+		if outcome.Kind == "connected" {
 			if c != nil {
 				c.AddToast(ui.Toast{
 					ID:      "database-success",
@@ -809,10 +812,10 @@ func (w *dbWorkspace) readTableRows(origin *resultOrigin) {
 			return
 		}
 		w.executeCommand(pkCmd, pkSQL, origin.database, nil, false, func(output protocol.Output) {
-			if w.origin != origin || output.Kind != "database_outcome" {
+			if w.origin != origin {
 				return
 			}
-			outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](output.Data)
+			outcome, ok := codecmd.Decode[protocol.DatabaseOutcome](output)
 			if !ok || outcome.Kind != "query" {
 				return
 			}
@@ -881,10 +884,7 @@ func (w *dbWorkspace) copyTableDefinition(dbName string, table protocol.Database
 		return
 	}
 	w.executeCommand(cmd, q, &dbCopy, nil, false, func(output protocol.Output) {
-		if output.Kind != "database_outcome" {
-			return
-		}
-		outcome, ok := protocol.DataAs[protocol.DatabaseOutcome](output.Data)
+		outcome, ok := codecmd.Decode[protocol.DatabaseOutcome](output)
 		if !ok || outcome.Kind != "query" {
 			return
 		}

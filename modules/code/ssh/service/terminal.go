@@ -7,7 +7,7 @@ import (
 
 	"github.com/jonboulle/clockwork"
 	"github.com/sailry/sailry-code/modules/code/ssh/service/transport"
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	terminalservice "github.com/sailry/sailry-code/modules/code/terminal/service"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -18,10 +18,10 @@ const sshTerminalTimeout = 30 * time.Second
 // terminal. The terminal owns the connection from then on; cancel_ssh from
 // the same caller stops the opening.
 func (node *Service) OpenTerminal(ctx context.Context, caller protocol.NodeID, request protocol.Request, input protocol.CommandOpenSshTerminalPayload) (protocol.SshOutcome, error) {
-	if node.options.Terminals == nil {
+	if node.options.OpenTerminal == nil {
 		return protocol.SshOutcome{}, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "terminal module is unavailable"}
 	}
-	if err := native.ValidateTerminalViewport(input.Launch.Viewport); err != nil {
+	if err := terminalservice.ValidateViewport(input.Launch.Viewport); err != nil {
 		return protocol.SshOutcome{}, err
 	}
 	profile, credential, err := node.readSSH(ctx, input.Profile, input.ExpectedRevision)
@@ -48,7 +48,7 @@ func (node *Service) OpenTerminal(ctx context.Context, caller protocol.NodeID, r
 	}
 	// Session requests have no cancellation; closing the connection releases them.
 	stop := context.AfterFunc(timed, func() { _ = connection.Close() })
-	shell, err := native.OpenSSHTerminal(connection, input.Launch.Viewport)
+	shell, err := terminalservice.OpenSSH(connection, input.Launch.Viewport)
 	if err != nil {
 		_ = connection.Close()
 		return protocol.SshOutcome{}, interrupted(err)
@@ -57,7 +57,7 @@ func (node *Service) OpenTerminal(ctx context.Context, caller protocol.NodeID, r
 		_ = shell.Close()
 		return protocol.SshOutcome{}, interrupted(context.Cause(timed))
 	}
-	info, err := node.options.Terminals.Start(ctx, native.TerminalLaunch{
+	info, err := node.options.OpenTerminal(ctx, terminalservice.Launch{
 		ID: protocol.TerminalID(request.ID), Caller: caller, SSH: &input.Profile, Connection: shell,
 		Viewport: input.Launch.Viewport, Appearance: input.Launch.Appearance,
 	})
