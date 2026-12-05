@@ -14,7 +14,7 @@ Most core development happens upstream in **[Sailry Harness](https://github.com/
 
 Contribute here in **`sailry-code`** for:
 
-- Code's 6 native developer modules (`modules/code/*`: `files`, `git`, `worktrees`, `terminal`, `databases`, `ssh`)
+- Code's 7 native developer modules (`modules/code/*`: `tasks`, `files`, `git`, `worktrees`, `terminal`, `databases`, `ssh`)
 - Product identity, `~/.sailry-code` / legacy migration (`internal/product`), and Code's Mobile views (`apps/mobile`)
 - Desktop, Host, and Mobile packaging, signing, and end-user releases (`cmd/*`, `.github/`)
 
@@ -80,14 +80,14 @@ reuse its Turso library. Keep `go.work` and `go.work.sum` local.
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/sailry-code-desktop` | Desktop entry point, `mygo.json` metadata (`0.4.0-alpha.2`, `ai.sailry.desktop`), macOS/Windows packaging wrappers |
+| `cmd/sailry-code-desktop` | Desktop entry point, `mygo.json` metadata (`0.4.0-alpha.6`, `ai.sailry.desktop`), macOS/Windows packaging wrappers |
 | `cmd/sailry-code-host` | Headless Host entry point and archive packaging wrapper |
 | `cmd/update-feed` | Ed25519 update feed signer for macOS and Windows Desktop archives |
 | `cmd/package-env.sh` | Shared packaging environment (`SAILRY_PRODUCT=code`, Desktop/Host entry paths, release repo) |
 | `internal/product` | Product identity, release URLs, `~/.sailry-code` / `~/.sailry` defaults, update public key |
 | `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
 | `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` (empty `BundledDefaults`) with Code's 6 Node modules |
-| `modules/code/{assistant,databases,files,git,ssh,terminal,worktrees}` | Code-owned Desktop, Node, and backend service packages |
+| `modules/code/{databases,files,git,ssh,tasks,terminal,worktrees}` | Code-owned Desktop, Node, and backend service packages |
 | `apps/mobile` | Flutter controller (`sailry_code_mobile`), Code project views (`git`, `files`), native FFI bridge |
 | `internal/testsupport`, `internal/visualparity` | Shared Go test fixtures and visual parity captures against legacy plugin baselines |
 | `docs/` | Code user guides |
