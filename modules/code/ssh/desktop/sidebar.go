@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/desktop/connectionselection"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -21,19 +22,26 @@ type sshSidebarCallbacks struct {
 	Disconnect        func(c *ui.Context, id protocol.SshID)
 	Edit              func(c *ui.Context, id protocol.SshID)
 	Move              func(c *ui.Context, id protocol.SshID, folder string)
+	MoveSelected      func(c *ui.Context, ids []protocol.SshID, folder string)
 	Check             func(c *ui.Context, id protocol.SshID)
 	Run               func(c *ui.Context, id protocol.SshID)
 	Transfer          func(c *ui.Context, id protocol.SshID)
 	Remove            func(c *ui.Context, id protocol.SshID)
+	RemoveSelected    func(c *ui.Context, ids []protocol.SshID)
 	RenameFolder      func(c *ui.Context, oldName, newName string)
 	DeleteFolder      func(c *ui.Context, name string)
 	Import            func(c *ui.Context)
 	DismissImportHint func()
 }
 
+// A saved profile can have a separate shortcut row in Connected.
+type sshSidebarRowKey struct {
+	id        protocol.SshID
+	connected bool
+}
+
 type sshSidebar struct {
-	selectedID    protocol.SshID
-	lastActiveID  protocol.SshID
+	selection     connectionselection.Selection[sshSidebarRowKey]
 	customFolders []string
 	openConnected *bool
 	openServers   *bool
@@ -60,26 +68,15 @@ func newSSHSidebar() *sshSidebar {
 	}
 }
 
-func (s *sshSidebar) syncSelection(profiles []protocol.SshProfile, activeID protocol.SshID) {
-	if activeID != s.lastActiveID && activeID != (protocol.SshID{}) {
-		s.selectedID = activeID
-	} else if s.selectedID != (protocol.SshID{}) {
-		if !slices.ContainsFunc(profiles, func(p protocol.SshProfile) bool { return p.ID == s.selectedID }) {
-			s.selectedID = activeID
-		}
-	} else if activeID != (protocol.SshID{}) {
-		s.selectedID = activeID
-	}
-	s.lastActiveID = activeID
+func (s *sshSidebar) removeProfile(id protocol.SshID) {
+	s.selection.Remove(sshSidebarRowKey{id: id})
+	s.selection.Remove(sshSidebarRowKey{id: id, connected: true})
 }
 
-func (s *sshSidebar) selectProfile(c *ui.Context, id protocol.SshID) {
-	if s.selectedID != id {
-		s.selectedID = id
-		if c != nil {
-			c.Invalidate()
-		}
-	}
+func (s *sshSidebar) selectRow(c *ui.Context, key sshSidebarRowKey, order []sshSidebarRowKey, mods ui.Modifiers) bool {
+	plain := s.selection.Click(key, order, mods)
+	c.Invalidate()
+	return plain
 }
 
 func (s *sshSidebar) folderOpen(name string) *bool {
@@ -183,23 +180,22 @@ func matchesSSHSearch(profile protocol.SshProfile, query string) bool {
 }
 
 func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, connected map[protocol.SshID]bool, activeID protocol.SshID, locked bool, importHintDismissed bool, cb sshSidebarCallbacks) {
-	s.syncSelection(profiles, activeID)
-	selectedID := s.selectedID
-	if selectedID == (protocol.SshID{}) {
-		selectedID = activeID
-	}
 	query := strings.TrimSpace(s.searchQuery)
 	searching := query != ""
 	folders := s.allFolders(profiles, "")
 	byFolder := map[string][]protocol.SshProfile{}
+	byID := make(map[protocol.SshID]protocol.SshProfile, len(profiles))
 	var ungrouped []protocol.SshProfile
 	var connectedProfiles []protocol.SshProfile
+	local := map[protocol.SshID]bool{}
 	matchedTotal := 0
 	for _, p := range profiles {
 		if !matchesSSHSearch(p, query) {
 			continue
 		}
 		matchedTotal++
+		byID[p.ID] = p
+		local[p.ID] = p.Source == nil
 		if connected[p.ID] {
 			connectedProfiles = append(connectedProfiles, p)
 		}
@@ -207,6 +203,41 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 			byFolder[f] = append(byFolder[f], p)
 		} else {
 			ungrouped = append(ungrouped, p)
+		}
+	}
+	visibleFolders := folders
+	if searching {
+		visibleFolders = slices.DeleteFunc(slices.Clone(folders), func(folder string) bool { return len(byFolder[folder]) == 0 })
+	}
+	showUngrouped := len(visibleFolders) > 0 && len(ungrouped) > 0
+	var order []sshSidebarRowKey
+	appendRows := func(items []protocol.SshProfile, inConnectedGroup bool) {
+		for _, item := range items {
+			order = append(order, sshSidebarRowKey{id: item.ID, connected: inConnectedGroup})
+		}
+	}
+	if *s.openConnected {
+		appendRows(connectedProfiles, true)
+	}
+	if *s.openServers {
+		for _, folder := range visibleFolders {
+			if searching || *s.folderOpen(folder) {
+				appendRows(byFolder[folder], false)
+			}
+		}
+		if !showUngrouped {
+			appendRows(ungrouped, false)
+		}
+	}
+	if showUngrouped && *s.openUngrouped {
+		appendRows(ungrouped, false)
+	}
+	var selectedLocal []protocol.SshID
+	seen := map[protocol.SshID]bool{}
+	for _, key := range s.selection.Visible(order) {
+		if local[key.id] && !seen[key.id] {
+			selectedLocal = append(selectedLocal, key.id)
+			seen[key.id] = true
 		}
 	}
 
@@ -217,6 +248,14 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				if cb.NewConnection != nil {
 					cb.NewConnection(c, "")
 				}
+			})
+			// Keep this action in place even without a selection so its state cannot move a row mid-double-click.
+			label := i18n.T(c, "ssh_sidebar_remove_selected", "count", len(selectedLocal))
+			kit.Ghost(c.Key("ssh-remove-selected"), label, false).Height(28).FillWidth().PaddingX(8).
+				Disabled(locked || len(selectedLocal) == 0 || cb.RemoveSelected == nil).Children(func() {
+				ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…")
+			}).OnClick(func() {
+				cb.RemoveSelected(c, selectedLocal)
 			})
 		},
 	}.Draw(c, func() {
@@ -235,7 +274,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 					kit.EmptyBox(c, "connected-empty", i18n.T(c, "ssh_sidebar_connected_empty"))
 				} else {
 					for _, item := range connectedProfiles {
-						s.renderRow(c, item, true, true, selectedID, folders, locked, false, cb)
+						s.renderRow(c, item, true, true, activeID, order, byID, folders, locked, false, cb)
 					}
 				}
 			})
@@ -296,14 +335,8 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 					kit.EmptyBox(c, "search-empty", i18n.T(c, "ssh_sidebar_search_empty"))
 					return
 				}
-				visibleFolders := 0
-				for _, folder := range folders {
-					folderName := folder
+				for _, folderName := range visibleFolders {
 					items := byFolder[folderName]
-					if searching && len(items) == 0 {
-						continue
-					}
-					visibleFolders++
 					open := s.folderOpen(folderName)
 					if searching {
 						forceOpen := true
@@ -346,18 +379,18 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 						},
 					}.Draw(c, func() {
 						for _, item := range items {
-							s.renderRow(c, item, connected[item.ID], false, selectedID, folders, locked, true, cb)
+							s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, true, cb)
 						}
 					})
 				}
-				if visibleFolders == 0 {
+				if !showUngrouped {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, connected[item.ID], false, selectedID, folders, locked, false, cb)
+						s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, false, cb)
 					}
 				}
 			})
 		})
-		if len(folders) > 0 && len(ungrouped) > 0 && (!searching || matchedTotal > 0) {
+		if showUngrouped {
 			kit.SidebarGroup{
 				Key:   "ssh-ungrouped",
 				Title: i18n.T(c, "ssh_sidebar_ungrouped"),
@@ -365,7 +398,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 			}.Draw(c, func() {
 				ui.Column(c).Gap(2).Children(func() {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, connected[item.ID], false, selectedID, folders, locked, false, cb)
+						s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, false, cb)
 					}
 				})
 			})
@@ -504,19 +537,20 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 	})
 }
 
-func (s *sshSidebar) renderRow(c *ui.Context, item protocol.SshProfile, isConnected, inConnectedGroup bool, selectedID protocol.SshID, folders []string, locked, nested bool, cb sshSidebarCallbacks) {
+func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isConnected, inConnectedGroup bool, activeID protocol.SshID, order []sshSidebarRowKey, byID map[protocol.SshID]protocol.SshProfile, folders []string, locked, nested bool, cb sshSidebarCallbacks) {
 	p := theme.Of(c)
-	profile := item
+	key := sshSidebarRowKey{id: profile.ID, connected: inConnectedGroup}
+	selected := s.selection.Has(key)
 	keyPrefix := "ssh/"
 	if inConnectedGroup {
 		keyPrefix = "connected/"
 	}
-	kit.SidebarListRow{
+	row := kit.SidebarListRow{
 		Key:          keyPrefix + profile.ID.String(),
 		Title:        profile.Name,
 		Detail:       strings.TrimSpace(profile.Notes),
 		InlineDetail: true,
-		Selected:     profile.ID == selectedID,
+		Selected:     selected,
 		Active:       isConnected,
 		Nested:       nested,
 		Leading: func() {
@@ -549,11 +583,48 @@ func (s *sshSidebar) renderRow(c *ui.Context, item protocol.SshProfile, isConnec
 			}
 		},
 		Menu: func(m *ui.Menu) {
-			if m.Item(i18n.T(c, "ssh_sidebar_open")).Disabled(locked).Chosen() {
-				s.selectProfile(c, profile.ID)
-				if cb.Open != nil {
-					cb.Open(c, profile.ID)
+			ctxKeys := s.selection.Context(key, order)
+			if !selected {
+				c.Invalidate()
+			}
+			var uniqueIDs, localIDs []protocol.SshID
+			seenIDs := make(map[protocol.SshID]bool, len(ctxKeys))
+			anyHasFolder := false
+			for _, k := range ctxKeys {
+				if seenIDs[k.id] {
+					continue
 				}
+				seenIDs[k.id] = true
+				uniqueIDs = append(uniqueIDs, k.id)
+				if prof, ok := byID[k.id]; ok && prof.Source == nil {
+					localIDs = append(localIDs, k.id)
+					if strings.TrimSpace(prof.Folder) != "" {
+						anyHasFolder = true
+					}
+				}
+			}
+			if len(uniqueIDs) > 1 {
+				if (len(folders) > 0 || anyHasFolder) && cb.MoveSelected != nil {
+					m.Submenu(i18n.T(c, "ssh_sidebar_move_to_folder"), func(sub *ui.Menu) {
+						if sub.Item(i18n.T(c, "ssh_sidebar_ungrouped")).Disabled(locked || len(localIDs) == 0).Chosen() {
+							cb.MoveSelected(c, localIDs, "")
+						}
+						for _, f := range folders {
+							target := f
+							if sub.Item(target).Disabled(locked || len(localIDs) == 0).Chosen() {
+								cb.MoveSelected(c, localIDs, target)
+							}
+						}
+					})
+					m.Separator()
+				}
+				if m.Item(i18n.T(c, "ssh_sidebar_remove_selected", "count", len(localIDs))).Danger().Disabled(locked || len(localIDs) == 0 || cb.RemoveSelected == nil).Chosen() {
+					cb.RemoveSelected(c, localIDs)
+				}
+				return
+			}
+			if m.Item(i18n.T(c, "ssh_sidebar_open")).Disabled(locked).Chosen() && cb.Open != nil {
+				cb.Open(c, profile.ID)
 			}
 			if isConnected && cb.Disconnect != nil {
 				if m.Item(i18n.T(c, "ssh_sidebar_disconnect")).Disabled(locked).Chosen() {
@@ -591,19 +662,19 @@ func (s *sshSidebar) renderRow(c *ui.Context, item protocol.SshProfile, isConnec
 				cb.Remove(c, profile.ID)
 			}
 		},
-		OnClick: func() {
-			s.selectProfile(c, profile.ID)
-			if inConnectedGroup && cb.FocusConnected != nil {
-				cb.FocusConnected(c, profile.ID)
-			}
-		},
-		OnDoubleClick: func() {
-			s.selectProfile(c, profile.ID)
-			if cb.Open != nil {
-				cb.Open(c, profile.ID)
-			}
-		},
 	}.Draw(c)
+	if profile.ID == activeID {
+		row.Current(ui.CurrentItem).Border(1, p.Border)
+	}
+	row.OnClick(func() {
+		if s.selectRow(c, key, order, row.ClickModifiers()) && inConnectedGroup && cb.FocusConnected != nil {
+			cb.FocusConnected(c, profile.ID)
+		}
+	})
+	// DoubleClicked may be reported on the second press before ClickModifiers updates.
+	if row.DoubleClicked() && (c.Modifiers()|row.ClickModifiers()) == 0 && s.selectRow(c, key, order, 0) && cb.Open != nil {
+		cb.Open(c, profile.ID)
+	}
 }
 
 func (s *sshSidebar) renderDialogs(c *ui.Context, cb sshSidebarCallbacks) {

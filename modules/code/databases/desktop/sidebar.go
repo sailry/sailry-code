@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/desktop/connectionselection"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -16,7 +17,7 @@ import (
 
 type dbSidebar struct {
 	owner         *dbWorkspace
-	selectedID    protocol.DatabaseID
+	selection     connectionselection.Selection[dbSidebarRowKey]
 	customFolders []string
 	openConnected *bool
 	openDatabases *bool
@@ -31,6 +32,12 @@ type dbSidebar struct {
 	dialogOld   string
 	dialogDraft string
 	dialogError string
+}
+
+// Connected mirrors a saved row. Keep their positions distinct for Shift ranges.
+type dbSidebarRowKey struct {
+	id        protocol.DatabaseID
+	connected bool
 }
 
 func newDBSidebar(owner *dbWorkspace) *dbSidebar {
@@ -73,22 +80,15 @@ func (s *dbSidebar) allFolders(extra string) []string {
 	return folders
 }
 
-func (s *dbSidebar) syncSelection() {
-	active := s.owner.activeProfileID()
-	if s.selectedID != (protocol.DatabaseID{}) {
-		if !slices.ContainsFunc(s.owner.profiles, func(p protocol.DatabaseProfile) bool { return p.ID == s.selectedID }) {
-			s.selectedID = active
-		}
-	} else if active != (protocol.DatabaseID{}) {
-		s.selectedID = active
+func (s *dbSidebar) forgetMissingProfiles(profiles []protocol.DatabaseProfile) {
+	current := make(map[protocol.DatabaseID]struct{}, len(profiles))
+	for _, p := range profiles {
+		current[p.ID] = struct{}{}
 	}
-}
-
-func (s *dbSidebar) selectProfile(c *ui.Context, id protocol.DatabaseID) {
-	if s.selectedID != id {
-		s.selectedID = id
-		if c != nil {
-			c.Invalidate()
+	for _, p := range s.owner.profiles {
+		if _, exists := current[p.ID]; !exists {
+			s.selection.Remove(dbSidebarRowKey{id: p.ID})
+			s.selection.Remove(dbSidebarRowKey{id: p.ID, connected: true})
 		}
 	}
 }
@@ -198,26 +198,21 @@ func matchesDBSearch(profile protocol.DatabaseProfile, query string) bool {
 }
 
 func (s *dbSidebar) render(c *ui.Context) {
-	s.syncSelection()
 	profiles := s.owner.profiles
 	folders := s.allFolders("")
-	selectedID := s.selectedID
-	if selectedID == (protocol.DatabaseID{}) {
-		selectedID = s.owner.activeProfileID()
-	}
 	locked := s.owner.locked()
 	query := strings.TrimSpace(s.searchQuery)
 	searching := query != ""
 
 	byFolder := map[string][]protocol.DatabaseProfile{}
+	byID := make(map[protocol.DatabaseID]protocol.DatabaseProfile, len(profiles))
 	var ungrouped []protocol.DatabaseProfile
 	var connectedProfiles []protocol.DatabaseProfile
-	matchedTotal := 0
 	for _, p := range profiles {
 		if !matchesDBSearch(p, query) {
 			continue
 		}
-		matchedTotal++
+		byID[p.ID] = p
 		if p.ID == s.owner.opened {
 			connectedProfiles = append(connectedProfiles, p)
 		}
@@ -228,11 +223,49 @@ func (s *dbSidebar) render(c *ui.Context) {
 		}
 	}
 
+	// Flatten selectable rows in display order, excluding collapsed or filtered rows.
+	var order []dbSidebarRowKey
+	appendRows := func(rows []protocol.DatabaseProfile, connected bool) {
+		for _, p := range rows {
+			order = append(order, dbSidebarRowKey{id: p.ID, connected: connected})
+		}
+	}
+	if *s.openConnected {
+		appendRows(connectedProfiles, true)
+	}
+	if *s.openDatabases {
+		for _, folder := range folders {
+			if searching || *s.folderOpen(folder) {
+				appendRows(byFolder[folder], false)
+			}
+		}
+	}
+	if len(folders) == 0 && *s.openDatabases || len(folders) > 0 && *s.openUngrouped {
+		appendRows(ungrouped, false)
+	}
+	var removable []protocol.DatabaseProfile
+	seen := make(map[protocol.DatabaseID]bool)
+	for _, key := range s.selection.Visible(order) {
+		p := byID[key.id]
+		if p.Source == nil && !seen[p.ID] {
+			removable = append(removable, p)
+			seen[p.ID] = true
+		}
+	}
+
 	kit.SidebarPane{
 		Key: "db-sidebar",
 		Header: func() {
 			kit.NewSessionButton(c, "db-connect-database", i18n.T(c, "db_sidebar_connect")).Disabled(locked).OnClick(func() {
 				s.owner.openEditor(nil, "")
+			})
+			// Keep the entry in place when selecting so a second click still reaches its row.
+			label := i18n.T(c, "db_sidebar_remove_selected", "count", len(removable))
+			kit.Ghost(c.Key("db-remove-selected"), label, false).Height(28).FillWidth().PaddingX(8).
+				Disabled(locked || len(removable) == 0).Children(func() {
+				ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…")
+			}).OnClick(func() {
+				s.owner.confirmRemoveProfiles(c, removable)
 			})
 		},
 	}.Draw(c, func() {
@@ -248,7 +281,7 @@ func (s *dbSidebar) render(c *ui.Context) {
 					kit.EmptyBox(c, "connected-empty", i18n.T(c, "db_sidebar_connected_empty"))
 				} else {
 					for _, item := range connectedProfiles {
-						s.renderRow(c, item, true, selectedID, folders, locked, false)
+						s.renderRow(c, item, true, order, byID, folders, locked, false)
 					}
 				}
 			})
@@ -298,18 +331,16 @@ func (s *dbSidebar) render(c *ui.Context) {
 						})
 					})
 				}
-				if searching && matchedTotal == 0 {
+				if searching && len(byID) == 0 {
 					kit.EmptyBox(c, "search-empty", i18n.T(c, "db_sidebar_search_empty"))
 					return
 				}
-				visibleFolders := 0
 				for _, folder := range folders {
 					folderName := folder
 					items := byFolder[folderName]
 					if searching && len(items) == 0 {
 						continue
 					}
-					visibleFolders++
 					open := s.folderOpen(folderName)
 					if searching {
 						forceOpen := true
@@ -350,18 +381,18 @@ func (s *dbSidebar) render(c *ui.Context) {
 						},
 					}.Draw(c, func() {
 						for _, item := range items {
-							s.renderRow(c, item, false, selectedID, folders, locked, true)
+							s.renderRow(c, item, false, order, byID, folders, locked, true)
 						}
 					})
 				}
-				if visibleFolders == 0 {
+				if len(folders) == 0 {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, false, selectedID, folders, locked, false)
+						s.renderRow(c, item, false, order, byID, folders, locked, false)
 					}
 				}
 			})
 		})
-		if len(folders) > 0 && len(ungrouped) > 0 && (!searching || matchedTotal > 0) {
+		if len(folders) > 0 && len(ungrouped) > 0 {
 			kit.SidebarGroup{
 				Key:   "db-ungrouped",
 				Title: i18n.T(c, "db_sidebar_ungrouped"),
@@ -369,7 +400,7 @@ func (s *dbSidebar) render(c *ui.Context) {
 			}.Draw(c, func() {
 				ui.Column(c).Gap(2).Children(func() {
 					for _, item := range ungrouped {
-						s.renderRow(c, item, false, selectedID, folders, locked, false)
+						s.renderRow(c, item, false, order, byID, folders, locked, false)
 					}
 				})
 			})
@@ -377,7 +408,7 @@ func (s *dbSidebar) render(c *ui.Context) {
 	})
 }
 
-func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inConnectedGroup bool, selectedID protocol.DatabaseID, folders []string, locked, nested bool) {
+func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inConnectedGroup bool, order []dbSidebarRowKey, byID map[protocol.DatabaseID]protocol.DatabaseProfile, folders []string, locked, nested bool) {
 	p := theme.Of(c)
 	profile := item
 	connected := profile.ID == s.owner.opened
@@ -386,12 +417,18 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inCo
 	if inConnectedGroup {
 		keyPrefix = "connected/"
 	}
-	kit.SidebarListRow{
+	key := dbSidebarRowKey{id: profile.ID, connected: inConnectedGroup}
+	selectRow := func(mods ui.Modifiers) bool {
+		plain := s.selection.Click(key, order, mods)
+		c.Invalidate()
+		return plain
+	}
+	row := kit.SidebarListRow{
 		Key:          keyPrefix + profile.ID.String(),
 		Title:        profile.Name,
 		Detail:       strings.TrimSpace(profile.Notes),
 		InlineDetail: true,
-		Selected:     profile.ID == selectedID,
+		Selected:     s.selection.Has(key),
 		Active:       connected,
 		Nested:       nested,
 		Leading: func() {
@@ -422,8 +459,51 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inCo
 			}
 		},
 		Menu: func(m *ui.Menu) {
+			wasSelected := s.selection.Has(key)
+			ctxKeys := s.selection.Context(key, order)
+			if !wasSelected {
+				c.Invalidate()
+			}
+			var uniqueIDs, batchIDs []protocol.DatabaseID
+			var batchProfiles []protocol.DatabaseProfile
+			seenIDs := make(map[protocol.DatabaseID]bool, len(ctxKeys))
+			anyHasFolder := false
+			for _, k := range ctxKeys {
+				if seenIDs[k.id] {
+					continue
+				}
+				seenIDs[k.id] = true
+				uniqueIDs = append(uniqueIDs, k.id)
+				if prof, ok := byID[k.id]; ok && prof.Source == nil {
+					batchIDs = append(batchIDs, k.id)
+					batchProfiles = append(batchProfiles, prof)
+					if strings.TrimSpace(prof.Folder) != "" {
+						anyHasFolder = true
+					}
+				}
+			}
+			if len(uniqueIDs) > 1 {
+				if len(folders) > 0 || anyHasFolder {
+					m.Submenu(i18n.T(c, "db_sidebar_move_to_folder"), func(sub *ui.Menu) {
+						if sub.Item(i18n.T(c, "db_sidebar_ungrouped")).Disabled(locked || len(batchIDs) == 0).Chosen() {
+							s.owner.moveProfiles(batchIDs, "")
+						}
+						for _, f := range folders {
+							target := f
+							if sub.Item(target).Disabled(locked || len(batchIDs) == 0).Chosen() {
+								s.owner.moveProfiles(batchIDs, target)
+							}
+						}
+					})
+					m.Separator()
+				}
+				if m.Item(i18n.T(c, "db_sidebar_remove_selected", "count", len(batchProfiles))).Danger().Disabled(locked || len(batchProfiles) == 0).Chosen() {
+					s.owner.confirmRemoveProfiles(c, batchProfiles)
+				}
+				return
+			}
 			if m.Item(i18n.T(c, "db_sidebar_open")).Disabled(locked).Chosen() {
-				s.selectProfile(c, profile.ID)
+				selectRow(0)
 				s.owner.openProfile(profile)
 			}
 			if connected {
@@ -456,20 +536,15 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inCo
 				s.owner.confirmRemoveProfile(c, profile)
 			}
 		},
-		OnClick: func() {
-			s.selectProfile(c, profile.ID)
-			if inConnectedGroup && !locked {
-				s.owner.home = false
-			}
-		},
-		OnDoubleClick: func() {
-			if locked {
-				return
-			}
-			s.selectProfile(c, profile.ID)
-			s.owner.openProfile(profile)
-		},
 	}.Draw(c)
+	row.OnClick(func() {
+		if selectRow(row.ClickModifiers()) && inConnectedGroup && !locked {
+			s.owner.home = false
+		}
+	})
+	if !locked && row.DoubleClicked() && (c.Modifiers()|row.ClickModifiers()) == 0 && selectRow(0) {
+		s.owner.openProfile(profile)
+	}
 }
 
 func (s *dbSidebar) renderDialogs(c *ui.Context) {

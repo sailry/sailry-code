@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -9,6 +10,48 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestSSHRemoveSelectedConfirmationScroll(t *testing.T) {
+	p := &sshPage{connected: true}
+	var ids []protocol.SshID
+	for i := byte(1); i <= 30; i++ {
+		id := protocol.SshID{i}
+		ids = append(ids, id)
+		p.profiles = append(p.profiles, protocol.SshProfile{
+			ID: id, Revision: 1, Name: fmt.Sprintf("Saved fixture %02d", i), Host: "example.invalid", Port: 22, Username: "fixture",
+		})
+	}
+	cat := i18n.New(Locales)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		if p.confirmation == nil {
+			p.promptRemoveSelected(c, ids)
+		}
+		p.renderConfirmDialog(c, p.confirmation)
+	}, 640, 390, ui.TesterOptions{})
+	tester.SetLocale("en")
+	tester.Frame()
+	first, ok := tester.AccessByRole(ui.RoleText, "Saved fixture 01 (fixture@example.invalid:22)")
+	if !ok || first.Offscreen {
+		t.Fatal("the first entry is not visible")
+	}
+	last := "Saved fixture 30 (fixture@example.invalid:22)"
+	if item, ok := tester.AccessByRole(ui.RoleText, last); ok && !item.Offscreen {
+		t.Fatal("the long list should begin at the first entry and require scrolling to the last")
+	}
+	b := first.Bounds
+	tester.Scroll(b.X+b.W/2, b.Y+b.H/2, 0, 2000)
+	tester.Frame()
+	if item, ok := tester.AccessByRole(ui.RoleText, last); !ok || item.Offscreen {
+		t.Fatal("scrolling did not reveal the final entry")
+	}
+	for _, key := range []string{"settings_cancel", "settings_delete"} {
+		if button, ok := tester.AccessByRole(ui.RoleButton, cat.In("en", key)); !ok || button.Offscreen {
+			t.Fatalf("%s button should stay visible when scrolling the list", key)
+		}
+	}
+}
 
 func TestSSHEditorDisablesProjectSharingWithoutProjects(t *testing.T) {
 	cat := i18n.New(Locales)

@@ -199,6 +199,7 @@ func (e *connectionEditor) buildSavePayload() (protocol.CommandSaveSshPayload, e
 type confirmationDialog struct {
 	titleKey string
 	text     string
+	items    []string
 	run      func(c *ui.Context)
 }
 
@@ -394,7 +395,21 @@ func (p *sshPage) renderConfirmDialog(c *ui.Context, dlg *confirmationDialog) {
 	locked := p.locked()
 	title := i18n.T(c, dlg.titleKey)
 	p.renderDialogFrame(c, "ssh-confirm-dialog", title, 480, func() {
-		ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(theme.Of(c).Foreground)
+		pal := theme.Of(c)
+		if len(dlg.items) == 0 {
+			ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(pal.Foreground)
+			return
+		}
+		ui.Column(c).FillWidth().Gap(8).Shrink(1).MinHeight(0).Children(func() {
+			ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(pal.Foreground).Shrink(0)
+			ui.Scroll(c.Key("remove-items")).FillWidth().MaxHeight(240).Shrink(1).MinHeight(0).Children(func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					for _, item := range dlg.items {
+						ui.Text(c, item).FontSize(kit.RowFont).TextColor(pal.Foreground)
+					}
+				})
+			})
+		})
 	}, func() {
 		kit.Secondary(c.Key("cancel"), i18n.T(c, "settings_cancel")).OnClick(func() {
 			p.closeDialog()

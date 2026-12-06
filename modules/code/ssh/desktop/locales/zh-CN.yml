@@ -18,6 +18,7 @@ ssh_sidebar_check: 测试连接
 ssh_sidebar_run: 运行命令
 ssh_sidebar_transfer: 传输文件
 ssh_sidebar_delete: 删除
+ssh_sidebar_remove_selected: "移除所选连接（%{count}）"
 ssh_sidebar_cancel: 取消
 ssh_sidebar_save: 保存
 ssh_workspace_empty: 打开 SSH 连接
@@ -70,6 +71,7 @@ ssh_no_project: 暂无项目
 ssh_project_path: 项目文件路径
 ssh_remote_path: SSH 文件路径
 ssh_remove_confirm: 删除连接 %{name}
+ssh_remove_selected_confirm: "移除所选的 %{count} 个已保存 SSH 连接？只移除本地配置，不影响远端主机。"
 ssh_retry: 重试
 ssh_run: 运行
 ssh_running: 正在处理

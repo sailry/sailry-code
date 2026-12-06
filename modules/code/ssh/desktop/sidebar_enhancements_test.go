@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,105 @@ func TestCodeSSHFolderDialogCancelCloses(t *testing.T) {
 	w.Await("clicking cancel did not close the new folder dialog", func() bool {
 		return !w.hasControl(ui.RoleTextField, sshText("ssh_sidebar_folder_name"))
 	})
+}
+
+func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
+	w := newCodeSSHWindow(t)
+	alpha := w.saveSSHProfile("Alpha Fixture", 1)
+	beta := w.saveSSHProfile("Beta Fixture", 1)
+	keep := w.saveSSHProfile("Keep Fixture", 1)
+	w.openSSHPage()
+
+	w.Click(w.control(ui.RoleButton, alpha.Name))
+	b := w.control(ui.RoleButton, beta.Name).Bounds
+	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
+	removeLabel := strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")
+	confirmText := strings.ReplaceAll(sshText("ssh_remove_selected_confirm"), "%{count}", "2")
+	profileLabel := func(p protocol.SshProfile) string {
+		return fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.Username, p.Host, p.Port)
+	}
+	w.Click(w.control(ui.RoleButton, removeLabel))
+	w.Await("bulk confirmation did not list exactly the two saved profiles", func() bool {
+		return w.Tester.HasText(confirmText) && w.Tester.HasText(profileLabel(alpha)) &&
+			w.Tester.HasText(profileLabel(beta)) && !w.Tester.HasText(profileLabel(keep))
+	})
+	w.Click(w.control(ui.RoleButton, sshText("settings_cancel")))
+	w.Await("cancel did not dismiss the bulk confirmation", func() bool { return !w.Tester.HasText(confirmText) })
+	before := support.Result[[]protocol.SshProfile](t, w.Do(protocol.Command{Kind: "list_ssh"}))
+	want := map[protocol.SshID]uint64{alpha.ID: alpha.Revision, beta.ID: beta.Revision, keep.ID: keep.Revision}
+	for _, profile := range before {
+		if revision, ok := want[profile.ID]; !ok || revision != profile.Revision {
+			t.Fatalf("cancel left an unexpected profile %s at revision %d", profile.ID, profile.Revision)
+		}
+		delete(want, profile.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("cancel deleted %d of the saved fixture profiles", len(want))
+	}
+
+	w.Click(w.control(ui.RoleButton, removeLabel))
+	w.Click(w.control(ui.RoleButton, sshText("settings_delete")))
+	w.Await("only the unselected profile should remain in the sidebar", func() bool {
+		return !w.hasControl(ui.RoleButton, alpha.Name) && !w.hasControl(ui.RoleButton, beta.Name) &&
+			w.hasControl(ui.RoleButton, keep.Name)
+	})
+	if got := w.onlySSHProfile(); got.ID != keep.ID || got.Revision != keep.Revision {
+		t.Fatalf("unselected profile changed: got %s at revision %d, want %s at %d", got.ID, got.Revision, keep.ID, keep.Revision)
+	}
+
+	b = w.control(ui.RoleButton, keep.Name).Bounds
+	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	if err := w.Tester.ChooseMenuItem(sshText("ssh_sidebar_delete")); err != nil {
+		t.Fatal(err)
+	}
+	singleText := strings.ReplaceAll(sshText("ssh_remove_confirm"), "%{name}", keep.Name)
+	w.Await("the existing single-profile menu did not open its confirmation", func() bool {
+		return w.Tester.HasText(singleText)
+	})
+}
+
+func TestCodeSSHRemoveSelectedHonorsConfirmedRevisions(t *testing.T) {
+	w := newCodeSSHWindow(t)
+	alpha := w.saveSSHProfile("Alpha Fixture", 1)
+	beta := w.saveSSHProfile("Beta Fixture", 1)
+	w.openSSHPage()
+	alphaRow := w.control(ui.RoleButton, alpha.Name)
+	betaRow := w.control(ui.RoleButton, beta.Name)
+	w.Click(alphaRow)
+	b := betaRow.Bounds
+	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
+	w.Click(w.control(ui.RoleButton, strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")))
+	confirm := w.control(ui.RoleButton, sshText("settings_delete"))
+
+	// Removals follow the visible row order, not the order in which we clicked.
+	first, second := alpha, beta
+	if betaRow.Bounds.Y < alphaRow.Bounds.Y {
+		first, second = beta, alpha
+	}
+	first.Notes = "Edited after opening confirmation"
+	updated := support.Result[protocol.SshProfile](t, w.Do(protocol.Command{Kind: "save_ssh", Data: protocol.CommandSaveSshPayload{
+		Profile: first, ExpectedRevision: first.Revision,
+	}}))
+	w.Click(confirm)
+	w.Await("stale confirmation did not report a revision conflict", func() bool {
+		for _, text := range w.Tester.Texts() {
+			if strings.HasPrefix(text, sshText("ssh_conflict")) {
+				return true
+			}
+		}
+		return false
+	})
+	profiles := support.Result[[]protocol.SshProfile](t, w.Do(protocol.Command{Kind: "list_ssh"}))
+	want := map[protocol.SshID]uint64{updated.ID: updated.Revision, second.ID: second.Revision}
+	for _, profile := range profiles {
+		if revision, ok := want[profile.ID]; !ok || revision != profile.Revision {
+			t.Fatalf("revision conflict left an unexpected profile %s at revision %d", profile.ID, profile.Revision)
+		}
+		delete(want, profile.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("stale confirmation removed %d profiles", len(want))
+	}
 }
 
 func TestCodeSSHConnectedGroupNotesAndSearch(t *testing.T) {

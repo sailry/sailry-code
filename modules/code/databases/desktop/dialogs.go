@@ -615,6 +615,18 @@ func (w *dbWorkspace) renderConfirmDialog(c *ui.Context) {
 			kit.DialogHeader(c, conf.title)
 			ui.Column(c.Key("db-confirm")).FillWidth().Gap(8).Children(func() {
 				ui.Text(c, conf.message).FontSize(kit.RowFont).TextColor(p.PopoverForeground)
+				if len(conf.targets) > 0 {
+					ui.Scroll(c.Key("targets")).FillWidth().MaxHeight(min(180, dialogBodyMaxHeight(c))).Gap(8).Children(func() {
+						for _, target := range conf.targets {
+							ui.Column(c).FillWidth().Gap(2).Children(func() {
+								ui.Text(c, target.name).FillWidth().FontSize(kit.RowFont).TextColor(p.PopoverForeground)
+								if target.detail != "" {
+									ui.Text(c, target.detail).FillWidth().FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
+								}
+							})
+						}
+					})
+				}
 			})
 			ui.Row(c.Key("footer")).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.End).Padding(12, 0, 0, 0).Children(func() {
 				kit.Secondary(c.Key("db-confirm-cancel"), i18n.T(c, "db_cancel")).OnClick(func() {

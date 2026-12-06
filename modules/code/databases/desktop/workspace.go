@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +63,13 @@ type confirmAction struct {
 	title       string
 	actionLabel string
 	message     string
+	targets     []removeTarget
 	origin      *resultOrigin
 	run         func()
+}
+
+type removeTarget struct {
+	name, detail string
 }
 
 type dbWorkspace struct {
@@ -235,13 +241,6 @@ func (w *dbWorkspace) openedProfile() *protocol.DatabaseProfile {
 	return nil
 }
 
-func (w *dbWorkspace) activeProfileID() protocol.DatabaseID {
-	if w.home {
-		return protocol.DatabaseID{}
-	}
-	return w.opened
-}
-
 func (w *dbWorkspace) targetDatabaseName() string {
 	if w.catalog != nil && w.catalog.database != nil && *w.catalog.database != "" {
 		return *w.catalog.database
@@ -393,6 +392,7 @@ func (w *dbWorkspace) startReload() {
 					w.showErrorToast(c, &f)
 				}
 			} else {
+				w.sidebar.forgetMissingProfiles(profiles)
 				w.profiles = profiles
 				w.ssh = sshList
 				if wantProjects {
@@ -1098,13 +1098,20 @@ func (w *dbWorkspace) renameFolder(oldFolder, nextFolder string) {
 			ids = append(ids, p.ID)
 		}
 	}
-	if len(ids) == 0 {
+	w.moveProfiles(ids, nextFolder)
+}
+
+func (w *dbWorkspace) moveProfiles(ids []protocol.DatabaseID, nextFolder string) {
+	if w.locked() || len(ids) == 0 {
 		return
 	}
-	var moveNext func(idx int)
-	moveNext = func(idx int) {
+	nextFolder = strings.TrimSpace(nextFolder)
+	var moveNext func(idx int, moved bool)
+	moveNext = func(idx int, moved bool) {
 		if idx >= len(ids) {
-			w.refresh(false, false)
+			if moved {
+				w.refresh(false, false)
+			}
 			return
 		}
 		var target *protocol.DatabaseProfile
@@ -1114,34 +1121,34 @@ func (w *dbWorkspace) renameFolder(oldFolder, nextFolder string) {
 				break
 			}
 		}
-		if target == nil {
-			moveNext(idx + 1)
+		if target == nil || target.Source != nil || strings.TrimSpace(target.Folder) == nextFolder {
+			moveNext(idx+1, moved)
 			return
 		}
 		next := cloneProfile(*target)
-		next.Folder = strings.TrimSpace(nextFolder)
+		next.Folder = nextFolder
 		id, err := w.reqs.prepareDatabase(next, "", false)
 		if err != nil {
-			if idx > 0 {
+			if moved {
 				w.refresh(false, false)
 			}
 			w.reportError(err)
 			return
 		}
 		w.executePrepared(id, "save_database", "", nil, nil, false, func(protocol.Output) {
-			moveNext(idx + 1)
+			moveNext(idx+1, true)
 		})
 		if w.pending == nil {
-			if idx > 0 {
+			if moved {
 				w.refresh(false, false)
 			}
 			return
 		}
-		if idx > 0 {
+		if moved {
 			w.pending.onError = func() { w.refresh(false, false) }
 		}
 	}
-	moveNext(0)
+	moveNext(0, false)
 }
 
 func (w *dbWorkspace) confirmRemoveProfile(c *ui.Context, profile protocol.DatabaseProfile) {
@@ -1166,6 +1173,85 @@ func (w *dbWorkspace) confirmRemoveProfile(c *ui.Context, profile protocol.Datab
 		},
 	}
 	w.confirmOpen = true
+}
+
+func removeTargetDetail(profile protocol.DatabaseProfile) string {
+	switch profile.Connection.Kind {
+	case "sqlite":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSqlitePayload](profile.Connection.Data); ok {
+			return p.Path
+		}
+	case "socket":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSocketPayload](profile.Connection.Data); ok {
+			return p.Path + " / " + p.Database
+		}
+	case "network":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionNetworkPayload](profile.Connection.Data); ok {
+			return net.JoinHostPort(p.Host, fmt.Sprint(p.Port)) + " / " + p.Database
+		}
+	case "ssh":
+		if p, ok := protocol.DataAs[protocol.DatabaseConnectionSshPayload](profile.Connection.Data); ok {
+			return net.JoinHostPort(p.Host, fmt.Sprint(p.Port)) + " / " + p.Database
+		}
+	}
+	return profile.Folder
+}
+
+func (w *dbWorkspace) confirmRemoveProfiles(c *ui.Context, profiles []protocol.DatabaseProfile) {
+	if len(profiles) == 0 || w.locked() {
+		return
+	}
+	commands := make([]protocol.Command, 0, len(profiles))
+	targets := make([]removeTarget, 0, len(profiles))
+	ids := make(map[protocol.DatabaseID]struct{}, len(profiles))
+	for _, profile := range profiles {
+		// Services dispatch profile mutations on the window's local Node; Source marks replicas.
+		if profile.Source != nil {
+			return
+		}
+		cmd, err := removeCommand(profile)
+		if err != nil {
+			w.reportError(err)
+			return
+		}
+		commands = append(commands, cmd)
+		targets = append(targets, removeTarget{name: profile.Name, detail: removeTargetDetail(profile)})
+		ids[profile.ID] = struct{}{}
+	}
+	title := i18n.T(c, "db_remove_connections")
+	w.confirmation = &confirmAction{
+		title:       title,
+		actionLabel: title,
+		message:     i18n.T(c, "db_remove_connections_confirm", "count", fmt.Sprint(len(targets))),
+		targets:     targets,
+		run: func() {
+			for _, profile := range w.profiles {
+				if _, target := ids[profile.ID]; target && profile.Source != nil {
+					return
+				}
+			}
+			w.removeProfiles(commands)
+		},
+	}
+	w.confirmOpen = true
+}
+
+// Run the confirmed revision-checked removals in order. On error, stop and
+// reload so already-completed removals do not stay in the navigation.
+func (w *dbWorkspace) removeProfiles(commands []protocol.Command) {
+	reload := func() { w.refresh(false, false) }
+	if len(commands) == 0 {
+		reload()
+		return
+	}
+	w.executeCommand(commands[0], "", nil, nil, false, func(protocol.Output) {
+		w.removeProfiles(commands[1:])
+	})
+	if w.pending == nil {
+		reload()
+		return
+	}
+	w.pending.onError = reload
 }
 
 func (w *dbWorkspace) executeConfirmation() {

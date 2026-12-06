@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -546,6 +547,11 @@ func (p *sshPage) applyInventory(
 	profIDs := map[protocol.SshID]bool{}
 	for _, prof := range profiles {
 		profIDs[prof.ID] = true
+	}
+	for _, prof := range p.profiles {
+		if !profIDs[prof.ID] {
+			p.sidebar.removeProfile(prof.ID)
+		}
 	}
 	openProfs := map[protocol.SshID]bool{}
 	for _, info := range termMap {
@@ -1184,10 +1190,11 @@ func (p *sshPage) moveProfilesSequentially(c *ui.Context, ids []protocol.SshID, 
 	if len(ids) == 0 || p.locked() {
 		return
 	}
+	nextFolder = strings.TrimSpace(nextFolder)
 	id := ids[0]
 	rest := ids[1:]
 	prof, ok := p.findProfile(id)
-	if !ok {
+	if !ok || prof.Source != nil || strings.TrimSpace(prof.Folder) == nextFolder {
 		p.moveProfilesSequentially(c, rest, nextFolder)
 		return
 	}
@@ -1216,18 +1223,48 @@ func (p *sshPage) promptRemoveProfile(c *ui.Context, id protocol.SshID) {
 		titleKey: "settings_delete",
 		text:     i18n.T(c, "ssh_remove_confirm", "name", profile.Name),
 		run: func(c *ui.Context) {
-			ref := &profileRef{id: profile.ID, revision: profile.Revision}
-			cmd, err := dataCommand("remove_ssh", map[string]any{
-				"profile":           profile.ID,
-				"expected_revision": profile.Revision,
-			})
-			if err != nil {
-				p.reportError(c, err, "")
-				return
-			}
-			p.executeCommand(c, cmd, ref, false, nil)
+			p.removeProfilesSequentially(c, []profileRef{{id: profile.ID, revision: profile.Revision}})
 		},
 	}
+}
+
+func (p *sshPage) promptRemoveSelected(c *ui.Context, ids []protocol.SshID) {
+	if p.locked() {
+		return
+	}
+	var refs []profileRef
+	var labels []string
+	for _, id := range ids {
+		profile, ok := p.findProfile(id)
+		if !ok || profile.Source != nil {
+			continue
+		}
+		refs = append(refs, profileRef{id: profile.ID, revision: profile.Revision})
+		labels = append(labels, fmt.Sprintf("%s (%s@%s)", profile.Name, profile.Username, net.JoinHostPort(profile.Host, fmt.Sprint(profile.Port))))
+	}
+	if len(refs) == 0 {
+		return
+	}
+	p.confirmation = &confirmationDialog{
+		titleKey: "settings_delete",
+		text:     i18n.T(c, "ssh_remove_selected_confirm", "count", len(refs)),
+		items:    labels,
+		run:      func(c *ui.Context) { p.removeProfilesSequentially(c, refs) },
+	}
+}
+
+func (p *sshPage) removeProfilesSequentially(c *ui.Context, refs []profileRef) {
+	if len(refs) == 0 {
+		return
+	}
+	ref := refs[0]
+	cmd := protocol.Command{Kind: "remove_ssh", Data: &protocol.CommandRemoveSshPayload{
+		Profile:          ref.id,
+		ExpectedRevision: ref.revision,
+	}}
+	p.executeCommand(c, cmd, &ref, false, func(c *ui.Context, _ protocol.Output) {
+		p.removeProfilesSequentially(c, refs[1:])
+	})
 }
 
 func (p *sshPage) openCommandDialog(id protocol.SshID) {
@@ -1698,6 +1735,9 @@ func (p *sshPage) sidebarCallbacks() sshSidebarCallbacks {
 			}
 		},
 		Move: func(c *ui.Context, id protocol.SshID, folder string) { p.moveProfile(c, id, folder) },
+		MoveSelected: func(c *ui.Context, ids []protocol.SshID, folder string) {
+			p.moveProfilesSequentially(c, ids, strings.TrimSpace(folder))
+		},
 		Check: func(c *ui.Context, id protocol.SshID) {
 			if prof, ok := p.findProfile(id); ok {
 				p.checkProfile(c, prof)
@@ -1706,6 +1746,7 @@ func (p *sshPage) sidebarCallbacks() sshSidebarCallbacks {
 		Run:               func(_ *ui.Context, id protocol.SshID) { p.openCommandDialog(id) },
 		Transfer:          func(_ *ui.Context, id protocol.SshID) { p.openTransferDialog(id) },
 		Remove:            func(c *ui.Context, id protocol.SshID) { p.promptRemoveProfile(c, id) },
+		RemoveSelected:    p.promptRemoveSelected,
 		RenameFolder:      func(c *ui.Context, oldName, newName string) { p.renameFolder(c, oldName, newName) },
 		DeleteFolder:      func(c *ui.Context, name string) { p.renameFolder(c, name, "") },
 		Import:            func(_ *ui.Context) { p.openImportDialog() },
