@@ -1,7 +1,7 @@
 name: sailry_code_mobile
 description: Sailry Code mobile controller
 publish_to: none
-version: 0.4.3+46
+version: 0.4.4+47
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -13,12 +13,12 @@ dependencies:
   sailry_mobile:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: 96b2bdb20930c5d4f486a79107469302bd914727
+      ref: 3307637d6292c99db53808fa24eaeb3e9d7bbcf6
       path: apps/mobile
   sailry_bridge:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: 96b2bdb20930c5d4f486a79107469302bd914727
+      ref: 3307637d6292c99db53808fa24eaeb3e9d7bbcf6
       path: apps/mobile/packages/sailry_bridge
   flutter_slidable: 4.0.3
   shared_preferences: 2.5.5
