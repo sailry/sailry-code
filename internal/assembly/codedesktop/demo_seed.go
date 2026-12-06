@@ -80,7 +80,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		name:         copy.mayaName,
 		description:  copy.mayaDesc,
 		instructions: copy.mayaInstructions,
-		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "claude-sonnet-4.6"},
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "deepseek-v4-flash"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed ux_designer role: %w", err)
@@ -90,7 +90,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		name:         copy.liamName,
 		description:  copy.liamDesc,
 		instructions: copy.liamInstructions,
-		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "gpt-6.2-astra"},
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "deepseek-v4-pro"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed backend_architect role: %w", err)
@@ -100,7 +100,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		name:         copy.noahName,
 		description:  copy.noahDesc,
 		instructions: copy.noahInstructions,
-		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "gpt-6.2-astra"},
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "deepseek-v4-pro"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed release_qa role: %w", err)
@@ -115,6 +115,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		color:        "blue",
 		members:      []protocol.RoleID{liam.ID, noah.ID},
 		lead:         liam.ID,
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "deepseek-v4-pro"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed default team: %w", err)
@@ -128,6 +129,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		color:        "cyan",
 		members:      []protocol.RoleID{maya.ID},
 		lead:         maya.ID,
+		model:        &protocol.RoleModel{Provider: demoProvider.ID, Model: "deepseek-v4-flash"},
 	})
 	if err != nil {
 		return fmt.Errorf("seed design team: %w", err)
@@ -160,7 +162,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	existingNotices := snap.Notifications
 
 	// Sailry dispatched the work recorded on #T-2.
-	botSource, botSourceTurn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	botSource, botSourceTurn, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Title:     copy.botSourceTitle,
 		Execution: protocol.ConversationExecutionModel,
 		Association: &protocol.ConversationAssociation{
@@ -193,7 +195,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	defaultTeamSel := protocol.TeamSelection{ID: defaultTeam.ID, Revision: &defaultTeamRev}
 
 	// Execution session for #T-2 (Waiting for reply / NeedsInput).
-	t2Session, t2Turn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	t2Session, t2Turn, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Project: &beacon.ID,
 		Title:   copy.t2Title,
 		Role:    &mayaRef,
@@ -212,7 +214,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	}
 
 	// Execution session for #T-5 (In Review / Delivered).
-	t5Session, t5Turn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	t5Session, t5Turn, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Project: &harbor.ID,
 		Title:   copy.t5Title,
 		Role:    &liamRef,
@@ -238,7 +240,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	}
 
 	// Regular project conversation in Harbor API for main Chat screenshots.
-	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Project: &harbor.ID,
 		Title:   copy.chatTitle,
 		Team:    &defaultTeamSel,
@@ -266,7 +268,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	if it, ok := findDemoBoardItem(existingItems, beacon.ID, copy.t6Title); ok {
 		t6ID = it.ID
 	}
-	squadDeskSession, squadDeskTurn, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	squadDeskSession, squadDeskTurn, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Title: copy.squadDeskTitle,
 		Team:  &defaultTeamSel,
 		Association: &protocol.ConversationAssociation{
@@ -502,7 +504,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 		}
 	}
 	mayaTaskRefLabel := fmt.Sprintf("#T-%d %s", t2Item.ID, copy.mayaDeskTaskShort)
-	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Title: copy.mayaDeskTitle,
 		Role:  &mayaRef,
 		Association: &protocol.ConversationAssociation{
@@ -526,7 +528,7 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	}
 
 	liamTaskRefLabel := fmt.Sprintf("#T-%d %s", t5Item.ID, copy.liamDeskTaskShort)
-	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, desktop.DemoSession{
+	if _, _, err := ensureDemoSession(ctx, w, &existingSessions, demoProvider, desktop.DemoSession{
 		Title: copy.liamDeskTitle,
 		Role:  &liamRef,
 		Association: &protocol.ConversationAssociation{
@@ -592,6 +594,7 @@ type teamSpec struct {
 	color        string
 	members      []protocol.RoleID
 	lead         protocol.RoleID
+	model        *protocol.RoleModel
 }
 
 func canonicalDemoPath(path string) string {
@@ -676,23 +679,62 @@ func demoSessionMatches(s protocol.Session, spec desktop.DemoSession) bool {
 	return s.Activity.Title == strings.TrimSpace(spec.Title)
 }
 
-func ensureDemoSession(ctx context.Context, w desktop.DemoWorkspace, existing *[]protocol.Session, spec desktop.DemoSession) (protocol.Session, protocol.TurnID, error) {
-	for _, s := range *existing {
+func ensureDemoSession(ctx context.Context, w desktop.DemoWorkspace, existing *[]protocol.Session, provider protocol.ConversationProvider, spec desktop.DemoSession) (protocol.Session, protocol.TurnID, error) {
+	for i, s := range *existing {
 		if !demoSessionMatches(s, spec) {
 			continue
 		}
-		var lastTurn protocol.TurnID
-		if s.Activity.Run != nil {
-			lastTurn = s.Activity.Run.Turn
+		updated, err := ensureDemoSessionModel(ctx, w, s, provider)
+		if err != nil {
+			return protocol.Session{}, protocol.TurnID{}, err
 		}
-		return s, lastTurn, nil
+		(*existing)[i] = updated
+		var lastTurn protocol.TurnID
+		if updated.Activity.Run != nil {
+			lastTurn = updated.Activity.Run.Turn
+		}
+		return updated, lastTurn, nil
 	}
 	session, turn, err := w.SeedSession(ctx, spec)
 	if err != nil {
 		return protocol.Session{}, protocol.TurnID{}, err
 	}
+	session, err = ensureDemoSessionModel(ctx, w, session, provider)
+	if err != nil {
+		return protocol.Session{}, protocol.TurnID{}, err
+	}
 	*existing = append(*existing, session)
 	return session, turn, nil
+}
+
+func ensureDemoSessionModel(ctx context.Context, w desktop.DemoWorkspace, session protocol.Session, provider protocol.ConversationProvider) (protocol.Session, error) {
+	modelID := provider.DefaultModel
+	if modelID == "" && len(provider.Models) > 0 {
+		modelID = provider.Models[0].ID
+	}
+	if modelID == "" {
+		return session, nil
+	}
+	if session.Config.Provider == provider.ID && session.Config.Model == modelID {
+		return session, nil
+	}
+	cfg := session.Config
+	cfg.Provider = provider.ID
+	cfg.Model = modelID
+	cfg.Credential = provider.Credential
+	out, err := w.DoJSON(ctx, "set_session_config", map[string]any{
+		"session":           session.ID,
+		"expected_revision": session.Revision,
+		"config":            cfg,
+	})
+	if err != nil {
+		return protocol.Session{}, fmt.Errorf("bind demo session model: %w", err)
+	}
+	updated, ok := out.Data.(protocol.Session)
+	if !ok {
+		return protocol.Session{}, fmt.Errorf("unexpected set_session_config output %T", out.Data)
+	}
+	return updated, nil
 }
 
 func listDemoTaskWorks(ctx context.Context, w desktop.DemoWorkspace) ([]protocol.ProjectTaskWork, error) {
@@ -781,33 +823,39 @@ func ensureDemoProvider(ctx context.Context, w desktop.DemoWorkspace) (protocol.
 		return protocol.ConversationProvider{}, err
 	}
 	for _, prov := range snap.Providers {
-		if prov.Name == "Sailry Demo" && prov.Enabled {
+		if prov.Name == "DeepSeek" && prov.Enabled {
 			return prov, nil
 		}
 	}
 	provider := protocol.DefaultConversationProvider()
 	provider.ID = protocol.NewProviderID()
-	provider.Name = "Sailry Demo"
+	provider.Name = "DeepSeek"
 	provider.Enabled = true
-	provider.Api = protocol.ConversationModelApiChatCompletions
+	provider.Api = protocol.ConversationModelApi("deepseek")
 	provider.Authentication = protocol.AuthenticationApiKey
 	provider.Endpoint = "https://demo.invalid/v1"
-	provider.DefaultModel = "gpt-6.2-astra"
-	gptName := "GPT-6.2 Astra"
-	gpt := protocol.DefaultConversationModel()
-	gpt.ID = "gpt-6.2-astra"
-	gpt.DisplayName = &gptName
-	gpt.Context = 200000
-	gpt.Output = 16384
-	gpt.Tools = true
-	claudeName := "Claude Sonnet 4.6"
-	claude := protocol.DefaultConversationModel()
-	claude.ID = "claude-sonnet-4.6"
-	claude.DisplayName = &claudeName
-	claude.Context = 200000
-	claude.Output = 16384
-	claude.Tools = true
-	provider.Models = []protocol.ConversationModel{gpt, claude}
+	provider.DefaultModel = "deepseek-v4-pro"
+	proName := "DeepSeek V4 Pro"
+	pro := protocol.DefaultConversationModel()
+	pro.ID = "deepseek-v4-pro"
+	pro.DisplayName = &proName
+	pro.Context = 1048576
+	pro.Output = 393216
+	pro.Inputs = []string{"text"}
+	pro.Outputs = []string{"text"}
+	pro.Tools = true
+	pro.Reasoning = true
+	flashName := "DeepSeek V4 Flash"
+	flash := protocol.DefaultConversationModel()
+	flash.ID = "deepseek-v4-flash"
+	flash.DisplayName = &flashName
+	flash.Context = 1048576
+	flash.Output = 393216
+	flash.Inputs = []string{"text"}
+	flash.Outputs = []string{"text"}
+	flash.Tools = true
+	flash.Reasoning = true
+	provider.Models = []protocol.ConversationModel{pro, flash}
 	secret := protocol.NewSecret("demo-placeholder-not-a-secret")
 	out, err := w.Do(ctx, protocol.Command{
 		Kind: "save_provider",
@@ -884,6 +932,22 @@ func ensureDemoTeam(ctx context.Context, w desktop.DemoWorkspace, spec teamSpec)
 	if existing, ok := listOut.Data.([]protocol.TeamProfile); ok {
 		for _, team := range existing {
 			if team.Key == spec.key {
+				if team.Model == nil && spec.model != nil {
+					team.Model = spec.model
+					out, err := w.Do(ctx, protocol.Command{
+						Kind: "put_team",
+						Data: protocol.CommandPutTeamPayload{
+							Team:             team,
+							ExpectedRevision: team.Revision,
+						},
+					})
+					if err != nil {
+						return protocol.TeamProfile{}, err
+					}
+					if updated, ok := out.Data.(protocol.TeamProfile); ok {
+						return updated, nil
+					}
+				}
 				return team, nil
 			}
 		}
@@ -897,6 +961,7 @@ func ensureDemoTeam(ctx context.Context, w desktop.DemoWorkspace, spec teamSpec)
 	profile.Appearance = &protocol.ProjectsAppearance{Icon: spec.icon, Color: spec.color}
 	profile.Members = spec.members
 	profile.Lead = &spec.lead
+	profile.Model = spec.model
 	out, err := w.Do(ctx, protocol.Command{
 		Kind: "put_team",
 		Data: protocol.CommandPutTeamPayload{Team: profile},

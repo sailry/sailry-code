@@ -226,6 +226,32 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(snap.Providers) != 1 {
+				t.Fatalf("demo providers = %d, want 1", len(snap.Providers))
+			}
+			prov := snap.Providers[0]
+			if prov.Name != "DeepSeek" || !prov.Enabled || prov.Api != protocol.ConversationModelApi("deepseek") || prov.DefaultModel != "deepseek-v4-pro" {
+				t.Fatalf("unexpected demo provider: %+v", prov)
+			}
+			if len(prov.Models) != 2 || prov.Models[0].ID != "deepseek-v4-pro" || prov.Models[1].ID != "deepseek-v4-flash" {
+				t.Fatalf("unexpected demo provider models: %+v", prov.Models)
+			}
+			for _, role := range roles {
+				if role.Model.Provider != prov.ID || (role.Model.Model != "deepseek-v4-pro" && role.Model.Model != "deepseek-v4-flash") {
+					t.Fatalf("demo Bot %s has unexpected model binding: %+v", role.Key, role.Model)
+				}
+			}
+			for _, team := range teams {
+				if team.Model == nil || team.Model.Provider != prov.ID || (team.Model.Model != "deepseek-v4-pro" && team.Model.Model != "deepseek-v4-flash") {
+					t.Fatalf("demo group %s has unexpected model binding: %+v", team.Key, team.Model)
+				}
+			}
+			for _, session := range snap.Sessions {
+				if session.Config.Provider != prov.ID || session.Config.Model != prov.DefaultModel {
+					t.Fatalf("demo session %q has unexpected model config: provider=%s model=%q (want %s/%q)",
+						session.Activity.Title, session.Config.Provider, session.Config.Model, prov.ID, prov.DefaultModel)
+				}
+			}
 			managers, botDesks, groupDesks := 0, 0, 0
 			var firstBotDesk protocol.SessionID
 			for _, session := range snap.Sessions {

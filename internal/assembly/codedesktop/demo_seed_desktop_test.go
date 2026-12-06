@@ -101,6 +101,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			w.Await("Bot workspace did not render seeded Bots, Groups, and live task strips", func() bool {
 				return w.Tester.HasText(firstBot) && w.Tester.HasText(defaultGroup) && w.Tester.HasText("#T-5")
 			})
+			if w.Tester.HasText(labelIn("composer_notice_select_model")) || w.Tester.HasText(labelIn("composer_notice_no_model")) {
+				t.Fatalf("demo Bot workspace unexpectedly displayed a missing-model composer warning")
+			}
 
 			sb := sidebarBounds()
 			for _, absent := range slices.Clone(tc.absentNavItems) {
