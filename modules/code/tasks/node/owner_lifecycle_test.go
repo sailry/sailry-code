@@ -143,11 +143,11 @@ func TestOwnerLifecycleEventsAndSourceGroupIMSync(t *testing.T) {
 	if !foundBlocked {
 		t.Fatalf("expected open InboxBlocked item after task failure, got %+v", inboxItems)
 	}
-	if len(host.deliveries) != 1 || host.deliveries[0].SpeakerRole == nil || *host.deliveries[0].SpeakerRole != leadID || !strings.Contains(host.deliveries[0].Text, "执行出错") {
+	if len(host.deliveries) != 1 || host.deliveries[0].SpeakerRole == nil || *host.deliveries[0].SpeakerRole != leadID || !strings.Contains(host.deliveries[0].Text, "Execution failed") {
 		t.Fatalf("expected 1 Lead-signed failure alert in group desk, got %+v", host.deliveries)
 	}
 	eff, ok, err = store.ClaimSourceEffect(src, "claim-fail")
-	if err != nil || !ok || eff == nil || !strings.Contains(eff.Summary, "执行出错") {
+	if err != nil || !ok || eff == nil || !strings.Contains(eff.Summary, "Execution failed") {
 		t.Fatalf("failure IM alert = (%+v, %v, %v)", eff, ok, err)
 	}
 	if _, err := store.AckSourceEffect(src, "claim-fail", eff.ID, "succeeded", "r2"); err != nil {

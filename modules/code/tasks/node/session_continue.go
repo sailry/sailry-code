@@ -59,7 +59,7 @@ func shouldReuseSessionForContinue(stats native.SessionContextStats, targetWindo
 	return stats.ContextTokens <= limit
 }
 
-func parseOptionalWorkMode(raw string) (protocol.WorkMode, error) {
+func parseOptionalWorkMode(ctx context.Context, host native.Host, raw string) (protocol.WorkMode, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
@@ -67,9 +67,39 @@ func parseOptionalWorkMode(raw string) (protocol.WorkMode, error) {
 	switch mode := protocol.WorkMode(trimmed); mode {
 	case protocol.WorkModePlan, protocol.WorkModeCode, protocol.WorkModeFlagship:
 		return mode, nil
-	default:
-		return "", invalidCall(fmt.Sprintf("unsupported mode %q (expected plan, code, or flagship)", trimmed))
 	}
+	pkgName, modeID, ok := strings.Cut(trimmed, "/")
+	if ok && pkgName != "" && modeID != "" {
+		if modeHost, hasModes := host.(native.ConversationModeHost); hasModes && modeHost != nil {
+			if list, err := modeHost.ListConversationModes(ctx); err == nil {
+				for _, m := range list {
+					if strings.EqualFold(strings.TrimSpace(m.Key), trimmed) {
+						return protocol.WorkMode(strings.TrimSpace(m.Key)), nil
+					}
+				}
+				return "", invalidCall(fmt.Sprintf("unsupported mode %q (not a registered conversation mode)", trimmed))
+			}
+		}
+		return protocol.WorkMode(trimmed), nil
+	}
+	return "", invalidCall(fmt.Sprintf("unsupported mode %q (expected plan, code, flagship, or a registered plugin mode)", trimmed))
+}
+
+type projectTaskSessionHandoffHost interface {
+	ReadRoleContextWindowInTeam(ctx context.Context, role protocol.RoleReference, team *protocol.TeamID) (uint32, error)
+	RebindProjectTaskWorkSession(ctx context.Context, previousSession, nextSession protocol.SessionID, role *protocol.RoleReference, worktree protocol.WorktreeID) error
+}
+
+func parseSourceGroupTeamID(sourceGroup string) *protocol.TeamID {
+	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sourceGroup), "team:"))
+	if raw == "" {
+		return nil
+	}
+	var id protocol.TeamID
+	if id.UnmarshalText([]byte(raw)) != nil || id == (protocol.TeamID{}) {
+		return nil
+	}
+	return &id
 }
 
 func parseOptionalWorktreeID(raw string) (protocol.WorktreeID, error) {
@@ -179,8 +209,13 @@ func (s *BoardService) validateContinueTaskSession(ctx context.Context, host nat
 	}
 	plan := validatedContinuePlan{profile: profile, roleRef: roleRef}
 	if roleRef.ID != (protocol.RoleID{}) {
-		plan.newOwner = "role:" + roleRef.ID.String()
-		plan.newExecutor = plan.newOwner
+		plan.newExecutor = "role:" + roleRef.ID.String()
+		// Preserve Group Lead ownership when switching the executing member on
+		// a group-coordinated task card; only update Owner when the card is not
+		// owned by a separate group coordinator.
+		if strings.TrimSpace(item.SourceGroup) == "" || (item.Owner == item.WorkExecutor && !strings.HasPrefix(item.Owner, "team:")) {
+			plan.newOwner = plan.newExecutor
+		}
 	}
 	// Resolve target permission BEFORE any session or card mutation (fail closed).
 	permItem := item
@@ -253,7 +288,14 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 
 	var targetWindow uint32
 	if plan.roleRef.ID != (protocol.RoleID{}) {
-		targetWindow, _ = handoffHost.ReadRoleContextWindow(ctx, plan.roleRef)
+		if teamID := parseSourceGroupTeamID(item.SourceGroup); teamID != nil {
+			if extHost, ok := host.(projectTaskSessionHandoffHost); ok {
+				targetWindow, _ = extHost.ReadRoleContextWindowInTeam(ctx, plan.roleRef, teamID)
+			}
+		}
+		if targetWindow == 0 {
+			targetWindow, _ = handoffHost.ReadRoleContextWindow(ctx, plan.roleRef)
+		}
 	}
 	reuse := item.Assignment != (protocol.SessionID{}) && shouldReuseSessionForContinue(plan.stats, targetWindow, executionNodeFor(item) == host.LocalNodeID())
 
@@ -339,6 +381,7 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 	}
 
 	cfg := protocol.SessionConfig{Permission: plan.permission}
+	cfg.Effort.Kind = "default"
 	if item.Assignment != (protocol.SessionID{}) {
 		if prior, rerr := host.ReadSession(ctx, item.Assignment); rerr == nil && prior.Config.Provider != (protocol.ProviderID{}) && prior.Config.Model != "" {
 			cfg.Provider = prior.Config.Provider
@@ -346,13 +389,23 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 			cfg.Credential = prior.Config.Credential
 			cfg.Effort = prior.Config.Effort
 			cfg.Features = prior.Config.Features
+			cfg.Mode = prior.Config.Mode
+			cfg.Options = prior.Config.Options
 		}
 	}
 	if profile != nil && profile.ReadOnly {
 		cfg.Mode = protocol.WorkModePlan
+		cfg.Options = nil
 	} else if req.Mode != "" {
-		cfg.Mode = req.Mode
-	} else {
+		switch req.Mode {
+		case protocol.WorkModePlan, protocol.WorkModeCode, protocol.WorkModeFlagship:
+			cfg.Mode = req.Mode
+			cfg.Options = nil
+		default:
+			cfg.Mode = protocol.WorkModeCode
+			cfg.Options = nil
+		}
+	} else if cfg.Mode == "" || cfg.Mode == protocol.WorkModePlan {
 		cfg.Mode = protocol.WorkModeCode
 	}
 	start := protocol.ConversationStart{
@@ -364,24 +417,35 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 	if wt != (protocol.WorktreeID{}) {
 		start.Worktree = &wt
 	}
+	applyModel := func(m *protocol.RoleModel) {
+		if !validRoleModel(m) {
+			return
+		}
+		if cfg.Provider != m.Provider || cfg.Model != m.Model {
+			cfg.Provider = m.Provider
+			cfg.Model = m.Model
+			cfg.Credential = nil
+			cfg.Effort = (protocol.SessionConfig{}).Effort
+			cfg.Effort.Kind = "default"
+			cfg.Features = nil
+		}
+		if m.Effort != nil {
+			cfg.Effort = *m.Effort
+		}
+		if m.Features != nil {
+			cfg.Features = *m.Features
+		}
+	}
 	if effectiveRole.ID != (protocol.RoleID{}) {
 		start.Execution = protocol.ConversationExecutionTeam
 		start.Role = &effectiveRole
-		if resolved := resolveSourceGroupRoleModel(ctx, host, item.SourceGroup, effectiveRole.ID, profile); resolved != nil {
-			start.Models = map[protocol.RoleID]protocol.RoleModel{effectiveRole.ID: *resolved}
-			if cfg.Provider != resolved.Provider || cfg.Model != resolved.Model {
-				cfg.Provider = resolved.Provider
-				cfg.Model = resolved.Model
-				cfg.Credential = nil
-				cfg.Effort = (protocol.SessionConfig{}).Effort
-				cfg.Features = nil
+		if strings.TrimSpace(item.SourceGroup) != "" {
+			if resolved := resolveSourceGroupRoleModel(ctx, host, item.SourceGroup, effectiveRole.ID, profile); resolved != nil {
+				start.Models = map[protocol.RoleID]protocol.RoleModel{effectiveRole.ID: *resolved}
+				applyModel(resolved)
 			}
-			if resolved.Effort != nil {
-				cfg.Effort = *resolved.Effort
-			}
-			if resolved.Features != nil {
-				cfg.Features = *resolved.Features
-			}
+		} else if profile != nil && validRoleModel(profile.Model) {
+			applyModel(profile.Model)
 		}
 	} else if rawTeam, ok := strings.CutPrefix(item.WorkExecutor, "team:"); ok {
 		var teamID protocol.TeamID
@@ -391,12 +455,25 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 		}
 	}
 
+	if cfg.Effort.Kind == "" {
+		cfg.Effort.Kind = "default"
+	}
 	newSessionID, err := host.StartModuleSession(ctx, native.ModuleSessionStart{
 		Start:          start,
 		IdempotencyKey: fmt.Sprintf("task-continue-fresh:%d:rev%d", item.ID, item.Revision),
 	})
 	if err != nil {
 		return continueTaskResult{}, err
+	}
+	if item.Assignment != (protocol.SessionID{}) {
+		if extHost, ok := host.(projectTaskSessionHandoffHost); ok {
+			var rolePtr *protocol.RoleReference
+			if effectiveRole.ID != (protocol.RoleID{}) {
+				ref := effectiveRole
+				rolePtr = &ref
+			}
+			_ = extHost.RebindProjectTaskWorkSession(ctx, item.Assignment, newSessionID, rolePtr, wt)
+		}
 	}
 	updated, delta, err := s.store.ContinueTaskWithDelta(item.ID, item.Revision, plan.newOwner, plan.newExecutor, newSessionID, wt, "", req.Message)
 	if err != nil {

@@ -743,7 +743,7 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 		// (abnormal/stopped) silently without waking the owner Bot,
 		// auto-restarting, or spamming the group chat.
 		if item.Status != assistant.Failed {
-			if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, "执行会话已停止"); ferr == nil {
+			if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, "Execution session stopped"); ferr == nil {
 				reconcileInboxTransitionNotices(ctx, host, delta, false)
 				if failedItem.BatchID != "" {
 					s.maybeTriggerBatchSynthesis(ctx, host, failedItem)
@@ -790,9 +790,9 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	var reason, heading string
 	switch ev.Status {
 	case protocol.ConversationStatusFailed:
-		reason, heading = "failed", "执行出错"
+		reason, heading = "failed", "Execution failed"
 	case protocol.ConversationStatusInterrupted:
-		reason, heading = "interrupted", "执行中断"
+		reason, heading = "interrupted", "Execution interrupted"
 	}
 	if reason == "" {
 		return
@@ -807,12 +807,12 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if snippet == "" {
 		snippet = compactLine(ev.ReplyText, 240)
 	}
-	detail := fmt.Sprintf("任务%s。", heading)
+	detail := fmt.Sprintf("%s.", heading)
 	if snippet != "" {
 		detail += fmt.Sprintf("\n%s", snippet)
 	}
 	if item.Assignment != (protocol.SessionID{}) {
-		detail += fmt.Sprintf("\n\n[查看过程](sailry-session://%s)", item.Assignment.String())
+		detail += fmt.Sprintf("\n\n[Inspect session](sailry-session://%s)", item.Assignment.String())
 	}
 	if _, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner {
 		if started, perr := s.startOwnerTurnReview(ctx, host, item, detail); perr == nil {
@@ -876,13 +876,13 @@ func (s *BoardService) escalateTaskApproval(ctx context.Context, host native.Hos
 	riskLevel, riskAdvice := summarizeApprovalRisk(ev.Tool, ev.Arguments)
 	if item.ID != 0 {
 		now := nowOrWall(host)
-		title := fmt.Sprintf("#T-%d 等待权限审批", item.ID)
+		title := fmt.Sprintf("#T-%d awaiting permission approval", item.ID)
 		if t := strings.TrimSpace(item.Title); t != "" {
-			title = fmt.Sprintf("#T-%d %s 等待权限审批", item.ID, compactLine(t, 80))
+			title = fmt.Sprintf("#T-%d %s awaiting permission approval", item.ID, compactLine(t, 80))
 		}
-		body := fmt.Sprintf("**审批操作**\n1. %s\n\n**风险评估**\n1. %s：%s", summary, riskLevel, riskAdvice)
+		body := fmt.Sprintf("**Action**\n1. %s\n\n**Risk assessment**\n1. %s: %s", summary, riskLevel, riskAdvice)
 		if ev.Session != (protocol.SessionID{}) {
-			body += fmt.Sprintf("\n\n[查看执行会话](sailry-session://%s)", ev.Session.String())
+			body += fmt.Sprintf("\n\n[Inspect execution session](sailry-session://%s)", ev.Session.String())
 		}
 		if item.Project != (protocol.ProjectID{}) {
 			if approvalItem, created, changed, uerr := s.store.UpsertTaskApprovalInbox(item.Project, item.ID, ev.Session, ev.Approval.ID, title, body, now.UnixMilli()); uerr == nil && (created || changed) && approvalItem.State == assistant.InboxOpen {

@@ -801,3 +801,55 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 		t.Fatalf("expected 2 persisted report sections, got %+v (ok=%v, err=%v)", secAfter.ReportSections, ok, err)
 	}
 }
+
+func TestPeerReviewHiddenSessionInheritsGroupModelAndRotatesOnDrift(t *testing.T) {
+	leadID := protocol.RoleID{0x81}
+	reviewerID := protocol.RoleID{0x82}
+	teamID := protocol.TeamID{0x83}
+	provOld := protocol.ProviderID{0x84}
+	provNew := protocol.ProviderID{0x85}
+	reusedSess := protocol.SessionID{0x86}
+	freshSess := protocol.SessionID{0x87}
+
+	host := &sessionContinueTestHost{
+		nextSess: reusedSess,
+		priorSession: &protocol.Session{
+			ID:     reusedSess,
+			Config: protocol.SessionConfig{Provider: provOld, Model: "stale-model"},
+		},
+		roles: []protocol.RoleProfile{
+			{ID: leadID, Revision: 1, Key: "lead", Name: "Lead", Model: &protocol.RoleModel{Provider: provNew, Model: "lead-model"}},
+			{ID: reviewerID, Revision: 1, Key: "reviewer", Name: "Reviewer"}, // no standalone Role.Model
+		},
+		teams: []protocol.TeamProfile{
+			{ID: teamID, Revision: 1, Name: "Dev Group", Lead: &leadID, Members: []protocol.RoleID{leadID, reviewerID}},
+		},
+	}
+	item := assistant.Item{
+		ID:           91,
+		SourceGroup:  "team:" + teamID.String(),
+		ReviewerRole: "role:" + reviewerID.String(),
+	}
+	// First StartModuleSession returns reusedSess (with stale-model); drift check
+	// must trigger a second fresh StartModuleSession (ReuseActiveAssociations empty)
+	// with reviewerID inheriting Lead's model (provNew / lead-model).
+	sid, err := resolveOwnerPreReviewSession(t.Context(), host, item, item.ReviewerRole)
+	if err != nil {
+		t.Fatalf("resolveOwnerPreReviewSession: %v", err)
+	}
+	_ = sid
+	_ = freshSess
+	if len(host.started) != 2 {
+		t.Fatalf("expected drift rotation to issue 2 StartModuleSession calls (reuse + fresh), got %d", len(host.started))
+	}
+	for i, req := range host.started {
+		got, ok := req.Start.Models[reviewerID]
+		if !ok || got.Provider != provNew || got.Model != "lead-model" {
+			t.Fatalf("call %d missing inherited group lead model on peer reviewer: %+v", i, req.Start.Models)
+		}
+	}
+	if len(host.started[0].ReuseActiveAssociations) != 1 || len(host.started[1].ReuseActiveAssociations) != 0 {
+		t.Fatalf("expected call 0 reuse and call 1 fresh rotation, got reuse=%d fresh=%d",
+			len(host.started[0].ReuseActiveAssociations), len(host.started[1].ReuseActiveAssociations))
+	}
+}

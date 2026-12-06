@@ -411,7 +411,8 @@ func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host na
 		return result, err
 	}
 	accepted := receipt.Accepted && receipt.Revision == revision && item.Status == assistant.Done
-	if !accepted && (item.Revision != revision || item.Status != assistant.InReview || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) || item.Branch == "") {
+	inReviewOrPreReview := item.Status == assistant.InReview || (abortOnConflict && item.Status == assistant.InProgress && item.PreReviewStatus == assistant.PreReviewPending)
+	if !accepted && (item.Revision != revision || !inReviewOrPreReview || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) || item.Branch == "") {
 		return result, mapStoreErr(assistant.ErrRevisionConflict)
 	}
 	if accepted && !item.ManagedWorktree {

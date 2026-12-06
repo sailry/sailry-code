@@ -140,3 +140,101 @@ func TestTurnOriginMemberOpinionsPeerReviewAndStableToolSchemas(t *testing.T) {
 		t.Fatalf("peerPrompt must not contain contradictory coordinator/auto-merge text: %q", peerPrompt)
 	}
 }
+
+func TestGroupLeadPromptDocumentsRoleTeamAndBatchRouting(t *testing.T) {
+	project := protocol.ProjectID{44}
+	host, _, _ := newWorkHost(t, map[protocol.ProjectID]string{project: "Sailry Code"})
+	leadID := protocol.RoleID{11}
+	memberID := protocol.RoleID{12}
+	teamID := protocol.TeamID{21}
+	host.roles = []protocol.RoleProfile{
+		{ID: leadID, Revision: 1, Name: "Coordinator"},
+		{ID: memberID, Revision: 1, Name: "Engineer"},
+	}
+	host.teams = []protocol.TeamProfile{
+		{ID: teamID, Revision: 1, Name: "Dev Group", Lead: &leadID, Members: []protocol.RoleID{leadID, memberID}},
+	}
+	inv := &native.AgentInvocation{
+		Session: protocol.Session{
+			ID: protocol.SessionID{11},
+			Association: &protocol.ConversationAssociation{
+				Namespace: "sailry-code",
+				Kind:      assistant.SquadDeskAssociation,
+				ID:        teamID.String(),
+			},
+		},
+	}
+	inv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
+	inv.Turn.Roles.SelectedRole = leadID
+	inv.Turn.Roles.ReplySpeaker = "Coordinator"
+
+	tools, err := contactTools(t.Context(), host, inv)
+	if err != nil {
+		t.Fatalf("contactTools: %v", err)
+	}
+	var turnInst string
+	for _, tl := range tools {
+		if tl.TurnInstruction.Key == "contact_discussion:"+leadID.String() {
+			turnInst = tl.TurnInstruction.Text
+			break
+		}
+	}
+	for _, snippet := range []string{
+		`single-specialty or focused single-module work -> pass one member's ` + "`role`" + ` ID/revision with ` + "`mode: \"code\"`",
+		`cross-specialty or multi-module cohesive delivery`,
+		`current group's ` + "`team`" + ` ID/revision with ` + "`mode: \"flagship\"`",
+		`shared ` + "`batch_id`" + ` + ` + "`batch_goal`",
+	} {
+		if !strings.Contains(turnInst, snippet) {
+			t.Fatalf("group lead TurnInstruction missing %q: %q", snippet, turnInst)
+		}
+	}
+	parts, err := taskPromptContributor(t.Context(), host, inv, bot.ContactInfo{
+		Kind:        "group",
+		Key:         "team:" + teamID.String(),
+		Speaker:     "role:" + leadID.String(),
+		IsGroupLead: true,
+	})
+	if err != nil {
+		t.Fatalf("taskPromptContributor: %v", err)
+	}
+	if strings.Contains(strings.Join(parts, "\n"), "cross-specialty") {
+		t.Fatalf("ephemeral taskPromptContributor must not duplicate static groupLeadInstructions")
+	}
+}
+
+func TestLeadlessSquadReceivesGroupLeadPromptAndMemberCatalog(t *testing.T) {
+	project := protocol.ProjectID{45}
+	host, _, _ := newWorkHost(t, map[protocol.ProjectID]string{project: "Sailry Code"})
+	memberID := protocol.RoleID{15}
+	teamID := protocol.TeamID{25}
+	host.roles = []protocol.RoleProfile{{ID: memberID, Revision: 1, Name: "Specialist"}}
+	host.teams = []protocol.TeamProfile{{ID: teamID, Revision: 1, Name: "Leadless Squad", Lead: nil, Members: []protocol.RoleID{memberID}}}
+	inv := &native.AgentInvocation{
+		Session: protocol.Session{
+			ID: protocol.SessionID{15},
+			Association: &protocol.ConversationAssociation{
+				Namespace: "sailry-code",
+				Kind:      assistant.SquadDeskAssociation,
+				ID:        teamID.String(),
+			},
+		},
+	}
+	inv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
+	inv.Turn.Roles.ReplySpeaker = "Leadless Squad"
+
+	tools, err := contactTools(t.Context(), host, inv)
+	if err != nil {
+		t.Fatalf("contactTools: %v", err)
+	}
+	var turnInst string
+	for _, tl := range tools {
+		if tl.TurnInstruction.Key == "contact_discussion" {
+			turnInst = tl.TurnInstruction.Text
+			break
+		}
+	}
+	if !strings.Contains(turnInst, "You coordinate this group chat") || !strings.Contains(turnInst, "Specialist") {
+		t.Fatalf("leadless squad missing groupLeadInstructions or memberCatalog: %q", turnInst)
+	}
+}

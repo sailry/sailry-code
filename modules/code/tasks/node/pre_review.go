@@ -24,7 +24,7 @@ const (
 	maxPreReviewTextBytes         = 8192
 	maxPreReviewPreviewBytes      = 12000
 	maxPreReviewPromptBytes       = 24576
-	fallbackPreReviewOwnerAsk     = "自动整理与合并未完成，请查看交付结果并在会话中决定后续处理"
+	fallbackPreReviewOwnerAsk     = "Automatic briefing and merge did not complete; inspect the delivery and decide next steps in chat."
 )
 
 func isOwnerPreReviewSession(s protocol.Session) bool {
@@ -140,14 +140,14 @@ func publishOwnerTurnReviewWake(ctx context.Context, host native.Host, item assi
 
 const preReviewRotateMaxContextTokens uint64 = 40_000
 
-func resolveOwnerPreReviewSession(ctx context.Context, host native.Host, _ assistant.Item, ownerKey string) (protocol.SessionID, error) {
-	sid, err := resolveHiddenOwnerSession(ctx, host, ownerPreReviewAssociationKind, ownerKey, "Owner pre-review")
+func resolveOwnerPreReviewSession(ctx context.Context, host native.Host, item assistant.Item, ownerKey string) (protocol.SessionID, error) {
+	sid, err := resolveHiddenOwnerSessionForGroup(ctx, host, ownerPreReviewAssociationKind, ownerKey, item.SourceGroup, "Owner pre-review", true)
 	if err != nil {
 		return protocol.SessionID{}, err
 	}
 	if handoffHost, ok := host.(native.SessionHandoffHost); ok {
 		if stats, serr := handoffHost.ReadSessionContextStats(ctx, sid); serr == nil && !stats.Running && (stats.ContextTokens >= preReviewRotateMaxContextTokens || stats.Compacted) {
-			if fresh, ferr := resolveHiddenOwnerSessionFresh(ctx, host, ownerPreReviewAssociationKind, ownerKey, "Owner pre-review"); ferr == nil && fresh != (protocol.SessionID{}) {
+			if fresh, ferr := resolveHiddenOwnerSessionForGroup(ctx, host, ownerPreReviewAssociationKind, ownerKey, item.SourceGroup, "Owner pre-review", false); ferr == nil && fresh != (protocol.SessionID{}) {
 				return fresh, nil
 			}
 		}
@@ -204,12 +204,7 @@ func ownerPreReviewPromptWithMode(projectName string, item assistant.Item, isGro
 		} else {
 			b.WriteString("Role: You are the task's delivery coordinator, NOT a code reviewer. Settle this run in one step; call `read_task_session` only if the reply below is truncated or unclear.\n")
 		}
-		const briefingRules = "Briefing (Evidence-Pack, owner's language):\n" +
-			"- `summary`: 1 outcome-first conclusion sentence.\n" +
-			"- `done`/`skipped`: 2-4 crisp bullets (changes, verification results, verbatim URLs/ports/commits/artifacts when present, real caveats only).\n" +
-			"- `sections`: optional 2-3 `{title, desc, content}` blocks for card detail.\n" +
-			"- `next`: omit unless an action remains.\n" +
-			"- `outcome`: `done` for completed work (auto-merges clean isolated worktree); `merge` only if pre-merge sign-off was requested; `reply` when owner must choose; `failed` when unrecoverable.\n"
+		const briefingRules = "Briefing (Evidence-Pack, owner's language): follow `complete_task_pre_review` field rules (1-sentence `summary`, 2-4 crisp `done`/`skipped` bullets, optional `sections`, omit `next` unless action remains).\n"
 		failed := turnStatus == string(protocol.ConversationStatusFailed) || turnStatus == string(protocol.ConversationStatusInterrupted)
 		switch {
 		case failed && item.PreReviewRound < maxAutoPreReviewRounds:
@@ -880,7 +875,7 @@ func buildReturnTaskForReworkTool(
 		if !switchRequested {
 			return item, feedback, nil, nil
 		}
-		mode, err := parseOptionalWorkMode(req.Mode)
+		mode, err := parseOptionalWorkMode(ctx, host, req.Mode)
 		if err != nil {
 			return assistant.Item{}, "", nil, err
 		}
@@ -1278,7 +1273,7 @@ func buildCompleteTaskPreReviewTool(
 						Message: fmt.Sprintf("isolated worktree %s is not clean (%s). Call return_task_for_rework on #%d so the execution session commits or cleans its changes before completing.", req.item.Branch, cerr.Error(), req.item.ID),
 					})
 				}
-			} else if req.item.Status == assistant.InReview {
+			} else {
 				merged, merr := svc.mergeTaskWorktreeWithOptions(ctx, host, req.item, req.item.Revision, false, true)
 				if merr == nil {
 					updated = merged.Item
@@ -1292,33 +1287,9 @@ func buildCompleteTaskPreReviewTool(
 						Message: fmt.Sprintf("auto-merge of branch %s into main failed (%s). Call return_task_for_rework on item #%d so the execution session rebases/merges the latest main branch, resolves conflicts, re-runs verification, and resubmits.", req.item.Branch, merr.Error(), req.item.ID),
 					})
 				} else {
-					deferredAsk := fmt.Sprintf("代码与验收已通过，暂存在隔离分支 `%s`（暂未自动合并：%s）。处理后告知即可合并。", req.item.Branch, merr.Error())
+					deferredAsk := fmt.Sprintf("Work passed review on isolated branch `%s` (auto-merge skipped: %s). Reply when ready to merge.", req.item.Branch, merr.Error())
 					var derr error
 					updated, delta, derr = svc.store.CompletePreReviewStructuredWithDelta(req.item.ID, req.item.Revision, req.report, assistant.OwnerActionMerge, deferredAsk, req.sections)
-					if derr != nil {
-						return toolFaultResult(mapStoreErr(derr))
-					}
-					autoMergeDeferred = merr.Error()
-				}
-			} else {
-				staged, stagedDelta, serr := svc.store.CompletePreReviewStructuredWithDelta(req.item.ID, req.item.Revision, req.report, assistant.OwnerActionMerge, "", req.sections)
-				if serr != nil {
-					return toolFaultResult(mapStoreErr(serr))
-				}
-				merged, merr := svc.mergeTaskWorktreeWithOptions(ctx, host, staged, staged.Revision, false, true)
-				if merr == nil {
-					updated = merged.Item
-					delta = stagedDelta
-					autoMerged = &merged
-				} else if isRetryableMergeConflictErr(merr) && req.item.PreReviewRound < maxAutoPreReviewRounds {
-					return toolFaultResult(&protocol.Fault{
-						Code:    protocol.ErrorCodeConflict,
-						Message: fmt.Sprintf("auto-merge of branch %s into main failed (%s). Call return_task_for_rework on item #%d so the execution session rebases/merges the latest main branch, resolves conflicts, re-runs verification, and resubmits.", staged.Branch, merr.Error(), staged.ID),
-					})
-				} else {
-					deferredAsk := fmt.Sprintf("代码与验收已通过，暂存在隔离分支 `%s`（暂未自动合并：%s）。处理后告知即可合并。", staged.Branch, merr.Error())
-					var derr error
-					updated, delta, derr = svc.store.CompletePreReviewStructuredWithDelta(staged.ID, staged.Revision, req.report, assistant.OwnerActionMerge, deferredAsk, req.sections)
 					if derr != nil {
 						return toolFaultResult(mapStoreErr(derr))
 					}

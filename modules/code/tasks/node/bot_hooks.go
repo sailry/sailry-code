@@ -69,7 +69,7 @@ func taskPromptContributor(ctx context.Context, host native.Host, inv *native.Ag
 		executorFilter = contact.Speaker
 	}
 	if openTasks := openContactTasksSummaryForExecutor(svc, contact.Key, executorFilter, protocol.ProjectID{}, 0); openTasks != "" {
-		sections = append(sections, "Open project tasks:\n"+openTasks+"\nPass `resolves: [<id>]` (or `supersedes: <id>` to replace from scratch) on `dispatch_project_task` when closing out an earlier task.")
+		sections = append(sections, "Open project tasks:\n"+openTasks)
 	}
 	return sections, nil
 }

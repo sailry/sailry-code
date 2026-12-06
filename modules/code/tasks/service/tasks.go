@@ -667,10 +667,11 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 		if status == Done && item.RequestedReviewAction() == OwnerActionMerge && data.guard == nil {
 			return TaskRecord{}, errors.New("the reviewed task requires a worktree merge")
 		}
+		autoMergeFromPreReview := data.guard != nil && status == Done && kind == RecordAccepted && item.Status == InProgress && item.PreReviewStatus == PreReviewPending
 		if data.guard != nil {
 			receipt := data.WorktreeMerges[id]
 			if data.guard != s.lockEntry().taskGuards[id] || receipt.Revision != revision || receipt.Source != item.Worktree ||
-				receipt.Branch != item.Branch || receipt.Accepted || receipt.NeedsReview || !item.ManagedWorktree || item.Status != InReview {
+				receipt.Branch != item.Branch || receipt.Accepted || receipt.NeedsReview || !item.ManagedWorktree || (item.Status != InReview && !autoMergeFromPreReview) {
 				return TaskRecord{}, ErrRevisionConflict
 			}
 			receipt.Accepted = true
@@ -682,7 +683,7 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 			return item.finishLateDelivery(kind == RecordAccepted, note), nil
 		}
 		resumeActive := status == InProgress && kind == RecordReturned && (item.Status == Failed || item.Status == InProgress || item.Status == Cancelled)
-		if item.Status != InReview && !resumeActive {
+		if item.Status != InReview && !resumeActive && !autoMergeFromPreReview {
 			return TaskRecord{}, errors.New("work item is not in review")
 		}
 		if err := checkWorkOwner(*item, status, item.Owner); err != nil {

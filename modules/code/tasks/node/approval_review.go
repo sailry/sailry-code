@@ -69,7 +69,7 @@ func authorizeTaskOwnerAction(
 	}
 	if inv != nil && hiddenAssocKind != "" && isHiddenOwnerSession(inv.Session, hiddenAssocKind) {
 		ownerKey, hasOwner := taskHasDeskOwner(item)
-		sessionOwner := strings.TrimSpace(inv.Session.Association.ID)
+		sessionOwner := strings.SplitN(strings.TrimSpace(inv.Session.Association.ID), "@", 2)[0]
 		isPeerReviewer := item.NeedsPeerReview() && strings.TrimSpace(item.ReviewerRole) == sessionOwner
 		if (!hasOwner || ownerKey != sessionOwner) && !isPeerReviewer {
 			return permissionDenied("the task is outside this owner's " + actionNoun + " scope")
@@ -87,15 +87,51 @@ func authorizeTaskOwnerAction(
 }
 
 func resolveHiddenOwnerSession(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSessionWithReuse(ctx, host, assocKind, ownerKey, titlePrefix, true)
+	return resolveHiddenOwnerSessionForGroup(ctx, host, assocKind, ownerKey, "", titlePrefix, true)
 }
 
 func resolveHiddenOwnerSessionFresh(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSessionWithReuse(ctx, host, assocKind, ownerKey, titlePrefix, false)
+	return resolveHiddenOwnerSessionForGroup(ctx, host, assocKind, ownerKey, "", titlePrefix, false)
 }
 
-func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string, reuse bool) (protocol.SessionID, error) {
+func resolveTeamEffectiveLeadModel(ctx context.Context, host native.Host, team *protocol.TeamProfile) *protocol.RoleModel {
+	if team == nil {
+		return nil
+	}
+	roles, _ := host.ListRoles(ctx)
+	roleModel := func(id protocol.RoleID) *protocol.RoleModel {
+		if mm, ok := team.MemberModels[id]; ok && validRoleModel(&mm) {
+			cp := mm
+			return &cp
+		}
+		for i := range roles {
+			if roles[i].ID == id && validRoleModel(roles[i].Model) {
+				cp := *roles[i].Model
+				return &cp
+			}
+		}
+		return nil
+	}
+	if team.Lead != nil {
+		if m := roleModel(*team.Lead); m != nil {
+			return m
+		}
+	}
+	if validRoleModel(team.Model) {
+		cp := *team.Model
+		return &cp
+	}
+	if team.Lead == nil && len(team.Members) == 1 {
+		if m := roleModel(team.Members[0]); m != nil {
+			return m
+		}
+	}
+	return nil
+}
+
+func resolveHiddenOwnerSessionForGroup(ctx context.Context, host native.Host, assocKind, ownerKey, sourceGroup, titlePrefix string, reuse bool) (protocol.SessionID, error) {
 	ownerKey = strings.TrimSpace(ownerKey)
+	sourceGroup = strings.TrimSpace(sourceGroup)
 	if host == nil || ownerKey == "" || strings.TrimSpace(assocKind) == "" {
 		return protocol.SessionID{}, invalidCall("owner key is required")
 	}
@@ -109,6 +145,7 @@ func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, a
 	start.Silent = true
 	start.Title = titlePrefix + " (" + ownerKey + ")"
 	start.Execution = protocol.ConversationExecutionTeam
+	var expectedModel *protocol.RoleModel
 	switch {
 	case strings.HasPrefix(ownerKey, "team:"):
 		teamIDStr := strings.TrimPrefix(ownerKey, "team:")
@@ -128,6 +165,7 @@ func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, a
 		}
 		rev := matched.Revision
 		start.Team = &protocol.TeamSelection{ID: matched.ID, Revision: &rev}
+		expectedModel = resolveTeamEffectiveLeadModel(ctx, host, matched)
 	case strings.HasPrefix(ownerKey, "role:"):
 		roleIDStr := strings.TrimPrefix(ownerKey, "role:")
 		roles, err := host.ListRoles(ctx)
@@ -145,6 +183,15 @@ func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, a
 			return protocol.SessionID{}, invalidCall("owner role was not found")
 		}
 		start.Role = &protocol.RoleReference{ID: matched.ID, Revision: matched.Revision}
+		if sourceGroup != "" {
+			if resolved := resolveSourceGroupRoleModel(ctx, host, sourceGroup, matched.ID, matched); resolved != nil {
+				start.Models = map[protocol.RoleID]protocol.RoleModel{matched.ID: *resolved}
+				expectedModel = resolved
+			}
+		} else if validRoleModel(matched.Model) {
+			cp := *matched.Model
+			expectedModel = &cp
+		}
 	default:
 		return protocol.SessionID{}, invalidCall("unsupported owner key")
 	}
@@ -152,11 +199,31 @@ func resolveHiddenOwnerSessionWithReuse(ctx context.Context, host native.Host, a
 	if reuse {
 		req.ReuseActiveAssociations = []protocol.ConversationAssociation{assoc}
 	}
-	return host.StartModuleSession(ctx, req)
+	sid, err := host.StartModuleSession(ctx, req)
+	if err != nil || !reuse || !validRoleModel(expectedModel) {
+		return sid, err
+	}
+	// If a reused idle hidden session drifted from the current effective model
+	// (e.g. Team.MemberModels or Role.Model changed), rotate immediately.
+	if sess, rerr := host.ReadSession(ctx, sid); rerr == nil && sess.Config.Provider != (protocol.ProviderID{}) &&
+		(sess.Config.Provider != expectedModel.Provider || sess.Config.Model != expectedModel.Model) {
+		running := false
+		if handoffHost, ok := host.(native.SessionHandoffHost); ok {
+			if stats, serr := handoffHost.ReadSessionContextStats(ctx, sid); serr == nil && stats.Running {
+				running = true
+			}
+		}
+		if !running {
+			if fresh, ferr := resolveHiddenOwnerSessionForGroup(ctx, host, assocKind, ownerKey, sourceGroup, titlePrefix, false); ferr == nil && fresh != (protocol.SessionID{}) {
+				return fresh, nil
+			}
+		}
+	}
+	return sid, nil
 }
 
-func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSession(ctx, host, ownerApprovalAssociationKind, ownerKey, "Owner approval")
+func resolveOwnerApprovalSession(ctx context.Context, host native.Host, ownerKey, sourceGroup string) (protocol.SessionID, error) {
+	return resolveHiddenOwnerSessionForGroup(ctx, host, ownerApprovalAssociationKind, ownerKey, sourceGroup, "Owner approval", true)
 }
 
 type pendingApprovalReview struct {
@@ -311,7 +378,7 @@ func handleOwnerApprovalReviewWake(ctx context.Context, host native.Host, event 
 		svc.escalateTaskApproval(ctx, host, item, ev)
 		return nil
 	}
-	reviewSession, err := resolveOwnerApprovalSession(ctx, host, ownerKey)
+	reviewSession, err := resolveOwnerApprovalSession(ctx, host, ownerKey, item.SourceGroup)
 	if err != nil || reviewSession == (protocol.SessionID{}) {
 		sdklogging.Warn("tasks", "approval_review_resolve_session", sdklogging.Reason("escalating_to_inbox"), sdklogging.ErrorDetail(err))
 		svc.escalateTaskApproval(ctx, host, item, ev)

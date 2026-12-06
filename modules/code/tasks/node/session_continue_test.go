@@ -28,16 +28,19 @@ func (s stubBotPermissionService) Call(context.Context, protocol.NodeID, protoco
 
 type sessionContinueTestHost struct {
 	preReviewTestHost
-	stats       native.SessionContextStats
-	roleWindow  uint32
-	switched    []native.SessionBotSwitch
-	started     []native.ModuleSessionStart
-	queuedTurns []native.ModuleTurn
-	roles       []protocol.RoleProfile
-	teams       []protocol.TeamProfile
-	perms       map[string]protocol.Permission
-	nextSess    protocol.SessionID
-	nextTurn    protocol.TurnID
+	stats        native.SessionContextStats
+	roleWindow   uint32
+	teamWindow   uint32
+	switched     []native.SessionBotSwitch
+	started      []native.ModuleSessionStart
+	queuedTurns  []native.ModuleTurn
+	rebound      [][2]protocol.SessionID
+	priorSession *protocol.Session
+	roles        []protocol.RoleProfile
+	teams        []protocol.TeamProfile
+	perms        map[string]protocol.Permission
+	nextSess     protocol.SessionID
+	nextTurn     protocol.TurnID
 }
 
 func (h *sessionContinueTestHost) ModuleService(id string) (native.ModuleService, bool) {
@@ -64,6 +67,25 @@ func (h *sessionContinueTestHost) ReadSessionContextStats(context.Context, proto
 
 func (h *sessionContinueTestHost) ReadRoleContextWindow(context.Context, protocol.RoleReference) (uint32, error) {
 	return h.roleWindow, nil
+}
+
+func (h *sessionContinueTestHost) ReadRoleContextWindowInTeam(context.Context, protocol.RoleReference, *protocol.TeamID) (uint32, error) {
+	if h.teamWindow > 0 {
+		return h.teamWindow, nil
+	}
+	return h.roleWindow, nil
+}
+
+func (h *sessionContinueTestHost) RebindProjectTaskWorkSession(_ context.Context, prev, next protocol.SessionID, _ *protocol.RoleReference, _ protocol.WorktreeID) error {
+	h.rebound = append(h.rebound, [2]protocol.SessionID{prev, next})
+	return nil
+}
+
+func (h *sessionContinueTestHost) ReadSession(ctx context.Context, id protocol.SessionID) (protocol.Session, error) {
+	if h.priorSession != nil && h.priorSession.ID == id {
+		return *h.priorSession, nil
+	}
+	return h.preReviewTestHost.ReadSession(ctx, id)
 }
 
 func (h *sessionContinueTestHost) SwitchModuleSessionBot(_ context.Context, req native.SessionBotSwitch) (protocol.Session, error) {
@@ -445,5 +467,99 @@ func TestDispatchProjectTaskContinueEnforcesRevisionTeamAndNewBotPermission(t *t
 	}
 	if len(host.started) != 1 || host.started[0].Start.Config == nil || host.started[0].Start.Config.Permission != protocol.PermissionAsk {
 		t.Fatalf("expected new session to receive Junior Dev's Ask permission (no privilege escalation), got %+v", host.started)
+	}
+}
+
+func TestContinueTaskFreshSessionPreservesFlagshipModelInheritanceRebindAndGroupOwner(t *testing.T) {
+	leadID := protocol.RoleID{41}
+	memberAID := protocol.RoleID{42}
+	memberBID := protocol.RoleID{43}
+	teamID := protocol.TeamID{44}
+	projectID := protocol.ProjectID{45}
+	wt1 := protocol.WorktreeID{46}
+	execSess := protocol.SessionID{47}
+	freshSess := protocol.SessionID{48}
+	provA := protocol.ProviderID{51}
+	provB := protocol.ProviderID{52}
+
+	host := &sessionContinueTestHost{
+		roleWindow: 200_000,
+		stats:      native.SessionContextStats{ContextTokens: 150_000}, // forces fresh session
+		nextSess:   freshSess,
+		priorSession: &protocol.Session{
+			ID: execSess,
+			Config: protocol.SessionConfig{
+				Provider: provA,
+				Model:    "model-a",
+				Mode:     protocol.WorkModeFlagship,
+			},
+		},
+		perms: map[string]protocol.Permission{
+			"role:" + leadID.String():    protocol.PermissionFull,
+			"role:" + memberAID.String(): protocol.PermissionFull,
+			"role:" + memberBID.String(): protocol.PermissionFull,
+		},
+		roles: []protocol.RoleProfile{
+			{ID: leadID, Revision: 1, Key: "lead", Name: "Lead", Model: &protocol.RoleModel{Provider: provB, Model: "lead-model"}},
+			{ID: memberAID, Revision: 1, Key: "dev-a", Name: "Dev A"},
+			{ID: memberBID, Revision: 1, Key: "dev-b", Name: "Dev B"},
+		},
+		teams: []protocol.TeamProfile{
+			{ID: teamID, Revision: 1, Name: "Dev Group", Lead: &leadID, Members: []protocol.RoleID{leadID, memberAID, memberBID}},
+		},
+	}
+	store := assistant.NewStore(t.TempDir())
+	svc := &BoardService{store: store, host: host}
+	host.svc = svc
+
+	work := protocol.ProjectTaskWork{
+		ID:          protocol.NewRequestID(),
+		Project:     projectID,
+		Worktree:    wt1,
+		Session:     &execSess,
+		Role:        &protocol.RoleReference{ID: memberAID, Revision: 1},
+		SourceGroup: &teamID,
+		Title:       "Group flagship task",
+		State:       protocol.ProjectTaskWorkInProgress,
+		Revision:    1,
+	}
+	_, item, _, err := store.ImportNodeWorkDetailedWithOwner(host.LocalNodeID(), work, "role:"+leadID.String())
+	if err != nil {
+		t.Fatalf("ImportNodeWorkDetailedWithOwner: %v", err)
+	}
+
+	inv := &native.AgentInvocation{Session: protocol.Session{ID: protocol.SessionID{49}}}
+	res, err := svc.continueTaskSession(t.Context(), host, inv, item, continueTaskRequest{
+		Message: "Continue with Member B",
+		Role:    &protocol.RoleReference{ID: memberBID, Revision: 1},
+	})
+	if err != nil {
+		t.Fatalf("continueTaskSession: %v", err)
+	}
+	if res.ReusedSession || res.Session != freshSess {
+		t.Fatalf("expected fresh session %s, got %+v", freshSess, res)
+	}
+	// 1. Group Lead ownership must be preserved while WorkExecutor switches to Member B.
+	if res.Item.Owner != "role:"+leadID.String() {
+		t.Fatalf("group lead owner clobbered: got %q, want role:%s", res.Item.Owner, leadID)
+	}
+	if res.Item.WorkExecutor != "role:"+memberBID.String() {
+		t.Fatalf("work executor = %q, want role:%s", res.Item.WorkExecutor, memberBID)
+	}
+	// 2. Prior Flagship mode must be preserved (not downgraded to code).
+	if len(host.started) != 1 || host.started[0].Start.Config == nil || host.started[0].Start.Config.Mode != protocol.WorkModeFlagship {
+		t.Fatalf("expected flagship mode preserved, got %+v", host.started)
+	}
+	// 3. Unset Member B inherits Group Lead's model (provB / lead-model).
+	if host.started[0].Start.Config.Provider != provB || host.started[0].Start.Config.Model != "lead-model" {
+		t.Fatalf("expected inherited group lead model, got %+v", host.started[0].Start.Config)
+	}
+	// 4. project_task_work.session must be rebound from execSess to freshSess.
+	if len(host.rebound) != 1 || host.rebound[0][0] != execSess || host.rebound[0][1] != freshSess {
+		t.Fatalf("expected RebindProjectTaskWorkSession(%s -> %s), got %+v", execSess, freshSess, host.rebound)
+	}
+	// 5. parseOptionalWorkMode accepts plugin modes (pkg/mode).
+	if got, err := parseOptionalWorkMode(t.Context(), host, "acme/research"); err != nil || got != "acme/research" {
+		t.Fatalf("parseOptionalWorkMode plugin mode = (%q, %v), want acme/research", got, err)
 	}
 }

@@ -496,7 +496,7 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 		if orch.Project != (protocol.ProjectID{}) && existing.Project != orch.Project {
 			return assistant.Item{}, continueTaskRequest{}, true, permissionDenied("task belongs to a different project")
 		}
-		mode, err := parseOptionalWorkMode(args.Mode)
+		mode, err := parseOptionalWorkMode(ctx, host, args.Mode)
 		if err != nil {
 			return assistant.Item{}, continueTaskRequest{}, true, err
 		}
@@ -1061,7 +1061,7 @@ func buildCompleteBatchSynthesisTool(
 					if merr == nil {
 						updated[i] = merged.Item
 					} else {
-						deferredAsk := fmt.Sprintf("代码与验收已通过，暂存在隔离分支 `%s`（暂未自动合并：%s）。处理后告知即可合并。", it.Branch, merr.Error())
+						deferredAsk := fmt.Sprintf("Work passed review on isolated branch `%s` (auto-merge skipped: %s). Reply when ready to merge.", it.Branch, merr.Error())
 						if def, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, req.report, assistant.OwnerActionMerge, deferredAsk, req.sections); derr == nil {
 							updated[i] = def
 						}
