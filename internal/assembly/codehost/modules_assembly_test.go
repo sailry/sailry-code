@@ -160,14 +160,17 @@ func TestNativeHostAssemblyLifecycleAndOmission(t *testing.T) {
 		nodetest.Command(t, n, protocol.Command{Kind: "save_computer_settings", Data: protocol.ComputerSettings{Revision: savedComp.Revision, Enabled: false}})
 
 		extCfg := nodetest.Command(t, n, protocol.Command{Kind: "read_external_browser_settings"}).Data.(protocol.ExternalBrowserSettings)
-		if extCfg.Enabled {
-			t.Fatalf("native external browser should default disabled: %+v", extCfg)
+		if !extCfg.Enabled {
+			t.Fatalf("native external browser should default enabled: %+v", extCfg)
 		}
-		savedExt := nodetest.Command(t, n, protocol.Command{Kind: "save_external_browser_settings", Data: protocol.ExternalBrowserSettings{Revision: extCfg.Revision, Enabled: true}}).Data.(protocol.ExternalBrowserSettings)
-		if !savedExt.Enabled || savedExt.Revision <= extCfg.Revision {
-			t.Fatalf("save_external_browser_settings failed: %+v", savedExt)
+		disabledExt := nodetest.Command(t, n, protocol.Command{Kind: "save_external_browser_settings", Data: protocol.ExternalBrowserSettings{Revision: extCfg.Revision, Enabled: false}}).Data.(protocol.ExternalBrowserSettings)
+		if disabledExt.Enabled || disabledExt.Revision <= extCfg.Revision {
+			t.Fatalf("save_external_browser_settings disable failed: %+v", disabledExt)
 		}
-		nodetest.Command(t, n, protocol.Command{Kind: "save_external_browser_settings", Data: protocol.ExternalBrowserSettings{Revision: savedExt.Revision, Enabled: false}})
+		savedExt := nodetest.Command(t, n, protocol.Command{Kind: "save_external_browser_settings", Data: protocol.ExternalBrowserSettings{Revision: disabledExt.Revision, Enabled: true}}).Data.(protocol.ExternalBrowserSettings)
+		if !savedExt.Enabled || savedExt.Revision <= disabledExt.Revision {
+			t.Fatalf("save_external_browser_settings re-enable failed: %+v", savedExt)
+		}
 
 		memEntry := nodetest.Command(t, n, protocol.Command{Kind: "save_memory_entry", Data: protocol.CommandSaveMemoryEntryPayload{
 			Title: "Native note", Kind: "user", Body: "Saved directly via native module command",
