@@ -463,27 +463,32 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				}
 				for _, team := range teams {
 					if team.ID.String() == inv.Session.Association.ID {
-						isLead := team.Lead == nil || *team.Lead == inv.Turn.Roles.SelectedRole
-						if isLead {
-							instructions = groupLeadInstructions
-						} else {
-							instructions = groupMemberInstructions
-						}
-						if roles, rerr := host.ListRoles(ctx); rerr == nil {
-							byID := make(map[protocol.RoleID]protocol.RoleProfile, len(roles))
-							for _, r := range roles {
-								byID[r.ID] = r
+						if team.Lead != nil && inv.Turn.Roles.SelectedRole != (protocol.RoleID{}) {
+							isLead := *team.Lead == inv.Turn.Roles.SelectedRole
+							if isLead {
+								instructions = groupLeadInstructions
+							} else {
+								instructions = groupMemberInstructions
 							}
-							var entries []string
-							for _, mid := range team.Members {
-								if r, ok := byID[mid]; ok {
-									entries = append(entries, fmt.Sprintf("[%s](sailry-bot://role/%s) (role:%s, rev %d)", compactLine(r.Name, 60), r.ID.String(), r.ID.String(), r.Revision))
+							if roles, rerr := host.ListRoles(ctx); rerr == nil {
+								byID := make(map[protocol.RoleID]protocol.RoleProfile, len(roles))
+								for _, r := range roles {
+									byID[r.ID] = r
+								}
+								var entries []string
+								for _, mid := range team.Members {
+									if r, ok := byID[mid]; ok {
+										entries = append(entries, fmt.Sprintf("[%s](sailry-bot://role/%s) (role:%s, rev %d)", compactLine(r.Name, 60), r.ID.String(), r.ID.String(), r.Revision))
+									}
+								}
+								if len(entries) > 0 {
+									memberCatalog = fmt.Sprintf("\nCurrent group (team execution): [%s](sailry-bot://team/%s) (team:%s, rev %d).\nGroup members (use these clickable links whenever mentioning a member): %s.",
+										compactLine(team.Name, 60), team.ID.String(), team.ID.String(), team.Revision, strings.Join(entries, ", "))
 								}
 							}
-							if len(entries) > 0 {
-								memberCatalog = fmt.Sprintf("\nCurrent group (team execution): [%s](sailry-bot://team/%s) (team:%s, rev %d).\nGroup members (use these clickable links whenever mentioning a member): %s.",
-									compactLine(team.Name, 60), team.ID.String(), team.ID.String(), team.Revision, strings.Join(entries, ", "))
-							}
+						} else {
+							memberCatalog = fmt.Sprintf("\nYour group link: [%s](sailry-bot://team/%s) (team:%s, rev %d).",
+								compactLine(team.Name, 60), team.ID.String(), team.ID.String(), team.Revision)
 						}
 						break
 					}

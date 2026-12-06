@@ -203,7 +203,7 @@ func TestGroupLeadPromptDocumentsRoleTeamAndBatchRouting(t *testing.T) {
 	}
 }
 
-func TestLeadlessSquadReceivesGroupLeadPromptAndMemberCatalog(t *testing.T) {
+func TestLeadlessSquadKeepsSelfDispatchPrompt(t *testing.T) {
 	project := protocol.ProjectID{45}
 	host, _, _ := newWorkHost(t, map[protocol.ProjectID]string{project: "Sailry Code"})
 	memberID := protocol.RoleID{15}
@@ -234,7 +234,13 @@ func TestLeadlessSquadReceivesGroupLeadPromptAndMemberCatalog(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(turnInst, "You coordinate this group chat") || !strings.Contains(turnInst, "Specialist") {
-		t.Fatalf("leadless squad missing groupLeadInstructions or memberCatalog: %q", turnInst)
+	if !strings.Contains(turnInst, "Assign project work to yourself") {
+		t.Fatalf("leadless squad missing self-dispatch contactInstructions: %q", turnInst)
+	}
+	if !strings.Contains(turnInst, "sailry-bot://team/"+teamID.String()) {
+		t.Fatalf("leadless squad missing team link: %q", turnInst)
+	}
+	if strings.Contains(turnInst, "You coordinate this group chat") {
+		t.Fatalf("leadless squad unexpectedly received groupLeadInstructions: %q", turnInst)
 	}
 }
