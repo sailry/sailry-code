@@ -343,6 +343,9 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				continue
 			}
 			tool, err = buildReadTaskSessionToolWithGuard(spec, taskHost, svc, inv, protocol.ProjectID{}, pollGuard)
+			if err == nil {
+				tool.Deferred = true
+			}
 		case "request_task_input", "complete_task_pre_review", "complete_batch_synthesis", "read_project_task":
 			// Background pre-review and batch synthesis run exclusively in hidden
 			// owner_pre_review wakes; hiding them from interactive chat turns
@@ -376,10 +379,19 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				continue
 			}
 			tool, err = buildReviewTaskApprovalTool(spec, taskHost, svc, inv, protocol.ProjectID{})
+			if err == nil {
+				tool.Deferred = true
+			}
 		case "list_triage_items":
 			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
+			if err == nil {
+				tool.Deferred = true
+			}
 		case "read_triage_detail":
 			tool, err = buildReadTriageDetailTool(spec, host, svc, protocol.ProjectID{})
+			if err == nil {
+				tool.Deferred = true
+			}
 		case "triage_external_item":
 			if !user.Local || planMode {
 				continue
@@ -388,6 +400,9 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				continue
 			}
 			tool, err = buildTriageExternalItemToolWithLeadKey(spec, host, svc, inv, protocol.ProjectID{}, owner.key)
+			if err == nil {
+				tool.Deferred = true
+			}
 		case "list_project_tasks":
 			spec.ReadOnly, spec.Concurrent, spec.DiscussionAllowed = true, true, true
 			spec.Description = "Read your own current and completed assignment cards when summarizing tasks or before starting an existing card. With no arguments, list them across your accessible projects; pass an optional project, task, item or execution session to narrow the result. Never call this after dispatch_project_task in the same turn or repeatedly in a loop to poll running tasks—completion and questions arrive automatically via events."

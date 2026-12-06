@@ -118,26 +118,35 @@ func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
 			hello := start("Hello")
 			assistantAwaitTurn(t, owner, hello, nil)
 			_, offered := desk.Observation("")
-			// Every contact dispatches, reads its work and project feedback, and
-			// answers questions; a Group's lead also triages feedback and reviews
-			// deliveries and approvals before the owner sees them.
-			want := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "list_triage_items", "read_triage_detail", "answer_task_question", "read_task_session", "triage_external_item", "return_task_for_rework", "accept_task", "cancel_task", "review_task_approval"}
+			// Core interactive contact tools stay eager on Turn 1; low-frequency
+			// triage/inspection/approval tools are deferred via tool_search to keep
+			// baseline prompt token cost low.
+			wantEager := []string{dispatchProjectTask, "create_project_todo", listProjectTasks, "answer_task_question", "return_task_for_rework", "accept_task", "cancel_task", "tool_search"}
 			if kind == assistant.SquadDeskAssociation {
-				want = append(want, "request_member_opinions")
+				wantEager = append(wantEager, "request_member_opinions")
 			}
-			for _, toolName := range want {
+			for _, toolName := range wantEager {
 				if !slices.Contains(offered, toolName) {
-					t.Fatalf("missing expected task tool %q in contact tool surface: %v", toolName, offered)
-				}
-			}
-			if kind == assistant.BotDeskAssociation {
-				if slices.Contains(offered, "request_member_opinions") {
-					t.Fatalf("bot_desk unexpectedly exposed group-only tool %q in %v", "request_member_opinions", offered)
+					t.Fatalf("missing expected eager task tool %q in contact tool surface: %v", toolName, offered)
 				}
 			}
 			desk.mu.Lock()
 			prompt := desk.prompts[0]
 			desk.mu.Unlock()
+			wantDeferred := []string{"list_triage_items", "read_triage_detail", "read_task_session", "triage_external_item", "review_task_approval"}
+			for _, toolName := range wantDeferred {
+				if slices.Contains(offered, toolName) {
+					t.Fatalf("low-frequency contact tool %q should be deferred, got eager in %v", toolName, offered)
+				}
+				if !bytes.Contains(prompt, []byte(toolName)) {
+					t.Fatalf("deferred contact tool %q missing from prompt deferred list", toolName)
+				}
+			}
+			if kind == assistant.BotDeskAssociation {
+				if slices.Contains(offered, "request_member_opinions") || bytes.Contains(prompt, []byte("request_member_opinions")) {
+					t.Fatalf("bot_desk unexpectedly exposed group-only tool %q in %v", "request_member_opinions", offered)
+				}
+			}
 			bot := kind == assistant.BotDeskAssociation
 			wantPrivate := 0
 			if bot {
