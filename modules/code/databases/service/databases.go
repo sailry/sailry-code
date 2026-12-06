@@ -27,7 +27,7 @@ const (
 	maxSQLBytes        = 64 * 1024
 	maxRowLimit        = 10_000
 	maxTimeoutMS       = 3_600_000
-	maxResultBytes     = 512 * 1024
+	maxResultBytes     = min(512*1024, protocol.NativeModuleJSONLimit-4096)
 	resultWrapperBytes = 80
 )
 

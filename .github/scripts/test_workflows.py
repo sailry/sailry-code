@@ -93,7 +93,7 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *args]).returncode)
         path.write_text(f"#!{sys.executable}\n" + source)
         path.chmod(0o755)
 
-    def resolve(self, version="v0.1.0", origin=None, replace=False, dependency_version=None, crlf=False):
+    def resolve(self, version="v0.1.0", origin=None, replace=False, dependency_version=None, crlf=False, module_dir=None):
         log = self.root / "git-log.jsonl"
         log.write_text("")
         metadata = {"Require": [{"Path": MODULE, "Version": version}]}
@@ -102,6 +102,8 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *args]).returncode)
         dependency = {"Path": MODULE, "Version": dependency_version or version}
         if origin is not None:
             dependency["Origin"] = {"Hash": origin}
+        if module_dir is not None:
+            dependency["Dir"] = str(module_dir)
         environment = {
             **self.environment, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
             "TMPDIR": str(self.root), "FIXTURE_METADATA": json.dumps(metadata),
@@ -167,6 +169,20 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *args]).returncode)
                 result, calls = self.resolve(**values)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
+
+    def test_drifted_tag_is_rejected_when_module_dir_differs(self):
+        # Simulate a verified module directory from self.pinned while tag v0.1.0 is checked.
+        mod_dir = self.root / "verified-mod"
+        mod_dir.mkdir(exist_ok=True)
+        (mod_dir / "source.txt").write_text("pinned\n")
+        # Matching tag succeeds.
+        ok_result, _ = self.resolve(version="v0.1.0", module_dir=mod_dir)
+        self.assert_pinned(ok_result)
+        # Drifted contents (e.g. tag moved to another commit) fail closed.
+        (mod_dir / "source.txt").write_text("different-verified-module\n")
+        bad_result, _ = self.resolve(version="v0.1.0", module_dir=mod_dir)
+        self.assertNotEqual(bad_result.returncode, 0)
+        self.assertIn("does not match verified module contents", bad_result.stderr)
 
 
 class MobilePolicyTests(unittest.TestCase):

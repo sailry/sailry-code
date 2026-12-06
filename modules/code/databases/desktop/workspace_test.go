@@ -197,8 +197,17 @@ func (w *databaseWindow) exercise(compiled bool) {
 	w.Click(w.control(ui.RoleButton, "New connection"))
 	w.replace("Name", savedName)
 	w.clickByName("MySQL")
-	if field := w.control(ui.RoleTextField, "Password"); !field.Password || field.Value != "" {
-		t.Fatalf("password is not a blank protected field: %+v", field)
+	var passwordField ui.AccessInfo
+	w.Await("password field did not appear for MySQL", func() bool {
+		field, ok := w.Tester.AccessByRole(ui.RoleTextField, "Password")
+		if !ok {
+			return false
+		}
+		passwordField = field
+		return true
+	})
+	if !passwordField.Password || passwordField.Value != "" {
+		t.Fatalf("password is not a blank protected field: %+v", passwordField)
 	}
 	w.clickByName("SQLite")
 	w.replace("Database file path", path)

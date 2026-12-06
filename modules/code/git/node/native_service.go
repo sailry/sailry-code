@@ -176,6 +176,12 @@ func (s *gitModuleService) Call(ctx context.Context, _ protocol.NodeID, _ protoc
 			return nil, err
 		}
 		return marshalModuleOutput(s.service().Context(ctx, root, in))
+	case "apply_git_hunk":
+		in, err := decodeGitInput[protocol.CommandApplyGitHunkPayload](call.Input)
+		if err != nil {
+			return nil, err
+		}
+		return marshalModuleOutput(s.service().ApplyHunk(ctx, root, in))
 	case "update_git_index":
 		in, err := decodeGitInput[protocol.CommandUpdateGitIndexPayload](call.Input)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -109,7 +110,9 @@ func TestQueryPaging(t *testing.T) {
 		}
 	})
 	t.Run("byte budget truncates", func(t *testing.T) {
-		result := sqliteQuery(t, path, "SELECT hex(zeroblob(150000)) FROM items", 10)
+		// hex(zeroblob(N)) emits 2*N ASCII bytes; N = maxResultBytes/3 guarantees
+		// the first row (~2/3 of budget) fits and the second row truncates.
+		result := sqliteQuery(t, path, fmt.Sprintf("SELECT hex(zeroblob(%d)) FROM items", maxResultBytes/3), 10)
 		if !result.Truncated || len(result.Rows) != 1 {
 			t.Fatalf("rows = %d truncated = %t", len(result.Rows), result.Truncated)
 		}
@@ -123,6 +126,17 @@ func TestQueryPaging(t *testing.T) {
 		}
 		if !result.Truncated || len(encoded) > maxResultBytes {
 			t.Fatalf("truncated = %t, encoded bytes = %d (max %d)", result.Truncated, len(encoded), maxResultBytes)
+		}
+		outcome, err := Execute(context.Background(), sqliteOperation(path, true, &Query{SQL: manySQL, RowLimit: maxRowLimit, TimeoutMS: 30_000}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcomeJSON, err := json.Marshal(outcome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := (protocol.NativeModuleResult{Output: outcomeJSON}).Validate(); err != nil {
+			t.Fatalf("truncated query outcome exceeds NativeModuleResult limit: %v (len=%d)", err, len(outcomeJSON))
 		}
 	})
 	t.Run("update reports changes", func(t *testing.T) {

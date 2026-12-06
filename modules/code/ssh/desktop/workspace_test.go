@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
@@ -42,6 +43,7 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 			info, ok := w.Tester.AccessByRole(ui.RoleButton, profile.Name)
 			return ok && (info.Selected || info.Checked) && !w.Tester.HasText(sshText("ssh_trust_title"))
 		})
+		w.Tester.Advance(600 * time.Millisecond)
 		w.doubleClickNamed(profile.Name)
 		w.Await("opening SSH did not present the exact first host fingerprint", func() bool {
 			return w.Tester.HasText(peer.key.Fingerprint) && w.hasControl(ui.RoleButton, sshText("ssh_trust"))
@@ -53,7 +55,7 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 	openUntrusted()
 	w.Click(w.control(ui.RoleButton, sshText("settings_cancel")))
 	w.Await("cancelling the fingerprint prompt did not return to the connection list", func() bool {
-		return !w.Tester.HasText(peer.key.Fingerprint) && w.Tester.HasText(profile.Name)
+		return !w.Tester.HasText(peer.key.Fingerprint) && !w.hasControl(ui.RoleButton, sshText("ssh_trust")) && w.Tester.HasText(profile.Name)
 	})
 	if stored := w.onlySSHProfile(); stored.Revision != profile.Revision || stored.HostKey != nil || peer.authentications.Load() != 0 {
 		t.Fatalf("cancelling the fingerprint prompt changed the connection: %+v", stored)

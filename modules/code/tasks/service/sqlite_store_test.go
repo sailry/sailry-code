@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,5 +164,124 @@ func TestSQLiteStoreColdRecoveryPreservesDeletedHighWaterMarkAndDiffParity(t *te
 	}
 	if third.ID <= second.ID {
 		t.Fatalf("new item ID %d reused deleted high-water ID %d", third.ID, second.ID)
+	}
+}
+
+func TestSQLiteMigrationRestoresDeletedItemsAndRejectsLateReplay(t *testing.T) {
+	ctx := context.Background()
+	node := protocol.NodeID{1}
+	work := nodeTaskFixture()
+	work.ID = protocol.RequestID{11}
+	work.Session = new(protocol.SessionID{21})
+
+	// Build a legacy JSON file that has only terminal history records for a deleted task
+	// and no explicit deleted_items map (early JSON format).
+	legacySeed := NewStore(t.TempDir())
+	_, card, _, err := legacySeed.ImportNodeWorkDetailed(node, work)
+	if err != nil {
+		t.Fatalf("seed ImportNodeWorkDetailed: %v", err)
+	}
+	cancelled, err := legacySeed.Move(card.ID, card.Revision, Cancelled)
+	if err != nil {
+		t.Fatalf("seed Move: %v", err)
+	}
+	if _, _, err := legacySeed.DeleteFinishedItems([]uint64{cancelled.ID}); err != nil {
+		t.Fatalf("seed DeleteFinishedItems: %v", err)
+	}
+	raw, err := os.ReadFile(legacySeed.path)
+	if err != nil {
+		t.Fatalf("read seeded json: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal seeded json: %v", err)
+	}
+	delete(payload, "deleted_items")
+	legacyBytes, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal legacy json without deleted_items: %v", err)
+	}
+
+	late := work
+	late.Revision++
+
+	// 1. JSON path keeps the board empty on late replay.
+	jsonProfile := t.TempDir()
+	if err := os.WriteFile(filepath.Join(jsonProfile, storeFilename), legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jsonStore := NewStore(jsonProfile)
+	if err := jsonStore.ImportNodeWork(node, []protocol.ProjectTaskWork{late}); err != nil {
+		t.Fatalf("json late replay: %v", err)
+	}
+	if items, err := jsonStore.List(); err != nil || len(items) != 0 {
+		t.Fatalf("json board after late replay = %+v, %v; want empty", items, err)
+	}
+
+	// 2. SQLite-migrated path must also keep the board empty on late replay.
+	sqlProfile := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sqlProfile, storeFilename), legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := storage.OpenHandle(ctx, filepath.Join(sqlProfile, "sailry-code-tasks.turso"))
+	if err != nil {
+		t.Fatalf("OpenHandle: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+	sqlStore := NewStoreWithDB(sqlProfile, handle)
+	if err := sqlStore.ImportNodeWork(node, []protocol.ProjectTaskWork{late}); err != nil {
+		t.Fatalf("sqlite late replay: %v", err)
+	}
+	if items, err := sqlStore.List(); err != nil || len(items) != 0 {
+		t.Fatalf("sqlite board after late replay = %+v, %v; want empty", items, err)
+	}
+}
+
+func TestSQLiteMigrationRetriesAfterTransientStatError(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "sailry-code-tasks.turso")
+	handle, err := storage.OpenHandle(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenHandle: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	// Place a regular file where the profile directory is expected so os.Stat(s.path)
+	// fails with ENOTDIR (a non-ErrNotExist error) on all platforms including root.
+	blockedProfile := filepath.Join(tmp, "profile")
+	if err := os.WriteFile(blockedProfile, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store1 := NewStoreWithDB(blockedProfile, handle)
+	if _, err := store1.List(); err == nil {
+		t.Fatal("expected migration to fail when os.Stat returns a non-ErrNotExist error")
+	}
+
+	// Recover the profile directory with a valid legacy JSON store and retry.
+	if err := os.Remove(blockedProfile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(blockedProfile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := NewStore(blockedProfile)
+	created, err := legacy.Create(Draft{
+		Title:   "Recovered after transient stat error",
+		Node:    protocol.NodeID{9},
+		Project: protocol.ProjectID{8},
+		Target:  "main",
+	})
+	if err != nil {
+		t.Fatalf("seed legacy json: %v", err)
+	}
+
+	store2 := NewStoreWithDB(blockedProfile, handle)
+	items, err := store2.List()
+	if err != nil {
+		t.Fatalf("List after recovery: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != created.ID || items[0].Title != created.Title {
+		t.Fatalf("recovered items = %+v, want [%+v]", items, created)
 	}
 }

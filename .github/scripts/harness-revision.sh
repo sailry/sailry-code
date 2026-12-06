@@ -26,6 +26,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 dependency=$(cd "$scratch" && go mod download -json "$module@$version")
 jq -e --arg module "$module" --arg version "$version" '.Path == $module and .Version == $version and .Error == null' <<<"$dependency" >/dev/null
 revision=$(jq -r '.Origin.Hash // empty' <<<"$dependency" | tr -d '\r')
+module_dir=$(jq -r '.Dir // empty' <<<"$dependency" | tr -d '\r')
 if test -z "$revision"; then
   if test -n "$prefix"; then
     git init --bare --quiet "$scratch/source.git"
@@ -40,6 +41,30 @@ if test -z "$revision"; then
     tag=${version%+incompatible}
     git ls-remote --exit-code "$repository" "refs/tags/$tag" "refs/tags/$tag^{}" > "$scratch/tags"
     revision=$(awk -v tag="refs/tags/$tag" '$2 == tag { direct=$1 } $2 == tag "^{}" { peeled=$1 } END { print peeled ? peeled : direct }' "$scratch/tags")
+    if test -n "$revision" && test -n "$module_dir" && test -d "$module_dir"; then
+      git init --bare --quiet "$scratch/verify.git"
+      git -C "$scratch/verify.git" fetch --quiet --depth=1 "$repository" "$revision"
+      mkdir -p "$scratch/tree"
+      git -C "$scratch/verify.git" archive "$revision" | tar -x -C "$scratch/tree"
+      python3 - "$module_dir" "$scratch/tree" "$tag" "$revision" <<'PY'
+import os, sys
+
+mod_dir, tree_dir, tag, rev = sys.argv[1:5]
+for root, _, files in os.walk(mod_dir):
+    rel_root = os.path.relpath(root, mod_dir)
+    for name in files:
+        rel = name if rel_root == "." else os.path.join(rel_root, name)
+        mod_file = os.path.join(mod_dir, rel)
+        tree_file = os.path.join(tree_dir, rel)
+        if not os.path.isfile(tree_file):
+            sys.stderr.write(f"Harness Git tag {tag} ({rev}) does not match verified module contents (missing {rel})\n")
+            sys.exit(1)
+        with open(mod_file, "rb") as f1, open(tree_file, "rb") as f2:
+            if f1.read() != f2.read():
+                sys.stderr.write(f"Harness Git tag {tag} ({rev}) does not match verified module contents ({rel} differs)\n")
+                sys.exit(1)
+PY
+    fi
   fi
 fi
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Harness must resolve to a full Git revision' >&2; exit 1; }

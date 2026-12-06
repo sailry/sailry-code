@@ -21,6 +21,19 @@ import 'records.dart';
 import 'session.dart';
 import 'toolbar.dart';
 
+Map<String, dynamic>? terminalFrameReplacedScreen(
+  Map<String, dynamic> screenUpdate,
+) {
+  final replace = screenUpdate['replace'];
+  if (replace is Map) {
+    return object(object(replace)['screen']);
+  }
+  if (screenUpdate['kind'] == 'replace') {
+    return object(object(screenUpdate['data'])['screen']);
+  }
+  return null;
+}
+
 class TerminalPage extends StatefulWidget {
   const TerminalPage({
     super.key,
@@ -214,11 +227,11 @@ class _TerminalPageState extends State<TerminalPage>
             } else if (kind == 'terminal_frame') {
               final info = object(data['info']);
               final screenUpdate = object(data['screen']);
-              if (screenUpdate['kind'] == 'replace') {
-                final nextScreen = object(
-                  object(screenUpdate['data'])['screen'],
+              final nextScreen = terminalFrameReplacedScreen(screenUpdate);
+              if (nextScreen != null) {
+                final prevViewport = object(
+                  object(object(_snapshot['screen'])['vt'])['viewport'],
                 );
-                final prevViewport = object(object(_screen['vt'])['viewport']);
                 final nextVt = nextScreen['vt'];
                 final nextViewport = object(object(nextVt)['viewport']);
                 final resized =

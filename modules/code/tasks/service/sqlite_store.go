@@ -87,7 +87,9 @@ func (s *Store) ensureDBInit(db native.ModuleDB) error {
 			return err
 		}
 		if s.path != "" {
-			if _, statErr := os.Stat(s.path); statErr == nil {
+			_, statErr := os.Stat(s.path)
+			switch {
+			case statErr == nil:
 				legacy, loadErr := s.loadLegacyJSONLocked()
 				if loadErr != nil {
 					return fmt.Errorf("read legacy tasks json for migration: %w", loadErr)
@@ -96,6 +98,10 @@ func (s *Store) ensureDBInit(db native.ModuleDB) error {
 					return fmt.Errorf("migrate tasks json to sqlite: %w", writeErr)
 				}
 				migrated = true
+			case errors.Is(statErr, os.ErrNotExist):
+				// No legacy JSON store exists.
+			default:
+				return fmt.Errorf("stat legacy tasks json for migration: %w", statErr)
 			}
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_meta (key, value) VALUES ('migrated_from_json', '1')`); err != nil {
@@ -159,6 +165,9 @@ func (s *Store) loadJSONDirect() (storeData, error) {
 	data.Version = storeVersion
 	if data.Items == nil {
 		data.Items = []Item{}
+	}
+	if err := data.restoreDeletedItems(); err != nil {
+		return storeData{}, err
 	}
 	data.rebuildIndexes()
 	return data, nil
@@ -326,6 +335,9 @@ func (s *Store) loadFromDB(db native.ModuleDB) (storeData, error) {
 		return nil
 	})
 	if err != nil {
+		return storeData{}, err
+	}
+	if err := data.restoreDeletedItems(); err != nil {
 		return storeData{}, err
 	}
 	data.rebuildIndexes()
