@@ -4,9 +4,10 @@
 
 <h1 align="center">Sailry Code</h1>
 
-<p align="center">An open-source, native AI coding workstation for your own machines.</p>
+<p align="center">An open-source, pure-Go native AI coding workstation and multi-Bot team desk for your own machines.</p>
 
 <p align="center">
+  <a href="#highlights">Highlights</a> ·
   <a href="#install">Install</a> ·
   <a href="docs/workspace.md">Workspace guide</a> ·
   <a href="https://sailry.dev/docs/hosts/">Remote hosts</a> ·
@@ -22,11 +23,23 @@
   <img src="assets/readme/hero.svg" width="100%" alt="Sailry Code connects your desktop and phone to your own machines over end-to-end encrypted peer-to-peer links.">
 </p>
 
-Run coding agents where your code lives: on your laptop, an office machine, or a remote GPU server. Choose your own models and pick up work from your phone without a Sailry cloud account. The desktop app uses native GPU rendering, without Electron.
+Run dedicated coding Bots and multi-Bot squads right where your code lives—on your laptop, office machine, or remote Linux/GPU server. Built in pure Go with native GPU rendering (**no Electron, no Node.js, no WebView**), full model freedom (BYOK), and mobile remote control—with no Sailry cloud account required.
+
+## Highlights
+
+- **Pure Go + Native GPU Desktop (Zero Electron / Zero Node.js):** Fast startup, low memory footprint, and smooth native rendering across macOS and Windows without browser-shell overhead.
+- **Multi-Bot & Group Workbench + Bot Market:** Create specialist Bots (backend, frontend, code reviewer, QA, architect) with dedicated models, instructions, and private skills—or install ready-made roles from the built-in **Bot Market**. Coordinate multiple Bots in a single **Group Chat** via `@` mentions, parallel subagents, and peer review.
+- **Cross-Project Task Cards & Human-in-the-Loop Delivery:** Dispatch work across multiple repositories from one group conversation with linked `#T-N` task cards. **Non-blocking Ask Cards** let you make key choices without stalling parallel tasks, while automated pre-review, on-demand Git worktree isolation/auto-merge, and concise Evidence-Pack briefings keep you in the driver's seat.
+- **Model Freedom (BYOK) & Per-Role Model Routing:** Connect mainstream providers, OpenAI/Anthropic-compatible private endpoints, Amazon Bedrock, Google Vertex AI, or plugin protocols. Assign different models per Bot or per Group member, switch reasoning effort in one click, and track live Prompt Cache hit rate, TTFT, TPS, and context-window usage.
+- **Encrypted P2P Remote Hosts & Mobile Companion:** Run `sailry-host` in the background on macOS or Linux so accepted tasks keep running after Desktop closes. Connect over libp2p end-to-end encrypted peer-to-peer links with automatic [relay fallback](https://sailry.dev/docs/relays/) (no public IP, port forwarding, or VPN), and scan a QR code on iOS/Android to follow sessions, approve tool calls, inspect Git/files, watch live terminal output, or queue instructions.
+- **Pure Go Engineering Workbench:** Switch between Standard (`code`), Plan, and Collaborate (`flagship`) modes. Review diffs, stage or discard Git hunks, run integrated terminals and a bundled Python runtime, and manage **PostgreSQL, MySQL, SQLite, SSH, and SFTP** with multi-select batch actions—database credentials and SSH private keys never enter model prompts.
+- **Built-in Automation & Long-Running Tools:** Browser and desktop automation, Office and PDF reading with local OCR, interactive HTML previews, web search, media generation, local knowledge collections, memory, goals, scheduled tasks, reminders, and local voice dictation.
+- **QuickJS-Isolated Native GUI Plugins:** Lightweight QuickJS sandbox plugins render native GUI controls with zero WebView—extending tools, skills, MCP servers, model protocols, themes, and even native mini-games you can play with LLMs during breaks.
+- **Local-First & Apache-2.0 Open Source:** Your data stays on your machines under `~/.sailry-code` with full profile backup (including module databases), built on the open-source [Sailry Harness](https://github.com/sailry/sailry-harness) SDK.
 
 ## Install
 
-Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sailry/sailry-code/releases) as they become available.
+Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sailry/sailry-code/releases).
 
 - **Desktop:** macOS 13+ (Apple silicon or Intel) and Windows 10+ (x64).
 - **Host:** macOS 13+ and Linux (glibc 2.34+). See [Install and pair a Host](https://sailry.dev/docs/hosts/#install-and-pair).
@@ -43,37 +56,25 @@ Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sa
   <img src="assets/readme/desktop-home.webp" width="100%" alt="Sailry desktop home screen with a project sidebar and quick actions, framed by a macOS wallpaper.">
 </p>
 
-<p align="center"><em>Home screen in an earlier Sailry desktop build.</em></p>
+<p align="center"><em>Sailry desktop workspace preview.</em></p>
 
 ## How it works
 
-- **Run next to your code.** Work in Desktop or run `sailry-host` as a background service on macOS or Linux. Accepted tasks keep running when Desktop disconnects.
-
+- **Run next to your code.** Work directly in Desktop or run `sailry-host` as a background service on macOS or Linux. Accepted tasks keep running when Desktop disconnects.
 - **Connect privately.** Desktop and mobile connect to Hosts over end-to-end encrypted peer-to-peer links, with [relay fallback](https://sailry.dev/docs/relays/) when a direct connection is unavailable. No port forwarding or VPN is required.
+- **Continue on your phone.** Scan the QR code on your desktop to follow sessions, approve tool calls, inspect Git diffs and files, watch live terminals, or queue a message.
 
-- **Continue on your phone.** Scan the QR code on your desktop to follow sessions, approve tool calls, inspect Git and files, or queue a message.
+## Guides & Extensions
 
-## Features
-
-### Agents and workspace
-
-Switch between Standard, Plan, and Collaborate. Agents can work in isolated Git worktrees; use the [files and Git workbench](docs/workspace.md) to search or edit files, review diffs, stage hunks, and commit changes. Integrated terminals and a bundled Python runtime are available alongside the conversation.
-
-### Databases and SSH
-
-Connect to PostgreSQL, MySQL, or SQLite, and work with remote terminals and SFTP. Database credentials and SSH private keys stay out of agent prompts. See the [connections guide](docs/connections.md).
-
-### Tools and extensions
-
-Use browser and desktop automation, read Office documents and PDFs with local OCR, and preview HTML. Agents can also search the web, generate media, and use local knowledge collections. Memory, goals, scheduled tasks, reminders, and local dictation support longer-running work.
-
-Add [plugins](https://github.com/sailry/sailry-plugins), skills, MCP servers, or [themes](https://github.com/sailry/sailry-themes) as needed. New profiles have no preinstalled plugins or themes.
+- [Files and Git workbench](docs/workspace.md)
+- [Databases and SSH connections](docs/connections.md)
+- [Plugins](https://github.com/sailry/sailry-plugins) · [Themes](https://github.com/sailry/sailry-themes) (new profiles ship with zero preinstalled plugins or themes)
 
 ## Get started
 
 1. [Add a model provider](https://sailry.dev/docs/models/#add-a-provider) in **Settings → Models**.
-2. [Open a project](https://sailry.dev/docs/projects/): select a local folder or clone a repository.
-3. Create a session, pick a model and work mode, and describe your task.
+2. Open the **Bots** home to chat with a Bot, install roles from the **Bot Market**, or create a multi-Bot **Group**.
+3. [Add a project](https://sailry.dev/docs/projects/) (local folder or cloned repository) and dispatch tasks directly from a Bot/Group chat or a project session.
 4. Optionally, [add a remote Host or pair your phone](https://sailry.dev/docs/hosts/#install-and-pair).
 
 ## Privacy
@@ -84,7 +85,7 @@ Anonymous error reports and feature counts are on by default. They do not includ
 
 ## Built on Sailry Harness & Contributing
 
-[Sailry Harness](https://github.com/sailry/sailry-harness) provides the agent runtime, model layer, P2P networking, UI framework, and SDK. Sailry Code assembles the developer workbench and ships the product.
+[Sailry Harness](https://github.com/sailry/sailry-harness) provides the agent runtime, model layer, P2P networking, UI framework, and Go/Flutter/QuickJS SDKs. Sailry Code assembles the developer workbench and ships the product.
 
 [Build and contribute](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Engineering rules](AGENTS.md)
 

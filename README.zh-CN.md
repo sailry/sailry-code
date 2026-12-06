@@ -4,9 +4,10 @@
 
 <h1 align="center">Sailry Code</h1>
 
-<p align="center">在自己的机器上运行智能体的开源原生 AI 研发工作站。</p>
+<p align="center">纯 Go 原生渲染的开源 AI 研发工作站与多 Bot 协同工作台。</p>
 
 <p align="center">
+  <a href="#核心特点">核心特点</a> ·
   <a href="#安装">安装</a> ·
   <a href="docs/workspace.md">工作区指南</a> ·
   <a href="https://sailry.dev/zh/docs/hosts/">远程主机</a> ·
@@ -22,11 +23,23 @@
   <img src="assets/readme/hero.zh-CN.svg" width="100%" alt="Sailry Code 通过端到端加密的点对点链路，让桌面和手机连接到自己的主机。">
 </p>
 
-让编码智能体在代码所在的机器上工作，无论是笔记本、办公主机还是远程 GPU 服务器。模型由你选择，手机也能接续任务，无需 Sailry 云账号。桌面端采用原生 GPU 渲染，不依赖 Electron。
+让专职编码 Bot 与多 Bot 研发小队直接在代码所在的机器上干活——无论是笔记本、办公主机还是远程 Linux/GPU 服务器。桌面端基于纯 Go 原生 GPU 渲染（**无 Electron、无 Node.js、拒绝网页套壳**），模型完全自由（BYOK），支持手机扫码遥控，无需 Sailry 云账号。
+
+## 核心特点
+
+- **纯 Go 原生 GPU 桌面（零 Electron / 零 Node.js）：** 告别浏览器套壳的内存负担，启动快、滚动跟手、跨 macOS 与 Windows 一致原生体验。
+- **多 Bot 协同工作台 + 内置 Bot 市场：** 按岗位打造专属 Bot（后端、前端、代码审查、架构师、QA），各自绑定独立模型、系统指令与私有技能，也可在内置 **Bot 市场** 一键安装现成专家；把多个 Bot 拉进 **群组对话**，支持 `@` 提及、群主统筹、并行子代理协作与独立同伴评审。
+- **跨项目任务闭环与非阻塞交付：** 在同一个群里跨多个代码仓库并行派发与追踪 `#T-N` 任务卡片；遇到需要人类拍板的取舍时弹出 **非阻塞追问卡**，不卡住其他并行任务；内置自动预审、按需 Git worktree 隔离与自动合并，完成后交付精炼的证据包摘要。
+- **模型自由（BYOK）与分角色路由：** 自由接入主流服务商、私有 OpenAI/Anthropic 兼容端点、Amazon Bedrock、Google Vertex AI 或插件扩展协议；支持按 Bot、按群组成员独立覆盖模型，一键切换思考强度，并实时展示 Prompt Cache 命中率、首字延迟（TTFT）、吞吐（TPS）与上下文窗口占用。
+- **免公网 IP 加密 P2P 远程 Host + 手机遥控：** 在 macOS/Linux 上运行后台 `sailry-host`，关闭桌面后任务照常推进；基于 libp2p 端到端加密点对点直连与[中继自动兜底](https://sailry.dev/zh/docs/relays/)，无需公网 IP、端口映射或 VPN；iOS/Android 扫码配对后可随时跟进会话、审批操作、查看 Git 差异与实时终端输出、排队下发后续指令。
+- **纯 Go 原生工程工具箱：** 在标准（`code`）、计划（`plan`）与协作（`flagship`）模式间切换；支持独立 Git worktree、差异审阅、按块暂存/丢弃，配备集成终端与内置 Python；原生内置 **PostgreSQL / MySQL / SQLite** 与 **SSH / SFTP**，支持侧栏多选批量分组与移除——数据库密码与 SSH 私钥严格留在本地，绝不进入模型提示词。
+- **内置自动化与长周期生产力工具：** 支持浏览器与桌面自动化、Office/PDF 读取与本地 OCR、交互式 HTML 预览、网络搜索、媒体生成、本地知识库、长期记忆、目标、定时任务、提醒与本地语音听写。
+- **QuickJS 隔离原生 GUI 插件生态：** 插件运行在轻量 QuickJS 沙箱中并直接渲染**原生 GUI 控件**（零 WebView），按需扩展工具、技能、MCP 服务、模型协议、主题——写代码累了，还能装插件直接拉大模型陪你打一局原生小游戏。
+- **本地优先 & Apache-2.0 全面开源：** 数据默认保存在本地 `~/.sailry-code`（支持含模块数据库在内的完整备份与恢复），基于开源框架 [Sailry Harness](https://github.com/sailry/sailry-harness) 构建，无需注册云账号。
 
 ## 安装
 
-桌面端与 Host 安装包发布后，可在 [Sailry Code Releases](https://github.com/sailry/sailry-code/releases) 下载。
+桌面端与 Host 安装包可在 [Sailry Code Releases](https://github.com/sailry/sailry-code/releases) 下载。
 
 - **桌面端：** macOS 13+（Apple 芯片或 Intel）、Windows 10+（x64）。
 - **Host：** macOS 13+、Linux（glibc 2.34+）。见[安装与配对指南](https://sailry.dev/zh/docs/hosts/#install-and-pair)。
@@ -43,37 +56,25 @@
   <img src="assets/readme/desktop-home.webp" width="100%" alt="macOS 壁纸衬托下的 Sailry 桌面首页，左侧是项目栏，中央是快捷操作。">
 </p>
 
-<p align="center"><em>早期 Sailry 桌面版的首页。</em></p>
+<p align="center"><em>Sailry 桌面工作台预览。</em></p>
 
 ## 工作方式
 
 - **在代码所在的机器上执行。** 可以直接用桌面端，也可以在 macOS 或 Linux 上运行后台 `sailry-host` 服务。桌面断开后，已经接收的任务会继续执行。
-
 - **安全连接各台主机。** 桌面端与手机使用端到端加密的点对点链路。直连不可用时自动走[中继](https://sailry.dev/zh/docs/relays/)，无需端口转发或 VPN。
+- **用手机接续任务。** 扫描桌面上的二维码连接后，可以跟进会话、审批工具操作、查看 Git 差异与文件、实时查看终端输出，或排队发送后续指令。
 
-- **用手机接续任务。** 扫描桌面上的二维码连接后，可以跟进会话、审批工具操作、查看 Git 与文件，或排队发送后续指令。
+## 指南与扩展
 
-## 核心特性
-
-### 智能体与工作区
-
-在标准、计划和协作模式间切换。可让智能体在独立的 Git worktree 中工作，用[文件与 Git 工作台](docs/workspace.md)检索和编辑文件、查看差异、按块暂存并提交改动。会话旁还提供集成终端与内置 Python 环境。
-
-### 数据库与 SSH
-
-连接 PostgreSQL、MySQL 或 SQLite，使用远程终端或 SFTP。数据库凭据和 SSH 私钥不会进入模型提示。详见[连接指南](docs/connections.md)。
-
-### 工具与扩展
-
-支持浏览器和桌面自动化、Office 与 PDF 读取、本地 OCR 和 HTML 预览。智能体还可使用网络搜索、媒体生成和本地知识库，并通过记忆、目标、定时任务、提醒与本地听写接续工作。
-
-可按需接入[插件](https://github.com/sailry/sailry-plugins)、技能、MCP 服务或[主题](https://github.com/sailry/sailry-themes)。新配置不预装插件和主题。
+- [文件与 Git 工作台](docs/workspace.md)
+- [数据库与 SSH 连接指南](docs/connections.md)
+- [插件](https://github.com/sailry/sailry-plugins) · [主题](https://github.com/sailry/sailry-themes)（新配置不预装插件和主题）
 
 ## 开始使用
 
 1. 在**设置 › 模型**中[添加模型服务商](https://sailry.dev/zh/docs/models/#add-a-provider)。
-2. [打开项目](https://sailry.dev/zh/docs/projects/)：选择本地文件夹或克隆仓库。
-3. 创建会话，选定模型和工作模式，描述你的任务。
+2. 在 **Bot 工作台**直接与 Bot 对话、从 **Bot 市场**一键安装专家角色，或组建多 Bot **群组**。
+3. [添加项目](https://sailry.dev/zh/docs/projects/)（选择本地文件夹或克隆仓库），在 Bot/群组对话或项目会话中直接派发任务。
 4. 按需[添加远程 Host 或配对手机](https://sailry.dev/zh/docs/hosts/#install-and-pair)。
 
 ## 隐私
@@ -84,7 +85,7 @@ Code 默认使用 `~/.sailry-code` 存储本地数据。首次启动时可以迁
 
 ## 基于 Sailry Harness 与参与贡献
 
-[Sailry Harness](https://github.com/sailry/sailry-harness) 提供智能体运行时、模型层、P2P 网络、UI 框架与 SDK；Sailry Code 在其上装配研发工作台并发布产品。
+[Sailry Harness](https://github.com/sailry/sailry-harness) 提供智能体运行时、模型层、P2P 网络、UI 框架与 Go/Flutter/QuickJS SDK；Sailry Code 在其上装配研发工作台并发布产品。
 
 [构建与贡献](CONTRIBUTING.md) · [架构文档](ARCHITECTURE.md) · [工程规范](AGENTS.md)
 
