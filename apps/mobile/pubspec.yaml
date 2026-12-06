@@ -13,13 +13,14 @@ dependencies:
   sailry_mobile:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
+      ref: da178a867ba072422817c122a745bf8150d8782a
       path: apps/mobile
   sailry_bridge:
     git:
       url: https://github.com/sailry/sailry-harness.git
-      ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
+      ref: da178a867ba072422817c122a745bf8150d8782a
       path: apps/mobile/packages/sailry_bridge
+  flutter_slidable: 4.0.3
   shared_preferences: 2.5.5
   xterm2_core: 1.0.0
 

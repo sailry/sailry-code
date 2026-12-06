@@ -10,7 +10,7 @@ import (
 )
 
 func TestBoardPagesRestartOnChangedView(t *testing.T) {
-	document, err := json.Marshal(map[string]string{"report": strings.Repeat("revision A ", 40000)})
+	document, err := json.Marshal(map[string]string{"report": strings.Repeat("revision A ", 120000)})
 	if err != nil {
 		t.Fatal(err)
 	}

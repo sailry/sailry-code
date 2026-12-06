@@ -317,7 +317,7 @@ packages:
     source: git
     version: "1.0.12"
   flutter_slidable:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: flutter_slidable
       sha256: ea369262929d3cc6ebf9d8a00c196127966f117fe433a5e5cb47fb08008ca203
@@ -682,8 +682,8 @@ packages:
     dependency: "direct main"
     description:
       path: "apps/mobile/packages/sailry_bridge"
-      ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
-      resolved-ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
+      ref: da178a867ba072422817c122a745bf8150d8782a
+      resolved-ref: da178a867ba072422817c122a745bf8150d8782a
       url: "https://github.com/sailry/sailry-harness.git"
     source: git
     version: "0.1.0"
@@ -691,8 +691,8 @@ packages:
     dependency: "direct main"
     description:
       path: "apps/mobile"
-      ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
-      resolved-ref: 4efab913e1bf1aa8aeeba7d1465585e271bf63c6
+      ref: da178a867ba072422817c122a745bf8150d8782a
+      resolved-ref: da178a867ba072422817c122a745bf8150d8782a
       url: "https://github.com/sailry/sailry-harness.git"
     source: git
     version: "0.2.13+31"
@@ -1054,7 +1054,7 @@ packages:
     source: hosted
     version: "7.0.1"
   xterm2_core:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: xterm2_core
       sha256: "500ac551e448d8fa9766671aba26303dd5979d9d1af93df77af80afae16c75de"

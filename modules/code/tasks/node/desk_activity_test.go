@@ -89,7 +89,7 @@ func TestCommandCenterListStaysWithinNativeModuleJSONLimit(t *testing.T) {
 
 	reviewSections := make([]assistant.TaskSection, 12)
 	for i := range reviewSections {
-		reviewSections[i] = assistant.TaskSection{Title: fmt.Sprintf("核对 %d", i+1), Desc: strings.Repeat("项目交付记录。", 15), Content: strings.Repeat("完整验收记录，包括 < 和 &。", 25)}
+		reviewSections[i] = assistant.TaskSection{Title: fmt.Sprintf("核对 %d", i+1), Desc: strings.Repeat("项目交付记录。", 15), Content: strings.Repeat("完整验收记录，包括 < 和 &。", 80)}
 	}
 	for i := range 36 {
 		item, err := store.Create(assistant.Draft{Node: host.LocalNodeID(), Project: proj, Title: fmt.Sprintf("Review %d", i+1), Owner: "self"})

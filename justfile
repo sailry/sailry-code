@@ -1,5 +1,10 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Prefer the project-local Flutter SDK when installed.
+flutter_bin := justfile_directory() / ".runtime/flutter/bin"
+path_separator := if os_family() == "windows" { ";" } else { ":" }
+export PATH := flutter_bin + path_separator + env("PATH")
+
 # List the independent Code development commands.
 default:
     @just --list
