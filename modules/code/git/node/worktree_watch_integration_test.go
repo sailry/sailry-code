@@ -147,8 +147,8 @@ func checkWorktreeConfigReads(t *testing.T, options gitservice.Options, root, br
 		t.Fatalf("change inventory = %+v, %v", page, err)
 	}
 	state := page.Snapshot.Target.Data.(protocol.GitChangeStateWorktreePayload)
-	if err := service.Check(ctx, root, state.IndexRevision, &commit, &branch); err == nil || !strings.Contains(err.Error(), "worktreeconfig") {
-		t.Fatalf("write precondition unexpectedly accepted the extension: %v", err)
+	if err := service.Check(ctx, root, state.IndexRevision, &commit, &branch); err != nil {
+		t.Fatalf("write precondition rejected worktreeConfig repository: %v", err)
 	}
 	// Restore a snapshot on a fresh service so the first read cannot use the cache.
 	service = gitservice.New(options)

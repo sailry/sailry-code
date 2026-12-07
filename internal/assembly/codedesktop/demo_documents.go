@@ -15,7 +15,7 @@ import (
 // embedded document previewing from Files, conversation panels, and links.
 func writeDemoDocuments(dir string) error {
 	docs := map[string][]byte{
-		"docs/release-overview.pdf":  demoPDF(),
+		"docs/release-overview.pdf":   demoPDF(),
 		"docs/architecture-spec.docx": demoDOCX(),
 		"docs/release-metrics.xlsx":   demoXLSX(),
 		"docs/launch-review.pptx":     demoPPTX(),
