@@ -1123,6 +1123,9 @@ export function narrowWindowFocusOrder(hasSelection: boolean): FocusStop[] {
 	if err := writeFiles(dir, initial); err != nil {
 		return err
 	}
+	if err := writeDemoDocuments(dir); err != nil {
+		return err
+	}
 	if err := initDemoGitRepo(dir, "docs: initialize onboarding guide and release checklist"); err != nil {
 		return err
 	}
@@ -1443,6 +1446,7 @@ func zhDemoCatalog() demoCatalog {
 
 - 运行 ` + "`docs/onboarding-narrow.md`" + ` 检查窄窗口首屏流程
 - 发布前按 ` + "`docs/release-checklist.md`" + ` 逐项核对
+- 演示文档预览：` + "`docs/release-overview.pdf`" + `、` + "`docs/architecture-spec.docx`" + `、` + "`docs/release-metrics.xlsx`" + `、` + "`docs/launch-review.pptx`" + `
 `,
 		beaconOnboardingBefore: `# 窄窗口新手引导
 
@@ -1533,7 +1537,7 @@ func zhDemoCatalog() demoCatalog {
 		t2Criteria:      []string{"窄窗口步骤与实际界面一致", "键盘 Tab / Shift+Tab / Esc 焦点回路完整", "补充中英文操作说明截图位"},
 		t2Question:      "在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？",
 		t2ExecUser:      "请核对灯塔文档中的窄窗口引导说明，并检查 `src/focus_order.ts` 的键盘焦点顺序。",
-		t2ExecAssistant: "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？**",
+		t2ExecAssistant: "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n相关参考文档可直接点击预览：[release-overview.pdf](docs/release-overview.pdf)、[architecture-spec.docx](docs/architecture-spec.docx)、[release-metrics.xlsx](docs/release-metrics.xlsx)、[launch-review.pptx](docs/launch-review.pptx)。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？**",
 
 		t3Title:    "为 POST /bookings 接入按客户端限流中间件",
 		t3Desc:     "以 `X-Client-ID` 为维度实现令牌桶限流，仅作用于写接口 `POST /bookings`，超限时返回 HTTP 429 与 `Retry-After` 响应头。",
@@ -1613,6 +1617,7 @@ Desktop onboarding guides, keyboard accessibility specs, and release checklists.
 
 - Inspect ` + "`docs/onboarding-narrow.md`" + ` for compact-window onboarding steps
 - Verify ` + "`docs/release-checklist.md`" + ` before tagging a desktop build
+- Sample rich documents: ` + "`docs/release-overview.pdf`" + `, ` + "`docs/architecture-spec.docx`" + `, ` + "`docs/release-metrics.xlsx`" + `, ` + "`docs/launch-review.pptx`" + `
 `,
 		beaconOnboardingBefore: `# Narrow-Window Onboarding
 
@@ -1703,7 +1708,7 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		t2Criteria:      []string{"Onboarding steps match current compact-window behavior", "Full keyboard loop verified without focus traps", "Bilingual screenshot notes ready"},
 		t2Question:      "In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?",
 		t2ExecUser:      "Audit Beacon Docs narrow-window onboarding steps and review keyboard focus order in `src/focus_order.ts`.",
-		t2ExecAssistant: "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?**",
+		t2ExecAssistant: "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nPreviewable reference documents: [release-overview.pdf](docs/release-overview.pdf), [architecture-spec.docx](docs/architecture-spec.docx), [release-metrics.xlsx](docs/release-metrics.xlsx), and [launch-review.pptx](docs/launch-review.pptx).\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?**",
 
 		t3Title:    "Add per-client rate limiting middleware to POST /bookings",
 		t3Desc:     "Implement a token bucket keyed by `X-Client-ID` for `POST /bookings` only, returning HTTP 429 with `Retry-After` when throttled.",

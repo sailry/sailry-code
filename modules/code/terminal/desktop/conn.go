@@ -86,9 +86,21 @@ func (connection *terminalConn) Read(destination []byte) (int, error) {
 		connection.mu.Lock()
 		connection.info = info
 		connection.mu.Unlock()
+		resized := false
+		if connection.terminal != nil && screen.VT.Viewport.Columns > 0 && screen.VT.Viewport.Rows > 0 {
+			cols := min(int(screen.VT.Viewport.Columns), 500)
+			rows := min(int(screen.VT.Viewport.Rows), 200)
+			if curCols, curRows := connection.terminal.Size(); cols != curCols || rows != curRows {
+				connection.terminal.Resize(cols, rows)
+				resized = true
+			}
+		}
 		if len(screen.VT.Bytes) == 0 {
 			if info.Status.Kind != "running" {
 				return 0, io.EOF
+			}
+			if resized && connection.owner != nil && connection.owner.Enqueue != nil {
+				connection.owner.Enqueue(func(*ui.Context) {})
 			}
 			continue
 		}

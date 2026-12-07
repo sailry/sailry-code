@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	gogit "github.com/go-git/go-git/v5"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -52,7 +53,9 @@ func credentialURL(raw string) string {
 	return u.String()
 }
 
-func transferRepositories(root string, args []string) map[string]bool {
+type worktreeConfigOpener func(context.Context, string) (*gogit.Repository, error)
+
+func transferRepositories(ctx context.Context, root string, args []string, openWT worktreeConfigOpener) map[string]bool {
 	urls := map[string]bool{}
 	if len(args) == 0 {
 		return urls
@@ -80,7 +83,16 @@ func transferRepositories(root string, args []string) map[string]bool {
 		urls[absolute] = true
 		return urls
 	}
-	repo, err := open(root)
+	repo, err := plainOpen(root)
+	if err != nil && onlyWorktreeConfigUnsupported(err) {
+		if openWT == nil {
+			openWT = New(Options{}).openWorktreeConfig
+		}
+		repo, err = openWT(ctx, root)
+	}
+	if err == nil {
+		repo, err = checkWorktree(root, repo)
+	}
 	if err != nil {
 		return urls
 	}
@@ -132,16 +144,16 @@ func transferRepositories(root string, args []string) map[string]bool {
 }
 
 func openCredentialPipe(ctx context.Context, root string, args []string, lookup native.ProcessCredentialLookup) (*gitCredentialPipe, error) {
-	return prepareCredentialPipe(ctx, root, args, lookup, nil)
+	return prepareCredentialPipe(ctx, root, args, nil, lookup, nil)
 }
 
 type ownerCredentialLookup func(context.Context, string) *native.ProcessCredential
 
-func prepareCredentialPipe(ctx context.Context, root string, args []string, lookup native.ProcessCredentialLookup, fallback ownerCredentialLookup) (*gitCredentialPipe, error) {
+func prepareCredentialPipe(ctx context.Context, root string, args []string, openWT worktreeConfigOpener, lookup native.ProcessCredentialLookup, fallback ownerCredentialLookup) (*gitCredentialPipe, error) {
 	if lookup == nil {
 		return nil, nil
 	}
-	targets := transferRepositories(root, args)
+	targets := transferRepositories(ctx, root, args, openWT)
 	if len(targets) == 0 {
 		return nil, nil
 	}

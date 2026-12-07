@@ -25,6 +25,10 @@ type worktreeReadStorage struct {
 
 func (s *worktreeReadStorage) Config() (*config.Config, error) { return s.settings, nil }
 
+func (s *worktreeReadStorage) SetConfig(*config.Config) error {
+	return invalid("worktreeConfig storage is read-only")
+}
+
 func readFilterConfig(r *gogit.Repository) (*config.Config, error) {
 	if _, ok := r.Storer.(*worktreeReadStorage); ok {
 		return r.Config()

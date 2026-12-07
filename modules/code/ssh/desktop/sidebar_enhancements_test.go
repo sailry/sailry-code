@@ -48,7 +48,14 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 	profileLabel := func(p protocol.SshProfile) string {
 		return fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.Username, p.Host, p.Port)
 	}
-	w.Click(w.control(ui.RoleButton, removeLabel))
+	openRemoveSelected := func() {
+		row := w.control(ui.RoleButton, beta.Name).Bounds
+		w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+		if err := w.Tester.ChooseMenuItem(removeLabel); err != nil {
+			t.Fatalf("choose %s: %v", removeLabel, err)
+		}
+	}
+	openRemoveSelected()
 	w.Await("bulk confirmation did not list exactly the two saved profiles", func() bool {
 		return w.Tester.HasText(confirmText) && w.Tester.HasText(profileLabel(alpha)) &&
 			w.Tester.HasText(profileLabel(beta)) && !w.Tester.HasText(profileLabel(keep))
@@ -67,7 +74,7 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 		t.Fatalf("cancel deleted %d of the saved fixture profiles", len(want))
 	}
 
-	w.Click(w.control(ui.RoleButton, removeLabel))
+	openRemoveSelected()
 	w.Click(w.control(ui.RoleButton, sshText("settings_delete")))
 	w.Await("only the unselected profile should remain in the sidebar", func() bool {
 		return !w.hasControl(ui.RoleButton, alpha.Name) && !w.hasControl(ui.RoleButton, beta.Name) &&
@@ -98,7 +105,10 @@ func TestCodeSSHRemoveSelectedHonorsConfirmedRevisions(t *testing.T) {
 	w.Click(alphaRow)
 	b := betaRow.Bounds
 	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
-	w.Click(w.control(ui.RoleButton, strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")))
+	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	if err := w.Tester.ChooseMenuItem(strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")); err != nil {
+		t.Fatalf("choose batch remove: %v", err)
+	}
 	confirm := w.control(ui.RoleButton, sshText("settings_delete"))
 
 	// Removals follow the visible row order, not the order in which we clicked.

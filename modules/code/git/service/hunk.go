@@ -27,7 +27,7 @@ func (s *Service) ApplyHunk(ctx context.Context, root string, input protocol.Com
 	if err := s.Check(ctx, root, input.ExpectedIndex, input.ExpectedHead, input.ExpectedBranch); err != nil {
 		return result, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return result, err
 	}

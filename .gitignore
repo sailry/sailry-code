@@ -1,5 +1,6 @@
 .runtime/
 .preview/
+/.claude/
 *.test
 *.prof
 *.log

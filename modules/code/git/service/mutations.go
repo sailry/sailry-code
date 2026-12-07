@@ -51,7 +51,7 @@ func (s *Service) CreateCommit(ctx context.Context, root string, input protocol.
 	if _, err := s.command(ctx, root, args, nil, false); err != nil {
 		return result, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return result, fault(protocol.ErrorCodeOutcomeUnknown, "Git commit result could not be confirmed")
 	}
@@ -115,7 +115,7 @@ func (s *Service) CreateBranch(ctx context.Context, root, name, commit string) (
 	if err := fullHash(commit); err != nil {
 		return protocol.GitBranch{}, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return protocol.GitBranch{}, err
 	}
@@ -144,7 +144,7 @@ func (s *Service) RenameBranch(ctx context.Context, root, name, newName, commit 
 	if err := branchName(newName); err != nil {
 		return protocol.GitBranch{}, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return protocol.GitBranch{}, err
 	}
@@ -152,7 +152,14 @@ func (s *Service) RenameBranch(ctx context.Context, root, name, newName, commit 
 	if err != nil {
 		return protocol.GitBranch{}, err
 	}
-	defer release()
+	released := false
+	unlock := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer unlock()
 	if err := checkBranch(r, name, commit); err != nil {
 		return protocol.GitBranch{}, err
 	}
@@ -172,6 +179,27 @@ func (s *Service) RenameBranch(ctx context.Context, root, name, newName, commit 
 	}
 	if err := checkContext(ctx); err != nil {
 		return result, err
+	}
+	if _, isWT := r.Storer.(*worktreeReadStorage); isWT {
+		unlock()
+		defer s.Invalidate(root)
+		out, err := s.command(ctx, root, []string{"branch", "-m", "--", name, newName}, nil, false)
+		if err != nil {
+			msg := strings.ToLower(string(out.Stderr))
+			if strings.Contains(msg, "already exists") {
+				return result, fault(protocol.ErrorCodeConflict, BranchExists)
+			}
+			if strings.Contains(msg, "not found") {
+				return result, conflict()
+			}
+			return result, err
+		}
+		if rev, revErr := s.command(ctx, root, []string{"rev-parse", "--verify", "refs/heads/" + newName}, nil, true); revErr == nil {
+			if trimmed := strings.TrimSpace(string(rev.Stdout)); trimmed != "" {
+				result.Commit = trimmed
+			}
+		}
+		return result, nil
 	}
 	unknown := func() error {
 		return fault(protocol.ErrorCodeOutcomeUnknown, "branch rename may have changed refs or configuration; inspect the repository before retrying")
@@ -228,7 +256,7 @@ func (s *Service) branchAvailable(ctx context.Context, root, name string, allowC
 	return nil
 }
 func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.CommandDeleteGitBranchPayload) error {
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -240,7 +268,14 @@ func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.
 	if err != nil {
 		return err
 	}
-	defer release()
+	released := false
+	unlock := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer unlock()
 	if err := checkBranch(r, input.Name, input.Commit); err != nil {
 		return err
 	}
@@ -264,6 +299,25 @@ func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.
 	if ahead > 0 {
 		return fault(protocol.ErrorCodeConflict, "branch has unmerged commits")
 	}
+	if _, isWT := r.Storer.(*worktreeReadStorage); isWT {
+		cfg, cfgErr := r.Config()
+		hasBranchSection := cfgErr == nil && cfg.Branches[input.Name] != nil
+		unlock()
+		defer s.Invalidate(root)
+		// Use update-ref with expected commit hash for atomic CAS deletion.
+		if out, err := s.command(ctx, root, []string{"update-ref", "-d", "refs/heads/" + input.Name, input.Commit}, nil, false); err != nil {
+			msg := strings.ToLower(string(out.Stderr))
+			if strings.Contains(msg, "but expected") || strings.Contains(msg, "does not exist") || strings.Contains(msg, "cannot lock ref") {
+				return conflict()
+			}
+			return err
+		}
+		if hasBranchSection {
+			_, _ = s.command(ctx, root, []string{"config", "--remove-section", "branch." + input.Name}, nil, true)
+			_, _ = s.command(ctx, root, []string{"config", "--worktree", "--remove-section", "branch." + input.Name}, nil, true)
+		}
+		return nil
+	}
 	config, err := r.Config()
 	if err != nil {
 		return mapError(err)
@@ -283,7 +337,7 @@ func (s *Service) SwitchBranch(ctx context.Context, root string, input protocol.
 	if err := s.Check(ctx, root, input.ExpectedIndex, input.ExpectedHead, input.ExpectedBranch); err != nil {
 		return result, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return result, err
 	}
@@ -311,7 +365,7 @@ func (s *Service) MergeBranch(ctx context.Context, root string, input protocol.C
 	if err := s.Check(ctx, root, input.ExpectedIndex, &input.ExpectedHead, &input.ExpectedBranch); err != nil {
 		return result, err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return result, err
 	}

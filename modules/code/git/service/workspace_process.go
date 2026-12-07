@@ -23,7 +23,7 @@ func (s *Service) BindProcess(ctx context.Context, directory, command string) (*
 	var pipe *gitCredentialPipe
 	var err error
 	if len(args) != 0 {
-		pipe, err = openCredentialPipe(ctx, directory, args, s.credentials)
+		pipe, err = prepareCredentialPipe(ctx, directory, args, s.openWorktreeConfig, s.credentials, nil)
 		if err != nil {
 			return nil, err
 		}

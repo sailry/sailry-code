@@ -216,7 +216,7 @@ func (s *Service) Clone(ctx context.Context, repositoryURL, destination string, 
 	if err != nil {
 		return "", fault(protocol.ErrorCodeOutcomeUnknown, "project clone could not be confirmed")
 	}
-	if _, err := open(canonical); err != nil {
+	if _, err := s.openReadWorktree(ctx, canonical); err != nil {
 		return "", fault(protocol.ErrorCodeOutcomeUnknown, "project clone could not be confirmed")
 	}
 	return canonical, nil
@@ -228,7 +228,7 @@ func (s *Service) CreateWorktree(ctx context.Context, root, destination, branch,
 	if err := fullHash(commit); err != nil {
 		return "", err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +257,7 @@ func (s *Service) CreateWorktree(ctx context.Context, root, destination, branch,
 		cleanDestination()
 		return "", err
 	}
-	created, err := open(target)
+	created, err := s.openReadWorktree(ctx, target)
 	if err != nil {
 		return "", fault(protocol.ErrorCodeOutcomeUnknown, "worktree creation could not be confirmed")
 	}
@@ -269,7 +269,7 @@ func (s *Service) CreateWorktree(ctx context.Context, root, destination, branch,
 	return target, nil
 }
 func (s *Service) PrepareManaged(root string) (string, error) {
-	r, err := open(root)
+	r, err := s.openReadWorktree(context.Background(), root)
 	if err != nil {
 		return "", err
 	}
@@ -367,7 +367,7 @@ func ensureDir(root *os.Root, path string) error {
 	return mapError(err)
 }
 func (s *Service) RemoveWorktree(ctx context.Context, root, expectedHead, expectedBranch string) error {
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}

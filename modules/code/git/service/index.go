@@ -65,7 +65,7 @@ func dropIndexEntries(idx *idxfmt.Index, path string, adding bool) {
 func (s *Service) publishIndex(ctx context.Context, root, expected string, expectedHead *string, mutate func(*gogit.Repository, *idxfmt.Index, *object.Tree) error, verify func() error) (protocol.GitIndex, error) {
 	limited, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	r, err := open(root)
+	r, err := s.openReadWorktree(limited, root)
 	if err != nil {
 		return protocol.GitIndex{}, err
 	}
@@ -205,7 +205,7 @@ func (s *Service) EditIndex(ctx context.Context, root, path, expectedIndex strin
 			return invalid("only regular text files support hunk staging")
 		}
 		if !source.exists {
-			filter, err := NewWatchFilter(root)
+			filter, _, err := s.NewWatchFilter(ctx, root)
 			if err != nil {
 				return err
 			}

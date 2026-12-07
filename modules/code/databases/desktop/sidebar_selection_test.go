@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,12 +68,11 @@ func clickSidebarFixture(w *databaseWindow, name string, occurrence int, mods ui
 func assertSidebarSelection(w *databaseWindow, count int, names ...string) {
 	w.T.Helper()
 	w.Await(fmt.Sprintf("sidebar did not select %v (%d removable)", names, count), func() bool {
-		button, ok := w.Tester.AccessByRole(ui.RoleButton, fmt.Sprintf("Remove selected (%d)", count))
-		if !ok || !visible(button) || button.Disabled != (count == 0) {
-			return false
-		}
 		var selected []string
 		for _, a := range w.Tester.AccessAll() {
+			if a.Role == ui.RoleButton && strings.HasPrefix(a.Name, "Remove selected") && visible(a) {
+				return false
+			}
 			if a.Role == ui.RoleButton && a.Description == sidebarFixtureNote && (a.Selected || a.Checked) && visible(a) {
 				selected = append(selected, a.Name)
 			}
@@ -184,7 +184,15 @@ func TestCodeDatabaseSidebarRemovesVisibleLocalProfiles(t *testing.T) {
 	assertSidebarSelection(w, 2, first.Name, first.Name, last.Name, mirrored.Name)
 
 	openConfirmation := func() {
-		w.Click(w.control(ui.RoleButton, "Remove selected (2)"))
+		rows := sidebarFixtureRows(w, last.Name)
+		if len(rows) == 0 {
+			t.Fatalf("missing visible sidebar row for %s", last.Name)
+		}
+		b := rows[0].Bounds
+		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		if err := w.Tester.ChooseMenuItem("Remove selected (2)"); err != nil {
+			t.Fatalf("choose Remove selected (2): %v", err)
+		}
 		w.Await("confirmation did not show only the two saved local profiles", func() bool {
 			dialog, ok := w.Tester.AccessByRole(ui.RoleDialog, "")
 			if !ok || !w.Tester.HasText("Selected connections: 2. This only removes saved settings on this device.") || !w.Tester.HasText(referencedPath) {
@@ -258,7 +266,15 @@ func TestCodeDatabaseSidebarRemovalSnapshot(t *testing.T) {
 	clickSidebarFixture(w, names[0], 0, 0)
 	clickSidebarFixture(w, names[len(names)-1], 0, ui.Shift)
 	assertSidebarSelection(w, len(names), names...)
-	w.Click(w.control(ui.RoleButton, "Remove selected (8)"))
+	rows := sidebarFixtureRows(w, names[0])
+	if len(rows) == 0 {
+		t.Fatalf("missing visible sidebar row for %s", names[0])
+	}
+	b := rows[0].Bounds
+	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	if err := w.Tester.ChooseMenuItem("Remove selected (8)"); err != nil {
+		t.Fatalf("choose Remove selected (8): %v", err)
+	}
 
 	modalText := func(name string) (ui.AccessInfo, bool) {
 		dialog, ok := w.Tester.AccessByRole(ui.RoleDialog, "")

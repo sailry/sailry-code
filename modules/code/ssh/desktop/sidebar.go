@@ -187,7 +187,6 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 	byID := make(map[protocol.SshID]protocol.SshProfile, len(profiles))
 	var ungrouped []protocol.SshProfile
 	var connectedProfiles []protocol.SshProfile
-	local := map[protocol.SshID]bool{}
 	matchedTotal := 0
 	for _, p := range profiles {
 		if !matchesSSHSearch(p, query) {
@@ -195,7 +194,6 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 		}
 		matchedTotal++
 		byID[p.ID] = p
-		local[p.ID] = p.Source == nil
 		if connected[p.ID] {
 			connectedProfiles = append(connectedProfiles, p)
 		}
@@ -232,14 +230,6 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 	if showUngrouped && *s.openUngrouped {
 		appendRows(ungrouped, false)
 	}
-	var selectedLocal []protocol.SshID
-	seen := map[protocol.SshID]bool{}
-	for _, key := range s.selection.Visible(order) {
-		if local[key.id] && !seen[key.id] {
-			selectedLocal = append(selectedLocal, key.id)
-			seen[key.id] = true
-		}
-	}
 
 	kit.SidebarPane{
 		Key: "ssh-sidebar",
@@ -248,14 +238,6 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				if cb.NewConnection != nil {
 					cb.NewConnection(c, "")
 				}
-			})
-			// Keep this action in place even without a selection so its state cannot move a row mid-double-click.
-			label := i18n.T(c, "ssh_sidebar_remove_selected", "count", len(selectedLocal))
-			kit.Ghost(c.Key("ssh-remove-selected"), label, false).Height(28).FillWidth().PaddingX(8).
-				Disabled(locked || len(selectedLocal) == 0 || cb.RemoveSelected == nil).Children(func() {
-				ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…")
-			}).OnClick(func() {
-				cb.RemoveSelected(c, selectedLocal)
 			})
 		},
 	}.Draw(c, func() {

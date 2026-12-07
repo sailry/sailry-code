@@ -30,7 +30,7 @@ func (s *Service) CreateManagedWorktree(ctx context.Context, source, main string
 		}
 	}
 	var base string
-	r, err := open(source)
+	r, err := s.openReadWorktree(ctx, source)
 	if err != nil {
 		return "", err
 	}
@@ -162,7 +162,7 @@ func (s *Service) CreateManagedWorktree(ctx context.Context, source, main string
 			return "", unknown()
 		}
 	}
-	created, err := open(target)
+	created, err := s.openReadWorktree(ctx, target)
 	if err != nil {
 		return "", unknown()
 	}
@@ -192,7 +192,7 @@ func (s *Service) CreateManagedWorktree(ctx context.Context, source, main string
 // CaptureManaged returns the source sandbox's protected child-checkout boundary.
 // Repository preparation reuses the single managed/exclude mutation owner.
 func (s *Service) CaptureManaged(root string) (string, error) {
-	if _, err := open(root); err == nil {
+	if _, err := s.openReadWorktree(context.Background(), root); err == nil {
 		return s.PrepareManaged(root)
 	}
 	path, err := process.CaptureWorkspaceBoundary(root)

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	gogit "github.com/go-git/go-git/v5"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -107,7 +108,10 @@ func nativeRunner(environment []string, profile string, lookup native.ProcessCre
 				return readOwnerCredential(ctx, environment, target)
 			}
 		}
-		credentials, err := prepareCredentialPipe(ctx, root, args, lookup, fallback)
+		openWT := func(ctx context.Context, root string) (*gogit.Repository, error) {
+			return newService(ctx, Options{Profile: profile, Environment: environment}, lookup).openWorktreeConfig(ctx, root)
+		}
+		credentials, err := prepareCredentialPipe(ctx, root, args, openWT, lookup, fallback)
 		if err != nil {
 			return CommandResult{}, err
 		}

@@ -31,7 +31,7 @@ func (s *Service) Ignore(ctx context.Context, root string, paths []string, direc
 	if err := pathsValid(paths); err != nil {
 		return err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (s *Service) discardAll(ctx context.Context, root string, paths []string) e
 	if err := pathsValid(paths); err != nil {
 		return err
 	}
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}

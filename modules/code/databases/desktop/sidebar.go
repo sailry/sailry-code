@@ -243,29 +243,12 @@ func (s *dbSidebar) render(c *ui.Context) {
 	if len(folders) == 0 && *s.openDatabases || len(folders) > 0 && *s.openUngrouped {
 		appendRows(ungrouped, false)
 	}
-	var removable []protocol.DatabaseProfile
-	seen := make(map[protocol.DatabaseID]bool)
-	for _, key := range s.selection.Visible(order) {
-		p := byID[key.id]
-		if p.Source == nil && !seen[p.ID] {
-			removable = append(removable, p)
-			seen[p.ID] = true
-		}
-	}
 
 	kit.SidebarPane{
 		Key: "db-sidebar",
 		Header: func() {
 			kit.NewSessionButton(c, "db-connect-database", i18n.T(c, "db_sidebar_connect")).Disabled(locked).OnClick(func() {
 				s.owner.openEditor(nil, "")
-			})
-			// Keep the entry in place when selecting so a second click still reaches its row.
-			label := i18n.T(c, "db_sidebar_remove_selected", "count", len(removable))
-			kit.Ghost(c.Key("db-remove-selected"), label, false).Height(28).FillWidth().PaddingX(8).
-				Disabled(locked || len(removable) == 0).Children(func() {
-				ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…")
-			}).OnClick(func() {
-				s.owner.confirmRemoveProfiles(c, removable)
 			})
 		},
 	}.Draw(c, func() {

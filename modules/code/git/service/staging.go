@@ -17,7 +17,7 @@ import (
 // filter and line-ending conversion, which a blob written from the worktree
 // bytes bypasses, and it resolves a conflicted path as it does anywhere else.
 func (s *Service) stage(ctx context.Context, root string, input protocol.CommandUpdateGitIndexPayload) (protocol.GitIndex, error) {
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return protocol.GitIndex{}, err
 	}
@@ -70,7 +70,7 @@ func (s *Service) stage(ctx context.Context, root string, input protocol.Command
 			return protocol.GitIndex{}, invalid("expected a regular Git resource")
 		case !tracked[path]:
 			if filter == nil {
-				if filter, err = NewWatchFilter(root); err != nil {
+				if filter, _, err = s.NewWatchFilter(ctx, root); err != nil {
 					return protocol.GitIndex{}, err
 				}
 			}

@@ -373,7 +373,7 @@ func head(r *gogit.Repository) (protocol.GitHead, error) {
 	return protocol.GitHead{Kind: protocol.RepositoryKindReady, Branch: branch, Head: ptr(ref.Hash().String())}, nil
 }
 func (s *Service) Check(ctx context.Context, root, index string, expectedHead, branch *string) error {
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}

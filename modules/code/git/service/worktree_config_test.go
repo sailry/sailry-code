@@ -227,3 +227,97 @@ func writeWorktreeReadFixture(t *testing.T, path, value string) {
 		t.Fatal(err)
 	}
 }
+
+func TestServiceMutationsWorktreeConfig(t *testing.T) {
+	for _, version := range []string{"0", "1"} {
+		t.Run("repositoryformatversion_"+version, func(t *testing.T) {
+			root, _, commit := fixture(t)
+			admin := filepath.Join(root, ".git")
+			cfg := "[core]\n\trepositoryformatversion = " + version + "\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n"
+			writeWorktreeReadFixture(t, filepath.Join(admin, "config"), cfg)
+
+			s := New(Options{})
+			ctx := context.Background()
+
+			created, err := s.CreateBranch(ctx, root, "feat/wt-test", commit)
+			if err != nil || created.Name != "feat/wt-test" {
+				t.Fatalf("CreateBranch with worktreeConfig failed: %+v, %v", created, err)
+			}
+
+			status, err := s.Status(ctx, root)
+			if err != nil || status.IndexRevision == nil {
+				t.Fatalf("Status failed: %+v, %v", status, err)
+			}
+			switched, err := s.SwitchBranch(ctx, root, protocol.CommandSwitchGitBranchPayload{
+				Name:           "feat/wt-test",
+				Commit:         commit,
+				ExpectedIndex:  *status.IndexRevision,
+				ExpectedHead:   status.Head,
+				ExpectedBranch: status.Branch,
+			})
+			if err != nil || switched.Name != "feat/wt-test" {
+				t.Fatalf("SwitchBranch with worktreeConfig failed: %+v, %v", switched, err)
+			}
+
+			renamed, err := s.RenameBranch(ctx, root, "feat/wt-test", "feat/wt-renamed", commit)
+			if err != nil || renamed.Name != "feat/wt-renamed" {
+				t.Fatalf("RenameBranch with worktreeConfig failed: %+v, %v", renamed, err)
+			}
+
+			// Switch back to main so we can delete feat/wt-renamed.
+			status, err = s.Status(ctx, root)
+			if err != nil || status.IndexRevision == nil {
+				t.Fatalf("Status after rename failed: %+v, %v", status, err)
+			}
+			if _, err := s.SwitchBranch(ctx, root, protocol.CommandSwitchGitBranchPayload{
+				Name:           "main",
+				Commit:         commit,
+				ExpectedIndex:  *status.IndexRevision,
+				ExpectedHead:   status.Head,
+				ExpectedBranch: status.Branch,
+			}); err != nil {
+				t.Fatalf("SwitchBranch back to main failed: %v", err)
+			}
+
+			if err := s.DeleteBranch(ctx, root, protocol.CommandDeleteGitBranchPayload{
+				Name:           "feat/wt-renamed",
+				Commit:         commit,
+				ExpectedHead:   commit,
+				ExpectedBranch: ptr("main"),
+			}); err != nil {
+				t.Fatalf("DeleteBranch with worktreeConfig failed: %v", err)
+			}
+
+			// Ensure extensions.worktreeConfig was preserved in .git/config.
+			rawCfg, err := os.ReadFile(filepath.Join(admin, "config"))
+			if err != nil || !strings.Contains(strings.ToLower(string(rawCfg)), "worktreeconfig") {
+				t.Fatalf("extensions.worktreeConfig was lost from .git/config: %q, err=%v", string(rawCfg), err)
+			}
+
+			// Verify staging an untracked file works via s.NewWatchFilter on worktreeConfig repos.
+			if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("hello\n"), 0o644); err != nil {
+				t.Fatalf("write untracked: %v", err)
+			}
+			status, err = s.Status(ctx, root)
+			if err != nil || status.IndexRevision == nil {
+				t.Fatalf("Status before stage failed: %+v, %v", status, err)
+			}
+			if _, err := s.stage(ctx, root, protocol.CommandUpdateGitIndexPayload{
+				Paths:         []string{"untracked.txt"},
+				ExpectedIndex: *status.IndexRevision,
+				ExpectedHead:  status.Head,
+			}); err != nil {
+				t.Fatalf("stage untracked file on worktreeConfig repo failed: %v", err)
+			}
+
+			// Verify transferRepositories resolves HTTPS remote URLs on worktreeConfig repos.
+			if _, err := s.command(ctx, root, []string{"remote", "add", "origin", "https://github.com/example/repo.git"}, nil, false); err != nil {
+				t.Fatalf("git remote add failed: %v", err)
+			}
+			urls := transferRepositories(ctx, root, []string{"fetch", "origin"}, s.openWorktreeConfig)
+			if !urls["https://github.com/example/repo.git"] {
+				t.Fatalf("transferRepositories missed origin URL on worktreeConfig repo: %+v", urls)
+			}
+		})
+	}
+}

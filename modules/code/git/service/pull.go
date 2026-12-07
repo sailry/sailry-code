@@ -95,7 +95,7 @@ func capturePull(r *gogit.Repository, branch string, target []string) (pullTarge
 // worktree and target under that lock before native pull performs its own
 // negotiation and merge/rebase, preserving Git's rebase/fork-point behavior.
 func (s *Service) pull(ctx context.Context, root, flag string, expected worktreeRevision, target ...string) error {
-	r, err := open(root)
+	r, err := s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (s *Service) pull(ctx context.Context, root, flag string, expected worktree
 	if err := s.Check(ctx, root, expected.index, expected.head, expected.branch); err != nil {
 		return err
 	}
-	r, err = open(root)
+	r, err = s.openReadWorktree(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -149,11 +149,11 @@ func (s *Service) branchPush(ctx context.Context, root, branch string) ([]string
 	}
 	remote, destination, tracking, upstream := fields[0], fields[1], fields[2], fields[3]
 	if destination == "" {
-		r, err := open(root)
+		r, err := s.openReadWorktree(ctx, root)
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := r.ConfigScoped(config.GlobalScope)
+		cfg, err := readFilterConfig(r)
 		if err != nil {
 			return nil, mapError(err)
 		}

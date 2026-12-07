@@ -37,6 +37,7 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	cb := sshSidebarCallbacks{
 		Open:           func(_ *ui.Context, id protocol.SshID) { opened = append(opened, id) },
 		FocusConnected: func(_ *ui.Context, id protocol.SshID) { focused = append(focused, id) },
+		Remove:         func(_ *ui.Context, id protocol.SshID) { removed = []protocol.SshID{id} },
 		RemoveSelected: func(_ *ui.Context, ids []protocol.SshID) { removed = slices.Clone(ids) },
 	}
 	cat := i18n.New(Locales)
@@ -71,7 +72,10 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	}
 
 	// SidebarListRow is a button, so MyGo reports its AccessSelected state as Checked.
-	if !button("Remove selected (0)", 0).Disabled || button("Alpha", 0).Checked {
+	if _, exists := tester.AccessByRole(ui.RoleButton, "Remove selected (0)"); exists {
+		t.Fatal("sidebar header should not render a permanent Remove selected button")
+	}
+	if button("Alpha", 0).Checked {
 		t.Fatal("an active connection was treated as explicitly selected")
 	}
 	click(button("Beta", 0), 0)
@@ -99,7 +103,11 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	if !button("Replica", 0).Checked {
 		t.Fatal("range should include the visible replica row, even though it cannot be removed")
 	}
-	click(button("Remove selected (3)", 0), 0)
+	zuluBounds := button("Zulu", 0).Bounds
+	tester.RightClickAt(zuluBounds.X+zuluBounds.W/2, zuluBounds.Y+zuluBounds.H/2)
+	if err := tester.ChooseMenuItem("Remove selected (3)"); err != nil {
+		t.Fatalf("choose Remove selected (3): %v", err)
+	}
 	if want := []protocol.SshID{beta, alpha, zulu}; !slices.Equal(removed, want) {
 		t.Fatalf("selected profiles = %v, want visible, distinct local profiles %v", removed, want)
 	}
@@ -109,7 +117,15 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	click(control(ui.RoleTextField, search, 0), 0)
 	tester.Type("Zulu")
 	tester.Frame()
-	click(button("Remove selected (1)", 0), 0)
+	zuluBounds = button("Zulu", 0).Bounds
+	tester.RightClickAt(zuluBounds.X+zuluBounds.W/2, zuluBounds.Y+zuluBounds.H/2)
+	tester.Frame()
+	if slices.Contains(tester.Menu(), "Remove selected (3)") {
+		t.Fatalf("search hid selected profiles, but menu still offered batch removal: %v", tester.Menu())
+	}
+	if err := tester.ChooseMenuItem(cat.In("en", "ssh_sidebar_delete")); err != nil {
+		t.Fatalf("choose single delete for visible match: %v", err)
+	}
 	if !slices.Equal(removed, []protocol.SshID{zulu}) {
 		t.Fatalf("search hid selected profiles, but offered to remove %v", removed)
 	}
