@@ -410,18 +410,58 @@ print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
 
     def test_go_checks_download_native_linux_runtime_before_running_tests(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
-        native_linux = text.split("  native-linux:\n", 1)[1].split("\n  checks:\n", 1)[0]
-        checks = text.split("  checks:\n", 1)[1].split("\n  integration:\n", 1)[0]
+        native_linux = text.split("  native-linux:\n", 1)[1].split("\n  lint:\n", 1)[0]
+        lint = text.split("  lint:\n", 1)[1].split("\n  checks:\n", 1)[0]
+        checks = text.split("  checks:\n", 1)[1].split("\n  race:\n", 1)[0]
+        race = text.split("  race:\n", 1)[1].split("\n  integration:\n", 1)[0]
         native = text.split("  native:\n", 1)[1].split("\n  macos:\n", 1)[0]
-        self.assertIn("    needs: [scope, native-linux]\n", checks)
         self.assertIn("          target: linux-amd64\n", native_linux)
-        self.assertNotIn("linux-amd64", native)
+        self.assertIn("go vet -tags integration ./...", lint)
+        self.assertIn("gofmt -l", lint)
+        self.assertIn("    needs: [scope, native-linux]\n", checks)
+        self.assertIn("        shard: [0, 1, 2]\n", checks)
         self.assertIn("      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/linux-amd64/libturso_sync_sdk_kit.so\n", checks)
         self.assertIn("          name: code-native-linux-amd64\n          path: .runtime/native/linux-amd64\n", checks)
         self.assertLess(checks.index("uses: actions/download-artifact@"), checks.index("name: Verify Go test runtime"))
-        self.assertLess(checks.index("name: Verify Go test runtime"), checks.index("go test ./..."))
-        self.assertIn("go vet -tags integration ./...", checks)
-        self.assertIn("go test -race", checks)
+        self.assertLess(checks.index("name: Verify Go test runtime"), checks.index(".github/scripts/test-shard.sh"))
+        self.assertIn("    needs: [scope, native-linux]\n", race)
+        self.assertIn("go test -race", race)
+        self.assertIn("    needs: [scope, lint, checks, race]\n", native)
+        self.assertNotIn("linux-amd64", native)
+
+    def test_test_shard_partitions_all_packages_without_duplication_or_omission(self):
+        packages = [
+            "github.com/sailry/sailry-code/cmd/sailry-code-desktop",
+            "github.com/sailry/sailry-code/internal/archcheck",
+            "github.com/sailry/sailry-code/internal/assembly/codedesktop",
+            "github.com/sailry/sailry-code/internal/assembly/codehost",
+            "github.com/sailry/sailry-code/modules/code/files/desktop",
+            "github.com/sailry/sailry-code/modules/code/git/desktop",
+            "github.com/sailry/sailry-code/modules/code/ssh/desktop",
+            "github.com/sailry/sailry-code/modules/code/tasks/node",
+            "github.com/sailry/sailry-code/modules/code/worktrees/desktop",
+        ]
+        with tempfile.TemporaryDirectory(prefix="code-test-shard-") as temporary:
+            pkg_file = Path(temporary) / "packages.txt"
+            pkg_file.write_text("\n".join(packages) + "\n")
+            env = {**os.environ, "SAILRY_TEST_PACKAGES_FILE": str(pkg_file)}
+            seen = []
+            for shard in range(3):
+                result = subprocess.run(
+                    ["bash", str(ROOT / ".github/scripts/test-shard.sh"), "--list", str(shard), "3"],
+                    env=env, capture_output=True, text=True, check=True,
+                )
+                bucket = [line for line in result.stdout.splitlines() if line.strip()]
+                self.assertTrue(bucket, f"shard {shard} is unexpectedly empty")
+                seen.extend(bucket)
+            self.assertEqual(sorted(seen), sorted(packages))
+            self.assertEqual(len(seen), len(set(seen)))
+            for bad_args in [["3", "3"], ["-1", "3"], ["0", "0"], ["abc", "3"]]:
+                result = subprocess.run(
+                    ["bash", str(ROOT / ".github/scripts/test-shard.sh"), "--list", *bad_args],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0, bad_args)
 
     def test_platform_tests_cover_macos_and_windows_os_packages(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()

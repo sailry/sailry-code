@@ -82,17 +82,16 @@ jobs:
         with:
           target: linux-amd64
 
-  checks:
-    needs: [scope, native-linux]
+  lint:
+    needs: scope
     if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
     env:
-      GO_CACHE_ROLE: checks
-      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/linux-amd64/libturso_sync_sdk_kit.so
+      GO_CACHE_ROLE: lint
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
@@ -100,7 +99,7 @@ jobs:
       - name: Closed workflow fixtures
         run: |
           set -euo pipefail
-          bash -n dev.sh
+          bash -n dev.sh .github/scripts/test-shard.sh
           pids=()
           for f in .github/scripts/test_*.py; do
             python3 -B -m unittest discover -s .github/scripts -p "$(basename "$f")" &
@@ -112,19 +111,7 @@ jobs:
           done
           exit "$status"
       - uses: ./.github/actions/harness
-      - name: Linux command sandbox
-        run: bash "$SAILRY_HARNESS_DIR/.github/scripts/setup-linux-command-sandbox.sh"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: code-native-linux-amd64
-          path: .runtime/native/linux-amd64
-      - name: Verify Go test runtime
-        working-directory: .runtime/native/linux-amd64
-        run: |
-          set -euo pipefail
-          sha256sum --check SHA256SUMS
-          test -f "$SAILRY_TURSO_LIB"
-      - name: Format, vet and test the product module
+      - name: Format, cross-OS vet and architecture checks
         run: |
           set -euo pipefail
           unset GOROOT
@@ -138,7 +125,71 @@ jobs:
           wait "$p2" || status=1
           GOOS=darwin go vet -tags integration ./... || status=1
           test "$status" -eq 0
-          go test ./...
+          go test ./internal/archcheck ./internal/product
+
+  checks:
+    needs: [scope, native-linux]
+    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GO_CACHE_ROLE: checks-${{ matrix.shard }}
+      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/linux-amd64/libturso_sync_sdk_kit.so
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness
+      - name: Linux command sandbox
+        run: bash "$SAILRY_HARNESS_DIR/.github/scripts/setup-linux-command-sandbox.sh"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: code-native-linux-amd64
+          path: .runtime/native/linux-amd64
+      - name: Verify Go test runtime
+        working-directory: .runtime/native/linux-amd64
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          test -f "$SAILRY_TURSO_LIB"
+      - name: Test shard ${{ matrix.shard }}
+        run: bash .github/scripts/test-shard.sh "${{ matrix.shard }}" 3
+
+  race:
+    needs: [scope, native-linux]
+    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GO_CACHE_ROLE: race
+      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/linux-amd64/libturso_sync_sdk_kit.so
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness
+      - name: Linux command sandbox
+        run: bash "$SAILRY_HARNESS_DIR/.github/scripts/setup-linux-command-sandbox.sh"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: code-native-linux-amd64
+          path: .runtime/native/linux-amd64
+      - name: Verify Go test runtime
+        working-directory: .runtime/native/linux-amd64
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          test -f "$SAILRY_TURSO_LIB"
       - name: Race detector
         run: |
           set -euo pipefail
@@ -282,7 +333,7 @@ jobs:
           go test -p 1 -timeout 20m -tags integration "${packages[@]}"
 
   native:
-    needs: scope
+    needs: [scope, lint, checks, race]
     if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.packages == 'true' }}
     strategy:
       fail-fast: false
@@ -357,7 +408,7 @@ jobs:
             ./modules/code/git/service ./modules/code/databases/service ./modules/code/terminal/service ./modules/code/terminal/node
 
   macos:
-    needs: [scope, checks, native]
+    needs: [scope, lint, checks, race, native]
     if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
     strategy:
       fail-fast: false
@@ -451,7 +502,7 @@ jobs:
           rm -f -- "$RUNNER_TEMP/code-signing.p12" "$RUNNER_TEMP/code-notary.p8"
 
   windows:
-    needs: [scope, checks, native]
+    needs: [scope, lint, checks, race, native]
     if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -502,7 +553,7 @@ jobs:
           compression-level: 0
 
   host-linux:
-    needs: [scope, checks, native-linux, native]
+    needs: [scope, lint, checks, race, native-linux, native]
     if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
     strategy:
       fail-fast: false

@@ -54,7 +54,14 @@ func TestWorktreeManagerCreatesAndUsesLocation(t *testing.T) {
 					}
 					return false
 				})
-				w.ProjectMenu(project.Name)
+				w.Await("the project menu did not settle with git and worktree actions", func() bool {
+					items := w.ProjectMenu(project.Name)
+					if slices.Contains(items, support.Label("git_manage_branches")) && slices.Contains(items, support.Label("worktree_manage")) {
+						return true
+					}
+					w.Tester.CloseMenu()
+					return false
+				})
 				if err := w.Tester.ChooseMenuItem(support.Label("worktree_manage"), support.Label("worktree_remove")); err != nil {
 					t.Fatal(err)
 				}
