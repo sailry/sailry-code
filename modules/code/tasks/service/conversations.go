@@ -65,8 +65,18 @@ func (s *Store) Read() ([]Item, []Binding, error) {
 func (s *Store) ReadWithGroups() ([]Item, []Binding, []Group, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
-	return data.Items, data.Bindings, data.Groups, err
+	data, err := s.loadReadOnly()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	items := slices.Clone(data.Items)
+	bindings := slices.Clone(data.Bindings)
+	groups := make([]Group, len(data.Groups))
+	for i, g := range data.Groups {
+		groups[i] = g
+		groups[i].Members = slices.Clone(g.Members)
+	}
+	return items, bindings, groups, nil
 }
 
 // SaveBinding is conditional so two windows cannot create distinct sessions

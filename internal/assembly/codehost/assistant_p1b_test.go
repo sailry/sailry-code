@@ -167,7 +167,7 @@ func waitP1b(t *testing.T, timeout time.Duration, desc string, ready func() bool
 		if ready() {
 			return
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", desc)
 }
@@ -182,6 +182,7 @@ func findNoticeByKey(snap protocol.Snapshot, key string) (nativeprotocol.Notific
 }
 
 func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
+	t.Parallel()
 	profile := filepath.Join(t.TempDir(), "profile")
 	// Monday 2026-11-23 08:55 UTC.
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 23, 8, 55, 0, 0, time.UTC))

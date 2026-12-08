@@ -72,19 +72,43 @@ func (s *Service) filtered(ctx context.Context, root string, r *gogit.Repository
 		return nil
 	}
 	found := map[string]bool{}
+	const maxCheckAttrBytes = 48 * 1024
 	for len(paths) > 0 && ctx.Err() == nil {
-		batch := paths[:min(len(paths), storedBatch)]
-		paths = paths[len(batch):]
+		n := 0
+		budget := 0
+		for n < len(paths) && n < storedBatch {
+			// Worst-case check-attr -z output per path: <path>\0filter\0<value>\0.
+			est := len(paths[n]) + 64
+			if n > 0 && budget+est > maxCheckAttrBytes {
+				break
+			}
+			budget += est
+			n++
+		}
+		batch := paths[:n]
+		paths = paths[n:]
 		limited, cancel := context.WithTimeout(ctx, readTimeout)
 		capture, err := s.run(context.WithValue(limited, gitReadKey{}, true), root, []string{"check-attr", "-z", "--stdin", "filter"}, []byte(strings.Join(batch, "\x00")+"\x00"))
 		cancel()
 		if err != nil || capture.ExitCode != 0 {
 			continue
 		}
+		seen := map[string]bool{}
 		fields := bytes.Split(capture.Stdout, []byte{0})
-		for i := 0; i+2 < len(fields); i += 3 {
+		for i := 0; i+3 < len(fields); i += 3 {
+			p := string(fields[i])
+			seen[p] = true
 			if slices.Contains(drivers, string(fields[i+2])) {
-				found[string(fields[i])] = true
+				found[p] = true
+			}
+		}
+		if capture.Truncated {
+			// Fail closed for any path whose attribute output was truncated so
+			// external filter drivers are never accidentally executed.
+			for _, p := range batch {
+				if !seen[p] {
+					found[p] = true
+				}
 			}
 		}
 	}

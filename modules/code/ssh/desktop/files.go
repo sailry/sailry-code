@@ -390,12 +390,12 @@ func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 						}
 						ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icon).FontSize(15).Shrink(0).TextColor(pal.MutedForeground)
-							ui.Text(c, entry.Name).FontSize(kit.RowFont).TextColor(textColor).SingleLine().MinWidth(0)
+							ui.Text(c, entry.Name).FontSize(kit.RowFont).TextColor(textColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 						})
 					case 1:
 						ui.Text(c, formatFileSize(entry)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					case 2:
-						ui.Text(c, formatFileMode(entry.Mode)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(c, formatFileMode(entry.Mode)).FontSize(kit.CaptionFont).Font("monospace").FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					case 3:
 						ui.Text(c, formatFileModified(entry.ModifiedMs)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
 					}

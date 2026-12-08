@@ -179,7 +179,7 @@ func (s *Store) LookupPendingBriefWake(project protocol.ProjectID, eventID strin
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return PendingBriefWake{}, false, err
 	}
@@ -494,7 +494,7 @@ func (s *Store) PostReportWithSnapshot(
 func (s *Store) ListReports(project protocol.ProjectID, limit int) ([]Report, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}

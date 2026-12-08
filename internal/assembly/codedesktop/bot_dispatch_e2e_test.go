@@ -196,7 +196,7 @@ func e2eAwait(t *testing.T, timeout time.Duration, desc string, cond func() bool
 		if cond() {
 			return
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out after %s waiting for: %s", timeout, desc)
 }
@@ -314,6 +314,7 @@ func e2eListBoardItems(t *testing.T, profile string, projectID protocol.ProjectI
 // providers, zero mocked Host/Store) mirroring the production multi-provider
 // Bot/Group topology and verifying all critical dispatch & inheritance paths.
 func TestBotDispatchEndToEndRealNodeAndModelInheritance(t *testing.T) {
+	t.Parallel()
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range bi.Deps {
 			if dep.Path == "github.com/sailry/sailry-harness" && dep.Version == "v0.4.1" && dep.Replace == nil {
@@ -708,14 +709,37 @@ func TestBotDispatchEndToEndRealNodeAndModelInheritance(t *testing.T) {
 		t.Fatalf("Scenario 5 initial execution did not run in Flagship on lead-model (sess=%s)", oldExecSess)
 	}
 
-	// Wait for hidden pre-review to finish settling revision, then re-read latest flagshipItem.
+	// Wait for hidden pre-review turn to finish settling revision, then re-read
+	// latest flagshipItem via real command_center_list RPC.
 	time.Sleep(150 * time.Millisecond)
-	for _, it := range e2eListBoardItems(t, profile, project.ID) {
-		if it.ID == flagshipItem.ID {
-			flagshipItem = it
-			break
+	e2eAwait(t, 10*time.Second, "command_center_list returns settled flagshipItem", func() bool {
+		out, fault := nodetest.Call[protocol.NativeModuleResult](t, node, protocol.Command{
+			Kind: protocol.CallNativeModule,
+			Data: &protocol.NativeModuleCall{
+				Module:   "tasks",
+				Action:   "command_center_list",
+				Scope:    protocol.NativeModuleScopeProfile,
+				ReadOnly: true,
+				Input:    json.RawMessage(`{}`),
+			},
+		})
+		if fault != nil {
+			return false
 		}
-	}
+		var state struct {
+			Items []workitems.Item `json:"items"`
+		}
+		if json.Unmarshal(out.Output, &state) != nil {
+			return false
+		}
+		for _, it := range state.Items {
+			if it.ID == flagshipItem.ID && (it.PreReviewStatus == workitems.PreReviewPassed || it.PreReviewStatus == workitems.PreReviewReturned) {
+				flagshipItem = it
+				return true
+			}
+		}
+		return false
+	})
 
 	// Mark oldExecSess as archived in real Turso DB so continuing forces fresh-session fallback!
 	if err := sdktest.Inspect(node).Store().Node.Write(t.Context(), func(db *sql.Conn) error {

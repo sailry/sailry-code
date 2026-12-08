@@ -598,48 +598,36 @@ func (w *dbWorkspace) renderUnknownRecoveryBar(c *ui.Context) {
 }
 
 func (w *dbWorkspace) renderConfirmDialog(c *ui.Context) {
-	if !w.confirmOpen {
+	if !w.confirmOpen || w.confirmation == nil {
+		w.confirmOpen = false
 		w.confirmation = nil
 		return
 	}
 	conf := w.confirmation
-	if conf == nil {
-		w.confirmOpen = false
-		return
+	msg := conf.message
+	if len(conf.targets) > 0 {
+		lines := make([]string, 0, len(conf.targets))
+		for _, target := range conf.targets {
+			if target.detail != "" {
+				lines = append(lines, target.name+" ("+target.detail+")")
+			} else {
+				lines = append(lines, target.name)
+			}
+		}
+		msg += "\n\n" + strings.Join(lines, "\n")
 	}
-	p := theme.Of(c)
-	width := dialogWidth(c, 520)
-
-	kit.Dialog(c.Key("db-confirm-dialog"), &w.confirmOpen, func() {
-		ui.Column(c.Key("db-confirm-root")).Width(width).Gap(12).Children(func() {
-			kit.DialogHeader(c, conf.title)
-			ui.Column(c.Key("db-confirm")).FillWidth().Gap(8).Children(func() {
-				ui.Text(c, conf.message).FontSize(kit.RowFont).TextColor(p.PopoverForeground)
-				if len(conf.targets) > 0 {
-					ui.Scroll(c.Key("targets")).FillWidth().MaxHeight(min(180, dialogBodyMaxHeight(c))).Gap(8).Children(func() {
-						for _, target := range conf.targets {
-							ui.Column(c).FillWidth().Gap(2).Children(func() {
-								ui.Text(c, target.name).FillWidth().FontSize(kit.RowFont).TextColor(p.PopoverForeground)
-								if target.detail != "" {
-									ui.Text(c, target.detail).FillWidth().FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
-								}
-							})
-						}
-					})
-				}
-			})
-			ui.Row(c.Key("footer")).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.End).Padding(12, 0, 0, 0).Children(func() {
-				kit.Secondary(c.Key("db-confirm-cancel"), i18n.T(c, "db_cancel")).OnClick(func() {
-					w.confirmOpen = false
-					w.confirmation = nil
-				})
-				kit.Danger(c.Key("db-confirm-submit"), conf.actionLabel).Disabled(w.locked()).OnClick(func() {
-					w.executeConfirmation()
-				})
-			})
-		})
-	}, kit.DialogOptions{Close: func() {
+	switch kit.Confirm(c.Key("db-confirm-dialog").Key(conf), &w.confirmOpen, kit.Confirmation{
+		Title:       conf.title,
+		Message:     msg,
+		Buttons:     []string{i18n.T(c, "db_cancel"), conf.actionLabel},
+		Default:     0,
+		Cancel:      0,
+		Destructive: []int{1},
+	}) {
+	case 0:
 		w.confirmOpen = false
 		w.confirmation = nil
-	}})
+	case 1:
+		w.executeConfirmation()
+	}
 }

@@ -1,4 +1,4 @@
-tasks_composer_placeholder: "Ask a Bot or dispatch project tasks with @project…"
+tasks_composer_placeholder: "Describe a task, @ to reference files or team Bots, / for commands and skills…"
 tasks_todo: "To do"
 tasks_in_progress: "In progress"
 tasks_reviewing: "Wrapping up"

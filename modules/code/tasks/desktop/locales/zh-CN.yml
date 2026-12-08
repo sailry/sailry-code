@@ -1,4 +1,4 @@
-tasks_composer_placeholder: "向 Bot 提问，或使用 @项目 派发项目任务…"
+tasks_composer_placeholder: "输入任务或问题，@ 引用文件或团队 Bot，/ 调用命令与技能…"
 tasks_todo: "待办"
 tasks_in_progress: "进行中"
 tasks_reviewing: "整理结果中"

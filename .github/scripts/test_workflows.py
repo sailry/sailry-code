@@ -391,7 +391,7 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
         self.assertIn('test -f "$SAILRY_TURSO_LIB"', job)
         script = textwrap.dedent(job.split("      - name: Git engine and Node module integration tests\n", 1)[1].split("        run: |\n", 1)[1])
         engine = "./modules/code/git/service"
-        modules = ["./modules/code/git/node", "./modules/code/worktrees/node", "./internal/assembly/codehost"]
+        modules = ["./modules/code/git/node", "./modules/code/worktrees/node", "./modules/code/terminal/service", "./internal/assembly/codehost"]
         for package in [engine, *modules]:
             self.assertTrue(any((ROOT / package).glob("*integration_test.go")), package)
         with tempfile.TemporaryDirectory(prefix="code-repository-integration-") as temporary:
@@ -429,7 +429,7 @@ print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
         self.assertIn("    needs: [scope, native]\n", job)
         for target in ["darwin-arm64", "windows-amd64"]:
             self.assertIn(f"target: {target}", job)
-        for pkg in ["./modules/code/git/service", "./modules/code/databases/service", "./modules/code/terminal/node"]:
+        for pkg in ["./modules/code/git/service", "./modules/code/databases/service", "./modules/code/terminal/service", "./modules/code/terminal/node"]:
             self.assertIn(pkg, job)
 
     def test_go_runtime_verification_rejects_missing_or_corrupt_library(self):

@@ -31,6 +31,30 @@ type changeRow struct {
 	entry     *native.WorkspaceChange
 	entries   []native.WorkspaceChange // a group's
 	children  []*changeRow
+	// Precomputed bottom-up staging summary for O(1) per-frame checkbox state
+	// when no merge conflicts are present.
+	hasStaged    bool
+	allStaged    bool
+	hasStageable bool
+}
+
+func computeRowStageSummary(r *changeRow) {
+	if r.entry != nil {
+		e := *r.entry
+		r.hasStaged = e.Staged != ""
+		r.allStaged = e.Staged != "" && e.Unstaged == "" && !e.Untracked
+		r.hasStageable = e.Unstaged != "" || e.Untracked
+		return
+	}
+	r.allStaged = true
+	r.hasStaged = false
+	r.hasStageable = false
+	for _, child := range r.children {
+		computeRowStageSummary(child)
+		r.hasStaged = r.hasStaged || child.hasStaged
+		r.allStaged = r.allStaged && child.allStaged
+		r.hasStageable = r.hasStageable || child.hasStageable
+	}
 }
 
 // isNew is an untracked or added file.
@@ -205,6 +229,9 @@ func changeRows(changes []native.WorkspaceChange, nav changeNav) []*changeRow {
 			continue
 		}
 		out = append(out, &changeRow{id: prefix, label: g[1], entries: entries, children: children})
+	}
+	for _, r := range out {
+		computeRowStageSummary(r)
 	}
 	return out
 }

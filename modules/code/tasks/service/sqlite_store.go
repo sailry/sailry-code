@@ -189,6 +189,7 @@ func (s *Store) loadReadOnlyDB(db native.ModuleDB) (*storeData, error) {
 	entry.data = cloneStoreData(data)
 	entry.hasCache = true
 	entry.dbSeq = db.WriteSequence()
+	entry.metaEnv = nil
 	entry.fileInfo = nil
 	return &entry.data, nil
 }
@@ -209,6 +210,7 @@ func (s *Store) loadDB(db native.ModuleDB) (storeData, error) {
 	entry.data = cloneStoreData(data)
 	entry.hasCache = true
 	entry.dbSeq = db.WriteSequence()
+	entry.metaEnv = nil
 	entry.fileInfo = nil
 	return data, nil
 }
@@ -220,12 +222,18 @@ func (s *Store) saveDB(db native.ModuleDB, data storeData) error {
 	entry := s.lockEntry()
 	hasPrev := entry.hasCache && entry.dbSeq != 0 && entry.dbSeq == db.WriteSequence()
 	prev := entry.data
+	prevMetaEnv := entry.metaEnv
+	var nextMetaEnv []byte
 	ctx := context.Background()
 	if err := db.Write(ctx, func(conn *sql.Conn) error {
 		if hasPrev {
-			return writeStoreDataDiffSQL(ctx, conn, prev, data)
+			var err error
+			nextMetaEnv, err = writeStoreDataDiffSQL(ctx, conn, prev, data, prevMetaEnv)
+			return err
 		}
-		return writeStoreDataSQL(ctx, conn, data)
+		var err error
+		nextMetaEnv, err = writeStoreDataSQLWithMeta(ctx, conn, data)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -234,6 +242,7 @@ func (s *Store) saveDB(db native.ModuleDB, data storeData) error {
 	entry.data = cached
 	entry.hasCache = true
 	entry.dbSeq = db.WriteSequence()
+	entry.metaEnv = nextMetaEnv
 	entry.fileInfo = nil
 	entry.pendingNotify = true
 	if guard := data.guard; guard != nil && entry.taskGuards[guard.item.ID] == guard {
@@ -363,85 +372,83 @@ func queryJSONRows(ctx context.Context, db *sql.Conn, query string, visit func(s
 }
 
 func writeStoreDataSQL(ctx context.Context, db *sql.Conn, data storeData) error {
-	envelope := data
-	envelope.Items = nil
-	envelope.Records = nil
-	envelope.Inbox = nil
-	envelope.Charters = nil
-	envelope.Sources = nil
-	envelope.TriageItems = nil
-	envelopeRaw, err := json.Marshal(envelope)
+	_, err := writeStoreDataSQLWithMeta(ctx, db, data)
+	return err
+}
+
+func writeStoreDataSQLWithMeta(ctx context.Context, db *sql.Conn, data storeData) ([]byte, error) {
+	envelopeRaw, err := marshalStoreMetaEnvelope(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_blobs (section, payload) VALUES ('meta_envelope', ?1)`, string(envelopeRaw)); err != nil {
-		return err
+		return nil, err
 	}
 
 	for _, table := range []string{"tasks_items", "tasks_records", "tasks_inbox", "tasks_charters", "tasks_sources", "tasks_triage"} {
 		if _, err := db.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	for _, it := range data.Items {
 		raw, err := json.Marshal(it)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO tasks_items (id, project, status, assignment, work_id, updated_at, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
 			it.ID, it.Project.String(), string(it.Status), it.Assignment.String(), it.WorkID.String(), it.UpdatedAt, string(raw),
 		); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, rec := range data.Records {
 		raw, err := json.Marshal(rec)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT INTO tasks_records (item_id, payload) VALUES (?1, ?2)`, rec.ItemID, string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, inb := range data.Inbox {
 		raw, err := json.Marshal(inb)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT INTO tasks_inbox (id, item_id, state, payload) VALUES (?1, ?2, ?3, ?4)`, inb.ID, inb.Item, string(inb.State), string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, ch := range data.Charters {
 		raw, err := json.Marshal(ch)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT INTO tasks_charters (project, payload) VALUES (?1, ?2)`, ch.Project.String(), string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, src := range data.Sources {
 		raw, err := json.Marshal(src)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT INTO tasks_sources (id, project, payload) VALUES (?1, ?2, ?3)`, src.ID, src.Project.String(), string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, tr := range data.TriageItems {
 		raw, err := json.Marshal(tr)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT INTO tasks_triage (id, project, state, payload) VALUES (?1, ?2, ?3, ?4)`, tr.ID, tr.Project.String(), tr.Status, string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return envelopeRaw, nil
 }
 
 func marshalStoreMetaEnvelope(data storeData) ([]byte, error) {
@@ -455,18 +462,33 @@ func marshalStoreMetaEnvelope(data storeData) ([]byte, error) {
 	return json.Marshal(envelope)
 }
 
-func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeData) error {
-	prevEnv, err := marshalStoreMetaEnvelope(prev)
-	if err != nil {
-		return err
+func sameTaskRecordsPrefix(prev, next []TaskRecord) bool {
+	if len(next) < len(prev) {
+		return false
+	}
+	for i := range prev {
+		if prev[i] != next[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeData, prevEnv []byte) ([]byte, error) {
+	var err error
+	if prevEnv == nil {
+		prevEnv, err = marshalStoreMetaEnvelope(prev)
+		if err != nil {
+			return nil, err
+		}
 	}
 	nextEnv, err := marshalStoreMetaEnvelope(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !bytes.Equal(prevEnv, nextEnv) {
 		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_blobs (section, payload) VALUES ('meta_envelope', ?1)`, string(nextEnv)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -478,50 +500,50 @@ func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeDa
 	nextItemIDs := make(map[uint64]struct{}, len(data.Items))
 	for _, it := range data.Items {
 		nextItemIDs[it.ID] = struct{}{}
-		if old, ok := prevItems[it.ID]; ok && reflect.DeepEqual(old, it) {
+		if old, ok := prevItems[it.ID]; ok && old == it {
 			continue
 		}
 		raw, err := json.Marshal(it)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx,
 			`INSERT OR REPLACE INTO tasks_items (id, project, status, assignment, work_id, updated_at, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
 			it.ID, it.Project.String(), string(it.Status), it.Assignment.String(), it.WorkID.String(), it.UpdatedAt, string(raw),
 		); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for id := range prevItems {
 		if _, ok := nextItemIDs[id]; !ok {
 			if _, err := db.ExecContext(ctx, `DELETE FROM tasks_items WHERE id = ?1`, id); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 
 	// tasks_records: append-only fast path when prefix is unchanged.
-	if len(data.Records) >= len(prev.Records) && reflect.DeepEqual(prev.Records, data.Records[:len(prev.Records)]) {
+	if sameTaskRecordsPrefix(prev.Records, data.Records) {
 		for _, rec := range data.Records[len(prev.Records):] {
 			raw, err := json.Marshal(rec)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err := db.ExecContext(ctx, `INSERT INTO tasks_records (item_id, payload) VALUES (?1, ?2)`, rec.ItemID, string(raw)); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	} else {
 		if _, err := db.ExecContext(ctx, `DELETE FROM tasks_records`); err != nil {
-			return err
+			return nil, err
 		}
 		for _, rec := range data.Records {
 			raw, err := json.Marshal(rec)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err := db.ExecContext(ctx, `INSERT INTO tasks_records (item_id, payload) VALUES (?1, ?2)`, rec.ItemID, string(raw)); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -539,16 +561,16 @@ func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeDa
 		}
 		raw, err := json.Marshal(inb)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_inbox (id, item_id, state, payload) VALUES (?1, ?2, ?3, ?4)`, inb.ID, inb.Item, string(inb.State), string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for id := range prevInbox {
 		if _, ok := nextInboxIDs[id]; !ok {
 			if _, err := db.ExecContext(ctx, `DELETE FROM tasks_inbox WHERE id = ?1`, id); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -567,16 +589,16 @@ func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeDa
 		}
 		raw, err := json.Marshal(ch)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_charters (project, payload) VALUES (?1, ?2)`, key, string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for key := range prevCharters {
 		if _, ok := nextCharterKeys[key]; !ok {
 			if _, err := db.ExecContext(ctx, `DELETE FROM tasks_charters WHERE project = ?1`, key); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -594,16 +616,16 @@ func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeDa
 		}
 		raw, err := json.Marshal(src)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_sources (id, project, payload) VALUES (?1, ?2, ?3)`, src.ID, src.Project.String(), string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for id := range prevSources {
 		if _, ok := nextSourceIDs[id]; !ok {
 			if _, err := db.ExecContext(ctx, `DELETE FROM tasks_sources WHERE id = ?1`, id); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -621,18 +643,18 @@ func writeStoreDataDiffSQL(ctx context.Context, db *sql.Conn, prev, data storeDa
 		}
 		raw, err := json.Marshal(tr)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tasks_triage (id, project, state, payload) VALUES (?1, ?2, ?3, ?4)`, tr.ID, tr.Project.String(), tr.Status, string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for id := range prevTriage {
 		if _, ok := nextTriageIDs[id]; !ok {
 			if _, err := db.ExecContext(ctx, `DELETE FROM tasks_triage WHERE id = ?1`, id); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return nextEnv, nil
 }

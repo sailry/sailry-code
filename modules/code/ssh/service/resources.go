@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/pkg/sftp"
 	"github.com/sailry/sailry-code/modules/code/ssh/service/transport"
 	core "github.com/sailry/sailry-harness/sdk/native/files"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
-	cryptossh "golang.org/x/crypto/ssh"
 )
 
 const sshFileTimeout = 300 * time.Second
@@ -128,8 +128,26 @@ func (node *Service) runSSHResource(ctx context.Context, caller protocol.NodeID,
 		return protocol.SshOutcome{}, err
 	}
 	defer finish()
-	if browse, ok := request.Command.Data.(*protocol.CommandBrowseSshDirectoryPayload); ok {
-		return node.browseSSHDirectory(ctx, scoped, resource.timeout, profile, credential, browse)
+	switch input := request.Command.Data.(type) {
+	case *protocol.CommandBrowseSshDirectoryPayload:
+		return node.runPooledSSHFile(ctx, scoped, resource.timeout, profile, credential, true, func(_ context.Context, client *sftp.Client) (protocol.SshOutcome, error) {
+			directory, err := ssh.List(client, input.Path, input.After)
+			return protocol.SshOutcome{Kind: "directory", Data: directory}, err
+		})
+	case *protocol.CommandDownloadSshFilePayload:
+		return node.runPooledSSHFile(ctx, scoped, resource.timeout, profile, credential, true, func(timed context.Context, client *sftp.Client) (protocol.SshOutcome, error) {
+			download, err := node.transfers.DownloadSSH(timed, caller, client, input.Path)
+			return protocol.SshOutcome{Kind: "download", Data: download}, err
+		})
+	case *protocol.CommandModifySshFilePayload:
+		return node.runPooledSSHFile(ctx, scoped, resource.timeout, profile, credential, false, func(_ context.Context, client *sftp.Client) (protocol.SshOutcome, error) {
+			return protocol.SshOutcome{Kind: "files_changed"}, ssh.Modify(client, input.Path, input.Action)
+		})
+	case *protocol.CommandFinishSshUploadPayload:
+		return node.runPooledSSHFile(ctx, scoped, resource.timeout, profile, credential, false, func(_ context.Context, client *sftp.Client) (protocol.SshOutcome, error) {
+			bytes, err := node.transfers.FinishSSHUpload(caller, client, profile, input.Path, input.Stream)
+			return protocol.SshOutcome{Kind: "transferred", Data: protocol.SshOutcomeTransferredPayload{Bytes: bytes}}, err
+		})
 	}
 	connection, err := ssh.ConnectWithRecovery(scoped, clockwork.NewRealClock(), profile, credential)
 	if err != nil {
@@ -163,10 +181,7 @@ func (node *Service) runSSHResource(ctx context.Context, caller protocol.NodeID,
 			err = sshInterrupted(ctx, timed, err, unconfirmed+" (outer cancelled)", unconfirmed+" (outer closed)", unconfirmed+" (outer timeout)")
 		}
 	default:
-		outcome, err = node.runSSHFiles(timed, caller, connection, profile, request.Command)
-		if err != nil {
-			err = sshInterrupted(ctx, timed, err, "SSH file operation cancelled; inspect the remote target before retrying", "SSH file operation interrupted; inspect the remote target before retrying", "SSH file operation timed out; inspect the remote target before retrying")
-		}
+		return protocol.SshOutcome{}, &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: "SSH operation expected"}
 	}
 	if err != nil {
 		return protocol.SshOutcome{}, err
@@ -174,86 +189,131 @@ func (node *Service) runSSHResource(ctx context.Context, caller protocol.NodeID,
 	return outcome, nil
 }
 
-// browseSSHDirectory reuses an idle authenticated SFTP session for the same
-// profile revision when available, retrying once with a fresh connection if a
-// pooled session went stale. Read-only listings are idempotent, so a stale
-// pooled transport is never surfaced as an error.
-func (node *Service) browseSSHDirectory(parent, scoped context.Context, timeout time.Duration, profile protocol.SshProfile, credential protocol.SshCredential, input *protocol.CommandBrowseSshDirectoryPayload) (protocol.SshOutcome, error) {
+func isHealthySSHApplicationFault(err error) bool {
+	fault, ok := errors.AsType[*protocol.Fault](err)
+	if !ok {
+		return false
+	}
+	switch fault.Code {
+	case protocol.ErrorCodeNotFound,
+		protocol.ErrorCodePermissionDenied,
+		protocol.ErrorCodeInvalidRequest,
+		protocol.ErrorCodeConflict,
+		protocol.ErrorCodeLimitExceeded:
+		return true
+	}
+	return false
+}
+
+// runPooledSSHFile reuses an idle authenticated SFTP session for the same
+// profile revision when available. Idempotent reads (retryOnStale=true) retry
+// once with a fresh connection if a pooled session went stale; mutations
+// (retryOnStale=false) probe liveness before invoking op (so staged uploads are
+// never consumed on a dead idle socket), and on any op error close the pooled
+// connection without retrying to preserve at-most-once / OutcomeUnknown safety.
+func (node *Service) runPooledSSHFile(
+	parent, scoped context.Context,
+	timeout time.Duration,
+	profile protocol.SshProfile,
+	credential protocol.SshCredential,
+	retryOnStale bool,
+	op func(timed context.Context, client *sftp.Client) (protocol.SshOutcome, error),
+) (protocol.SshOutcome, error) {
 	timed, cancel := context.WithTimeout(scoped, timeout)
 	defer cancel()
+	const (
+		msgCancelled = "SSH file operation cancelled; inspect the remote target before retrying"
+		msgClosed    = "SSH file operation interrupted; inspect the remote target before retrying"
+		msgTimedOut  = "SSH file operation timed out; inspect the remote target before retrying"
+	)
+	preOpFailure := func(err error) error {
+		if errors.Is(timed.Err(), context.Canceled) {
+			return &protocol.Fault{Code: protocol.ErrorCodeCancelled, Message: "SSH file operation cancelled"}
+		}
+		if errors.Is(timed.Err(), context.DeadlineExceeded) {
+			return &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "SSH file operation timed out before starting"}
+		}
+		return sshConnectionFailure(scoped, err)
+	}
 	if pooled := node.pool.acquire(profile.ID, profile.Revision); pooled != nil {
-		stop := context.AfterFunc(timed, func() { _ = pooled.close() })
-		directory, err := ssh.List(pooled.sftp, input.Path, input.After)
-		stop()
-		if err == nil {
-			if timed.Err() == nil && node.options.Context.Err() == nil {
-				node.pool.release(profile.ID, profile.Revision, pooled)
-			} else {
+		healthy := true
+		if !retryOnStale {
+			stopProbe := context.AfterFunc(timed, func() { _ = pooled.close() })
+			_, probeErr := pooled.sftp.Getwd()
+			stopProbe()
+			if probeErr != nil {
+				healthy = false
 				_ = pooled.close()
+				if timed.Err() != nil {
+					return protocol.SshOutcome{}, preOpFailure(probeErr)
+				}
 			}
-			return protocol.SshOutcome{Kind: "directory", Data: directory}, nil
 		}
-		// A missing or forbidden path is the server's answer over a healthy
-		// session; a fresh connection would only repeat it.
-		if fault, ok := errors.AsType[*protocol.Fault](err); ok && (fault.Code == protocol.ErrorCodeNotFound || fault.Code == protocol.ErrorCodePermissionDenied) && timed.Err() == nil && node.options.Context.Err() == nil {
-			node.pool.release(profile.ID, profile.Revision, pooled)
-			return protocol.SshOutcome{}, err
+		if healthy && timed.Err() != nil {
+			_ = pooled.close()
+			return protocol.SshOutcome{}, preOpFailure(timed.Err())
 		}
-		_ = pooled.close()
-		if timed.Err() != nil {
-			return protocol.SshOutcome{}, sshInterrupted(parent, timed, err, "SSH file operation cancelled; inspect the remote target before retrying", "SSH file operation interrupted; inspect the remote target before retrying", "SSH file operation timed out; inspect the remote target before retrying")
+		if healthy {
+			stop := context.AfterFunc(timed, func() { _ = pooled.close() })
+			outcome, err := op(timed, pooled.sftp)
+			stop()
+			if err == nil {
+				if timed.Err() == nil && node.options.Context.Err() == nil {
+					node.pool.release(profile.ID, profile.Revision, pooled)
+				} else {
+					_ = pooled.close()
+				}
+				return outcome, nil
+			}
+			// Application-level server answers over a healthy session should not
+			// tear down the pooled connection or trigger a redundant retry.
+			if isHealthySSHApplicationFault(err) && timed.Err() == nil && node.options.Context.Err() == nil {
+				node.pool.release(profile.ID, profile.Revision, pooled)
+				return protocol.SshOutcome{}, err
+			}
+			_ = pooled.close()
+			if !retryOnStale || timed.Err() != nil {
+				return protocol.SshOutcome{}, sshInterrupted(parent, timed, err, msgCancelled, msgClosed, msgTimedOut)
+			}
 		}
 	}
-	connection, err := ssh.ConnectWithRecovery(scoped, clockwork.NewRealClock(), profile, credential)
+	connection, err := ssh.ConnectWithRecovery(timed, clockwork.NewRealClock(), profile, credential)
 	if err != nil {
 		var required *ssh.HostKeyRequired
 		if errors.As(err, &required) {
 			return required.Outcome(), nil
 		}
-		return protocol.SshOutcome{}, sshConnectionFailure(scoped, err)
+		return protocol.SshOutcome{}, preOpFailure(err)
 	}
+	stopOpen := context.AfterFunc(timed, func() { _ = connection.Close() })
 	sftpClient, err := ssh.OpenSFTP(connection)
+	stopOpen()
 	if err != nil {
 		_ = connection.Close()
-		return protocol.SshOutcome{}, sshInterrupted(parent, timed, err, "SSH file operation cancelled; inspect the remote target before retrying", "SSH file operation interrupted; inspect the remote target before retrying", "SSH file operation timed out; inspect the remote target before retrying")
+		return protocol.SshOutcome{}, preOpFailure(err)
 	}
 	entry := &sshBrowseConn{conn: connection, sftp: sftpClient}
+	if timed.Err() != nil {
+		_ = entry.close()
+		return protocol.SshOutcome{}, preOpFailure(timed.Err())
+	}
 	stop := context.AfterFunc(timed, func() { _ = entry.close() })
-	directory, err := ssh.List(entry.sftp, input.Path, input.After)
+	outcome, err := op(timed, entry.sftp)
 	stop()
 	if err != nil {
+		if isHealthySSHApplicationFault(err) && timed.Err() == nil && node.options.Context.Err() == nil {
+			node.pool.release(profile.ID, profile.Revision, entry)
+			return protocol.SshOutcome{}, err
+		}
 		_ = entry.close()
-		return protocol.SshOutcome{}, sshInterrupted(parent, timed, err, "SSH file operation cancelled; inspect the remote target before retrying", "SSH file operation interrupted; inspect the remote target before retrying", "SSH file operation timed out; inspect the remote target before retrying")
+		return protocol.SshOutcome{}, sshInterrupted(parent, timed, err, msgCancelled, msgClosed, msgTimedOut)
 	}
 	if timed.Err() == nil && node.options.Context.Err() == nil {
 		node.pool.release(profile.ID, profile.Revision, entry)
 	} else {
 		_ = entry.close()
 	}
-	return protocol.SshOutcome{Kind: "directory", Data: directory}, nil
-}
-
-// runSSHFiles performs one SFTP operation on an authenticated connection.
-func (node *Service) runSSHFiles(ctx context.Context, caller protocol.NodeID, connection *cryptossh.Client, profile protocol.SshProfile, command protocol.Command) (protocol.SshOutcome, error) {
-	client, err := ssh.OpenSFTP(connection)
-	if err != nil {
-		return protocol.SshOutcome{}, err
-	}
-	defer client.Close()
-	switch input := command.Data.(type) {
-	case *protocol.CommandModifySshFilePayload:
-		return protocol.SshOutcome{Kind: "files_changed"}, ssh.Modify(client, input.Path, input.Action)
-	case *protocol.CommandBrowseSshDirectoryPayload:
-		directory, err := ssh.List(client, input.Path, input.After)
-		return protocol.SshOutcome{Kind: "directory", Data: directory}, err
-	case *protocol.CommandDownloadSshFilePayload:
-		download, err := node.transfers.DownloadSSH(ctx, caller, client, input.Path)
-		return protocol.SshOutcome{Kind: "download", Data: download}, err
-	case *protocol.CommandFinishSshUploadPayload:
-		bytes, err := node.transfers.FinishSSHUpload(caller, client, profile, input.Path, input.Stream)
-		return protocol.SshOutcome{Kind: "transferred", Data: protocol.SshOutcomeTransferredPayload{Bytes: bytes}}, err
-	}
-	return protocol.SshOutcome{}, &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: "SSH operation expected"}
+	return outcome, nil
 }
 
 // sshConnectionFailure preserves a definite connection failure: no remote

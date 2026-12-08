@@ -17,6 +17,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/memory"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"lukechampine.com/blake3"
 )
@@ -539,13 +540,29 @@ func TestGitReadMapping(t *testing.T) {
 		}
 	})
 	t.Run("ahead_behind_matches_reachable_sets", func(t *testing.T) {
-		_, r, root := fixture(t)
-		base, err := r.CommitObject(plumbing.NewHash(root))
+		r, err := gogit.Init(memory.NewStorage(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		treeObj := r.Storer.NewEncodedObject()
+		if err := (&object.Tree{}).Encode(treeObj); err != nil {
+			t.Fatal(err)
+		}
+		treeHash, err := r.Storer.SetEncodedObject(treeObj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseSig := object.Signature{Name: "Fixture", Email: "fixture@example.test", When: time.Unix(100, 0)}
+		baseObj := r.Storer.NewEncodedObject()
+		if err := (&object.Commit{Author: baseSig, Committer: baseSig, Message: "root", TreeHash: treeHash}).Encode(baseObj); err != nil {
+			t.Fatal(err)
+		}
+		baseHash, err := r.Storer.SetEncodedObject(baseObj)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// A deterministic graph with merges, a second root and criss-cross histories.
-		commits := []plumbing.Hash{base.Hash}
+		commits := []plumbing.Hash{baseHash}
 		parents := map[plumbing.Hash][]plumbing.Hash{}
 		for i := 1; i <= 40; i++ {
 			chosen := []plumbing.Hash{}
@@ -557,7 +574,7 @@ func TestGitReadMapping(t *testing.T) {
 			}
 			signature := object.Signature{Name: "Fixture", Email: "fixture@example.test", When: time.Unix(int64(100+i), 0)}
 			obj := r.Storer.NewEncodedObject()
-			if err := (&object.Commit{Author: signature, Committer: signature, Message: "commit", TreeHash: base.TreeHash, ParentHashes: chosen}).Encode(obj); err != nil {
+			if err := (&object.Commit{Author: signature, Committer: signature, Message: "commit", TreeHash: treeHash, ParentHashes: chosen}).Encode(obj); err != nil {
 				t.Fatal(err)
 			}
 			hash, err := r.Storer.SetEncodedObject(obj)
@@ -566,7 +583,8 @@ func TestGitReadMapping(t *testing.T) {
 			}
 			commits, parents[hash] = append(commits, hash), chosen
 		}
-		reachable := func(tip plumbing.Hash) map[plumbing.Hash]bool {
+		reachable := make(map[plumbing.Hash]map[plumbing.Hash]bool, len(commits))
+		for _, tip := range commits {
 			seen, pending := map[plumbing.Hash]bool{}, []plumbing.Hash{tip}
 			for len(pending) > 0 {
 				current := pending[len(pending)-1]
@@ -576,12 +594,13 @@ func TestGitReadMapping(t *testing.T) {
 					pending = append(pending, parents[current]...)
 				}
 			}
-			return seen
+			reachable[tip] = seen
 		}
 		diverged := 0
 		for _, a := range commits {
+			left := reachable[a]
 			for _, b := range commits {
-				left, right := reachable(a), reachable(b)
+				right := reachable[b]
 				var ahead, behind uint64
 				for hash := range left {
 					if !right[hash] {

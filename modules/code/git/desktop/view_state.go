@@ -49,7 +49,7 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 		return false
 	}
 	if !state.Known {
-		ui.Column(c).Grow(1)
+		ui.Column(c).Grow(1).Center().Children(func() { kit.Loader(c, 20) })
 		return true
 	}
 	if state.Kind != "directory" && (state.Kind != "unborn" || details) {
@@ -71,7 +71,7 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 		}
 	}
 	ui.Column(c.Key("git-empty")).Grow(1).Center().Padding(16).Gap(12).Children(func() {
-		result := kit.ResultProps{Icon: icons.Network, Title: i18n.T(c, key, "count", len(state.Repositories))}
+		result := kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, key, "count", len(state.Repositories))}
 		if len(state.Repositories) == 0 {
 			result.Extra = initialize
 		}
@@ -79,9 +79,9 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 		if len(state.Repositories) > 0 {
 			ui.Column(c.Key("repositories")).FillWidth().MaxWidth(384).Border(1, theme.Of(c).Border).Radius(theme.Of(c).Radius).Children(func() {
 				for index, name := range state.Repositories {
-					ui.Row(c.Key(index)).Padding(8, 12).Gap(8).Children(func() {
-						ui.Icon(c, icons.Folder).FontSize(kit.RowFont)
-						ui.Text(c, name).FontSize(kit.RowFont).SingleLine()
+					ui.Row(c.Key(index)).Padding(8, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.Folder).FontSize(kit.RowFont).Shrink(0)
+						ui.Text(c, name).FontSize(kit.RowFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 					})
 				}
 			})

@@ -285,3 +285,54 @@ func TestSQLiteMigrationRetriesAfterTransientStatError(t *testing.T) {
 		t.Fatalf("recovered items = %+v, want [%+v]", items, created)
 	}
 }
+
+func TestSQLiteStoreMetaEnvCacheAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	profile := t.TempDir()
+	dbPath := filepath.Join(profile, "sailry-code-tasks.turso")
+	handle, err := storage.OpenHandle(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenHandle: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	project := protocol.ProjectID{11, 12, 13}
+	nodeID := protocol.NodeID{14, 15, 16}
+	store1 := NewStoreWithDB(profile, handle)
+
+	// 1. Repeated writes populate and reuse metaEnv cache cleanly.
+	first, err := store1.Create(Draft{Title: "First", Node: nodeID, Project: project, Target: "main"})
+	if err != nil {
+		t.Fatalf("Create first: %v", err)
+	}
+	entry := store1.lockEntry()
+	if len(entry.metaEnv) == 0 {
+		t.Fatal("expected metaEnv cache to be populated after SQLite save")
+	}
+	second, err := store1.Create(Draft{Title: "Second", Node: nodeID, Project: project, Target: "main"})
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	if _, err := store1.Edit(first.ID, first.Revision, Draft{Title: "First Edited", Node: nodeID, Project: project, Target: "main"}); err != nil {
+		t.Fatalf("Edit first: %v", err)
+	}
+
+	// 2. Clearing prevMetaEnv forces full-meta write fallback without losing items.
+	entry.metaEnv = nil
+	if _, err := store1.Edit(second.ID, second.Revision, Draft{Title: "Second Edited", Node: nodeID, Project: project, Target: "main"}); err != nil {
+		t.Fatalf("Edit second with nil metaEnv: %v", err)
+	}
+	if len(entry.metaEnv) == 0 {
+		t.Fatal("expected metaEnv cache to repopulate after nil fallback")
+	}
+
+	// 3. Reopening a second store against the same handle reads both edited items cleanly.
+	store2 := NewStoreWithDB(profile, handle)
+	items, err := store2.List()
+	if err != nil {
+		t.Fatalf("store2.List: %v", err)
+	}
+	if len(items) != 2 || items[0].Title != "First Edited" || items[1].Title != "Second Edited" {
+		t.Fatalf("unexpected persisted items after metaEnv diff writes: %+v", items)
+	}
+}

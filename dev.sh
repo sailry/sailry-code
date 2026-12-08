@@ -188,5 +188,21 @@ case "$mode" in
     exec go "${arguments[@]}" ;;
 esac
 if test $# -gt 0; then
+  if test "${1:-}" = test && test -z "${SAILRY_TURSO_LIB:-}"; then
+    case "$(uname -s)" in
+      Darwin) _plat=darwin; _lib=libturso_sync_sdk_kit.dylib ;;
+      Linux) _plat=linux; _lib=libturso_sync_sdk_kit.so ;;
+      MINGW* | MSYS*) _plat=windows; _lib=turso_sync_sdk_kit.dll ;;
+      *) _plat=; _lib= ;;
+    esac
+    case "$(uname -m)" in
+      arm64 | aarch64) _arch=arm64 ;;
+      x86_64 | amd64) _arch=amd64 ;;
+      *) _arch= ;;
+    esac
+    if test -n "$_plat" && test -n "$_arch" && test -f "$harness/.runtime/native/$_plat-$_arch/$_lib"; then
+      export SAILRY_TURSO_LIB=$harness/.runtime/native/$_plat-$_arch/$_lib
+    fi
+  fi
   exec go "$@"
 fi

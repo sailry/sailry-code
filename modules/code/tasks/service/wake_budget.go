@@ -115,7 +115,7 @@ func (s *Store) HasWakeHandled(eventID, kind string) (bool, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return false, err
 	}

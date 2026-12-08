@@ -1437,7 +1437,7 @@ func (w *dbWorkspace) render(c *ui.Context) {
 					// Clean empty landing state (NO saved-connection list!)
 					ui.Column(c.Key("db-landing")).Fill().MinHeight(0).MinWidth(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 						kit.Result(c, kit.ResultProps{
-							Icon:  icons.HardDrive,
+							Icon:  icons.Database,
 							Title: i18n.T(c, "db_workspace_empty"),
 							Extra: func() {
 								label := i18n.T(c, "db_new")
@@ -1479,7 +1479,7 @@ func (w *dbWorkspace) render(c *ui.Context) {
 
 		if connecting {
 			ui.Column(c.Key("db-connecting")).Absolute().Top(0).Right(0).Bottom(0).Left(0).
-				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				Background(c.Theme().Background.Alpha(0.55)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 				kit.Loader(c, 28)
 			})
 		}

@@ -410,7 +410,7 @@ func (data *storeData) validateCommandCenter() (bool, error) {
 func (s *Store) ListChartersMap() (map[protocol.ProjectID]Charter, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func (s *Store) ListChartersMap() (map[protocol.ProjectID]Charter, error) {
 func (s *Store) ListCharters() ([]Charter, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +448,7 @@ func (s *Store) readStoredCharter(project protocol.ProjectID) (Charter, bool, er
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return Charter{}, false, err
 	}
@@ -787,7 +787,7 @@ func (s *Store) ClearFeedbackSummaries(lead string) error {
 func (s *Store) ProjectChangeCursors(project protocol.ProjectID) (uint64, uint64, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return 0, 0, err
 	}

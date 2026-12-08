@@ -853,7 +853,7 @@ func renderTaskNumberedList(c *ui.Context, key string, items []string) {
 
 func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter, tab native.PanelTab) {
 	pal := theme.Of(c)
-	faint := pal.Foreground
+	faint := pal.SecondaryInk()
 	rawID := strings.TrimPrefix(tab.ID, "task:")
 	id, _ := strconv.ParseUint(rawID, 10, 64)
 	item, found := bv.item(id)
@@ -922,29 +922,29 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 				if meta, ok := bv.executorInfo(execKey); ok && meta.Name != "" {
 					ui.Row(c.Key("exec")).Gap(6).AlignItems(ui.Center).Children(func() {
 						if meta.Kind == "group" {
-							kit.SquadAvatar(c, meta.ID, meta.MemberAvatars, 20)
+							kit.SquadAvatar(c, meta.ID, meta.MemberAvatars, 18)
 						} else {
-							kit.BotAvatar(c, cmp.Or(meta.Icon, kit.BotAvatarFor(meta.ID)), 20)
+							kit.BotAvatar(c, cmp.Or(meta.Icon, kit.BotAvatarFor(meta.ID)), 18)
 						}
-						ui.Text(c, meta.Name).FontSize(kit.RowFont).TextColor(faint).SingleLine()
+						ui.Text(c, meta.Name).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
 					})
 				}
 				if projName != "" {
 					ui.Row(c.Key("proj")).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Folder).FontSize(13).TextColor(faint)
-						ui.Text(c, projName).FontSize(kit.RowFont).TextColor(faint).SingleLine()
+						ui.Text(c, projName).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
 					})
 				}
 				if branch := strings.TrimSpace(item.Branch); branch != "" {
 					ui.Row(c.Key("branch")).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.GitBranch).FontSize(13).TextColor(faint)
-						ui.Text(c, branch).FontSize(kit.RowFont).Font("monospace").TextColor(faint).SingleLine()
+						ui.Text(c, branch).FontSize(kit.CaptionFont).Font("monospace").TextColor(faint).SingleLine()
 					})
 				}
 				if item.UpdatedAt > 0 {
 					ui.Row(c.Key("at")).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Clock).FontSize(13).TextColor(faint)
-						ui.Text(c, kit.FormatTimestampMs(item.UpdatedAt)).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(faint).SingleLine()
+						ui.Text(c, kit.FormatTimestampMs(item.UpdatedAt)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(faint).SingleLine()
 					})
 				}
 			})
@@ -953,7 +953,7 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 			if node, session := bv.process(item); session != (protocol.SessionID{}) && router != nil {
 				ui.Column(c.Key("linked-session")).FillWidth().Padding(10, 12).Gap(6).Radius(pal.RadiusLg).Margin(14, 0, 0, 0).
 					Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).Children(func() {
-					ui.Text(c.Key("label"), i18n.T(c, "tasks_detail_sessions")).FontSize(kit.RowFont).TextColor(faint).SingleLine()
+					ui.Text(c.Key("label"), i18n.T(c, "tasks_detail_sessions")).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
 					liveTitle, busy, known := bv.sessionActivity(node, session)
 					sessTitle := cmp.Or(liveTitle, strings.TrimSpace(item.Title), i18n.T(c, "tasks_session_title"))
 					row := ui.ButtonBase(c.Key("open-session")).Label(sessTitle).FillWidth().MinWidth(0).

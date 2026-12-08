@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -208,14 +209,24 @@ func (s *Service) changeCapture(ctx context.Context, root string, r *gogit.Repos
 			// Paths whose stat data no longer vouches for them are compared by
 			// the blob Git would store, in batches.
 			reread := []string{}
+			validDirs := map[string]bool{".": true}
 			for path := range paths {
 				if err := checkContext(ctx); err != nil {
 					return nil, err
 				}
-				target, e := safePath(root, path)
-				if e != nil {
-					omitted++
-					continue
+				rel := filepath.FromSlash(path)
+				dir := filepath.Dir(rel)
+				var target string
+				if validDirs[dir] {
+					target = filepath.Join(root, rel)
+				} else {
+					var e error
+					target, e = safePath(root, path)
+					if e != nil {
+						omitted++
+						continue
+					}
+					validDirs[dir] = true
 				}
 				info, e := os.Lstat(target)
 				if errors.Is(e, os.ErrNotExist) {
@@ -276,7 +287,7 @@ func (s *Service) changeCapture(ctx context.Context, root string, r *gogit.Repos
 	capture := &changeCapture{root: root, entries: []candidate{}, omitted: omitted, expires: s.now().Add(5 * time.Second)}
 	for _, path := range paths {
 		a, b := old[path], new[path]
-		if digest(a) == digest(b) {
+		if a == b || (a != nil && b != nil && *a == *b) {
 			continue
 		}
 		kind := protocol.GitChangeKindModified

@@ -165,10 +165,14 @@ func (connection *sqliteConnection) collect(statement uintptr, limit uint32) (pr
 	if err != nil {
 		return empty, err
 	}
+	readonly := sqlite3.Xsqlite3_stmt_readonly(connection.tls, statement) != 0
 	for {
 		switch code := sqlite3.Xsqlite3_step(connection.tls, statement); code {
 		case sqlite3.SQLITE_ROW:
 			if !result.retain() {
+				if readonly {
+					return result.result, nil
+				}
 				continue
 			}
 			row := make([]protocol.DatabaseValue, len(columns))

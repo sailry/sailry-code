@@ -271,7 +271,7 @@ func (w *databaseWindow) exercise(compiled bool) {
 		return w.Tester.HasText("sqlite-actual-row") && w.Tester.HasText("9223372036854775807")
 	})
 	if compiled {
-		w.Click(w.control(ui.RoleButton, "History (1)"))
+		w.Click(w.control(ui.RoleButton, "History"))
 	}
 	w.Await("history drawer did not show the executed query", func() bool {
 		return w.Tester.HasText(query)

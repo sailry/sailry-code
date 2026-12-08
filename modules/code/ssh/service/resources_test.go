@@ -80,3 +80,31 @@ func TestSSHResourceRules(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthySSHApplicationFaultClassification(t *testing.T) {
+	t.Parallel()
+	healthyCodes := []protocol.ErrorCode{
+		protocol.ErrorCodeNotFound,
+		protocol.ErrorCodePermissionDenied,
+		protocol.ErrorCodeInvalidRequest,
+		protocol.ErrorCodeConflict,
+		protocol.ErrorCodeLimitExceeded,
+	}
+	for _, code := range healthyCodes {
+		if !isHealthySSHApplicationFault(&protocol.Fault{Code: code, Message: "app"}) {
+			t.Fatalf("expected %q to be classified as healthy application fault", code)
+		}
+	}
+	unhealthy := []error{
+		nil,
+		errors.New("EOF"),
+		&protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "broken pipe"},
+		&protocol.Fault{Code: protocol.ErrorCodeCancelled, Message: "cancelled"},
+		&protocol.Fault{Code: protocol.ErrorCodeOutcomeUnknown, Message: "unknown"},
+	}
+	for _, err := range unhealthy {
+		if isHealthySSHApplicationFault(err) {
+			t.Fatalf("expected %v NOT to be classified as healthy application fault", err)
+		}
+	}
+}

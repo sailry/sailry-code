@@ -1945,6 +1945,18 @@ func (p *sshPage) renderLanding(c *ui.Context) {
 			kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "ssh_unavailable")})
 			return
 		}
-		kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "ssh_workspace_empty")})
+		kit.Result(c, kit.ResultProps{
+			Icon:  icons.Terminal,
+			Title: i18n.T(c, "ssh_workspace_empty"),
+			Extra: func() {
+				label := i18n.T(c, "ssh_new")
+				kit.Primary(c.Key("ssh-new"), label, p.locked()).Children(func() {
+					ui.Icon(c, icons.Plus).FontSize(15).Shrink(0)
+					ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
+				}).OnClick(func() {
+					p.openEditor(nil, "")
+				})
+			},
+		})
 	})
 }

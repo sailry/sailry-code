@@ -11,10 +11,13 @@ import (
 	workitems "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/process"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
+	"github.com/sailry/sailry-harness/sdk/sdktest"
 )
 
 func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		locale            string
 		wantBeacon        string
@@ -38,6 +41,7 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 		},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			profileDir := filepath.Join(root, "profile")
 			projectRoot := filepath.Join(root, "projects")
@@ -48,9 +52,12 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			env := process.NewEnvironment([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()})
 			n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
 				Assembly:    codehost.Assembly(),
 				ProjectRoot: projectRoot,
+				Environment: &env,
+				MCP:         sdktest.MCPOptions(),
 			})
 			if err != nil {
 				t.Fatalf("start demo node: %v", err)
@@ -393,6 +400,7 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 }
 
 func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	profileDir := filepath.Join(root, "profile")
 	projectRoot := filepath.Join(root, "projects")
@@ -403,9 +411,12 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	env := process.NewEnvironment([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()})
 	n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
 		Assembly:    codehost.Assembly(),
 		ProjectRoot: projectRoot,
+		Environment: &env,
+		MCP:         sdktest.MCPOptions(),
 	})
 	if err != nil {
 		t.Fatalf("start demo node: %v", err)

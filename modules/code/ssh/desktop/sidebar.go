@@ -600,7 +600,7 @@ func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isCon
 					})
 					m.Separator()
 				}
-				if m.Item(i18n.T(c, "ssh_sidebar_remove_selected", "count", len(localIDs))).Danger().Disabled(locked || len(localIDs) == 0 || cb.RemoveSelected == nil).Chosen() {
+				if m.Item(i18n.T(c, "ssh_sidebar_delete")).Danger().Disabled(locked || len(localIDs) == 0 || cb.RemoveSelected == nil).Chosen() {
 					cb.RemoveSelected(c, localIDs)
 				}
 				return

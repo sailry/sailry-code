@@ -77,7 +77,7 @@ esac
 go_checks=true
 packages=true
 if [ -n "$changed" ]; then
-  non_go_paths='^(docs/|third_party_licenses/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|(README(\.zh-CN)?|CONTRIBUTING|ARCHITECTURE|AGENTS|CHANGELOG|SECURITY|LICENSE[^/]*)\.md$|LICENSE$)'
+  non_go_paths='^(docs/|plans/|assets/readme/|third_party_licenses/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|\.github/workflows/mobile\.yml$|\.github/actions/mobile/|\.github/scripts/mobile-[^/]+\.sh$|(README(\.zh-CN)?|CONTRIBUTING|ARCHITECTURE|AGENTS|CHANGELOG|SECURITY|LICENSE[^/]*)\.md$|LICENSE$|NOTICE$|\.gitignore$)'
   go_inputs=$(grep -Ev "$non_go_paths" <<<"$changed" || true)
   if [ -z "$go_inputs" ]; then
     go_checks=false
@@ -87,7 +87,7 @@ if [ -n "$changed" ]; then
     # all five distribution packages (plus macOS/Windows platform tests) when
     # packaging, entrypoints, OS-specific files, or pinned dependencies change.
     # Ordinary main code pushes and releases verify full packaging and platform tests.
-    packaging_inputs='^(cmd/|internal/product/|go\.(mod|sum)$|dev\.sh$|modules/code/terminal/node/|\.github/(workflows/(ci|release)\.yml$|actions/(harness|native-runtime)/|scripts/(harness-revision|ci-scope)\.sh$))|_(darwin|windows|unix)(_test)?\.go$'
+    packaging_inputs='^(cmd/|internal/product/|go\.(mod|sum)$|dev\.sh$|modules/code/terminal/(node|service)/|\.github/(workflows/(ci|release)\.yml$|actions/(harness|native-runtime)/|scripts/(harness-revision|ci-scope)\.sh$))|_(darwin|windows|unix)(_test)?\.go$'
     if ! grep -Eq "$packaging_inputs" <<<"$changed"; then
       packages=false
     fi

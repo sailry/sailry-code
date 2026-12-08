@@ -99,6 +99,15 @@ func formatCell(cell protocol.DatabaseValue) string {
 	}
 }
 
+func formatCellPreview(cell protocol.DatabaseValue) string {
+	if cell.Kind == "blob" {
+		if b, ok := databaseBlobBytes(cell.Data); ok && len(b) > 256 {
+			return hex.EncodeToString(b[:256]) + "…"
+		}
+	}
+	return formatCell(cell)
+}
+
 func formatRowsTSV(rows [][]protocol.DatabaseValue) string {
 	lines := make([]string, len(rows))
 	for i, row := range rows {

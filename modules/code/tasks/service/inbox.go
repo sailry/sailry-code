@@ -347,7 +347,7 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 func (s *Store) ListInbox(project protocol.ProjectID, includeClosed bool) ([]InboxItem, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +399,7 @@ func (s *Store) HasInboxKey(key string) (exists bool, open bool, err error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return false, false, err
 	}

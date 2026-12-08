@@ -197,7 +197,11 @@ func renderTaskGroups(
 					OnClick(func() { *open = !*open })
 				if !headerHovered && !parts.Trigger.Hovered() && !jump.Hovered() && !chevron.Hovered() {
 					jump.Opacity(0)
-					chevron.Opacity(0)
+					if *open {
+						chevron.Opacity(0)
+					} else {
+						chevron.Opacity(0.55)
+					}
 				}
 				chevron.Children(func() {
 					ui.Icon(c.Key("chevron"), icons.ChevronDown).FontSize(12).TextColor(pal.HeadingInk()).Rotate(-90 * (1 - parts.Progress()))
@@ -247,9 +251,9 @@ func renderTaskGroups(
 												})
 											}
 											if projName != "" {
-												ui.Row(c.Key("proj")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-													ui.Icon(c, icons.Folder).FontSize(12).TextColor(pal.SecondaryInk())
-													ui.Text(c, projName).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine()
+												ui.Row(c.Key("proj")).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+													ui.Icon(c, icons.Folder).FontSize(12).TextColor(pal.SecondaryInk()).Shrink(0)
+													ui.Text(c, projName).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 												})
 											}
 										})
@@ -412,13 +416,23 @@ func renderProjectsTab(
 		for _, proj := range bound {
 			project := proj
 			sources := bv.projectEngineeringSources(project.ProjectID)
-			ui.Row(c.Key(project.ProjectID.String())).FillWidth().Padding(6, 8).Radius(pal.Radius).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c.Key("folder"), icons.Folder).FontSize(16).TextColor(pal.HeadingInk()).Shrink(0)
-				ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
-					ui.Text(c.Key("name"), cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
-					if len(sources) > 0 {
-						ui.Text(c.Key("src"), i18n.T(c, "tasks_sources_count", "count", len(sources))).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine()
-					}
+			row := ui.Row(c.Key(project.ProjectID.String())).FillWidth().Padding(6, 8).Radius(pal.Radius).Gap(8).AlignItems(ui.Center)
+			if row.Hovered() {
+				row.Background(pal.Hover)
+			}
+			row.Children(func() {
+				openBtn := ui.ButtonBase(c.Key("open")).Label(cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).Grow(1).Shrink(1).MinWidth(0).Gap(8).
+					Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).OnClick(func() {
+					closeThen(func() { bv.openCharterDialog(project.ProjectID) })
+				})
+				openBtn.Children(func() {
+					ui.Icon(c.Key("folder"), icons.Folder).FontSize(16).TextColor(pal.HeadingInk()).Shrink(0)
+					ui.Column(c.Key("info")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
+						ui.Text(c.Key("name"), cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
+						if len(sources) > 0 {
+							ui.Text(c.Key("src"), i18n.T(c, "tasks_sources_count", "count", len(sources))).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine()
+						}
+					})
 				})
 				cfgLabel := i18n.T(c, "tasks_project_configure")
 				srcLabel := i18n.T(c, "tasks_project_sources")
@@ -521,9 +535,9 @@ func renderStatusDot(c *ui.Context, status service.Status) {
 	dot := ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Shrink(0)
 	switch status {
 	case service.InProgress:
-		dot.Background(pal.Warning)
+		dot.Background(pal.Primary)
 	case service.InReview:
-		dot.Background(pal.Info)
+		dot.Background(pal.Warning)
 	case service.Done:
 		dot.Background(pal.Success)
 	case service.Failed:

@@ -190,23 +190,21 @@ func TestCodeDatabaseSidebarRemovesVisibleLocalProfiles(t *testing.T) {
 		}
 		b := rows[0].Bounds
 		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
-		if err := w.Tester.ChooseMenuItem("Remove selected (2)"); err != nil {
-			t.Fatalf("choose Remove selected (2): %v", err)
+		if err := w.Tester.ChooseMenuItem("Delete"); err != nil {
+			t.Fatalf("choose Delete: %v", err)
 		}
 		w.Await("confirmation did not show only the two saved local profiles", func() bool {
-			dialog, ok := w.Tester.AccessByRole(ui.RoleDialog, "")
-			if !ok || !w.Tester.HasText("Selected connections: 2. This only removes saved settings on this device.") || !w.Tester.HasText(referencedPath) {
-				return false
-			}
-			var names []string
-			for _, a := range w.Tester.AccessAll() {
-				b, d := a.Bounds, dialog.Bounds
-				if a.Role == ui.RoleText && visible(a) && b.X >= d.X && b.X+b.W <= d.X+d.W && b.Y >= d.Y && b.Y+b.H <= d.Y+d.H &&
-					slices.Contains([]string{first.Name, hidden.Name, last.Name, mirrored.Name}, a.Name) {
-					names = append(names, a.Name)
+			for _, text := range w.Tester.Texts() {
+				if strings.Contains(text, "Selected connections: 2. This only removes saved settings on this device.") &&
+					strings.Contains(text, referencedPath) &&
+					strings.Contains(text, first.Name) &&
+					strings.Contains(text, last.Name) &&
+					!strings.Contains(text, hidden.Name) &&
+					!strings.Contains(text, mirrored.Name) {
+					return true
 				}
 			}
-			return slices.Equal(names, []string{first.Name, last.Name})
+			return false
 		})
 	}
 	before := w.profiles()
@@ -272,36 +270,13 @@ func TestCodeDatabaseSidebarRemovalSnapshot(t *testing.T) {
 	}
 	b := rows[0].Bounds
 	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
-	if err := w.Tester.ChooseMenuItem("Remove selected (8)"); err != nil {
-		t.Fatalf("choose Remove selected (8): %v", err)
+	if err := w.Tester.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete: %v", err)
 	}
 
-	modalText := func(name string) (ui.AccessInfo, bool) {
-		dialog, ok := w.Tester.AccessByRole(ui.RoleDialog, "")
-		if !ok {
-			return ui.AccessInfo{}, false
-		}
-		for _, item := range w.Tester.AccessAll() {
-			b, d := item.Bounds, dialog.Bounds
-			if item.Role == ui.RoleText && item.Name == name && visible(item) && b.X >= d.X && b.X+b.W <= d.X+d.W && b.Y >= d.Y && b.Y+b.H <= d.Y+d.H {
-				return item, true
-			}
-		}
-		return ui.AccessInfo{}, false
-	}
-	var top ui.AccessInfo
-	w.Await("first removal target did not render", func() bool {
-		var ok bool
-		top, ok = modalText(names[0])
-		return ok
-	})
-	if _, ok := modalText(names[len(names)-1]); ok {
-		t.Fatal("long confirmation did not clip its scrollable target list")
-	}
-	w.Tester.Scroll(top.Bounds.X+top.Bounds.W/2, top.Bounds.Y+top.Bounds.H/2, 0, 360)
-	w.Await("last removal target did not scroll into view", func() bool {
-		_, ok := modalText(names[len(names)-1])
-		return ok
+	w.Await("system confirmation did not list batch removal targets", func() bool {
+		all := strings.Join(w.Tester.Texts(), "\n")
+		return strings.Contains(all, names[0]) && strings.Contains(all, names[len(names)-1])
 	})
 
 	changed := profiles[names[1]]
@@ -336,13 +311,13 @@ func TestCodeDatabaseSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	w.Tester.RightClickAt(secondRow.X+secondRow.W/2, secondRow.Y+secondRow.H/2)
 	w.Await("batch context menu did not open for multi-selected databases", func() bool {
 		menu := w.Tester.Menu()
-		return slices.Contains(menu, "Remove selected (2)") && slices.Contains(menu, "Move to folder") && !slices.Contains(menu, "Test connection")
+		return slices.Contains(menu, "Delete") && slices.Contains(menu, "Move to folder") && !slices.Contains(menu, "Test connection")
 	})
-	if err := w.Tester.ChooseMenuItem("Remove selected (2)"); err != nil {
-		t.Fatalf("choose Remove selected (2): %v", err)
+	if err := w.Tester.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete: %v", err)
 	}
 	w.Await("batch confirmation dialog did not open from context menu", func() bool {
-		return w.Tester.HasText("Selected connections: 2. This only removes saved settings on this device.")
+		return strings.Contains(strings.Join(w.Tester.Texts(), "\n"), "Selected connections: 2. This only removes saved settings on this device.")
 	})
 	w.Click(w.control(ui.RoleButton, "Cancel"))
 	assertSidebarSelection(w, 2, first.Name, second.Name)

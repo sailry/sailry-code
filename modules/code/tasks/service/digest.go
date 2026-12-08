@@ -128,7 +128,7 @@ func (s *Store) BuildProjectDigest(node protocol.NodeID, project protocol.Projec
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return ProjectDigest{}, err
 	}

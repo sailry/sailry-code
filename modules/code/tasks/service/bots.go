@@ -208,7 +208,7 @@ func (data *storeData) historicalBotIdentities(user protocol.UserID, projects ma
 func (s *Store) HistoricalBotIdentities(user protocol.UserID, projects map[protocol.ProjectID]string) (map[string]HistoricalBotIdentity, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (s *Store) HistoricalBotIdentities(user protocol.UserID, projects map[proto
 func (s *Store) ListBots() ([]Bot, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func (s *Store) ListBots() ([]Bot, error) {
 func (s *Store) ReadBot(id string) (Bot, bool, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return Bot{}, false, err
 	}

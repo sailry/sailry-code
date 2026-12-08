@@ -256,13 +256,16 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 			if isActive {
 				ui.Icon(c, icons.TriangleAlert).FontSize(14).TextColor(pal.Warning).Shrink(0)
 				ui.Text(c.Key("status"), headLabel).FontSize(kit.RowFont).TextColor(pal.Warning).SingleLine()
+			} else if found && liveItem.Status == service.Cancelled {
+				ui.Icon(c, icons.CircleX).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
+				ui.Text(c.Key("status"), resolvedLabel).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
 			} else {
 				ui.Icon(c, icons.Check).FontSize(14).TextColor(pal.Success).Shrink(0)
 				ui.Text(c.Key("status"), resolvedLabel).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…")
 			}
 			idLabel := fmt.Sprintf("#T-%d", spec.Item)
 			openBtn := ui.ButtonBase(c.Key("open-task")).Label(idLabel).Padding(2, 6).Radius(pal.Radius).
-				Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Cursor(ui.CursorPointer).
 				OnClick(func() {
 					if router != nil {
 						router.openTask(spec.Item)

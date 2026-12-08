@@ -180,7 +180,7 @@ func TestGitPage(t *testing.T) {
 	// menu's View options regroup them by staging and list them flat.
 	t.Run("GroupedSections", func(t *testing.T) {
 		pr, tt := pageTester(t, Changes)
-		for _, s := range []string{"Tracked · 3", "Untracked · 1", "docs", "example.md"} {
+		for _, s := range []string{"Tracked", "Untracked", "docs", "example.md"} {
 			if _, ok := tt.AccessByRole(ui.RoleTreeItem, s); !ok {
 				t.Fatalf("no row %q: %q", s, tt.Texts())
 			}
@@ -201,13 +201,13 @@ func TestGitPage(t *testing.T) {
 		if pr.view.nav.grouping != "staged" {
 			t.Fatalf("grouping %q", pr.view.nav.grouping)
 		}
-		for _, s := range []string{"Staged · 2", "Unstaged · 3"} {
+		for _, s := range []string{"Staged", "Unstaged"} {
 			if _, ok := tt.AccessByRole(ui.RoleTreeItem, s); !ok {
 				t.Fatalf("no group %q: %q", s, tt.Texts())
 			}
 		}
 		// Collapsing a group hides its rows.
-		clickRole(t, tt, ui.RoleTreeItem, "Staged · 2", 0)
+		clickRole(t, tt, ui.RoleTreeItem, "Staged", 0)
 		if _, ok := tt.AccessByRole(ui.RoleTreeItem, "legacy.go"); ok {
 			t.Fatal("the closed group still lists its changes")
 		}

@@ -102,9 +102,6 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 
 	runningQuery := w.pending != nil && !w.pending.unknown && !w.sqlOpen && w.pending.commandKind == "query_database"
 	historyLabel := i18n.T(c, "db_history")
-	if len(w.logs) > 0 {
-		historyLabel = fmt.Sprintf("%s (%d)", historyLabel, len(w.logs))
-	}
 
 	ui.Column(c.Key("db-results")).Fill().MinHeight(0).MinWidth(0).Children(func() {
 		// Results table area (modern flat: no borders, no zebra stripes, 36px rows)
@@ -146,14 +143,14 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 						if absRow < len(allRows) && col < len(allRows[absRow]) {
 							val = allRows[absRow][col]
 						}
-						text := formatCell(val)
+						text := formatCellPreview(val)
 						cell := kit.TableCell(c, dbTableRowHeight, row+1 == count).Tooltip(text)
 						cell.Children(func() {
 							color := p.Foreground
 							if val.Kind == "null" {
 								color = p.MutedForeground
 							}
-							ui.Text(c, text).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(color).SingleLine()
+							ui.Text(c, text).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(color).SingleLine().Ellipsis("…")
 						})
 					}).Grow(1).FillWidth()
 				})
@@ -184,7 +181,7 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 		ui.Row(c.Key("db-results-footer")).Height(40).FillWidth().Shrink(0).PaddingX(12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			if len(columns) > 0 {
-				ui.Text(c, i18n.T(c, "db_rows", "count", totalRows)).FontSize(kit.RowFont).FontFeatures("tnum").
+				ui.Text(c, i18n.T(c, "db_rows", "count", totalRows)).FontSize(kit.CaptionFont).FontFeatures("tnum").
 					TextColor(p.MutedForeground).SingleLine().Shrink(0)
 				if result != nil && result.Truncated {
 					ui.Text(c, i18n.T(c, "db_truncated")).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).
@@ -336,15 +333,15 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 					cell.Children(func() {
 						switch col {
 						case 0:
-							ui.Text(c, entry.sql).FontSize(kit.RowFont).TextColor(p.Foreground).SingleLine()
+							ui.Text(c, entry.sql).FontSize(kit.CaptionFont).Font("monospace").TextColor(p.Foreground).SingleLine().Ellipsis("…")
 						case 1:
 							tone := p.Foreground
 							if isErr {
-								tone = p.Warning
+								tone = p.Danger
 							}
-							ui.Text(c, statusText).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(tone).SingleLine()
+							ui.Text(c, statusText).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(tone).SingleLine()
 						case 2:
-							ui.Text(c, durText).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(p.MutedForeground).SingleLine()
+							ui.Text(c, durText).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(p.MutedForeground).SingleLine()
 						}
 					})
 				}).Grow(1).FillWidth()

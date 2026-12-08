@@ -24,6 +24,7 @@ import (
 )
 
 func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	scope := sdktest.NetworkScope{Bind: "127.0.0.1:0"}
@@ -203,6 +204,7 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 }
 
 func TestRoutedBotUsesSourceTurnModelWithoutDefaults(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	scope := sdktest.NetworkScope{Bind: "127.0.0.1:0"}

@@ -392,32 +392,28 @@ func (p *sshPage) renderHostKeyDialog(c *ui.Context, hk protocol.SshOutcomeHostK
 }
 
 func (p *sshPage) renderConfirmDialog(c *ui.Context, dlg *confirmationDialog) {
-	locked := p.locked()
 	title := i18n.T(c, dlg.titleKey)
-	p.renderDialogFrame(c, "ssh-confirm-dialog", title, 480, func() {
-		pal := theme.Of(c)
-		if len(dlg.items) == 0 {
-			ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(pal.Foreground)
-			return
+	msg := dlg.text
+	if len(dlg.items) > 0 {
+		msg += "\n\n" + strings.Join(dlg.items, "\n")
+	}
+	open := true
+	switch kit.Confirm(c.Key("ssh-confirm-dialog").Key(dlg), &open, kit.Confirmation{
+		Title:       title,
+		Message:     msg,
+		Buttons:     []string{i18n.T(c, "settings_cancel"), title},
+		Default:     0,
+		Cancel:      0,
+		Destructive: []int{1},
+	}) {
+	case 0:
+		p.confirmation = nil
+	case 1:
+		p.confirmDialog(c)
+		if p.confirmation == dlg {
+			p.confirmation = nil
 		}
-		ui.Column(c).FillWidth().Gap(8).Shrink(1).MinHeight(0).Children(func() {
-			ui.Text(c, dlg.text).FontSize(kit.RowFont).TextColor(pal.Foreground).Shrink(0)
-			ui.Scroll(c.Key("remove-items")).FillWidth().MaxHeight(240).Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					for _, item := range dlg.items {
-						ui.Text(c, item).FontSize(kit.RowFont).TextColor(pal.Foreground)
-					}
-				})
-			})
-		})
-	}, func() {
-		kit.Secondary(c.Key("cancel"), i18n.T(c, "settings_cancel")).OnClick(func() {
-			p.closeDialog()
-		})
-		kit.Danger(c.Key("confirm"), title).Disabled(locked).OnClick(func() {
-			p.confirmDialog(c)
-		})
-	})
+	}
 }
 
 func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {

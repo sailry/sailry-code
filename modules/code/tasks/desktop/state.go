@@ -350,15 +350,11 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 		changed := false
 		needRefetch := false
 		b.mu.Lock()
-		b.fetching = false
 		b.fetchedAt = time.Now()
 		b.loaded = true
 		if resp.Unchanged {
 			if resp.Version != "" {
 				b.rpcVersion = resp.Version
-			}
-			if b.reloadNeeded {
-				needRefetch = true
 			}
 		} else {
 			if resp.Version != b.rpcVersion && len(b.records) != 0 {
@@ -382,17 +378,25 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 			}
 			changed = true
 		}
-		b.mu.Unlock()
-		if needRefetch {
-			b.fetchCommandCenterStateAsync(services, "")
-			return
+		if b.reloadNeeded {
+			// Keep b.fetching == true across the handoff so UI frames cannot
+			// launch a duplicate concurrent fetch while the reload runs.
+			b.reloadNeeded = false
+			needRefetch = true
+		} else {
+			b.fetching = false
 		}
+		b.mu.Unlock()
 		if changed {
 			if services.Post != nil {
 				services.Post(func(_ *ui.Context) { b.invalidate() })
 			} else {
 				b.invalidate()
 			}
+		}
+		if needRefetch {
+			b.fetchCommandCenterStateAsync(services, "")
+			return
 		}
 	}
 	if services.Async != nil {

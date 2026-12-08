@@ -39,8 +39,10 @@ func (m *observedContactModel) Stream(ctx context.Context, c fantasy.Call) (fant
 }
 
 func TestContactDispatchesOnlyItselfAcrossProjects(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{assistant.BotDeskAssociation, assistant.SquadDeskAssociation} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			profile := filepath.Join(t.TempDir(), "profile")
 			desk := &observedContactModel{Script: nodetest.NewScript(nodetest.Step{})}
 			var primary protocol.SessionID

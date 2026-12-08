@@ -170,9 +170,10 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 				}
 				text := p.MutedForeground
 				if t.sel.selected[entry.path] {
-					row.Background(p.Hover).AccessSelected(true)
+					row.Background(p.Selected()).AccessSelected(true)
 					text = p.HoverForeground
 				} else if row.Hovered() {
+					row.Background(p.Hover)
 					text = p.Foreground
 				}
 				row.TextColor(text).Children(func() {
@@ -183,8 +184,8 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 							icon = icons.FileTreeFolderOpen
 						}
 					}
-					ui.Icon(c, icon).FontSize(16).TextColor(p.MutedForeground)
-					ui.Text(c, entry.name).FontSize(controls.RowFont).SingleLine().Shrink(1)
+					ui.Icon(c, icon).FontSize(16).TextColor(p.MutedForeground).Shrink(0)
+					ui.Text(c, entry.name).FontSize(controls.RowFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				})
 				if folder != nil {
 					item.Group(func() {

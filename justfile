@@ -27,20 +27,38 @@ native-build:
     bash dev.sh native-build
 
 # Build the Code module with the selected workspace and read-only manifests.
-build:
-    bash dev.sh build ./...
+[positional-arguments]
+build *args:
+    if [ $# -eq 0 ]; then set -- ./...; fi; bash dev.sh build "$@"
 
-# Run the Code module's Go tests; requires the native runtime.
-test:
-    bash dev.sh test ./...
+# Run the Code module's Go tests; auto-resolves local Turso runtime when built.
+[positional-arguments]
+test *args:
+    if [ $# -eq 0 ]; then set -- ./...; fi; bash dev.sh test "$@"
+
+# Run race detector on concurrency-critical packages.
+test-race:
+    unset GOROOT && export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 GOFLAGS=-mod=readonly && bash dev.sh test -race ./modules/code/tasks/service ./modules/code/tasks/node ./modules/code/ssh/service ./modules/code/ssh/service/transport ./modules/code/databases/service ./modules/code/git/service ./modules/code/terminal/service ./modules/code/terminal/node ./modules/code/worktrees/node ./internal/codecmd
 
 # Vet the Code module with the selected workspace and read-only manifests.
-vet:
-    bash dev.sh vet ./...
+[positional-arguments]
+vet *args:
+    if [ $# -eq 0 ]; then set -- ./...; fi; bash dev.sh vet "$@"
 
-# Run closed script fixtures without compiling Go or native code.
+# Run closed script fixtures in parallel without compiling Go or native code.
 test-scripts:
-    python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pids=()
+    for f in .github/scripts/test_*.py; do
+      python3 -B -m unittest discover -s .github/scripts -p "$(basename "$f")" &
+      pids+=($!)
+    done
+    status=0
+    for pid in "${pids[@]}"; do
+      wait "$pid" || status=1
+    done
+    exit "$status"
 
 # List phones and running simulators recognized by Flutter.
 mobile-devices:
@@ -59,7 +77,7 @@ mobile device="": mobile-prepare
 [working-directory('apps/mobile')]
 mobile-test: mobile-prepare
     flutter analyze
-    flutter test --concurrency=4
+    flutter test --concurrency=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # Build the Android arm64 debug APK.
 [working-directory('apps/mobile')]

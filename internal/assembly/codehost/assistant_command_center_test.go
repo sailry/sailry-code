@@ -64,6 +64,7 @@ func (m *inspectingModel) Prompts() []string {
 }
 
 func TestAssistantCommandCenterLeadWorkflowAndAutonomy(t *testing.T) {
+	t.Parallel()
 	profile := filepath.Join(t.TempDir(), "profile")
 	script := nodetest.NewScript()
 	model := &inspectingModel{Script: script}

@@ -105,8 +105,8 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	}
 	zuluBounds := button("Zulu", 0).Bounds
 	tester.RightClickAt(zuluBounds.X+zuluBounds.W/2, zuluBounds.Y+zuluBounds.H/2)
-	if err := tester.ChooseMenuItem("Remove selected (3)"); err != nil {
-		t.Fatalf("choose Remove selected (3): %v", err)
+	if err := tester.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete: %v", err)
 	}
 	if want := []protocol.SshID{beta, alpha, zulu}; !slices.Equal(removed, want) {
 		t.Fatalf("selected profiles = %v, want visible, distinct local profiles %v", removed, want)
@@ -209,14 +209,14 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	click("Replica", ui.Shift)
 	rightClick("Beta")
 	menu := tester.Menu()
-	if !slices.Contains(menu, "Remove selected (2)") || !slices.Contains(menu, "Move to folder") {
+	if !slices.Contains(menu, "Delete") || !slices.Contains(menu, "Move to folder") {
 		t.Fatalf("right-clicking a multi-selected SSH row did not show the batch context menu: %q", menu)
 	}
 	if slices.Contains(menu, "Run command") || slices.Contains(menu, "Transfer files") {
 		t.Fatalf("multi-select context menu unexpectedly showed single-item SSH actions: %q", menu)
 	}
-	if err := tester.ChooseMenuItem("Remove selected (2)"); err != nil {
-		t.Fatalf("choose Remove selected (2): %v", err)
+	if err := tester.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete: %v", err)
 	}
 	tester.Frame()
 	if want := []protocol.SshID{alpha, beta}; !slices.Equal(removedBatch, want) {

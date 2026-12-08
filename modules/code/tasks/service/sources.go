@@ -284,6 +284,7 @@ func cloneProjectSource(src ProjectSource) ProjectSource {
 	src.Labels = slices.Clone(src.Labels)
 	src.LinearStates = slices.Clone(src.LinearStates)
 	src.ExternalMembers = slices.Clone(src.ExternalMembers)
+	src.ConfiguredSecrets = slices.Clone(src.ConfiguredSecrets)
 	src.Config = maps.Clone(src.Config)
 	src.UnconfirmedWrites = maps.Clone(src.UnconfirmedWrites)
 	return src
@@ -681,7 +682,7 @@ func sourceTargetChanged(a, b ProjectSource) bool {
 func (s *Store) ListProjectSources(project protocol.ProjectID) ([]ProjectSource, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +704,7 @@ func (s *Store) ReadSourceByID(id string) (ProjectSource, bool, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return ProjectSource{}, false, err
 	}
@@ -724,7 +725,7 @@ func (s *Store) ListContactSources(recipient string) ([]ProjectSource, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -745,7 +746,7 @@ func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (Projec
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return ProjectSource{}, false, err
 	}
@@ -1065,7 +1066,7 @@ func (s *Store) MaxOpenTriageSeq(project protocol.ProjectID) (uint64, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return 0, err
 	}
@@ -1080,7 +1081,7 @@ func (s *Store) ListOpenTriageSince(project protocol.ProjectID, sinceSeq uint64)
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, sinceSeq, err
 	}
@@ -1110,7 +1111,7 @@ func (data *storeData) maxProjectTriageSeq(project protocol.ProjectID) uint64 {
 func (s *Store) ListTriageItems(project protocol.ProjectID, includeClosed bool) ([]TriageItem, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -1135,7 +1136,7 @@ func (s *Store) ReadTriageItem(id uint64) (TriageItem, bool, error) {
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return TriageItem{}, false, err
 	}

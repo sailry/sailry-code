@@ -43,7 +43,7 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 	w.Click(w.control(ui.RoleButton, alpha.Name))
 	b := w.control(ui.RoleButton, beta.Name).Bounds
 	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
-	removeLabel := strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")
+	removeLabel := sshText("ssh_sidebar_delete")
 	confirmText := strings.ReplaceAll(sshText("ssh_remove_selected_confirm"), "%{count}", "2")
 	profileLabel := func(p protocol.SshProfile) string {
 		return fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.Username, p.Host, p.Port)
@@ -57,11 +57,12 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 	}
 	openRemoveSelected()
 	w.Await("bulk confirmation did not list exactly the two saved profiles", func() bool {
-		return w.Tester.HasText(confirmText) && w.Tester.HasText(profileLabel(alpha)) &&
-			w.Tester.HasText(profileLabel(beta)) && !w.Tester.HasText(profileLabel(keep))
+		all := strings.Join(w.Tester.Texts(), "\n")
+		return strings.Contains(all, confirmText) && strings.Contains(all, profileLabel(alpha)) &&
+			strings.Contains(all, profileLabel(beta)) && !strings.Contains(all, profileLabel(keep))
 	})
 	w.Click(w.control(ui.RoleButton, sshText("settings_cancel")))
-	w.Await("cancel did not dismiss the bulk confirmation", func() bool { return !w.Tester.HasText(confirmText) })
+	w.Await("cancel did not dismiss the bulk confirmation", func() bool { return !strings.Contains(strings.Join(w.Tester.Texts(), "\n"), confirmText) })
 	before := support.Result[[]protocol.SshProfile](t, w.Do(protocol.Command{Kind: "list_ssh"}))
 	want := map[protocol.SshID]uint64{alpha.ID: alpha.Revision, beta.ID: beta.Revision, keep.ID: keep.Revision}
 	for _, profile := range before {
@@ -106,7 +107,7 @@ func TestCodeSSHRemoveSelectedHonorsConfirmedRevisions(t *testing.T) {
 	b := betaRow.Bounds
 	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
 	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
-	if err := w.Tester.ChooseMenuItem(strings.ReplaceAll(sshText("ssh_sidebar_remove_selected"), "%{count}", "2")); err != nil {
+	if err := w.Tester.ChooseMenuItem(sshText("ssh_sidebar_delete")); err != nil {
 		t.Fatalf("choose batch remove: %v", err)
 	}
 	confirm := w.control(ui.RoleButton, sshText("settings_delete"))

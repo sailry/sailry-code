@@ -480,7 +480,7 @@ func (s *dbSidebar) renderRow(c *ui.Context, item protocol.DatabaseProfile, inCo
 					})
 					m.Separator()
 				}
-				if m.Item(i18n.T(c, "db_sidebar_remove_selected", "count", len(batchProfiles))).Danger().Disabled(locked || len(batchProfiles) == 0).Chosen() {
+				if m.Item(i18n.T(c, "db_sidebar_delete")).Danger().Disabled(locked || len(batchProfiles) == 0).Chosen() {
 					s.owner.confirmRemoveProfiles(c, batchProfiles)
 				}
 				return

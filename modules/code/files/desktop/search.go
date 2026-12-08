@@ -69,9 +69,11 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 				key, text string
 				value     *bool
 			}{{"file_search_case", "Aa", &query.CaseSensitive}, {"file_search_regex", ".*", &query.Regex}} {
-				controls.Ghost(c.Key(toggle.key), i18n.T(c, toggle.key), *toggle.value).Height(28).PaddingX(8).Children(func() {
+				tip := i18n.T(c, toggle.key)
+				btn := controls.Ghost(c.Key(toggle.key), tip, *toggle.value).Height(28).PaddingX(8).Children(func() {
 					ui.Text(c, toggle.text).FontSize(controls.RowFont)
 				}).OnClick(func() { *toggle.value = !*toggle.value; t.resetSearch() })
+				controls.Tooltip(c, btn, tip)
 			}
 			ui.Spacer(c)
 			running := t.search.running
@@ -85,12 +87,19 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 	result, running := t.search.result, t.search.running
 	muted := theme.MutedForeground(c)
 	if running {
-		ui.Text(c, i18n.T(c, "file_search_running")).FontSize(controls.RowFont).PaddingX(12).TextColor(muted)
+		ui.Row(c.Key("running")).PaddingX(12).Gap(8).AlignItems(ui.Center).Children(func() {
+			controls.Loader(c, 12)
+			ui.Text(c, i18n.T(c, "file_search_running")).FontSize(controls.CaptionFont).TextColor(muted)
+		})
 	} else if result != nil && result.Partial {
-		ui.Text(c, i18n.T(c, "file_search_partial")).FontSize(controls.RowFont).PaddingX(12).TextColor(muted)
+		ui.Text(c, i18n.T(c, "file_search_partial")).FontSize(controls.CaptionFont).PaddingX(12).TextColor(muted)
 	}
 	ui.Scroll(c.Key("search-results")).Grow(1).MinHeight(0).Padding(8).Children(func() {
-		if result == nil || result.Failed {
+		if result == nil {
+			return
+		}
+		if result.Failed {
+			controls.Result(c, controls.ResultProps{Icon: icons.Close, Title: i18n.T(c, "activity_failed")}).Grow(1).Justify(ui.Center)
 			return
 		}
 		if len(result.Matches) == 0 {
@@ -100,9 +109,9 @@ func (t *fileTree) renderSearch(c *ui.Context) {
 		for index, match := range result.Matches {
 			label := fmt.Sprintf("%s:%d", match.Path, match.Line)
 			controls.Ghost(c.Key(index), label, false).FillWidth().Padding(6, 8).Justify(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, label).FontSize(controls.RowFont).SingleLine()
-					ui.Text(c, match.Text).FontSize(controls.RowFont).SingleLine().TextColor(muted)
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(controls.TitleGap).Children(func() {
+					ui.Text(c, label).FontSize(controls.RowFont).FontFeatures("tnum").SingleLine().Ellipsis("…")
+					ui.Text(c, match.Text).FontSize(controls.CaptionFont).Font("monospace").SingleLine().Ellipsis("…").TextColor(muted)
 				})
 			}).OnClick(func() {
 				if t.project.Actions != nil && t.project.Actions.OpenManagedFile != nil {

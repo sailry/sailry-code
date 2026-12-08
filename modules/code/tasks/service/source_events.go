@@ -436,7 +436,7 @@ func (s *Store) FindSourceReceiptByTurn(turn protocol.TurnID) (ProjectSource, So
 	}
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return ProjectSource{}, SourceReceipt{}, false, err
 	}

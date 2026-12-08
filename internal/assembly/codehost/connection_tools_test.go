@@ -152,7 +152,7 @@ func TestConnectionTools(t *testing.T) {
 		{"parent path", session, []protocol.ConversationReference{target("file", text("../note.txt"))}, protocol.ErrorCodeInvalidRequest, "expected a normalized worktree-relative path"},
 		{"managed worktree path", session, []protocol.ConversationReference{target("directory", text(".sailry/worktrees/other"))}, protocol.ErrorCodePermissionDenied, managedWorktreePrefix},
 		{"role outside the roster", session, []protocol.ConversationReference{target("agent", &protocol.RoleReference{ID: protocol.NewRoleID(), Revision: 1})}, protocol.ErrorCodeInvalidRequest, roster},
-		{"two roles", session, []protocol.ConversationReference{target("agent", role(0)), target("agent", role(1))}, protocol.ErrorCodeInvalidRequest, roster},
+		{"repeated role", session, []protocol.ConversationReference{target("agent", role(0)), target("agent", role(0))}, protocol.ErrorCodeInvalidRequest, labels},
 		{"missing session", session, []protocol.ConversationReference{target("session", &unknownSession)}, protocol.ErrorCodeNotFound, "session does not exist on this Node"},
 		{"session of another project", session, []protocol.ConversationReference{target("session", &detached.ID)}, protocol.ErrorCodeWrongTarget, "conversation belongs to another project"},
 		{"foreign attachment", session, []protocol.ConversationReference{target("attachment", &unknownAttachment)}, protocol.ErrorCodeInvalidRequest, "attachment references require an attachment of the same input"},

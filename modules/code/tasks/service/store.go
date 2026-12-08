@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -260,6 +261,7 @@ type storeLockEntry struct {
 	db              native.ModuleDB
 	initDB          native.ModuleDB
 	dbSeq           uint64
+	metaEnv         []byte
 	fileInfo        fs.FileInfo
 	modTimeNano     int64
 	size            int64
@@ -536,11 +538,21 @@ func validateWeeklySchedule(enabled bool, hour, minute int, tz string, weekdays 
 	return nil
 }
 
+var testSkipSync atomic.Bool
+
+// SetTestSkipSync skips file/directory fsync barriers in JSON Store.save for
+// fast ephemeral test fixtures. Production callers must never call this.
+func SetTestSkipSync(skip bool) func() {
+	prev := testSkipSync.Swap(skip)
+	return func() { testSkipSync.Store(prev) }
+}
+
 // Store reads and writes the Assistant data owned by a single profile.
 type Store struct {
-	path    string
-	pathErr error
-	db      native.ModuleDB
+	path      string
+	pathErr   error
+	db        native.ModuleDB
+	forceSync bool
 }
 
 // NewStore uses the supplied profile directory. Store operations reject an
@@ -565,6 +577,7 @@ func NewStoreWithDB(profileDir string, db native.ModuleDB) *Store {
 		entry.initDB = nil
 		entry.hasCache = false
 		entry.dbSeq = 0
+		entry.metaEnv = nil
 		storeLocksMu.Unlock()
 		entry.mu.Unlock()
 	}
@@ -584,6 +597,7 @@ func (s *Store) DetachDB() {
 		entry.initDB = nil
 		entry.hasCache = false
 		entry.dbSeq = 0
+		entry.metaEnv = nil
 	}
 	storeLocksMu.Unlock()
 	entry.mu.Unlock()
@@ -938,6 +952,7 @@ func (s *Store) loadReadOnly() (*storeData, error) {
 	entry := s.lockEntry()
 	if info, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
 		entry.hasCache = false
+		entry.metaEnv = nil
 		entry.fileInfo = nil
 		empty := &storeData{
 			Version:     storeVersion,
@@ -974,6 +989,7 @@ func (s *Store) load() (storeData, error) {
 	entry := s.lockEntry()
 	if info, statErr := os.Stat(s.path); errors.Is(statErr, os.ErrNotExist) {
 		entry.hasCache = false
+		entry.metaEnv = nil
 		entry.fileInfo = nil
 		data := storeData{
 			Version:     storeVersion,
@@ -996,6 +1012,7 @@ func (s *Store) load() (storeData, error) {
 	file, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		entry.hasCache = false
+		entry.metaEnv = nil
 		entry.fileInfo = nil
 		data.Version = storeVersion
 		data.Items = []Item{}
@@ -1090,11 +1107,13 @@ func (s *Store) load() (storeData, error) {
 	if info != nil {
 		entry.data = cloneStoreData(data)
 		entry.hasCache = true
+		entry.metaEnv = nil
 		entry.fileInfo = info
 		entry.modTimeNano = info.ModTime().UnixNano()
 		entry.size = info.Size()
 	} else {
 		entry.hasCache = false
+		entry.metaEnv = nil
 		entry.fileInfo = nil
 	}
 	return data, nil
@@ -1244,7 +1263,7 @@ func (s *Store) ContactPermission(target string) (protocol.Permission, error) {
 	key := NormalizeContactPermissionTarget(target)
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return protocol.PermissionSmart, err
 	}
@@ -1309,7 +1328,7 @@ func (s *Store) SetContactPermission(target string, perm protocol.Permission) er
 func (s *Store) RecordPosition() (uint64, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return 0, err
 	}
@@ -1336,8 +1355,11 @@ func (s *Store) save(data storeData) error {
 	if err := json.NewEncoder(file).Encode(data); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
-		return err
+	doSync := s.forceSync || !testSkipSync.Load()
+	if doSync {
+		if err := file.Sync(); err != nil {
+			return err
+		}
 	}
 	if err := file.Close(); err != nil {
 		return err
@@ -1346,9 +1368,11 @@ func (s *Store) save(data storeData) error {
 	if err := os.Rename(name, s.path); err != nil {
 		return err
 	}
-	if dir, dirErr := os.Open(filepath.Dir(s.path)); dirErr == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	if doSync {
+		if dir, dirErr := os.Open(filepath.Dir(s.path)); dirErr == nil {
+			_ = dir.Sync()
+			_ = dir.Close()
+		}
 	}
 	cached := cloneStoreData(data)
 	cached.rebuildIndexes()
@@ -1356,11 +1380,13 @@ func (s *Store) save(data storeData) error {
 	if info, statErr := os.Stat(s.path); statErr == nil {
 		entry.data = cached
 		entry.hasCache = true
+		entry.metaEnv = nil
 		entry.fileInfo = info
 		entry.modTimeNano = info.ModTime().UnixNano()
 		entry.size = info.Size()
 	} else {
 		entry.hasCache = false
+		entry.metaEnv = nil
 		entry.fileInfo = nil
 	}
 	entry.pendingNotify = true

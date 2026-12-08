@@ -27,14 +27,16 @@ type WatchFilter struct {
 	indexDirty bool
 }
 
-// A filter may outlive thousands of batches. Keep base rules and at most one
-// ancestor chain, never an inventory of ignore files elsewhere in the tree.
+// A filter may outlive thousands of batches. Keep base rules and a bounded
+// per-directory cache of ancestor ignore matchers so alternating edits across
+// sibling directories hit the cache in O(1).
+const watchMatcherCacheCap = 512
+
 type watchMatcher struct {
 	root, common string
 	base         []gitignore.Pattern
 	baseLoaded   bool
-	parent       string
-	cached       gitignore.Matcher
+	cached       map[string]gitignore.Matcher
 }
 
 func appendIgnore(anchor *os.Root, name string, domain []string, patterns []gitignore.Pattern) ([]gitignore.Pattern, error) {
@@ -62,8 +64,8 @@ func appendIgnore(anchor *os.Root, name string, domain []string, patterns []giti
 
 func (m *watchMatcher) match(parts []string, isDir bool) (bool, error) {
 	parent := filepath.Join(m.root, filepath.Join(parts[:len(parts)-1]...))
-	if m.cached != nil && m.parent == parent {
-		return m.cached.Match(parts, isDir), nil
+	if matcher, ok := m.cached[parent]; ok && matcher != nil {
+		return matcher.Match(parts, isDir), nil
 	}
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
@@ -118,8 +120,13 @@ func (m *watchMatcher) match(parts []string, isDir bool) (bool, error) {
 	if matcher == nil || len(patterns) != builtLen {
 		matcher = gitignore.NewMatcher(patterns)
 	}
-	m.parent, m.cached = parent, matcher
-	return m.cached.Match(parts, isDir), nil
+	if m.cached == nil {
+		m.cached = make(map[string]gitignore.Matcher, 16)
+	} else if len(m.cached) >= watchMatcherCacheCap {
+		clear(m.cached)
+	}
+	m.cached[parent] = matcher
+	return matcher.Match(parts, isDir), nil
 }
 
 // Inventory and staging must not admit an untracked file on unreadable rules.
@@ -151,11 +158,11 @@ func watchRoots(root string, r *gogit.Repository) ([]string, error) {
 	return result, nil
 }
 func NewWatchFilter(root string) (*WatchFilter, error) {
-	f := &WatchFilter{root: root}
+	f := &WatchFilter{root: filepath.Clean(root)}
 	return f, f.refresh(context.Background())
 }
 func (s *Service) NewWatchFilter(ctx context.Context, root string) (*WatchFilter, []string, error) {
-	f := &WatchFilter{root: root, service: s}
+	f := &WatchFilter{root: filepath.Clean(root), service: s}
 	if err := f.refresh(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -242,8 +249,12 @@ func (f *WatchFilter) Changed(paths []string) bool {
 				relevant = true
 			}
 			// A directory rename may replace rules without naming .gitignore.
-			if f.matcher != nil && f.matcher.cached != nil && pathWithin(f.matcher.parent, ancestor) {
-				f.matcher.cached = nil
+			if f.matcher != nil && len(f.matcher.cached) > 0 {
+				for dir := range f.matcher.cached {
+					if pathWithin(dir, ancestor) {
+						delete(f.matcher.cached, dir)
+					}
+				}
 			}
 		case ".", "commondir":
 			f.reopen, relevant = true, true
@@ -251,7 +262,8 @@ func (f *WatchFilter) Changed(paths []string) bool {
 			f.indexDirty, relevant = true, true
 		case "config", "config.worktree", "info", "info/exclude":
 			if f.matcher != nil {
-				f.matcher.baseLoaded, f.matcher.cached = false, nil
+				f.matcher.baseLoaded = false
+				clear(f.matcher.cached)
 			}
 			relevant = true
 		default:

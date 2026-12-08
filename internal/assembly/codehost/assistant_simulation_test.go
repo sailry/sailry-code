@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,7 +141,7 @@ func simWaitSessionIdle(t *testing.T, owner *node.Node, id protocol.SessionID) {
 		if !busy {
 			return
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cur := simReadSession(t, owner, id)
 	t.Fatalf("timed out waiting for session %s to become idle: activity=%+v run=%+v", id, cur.Activity, cur.Activity.Run)
@@ -198,6 +201,7 @@ func simSetupMultiModelProvider(t *testing.T, owner *node.Node, models ...string
 //     and primary execution sessions expose deferred read_project_task scoped
 //     strictly to their own project.
 func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T) {
+	t.Parallel()
 	profile := filepath.Join(t.TempDir(), "profile")
 	desk := nodetest.NewScript(nodetest.Step{})
 
@@ -331,7 +335,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 			if len(got) >= want {
 				return got
 			}
-			time.Sleep(25 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		mu.Lock()
 		got := slices.Clone(capturesBySess[sess])
@@ -383,7 +387,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 		if task1.ID != 0 {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if task1.ID == 0 || task1.Assignment == (protocol.SessionID{}) {
 		t.Fatalf("task #1 with execution session not created: %+v", listTasks())
@@ -599,7 +603,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 		if task2.ID != 0 {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if task2.ID == 0 || task2.Assignment == (protocol.SessionID{}) {
 		t.Fatalf("task #2 not created: %+v", listTasks())
@@ -635,6 +639,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 //     complete_task_pre_review(outcome="done") and finishes the card cleanly.
 //  3. A failing execution turn does not falsely mark a task Done.
 func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testing.T) {
+	t.Parallel()
 	profile := filepath.Join(t.TempDir(), "profile")
 	desk := nodetest.NewScript(nodetest.Step{})
 
@@ -799,7 +804,7 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 		if settled.ID != 0 {
 			break
 		}
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if settled.Status != assistant.Done {
 		t.Fatalf("expected task #1 to finish via pre-review rework->done loop, got items: %+v", listTasks())
@@ -860,7 +865,7 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 		if failedCard.ID != 0 {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if failedCard.ID == 0 {
 		t.Fatalf("failing task card was not created: %+v", listTasks())
@@ -870,6 +875,191 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 		if it.ID == failedCard.ID && it.Status == assistant.Done {
 			t.Fatalf("failed execution turn falsely marked task #%d Done: %+v", it.ID, it)
 		}
+	}
+}
+
+// TestSimulationRealProviderCancelAndColdRestart exercises a realistic Node
+// lifecycle: real save_provider + real git repo, mid-turn stop_turn cancellation,
+// and full cold Node stop/restart on the same profile directory verifying durable
+// transcript recovery and continued turn execution.
+func TestSimulationRealProviderCancelAndColdRestart(t *testing.T) {
+	t.Parallel()
+	profile := filepath.Join(t.TempDir(), "profile")
+	repoDir := t.TempDir()
+	if gitBin, err := exec.LookPath("git"); err == nil {
+		for _, args := range [][]string{
+			{"init", "-b", "main"},
+			{"config", "user.name", "Sim"},
+			{"config", "user.email", "sim@example.invalid"},
+			{"commit", "--allow-empty", "-m", "init"},
+		} {
+			cmd := exec.CommandContext(t.Context(), gitBin, args...)
+			cmd.Dir = repoDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+
+	held := &nodetest.HeldModel{Started: make(chan struct{}), Release: make(chan struct{})}
+	var heldOnce sync.Once
+	releaseHeld := func() { heldOnce.Do(func() { close(held.Release) }) }
+	t.Cleanup(releaseHeld)
+
+	var useHeld atomic.Bool
+	useHeld.Store(true)
+	modelFn := func(context.Context, sdktest.Binding) (fantasy.LanguageModel, error) {
+		if useHeld.Load() {
+			return held, nil
+		}
+		return nodetest.NewScript(nodetest.Step{Text: "Recovered cleanly after cold restart."}), nil
+	}
+
+	owner1 := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: modelFn})
+	_, cfg := simSetupMultiModelProvider(t, owner1, "sim-main")
+	proj := nodetest.Do[protocol.Project](t, owner1, protocol.Command{
+		Kind: "create_project",
+		Data: protocol.ProjectsDraft{Name: "SimRepo", Path: repoDir, Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()},
+	})
+	sess := nodetest.Do[protocol.Session](t, owner1, protocol.Command{
+		Kind: "create_session",
+		Data: protocol.CommandCreateSessionPayload{Project: &proj.ID, Config: &cfg},
+	})
+
+	// 1. Mid-turn cancellation via real stop_turn command.
+	queued := nodetest.Do[protocol.QueuedTurn](t, owner1, protocol.Command{
+		Kind: "submit_turn",
+		Data: protocol.CommandSubmitTurnPayload{
+			Session:          sess.ID,
+			ExpectedRevision: sess.Revision,
+			Message:          protocol.ConversationInput{Text: "Long running work to cancel"},
+		},
+	})
+	select {
+	case <-held.Started:
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for held turn to start")
+	}
+	nodetest.Command(t, owner1, nodetest.DecodeCommand(t, "stop_turn", map[string]any{"turn": queued.ID}))
+	releaseHeld()
+	simWaitSessionIdle(t, owner1, sess.ID)
+	afterStop := simReadSession(t, owner1, sess.ID)
+	if afterStop.Activity.Run != nil && afterStop.Activity.Run.Status == protocol.ConversationStatusCompleted {
+		t.Fatalf("cancelled turn unexpectedly completed: %+v", afterStop.Activity.Run)
+	}
+
+	// 2. Cold stop & restart on the exact same profile directory.
+	if err := owner1.Stop(context.Background()); err != nil {
+		t.Fatalf("owner1.Stop: %v", err)
+	}
+	useHeld.Store(false)
+	owner2 := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: modelFn})
+	t.Cleanup(func() { _ = owner2.Stop(context.Background()) })
+
+	restored := simReadSession(t, owner2, sess.ID)
+	turn2 := nodetest.Do[protocol.QueuedTurn](t, owner2, protocol.Command{
+		Kind: "submit_turn",
+		Data: protocol.CommandSubmitTurnPayload{
+			Session:          restored.ID,
+			ExpectedRevision: restored.Revision,
+			Message:          protocol.ConversationInput{Text: "Continue after restart"},
+		},
+	})
+	assistantAwaitTurn(t, owner2, turn2, func(protocol.ConversationApproval) string { return "approve" })
+	simWaitSessionIdle(t, owner2, restored.ID)
+	final := simReadSession(t, owner2, restored.ID)
+	if final.Activity.Run == nil || final.Activity.Run.Status != protocol.ConversationStatusCompleted {
+		t.Fatalf("post-restart turn did not complete: %+v", final.Activity.Run)
+	}
+}
+
+// TestSimulationMultiBotParallelProjectMention verifies that addressing two
+// distinct Bots (@alpha @beta) in a single project session turn executes both
+// child roles concurrently and synthesizes their outputs cleanly.
+func TestSimulationMultiBotParallelProjectMention(t *testing.T) {
+	t.Parallel()
+	profile := filepath.Join(t.TempDir(), "profile")
+
+	var (
+		mu          sync.Mutex
+		parentSess  protocol.SessionID
+		childStarts int
+		bothStarted = make(chan struct{})
+		childSess   = map[protocol.SessionID]bool{}
+	)
+	modelFn := func(ctx context.Context, b sdktest.Binding) (fantasy.LanguageModel, error) {
+		mu.Lock()
+		isChild := parentSess != (protocol.SessionID{}) && b.Session != parentSess
+		if isChild && !childSess[b.Session] {
+			childSess[b.Session] = true
+			childStarts++
+			if childStarts == 2 {
+				close(bothStarted)
+			}
+		}
+		mu.Unlock()
+		if isChild {
+			select {
+			case <-bothStarted:
+			case <-time.After(10 * time.Second):
+				return nil, fmt.Errorf("multi-bot roles did not execute concurrently (session=%s)", b.Session)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return nodetest.NewScript(nodetest.Step{Text: "Report from child " + b.Session.String()}), nil
+		}
+		return nodetest.NewScript(nodetest.Step{Text: "Combined synthesis from alpha and beta."}), nil
+	}
+
+	owner := nodetest.Start(t, profile, nil, node.Options{Assembly: codehost.Assembly(), Model: modelFn})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	_, cfg := simSetupMultiModelProvider(t, owner, "sim-main")
+	proj := nodetest.Do[protocol.Project](t, owner, protocol.Command{
+		Kind: "create_project",
+		Data: protocol.ProjectsDraft{Name: "MultiBotProj", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance()},
+	})
+
+	putBot := func(key string) nativeprotocol.RoleProfile {
+		out := nodetest.Command(t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{
+			"expected_revision": 0,
+			"role": map[string]any{
+				"id": protocol.NewRoleID(), "revision": 0, "key": key, "name": key,
+				"description": key, "read_only": true, "skills": []string{}, "instructions": "Reply concisely.",
+			},
+		}))
+		return out.Data.(nativeprotocol.RoleProfile)
+	}
+	alpha := putBot("alpha")
+	beta := putBot("beta")
+
+	sess := nodetest.Do[protocol.Session](t, owner, protocol.Command{
+		Kind: "create_session",
+		Data: protocol.CommandCreateSessionPayload{Project: &proj.ID, Config: &cfg},
+	})
+	mu.Lock()
+	parentSess = sess.ID
+	mu.Unlock()
+	turn := nodetest.Do[protocol.QueuedTurn](t, owner, protocol.Command{
+		Kind: "submit_turn",
+		Data: protocol.CommandSubmitTurnPayload{
+			Session:          sess.ID,
+			ExpectedRevision: sess.Revision,
+			Message: protocol.ConversationInput{
+				Text: "Ask @alpha and @beta to review in parallel",
+				References: []protocol.ConversationReference{
+					{Target: protocol.ConversationReferenceTarget{Kind: "agent", Data: &protocol.RoleReference{ID: alpha.ID, Revision: alpha.Revision}}, Label: "@alpha"},
+					{Target: protocol.ConversationReferenceTarget{Kind: "agent", Data: &protocol.RoleReference{ID: beta.ID, Revision: beta.Revision}}, Label: "@beta"},
+				},
+			},
+		},
+	})
+	assistantAwaitTurn(t, owner, turn, func(protocol.ConversationApproval) string { return "approve" })
+	simWaitSessionIdle(t, owner, sess.ID)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(childSess) != 2 {
+		t.Fatalf("expected 2 distinct concurrent child role sessions, got %d", len(childSess))
 	}
 }
 

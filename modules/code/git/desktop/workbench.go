@@ -146,14 +146,25 @@ func (pr *repository) canStage(e native.WorkspaceChange, file bool) bool {
 
 // A frame needs only the checkbox state. Materialize the action paths on input.
 func (pr *repository) stageState(row *changeRow) (checked, mixed, enabled bool) {
-	allStaged := true
-	var staged, stageable bool
-	row.visitChanges(func(e native.WorkspaceChange) bool {
-		staged = staged || e.Staged != ""
-		allStaged = allStaged && e.Staged != "" && e.Unstaged == "" && !e.Untracked
-		stageable = stageable || pr.canStage(e, row.entry != nil)
-		return !(staged && !allStaged && stageable)
-	})
+	hasConflicts := pr.live() && len(pr.liveState().Conflicts) > 0
+	var staged, allStaged, stageable bool
+	if !hasConflicts || row.entry != nil {
+		// Conflict-free rows and individual file rows use the O(1) precomputed
+		// bottom-up summary (a conflicted file is still stageable on its own row).
+		staged = row.hasStaged
+		allStaged = row.allStaged
+		stageable = row.hasStageable
+	} else {
+		allStaged = row.allStaged
+		staged = row.hasStaged
+		row.visitChanges(func(e native.WorkspaceChange) bool {
+			if pr.canStage(e, false) {
+				stageable = true
+				return false
+			}
+			return true
+		})
+	}
 	scope := row.scope()
 	checked = scope == "staged" || scope == "all" && allStaged
 	mixed = scope == "all" && !checked && staged
@@ -166,10 +177,10 @@ func (pr *repository) stageState(row *changeRow) (checked, mixed, enabled bool) 
 // stats is a change's +N −M, each only when not 0.
 func stats(c *ui.Context, p *theme.Palette, add, del int) {
 	if add > 0 {
-		ui.Textf(c, "+%d", add).FontSize(kit.CaptionFont).Shrink(0).TextColor(p.Success)
+		ui.Textf(c, "+%d", add).FontSize(kit.CaptionFont).FontFeatures("tnum").Shrink(0).TextColor(p.Success)
 	}
 	if del > 0 {
-		ui.Textf(c, "−%d", del).FontSize(kit.CaptionFont).Shrink(0).TextColor(p.Danger)
+		ui.Textf(c, "−%d", del).FontSize(kit.CaptionFont).FontFeatures("tnum").Shrink(0).TextColor(p.Danger)
 	}
 }
 
@@ -194,7 +205,7 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 	p := theme.Of(c)
 	v := &pr.view
 	if len(pr.Data.Changes) == 0 {
-		kit.Result(c, kit.ResultProps{Icon: icons.Network, Title: i18n.T(c, "git_no_changes")}).Grow(1).Justify(ui.Center)
+		kit.Result(c, kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, "git_no_changes")}).Grow(1).Justify(ui.Center)
 		return
 	}
 	g := pr.menus(c)
@@ -229,16 +240,18 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 				depth := max(item.Depth()-skip, 0)
 				label := r.label
 				group := r.entries != nil
+				groupCount := ""
 				if group {
-					label = i18n.T(c, label) + " · " + strconv.Itoa(len(r.entries))
+					label = i18n.T(c, label)
+					groupCount = strconv.Itoa(len(r.entries))
 				}
 				row := item.Row.Height(rowHeight).PaddingStart(8 + 14*float32(depth)).PaddingEnd(8).Gap(8).Radius(p.Radius).
 					Cursor(ui.CursorPointer).Label(label).TextColor(p.MutedForeground)
 				switch {
 				case r.id == selected && !group:
-					row.Background(p.Hover).TextColor(p.HoverForeground).AccessSelected(true)
+					row.Background(p.Selected()).TextColor(p.HoverForeground).AccessSelected(true)
 				case row.Hovered():
-					row.TextColor(p.Foreground)
+					row.Background(p.Hover).TextColor(p.Foreground)
 				}
 				pick := func() {
 					v.current = r.id
@@ -273,11 +286,14 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 					case !group:
 						ui.Icon(c, icons.Folder).FontSize(16).Shrink(0).TextColor(p.MutedForeground)
 					}
-					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
-						ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+						if groupCount != "" {
+							ui.Text(c, groupCount).FontSize(kit.CaptionFont).FontFeatures("tnum").SingleLine().Shrink(0).TextColor(p.MutedForeground)
+						}
 						if r.entry != nil && !v.nav.hierarchical {
 							if dir := parentDir(r.entry.Path); dir != "" {
-								ui.Text(c, dir).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0).MaxWidthPercent(40).TextColor(p.MutedForeground)
+								ui.Text(c, dir).FontSize(kit.CaptionFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).MaxWidthPercent(40).TextColor(p.MutedForeground)
 							}
 						}
 					})
@@ -547,7 +563,7 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 	p := theme.Of(c)
 	v := &pr.view
 	if len(pr.Data.Changes) == 0 {
-		kit.Result(c, kit.ResultProps{Icon: icons.Network, Title: i18n.T(c, "git_no_changes")}).Grow(1).Justify(ui.Center)
+		kit.Result(c, kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, "git_no_changes")}).Grow(1).Justify(ui.Center)
 		return
 	}
 	add, del := 0, 0

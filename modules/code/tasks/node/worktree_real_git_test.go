@@ -92,11 +92,13 @@ func (h *cardGitHost) RunLocalWorkspaceCommand(ctx context.Context, cmd protocol
 }
 
 func TestCardAcceptManualMergeRealGit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git executable required")
 	}
 	for _, scenario := range []string{"merged second parent", "source deleted unmerged", "same tree different commit", "dirty source", "source advanced", "dirty target", "target staged during proof", "target changed during proof", "stale card revision"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)

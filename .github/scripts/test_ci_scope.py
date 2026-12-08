@@ -192,14 +192,17 @@ sys.stdout.write(response.read_text())
         self.assert_failed(self.run_scope(BEFORE=bad), "Cannot read the previous main Desktop version")
 
     def test_ordinary_main_and_pull_request_lanes_are_unchanged(self):
-        self.commit("docs/guide.md", "docs\n")
-        self.assert_scope(self.run_scope(), "false", "false")
-        self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "false", "false")
+        for path in ("docs/guide.md", "plans/design.md", "assets/readme/hero.png", "NOTICE"):
+            with self.subTest(non_go=path):
+                self.commit(path, "non-go\n")
+                self.assert_scope(self.run_scope(), "false", "false")
+                self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "false", "false")
         self.commit("modules/code/ssh/service/service.go", "module\n")
         self.assert_scope(self.run_scope(), "true", "true")
         self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "false")
         for path in ("modules/code/git/service/executable_windows.go", "modules/code/terminal/node/service.go",
-                     "cmd/sailry-code-desktop/main.go", ".github/scripts/ci-scope.sh"):
+                     "modules/code/terminal/service/shells_unix.go", "cmd/sailry-code-desktop/main.go",
+                     ".github/scripts/ci-scope.sh"):
             with self.subTest(path=path):
                 self.commit(path, "packaging input\n")
                 self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "true")

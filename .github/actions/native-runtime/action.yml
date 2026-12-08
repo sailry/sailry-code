@@ -12,6 +12,16 @@ runs:
       with:
         path: .runtime/native/${{ inputs.target }}
         key: code-native-v1-${{ inputs.target }}-${{ hashFiles('.runtime/harness/native/turso/Cargo.toml', '.runtime/harness/native/turso/Cargo.lock', '.runtime/harness/native/turso/rust-toolchain.toml', '.runtime/harness/native/turso/build.sh', '.runtime/harness/native/turso/src/**', '.runtime/harness/native/capture/**', '.runtime/harness/native/windows/crt.ps1') }}
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: steps.native.outputs.cache-hit != 'true'
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: code-cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.runtime/harness/native/turso/Cargo.lock') }}
+        restore-keys: |
+          code-cargo-v1-${{ runner.os }}-${{ runner.arch }}-
     - name: Pinned Rust toolchain
       if: steps.native.outputs.cache-hit != 'true'
       shell: bash

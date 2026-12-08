@@ -96,12 +96,12 @@ func render(c *ui.Context, s *settings.State) {
 		kit.Card(c, func() {
 			title := i18n.T(c, "settings_font_size")
 			kit.WideRow(c, "size", title, "", func() {
-				ui.Row(c).FillWidth().Gap(12).Children(func() {
+				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 					// Whole sizes: the arrow keys move by one, not by a
 					// hundredth of the range, which the rounding below undid.
 					ui.Slider(c.Key("slider"), &m.FontSize, 8, 32).Step(1).Label(title).Grow(1)
 					m.FontSize = float64(int(m.FontSize + 0.5))
-					ui.Textf(c, "%d", int(m.FontSize)).FontSize(kit.RowFont).TextColor(foreground)
+					ui.Textf(c, "%d", int(m.FontSize)).FontSize(kit.RowFont).FontFeatures("tnum").Width(24).TextAlign(ui.End).TextColor(foreground)
 				})
 			})
 			title = i18n.T(c, "settings_font_family")
@@ -152,7 +152,11 @@ func terminalHostSettings(c *ui.Context, m *settings.Model) {
 			})
 		})
 	})
-	settings.DraftDialog(c, "env", &e.Open, "terminal_environment_add", []settings.DraftField{
+	titleKey := "terminal_environment_add"
+	if e.Index >= 0 {
+		titleKey = "settings_edit"
+	}
+	settings.DraftDialog(c, "env", &e.Open, titleKey, []settings.DraftField{
 		{Label: "terminal_variable", Hint: "form_variable_hint", Value: &e.Key},
 		{Label: "terminal_value", Hint: "form_value_hint", Value: &e.Value},
 	}, func() string {
