@@ -150,12 +150,16 @@ func TestNativeHostAssemblyLifecycleAndOmission(t *testing.T) {
 			t.Fatalf("remote caller spoofing NativeMemoryReference got err = %v, want permission_denied", err)
 		}
 		compCfg := nodetest.Command(t, n, protocol.Command{Kind: "read_computer_settings"}).Data.(protocol.ComputerSettings)
-		if compCfg.Enabled {
-			t.Fatalf("native computer should default disabled: %+v", compCfg)
+		if !compCfg.Enabled {
+			t.Fatalf("native computer should default enabled: %+v", compCfg)
 		}
-		savedComp := nodetest.Command(t, n, protocol.Command{Kind: "save_computer_settings", Data: protocol.ComputerSettings{Revision: compCfg.Revision, Enabled: true}}).Data.(protocol.ComputerSettings)
-		if !savedComp.Enabled || savedComp.Revision <= compCfg.Revision {
-			t.Fatalf("save_computer_settings failed: %+v", savedComp)
+		disabledComp := nodetest.Command(t, n, protocol.Command{Kind: "save_computer_settings", Data: protocol.ComputerSettings{Revision: compCfg.Revision, Enabled: false}}).Data.(protocol.ComputerSettings)
+		if disabledComp.Enabled || disabledComp.Revision <= compCfg.Revision {
+			t.Fatalf("save_computer_settings disable failed: %+v", disabledComp)
+		}
+		savedComp := nodetest.Command(t, n, protocol.Command{Kind: "save_computer_settings", Data: protocol.ComputerSettings{Revision: disabledComp.Revision, Enabled: true}}).Data.(protocol.ComputerSettings)
+		if !savedComp.Enabled || savedComp.Revision <= disabledComp.Revision {
+			t.Fatalf("save_computer_settings re-enable failed: %+v", savedComp)
 		}
 		nodetest.Command(t, n, protocol.Command{Kind: "save_computer_settings", Data: protocol.ComputerSettings{Revision: savedComp.Revision, Enabled: false}})
 

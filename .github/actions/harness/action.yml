@@ -15,8 +15,6 @@ runs:
       with:
         path: .runtime/harness
         key: code-harness-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
-        restore-keys: |
-          code-harness-v1-${{ runner.os }}-${{ runner.arch }}-
     - name: Go cache paths
       id: go-paths
       if: ${{ env.GO_CACHE_ROLE != '' }}

@@ -682,8 +682,8 @@ packages:
     dependency: "direct main"
     description:
       path: "apps/mobile/packages/sailry_bridge"
-      ref: f4b23937c75ad21aeb5585a8a056df0b6ee3b5ba
-      resolved-ref: f4b23937c75ad21aeb5585a8a056df0b6ee3b5ba
+      ref: a78090f274544465dc0f9b18463c7b04b7a5686f
+      resolved-ref: a78090f274544465dc0f9b18463c7b04b7a5686f
       url: "https://github.com/sailry/sailry-harness.git"
     source: git
     version: "0.1.0"
@@ -691,8 +691,8 @@ packages:
     dependency: "direct main"
     description:
       path: "apps/mobile"
-      ref: f4b23937c75ad21aeb5585a8a056df0b6ee3b5ba
-      resolved-ref: f4b23937c75ad21aeb5585a8a056df0b6ee3b5ba
+      ref: a78090f274544465dc0f9b18463c7b04b7a5686f
+      resolved-ref: a78090f274544465dc0f9b18463c7b04b7a5686f
       url: "https://github.com/sailry/sailry-harness.git"
     source: git
     version: "0.2.13+31"

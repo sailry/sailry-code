@@ -264,7 +264,6 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 		w.editorOpen = false
 		return
 	}
-	p := theme.Of(c)
 	locked := w.locked()
 	title := i18n.T(c, "db_new")
 	if ed.original.Revision > 0 {
@@ -459,7 +458,7 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 								ui.Scroll(c.Key("db-sharing-projects")).FillWidth().MaxHeight(160).Children(func() {
 									ui.Column(c).FillWidth().Gap(6).PaddingY(4).Children(func() {
 										if len(w.projects) == 0 {
-											ui.Text(c, i18n.T(c, "db_sharing_empty")).FontSize(kit.RowFont).TextColor(p.MutedForeground)
+											kit.EmptyBox(c, "empty", i18n.T(c, "db_sharing_empty"))
 											return
 										}
 										for _, proj := range w.projects {
