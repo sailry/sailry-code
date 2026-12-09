@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
@@ -87,6 +88,9 @@ func TestFilesAcrossDesktopAndNodeProducts(t *testing.T) {
 						editor, shown = tester.Access("Code editor")
 						return shown && strings.TrimSuffix(editor.Value, "\n") == strings.TrimSuffix(original, "\n") && app.Panel.Active == (native.PanelTab{Kind: native.Files, ID: name})
 					})
+					tester.Advance(300 * time.Millisecond)
+					tester.Frame()
+					editor, _ = tester.Access("Code editor")
 					tester.ClickAt(editor.Bounds.X+60, editor.Bounds.Y+8)
 					w.Await("the file editor did not take keyboard focus", func() bool { return tester.Focused("Code editor") })
 					tester.Type("X")
