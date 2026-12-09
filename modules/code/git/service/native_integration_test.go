@@ -769,6 +769,57 @@ func TestNativeGitIntegration(t *testing.T) {
 			t.Fatalf("sibling = %q, %v", body, err)
 		}
 	})
+	t.Run("remove_worktree_with_gitignored_nested_git", func(t *testing.T) {
+		root, _, commit := fixture(t)
+		s := service(t)
+		path, err := s.CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "nested-ignored"), "nested-ignored-fixture", commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, ".gitignore"), []byte(".ignored-dep/\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.command(ctx, path, []string{"add", ".gitignore"}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.command(ctx, path, []string{"commit", "-m", "ignore dep"}, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.openReadWorktree(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := head(r)
+		if err != nil || h.Head == nil {
+			t.Fatalf("head = %+v, %v", h, err)
+		}
+		// Add a gitignored directory containing a nested .git repository.
+		nested := filepath.Join(path, ".ignored-dep")
+		if err := os.MkdirAll(filepath.Join(nested, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nested, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A non-ignored untracked file must still block removal.
+		dirty := filepath.Join(path, "untracked.txt")
+		if err := os.WriteFile(dirty, []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RemoveWorktree(ctx, path, *h.Head, "nested-ignored-fixture"); err == nil {
+			t.Fatal("RemoveWorktree succeeded with an untracked non-ignored file")
+		}
+		if err := os.Remove(dirty); err != nil {
+			t.Fatal(err)
+		}
+		// Once clean, the gitignored nested .git directory must not block removal.
+		if err := s.RemoveWorktree(ctx, path, *h.Head, "nested-ignored-fixture"); err != nil {
+			t.Fatalf("RemoveWorktree failed with gitignored nested .git: %v", err)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("removed worktree still exists: %v", err)
+		}
+	})
 	t.Run("list_worktrees_with_per_worktree_config", func(t *testing.T) {
 		root, _, commit := fixture(t)
 		s := service(t)

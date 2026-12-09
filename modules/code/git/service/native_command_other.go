@@ -40,6 +40,6 @@ func prepareGitWorktree(ctx context.Context, _ string) (context.Context, func(),
 }
 
 func (s *Service) removeGitWorktree(ctx context.Context, main, root string) error {
-	_, err := s.command(ctx, main, []string{"worktree", "remove", "--", root}, nil, false)
+	_, err := s.command(ctx, main, []string{"worktree", "remove", "--force", "--", root}, nil, false)
 	return err
 }

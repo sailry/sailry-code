@@ -90,8 +90,9 @@ func worktreeRows(c *ui.Context, workspace native.WorkflowWorkspace, trees proto
 	group := i18n.T(c, "workspace_worktrees")
 	registered, sessions := workspace.Locations()
 	unused := unusedWorktrees(registered, sessions)
-	rows := make([]native.WorkspacePickerRow, 0, len(trees.Entries)+2)
+	rows := make([]native.WorkspacePickerRow, 0, len(trees.Entries)+3)
 	var base *protocol.GitWorktree
+	var cleanable []protocol.GitWorktree
 	for _, entry := range worktreeEntries(trees, workspace.Worktree.Path) {
 		details := make([]string, 0, len(entry.marks)+2)
 		for _, mark := range entry.marks {
@@ -99,6 +100,9 @@ func worktreeRows(c *ui.Context, workspace native.WorkflowWorkspace, trees proto
 		}
 		if unused[entry.tree.Path] && entry.tree.Available {
 			details = append(details, i18n.T(c, "worktree_unused"))
+			if entry.remove {
+				cleanable = append(cleanable, entry.tree)
+			}
 		}
 		details = append(details, worktreeName(entry.tree.Path))
 		row := native.WorkspacePickerRow{Label: entry.label, Detail: strings.Join(details, " · "), Group: group, Icon: icons.GitBranch, Checked: entry.current}
@@ -120,6 +124,11 @@ func worktreeRows(c *ui.Context, workspace native.WorkflowWorkspace, trees proto
 		branch, commit := text(base.Branch), text(base.Head)
 		rows = append(rows, native.WorkspacePickerRow{Label: i18n.T(c, "worktree_create_and_use"), Group: i18n.T(c, "worktree_actions"), Icon: icons.Plus,
 			Run: func(c *ui.Context) { createAt(c, workspace, branch, commit, true) }})
+	}
+	if len(cleanable) > 0 {
+		targets := cleanable
+		rows = append(rows, native.WorkspacePickerRow{Label: i18n.T(c, "worktree_clean_unused"), Group: i18n.T(c, "worktree_actions"), Icon: icons.Trash,
+			Run: func(c *ui.Context) { confirmCleanUnused(c, workspace, targets) }})
 	}
 	if trees.Truncated || trees.OmittedPaths > 0 {
 		rows = append(rows, native.WorkspacePickerRow{Label: i18n.T(c, "worktree_listing_partial"), Disabled: true})
@@ -246,6 +255,62 @@ func confirmRemoval(c *ui.Context, workspace native.WorkflowWorkspace, tree prot
 		controls.Toast(c, controls.Done, i18n.T(c, "worktree_removed"))
 		return true
 	}), "worktree_remove_confirm")
+}
+
+func confirmCleanUnused(c *ui.Context, workspace native.WorkflowWorkspace, trees []protocol.GitWorktree) {
+	if !workspace.Current() {
+		reportKey(workspace, c, "worktree_context_changed", contextChanged)
+		return
+	}
+	summary := i18n.T(c, "worktree_clean_unused_message", "count", len(trees))
+	workspace.Confirm("worktree_clean_unused", summary, func(done func(bool)) {
+		removed, skipped := 0, 0
+		var next func(int)
+		next = func(index int) {
+			if !workspace.Current() {
+				done(false)
+				return
+			}
+			if index >= len(trees) {
+				if removed > 0 {
+					workspace.Refresh()
+				}
+				switch {
+				case removed > 0 && skipped > 0:
+					controls.Toast(c, controls.Done, i18n.T(c, "worktree_clean_unused_partial", "removed", removed, "skipped", skipped))
+				case removed > 0:
+					controls.Toast(c, controls.Done, i18n.T(c, "worktree_clean_unused_done", "count", removed))
+				default:
+					controls.Toast(c, controls.Done, i18n.T(c, "worktree_clean_unused_none"))
+				}
+				done(true)
+				return
+			}
+			tree := trees[index]
+			withRegistration(workspace, c, tree.Path, "clean-unused-worktrees", func(c *ui.Context, registered protocol.Worktree, err error) {
+				if err != nil || !workspace.Current() || workspace.HasDrafts(registered.ID) {
+					skipped++
+					next(index + 1)
+					return
+				}
+				cmd := protocol.Command{Kind: "remove_worktree", Data: protocol.CommandRemoveWorktreePayload{
+					Worktree: registered.ID, ExpectedHead: text(tree.Head), ExpectedBranch: text(tree.Branch),
+				}}
+				workspace.Execute("clean-unused-worktrees/remove", cmd, func(c *ui.Context, out protocol.Output, err error) {
+					if err != nil {
+						skipped++
+					} else if payload, ok := protocol.DataAs[protocol.OutputWorktreeRemovedPayload](out.Data); ok && payload.ID == registered.ID {
+						workspace.Release(payload.ID)
+						removed++
+					} else {
+						skipped++
+					}
+					next(index + 1)
+				})
+			})
+		}
+		next(0)
+	}, "worktree_clean_unused_confirm")
 }
 
 func confirmPrune(c *ui.Context, workspace native.WorkflowWorkspace, tree protocol.GitWorktree) {

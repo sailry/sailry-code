@@ -350,6 +350,77 @@ func TestManagerFailureCopy(t *testing.T) {
 	}
 }
 
+func TestManagerCleanUnusedWorktrees(t *testing.T) {
+	project := protocol.ProjectID{1}
+	main := protocol.Worktree{ID: protocol.WorktreeID{1}, Project: &project, Path: "/fixture", Main: true}
+	cleanTree := protocol.Worktree{ID: protocol.WorktreeID{2}, Project: &project, Path: "/trees/clean"}
+	dirtyTree := protocol.Worktree{ID: protocol.WorktreeID{3}, Project: &project, Path: "/trees/dirty"}
+	usedTree := protocol.Worktree{ID: protocol.WorktreeID{4}, Project: &project, Path: "/trees/used"}
+	head := new("0123456789abcdef0123456789abcdef01234567")
+	trees := protocol.GitWorktrees{Entries: []protocol.GitWorktree{
+		{Path: main.Path, Branch: new("main"), Head: head, Main: true, Available: true},
+		{Path: cleanTree.Path, Branch: new("clean"), Head: head, Available: true},
+		{Path: dirtyTree.Path, Branch: new("dirty"), Head: head, Available: true},
+		{Path: usedTree.Path, Branch: new("used"), Head: head, Available: true},
+	}}
+	managerFrame(t, func(c *ui.Context) {
+		var confirmTitle string
+		var confirmRun func(func(bool))
+		var released []protocol.WorktreeID
+		refreshed := 0
+		workspace := native.WorkflowWorkspace{
+			Worktree: main,
+			Current:  func() bool { return true },
+			Locations: func() ([]protocol.Worktree, []protocol.Session) {
+				return []protocol.Worktree{main, cleanTree, dirtyTree, usedTree}, []protocol.Session{{Worktree: usedTree.ID}}
+			},
+			HasDrafts: func(protocol.WorktreeID) bool { return false },
+			Release:   func(id protocol.WorktreeID) { released = append(released, id) },
+			Refresh:   func() { refreshed++ },
+			Confirm: func(title, _ string, submit func(func(bool)), _ ...string) {
+				confirmTitle = title
+				confirmRun = submit
+			},
+			Execute: func(_ string, command protocol.Command, done func(*ui.Context, protocol.Output, error)) {
+				if command.Kind != "remove_worktree" {
+					t.Fatalf("unexpected command %q", command.Kind)
+				}
+				payload := command.Data.(protocol.CommandRemoveWorktreePayload)
+				if payload.Worktree == dirtyTree.ID {
+					done(c, protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "worktree has uncommitted changes"})
+					return
+				}
+				done(c, protocol.Output{Kind: "worktree_removed", Data: protocol.OutputWorktreeRemovedPayload{ID: payload.Worktree}}, nil)
+			},
+		}
+		rows := worktreeRows(c, workspace, trees)
+		var cleanRow *native.WorkspacePickerRow
+		for index := range rows {
+			if rows[index].Label == i18n.T(c, "worktree_clean_unused") {
+				cleanRow = &rows[index]
+			}
+		}
+		if cleanRow == nil || cleanRow.Run == nil {
+			t.Fatalf("expected worktree_clean_unused row in %+v", rows)
+		}
+		cleanRow.Run(c)
+		if confirmTitle != "worktree_clean_unused" || confirmRun == nil {
+			t.Fatalf("confirm title = %q, run = %v", confirmTitle, confirmRun != nil)
+		}
+		closed := false
+		confirmRun(func(ok bool) { closed = ok })
+		if !closed {
+			t.Fatal("confirmRun did not finish cleanly")
+		}
+		if !slices.Equal(released, []protocol.WorktreeID{cleanTree.ID}) {
+			t.Fatalf("released = %v, want [%v]", released, cleanTree.ID)
+		}
+		if refreshed != 1 {
+			t.Fatalf("refreshed = %d, want 1", refreshed)
+		}
+	})
+}
+
 func managerFrame(t *testing.T, run func(*ui.Context)) {
 	t.Helper()
 	catalog := i18n.New(locales)
