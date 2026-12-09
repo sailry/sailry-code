@@ -782,7 +782,7 @@ func TestNativeGitIntegration(t *testing.T) {
 		if _, err := s.command(ctx, path, []string{"add", ".gitignore"}, nil, false); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.command(ctx, path, []string{"commit", "-m", "ignore dep"}, nil, false); err != nil {
+		if _, err := s.command(ctx, path, []string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "ignore dep"}, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		r, err := s.openReadWorktree(ctx, path)

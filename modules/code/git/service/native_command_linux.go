@@ -336,7 +336,7 @@ func prepareGitWorktree(ctx context.Context, path string) (context.Context, func
 
 func (s *Service) removeGitWorktree(ctx context.Context, main, root string) error {
 	removeRegistration := func() error {
-		_, err := s.command(ctx, main, []string{"worktree", "remove", "--force", "--", root}, nil, false)
+		_, err := s.command(ctx, main, []string{"worktree", "remove", "--", root}, nil, false)
 		return err
 	}
 	if pathWithin(root, main) {
