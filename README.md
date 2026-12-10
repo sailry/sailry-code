@@ -11,6 +11,7 @@
   <a href="#install">Install</a> ·
   <a href="docs/workspace.md">Workspace guide</a> ·
   <a href="https://sailry.dev/docs/hosts/">Remote hosts</a> ·
+  <a href="https://linux.do">LINUX DO</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -92,6 +93,6 @@ Anonymous error reports and feature counts are on by default. They do not includ
 
 ## Community & License
 
-[Discord](https://discord.gg/MCDktmDey) · [GitHub Issues](https://github.com/sailry/sailry-code/issues)
+[Discord](https://discord.gg/MCDktmDey) · [LINUX DO](https://linux.do) · [GitHub Issues](https://github.com/sailry/sailry-code/issues)
 
 Licensed under [Apache-2.0](LICENSE). Third-party materials retain their licenses; see [NOTICE](NOTICE).

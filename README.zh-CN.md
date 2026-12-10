@@ -11,6 +11,7 @@
   <a href="#安装">安装</a> ·
   <a href="docs/workspace.md">工作区指南</a> ·
   <a href="https://sailry.dev/zh/docs/hosts/">远程主机</a> ·
+  <a href="https://linux.do">LINUX DO 社区</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -92,6 +93,6 @@ Code 默认使用 `~/.sailry-code` 存储本地数据。首次启动时可以迁
 
 ## 社区与许可证
 
-[Discord](https://discord.gg/MCDktmDey) · [GitHub Issues](https://github.com/sailry/sailry-code/issues)
+[Discord](https://discord.gg/MCDktmDey) · [LINUX DO 社区](https://linux.do) · [GitHub Issues](https://github.com/sailry/sailry-code/issues)
 
 本项目基于 [Apache-2.0](LICENSE) 开源。第三方材料保留原有许可，见 [NOTICE](NOTICE)。
