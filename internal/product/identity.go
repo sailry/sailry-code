@@ -9,7 +9,7 @@ import (
 
 const (
 	ID         = "code"
-	Version    = "0.4.13"
+	Version    = "0.4.14"
 	repository = "sailry/sailry-code"
 )
 
