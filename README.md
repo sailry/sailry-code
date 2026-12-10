@@ -27,18 +27,6 @@
 
 Run dedicated coding Bots and multi-Bot squads right where your code lives—on your laptop, office machine, or remote Linux/GPU server. Built in pure Go with native GPU rendering (**no Electron, no Node.js, no WebView**), full model freedom (BYOK), and mobile remote control—with no Sailry cloud account required.
 
-## Highlights
-
-- **Pure Go + Native GPU Desktop (Zero Electron / Zero Node.js):** Fast startup, low memory footprint, and smooth native rendering across macOS and Windows without browser-shell overhead.
-- **Multi-Bot & Group Workbench + Bot Market:** Create specialist Bots (backend, frontend, code reviewer, QA, architect) with dedicated models, instructions, and private skills—or install ready-made roles from the built-in **Bot Market**. Coordinate multiple Bots in a single **Group Chat** via `@` mentions, parallel subagents, and peer review.
-- **Cross-Project Task Cards & Human-in-the-Loop Delivery:** Dispatch work across multiple repositories from one group conversation with linked `#T-N` task cards. **Non-blocking Ask Cards** let you make key choices without stalling parallel tasks, while automated pre-review, on-demand Git worktree isolation/auto-merge, and concise Evidence-Pack briefings keep you in the driver's seat.
-- **Model Freedom (BYOK) & Per-Role Model Routing:** Connect mainstream providers, OpenAI/Anthropic-compatible private endpoints, Amazon Bedrock, Google Vertex AI, or plugin protocols. Assign different models per Bot or per Group member, switch reasoning effort in one click, and track live Prompt Cache hit rate, TTFT, TPS, and context-window usage.
-- **Encrypted P2P Remote Hosts & Mobile Companion:** Run `sailry-host` in the background on macOS or Linux so accepted tasks keep running after Desktop closes. Connect over libp2p end-to-end encrypted peer-to-peer links with automatic [relay fallback](https://sailry.dev/docs/relays/) (no public IP, port forwarding, or VPN), and scan a QR code on iOS/Android to follow sessions, approve tool calls, inspect Git/files, watch live terminal output, or queue instructions.
-- **Pure Go Engineering Workbench:** Switch between Standard (`code`), Plan, and Collaborate (`flagship`) modes. Review diffs, stage or discard Git hunks, run integrated terminals and a bundled Python runtime, and manage **PostgreSQL, MySQL, SQLite, SSH, and SFTP** with multi-select batch actions—database credentials and SSH private keys never enter model prompts.
-- **Built-in Automation & Long-Running Tools:** Browser and desktop automation, Office and PDF reading with local OCR, interactive HTML previews, web search, media generation, local knowledge collections, memory, goals, scheduled tasks, reminders, and local voice dictation.
-- **QuickJS-Isolated Native GUI Plugins:** Lightweight QuickJS sandbox plugins render native GUI controls with zero WebView—extending tools, skills, MCP servers, model protocols, themes, and even native mini-games you can play with LLMs during breaks.
-- **Local-First & Apache-2.0 Open Source:** Your data stays on your machines under `~/.sailry-code` with full profile backup (including module databases), built on the open-source [Sailry Harness](https://github.com/sailry/sailry-harness) SDK.
-
 ## Install
 
 Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sailry/sailry-code/releases).
@@ -65,6 +53,20 @@ Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sa
 - **Run next to your code.** Work directly in Desktop or run `sailry-host` as a background service on macOS or Linux. Accepted tasks keep running when Desktop disconnects.
 - **Connect privately.** Desktop and mobile connect to Hosts over end-to-end encrypted peer-to-peer links, with [relay fallback](https://sailry.dev/docs/relays/) when a direct connection is unavailable. No port forwarding or VPN is required.
 - **Continue on your phone.** Scan the QR code on your desktop to follow sessions, approve tool calls, inspect Git diffs and files, watch live terminals, or queue a message.
+
+## Highlights
+
+| Capability | Summary |
+| :--- | :--- |
+| **Pure-Go Native GPU Desktop** | Zero Electron, Node.js, or WebView — fast startup and low memory on macOS & Windows. |
+| **Multi-Bot Squads & Market** | Specialist Bots with per-Bot models, prompts, and skills; `@` mentions, parallel subagents, and built-in Bot Market. |
+| **Cross-Project Delivery** | Dispatch `#T-N` task cards across repos with non-blocking Ask Cards, pre-review, and Git worktree isolation. |
+| **Model Freedom (BYOK)** | Mainstream providers, private OpenAI/Anthropic endpoints, Bedrock, Vertex AI, per-role routing, and live Cache/TTFT/TPS metrics. |
+| **Engineering Workbench** | Native Files, Git hunk staging, integrated terminal, bundled Python, and **PostgreSQL / MySQL / SQLite / SSH / SFTP** (credentials never enter prompts). |
+| **Computer Mirror & Automation** | Right-sidebar live Computer Use mirror (zoom + click highlights), browser automation, Office/PDF/OCR, HTML preview, knowledge, memory, schedules, and voice. |
+| **Encrypted P2P & Mobile** | Background `sailry-host` (macOS/Linux) with libp2p E2E encryption + relay fallback and iOS/Android QR pairing. |
+| **QuickJS Native GUI Plugins** | Sandboxed plugins rendering native GUI controls (tools, skills, MCP, model protocols, themes, and mini-games). |
+| **Local-First & Apache-2.0** | Data stays in `~/.sailry-code` with full backup/restore, built on open-source [Sailry Harness](https://github.com/sailry/sailry-harness). |
 
 ## Guides & Extensions
 

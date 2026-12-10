@@ -27,18 +27,6 @@
 
 让专职编码 Bot 与多 Bot 研发小队直接在代码所在的机器上干活——无论是笔记本、办公主机还是远程 Linux/GPU 服务器。桌面端基于纯 Go 原生 GPU 渲染（**无 Electron、无 Node.js、拒绝网页套壳**），模型完全自由（BYOK），支持手机扫码遥控，无需 Sailry 云账号。
 
-## 核心特点
-
-- **纯 Go 原生 GPU 桌面（零 Electron / 零 Node.js）：** 告别浏览器套壳的内存负担，启动快、滚动跟手、跨 macOS 与 Windows 一致原生体验。
-- **多 Bot 协同工作台 + 内置 Bot 市场：** 按岗位打造专属 Bot（后端、前端、代码审查、架构师、QA），各自绑定独立模型、系统指令与私有技能，也可在内置 **Bot 市场** 一键安装现成专家；把多个 Bot 拉进 **群组对话**，支持 `@` 提及、群主统筹、并行子代理协作与独立同伴评审。
-- **跨项目任务闭环与非阻塞交付：** 在同一个群里跨多个代码仓库并行派发与追踪 `#T-N` 任务卡片；遇到需要人类拍板的取舍时弹出 **非阻塞追问卡**，不卡住其他并行任务；内置自动预审、按需 Git worktree 隔离与自动合并，完成后交付精炼的证据包摘要。
-- **模型自由（BYOK）与分角色路由：** 自由接入主流服务商、私有 OpenAI/Anthropic 兼容端点、Amazon Bedrock、Google Vertex AI 或插件扩展协议；支持按 Bot、按群组成员独立覆盖模型，一键切换思考强度，并实时展示 Prompt Cache 命中率、首字延迟（TTFT）、吞吐（TPS）与上下文窗口占用。
-- **免公网 IP 加密 P2P 远程 Host + 手机遥控：** 在 macOS/Linux 上运行后台 `sailry-host`，关闭桌面后任务照常推进；基于 libp2p 端到端加密点对点直连与[中继自动兜底](https://sailry.dev/zh/docs/relays/)，无需公网 IP、端口映射或 VPN；iOS/Android 扫码配对后可随时跟进会话、审批操作、查看 Git 差异与实时终端输出、排队下发后续指令。
-- **纯 Go 原生工程工具箱：** 在标准（`code`）、计划（`plan`）与协作（`flagship`）模式间切换；支持独立 Git worktree、差异审阅、按块暂存/丢弃，配备集成终端与内置 Python；原生内置 **PostgreSQL / MySQL / SQLite** 与 **SSH / SFTP**，支持侧栏多选批量分组与移除——数据库密码与 SSH 私钥严格留在本地，绝不进入模型提示词。
-- **内置自动化与长周期生产力工具：** 支持浏览器与桌面自动化、Office/PDF 读取与本地 OCR、交互式 HTML 预览、网络搜索、媒体生成、本地知识库、长期记忆、目标、定时任务、提醒与本地语音听写。
-- **QuickJS 隔离原生 GUI 插件生态：** 插件运行在轻量 QuickJS 沙箱中并直接渲染**原生 GUI 控件**（零 WebView），按需扩展工具、技能、MCP 服务、模型协议、主题——写代码累了，还能装插件直接拉大模型陪你打一局原生小游戏。
-- **本地优先 & Apache-2.0 全面开源：** 数据默认保存在本地 `~/.sailry-code`（支持含模块数据库在内的完整备份与恢复），基于开源框架 [Sailry Harness](https://github.com/sailry/sailry-harness) 构建，无需注册云账号。
-
 ## 安装
 
 桌面端与 Host 安装包可在 [Sailry Code Releases](https://github.com/sailry/sailry-code/releases) 下载。
@@ -65,6 +53,20 @@
 - **在代码所在的机器上执行。** 可以直接用桌面端，也可以在 macOS 或 Linux 上运行后台 `sailry-host` 服务。桌面断开后，已经接收的任务会继续执行。
 - **安全连接各台主机。** 桌面端与手机使用端到端加密的点对点链路。直连不可用时自动走[中继](https://sailry.dev/zh/docs/relays/)，无需端口转发或 VPN。
 - **用手机接续任务。** 扫描桌面上的二维码连接后，可以跟进会话、审批工具操作、查看 Git 差异与文件、实时查看终端输出，或排队发送后续指令。
+
+## 核心特点
+
+| 能力 | 说明 |
+| :--- | :--- |
+| **纯 Go 原生 GPU 桌面** | 零 Electron、零 Node.js、零 WebView，启动快、低占用，跨 macOS 与 Windows 一致原生体验。 |
+| **多 Bot 协同与市场** | 按角色绑定独立模型、指令与私有技能，支持群聊 `@` 提及、并行子代理协作及内置 Bot 市场。 |
+| **跨项目非阻塞交付** | 跨仓库并行派发 `#T-N` 任务卡，配合非阻塞追问卡、自动预审与按需 Git worktree 隔离合并。 |
+| **模型自由（BYOK）** | 接入主流服务商、私有端点、Bedrock、Vertex AI 与本地模型，分角色路由，实时展示 Cache / TTFT / TPS。 |
+| **原生工程工具箱** | 内置文件管理、Git 按块暂存、终端、Python 以及 **PostgreSQL / MySQL / SQLite / SSH / SFTP**（凭证绝不进提示词）。 |
+| **电脑镜像与自动化** | 右侧栏 Computer Use 实时投屏（缩放与点击高亮）、浏览器自动化、Office/PDF/OCR、HTML 预览、知识库、记忆与定时任务。 |
+| **加密 P2P 与手机遥控** | 后台 `sailry-host`（macOS/Linux）基于 libp2p 端到端加密直连与中继兜底，iOS/Android 扫码审批与控终端。 |
+| **QuickJS 原生 GUI 插件** | 轻量沙箱直接渲染原生控件（扩展工具、技能、MCP、模型协议、主题与原生小游戏）。 |
+| **本地优先 & Apache-2.0** | 数据留在 `~/.sailry-code` 支持完整备份恢复，基于开源底座 [Sailry Harness](https://github.com/sailry/sailry-harness) 构建。 |
 
 ## 指南与扩展
 
