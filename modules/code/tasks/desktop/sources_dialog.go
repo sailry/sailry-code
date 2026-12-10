@@ -207,6 +207,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 	targetRequiredMsg := i18n.T(c, "tasks_sources_err_target_required")
 	ownerRepoErrMsg := i18n.T(c, "tasks_sources_err_owner_repo")
 	orgProjErrMsg := i18n.T(c, "tasks_sources_err_org_project")
+	noAccErrMsg := i18n.T(c, "tasks_sources_no_account")
 	savedMsg := i18n.T(c, "tasks_sources_saved")
 	save := func() {
 		if !canWrite || d.busy {
@@ -235,6 +236,10 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 			}
 		} else if d.kind == service.SourceKindRSSFeed {
 			src.Account = protocol.ConnectorAccountID{}
+		}
+		if d.kind != service.SourceKindRSSFeed && src.Account == (protocol.ConnectorAccountID{}) {
+			d.problem = noAccErrMsg
+			return
 		}
 		src.Enabled = true
 		src.Target = target
@@ -301,6 +306,8 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 						if changed {
 							d.kind = service.SourceKind(val)
 							d.accountKey = ""
+							d.problem = ""
+							b.connectorAccounts(true)
 						}
 					})
 					accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
@@ -378,7 +385,10 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 							})
 						})
 						kit.IconButton(c.Key("edit"), icons.Settings2, i18n.T(c, "tasks_project_configure"), 28, false).
-							Disabled(!canWrite).OnClick(func() { d.startEdit(src) })
+							Disabled(!canWrite).OnClick(func() {
+							b.connectorAccounts(true)
+							d.startEdit(src)
+						})
 						kit.IconButton(c.Key("del"), icons.Trash, i18n.T(c, "tasks_sources_delete"), 28, false).
 							Disabled(!canWrite || d.busy).OnClick(func() {
 							d.busy = true
@@ -407,6 +417,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 				kit.Secondary(c.Key("close"), i18n.T(c, "tasks_charter_cancel")).OnClick(closeDialog)
 				addLabel := i18n.T(c, "tasks_sources_add")
 				kit.Primary(c.Key("add"), addLabel, !canWrite || d.busy).OnClick(func() {
+					b.connectorAccounts(true)
 					d.startAdd()
 				}).Children(func() {
 					ui.Text(c, addLabel).FontSize(kit.RowFont)

@@ -90,6 +90,7 @@ type boardView struct {
 	sourceAccounts       []connectorAccountOption
 	sourceAccountsLoaded bool
 	sourceAccountsBusy   bool
+	sourceAccountsReload bool
 }
 
 func newBoardView() *boardView {
@@ -789,6 +790,7 @@ func (b *boardView) openSourcesDialog(project protocol.ProjectID) {
 	b.sourcesDialogSeq++
 	b.sourcesDialogProj = project
 	b.mu.Unlock()
+	b.connectorAccounts(true)
 	b.invalidate()
 }
 
@@ -1269,12 +1271,15 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 		return nil
 	}
 	b.mu.Lock()
-	if !refresh && (b.sourceAccountsLoaded || b.sourceAccountsBusy) {
+	if !refresh && b.sourceAccountsLoaded {
 		out := slices.Clone(b.sourceAccounts)
 		b.mu.Unlock()
 		return out
 	}
 	if b.sourceAccountsBusy {
+		if refresh {
+			b.sourceAccountsReload = true
+		}
 		out := slices.Clone(b.sourceAccounts)
 		b.mu.Unlock()
 		return out
@@ -1286,23 +1291,41 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 		return out
 	}
 	b.sourceAccountsBusy = true
+	b.sourceAccountsReload = false
 	out := slices.Clone(b.sourceAccounts)
 	b.mu.Unlock()
 
-	services.Async(func() {
+	finish := func(accounts []connectorAccountOption, ok bool) bool {
+		b.mu.Lock()
+		b.sourceAccountsBusy = false
+		if ok {
+			b.sourceAccounts = accounts
+			b.sourceAccountsLoaded = true
+		}
+		retry := b.sourceAccountsReload
+		b.sourceAccountsReload = false
+		b.mu.Unlock()
+		if retry {
+			b.connectorAccounts(true)
+		}
+		return ok
+	}
+
+	if !services.Async(func() {
 		res, err := callTasksModule[struct {
 			Accounts []connectorAccountOption `json:"accounts"`
 		}](services, context.Background(), "source_accounts", protocol.ProjectID{}, map[string]any{})
-		services.Post(func(_ *ui.Context) {
-			b.mu.Lock()
-			b.sourceAccountsBusy = false
-			b.sourceAccountsLoaded = true
-			if err == nil {
-				b.sourceAccounts = res.Accounts
+		if !services.Post(func(_ *ui.Context) {
+			if finish(res.Accounts, err == nil) {
+				b.invalidate()
 			}
-			b.mu.Unlock()
-			b.invalidate()
-		})
-	})
+		}) {
+			if finish(res.Accounts, err == nil) && services.Wake != nil {
+				services.Wake()
+			}
+		}
+	}) {
+		finish(nil, false)
+	}
 	return out
 }

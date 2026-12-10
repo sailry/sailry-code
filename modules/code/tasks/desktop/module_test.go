@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -1294,5 +1295,131 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 	tt.Frame()
 	if !cancelled {
 		t.Fatal("clicking Cancel task in structured ask-options did not invoke card_cancel")
+	}
+}
+
+func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
+	bv := newBoardView()
+	proj := protocol.ProjectID{9}
+	ghID := protocol.ConnectorAccountID{0x11}
+	sentryID := protocol.ConnectorAccountID{0x22}
+
+	var (
+		accounts      []connectorAccountOption
+		accountsCalls int
+		failNext      bool
+		saveCalls     int
+	)
+	bv.services = view.Services{
+		Prepare: func(cmd protocol.Command) protocol.Request {
+			return protocol.Request{Command: cmd}
+		},
+		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+			call, ok := req.Command.Data.(*protocol.NativeModuleCall)
+			if !ok {
+				return protocol.Output{}, errors.New("unexpected command")
+			}
+			switch call.Action {
+			case "source_accounts":
+				accountsCalls++
+				if failNext {
+					failNext = false
+					return protocol.Output{}, errors.New("transient rpc error")
+				}
+				raw, err := json.Marshal(struct {
+					Accounts []connectorAccountOption `json:"accounts"`
+				}{Accounts: accounts})
+				if err != nil {
+					return protocol.Output{}, err
+				}
+				return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
+			case "source_save":
+				saveCalls++
+				return protocol.Output{}, nil
+			default:
+				return protocol.Output{}, errors.New("unexpected action: " + call.Action)
+			}
+		},
+		Async: func(fn func()) bool {
+			fn()
+			return true
+		},
+		Post: func(fn func(*ui.Context)) bool {
+			fn(nil)
+			return true
+		},
+	}
+
+	// Transient error must NOT latch sourceAccountsLoaded or sourceAccountsBusy.
+	failNext = true
+	if got := bv.connectorAccounts(true); len(got) != 0 {
+		t.Fatalf("expected empty accounts on transient error, got %+v", got)
+	}
+	if bv.sourceAccountsLoaded || bv.sourceAccountsBusy {
+		t.Fatalf("transient error latched state: loaded=%v busy=%v", bv.sourceAccountsLoaded, bv.sourceAccountsBusy)
+	}
+
+	cat := i18n.New(native.Assemble(Module(boardForTestStore(service.NewStore(t.TempDir())))).Locales...)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		renderSourcesDialog(c, bv, true)
+	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester.SetLocale("zh-CN")
+
+	// 1. Open dialog before any connector is configured.
+	bv.openSourcesDialog(proj)
+	tester.Frame()
+	addBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add"))
+	if !ok {
+		t.Fatalf("missing add source button: %q", tester.Texts())
+	}
+	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
+	tester.Frame()
+	noAccMsg := cat.In("zh-CN", "tasks_sources_no_account")
+	if !tester.HasText(noAccMsg) {
+		t.Fatalf("expected %q when no connector exists, got %q", noAccMsg, tester.Texts())
+	}
+
+	// Saving with no connector must be blocked locally without calling source_save.
+	targetLabel := cat.In("zh-CN", "tasks_sources_target")
+	for _, n := range tester.AccessAll() {
+		if n.Name == targetLabel && n.Role != ui.RoleText && n.Bounds.W > 0 {
+			tester.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			tester.Type("sailry/sailry-harness")
+			tester.Frame()
+			break
+		}
+	}
+	if saveBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_charter_save")); ok {
+		tester.ClickAt(saveBtn.Bounds.X+saveBtn.Bounds.W/2, saveBtn.Bounds.Y+saveBtn.Bounds.H/2)
+		tester.Frame()
+	}
+	if saveCalls != 0 {
+		t.Fatalf("expected local validation to block source_save when connector is missing, got %d calls", saveCalls)
+	}
+
+	// 2. User adds GitHub and Sentry connectors in Settings, then reopens the dialog.
+	accounts = []connectorAccountOption{
+		{ID: ghID, Kind: "github", Label: "GitHub", Account: "octocat"},
+		{ID: sentryID, Kind: "sentry", Label: "Sentry"},
+	}
+	callsBefore := accountsCalls
+	bv.openSourcesDialog(proj)
+	tester.Frame()
+	if accountsCalls <= callsBefore {
+		t.Fatalf("expected openSourcesDialog to refresh source_accounts (before=%d after=%d)", callsBefore, accountsCalls)
+	}
+	addBtn, ok = tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add"))
+	if !ok {
+		t.Fatalf("missing add source button after reopen: %q", tester.Texts())
+	}
+	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
+	tester.Frame()
+	if tester.HasText(noAccMsg) {
+		t.Fatalf("stale empty connector cache persisted after adding GitHub connector: %q", tester.Texts())
+	}
+	if !tester.HasText("GitHub") {
+		t.Fatalf("expected refreshed GitHub connector label in dialog, got %q", tester.Texts())
 	}
 }
