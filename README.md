@@ -11,14 +11,12 @@
   <a href="#install">Install</a> ·
   <a href="docs/workspace.md">Workspace guide</a> ·
   <a href="https://sailry.dev/docs/hosts/">Remote hosts</a> ·
-  <a href="https://linux.do">LINUX DO</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License"></a>
   <a href="https://discord.gg/MCDktmDey"><img src="https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
-  <a href="https://linux.do"><img src="https://img.shields.io/badge/community-LINUX%20DO-1f2937?style=flat-square" alt="LINUX DO Community"></a>
 </p>
 
 <p align="center">
