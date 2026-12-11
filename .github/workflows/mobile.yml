@@ -204,6 +204,30 @@ jobs:
           key: code-pods-${{ runner.os }}-${{ hashFiles('apps/mobile/ios/Podfile.lock') }}
           restore-keys: |
             code-pods-${{ runner.os }}-
+      - name: Test iOS FFI symbols in Simulator
+        run: |
+          set -euo pipefail
+          (cd apps/mobile && flutter build ios --debug --simulator --config-only --no-pub)
+          sim_id=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          xcodebuild test \
+            -workspace apps/mobile/ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$sim_id" \
+            -only-testing:RunnerTests \
+            DEPLOYMENT_POSTPROCESSING=YES \
+            STRIP_INSTALLED_PRODUCT=YES
       - name: Configure iOS
         working-directory: apps/mobile
         env:
@@ -285,6 +309,11 @@ jobs:
               set -- --build-name "${version%%-*}"
             fi
             (cd apps/mobile && flutter build ios --release --no-pub --no-codesign "$@")
+            exports=$(xcrun dyld_info -exports apps/mobile/build/ios/iphoneos/Runner.app/Runner)
+            for sym in _sailry_open _sailry_invoke _sailry_subscribe _sailry_cancel _sailry_free _sailry_close; do
+              grep -Eq "[[:space:]]${sym}\$" <<< "$exports" ||
+                { echo "Release Runner binary is missing FFI symbol ${sym}" >&2; exit 1; }
+            done
           fi
       - name: Verify and stage App Store Connect IPA
         if: needs.policy.outputs.ios_upload == 'true'
@@ -295,6 +324,13 @@ jobs:
           set -euo pipefail
           set -- apps/mobile/build/ios/ipa/*.ipa
           test "$#" = 1 && test -f "$1" || { echo 'Expected exactly one exported IPA' >&2; exit 1; }
+          runner=$SIGNING/Runner
+          unzip -p "$1" Payload/Runner.app/Runner > "$runner"
+          exports=$(xcrun dyld_info -exports "$runner")
+          for sym in _sailry_open _sailry_invoke _sailry_subscribe _sailry_cancel _sailry_free _sailry_close; do
+            grep -Eq "[[:space:]]${sym}\$" <<< "$exports" ||
+              { echo "Exported IPA binary is missing FFI symbol ${sym}" >&2; exit 1; }
+          done
           if test -n "$RELEASE_VERSION"; then
             info=$SIGNING/package-info.plist
             unzip -p "$1" Payload/Runner.app/Info.plist > "$info"

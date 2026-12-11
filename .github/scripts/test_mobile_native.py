@@ -102,6 +102,12 @@ raise SystemExit(int(os.environ.get("FIXTURE_STATUS", "0")))
         result, _ = self.build_ios(prepared_workspace=True, status=41)
         self.assertEqual(result.returncode, 41, result.stderr)
 
+    def test_ios_xcconfig_preserves_exported_ffi_symbols(self):
+        config = (ROOT / "apps/mobile/ios/Flutter/Sailry.xcconfig").read_text()
+        self.assertRegex(config, r"(?m)^STRIP_STYLE\s*=\s*non-global\s*$")
+        for sym in ("_sailry_open", "_sailry_invoke", "_sailry_subscribe", "_sailry_cancel", "_sailry_free", "_sailry_close"):
+            self.assertIn(f"-Wl,-exported_symbol,{sym}", config)
+
 
 if __name__ == "__main__":
     unittest.main()
