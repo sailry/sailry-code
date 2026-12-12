@@ -39,8 +39,11 @@ func testTerminalLoginEnvironment(t *testing.T, zsh, mode string) {
 		}
 	}
 	bin := filepath.Join(home, "login-bin")
+	// Keep the fixture's login files active without sourcing the runner's
+	// global zshrc. Its interactive compinit prompt can consume the first input.
+	const zshenv = "unsetopt GLOBAL_RCS\nexport SAILRY_LOGIN_TRACE=env\n"
 	for name, source := range map[string]string{
-		".zshenv":   "export SAILRY_LOGIN_TRACE=env\n",
+		".zshenv":   zshenv,
 		".zprofile": "export SAILRY_LOGIN_TRACE=${SAILRY_LOGIN_TRACE}:profile\nexport PATH='" + strings.ReplaceAll(bin, "'", "'\\''") + "':$PATH\n",
 		".zshrc":    "export SAILRY_LOGIN_TRACE=${SAILRY_LOGIN_TRACE}:rc\nPROMPT='sailry-configured-prompt> '\n",
 		".zlogin":   "export SAILRY_LOGIN_TRACE=${SAILRY_LOGIN_TRACE}:login\n",
@@ -50,7 +53,7 @@ func testTerminalLoginEnvironment(t *testing.T, zsh, mode string) {
 		}
 	}
 	if mode == "startup-selected directory" {
-		source := "export SAILRY_LOGIN_TRACE=env\nexport ZDOTDIR='" + strings.ReplaceAll(directory, "'", "'\\''") + "'\n"
+		source := zshenv + "export ZDOTDIR='" + strings.ReplaceAll(directory, "'", "'\\''") + "'\n"
 		if err := os.WriteFile(filepath.Join(home, ".zshenv"), []byte(source), 0o600); err != nil {
 			t.Fatal(err)
 		}
