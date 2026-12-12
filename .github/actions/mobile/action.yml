@@ -18,7 +18,6 @@ runs:
         flutter-version: ${{ steps.flutter.outputs.version }}
         channel: stable
         cache: true
-        pub-cache: true
     - name: Resolve locked Dart dependencies
       shell: bash
       working-directory: apps/mobile

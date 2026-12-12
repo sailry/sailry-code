@@ -95,6 +95,7 @@ ssh_col_size: "Tamanho"
 ssh_col_mode: "Permissões"
 ssh_col_modified: "Modificado"
 
+ssh_sidebar_empty: "Nenhum servidor salvo"
 ssh_sidebar_connected_empty: "Nenhuma conexão ativa"
 ssh_sidebar_disconnect: "Desconectar"
 ssh_sidebar_search: "Pesquisar servidores"

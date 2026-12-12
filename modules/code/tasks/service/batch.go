@@ -282,6 +282,32 @@ func (s *Store) AttachOrchestration(id uint64, batchID, batchGoal, reviewerRole 
 	return committed, err
 }
 
+func (item *Item) detachBatch() {
+	item.BatchID, item.BatchGoal, item.BatchSynthesized = "", "", false
+}
+
+// The original batch has already reported. A new execution belongs to the
+// same card and keeps its reviewer, but must not reopen its siblings.
+func (item *Item) leaveCompletedBatch() {
+	item.detachBatch()
+	if item.PeerReviewedVersion != 0 && item.DeliverySequence() <= item.PeerReviewedVersion {
+		// A turn can finish without a formal submission. Its peer review must
+		// have a fresh wake key even on that path.
+		item.DeliveryVersion = item.PeerReviewedVersion + 1
+	}
+}
+
+// RecoverReopenedBatchItem repairs a pending review saved before reopened
+// cards were detached from completed batches on write.
+func (s *Store) RecoverReopenedBatchItem(id, revision uint64) (Item, error) {
+	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
+		if item.BatchSynthesized && item.PreReviewStatus == PreReviewPending && (item.Status == InReview || item.Status == InProgress) {
+			item.leaveCompletedBatch()
+		}
+		return TaskRecord{Kind: RecordEdited, Status: item.Status}, nil
+	})
+}
+
 // BatchScope identifies a coordinator and project. Legacy team-owned cards
 // that predate SourceGroup use their team owner without rewriting the file.
 type BatchScope struct {
@@ -330,6 +356,9 @@ func (data *storeData) batchItems(cleanBatch string, scopes []BatchScope) ([]Ite
 // ItemReadyForBatchBarrier reports whether a batch member has reached a state
 // where coordinator synthesis can consume its outcome.
 func ItemReadyForBatchBarrier(item Item) bool {
+	if item.Status == InReview && item.AcceptanceStopped() {
+		return true
+	}
 	if item.NeedsPeerReview() {
 		return false
 	}
@@ -352,12 +381,17 @@ func (s *Store) BatchReadyForSynthesis(batchID string, scopes ...BatchScope) ([]
 	if err != nil || len(items) == 0 {
 		return items, false, err
 	}
+	charter, _, err := s.ReadCharter(items[0].Project)
+	if err != nil {
+		return nil, false, err
+	}
+	hash := AcceptanceRuleHash(charter.AcceptanceCommands)
 	allSynthesized := true
 	for _, it := range items {
 		if !it.BatchSynthesized {
 			allSynthesized = false
 		}
-		if !ItemReadyForBatchBarrier(it) {
+		if !ItemReadyForBatchBarrier(it) || !it.acceptanceReadyForBatch(hash) {
 			return items, false, nil
 		}
 	}
@@ -455,7 +489,7 @@ func (s *Store) CompleteScopedBatchSynthesisWithDelta(scope BatchScope, batchID 
 		return nil, InboxTransition{}, ErrRevisionConflict
 	}
 	for _, it := range items {
-		if !ItemReadyForBatchBarrier(it) {
+		if !ItemReadyForBatchBarrier(it) || !it.acceptanceReadyForBatch(data.acceptanceHash(it)) {
 			return nil, InboxTransition{}, ErrRevisionConflict
 		}
 	}
@@ -473,7 +507,7 @@ func (s *Store) CompleteScopedBatchSynthesisWithDelta(scope BatchScope, batchID 
 		previousStatus := item.Status
 		item.BatchSynthesized = true
 		item.PreReviewTurn = protocol.TurnID{}
-		if !item.Finished() && item.Status != Failed {
+		if !item.Finished() && item.Status != Failed && !item.AcceptanceStopped() {
 			item.PreReviewStatus = PreReviewPassed
 			if cleanSummary != "" {
 				item.PreReviewNote = cleanSummary
@@ -481,21 +515,15 @@ func (s *Store) CompleteScopedBatchSynthesisWithDelta(scope BatchScope, batchID 
 			if pos == 0 && len(normSections) > 0 {
 				item.ReportSections = SectionsOf(normSections)
 			}
-			itemKind := kind
+			itemKind := item.ReviewOutcome(kind, ask)
 			itemAsk := ask
-			if itemKind == OwnerActionMerge {
-				if !item.ManagedWorktree {
-					if itemAsk == "" {
-						itemKind = "done"
-					} else {
-						itemKind = OwnerActionReply
-					}
-				} else if item.ReviewCommit == "" {
-					itemKind = OwnerActionReply
-				}
-			} else if itemKind == "done" && item.ManagedWorktree && item.ReviewCommit != "" {
+			if (itemKind == OwnerActionMerge || itemKind == OwnerActionConfirm) && item.ManagedWorktree {
 				// Preserve unmerged isolated-worktree commits for explicit owner merge.
 				itemKind = OwnerActionMerge
+				if item.ReviewCommit == "" {
+					itemKind = OwnerActionReply
+					itemAsk = cmp.Or(itemAsk, "No clean commit was recorded. Review the isolated worktree before continuing.")
+				}
 			}
 			switch itemKind {
 			case "done":
@@ -506,6 +534,7 @@ func (s *Store) CompleteScopedBatchSynthesisWithDelta(scope BatchScope, batchID 
 				item.NeedsInput = ""
 				item.NeedsInputOptions = InputOptions{}
 			case "failed":
+				item.PreReviewStatus = PreReviewFailed
 				item.Status = Failed
 				item.FailureReason = cmp.Or(itemAsk, cleanSummary)
 				item.OwnerAsk = ""

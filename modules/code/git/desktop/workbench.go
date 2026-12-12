@@ -19,10 +19,13 @@ import (
 const (
 	allChanges            = ":changes"
 	combinedAutoOpenLimit = 20
+
+	// The host insets the Git viewport. Keep just one gutter for row content.
+	gitRowInset = native.GitRowInset
 )
 
 // GitRepository is the Git component's side column, as the git plugin's
-// view.js details lays it out: the branch, the actions menu and Refresh;
+// view.js details lays it out: the branch and actions menu;
 // Changes | History; then the changes' toolbar, their list and the commit
 // box, or the history. open shows a change's diff, source a file in
 // Files. Above its document the column keeps its height
@@ -32,12 +35,12 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 	p := theme.Of(c)
 	v := &pr.view
 	g := pr.menus(c)
-	ui.Row(c.Key("git-header")).Height(barHeight).Shrink(0).PaddingX(8).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+	ui.Row(c.Key("git-header")).Height(barHeight).Shrink(0).Gap(4).Children(func() {
 		branch := pr.Data.Repo.Branch
 		if branch == "" {
 			branch = i18n.T(c, "git_branches")
 		}
-		b := kit.Ghost(c.Key("branch"), branch, false).Height(28).PaddingX(8).Gap(6).Shrink(1).MinWidth(0).Justify(ui.Start).Disabled(!pr.gitWritable())
+		b := kit.Ghost(c.Key("branch"), branch, false).Height(32).PaddingX(gitRowInset).Gap(6).Shrink(1).MinWidth(0).Justify(ui.Start).Disabled(!pr.gitWritable())
 		b.Children(func() {
 			ui.Icon(c, icons.Network).FontSize(14).Shrink(0)
 			ui.Text(c, branch).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0)
@@ -46,16 +49,14 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 		ui.Spacer(c)
 		if stacked && !pr.gitVacant() {
 			kit.Segmented(c, "git-views", &v.view, []string{i18n.T(c, "git_view_changes"), i18n.T(c, "git_view_history")},
-				kit.SegmentedProps{Size: kit.SizeSmall}).Shrink(0).Margin(0, 4)
+				kit.SegmentedProps{}).Shrink(0)
 		}
 		kit.MenuButton(c.Key("actions"), "git-actions-"+pr.ID, func(b ui.Element) {
 			b.Disabled(!pr.gitWritable())
-			kit.IconLook(c, b, icons.EllipsisVertical, i18n.T(c, "git_actions"), "", 28, false)
+			kit.IconLook(c, b, icons.EllipsisVertical, i18n.T(c, "git_actions"), "", 32, false)
 		}, func(m *kit.Menu) { fill(c, m, g.root()) }, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 		if pr.gitBusy() {
-			kit.BusyAction(c.Key("refresh"), i18n.T(c, "git_refresh"))
-		} else {
-			kit.IconButton(c.Key("refresh"), icons.RotateCw, i18n.T(c, "git_refresh"), 28, false).OnClick(func() { pr.refreshControls(c) })
+			kit.Loader(c, 16)
 		}
 	})
 	if pr.gitEmpty(c, true) {
@@ -66,7 +67,7 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 		pending = append(slices.Clone(pending), pr.pendingGitOperations()...)
 	}
 	if len(pending) > 0 {
-		ui.Row(c.Key("git-switch-pending")).Padding(8).Gap(8).Children(func() {
+		ui.Row(c.Key("git-switch-pending")).Padding(8, gitRowInset).Gap(8).Children(func() {
 			for index, operation := range pending {
 				kit.Secondary(c.Key(index), i18n.T(c, operation.Label)).OnClick(func() {
 					if operation.Run != nil {
@@ -77,7 +78,7 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 		})
 	}
 	if !stacked {
-		ui.Column(c.Key("views")).Padding(8, 8, 4, 8).Shrink(0).Children(func() {
+		ui.Column(c.Key("views")).Padding(8, gitRowInset, 4, gitRowInset).Shrink(0).Children(func() {
 			kit.Segmented(c, "git-views", &v.view, []string{i18n.T(c, "git_view_changes"), i18n.T(c, "git_view_history")},
 				kit.SegmentedProps{Block: true})
 		})
@@ -85,16 +86,15 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 	if v.view == 1 {
 		pr.history(c, own)
 	} else {
-		pr.changesToolbar(c, open)
-		pr.changeList(c, own, open, reveal)
+		columns := pr.changesToolbar(c, open)
+		pr.changeList(c, columns, own, open, reveal)
 		pr.commitBox(c, stacked)
 	}
 }
 
 // changesToolbar is Diff, the changes' total +N −M, and Stage all or
-// Unstage all with its menu.
-func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) {
-	p := theme.Of(c)
+// Unstage all with its menu. Its totals size the file list columns.
+func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) kit.ChangeColumns {
 	entries := pr.Data.Changes
 	add, del := 0, 0
 	var staged, unstaged bool
@@ -103,16 +103,17 @@ func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) {
 		unstaged = unstaged || pr.canStage(e, false)
 		add, del = add+e.Added, del+e.Removed
 	}
+	columns := kit.MeasureChangeColumns(c, add, del)
 	key := "git_unstage"
 	if unstaged {
 		key = "git_stage"
 	}
-	ui.Row(c.Key("git-toolbar")).PaddingX(8).PaddingY(4).Gap(4).Shrink(0).Children(func() {
+	ui.Row(c.Key("git-toolbar")).PaddingEnd(gitRowInset).PaddingY(2).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 		label := i18n.T(c, "git_diff")
-		b := kit.Ghost(c.Key("diff"), label, false).Height(28).PaddingX(8).Disabled(len(entries) == 0)
+		b := kit.Ghost(c.Key("diff"), label, false).Height(32).PaddingX(gitRowInset).Disabled(len(entries) == 0)
 		kit.Tooltip(c, b, i18n.T(c, "git_view_diff"))
 		b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont) }).OnClick(func() { open(allChanges) })
-		stats(c, p, add, del)
+		columns.Draw(c, add, del)
 		ui.Spacer(c)
 		g := pr.menus(c)
 		kit.SplitButton(c.Key("stage"), "git-stage-"+pr.ID, i18n.T(c, key), i18n.T(c, "more"),
@@ -125,6 +126,7 @@ func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) {
 				pr.dispatch(c, native.GitAction{Kind: kind})
 			})
 	})
+	return columns
 }
 
 // stagePaths are the paths Stage sends for entries. A conflicted file is
@@ -174,16 +176,6 @@ func (pr *repository) stageState(row *changeRow) (checked, mixed, enabled bool) 
 	return checked, mixed, stageable
 }
 
-// stats is a change's +N −M, each only when not 0.
-func stats(c *ui.Context, p *theme.Palette, add, del int) {
-	if add > 0 {
-		ui.Textf(c, "+%d", add).FontSize(kit.CaptionFont).FontFeatures("tnum").Shrink(0).TextColor(p.Success)
-	}
-	if del > 0 {
-		ui.Textf(c, "−%d", del).FontSize(kit.CaptionFont).FontFeatures("tnum").Shrink(0).TextColor(p.Danger)
-	}
-}
-
 // statusColor is the color of a change's letter.
 func statusColor(p *theme.Palette, st string) ui.Color {
 	switch st {
@@ -201,7 +193,7 @@ func statusColor(p *theme.Palette, st string) ui.Color {
 // moves the cursor there and opens a change's diff, the keys moving it
 // open theirs; a group or folder opens and closes. The change shown is
 // selected. A row's right-click menu acts on every change in it.
-func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path string)) {
+func (pr *repository) changeList(c *ui.Context, columns kit.ChangeColumns, own bool, open, reveal func(path string)) {
 	p := theme.Of(c)
 	v := &pr.view
 	if len(pr.Data.Changes) == 0 {
@@ -209,7 +201,7 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 		return
 	}
 	g := pr.menus(c)
-	list := ui.Scroll(c.Key("files")).TrackScroll(scroll(&v.list, own)).Grow(1).Padding(0, 8, 8, 8)
+	list := ui.Scroll(c.Key("files")).TrackScroll(scroll(&v.list, own)).Grow(1).PaddingBottom(8)
 	rows := changeListRows(list, pr.Data.Changes, v.nav)
 	var shown *native.WorkspaceChange
 	for i := range pr.Data.Changes {
@@ -245,13 +237,14 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 					label = i18n.T(c, label)
 					groupCount = strconv.Itoa(len(r.entries))
 				}
-				row := item.Row.Height(rowHeight).PaddingStart(8 + 14*float32(depth)).PaddingEnd(8).Gap(8).Radius(p.Radius).
+				indent := 16 * float32(depth)
+				row := item.Row.Height(rowHeight).MarginStart(indent).PaddingX(gitRowInset).Gap(8).Radius(p.Radius).
 					Cursor(ui.CursorPointer).Label(label).TextColor(p.MutedForeground)
 				switch {
 				case r.id == selected && !group:
-					row.Background(p.Selected()).TextColor(p.HoverForeground).AccessSelected(true)
+					row.Background(p.SidebarItem(true, false)).TextColor(p.HoverForeground).AccessSelected(true)
 				case row.Hovered():
-					row.Background(p.Hover).TextColor(p.Foreground)
+					row.Background(p.SidebarItem(false, true)).TextColor(p.Foreground)
 				}
 				pick := func() {
 					v.current = r.id
@@ -289,7 +282,7 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 						if groupCount != "" {
-							ui.Text(c, groupCount).FontSize(kit.CaptionFont).FontFeatures("tnum").SingleLine().Shrink(0).TextColor(p.MutedForeground)
+							kit.Tag(c.Key("count"), groupCount).FontFeatures("tnum").Shrink(0)
 						}
 						if r.entry != nil && !v.nav.hierarchical {
 							if dir := parentDir(r.entry.Path); dir != "" {
@@ -298,7 +291,7 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 						}
 					})
 					if r.entry != nil {
-						stats(c, p, r.entry.Added, r.entry.Removed)
+						columns.Draw(c, r.entry.Added, r.entry.Removed)
 					}
 					if group {
 						arrow := icons.ChevronRight
@@ -329,6 +322,9 @@ func (pr *repository) changeList(c *ui.Context, own bool, open, reveal func(path
 					}
 				})
 				item.Group(func() {
+					if !group {
+						kit.SidebarTreeGuide(c, indent+gitRowInset+8)
+					}
 					for _, k := range r.children {
 						node(k)
 					}
@@ -370,7 +366,7 @@ func (pr *repository) commitBox(c *ui.Context, stacked bool) {
 	p := theme.Of(c)
 	v := &pr.view
 	g := pr.menus(c)
-	ui.Column(c.Key("git-commit")).Padding(8).Gap(8).Shrink(0).BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
+	ui.Column(c.Key("git-commit")).Padding(8, gitRowInset).Gap(8).Shrink(0).Children(func() {
 		if v.amend || v.signoff || v.skip {
 			ui.Row(c.Key("options")).Gap(8).TextColor(p.MutedForeground).Children(func() {
 				if v.amend {
@@ -403,26 +399,51 @@ func (pr *repository) commitBox(c *ui.Context, stacked bool) {
 			entry.Row().AlignItems(ui.Center)
 		}
 		entry.Children(func() {
-			box := ui.Row(c.Key("message-box")).PaddingEnd(24)
+			box := ui.Row(c.Key("message-box")).AlignItems(ui.Start)
+			messageFill, shade := p.Tokens.FillTertiary.Over(p.Background), float32(0.12)
+			if p.Dark {
+				shade = 0.28
+			}
+			if p.Variant != nil {
+				messageFill = p.Variant.Composer.Background.Or(p.Muted)
+			}
+			if box.FocusWithin() {
+				messageFill = messageFill.Mix(p.Primary, 0.035)
+			}
+			box.Background(messageFill).Radius(p.RadiusLg).Shadow(0, 4, 12, -4, p.Backdrop().Alpha(shade))
+			inset := float32(12)
 			if line {
-				box.Grow(1).Shrink(1).MinWidth(0)
+				inset = 6
+				box.Grow(1).Shrink(1).MinWidth(0).Radius(p.Radius)
 			}
 			box.Children(func() {
 				label := i18n.T(c, "git_commit_message")
-				area := ui.TextAreaBase(c.Key("message"), &v.commit).Placeholder(label).Label(label).FillWidth().Height(h).FontSize(kit.RowFont)
-				top := float32(0)
-				if line {
-					area.PaddingY(6)
-					top = 6
-				}
-				kit.IconButton(c.Key("expand"), icons.Maximize, i18n.T(c, "git_expand_commit"), 20, v.tall).
-					Absolute().Top(top).Right(0).OnClick(func() { v.tall = !v.tall })
+				ui.TextAreaBase(c.Key("message"), &v.commit).Placeholder(label).Label(label).
+					Grow(1).Shrink(1).MinWidth(0).Height(h).PaddingStart(12).PaddingY(inset).FontSize(kit.RowFont)
+				// Keep the full hit target while insetting the hover surface.
+				expand := ui.ButtonBase(c.Key("expand")).Size(32, 32).Center().Shrink(0).Cursor(ui.CursorPointer).
+					Label(i18n.T(c, "git_expand_commit")).MarginTop(inset - 6).MarginEnd(2)
+				kit.Tooltip(c, expand, i18n.T(c, "git_expand_commit"))
+				expand.Children(func() {
+					face := ui.Box(c).Size(24, 24).Center().Radius(p.Radius).PassThrough()
+					switch {
+					case expand.Pressed():
+						face.Background(p.Active)
+					case expand.Hovered():
+						face.Background(p.Hover)
+					}
+					icon := icons.Maximize
+					if v.tall {
+						icon = icons.Minimize
+					}
+					face.Children(func() { ui.Icon(c, icon).FontSize(kit.IconFont).TextColor(p.MutedForeground).PassThrough() })
+				}).OnClick(func() { v.tall = !v.tall })
 			})
 			head := pr.gitHasHead()
 			can := pr.gitCanCommit() && strings.TrimSpace(v.commit) != "" && (v.amend && head || !v.amend && len(pr.Data.Changes) > 0)
 			kit.SplitButton(c.Key("commit"), "git-commit-"+pr.ID, i18n.T(c, "git_commit"), i18n.T(c, "more"),
 				kit.SplitProps{Icon: icons.Check, Disabled: !can, Fill: !line}, func(m *kit.Menu) { fill(c, m, g.commitSplit()) }).
-				OnClick(func() { pr.commit(c, "auto", v.amend, v.signoff, v.after) })
+				DimDisabled(false).OnClick(func() { pr.commit(c, "auto", v.amend, v.signoff, v.after) })
 		})
 	})
 }
@@ -567,10 +588,13 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 		return
 	}
 	add, del := 0, 0
-	ui.Scroll(c.Key("git-combined")).Grow(1).Padding(8).Gap(8).Children(func() {
+	for _, ch := range pr.Data.Changes {
+		add, del = add+ch.Added, del+ch.Removed
+	}
+	columns := kit.MeasureChangeColumns(c, add, del)
+	native.GitFileList(c, "git-combined").Children(func() {
 		for i := range pr.Data.Changes {
 			ch := &pr.Data.Changes[i]
-			add, del = add+ch.Added, del+ch.Removed
 			open, overridden := v.diffOpen[ch.Path]
 			if !overridden {
 				open = i < combinedAutoOpenLimit
@@ -578,8 +602,8 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 			if open {
 				pr.readVisibleDiff(ch.Path, "all")
 			}
-			ui.Column(c.Key(ch.Path)).Shrink(0).Radius(p.Radius).Border(1, p.Border).Clip().Children(func() {
-				head := ui.ButtonBase(c.Key("heading")).Label(ch.Path).Height(32).PaddingX(8).Gap(8).Cursor(ui.CursorPointer).
+			ui.Column(c.Key(ch.Path)).Shrink(0).Radius(p.Radius).Border(1, p.WorkspaceBorder()).Clip().Children(func() {
+				head := ui.ButtonBase(c.Key("heading")).Label(ch.Path).Height(32).PaddingX(gitRowInset).Gap(8).Cursor(ui.CursorPointer).
 					Expanded(open)
 				if head.Hovered() {
 					head.Background(p.Hover)
@@ -596,7 +620,7 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 							ui.Text(c, dir).FontSize(kit.RowFont).SingleLine().Shrink(1).MinWidth(0).TextColor(p.MutedForeground)
 						}
 					})
-					stats(c, p, ch.Added, ch.Removed)
+					columns.Draw(c, ch.Added, ch.Removed)
 					kit.IconButton(c.Key("undo"), icons.Undo, i18n.T(c, "turn_changes_undo"), 24, false).OnClick(func() {
 						v.confirm = confirm{open: true, title: i18n.T(c, "turn_changes_undo"), message: i18n.T(c, "git_discard_all_confirm"), target: ch.Path, run: func(c *ui.Context) {
 							pr.dispatch(c, native.GitAction{Kind: "git_discard_all", Paths: []string{ch.Path}})
@@ -613,7 +637,7 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 					if metadata.Scope == "all" && metadata.Binary {
 						ui.Text(c, native.BinaryDiff(c, metadata.Size)).FontSize(kit.RowFont).Padding(8, 12).TextColor(p.MutedForeground)
 					} else {
-						box := ui.Column(c.Key("diff")).BorderWidth(1, 0, 0, 0).BorderColor(p.Border)
+						box := ui.Column(c.Key("diff")).BorderWidth(1, 0, 0, 0).BorderColor(p.WorkspaceBorder())
 						old, next := native.DiffTexts(box, *ch)
 						kit.Diff(c, box, old, next,
 							kit.DiffOptions{Language: editor.LanguageFor(ch.Path), Fit: true, Split: native.DiffSplit(c, narrow)})
@@ -625,5 +649,5 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 			})
 		}
 	})
-	native.DiffStatus(c, i18n.T(c, "git_all_changes"), narrow, func() { stats(c, p, add, del) })
+	native.DiffStatus(c, i18n.T(c, "git_all_changes"), narrow, func() { columns.Draw(c, add, del) })
 }

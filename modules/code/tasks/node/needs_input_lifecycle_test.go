@@ -79,15 +79,12 @@ func TestNeedsInputAnswerClearsStatusResetsExecutionStateAndAllowsNextDelivery(t
 		t.Fatalf("after first submit = (%+v, %v, %v)", item, found, err)
 	}
 
-	// Verify ownerPreReviewPrompt frames the Bot as a delivery coordinator (not a
-	// subjective code reviewer), avoids re-asking already-granted authorizations,
-	// guides request_task_input with structured options on ungranted blockers,
-	// and forbids bouncing ungranted authorization blockers back with return_task_for_rework.
+	// Ask the owner about missing authorization with structured choices.
 	prompt := ownerPreReviewPrompt("sailry-code", item, true, ownerPreReviewPayload{Item: item.ID, ReplyText: workSubmit1.Detail})
 	if !strings.Contains(prompt, "NOT a code reviewer") ||
 		!strings.Contains(prompt, "re-ask authorization the owner already granted") ||
 		!strings.Contains(prompt, "ungranted authorization") ||
-		!strings.Contains(prompt, "never for ungranted authorization blockers") ||
+		strings.Contains(prompt, "return_task_for_rework") ||
 		!strings.Contains(prompt, "2-4 concise `options`") {
 		t.Fatalf("pre-review prompt missing expected guidance: %q", prompt)
 	}

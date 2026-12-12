@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -163,7 +164,12 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			bv.renderAboveChatChips(c, sctx)
 			renderedSections = bv.buildInspectorSections(c, sctx)
 			for _, sec := range renderedSections {
-				sec.Render(c, func() {})
+				ui.Column(c.Key(sec.ID)).FillWidth().Children(func() {
+					if sec.ID == "tasks" {
+						sec.Actions(c, func() {})
+					}
+					sec.Render(c, func() {})
+				})
 			}
 			renderedStats = bv.buildProfileStats(c, sctx)
 			renderedPrompts = len(bv.buildPromptStarters(c, sctx.Contact))
@@ -173,18 +179,24 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	tester.SetLocale("en")
 	tester.Frame()
 
+	if _, ok := tester.AccessByRole(ui.RoleButton, "New task"); ok {
+		t.Fatal("task inspector must not offer manual creation")
+	}
+	if _, ok := tester.AccessByRole(ui.RoleButton, "View in timeline"); !ok {
+		t.Fatal("missing task timeline action")
+	}
 	// OverviewMeta uses icons.Tasks and reflects active running task.
 	if renderedMeta == nil || renderedMeta.Icon != icons.Tasks || !renderedMeta.Active || renderedMeta.Badge != 1 {
 		t.Fatalf("unexpected OverviewMeta: %+v", renderedMeta)
 	}
-	// Inspector sections: Tasks (Order 10, GroupOnly false) + Projects (Order 30, GroupOnly true).
-	if len(renderedSections) != 2 {
-		t.Fatalf("inspector sections = %d, want 2", len(renderedSections))
+	// Tasks, inspections, subscriptions and feedback are available to all contacts.
+	if len(renderedSections) != 4 || renderedSections[3].Order != 60 || renderedSections[3].GroupOnly || renderedSections[2].Order != 50 || renderedSections[2].GroupOnly {
+		t.Fatalf("inspector sections = %d, want 4", len(renderedSections))
 	}
 	if renderedSections[0].Order != 10 || renderedSections[0].GroupOnly || renderedSections[0].Empty {
 		t.Fatalf("unexpected tasks section metadata: %+v", renderedSections[0])
 	}
-	if renderedSections[1].Order != 30 || !renderedSections[1].GroupOnly || renderedSections[1].Badge != 1 {
+	if renderedSections[1].Order != 30 || renderedSections[1].GroupOnly || renderedSections[1].Count != 1 {
 		t.Fatalf("unexpected projects section metadata: %+v", renderedSections[1])
 	}
 	// Real project name must render, never raw UUID!
@@ -217,7 +229,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 		tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
 		tester.Frame()
 	}
-	if len(openedTabs) == 0 || openedTabs[0].Kind != string(panelKindTaskDetail) {
+	if len(openedTabs) == 0 || openedTabs[0].Kind != string(panelKindTaskDetail) || !openedTabs[0].OwnsInset {
 		t.Fatalf("clicking task row did not open task detail panel: %+v", openedTabs)
 	}
 	if len(renderedStats) != 2 || renderedStats[1].Value != "1" {
@@ -243,8 +255,8 @@ func TestEmptyBotTasksSectionReportsEmpty(t *testing.T) {
 	tester.SetLocale("en")
 	tester.Frame()
 
-	if len(sections) != 2 || !sections[0].Empty || !sections[1].GroupOnly {
-		t.Fatalf("empty 1-on-1 bot should mark tasks Empty=true and projects GroupOnly=true, got %+v", sections)
+	if len(sections) != 4 || sections[3].GroupOnly || !sections[0].Empty || sections[1].GroupOnly || sections[2].GroupOnly {
+		t.Fatalf("empty 1-on-1 bot should mark tasks Empty=true and show inspections, subscriptions and feedback, got %+v", sections)
 	}
 }
 
@@ -282,10 +294,13 @@ func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
 	tester.SetLocale("zh-CN")
 	tester.Frame()
 
-	for _, want := range []string{"项目报告", "定时简报", "日期", "周一", "时间", "定时巡检", "间隔", "保存"} {
+	for _, want := range []string{"项目巡检", "定时简报", "日期", "周一", "时间", "定时巡检", "间隔", "保存"} {
 		if !tester.HasText(want) {
 			t.Errorf("report dialog missing expected text %q", want)
 		}
+	}
+	if _, ok := tester.AccessByRole(ui.RoleTextField, "交付检查命令"); !ok {
+		t.Fatal("missing project delivery checks field")
 	}
 	// Toggle a weekday and verify no unsaved footer hint text appears.
 	if btn, ok := tester.AccessByRole(ui.RoleButton, "周六"); ok {
@@ -300,7 +315,7 @@ func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
 
 	bv.openSourcesDialog(proj)
 	tester.Frame()
-	for _, want := range []string{"外部来源", "添加来源"} {
+	for _, want := range []string{"ISSUE 订阅", "添加来源"} {
 		if !tester.HasText(want) {
 			t.Errorf("sources dialog missing expected text %q", want)
 		}
@@ -344,12 +359,6 @@ func TestPanelPickerResourcesScopeAndOrder(t *testing.T) {
 
 	if !isBotChatPanelScope(botState) || !isBotChatPanelScope(groupState) || isBotChatPanelScope(otherState) {
 		t.Fatal("isBotChatPanelScope did not match bot/group scopes strictly")
-	}
-	if isGroupChatPanelScope(botState) {
-		t.Fatal("isGroupChatPanelScope must be false for 1-on-1 bot chat")
-	}
-	if !isGroupChatPanelScope(groupState) {
-		t.Fatal("isGroupChatPanelScope must be true for group chat")
 	}
 	if got := scopeContactKey(botState.Scope); got != "role:role-1" {
 		t.Fatalf("scopeContactKey(bot) = %q, want role:role-1", got)
@@ -483,6 +492,81 @@ func TestTaskDetailCriteriaAndTimelineHaveNoCountsAndLocalizedRecords(t *testing
 	}
 }
 
+func TestTaskDetailPinnedActionsAndSections(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	item, err := store.Create(service.Draft{
+		Title:              "Fix concurrent reservations",
+		Owner:              "role:demo",
+		Description:        "Repeated seat writes",
+		AcceptanceCriteria: []string{"Check the transaction", "Run the race detector"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Status = service.InReview
+	item.PreReviewStatus = service.PreReviewPassed
+	item.OwnerAsk = "Approve this change?"
+	item.OwnerAction = service.OwnerActionConfirm
+	item.Delivery = "Tests passed"
+	b, r := boardViewFor(store)
+	b.snapshot()
+	b.state.Items = []service.Item{item}
+	records := make([]service.TaskRecord, 16)
+	for i := range records {
+		records[i] = service.TaskRecord{ItemID: item.ID, Kind: service.RecordProgress, Text: fmt.Sprintf("Update %d", i)}
+	}
+	b.records[item.ID] = &taskRecordCache{loaded: true, records: records}
+	cat := i18n.New(Locales)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+	}, 320, 530, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tt.SetLocale("zh-CN")
+	frame := func() {
+		for range 3 {
+			tt.Frame()
+		}
+	}
+	frame()
+	action := func() ui.Rect {
+		t.Helper()
+		btn, ok := tt.AccessByRole(ui.RoleButton, "确认验收")
+		if !ok || btn.Offscreen || btn.Bounds.Y+btn.Bounds.H > 530 || btn.Bounds.Y < 450 {
+			t.Fatalf("expected pinned action: %+v", btn)
+		}
+		return btn.Bounds
+	}
+	before := action()
+	if before.X != 14 || before.W != 292 || !tt.HasText("已整理") {
+		t.Fatalf("wrong footer or missing review status: %+v %v", before, tt.Texts())
+	}
+	for _, expanded := range []bool{true, false} {
+		heading, ok := tt.AccessByRole(ui.RoleButton, "验收标准")
+		if !ok || heading.Expanded != expanded || tt.HasText("Check the transaction") != expanded {
+			t.Fatalf("criteria expanded=%v: %v", expanded, tt.Texts())
+		}
+		tt.ClickAt(heading.Bounds.X+10, heading.Bounds.Y+10)
+		frame()
+	}
+	for _, delta := range []float32{2000, -2000} {
+		tt.Scroll(120, 300, 0, delta)
+		frame()
+		if after := action(); after != before {
+			t.Fatalf("action moved from %+v to %+v", before, after)
+		}
+		compact := false
+		for _, n := range tt.AccessAll() {
+			if n.Role == ui.RoleText && n.Name == item.Title && n.Bounds.Y >= 0 && n.Bounds.Y < 44 {
+				compact = true
+			}
+		}
+		if compact != (delta > 0) {
+			t.Fatalf("unexpected compact title after scrolling by %v: %v", delta, tt.Texts())
+		}
+	}
+}
+
 func TestTaskDetailReportSectionsCollapseAndExpand(t *testing.T) {
 	store := service.NewStore(t.TempDir())
 	item, err := store.Create(service.Draft{
@@ -544,7 +628,7 @@ func TestTaskDetailReportSectionsCollapseAndExpand(t *testing.T) {
 	}
 }
 
-func TestTaskDetailDecisionButtonsFillBotComposer(t *testing.T) {
+func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 	store := service.NewStore(t.TempDir())
 	item, err := store.Create(service.Draft{
 		Title:       "Merge fix",
@@ -566,12 +650,9 @@ func TestTaskDetailDecisionButtonsFillBotComposer(t *testing.T) {
 		t.Fatalf("CompletePreReviewStructuredWithDelta: %v", err)
 	}
 	bv, router := boardViewFor(store)
-	var filled []string
-	var filledKey string
-	bv.setFillContactPrompt(func(_ protocol.NodeID, contactKey, text string) bool {
-		filledKey = contactKey
-		filled = append(filled, text)
-		return true
+	bv.setFillContactPrompt(func(_ protocol.NodeID, _, _ string) bool {
+		t.Fatal("task actions must not fill the Bot composer")
+		return false
 	})
 
 	cat := i18n.New(Locales)
@@ -590,31 +671,30 @@ func TestTaskDetailDecisionButtonsFillBotComposer(t *testing.T) {
 	tt.ClickAt(mergeBtn.Bounds.X+mergeBtn.Bounds.W/2, mergeBtn.Bounds.Y+mergeBtn.Bounds.H/2)
 	tt.Frame()
 
-	if filledKey != "team:group-1" {
-		t.Fatalf("filled contact key = %q, want team:group-1", filledKey)
+	if _, ok := tt.AccessByRole(ui.RoleButton, "确认合并"); ok {
+		t.Fatal("cannot confirm a merge without a branch and commit")
 	}
-	if len(filled) != 1 || !strings.Contains(filled[0], "#T-1") {
-		t.Fatalf("unexpected filled prompts: %+v", filled)
-	}
-	// Merge button only fills Bot composer; task stays InReview even when FillContactPrompt fails.
-	bv.setFillContactPrompt(func(_ protocol.NodeID, _, _ string) bool { return false })
-	tt.ClickAt(mergeBtn.Bounds.X+mergeBtn.Bounds.W/2, mergeBtn.Bounds.Y+mergeBtn.Bounds.H/2)
-	tt.Frame()
 	latest, found, err := store.Item(item.ID)
 	if err != nil || !found || latest.Status != service.InReview {
-		t.Fatalf("failed merge fill must not directly mutate task, got status=%s err=%v", latest.Status, err)
+		t.Fatalf("incomplete merge must not mutate task, got status=%s err=%v", latest.Status, err)
 	}
 
-	// Cancel button executes the direct cancellation flow without filling the Bot composer.
-	cancelBtn, ok := tt.AccessByRole(ui.RoleButton, "取消任务")
+	// Cancellation is only available from the menu, away from the primary action.
+	if _, found := tt.AccessByRole(ui.RoleButton, "取消任务"); found {
+		t.Fatal("unexpected secondary cancel action")
+	}
+	more, ok := tt.AccessByRole(ui.RoleMenuButton, "更多操作")
+	if !ok {
+		t.Fatal("missing task menu")
+	}
+	tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+	tt.Frame()
+	cancelBtn, ok := tt.AccessByRole(ui.RoleMenuItem, "取消任务")
 	if !ok {
 		t.Fatalf("missing cancel button: %+v", tt.AccessAll())
 	}
 	tt.ClickAt(cancelBtn.Bounds.X+cancelBtn.Bounds.W/2, cancelBtn.Bounds.Y+cancelBtn.Bounds.H/2)
 	tt.Frame()
-	if len(filled) != 1 {
-		t.Fatalf("cancel button should not fill Bot composer, got %+v", filled)
-	}
 	latest, found, err = store.Item(item.ID)
 	if err != nil || !found || latest.Status != service.Cancelled {
 		t.Fatalf("expected cancel button to cancel task directly, got status=%s err=%v", latest.Status, err)
@@ -832,6 +912,26 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 	wantBanner := fmt.Sprintf("Wrapping up #T-%d", item.ID)
 	if !aboveTester.HasText(wantBanner) {
 		t.Fatalf("expected pre-review banner %q above chat, got texts=%v", wantBanner, aboveTester.Texts())
+	}
+
+	// A summary can finish without a question. The owner still accepts it.
+	item, _, err = store.CompletePreReviewStructuredWithDelta(item.ID, item.Revision, "Tests passed", service.OwnerActionConfirm, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailTester.Frame()
+	if item.Status != service.InReview || detailTester.HasText("Wrapping up") || !detailTester.HasText("In review") {
+		t.Fatalf("delivery not ready for review: %v", detailTester.Texts())
+	}
+	accept, ok := detailTester.AccessByRole(ui.RoleButton, "Confirm & accept")
+	if !ok {
+		t.Fatalf("delivery without owner question has no acceptance action: %v", detailTester.Texts())
+	}
+	detailTester.ClickAt(accept.Bounds.X+accept.Bounds.W/2, accept.Bounds.Y+accept.Bounds.H/2)
+	detailTester.Frame()
+	latest, found, err := store.Item(item.ID)
+	if err != nil || !found || latest.Status != service.Done || latest.Revision <= item.Revision {
+		t.Fatalf("acceptance did not complete delivery: %+v %v", latest, err)
 	}
 }
 
@@ -1085,107 +1185,158 @@ func TestProcessCardLinkAndTabsUseTheSameExecutor(t *testing.T) {
 }
 
 func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
-	for _, action := range []string{service.OwnerActionReply, service.OwnerActionConfirm, service.OwnerActionMerge, "late"} {
-		t.Run(action, func(t *testing.T) {
-			store := service.NewStore(t.TempDir())
-			node := protocol.NodeID{1}
-			session := protocol.SessionID{2}
-			owner := "team:" + (protocol.TeamID{4}).String()
-			item, err := store.Create(service.Draft{Node: node, Title: "Decision", Owner: owner})
-			if err != nil {
-				t.Fatal(err)
-			}
-			item, err = store.Move(item.ID, item.Revision, service.InReview)
-			if err != nil {
-				t.Fatal(err)
-			}
-			requested := action
-			if action == "late" {
-				requested = service.OwnerActionMerge
-			}
-			item, _, err = store.CompletePreReviewStructuredWithDelta(item.ID, item.Revision, "Check", requested, "Choose", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, r := boardViewFor(store)
-			if action == "late" {
-				// A completed card may still carry its previous merge instruction.
-				item.Status, item.Delivery, item.PendingDelivery = service.Done, "Original delivery", "Updated delivery"
-				b.snapshot()
+	for _, surface := range []string{"detail", "menu"} {
+		for _, action := range []string{service.OwnerActionReply, service.OwnerActionConfirm, service.OwnerActionMerge, "late"} {
+			t.Run(surface+"/"+action, func(t *testing.T) {
+				node := protocol.NodeID{1}
+				session := protocol.SessionID{2}
+				owner := "team:" + (protocol.TeamID{4}).String()
+				item := service.Item{ID: 1, Revision: 9, Node: node, Project: protocol.ProjectID{3}, Title: "Decision", Owner: owner, Status: service.InReview, OwnerAction: action, OwnerAsk: "Choose"}
+				effective := action
+				if action == "late" {
+					// A completed card may still carry its previous merge instruction.
+					item.Status, item.Delivery, item.PendingDelivery = service.Done, "Original delivery", "Updated delivery"
+					item.OwnerAction, effective = service.OwnerActionMerge, service.OwnerActionConfirm
+				}
+				if action == service.OwnerActionMerge {
+					item.ManagedWorktree, item.Branch, item.ReviewCommit = true, "task/one", strings.Repeat("a", 40)
+				}
+				b := newBoardView()
+				r := newTaskLinkRouter(b)
 				b.state.Items = []service.Item{item}
-			}
-			var drafts []string
-			var opened int
-			slot := bot.SlotContext{Node: node, Contact: bot.ContactView{Key: owner, SessionID: session}, SelectContact: func(n protocol.NodeID, k string) {
-				if n != node || k != owner {
-					t.Fatal("wrong navigation target")
+				b.pollInterval = time.Hour
+				b.fetchedAt = time.Now()
+				b.records[item.ID] = &taskRecordCache{loaded: true}
+				var drafts []string
+				var accepts int
+				slot := bot.SlotContext{Node: node, Contact: bot.ContactView{Key: owner, SessionID: session}, Services: view.Services{
+					Node: node,
+					FillSessionDraft: func(n protocol.NodeID, id protocol.SessionID, txt string) bool {
+						if n != node || id != session {
+							t.Fatal("wrong draft target")
+						}
+						drafts = append(drafts, txt)
+						return true
+					},
+					Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(node, cmd) },
+					Async:   func(fn func()) bool { fn(); return true },
+					Post:    func(fn func(*ui.Context)) bool { fn(nil); return true },
+					Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+						call := req.Command.Data.(*protocol.NativeModuleCall)
+						if call.Action == "command_center_list" || call.Action == "board_history" {
+							return protocol.Output{}, errors.New("offline")
+						}
+						var input struct{ Item, Revision uint64 }
+						if call.Action != "card_accept" || call.ReadOnly || call.ProjectID != item.Project || json.Unmarshal(call.Input, &input) != nil || input.Item != item.ID || input.Revision != item.Revision {
+							t.Fatalf("unexpected mutation %+v", call)
+						}
+						accepts++
+						updated := item
+						updated.Revision++
+						updated.Status, updated.PendingDelivery = service.Done, ""
+						raw, _ := json.Marshal(updated)
+						return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
+					},
+				}}
+				cat := i18n.New(Locales)
+				tt := ui.NewTesterWith(func(c *ui.Context) {
+					i18n.Bind(c, cat)
+					theme.Apply(c, "", theme.Light)
+					b.bindTaskContact(slot)
+					if surface == "menu" {
+						renderTaskGroups(c, b, r, owner, []service.Item{item}, nil, nil, nil, &slot, nil, false)
+						return
+					}
+					renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+				}, 600, 950, ui.TesterOptions{})
+				tt.SetLocale("en")
+				tt.Frame()
+				label := cat.In("en", "tasks_menu_"+effective)
+				if effective != service.OwnerActionReply {
+					if surface == "detail" {
+						if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
+							t.Fatal("read-only detail offered acceptance")
+						}
+					} else {
+						row, _ := tt.AccessByRole(ui.RoleButton, item.Title)
+						tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+						if slices.Contains(tt.Menu(), label) {
+							t.Fatal("read-only menu offered acceptance")
+						}
+						tt.Key(0, ui.KeyEscape)
+					}
 				}
-				opened++
-			}, Mention: func(string, string) { t.Fatal("unexpected rework or mention") }, Services: view.Services{Node: node, FillSessionDraft: func(n protocol.NodeID, id protocol.SessionID, txt string) bool {
-				if n != node || id != session {
-					t.Fatal("wrong draft target")
-				}
-				drafts = append(drafts, txt)
-				return true
-			}}}
-			b.bindTaskContact(slot)
-			menu := false
-			cat := i18n.New(Locales)
-			tt := ui.NewTesterWith(func(c *ui.Context) {
-				i18n.Bind(c, cat)
-				theme.Apply(c, "", theme.Light)
-				if menu {
-					renderTaskGroups(c, b, r, owner, []service.Item{item}, nil, nil, nil, &slot, nil, false)
-					return
-				}
-				renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
-			}, 600, 950, ui.TesterOptions{})
-			tt.SetLocale("en")
-			tt.Frame()
-			effective := action
-			if action == "late" {
-				effective = service.OwnerActionConfirm
-				if !tt.HasText(item.Delivery) || !tt.HasText(item.PendingDelivery) {
+				slot.CanWrite = true
+				tt.Frame()
+				if surface == "detail" && action == "late" && (!tt.HasText(item.Delivery) || !tt.HasText(item.PendingDelivery)) {
 					t.Fatal("missing original or pending delivery")
 				}
-			}
-			key := "tasks_menu_" + effective
-			btn, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", key))
-			if !ok {
-				t.Fatalf("missing %s button", key)
-			}
-			tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
-			tt.Frame()
-			menu = true
-			tt.Frame()
-			row, ok := tt.AccessByRole(ui.RoleButton, item.Title)
-			if !ok {
-				t.Fatal("missing task row")
-			}
-			tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
-			if action == "late" && (slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_rework")) || slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_merge"))) {
-				t.Fatalf("unsafe late menu %v", tt.Menu())
-			}
-			if err := tt.ChooseMenuItem(cat.In("en", key)); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if effective == service.OwnerActionReply {
-				want := cat.In("en", "tasks_prompt_reply", "id", item.ID)
-				if !slices.Equal(drafts, []string{want, want}) || opened != 0 {
-					t.Fatalf("reply opened=%d drafts=%q, want %q", opened, drafts, want)
+				click := func(label string) {
+					t.Helper()
+					btn, ok := tt.AccessByRole(ui.RoleButton, label)
+					if !ok {
+						t.Fatalf("missing %s button, got %v", label, tt.Texts())
+					}
+					tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+					tt.Frame()
 				}
-			} else {
-				want := cat.In("en", "tasks_prompt_"+effective, "id", item.ID, "rev", item.Revision)
-				if !slices.Equal(drafts, []string{want, want}) || opened != 0 {
-					t.Fatalf("%s opened=%d drafts=%q, want %q", action, opened, drafts, want)
+				choose := func() {
+					t.Helper()
+					if surface == "detail" {
+						click(label)
+						return
+					}
+					row, ok := tt.AccessByRole(ui.RoleButton, item.Title)
+					if !ok {
+						t.Fatal("missing task row")
+					}
+					tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+					if action == "late" && (slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_rework")) || slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_merge"))) {
+						t.Fatalf("unsafe late menu %v", tt.Menu())
+					}
+					if err := tt.ChooseMenuItem(label); err != nil {
+						t.Fatal(err)
+					}
+					tt.Frame()
 				}
-			}
-			latest, _, _ := store.Item(item.ID)
-			if latest.Revision != item.Revision {
-				t.Fatal("draft mutated task")
-			}
-		})
+				choose()
+				switch effective {
+				case service.OwnerActionReply:
+					want := cat.In("en", "tasks_prompt_reply", "id", item.ID)
+					if !slices.Equal(drafts, []string{want}) || accepts != 0 {
+						t.Fatalf("reply drafts=%q accepts=%d", drafts, accepts)
+					}
+					return
+				case service.OwnerActionMerge:
+					text := strings.Join(tt.Texts(), " ")
+					if accepts != 0 || !strings.Contains(text, item.Branch) || !strings.Contains(text, item.ReviewCommit) {
+						t.Fatalf("expected pending confirmation, accepts=%d texts=%q", accepts, text)
+					}
+					click("Cancel")
+					if accepts != 0 {
+						t.Fatal("cancelled merge accepted task")
+					}
+					for _, change := range []func(){
+						func() { item.Revision++ },
+						func() { item.ReviewCommit = strings.Repeat("b", 40) },
+					} {
+						choose()
+						change()
+						b.state.Items[0] = item
+						tt.Frame()
+						if _, ok := tt.AccessByRole(ui.RoleButton, "Confirm merge"); ok || accepts != 0 {
+							t.Fatal("stale confirmation survived a delivery change")
+						}
+					}
+					choose()
+					click("Confirm merge")
+				}
+				latest, _ := b.item(item.ID)
+				if len(drafts) != 0 || accepts != 1 || latest.Status != service.Done || latest.PendingDelivery != "" {
+					t.Fatalf("drafts=%q accepts=%d latest=%+v", drafts, accepts, latest)
+				}
+			})
+		}
 	}
 }
 

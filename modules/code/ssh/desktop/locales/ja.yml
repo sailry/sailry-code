@@ -95,6 +95,7 @@ ssh_col_size: "サイズ"
 ssh_col_mode: "権限"
 ssh_col_modified: "更新日時"
 
+ssh_sidebar_empty: "保存済みのサーバーはありません"
 ssh_sidebar_connected_empty: "接続中のサーバーはありません"
 ssh_sidebar_disconnect: "切断"
 ssh_sidebar_search: "サーバーを検索"

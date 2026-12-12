@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -285,5 +286,65 @@ func TestInboxFeedbackHandoffAndBulkDismiss(t *testing.T) {
 	}
 	if listTool == nil || !strings.Contains(listTool.TurnInstruction.Text, "role:"+lead.ID.String()) {
 		t.Fatalf("group lead contact_discussion missing member role catalog: %+v", listTool)
+	}
+}
+
+type contactQueueHost struct {
+	*p2FakeHost
+	directory native.ModuleService
+}
+
+func (h *contactQueueHost) ModuleService(name string) (native.ModuleService, bool) {
+	return h.directory, name == bot.ModuleID
+}
+
+func TestFeedbackAndMemberDiscussionUseRegisteredBotHost(t *testing.T) {
+	ctx := t.Context()
+	group, project, session := protocol.TeamID{1}, protocol.ProjectID{2}, protocol.SessionID{3}
+	directory := &routingHost{stage2ToolHost: &stage2ToolHost{}, first: session}
+	directory.teams = []protocol.TeamProfile{{ID: group, Name: "Core", Revision: 1}}
+	provider := bot.Module(BotOptions()...).(native.ModuleServiceProvider)
+	botService, err := provider.OpenModuleService(sdktest.WithModuleCallEnvironment(ctx, directory, ""), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer botService.Close()
+	host := &contactQueueHost{p2FakeHost: &p2FakeHost{}, directory: botService}
+	host.nodeID = protocol.NodeID{4}
+	host.projects = map[protocol.ProjectID]string{project: "App"}
+	store := assistant.NewStore(t.TempDir())
+	svc := &BoardService{host: host, store: store}
+	if _, err = store.SaveCharter(assistant.Charter{Project: project, Lead: "team:" + group.String()}, 0); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.UpsertTriageItems(host.nodeID, project, "source", []assistant.TriageItem{{Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "42", Key: "app#42", Revision: "1"}, Title: "Fix save"}}, 1700000000000)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("triage: %v, %v", items, err)
+	}
+	if _, err = svc.handoffTriage(ctx, host, project, items[0].ID, "en", protocol.NewRequestID()); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(memberOpinionsPayload{Session: session, Topic: "Review", Lead: protocol.RoleReference{ID: protocol.RoleID{5}, Revision: 1}, Members: []protocol.RoleReference{{ID: protocol.RoleID{6}, Revision: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handleMemberOpinionsWake(ctx, host, native.WakeEvent{ID: testEventID(), Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.turns) != 0 || len(directory.turns) != 2 {
+		t.Fatalf("task host queued %d, Bot host queued %d", len(host.turns), len(directory.turns))
+	}
+	for i, req := range directory.turns {
+		inv := &native.AgentInvocation{}
+		inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: group.String()}
+		inv.Message = req.Message
+		inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: bot.ModuleID, Label: req.Origin.Label}
+		if req.Session != session || (i == 0 && !isTriageHandoffTurn(inv)) || (i == 1 && !isMemberOpinionsTurn(inv)) {
+			t.Fatalf("unrecognized contact turn %d", i)
+		}
+		inv.Run.TurnOrigin.Module = "unrelated"
+		if isTriageHandoffTurn(inv) || isMemberOpinionsTurn(inv) {
+			t.Fatal("unrelated module trusted")
+		}
 	}
 }

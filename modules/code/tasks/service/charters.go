@@ -48,6 +48,9 @@ func (h Health) valid() bool {
 const (
 	LeadBot = "bot"
 
+	// LeadDefaultGroup is the built-in group backed by the live role catalog.
+	LeadDefaultGroup = "team:default"
+
 	// DefaultProjectDailyWakeLimit bounds how many wake-triggered lead turns a
 	// single project may spend per UTC day when DailyWakeLimit is unset (0).
 	DefaultProjectDailyWakeLimit = 12
@@ -63,7 +66,14 @@ const (
 	maxRetiredLeadSessions  = 64
 )
 
-func currentGroupLead(lead string) bool {
+func currentContactLead(lead string) bool {
+	if lead == LeadDefaultGroup {
+		return true
+	}
+	if raw, ok := strings.CutPrefix(lead, "role:"); ok {
+		var id protocol.RoleID
+		return id.UnmarshalText([]byte(raw)) == nil && id != (protocol.RoleID{}) && id.String() == raw
+	}
 	raw, ok := strings.CutPrefix(lead, "team:")
 	if !ok {
 		return false
@@ -124,6 +134,7 @@ func validateStoredBriefSchedule(b BriefSchedule) error {
 // LeadMinCreationOrder, retires the previous Session, and clears Session so the
 // new lead starts a fresh conversation while previous sessions remain history.
 type Charter struct {
+	AcceptanceCommands    string               `json:"acceptance_commands"`
 	Project               protocol.ProjectID   `json:"project"`
 	Revision              uint64               `json:"revision"`
 	Lead                  string               `json:"lead"`
@@ -136,6 +147,7 @@ type Charter struct {
 	Goal                  string               `json:"goal,omitempty"`
 	Autonomy              Autonomy             `json:"autonomy"`
 	Brief                 BriefSchedule        `json:"brief,omitzero"`
+	InspectionPaused      bool                 `json:"inspection_paused"`
 	Heartbeat             int                  `json:"heartbeat,omitempty"`
 	DailyWakeLimit        int                  `json:"daily_wake_limit,omitempty"`
 	Health                Health               `json:"health,omitempty"`
@@ -158,7 +170,7 @@ type Charter struct {
 
 // HeartbeatEnabled reports whether periodic heartbeat wakes are enabled.
 func (c Charter) HeartbeatEnabled() bool {
-	return c.Heartbeat > 0
+	return !c.InspectionPaused && c.Heartbeat > 0
 }
 
 // EffectiveDailyWakeLimit returns the project's UTC daily wake-triggered turn
@@ -234,8 +246,12 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 	if draft.Lead == "" || draft.Lead == "bot:default" {
 		draft.Lead = LeadBot
 	}
-	if draft.Lead != LeadBot && !currentGroupLead(draft.Lead) {
+	if draft.Lead != LeadBot && !currentContactLead(draft.Lead) {
 		return Charter{}, fmt.Errorf("invalid project lead %q", draft.Lead)
+	}
+	draft.AcceptanceCommands = normalizeCommands(draft.AcceptanceCommands)
+	if _, err := AcceptanceArgv(draft.AcceptanceCommands); err != nil {
+		return Charter{}, err
 	}
 	draft.Goal = strings.TrimSpace(draft.Goal)
 	if len(draft.Goal) > maxCharterGoalBytes {
@@ -562,6 +578,9 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 	next.HeartbeatTriageCursor = existing.HeartbeatTriageCursor
 	next.FeedbackSummaryAt = existing.FeedbackSummaryAt
 	next.ScheduleError = existing.ScheduleError
+	if existing.Lead != next.Lead || next.InspectionPaused || (existing.HeartbeatEnabled() && !next.HeartbeatEnabled()) {
+		data.pinProjectSubscriptions(existing)
+	}
 	data.Charters[idx] = next
 	if err := s.save(data); err != nil {
 		return Charter{}, err
@@ -913,6 +932,7 @@ func (s *Store) DeleteCharterDismissed(project protocol.ProjectID, expectedRevis
 	now := time.Now().UnixMilli()
 	dismissed := data.dismissProjectOpenInbox(project, now)
 	data.recordLeadGeneration(project, max(data.Charters[idx].LeadGeneration, 1))
+	data.pinProjectSubscriptions(data.Charters[idx])
 	data.Charters = slices.Delete(data.Charters, idx, idx+1)
 	if err := s.save(data); err != nil {
 		return nil, err

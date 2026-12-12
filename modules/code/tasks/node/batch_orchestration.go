@@ -54,50 +54,9 @@ type dispatchOrchestrationArgs struct {
 	repairWork   protocol.RequestID // Local identity captured from the authorized original card.
 }
 
-// normalizeRoleTeamIDPrefixes strips optional "role:" / "team:" prefixes from
-// role.id and team.id so board owner tokens decode cleanly as bare UUIDs.
-func normalizeRoleTeamIDPrefixes(raw json.RawMessage) json.RawMessage {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil || obj == nil {
-		return raw
-	}
-	changed := false
-	for _, spec := range [2]struct{ key, prefix string }{{"role", "role:"}, {"team", "team:"}} {
-		field, ok := obj[spec.key]
-		if !ok {
-			continue
-		}
-		var ref map[string]json.RawMessage
-		if json.Unmarshal(field, &ref) != nil || ref == nil {
-			continue
-		}
-		var id string
-		if rawID, hasID := ref["id"]; !hasID || json.Unmarshal(rawID, &id) != nil {
-			continue
-		}
-		if trimmed, stripped := strings.CutPrefix(strings.TrimSpace(id), spec.prefix); stripped && trimmed != "" {
-			if enc, err := json.Marshal(trimmed); err == nil {
-				ref["id"] = enc
-				if refEnc, err := json.Marshal(ref); err == nil {
-					obj[spec.key] = refEnc
-					changed = true
-				}
-			}
-		}
-	}
-	if !changed {
-		return raw
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return raw
-	}
-	return out
-}
-
 func extractDispatchOrchestration(raw json.RawMessage, allowGroupOrch bool) (dispatchOrchestrationArgs, json.RawMessage, error) {
 	var orch dispatchOrchestrationArgs
-	raw = normalizeRoleTeamIDPrefixes(raw)
+	raw = native.NormalizeProjectTaskArguments(raw)
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return orch, raw, nil
@@ -353,6 +312,15 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			if orch.ReviewerRole, err = resolveReviewerRoleInGroup(ctx, host, inv, orch.ReviewerRole); err != nil {
 				return orch, nil, err
 			}
+			var assignment struct {
+				Role *protocol.RoleReference `json:"role"`
+			}
+			if err := json.Unmarshal(cleaned, &assignment); err != nil {
+				return orch, nil, invalidCall("invalid executor role")
+			}
+			if assignment.Role != nil && orch.ReviewerRole == "role:"+assignment.Role.ID.String() {
+				return orch, nil, invalidCall("select an independent reviewer other than the executor")
+			}
 		}
 		if orch.Supersedes != 0 {
 			already := false
@@ -471,7 +439,7 @@ func wrapOrchestratedDispatchTool(tool native.Tool, host native.Host, svc *Board
 			return assistant.Item{}, continueTaskRequest{}, false, nil
 		}
 		var args continueDispatchArgs
-		if err := json.Unmarshal(normalizeRoleTeamIDPrefixes(raw), &args); err != nil {
+		if err := json.Unmarshal(native.NormalizeProjectTaskArguments(raw), &args); err != nil {
 			return assistant.Item{}, continueTaskRequest{}, false, nil
 		}
 		existing, ok := resolveContinueCard(args.Item, args.Task)
@@ -751,20 +719,34 @@ func (s *BoardService) maybeTriggerBatchSynthesis(ctx context.Context, host nati
 		return false
 	}
 	sig := batchDeliverySignature(items)
-	raw, err := json.Marshal(batchSynthesisPayload{BatchID: batchID, Scope: item.BatchScope(), Snapshot: sig})
+	payload := batchSynthesisPayload{BatchID: batchID, Scope: item.BatchScope(), Snapshot: sig}
+	// After a restart, a queued snapshot has a durable receipt but no
+	// completion observer. Do not replay its idempotent turn indefinitely.
+	handled, err := s.store.HasWakeHandled(payload.receiptKey(), wakeHandledKindBatchSynth)
 	if err != nil {
 		return false
 	}
-	dedupe := fmt.Sprintf("owner.batch_synthesis:%s:%s", batchID, batchDeliverySignature(items))
+	if handled {
+		if s.batchSynthesis.begin(payload) {
+			defer s.batchSynthesis.finish(payload, protocol.TurnID{})
+			return s.fallbackFinalizeBatchSynthesis(ctx, host, batchID, items) == nil
+		}
+		return true
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	dedupe := fmt.Sprintf("owner.batch_synthesis:%s:%s", batchID, sig)
 	eventID, err := host.PublishWake(ctx, wakeTopicBatchSynthesis, raw, dedupe)
 	if err != nil || eventID == (protocol.EventID{}) {
-		return false
+		return s.fallbackFinalizeBatchSynthesis(ctx, host, batchID, items) == nil
 	}
 	return true
 }
 
 func isMemberOpinionsTurn(inv *native.AgentInvocation) bool {
-	return hasAssistantTurnOrigin(inv, memberOpinionsOriginLabel)
+	return hasContactTurnOrigin(inv, memberOpinionsOriginLabel)
 }
 
 func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string, items []assistant.Item) string {
@@ -776,7 +758,7 @@ func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string,
 			break
 		}
 	}
-	fmt.Fprintf(&b, "Batch synthesis for group batch %q (%d parallel tasks completed).\n", batchID, len(items))
+	fmt.Fprintf(&b, "Batch synthesis for group batch %q (%d parallel task results).\n", batchID, len(items))
 	switch goal {
 	case assistant.BatchGoalReview:
 		b.WriteString("Synthesis goal: CROSS-REVIEW. Cross-verify findings across all reviewers, deduplicate overlapping issues, highlight verified consensus vs. disagreements, and produce one severity-ranked final review.\n")
@@ -785,6 +767,7 @@ func batchSynthesisPrompt(ctx context.Context, host native.Host, batchID string,
 	default:
 		b.WriteString("Role: You are the group's delivery coordinator. Consolidate all parallel task outcomes into one coherent Evidence-Pack briefing with clear risks and next steps.\n")
 	}
+	b.WriteString("Preserve each task's actual status. Report failures and cancellations separately. Do not infer a merge or a new requirement from a report. Use done for completed synthesis even with failed siblings.\n")
 	b.WriteString("Do:\n1. Call `read_task_session` only if a task's delivery preview is truncated or unclear.\n2. Call `complete_batch_synthesis` ONCE in the owner's language with `batch_id`, `outcome`, a crisp 1-sentence conclusion `summary`, and 2-3 focused `sections` (adaptive titles in the owner's language).\n3. Preserve concrete handoff details verbatim (live preview URLs, ports, running/stopped processes, screenshots/artifacts, branch/commit) and cite tasks as `[#T-<id>](sailry-task://<id>)` where relevant.\n")
 	b.WriteString(inlineLinkFormatRules + "\n")
 	perItemLimit := max(1200, 4800/max(1, len(items)))
@@ -844,39 +827,48 @@ func handleBatchSynthesisWake(ctx context.Context, host native.Host, event nativ
 	if ownerKey == "" {
 		return nil
 	}
-	sig := batchDeliverySignature(items)
-	dedupeKey := fmt.Sprintf("owner-batch-synthesis:%s:%s", payload.BatchID, sig)
-	alreadyHandled, err := svc.store.HasWakeHandled(dedupeKey, wakeHandledKindBatchSynth)
-	if err != nil || alreadyHandled {
+	if !svc.batchSynthesis.begin(payload) {
+		return nil
+	}
+	var turn protocol.TurnID
+	defer func() {
+		if svc.batchSynthesis.finish(payload, turn) {
+			svc.finishBatchSynthesis(ctx, host, payload)
+		}
+	}()
+	// Persist admission before calling the host so a crash during queueing
+	// leaves an identifiable, recoverable snapshot.
+	dedupeKey := payload.receiptKey()
+	handled, err := svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
+	if err != nil {
 		return err
+	}
+	if handled {
+		return svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items)
 	}
 	sessionID, err := resolveOwnerPreReviewSession(ctx, host, items[0], ownerKey)
 	if err != nil || sessionID == (protocol.SessionID{}) {
 		sdklogging.Warn("tasks", "batch_synthesis_resolve_session", sdklogging.Reason("fallback_direct_report"), sdklogging.ErrorDetail(err))
-		if err := svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items); err != nil {
-			return err
-		}
-		_, err = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
-		return err
+		return svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items)
 	}
 	msg := protocol.DefaultConversationInput()
 	msg.Text = batchSynthesisPrompt(ctx, host, payload.BatchID, items)
 	msg.ExternalSender = &protocol.ConversationExternalSender{
-		ExternalID: batchSynthesisSenderPrefix + payload.Scope.Project.String() + ":" + sig + ":" + payload.BatchID,
+		ExternalID: batchSynthesisSenderPrefix + payload.Scope.Project.String() + ":" + payload.Snapshot + ":" + payload.BatchID,
 		Name:       batchSynthesisOriginLabel,
 	}
-	_, err = host.QueueModuleTurn(ctx, native.ModuleTurn{
+	turn, err = host.QueueModuleTurn(ctx, native.ModuleTurn{
 		Session:        sessionID,
 		Message:        msg,
 		Origin:         batchSynthesisOrigin(),
 		IdempotencyKey: assistant.TruncateUTF8Bytes(dedupeKey, 256),
 		AutoStart:      true,
 	})
-	if err != nil {
-		return err
+	if err != nil || turn == (protocol.TurnID{}) {
+		turn = protocol.TurnID{}
+		return svc.fallbackFinalizeBatchSynthesis(ctx, host, payload.BatchID, items)
 	}
-	_, err = svc.store.RecordWakeHandled(dedupeKey, wakeHandledKindBatchSynth, nowOrWall(host))
-	return err
+	return nil
 }
 
 func (s *BoardService) fallbackFinalizeBatchSynthesis(ctx context.Context, host native.Host, batchID string, items []assistant.Item) error {
@@ -1032,22 +1024,30 @@ func buildCompleteBatchSynthesisTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		effectiveOutcome := req.outcome
-		if effectiveOutcome == "" && req.ownerAsk == "" {
-			effectiveOutcome = "done"
-		}
-		hasAutoMerge := false
-		if effectiveOutcome == "done" {
-			for _, it := range req.items {
-				if it.Status != assistant.Failed && it.Status != assistant.Cancelled && it.ReviewCommit != "" && svc.canAutoMergeWorkspace(host, it) {
-					hasAutoMerge = true
-					break
-				}
+		batchOutcome, batchAsk := req.outcome, req.ownerAsk
+		// Failure of the report is not failure of every execution.
+		if batchOutcome == "failed" {
+			batchOutcome = assistant.OwnerActionReply
+			if batchAsk == "" {
+				batchAsk = fallbackPreReviewOwnerAsk
 			}
 		}
-		batchOutcome, batchAsk := req.outcome, req.ownerAsk
-		if hasAutoMerge {
-			batchOutcome, batchAsk = assistant.OwnerActionMerge, ""
+		if batchOutcome == "done" && batchAsk != "" {
+			batchOutcome = assistant.OwnerActionReply
+		}
+		for i, member := range req.items {
+			if member.BatchSynthesized || member.Finished() || member.Status == assistant.Failed || member.AcceptanceStopped() ||
+				member.ReviewOutcome(batchOutcome, batchAsk) != "done" {
+				continue
+			}
+			if checked, err := svc.validateAcceptance(ctx, host, member); err != nil {
+				if !checked.AcceptanceStopped() {
+					return toolFaultResult(mapStoreErr(err))
+				}
+				// Persisted as blocked. Synthesis skips only this member and
+				// still compares the complete snapshot before writing the rest.
+				req.items[i] = checked
+			}
 		}
 		updated, delta, err := svc.store.CompleteScopedBatchSynthesisWithDelta(req.items[0].BatchScope(), req.batchID, req.items, req.report, batchOutcome, batchAsk, req.sections)
 		if err != nil {
@@ -1055,26 +1055,18 @@ func buildCompleteBatchSynthesisTool(
 		}
 		var autoResolved []uint64
 		for i, it := range updated {
-			if hasAutoMerge && it.Status == assistant.InReview {
-				if it.ReviewCommit != "" && svc.canAutoMergeWorkspace(host, it) {
-					merged, merr := svc.mergeTaskWorktreeWithOptions(ctx, host, it, it.Revision, false, true)
-					if merr == nil {
-						updated[i] = merged.Item
-					} else {
-						deferredAsk := fmt.Sprintf("Work passed review on isolated branch `%s` (auto-merge skipped: %s). Reply when ready to merge.", it.Branch, merr.Error())
-						if def, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, req.report, assistant.OwnerActionMerge, deferredAsk, req.sections); derr == nil {
-							updated[i] = def
-						}
-					}
-				} else if doneItem, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, req.report, "done", "", req.sections); derr == nil {
-					updated[i] = doneItem
-				}
-			}
-			it = updated[i]
-			if it.Status == assistant.Done && it.ManagedWorktree && it.ReviewCommit == "" {
-				if svc.cleanupManagedWorktreeBestEffort(ctx, host, it) {
-					if fresh, found, ferr := svc.store.Item(it.ID); ferr == nil && found {
-						updated[i] = fresh
+			// Only a submitted delivery may merge. Never infer authority for
+			// another member from one eligible sibling.
+			if batchOutcome == "done" && !req.items[i].BatchSynthesized && req.items[i].Status == assistant.InReview &&
+				it.OwnerAction == assistant.OwnerActionMerge && svc.canAutoMergeWorkspace(ctx, host, it) {
+				merged, merr := svc.mergeTaskWorktreeWithOptions(ctx, host, it, it.Revision, false, true)
+				if merr == nil {
+					updated[i] = svc.recordMergedPreReview(merged.Item, it.PreReviewNote, it.ReportSections.Items())
+				} else if merged.Item.AcceptanceStopped() {
+					updated[i] = merged.Item
+				} else if receipt, rerr := svc.store.TaskMerge(it.ID); rerr == nil && !receipt.Pending() {
+					if def, _, derr := svc.store.CompletePreReviewStructuredWithDelta(it.ID, it.Revision, it.PreReviewNote, assistant.OwnerActionMerge, deferredMergeAsk(it, merr), it.ReportSections.Items()); derr == nil {
+						updated[i] = def
 					}
 				}
 			}
@@ -1083,7 +1075,7 @@ func buildCompleteBatchSynthesisTool(
 			}
 		}
 		reconcileInboxTransitionNotices(ctx, host, delta, false)
-		svc.postBatchSynthesisReport(ctx, req.batchID, updated, req.report, req.ownerAsk)
+		svc.postBatchSynthesisReport(ctx, req.batchID, updated, req.report, batchAsk)
 		notifiedReview := false
 		for _, it := range updated {
 			if it.Status == assistant.InReview {
@@ -1140,8 +1132,8 @@ func (s *BoardService) postBatchSynthesisReport(ctx context.Context, batchID str
 	text := strings.Join(links, " ") + "\n\n" + body
 	sig := batchDeliverySignature(items)
 	for _, target := range targets {
-		key := fmt.Sprintf("batch:%s:%s:synthesis:%s", batchID, sig, target.String())
-		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+		key := fmt.Sprintf("batch:%s:%s:synthesis", batchID, sig)
+		if err := s.postItemDelivery(ctx, anchor, false, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
@@ -1275,7 +1267,7 @@ func handleMemberOpinionsWake(ctx context.Context, host native.Host, event nativ
 			Target: protocol.ConversationReferenceTarget{Kind: "agent", Data: payload.Lead},
 		})
 	}
-	_, err := host.QueueModuleTurn(ctx, native.ModuleTurn{
+	_, err := queueContactTurn(ctx, host, native.ModuleTurn{
 		Session:        payload.Session,
 		Message:        msg,
 		Origin:         native.TurnOrigin{Label: memberOpinionsOriginLabel, Locales: map[string]string{"zh-CN": "群内专家讨论", "en": "Group discussion"}},

@@ -124,9 +124,9 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 					row := parts.Row.Label(dbName).Height(28).Gap(8).PaddingX(8).MinWidth(0).Radius(p.Radius).Tooltip(dbName)
 					row.PaddingStart(8).AccessSelected(active)
 					if active {
-						row.Background(p.Active)
+						row.Background(p.SidebarItem(true, false))
 					} else if row.Hovered() {
-						row.Background(p.Hover)
+						row.Background(p.SidebarItem(false, true))
 					}
 					row.Children(func() {
 						ui.Icon(c, icons.Database).Size(15, 15).Shrink(0).TextColor(p.MutedForeground)
@@ -143,15 +143,16 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 						}
 					}
 					parts.Group(func() {
+						kit.SidebarTreeGuide(c, 16)
 						tables, loaded := cat.tables[dbName]
 						if !loaded {
 							if cat.failed[dbName] {
 								retryID := fmt.Sprintf("retry:%d", dbIdx)
 								c.Key(retryID)
 								rParts := tree.Item(nil)
-								rRow := rParts.Row.Label(i18n.T(c, "db_refresh")).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius)
+								rRow := rParts.Row.Label(i18n.T(c, "db_refresh")).Height(28).Gap(8).MarginStart(20).PaddingStart(4).PaddingEnd(8).MinWidth(0).Radius(p.Radius)
 								if rRow.Hovered() {
-									rRow.Background(p.Hover)
+									rRow.Background(p.SidebarItem(false, true))
 								}
 								rRow.Children(func() {
 									ui.Icon(c, icons.RotateCw).Size(14, 14).Shrink(0).TextColor(p.MutedForeground)
@@ -165,7 +166,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 								loadID := fmt.Sprintf("loading:%d", dbIdx)
 								c.Key(loadID)
 								lParts := tree.Item(nil)
-								lRow := lParts.Row.Label(i18n.T(c, "db_catalog_loading")).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius).Disabled(true)
+								lRow := lParts.Row.Label(i18n.T(c, "db_catalog_loading")).Height(28).Gap(8).MarginStart(20).PaddingStart(4).PaddingEnd(8).MinWidth(0).Radius(p.Radius).Disabled(true)
 								lRow.Children(func() {
 									kit.BusySized(c, 13)
 									ui.Text(c, i18n.T(c, "db_catalog_loading")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
@@ -177,9 +178,9 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 							emptyID := fmt.Sprintf("empty:%d", dbIdx)
 							c.Key(emptyID)
 							eParts := tree.Item(nil)
-							eRow := eParts.Row.Label(i18n.T(c, "db_tables_empty")).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius).Disabled(true)
+							eRow := eParts.Row.Label(i18n.T(c, "db_tables_empty")).Height(28).Gap(8).MarginStart(20).PaddingStart(4).PaddingEnd(8).MinWidth(0).Radius(p.Radius).Disabled(true)
 							eRow.Children(func() {
-								ui.Text(c, i18n.T(c, "db_tables_empty")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.MutedForeground)
+								ui.Text(c, i18n.T(c, "db_tables_empty")).FontSize(kit.RowFont).SingleLine().Grow(1).MinWidth(0).TextColor(p.SecondaryInk())
 							})
 							return
 						}
@@ -190,12 +191,12 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 							c.Key(tableID)
 							tParts := tree.Item(nil)
 							tActive := cat.current == tableID
-							tRow := tParts.Row.Label(label).Height(28).Gap(8).PaddingX(8).PaddingStart(24).MinWidth(0).Radius(p.Radius).Tooltip(label)
+							tRow := tParts.Row.Label(label).Height(28).Gap(8).MarginStart(20).PaddingStart(4).PaddingEnd(8).MinWidth(0).Radius(p.Radius).Tooltip(label)
 							tRow.AccessSelected(tActive)
 							if tActive {
-								tRow.Background(p.Active)
+								tRow.Background(p.SidebarItem(true, false))
 							} else if tRow.Hovered() {
-								tRow.Background(p.Hover)
+								tRow.Background(p.SidebarItem(false, true))
 							}
 							tRow.Children(func() {
 								ui.Icon(c, icons.Table).Size(15, 15).Shrink(0).TextColor(p.MutedForeground)

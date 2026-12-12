@@ -406,16 +406,18 @@ func queueChannelOwnerInput(
 
 	if session != (protocol.SessionID{}) {
 		req := native.ModuleTurn{Session: session, Message: input, Origin: origin, IdempotencyKey: idempotencyKey, AutoStart: true}
-		var turn protocol.TurnID
-		var err error
-		if _, hasBot := native.ServiceFor(host, bot.ModuleID); hasBot {
-			turn, err = bot.QueueContactTurn(ctx, host, req)
-		} else {
-			turn, err = host.QueueModuleTurn(ctx, req)
-		}
+		turn, err := queueContactTurn(ctx, host, req)
 		return session, turn, err
 	}
 	return queueSailryInput(ctx, host, svc, input, origin, idempotencyKey)
+}
+
+// Only the directory's registered module may enqueue a contact turn.
+func queueContactTurn(ctx context.Context, host native.Host, req native.ModuleTurn) (protocol.TurnID, error) {
+	if _, hasBot := native.ServiceFor(host, bot.ModuleID); hasBot {
+		return bot.QueueContactTurn(ctx, host, req)
+	}
+	return host.QueueModuleTurn(ctx, req)
 }
 
 func channelContactSession(ctx context.Context, host native.Host, recipient string) (protocol.SessionID, error) {
@@ -441,7 +443,7 @@ func channelContactSession(ctx context.Context, host native.Host, recipient stri
 		if role == nil {
 			return protocol.SessionID{}, permissionDenied("target Bot was removed")
 		}
-		sessionID, err := host.LatestDirectorySession(ctx, "sailry-code", assistant.BotDeskAssociation, roleID.String())
+		sessionID, err := bot.DefaultDirectorySession(ctx, host, "sailry-code", assistant.BotDeskAssociation, roleID.String())
 		if err != nil {
 			return protocol.SessionID{}, err
 		}
@@ -490,7 +492,7 @@ func channelContactSession(ctx context.Context, host native.Host, recipient stri
 		if team == nil {
 			return protocol.SessionID{}, permissionDenied("target group was removed")
 		}
-		sessionID, err := host.LatestDirectorySession(ctx, "sailry-code", assistant.SquadDeskAssociation, teamID.String())
+		sessionID, err := bot.DefaultDirectorySession(ctx, host, "sailry-code", assistant.SquadDeskAssociation, teamID.String())
 		if err != nil {
 			return protocol.SessionID{}, err
 		}

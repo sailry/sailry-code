@@ -12,7 +12,6 @@ class TerminalSession {
     this.sharedEntry,
     this.terminal,
     this.worktree,
-    this.createNew = false,
   });
 
   final String? controller;
@@ -21,7 +20,6 @@ class TerminalSession {
   // Asks about a retained request without sending it again.
   final Future<Map<String, dynamic>> Function(String request) resolve;
   final String? worktree;
-  final bool createNew;
   String? terminal;
   String? _pending;
   String? _pendingClaim;
@@ -50,10 +48,7 @@ class TerminalSession {
     Map<String, dynamic> launch,
     List<Map<String, dynamic>> available,
   ) async {
-    if (terminal == null &&
-        !createNew &&
-        _pending == null &&
-        worktree != null) {
+    if (terminal == null && _pending == null && worktree != null) {
       terminal =
           available
                   .where(

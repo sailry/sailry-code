@@ -8,12 +8,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/sailry/sailry-code/internal/toolargs"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -280,29 +280,6 @@ func decodeJSONObject(raw json.RawMessage) (map[string]any, error) {
 	return obj, nil
 }
 
-func safeInt(v any) (int64, bool) {
-	const maxSafe = (1 << 53) - 1
-	switch n := v.(type) {
-	case json.Number:
-		if i, err := n.Int64(); err == nil && i >= -maxSafe && i <= maxSafe {
-			return i, true
-		}
-		if f, err := n.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f && f >= -maxSafe && f <= maxSafe {
-			return int64(f), true
-		}
-	case float64:
-		if !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n && n >= -maxSafe && n <= maxSafe {
-			return int64(n), true
-		}
-	}
-	return 0, false
-}
-
-func nonEmptyText(v any) bool {
-	s, ok := v.(string)
-	return ok && strings.TrimSpace(s) != ""
-}
-
 func (s *turnState) prepareConnections(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
 	args, err := decodeJSONObject(raw)
 	if err != nil || len(args) != 0 {
@@ -363,7 +340,7 @@ func (s *turnState) prepareSave(_ context.Context, raw json.RawMessage) (json.Ra
 	create := (!hasConn || connVal == nil) && (!hasRev || revVal == nil)
 	if !create {
 		conn, ok := connVal.(string)
-		rev, revOK := safeInt(revVal)
+		rev, revOK := toolargs.SafeInt(revVal)
 		if !ok || !uuidRE.MatchString(conn) || !revOK || rev < 1 {
 			return nil, invalidFault("Invalid database connection arguments")
 		}
@@ -386,7 +363,7 @@ func (s *turnState) prepareSave(_ context.Context, raw json.RawMessage) (json.Ra
 		}
 	}
 	if v, exists := args["port"]; exists {
-		p, ok := safeInt(v)
+		p, ok := toolargs.SafeInt(v)
 		if !ok || p < 1 || p > 65535 {
 			return nil, invalidFault("Invalid database connection arguments")
 		}
@@ -398,17 +375,17 @@ func (s *turnState) prepareSave(_ context.Context, raw json.RawMessage) (json.Ra
 	}
 	if create {
 		eng, _ := args["engine"].(string)
-		if !nonEmptyText(args["name"]) || eng == "" {
+		if !toolargs.NonEmptyText(args["name"]) || eng == "" {
 			return nil, invalidFault("Invalid database connection arguments")
 		}
 		if eng == "sqlite" {
-			if !nonEmptyText(args["path"]) {
+			if !toolargs.NonEmptyText(args["path"]) {
 				return nil, invalidFault("Invalid database connection arguments")
 			}
 		} else {
-			p, ok := safeInt(args["port"])
+			p, ok := toolargs.SafeInt(args["port"])
 			_, dbOK := args["database"].(string)
-			if !nonEmptyText(args["host"]) || !ok || p < 1 || p > 65535 || !nonEmptyText(args["username"]) || !dbOK {
+			if !toolargs.NonEmptyText(args["host"]) || !ok || p < 1 || p > 65535 || !toolargs.NonEmptyText(args["username"]) || !dbOK {
 				return nil, invalidFault("Invalid database connection arguments")
 			}
 		}

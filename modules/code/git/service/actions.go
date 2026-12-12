@@ -314,10 +314,7 @@ func (s *Service) Action(ctx context.Context, root string, input protocol.Comman
 			return err
 		}
 		for _, path := range v.Paths {
-			if _, err := safePath(root, path); err != nil {
-				return err
-			}
-			held, err := heldByHead(tree, path)
+			held, err := discardPath(root, tree, path)
 			if err != nil {
 				return err
 			}

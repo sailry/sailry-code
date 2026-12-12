@@ -242,6 +242,142 @@ void main() {
     },
   );
 
+  testWidgets('a legacy report cannot clear checks on the same revision', (
+    tester,
+  ) async {
+    final host = HostConnection.test(
+      id: 'desktop',
+      label: 'Desktop',
+      command: (_, _) async => _result({..._item, 'owner_action': 'confirm'}),
+    );
+    final owner = AppSession.test(hosts: [host]);
+    await _show(
+      tester,
+      owner,
+      BotTaskDetailPage(
+        host: host,
+        itemId: 17,
+        initialItem: {
+          ..._item,
+          'acceptance': {'state': 'running', 'can_recheck': true},
+        },
+      ),
+    );
+    expect(find.text('Running delivery checks'), findsOneWidget);
+    expect(find.byKey(const ValueKey('task-detail-accept')), findsNothing);
+    expect(find.byKey(const ValueKey('task-detail-recheck')), findsNothing);
+    await _close(tester, owner);
+  });
+
+  testWidgets('an unchanged pending check reuses only the same permissions', (
+    tester,
+  ) async {
+    var reads = 0;
+    final host = HostConnection.test(
+      id: 'desktop',
+      label: 'Desktop',
+      command: (_, _) async => _result({
+        ..._item,
+        'acceptance': {'state': 'pending', 'can_recheck': ++reads <= 2},
+      }),
+    );
+    final owner = AppSession.test(hosts: [host]);
+    await _show(tester, owner, BotTaskDetailPage(host: host, itemId: 17));
+    const retry = ValueKey('task-detail-recheck');
+    final first = cachedTaskReport(host, 17);
+    expect(first, isNotNull);
+    await tester.pump(const Duration(seconds: 3));
+    expect(reads, 2);
+    expect(cachedTaskReport(host, 17), same(first));
+    expect(find.byKey(retry), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(reads, 3);
+    expect(find.byKey(retry), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 6));
+    expect(reads, 3);
+    await owner.close();
+    owner.dispose();
+  });
+
+  testWidgets(
+    'a retry runs the live delivery checks and refreshes until passed',
+    (tester) async {
+      final calls = <String>[];
+      Object? retryInput;
+      var mutations = 0;
+      final host = HostConnection.test(
+        id: 'desktop',
+        label: 'Desktop',
+        command: (_, data) async {
+          final action = data!['action'] as String;
+          calls.add(action);
+          if (action == 'card_recheck') {
+            retryInput = data['input'];
+            return _result({'id': 17, 'revision': 9});
+          }
+          final state = switch (calls.length) {
+            1 => 'failed',
+            3 => 'running',
+            _ => 'passed',
+          };
+          return _result({
+            ..._item,
+            'owner': 'self',
+            'revision': state == 'failed'
+                ? 8
+                : state == 'running'
+                ? 9
+                : 10,
+            'owner_action': 'confirm',
+            'acceptance': {
+              'state': state,
+              if (state == 'failed') ...{
+                'can_recheck': true,
+                'detail': 'Check 2 failed',
+              },
+            },
+          });
+        },
+      );
+      final owner = AppSession.test(hosts: [host]);
+      await _show(
+        tester,
+        owner,
+        BotTaskDetailPage(host: host, itemId: 17, onMutated: () => mutations++),
+      );
+      const accept = ValueKey('task-detail-accept');
+      const retry = ValueKey('task-detail-recheck');
+      expect(find.byKey(accept), findsNothing);
+      expect(find.text('Check 2 failed'), findsOneWidget);
+      await tester.tap(find.byKey(retry));
+      await tester.pump();
+      expect(calls, ['task_report', 'card_recheck', 'task_report']);
+      expect(retryInput, {'item': 17, 'revision': 8});
+      expect(mutations, 1);
+      expect(find.byKey(accept), findsNothing);
+      expect(find.byKey(retry), findsNothing);
+      expect(find.text('Running delivery checks'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump(const Duration(seconds: 6));
+      expect(calls.length, 3);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(find.text('Delivery checks passed'), findsOneWidget);
+      expect(find.byKey(accept), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      expect(calls, [
+        'task_report',
+        'card_recheck',
+        'task_report',
+        'task_report',
+      ]);
+      await _close(tester, owner);
+    },
+  );
+
   for (final (action, button, command) in [
     ('confirm', 'accept', 'card_accept'),
     ('merge', 'accept', 'task_merge_worktree'),
@@ -454,6 +590,25 @@ void main() {
     ('pre-review', {'needs_owner_review': false}),
     ('unknown action', {'owner_action': 'other'}),
     ('missing revision', {'revision': null}),
+    (
+      'read-only failed check',
+      {
+        'acceptance': {'state': 'failed'},
+      },
+    ),
+    (
+      'pending check',
+      {
+        'acceptance': {'state': 'pending'},
+      },
+    ),
+    (
+      'blocked merge',
+      {
+        'owner_action': 'merge',
+        'acceptance': {'state': 'blocked'},
+      },
+    ),
   ]) {
     testWidgets('an in-review $description has no mutation controls', (
       tester,
@@ -470,6 +625,7 @@ void main() {
       await _show(tester, owner, BotTaskDetailPage(host: host, itemId: 17));
       expect(find.byKey(const ValueKey('task-detail-accept')), findsNothing);
       expect(find.byKey(const ValueKey('task-detail-return')), findsNothing);
+      expect(find.byKey(const ValueKey('task-detail-recheck')), findsNothing);
       await _close(tester, owner);
     });
   }

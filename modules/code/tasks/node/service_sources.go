@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -267,10 +268,23 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 				return nil, nil, invalidCall("selected connector account does not match source kind")
 			}
 		}
+		if req.SubscriptionContact != "" {
+			if !req.Kind.Polled() {
+				return nil, nil, invalidCall("subscription requires a polled source")
+			}
+			if err := validateOwnerCatalog(ctx, host, req.SubscriptionContact, ""); err != nil {
+				return nil, nil, err
+			}
+		}
 		req.TargetRecipient = targetRecipient
 		saved, err := s.store.SaveProjectSource(req.ProjectSource, req.ExpectedRevision)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
+		}
+		if saved.Kind.Polled() {
+			if err := bc.syncSubscriptionSchedule(saved.Project); err != nil {
+				sdklogging.Warn("tasks", "schedule_subscription", sdklogging.ErrorDetail(err))
+			}
 		}
 		return encodeJSON(redactClientSource(saved, user.Local), changedEvents(true))
 
@@ -290,6 +304,11 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 			return nil, nil, mapStoreErr(err)
 		}
 		s.deleteSourcePollLock(req.Project, req.ID)
+		if req.Project != (protocol.ProjectID{}) {
+			if err := bc.syncSubscriptionSchedule(req.Project); err != nil {
+				sdklogging.Warn("tasks", "remove_subscription", sdklogging.ErrorDetail(err))
+			}
+		}
 		return encodeJSON(struct {
 			Deleted bool `json:"deleted"`
 		}{true}, changedEvents(true))
@@ -331,6 +350,17 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 	default:
 		return nil, nil, invalidCall(fmt.Sprintf("unsupported assistant action %q", call.Action))
 	}
+}
+
+func (bc *boardCallCtx) syncSubscriptionSchedule(project protocol.ProjectID) error {
+	charter, ok, err := bc.s.store.ReadCharter(project)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		charter.Project = project
+	}
+	return reconcileProjectPoll(bc.ctx, bc.host, bc.s.store, charter)
 }
 
 func redactClientSource(src assistant.ProjectSource, local bool) assistant.ProjectSource {

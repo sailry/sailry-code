@@ -44,6 +44,7 @@ func (s Status) valid() bool {
 const (
 	PreReviewPending  = "pending"
 	PreReviewPassed   = "passed"
+	PreReviewFailed   = "failed"
 	PreReviewReturned = "returned"
 )
 
@@ -60,6 +61,7 @@ const (
 // WorkExecutor records the confirmed Node dispatch target, independent of Owner.
 // CreatedAt and UpdatedAt are Unix milliseconds, or zero when unknown.
 type Item struct {
+	Acceptance           AcceptanceResult    `json:"acceptance,omitzero"`
 	ID                   uint64              `json:"id"`
 	Revision             uint64              `json:"revision"`
 	CreatedAt            int64               `json:"created_at,omitempty"`
@@ -844,6 +846,14 @@ func (s *Store) commitItemDelta(data storeData, previous Item, item *Item, recor
 func (data *storeData) applyItemDelta(previous Item, item *Item, record TaskRecord) (Item, InboxTransition, error) {
 	var delta InboxTransition
 	merge := data.WorktreeMerges[item.ID]
+	if item.Status == Done && previous.Status != Done && !merge.Accepted && !previous.AcceptancePassed(data.acceptanceHash(previous)) {
+		return Item{}, delta, ErrAcceptanceRequired
+	}
+	if previous.DeliveryVersion != item.DeliveryVersion && item.Acceptance.DeliveryVersion != item.DeliveryVersion {
+		data.resetDeliveryCheck(item)
+	} else if record.Kind == RecordReturned || item.Status == Todo || item.Status == Cancelled || (item.Status == InProgress && item.PreReviewStatus != PreReviewPending) {
+		item.Acceptance = AcceptanceResult{}
+	}
 	if merge.Accepted && previous.Status == Done && item.Status != Done ||
 		merge.NeedsReview && (item.Status != InReview || item.DeliveryVersion != previous.DeliveryVersion) {
 		delete(data.WorktreeMerges, item.ID)
@@ -865,7 +875,7 @@ func (data *storeData) applyItemDelta(previous Item, item *Item, record TaskReco
 		if item.Status == InReview || (item.Status == Done && (item.PendingDelivery != "" || previous.PendingDelivery != "")) {
 			delta.OpenedReviews, delta.ClosedReviews, _ = data.syncTaskReviewInboxDelta(*item, item.UpdatedAt)
 		}
-	case RecordReturned, RecordAccepted:
+	case RecordReturned, RecordAccepted, RecordHandoff:
 		delta.ClosedReviews = data.resolveTaskReviewInboxDelta(item.ID, "", item.UpdatedAt)
 	case RecordMoved:
 		if record.PreviousStatus != InReview && item.Status == InReview {
@@ -876,20 +886,17 @@ func (data *storeData) applyItemDelta(previous Item, item *Item, record TaskReco
 			delta.ClosedReviews = data.resolveTaskReviewInboxDelta(item.ID, "", item.UpdatedAt)
 		}
 	}
-	// Close task-linked blocked inbox items when work stops waiting or transitions
-	// to Delivered/Returned/Accepted/Done/InReview (WorkRevision updates are merged
-	// directly in task_node.go).
-	if record.Kind == RecordDelivered || record.Kind == RecordReturned || record.Kind == RecordAccepted ||
+	// A handoff supersedes the prior execution's alerts, like a return for
+	// rework. WorkRevision updates are merged separately in task_node.go.
+	closeExecutionAlerts := record.Kind == RecordDelivered || record.Kind == RecordReturned ||
+		record.Kind == RecordAccepted || record.Kind == RecordHandoff ||
 		(previous.Status != Done && item.Status == Done) ||
 		(previous.Status != Cancelled && item.Status == Cancelled) ||
-		(previous.Status != InReview && item.Status == InReview) ||
-		(previous.NeedsInput != "" && item.NeedsInput == "") {
+		(previous.Status != InReview && item.Status == InReview)
+	if closeExecutionAlerts || (previous.NeedsInput != "" && item.NeedsInput == "") {
 		delta.ClosedBlocked = data.resolveTaskBlockedInboxDelta(item.ID, "", item.UpdatedAt)
 	}
-	if record.Kind == RecordDelivered || record.Kind == RecordReturned || record.Kind == RecordAccepted ||
-		(previous.Status != Done && item.Status == Done) ||
-		(previous.Status != Cancelled && item.Status == Cancelled) ||
-		(previous.Status != InReview && item.Status == InReview) {
+	if closeExecutionAlerts {
 		delta.ClosedApprovals = data.resolveTaskApprovalInboxDelta(item.ID, item.UpdatedAt)
 	}
 	return *item, delta, nil
@@ -922,6 +929,10 @@ func (s *Store) BackfillReviewInbox() error {
 func (data *storeData) recordChange(item *Item, record TaskRecord) error {
 	if item.Revision == math.MaxUint64 {
 		return errors.New("work item revision exhausted")
+	}
+	if item.BatchSynthesized && (item.Status == Todo || item.Status == InProgress ||
+		item.Status == InReview && (item.PreReviewStatus == PreReviewPending || record.Kind == RecordDelivered)) {
+		item.leaveCompletedBatch()
 	}
 	item.Revision++
 	if record.Kind == RecordReturned && item.Assignment != (protocol.SessionID{}) && (item.ExecutionNode == (protocol.NodeID{}) || item.ExecutionNode == item.Node) {

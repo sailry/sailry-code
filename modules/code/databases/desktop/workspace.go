@@ -1350,10 +1350,30 @@ func (w *dbWorkspace) slots() native.WorkspaceSlots {
 		MinDetailsWidth:    320,
 		Navigation:         w.sidebar.render,
 		Title: func(c *ui.Context) {
-			if current == nil {
-				ui.Text(c, i18n.T(c, "db_title")).FontSize(kit.RowFont).SingleLine()
-				return
-			}
+			ui.Text(c, i18n.T(c, "db_title")).FontSize(kit.RowFont).SingleLine()
+		},
+		Header: func(c *ui.Context) {
+			locked := w.locked()
+			catLoading := w.catalog != nil && w.catalog.isLoading()
+			kit.IconButton(c.Key("db-catalog-toggle"), icons.Table, i18n.T(c, "db_tables_panel"), 28, w.catalogOpen && active != nil).
+				Shrink(0).Disabled(active == nil || locked).OnClick(func() {
+				if active != nil && !w.locked() {
+					w.catalogOpen = !w.catalogOpen
+				}
+			})
+			kit.IconButton(c.Key("db-refresh-catalog"), icons.RotateCw, i18n.T(c, "db_refresh"), 28, false).
+				Shrink(0).Disabled(active == nil || catLoading || locked).OnClick(func() {
+				if w.catalog != nil && w.openedProfile() != nil && !w.catalog.isLoading() && !w.locked() {
+					w.loadCatalog(w.catalog, nil, true)
+				}
+			})
+		},
+		Close: func(*ui.Context) {
+			w.closeOpenedTab()
+		},
+	}
+	if current != nil {
+		slots.Tabs = func(c *ui.Context) {
 			selected := ""
 			if !w.home {
 				selected = current.ID.String()
@@ -1380,26 +1400,7 @@ func (w *dbWorkspace) slots() native.WorkspaceSlots {
 					}
 				},
 			})
-		},
-		Header: func(c *ui.Context) {
-			locked := w.locked()
-			catLoading := w.catalog != nil && w.catalog.isLoading()
-			kit.IconButton(c.Key("db-catalog-toggle"), icons.Table, i18n.T(c, "db_tables_panel"), 28, w.catalogOpen && active != nil).
-				Shrink(0).Disabled(active == nil || locked).OnClick(func() {
-				if active != nil && !w.locked() {
-					w.catalogOpen = !w.catalogOpen
-				}
-			})
-			kit.IconButton(c.Key("db-refresh-catalog"), icons.RotateCw, i18n.T(c, "db_refresh"), 28, false).
-				Shrink(0).Disabled(active == nil || catLoading || locked).OnClick(func() {
-				if w.catalog != nil && w.openedProfile() != nil && !w.catalog.isLoading() && !w.locked() {
-					w.loadCatalog(w.catalog, nil, true)
-				}
-			})
-		},
-		Close: func(*ui.Context) {
-			w.closeOpenedTab()
-		},
+		}
 	}
 	if active != nil {
 		id := active.ID

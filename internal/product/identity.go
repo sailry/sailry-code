@@ -9,7 +9,7 @@ import (
 
 const (
 	ID         = "code"
-	Version    = "0.4.16"
+	Version    = "0.5.0"
 	repository = "sailry/sailry-code"
 )
 
@@ -20,7 +20,7 @@ func Desktop() product.Desktop {
 	return product.Desktop{
 		ID: ID, Name: "Sailry Code", Version: Version,
 		Website: "https://sailry.dev", Feedback: "https://github.com/" + repository + "/issues",
-		DefaultProfile: "~/.sailry-code", LegacyProfile: "~/.sailry", DefaultEntry: "page:bot",
+		DefaultProfile: "~/.sailry-code", LegacyProfile: "~/.sailry", DefaultEntry: "page:conversation",
 		Release: product.Release{
 			Source:    "https://api.github.com/repos/" + repository + "/releases",
 			Downloads: "https://github.com/" + repository + "/releases/download", PublicKeys: publicKeys,

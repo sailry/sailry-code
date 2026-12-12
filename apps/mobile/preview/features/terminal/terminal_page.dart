@@ -15,14 +15,12 @@ class TerminalPage extends StatefulWidget {
     this.worktreeId,
     this.title = '',
     this.project = 'sailry-web',
-    this.createNew = false,
   });
   final String title;
   final String? hostId;
   final String? terminalId;
   final String? worktreeId;
   final String project;
-  final bool createNew;
   @override
   State<TerminalPage> createState() => _TerminalPageState();
 }

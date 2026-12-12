@@ -125,6 +125,9 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 		filteredCharters := make([]assistant.Charter, 0, len(state.Charters))
 		for _, c := range state.Charters {
 			if projectVisible(c.Project) {
+				if !user.Local {
+					c.AcceptanceCommands = ""
+				}
 				filteredCharters = append(filteredCharters, c)
 			}
 		}
@@ -240,6 +243,9 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 		charters := make([]assistant.Charter, 0, len(state.Charters))
 		for _, c := range state.Charters {
 			if projectVisible(c.Project) {
+				if !user.Local {
+					c.AcceptanceCommands = ""
+				}
 				charters = append(charters, c)
 			}
 		}
@@ -684,10 +690,11 @@ func compactTriageForList(items []assistant.TriageItem) []assistant.TriageItem {
 	out := make([]assistant.TriageItem, len(items))
 	for i, it := range items {
 		compact := assistant.TriageItem{
-			ID:       it.ID,
-			Key:      it.Key,
-			Project:  it.Project,
-			SourceID: it.SourceID,
+			SubscriptionContact: it.SubscriptionContact,
+			ID:                  it.ID,
+			Key:                 it.Key,
+			Project:             it.Project,
+			SourceID:            it.SourceID,
 			Ref: protocol.ExternalRef{
 				Provider: it.Ref.Provider,
 				Kind:     it.Ref.Kind,

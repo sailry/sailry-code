@@ -98,9 +98,9 @@ sys.stdout.write(response.read_text())
         return subprocess.run(["bash", str(ROOT / ".github/scripts/ci-scope.sh")], cwd=self.repo,
                               env=env, capture_output=True, text=True)
 
-    def assert_scope(self, result, go, packages):
+    def assert_scope(self, result, go, packages, mobile="false"):
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), f"go={go}\npackages={packages}\n")
+        self.assertEqual(self.output.read_text(), f"go={go}\npackages={packages}\nmobile={mobile}\n")
 
     def assert_failed(self, result, message):
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -128,6 +128,40 @@ sys.stdout.write(response.read_text())
                     f"https://api.github.invalid/repos/{REPO}/actions/workflows/release.yml/runs"
                     f"?event=push&branch={TAG}&head_sha={sha}&status=success&per_page=100",
                 ])
+
+    def test_same_version_reuses_only_an_exact_tag_with_an_earlier_release(self):
+        before = self.candidate()
+        self.commit("go.mod", "new Harness pin\n")
+        self.assert_scope(self.run_scope(BEFORE=before), "true", "true", "true")
+        self.assertFalse(self.requests.exists())
+        self.git("tag", TAG)
+        run = self.release_run()
+        for invalid in ({"head_sha": before}, {"event": "workflow_dispatch"}, {"updated_at": PUSH_TIME},
+                        {"referenced_workflows": []}, {"conclusion": "failure"}):
+            with self.subTest(invalid=invalid):
+                self.api_runs({**run, **invalid})
+                self.assert_scope(self.run_scope(BEFORE=before), "true", "true", "true")
+        self.response.unlink()
+        self.assert_scope(self.run_scope(BEFORE=before), "true", "true", "true")
+        self.api_runs(run)
+        verified = self.run_scope(BEFORE=before)
+        self.assert_scope(verified, "false", "false")
+        self.assertIn("Reusing Code Release run 42", verified.stdout)
+        self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "true", "true")
+
+    def test_mobile_inputs_and_mixed_changes_select_the_right_checks(self):
+        for path in ("apps/mobile/lib/main.dart", "apps/mobile/test/ui_test.dart", "apps/mobile/pubspec.lock",
+                     "apps/mobile/ios/build_native.sh", ".github/actions/mobile/action.yml",
+                     ".github/scripts/mobile-policy.sh", ".github/workflows/mobile.yml"):
+            with self.subTest(path=path):
+                self.commit(path, "mobile\n")
+                self.assert_scope(self.run_scope(), "false", "false", "true")
+                self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "false", "false", "true")
+        self.commit("modules/code/git/node/file.go", "source\n")
+        self.assert_scope(self.run_scope(), "true", "true", "true")
+        self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "false")
+        self.commit("go.sum", "pin\n")
+        self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "true", "true")
 
     def test_main_first_or_wrong_tag_fails_without_api_lookup(self):
         self.candidate()
@@ -202,7 +236,9 @@ sys.stdout.write(response.read_text())
         self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "false")
         for path in ("modules/code/git/service/executable_windows.go", "modules/code/terminal/node/service.go",
                      "modules/code/terminal/service/shells_unix.go", "cmd/sailry-code-desktop/main.go",
-                     ".github/scripts/ci-scope.sh"):
+                     ".github/scripts/ci-scope.sh", ".github/workflows/native.yml",
+                     ".github/workflows/platform.yml", ".github/workflows/package-unix.yml",
+                     "modules/code/git/service/native_windows_integration_test.go"):
             with self.subTest(path=path):
                 self.commit(path, "packaging input\n")
                 self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "true")
@@ -230,9 +266,10 @@ sys.stdout.write(response.read_text())
         self.assertIn("BEFORE: ${{ github.event.before }}", scope)
         self.assertIn("github.ref == 'refs/heads/main' && '0'", scope)
         self.assertIn("run: bash .github/scripts/ci-scope.sh", scope)
-        for lane, output in [("native-linux", "go"), ("checks", "go"), ("native", "packages"),
-                             ("platform-tests", "packages"), ("macos", "packages"), ("windows", "packages"),
-                             ("host-linux", "packages")]:
+        for lane, output in [("native-linux", "go"), ("vet", "go"), ("checks", "go"), ("mobile-checks", "mobile"),
+                             ("lint", "mobile"), ("platform-macos", "packages"), ("platform-windows", "packages"),
+                             ("macos", "packages"), ("macos-intel", "packages"), ("windows", "packages"),
+                             ("host-linux", "packages"), ("host-linux-arm", "packages")]:
             with self.subTest(lane=lane):
                 job = re.split(r"\n(?=  [^ ])", ci.split(f"\n  {lane}:\n", 1)[1], maxsplit=1)[0]
                 self.assertIn(f"needs.scope.outputs.{output} == 'true'", job)

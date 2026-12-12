@@ -11,6 +11,14 @@ import (
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
+func TestCodeDatabaseEmptySidebar(t *testing.T) {
+	w := openRecordedWorkspace(t, native.Assemble(databases.Register))
+	w.clickRail("Databases")
+	w.Await("expected only the empty database list hint", func() bool {
+		return w.Tester.HasText("No saved databases") && !w.Tester.HasText("No active connections")
+	})
+}
+
 func TestCodeDatabaseConnectedGroupNotesAndSearch(t *testing.T) {
 	_, firstPath := sqliteFixture(t)
 	_, secondPath := sqliteFixture(t)
@@ -92,6 +100,10 @@ func TestCodeDatabaseConnectedGroupNotesAndSearch(t *testing.T) {
 	w.Tester.Type("East Primary")
 	w.Await("search did not filter databases by notes", func() bool {
 		return w.Tester.HasText(first.Name) && !w.Tester.HasText(second.Name)
+	})
+	w.Tester.Type(" unmatched")
+	w.Await("a search miss should only show the search hint", func() bool {
+		return w.Tester.HasText("No matching databases") && !w.Tester.HasText("No active connections")
 	})
 
 	// Collapse search and verify all databases reappear.

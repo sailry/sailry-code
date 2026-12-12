@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	maxEntries  = 500
-	maxDiff     = 48 * 1024
-	maxFile     = 32 * 1024 * 1024
-	readTimeout = 20 * time.Second
+	maxEntries    = 500
+	maxDiff       = 48 * 1024
+	maxFile       = 32 * 1024 * 1024
+	maxIndexBytes = 16 * 1024 * 1024
+	readTimeout   = 20 * time.Second
 	// statLimit is the largest side whose changed lines a status counts.
 	statLimit = 1024 * 1024
 	// statBudget is the maximum share of the status deadline spent counting lines.
@@ -268,26 +269,29 @@ func indexRevision(root string, r *gogit.Repository) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "index")
+	_, revision, err := readIndex(filepath.Join(dir, "index"))
+	return revision, err
+}
+func readIndex(path string) ([]byte, string, error) {
 	info, err := os.Lstat(path)
 	if isMissingPathError(err) {
-		return "absent", nil
+		return nil, "absent", nil
 	}
 	if err != nil {
-		return "", mapError(err)
+		return nil, "", mapError(err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > 16*1024*1024 {
-		return "", invalid("expected a bounded regular Git index")
+	if !info.Mode().IsRegular() || info.Size() > maxIndexBytes {
+		return nil, "", invalid("expected a bounded regular Git index")
 	}
 	data, err := os.ReadFile(path)
 	if isMissingPathError(err) {
-		return "absent", nil
+		return nil, "absent", nil
 	}
 	if err != nil {
-		return "", mapError(err)
+		return nil, "", mapError(err)
 	}
 	sum := blake3.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	return data, hex.EncodeToString(sum[:]), nil
 }
 func bounded(text string, limit int) (string, bool) {
 	if len(text) <= limit {

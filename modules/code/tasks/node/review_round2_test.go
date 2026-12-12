@@ -137,6 +137,15 @@ func TestDMTaskReassignedToGroupDoesNotLeakAndExposesSession(t *testing.T) {
 		t.Fatalf("Group B ReadGroupCards leaked Bot A's DM task: %+v err=%v", groupCards, err)
 	}
 
+	// Removing the source chat must not redirect its replies to the new label.
+	delete(host.sessions, botADesk)
+	replacement := protocol.SessionID{13}
+	host.latestByDir["sailry-code:"+assistant.BotDeskAssociation+":"+botA.String()] = replacement
+	if got := svc.resolveDeskDeliveryTargets(t.Context(), updated, false); len(got) != 1 || got[0] != replacement {
+		t.Fatalf("deleted source fallback: %v", got)
+	}
+	host.sessions[botADesk] = protocol.Session{ID: botADesk, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, ID: botA.String()}}
+
 	// P1-1(c): Manually mark Done, then receive a late delivery -> must post ONLY to Bot A's DM, NEVER Group B.
 	doneItem, err := store.Move(updated.ID, updated.Revision, assistant.Done)
 	if err != nil {

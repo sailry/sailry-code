@@ -105,7 +105,8 @@ func TestGitBadgeCommandReporting(t *testing.T) {
 	}
 	for _, want := range []struct{ id, level, code, stage string }{
 		{missing.ID.String(), "WARN", "not_found", "admission"},
-		{request.ID.String(), "ERROR", "unavailable", "completion"},
+		// The callback propagates the inner command failure with its reference.
+		{request.ID.String(), "WARN", "unavailable", "completion"},
 	} {
 		if !slices.ContainsFunc(strings.Split(string(logged), "\n"), func(line string) bool {
 			return strings.Contains(line, " "+want.level+" desktop area=command phase=failed ") && strings.Contains(line, " request="+want.id+" ") &&
@@ -114,9 +115,24 @@ func TestGitBadgeCommandReporting(t *testing.T) {
 			t.Errorf("missing local %s record for %s (%s)", want.level, want.code, want.stage)
 		}
 	}
+	var errorsForRef, warningsForRef int
+	for line := range strings.SplitSeq(string(logged), "\n") {
+		if !strings.Contains(line, " report_ref="+fault.ReportRef) {
+			continue
+		}
+		switch {
+		case strings.Contains(line, " ERROR desktop area=command phase=failed "):
+			errorsForRef++
+		case strings.Contains(line, " WARN desktop area=command phase=failed ") && strings.Contains(line, " request="+request.ID.String()+" "):
+			warningsForRef++
+		}
+	}
+	if errorsForRef != 1 || warningsForRef != 1 {
+		t.Fatalf("shared Git failure has %d errors and %d callback warnings", errorsForRef, warningsForRef)
+	}
 	bodies := server.Bodies()
-	if len(bodies) == 0 {
-		t.Fatal("Git failure did not reach the Sentry fixture")
+	if len(bodies) != 1 {
+		t.Fatalf("one Git failure generated %d reports", len(bodies))
 	}
 	for _, body := range bodies {
 		lines := bytes.SplitN(body, []byte("\n"), 4)
@@ -125,7 +141,7 @@ func TestGitBadgeCommandReporting(t *testing.T) {
 			t.Fatal("invalid Sentry fixture envelope")
 		}
 		fields := event.Contexts["sailry"]
-		if fields["code"] != "unavailable" || fields["command_stage"] != "completion" || fields["package"] != "third_party" ||
+		if fault.ReportRef == "" || fields["report_ref"] != fault.ReportRef || fields["code"] != "unavailable" || fields["command_stage"] != "completion" || fields["package"] != "third_party" ||
 			len(event.Exception) != 1 || event.Exception[0].Type != "SailryError" || event.Exception[0].Mechanism == nil ||
 			event.Exception[0].Mechanism.Handled == nil || !*event.Exception[0].Mechanism.Handled {
 			t.Fatalf("unexpected Sentry event: %s", lines[2])

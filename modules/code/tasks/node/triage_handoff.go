@@ -60,9 +60,7 @@ func triageProviderDisplayName(provider string) string {
 }
 
 func hasTrustedTriageHandoffOrigin(inv *native.AgentInvocation) bool {
-	return inv != nil && inv.Run.TurnOrigin != nil &&
-		inv.Run.TurnOrigin.Module == assistantModuleID &&
-		inv.Run.TurnOrigin.Label == triageHandoffOriginLabel
+	return hasContactTurnOrigin(inv, triageHandoffOriginLabel)
 }
 
 func parseTriageHandoffSender(inv *native.AgentInvocation) (protocol.ProjectID, uint64, bool) {
@@ -231,12 +229,7 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 	if !ok || lead == "" {
 		return protocol.TurnID{}, invalidCall("this project has no lead to hand feedback to")
 	}
-	var session protocol.SessionID
-	if lead == assistant.LeadBot {
-		session, err = ensureSailrySession(ctx, host, s)
-	} else {
-		session, err = channelContactSession(ctx, host, lead)
-	}
+	session, err := s.leadDeliverySession(ctx, host, lead)
 	if err != nil {
 		return protocol.TurnID{}, err
 	}
@@ -274,11 +267,15 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 		},
 		Label: triageLabel,
 	})
-	return host.QueueModuleTurn(ctx, native.ModuleTurn{
+	req := native.ModuleTurn{
 		Session:        session,
 		Message:        msg,
 		Origin:         triageHandoffOrigin(),
 		IdempotencyKey: assistant.TruncateUTF8Bytes(key, 256),
 		AutoStart:      true,
-	})
+	}
+	if lead == assistant.LeadBot {
+		return host.QueueModuleTurn(ctx, req)
+	}
+	return queueContactTurn(ctx, host, req)
 }

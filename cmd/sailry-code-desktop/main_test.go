@@ -40,6 +40,9 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if !slices.Equal(args, fixture.args) {
 					t.Fatalf("Code rewrote SDK arguments: %q, want %q", args, fixture.args)
 				}
+				if !options.LongTasks {
+					t.Fatal("Code must enable the long task toggle")
+				}
 				identity := options.Identity
 				if identity.ID != "code" || identity.DefaultProfile != "~/.sailry-code" || identity.LegacyProfile != "~/.sailry" {
 					t.Fatalf("desktop profile identity = %+v", identity)

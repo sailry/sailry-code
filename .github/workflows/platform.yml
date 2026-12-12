@@ -1,0 +1,88 @@
+name: Code platform tests
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      turso:
+        type: string
+        required: true
+      integration:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: go1.27.3
+  CGO_ENABLED: '0'
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      GO_CACHE_ROLE: ${{ inputs.target == 'linux-amd64' && 'repo-integration' || 'platform' }}
+      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/${{ inputs.target }}/${{ inputs.turso }}
+    steps:
+      - name: Repository line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness
+      - name: Linux command sandbox
+        if: runner.os == 'Linux'
+        run: bash "$SAILRY_HARNESS_DIR/.github/scripts/setup-linux-command-sandbox.sh" zsh
+      - name: Prepare the pinned Go module cache
+        if: inputs.integration
+        run: |
+          unset GOROOT
+          go mod download
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: code-native-${{ inputs.target }}
+          path: .runtime/native/${{ inputs.target }}
+      - name: Verify repository test runtime
+        working-directory: .runtime/native/${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then
+            sha256sum --check SHA256SUMS
+          else
+            shasum -a 256 --check SHA256SUMS
+          fi
+          test -f "$SAILRY_TURSO_LIB"
+      - name: Platform-sensitive Go tests
+        if: runner.os != 'Linux'
+        run: |
+          set -euo pipefail
+          unset GOROOT
+          go test -p 4 -timeout 20m \
+            ./modules/code/git/service ./modules/code/databases/service ./modules/code/terminal/service ./modules/code/terminal/node
+      - name: Git engine and Node module integration tests
+        if: inputs.integration
+        run: |
+          set -euo pipefail
+          unset GOROOT
+          export GOPROXY=off
+          if [ "$RUNNER_OS" = Linux ]; then
+            command -v zsh
+            go run ./.github/scripts/integration ./modules/code/git/service ./modules/code/git/node \
+              ./modules/code/worktrees/node ./modules/code/terminal/service ./internal/assembly/codehost
+          else
+            go run ./.github/scripts/integration ./modules/code/git/service
+            if [ "$RUNNER_OS" = macOS ]; then
+              go run ./.github/scripts/integration ./modules/code/git/node
+            fi
+          fi

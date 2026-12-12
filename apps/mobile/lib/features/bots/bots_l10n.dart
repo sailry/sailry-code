@@ -159,6 +159,36 @@ final class BotsL10n {
   };
   String get pendingDelivery =>
       _pick(en: 'Delivery awaiting review', zh: '待审交付', zhHant: '待審交付');
+  String? deliveryCheckStatus(String state) => switch (state) {
+    'pending' => _pick(
+      en: 'Delivery checks pending',
+      zh: '等待交付检查',
+      zhHant: '等待交付檢查',
+    ),
+    'running' => _pick(
+      en: 'Running delivery checks',
+      zh: '正在检查交付',
+      zhHant: '正在檢查交付',
+    ),
+    'blocked' => _pick(
+      en: 'Delivery checks required',
+      zh: '交付需要重新检查',
+      zhHant: '交付需要重新檢查',
+    ),
+    'failed' => _pick(
+      en: 'Delivery checks failed',
+      zh: '交付检查未通过',
+      zhHant: '交付檢查未通過',
+    ),
+    'passed' => _pick(
+      en: 'Delivery checks passed',
+      zh: '交付检查已通过',
+      zhHant: '交付檢查已通過',
+    ),
+    _ => null,
+  };
+  String get runDeliveryChecks =>
+      _pick(en: 'Run checks', zh: '运行检查', zhHant: '執行檢查');
   String get keepCompleted =>
       _pick(en: 'Keep completed', zh: '保留完成状态', zhHant: '保留完成狀態');
   String get taskMergedToast =>

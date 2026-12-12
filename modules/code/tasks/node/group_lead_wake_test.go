@@ -74,3 +74,36 @@ func TestGroupLeadWakeTools(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectionLeadCatalogAndRoster(t *testing.T) {
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Reviewer", Revision: 1}
+	project := protocol.ProjectID{1}
+	host := &fakeCommandCenterHost{projects: map[protocol.ProjectID]string{project: "Web"}, roles: []protocol.RoleProfile{role}}
+	solo := "role:" + role.ID.String()
+	for _, lead := range []string{solo, assistant.LeadDefaultGroup} {
+		if err := validateOwnerCatalog(t.Context(), host, lead, ""); err != nil {
+			t.Fatal(err)
+		}
+		start, err := buildLeadSessionStart(t.Context(), host, nil, assistant.Charter{Project: project, Lead: lead})
+		if err != nil || start.Execution != protocol.ConversationExecutionTeam || start.Team != nil || (start.Role != nil) != (lead == solo) {
+			t.Fatalf("lead %s start %+v, error %v", lead, start, err)
+		}
+	}
+	var session protocol.Session
+	session.Roles.Execution = protocol.ConversationExecutionTeam
+	session.Roles.Profiles = host.roles
+	session.Roles.SelectedRole = role.ID
+	if !sessionMatchesLeadRoster(session, solo) || sessionMatchesLeadRoster(session, assistant.LeadDefaultGroup) {
+		t.Fatal("explicit role must not act for the default group")
+	}
+	session.Roles.SelectedRole = protocol.RoleID{}
+	if !sessionMatchesLeadRoster(session, assistant.LeadDefaultGroup) || sessionMatchesLeadRoster(session, solo) {
+		t.Fatal("one-member group must stay distinct from a solo Bot")
+	}
+	host.roles = nil
+	for _, lead := range []string{solo, assistant.LeadDefaultGroup} {
+		if err := validateOwnerCatalog(t.Context(), host, lead, ""); err == nil {
+			t.Fatalf("accepted absent lead %s", lead)
+		}
+	}
+}

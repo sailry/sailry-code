@@ -66,6 +66,75 @@ func (h *p2FakeHost) QueueModuleTurn(ctx context.Context, req native.ModuleTurn)
 	return h.fakeCommandCenterHost.QueueModuleTurn(ctx, req)
 }
 
+type pauseDuringInspectionHost struct {
+	*p2FakeHost
+	pause func()
+}
+
+func (h *pauseDuringInspectionHost) StartModuleSession(ctx context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
+	id, err := h.p2FakeHost.StartModuleSession(ctx, req)
+	if h.pause != nil {
+		h.pause()
+		h.pause = nil
+	}
+	return id, err
+}
+
+func TestPauseBeforeInspectionAdmissionKeepsDigestAndBudget(t *testing.T) {
+	for _, topic := range []string{wakeTopicHeartbeat, wakeTopicBrief} {
+		t.Run(topic, func(t *testing.T) {
+			store := assistant.NewStore(t.TempDir())
+			project := protocol.ProjectID{2}
+			base := &p2FakeHost{fakeCommandCenterHost: fakeCommandCenterHost{
+				nodeID: protocol.NodeID{1}, now: time.Now(), projects: map[protocol.ProjectID]string{project: "Demo"},
+			}}
+			charter, err := store.SaveCharter(assistant.Charter{
+				Project: project, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose, Heartbeat: 30, DailyWakeLimit: 2,
+			}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := &pauseDuringInspectionHost{p2FakeHost: base, pause: func() {
+				charter.InspectionPaused = true
+				if _, err := store.SaveCharter(charter, charter.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			host.svc = &BoardService{host: host, store: store}
+			if _, err := store.Create(assistant.Draft{Node: host.nodeID, Project: project, Title: "Needs triage"}); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(briefWakePayload{Project: project.String()})
+			event := native.WakeEvent{ID: testEventID(), Topic: topic, Payload: raw}
+			handle := handleHeartbeatWake
+			if topic == wakeTopicBrief {
+				handle = handleBriefWake
+			}
+			if err := handle(t.Context(), host, event); err != nil {
+				t.Fatal(err)
+			}
+			current, _, err := store.ReadCharter(project)
+			if err != nil || !current.InspectionPaused || len(host.turns) != 0 || current.HeartbeatCursor != 0 || current.Cursor != 0 {
+				t.Fatalf("paused inspection: %v turns=%d cursors=%d/%d", err, len(host.turns), current.HeartbeatCursor, current.Cursor)
+			}
+			if used, _, err := store.ProjectWakeUsageToday(project, host.Now()); err != nil || used != 0 {
+				t.Fatalf("paused inspection consumed budget: %d %v", used, err)
+			}
+			if _, found, err := store.LookupPendingBriefWake(project, eventIDKey(event.ID), protocol.TurnID{}); err != nil || found {
+				t.Fatalf("pending brief after pause: %v %v", found, err)
+			}
+			current.InspectionPaused = false
+			if _, err := store.SaveCharter(current, current.Revision); err != nil {
+				t.Fatal(err)
+			}
+			event.ID = testEventID()
+			if err := handle(t.Context(), host, event); err != nil || len(host.turns) != 1 {
+				t.Fatalf("resume inspection: %v turns=%d", err, len(host.turns))
+			}
+		})
+	}
+}
+
 func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	nodeID := protocol.NodeID{1}

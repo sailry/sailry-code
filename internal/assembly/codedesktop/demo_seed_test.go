@@ -146,6 +146,20 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			}
 
 			store := workitems.NewStore(profileDir)
+			state, err := demoBotState(t.Context(), workspace)
+			if err != nil || len(state.Channels) != 1 || state.Channels[0].Enabled || state.Channels[0].TargetRecipient == "" {
+				t.Fatalf("expected one offline demo channel, got %d: %v", len(state.Channels), err)
+			}
+			for _, project := range []protocol.ProjectID{harborProj.ID, beaconProj.ID} {
+				sources, err := store.ListProjectSources(project)
+				if err != nil || len(sources) != 1 || sources[0].Enabled || sources[0].SubscriptionContact != state.Channels[0].TargetRecipient {
+					t.Fatalf("demo subscription for %v: %v (%v)", project, sources, err)
+				}
+				feedback, err := store.ListTriageItems(project, false)
+				if err != nil || len(feedback) != 1 || feedback[0].SourceID != sources[0].ID || feedback[0].Title == "" {
+					t.Fatalf("demo feedback for %v: %v (%v)", project, feedback, err)
+				}
+			}
 			items, _, groups, err := store.ReadWithGroups()
 			if err != nil {
 				t.Fatal(err)

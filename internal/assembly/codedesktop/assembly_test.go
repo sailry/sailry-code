@@ -21,19 +21,24 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	if !assembly.EnableProjects {
 		t.Fatal("Code assembly must enable Projects workspace via projects.Register")
 	}
-	if assembly.DefaultPage != bot.PageID {
-		t.Fatalf("DefaultPage = %q, want %q", assembly.DefaultPage, bot.PageID)
+	if assembly.DefaultPage != native.ConversationPage {
+		t.Fatalf("DefaultPage = %q, want %q", assembly.DefaultPage, native.ConversationPage)
 	}
 	var pages []native.Page
 	botCount := 0
+	botHideRail := false
 	for _, page := range assembly.WorkspacePages {
 		pages = append(pages, page.Page)
 		if page.Page == assistant.PageID {
 			botCount++
+			botHideRail = page.HideRail
 		}
 	}
 	if botCount != 1 {
 		t.Fatalf("bot workspace page count = %d, want 1", botCount)
+	}
+	if !botHideRail {
+		t.Fatal("Code assembly must embed Bots into the shared sidebar (HideRail == true)")
 	}
 	base := harness.Assembly()
 	for _, wantPage := range []native.Page{bot.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage} {

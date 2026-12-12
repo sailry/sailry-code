@@ -2,7 +2,7 @@
 set -euo pipefail
 
 write_scope() {
-  printf 'go=%s\npackages=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
+  printf 'go=%s\npackages=%s\nmobile=%s\n' "$1" "$2" "${3:-false}" >> "$GITHUB_OUTPUT"
 }
 
 fail() {
@@ -52,7 +52,7 @@ if [ "${DISTRIBUTION:-false}" = true ] || [ "${INTEGRATION:-false}" = true ]; th
   exit 0
 fi
 
-changed=
+base=
 case "${GITHUB_EVENT_NAME:-}:${GITHUB_REF:-}" in
   push:refs/heads/main)
     if ! [[ ${BEFORE:-} =~ ^[0-9a-f]{40}$ && ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]] ||
@@ -67,31 +67,62 @@ case "${GITHUB_EVENT_NAME:-}:${GITHUB_REF:-}" in
       write_scope false false
       exit 0
     fi
-    changed=$(git diff --name-only --no-renames "$BEFORE" "$GITHUB_SHA")
+    # A second candidate can keep the previous marketing version. Reuse it
+    # only with the same proof. Otherwise check its changes normally.
+    if [ "$(git rev-parse --verify --quiet "refs/tags/v$version^{commit}" || true)" = "$GITHUB_SHA" ] &&
+      (require_release "v$version"); then
+      write_scope false false
+      exit 0
+    fi
+    base=$BEFORE
     ;;
   pull_request:*)
-    changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+    base=HEAD^1
     ;;
 esac
 
-go_checks=true
-packages=true
-if [ -n "$changed" ]; then
-  non_go_paths='^(docs/|plans/|assets/readme/|third_party_licenses/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|\.github/workflows/mobile\.yml$|\.github/actions/mobile/|\.github/scripts/mobile-[^/]+\.sh$|(README(\.zh-CN)?|CONTRIBUTING|ARCHITECTURE|AGENTS|CHANGELOG|SECURITY|LICENSE[^/]*)\.md$|LICENSE$|NOTICE$|\.gitignore$)'
-  go_inputs=$(grep -Ev "$non_go_paths" <<<"$changed" || true)
-  if [ -z "$go_inputs" ]; then
-    go_checks=false
-    packages=false
-  elif [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
-    # Ordinary pull requests run full Go/vet/race verification on Linux and build
-    # all five distribution packages (plus macOS/Windows platform tests) when
-    # packaging, entrypoints, OS-specific files, or pinned dependencies change.
-    # Ordinary main code pushes and releases verify full packaging and platform tests.
-    packaging_inputs='^(cmd/|internal/product/|go\.(mod|sum)$|dev\.sh$|modules/code/terminal/(node|service)/|\.github/(workflows/(ci|release)\.yml$|actions/(harness|native-runtime)/|scripts/(harness-revision|ci-scope)\.sh$))|_(darwin|windows|unix)(_test)?\.go$'
-    if ! grep -Eq "$packaging_inputs" <<<"$changed"; then
-      packages=false
-    fi
-  fi
+# Manual CI keeps the complete Go matrix. Release runs check Flutter in mobile.yml.
+if [ -z "$base" ]; then
+  write_scope true true
+  exit 0
 fi
 
-write_scope "$go_checks" "$packages"
+paths=$(mktemp "${TMPDIR:-/tmp}/code-ci-paths-XXXXXX")
+trap 'rm -f -- "$paths"' EXIT
+git diff --name-only --no-renames -z "$base" HEAD -- > "$paths"
+if [ ! -s "$paths" ]; then
+  write_scope true true
+  exit 0
+fi
+go_checks=false
+packages=false
+mobile=false
+while IFS= read -r -d '' path; do
+  case "$path" in
+    apps/mobile/* | .github/workflows/mobile.yml | .github/actions/mobile/* | .github/scripts/mobile-*.sh)
+      mobile=true
+      # A future Go adapter under apps/mobile must still get the full Go checks.
+      case "$path" in *.go) ;; *) continue ;; esac ;;
+    go.mod | go.sum | dev.sh | .github/actions/harness/* | .github/scripts/harness-revision.sh | \
+    .github/workflows/ci.yml | .github/workflows/release.yml)
+      mobile=true ;;
+    docs/* | plans/* | assets/readme/* | third_party_licenses/* | .github/ISSUE_TEMPLATE/* | \
+    .github/pull_request_template.md | README.md | README.zh-CN.md | CONTRIBUTING.md | ARCHITECTURE.md | \
+    AGENTS.md | CHANGELOG.md | SECURITY.md | LICENSE*.md | LICENSE | NOTICE | .gitignore)
+      continue ;;
+  esac
+
+  go_checks=true
+  case "$path" in
+    cmd/* | internal/product/* | go.mod | go.sum | dev.sh | modules/code/terminal/node/* | modules/code/terminal/service/* | \
+    .github/workflows/*.yml | .github/actions/harness/* | .github/actions/native-runtime/* | \
+    .github/scripts/harness-revision.sh | .github/scripts/ci-scope.sh | .github/scripts/*integration* | \
+    *_darwin.go | *_windows.go | *_unix.go | *_darwin_test.go | *_windows_test.go | *_unix_test.go | \
+    *_darwin_*test.go | *_windows_*test.go | *_unix_*test.go)
+      packages=true ;;
+  esac
+done < "$paths"
+if [ "$go_checks" = true ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+  packages=true
+fi
+write_scope "$go_checks" "$packages" "$mobile"

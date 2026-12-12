@@ -975,10 +975,6 @@ func (data *storeData) hasClosedReviewInbox(item Item, reviewVersion uint64) boo
 	return false
 }
 
-func (data *storeData) resolveTaskBlockedInbox(itemID uint64, keepKey string, now int64) bool {
-	return len(data.resolveTaskBlockedInboxDelta(itemID, keepKey, now)) > 0
-}
-
 func (data *storeData) resolveTaskBlockedInboxDelta(itemID uint64, keepKey string, now int64) []InboxItem {
 	if itemID == 0 {
 		return nil

@@ -1,16 +1,20 @@
 package desktop
 
 import (
+	"mime"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
 )
 
 func renderTree(project *native.Project, c *ui.Context, _ bool, open func(string)) {
@@ -39,7 +43,7 @@ func renderTree(project *native.Project, c *ui.Context, _ bool, open func(string
 
 func (t *fileTree) toolbar(c *ui.Context) {
 	p := theme.Of(c)
-	ui.Row(c.Key("file-header")).Height(40).Shrink(0).PaddingX(8).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).Children(func() {
+	ui.Row(c.Key("file-header")).Height(40).Shrink(0).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(p.WorkspaceBorder()).Children(func() {
 		ui.Text(c, i18n.T(c, "file_tree")).FontSize(controls.RowFont).SingleLine().Grow(1).Shrink(1)
 		controls.MenuButton(c.Key("create"), "file-create-"+t.project.ID, func(b ui.Element) {
 			controls.IconLook(c, b, icons.Plus, i18n.T(c, "files_create"), "", 28, false)
@@ -75,6 +79,58 @@ func (t *fileTree) createMenu(c *ui.Context, m *controls.Menu) {
 	}
 }
 
+// Offer separate source and rendered views only for files that have both.
+func (t *fileTree) fileOpenMenu(c *ui.Context, m *ui.Menu, name string) {
+	open := t.project.Actions.OpenManagedFile
+	if open != nil {
+		ext := strings.ToLower(path.Ext(name))
+		switch ext {
+		case ".html", ".htm", ".md", ".markdown", ".mdown", ".ipynb":
+			if m.Item(i18n.T(c, "content_preview")).Chosen() {
+				if ext != ".html" && ext != ".htm" && t.project.FileLoaded(name) {
+					t.project.DocumentEditorAction(c, name, "document", 0)
+				}
+				open(name, 0)
+			}
+			if m.Item(i18n.T(c, "files_edit_source")).Chosen() {
+				open(name, 1)
+			}
+		default:
+			switch {
+			case view.IsRichDocument(name), previewImage(ext):
+				if m.Item(i18n.T(c, "content_preview")).Chosen() {
+					open(name, 0)
+				}
+			case editableText(name, ext):
+				if m.Item(i18n.T(c, "menu_edit")).Chosen() {
+					open(name, 0)
+				}
+			}
+		}
+	}
+	if m.Item(i18n.T(c, "files_open_external")).Chosen() {
+		t.action(c, native.FileAction{Kind: "files_open_system", Paths: []string{name}, Directory: parentDir(name)})
+	}
+}
+
+func editableText(name, ext string) bool {
+	base := path.Base(name)
+	switch base {
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return true
+	}
+	return ext == "" || strings.HasPrefix(base, ".") || editor.LanguageFor(name) != nil ||
+		strings.HasPrefix(mime.TypeByExtension(ext), "text/")
+}
+
+func previewImage(ext string) bool {
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff":
+		return true
+	}
+	return false
+}
+
 func (t *fileTree) treeMenu(c *ui.Context, m *ui.Menu, selected treeSelection) {
 	item := func(key string) {
 		if m.Item(i18n.T(c, key)).Chosen() {
@@ -85,7 +141,11 @@ func (t *fileTree) treeMenu(c *ui.Context, m *ui.Menu, selected treeSelection) {
 	paths := selected.Paths
 	if len(paths) > 0 {
 		if live {
-			item("files_open_system")
+			if selected.File {
+				t.fileOpenMenu(c, m, paths[0])
+			} else {
+				item("files_open_system")
+			}
 			m.Separator()
 		}
 		item("files_copy")
@@ -162,7 +222,18 @@ func (t *fileTree) treeKeys(c *ui.Context, root ui.Element) {
 	default:
 		return
 	}
-	selected := t.selection(t.sel.current)
+	// A modifier click can leave the cursor on a deselected row. Keyboard
+	// operations follow the visible selection, unlike a row's context menu.
+	current := t.sel.current
+	if !t.sel.selected[current] || !slices.Contains(t.visible, current) {
+		current = ""
+		if paths := t.sel.paths(t.visible); len(paths) > 0 {
+			current = paths[0]
+		} else if kind != "files_paste" {
+			return
+		}
+	}
+	selected := t.selection(current)
 	if kind == "files_paste" {
 		if t.pasteReady(c) {
 			t.action(c, native.FileAction{Kind: kind, Directory: selected.Directory})

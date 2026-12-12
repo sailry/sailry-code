@@ -36,20 +36,6 @@ bool workspaceTerminal(Map<String, dynamic> terminal) {
       worktree.isNotEmpty;
 }
 
-/// Running user terminals of one worktree, the shells a conversation in that
-/// worktree can return to.
-List<Map<String, dynamic>> worktreeTerminals(
-  HostConnection host,
-  String worktree,
-) => objects(host.snapshot['terminals'])
-    .where(
-      (terminal) =>
-          workspaceTerminal(terminal) &&
-          terminal['worktree'] == worktree &&
-          activeTerminal(terminal),
-    )
-    .toList();
-
 Future<void> closeTerminal(
   HostConnection host,
   Map<String, dynamic> terminal,

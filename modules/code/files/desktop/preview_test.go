@@ -144,3 +144,65 @@ func previewPDF() []byte {
 	fmt.Fprintf(&data, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
 	return data.Bytes()
 }
+
+func TestFilesSidebarDocumentCommands(t *testing.T) {
+	w := openFiles(t)
+	folder := t.TempDir()
+	const name = "page.html"
+	const source = "<h1>Rendered page</h1>"
+	if err := os.WriteFile(filepath.Join(folder, name), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := w.CreateProject("Sidebar", folder)
+	w.OpenProjectSession(project.ID)
+	w.OpenConversationDetails()
+	w.Tester.Key(ui.Cmd, ui.KeyP)
+	treeOnly := func() {
+		t.Helper()
+		w.Await("the file tree did not reclaim the sidebar", func() bool {
+			if w.App.Panel.Active != (native.PanelTab{Kind: native.Files}) || !w.App.PanelOpen || w.Tester.HasText(support.Label("file_empty")) {
+				return false
+			}
+			_, ok := w.Tester.AccessByRole(ui.RoleTreeItem, name)
+			for _, entry := range w.Tester.AccessAll() {
+				if entry.Role == ui.RoleSplitter && entry.Bounds.W > entry.Bounds.H {
+					return false
+				}
+			}
+			return ok
+		})
+	}
+	menu := func(action string) {
+		t.Helper()
+		b := w.access(ui.RoleTreeItem, name).Bounds
+		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		if err := w.Tester.ChooseMenuItem(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeCard := func() {
+		t.Helper()
+		var button ui.AccessInfo
+		w.Await("missing card close control", func() bool {
+			for _, entry := range w.Tester.AccessAll() {
+				if entry.Role == ui.RoleButton && entry.Name == support.Label("close") && entry.Bounds.Y > 100 && !entry.Offscreen {
+					button = entry
+					return true
+				}
+			}
+			return false
+		})
+		w.Click(button)
+	}
+	treeOnly()
+	menu(support.Label("content_preview"))
+	w.Await("preview did not render", func() bool { return w.Tester.HasText("Rendered page") })
+	closeCard()
+	treeOnly()
+	menu("Edit source")
+	w.Await("source command did not open editor", func() bool { return w.editorContains(source) })
+	menu(support.Label("content_preview"))
+	w.Await("preview did not replace clean source", func() bool { return w.Tester.HasText("Rendered page") && !w.editorContains(source) })
+	closeCard()
+	treeOnly()
+}

@@ -23,12 +23,19 @@ func managerProjects(ctx context.Context, host native.Host, svc *BoardService) s
 	if host == nil || svc == nil || svc.store == nil {
 		return ""
 	}
-	settings, err := svc.store.ListChartersMap()
+	projects, err := authorizedProjects(ctx, host)
 	if err != nil {
 		return ""
 	}
-	projects, err := authorizedProjects(ctx, host)
-	if err != nil || len(projects) == 0 {
+	return managerProjectSummary(svc, projects)
+}
+
+func managerProjectSummary(svc *BoardService, projects map[protocol.ProjectID]string) string {
+	if len(projects) == 0 {
+		return ""
+	}
+	settings, err := svc.store.ListChartersMap()
+	if err != nil {
 		return ""
 	}
 	ids := slices.Collect(maps.Keys(projects))

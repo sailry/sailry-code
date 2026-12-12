@@ -41,7 +41,7 @@ const (
 type taskLinkRouter struct {
 	bv          *boardView
 	mu          sync.RWMutex
-	hosts       []*native.App
+	host        *native.App
 	sessionTabs map[string]view.Conversation
 	tabs        map[string]*liveTaskTab
 }
@@ -60,12 +60,7 @@ func (r *taskLinkRouter) attachApp(app *native.App) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, existing := range r.hosts {
-		if existing == app {
-			return
-		}
-	}
-	r.hosts = append(r.hosts, app)
+	r.host = app
 }
 
 func (r *taskLinkRouter) activeApp() *native.App {
@@ -74,10 +69,7 @@ func (r *taskLinkRouter) activeApp() *native.App {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if len(r.hosts) == 0 {
-		return nil
-	}
-	return r.hosts[len(r.hosts)-1]
+	return r.host
 }
 
 func (r *taskLinkRouter) openTask(id uint64) {
@@ -100,10 +92,12 @@ func (r *taskLinkRouter) openTask(id uint64) {
 		}
 		r.openLive(services, titleFor, busyFor, view.PanelTabSpec{
 			Kind:      string(panelKindTaskDetail),
+			OwnsInset: true,
 			Key:       fmt.Sprintf("task:%d", id),
 			Title:     titleFor(),
 			TitleFunc: titleFor,
 			Icon:      icons.Tasks,
+			OnClose:   func() { r.bv.releaseTaskDetail(id) },
 			Busy:      busyFor(),
 			BusyFunc:  busyFor,
 			Render: func(c *ui.Context) {
@@ -146,32 +140,6 @@ func (r *taskLinkRouter) openTimeline(contactKey string, initial timelineFilter)
 		return
 	}
 	app.Panel.Show(native.PanelTab{Kind: panelKindTimeline, ID: contactKey})
-	app.PanelOpen = true
-}
-
-func (r *taskLinkRouter) openProjectFeedback(project protocol.ProjectID) {
-	if r == nil {
-		return
-	}
-	services := r.bv.getServices()
-	if services.OpenPanelTab != nil {
-		title := cmp.Or(r.bv.projectName(project), "Feedback")
-		services.OpenPanelTab(view.PanelTabSpec{
-			Kind:  string(panelKindFeedback),
-			Key:   "feedback:" + project.String(),
-			Title: title,
-			Icon:  icons.Inbox,
-			Render: func(c *ui.Context) {
-				renderFeedbackPanel(c, r.bv, project)
-			},
-		})
-		return
-	}
-	app := r.activeApp()
-	if app == nil {
-		return
-	}
-	app.Panel.Show(native.PanelTab{Kind: panelKindFeedback, ID: project.String()})
 	app.PanelOpen = true
 }
 
@@ -639,10 +607,6 @@ func isBotChatPanelScope(state *native.PanelState) bool {
 	return state != nil && strings.HasPrefix(state.Scope, "page/"+string(PageID)+"#bot:")
 }
 
-func isGroupChatPanelScope(state *native.PanelState) bool {
-	return isBotChatPanelScope(state) && strings.Contains(state.Scope, ":team:")
-}
-
 func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router *taskLinkRouter) {
 	if assembly == nil {
 		return
@@ -652,7 +616,7 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 	}
 	// Task detail and execution session tabs open dynamically on click via
 	// services.OpenPanelTab and are intentionally NOT registered as manual
-	// right-panel "+" picker entries. Only Timeline (Order 25) and Group-only
+	// right-panel "+" picker entries. Only Timeline (Order 25) and
 	// Project Feedback (Order 30) appear in the picker, after Browser (10)
 	// and Terminal (20).
 	assembly.RegisterPanelResource(native.PanelResource{
@@ -679,16 +643,35 @@ func registerTaskPanelResources(assembly *native.Assembly, bv *boardView, router
 		Icon:      icons.Inbox,
 		Order:     30,
 		Keystroke: "secondary-shift-j",
-		Available: isGroupChatPanelScope,
+		Available: isBotChatPanelScope,
 		Open: func(state *native.PanelState) {
 			state.Show(native.PanelTab{Kind: panelKindFeedback})
 		},
-		Render: func(c *ui.Context, _ *native.PanelState, tab native.PanelTab) {
-			var pid protocol.ProjectID
-			_ = pid.UnmarshalText([]byte(tab.ID))
-			renderFeedbackPanel(c, bv, pid)
+		Render: func(c *ui.Context, state *native.PanelState, tab native.PanelTab) {
+			sel := feedbackFor(c, state.Scope)
+			if tab.ID != "" {
+				var pid protocol.ProjectID
+				_ = pid.UnmarshalText([]byte(tab.ID))
+				sel = &feedbackSelection{project: pid}
+			}
+			renderFeedbackPanel(c, bv, sel)
 		},
 	}, bind)
+}
+
+func taskStatus(c *ui.Context, bv *boardView, item service.Item) (string, ui.Color, ui.Color) {
+	pal := theme.Of(c)
+	switch {
+	case bv.itemIsPreReviewing(item):
+		return i18n.T(c, "tasks_reviewing"), pal.Info, pal.Info.Alpha(0.14)
+	case !item.Finished() && strings.TrimSpace(item.NeedsInput) != "" || item.RequestedReviewAction() == service.OwnerActionReply:
+		return i18n.T(c, "tasks_detail_needs_input"), pal.Warning, pal.Warning.Alpha(0.14)
+	case item.NeedsOwnerReview():
+		return i18n.T(c, "tasks_in_review"), pal.Warning, pal.Warning.Alpha(0.14)
+	default:
+		fg, bg := statusPillColors(pal, item.Status)
+		return statusLabel(c, item.Status), fg, bg
+	}
 }
 
 func statusPillColors(pal *theme.Palette, status service.Status) (fg, bg ui.Color) {
@@ -706,11 +689,34 @@ func statusPillColors(pal *theme.Palette, status service.Status) (fg, bg ui.Colo
 	}
 }
 
-func renderTaskDetailSection(c *ui.Context, key, heading string, body func()) {
+func renderTaskDetailSection(c *ui.Context, key, heading string, summaryReady bool, body func()) {
 	pal := theme.Of(c)
-	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(8).Margin(18, 0, 0, 0).Children(func() {
-		ui.Text(c.Key("h"), heading).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine()
-		body()
+	section := ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(8).Margin(20, 0, 0, 0)
+	open := ui.Local(section, "open", func() bool { return true })
+	section.Children(func() {
+		if key == "timeline" {
+			ui.Box(c.Key("divider")).FillWidth().Height(1).Background(pal.WorkspaceBorder()).Margin(0, 0, 8, 0)
+		}
+		btn := ui.ButtonBase(c.Key("toggle")).Label(heading).Expanded(*open).FillWidth().MinWidth(0).Height(24).Gap(6).AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer)
+		ink := pal.MutedForeground
+		if btn.Hovered() {
+			ink = pal.Foreground
+		}
+		btn.OnClick(func() { *open = !*open }).Children(func() {
+			chev := icons.ChevronRight
+			if *open {
+				chev = icons.ChevronDown
+			}
+			ui.Icon(c, chev).FontSize(14).TextColor(ink).Shrink(0)
+			ui.Text(c.Key("h"), heading).FontSize(kit.RowFont).TextColor(ink).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			if summaryReady {
+				ui.Icon(c, icons.CircleCheck).FontSize(14).TextColor(pal.Success).Shrink(0)
+				ui.Text(c, i18n.T(c, "tasks_detail_summary_ready")).FontSize(kit.BadgeFont).SingleLine().TextColor(pal.Success).Shrink(0)
+			}
+		})
+		if *open {
+			body()
+		}
 	})
 }
 
@@ -842,11 +848,56 @@ func renderTaskNumberedList(c *ui.Context, key string, items []string) {
 	ui.Column(c.Key(key)).FillWidth().Gap(8).Children(func() {
 		for i, line := range items {
 			ui.Row(c.Key(i)).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Box(c.Key("n")).Size(20, 20).Radius(pal.Radius).Margin(1, 0, 0, 0).Background(pal.Foreground.Alpha(0.06)).Center().Shrink(0).Children(func() {
-					ui.Text(c, fmt.Sprint(i+1)).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine()
+				ui.Box(c.Key("n")).MinWidth(17).Height(17).PaddingX(3).Radius(5).Margin(1, 0, 0, 0).Background(pal.Foreground.Alpha(0.06)).Center().Shrink(0).Children(func() {
+					ui.Text(c, fmt.Sprint(i+1)).FontSize(kit.CountFont).TextColor(pal.MutedForeground).SingleLine()
 				})
 				ui.Text(c.Key("t"), line).FontSize(kit.RowFont).LineHeight(1.6).TextColor(ink).Grow(1).Shrink(1).MinWidth(0)
 			})
+		}
+	})
+}
+
+func renderDeliveryChecks(c *ui.Context, bv *boardView, item service.Item) {
+	check := item.Acceptance
+	required := bv.needsDeliveryCheck(item)
+	changed := required && check.State == "passed"
+	run := required && check.State != "running" && item.PreReviewTurn == (protocol.TurnID{}) && bv.canWriteTasks()
+	if check.State == "" && !run {
+		return
+	}
+	pal := theme.Of(c)
+	state, ink := i18n.T(c, "tasks_checks_blocked"), pal.Warning
+	switch {
+	case changed:
+		state = i18n.T(c, "tasks_checks_changed")
+	case check.State == "", check.State == "pending":
+		state, ink = i18n.T(c, "tasks_checks_not_run"), pal.MutedForeground
+	case check.State == "running":
+		state, ink = i18n.T(c, "tasks_checks_running"), pal.Info
+	case check.State == "failed":
+		state, ink = i18n.T(c, "tasks_checks_failed"), pal.Danger
+	case check.State == "passed":
+		state, ink = i18n.T(c, "tasks_checks_passed"), pal.Success
+	}
+	renderTaskDetailSection(c, "checks", i18n.T(c, "tasks_detail_checks"), false, func() {
+		ui.Row(c.Key("check-status")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, state).FontSize(kit.RowFont).TextColor(ink).Shrink(0)
+			if sha := check.Commit; sha != "" {
+				label := ui.Text(c, sha[:min(8, len(sha))]).Font("monospace").FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+				kit.Tooltip(c, label, sha)
+			}
+			if run {
+				ui.Spacer(c)
+				label := i18n.T(c, "tasks_checks_retry")
+				if changed || check.State == "" || check.State == "pending" {
+					label = i18n.T(c, "tasks_checks_run")
+				}
+				kit.Secondary(c.Key("recheck"), label).Disabled(bv.reviewActionPending(item.ID)).
+					OnClick(func() { bv.submitReviewAction(item, "card_recheck") })
+			}
+		})
+		if detail := strings.TrimSpace(check.Detail); !changed && detail != "" && (!item.NeedsOwnerAction() || detail != strings.TrimSpace(item.OwnerAsk)) {
+			ui.Text(c.Key("detail"), detail).FillWidth().MinWidth(0).FontSize(kit.RowFont).LineHeight(1.5).TextColor(pal.Description())
 		}
 	})
 }
@@ -868,96 +919,150 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 	running := bv.itemHasRunningSession(item)
 	reviewing := bv.itemIsPreReviewing(item)
 	waitingInput := !item.Finished() && strings.TrimSpace(item.NeedsInput) != ""
-	ui.Scroll(c.Key("task-detail-scroll")).Fill().Children(func() {
-		ui.Column(c.Key("body")).FillWidth().MinWidth(0).Padding(20, 22, 28, 22).Children(func() {
-			// Top bar: #ID + title + status tag on one row, with optional right-aligned overflow menu.
-			ui.Row(c.Key("top")).FillWidth().MinWidth(0).MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.PageTitleFont).Font("monospace").TextColor(pal.MutedForeground).SingleLine().Shrink(0)
-				ui.Text(c.Key("title"), strings.TrimSpace(item.Title)).
-					FontSize(kit.PageTitleFont).LineHeight(1.4).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-				var fg, bg ui.Color
-				var pillLabel string
-				switch {
-				case reviewing:
-					fg, bg = pal.Info, pal.Info.Alpha(0.14)
-					pillLabel = i18n.T(c, "tasks_reviewing")
-				case waitingInput:
-					fg, bg = pal.Warning, pal.Warning.Alpha(0.14)
-					pillLabel = i18n.T(c, "tasks_detail_needs_input")
-				default:
-					fg, bg = statusPillColors(pal, item.Status)
-					pillLabel = statusLabel(c, item.Status)
+
+	title := strings.TrimSpace(item.Title)
+	mdProps := router.markdownProps(c, item.Node)
+	ask := cmp.Or(strings.TrimSpace(item.OwnerAsk), strings.TrimSpace(item.NeedsInput))
+	options := waitingInput && !item.NeedsOwnerReview()
+	// Keep lengthy prompts in the document so the action never crowds out the scroll area.
+	longAsk := strings.Contains(ask, "\n") || shouldCollapseTaskMarkdown(ask, 48)
+	panel := ui.Column(c.Key(tab.ID)).Fill().MinHeight(0).MinWidth(0)
+	titleRef := ui.Local(panel, "title", func() ui.Handle { return ui.Handle{} })
+	inset := float32(kit.PanelInset)
+	if panel.Bounds().W >= 360 {
+		inset = 18
+	}
+	panel.Children(func() {
+		header := ui.Row(c.Key("top")).FillWidth().MinWidth(0).Height(44).Padding(12, inset, 4, inset).Shrink(0).AlignItems(ui.Center).Gap(8)
+		header.Children(func() {
+			ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(faint).SingleLine().Shrink(0)
+			// Show the compact title once the full title clears the viewport.
+			bounds, bar := titleRef.Bounds(c), header.Bounds()
+			compact := bounds.H > 0 && bounds.Y+bounds.H <= bar.Y+bar.H+4
+			if compact {
+				ui.Text(c.Key("compact-title"), title).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			}
+			pillLabel, fg, bg := taskStatus(c, bv, item)
+			ui.Row(c.Key("status")).Height(24).PaddingX(9).Radius(12).Gap(6).Background(bg).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if running || reviewing {
+					kit.Loader(c, 12)
+				} else {
+					ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(fg)
 				}
-				ui.Row(c.Key("status")).Height(24).PaddingX(9).Radius(12).Gap(6).Background(bg).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if running || reviewing {
-						kit.Loader(c, 12)
-					} else {
-						ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(fg)
-					}
-					ui.Text(c, pillLabel).FontSize(kit.RowFont).TextColor(fg).SingleLine()
-				})
-				if !item.Finished() {
+				ui.Text(c, pillLabel).FontSize(kit.RowFont).TextColor(fg).SingleLine()
+			})
+			if !item.Finished() && bv.canWriteTasks() {
+				if !compact {
 					ui.Spacer(c)
-					menuID := fmt.Sprintf("task-detail-more-%d", item.ID)
-					cancelLabel := i18n.T(c, "tasks_menu_cancel")
-					kit.MenuButton(c.Key("more"), menuID, func(b ui.Element) {
-						open := kit.MenuOpen(c, menuID)
-						kit.IconLook(c, b, icons.EllipsisVertical, cancelLabel, "", 28, open)
-						b.TextColor(faint)
-					}, func(m *kit.Menu) {
-						if m.Item(cancelLabel).Danger().Chosen() {
-							bv.cancelTask(item, func(err error) {
-								if err != nil {
-									bv.postFailedToast(err.Error())
-								}
-							})
+				}
+				menuID := fmt.Sprintf("task-detail-more-%d", item.ID)
+				cancelLabel := i18n.T(c, "tasks_menu_cancel")
+				kit.MenuButton(c.Key("more"), menuID, func(b ui.Element) {
+					open := kit.MenuOpen(c, menuID)
+					kit.IconLook(c, b, icons.EllipsisVertical, i18n.T(c, "tasks_detail_more"), "", 28, open)
+					b.TextColor(faint)
+				}, func(m *kit.Menu) {
+					if m.Item(cancelLabel).Danger().Chosen() {
+						bv.cancelTask(item, func(err error) {
+							if err != nil {
+								bv.postFailedToast(err.Error())
+							}
+						})
+					}
+				})
+			}
+		})
+
+		kit.InspectorScroll(c.Key("task-detail-scroll")).Padding(4, inset, 20, inset).Children(func() {
+			ui.Column(c.Key("body")).FillWidth().MinWidth(0).Children(func() {
+				ui.Text(c.Key("title"), title).Bind(titleRef).FillWidth().MinWidth(0).
+					FontSize(kit.PageTitleFont).LineHeight(1.4).TextColor(pal.Foreground)
+				ui.Row(c.Key("meta")).FillWidth().MinWidth(0).Wrap().Gap(12).AlignItems(ui.Center).Margin(8, 0, 0, 0).Children(func() {
+					execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
+					if meta, ok := bv.executorInfo(execKey); ok && meta.Name != "" {
+						ui.Row(c.Key("exec")).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Center).Children(func() {
+							if meta.Kind == "group" {
+								kit.SquadAvatar(c, meta.ID, meta.MemberAvatars, 18)
+							} else {
+								kit.BotAvatar(c, cmp.Or(meta.Icon, kit.BotAvatarFor(meta.ID)), 18)
+							}
+							ui.Text(c, meta.Name).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						})
+					}
+					if projName != "" {
+						ui.Row(c.Key("proj")).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Folder).FontSize(13).TextColor(faint)
+							ui.Text(c, projName).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						})
+					}
+					if branch := strings.TrimSpace(item.Branch); branch != "" {
+						ui.Row(c.Key("branch")).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.GitBranch).FontSize(13).TextColor(faint)
+							ui.Text(c, branch).FontSize(kit.RowFont).Font("monospace").TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						})
+					}
+					if item.UpdatedAt > 0 {
+						ui.Row(c.Key("at")).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Clock).FontSize(13).TextColor(faint)
+							ui.Text(c, kit.FormatTimestampMs(item.UpdatedAt)).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						})
+					}
+				})
+
+				ui.Box(c.Key("rule")).FillWidth().Height(1).Margin(16, 0, 0, 0).Background(pal.WorkspaceBorder())
+				// The Bot is preparing the delivery summary.
+				if reviewing && !item.PendingDeliveryCheck() {
+					reviewerKey := cmp.Or(item.ReviewerRole, item.SourceGroup, item.ContactExecutor())
+					bodyText := i18n.T(c, "tasks_pre_review_detail_body_generic")
+					if meta, ok := bv.executorInfo(reviewerKey); ok && strings.TrimSpace(meta.Name) != "" {
+						bodyText = i18n.T(c, "tasks_pre_review_detail_body", "reviewer", meta.Name)
+					}
+					ui.Column(c.Key("pre-review")).FillWidth().Gap(6).Padding(12, 14).Radius(pal.RadiusLg).Margin(14, 0, 0, 0).
+						Background(pal.Info.Alpha(0.06)).Border(1, pal.Info.Alpha(0.35)).Children(func() {
+						ui.Row(c.Key("head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							kit.Loader(c, 13)
+							ui.Text(c.Key("title"), i18n.T(c, "tasks_pre_review_detail_title")).FontSize(kit.RowFont).TextColor(pal.Info).SingleLine()
+						})
+						ui.Text(c.Key("body"), bodyText).FontSize(kit.RowFont).LineHeight(1.6).TextColor(pal.Foreground.Alpha(0.9)).FillWidth()
+					})
+				}
+
+				if item.NeedsOwnerAction() && (options || longAsk) {
+					decision := ui.Column(c.Key("decision")).FillWidth().MinWidth(0).Gap(8).Margin(16, 0, 0, 0)
+					decision.Children(func() {
+						if !options {
+							ui.Text(c.Key("prompt-label"), i18n.T(c, "tasks_detail_owner_ask")).FontSize(kit.RowFont).TextColor(pal.MutedForeground)
+						}
+						kit.Markdown(c.Key("ask"), ask, mdProps).FillWidth()
+						if options {
+							renderTaskAskOptions(c, decision, bv, item, item.NeedsInputOptions.Slice(), nil)
 						}
 					})
 				}
-			})
-
-			// Muted metadata line: icon + text items separated by spacing (no middots).
-			ui.Row(c.Key("meta")).FillWidth().Wrap().Gap(12).AlignItems(ui.Center).Margin(8, 0, 0, 0).Children(func() {
-				execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
-				if meta, ok := bv.executorInfo(execKey); ok && meta.Name != "" {
-					ui.Row(c.Key("exec")).Gap(6).AlignItems(ui.Center).Children(func() {
-						if meta.Kind == "group" {
-							kit.SquadAvatar(c, meta.ID, meta.MemberAvatars, 18)
-						} else {
-							kit.BotAvatar(c, cmp.Or(meta.Icon, kit.BotAvatarFor(meta.ID)), 18)
+				mdSection := func(key, label, value string, collapseRunes int) {
+					trimmed := strings.TrimSpace(value)
+					if trimmed == "" {
+						return
+					}
+					renderTaskDetailSection(c, key, label, key == "delivery" && item.PreReviewStatus == service.PreReviewPassed, func() {
+						if collapseRunes > 0 {
+							renderCollapsibleTaskMarkdown(c, "md", trimmed, collapseRunes, mdProps)
+							return
 						}
-						ui.Text(c, meta.Name).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
+						kit.Markdown(c.Key("md"), trimmed, mdProps).FillWidth()
 					})
 				}
-				if projName != "" {
-					ui.Row(c.Key("proj")).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Folder).FontSize(13).TextColor(faint)
-						ui.Text(c, projName).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
-					})
-				}
-				if branch := strings.TrimSpace(item.Branch); branch != "" {
-					ui.Row(c.Key("branch")).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.GitBranch).FontSize(13).TextColor(faint)
-						ui.Text(c, branch).FontSize(kit.CaptionFont).Font("monospace").TextColor(faint).SingleLine()
-					})
-				}
-				if item.UpdatedAt > 0 {
-					ui.Row(c.Key("at")).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Clock).FontSize(13).TextColor(faint)
-						ui.Text(c, kit.FormatTimestampMs(item.UpdatedAt)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(faint).SingleLine()
-					})
-				}
-			})
+				mdSection("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason, 0)
+				mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress, 0)
 
-			// Linked execution session card: opens embedded right-panel session tab without leaving Bot chat.
-			if node, session := bv.process(item); session != (protocol.SessionID{}) && router != nil {
-				ui.Column(c.Key("linked-session")).FillWidth().Padding(10, 12).Gap(6).Radius(pal.RadiusLg).Margin(14, 0, 0, 0).
-					Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).Children(func() {
-					ui.Text(c.Key("label"), i18n.T(c, "tasks_detail_sessions")).FontSize(kit.CaptionFont).TextColor(faint).SingleLine()
+				renderDeliveryChecks(c, bv, item)
+				mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery, 260)
+				mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery, 260)
+				if node, session := bv.process(item); session != (protocol.SessionID{}) && router != nil {
 					liveTitle, busy, known := bv.sessionActivity(node, session)
 					sessTitle := cmp.Or(liveTitle, strings.TrimSpace(item.Title), i18n.T(c, "tasks_session_title"))
 					row := ui.ButtonBase(c.Key("open-session")).Label(sessTitle).FillWidth().MinWidth(0).
-						Padding(7, 8).Radius(pal.Radius).Gap(10).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+						Height(38).Margin(12, 0, 0, 0).PaddingX(10).Background(pal.Foreground.Alpha(0.045)).Radius(pal.Radius).Gap(9).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 						OnClick(func() {
 							router.openSession(node, session)
 						})
@@ -978,164 +1083,114 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 							}
 						})
 						ui.Text(c.Key("title"), sessTitle).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+						if known && row.Bounds().W >= 316 {
+							ui.Text(c.Key("label"), i18n.T(c, "tasks_detail_sessions")).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+						}
 						if !known {
 							ui.Text(c.Key("unknown"), i18n.T(c, "tasks_session_unknown")).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
 						}
 						ui.Icon(c.Key("open"), icons.ChevronRight).FontSize(14).TextColor(faint).Shrink(0)
 					})
-				})
-			}
-
-			// Pre-review alert box while the Bot is reviewing the execution delivery.
-			if reviewing {
-				reviewerKey := cmp.Or(item.ReviewerRole, item.SourceGroup, item.ContactExecutor())
-				bodyText := i18n.T(c, "tasks_pre_review_detail_body_generic")
-				if meta, ok := bv.executorInfo(reviewerKey); ok && strings.TrimSpace(meta.Name) != "" {
-					bodyText = i18n.T(c, "tasks_pre_review_detail_body", "reviewer", meta.Name)
 				}
-				ui.Column(c.Key("pre-review")).FillWidth().Gap(6).Padding(12, 14).Radius(pal.RadiusLg).Margin(14, 0, 0, 0).
-					Background(pal.Info.Alpha(0.06)).Border(1, pal.Info.Alpha(0.35)).Children(func() {
-					ui.Row(c.Key("head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						kit.Loader(c, 13)
-						ui.Text(c.Key("title"), i18n.T(c, "tasks_pre_review_detail_title")).FontSize(kit.RowFont).TextColor(pal.Info).SingleLine()
-					})
-					ui.Text(c.Key("body"), bodyText).FontSize(kit.RowFont).LineHeight(1.6).TextColor(pal.Foreground.Alpha(0.9)).FillWidth()
-				})
-			}
-
-			// Decision box when waiting on owner confirmation or reply.
-			mdProps := router.markdownProps(c, item.Node)
-			if item.NeedsOwnerAction() {
-				decision := ui.Column(c.Key("decision")).FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg).Margin(18, 0, 0, 0).
-					Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border)
-				decision.Children(func() {
-					headKey := "tasks_detail_owner_ask"
-					if strings.TrimSpace(item.OwnerAsk) == "" && strings.TrimSpace(item.NeedsInput) != "" {
-						headKey = "tasks_detail_needs_input"
-					}
-					ui.Row(c.Key("ask-head-row")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.TriangleAlert).FontSize(14).TextColor(pal.Warning).Shrink(0)
-						ui.Text(c.Key("ask-head"), i18n.T(c, headKey)).FontSize(kit.RowFont).TextColor(pal.Warning).SingleLine()
-					})
-					ask := cmp.Or(strings.TrimSpace(item.OwnerAsk), strings.TrimSpace(item.NeedsInput))
-					if ask != "" {
-						kit.Markdown(c.Key("ask"), ask, mdProps).FillWidth()
-					}
-					if strings.TrimSpace(item.NeedsInput) != "" && !item.NeedsOwnerReview() {
-						renderTaskAskOptions(c, decision, bv, item, item.NeedsInputOptions.Slice(), nil)
-					} else if label, act := taskReviewAction(c, bv, item); act != nil {
-						unavailable := i18n.T(c, "tasks_prompt_unavailable")
-						cancelLabel := i18n.T(c, "tasks_menu_cancel")
-						ui.Row(c.Key("actions")).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-							kit.Primary(c.Key("act"), label, false).Children(func() { ui.Text(c, label).FontSize(kit.RowFont).SingleLine() }).OnClick(func() {
-								if !act() {
-									kit.Toast(c, kit.Failed, unavailable)
+				if artifacts := bv.taskArtifacts(item); len(artifacts) > 0 {
+					renderTaskDetailSection(c, "artifacts", i18n.T(c, "tasks_detail_artifacts"), false, func() {
+						ui.Column(c.Key("artifact-cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
+							for _, art := range artifacts {
+								a := art
+								title := cmp.Or(strings.TrimSpace(a.Title), i18n.T(c, "tasks_artifact_title"))
+								summary := strings.TrimSpace(a.Summary)
+								card := ui.ButtonBase(c.Key(a.ID.String())).Label(title).FillWidth().MinWidth(0).
+									Padding(10, 12).Radius(pal.RadiusLg).
+									Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).
+									Cursor(ui.CursorPointer)
+								if card.Hovered() {
+									card.Background(pal.Hover)
 								}
-							})
-							if !item.Finished() {
-								kit.Secondary(c.Key("cancel"), cancelLabel).OnClick(func() {
-									bv.cancelTask(item, func(err error) {
-										if err != nil {
-											bv.postFailedToast(err.Error())
-										}
+								card.OnClick(func() {
+									node, _ := bv.process(item)
+									router.openArtifact(node, item.Assignment, a.ID, title)
+								}).Children(func() {
+									ui.Row(c.Key("row")).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(10).Children(func() {
+										ui.Icon(c.Key("icon"), icons.FileText).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
+										ui.Column(c.Key("meta")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+											ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").FillWidth()
+											if summary != "" {
+												ui.Text(c.Key("summary"), summary).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").FillWidth()
+											}
+										})
+										ui.Icon(c.Key("open"), icons.ChevronRight).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
 									})
 								})
 							}
 						})
-					}
-				})
-			}
-
-			// Description rendered as Markdown; long or structured descriptions start collapsed.
-			if desc := strings.TrimSpace(item.Description); desc != "" {
-				ui.Column(c.Key("desc")).FillWidth().MinWidth(0).Margin(20, 0, 0, 0).Children(func() {
-					renderCollapsibleTaskMarkdown(c, "md", desc, 220, mdProps)
-				})
-			}
-
-			mdSection := func(key, label, value string, collapseRunes int) {
-				trimmed := strings.TrimSpace(value)
-				if trimmed == "" {
-					return
+					})
 				}
-				renderTaskDetailSection(c, key, label, func() {
-					if collapseRunes > 0 {
-						renderCollapsibleTaskMarkdown(c, "md", trimmed, collapseRunes, mdProps)
-						return
-					}
-					kit.Markdown(c.Key("md"), trimmed, mdProps).FillWidth()
-				})
-			}
-			mdSection("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason, 0)
-			mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress, 0)
 
-			// Published HTML artifacts from the execution session (above delivery so deliverables stay easy to reach).
-			if artifacts := bv.taskArtifacts(item); len(artifacts) > 0 {
-				renderTaskDetailSection(c, "artifacts", i18n.T(c, "tasks_detail_artifacts"), func() {
-					ui.Column(c.Key("artifact-cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
-						for _, art := range artifacts {
-							a := art
-							title := cmp.Or(strings.TrimSpace(a.Title), i18n.T(c, "tasks_artifact_title"))
-							summary := strings.TrimSpace(a.Summary)
-							card := ui.ButtonBase(c.Key(a.ID.String())).Label(title).FillWidth().MinWidth(0).
-								Padding(10, 12).Radius(pal.RadiusLg).
-								Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).
-								Cursor(ui.CursorPointer)
-							if card.Hovered() {
-								card.Background(pal.Hover)
+				// Structured report sections (collapsible: title + desc shown by default, full content on click).
+				if sections := item.ReportSections.Items(); len(sections) > 0 {
+					renderTaskDetailSection(c, "sections", i18n.T(c, "tasks_detail_sections"), false, func() {
+						ui.Column(c.Key("cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
+							for idx, sec := range sections {
+								renderTaskReportSection(c, idx, sec, mdProps)
 							}
-							card.OnClick(func() {
-								node, _ := bv.process(item)
-								router.openArtifact(node, item.Assignment, a.ID, title)
-							}).Children(func() {
-								ui.Row(c.Key("row")).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(10).Children(func() {
-									ui.Icon(c.Key("icon"), icons.FileText).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
-									ui.Column(c.Key("meta")).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-										ui.Text(c.Key("title"), title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").FillWidth()
-										if summary != "" {
-											ui.Text(c.Key("summary"), summary).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").FillWidth()
-										}
-									})
-									ui.Icon(c.Key("open"), icons.ChevronRight).FontSize(14).TextColor(pal.MutedForeground).Shrink(0)
-								})
-							})
-						}
+						})
 					})
-				})
-			}
+				}
 
-			mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery, 260)
-			mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery, 260)
-
-			// Structured report sections (collapsible: title + desc shown by default, full content on click).
-			if sections := item.ReportSections.Items(); len(sections) > 0 {
-				renderTaskDetailSection(c, "sections", i18n.T(c, "tasks_detail_sections"), func() {
-					ui.Column(c.Key("cards")).FillWidth().MinWidth(0).Gap(8).Children(func() {
-						for idx, sec := range sections {
-							renderTaskReportSection(c, idx, sec, mdProps)
-						}
+				// Acceptance criteria numbered list.
+				if criteria := item.AcceptanceCriteria.Items(); len(criteria) > 0 {
+					renderTaskDetailSection(c, "criteria", i18n.T(c, "tasks_detail_criteria"), false, func() {
+						renderTaskNumberedList(c, "list", criteria)
 					})
-				})
-			}
+				}
 
-			// Acceptance criteria numbered list.
-			if criteria := item.AcceptanceCriteria.Items(); len(criteria) > 0 {
-				renderTaskDetailSection(c, "criteria", i18n.T(c, "tasks_detail_criteria"), func() {
-					renderTaskNumberedList(c, "list", criteria)
-				})
-			}
-
-			// Chronological task activity timeline.
-			if historyFailed || len(records) > 0 {
-				renderTaskDetailSection(c, "timeline", i18n.T(c, "tasks_detail_timeline"), func() {
-					if historyFailed {
-						kit.Secondary(c.Key("retry"), i18n.T(c, "tasks_detail_retry_activity")).OnClick(func() { bv.retryTaskRecords(item.ID) })
-						return
-					}
-					renderTaskActivity(c, bv, records, mdProps)
-				})
-			}
+				mdSection("desc", i18n.T(c, "tasks_detail_description"), item.Description, 220)
+				// Activity records are stored oldest first.
+				if historyFailed || len(records) > 0 {
+					renderTaskDetailSection(c, "timeline", i18n.T(c, "tasks_detail_timeline"), false, func() {
+						if historyFailed {
+							kit.Secondary(c.Key("retry"), i18n.T(c, "tasks_detail_retry_activity")).OnClick(func() { bv.retryTaskRecords(item.ID) })
+							return
+						}
+						renderTaskActivity(c, bv, records, mdProps)
+					})
+				}
+			})
 		})
+		if item.NeedsOwnerAction() && !options {
+			if longAsk {
+				ask = ""
+			}
+			renderTaskDecisionFooter(c, panel, bv, item, ask, mdProps, inset)
+		}
+	})
+}
+
+func renderTaskDecisionFooter(c *ui.Context, panel ui.Element, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32) {
+	label, act := taskReviewAction(c, panel, bv, item, bv.canWriteTasks())
+	if act == nil && ask == "" {
+		return
+	}
+	pal := theme.Of(c)
+	ui.Column(c.Key("footer")).FillWidth().MinWidth(0).Shrink(0).Gap(12).Padding(0, inset, 16, inset).Children(func() {
+		ui.Box(c.Key("divider")).FillWidth().Height(1).Background(pal.WorkspaceBorder())
+		if ask != "" {
+			ui.Row(c.Key("question")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Start).Children(func() {
+				ui.Icon(c, icons.ShieldQuestion).FontSize(16).TextColor(pal.MutedForeground).MarginTop(4).Shrink(0)
+				ui.Column(c.Key("text")).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					kit.Markdown(c.Key("ask"), ask, props).FillWidth()
+				})
+			})
+		}
+		if act == nil {
+			return
+		}
+		kit.Primary(c.Key("act"), label, false).FillWidth().Children(func() {
+			if item.Status == service.Done || item.RequestedReviewAction() != service.OwnerActionReply {
+				ui.Icon(c, icons.Check).FontSize(16)
+			}
+			ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
+		}).OnClick(act)
 	})
 }
 
@@ -1236,52 +1291,47 @@ func taskRecordPreviewLine(note string) string {
 
 func renderTaskActivity(c *ui.Context, bv *boardView, records []service.TaskRecord, mdProps kit.MarkdownProps) {
 	p := theme.Of(c)
-	const nodeSize float32 = 22
+	const nodeSize float32 = 20
 	ui.Column(c.Key("activity-list")).Role(ui.RoleList).Label(i18n.T(c, "tasks_detail_timeline")).FillWidth().Shrink(0).Children(func() {
 		for pos := 0; pos < len(records); pos++ {
 			idx := len(records) - 1 - pos
 			rec := records[idx]
 			icon, tone := taskRecordVisual(p, rec)
 			last := pos == len(records)-1
-			bottomPad := float32(14)
+			bottomPad := float32(16)
 			if last {
 				bottomPad = 0
 			}
 			note := strings.TrimSpace(rec.Text)
-			ui.Row(c.Key(idx)).Role(ui.RoleListItem).FillWidth().Shrink(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c.Key(idx)).Role(ui.RoleListItem).FillWidth().Shrink(0).Gap(10).AlignItems(ui.Stretch).Children(func() {
 				ui.Column(c.Key("rail")).Width(nodeSize).Shrink(0).AlignItems(ui.Center).Children(func() {
-					ui.Box(c.Key("node")).Size(nodeSize, nodeSize).Shrink(0).Radius(nodeSize/2).
-						Background(p.Secondary).Border(1, p.Border).Center().Children(func() {
-						ui.Icon(c.Key("icon"), icon).FontSize(12).TextColor(tone)
+					ui.Box(c.Key("node")).Size(nodeSize, nodeSize).Shrink(0).Center().Children(func() {
+						ui.Icon(c.Key("icon"), icon).FontSize(16).TextColor(tone)
 					})
 					if !last {
 						ui.Box(c.Key("line")).Width(1).Grow(1).Margin(4, 0, 4, 0).Background(p.Border)
 					}
 				})
-				ui.Column(c.Key("record")).Grow(1).Shrink(1).MinWidth(0).Gap(6).Padding(0, 0, bottomPad, 0).Children(func() {
+				ui.Column(c.Key("record")).Grow(1).Shrink(1).MinWidth(0).Gap(3).Padding(0, 0, bottomPad, 0).Children(func() {
 					ui.Row(c.Key("head")).FillWidth().MinHeight(nodeSize).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c.Key("title"), taskRecordTitle(c, rec, bv)).FontSize(kit.RowFont).TextColor(p.Foreground).
 							SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 						if stamp := kit.FormatTimestampMs(rec.At); stamp != "" {
-							ui.Text(c.Key("at"), stamp).FontSize(kit.CaptionFont).FontFeatures("tnum").
-								TextColor(p.MutedForeground).SingleLine().Shrink(0)
+							ui.Text(c.Key("at"), stamp).FontSize(kit.RowFont).FontFeatures("tnum").
+								TextColor(p.SecondaryInk()).SingleLine().Shrink(0)
 						}
 					})
 					if note != "" {
 						collapsible := strings.Contains(note, "\n") || utf8.RuneCountInString(note) > taskActivityCollapseRuneLimit
 						if !collapsible {
-							ui.Column(c.Key("note-box")).FillWidth().MinWidth(0).Padding(8, 12).Radius(p.Radius).
-								Background(p.Foreground.Alpha(0.03)).Border(1, p.Border).Children(func() {
-								kit.Markdown(c.Key("note"), note, mdProps).FillWidth()
-							})
+							kit.Markdown(c.Key("note"), note, mdProps).FillWidth().Opacity(0.8)
 						} else {
-							card := ui.Column(c.Key("note-card")).FillWidth().MinWidth(0).Radius(p.Radius).
-								Background(p.Foreground.Alpha(0.03)).Border(1, p.Border).Clip()
+							card := ui.Column(c.Key("note-card")).FillWidth().MinWidth(0)
 							expanded := ui.Local(card, "expanded", func() bool { return false })
 							preview := taskRecordPreviewLine(note)
 							card.Children(func() {
 								btn := ui.ButtonBase(c.Key("toggle")).Label(preview).FillWidth().MinWidth(0).
-									Padding(8, 10).Cursor(ui.CursorPointer)
+									PaddingY(3).Radius(p.Radius).Cursor(ui.CursorPointer)
 								if btn.Hovered() {
 									btn.Background(p.Hover)
 								}
@@ -1297,9 +1347,8 @@ func renderTaskActivity(c *ui.Context, bv *boardView, records []service.TaskReco
 									})
 								})
 								if *expanded {
-									ui.Column(c.Key("body")).FillWidth().MinWidth(0).Padding(8, 10, 10, 10).
-										BorderWidth(1, 0, 0, 0).BorderColor(p.Border).Children(func() {
-										kit.Markdown(c.Key("note"), note, mdProps).FillWidth()
+									ui.Column(c.Key("body")).FillWidth().MinWidth(0).Children(func() {
+										kit.Markdown(c.Key("note"), note, mdProps).FillWidth().Opacity(0.8)
 									})
 								}
 							})
@@ -1398,59 +1447,6 @@ func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, c
 					renderTaskGroups(c, bv, router, contactKey, waiting, abnormal, running, recentDone, nil, nil, true)
 				}
 			})
-		})
-	})
-}
-
-func renderFeedbackPanel(c *ui.Context, bv *boardView, project protocol.ProjectID) {
-	pal := theme.Of(c)
-	st := bv.snapshot()
-	var openTriage []service.TriageItem
-	for _, tr := range st.TriageItems {
-		if tr.Status != service.TriageOpen {
-			continue
-		}
-		if project != (protocol.ProjectID{}) && tr.Project != project {
-			continue
-		}
-		openTriage = append(openTriage, tr)
-	}
-	ui.Scroll(c.Key("feedback-scroll")).Fill().Children(func() {
-		ui.Column(c.Key("body")).FillWidth().Padding(16).Gap(10).Children(func() {
-			ui.Text(c.Key("title"), i18n.T(c, "tasks_feedback_title")).FontSize(kit.DialogTitleFont).TextColor(pal.Foreground)
-			if len(openTriage) == 0 {
-				kit.EmptyBox(c, "empty", i18n.T(c, "tasks_feedback_empty"))
-				return
-			}
-			for _, tr := range openTriage {
-				item := tr
-				ui.Column(c.Key(item.ID)).FillWidth().Gap(8).Padding(12, 14).Radius(pal.RadiusLg).
-					Background(pal.Foreground.Alpha(0.03)).Border(1, pal.Border).Children(func() {
-					ui.Text(c.Key("t"), item.Title).FontSize(kit.RowFont).TextColor(pal.Foreground)
-					if item.Summary != "" {
-						ui.Text(c.Key("s"), item.Summary).FontSize(kit.RowFont).LineHeight(1.55).TextColor(pal.MutedForeground).MaxLines(3).Ellipsis("…")
-					}
-					ui.Row(c.Key("actions")).Gap(8).Margin(4, 0, 0, 0).Children(func() {
-						promoteLabel := i18n.T(c, "tasks_feedback_promote")
-						kit.Primary(c.Key("promote"), promoteLabel, false).Children(func() {
-							ui.Text(c, promoteLabel).FontSize(kit.RowFont).SingleLine()
-						}).OnClick(func() {
-							bv.promoteTriage(item.Project, item.ID, func(err error) {
-								if err != nil {
-									bv.postFailedToast(err.Error())
-								}
-							})
-						})
-						kit.Secondary(c.Key("dismiss"), i18n.T(c, "tasks_feedback_dismiss")).OnClick(func() {
-							bv.dismissTriage(item.Project, item.ID, func(err error) {
-								if err != nil {
-									bv.postFailedToast(err.Error())
-								}
-							})
-						})
-					})
-				})
-			}
 		})
 	})
 }

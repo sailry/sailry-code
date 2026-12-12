@@ -22,6 +22,7 @@ import (
 // Bot tools, and future third-party channel/issue adapters (Feishu, GitHub,
 // Linear) all converge on this single service boundary.
 type BoardService struct {
+	checks                 acceptanceWorkers
 	profileDir             string
 	host                   native.Host
 	store                  *assistant.Store
@@ -40,6 +41,7 @@ type BoardService struct {
 	boardVersionExists     bool
 	boardVersionEpoch      string
 	sourcePollLocks        map[string]*sync.Mutex
+	batchSynthesis         batchSynthesisTracker
 	preReviewMu            sync.Mutex
 	preReviewQueueing      int
 	preReviewTurns         map[protocol.TurnID]uint64
@@ -188,6 +190,7 @@ func (*BoardService) RegisteredCommands() map[string]native.CommandPolicy {
 }
 func (s *BoardService) Close() error {
 	if s != nil && s.store != nil {
+		s.checks.stop()
 		s.store.DetachDB()
 	}
 	return nil
@@ -404,7 +407,7 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		call:          call,
 	}
 	switch call.Action {
-	case "desk_proposals", "task_report", "board_history", "card_create", "card_edit", "card_claim", "card_move", "card_answer", "card_cancel", "card_delete", "report_prune", "card_reassign", "card_deliver", "card_return", "card_dismiss_late_delivery", "card_accept", "task_merge_worktree", "card_attach_external_ref":
+	case "desk_proposals", "task_report", "board_history", "card_create", "card_edit", "card_claim", "card_move", "card_answer", "card_cancel", "card_delete", "report_prune", "card_reassign", "card_deliver", "card_recheck", "card_return", "card_dismiss_late_delivery", "card_accept", "task_merge_worktree", "card_attach_external_ref":
 		return bc.callItemsAction()
 	case "command_center_list", "command_center_index", "report_list", "inbox_detail", "inbox_list", "inbox_resolve", "inbox_delete", "inbox_reopen", "inbox_resolve_session":
 		return bc.callInboxAction()

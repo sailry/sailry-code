@@ -33,7 +33,9 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 	const reviewed = "The desktop reviewer accepted the revised check results."
 	reviewModel := nodetest.NewScript(
 		nodetest.Step{ID: "read-process", Tool: "read_task_session", Arguments: nodetest.Arguments(map[string]any{"item": 1, "limit": 6})},
-		nodetest.Step{ID: "rework", Tool: "return_task_for_rework", Arguments: nodetest.Arguments(map[string]any{"item": 1, "feedback": feedback})},
+		nodetest.Step{ID: "initial-report", Tool: "complete_task_pre_review", Arguments: nodetest.Arguments(map[string]any{
+			"item": 1, "outcome": "reply", "summary": "Project checks reported without a count.", "owner_ask": "Should the executor report the exact count?",
+		})},
 		nodetest.Step{},
 		nodetest.Step{ID: "review", Tool: "complete_task_pre_review", Arguments: nodetest.Arguments(map[string]any{
 			"item": 1, "summary": reviewed, "done": []string{"Checked the revised delivery"}, "owner_ask": "",
@@ -127,7 +129,7 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 	}) {
 		t.Fatalf("desktop pre-review did not read the executor's reply: %s", result)
 	}
-	for _, call := range []string{"rework", "review"} {
+	for _, call := range []string{"initial-report", "review"} {
 		waitP1b(t, 45*time.Second, "desktop owner pre-review tool "+call, func() bool {
 			result, _ := reviewModel.Observation(call)
 			return result != ""
@@ -139,13 +141,29 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 		if err := json.Unmarshal([]byte(result), &decision); err != nil || !decision.OK {
 			t.Fatalf("pre-review tool %s returned %s, offered=%v", call, result, offered)
 		}
+		if call == "initial-report" {
+			if slices.Contains(offered, "return_task_for_rework") {
+				t.Fatal("background review offered rework")
+			}
+			card, found, err := assistant.NewStore(deskPath).Item(1)
+			if err != nil || !found || !card.NeedsOwnerReview() || card.Delivery != firstReport {
+				t.Fatalf("missing first report: %+v %v", card, err)
+			}
+			if _, fault := nodetest.Call[nativeprotocol.NativeModuleResult](t, desk, protocol.Command{
+				Kind: nativeprotocol.CallNativeModule,
+				Data: &nativeprotocol.NativeModuleCall{Module: "tasks", Scope: nativeprotocol.NativeModuleScopeProfile, Action: "card_return",
+					Input: json.RawMessage(nodetest.Arguments(map[string]any{"item": card.ID, "revision": card.Revision, "note": feedback})())},
+			}); fault != nil {
+				t.Fatal(fault)
+			}
+		}
 	}
 	waitP1b(t, 45*time.Second, "reviewed report in source Bot conversation", func() bool {
 		b, err := json.Marshal(readP1bConversation(t, desk, turn.Session))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(b, []byte("Auto-rework rounds used")) || bytes.Contains(b, []byte(feedback)) {
+		if bytes.Contains(b, []byte("Execution turn status:")) || bytes.Contains(b, []byte(feedback)) {
 			t.Fatal("internal pre-review prompt reached the visible Bot conversation")
 		}
 		return bytes.Contains(b, []byte(reviewed))
@@ -155,7 +173,7 @@ func TestBotMentionDispatchesExecutorProjectAndReturnsReportToDesktopConversatio
 		t.Fatalf("desktop record count=%d error=%v", len(items), err)
 	}
 	item := items[0]
-	if item.ExecutionNode != id || item.Delivery != finalReport || item.Status != assistant.Done || item.PreReviewRound != 1 || item.DeliveryVersion != 2 ||
+	if item.ExecutionNode != id || item.Delivery != finalReport || item.Status != assistant.Done || item.PreReviewRound != 0 || item.DeliveryVersion != 2 ||
 		item.PreReviewStatus != assistant.PreReviewPassed || !strings.Contains(item.PreReviewNote, reviewed) {
 		t.Fatalf("desktop record %+v", item)
 	}

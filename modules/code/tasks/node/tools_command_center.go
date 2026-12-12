@@ -153,6 +153,7 @@ func buildPostProjectReportTool(
 		if report.Kind == assistant.ReportKindBrief {
 			scheduleLeadReport(ctx, host, charter.Lead)
 		}
+		charter.AcceptanceCommands = ""
 		return native.ToolResult{Value: struct {
 			Report  assistant.Report     `json:"report"`
 			Charter assistant.Charter    `json:"charter"`
@@ -449,6 +450,7 @@ func readProjectReportsFor(
 			continue
 		}
 		cc := c
+		cc.AcceptanceCommands = ""
 		v := ensure(c.Project)
 		v.Charter = &cc
 	}

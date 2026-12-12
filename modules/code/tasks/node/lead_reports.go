@@ -103,12 +103,7 @@ func handleLeadReportWake(ctx context.Context, host native.Host, event native.Wa
 	if err != nil {
 		return err
 	}
-	var session protocol.SessionID
-	if lead == assistant.LeadBot {
-		session, err = ensureSailrySession(ctx, host, svc)
-	} else {
-		session, err = channelContactSession(ctx, host, lead)
-	}
+	session, err := svc.leadDeliverySession(ctx, host, lead)
 	if err != nil {
 		if faultIs(err, protocol.ErrorCodePermissionDenied) || faultIs(err, protocol.ErrorCodeInvalidRequest) {
 			// The lead was removed; its projects report again once rebound.
@@ -117,7 +112,7 @@ func handleLeadReportWake(ctx context.Context, host native.Host, event native.Wa
 		return err
 	}
 	speaker, speakerRole := leadSpeaker(ctx, host, lead)
-	if _, err := host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+	if err := svc.postLeadDelivery(ctx, host, lead, native.TaskDeliveryPost{
 		Session:     session,
 		DedupKey:    fmt.Sprintf("lead-report:%s:%d", lead, maxID),
 		Speaker:     speaker,
@@ -164,4 +159,57 @@ func leadSpeaker(ctx context.Context, host native.Host, lead string) (string, *p
 		}
 	}
 	return "", nil
+}
+
+// leadDeliverySession is the visible destination. Background execution keeps
+// its project-scoped context and never borrows a user's active conversation.
+func (s *BoardService) leadDeliverySession(ctx context.Context, host native.Host, lead string) (protocol.SessionID, error) {
+	if lead == assistant.LeadBot {
+		return ensureSailrySession(ctx, host, s)
+	}
+	return channelContactSession(ctx, host, lead)
+}
+
+func (s *BoardService) postLeadDelivery(ctx context.Context, host native.Host, lead string, post native.TaskDeliveryPost) error {
+	return postRoutedDelivery(post.Session, func(target protocol.SessionID) error {
+		post.RequireActive = true
+		post.Session = target
+		_, err := host.PostTaskDelivery(ctx, post)
+		return err
+	}, func() (protocol.SessionID, error) {
+		return s.leadDeliverySession(ctx, host, lead)
+	})
+}
+
+func (s *BoardService) deliverInspectionSummary(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) error {
+	text := strings.TrimSpace(ev.ReplyText)
+	if ev.Status != protocol.ConversationStatusCompleted || text == "" || text == noChangeBriefSummary {
+		return nil
+	}
+	sess, err := host.ReadSession(ctx, ev.Session)
+	if err != nil {
+		return err
+	}
+	project, ok := sess.Association.ProjectLeadID()
+	if !ok || sess.Association.Namespace != "sailry-code" || sess.Archived {
+		return nil
+	}
+	charter, found, err := s.store.ReadCharter(project)
+	if err != nil || !found || charter.Session != ev.Session || !sessionMatchesLeadRoster(sess, charter.Lead) {
+		return err
+	}
+	if err := host.CheckProjectAccess(ctx, project, false); err != nil {
+		return err
+	}
+	target, err := s.leadDeliverySession(ctx, host, charter.Lead)
+	if err != nil {
+		return err
+	}
+	if name := projectNameFromCatalog(ctx, host, project); name != "" {
+		text = escapeMarkdownLinkLabel(name) + "\n\n" + text
+	}
+	speaker, role := leadSpeaker(ctx, host, charter.Lead)
+	return s.postLeadDelivery(ctx, host, charter.Lead, native.TaskDeliveryPost{
+		Session: target, DedupKey: "inspection:" + ev.Turn.String(), Speaker: speaker, SpeakerRole: role, Text: text,
+	})
 }

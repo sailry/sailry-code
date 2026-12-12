@@ -306,14 +306,18 @@ Future<void> openReportSession(
 }
 
 class _TaskReportPage extends StatelessWidget {
-  const _TaskReportPage(this.desktop, this.report);
+  _TaskReportPage(this.desktop, this.report)
+    : access = assistantAccess(desktop);
   final HostConnection desktop;
   final Map<String, dynamic> report;
+  final Object? access;
 
   @override
   Widget build(BuildContext context) {
     final directory = AppSession.of(context);
     final removed =
+        access == null ||
+        access != assistantAccess(desktop) ||
         !identical(directory.host(desktop.id), desktop) ||
         directory.isRemovingHost(desktop);
     if (removed || !desktop.connected) {
@@ -327,6 +331,10 @@ class _TaskReportPage extends StatelessWidget {
     final links = taskReportConversationLinks(directory, desktop, report);
     final sections = objects(report['sections']);
     final summary = taskReportSummary(report);
+    final check = object(report['acceptance']);
+    final checkLabel = BotsL10n.of(
+      context,
+    ).deliveryCheckStatus(text(check['state']));
     final status = switch (report['status']) {
       'todo' => 'waiting',
       'in_progress' => 'running',
@@ -351,6 +359,11 @@ class _TaskReportPage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
+          if (checkLabel != null) Text(checkLabel),
+          if ((check['state'] == 'failed' || check['state'] == 'blocked') &&
+              text(check['detail']).isNotEmpty &&
+              check['detail'] != report['owner_ask'])
+            Text(text(check['detail'])),
           if (text(report['owner_ask']).isNotEmpty)
             Text(text(report['owner_ask'])),
           if (text(report['failure']).isNotEmpty) Text(text(report['failure'])),

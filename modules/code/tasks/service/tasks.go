@@ -491,7 +491,58 @@ func (s *Store) ReturnWithDelta(id, revision uint64, note string) (Item, InboxTr
 // exact inbox delta transitions. Unlike manual Reassign, this starts a new
 // execution cycle so subsequent deliveries transition InProgress -> InReview.
 func (s *Store) ContinueTaskWithDelta(id, revision uint64, owner, workExecutor string, session protocol.SessionID, worktree protocol.WorktreeID, branch, note string) (Item, InboxTransition, error) {
-	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(data *storeData, item *Item) (TaskRecord, error) {
+	return s.continueTaskWithDelta(context.Background(), id, revision, owner, workExecutor, session, worktree, branch, note)
+}
+
+// GuardTaskContinuation keeps the checked card stable through session setup
+// and turn admission. An idle executor can still have a pending owner review.
+func (s *Store) GuardTaskContinuation(ctx context.Context, before Item) (context.Context, func(), error) {
+	locked, release, err := s.GuardTask(ctx, before.ID)
+	if err != nil {
+		return ctx, nil, err
+	}
+	item := guardFromContext(locked).item
+	if !sameItem(item, before) || item.Status == Cancelled || item.PendingStart != "" || item.awaitingReworkAdmission() {
+		release()
+		return ctx, nil, ErrRevisionConflict
+	}
+	merge, err := s.TaskMerge(item.ID)
+	if err != nil {
+		release()
+		return ctx, nil, err
+	}
+	if merge.Pending() {
+		release()
+		return ctx, nil, &protocol.Fault{Code: protocol.ErrorCodeBusy, Message: "task worktree merge is awaiting confirmation"}
+	}
+	return locked, release, nil
+}
+
+// ContinueTaskWithSwitch fences a session handoff against a late pre-review.
+func (s *Store) ContinueTaskWithSwitch(ctx context.Context, before Item, owner, executor, note string, switchBot func() (protocol.WorktreeID, error)) (Item, InboxTransition, error) {
+	locked, release, err := s.GuardTaskContinuation(ctx, before)
+	if err != nil {
+		return Item{}, InboxTransition{}, err
+	}
+	defer release()
+	tree, err := switchBot()
+	if err != nil {
+		return Item{}, InboxTransition{}, err
+	}
+	return s.ContinueGuardedTask(locked, before, owner, executor, before.Assignment, tree, note)
+}
+
+// ContinueGuardedTask records a successful session change even if the caller
+// disconnected. The guard stays held until the caller finishes turn admission.
+func (s *Store) ContinueGuardedTask(ctx context.Context, before Item, owner, executor string, session protocol.SessionID, tree protocol.WorktreeID, note string) (Item, InboxTransition, error) {
+	if guard := guardFromContext(ctx); guard == nil || !sameItem(guard.item, before) {
+		return Item{}, InboxTransition{}, ErrRevisionConflict
+	}
+	return s.continueTaskWithDelta(context.WithoutCancel(ctx), before.ID, before.Revision, owner, executor, session, tree, "", note)
+}
+
+func (s *Store) continueTaskWithDelta(ctx context.Context, id, revision uint64, owner, workExecutor string, session protocol.SessionID, worktree protocol.WorktreeID, branch, note string) (Item, InboxTransition, error) {
+	return s.updateScopedWithDelta(ctx, id, revision, nil, func(data *storeData, item *Item) (TaskRecord, error) {
 		if item.Status == Cancelled || item.PendingStart != "" {
 			return TaskRecord{}, ErrRevisionConflict
 		}
@@ -527,7 +578,9 @@ func (s *Store) ContinueTaskWithDelta(id, revision uint64, owner, workExecutor s
 		item.PreReviewRound = 0
 		item.RoutedReworkRevision = 0
 		item.LocalReworkRevision = 0
-		item.WorkRevision++
+		if item.WorkID != (protocol.RequestID{}) {
+			item.WorkRevision++
+		}
 		execNode := item.ExecutionNode
 		if execNode == (protocol.NodeID{}) {
 			execNode = item.Node
@@ -667,7 +720,7 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 		if status == Done && item.RequestedReviewAction() == OwnerActionMerge && data.guard == nil {
 			return TaskRecord{}, errors.New("the reviewed task requires a worktree merge")
 		}
-		autoMergeFromPreReview := data.guard != nil && status == Done && kind == RecordAccepted && item.Status == InProgress && item.PreReviewStatus == PreReviewPending
+		autoMergeFromPreReview := data.guard != nil && status == Done && kind == RecordAccepted && item.PendingMergeDelivery()
 		if data.guard != nil {
 			receipt := data.WorktreeMerges[id]
 			if data.guard != s.lockEntry().taskGuards[id] || receipt.Revision != revision || receipt.Source != item.Worktree ||
@@ -689,7 +742,7 @@ func (s *Store) reviewWithDelta(ctx context.Context, id, revision uint64, status
 		if err := checkWorkOwner(*item, status, item.Owner); err != nil {
 			return TaskRecord{}, err
 		}
-		if item.Status == InProgress && (item.LocalReworkRevision != 0 || item.RoutedReworkRevision != 0 && item.RoutedReworkRevision == item.WorkRevision) {
+		if item.awaitingReworkAdmission() {
 			// Keep the instruction pinned until the executor admits that revision.
 			if item.ReviewNote == strings.TrimSpace(note) && item.PreReviewStatus != PreReviewReturned {
 				return TaskRecord{}, nil
@@ -786,6 +839,7 @@ func (s *Store) StartTurnReviewAtCommit(id, revision uint64, delivery, commit st
 		}
 		if item.Status != InReview {
 			item.ReviewCommit = commit
+			item.Acceptance = AcceptanceResult{}
 		}
 		if item.Status == Todo || item.Status == Failed {
 			item.Status = InProgress
@@ -898,8 +952,14 @@ func (s *Store) MarkWorktreeCleaned(ctx context.Context, id uint64, tree protoco
 // MarkFailedWithDelta marks a task as abnormally stopped or failed so it does
 // not linger in InProgress when its execution session fails or stops.
 func (s *Store) MarkFailedWithDelta(id, revision uint64, reason string) (Item, InboxTransition, error) {
+	return s.MarkFailedWithDeltaContext(context.Background(), id, revision, reason)
+}
+
+// MarkFailedWithDeltaContext lets an admission failure be recorded while the
+// caller still holds the task guard.
+func (s *Store) MarkFailedWithDeltaContext(ctx context.Context, id, revision uint64, reason string) (Item, InboxTransition, error) {
 	clean := strings.TrimSpace(reason)
-	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
+	return s.updateScopedWithDelta(ctx, id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if item.Status == Done || item.Status == Cancelled {
 			return TaskRecord{}, errors.New("finished work item cannot be marked failed")
 		}
@@ -1020,6 +1080,21 @@ func (s *Store) CompletePreReviewOutcomeWithDelta(id, revision uint64, summary, 
 	return s.CompletePreReviewStructuredWithDelta(id, revision, summary, outcome, ownerAsk, nil)
 }
 
+// ReviewOutcome resolves the final action for one member before checking its
+// checkout. A shared batch can include both isolated and main worktrees.
+func (item Item) ReviewOutcome(outcome, ask string) string {
+	if outcome == "" || outcome == "done" || outcome == OwnerActionMerge && !item.ManagedWorktree {
+		if ask != "" {
+			return OwnerActionReply
+		}
+		if !item.ManagedWorktree {
+			return "done"
+		}
+		return OwnerActionMerge
+	}
+	return outcome
+}
+
 // CompletePreReviewStructuredWithDelta applies the coordinator's explicit
 // post-run outcome along with optional structured report sections.
 func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summary, outcome, ownerAsk string, sections []TaskSection) (Item, InboxTransition, error) {
@@ -1044,6 +1119,9 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 	return s.updateScopedWithDelta(context.Background(), id, revision, nil, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if item.Status != InReview && !(item.Status == InProgress && item.PreReviewStatus == PreReviewPending) {
 			return TaskRecord{}, errors.New("work item is not in review")
+		}
+		if item.awaitingReworkAdmission() {
+			return TaskRecord{}, ErrRevisionConflict
 		}
 		item.PreReviewStatus = PreReviewPassed
 		item.PreReviewNote = clean
@@ -1072,6 +1150,7 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 			if reason == "" {
 				reason = clean
 			}
+			item.PreReviewStatus = PreReviewFailed
 			item.Status = Failed
 			item.FailureReason = reason
 			item.ReviewCommit = ""
@@ -1096,13 +1175,13 @@ func (s *Store) CompletePreReviewStructuredWithDelta(id, revision uint64, summar
 // RecordCompletedPreReviewReport attaches the coordinator's summary and
 // structured report sections to an already-Done item after an automatic
 // worktree merge accepted it.
-func (s *Store) RecordCompletedPreReviewReport(id uint64, summary string, sections []TaskSection) (Item, error) {
+func (s *Store) RecordCompletedPreReviewReport(id, revision uint64, summary string, sections []TaskSection) (Item, error) {
 	clean := strings.TrimSpace(summary)
 	normSections, err := NormalizeSections(sections)
 	if err != nil {
 		return Item{}, err
 	}
-	return s.update(id, 0, func(_ *storeData, item *Item) (TaskRecord, error) {
+	return s.update(id, revision, func(_ *storeData, item *Item) (TaskRecord, error) {
 		if item.Status != Done {
 			return TaskRecord{}, errors.New("work item is not done")
 		}

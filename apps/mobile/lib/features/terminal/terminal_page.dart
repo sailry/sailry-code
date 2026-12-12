@@ -41,13 +41,11 @@ class TerminalPage extends StatefulWidget {
     this.terminalId,
     this.worktreeId,
     this.title = '',
-    this.createNew = false,
   });
   final String? hostId;
   final String? terminalId;
   final String? worktreeId;
   final String title;
-  final bool createNew;
   @override
   State<TerminalPage> createState() => _TerminalPageState();
 }
@@ -172,7 +170,6 @@ class _TerminalPageState extends State<TerminalPage>
           resolve: host.check,
           terminal: widget.terminalId,
           worktree: widget.worktreeId,
-          createNew: widget.createNew,
         );
       }
       final session = _session!;

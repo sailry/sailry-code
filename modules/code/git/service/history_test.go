@@ -37,6 +37,10 @@ func TestLogStopsAtDeclaredShallowBoundary(t *testing.T) {
 			t.Fatalf("shallow history: %+v, %v", page, err)
 		}
 	}
+	detail, err := fixtureService().Commit(t.Context(), root, hash.String())
+	if err != nil || len(detail.Entry.Parents) != 0 || len(detail.Files) != 1 || detail.Files[0].Path != path || detail.Additions != 3 {
+		t.Fatalf("shallow root diff: %+v, %v", detail, err)
+	}
 	tip, err := w.Commit("Local commit", &gogit.CommitOptions{AllowEmptyCommits: true, Author: &object.Signature{Name: "Fixture", Email: "fixture@example.test", When: time.Unix(300, 0)}})
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +59,9 @@ func TestLogStopsAtDeclaredShallowBoundary(t *testing.T) {
 	}
 	if _, err := fixtureService().Log(t.Context(), root, protocol.CommandReadGitLogPayload{Limit: 100}); err == nil {
 		t.Fatal("missing parent outside a shallow boundary was accepted")
+	}
+	if _, err := fixtureService().Commit(t.Context(), root, hash.String()); err == nil {
+		t.Fatal("commit detail ignored a missing parent outside a shallow boundary")
 	}
 }
 

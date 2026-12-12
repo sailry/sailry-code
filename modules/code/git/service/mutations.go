@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -148,7 +149,7 @@ func (s *Service) RenameBranch(ctx context.Context, root, name, newName, commit 
 	if err != nil {
 		return protocol.GitBranch{}, err
 	}
-	release, err := lockReferences(r, []string{"HEAD", "refs/heads/" + name, "refs/heads/" + newName, "config", "packed-refs"})
+	release, err := lockReferences(r, []string{"HEAD", "refs/heads/" + name, "refs/heads/" + newName, "packed-refs"})
 	if err != nil {
 		return protocol.GitBranch{}, err
 	}
@@ -204,23 +205,14 @@ func (s *Service) RenameBranch(ctx context.Context, root, name, newName, commit 
 	unknown := func() error {
 		return fault(protocol.ErrorCodeOutcomeUnknown, "branch rename may have changed refs or configuration; inspect the repository before retrying")
 	}
+	if err := s.editBranchConfig(ctx, root, r, name, newName); err != nil {
+		return result, err
+	}
 	if err := r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(newName), plumbing.NewHash(commit))); err != nil {
 		return result, unknown()
 	}
 	if result.Current {
 		if err := r.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName(newName))); err != nil {
-			return result, unknown()
-		}
-	}
-	config, err := r.Config()
-	if err != nil {
-		return result, unknown()
-	}
-	if branch := config.Branches[name]; branch != nil {
-		delete(config.Branches, name)
-		branch.Name = newName
-		config.Branches[newName] = branch
-		if err := r.Storer.SetConfig(config); err != nil {
 			return result, unknown()
 		}
 	}
@@ -253,6 +245,9 @@ func (s *Service) branchAvailable(ctx context.Context, root, name string, allowC
 			return fault(protocol.ErrorCodeConflict, BranchInWorktree)
 		}
 	}
+	if worktrees.Truncated || worktrees.OmittedPaths > 0 {
+		return fault(protocol.ErrorCodeConflict, "cannot confirm branch availability from an incomplete worktree list")
+	}
 	return nil
 }
 func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.CommandDeleteGitBranchPayload) error {
@@ -260,7 +255,7 @@ func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.
 	if err != nil {
 		return err
 	}
-	names := []string{"HEAD", "refs/heads/" + input.Name, "config", "packed-refs"}
+	names := []string{"HEAD", "refs/heads/" + input.Name, "packed-refs"}
 	if input.ExpectedBranch != nil {
 		names = append(names, "refs/heads/"+*input.ExpectedBranch)
 	}
@@ -313,18 +308,13 @@ func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.
 			return err
 		}
 		if hasBranchSection {
-			_, _ = s.command(ctx, root, []string{"config", "--remove-section", "branch." + input.Name}, nil, true)
-			_, _ = s.command(ctx, root, []string{"config", "--worktree", "--remove-section", "branch." + input.Name}, nil, true)
+			_, _ = s.command(ctx, root, []string{"config", "--local", "--remove-section", "branch." + input.Name}, nil, false)
+			_, _ = s.command(ctx, root, []string{"config", "--worktree", "--remove-section", "branch." + input.Name}, nil, false)
 		}
 		return nil
 	}
-	config, err := r.Config()
-	if err != nil {
-		return mapError(err)
-	}
-	delete(config.Branches, input.Name)
-	if err := r.Storer.SetConfig(config); err != nil {
-		return fault(protocol.ErrorCodeOutcomeUnknown, "branch deletion may have changed metadata")
+	if err := s.editBranchConfig(ctx, root, r, input.Name, ""); err != nil {
+		return err
 	}
 	if err := r.Storer.RemoveReference(plumbing.NewBranchReferenceName(input.Name)); err != nil {
 		return fault(protocol.ErrorCodeOutcomeUnknown, "branch deletion may have changed metadata")
@@ -332,6 +322,25 @@ func (s *Service) DeleteBranch(ctx context.Context, root string, input protocol.
 	s.Invalidate(root)
 	return nil
 }
+
+// Native Git takes config.lock and changes only the named section. Re-encoding
+// go-git's typed Config also rewrites unrelated multi-valued options.
+func (s *Service) editBranchConfig(ctx context.Context, root string, r *gogit.Repository, name, newName string) error {
+	config, err := r.Config()
+	if err != nil {
+		return mapError(err)
+	}
+	if config.Branches[name] == nil {
+		return nil
+	}
+	args := []string{"config", "--local", "--remove-section", "branch." + name}
+	if newName != "" {
+		args = []string{"config", "--local", "--rename-section", "branch." + name, "branch." + newName}
+	}
+	_, err = s.command(ctx, root, args, nil, false)
+	return err
+}
+
 func (s *Service) SwitchBranch(ctx context.Context, root string, input protocol.CommandSwitchGitBranchPayload) (protocol.GitBranch, error) {
 	result := protocol.GitBranch{Name: input.Name, Commit: input.Commit, Current: true}
 	if err := s.Check(ctx, root, input.ExpectedIndex, input.ExpectedHead, input.ExpectedBranch); err != nil {

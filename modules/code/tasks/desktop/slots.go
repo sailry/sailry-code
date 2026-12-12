@@ -53,7 +53,7 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.bindTaskContact(sctx)
-	// Render active Project Reports / External Sources dialogs over the window.
+	// Mount inspector dialogs in the active chat window.
 	renderCharterDialog(c, b, sctx.CanWrite)
 	renderSourcesDialog(c, b, sctx.CanWrite)
 
@@ -103,47 +103,164 @@ func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 
 func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) []bot.InspectorSection {
 	b.bindTaskContact(sctx)
-	waiting, abnormal, running, recentDone := b.contactTasks(sctx.Contact.Key)
-	hasTasks := len(waiting)+len(abnormal)+len(running)+len(recentDone) > 0
-	taskCount := len(waiting) + len(abnormal) + len(running)
-
-	allProjects := b.charterProjects()
-	contactKey := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
-	var boundProjects []projectNavRow
-	for _, proj := range allProjects {
-		if service.NormalizeContactKey(proj.Charter.Lead) == contactKey {
-			boundProjects = append(boundProjects, proj)
+	key := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
+	waiting, abnormal, running, done := b.contactTasks(key)
+	tasks := slices.Concat(waiting, abnormal, running, done)
+	all := b.charterProjects()
+	var bound []projectNavRow
+	for _, p := range all {
+		if service.NormalizeContactKey(p.Charter.Lead) == key {
+			bound = append(bound, p)
 		}
 	}
-
-	tasksSection := bot.InspectorSection{
-		ID:        "tasks",
-		Title:     i18n.T(c, "tasks_tab_tasks"),
-		Tab:       true,
-		Order:     10,
-		Empty:     !hasTasks,
-		GroupOnly: false,
-		Badge:     taskCount,
-		Render: func(c *ui.Context, closePopover func()) {
-			showEmpty := sctx.Contact.Kind == "group"
-			renderTaskGroups(c, b, b.router, contactKey, waiting, abnormal, running, recentDone, &sctx, closePopover, showEmpty)
-		},
+	subscriptions := b.subscriptions(key)
+	issues := b.openIssues(key, protocol.ProjectID{})
+	return []bot.InspectorSection{
+		{ID: "tasks", Title: i18n.T(c, "tasks_tab_tasks"), Order: 10, Empty: len(tasks) == 0, Count: len(tasks), Badge: len(tasks) - len(done),
+			Actions: func(c *ui.Context, close func()) {
+				kit.IconButton(c.Key("timeline"), icons.Tasks, i18n.T(c, "tasks_view_timeline"), 24, false).OnClick(func() {
+					if close != nil {
+						close()
+					}
+					b.router.openTimeline(key, timelineFilterAll)
+				})
+			},
+			Render: func(c *ui.Context, close func()) {
+				if len(tasks) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_empty"))
+					return
+				}
+				kit.InspectorList(c, len(tasks), 2, func(c *ui.Context, i int) {
+					item := tasks[i]
+					pal := theme.Of(c)
+					label, tone, _ := taskStatus(c, b, item)
+					if i < len(waiting) && !item.NeedsOwnerAction() {
+						tone = pal.Warning
+						label = i18n.T(c, "tasks_waiting")
+					}
+					row := ui.ButtonBase(c.Key(item.ID)).FillWidth().Height(34).PaddingX(8).AlignItems(ui.Center).Gap(10).Radius(pal.Radius).Label(item.Title).Cursor(ui.CursorPointer)
+					if row.Hovered() {
+						row.Background(pal.Hover)
+					}
+					row.OnClick(func() {
+						if close != nil {
+							close()
+						}
+						b.router.openTask(item.ID)
+					})
+					bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
+					row.Children(func() {
+						if b.itemIsBusy(item) {
+							kit.Loader(c, 14)
+						} else {
+							ui.Box(c).Size(7, 7).MarginX(3).Radius(4).Background(tone)
+						}
+						ui.Text(c, item.Title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+					})
+				})
+			}},
+		{ID: "projects", Title: i18n.T(c, "tasks_tab_projects"), Order: 30, Count: len(bound), Empty: len(bound) == 0,
+			Actions: func(c *ui.Context, close func()) {
+				kit.IconButton(c.Key("inspect"), icons.Plus, i18n.T(c, "tasks_bind_project"), 24, false).Disabled(!sctx.CanWrite || len(all) == 0).OnClick(func() {
+					charterDialogOf(c).startBatch(key, sctx.Contact.Name, all)
+				})
+			},
+			Render: func(c *ui.Context, close func()) {
+				if len(bound) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_projects_empty"))
+					return
+				}
+				kit.InspectorList(c, len(bound), 2, func(c *ui.Context, i int) { b.inspectionRow(c, bound[i], sctx.CanWrite) })
+			}},
+		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: len(subscriptions), Empty: len(subscriptions) == 0,
+			Actions: func(c *ui.Context, _ func()) {
+				kit.IconButton(c.Key("add-source"), icons.Plus, i18n.T(c, "tasks_subscription_add"), 24, false).Disabled(!sctx.CanWrite).OnClick(func() {
+					if len(all) == 0 {
+						b.postFailedToast(i18n.T(c, "tasks_subscription_project_needed"))
+						return
+					}
+					d := sourcesDialogOf(c)
+					*d = sourcesDialogState{lastSeq: d.lastSeq, open: true, contact: key, project: all[0].ProjectID}
+					d.startAdd()
+					b.connectorAccounts(true)
+				})
+			},
+			Render: func(c *ui.Context, _ func()) {
+				if len(subscriptions) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_subscription_empty"))
+					return
+				}
+				kit.InspectorList(c, len(subscriptions), 2, func(c *ui.Context, i int) { b.subscriptionRow(c, key, subscriptions[i], sctx.CanWrite) })
+			}},
+		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: len(issues), Empty: len(issues) == 0,
+			Actions: func(c *ui.Context, _ func()) {
+				kit.IconButton(c.Key("view-feedback"), icons.Maximize, i18n.T(c, "tasks_feedback_all"), 24, false).OnClick(func() { b.router.openFeedback(c, feedbackSelection{contact: key}) })
+			},
+			Render: func(c *ui.Context, close func()) {
+				if len(issues) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_feedback_empty"))
+					return
+				}
+				kit.InspectorList(c, len(issues), 2, func(c *ui.Context, i int) {
+					item := issues[i]
+					b.issueRow(c, item, func() { b.router.openFeedback(c, feedbackSelection{contact: key, item: item.ID}) })
+				})
+			}},
 	}
+}
 
-	projectsSection := bot.InspectorSection{
-		ID:        "projects",
-		Title:     i18n.T(c, "tasks_tab_projects"),
-		Tab:       true,
-		Order:     30,
-		Empty:     len(boundProjects) == 0,
-		GroupOnly: true,
-		Badge:     len(boundProjects),
-		Render: func(c *ui.Context, closePopover func()) {
-			renderProjectsTab(c, b, sctx, allProjects, boundProjects, closePopover)
-		},
-	}
-
-	return []bot.InspectorSection{tasksSection, projectsSection}
+func (b *boardView) inspectionRow(c *ui.Context, project projectNavRow, canWrite bool) {
+	pal := theme.Of(c)
+	ch := project.Charter
+	pid := project.ProjectID
+	cfg := i18n.T(c, "tasks_project_configure")
+	edit := func() { b.openCharterDialog(pid) }
+	kit.InspectorActionRow(c, "tasks-proj-more-"+pid.String(), project.Name, cfg, false, edit, func() {
+		ui.Icon(c, icons.Folder).FontSize(16).TextColor(pal.MutedForeground)
+		ui.Text(c, project.Name).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+		label := i18n.T(c, "tasks_inspection_paused")
+		switch {
+		case ch.InspectionPaused:
+			label = i18n.T(c, "tasks_paused")
+		case ch.HeartbeatEnabled():
+			label = heartbeatIntervalLabel(c, ch.Heartbeat)
+		case ch.Brief.Enabled:
+			label = i18n.T(c, "tasks_report_brief")
+		}
+		ui.Icon(c, icons.Clock).FontSize(14).TextColor(pal.MutedForeground)
+		ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+	}, func(m *kit.Menu) {
+		if m.Item(cfg).Chosen() {
+			edit()
+		}
+		toggle := i18n.T(c, "tasks_inspection_pause")
+		if ch.InspectionPaused {
+			toggle = i18n.T(c, "tasks_inspection_resume")
+		}
+		save := func(next service.Charter) {
+			msg := i18n.T(c, "tasks_charter_saved")
+			b.saveCharter(next, ch.Revision, func(err error) {
+				if err != nil {
+					b.postFailedToast(err.Error())
+					return
+				}
+				b.postToast(kit.Done, msg)
+			})
+		}
+		if m.Item(toggle).Disabled(!canWrite || ch.Heartbeat == 0 && !ch.Brief.Enabled).Chosen() {
+			next := ch
+			next.InspectionPaused = !ch.InspectionPaused
+			save(next)
+		}
+		m.Separator()
+		if m.Item(i18n.T(c, "tasks_unbind_project")).Disabled(!canWrite).Chosen() {
+			next := ch
+			next.Lead = service.LeadBot
+			next.InspectionPaused = true
+			save(next)
+		}
+	})
 }
 
 func renderTaskGroups(
@@ -216,9 +333,7 @@ func renderTaskGroups(
 						if row.Hovered() {
 							row.Background(pal.Hover)
 						}
-						row.ContextMenu(func(m *ui.Menu) {
-							renderTaskContextMenu(c, m, bv, router, item, sctx, closePopover)
-						})
+						bindTaskContextMenu(c, row, bv, router, item, sctx, closePopover)
 						row.Children(func() {
 							ui.Row(c.Key("status-slot")).Size(14, 14).Center().Shrink(0).Children(func() {
 								if filter == timelineFilterRunning && (bv.itemHasRunningSession(item) || item.PreReviewStatus == service.PreReviewPending) {
@@ -295,172 +410,65 @@ func renderTaskGroups(
 	return hasAny
 }
 
-func renderTaskContextMenu(c *ui.Context, m *ui.Menu, bv *boardView, router *taskLinkRouter, item service.Item, sctx *bot.SlotContext, closePopover func()) {
-	run := func(action func()) {
-		if closePopover != nil {
-			closePopover()
-		}
-		action()
-	}
-	if m.Item(i18n.T(c, "tasks_menu_open")).Chosen() {
-		run(func() {
-			if router != nil {
-				router.openTask(item.ID)
+func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *taskLinkRouter, item service.Item, sctx *bot.SlotContext, closePopover func()) {
+	canWrite := (sctx == nil || sctx.CanWrite) && bv.canWriteTasks()
+	label, act := taskReviewAction(c, row, bv, item, canWrite)
+	row.ContextMenu(func(m *ui.Menu) {
+		run := func(action func()) {
+			if closePopover != nil {
+				closePopover()
 			}
-		})
-	}
-	if sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_mention")).Chosen() {
-		run(func() { sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID)) })
-	}
-	if label, act := taskReviewAction(c, bv, item); act != nil {
-		m.Separator()
-		if m.Item(label).Chosen() {
-			unavailable := i18n.T(c, "tasks_prompt_unavailable")
+			action()
+		}
+		if m.Item(i18n.T(c, "tasks_menu_open")).Chosen() {
 			run(func() {
-				if !act() {
-					kit.Toast(c, kit.Failed, unavailable)
+				if router != nil {
+					router.openTask(item.ID)
 				}
 			})
 		}
-		if item.Status == service.InReview && item.NeedsOwnerReview() && item.RequestedReviewAction() != service.OwnerActionReply && sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_rework")).Chosen() {
-			run(func() {
-				sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
-			})
+		if sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_mention")).Chosen() {
+			run(func() { sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID)) })
 		}
-	}
-	m.Separator()
-	node, session := bv.process(item)
-	if session != (protocol.SessionID{}) && m.Item(i18n.T(c, "tasks_menu_view_process")).Chosen() {
-		run(func() {
-			if router != nil {
-				router.openSession(node, session)
-			}
-		})
-	}
-	if m.Item(i18n.T(c, "tasks_menu_copy_number")).Chosen() {
-		c.WriteClipboard(fmt.Sprintf("#T-%d", item.ID))
-	}
-	canWrite := sctx == nil || sctx.CanWrite
-	if !item.Finished() && canWrite {
-		m.Separator()
-		if m.Item(i18n.T(c, "tasks_menu_cancel")).Danger().Chosen() {
-			run(func() {
-				bv.cancelTask(item, func(err error) {
-					if err != nil {
-						bv.postFailedToast(err.Error())
-					}
-				})
-			})
-		}
-	}
-}
-
-func renderProjectsTab(
-	c *ui.Context,
-	bv *boardView,
-	sctx bot.SlotContext,
-	allProjects []projectNavRow,
-	bound []projectNavRow,
-	closePopover func(),
-) {
-	pal := theme.Of(c)
-	contactKey := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
-	savedMsg := i18n.T(c, "tasks_charter_saved")
-	saveLead := func(ch service.Charter, lead string) {
-		if !sctx.CanWrite {
-			return
-		}
-		ch.Lead = lead
-		bv.saveCharter(ch, ch.Revision, func(err error) {
-			if err != nil {
-				bv.postFailedToast(err.Error())
-				return
-			}
-			bv.postToast(kit.Done, savedMsg)
-		})
-	}
-	closeThen := func(run func()) {
-		if closePopover != nil {
-			closePopover()
-		}
-		run()
-	}
-
-	hasUnbound := slices.ContainsFunc(allProjects, func(pr projectNavRow) bool {
-		return service.NormalizeContactKey(pr.Charter.Lead) != contactKey
-	})
-
-	bindTip := i18n.T(c, "tasks_bind_project")
-	ui.Column(c.Key("projects-tab")).FillWidth().Gap(4).Children(func() {
-		ui.Row(c.Key("head")).FillWidth().Height(30).Padding(0, 4, 0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c.Key("t"), i18n.T(c, "tasks_bound_projects")).FontSize(kit.RowFont).TextColor(pal.HeadingInk()).Grow(1).MinWidth(0)
-			kit.MenuButton(c.Key("bind-project"), "tasks-card-bind-"+contactKey, func(b ui.Element) {
-				kit.IconLook(c, b.Disabled(!sctx.CanWrite || !hasUnbound), icons.Plus, bindTip, "", 24, false)
-				b.TextColor(pal.HeadingInk())
-			}, func(m *kit.Menu) {
-				for _, proj := range allProjects {
-					if service.NormalizeContactKey(proj.Charter.Lead) != contactKey && m.Item(proj.Name).Chosen() {
-						saveLead(proj.Charter, contactKey)
-					}
+		if act != nil {
+			m.Separator()
+			if m.Item(label).Chosen() {
+				if item.RequestedReviewAction() == service.OwnerActionMerge {
+					// Keep the row mounted until the confirmation completes.
+					act()
+				} else {
+					run(act)
 				}
-			}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, MaxHeight: 320})
-		})
-
-		if len(bound) == 0 {
-			ui.Box(c.Key("empty-wrap")).FillWidth().Padding(4, 8).Children(func() {
-				kit.EmptyBox(c, "empty", i18n.T(c, "tasks_projects_empty"))
-			})
-			return
-		}
-
-		for _, proj := range bound {
-			project := proj
-			sources := bv.projectEngineeringSources(project.ProjectID)
-			row := ui.Row(c.Key(project.ProjectID.String())).FillWidth().Padding(6, 8).Radius(pal.Radius).Gap(8).AlignItems(ui.Center)
-			if row.Hovered() {
-				row.Background(pal.Hover)
 			}
-			row.Children(func() {
-				openBtn := ui.ButtonBase(c.Key("open")).Label(cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).Grow(1).Shrink(1).MinWidth(0).Gap(8).
-					Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).OnClick(func() {
-					closeThen(func() { bv.openCharterDialog(project.ProjectID) })
+			if item.Status == service.InReview && item.NeedsOwnerReview() && item.RequestedReviewAction() != service.OwnerActionReply && sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_rework")).Chosen() {
+				run(func() {
+					sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
 				})
-				openBtn.Children(func() {
-					ui.Icon(c.Key("folder"), icons.Folder).FontSize(16).TextColor(pal.HeadingInk()).Shrink(0)
-					ui.Column(c.Key("info")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
-						ui.Text(c.Key("name"), cmp.Or(project.Name, i18n.T(c, "tasks_no_project"))).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
-						if len(sources) > 0 {
-							ui.Text(c.Key("src"), i18n.T(c, "tasks_sources_count", "count", len(sources))).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground).SingleLine()
+			}
+		}
+		m.Separator()
+		node, session := bv.process(item)
+		if session != (protocol.SessionID{}) && m.Item(i18n.T(c, "tasks_menu_view_process")).Chosen() {
+			run(func() {
+				if router != nil {
+					router.openSession(node, session)
+				}
+			})
+		}
+		if m.Item(i18n.T(c, "tasks_menu_copy_number")).Chosen() {
+			c.WriteClipboard(fmt.Sprintf("#T-%d", item.ID))
+		}
+		if !item.Finished() && canWrite {
+			m.Separator()
+			if m.Item(i18n.T(c, "tasks_menu_cancel")).Danger().Chosen() {
+				run(func() {
+					bv.cancelTask(item, func(err error) {
+						if err != nil {
+							bv.postFailedToast(err.Error())
 						}
 					})
 				})
-				cfgLabel := i18n.T(c, "tasks_project_configure")
-				srcLabel := i18n.T(c, "tasks_project_sources")
-				fbLabel := i18n.T(c, "tasks_project_feedback")
-				unbindLabel := i18n.T(c, "tasks_unbind_project")
-				kit.MenuButton(c.Key("more"), "tasks-proj-more-"+project.ProjectID.String(), func(b ui.Element) {
-					kit.IconLook(c, b, icons.EllipsisVertical, cfgLabel, "", 28, false)
-					b.TextColor(pal.HeadingInk())
-				}, func(m *kit.Menu) {
-					if m.Item(cfgLabel).Chosen() {
-						closeThen(func() { bv.openCharterDialog(project.ProjectID) })
-					}
-					if m.Item(srcLabel).Chosen() {
-						closeThen(func() { bv.openSourcesDialog(project.ProjectID) })
-					}
-					if m.Item(fbLabel).Chosen() {
-						closeThen(func() {
-							if bv.router != nil {
-								bv.router.openProjectFeedback(project.ProjectID)
-							}
-						})
-					}
-					m.Separator()
-					if m.Item(unbindLabel).Disabled(!sctx.CanWrite).Chosen() {
-						saveLead(project.Charter, service.LeadBot)
-					}
-				}, kit.MenuOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-			})
+			}
 		}
 	})
 }
@@ -488,7 +496,7 @@ func (b *boardView) buildProfileStats(c *ui.Context, sctx bot.SlotContext) []bot
 }
 
 func (b *boardView) buildPromptStarters(c *ui.Context, _ bot.ContactView) []view.ConversationPrompt {
-	keys := []string{"tasks_prompt_today", "tasks_prompt_triage", "tasks_prompt_review", "tasks_prompt_plan"}
+	keys := []string{"tasks_prompt_today", "tasks_prompt_triage", "tasks_prompt_review", "tasks_prompt_dispatch"}
 	out := make([]view.ConversationPrompt, len(keys))
 	for i, k := range keys {
 		out[i] = view.ConversationPrompt{
@@ -530,29 +538,13 @@ func statusLabel(c *ui.Context, status service.Status) string {
 	}
 }
 
-func renderStatusDot(c *ui.Context, status service.Status) {
-	pal := theme.Of(c)
-	dot := ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Shrink(0)
-	switch status {
-	case service.InProgress:
-		dot.Background(pal.Primary)
-	case service.InReview:
-		dot.Background(pal.Warning)
-	case service.Done:
-		dot.Background(pal.Success)
-	case service.Failed:
-		dot.Background(pal.Danger)
-	default:
-		dot.Border(1, pal.MutedForeground)
-	}
-}
-
 // Resolve the target through the active Bot slot. Never place a draft in a
 // different contact's conversation when the requested desk is unavailable.
 func (b *boardView) bindTaskContact(s bot.SlotContext) {
 	b.attachSlotContext(s.Services, s.Invalidate)
 	b.setActiveContact(s.Contact.Key)
 	b.mu.Lock()
+	b.readOnly = !s.CanWrite
 	b.openContact = func(node protocol.NodeID, key string) bool {
 		if node != s.Node || key == "" || s.SelectContact == nil {
 			return false
@@ -683,30 +675,61 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 	})
 }
 
-func taskReviewAction(c *ui.Context, bv *boardView, it service.Item) (string, func() bool) {
-	if !it.NeedsOwnerAction() {
+func taskReviewAction(c *ui.Context, anchor ui.Element, bv *boardView, item service.Item, canWrite bool) (string, func()) {
+	if !item.NeedsOwnerAction() {
 		return "", nil
 	}
-	action := it.RequestedReviewAction()
-	if !it.NeedsOwnerReview() {
-		action = service.OwnerActionReply
-	}
-	if action == service.OwnerActionReply {
-		prompt := i18n.T(c, "tasks_prompt_reply", "id", it.ID)
-		return i18n.T(c, "tasks_menu_reply"), func() bool {
-			if bv.fillTaskPrompt(it, prompt) {
-				return true
+	action := item.RequestedReviewAction()
+	if !item.NeedsOwnerReview() || action == service.OwnerActionReply {
+		prompt := i18n.T(c, "tasks_prompt_reply", "id", item.ID)
+		unavailable := i18n.T(c, "tasks_prompt_unavailable")
+		return i18n.T(c, "tasks_menu_reply"), func() {
+			if !bv.fillTaskPrompt(item, prompt) && !bv.openTaskContact(item) {
+				kit.Toast(c, kit.Failed, unavailable)
 			}
-			return bv.openTaskContact(it)
 		}
 	}
-	if it.Status == service.Done {
-		action = service.OwnerActionConfirm
+	if !canWrite || bv.needsDeliveryCheck(item) {
+		return "", nil
 	}
-	switch action {
-	case service.OwnerActionConfirm, service.OwnerActionMerge:
-		prompt := i18n.T(c, "tasks_prompt_"+action, "id", it.ID, "rev", it.Revision)
-		return i18n.T(c, "tasks_menu_"+action), func() bool { return bv.fillTaskPrompt(it, prompt) }
+	if item.Status == service.Done || action == service.OwnerActionConfirm {
+		return i18n.T(c, "tasks_menu_confirm"), func() { bv.acceptTask(item) }
 	}
-	return "", nil
+	if action != service.OwnerActionMerge {
+		return "", nil
+	}
+	label := i18n.T(c, "tasks_menu_merge")
+	type mergeTarget struct {
+		revision       uint64
+		branch, commit string
+	}
+	target := mergeTarget{item.Revision, item.Branch, item.ReviewCommit}
+	pending := ui.Local(anchor, "merge", func() mergeTarget { return mergeTarget{} })
+	if *pending != target {
+		*pending = mergeTarget{}
+	}
+	if pending.revision != 0 {
+		open := true
+		answer := kit.Confirm(c.Key("merge").Key(item.ID).Key(item.Revision), &open, kit.Confirmation{
+			Title:   label,
+			Message: i18n.T(c, "tasks_merge_message", "id", item.ID, "branch", item.Branch, "commit", item.ReviewCommit),
+			Buttons: []string{i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_merge_confirm")},
+			Default: 0, Cancel: 0,
+		})
+		if !open || answer >= 0 {
+			*pending = mergeTarget{}
+			if answer == 1 {
+				bv.acceptTask(item)
+			}
+		}
+	}
+	unavailable := i18n.T(c, "tasks_merge_unavailable")
+	return label, func() {
+		if strings.TrimSpace(item.Branch) == "" || strings.TrimSpace(item.ReviewCommit) == "" {
+			kit.Toast(c, kit.Failed, unavailable)
+			return
+		}
+		*pending = target
+		c.Invalidate()
+	}
 }

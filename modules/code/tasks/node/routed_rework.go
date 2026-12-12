@@ -18,6 +18,7 @@ const wakeTopicRoutedStop = "task.routed_stop"
 const routedRefusalPrefix = "Remote rework refused: "
 
 func (s *BoardService) finishCancellation(ctx context.Context, host native.Host, before, item assistant.Item, delta assistant.InboxTransition) assistant.Item {
+	s.checks.cancelThrough(before)
 	s.deliverExecutionStops(ctx)
 	reconcileInboxTransitionNotices(ctx, host, delta, false)
 	removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")

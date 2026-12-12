@@ -106,7 +106,10 @@ func TestFilesWorkspaceManagesEntries(t *testing.T) {
 	row := w.access(ui.RoleTreeItem, "draft.txt")
 	b := row.Bounds
 	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
-	for _, key := range []string{"files_open_system", "files_copy", "files_cut", "files_copy_path", "files_insert_conversation", "files_download", "files_trash"} {
+	if !slices.Contains(w.Tester.Menu(), "Open with default app") || slices.Contains(w.Tester.Menu(), support.Label("content_preview")) {
+		t.Fatalf("unexpected text file commands: %q", w.Tester.Menu())
+	}
+	for _, key := range []string{"menu_edit", "files_copy", "files_cut", "files_copy_path", "files_insert_conversation", "files_download", "files_trash"} {
 		if !slices.Contains(w.Tester.Menu(), support.Label(key)) {
 			t.Errorf("file menu lacks %s: %q", key, w.Tester.Menu())
 		}

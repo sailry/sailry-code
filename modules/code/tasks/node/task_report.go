@@ -38,6 +38,7 @@ type taskReport struct {
 	Owner              string              `json:"owner,omitempty"`
 	Description        string              `json:"description,omitempty"`
 	AcceptanceCriteria assistant.Criteria  `json:"acceptance_criteria,omitzero"`
+	Acceptance         reportCheck         `json:"acceptance"`
 	PendingDelivery    string              `json:"pending_delivery,omitempty"`
 	Progress           string              `json:"progress,omitempty"`
 	Delivery           string              `json:"delivery,omitempty"`
@@ -52,6 +53,15 @@ type taskReport struct {
 	Worktree           protocol.WorktreeID `json:"worktree,omitzero"`
 }
 
+// Report only the display result and the available action. The project rule
+// and its proof stay on the controller that can run the checks. Keep an
+// empty object when no checks apply so clients can clear older board data.
+type reportCheck struct {
+	State      string `json:"state,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	CanRecheck bool   `json:"can_recheck,omitempty"`
+}
+
 func executionNodeFor(item assistant.Item) protocol.NodeID {
 	if item.ExecutionNode != (protocol.NodeID{}) {
 		return item.ExecutionNode
@@ -60,14 +70,77 @@ func executionNodeFor(item assistant.Item) protocol.NodeID {
 }
 
 func taskReportFor(item assistant.Item) taskReport {
-	return taskReport{
+	report := taskReport{
 		ID: item.ID, Revision: item.Revision, Title: item.Title, Status: item.Status, Owner: item.Owner, Description: item.Description,
 		AcceptanceCriteria: item.AcceptanceCriteria, PendingDelivery: item.PendingDelivery,
-		Progress: item.Progress, Delivery: item.Delivery, Sections: item.ReportSections,
+		Acceptance: reportCheck{State: item.Acceptance.State, Detail: item.Acceptance.Detail},
+		Progress:   item.Progress, Delivery: item.Delivery, Sections: item.ReportSections,
 		OwnerAsk: item.OwnerAsk, OwnerAction: item.RequestedReviewAction(), NeedsOwnerReview: item.NeedsOwnerReview(),
 		Failure: item.FailureReason, Session: item.Assignment,
 		ExecutionNode: executionNodeFor(item), Project: item.Project, Worktree: item.Worktree,
 	}
+	if item.Status == assistant.InReview && item.Acceptance.State != "" && item.Acceptance.State != "passed" {
+		if item.AcceptanceStopped() && item.PreReviewStatus == assistant.PreReviewFailed && item.OwnerAsk == item.Acceptance.Detail {
+			report.OwnerAsk = ""
+			report.OwnerAction = ""
+		}
+		if report.OwnerAction != assistant.OwnerActionReply {
+			report.NeedsOwnerReview, report.OwnerAction = false, ""
+		}
+	}
+	return report
+}
+
+func (bc *boardCallCtx) taskReport(item assistant.Item) taskReport {
+	if item.Status != assistant.InReview && !item.NeedsOwnerReview() {
+		return taskReportFor(item)
+	}
+	if bc.requireItemProject(item, true) != nil {
+		report := taskReportFor(item)
+		report.NeedsOwnerReview, report.OwnerAction = false, ""
+		return report
+	}
+	if item.Status != assistant.InReview || item.Acceptance.State == "running" {
+		return taskReportFor(item)
+	}
+	charter, _, err := bc.s.store.ReadCharter(item.Project)
+	if err != nil {
+		item.Acceptance = assistant.AcceptanceResult{State: "blocked"}
+		return taskReportFor(item)
+	}
+	hash := assistant.AcceptanceRuleHash(charter.AcceptanceCommands)
+	if hash == "" {
+		item.Acceptance = assistant.AcceptanceResult{}
+		return taskReportFor(item)
+	}
+	if executionNodeFor(item) != bc.nodeID {
+		item.Acceptance = assistant.AcceptanceResult{State: "blocked"}
+		return taskReportFor(item)
+	}
+	if item.ManagedWorktree {
+		// A pending merge has its own reconciliation path and fences rechecks.
+		receipt, err := bc.s.store.TaskMerge(item.ID)
+		if err != nil {
+			item.Acceptance = assistant.AcceptanceResult{State: "blocked"}
+			return taskReportFor(item)
+		}
+		if receipt.Pending() {
+			return taskReportFor(item)
+		}
+	}
+	// Only an explicit report read for a writable local delivery inspects Git.
+	// Never run checks or mutate the stored proof while reading a report.
+	if !item.NeedsDeliveryCheck(hash) && bc.s.checkAcceptanceCurrent(bc.ctx, bc.host, item) == nil {
+		return taskReportFor(item)
+	}
+	if item.Acceptance.State == "" {
+		item.Acceptance.State = "pending"
+	} else if item.Acceptance.State == "passed" {
+		item.Acceptance = assistant.AcceptanceResult{State: "blocked"}
+	}
+	report := taskReportFor(item)
+	report.Acceptance.CanRecheck = item.PreReviewTurn == (protocol.TurnID{})
+	return report
 }
 
 func (s *BoardService) linkedTask(input json.RawMessage, node protocol.NodeID) (assistant.Item, error) {

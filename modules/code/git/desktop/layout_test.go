@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	fixtures "github.com/sailry/sailry-harness/sdk/desktop/testing"
 	"os"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	files "github.com/sailry/sailry-code/modules/code/files/desktop"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
@@ -48,10 +50,9 @@ func testDiffFooter(t *testing.T) {
 	tt2.SetLocale("en")
 	tt2.Frame()
 	tt2.Frame()
-	// The diff starts under the page's strip: no toolbar row, and no
-	// segmented choice anywhere.
+	// The shell owns the tabs. The diff starts at the top of the document.
 	text, ok := tt2.Access("New text")
-	if !ok || text.Bounds.H <= 0 || text.Bounds.Y > barHeight+1 {
+	if !ok || text.Bounds.H <= 0 || text.Bounds.Y != 0 {
 		t.Fatalf("the diff starts at %v (%v), under a toolbar's room", text.Bounds, ok)
 	}
 	edge := width - pr.view.side
@@ -60,7 +61,7 @@ func testDiffFooter(t *testing.T) {
 			t.Fatalf("a diff still has a choice of segments: %+v", e)
 		}
 	}
-	// One button ends the footer, after the counts, 4 DIPs from the main
+	// One button ends the footer, after the counts, one inset from the main
 	// area's edge and centred in the bar.
 	button := func() ui.AccessInfo {
 		t.Helper()
@@ -72,8 +73,8 @@ func testDiffFooter(t *testing.T) {
 	}
 	b := button()
 	if b.Name != en("git_diff_side_by_side") || b.Disabled || b.Bounds.W != 24 || b.Bounds.H != 24 ||
-		b.Bounds.X+b.Bounds.W != edge-4 || b.Bounds.Y != height-footer+1+float32(footer-1-24)/2 {
-		t.Fatalf("the footer's button is %+v, want 24 square ending at %v", b, edge-4)
+		b.Bounds.X+b.Bounds.W != edge-kit.PanelInset || b.Bounds.Y != height-footer+1+float32(footer-1-24)/2 {
+		t.Fatalf("the footer's button is %+v, want 24 square ending at %v", b, edge-kit.PanelInset)
 	}
 	var removed ui.Rect
 	found := false
@@ -108,7 +109,7 @@ func testDiffFooter(t *testing.T) {
 	if n := dividers(tt2); n < 2 {
 		t.Fatalf("the whole diff divides %d of its files", n)
 	}
-	if b := button(); b.Bounds.X+b.Bounds.W != edge-4 || b.Bounds.Y != height-footer+1+float32(footer-1-24)/2 {
+	if b := button(); b.Bounds.X+b.Bounds.W != edge-kit.PanelInset || b.Bounds.Y != height-footer+1+float32(footer-1-24)/2 {
 		t.Fatalf("All changes' button is at %v", b.Bounds)
 	}
 	press()
@@ -128,7 +129,7 @@ func testDiffFooter(t *testing.T) {
 		id := open()
 		tt2.Frame()
 		tt2.Frame()
-		if b := button(); pr.Git.Change() != id || b.Bounds.X+b.Bounds.W != edge-4 {
+		if b := button(); pr.Git.Change() != id || b.Bounds.X+b.Bounds.W != edge-kit.PanelInset {
 			t.Fatalf("%s: the button is at %v", id, b.Bounds)
 		}
 	}
@@ -179,7 +180,7 @@ func testLayout(t *testing.T) {
 	// grip is the handle between a stacked list and its document.
 	grip := func(tt *ui.Tester) (ui.Rect, bool) {
 		for _, e := range tt.AccessAll() {
-			if e.Role == ui.RoleSplitter && e.Bounds.H == handle {
+			if e.Role == ui.RoleSplitter && e.Bounds.W > e.Bounds.H {
 				return e.Bounds, true
 			}
 		}
@@ -210,14 +211,23 @@ func testLayout(t *testing.T) {
 			if !ok || line.X != 0 || line.W != 560 {
 				t.Fatalf("%v at 560: the handle is %v (%v)", o.tab, line, ok)
 			}
-			if row.X > 16 || row.X+row.W < 560-16 || row.Y+row.H > line.Y+handle/2 {
+			maxStart := float32(16)
+			if o.tab.Kind == Files {
+				maxStart = 22 // go.mod sits one level below the root, past its guide.
+			}
+			if row.X > maxStart || row.X+row.W < 560-16 || row.Y+row.H > line.Y+handle/2 {
 				t.Errorf("%v at 560: the list's row %v is not above the handle %v at full width", o.tab, row, line)
 			}
 			if doc.X != 0 || doc.W != 560 || doc.Y < line.Y+handle/2 {
 				t.Errorf("%v at 560: the document %v is not under the handle %v at full width", o.tab, doc, line)
 			}
 			// The list is bounded: its share of the height at most.
-			if at := line.Y + handle/2; at > ListShare*height+1 || at < 3*rowHeight {
+			at := line.Y + line.H/2
+			if o.tab.Kind == Files {
+				// Files reserves the full height of its persistent grip.
+				at = line.Y
+			}
+			if (o.tab.Kind == Files && at > ListShare*height+1) || (o.tab.Kind == Changes && at != height/2) || at < 3*rowHeight {
 				t.Errorf("%v at 560: the list is %v high of %v", o.tab, at, height)
 			}
 			tt.SetSize(900, height)
@@ -231,11 +241,11 @@ func testLayout(t *testing.T) {
 			if _, ok := grip(tt); ok {
 				t.Errorf("%v at 900: the list is still stacked", o.tab)
 			}
-			if row.X < 900-side || doc.X != 0 || doc.W != 900-side || doc.Y > 2*barHeight {
+			if row.X < 900-side || doc.X != 0 || doc.W != 900-side-pairGap || doc.Y > 2*barHeight {
 				t.Errorf("%v at 900: the row %v and the document %v are not side by side", o.tab, row, doc)
 			}
 		}
-		// A list of few rows is no higher than they are.
+		// Short change lists leave the lower preview anchored at the bottom.
 		s, pr, tt = viewTester(t, 560, &split, &share)
 		pr.Data.Changes = pr.Data.Changes[:1]
 		pr.view.nav.grouping, pr.view.nav.hierarchical = "none", false
@@ -244,8 +254,48 @@ func testLayout(t *testing.T) {
 		tt.Advance(time.Second)
 		tt.Frame()
 		line, _ := grip(tt)
-		if want := float32(barHeight + 36 + rowHeight + 8 + 49); line.Y+handle/2 != want {
-			t.Errorf("one change: the list is %v high, want its bars and row, %v; active=%+v body=%q", line.Y+handle/2, want, s.Active, tt.Texts())
+		if want := float32(height / 2); line.Y+handle/2 != want {
+			t.Errorf("one change: the list is %v high, want %v", line.Y+handle/2, want)
+		}
+	})
+	t.Run("CommitPreview", func(t *testing.T) {
+		split, share := false, float32(0)
+		s, pr, tt := viewTester(t, 560, &split, &share)
+		file := native.GitDocumentFile{FileChange: pr.Data.Changes[0]}
+		id := pr.SetGitCommit("c0ffee", "Commit", "message", []native.GitDocumentFile{file}, false)
+		show(tt, s, native.PanelTab{Kind: Changes, ID: id})
+		button, ok := tt.AccessByRole(ui.RoleButton, file.Path)
+		if !ok || button.Expanded || button.Bounds.Y < height-footer-52 || button.Bounds.X != gitRowInset+1 || button.Bounds.X+button.Bounds.W != 560-gitRowInset-1 {
+			t.Fatalf("expected a collapsed, inset file just above the footer: %v", button.Bounds)
+		}
+		expand := access(t, tt, ui.RoleButton, en("git_expand_commit"))
+		tt.Move(expand.X+expand.W/2, expand.Y+expand.H/2)
+		tt.Frame()
+		shot(t, tt, "git-commit-preview")
+		clickRole(t, tt, ui.RoleButton, file.Path, 0)
+		tt.Frame()
+		if b, ok := tt.AccessByRole(ui.RoleButton, file.Path); !ok || !b.Expanded || b.Bounds.Y < height/2 {
+			t.Fatalf("expanded preview crossed the midpoint or failed to open: %v", b.Bounds)
+		}
+		files := make([]native.GitDocumentFile, 30)
+		for i := range files {
+			files[i] = file
+			files[i].Path = fmt.Sprintf("item-%02d.go", i)
+		}
+		show(tt, s, native.PanelTab{Kind: Changes, ID: pr.SetGitCommit("abcdef", "Large", "message", files, false)})
+		first := access(t, tt, ui.RoleButton, files[0].Path)
+		if first.Y < height/2 || first.Y > height/2+12 {
+			t.Fatalf("long preview starts at %v", first)
+		}
+		tt.Scroll(100, height-100, 0, 240)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if b, ok := tt.AccessByRole(ui.RoleButton, files[0].Path); ok && b.Bounds == first {
+			t.Fatal("long preview did not scroll")
+		}
+		if len(toggles(tt)) != 1 || toggles(tt)[0].Bounds.Y < height-footer {
+			t.Fatal("footer scrolled with preview")
 		}
 	})
 	// The layout follows the width as it was laid out, with a few DIPs of
@@ -302,10 +352,10 @@ func testLayout(t *testing.T) {
 		if after := drag(-600); after.Y+handle/2 < filesLeast-1 || share < listShareMin {
 			t.Fatalf("dragged to the top the list is %v high, share %v", after.Y+handle/2, share)
 		}
-		// Another tab's list has the same share.
+		// Git caps the preview without rewriting the Files preference.
 		kept := share
 		show(tt, s, native.PanelTab{Kind: Changes, ID: "README.md"})
-		if at, _ := grip(tt); share != kept || at.Y+handle/2 > kept*height+1 {
+		if at, _ := grip(tt); share != kept || at.Y+handle/2 != height/2 {
 			t.Fatalf("Git's list is %v high with share %v, kept %v", at.Y+handle/2, share, kept)
 		}
 	})
@@ -382,14 +432,25 @@ func testEmptyCentred(t *testing.T) {
 		s.Tabs, s.Active = []native.PanelTab{o.tab}, o.tab
 		tt.Frame()
 		tt.Frame()
-		top := grip(tt).Y + handle/2
-		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{Y: top, W: 560, H: height - top})
+		if o.tab.Kind == Files {
+			if tt.HasText(en(o.key)) {
+				t.Fatal("empty stacked file browser reserved a document area")
+			}
+			for _, entry := range tt.AccessAll() {
+				if entry.Role == ui.RoleSplitter {
+					t.Fatalf("unexpected empty file splitter: %v", entry.Bounds)
+				}
+			}
+		} else {
+			top := grip(tt).Y + handle/2
+			fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{Y: top, W: 560, H: height - top})
+		}
 		tt.SetSize(900, height)
 		tt.Frame()
 		tt.Frame()
-		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{W: 900 - o.side, H: height})
+		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{W: 900 - o.side - pairGap, H: height})
 	}
-	// The rail's pages head the document with their strip of open items.
+	// Shell tabs no longer take space inside the document.
 	for _, o := range []struct {
 		kind native.PanelKind
 		key  string
@@ -402,7 +463,7 @@ func testEmptyCentred(t *testing.T) {
 		if o.kind == Changes {
 			side = pr.view.side
 		}
-		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{Y: barHeight, W: 1100 - side, H: 760 - barHeight})
+		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{W: 1100 - side, H: 760})
 	}
 }
 
@@ -477,6 +538,7 @@ const (
 	handle       = 6
 	footer       = 32
 	ListShare    = 0.38
+	pairGap      = 10
 	stackBelow   = sideWidth + 500
 	stackSlack   = 8
 	filesLeast   = barHeight + 3*rowHeight

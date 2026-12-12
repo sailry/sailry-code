@@ -13,6 +13,7 @@ import (
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
 func TestOrdinaryConversationOpensPublishedArtifact(t *testing.T) {
@@ -29,28 +30,21 @@ func TestOrdinaryConversationOpensPublishedArtifact(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
+	w.Tester.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
 	w.Tester.SetSize(1640, 960)
 	project := w.CreateProject("Artifact fixture", t.TempDir())
 	session := w.OpenProjectSession(project.ID)
 
-	w.Click(awaitAssistantTaskControl(w, func() ui.Rect { return assistantMain(w) }, ui.RoleTextField, support.Label("composer")))
-	w.Tester.Type("Publish a short review note.")
-	w.Click(awaitAssistantRecipientButton(w, support.Label("send")))
-
-	var open ui.AccessInfo
-	w.Await("the transcript did not offer the published document", func() bool {
+	w.Do(protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{
+		Session: session.ID, ExpectedRevision: session.Revision,
+		Message: protocol.ConversationInput{Text: "Publish a short review note."},
+	}})
+	w.Await("the published turn did not finish", func() bool {
 		log, ok := assistantColumnControl(w, assistantMain(w), ui.RoleLog, "")
-		if !ok || !assistantColumnText(w, log.Bounds, title) || !assistantColumnText(w, log.Bounds, reply) {
-			return false
-		}
-		entry, ok := assistantColumnControl(w, log.Bounds, ui.RoleButton, support.Label("artifact_open"))
-		stable := open.Bounds == entry.Bounds
-		open = entry
-		return ok && !open.Disabled && stable
+		return ok && assistantColumnText(w, log.Bounds, reply) && assistantColumnText(w, log.Bounds, support.Label("turn_completed"))
 	})
-
+	(&assistantResourceProbe{t: t, w: w}).clickTranscriptFileOpen(title)
 	sid := session.ID.String()
-	w.Click(open)
 	w.Await("the published note did not open beside its conversation", func() bool {
 		_, details := assistantColumns(w)
 		tab := w.App.Panel.Active

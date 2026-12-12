@@ -140,10 +140,25 @@ func (s *Service) trash(ctx context.Context, root string, paths []string, untrac
 	return nil
 }
 
-// heldByHead reports whether the HEAD tree records an entry at path. It reads
-// no blob, so it costs the same for a large file. An unborn branch holds nothing.
-func heldByHead(tree *object.Tree, path string) (bool, error) {
+// discardPath classifies a single file before any restore or Trash action.
+// Git can recursively remove a replacement directory, including ignored files,
+// or restore an entire subtree when a file path names a directory in HEAD.
+func discardPath(root string, tree *object.Tree, path string) (bool, error) {
+	target, err := safePath(root, path)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(target)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, mapError(err)
+	}
+	if err == nil && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+		return false, fault(protocol.ErrorCodeConflict, "discard requires an individual file")
+	}
 	entry, err := headEntry(tree, path)
+	if entry != nil && entry.Mode == filemode.Dir {
+		return false, fault(protocol.ErrorCodeConflict, "discard cannot restore a directory")
+	}
 	return entry != nil, err
 }
 
@@ -192,10 +207,7 @@ func (s *Service) discardAll(ctx context.Context, root string, paths []string) e
 	}
 	tracked, added := []string{}, []string{}
 	for _, path := range paths {
-		if _, err := safePath(root, path); err != nil {
-			return err
-		}
-		if held, err := heldByHead(tree, path); err != nil {
+		if held, err := discardPath(root, tree, path); err != nil {
 			return err
 		} else if held {
 			tracked = append(tracked, path)

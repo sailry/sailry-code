@@ -1,0 +1,125 @@
+name: Code macOS and Linux packages
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      triple:
+        type: string
+        required: true
+      distribution:
+        type: boolean
+        required: true
+    secrets:
+      APPLE_CERTIFICATE_P12:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_API_PRIVATE_KEY:
+        required: false
+      SAILRY_SENTRY_DSN:
+        required: false
+      SAILRY_TELEMETRY_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: go1.27.3
+  CGO_ENABLED: '0'
+  SAILRY_REVISION: ${{ github.sha }}
+
+jobs:
+  package:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GO_CACHE_ROLE: ${{ startsWith(inputs.target, 'darwin-') && 'package-macos' || 'package-host-linux' }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      SAILRY_SIGNING: ${{ startsWith(inputs.target, 'darwin-') && inputs.distribution && 'developer-id' || 'ad-hoc' }}
+      SAILRY_NOTARIZE: ${{ startsWith(inputs.target, 'darwin-') && inputs.distribution && '1' || '0' }}
+      APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+      SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
+      SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
+      SAILRY_RUST_LICENSES_CACHE: ${{ github.workspace }}/.runtime/licenses/turso-${{ inputs.triple }}
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: licenses
+        with:
+          path: .runtime/licenses/turso-${{ inputs.triple }}
+          key: code-turso-licenses-v1-${{ inputs.triple }}-${{ hashFiles('.runtime/harness/native/turso/Cargo.toml', '.runtime/harness/native/turso/Cargo.lock', '.runtime/harness/internal/node/host/deployment/dependencies.jq', '.runtime/harness/internal/node/host/deployment/licenses.sh') }}
+      - name: Pinned Rust toolchain for notices
+        if: steps.licenses.outputs.cache-hit != 'true'
+        working-directory: .runtime/harness/native/turso
+        run: rustup toolchain install
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: code-native-${{ inputs.target }}
+          path: ${{ runner.temp }}/native
+      - name: Code signing credentials
+        if: runner.os == 'macOS' && inputs.distribution
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_CERTIFICATE_P12" && test -n "$APPLE_CERTIFICATE_PASSWORD" && test -n "$APPLE_API_PRIVATE_KEY" ||
+            { echo 'The Code macOS signing secrets are not configured' >&2; exit 1; }
+          umask 077
+          certificate=$RUNNER_TEMP/code-signing.p12
+          key=$RUNNER_TEMP/code-notary.p8
+          keychain=$RUNNER_TEMP/code-signing.keychain-db
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$certificate"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          rm -f -- "$certificate"
+          printf 'APPLE_SIGNING_KEYCHAIN=%s\nAPPLE_API_KEY_PATH=%s\n' "$keychain" "$key" >> "$GITHUB_ENV"
+      - name: Code Desktop and Host
+        env:
+          TARGET: ${{ inputs.target }}
+          TRIPLE: ${{ inputs.triple }}
+        run: |
+          set -euo pipefail
+          mkdir -p .runtime/release
+          if [ "$RUNNER_OS" = macOS ]; then
+            bash cmd/sailry-code-desktop/macos/package.sh -artifacts "$RUNNER_TEMP/native"
+            cp ".runtime/package/out/$TARGET/Sailry-$TRIPLE.dmg" ".runtime/package/out/$TARGET/Sailry-$TRIPLE-unsigned.zip" .runtime/release/
+          fi
+          bash cmd/sailry-code-host/package.sh -artifacts "$RUNNER_TEMP/native"
+          cp ".runtime/host/$TRIPLE/sailry-host-$TRIPLE.tar.gz" ".runtime/host/$TRIPLE/SHA256SUMS-$TRIPLE" .runtime/release/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.distribution
+        with:
+          name: code-${{ runner.os == 'macOS' && 'macos' || 'host' }}-${{ inputs.triple }}
+          path: .runtime/release/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+      - name: Remove Code signing credentials
+        if: always() && runner.os == 'macOS' && inputs.distribution
+        run: |
+          keychain=$RUNNER_TEMP/code-signing.keychain-db
+          if test -e "$keychain"; then security delete-keychain "$keychain"; fi
+          rm -f -- "$RUNNER_TEMP/code-signing.p12" "$RUNNER_TEMP/code-notary.p8"

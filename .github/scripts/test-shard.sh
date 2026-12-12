@@ -19,37 +19,28 @@ if ! [[ "$shard" =~ ^[0-9]+$ && "$total" =~ ^[1-9][0-9]*$ ]] || [ "$shard" -ge "
   exit 2
 fi
 
-all_packages=()
-if [ -n "${SAILRY_TEST_PACKAGES_FILE:-}" ]; then
-  while IFS= read -r pkg; do
-    [ -n "$pkg" ] && all_packages+=("$pkg")
-  done < <(LC_ALL=C sort -u "$SAILRY_TEST_PACKAGES_FILE")
-else
-  unset GOROOT
-  export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
-  while IFS= read -r pkg; do
-    [ -n "$pkg" ] && all_packages+=("$pkg")
-  done < <(go list ./... | LC_ALL=C sort -u)
-fi
+unset GOROOT
+export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 GOFLAGS=-mod=readonly
 
-if [ "${#all_packages[@]}" -eq 0 ]; then
-  echo "no packages discovered for sharding" >&2
-  exit 1
+# Process substitutions discard producer exit status. Check both discovery and
+# planning before a partial result can reach go test.
+if [ -n "${SAILRY_TEST_PACKAGES_FILE:-}" ]; then
+  packages=$(cat -- "$SAILRY_TEST_PACKAGES_FILE")
+else
+  packages=$(go list ./...)
 fi
 
 # Assign packages deterministically using greedy longest-processing-time (LPT)
 # balancing so slow desktop/assembly packages never pile onto one runner while
 # guaranteeing every discovered package runs on exactly one shard.
-selected=()
-while IFS= read -r pkg; do
-  [ -n "$pkg" ] && selected+=("$pkg")
-done < <(
-  printf '%s\n' "${all_packages[@]}" | python3 -c '
+plan=$(python3 -c '
 import sys
 
 shard = int(sys.argv[1])
 total = int(sys.argv[2])
-packages = [line.strip() for line in sys.stdin if line.strip()]
+packages = {line.strip() for line in sys.stdin if line.strip()}
+if len(packages) < total:
+    sys.exit(f"cannot fill {total} shards with {len(packages)} packages")
 
 weights = {
     "internal/assembly/codedesktop": 40,
@@ -78,23 +69,26 @@ for pkg in ordered:
     buckets[target].append(pkg)
     loads[target] += weight(pkg)
 
+assigned = [pkg for bucket in buckets for pkg in bucket]
+if len(assigned) != len(packages) or set(assigned) != packages or not all(buckets):
+    sys.exit("invalid test partition")
+
 for pkg in sorted(buckets[shard]):
     print(pkg)
-' "$shard" "$total"
-)
+' "$shard" "$total" <<<"$packages")
 
+if [ -z "$plan" ]; then
+  echo "empty test shard: $shard/$total" >&2
+  exit 1
+fi
 if [ "$list_only" = true ]; then
-  if [ "${#selected[@]}" -gt 0 ]; then
-    printf '%s\n' "${selected[@]}"
-  fi
+  printf '%s\n' "$plan"
   exit 0
 fi
 
-if [ "${#selected[@]}" -eq 0 ]; then
-  exit 0
-fi
-
-unset GOROOT
-export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
+selected=()
+while IFS= read -r pkg; do
+  selected+=("$pkg")
+done <<<"$plan"
 printf 'Running shard %d/%d (%d packages)\n' "$shard" "$total" "${#selected[@]}"
 go test -p 2 -timeout 15m "${selected[@]}"

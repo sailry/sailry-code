@@ -86,14 +86,6 @@ func authorizeTaskOwnerAction(
 	return nil
 }
 
-func resolveHiddenOwnerSession(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSessionForGroup(ctx, host, assocKind, ownerKey, "", titlePrefix, true)
-}
-
-func resolveHiddenOwnerSessionFresh(ctx context.Context, host native.Host, assocKind, ownerKey, titlePrefix string) (protocol.SessionID, error) {
-	return resolveHiddenOwnerSessionForGroup(ctx, host, assocKind, ownerKey, "", titlePrefix, false)
-}
-
 func resolveTeamEffectiveLeadModel(ctx context.Context, host native.Host, team *protocol.TeamProfile) *protocol.RoleModel {
 	if team == nil {
 		return nil
@@ -147,6 +139,15 @@ func resolveHiddenOwnerSessionForGroup(ctx context.Context, host native.Host, as
 	start.Execution = protocol.ConversationExecutionTeam
 	var expectedModel *protocol.RoleModel
 	switch {
+	case ownerKey == assistant.LeadDefaultGroup:
+		// The built-in group uses the live role catalog without a team UUID.
+		roles, err := host.ListRoles(ctx)
+		if err != nil {
+			return protocol.SessionID{}, err
+		}
+		if len(roles) == 0 {
+			return protocol.SessionID{}, invalidCall("default group has no members")
+		}
 	case strings.HasPrefix(ownerKey, "team:"):
 		teamIDStr := strings.TrimPrefix(ownerKey, "team:")
 		teams, err := host.ListTeams(ctx)

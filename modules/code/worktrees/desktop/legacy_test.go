@@ -275,8 +275,10 @@ func clickMenuChoice(t *testing.T, w *support.Window, name string) {
 	w.Await("no enabled menu choice "+name, func() bool {
 		for _, role := range []ui.Role{ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio} {
 			if entry, ok := w.Tester.AccessByRole(role, name); ok && !entry.Disabled && !entry.Offscreen {
+				// The popup can still be moving on the first visible frame.
+				stable := entry.Bounds.W > 0 && entry.Bounds.H > 0 && entry.Bounds == chosen.Bounds
 				chosen = entry
-				return true
+				return stable
 			}
 		}
 		return false

@@ -262,6 +262,17 @@ func (w *databaseWindow) exercise(compiled bool) {
 	} else {
 		w.clickByName(savedName)
 	}
+	if compiled {
+		w.Await("the connection tab did not appear in the Shell header", func() bool {
+			for _, entry := range w.Tester.AccessAll() {
+				if entry.Role == ui.RoleButton && entry.Name == savedName && entry.Checked && !entry.Offscreen &&
+					entry.Bounds.W > 0 && entry.Bounds.Y+entry.Bounds.H <= native.HeaderHeight {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	w.expand("main", "fixture_rows")
 	w.Click(w.control(ui.RoleButton, "New query"))
 	const query = "SELECT id, label FROM fixture_rows"

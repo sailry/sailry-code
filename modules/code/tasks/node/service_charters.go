@@ -40,14 +40,16 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 	switch call.Action {
 	case "charter_save":
 		var req struct {
-			Project          protocol.ProjectID      `json:"project"`
-			ExpectedRevision uint64                  `json:"expected_revision"`
-			Lead             *string                 `json:"lead,omitempty"`
-			Goal             string                  `json:"goal,omitempty"`
-			Autonomy         assistant.Autonomy      `json:"autonomy,omitempty"`
-			Brief            assistant.BriefSchedule `json:"brief,omitzero"`
-			Heartbeat        int                     `json:"heartbeat,omitempty"`
-			DailyWakeLimit   *int                    `json:"daily_wake_limit,omitempty"`
+			Project            protocol.ProjectID      `json:"project"`
+			ExpectedRevision   uint64                  `json:"expected_revision"`
+			Lead               *string                 `json:"lead,omitempty"`
+			Goal               string                  `json:"goal,omitempty"`
+			Autonomy           assistant.Autonomy      `json:"autonomy,omitempty"`
+			Brief              assistant.BriefSchedule `json:"brief,omitzero"`
+			AcceptanceCommands *string                 `json:"acceptance_commands"`
+			InspectionPaused   *bool                   `json:"inspection_paused,omitempty"`
+			Heartbeat          int                     `json:"heartbeat,omitempty"`
+			DailyWakeLimit     *int                    `json:"daily_wake_limit,omitempty"`
 			// ExecutorModel is kept when absent; null or an empty provider or
 			// model clears it.
 			ExecutorModel json.RawMessage `json:"executor_model,omitempty"`
@@ -82,8 +84,8 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 			lead = existingCharter.Lead
 		}
 		if lead != assistant.LeadBot {
-			if !strings.HasPrefix(lead, "team:") {
-				return nil, nil, invalidCall("select a group to lead the project")
+			if !strings.HasPrefix(lead, "team:") && !strings.HasPrefix(lead, "role:") {
+				return nil, nil, invalidCall("select a group or Bot to lead the project")
 			}
 			previousLead := ""
 			if req.Lead == nil && hasExisting {
@@ -114,7 +116,20 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 				}
 			}
 		}
+		paused := existingCharter.InspectionPaused
+		if req.InspectionPaused != nil {
+			paused = *req.InspectionPaused
+		}
+		commands := existingCharter.AcceptanceCommands
+		if req.AcceptanceCommands != nil && commands != *req.AcceptanceCommands {
+			if !native.IsLocalProcessOwner(ctx) {
+				return nil, nil, permissionDenied("only the local owner can configure delivery checks")
+			}
+			commands = *req.AcceptanceCommands
+		}
 		saved, err := s.store.SaveCharter(assistant.Charter{
+			AcceptanceCommands:   commands,
+			InspectionPaused:     paused,
 			Project:              req.Project,
 			Lead:                 lead,
 			LeadChangedAt:        nowOrWall(host).UnixMilli(),
@@ -188,7 +203,7 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 			resolveInboxNotices(ctx, host, dismissed...)
 		}
 		if rmErr := errors.Join(
-			reconcileCharterSchedules(ctx, host, assistant.Charter{Project: req.Project}),
+			reconcileProjectSchedules(ctx, host, s.store, assistant.Charter{Project: req.Project}),
 			removeNeedsInputSchedulesForProject(ctx, host, req.Project),
 		); rmErr != nil {
 			sdklogging.Warn("tasks", "remove_charter_schedules", sdklogging.ErrorDetail(rmErr))
@@ -438,6 +453,16 @@ func validateOwnerCatalog(ctx context.Context, host native.Host, owner, previous
 	}
 	switch kind {
 	case "team":
+		if owner == assistant.LeadDefaultGroup {
+			roles, err := host.ListRoles(ctx)
+			if err != nil {
+				return err
+			}
+			if len(roles) == 0 {
+				return invalidCall("default group has no members")
+			}
+			return nil
+		}
 		teams, err := host.ListTeams(ctx)
 		if err != nil {
 			return err

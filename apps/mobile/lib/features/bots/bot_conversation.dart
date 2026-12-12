@@ -130,7 +130,10 @@ List<Widget> buildBotConversationActions(
           : () => showAppSheet<void>(
               context,
               l10n.tasksAndDetails,
-              child: _BotTasksSheet(host: desktop, session: session),
+              child: taskSheetContent(
+                desktop,
+                _BotTasksSheet(host: desktop, session: session),
+              ),
             ),
     ),
   ];
@@ -193,7 +196,8 @@ class _BotConversationSettingsSheetState
     final latest = objects(
       widget.host.snapshot['sessions'],
     ).where((s) => text(s['id']) == id).firstOrNull;
-    if (latest != null) {
+    if (latest != null &&
+        number(latest['revision']) >= number(_session['revision'])) {
       setState(() => _session = latest);
     }
   }
@@ -202,24 +206,34 @@ class _BotConversationSettingsSheetState
       .where((p) => objects(p['models']).isNotEmpty)
       .toList();
 
-  Future<void> _saveConfig(Map<String, dynamic> nextConfig) async {
+  Future<void> _saveConfig(Map<String, dynamic> changes) async {
     if (_saving || !widget.host.connected) return;
+    // A model picker can outlive the configuration it opened with. Merge only
+    // the chosen fields into the same snapshot that supplies the revision.
+    final current = _session;
     setState(() => _saving = true);
     try {
       final response = await widget.host.command('set_session_config', {
-        'session': _session['id'],
-        'expected_revision': _session['revision'],
-        'config': nextConfig,
+        'session': current['id'],
+        'expected_revision': current['revision'],
+        'config': {...object(current['config']), ...changes},
       });
-      if (mounted && response['data'] is Map) {
-        setState(() => _session = object(response['data']));
-      }
+      _acceptSession(response);
     } catch (error) {
       if (mounted) {
         showToast(context, failureLabel(error, translate: context.tr));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _acceptSession(Map<String, dynamic> response) {
+    final updated = object(response['data']);
+    if (mounted &&
+        updated['id'] == _session['id'] &&
+        number(updated['revision']) >= number(_session['revision'])) {
+      setState(() => _session = updated);
     }
   }
 
@@ -239,9 +253,7 @@ class _BotConversationSettingsSheetState
           model,
         ),
       );
-      if (mounted && response['data'] is Map) {
-        setState(() => _session = object(response['data']));
-      }
+      _acceptSession(response);
     } catch (error) {
       if (mounted) {
         showToast(context, failureLabel(error, translate: context.tr));
@@ -310,6 +322,9 @@ class _BotConversationSettingsSheetState
     final desktop = _desktopFor(context, widget.host);
     final contact = _resolveSessionContact(desktop, _session);
     final config = object(_session['config']);
+    final kind = object(_session['association'])['kind'];
+    final configurable =
+        kind == botDeskAssociationKind || kind == squadDeskAssociationKind;
     final teamState = SessionTeam(
       _session,
       objects(widget.host.snapshot['teams']),
@@ -509,14 +524,14 @@ class _BotConversationSettingsSheetState
                         enabled: !_saving && widget.host.connected,
                         onCycle: (nextSpeed) {
                           final next = Map<String, dynamic>.from(
-                            object(config['features']),
+                            object(object(_session['config'])['features']),
                           );
                           if (nextSpeed.isEmpty) {
                             next.remove('speed');
                           } else {
                             next['speed'] = nextSpeed;
                           }
-                          unawaited(_saveConfig({...config, 'features': next}));
+                          unawaited(_saveConfig({'features': next}));
                         },
                       ),
                     AppIcon(
@@ -533,7 +548,6 @@ class _BotConversationSettingsSheetState
                         onChosen: (chosen) async {
                           if (chosen == null) return;
                           await _saveConfig({
-                            ...config,
                             'provider': chosen['provider'],
                             'credential': chosen['credential'],
                             'model': chosen['model'],
@@ -546,31 +560,40 @@ class _BotConversationSettingsSheetState
             ],
           ),
 
-        // Bot/Group permissions match Desktop's 2-option model:
-        // Smart permissions (project, legacy ask normalizes here) and Full access (full).
+        // Restricted discussions are fixed to Ask. A desk can still carry
+        // that value until its owner explicitly chooses Smart or Full.
         ListGroup(
           key: const ValueKey('bot-settings-permission'),
           title: context.tr('conversationPermission'),
           children: [
-            ListGroupRow(
-              key: const ValueKey('bot-settings-permission-project'),
-              title: l10n.smartPermissions,
-              subtitle: l10n.smartPermissionsSubtitle,
-              selected: config['permission'] != 'full',
-              onTap: _saving
-                  ? null
-                  : () => _saveConfig({...config, 'permission': 'project'}),
-            ),
-            ListGroupRow(
-              key: const ValueKey('bot-settings-permission-full'),
-              title: context.tr('conversationFull'),
-              subtitle: context.tr('conversationFullDescription'),
-              color: SailryTheme.statusColor(context, StatusTone.warning),
-              selected: config['permission'] == 'full',
-              onTap: _saving
-                  ? null
-                  : () => _saveConfig({...config, 'permission': 'full'}),
-            ),
+            if (!configurable || config['permission'] == 'ask')
+              ListGroupRow(
+                key: const ValueKey('bot-settings-permission-ask'),
+                title: context.tr('conversationAsk'),
+                subtitle: context.tr('conversationAskDescription'),
+                selected: config['permission'] == 'ask',
+              ),
+            if (configurable) ...[
+              ListGroupRow(
+                key: const ValueKey('bot-settings-permission-smart'),
+                title: l10n.smartPermissions,
+                subtitle: l10n.smartPermissionsSubtitle,
+                selected: config['permission'] == 'smart',
+                onTap: _saving || !widget.host.connected
+                    ? null
+                    : () => _saveConfig({'permission': 'smart'}),
+              ),
+              ListGroupRow(
+                key: const ValueKey('bot-settings-permission-full'),
+                title: context.tr('conversationFull'),
+                subtitle: context.tr('conversationFullDescription'),
+                color: SailryTheme.statusColor(context, StatusTone.warning),
+                selected: config['permission'] == 'full',
+                onTap: _saving || !widget.host.connected
+                    ? null
+                    : () => _saveConfig({'permission': 'full'}),
+              ),
+            ],
           ],
         ),
       ],
@@ -835,8 +858,6 @@ class _BotTasksSheetState extends State<_BotTasksSheet> {
                         host: host,
                         itemId: id,
                         initialItem: item,
-                        onMutated: () =>
-                            unawaited(loadAssistantBoardItems(host)),
                       ),
                     );
                   },

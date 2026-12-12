@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	dispatchModeSelectionRules = "Dispatching (`dispatch_project_task`): " +
-		"Structure the owner's request into a clear Markdown `message` in the owner's language using an ordered numbered list (`1. ...`, `2. ...`) with a short `title`, preserving the owner's exact goals and authorizations. " +
+	dispatchModeSelectionRules = "Dispatching (`dispatch_project_task`): Quote the relevant owner request verbatim, including exclusions and authorization limits. Keep verified context separate. Never broaden scope, prescribe an unrequested solution, or add acceptance criteria. " +
+		"Use a short title and self-contained message in the owner's language. " +
 		"Worktree isolation is on-demand: default to `\"main\"` (or follow the existing session's worktree when continuing an `item`) and use `isolation: \"worktree\"` only when separate branch isolation is needed. " +
 		"Keep one cohesive goal in one task; only split (`parent_task`) when deliverables are independent. " +
 		"When continuing the same work stream and context is modest, pass `item` (+ `revision`) on `dispatch_project_task` to reuse the existing session (with optional `role` to switch Bot). " +
@@ -133,7 +133,14 @@ func (c contactIdentity) ownsTask(item assistant.Item) bool {
 		}
 		return item.BelongsToGroup(c.key) && c.speaker != "" && item.ContactExecutor() == c.speaker
 	}
-	return item.ContactExecutor() == c.key
+	return item.BelongsToBot(c.key)
+}
+
+func (c contactIdentity) readCards(ctx context.Context, store *assistant.Store, node protocol.NodeID, projects map[protocol.ProjectID]string, input protocol.ReadProjectTaskInput) (assistant.ProjectTaskCards, error) {
+	if strings.HasPrefix(c.key, "team:") {
+		return store.ReadGroupCards(ctx, node, c.key, projects, input)
+	}
+	return store.ReadContactCards(ctx, node, c.key, projects, input)
 }
 
 func externalChannelOrigin(pkg string) native.TurnOrigin {
@@ -150,47 +157,27 @@ const maxOpenTaskContextLines = 10
 // belonging to contactKey (optionally filtered to project and excluding excludeID)
 // so interactive Bot chats and pre-review wakes stay aware of open cards.
 func openContactTasksSummary(svc *BoardService, contactKey string, project protocol.ProjectID, excludeID uint64) string {
-	return openContactTasksSummaryForExecutor(svc, contactKey, "", project, excludeID)
+	contact := contactIdentity{key: assistant.NormalizeContactKey(contactKey), isGroupLead: true}
+	return contact.openTasksSummary(svc, func(it assistant.Item) bool {
+		return it.ID != excludeID && (project == (protocol.ProjectID{}) || it.Project == project)
+	})
 }
 
-func openContactTasksSummaryForExecutor(svc *BoardService, contactKey, executorFilter string, project protocol.ProjectID, excludeID uint64) string {
-	if svc == nil || svc.store == nil {
+func (c contactIdentity) openTasksSummary(svc *BoardService, visible func(assistant.Item) bool) string {
+	if svc == nil || svc.store == nil || c.empty() {
 		return ""
 	}
-	target := assistant.NormalizeContactKey(contactKey)
-	if target == "" {
-		target = strings.TrimSpace(contactKey)
-	}
-	if target == "" {
-		return ""
-	}
-	execFilter := assistant.NormalizeContactKey(executorFilter)
 	items, err := svc.store.List()
 	if err != nil || len(items) == 0 {
 		return ""
 	}
-	charters, _ := svc.store.ListChartersMap()
+
 	var waiting, active []assistant.Item
 	// Iterate newest-first so capping at maxOpenTaskContextLines retains the
 	// most recent open tasks instead of dropping them.
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.ID == excludeID || it.Finished() {
-			continue
-		}
-		if project != (protocol.ProjectID{}) && it.Project != project {
-			continue
-		}
-		ownerKey, ok := taskHasDeskOwner(it)
-		if !ok {
-			if ch, hasCharter := charters[it.Project]; hasCharter {
-				ownerKey = assistant.NormalizeContactKey(ch.Lead)
-			}
-		}
-		if ownerKey != target {
-			continue
-		}
-		if execFilter != "" && it.ContactExecutor() != execFilter {
+		if it.Finished() || !visible(it) || !c.ownsTask(it) {
 			continue
 		}
 		if it.NeedsOwnerAction() || it.Status == assistant.InReview {
@@ -230,51 +217,18 @@ func isExternalChannelTurn(inv *native.AgentInvocation) bool {
 }
 
 func liveContact(ctx context.Context, host native.Host, inv *native.AgentInvocation) (contactIdentity, error) {
-	s := inv.Session
-	a := s.Association
-	if host == nil || !codeContact(a) || a.Members != nil || a.Channel != nil ||
-		s.Archived || s.Project != nil || s.ProjectTask != nil || s.Delegation != nil || inv.ProjectTask != nil ||
-		(inv.Run.TurnOrigin != nil && !isExternalChannelTurn(inv) && !isTriageHandoffTurn(inv) && !isOwnerPreReviewTurn(inv) && !isOwnerApprovalReviewTurn(inv) && !isMemberOpinionsTurn(inv)) ||
-		s.Config.Resource != nil || s.Config.Assistant != nil || inv.Turn.Config.Resource != nil || inv.Turn.Config.Assistant != nil {
-		return contactIdentity{}, permissionDenied("a contact requires a private owner discussion")
+	info, ok, err := bot.ResolveLiveContact(ctx, host, inv, "sailry-code", isTaskTurnOrigin)
+	if err != nil {
+		return contactIdentity{}, err
 	}
-	roles := inv.Turn.Roles
-	if a.Kind == assistant.BotDeskAssociation {
-		if roles.Team != nil || len(roles.Profiles) != 1 || roles.Profiles[0].ID.String() != a.ID {
-			return contactIdentity{}, permissionDenied("contact identity does not match the captured Bot")
-		}
-		all, err := host.ListRoles(ctx)
-		if err != nil {
-			return contactIdentity{}, err
-		}
-		if slices.ContainsFunc(all, func(r protocol.RoleProfile) bool { return r.ID.String() == a.ID }) {
-			key := "role:" + a.ID
-			return contactIdentity{key: key, speaker: key}, nil
-		}
-	} else {
-		if roles.Team == nil || roles.Team.ID.String() != a.ID {
-			return contactIdentity{}, permissionDenied("contact identity does not match the captured squad")
-		}
-		all, err := host.ListTeams(ctx)
-		if err != nil {
-			return contactIdentity{}, err
-		}
-		for _, team := range all {
-			if team.ID.String() != a.ID {
-				continue
-			}
-			if team.Lead != nil && (roles.SelectedRole == (protocol.RoleID{}) || !slices.Contains(team.Members, roles.SelectedRole)) {
-				return contactIdentity{}, permissionDenied("group speaker is not a current member")
-			}
-			speaker := ""
-			if roles.SelectedRole != (protocol.RoleID{}) {
-				speaker = "role:" + roles.SelectedRole.String()
-			}
-			isLead := team.Lead == nil || *team.Lead == roles.SelectedRole
-			return contactIdentity{key: "team:" + a.ID, speaker: speaker, isGroupLead: isLead, groupObserver: roles.GroupObserver}, nil
-		}
+	if !ok {
+		return contactIdentity{}, permissionDenied("a current private contact is required")
 	}
-	return contactIdentity{}, permissionDenied("this contact was removed; its conversation is read-only")
+	return taskContact(info), nil
+}
+
+func taskContact(info bot.ContactInfo) contactIdentity {
+	return contactIdentity{key: info.Key, speaker: info.Speaker, isGroupLead: strings.HasPrefix(info.Key, "team:") && info.IsGroupLead, groupObserver: info.GroupObserver}
 }
 
 func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
@@ -282,6 +236,10 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 	if err != nil {
 		return nil, err
 	}
+	return toolsForContact(ctx, host, inv, owner)
+}
+
+func toolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, owner contactIdentity) ([]native.Tool, error) {
 	svc, ok := boardServiceFor(host)
 	if !ok || svc.store == nil {
 		return nil, nil
@@ -352,7 +310,7 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 			// prevents models from polling running tasks to review inline.
 			continue
 		case "return_task_for_rework":
-			if !user.Local || planMode {
+			if !user.Local || planMode || !ownerConfirmationTurn(inv) {
 				continue
 			}
 			tool, err = buildReturnTaskForReworkTool(spec, taskHost, svc, inv, protocol.ProjectID{})
@@ -429,12 +387,7 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 				if err != nil {
 					return toolFaultResult(err)
 				}
-				var page assistant.ProjectTaskCards
-				if strings.HasPrefix(current.key, "team:") {
-					page, err = svc.store.ReadGroupCards(ctx, host.LocalNodeID(), current.key, projects, input)
-				} else {
-					page, err = svc.store.ReadContactCards(ctx, host.LocalNodeID(), current.key, projects, input)
-				}
+				page, err := current.readCards(ctx, svc.store, host.LocalNodeID(), projects, input)
 				if err != nil {
 					return toolFaultResult(err)
 				}
@@ -471,6 +424,8 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 			var memberCatalog string
 			if inv.Session.Association.Kind == assistant.BotDeskAssociation && inv.Session.Association.ID != "" {
 				memberCatalog = fmt.Sprintf("\nYour Bot link: [%s](sailry-bot://role/%s).", compactLine(title, 60), inv.Session.Association.ID)
+			} else if owner.key == assistant.LeadDefaultGroup {
+				instructions = "Dispatch project work for this built-in group without a team or role ID. " + dispatchModeSelectionRules + "Use list_project_tasks for group tasks. " + coordinatorRules
 			} else if inv.Session.Association.Kind == assistant.SquadDeskAssociation {
 				teams, err := host.ListTeams(ctx)
 				if err != nil {

@@ -3,15 +3,18 @@ package git
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	idxfmt "github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sailry/sailry-harness/sdk/native/files"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -36,33 +39,74 @@ func (s *Service) UpdateIndex(ctx context.Context, root string, input protocol.C
 	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	return s.publishIndex(ctx, root, input.ExpectedIndex, input.ExpectedHead, func(_ *gogit.Repository, idx *idxfmt.Index, tree *object.Tree) error {
+	return s.publishIndex(ctx, root, input.ExpectedIndex, input.ExpectedHead, func(_ *gogit.Repository, updates *bytes.Buffer, tree *object.Tree) error {
 		for _, path := range input.Paths {
 			if err := checkContext(ctx); err != nil {
 				return err
 			}
-			if err := setIndexReference(idx, tree, path); err != nil {
+			entry, err := headEntry(tree, path)
+			if err != nil {
 				return err
+			}
+			// A directory in HEAD is unstaged by its individual files.
+			if entry == nil || entry.Mode == filemode.Dir {
+				writeIndexEntry(updates, path, 0, plumbing.ZeroHash)
+			} else {
+				writeIndexEntry(updates, path, entry.Mode, entry.Hash)
 			}
 		}
 		return nil
 	}, nil)
 }
 
-// dropIndexEntries removes path from the index. An entry about to be added
-// also displaces what cannot coexist with it, as git add does: the entries
-// below path and the entries that are one of its parent directories.
-func dropIndexEntries(idx *idxfmt.Index, path string, adding bool) {
-	kept := idx.Entries[:0]
-	for _, entry := range idx.Entries {
-		if entry.Name == path || adding && (strings.HasPrefix(entry.Name, path+"/") || strings.HasPrefix(path, entry.Name+"/")) {
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	idx.Entries = kept
+// writeIndexEntry emits one literal --index-info record. Mode zero removes only
+// that path. Git's --replace handles file/directory conflicts for additions.
+func writeIndexEntry(updates *bytes.Buffer, path string, mode filemode.FileMode, hash plumbing.Hash) {
+	fmt.Fprintf(updates, "%o %s\t%s\x00", uint32(mode), hash.String(), path)
 }
-func (s *Service) publishIndex(ctx context.Context, root, expected string, expectedHead *string, mutate func(*gogit.Repository, *idxfmt.Index, *object.Tree) error, verify func() error) (protocol.GitIndex, error) {
+
+// Detached index writes must use Git's own codec. go-git drops flags such
+// as assume-unchanged on unrelated entries when re-encoding the whole index.
+type gitIndexFileKey struct{}
+
+func (s *Service) indexCandidate(ctx context.Context, root string, anchor *os.Root, original, updates []byte) ([]byte, error) {
+	name := "sailry-index-" + rand.Text()
+	if original != nil {
+		file, err := anchor.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		_, err = file.Write(original)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = anchor.Remove(name)
+			return nil, mapError(err)
+		}
+	}
+	defer anchor.Remove(name)
+	defer anchor.Remove(name + ".lock")
+	ctx = context.WithValue(ctx, gitIndexFileKey{}, filepath.Join(anchor.Name(), name))
+	// A detached write is preparation, so it must not notify worktree hooks.
+	// Even an empty update needs a candidate when the index was absent.
+	args := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false",
+		"update-index", "--force-write-index", "--add", "--replace", "-z", "--index-info"}
+	if _, err := s.command(ctx, root, args, updates, false); err != nil {
+		return nil, err
+	}
+	info, err := anchor.Lstat(name)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxIndexBytes {
+		return nil, invalid("expected a bounded regular Git index")
+	}
+	data, err := anchor.ReadFile(name)
+	return data, mapError(err)
+}
+
+func (s *Service) publishIndex(ctx context.Context, root, expected string, expectedHead *string, mutate func(*gogit.Repository, *bytes.Buffer, *object.Tree) error, verify func() error) (protocol.GitIndex, error) {
 	limited, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	r, err := s.openReadWorktree(limited, root)
@@ -92,7 +136,7 @@ func (s *Service) publishIndex(ctx context.Context, root, expected string, expec
 			_ = anchor.Remove("index.lock")
 		}
 	}()
-	revision, err := indexRevision(root, r)
+	original, revision, err := readIndex(filepath.Join(dir, "index"))
 	if err != nil {
 		return protocol.GitIndex{}, err
 	}
@@ -116,20 +160,21 @@ func (s *Service) publishIndex(ctx context.Context, root, expected string, expec
 	if err != nil {
 		return protocol.GitIndex{}, err
 	}
-	if err := mutate(r, idx, tree); err != nil {
+	var updates bytes.Buffer
+	if err := mutate(r, &updates, tree); err != nil {
 		return protocol.GitIndex{}, err
 	}
 	if err := checkContext(limited); err != nil {
 		return protocol.GitIndex{}, err
 	}
-	var candidate bytes.Buffer
-	if err := idxfmt.NewEncoder(&candidate).Encode(idx); err != nil {
-		return protocol.GitIndex{}, mapError(err)
+	candidate, err := s.indexCandidate(limited, root, anchor, original, updates.Bytes())
+	if err != nil {
+		return protocol.GitIndex{}, err
 	}
-	if candidate.Len() > 16*1024*1024 {
-		return protocol.GitIndex{}, invalid("Git index exceeds the operation size limit")
+	if err := checkContext(limited); err != nil {
+		return protocol.GitIndex{}, err
 	}
-	if _, err = lock.Write(candidate.Bytes()); err != nil {
+	if _, err = lock.Write(candidate); err != nil {
 		return protocol.GitIndex{}, mapError(err)
 	}
 	if err = lock.Sync(); err != nil {
@@ -171,7 +216,7 @@ func (s *Service) publishIndex(ctx context.Context, root, expected string, expec
 		return protocol.GitIndex{}, fault(protocol.ErrorCodeOutcomeUnknown, "Git index publication could not be confirmed")
 	}
 	s.Invalidate(root)
-	sum := blake3.Sum256(candidate.Bytes())
+	sum := blake3.Sum256(candidate)
 	return protocol.GitIndex{Revision: hex.EncodeToString(sum[:])}, nil
 }
 func sameString(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
@@ -196,7 +241,7 @@ func (s *Service) EditIndex(ctx context.Context, root, path, expectedIndex strin
 	if err := s.requireUnfiltered(ctx, root, path); err != nil {
 		return protocol.GitIndex{}, err
 	}
-	return s.publishIndex(ctx, root, expectedIndex, expectedHead, func(r *gogit.Repository, idx *idxfmt.Index, _ *object.Tree) error {
+	return s.publishIndex(ctx, root, expectedIndex, expectedHead, func(r *gogit.Repository, updates *bytes.Buffer, _ *object.Tree) error {
 		source, err := indexContent(r, path, protocol.MAX_EDIT_BYTES)
 		if err != nil {
 			return err
@@ -229,30 +274,7 @@ func (s *Service) EditIndex(ctx context.Context, root, path, expectedIndex strin
 		if err != nil {
 			return err
 		}
-		dropIndexEntries(idx, path, true)
-		// No size is recorded, as after git update-index --cacheinfo: Git then
-		// compares content. A size that is not the worktree file's makes git
-		// status list the file without comparing it.
-		idx.Entries = append(idx.Entries, &idxfmt.Entry{Name: path, Hash: hash, Mode: source.mode})
+		writeIndexEntry(updates, path, source.mode, hash)
 		return nil
 	}, verify)
-}
-
-func setIndexReference(idx *idxfmt.Index, tree *object.Tree, path string) error {
-	if tree == nil {
-		dropIndexEntries(idx, path, false)
-		return nil
-	}
-	entry, err := headEntry(tree, path)
-	if err != nil {
-		return err
-	}
-	// A directory in HEAD is not a file to restore; its files are unstaged by their own paths.
-	if entry == nil || entry.Mode == filemode.Dir {
-		dropIndexEntries(idx, path, false)
-		return nil
-	}
-	dropIndexEntries(idx, path, true)
-	idx.Entries = append(idx.Entries, &idxfmt.Entry{Name: path, Hash: entry.Hash, Mode: entry.Mode})
-	return nil
 }

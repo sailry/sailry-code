@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sailry_bridge/api/connection.dart';
 import 'package:sailry_code_mobile/assembly/code.dart';
 import 'package:sailry_code_mobile/features/bots/assistant_board.dart';
 import 'package:sailry_code_mobile/features/bots/bots_l10n.dart';
@@ -51,7 +52,163 @@ Map<String, dynamic> _moduleResult(Map<String, dynamic> output) => {
   'data': {'output': output},
 };
 
+class _Revoked extends Fake implements Connection {
+  final updates = _RevokedUpdates();
+  @override
+  Future<Updates> watch() async => updates;
+  @override
+  Future<void> close() async {}
+  @override
+  void dispose() {}
+}
+
+class _RevokedUpdates extends Fake implements Updates {
+  bool first = true;
+  final stopped = Completer<String>();
+  @override
+  Future<String> next() {
+    if (first) {
+      first = false;
+      return Future.value(
+        '{"connected":false,"error":{"code":"permission_denied"}}',
+      );
+    }
+    return stopped.future;
+  }
+
+  @override
+  Future<void> close() async {
+    if (!stopped.isCompleted) stopped.complete('{}');
+  }
+
+  @override
+  void dispose() {}
+}
+
 void main() {
+  test('a delayed board cannot overwrite a post-review refresh', () async {
+    final delayed = Completer<Map<String, dynamic>>();
+    final started = Completer<void>();
+    final cache = _DiskBackedQueryCache();
+    var calls = 0;
+    final host = HostConnection.test(
+      id: 'desktop',
+      label: 'Desktop',
+      command: (_, _) async {
+        if (++calls == 1) {
+          started.complete();
+          return delayed.future;
+        }
+        return _moduleResult({'items': [], 'version': 'new'});
+      },
+    )..cache = cache;
+    addTearDown(host.dispose);
+    addTearDown(cache.close);
+    final before = loadAssistantBoardItems(host);
+    await started.future;
+    invalidateAssistantBoardCache(host);
+    expect(await loadAssistantBoardItems(host), isEmpty);
+    delayed.complete(
+      _moduleResult({
+        'version': 'old',
+        'items': [
+          {'id': 1, 'status': 'in_review'},
+        ],
+      }),
+    );
+    await expectLater(before, throwsA(isA<CommandFailure>()));
+    expect(calls, 2);
+    expect(cachedAssistantBoardItems(host), isEmpty);
+    expect(cache.disk.values.single, contains('"version":"new"'));
+  });
+
+  test('invalidating task 1 preserves 10 and 11 across restart', () async {
+    final cache = _DiskBackedQueryCache();
+    final host = HostConnection.test(
+      id: 'desktop',
+      label: 'Desktop',
+      command: (_, raw) async => _moduleResult({'id': raw!['input']['item']}),
+    )..cache = cache;
+    for (final id in [1, 10, 11]) {
+      await readTaskReport(host, {'item': id});
+    }
+    invalidateTaskReportCache(host, 1);
+    expect(cachedTaskReport(host, 1), isNull);
+    expect(cachedTaskReport(host, 10), isNotNull);
+    expect(cache.disk.length, 2);
+    host.dispose();
+    await cache.close();
+    final cold = HostConnection.test(
+      id: 'desktop',
+      label: 'Desktop',
+      connected: false,
+    )..cache = _DiskBackedQueryCache(cache.disk);
+    addTearDown(cold.dispose);
+    addTearDown(cold.cache!.close);
+    expect(await restoreTaskReport(cold, 1), isNull);
+    for (final id in [10, 11]) {
+      expect((await restoreTaskReport(cold, id))?['id'], id);
+    }
+  });
+
+  testWidgets(
+    'revocation retires reports and pending requests, unlike a network outage',
+    (tester) async {
+      final cache = _DiskBackedQueryCache();
+      final delayed = Completer<Map<String, dynamic>>();
+      final host = HostConnection.test(
+        id: 'desktop',
+        label: 'Desktop',
+        snapshot: {'sessions': []},
+        connection: _Revoked(),
+        command: (_, raw) async {
+          if (raw!['action'] == 'command_center_list') {
+            return _moduleResult({
+              'items': [
+                {'id': 7, 'title': 'Private task'},
+              ],
+            });
+          }
+          if (raw['input']['item'] == 8) return delayed.future;
+          return _moduleResult({'id': 7, 'title': 'Private task'});
+        },
+      )..cache = cache;
+      final session = AppSession.test(hosts: [host]);
+      await loadAssistantBoardItems(host);
+      await tester.pumpWidget(
+        SessionScope(
+          session: session,
+          child: MaterialApp(home: BotTaskDetailPage(host: host, itemId: 7)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pending = readTaskReport(host, {'item': 8});
+      host.connected = false;
+      host.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text('Private task'), findsOneWidget);
+      expect(cachedTaskReport(host, 7), isNotNull);
+      final watch = host.watch();
+      await tester.pumpAndSettle();
+      expect(find.text('Private task'), findsNothing);
+      expect(cachedTaskReport(host, 7), isNull);
+      expect(cachedAssistantBoardItems(host), isNull);
+      expect(cache.disk, isEmpty);
+      host.error = null;
+      host.connected = true;
+      host.notifyListeners();
+      delayed.complete(_moduleResult({'id': 8, 'title': 'Older request'}));
+      await expectLater(pending, throwsA(isA<CommandFailure>()));
+      expect(cachedTaskReport(host, 8), isNull);
+      expect(cache.disk.keys.where((key) => key.endsWith('/8/')), isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await session.close();
+      await watch;
+      session.dispose();
+      await cache.close();
+    },
+  );
+
   test('Code demo reviews use the displayed task revision', () async {
     final session = AppSession.test(createDemo: codeAssembly.createDemo);
     addTearDown(() async {
@@ -163,7 +320,7 @@ void main() {
       await settle();
 
       // Bot conversation has top-right Tasks button and Bot-specific settings
-      // with Desktop's 2-option Bot permission model (smart + full).
+      // that show the demo's current Ask setting and supported desk choices.
       expect(
         find.byKey(const ValueKey('bot-conversation-tasks')),
         findsOneWidget,
@@ -179,7 +336,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('bot-settings-permission-project')),
+        find.byKey(const ValueKey('bot-settings-permission-smart')),
         findsOneWidget,
       );
       expect(
@@ -188,7 +345,7 @@ void main() {
       );
       expect(
         find.byKey(const ValueKey('bot-settings-permission-ask')),
-        findsNothing,
+        findsOneWidget,
       );
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -224,7 +381,10 @@ void main() {
       )..cache = firstCache;
       final seeded = await loadAssistantBoardItems(seededHost);
       expect(seeded, hasLength(1));
-      expect(disk['${seededHost.cacheScope}metadata/assistant_board_v1'], isNotNull);
+      expect(
+        disk['${seededHost.cacheScope}metadata/assistant_board_v1'],
+        isNotNull,
+      );
       seededHost.dispose();
       await firstCache.close();
 
@@ -326,7 +486,7 @@ void main() {
       final liveReport = await readTaskReport(seededHost, {'item': 42});
       expect(liveReport?['delivery'], 'Cached delivery body');
       expect(
-        disk['${seededHost.cacheScope}detail/assistant_task_report/42'],
+        disk['${seededHost.cacheScope}detail/assistant_task_report/42/'],
         isNotNull,
       );
       seededHost.dispose();
@@ -335,11 +495,19 @@ void main() {
       // 1. Offline cold launch renders cached report without desktopOffline error,
       // and keeps review buttons hidden while offline.
       final offlineCache = _DiskBackedQueryCache(disk);
+      var requests = 0;
       final offlineHost = HostConnection.test(
         id: 'desktop',
         label: 'Desktop',
         connected: false,
-        command: (_, _) async => fail('Should not query while offline'),
+        command: (_, _) async {
+          requests++;
+          return _moduleResult({
+            ...liveReport!,
+            'title': 'Updated on desktop',
+            'revision': 6,
+          });
+        },
       )..cache = offlineCache;
       final offlineSession = AppSession.test(hosts: [offlineHost]);
 
@@ -363,6 +531,13 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('task-detail-accept')), findsNothing);
+      expect(requests, 0);
+      offlineHost.connected = true;
+      offlineHost.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      expect(find.text('Updated on desktop'), findsOneWidget);
+      expect(find.byKey(const ValueKey('task-detail-accept')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await offlineSession.close();
@@ -392,7 +567,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(find.text('Verify SWR detail'), findsOneWidget);
+      expect(find.text('Updated on desktop'), findsOneWidget);
       expect(
         find.text('Cached delivery body', findRichText: true),
         findsOneWidget,
@@ -408,6 +583,7 @@ void main() {
   testWidgets(
     'BotsPage freezes host updates while covered by a pushed route and resumes once uncovered',
     (tester) async {
+      final requests = <Map<String, dynamic>>[];
       final host = HostConnection.test(
         id: 'desktop',
         label: 'Desktop',
@@ -420,7 +596,16 @@ void main() {
         },
         command: (_, raw) async {
           if (raw?['action'] == 'command_center_list') {
-            return _moduleResult({'version': 'v1', 'items': const []});
+            requests.add(raw!['input'] as Map<String, dynamic>);
+            if (requests.length == 1) {
+              return _moduleResult({'version': 'v1', 'items': const []});
+            }
+            return _moduleResult({
+              'version': 'v2',
+              'items': [
+                {'id': 7, 'title': 'Desktop delivery', 'status': 'in_review'},
+              ],
+            });
           }
           return {'data': {}};
         },
@@ -463,11 +648,15 @@ void main() {
       await tester.pump();
       expect(find.text('Renamed Bot', skipOffstage: false), findsNothing);
       expect(find.text('Alpha Bot', skipOffstage: false), findsOneWidget);
+      expect(requests, hasLength(1));
 
       // Returning to BotsPage refreshes it once the pop transition completes.
       navigator.currentState!.pop();
       await tester.pumpAndSettle();
       expect(find.text('Renamed Bot'), findsOneWidget);
+      expect(requests, hasLength(2));
+      expect(requests.last['since_version'], 'v1');
+      expect(find.textContaining('Desktop delivery'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await session.close();

@@ -97,6 +97,9 @@ func (f *projectSessionResourceFixture) sendMessage(s projectSessionSource, prom
 		}
 	}
 	f.w.Click(field)
+	f.w.Await(s.title+" composer did not receive focus", func() bool {
+		return f.w.App.FocusedConversation() == s.id() && f.w.Tester.Focused(support.Label("composer"))
+	})
 	f.w.Tester.Type(prompt)
 	f.w.Click(awaitAssistantRecipientButton(f.w, support.Label("send")))
 	f.w.Await(s.title+" reply did not complete with "+wantText, func() bool {

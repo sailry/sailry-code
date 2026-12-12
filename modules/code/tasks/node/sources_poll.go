@@ -687,6 +687,16 @@ func pollProjectSources(
 	now time.Time,
 	onlySourceID string,
 ) pollSourcesResult {
+	onlySourceID = strings.TrimSpace(onlySourceID)
+	return pollSelectedSources(ctx, host, svc, projectID, now, func(src assistant.ProjectSource) bool {
+		if onlySourceID != "" {
+			return src.ID == onlySourceID
+		}
+		return src.Enabled
+	})
+}
+
+func pollSelectedSources(ctx context.Context, host native.Host, svc *BoardService, projectID protocol.ProjectID, now time.Time, include func(assistant.ProjectSource) bool) pollSourcesResult {
 	var res pollSourcesResult
 	if host == nil || svc == nil || svc.store == nil || projectID == (protocol.ProjectID{}) {
 		return res
@@ -695,19 +705,9 @@ func pollProjectSources(
 	if err != nil || len(sources) == 0 {
 		return res
 	}
-	onlySourceID = strings.TrimSpace(onlySourceID)
 	targets := make([]assistant.ProjectSource, 0, len(sources))
 	for _, src := range sources {
-		if !src.Kind.Polled() {
-			continue
-		}
-		if onlySourceID != "" {
-			if src.ID == onlySourceID {
-				targets = append(targets, src)
-			}
-			continue
-		}
-		if src.Enabled {
+		if src.Kind.Polled() && include(src) {
 			targets = append(targets, src)
 		}
 	}

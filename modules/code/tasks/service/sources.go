@@ -127,45 +127,47 @@ type DismissedTriageRef struct {
 // ProjectSource binds one external feed to a Work project. Polled sources use
 // a connector account. Push sources retain their own authenticated binding.
 type ProjectSource struct {
-	ID                 string                      `json:"id"`
-	Project            protocol.ProjectID          `json:"project,omitzero"`
-	Revision           uint64                      `json:"revision"`
-	Kind               SourceKind                  `json:"kind"`
-	Name               string                      `json:"name,omitempty"`
-	Account            protocol.ConnectorAccountID `json:"account,omitzero"`
-	Enabled            bool                        `json:"enabled"`
-	Driver             string                      `json:"driver,omitempty"`
-	ConfiguredSecrets  []string                    `json:"configured_secrets,omitempty"`
-	PackageID          string                      `json:"package_id,omitempty"`
-	Target             string                      `json:"target,omitempty"`
-	TargetRecipient    string                      `json:"target_recipient,omitempty"`
-	AllowOwnerCommands bool                        `json:"allow_owner_commands,omitempty"`
-	OwnerExternalID    string                      `json:"owner_external_id,omitempty"`
-	ExternalMembers    []ExternalMember            `json:"external_members,omitempty"`
-	GitLabProjectPath  string                      `json:"gitlab_project_path,omitempty"`
-	LinearTeamKey      string                      `json:"linear_team_key,omitempty"`
-	LinearStates       []string                    `json:"linear_states,omitempty"`
-	JiraProjectKey     string                      `json:"jira_project_key,omitempty"`
-	JiraJQL            string                      `json:"jira_jql,omitempty"`
-	FeedURL            string                      `json:"feed_url,omitempty"`
-	Config             map[string]string           `json:"config,omitempty"`
-	FeishuAppID        string                      `json:"feishu_app_id,omitempty"`
-	FeishuOwner        string                      `json:"feishu_owner,omitempty"`
-	Binding            string                      `json:"binding,omitempty"`
-	Owner              string                      `json:"owner,omitempty"`
-	Repo               string                      `json:"repo,omitempty"`
-	Branch             string                      `json:"branch,omitempty"`
-	IncludeIssues      bool                        `json:"include_issues,omitempty"`
-	IncludePRs         bool                        `json:"include_prs,omitempty"`
-	IncludeCI          bool                        `json:"include_ci,omitempty"`
-	Labels             []string                    `json:"labels,omitempty"`
-	SentryOrg          string                      `json:"sentry_org,omitempty"`
-	SentryProject      string                      `json:"sentry_project,omitempty"`
-	SentryQuery        string                      `json:"sentry_query,omitempty"`
-	TwoWay             SourceTwoWay                `json:"two_way,omitzero"`
-	Cursor             SourceCursor                `json:"cursor,omitzero"`
-	CreatedAt          int64                       `json:"created_at,omitempty"`
-	UpdatedAt          int64                       `json:"updated_at,omitempty"`
+	// SubscriptionContact routes polled feedback independently of the inspection lead.
+	SubscriptionContact string                      `json:"subscription_contact,omitempty"`
+	ID                  string                      `json:"id"`
+	Project             protocol.ProjectID          `json:"project,omitzero"`
+	Revision            uint64                      `json:"revision"`
+	Kind                SourceKind                  `json:"kind"`
+	Name                string                      `json:"name,omitempty"`
+	Account             protocol.ConnectorAccountID `json:"account,omitzero"`
+	Enabled             bool                        `json:"enabled"`
+	Driver              string                      `json:"driver,omitempty"`
+	ConfiguredSecrets   []string                    `json:"configured_secrets,omitempty"`
+	PackageID           string                      `json:"package_id,omitempty"`
+	Target              string                      `json:"target,omitempty"`
+	TargetRecipient     string                      `json:"target_recipient,omitempty"`
+	AllowOwnerCommands  bool                        `json:"allow_owner_commands,omitempty"`
+	OwnerExternalID     string                      `json:"owner_external_id,omitempty"`
+	ExternalMembers     []ExternalMember            `json:"external_members,omitempty"`
+	GitLabProjectPath   string                      `json:"gitlab_project_path,omitempty"`
+	LinearTeamKey       string                      `json:"linear_team_key,omitempty"`
+	LinearStates        []string                    `json:"linear_states,omitempty"`
+	JiraProjectKey      string                      `json:"jira_project_key,omitempty"`
+	JiraJQL             string                      `json:"jira_jql,omitempty"`
+	FeedURL             string                      `json:"feed_url,omitempty"`
+	Config              map[string]string           `json:"config,omitempty"`
+	FeishuAppID         string                      `json:"feishu_app_id,omitempty"`
+	FeishuOwner         string                      `json:"feishu_owner,omitempty"`
+	Binding             string                      `json:"binding,omitempty"`
+	Owner               string                      `json:"owner,omitempty"`
+	Repo                string                      `json:"repo,omitempty"`
+	Branch              string                      `json:"branch,omitempty"`
+	IncludeIssues       bool                        `json:"include_issues,omitempty"`
+	IncludePRs          bool                        `json:"include_prs,omitempty"`
+	IncludeCI           bool                        `json:"include_ci,omitempty"`
+	Labels              []string                    `json:"labels,omitempty"`
+	SentryOrg           string                      `json:"sentry_org,omitempty"`
+	SentryProject       string                      `json:"sentry_project,omitempty"`
+	SentryQuery         string                      `json:"sentry_query,omitempty"`
+	TwoWay              SourceTwoWay                `json:"two_way,omitzero"`
+	Cursor              SourceCursor                `json:"cursor,omitzero"`
+	CreatedAt           int64                       `json:"created_at,omitempty"`
+	UpdatedAt           int64                       `json:"updated_at,omitempty"`
 
 	// UnconfirmedWrites records original targets that need inspection independently of polling.
 	UnconfirmedWrites map[string]string `json:"unconfirmed_writes,omitempty"`
@@ -174,21 +176,22 @@ type ProjectSource struct {
 // TriageItem represents a polled external item (GitHub issue/PR/CI failure or
 // Sentry issue) awaiting owner or lead triage before becoming a board card.
 type TriageItem struct {
-	ID          uint64               `json:"id"`
-	Key         string               `json:"key"`
-	Project     protocol.ProjectID   `json:"project"`
-	SourceID    string               `json:"source_id"`
-	Ref         protocol.ExternalRef `json:"ref"`
-	Title       string               `json:"title"`
-	Summary     string               `json:"summary,omitempty"`
-	Author      string               `json:"author,omitempty"`
-	Labels      []string             `json:"labels,omitempty"`
-	Status      string               `json:"status"`
-	CIState     string               `json:"ci_state,omitempty"`
-	CardID      uint64               `json:"card_id,omitempty"`
-	FirstSeenAt int64                `json:"first_seen_at"`
-	UpdatedAt   int64                `json:"updated_at"`
-	UpdatedSeq  uint64               `json:"updated_seq,omitempty"`
+	SubscriptionContact string               `json:"subscription_contact,omitempty"`
+	ID                  uint64               `json:"id"`
+	Key                 string               `json:"key"`
+	Project             protocol.ProjectID   `json:"project"`
+	SourceID            string               `json:"source_id"`
+	Ref                 protocol.ExternalRef `json:"ref"`
+	Title               string               `json:"title"`
+	Summary             string               `json:"summary,omitempty"`
+	Author              string               `json:"author,omitempty"`
+	Labels              []string             `json:"labels,omitempty"`
+	Status              string               `json:"status"`
+	CIState             string               `json:"ci_state,omitempty"`
+	CardID              uint64               `json:"card_id,omitempty"`
+	FirstSeenAt         int64                `json:"first_seen_at"`
+	UpdatedAt           int64                `json:"updated_at"`
+	UpdatedSeq          uint64               `json:"updated_seq,omitempty"`
 }
 
 // ExternalRefKey returns the canonical deduplication key "<provider>:<kind>:<id>".
@@ -330,6 +333,10 @@ func validSourceRecipient(recipient string) bool {
 }
 
 func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
+	draft.SubscriptionContact = strings.TrimSpace(draft.SubscriptionContact)
+	if draft.SubscriptionContact != "" && (!draft.Kind.Polled() || !currentContactLead(draft.SubscriptionContact)) {
+		return ProjectSource{}, errors.New("invalid subscription contact")
+	}
 	draft.ConfiguredSecrets = nil
 	if draft.Kind != SourceKindChannel {
 		draft.Driver = ""
@@ -849,6 +856,12 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 
 	next := normalized
+	if existing.SubscriptionContact != "" && next.Kind.Polled() {
+		if next.SubscriptionContact != "" && existing.SubscriptionContact != next.SubscriptionContact {
+			return ProjectSource{}, errors.New("subscription belongs to another contact")
+		}
+		next.SubscriptionContact = existing.SubscriptionContact
+	}
 	next.UnconfirmedWrites = existing.UnconfirmedWrites
 	next.Binding = existing.Binding
 	editingChannel := existing.Kind.Channel() && next.Kind.Channel() && strings.HasPrefix(existing.TargetRecipient, "team:") && next.TargetRecipient == existing.TargetRecipient
@@ -1007,6 +1020,20 @@ func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError 
 	return cloneProjectSource(data.Sources[idx]), nil
 }
 
+// Older subscriptions followed the project lead implicitly. Keep them with
+// that contact if the project is unlinked or reassigned.
+func (data *storeData) pinProjectSubscriptions(ch Charter) {
+	if !currentContactLead(ch.Lead) {
+		return
+	}
+	for i := range data.Sources {
+		src := &data.Sources[i]
+		if src.Project == ch.Project && src.Kind.Polled() && src.SubscriptionContact == "" {
+			src.SubscriptionContact = ch.Lead
+		}
+	}
+}
+
 // DeleteProjectSource removes a project or contact external source when expectedRevision matches.
 func (s *Store) DeleteProjectSource(project protocol.ProjectID, id string, expectedRevision uint64) error {
 	id = strings.TrimSpace(id)
@@ -1028,6 +1055,18 @@ func (s *Store) DeleteProjectSource(project protocol.ProjectID, id string, expec
 	}
 	if data.Sources[idx].Revision != expectedRevision {
 		return ErrRevisionConflict
+	}
+	if src := data.Sources[idx]; src.Kind.Polled() {
+		contact := src.SubscriptionContact
+		if i := data.charterIndex(project); contact == "" && i >= 0 {
+			contact = data.Charters[i].Lead
+		}
+		for i := range data.TriageItems {
+			item := &data.TriageItems[i]
+			if item.Project == project && item.SourceID == id {
+				item.SubscriptionContact = contact
+			}
+		}
 	}
 	data.Sources = slices.Delete(data.Sources, idx, idx+1)
 	return s.save(data)
@@ -1470,6 +1509,7 @@ func (data *storeData) upsertTriage(node protocol.NodeID, project protocol.Proje
 					existing.Ref = incoming.Ref
 					existing.Key = incoming.Key
 					existing.SourceID = incoming.SourceID
+					existing.SubscriptionContact = ""
 					existing.Title = incoming.Title
 					existing.Summary = incoming.Summary
 					existing.Author = incoming.Author

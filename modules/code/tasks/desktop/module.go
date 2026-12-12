@@ -53,6 +53,8 @@ func BotOptions(board *Board) []bot.Option {
 		bot.WithSidebarItemDecorator(bv.decorateSidebarItem),
 		bot.WithAboveChatSlot(bv.renderAboveChatChips),
 		bot.WithInspectorSections(bv.buildInspectorSections),
+		bot.WithInspectorChannels(true),
+		bot.WithOpenInspectorOnSelect(true),
 		bot.WithProfileStats(bv.buildProfileStats),
 		bot.WithPromptStarters(bv.buildPromptStarters),
 	}

@@ -102,6 +102,15 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 		}
 		return snapshot.Screen.VT != nil && strings.Contains(string(snapshot.Screen.VT.Bytes), codeSSHGreeting)
 	})
+	w.Await("the connection tab did not appear in the Shell header", func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == ui.RoleButton && entry.Name == profile.Name && entry.Checked && !entry.Offscreen &&
+				entry.Bounds.W > 0 && entry.Bounds.Y+entry.Bounds.H <= native.HeaderHeight {
+				return true
+			}
+		}
+		return false
+	})
 	w.checkSSHSplit()
 	w.checkSSHFiles(trusted)
 	w.checkSSHResourceEntry()
@@ -343,18 +352,23 @@ func (w *codeSSHWindow) checkSSHResourceEntry() {
 		if !ok || terminal.W <= 0 {
 			return false
 		}
-		assistant, ok := w.Tester.Find(sshText("ssh_assistant"))
-		if !ok || assistant.W <= 0 || assistant.X < terminal.X+terminal.W-1 {
-			return false
-		}
+		// The main card's toggle and the right card's title share a label.
+		const top = native.HeaderHeight + 1
+		var heading, action bool
 		for _, entry := range w.Tester.AccessAll() {
+			b := entry.Bounds
+			if entry.Offscreen || b.W <= 0 || b.X < terminal.X+terminal.W-1 || b.Y < top || b.Y+b.H > top+44 {
+				continue
+			}
+			if entry.Name == sshText("ssh_assistant") {
+				heading = true
+			}
 			if (entry.Role == ui.RoleButton || entry.Role == ui.RoleMenuButton) &&
-				(entry.Name == support.Label("chat_new") || entry.Name == support.Label("chat_connection_history")) &&
-				!entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.X >= terminal.X+terminal.W-1 {
-				return true
+				(entry.Name == support.Label("chat_new") || entry.Name == support.Label("chat_connection_history")) {
+				action = true
 			}
 		}
-		return false
+		return heading && action
 	})
 }
 

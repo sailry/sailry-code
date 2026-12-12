@@ -173,6 +173,15 @@ func (s *Store) ImportNodeWorkDetailed(node protocol.NodeID, work protocol.Proje
 // to initialOwner while still recording the execution session's target in
 // Item.WorkExecutor.
 func (s *Store) ImportNodeWorkDetailedWithOwner(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner string) (before, after Item, effect NodeWorkEffect, err error) {
+	return s.ImportDeskWork(node, work, initialOwner, "")
+}
+
+// ImportDeskWork retains the dispatching group even for built-in groups
+// that have no UUID in the execution protocol. Later reports cannot reassign it.
+func (s *Store) ImportDeskWork(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner, group string) (before, after Item, effect NodeWorkEffect, err error) {
+	if group != "" && (!strings.HasPrefix(group, "team:") || !validOwner(group)) {
+		return Item{}, Item{}, NodeWorkEffect{}, ErrAssignmentConflict
+	}
 	if node == (protocol.NodeID{}) {
 		return Item{}, Item{}, NodeWorkEffect{}, errors.New("task Node is required")
 	}
@@ -182,7 +191,7 @@ func (s *Store) ImportNodeWorkDetailedWithOwner(node protocol.NodeID, work proto
 	if err != nil {
 		return Item{}, Item{}, NodeWorkEffect{}, err
 	}
-	before, after, effect, err = data.mergeNodeWorkWithOwner(node, work, strings.TrimSpace(initialOwner))
+	before, after, effect, err = data.mergeNodeWorkForDesk(node, work, strings.TrimSpace(initialOwner), group)
 	if err != nil || !effect.Changed {
 		return before, after, effect, err
 	}
@@ -193,10 +202,10 @@ func (s *Store) ImportNodeWorkDetailedWithOwner(node protocol.NodeID, work proto
 }
 
 func (data *storeData) mergeNodeWork(node protocol.NodeID, work protocol.ProjectTaskWork) (before, after Item, effect NodeWorkEffect, err error) {
-	return data.mergeNodeWorkWithOwner(node, work, "")
+	return data.mergeNodeWorkForDesk(node, work, "", "")
 }
 
-func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner string) (before, after Item, effect NodeWorkEffect, err error) {
+func (data *storeData) mergeNodeWorkForDesk(node protocol.NodeID, work protocol.ProjectTaskWork, initialOwner, group string) (before, after Item, effect NodeWorkEffect, err error) {
 	key := nodeWorkKey{node, work.ID}
 	parent, child, owner, err := readNodeWork(work)
 	if err != nil {
@@ -249,11 +258,14 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 		}
 		id = assigned
 	}
+	if group != "" && work.SourceGroup != nil && *work.SourceGroup != (protocol.TeamID{}) && group != "team:"+work.SourceGroup.String() {
+		return Item{}, Item{}, NodeWorkEffect{}, ErrAssignmentConflict
+	}
 	if id == 0 {
 		id = data.nextItemID()
 		data.Items = append(data.Items, Item{
 			ID: id, Node: node, Project: work.Project, Title: strings.TrimSpace(work.Title),
-			Description: work.Message, Status: Todo, CreatedAt: work.CreatedAt,
+			Description: work.Message, Status: Todo, CreatedAt: work.CreatedAt, SourceGroup: group,
 		})
 	}
 	item, err := data.item(id)
@@ -418,6 +430,9 @@ func (data *storeData) mergeNodeWorkWithOwner(node protocol.NodeID, work protoco
 	}
 	if old.Session != parent {
 		record.PreviousSession = old.Session
+	}
+	if item.DeliveryVersion != old.DeliveryVersion || effect.Started || item.Status == Failed {
+		data.resetDeliveryCheck(item)
 	}
 	if err := data.recordChange(item, record); err != nil {
 		return before, before, NodeWorkEffect{}, err

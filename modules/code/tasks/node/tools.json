@@ -3,7 +3,7 @@
     {
       "name": "dispatch_project_task",
       "operation": "project_tasks.start",
-      "description": "Dispatch or continue an independent project task (1 card = 1 primary execution session with full repo access). Pass exact `project`, short `title`, and self-contained numbered `message` in the owner's language (distill prior findings/paths directly—never paste raw prior session UUIDs). `isolation` defaults to `\"main\"`; use `\"worktree\"` only when separate branch isolation is needed. Pick executor (`role` + `mode: \"code\"` for single-Bot work; `team` + `mode: \"flagship\"` for cross-specialty team delivery; or a matching registered plugin mode). Pass `task` or `item` (+ `revision`) to continue an existing card (reuses idle session in-place, steers running session mid-flight if role/mode/worktree unchanged, opens fresh linked session only if context is too large). Pass `resolves` to close related cards on completion or `supersedes` to replace and cancel an unfinished card. After receiving the started receipt, IMMEDIATELY report `[#T-<item>](sailry-task://<item>)` and end your turn without polling.",
+      "description": "Dispatch or continue an independent project task (one card per goal, subject to project permissions). Pass exact `project`, short `title`, and self-contained `message` quoting the relevant request, exclusions and authorization limits verbatim in the owner's language (distill prior findings/paths directly—never paste raw prior session UUIDs). `isolation` defaults to `\"main\"`; use `\"worktree\"` only when separate branch isolation is needed. Pick executor (`role` + `mode: \"code\"` for single-Bot work; `team` + `mode: \"flagship\"` for cross-specialty team delivery; or a matching registered plugin mode). Pass `task` or `item` (+ `revision`) to continue an existing card (reuses idle session in-place, steers running session mid-flight if role/mode/worktree unchanged, opens fresh linked session only if context is too large). Pass `resolves` to close related cards on completion or `supersedes` to replace and cancel an unfinished card. Report queued or started according to the receipt with `[#T-<item>](sailry-task://<item>)` and end your turn without polling.",
       "initial": true,
       "display": {
         "label": "Dispatch project task",
@@ -409,7 +409,7 @@
     },
     {
       "name": "return_task_for_rework",
-      "description": "Send follow-up or continuation instructions back to a task's existing execution session: in background pre-review ONLY for transient execution failures, objective mechanical worktree/merge blockers (uncommitted edits or Git merge conflict), or explicit peer-review (`reviewer_role`) defects; in interactive owner chat when the owner requests rework or resuming a failed, interrupted, or cancelled task from its existing progress. Moves the task back to in_progress and resumes its execution session asynchronously (capped at 2 automatic rounds during background pre-review; never marks a task Done).",
+      "description": "Resume the same card only when the owner explicitly requests changes or a retry. Preserve the original goals and constraints. Never request rework during background review.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -443,7 +443,7 @@
     },
     {
       "name": "complete_task_pre_review",
-      "description": "Settle a completed or failed task run and publish a concise Evidence-Pack briefing in the owner's language. Keep `summary` to 1 outcome-first conclusion sentence; use `done`/`skipped` for 2-4 crisp bullets (key changes, verification results, verbatim URLs/ports/commits/artifacts when present, genuine caveats only; omit empty fields) and optional 2-3 `sections` (`{title, desc <=200 chars, content}`) for card detail. Choose `outcome`: `done` for completed work (automatically merges clean isolated worktree branches into main and cleans up), `merge` ONLY if pre-merge owner sign-off was explicitly requested, `confirm`/`reply` when owner sign-off or choice is required, or `failed` when unrecoverable. Set one-sentence `owner_ask` for merge/confirm/reply/failed; leave empty for `done`.",
+      "description": "Settle a completed or failed task run and publish a concise Evidence-Pack briefing in the owner's language. Keep `summary` to 1 outcome-first conclusion sentence; use `done`/`skipped` for 2-4 crisp bullets (key changes, verification results, verbatim URLs/ports/commits/artifacts when present, genuine caveats only; omit empty fields) and optional 2-3 `sections` (`{title, desc <=200 chars, content}`) for card detail. Report `outcome`: `done` for documented completion (the runtime independently checks merge permissions and the recorded commit), `merge` ONLY if pre-merge owner sign-off was explicitly requested, `confirm`/`reply` when owner sign-off or choice is required, or `failed` when unrecoverable. Set one-sentence `owner_ask` for merge/confirm/reply/failed; leave empty for `done`.",
       "parameters": {
         "type": "object",
         "properties": {

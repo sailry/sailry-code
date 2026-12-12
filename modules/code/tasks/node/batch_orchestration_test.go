@@ -14,6 +14,14 @@ import (
 )
 
 func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
+	testPeerReviewBatch(t, "done")
+}
+
+func TestBatchSynthesisCannotOverrideFailedPeerReview(t *testing.T) {
+	testPeerReviewBatch(t, "failed")
+}
+
+func testPeerReviewBatch(t *testing.T, verdict string) {
 	store := assistant.NewStore(t.TempDir())
 	now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	project := protocol.ProjectID{0x61}
@@ -92,6 +100,10 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 	wrapped := wrapOrchestratedDispatchTool(baseTool, host, svc, coordInv, true)
 	if !strings.Contains(string(wrapped.SchemaJSON), `"batch_id"`) || !strings.Contains(string(wrapped.SchemaJSON), `"reviewer_role"`) || !strings.Contains(string(wrapped.SchemaJSON), `"supersedes"`) {
 		t.Fatalf("augmented dispatch schema missing orchestration properties: %s", string(wrapped.SchemaJSON))
+	}
+	selfReview, _ := json.Marshal(map[string]any{"project": project.String(), "title": "Review", "message": "Check behavior", "role": protocol.RoleReference{ID: reviewerID, Revision: 1}, "reviewer_role": reviewerID.String()})
+	if res := wrapped.Execute(t.Context(), native.ToolRequest{ID: "self", Name: "dispatch_project_task", Arguments: selfReview}); res.Failure == nil || createdItem != 0 {
+		t.Fatalf("self-review reached dispatch: %+v", res)
 	}
 	wrapArgs, _ := json.Marshal(map[string]any{
 		"project":       project.String(),
@@ -182,10 +194,20 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, outcome := range []string{"", "done", "confirm", "reply", "merge"} {
+		args, _ := json.Marshal(map[string]any{"item": itemA.ID, "outcome": outcome, "summary": "Incomplete verification", "owner_ask": "Clarify the expected result"})
+		if res := peerComplete.Execute(t.Context(), native.ToolRequest{Arguments: args}); res.Failure == nil {
+			t.Fatalf("accepted unresolved peer decision: %q", outcome)
+		}
+	}
+	stillPending, _, err := store.Item(itemA.ID)
+	if err != nil || !stillPending.NeedsPeerReview() || len(host.published) != 0 {
+		t.Fatalf("peer review bypassed: %+v %v", stillPending, err)
+	}
 	peerArgs, _ := json.Marshal(map[string]any{
 		"item":    itemA.ID,
-		"outcome": "done",
-		"summary": "复审确认 store.go:88 竞态属实。",
+		"outcome": verdict,
+		"summary": "Checked store.go:88",
 	})
 	peerRes := peerComplete.Execute(t.Context(), native.ToolRequest{ID: "peer-1", Name: "complete_task_pre_review", Arguments: peerArgs})
 	if peerRes.Error || peerRes.Failure != nil {
@@ -288,6 +310,24 @@ func TestBatchBarrierSynthesisAndIndependentPeerReview(t *testing.T) {
 	}
 	if len(host.deliveries) != 1 || !strings.Contains(host.deliveries[0].Text, "#T-2") || !strings.Contains(host.deliveries[0].Text, "#T-3") || !strings.Contains(host.deliveries[0].Text, "核心共识") {
 		t.Fatalf("expected 1 unified synthesis delivery linking both tasks, got %+v", host.deliveries)
+	}
+
+	after, _, err := store.Item(itemA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict == "failed" {
+		if after.Status != assistant.Failed || after.PreReviewStatus != assistant.PreReviewFailed || after.PeerReviewedVersion != 0 || !after.BatchSynthesized {
+			t.Fatalf("peer failure lost after synthesis: %+v", after)
+		}
+		sibling, _, err := store.Item(itemB.ID)
+		if err != nil || sibling.Status != assistant.Done {
+			t.Fatalf("unrelated sibling blocked: %+v %v", sibling, err)
+		}
+		return
+	}
+	if after.Status != assistant.Done || after.PeerReviewedVersion == 0 {
+		t.Fatalf("peer approval lost: %+v", after)
 	}
 
 	// 3. Verify request_member_opinions publishes wake and queues [members..., coordinator] into group chat.

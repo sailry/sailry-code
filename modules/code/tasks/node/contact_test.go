@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -176,9 +177,12 @@ func TestAnswerableTaskGroupScopeAndCancelled(t *testing.T) {
 	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, otherMemberContact); err == nil {
 		t.Fatal("non-lead member should not answer another member's group task")
 	}
-	// Member itself can also answer its own assigned task from its DM.
-	if got, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, dmContact); err != nil || got.ID != groupItem.ID {
-		t.Fatalf("member DM answerableTask = (%+v, %v), want item %d", got, err, groupItem.ID)
+	// A private conversation cannot take over the same Bot's group assignment.
+	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, dmContact); err == nil {
+		t.Fatal("private Bot answered a group question")
+	}
+	if _, err := answerableTask(svc, node, dmExec, protocol.ProjectID{}, dmContact); err != nil {
+		t.Fatalf("private Bot answering its own task: %v", err)
 	}
 	// Group lead cannot answer a member's private DM task.
 	if _, err := answerableTask(svc, node, dmExec, protocol.ProjectID{}, leadContact); err == nil {
@@ -194,5 +198,120 @@ func TestAnswerableTaskGroupScopeAndCancelled(t *testing.T) {
 	}
 	if _, err := answerableTask(svc, node, groupExec, protocol.ProjectID{}, contactIdentity{}); err == nil {
 		t.Fatal("cancelled task should not be answerable by Sailry")
+	}
+}
+
+func TestContactTasksAcrossConversationsStayInTheirDesk(t *testing.T) {
+	project, other := protocol.ProjectID{4}, protocol.ProjectID{5}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{project: "Allowed"})
+	node := host.LocalNodeID()
+	member := "role:" + protocol.RoleID{1}.String()
+	peer := "role:" + protocol.RoleID{2}.String()
+	group := "team:" + protocol.TeamID{3}.String()
+	otherGroup := "team:" + protocol.TeamID{4}.String()
+	add := func(title, owner, source string, project protocol.ProjectID) assistant.Item {
+		t.Helper()
+		item, err := store.Create(assistant.Draft{Title: title, Project: project, Node: node, Owner: owner, SourceGroup: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	dm := add("private work", member, "", project)
+	grouped := add("first squad", member, group, project)
+	sibling := add("peer assignment", peer, group, project)
+	add("second squad", member, otherGroup, project)
+	add("restricted project", member, "", other)
+	add("restricted group", member, group, other)
+	scope := native.ProjectTaskBoardScope{Node: node, Project: project}
+	private := taskBoard{svc: svc, contact: contactIdentity{key: member, speaker: member}}
+	page, err := private.readCards(t.Context(), scope, protocol.ReadProjectTaskInput{})
+	if err != nil || len(page.Tasks) != 1 || page.Tasks[0].Item != dm.ID || page.NextBefore != nil {
+		t.Fatalf("private list: %+v %v", page, err)
+	}
+	if _, err := private.ReadProject(t.Context(), scope, protocol.ReadProjectTaskInput{Item: &grouped.ID}); err == nil {
+		t.Fatal("read group card by ID")
+	}
+	if _, err := private.CheckCardStart(t.Context(), scope, grouped.ID, grouped.Revision, nil); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("start group card: %v", err)
+	}
+	if _, err := private.AssignOwner(t.Context(), scope, protocol.AssignProjectTaskOwnerInput{Item: grouped.ID, Revision: grouped.Revision}); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("assign group card: %v", err)
+	}
+	team := taskBoard{svc: svc, contact: contactIdentity{key: group, speaker: member}}
+	if err := team.checkContactCard(scope, grouped.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.checkContactCard(scope, sibling.ID); err == nil {
+		t.Fatal("member took over a teammate's assignment")
+	}
+	team.contact.isGroupLead = true
+	if err := team.checkContactCard(scope, sibling.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		contact bot.ContactInfo
+		want    []string
+	}{
+		{bot.ContactInfo{Key: member, Speaker: member}, []string{"private work"}},
+		{bot.ContactInfo{Key: group, Speaker: member}, []string{"first squad"}},
+		{bot.ContactInfo{Key: group, Speaker: peer, IsGroupLead: true}, []string{"first squad", "peer assignment"}},
+		{bot.ContactInfo{Key: group, GroupObserver: true}, nil},
+	} {
+		for _, sid := range []protocol.SessionID{{11}, {12}} {
+			inv := &native.AgentInvocation{Session: protocol.Session{ID: sid}}
+			parts, err := taskPromptContributor(t.Context(), host, inv, tc.contact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(parts, "\n")
+			if strings.Count(got, "sailry-task://") != len(tc.want) {
+				t.Fatalf("%s summary: %s", tc.contact.Key, got)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("missing %q in %s", want, got)
+				}
+			}
+		}
+	}
+}
+
+func TestBuiltInGroupContactAndTaskScope(t *testing.T) {
+	ctx := t.Context()
+	host := &stage2ToolHost{}
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Writer", Revision: 1}
+	host.roles = []protocol.RoleProfile{role}
+	inv := &native.AgentInvocation{}
+	inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: "default"}
+	inv.Turn.Roles.Execution = protocol.ConversationExecutionTeam
+	inv.Turn.Roles.SelectedRole = role.ID
+	contact, err := liveContact(ctx, host, inv)
+	if err != nil || contact.key != assistant.LeadDefaultGroup || !contact.isGroupLead {
+		t.Fatalf("default group: %+v, %v", contact, err)
+	}
+	scope := native.ProjectTaskBoardScope{ProfileDir: t.TempDir(), Node: protocol.NodeID{1}, Project: protocol.ProjectID{2}}
+	board := taskBoard{contact: contact}
+	src, exec := protocol.SessionID{3}, protocol.SessionID{4}
+	work := protocol.ProjectTaskWork{ID: protocol.NewRequestID(), Project: scope.Project, Revision: 1, Title: "Review", State: protocol.ProjectTaskWorkQueued, Source: &src, Session: &exec}
+	id, _, err := board.RecordStartedWorkItem(ctx, scope, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := board.storeFor(scope)
+	work.Revision++
+	work.State = protocol.ProjectTaskWorkInProgress
+	_, item, _, err := store.ImportNodeWorkDetailed(scope.Node, work)
+	if err != nil || item.ID != id || !contact.ownsTask(item) || item.BelongsToBot(contact.speaker) {
+		t.Fatalf("group assignment: %+v, %v", item, err)
+	}
+	inv.Turn.Roles.GroupObserver = true
+	observer, err := liveContact(ctx, host, inv)
+	if err != nil || observer.ownsTask(item) {
+		t.Fatalf("observer access: %+v, %v", observer, err)
+	}
+	host.roles = nil
+	if _, err := liveContact(ctx, host, inv); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("removed speaker: %v", err)
 	}
 }

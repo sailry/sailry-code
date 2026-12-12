@@ -95,6 +95,7 @@ ssh_col_size: "Размер"
 ssh_col_mode: "Права"
 ssh_col_modified: "Изменён"
 
+ssh_sidebar_empty: "Нет сохранённых серверов"
 ssh_sidebar_connected_empty: "Нет активных подключений"
 ssh_sidebar_disconnect: "Отключить"
 ssh_sidebar_search: "Поиск серверов"

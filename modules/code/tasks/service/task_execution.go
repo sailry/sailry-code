@@ -80,6 +80,7 @@ func (s *Store) ApplyExecutionEvent(event ExecutionEvent) error {
 			item.Status, item.Delivery, item.ReviewNote = InReview, text, ""
 			item.ReviewCommit = ""
 			item.DeliveryVersion++
+			data.resetDeliveryCheck(item)
 			delivered = true
 		}
 	}

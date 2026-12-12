@@ -1,13 +1,14 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 
 	gogit "github.com/go-git/go-git/v5"
-	idxfmt "github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sailry/sailry-harness/sdk/native/process"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -170,16 +171,15 @@ func (s *Service) CreateManagedWorktree(ctx context.Context, source, main string
 	if err != nil {
 		return "", unknown()
 	}
-	_, err = s.publishIndex(ctx, target, revision, &base, func(_ *gogit.Repository, idx *idxfmt.Index, _ *object.Tree) error {
+	_, err = s.publishIndex(ctx, target, revision, &base, func(_ *gogit.Repository, updates *bytes.Buffer, _ *object.Tree) error {
 		for _, change := range changes {
 			if !change.index.exists {
-				dropIndexEntries(idx, change.path, false)
+				writeIndexEntry(updates, change.path, 0, plumbing.ZeroHash)
 				continue
 			}
 			// Linked worktrees share their object store. Reuse the captured
 			// reference, including packed objects and non-blob index modes.
-			dropIndexEntries(idx, change.path, true)
-			idx.Entries = append(idx.Entries, &idxfmt.Entry{Name: change.path, Hash: change.index.hash, Mode: change.index.mode})
+			writeIndexEntry(updates, change.path, change.index.mode, change.index.hash)
 		}
 		return nil
 	}, nil)

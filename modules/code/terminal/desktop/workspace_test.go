@@ -98,7 +98,7 @@ func TestProjectAndConversationTerminals(t *testing.T) {
 		var bounds ui.Rect
 		w.Await("the Terminal tab is absent from the strip", func() bool {
 			for _, entry := range w.Tester.AccessAll() {
-				if entry.Name == support.Label("terminal") && w.InDetails(entry) && entry.Bounds.Y+entry.Bounds.H <= native.HeaderHeight {
+				if entry.Role == ui.RoleButton && entry.Name == support.Label("terminal") && inDetailsStrip(w, entry) {
 					bounds = entry.Bounds
 					return true
 				}
@@ -187,4 +187,10 @@ func runPTY(w *support.Window, id terminalprotocol.TerminalID, marker string) {
 		}
 		return snapshot.Screen.VT != nil && strings.Contains(string(snapshot.Screen.VT.Bytes), marker+"-42")
 	})
+}
+
+// The resource strip sits in the window band above the details card.
+func inDetailsStrip(w *support.Window, entry ui.AccessInfo) bool {
+	b := entry.Bounds
+	return w.InDetails(entry) && b.Y >= 0 && b.Y+b.H <= native.HeaderHeight
 }

@@ -137,11 +137,11 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 		t.Fatalf("after returning the active other connection's history = %q, want %q", titles, otherTitle)
 	}
 	w.closeSessionHistory()
-	// Both tabs remain open in the title bar after returning; clicking the
+	// Both tabs remain in the shell header after returning. Clicking the
 	// primary tab switches back to its running terminal without spawning a shell.
 	var primaryTab, otherTab ui.AccessInfo
 	for _, entry := range w.Tester.AccessAll() {
-		if entry.Role != ui.RoleButton || entry.Offscreen || entry.Bounds.W <= 0 || entry.Bounds.Y >= 60 {
+		if b := entry.Bounds; entry.Role != ui.RoleButton || entry.Offscreen || b.W <= 0 || b.Y < 0 || b.Y+b.H > native.HeaderHeight {
 			continue
 		}
 		switch entry.Name {

@@ -13,7 +13,10 @@ runs:
         cache: false
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: .runtime/harness
+        # A native or mobile build may create large generated files here.
+        path: |
+          .runtime/harness
+          !.runtime/harness/.runtime/**
         key: code-harness-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod') }}
     - name: Go cache paths
       id: go-paths
@@ -22,23 +25,27 @@ runs:
       run: |
         unset GOROOT
         export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
-        printf 'modules=%s\nbuild=%s\ngo=%s\n' \
-          "$(go env GOMODCACHE)" "$(go env GOCACHE)" "$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+        build=$(go env GOCACHE)
+        scope=
+        case "$GO_CACHE_ROLE" in
+          mobile-style) scope=mobile-style- ;;
+          mobile-*) scope=mobile- ;;
+        esac
+        if [ "$GO_CACHE_ROLE" = mobile-ios ]; then
+          # The Harness bridge overrides GOCACHE per simulator/device slice.
+          build=$GITHUB_WORKSPACE/.runtime/harness/.runtime/native/gocache
+        fi
+        printf 'modules=%s\nbuild=%s\ngo=%s\nscope=%s\n' \
+          "$(go env GOMODCACHE)" "$build" "$(go env GOVERSION)" "$scope" >> "$GITHUB_OUTPUT"
+    # The selector uses the standard library. A partial download during
+    # bootstrap must not become the shared module cache for Go tests.
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      if: ${{ env.GO_CACHE_ROLE != '' }}
+      if: ${{ env.GO_CACHE_ROLE != '' && env.GO_CACHE_ROLE != 'lint-scripts' }}
       with:
         path: ${{ steps.go-paths.outputs.modules }}
-        key: code-go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-${{ hashFiles('go.sum') }}
+        key: code-go-mod-v1-${{ steps.go-paths.outputs.scope }}${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-${{ hashFiles('go.sum') }}
         restore-keys: |
-          code-go-mod-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      if: ${{ env.GO_CACHE_ROLE != '' }}
-      with:
-        path: ${{ steps.go-paths.outputs.build }}
-        key: code-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-${{ env.GO_CACHE_ROLE }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}
-        restore-keys: |
-          code-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-${{ env.GO_CACHE_ROLE }}-${{ hashFiles('go.sum') }}-
-          code-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-${{ env.GO_CACHE_ROLE }}-
+          code-go-mod-v1-${{ steps.go-paths.outputs.scope }}${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.go }}-
     - name: Prepare the pinned Harness workspace
       id: dependency
       shell: bash
@@ -48,3 +55,38 @@ runs:
         revision=$(git -C .runtime/harness rev-parse --verify HEAD)
         printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
         printf 'GOWORK=%s/.runtime/go.work\nGOTOOLCHAIN=go1.27.3\nCGO_ENABLED=0\nGOFLAGS=-mod=readonly\nSAILRY_HARNESS_DIR=%s/.runtime/harness\n' "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Go build cache key
+      if: ${{ env.GO_CACHE_ROLE != '' }}
+      id: build
+      shell: bash
+      env:
+        VERSION: ${{ steps.go-paths.outputs.go }}
+        SUM: ${{ hashFiles('go.sum') }}
+        MOBILE_INPUTS: ${{ startsWith(env.GO_CACHE_ROLE, 'mobile-') && hashFiles('.github/workflows/mobile.yml', '.runtime/harness/cmd/sailry-mobile/*.sh', '.runtime/harness/.github/actions/android/action.yml') || '' }}
+      run: |
+        prefix=code-go-build-v1-$RUNNER_OS-$RUNNER_ARCH-$VERSION-$GO_CACHE_ROLE-
+        if [ -n "$MOBILE_INPUTS" ]; then prefix=$prefix$MOBILE_INPUTS-; fi
+        printf 'prefix=%s\nkey=%s\n' "$prefix" "$prefix$SUM-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+        # A tag's large package cache cannot seed a future tag. Keep test
+        # caches for reruns and let main update the shared package caches.
+        readonly_cache=false
+        if [[ "$GITHUB_EVENT_NAME" = pull_request || ( "$GITHUB_REF_TYPE" = tag && "$GO_CACHE_ROLE" = package-* ) ]]; then
+          readonly_cache=true
+        fi
+        printf 'readonly=%s\n' "$readonly_cache" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: steps.build.outputs.readonly == 'true'
+      with:
+        path: ${{ steps.go-paths.outputs.build }}
+        key: ${{ steps.build.outputs.key }}
+        restore-keys: |
+          ${{ steps.build.outputs.prefix }}${{ hashFiles('go.sum') }}-
+          ${{ steps.build.outputs.prefix }}
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: steps.build.outputs.readonly == 'false'
+      with:
+        path: ${{ steps.go-paths.outputs.build }}
+        key: ${{ steps.build.outputs.key }}
+        restore-keys: |
+          ${{ steps.build.outputs.prefix }}${{ hashFiles('go.sum') }}-
+          ${{ steps.build.outputs.prefix }}

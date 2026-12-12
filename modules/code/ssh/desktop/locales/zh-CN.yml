@@ -95,6 +95,7 @@ ssh_col_size: 大小
 ssh_col_mode: 权限
 ssh_col_modified: 修改时间
 
+ssh_sidebar_empty: "暂无服务器"
 ssh_sidebar_connected_empty: 暂无已连接服务器
 ssh_sidebar_disconnect: 断开连接
 ssh_sidebar_search: 搜索服务器

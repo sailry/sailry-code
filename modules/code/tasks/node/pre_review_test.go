@@ -121,7 +121,7 @@ func (h *preReviewTestHost) CheckProjectAccess(_ context.Context, _ protocol.Pro
 	return nil
 }
 
-func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
+func TestOwnerPreReviewLifecycleNoAutomaticReworkAndFallback(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	project := protocol.ProjectID{0x10, 0x01}
 	teamID := protocol.TeamID{0x20, 0x01}
@@ -230,8 +230,7 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		t.Fatalf("pre-review prompt missing delivery text: %q", host.turns[0].Message.Text)
 	}
 
-	// 4. Hidden owner_pre_review session receives ONLY the 4 review tools:
-	// read_task_session, request_task_input, return_task_for_rework, complete_task_pre_review.
+	// 4. Hidden review sessions can read, clarify, and report.
 	hiddenSession := protocol.Session{
 		ID: host.hiddenReviewID,
 		Association: &protocol.ConversationAssociation{
@@ -250,7 +249,7 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToolsForTurn on hidden pre-review session: %v", err)
 	}
-	var readTool, inputTool, reworkTool, completeTool native.Tool
+	var readTool, inputTool, completeTool native.Tool
 	for _, tl := range hiddenTools {
 		switch tl.Definition.Name {
 		case "read_task_session":
@@ -258,13 +257,13 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		case "request_task_input":
 			inputTool = tl
 		case "return_task_for_rework":
-			reworkTool = tl
+			t.Fatal("hidden review exposed rework")
 		case "complete_task_pre_review":
 			completeTool = tl
 		}
 	}
-	if len(hiddenTools) != 4 || readTool.Execute == nil || inputTool.Execute == nil || reworkTool.Execute == nil || completeTool.Execute == nil {
-		t.Fatalf("expected ONLY 4 review tools on hidden pre-review session, got %d tools", len(hiddenTools))
+	if len(hiddenTools) != 3 || readTool.Execute == nil || inputTool.Execute == nil || completeTool.Execute == nil {
+		t.Fatalf("expected only 3 review tools on hidden pre-review session, got %d tools", len(hiddenTools))
 	}
 	host.transcripts = map[protocol.SessionID][]native.SessionTranscriptEntry{
 		execSess: {
@@ -277,39 +276,30 @@ func TestOwnerPreReviewLifecycleReworkCapAndFallback(t *testing.T) {
 		t.Fatalf("read_task_session error: %+v", readRes)
 	}
 
-	for round := 1; round <= maxAutoPreReviewRounds; round++ {
-		args, _ := json.Marshal(map[string]any{"item": item.ID, "feedback": "Add unit tests for cache eviction"})
-		res := reworkTool.Execute(t.Context(), native.ToolRequest{ID: "rw-" + string(rune('0'+round)), Name: "return_task_for_rework", Arguments: args})
-		if res.Error {
-			t.Fatalf("round %d return_task_for_rework error: %+v", round, res)
-		}
-		updated, _, _ := store.Item(item.ID)
-		if updated.Status != assistant.InProgress || updated.PreReviewRound != uint8(round) || updated.PreReviewStatus != assistant.PreReviewReturned {
-			t.Fatalf("round %d item = %+v", round, updated)
-		}
-		lastTurn := host.turns[len(host.turns)-1]
-		if lastTurn.Session != execSess || !strings.Contains(lastTurn.Message.Text, "Add unit tests for cache eviction") {
-			t.Fatalf("round %d rework turn = %+v", round, lastTurn)
-		}
-		// Simulate re-delivery for next round.
-		if _, err := store.Deliver(updated.ID, updated.Revision, "Added unit tests round "+string(rune('0'+round))); err != nil {
-			t.Fatalf("re-deliver round %d: %v", round, err)
-		}
-		item, _, _ = store.Item(item.ID)
+	// 5. Even a direct server invocation cannot return work from a hidden turn.
+	reworkTool, err := buildReturnTaskForReworkTool(catalogSpec(t, "return_task_for_rework"), host, svc, leadInv, protocol.ProjectID{})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// 5. Round 3 auto-rework MUST be rejected by loop cap.
-	capArgs, _ := json.Marshal(map[string]any{"item": item.ID, "feedback": "One more tweak"})
-	if err := reworkTool.Prepare(t.Context(), native.ToolRequest{ID: "rw-3", Name: "return_task_for_rework", Arguments: capArgs}); err == nil || !strings.Contains(err.Error(), "rework limit") {
-		t.Fatalf("expected rework limit error on round 3, got: %v", err)
+	args, _ := json.Marshal(map[string]any{"item": item.ID, "feedback": "Add unit tests for cache eviction"})
+	call := native.ToolRequest{ID: "rw-hidden", Name: "return_task_for_rework", Arguments: args}
+	if err := reworkTool.Prepare(t.Context(), call); !faultIs(err, protocol.ErrorCodePermissionDenied) {
+		t.Fatalf("hidden rework prepared: %v", err)
+	}
+	if result := reworkTool.Execute(t.Context(), call); result.Failure == nil || result.Failure.Code != protocol.ErrorCodePermissionDenied {
+		t.Fatalf("hidden rework executed: %+v", result)
+	}
+	if current, ok, err := store.Item(item.ID); err != nil || !ok || current.Revision != item.Revision ||
+		current.PreReviewRound != 0 || current.PreReviewStatus != assistant.PreReviewPending || len(host.turns) != 1 {
+		t.Fatalf("hidden review restarted execution: %+v err=%v", current, err)
 	}
 
 	// 6. Owner calls complete_task_pre_review WITH owner_ask -> stays InReview with OwnerAsk set, posts clean report to deskSess.
 	passArgs, _ := json.Marshal(map[string]any{
 		"item":      item.ID,
-		"summary":   "初审通过：缓存实现与单测已验证。",
-		"done":      []string{"实现缓存层", "补齐驱逐单测"},
-		"skipped":   []string{"压测"},
+		"summary":   "缓存实现已交付，尚未补充单测。",
+		"done":      []string{"实现缓存层"},
+		"skipped":   []string{"驱逐单测", "压测"},
 		"next":      "确认后合并",
 		"owner_ask": "请确认并合并缓存分支",
 	})
@@ -604,13 +594,13 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToolsForTurn: %v", err)
 	}
-	var inputTool, reworkTool, completeTool native.Tool
+	var inputTool, completeTool native.Tool
 	for _, tl := range tools {
 		switch tl.Definition.Name {
 		case "request_task_input":
 			inputTool = tl
 		case "return_task_for_rework":
-			reworkTool = tl
+			t.Fatal("hidden review exposed rework")
 		case "complete_task_pre_review":
 			completeTool = tl
 		}
@@ -628,31 +618,37 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 		t.Fatalf("expected signed question posted to desk, got %+v", host.deliveries)
 	}
 
-	// 3. Execution turn fails -> wakes owner Bot with failure status/error, and Bot can retry via return_task_for_rework.
-	if _, err := store.Move(afterAsk.ID, afterAsk.Revision, assistant.InProgress); err != nil {
+	// 3. A failed execution is reported once and only an interactive request
+	// can restart the existing execution session.
+	failure := native.TurnCompletionEvent{
+		Session: execSess, Turn: protocol.TurnID{0x61, 0x04}, Status: protocol.ConversationStatusFailed,
+		Error: "upstream timeout", ReplyText: "failed while running go test",
+	}
+	svc.handleTaskExecutionTurnCompleted(t.Context(), host, failure)
+	svc.handleTaskExecutionTurnCompleted(t.Context(), host, failure)
+	failed, found, err := store.Item(item.ID)
+	if err != nil || !found || failed.Status != assistant.Failed || !strings.Contains(failed.FailureReason, failure.Error) ||
+		failed.NeedsInput != "" || failed.PreReviewStatus != "" || failed.PreReviewRound != 0 {
+		t.Fatalf("execution failure: %+v err=%v", failed, err)
+	}
+	if len(host.published) != 1 || len(host.turns) != 1 || len(host.deliveries) != 2 || !strings.Contains(host.deliveries[1].Text, failure.Error) {
+		t.Fatalf("unexpected failure handling: wakes=%d turns=%d posts=%+v", len(host.published), len(host.turns), host.deliveries)
+	}
+	deskInv := &native.AgentInvocation{Session: deskSession}
+	deskInv.Turn.Roles.Team = deskSession.Roles.Team
+	deskInv.Turn.Roles.SelectedRole = leadID
+	interactiveRework, err := buildReturnTaskForReworkTool(catalogSpec(t, "return_task_for_rework"), host, svc, deskInv, protocol.ProjectID{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	svc.handleTaskExecutionTurnCompleted(t.Context(), host, native.TurnCompletionEvent{
-		Session:   execSess,
-		Turn:      protocol.TurnID{0x61, 0x04},
-		Status:    protocol.ConversationStatusFailed,
-		Error:     "upstream timeout",
-		ReplyText: "failed while running go test",
-	})
-	if len(host.published) != 2 || host.published[1].Topic != wakeTopicOwnerPreReview {
-		t.Fatalf("expected failure wake to owner.pre_review, got %+v", host.published)
-	}
-	if err := handleOwnerPreReviewWake(t.Context(), host, host.published[1]); err != nil {
-		t.Fatalf("handleOwnerPreReviewWake(failed): %v", err)
-	}
-	lastPrompt := host.turns[len(host.turns)-1].Message.Text
-	if !strings.Contains(lastPrompt, "Execution turn status: failed") || !strings.Contains(lastPrompt, "upstream timeout") {
-		t.Fatalf("failure review prompt missing status/error: %q", lastPrompt)
-	}
 	rwArgs, _ := json.Marshal(map[string]any{"item": item.ID, "feedback": "Retry go test after transient timeout."})
-	rwRes := reworkTool.Execute(t.Context(), native.ToolRequest{ID: "retry-1", Name: "return_task_for_rework", Arguments: rwArgs})
-	if rwRes.Error {
-		t.Fatalf("return_task_for_rework retry failed: %+v", rwRes)
+	rwRes := interactiveRework.Execute(t.Context(), native.ToolRequest{ID: "retry-1", Name: "return_task_for_rework", Arguments: rwArgs})
+	if rwRes.Error || rwRes.Failure != nil || len(host.turns) != 2 || host.turns[1].Session != execSess || !strings.Contains(host.turns[1].Message.Text, "Retry go test") {
+		t.Fatalf("explicit rework: %+v turns=%+v", rwRes, host.turns)
+	}
+	resumed, found, err := store.Item(item.ID)
+	if err != nil || !found || resumed.Status != assistant.InProgress || resumed.PreReviewRound != 0 || resumed.FailureReason != "" {
+		t.Fatalf("interactive retry: %+v err=%v", resumed, err)
 	}
 
 	// 4. Complete task via complete_task_pre_review(no owner_ask -> Done); subsequent manual turns are ignored.
@@ -736,22 +732,6 @@ func TestEventDrivenTurnCompletionWakesOwnerAndIgnoresManualStop(t *testing.T) {
 		if tc.outcome == "failed" {
 			host.sessionsByID[sID] = protocol.Session{ID: sID, Config: protocol.SessionConfig{Permission: protocol.PermissionSmart}}
 			// Verify interactive owner can resume a Failed task on its existing execution session.
-			deskInv := &native.AgentInvocation{
-				Session: protocol.Session{
-					ID: deskSess,
-					Association: &protocol.ConversationAssociation{
-						Namespace: "sailry-code",
-						Kind:      assistant.SquadDeskAssociation,
-						ID:        teamID.String(),
-					},
-				},
-			}
-			deskInv.Turn.Roles.Team = &protocol.TeamReference{ID: teamID, Revision: 1}
-			deskInv.Turn.Roles.SelectedRole = leadID
-			interactiveRework, err := buildReturnTaskForReworkTool(catalogSpec(t, "return_task_for_rework"), host, svc, deskInv, protocol.ProjectID{})
-			if err != nil {
-				t.Fatalf("build interactive rework tool: %v", err)
-			}
 			resumeArgs, _ := json.Marshal(map[string]any{
 				"item":     after.ID,
 				"feedback": "继续基于已完成子代理结果完成汇总输出。",
@@ -851,5 +831,64 @@ func TestPeerReviewHiddenSessionInheritsGroupModelAndRotatesOnDrift(t *testing.T
 	if len(host.started[0].ReuseActiveAssociations) != 1 || len(host.started[1].ReuseActiveAssociations) != 0 {
 		t.Fatalf("expected call 0 reuse and call 1 fresh rotation, got reuse=%d fresh=%d",
 			len(host.started[0].ReuseActiveAssociations), len(host.started[1].ReuseActiveAssociations))
+	}
+}
+
+func TestExecutionFailureReportsWithoutAutomaticReview(t *testing.T) {
+	for _, scenario := range []string{"interrupted", "reported before completion", "remote batch", "interrupted batch"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			project, team := protocol.ProjectID{1}, protocol.TeamID{2}
+			exec, turn := protocol.SessionID{3}, protocol.TurnID{4}
+			host := &preReviewTestHost{latestDesk: map[string]protocol.SessionID{assistant.SquadDeskAssociation + ":" + team.String(): {5}}}
+			store := assistant.NewStore(t.TempDir())
+			svc := &BoardService{host: host, store: store}
+			host.svc = svc
+			work := protocol.ProjectTaskWork{
+				ID: protocol.NewRequestID(), Revision: 1, Project: project, Title: "Run checks", State: protocol.ProjectTaskWorkInProgress,
+				Team: &protocol.TeamSelection{ID: team}, SourceGroup: &team, Session: &exec, Turn: &turn,
+			}
+			if scenario == "remote batch" {
+				work.ExecutionNode = new(protocol.NodeID{8})
+			}
+			_, item, _, err := store.ImportNodeWorkDetailed(host.LocalNodeID(), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasSuffix(scenario, "batch") {
+				item, err = store.AttachOrchestration(item.ID, "checks", assistant.BatchGoalParallel, protocol.RoleID{9}.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ev := native.TurnCompletionEvent{Session: exec, Turn: turn, Status: protocol.ConversationStatusInterrupted, Error: "Worker unavailable"}
+			if scenario == "reported before completion" || scenario == "remote batch" {
+				ev.Status = protocol.ConversationStatusFailed
+				work.State, work.Detail, work.Revision, work.ReportTurn = protocol.ProjectTaskWorkFailed, ev.Error, 2, &turn
+				if !svc.OnProjectTaskWorkReported(ctx, work) || !svc.OnProjectTaskWorkReported(ctx, work) {
+					t.Fatal("failure receipt was not handled")
+				}
+			}
+			if scenario != "remote batch" {
+				svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
+				svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
+			}
+			after, ok, err := store.Item(item.ID)
+			if err != nil || !ok || after.Status != assistant.Failed || !strings.Contains(after.FailureReason, ev.Error) ||
+				after.PreReviewStatus != "" || after.PreReviewRound != 0 || len(host.startedHidden) != 0 || len(host.turns) != 0 {
+				t.Fatalf("execution restarted or not marked failed: %+v err=%v", after, err)
+			}
+			inbox, err := store.ListInbox(project, false)
+			if err != nil || len(inbox) != 1 || inbox[0].Kind != assistant.InboxBlocked || !strings.Contains(inbox[0].Body, ev.Error) {
+				t.Fatalf("expected one failure notice: %+v err=%v", inbox, err)
+			}
+			if item.BatchID != "" {
+				if len(host.published) != 1 || host.published[0].Topic != wakeTopicBatchSynthesis || len(host.deliveries) != 0 {
+					t.Fatalf("batch failure should release only synthesis: %+v posts=%+v", host.published, host.deliveries)
+				}
+			} else if len(host.published) != 0 || len(host.deliveries) != 1 || !strings.Contains(host.deliveries[0].Text, ev.Error) {
+				t.Fatalf("expected a single failure alert: wakes=%+v posts=%+v", host.published, host.deliveries)
+			}
+		})
 	}
 }

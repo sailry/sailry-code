@@ -51,6 +51,7 @@ jobs:
     outputs:
       go: ${{ steps.scope.outputs.go }}
       packages: ${{ steps.scope.outputs.packages }}
+      mobile: ${{ steps.scope.outputs.mobile }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
@@ -65,33 +66,74 @@ jobs:
           INTEGRATION: ${{ inputs.integration }}
         run: bash .github/scripts/ci-scope.sh
 
-  native-linux:
+  mobile-checks:
     needs: scope
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    if: needs.scope.outputs.mobile == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
-      - uses: ./.github/actions/harness
-      - uses: ./.github/actions/native-runtime
-        with:
-          target: linux-amd64
+      - uses: ./.github/actions/mobile
+      - name: Analyze and test Code Mobile without distribution credentials
+        working-directory: apps/mobile
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub --concurrency=4
+
+  # These jobs have no signing credentials. Each consumer waits for its own
+  # native artifact, even when another architecture has a cold runtime cache.
+  native-linux:
+    needs: scope
+    if: needs.scope.outputs.go == 'true'
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: ubuntu-24.04
+      target: linux-amd64
+
+  native-linux-arm:
+    needs: scope
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: ubuntu-24.04-arm
+      target: linux-arm64
+
+  native-macos:
+    needs: scope
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: macos-15
+      target: darwin-arm64
+
+  native-macos-intel:
+    needs: scope
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: macos-15-intel
+      target: darwin-amd64
+
+  native-windows:
+    needs: scope
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/native.yml
+    with:
+      runner: windows-2025
+      target: windows-amd64
 
   lint:
     needs: scope
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    if: needs.scope.outputs.go == 'true' || needs.scope.outputs.mobile == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
     env:
-      GO_CACHE_ROLE: lint
+      GO_CACHE_ROLE: ${{ needs.scope.outputs.go == 'true' && 'lint-scripts' || 'mobile-style' }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
@@ -99,7 +141,7 @@ jobs:
       - name: Closed workflow fixtures
         run: |
           set -euo pipefail
-          bash -n dev.sh .github/scripts/test-shard.sh
+          for script in dev.sh .github/scripts/*.sh; do bash -n "$script"; done
           pids=()
           for f in .github/scripts/test_*.py; do
             python3 -B -m unittest discover -s .github/scripts -p "$(basename "$f")" &
@@ -111,25 +153,46 @@ jobs:
           done
           exit "$status"
       - uses: ./.github/actions/harness
-      - name: Format, cross-OS vet and architecture checks
+      - name: Format and integration selector fixtures
+        if: needs.scope.outputs.go == 'true'
         run: |
           set -euo pipefail
           unset GOROOT
           export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
           files=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
           test -z "$files" || { printf 'gofmt differs:\n%s\n' "$files" >&2; exit 1; }
-          status=0
-          GOOS=linux go vet -tags integration ./... & p1=$!
-          GOOS=windows go vet -tags integration ./... & p2=$!
-          wait "$p1" || status=1
-          wait "$p2" || status=1
-          GOOS=darwin go vet -tags integration ./... || status=1
-          test "$status" -eq 0
-          go test ./internal/archcheck ./internal/product
+          go test -count=1 ./.github/scripts/integration
+      # The full Linux shards already include these packages.
+      - name: Mobile style and version checks
+        if: needs.scope.outputs.go != 'true'
+        run: go test ./internal/archcheck ./internal/product
+
+  vet:
+    needs: scope
+    if: needs.scope.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GO_CACHE_ROLE: vet-${{ matrix.goos }}
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness
+      - name: Vet with integration tests
+        env:
+          GOOS: ${{ matrix.goos }}
+        run: |
+          unset GOROOT
+          go vet -tags integration ./...
 
   checks:
     needs: [scope, native-linux]
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    if: needs.scope.outputs.go == 'true'
     strategy:
       fail-fast: true
       matrix:
@@ -164,7 +227,7 @@ jobs:
 
   race:
     needs: [scope, native-linux]
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.go == 'true' }}
+    if: needs.scope.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -271,239 +334,100 @@ jobs:
           set -euo pipefail
           unset GOROOT
           export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
-          go test -p 1 -timeout 20m -tags integration \
+          go run ./.github/scripts/integration \
             ./modules/code/ssh/service ./modules/code/databases/service
 
   repository-integration:
-    needs: [native-linux, native]
+    needs: [scope, native-linux]
     if: inputs.integration || inputs.distribution
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, target: linux-amd64, turso: libturso_sync_sdk_kit.so }
-          - { os: macos-15, target: darwin-arm64, turso: libturso_sync_sdk_kit.dylib }
-          - { os: windows-2025, target: windows-amd64, turso: turso_sync_sdk_kit.dll }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      GO_CACHE_ROLE: repo-integration
-      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/${{ matrix.target }}/${{ matrix.turso }}
-    steps:
-      - name: Repository line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/harness
-      - name: Linux command sandbox
-        if: runner.os == 'Linux'
-        run: bash "$SAILRY_HARNESS_DIR/.github/scripts/setup-linux-command-sandbox.sh"
-      - name: Prepare the pinned Go module cache
-        run: |
-          unset GOROOT
-          go mod download
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: code-native-${{ matrix.target }}
-          path: .runtime/native/${{ matrix.target }}
-      - name: Verify repository test runtime
-        working-directory: .runtime/native/${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if command -v sha256sum >/dev/null; then
-            sha256sum --check SHA256SUMS
-          else
-            shasum -a 256 --check SHA256SUMS
-          fi
-          test -f "$SAILRY_TURSO_LIB"
-      - name: Git engine and Node module integration tests
-        run: |
-          set -euo pipefail
-          unset GOROOT
-          export GOPROXY=off
-          packages=(./modules/code/git/service)
-          if [ "$RUNNER_OS" = Linux ]; then
-            packages+=(./modules/code/git/node ./modules/code/worktrees/node ./modules/code/terminal/service ./internal/assembly/codehost)
-          fi
-          go test -p 1 -timeout 20m -tags integration "${packages[@]}"
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner: ubuntu-24.04
+      target: linux-amd64
+      turso: libturso_sync_sdk_kit.so
+      integration: ${{ inputs.integration || inputs.distribution || false }}
 
-  native:
-    needs: [scope, lint, checks, race]
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.packages == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
-          - { os: macos-15, target: darwin-arm64 }
-          - { os: macos-15-intel, target: darwin-amd64 }
-          - { os: windows-2025, target: windows-amd64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Repository line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/harness
-      - uses: ./.github/actions/native-runtime
-        with:
-          target: ${{ matrix.target }}
+  platform-macos:
+    needs: [scope, native-macos]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner: macos-15
+      target: darwin-arm64
+      turso: libturso_sync_sdk_kit.dylib
+      integration: ${{ inputs.integration || inputs.distribution || false }}
 
-  platform-tests:
-    needs: [scope, native]
-    if: ${{ inputs.distribution || inputs.integration || needs.scope.outputs.packages == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, target: darwin-arm64, turso: libturso_sync_sdk_kit.dylib }
-          - { os: windows-2025, target: windows-amd64, turso: turso_sync_sdk_kit.dll }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    env:
-      GO_CACHE_ROLE: platform
-      SAILRY_TURSO_LIB: ${{ github.workspace }}/.runtime/native/${{ matrix.target }}/${{ matrix.turso }}
-    steps:
-      - name: Repository line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/harness
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: code-native-${{ matrix.target }}
-          path: .runtime/native/${{ matrix.target }}
-      - name: Verify platform test runtime
-        working-directory: .runtime/native/${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if command -v sha256sum >/dev/null; then
-            sha256sum --check SHA256SUMS
-          else
-            shasum -a 256 --check SHA256SUMS
-          fi
-          test -f "$SAILRY_TURSO_LIB"
-      - name: Platform-sensitive Go tests
-        run: |
-          set -euo pipefail
-          unset GOROOT
-          export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
-          go test -p 4 -timeout 20m \
-            ./modules/code/git/service ./modules/code/databases/service ./modules/code/terminal/service ./modules/code/terminal/node
+  platform-windows:
+    needs: [scope, native-windows]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner: windows-2025
+      target: windows-amd64
+      turso: turso_sync_sdk_kit.dll
+      integration: ${{ inputs.integration || inputs.distribution || false }}
 
-  macos:
-    needs: [scope, lint, checks, race, native]
-    if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, target: darwin-arm64, triple: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: darwin-amd64, triple: x86_64-apple-darwin }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    env:
-      GO_CACHE_ROLE: package-macos
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-      SAILRY_SIGNING: ${{ inputs.distribution && 'developer-id' || 'ad-hoc' }}
-      SAILRY_NOTARIZE: ${{ inputs.distribution && '1' || '0' }}
-      APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
-      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-      APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+  host-linux:
+    needs: [scope, lint, vet, checks, race, native-linux]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/package-unix.yml
+    with:
+      runner: ubuntu-24.04
+      target: linux-amd64
+      triple: x86_64-unknown-linux-gnu
+      distribution: ${{ inputs.distribution || false }}
+    secrets:
       SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
       SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
-      SAILRY_RUST_LICENSES_CACHE: ${{ github.workspace }}/.runtime/licenses/turso-${{ matrix.triple }}
-    steps:
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/harness
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: licenses
-        with:
-          path: .runtime/licenses/turso-${{ matrix.triple }}
-          key: code-turso-licenses-v1-${{ matrix.triple }}-${{ hashFiles('.runtime/harness/native/turso/Cargo.toml', '.runtime/harness/native/turso/Cargo.lock', '.runtime/harness/internal/node/host/deployment/dependencies.jq', '.runtime/harness/internal/node/host/deployment/licenses.sh') }}
-      - name: Pinned Rust toolchain for notices
-        if: steps.licenses.outputs.cache-hit != 'true'
-        working-directory: .runtime/harness/native/turso
-        run: rustup toolchain install
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: code-native-${{ matrix.target }}
-          path: ${{ runner.temp }}/native
-      - name: Code signing credentials
-        if: inputs.distribution
-        env:
-          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$APPLE_CERTIFICATE_P12" && test -n "$APPLE_CERTIFICATE_PASSWORD" && test -n "$APPLE_API_PRIVATE_KEY" ||
-            { echo 'The Code macOS signing secrets are not configured' >&2; exit 1; }
-          umask 077
-          certificate=$RUNNER_TEMP/code-signing.p12
-          key=$RUNNER_TEMP/code-notary.p8
-          keychain=$RUNNER_TEMP/code-signing.keychain-db
-          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$certificate"
-          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key"
-          password=$(uuidgen)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          rm -f -- "$certificate"
-          printf 'APPLE_SIGNING_KEYCHAIN=%s\nAPPLE_API_KEY_PATH=%s\n' "$keychain" "$key" >> "$GITHUB_ENV"
-      - name: Code Desktop and Host
-        env:
-          TARGET: ${{ matrix.target }}
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          set -euo pipefail
-          bash cmd/sailry-code-desktop/macos/package.sh -artifacts "$RUNNER_TEMP/native"
-          bash cmd/sailry-code-host/package.sh -artifacts "$RUNNER_TEMP/native"
-          mkdir -p .runtime/release
-          cp ".runtime/package/out/$TARGET/Sailry-$TRIPLE.dmg" ".runtime/package/out/$TARGET/Sailry-$TRIPLE-unsigned.zip" \
-            ".runtime/host/$TRIPLE/sailry-host-$TRIPLE.tar.gz" ".runtime/host/$TRIPLE/SHA256SUMS-$TRIPLE" .runtime/release/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.distribution
-        with:
-          name: code-macos-${{ matrix.triple }}
-          path: .runtime/release/
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
-      - name: Remove Code signing credentials
-        if: always() && inputs.distribution
-        run: |
-          keychain=$RUNNER_TEMP/code-signing.keychain-db
-          if test -e "$keychain"; then security delete-keychain "$keychain"; fi
-          rm -f -- "$RUNNER_TEMP/code-signing.p12" "$RUNNER_TEMP/code-notary.p8"
+
+  host-linux-arm:
+    needs: [scope, lint, vet, checks, race, native-linux-arm]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/package-unix.yml
+    with:
+      runner: ubuntu-24.04-arm
+      target: linux-arm64
+      triple: aarch64-unknown-linux-gnu
+      distribution: ${{ inputs.distribution || false }}
+    secrets:
+      SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
+      SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
+
+  macos:
+    needs: [scope, lint, vet, checks, race, native-macos]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/package-unix.yml
+    with:
+      runner: macos-15
+      target: darwin-arm64
+      triple: aarch64-apple-darwin
+      distribution: ${{ inputs.distribution || false }}
+    secrets:
+      APPLE_CERTIFICATE_P12: ${{ inputs.distribution && secrets.APPLE_CERTIFICATE_P12 || '' }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ inputs.distribution && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+      APPLE_API_PRIVATE_KEY: ${{ inputs.distribution && secrets.APPLE_API_PRIVATE_KEY || '' }}
+      SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
+      SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
+
+  macos-intel:
+    needs: [scope, lint, vet, checks, race, native-macos-intel]
+    if: needs.scope.outputs.packages == 'true'
+    uses: ./.github/workflows/package-unix.yml
+    with:
+      runner: macos-15-intel
+      target: darwin-amd64
+      triple: x86_64-apple-darwin
+      distribution: ${{ inputs.distribution || false }}
+    secrets:
+      APPLE_CERTIFICATE_P12: ${{ inputs.distribution && secrets.APPLE_CERTIFICATE_P12 || '' }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ inputs.distribution && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+      APPLE_API_PRIVATE_KEY: ${{ inputs.distribution && secrets.APPLE_API_PRIVATE_KEY || '' }}
+      SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
+      SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
 
   windows:
-    needs: [scope, lint, checks, race, native]
-    if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
+    needs: [scope, lint, vet, checks, race, native-windows]
+    if: needs.scope.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -547,60 +471,6 @@ jobs:
         if: inputs.distribution
         with:
           name: code-windows
-          path: .runtime/release/
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
-
-  host-linux:
-    needs: [scope, lint, checks, race, native-linux, native]
-    if: ${{ inputs.distribution || needs.scope.outputs.packages == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, target: linux-amd64, triple: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: linux-arm64, triple: aarch64-unknown-linux-gnu }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    env:
-      GO_CACHE_ROLE: package-host-linux
-      SAILRY_SENTRY_DSN: ${{ inputs.distribution && secrets.SAILRY_SENTRY_DSN || '' }}
-      SAILRY_TELEMETRY_KEY: ${{ inputs.distribution && secrets.SAILRY_TELEMETRY_KEY || '' }}
-      SAILRY_RUST_LICENSES_CACHE: ${{ github.workspace }}/.runtime/licenses/turso-${{ matrix.triple }}
-    steps:
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/harness
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: licenses
-        with:
-          path: .runtime/licenses/turso-${{ matrix.triple }}
-          key: code-turso-licenses-v1-${{ matrix.triple }}-${{ hashFiles('.runtime/harness/native/turso/Cargo.toml', '.runtime/harness/native/turso/Cargo.lock', '.runtime/harness/internal/node/host/deployment/dependencies.jq', '.runtime/harness/internal/node/host/deployment/licenses.sh') }}
-      - name: Pinned Rust toolchain for notices
-        if: steps.licenses.outputs.cache-hit != 'true'
-        working-directory: .runtime/harness/native/turso
-        run: rustup toolchain install
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: code-native-${{ matrix.target }}
-          path: ${{ runner.temp }}/native
-      - name: Code Host
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          set -euo pipefail
-          bash cmd/sailry-code-host/package.sh -artifacts "$RUNNER_TEMP/native"
-          mkdir -p .runtime/release
-          cp ".runtime/host/$TRIPLE/sailry-host-$TRIPLE.tar.gz" ".runtime/host/$TRIPLE/SHA256SUMS-$TRIPLE" .runtime/release/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.distribution
-        with:
-          name: code-host-${{ matrix.triple }}
           path: .runtime/release/
           include-hidden-files: true
           if-no-files-found: error

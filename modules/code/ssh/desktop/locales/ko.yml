@@ -95,6 +95,7 @@ ssh_col_size: "크기"
 ssh_col_mode: "권한"
 ssh_col_modified: "수정 시간"
 
+ssh_sidebar_empty: "저장된 서버 없음"
 ssh_sidebar_connected_empty: "연결된 서버 없음"
 ssh_sidebar_disconnect: "연결 끊기"
 ssh_sidebar_search: "서버 검색"

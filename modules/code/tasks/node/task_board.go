@@ -12,6 +12,7 @@ import (
 type taskBoard struct {
 	svc           *BoardService
 	leadProject   protocol.ProjectID
+	leadContact   string
 	heartbeatTurn bool
 	contact       contactIdentity
 }
@@ -62,18 +63,21 @@ func (b taskBoard) emit(ctx context.Context, itemID uint64, kind protocol.TaskFe
 	b.svc.emitFeedback(ctx, item, kind, summary, detail, false)
 }
 
+func (b taskBoard) readCards(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.ReadProjectTaskInput) (assistant.ProjectTaskCards, error) {
+	input.Project = &scope.Project
+	store := b.storeFor(scope)
+	if b.contact.empty() {
+		return store.ReadProjectTaskCards(ctx, scope.Node, input)
+	}
+	return b.contact.readCards(ctx, store, scope.Node, map[protocol.ProjectID]string{scope.Project: ""}, input)
+}
+
 func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoardScope, task protocol.RequestID) (bool, error) {
 	if err := b.checkScope(scope.Project, true); err != nil {
 		return false, err
 	}
 	if !b.contact.empty() {
-		var page assistant.ProjectTaskCards
-		var err error
-		if strings.HasPrefix(b.contact.key, "team:") {
-			page, err = b.storeFor(scope).ReadGroupCards(ctx, scope.Node, b.contact.key, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
-		} else {
-			page, err = b.storeFor(scope).ReadContactCards(ctx, scope.Node, b.contact.key, map[protocol.ProjectID]string{scope.Project: ""}, protocol.ReadProjectTaskInput{Task: &task})
-		}
+		page, err := b.readCards(ctx, scope, protocol.ReadProjectTaskInput{Task: &task})
 		if err != nil {
 			return false, err
 		}
@@ -81,30 +85,34 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 			return false, permissionDenied("the task is outside this contact's assignments")
 		}
 		if strings.HasPrefix(b.contact.key, "team:") && !b.contact.isGroupLead {
-			card, ok, err := b.storeFor(scope).Item(page.Tasks[0].Item)
-			if err != nil {
+			if err := b.checkContactCard(scope, page.Tasks[0].Item); err != nil {
 				return false, err
-			}
-			if !ok || !b.contact.ownsTask(card) {
-				return false, permissionDenied("the task is outside this contact's assignments")
 			}
 		}
 	}
 	return b.storeFor(scope).CheckProjectTaskStart(ctx, scope.Node, scope.Project, task)
 }
 
+func (b taskBoard) checkContactCard(scope native.ProjectTaskBoardScope, item uint64) error {
+	if b.contact.empty() {
+		return nil
+	}
+	card, ok, err := b.storeFor(scope).Item(item)
+	if err != nil {
+		return err
+	}
+	if !ok || card.Node != scope.Node || card.Project != scope.Project || !b.contact.ownsTask(card) {
+		return permissionDenied("the task is outside this contact's assignments")
+	}
+	return nil
+}
+
 func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskBoardScope, item, revision uint64, task *protocol.RequestID) (protocol.RequestID, error) {
 	if err := b.checkScope(scope.Project, true); err != nil {
 		return protocol.RequestID{}, err
 	}
-	if !b.contact.empty() {
-		card, ok, err := b.storeFor(scope).Item(item)
-		if err != nil {
-			return protocol.RequestID{}, err
-		}
-		if !ok || card.Node != scope.Node || card.Project != scope.Project || !b.contact.ownsTask(card) {
-			return protocol.RequestID{}, permissionDenied("the task is outside this contact's assignments")
-		}
+	if err := b.checkContactCard(scope, item); err != nil {
+		return protocol.RequestID{}, err
 	}
 	return b.storeFor(scope).CheckProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, task)
 }
@@ -136,6 +144,15 @@ func (b taskBoard) RecordStartedWork(ctx context.Context, scope native.ProjectTa
 	return changed, err
 }
 
+func (b taskBoard) sourceGroup() string {
+	for _, key := range []string{b.contact.key, b.leadContact} {
+		if strings.HasPrefix(key, "team:") {
+			return key
+		}
+	}
+	return ""
+}
+
 func (b taskBoard) RecordStartedWorkItem(ctx context.Context, scope native.ProjectTaskBoardScope, work protocol.ProjectTaskWork) (uint64, bool, error) {
 	if err := b.checkScope(scope.Project, true); err != nil {
 		return 0, false, err
@@ -143,16 +160,11 @@ func (b taskBoard) RecordStartedWorkItem(ctx context.Context, scope native.Proje
 	if work.Project != scope.Project {
 		return 0, false, permissionDenied("task belongs to a different project")
 	}
-	var (
-		item   assistant.Item
-		effect assistant.NodeWorkEffect
-		err    error
-	)
-	if b.contact.isGroupLead && b.contact.speaker != "" {
-		_, item, effect, err = b.storeFor(scope).ImportNodeWorkDetailedWithOwner(scope.Node, work, b.contact.speaker)
-	} else {
-		_, item, effect, err = b.storeFor(scope).ImportNodeWorkDetailed(scope.Node, work)
+	owner := ""
+	if b.contact.isGroupLead {
+		owner = b.contact.speaker
 	}
+	_, item, effect, err := b.storeFor(scope).ImportDeskWork(scope.Node, work, owner, b.sourceGroup())
 	if err != nil {
 		return 0, false, err
 	}
@@ -169,11 +181,7 @@ func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoard
 	input.Project = scope.Project
 	store := b.storeFor(scope)
 	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
-	sourceGroup := ""
-	if strings.HasPrefix(b.contact.key, "team:") {
-		sourceGroup = b.contact.key
-	}
-	card, err := store.CreateProjectTaskCardWithSourceGroup(ctx, scope.Node, input, sourceGroup)
+	card, err := store.CreateProjectTaskCardWithSourceGroup(ctx, scope.Node, input, b.sourceGroup())
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +194,9 @@ func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoard
 
 func (b taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.AssignProjectTaskOwnerInput) (any, error) {
 	if err := b.checkScope(scope.Project, true); err != nil {
+		return nil, err
+	}
+	if err := b.checkContactCard(scope, input.Item); err != nil {
 		return nil, err
 	}
 	input.Project = scope.Project
@@ -206,8 +217,7 @@ func (b taskBoard) ReadProject(ctx context.Context, scope native.ProjectTaskBoar
 	if err := b.checkScope(scope.Project, false); err != nil {
 		return nil, err
 	}
-	input.Project = &scope.Project
-	page, err := b.storeFor(scope).ReadProjectTaskCards(ctx, scope.Node, input)
+	page, err := b.readCards(ctx, scope, input)
 	if err != nil {
 		return nil, err
 	}

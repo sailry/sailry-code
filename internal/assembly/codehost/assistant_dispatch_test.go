@@ -35,11 +35,17 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 	}
 	initialList := list("initial-progress")
 	bot := nodetest.NewScript(initialList, nodetest.Step{})
+	plan := func(id, state string) nodetest.Step {
+		return nodetest.Step{ID: id, Tool: "update_plan", Arguments: nodetest.Arguments(map[string]any{
+			"title": nil, "steps": []map[string]string{{"description": "Review checklist findings", "state": state}},
+		})}
+	}
 	worker := nodetest.NewScript(nodetest.Step{ID: "worker-command", Tool: "run_command", Arguments: nodetest.Arguments(map[string]any{
 		"command": "touch worker-write.marker", "access": "unrestricted", "description": "Fixture execution permission check",
 	})}, nodetest.Step{ID: "project-child", Tool: "spawn_agent", Arguments: nodetest.Arguments(map[string]any{
 		"task": "Read the checklist for an independent opinion.", "overlap": false,
-	})}, nodetest.Step{})
+	})}, plan("review-plan", "pending"), nodetest.Step{Text: "Checking the findings."},
+		plan("review-done", "completed"), nodetest.Step{})
 	child := nodetest.NewScript(nodetest.Step{})
 	otherList := list("other-bot-progress")
 	otherBot := nodetest.NewScript(otherList, nodetest.Step{})
@@ -115,7 +121,9 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 
 	dispatch.ID = "confirmed-dispatch"
 	bot.Reset(dispatch, nodetest.Step{})
-	dispatchTurn := submitAssistantTurn(t, owner, source.ID, initialPrompt)
+	dispatchTurn := nodetest.Do[protocol.QueuedTurn](t, owner, protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{
+		Session: source.ID, ExpectedRevision: readAssistantSession(t, owner, source.ID).Revision, Message: protocol.ConversationInput{Text: initialPrompt, LongTask: true},
+	}})
 	confirmed := false
 	assistantAwaitTurn(t, owner, dispatchTurn, func(a protocol.ConversationApproval) string {
 		confirm(a)
@@ -162,6 +170,9 @@ func TestAssistantDispatchAndReadCurrentBotProgress(t *testing.T) {
 	}
 	if nested == (protocol.SessionID{}) || len(child.Requests()) != 1 {
 		t.Fatal("the independent project conversation could not delegate in its own project")
+	}
+	if len(worker.Requests()) != 6 || len(bot.Requests()) != 2 {
+		t.Fatalf("only the project worker should continue the open plan: worker=%d bot=%d", len(worker.Requests()), len(bot.Requests()))
 	}
 	for _, request := range worker.Requests() {
 		if slices.Contains(request, dispatchProjectTask) || slices.Contains(request, listProjectTasks) {

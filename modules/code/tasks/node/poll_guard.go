@@ -234,7 +234,7 @@ func stoppedSessionGuidance(item assistant.Item, rt taskSessionRuntime) string {
 	switch rt.Status {
 	case "interrupted", "failed", "cancelled", "paused":
 		return fmt.Sprintf(
-			"Task #T-%d's execution session is NOT running (session_status=%s); it stopped unexpectedly even though the board card status is %s. Do NOT claim it is still running—call return_task_for_rework with a concise continuation instruction to resume it from its existing progress (or report the blocker if unrecoverable).",
+			"Task #T-%d's execution session is NOT running (session_status=%s); it stopped unexpectedly even though the board card status is %s. Report the stopped state. Only on an explicit owner request, use return_task_for_rework to resume the same task.",
 			item.ID, rt.Status, item.Status,
 		)
 	case "waiting_approval", "waiting_input":

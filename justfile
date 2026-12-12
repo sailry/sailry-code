@@ -38,7 +38,7 @@ test *args:
 
 # Run race detector on concurrency-critical packages.
 test-race:
-    unset GOROOT && export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 GOFLAGS=-mod=readonly && bash dev.sh test -race ./modules/code/tasks/service ./modules/code/tasks/node ./modules/code/ssh/service ./modules/code/ssh/service/transport ./modules/code/databases/service ./modules/code/git/service ./modules/code/terminal/service ./modules/code/terminal/node ./modules/code/worktrees/node ./internal/codecmd
+    bash dev.sh test -race ./modules/code/tasks/service ./modules/code/tasks/node ./modules/code/ssh/service ./modules/code/ssh/service/transport ./modules/code/databases/service ./modules/code/git/service ./modules/code/terminal/service ./modules/code/terminal/node ./modules/code/worktrees/node ./internal/codecmd
 
 # Vet the Code module with the selected workspace and read-only manifests.
 [positional-arguments]

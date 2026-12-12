@@ -141,6 +141,9 @@ func (s *BoardService) boundTaskPermission(ctx context.Context, host native.Host
 	// board label, and a model executor does not mean the task was admitted
 	// without an override: the project lead or default Bot can dispatch it.
 	if key := item.SourceGroup; key != "" {
+		if key == assistant.LeadDefaultGroup {
+			return readTaskContactPermission(ctx, host, key)
+		}
 		raw, ok := strings.CutPrefix(key, "team:")
 		var team protocol.TeamID
 		if !ok || team.UnmarshalText([]byte(raw)) != nil || team == (protocol.TeamID{}) || team.String() != raw {

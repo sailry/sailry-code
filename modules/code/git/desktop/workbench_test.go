@@ -68,7 +68,6 @@ func pageView(c *ui.Context, k native.PanelKind, pr *repository) {
 					pr.Git.Show(pr.Git.Change())
 				}
 				pr.ActionDialog(c)
-				pr.DocumentTabs(c, k)
 				if k == Files {
 					pr.FileEditor(c, pr.Files.File(), true)
 					return
@@ -145,6 +144,37 @@ func clickMenu(t *testing.T, tt *ui.Tester, name string) {
 		}
 	}
 	t.Fatalf("no menu item %q: %q", name, tt.Texts())
+}
+
+// An add-only file keeps its counts in the same columns as a mixed change.
+func TestGitPanelChangeColumns(t *testing.T) {
+	split, share := false, float32(0)
+	panel, pr, tt := viewTester(t, 360, &split, &share)
+	pr.Data.Changes = []native.WorkspaceChange{
+		{Path: "a.go", Unstaged: "M", Added: 105, Removed: 37},
+		{Path: "b.go", Unstaged: "M", Added: 8},
+		{Path: "c.go", Unstaged: "M", Removed: 6},
+	}
+	panel.Show(native.PanelTab{Kind: Changes})
+	tt.Frame()
+	tt.Frame()
+	for _, name := range []string{en("git_tracked"), "a.go", "b.go", "c.go"} {
+		row, ok := tt.AccessByRole(ui.RoleTreeItem, name)
+		if !ok || row.Bounds.X != 0 || row.Bounds.W != 360 {
+			t.Fatalf("row %q has a second viewport inset: %+v (found %v)", name, row.Bounds, ok)
+		}
+	}
+	end := func(text string) float32 {
+		t.Helper()
+		b, ok := tt.Find(text)
+		if !ok {
+			t.Fatalf("no %q in %q", text, tt.Texts())
+		}
+		return b.X + b.W
+	}
+	if end("+8") != end("−37") || end("−37") != end("−6") || end("+105") >= end("−37") {
+		t.Fatal("one-sided changes must end at the right edge of the counts")
+	}
 }
 
 // The Git page's changes, menus, history and whole diff; each case on its own page.

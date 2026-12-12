@@ -633,7 +633,7 @@ func TestNativeGitIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if held, err := heldByHead(tree, "file.txt/inner"); held || err != nil {
+		if held, err := discardPath(root, tree, "file.txt/inner"); held || err != nil {
 			t.Fatalf("held = %v %v", held, err)
 		}
 		if before, err := treeContent(fresh, tree, "file.txt/inner", 1024); before.exists || err != nil {

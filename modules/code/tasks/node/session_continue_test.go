@@ -3,6 +3,7 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -32,11 +33,16 @@ type sessionContinueTestHost struct {
 	roleWindow   uint32
 	teamWindow   uint32
 	switched     []native.SessionBotSwitch
+	onSwitch     func()
+	onStart      func()
+	onQueue      func()
+	rebindErr    error
 	started      []native.ModuleSessionStart
 	queuedTurns  []native.ModuleTurn
 	rebound      [][2]protocol.SessionID
 	priorSession *protocol.Session
 	roles        []protocol.RoleProfile
+	rolesErr     error
 	teams        []protocol.TeamProfile
 	perms        map[string]protocol.Permission
 	nextSess     protocol.SessionID
@@ -54,7 +60,7 @@ func (h *sessionContinueTestHost) ModuleService(id string) (native.ModuleService
 }
 
 func (h *sessionContinueTestHost) ListRoles(context.Context) ([]protocol.RoleProfile, error) {
-	return h.roles, nil
+	return h.roles, h.rolesErr
 }
 
 func (h *sessionContinueTestHost) ListTeams(context.Context) ([]protocol.TeamProfile, error) {
@@ -78,7 +84,7 @@ func (h *sessionContinueTestHost) ReadRoleContextWindowInTeam(context.Context, p
 
 func (h *sessionContinueTestHost) RebindProjectTaskWorkSession(_ context.Context, prev, next protocol.SessionID, _ *protocol.RoleReference, _ protocol.WorktreeID) error {
 	h.rebound = append(h.rebound, [2]protocol.SessionID{prev, next})
-	return nil
+	return h.rebindErr
 }
 
 func (h *sessionContinueTestHost) ReadSession(ctx context.Context, id protocol.SessionID) (protocol.Session, error) {
@@ -90,6 +96,9 @@ func (h *sessionContinueTestHost) ReadSession(ctx context.Context, id protocol.S
 
 func (h *sessionContinueTestHost) SwitchModuleSessionBot(_ context.Context, req native.SessionBotSwitch) (protocol.Session, error) {
 	h.switched = append(h.switched, req)
+	if h.onSwitch != nil {
+		h.onSwitch()
+	}
 	sess := protocol.Session{
 		ID:       req.Session,
 		Worktree: req.Worktree,
@@ -99,6 +108,9 @@ func (h *sessionContinueTestHost) SwitchModuleSessionBot(_ context.Context, req 
 
 func (h *sessionContinueTestHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
 	h.started = append(h.started, req)
+	if h.onStart != nil {
+		h.onStart()
+	}
 	if h.nextSess == (protocol.SessionID{}) {
 		h.nextSess = protocol.SessionID{99}
 	}
@@ -110,7 +122,12 @@ func (h *sessionContinueTestHost) QueueModuleTurnWithPermission(ctx context.Cont
 		h.nextTurn = protocol.TurnID{88}
 	}
 	h.queuedTurns = append(h.queuedTurns, req)
-	_, _ = h.QueueModuleTurn(ctx, req)
+	if h.onQueue != nil {
+		h.onQueue()
+	}
+	if _, err := h.QueueModuleTurn(ctx, req); err != nil {
+		return protocol.TurnID{}, err
+	}
 	return h.nextTurn, nil
 }
 
@@ -214,6 +231,13 @@ func TestDispatchProjectTaskContinuesAndSwitchesBotInPlace(t *testing.T) {
 	if err := wrapped.Prepare(t.Context(), native.ToolRequest{ID: "d1", Name: "dispatch_project_task", Arguments: rawArgs}); err != nil {
 		t.Fatalf("Prepare failed: %v", err)
 	}
+	// A delayed owner review can finish after the executor reports idle.
+	host.onSwitch = func() {
+		_, _, err := store.CompletePreReviewOutcomeWithDelta(item.ID, item.Revision, "Plan reviewed", assistant.OwnerActionReply, "Continue?")
+		if !faultIs(err, protocol.ErrorCodeBusy) {
+			t.Errorf("pre-review raced with session switch: %v", err)
+		}
+	}
 	res := wrapped.Execute(t.Context(), native.ToolRequest{ID: "d1", Name: "dispatch_project_task", Arguments: rawArgs})
 	if res.Error || res.Failure != nil {
 		t.Fatalf("Execute failed: %+v", res)
@@ -245,6 +269,10 @@ func TestDispatchProjectTaskContinuesAndSwitchesBotInPlace(t *testing.T) {
 	delivered, _, _ := store.Item(item.ID)
 	if delivered.Status != assistant.InReview || !strings.Contains(delivered.Delivery, "Implementation complete") {
 		t.Fatalf("expected second delivery to move card to InReview, got %+v", delivered)
+	}
+	host.onSwitch = nil
+	if _, err := svc.continueTaskSession(t.Context(), host, inv, item, continueTaskRequest{Message: "Stale continuation", Mode: protocol.WorkModeFlagship}); !faultIs(err, protocol.ErrorCodeConflict) || len(host.switched) != 1 || len(host.queuedTurns) != 1 {
+		t.Fatalf("stale card changed the session: err=%v switches=%d turns=%d", err, len(host.switched), len(host.queuedTurns))
 	}
 }
 
@@ -561,5 +589,212 @@ func TestContinueTaskFreshSessionPreservesFlagshipModelInheritanceRebindAndGroup
 	// 5. parseOptionalWorkMode accepts plugin modes (pkg/mode).
 	if got, err := parseOptionalWorkMode(t.Context(), host, "acme/research"); err != nil || got != "acme/research" {
 		t.Fatalf("parseOptionalWorkMode plugin mode = (%q, %v), want acme/research", got, err)
+	}
+}
+
+func continuationFixture(t *testing.T) (*BoardService, *sessionContinueTestHost, *recordedChannelSink, assistant.Item) {
+	t.Helper()
+	host := &sessionContinueTestHost{roles: []protocol.RoleProfile{{ID: protocol.RoleID{1}, Revision: 1}}}
+	sink := &recordedChannelSink{}
+	store := assistant.NewStore(t.TempDir())
+	svc := &BoardService{store: store, host: host, channels: assistant.NewFeedbackDispatcher(sink)}
+	host.svc = svc
+	_, item, _, err := store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID: protocol.NewRequestID(), Project: protocol.ProjectID{2}, Worktree: protocol.WorktreeID{3},
+		Session: new(protocol.SessionID{4}), Role: &protocol.RoleReference{ID: host.roles[0].ID, Revision: 1},
+		Title: "Resume review", Message: "Fix test failures without changing public APIs.", State: protocol.ProjectTaskWorkInProgress, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err = store.Deliver(item.ID, item.Revision, "Previous delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, host, sink, item
+}
+
+func TestContinueTaskFreshModelExecutor(t *testing.T) {
+	host := &sessionContinueTestHost{stats: native.SessionContextStats{Compacted: true}}
+	svc := &BoardService{store: assistant.NewStore(t.TempDir()), host: host}
+	host.svc = svc
+	_, item, _, err := svc.store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID: protocol.NewRequestID(), Project: protocol.ProjectID{2}, Worktree: protocol.WorktreeID{3},
+		Session: new(protocol.SessionID{4}), ModelExecutor: true, Title: "Continue work",
+		State: protocol.ProjectTaskWorkInProgress, Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.continueTaskSession(t.Context(), host, nil, item, continueTaskRequest{Message: "Review again"})
+	if err != nil || got.ReusedSession || got.Session == item.Assignment || got.Item.WorkExecutor != assistant.OwnerModel ||
+		len(host.started) != 1 || len(host.rebound) != 1 || len(host.queuedTurns) != 1 {
+		t.Fatalf("fresh model execution: %v starts=%d rebinds=%d turns=%d", err, len(host.started), len(host.rebound), len(host.queuedTurns))
+	}
+	start := host.started[0].Start
+	if start.Execution != protocol.ConversationExecutionModel || start.Role != nil || start.Team != nil || start.Config.Permission != protocol.PermissionAsk {
+		t.Fatalf("unexpected model session: %+v", start)
+	}
+}
+
+func TestContinueTaskFreshRequiresOriginalExecutor(t *testing.T) {
+	for _, name := range []string{"deleted", "catalog unavailable"} {
+		t.Run(name, func(t *testing.T) {
+			svc, host, sink, item := continuationFixture(t)
+			host.stats.Compacted = true
+			role := host.roles[0]
+			role.ReadOnly = true
+			host.roles = nil
+			if name == "catalog unavailable" {
+				host.rolesErr = errors.New("catalog unavailable")
+			}
+			req := continueTaskRequest{Message: "Review again"}
+			_, err := svc.continueTaskSession(t.Context(), host, nil, item, req)
+			if (host.rolesErr == nil && !faultIs(err, protocol.ErrorCodeNotFound)) || (host.rolesErr != nil && !errors.Is(err, host.rolesErr)) ||
+				len(host.started) != 0 || len(host.rebound) != 0 || len(host.queuedTurns) != 0 || len(sink.events) != 0 {
+				t.Fatalf("unresolved role fallback: %v starts=%d rebinds=%d turns=%d", err, len(host.started), len(host.rebound), len(host.queuedTurns))
+			}
+			if current, found, err := svc.store.Item(item.ID); err != nil || !found || current != item {
+				t.Fatalf("unresolved role changed task: %+v %v", current, err)
+			}
+			host.roles, host.rolesErr = []protocol.RoleProfile{role}, nil
+			if _, err := svc.continueTaskSession(t.Context(), host, nil, item, req); err != nil {
+				t.Fatal(err)
+			}
+			if len(host.started) != 1 || host.started[0].Start.Role == nil || host.started[0].Start.Role.ID != role.ID || host.started[0].Start.Config.Mode != protocol.WorkModePlan {
+				t.Fatalf("recovered read-only role: %+v", host.started)
+			}
+		})
+	}
+}
+
+func TestContinueTaskFreshRebindFailureAndRetry(t *testing.T) {
+	svc, host, sink, item := continuationFixture(t)
+	host.stats.Compacted = true
+	item, _, err := svc.store.CompletePreReviewOutcomeWithDelta(item.ID, item.Revision, "Reviewed", assistant.OwnerActionReply, "Continue?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := svc.store.UpsertTaskBlockedInbox(item.Project, item.ID, item.WorkRevision, item.Assignment, "Stopped", "", item.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := svc.store.UpsertTaskApprovalInbox(item.Project, item.ID, item.Assignment, protocol.ApprovalID{1}, "Approve", "", item.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	host.rebindErr = errors.New("lost rebind reply")
+	host.onStart = func() {
+		if _, err := svc.store.SetProgress(item.ID, item.Revision, "racing edit"); !faultIs(err, protocol.ErrorCodeBusy) {
+			t.Errorf("unguarded session start: %v", err)
+		}
+	}
+	req := continueTaskRequest{Message: "Fix the tests"}
+	if _, err := svc.continueTaskSession(t.Context(), host, nil, item, req); !errors.Is(err, host.rebindErr) {
+		t.Fatalf("missing rebind failure: %v", err)
+	}
+	if current, found, err := svc.store.Item(item.ID); err != nil || !found || current != item {
+		t.Fatalf("failed rebind changed the card: %+v, %v", current, err)
+	}
+	if len(host.started) != 1 || host.started[0].Start.Message.Text != "" || len(host.queuedTurns) != 0 || len(sink.events) != 0 {
+		t.Fatalf("execution began before rebind: starts=%+v turns=%+v feedback=%+v", host.started, host.queuedTurns, sink.events)
+	}
+	if inbox, err := svc.store.ListInbox(item.Project, false); err != nil || len(inbox) != 3 {
+		t.Fatalf("failed rebind lost previous inbox items: %+v, %v", inbox, err)
+	}
+	host.rebindErr = nil
+	host.onQueue = func() {
+		current, _, err := svc.store.Item(item.ID)
+		if err != nil || current.Assignment != host.nextSess || current.Status != assistant.InProgress || len(sink.events) != 0 {
+			t.Fatalf("unexpected state at queue admission: %+v, %v, feedback=%+v", current, err, sink.events)
+		}
+	}
+	got, err := svc.continueTaskSession(t.Context(), host, nil, item, req)
+	if err != nil || got.Session != host.nextSess || got.Turn != host.nextTurn || got.ReusedSession {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+	if inbox, err := svc.store.ListInbox(item.Project, false); err != nil || len(inbox) != 0 {
+		t.Fatalf("successful handoff left stale inbox items: %+v, %v", inbox, err)
+	}
+	if len(host.started) != 2 || host.started[0].IdempotencyKey == "" || host.started[0].IdempotencyKey != host.started[1].IdempotencyKey ||
+		len(host.rebound) != 2 || host.rebound[0] != host.rebound[1] {
+		t.Fatalf("retry changed session setup: starts=%+v rebinds=%+v", host.started, host.rebound)
+	}
+	if len(host.queuedTurns) != 1 || host.queuedTurns[0].Session != host.nextSess ||
+		!strings.Contains(host.queuedTurns[0].Message.Text, "Fix test failures without changing public APIs.") ||
+		!strings.Contains(host.queuedTurns[0].Message.Text, item.Delivery) || !strings.HasSuffix(host.queuedTurns[0].Message.Text, req.Message) ||
+		len(sink.events) != 1 || sink.events[0].Kind != protocol.TaskFeedbackStarted {
+		t.Fatalf("unexpected continuation: turns=%+v feedback=%+v", host.queuedTurns, sink.events)
+	}
+	if _, err := svc.continueTaskSession(t.Context(), host, nil, item, req); !faultIs(err, protocol.ErrorCodeConflict) || len(host.started) != 2 {
+		t.Fatalf("stale retry started another session: %v", err)
+	}
+}
+
+func TestContinueTaskQueueFailureRecordsReasonWithoutStartedFeedback(t *testing.T) {
+	svc, host, sink, item := continuationFixture(t)
+	host.queueErr = permissionDenied("contact permission changed")
+	host.onQueue = func() {
+		current, _, err := svc.store.Item(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.store.SetProgress(item.ID, current.Revision, "racing edit"); !faultIs(err, protocol.ErrorCodeBusy) {
+			t.Errorf("unguarded turn admission: %v", err)
+		}
+	}
+	if _, err := svc.continueTaskSession(t.Context(), host, nil, item, continueTaskRequest{Message: "Continue"}); !errors.Is(err, host.queueErr) {
+		t.Fatalf("missing queue failure: %v", err)
+	}
+	current, _, err := svc.store.Item(item.ID)
+	if err != nil || current.Status != assistant.Failed || !strings.Contains(current.FailureReason, "contact permission changed") ||
+		len(host.queuedTurns) != 1 || len(sink.events) != 0 {
+		t.Fatalf("failed queue: item=%+v err=%v turns=%+v feedback=%+v", current, err, host.queuedTurns, sink.events)
+	}
+}
+
+func TestContinueTaskRetriesAmbiguousAdmissionWithSameKey(t *testing.T) {
+	svc, host, sink, item := continuationFixture(t)
+	host.queueErr = errors.New("lost admission reply")
+	host.onQueue = func() {
+		if len(sink.events) != 0 {
+			t.Fatal("started feedback preceded confirmed turn admission")
+		}
+		if len(host.queuedTurns) == 2 {
+			host.queueErr = nil
+		}
+	}
+	got, err := svc.continueTaskSession(t.Context(), host, nil, item, continueTaskRequest{Message: "Continue"})
+	if err != nil || !got.ReusedSession || got.Turn != host.nextTurn || len(host.queuedTurns) != 2 ||
+		host.queuedTurns[0].IdempotencyKey == "" || host.queuedTurns[0].IdempotencyKey != host.queuedTurns[1].IdempotencyKey ||
+		len(sink.events) != 1 || sink.events[0].Kind != protocol.TaskFeedbackStarted {
+		t.Fatalf("admission retry: %+v, %v, turns=%+v feedback=%+v", got, err, host.queuedTurns, sink.events)
+	}
+}
+
+func TestContinueTaskLegacyAssignmentWithoutWorkReceipt(t *testing.T) {
+	host := &sessionContinueTestHost{}
+	store := assistant.NewStore(t.TempDir())
+	svc := &BoardService{store: store, host: host}
+	host.svc = svc
+	item, err := store.Create(assistant.Draft{
+		Node: host.LocalNodeID(), Project: protocol.ProjectID{1}, Owner: "role:developer", Title: "Legacy assignment",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := protocol.SessionID{2}
+	host.sessionsByID = map[protocol.SessionID]protocol.Session{source: {ID: source}}
+	item, err = store.LinkAssignment(item.ID, item.Revision, assistant.Assignment{
+		Node: item.Node, Project: item.Project, Session: source, Child: protocol.SessionID{3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.continueTaskSession(t.Context(), host, nil, item, continueTaskRequest{Message: "Continue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, found, err := store.Item(item.ID)
+	if err != nil || !found || current != got.Item || current.WorkRevision != 0 || current.Status != assistant.InProgress {
+		t.Fatalf("unexpected legacy card after continuation: %+v, %v", current, err)
 	}
 }

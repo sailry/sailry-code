@@ -15,6 +15,7 @@ import (
 
 	workitems "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	_ "modernc.org/sqlite"
 )
@@ -554,6 +555,10 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	// 5. Project reports, escalations, and pending approval records.
 	if err := seedDemoCommandCenter(store, copy, now, beacon.ID, harbor.ID, botSource.ID, t2Owner, t5Owner, t5Item.ID, t5Session.ID); err != nil {
 		return fmt.Errorf("seed command center: %w", err)
+	}
+
+	if err := seedDemoIntegrations(ctx, w, store, copy, now, t5Owner, harbor.ID, beacon.ID); err != nil {
+		return fmt.Errorf("seed demo integrations: %w", err)
 	}
 
 	// 6. Localized durable notifications for actionable tasks (#T-2 & #T-5).
@@ -1386,16 +1391,19 @@ type demoCatalog struct {
 	t4Desc     string
 	t4Criteria []string
 
-	t5Title              string
-	t5Desc               string
-	t5Criteria           []string
-	t5Delivery           string
-	t5PreReviewNote      string
-	t5OwnerAsk           string
-	t5ExecTurn1User      string
-	t5ExecTurn1Assistant string
-	t5ExecTurn2User      string
-	t5ExecTurn2Assistant string
+	t5Title                    string
+	t5Desc                     string
+	t5Criteria                 []string
+	t5Delivery                 string
+	t5PreReviewNote            string
+	t5OwnerAsk                 string
+	releaseChannel             string
+	harborIssue, harborSummary string
+	beaconIssue, beaconSummary string
+	t5ExecTurn1User            string
+	t5ExecTurn1Assistant       string
+	t5ExecTurn2User            string
+	t5ExecTurn2Assistant       string
 
 	t6Title      string
 	t6Desc       string
@@ -1552,6 +1560,11 @@ func zhDemoCatalog() demoCatalog {
 		t5Criteria:           []string{"消除检查与写入之间的竞态窗口", "新增 64 并发协程回归测试", "`go test -race ./...` 连续 20 次全通过"},
 		t5Delivery:           "已将座位占用校验与写入收口至同一互斥/串行事务边界，补充 64 并发回归测试，`TestReserveSeat` × 1000 与 `-race` × 20 全部通过。",
 		t5PreReviewNote:      "默认群组已完成预审：互斥事务边界与 64 并发回归测试全部复核通过。",
+		releaseChannel:       "版本发布群",
+		harborIssue:          "高峰时段的限流响应缺少重试时间",
+		harborSummary:        "请在 429 响应中返回 Retry-After，方便客户端安排下一次请求。",
+		beaconIssue:          "快速入门缺少环境变量示例",
+		beaconSummary:        "在首次运行步骤前补充一份可以直接复制的本地配置示例。",
 		t5OwnerAsk:           "请确认合并订座并发修复并纳入 v0.3 发布分支",
 		t5ExecTurn1User:      "`TestReserveSeat` 在 CI 上大约每五次失败一次，日志提示 `seat 14C reserved 2 times`。",
 		t5ExecTurn1Assistant: "已复现：50 次运行中有 3 次失败。根因是 `Reserve` 先读取座位状态再写入预订记录，两条操作未处于同一互斥边界内，导致并发请求同时判断座位空闲。",
@@ -1723,6 +1736,11 @@ High-concurrency seat reservation and bookings service for desktop demos.
 		t5Criteria:           []string{"Eliminate check-then-insert race window", "Add 64-goroutine concurrent regression test", "Pass `go test -race ./...` 20 consecutive times"},
 		t5Delivery:           "Serialized availability check and reservation insert under one critical section and added a 64-goroutine regression test; `TestReserveSeat` x 1,000 and `-race` x 20 all pass.",
 		t5PreReviewNote:      "Pre-reviewed by Default Group: critical-section boundary and 64-goroutine stress regression verified cleanly.",
+		releaseChannel:       "Release coordination",
+		harborIssue:          "Rate limit responses omit the retry interval",
+		harborSummary:        "Return Retry-After with HTTP 429 so clients can schedule their next request.",
+		beaconIssue:          "Add an environment example to the quickstart",
+		beaconSummary:        "Include a local configuration example before the first run instructions.",
 		t5OwnerAsk:           "Confirm merging the seat-reservation concurrency fix into the v0.3 release branch",
 		t5ExecTurn1User:      "`TestReserveSeat` flakes about 1 in 5 CI runs with `seat 14C reserved 2 times`.",
 		t5ExecTurn1Assistant: "Reproduced: 3 failures in 50 runs. `Reserve` checked seat availability and inserted the booking in two separate operations, allowing concurrent callers to both observe an empty seat.",
@@ -1779,6 +1797,84 @@ High-concurrency seat reservation and bookings service for desktop demos.
 }
 
 var demoApprovalID = protocol.ApprovalID{0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0x05, 0x01}
+
+func demoBotState(ctx context.Context, w desktop.DemoWorkspace) (bot.StateSnapshot, error) {
+	var state bot.StateSnapshot
+	out, err := w.Do(ctx, protocol.Command{Kind: protocol.CallNativeModule, Data: &protocol.NativeModuleCall{
+		Module: bot.ModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "get_state", ReadOnly: true, Input: json.RawMessage("{}"),
+	}})
+	if err != nil {
+		return state, err
+	}
+	raw, err := json.Marshal(out.Data)
+	if err != nil {
+		return state, err
+	}
+	var result protocol.NativeModuleResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return state, err
+	}
+	err = json.Unmarshal(result.Output, &state)
+	return state, err
+}
+
+// Keep sample bindings offline. No connector account or real channel credentials
+// are created, and replaying the seed preserves the user's triage decisions.
+func seedDemoIntegrations(ctx context.Context, w desktop.DemoWorkspace, store *workitems.Store, copy demoCatalog, now time.Time, contact string, harbor, beacon protocol.ProjectID) error {
+	state, err := demoBotState(ctx, w)
+	if err != nil {
+		return err
+	}
+	const target = "oc_demo_release"
+	if !slices.ContainsFunc(state.Channels, func(ch bot.ChannelConfig) bool { return ch.Target == target && ch.TargetRecipient == contact }) {
+		channel := bot.ChannelConfig{Kind: bot.ChannelKindBuiltin, Driver: "feishu", Name: copy.releaseChannel, Target: target, TargetRecipient: contact, Enabled: false,
+			Config: map[string]string{"app_id": "demo-only", "app_secret": "demo-only"}}
+		input, err := json.Marshal(map[string]bot.ChannelConfig{"channel": channel})
+		if err != nil {
+			return err
+		}
+		if _, err := w.Do(ctx, protocol.Command{Kind: protocol.CallNativeModule, Data: &protocol.NativeModuleCall{
+			Module: bot.ModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "save_channel", Input: input,
+		}}); err != nil {
+			return err
+		}
+	}
+	for i, sample := range []struct {
+		project                   protocol.ProjectID
+		repo, key, title, summary string
+	}{
+		{harbor, "harbor-api", "#42", copy.harborIssue, copy.harborSummary},
+		{beacon, "beacon-docs", "#17", copy.beaconIssue, copy.beaconSummary},
+	} {
+		id := "demo-" + sample.repo
+		sources, err := store.ListProjectSources(sample.project)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(sources, func(s workitems.ProjectSource) bool { return s.ID == id }) {
+			if _, err := store.SaveProjectSource(workitems.ProjectSource{
+				ID: id, Project: sample.project, Kind: workitems.SourceKindGitHubRepo, Account: protocol.NewConnectorAccountID(),
+				Owner: "sailry-demo", Repo: sample.repo, IncludeIssues: true, SubscriptionContact: contact, Enabled: false,
+			}, 0); err != nil {
+				return err
+			}
+		}
+		items, err := store.ListTriageItems(sample.project, true)
+		if err != nil {
+			return err
+		}
+		ref := protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "sailry-demo/" + sample.repo + sample.key, Key: sample.key, Revision: "demo-v1"}
+		if slices.ContainsFunc(items, func(item workitems.TriageItem) bool { return item.SourceID == id && item.Ref.ID == ref.ID }) {
+			continue
+		}
+		item := workitems.TriageItem{Ref: ref, Title: sample.title, Summary: sample.summary, SubscriptionContact: contact,
+			UpdatedAt: now.Add(-time.Duration(i+1) * time.Hour).UnixMilli()}
+		if _, err := store.UpsertTriageItems(w.Node.ID(), sample.project, id, []workitems.TriageItem{item}, now.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // seedDemoCommandCenter links both projects' reports, escalations, and pending
 // approval records. The review record is created by #T-5's delivery.

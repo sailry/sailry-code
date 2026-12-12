@@ -147,13 +147,9 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 	if !strings.Contains(hbInactive, "INACTIVE") || !strings.Contains(hbInactive, "one-time owner approval") || !strings.Contains(hbInactive, "上次还有 2 条没处理") {
 		t.Fatalf("unexpected inactive heartbeat prompt:\n%s", hbInactive)
 	}
-	evActive := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil, []protocol.StandingApproval{allGrant}, now)
-	if !strings.Contains(evActive, "Autonomy is act") || !strings.Contains(evActive, "ACTIVE") || !strings.Contains(evActive, "all-projects") || !strings.Contains(evActive, "unlimited uses") || !strings.Contains(evActive, "Never call accept_task directly") {
-		t.Fatalf("unexpected active lead.event prompt:\n%s", evActive)
-	}
-	evInactive := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil, nil, now)
-	if !strings.Contains(evInactive, "INACTIVE") || !strings.Contains(evInactive, "one-time owner approval") {
-		t.Fatalf("unexpected inactive lead.event prompt:\n%s", evInactive)
+	event := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil)
+	if !strings.Contains(event, "Autonomy is act") || !strings.Contains(event, "Do not answer for the owner") || strings.Contains(event, "return_task_for_rework") {
+		t.Fatalf("unexpected lead event guidance: %s", event)
 	}
 
 	// 5. ToolsForTurn in AutonomyAct: allows write/dispatch tools, never offers Done/accept, withholds writes on End meeting & plan mode.
@@ -200,6 +196,20 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 	for _, name := range actTools {
 		if strings.Contains(name, "accept") || strings.Contains(name, "done") {
 			t.Fatalf("AutonomyAct exposed unexpected accept/done tool %q", name)
+		}
+	}
+
+	triage := makeLeadInv(protocol.WorkModeCode, false)
+	triage.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: leadEventOrigin().Label}
+	triageTools := toolNamesFor(triage)
+	for _, name := range []string{"return_task_for_rework", "complete_task_pre_review", "answer_task_question", "dispatch_project_task", "create_project_todo", "resolve_escalation"} {
+		if slices.Contains(triageTools, name) {
+			t.Fatalf("lead triage exposed %q: %v", name, triageTools)
+		}
+	}
+	for _, name := range []string{"post_project_report", "escalate_to_owner"} {
+		if !slices.Contains(triageTools, name) {
+			t.Fatalf("missing triage tool %q", name)
 		}
 	}
 

@@ -13,7 +13,7 @@ import (
 
 // go-git serializes its own writers with descriptor locks. Native Git uses
 // sibling .lock files instead, so retain those source locks while using go-git
-// reference/config plumbing; this prevents native writers bypassing revisions.
+// reference plumbing; this prevents native writers bypassing revisions.
 func lockReferences(r *gogit.Repository, names []string) (func(), error) {
 	private, err := gitDir("", r)
 	if err != nil {

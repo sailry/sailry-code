@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"github.com/egoist/mygo/ui"
+
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 )
@@ -28,9 +29,7 @@ func render(c *ui.Context, project *native.Project) {
 	width := column.LayoutBounds().W
 	column.Children(func() {
 		workbench := viewOf(project)
-		project.Git.Show(project.Git.Change())
 		project.ActionDialog(c)
-		project.DocumentTabs(c, native.Changes)
 		workbench.renderDiff(c, project.Git.Change(), native.NarrowDiff(width))
 		workbench.GitDialogs(c)
 	})

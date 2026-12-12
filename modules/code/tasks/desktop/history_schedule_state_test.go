@@ -61,6 +61,39 @@ func TestScheduleSavePreservesAutonomy(t *testing.T) {
 	}
 }
 
+func TestBoardPollFailureRespectsIntervalAndExplicitReload(t *testing.T) {
+	b := newBoardView()
+	b.pollInterval = time.Hour
+	services := storeBackedTestServices(service.NewStore(t.TempDir()))
+	attempts := 0
+	services.Async = func(fn func()) bool {
+		attempts++
+		if attempts == 2 {
+			return false
+		}
+		fn()
+		return true
+	}
+	execute := services.Execute
+	services.Execute = func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
+		if attempts == 1 {
+			return protocol.Output{}, errors.New("unavailable")
+		}
+		return execute(ctx, req)
+	}
+	b.attachSlotContext(services, nil)
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			b.forceReload()
+		}
+		b.snapshot()
+		b.snapshot()
+		if attempts != attempt || b.fetching {
+			t.Fatalf("attempt %d: scheduled %d jobs, fetching=%t", attempt, attempts, b.fetching)
+		}
+	}
+}
+
 func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 	store := service.NewStore(t.TempDir())
 	item, err := store.Create(service.Draft{Title: "Review", Owner: "role:demo"})

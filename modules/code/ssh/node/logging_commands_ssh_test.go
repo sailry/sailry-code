@@ -209,6 +209,10 @@ func TestSSHDispatchPrivacy(t *testing.T) {
 	storedFailure(request, first, sdktest.RequestFailed)
 	second := await(admit(ctx, request)).Fault
 	failure(request, second, "completion", protocol.ErrorCodeUnavailable, protocol.SSHCommandNonzeroExit)
+	replay := &outcomes[len(outcomes)-1]
+	replay.level = "WARN"
+	replay.fields["stage"] = "receipt_lookup"
+	delete(replay.fields, "reason")
 	if first.Message != "Host installation command failed" || second.Message != first.Message || second.ReportRef == first.ReportRef || peer.InstallerRuns() != 1 {
 		t.Fatal("installer failure changed or re-executed on replay")
 	}

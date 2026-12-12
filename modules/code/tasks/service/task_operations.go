@@ -48,6 +48,19 @@ func (s *Store) GuardTask(ctx context.Context, id uint64) (context.Context, func
 	}), nil
 }
 
+func (item Item) awaitingReworkAdmission() bool {
+	return item.Status == InProgress && (item.LocalReworkRevision != 0 ||
+		item.RoutedReworkRevision != 0 && item.RoutedReworkRevision == item.WorkRevision)
+}
+
+// PendingMergeDelivery is the narrow exception for a turn that stopped
+// after committing its delivery but before formally submitting it.
+func (item Item) PendingMergeDelivery() bool {
+	return item.Status == InProgress && item.PreReviewStatus == PreReviewPending && !item.awaitingReworkAdmission() &&
+		item.ManagedWorktree && item.Worktree != (protocol.WorktreeID{}) && item.Branch != "" &&
+		item.ReviewCommit != "" && item.Delivery != ""
+}
+
 // Item is intentionally a comparable value, including its bounded collections.
 // Compare the entire value: some receipt metadata is saved without advancing
 // the public revision and still has to respect an in-flight guard.
@@ -63,9 +76,10 @@ func (s *Store) checkTaskGuards(data *storeData) error {
 		}
 	}
 	for id, merge := range data.WorktreeMerges {
-		if !merge.Accepted && !merge.NeedsReview {
+		if merge.Pending() {
 			item, err := data.item(id)
-			if err != nil || item.Revision != merge.Revision || item.Status != InReview {
+			if err != nil || item.Revision != merge.Revision || item.Status != InReview &&
+				(!item.PendingMergeDelivery() || item.ReviewCommit != merge.Commit || item.Worktree != merge.Source || item.Branch != merge.Branch) {
 				return &protocol.Fault{Code: protocol.ErrorCodeBusy, Message: "task worktree merge is awaiting confirmation"}
 			}
 		}
@@ -86,8 +100,14 @@ type TaskMerge struct {
 	ExpectedIndex  string              `json:"expected_index,omitempty"`
 	RequestID      protocol.RequestID  `json:"request_id,omitzero"`
 	RequestVersion uint16              `json:"request_version,omitempty"`
+	Automatic      bool                `json:"automatic,omitempty"`
 	NeedsReview    bool                `json:"needs_review,omitempty"`
 	Accepted       bool                `json:"accepted,omitempty"`
+}
+
+// Pending indicates that an unresolved receipt still fences task changes.
+func (m TaskMerge) Pending() bool {
+	return m != (TaskMerge{}) && !m.Accepted && !m.NeedsReview
 }
 
 func (s *Store) TaskMerge(id uint64) (TaskMerge, error) {
@@ -111,6 +131,15 @@ func (s *Store) SetTaskMerge(ctx context.Context, id uint64, merge TaskMerge) er
 	if merge == (TaskMerge{}) {
 		delete(data.WorktreeMerges, id)
 	} else {
+		if data.WorktreeMerges[id] == (TaskMerge{}) {
+			// Recheck the charter under the same lock that pins the request.
+			// Existing admissions must still be reconciled after a rules change.
+			item := data.guard.item
+			hash := data.acceptanceHash(item)
+			if !item.AcceptancePassed(hash) || merge.Automatic && (!item.HasDeliveryProof(hash) || item.Acceptance.Commit != merge.Commit) {
+				return ErrAcceptanceRequired
+			}
+		}
 		if old := data.WorktreeMerges[id]; old != (TaskMerge{}) && old != merge {
 			old.NeedsReview = true
 			if old != merge || old.Accepted {

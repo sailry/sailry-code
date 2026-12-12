@@ -229,7 +229,12 @@ void main() {
         tester.widget<ProvidersPage>(find.byType(ProvidersPage)).host,
         same(desktop),
       );
-      expect(calls, ['command_center_list', 'list_providers']);
+      expect(calls, [
+        'command_center_list',
+        'command_center_list', // Returned from the contact draft.
+        'command_center_list', // Returned from the chat draft.
+        'list_providers',
+      ]);
       await _close(tester, app);
     },
   );

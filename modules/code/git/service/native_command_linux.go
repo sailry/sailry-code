@@ -61,6 +61,9 @@ func prepareGitCommand(ctx context.Context, git *exec.Cmd, args []string, enviro
 		"--setenv", "PATH", "/usr/bin:/bin:/usr/local/bin", "--setenv", "LC_ALL", "C", "--setenv", "GIT_TERMINAL_PROMPT", "0",
 		"--setenv", "GIT_EDITOR", "true", "--setenv", "GIT_SEQUENCE_EDITOR", "true", "--setenv", "GIT_PROTOCOL_FROM_USER", "0",
 		"--setenv", "GIT_ALLOW_PROTOCOL", allowedProtocols)
+	if index := environment["GIT_INDEX_FILE"]; index != "" {
+		arguments = append(arguments, "--setenv", "GIT_INDEX_FILE", index)
+	}
 	system := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/alternatives", "/etc/localtime", "/etc/gitconfig", "/etc/gitattributes"}
 	if transfer {
 		system = append(system, "/etc/hosts", "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/ssl/certs", "/etc/pki/tls/certs", "/etc/ssh/ssh_config", "/etc/ssh/ssh_config.d", "/etc/ssh/ssh_known_hosts")

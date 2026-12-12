@@ -2,7 +2,6 @@ package tasksnode
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,6 +31,11 @@ func (s *BoardService) acceptReviewedTask(ctx context.Context, host native.Host,
 			s.finalizeCompletedTaskFollowUps(ctx, host, merged.Item)
 		}
 		return merged.Item, err
+	}
+	if before.Status != assistant.Done {
+		if _, err := s.validateAcceptance(ctx, host, before); err != nil {
+			return assistant.Item{}, mapStoreErr(err)
+		}
 	}
 	item, delta, err := s.store.AcceptWithDelta(before.ID, revision, note)
 	if err != nil {
@@ -358,41 +362,53 @@ func (s *BoardService) finalizeCompletedTaskFollowUps(ctx context.Context, host 
 	return resolved
 }
 
-func (s *BoardService) canAutoMergeWorkspace(host native.Host, item assistant.Item) bool {
-	if s == nil || host == nil || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) || strings.TrimSpace(item.Branch) == "" {
+// A review session cannot grant itself write access. Check both the execution
+// session and the current authority bound to the original dispatch.
+func (s *BoardService) canAutoMergeWorkspace(ctx context.Context, host native.Host, item assistant.Item) bool {
+	if s == nil || s.store == nil || host == nil || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) ||
+		item.Branch == "" || item.ReviewCommit == "" || item.Assignment == (protocol.SessionID{}) ||
+		item.Status != assistant.InReview || item.NeedsPeerReview() || item.NeedsInput != "" || item.OwnerAsk != "" {
 		return false
 	}
-	if _, hasRunner := host.(native.WorkspaceRequestHost); !hasRunner {
+	charter, _, err := s.store.ReadCharter(item.Project)
+	if err != nil || !item.HasDeliveryProof(assistant.AcceptanceRuleHash(charter.AcceptanceCommands)) {
 		return false
 	}
-	_, err := taskWorkspaceFor(host, item)
-	return err == nil
+	if _, ok := host.(native.WorkspaceRequestHost); !ok {
+		return false
+	}
+	return s.hasAutoMergePermission(ctx, host, item)
 }
 
-func isMainWorktreeBlockedMergeErr(err error) bool {
-	if err == nil {
+func (s *BoardService) hasAutoMergePermission(ctx context.Context, host native.Host, item assistant.Item) bool {
+	execution, err := host.ReadSession(ctx, item.Assignment)
+	if err != nil || execution.ID != item.Assignment || execution.Archived || execution.Config.Permission != protocol.PermissionFull {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "main worktree has uncommitted changes") ||
-		strings.Contains(msg, "switch the project main worktree")
+	permission, err := s.boundTaskPermission(ctx, host, item)
+	return err == nil && permission == protocol.PermissionFull
 }
 
-func isRetryableMergeConflictErr(err error) bool {
-	if err == nil || isMainWorktreeBlockedMergeErr(err) {
-		return false
+// Git preflight can outlive a session or authority change. Recheck before
+// admitting a new automatic merge, leaving existing receipts recoverable.
+func (s *BoardService) pinReviewedMerge(ctx context.Context, host native.Host, item assistant.Item, receipt assistant.TaskMerge) error {
+	if receipt.Automatic && !s.hasAutoMergePermission(ctx, host, item) {
+		return permissionDenied("automatic merge authorization changed during review")
 	}
-	if f, ok := errors.AsType[*protocol.Fault](err); ok {
-		return f.Code == protocol.ErrorCodeConflict || f.Code == protocol.ErrorCodeRevisionConflict
-	}
-	return false
+	return s.store.SetTaskMerge(ctx, item.ID, receipt)
 }
 
 func (s *BoardService) mergeTaskWorktree(ctx context.Context, host native.Host, before assistant.Item, revision uint64) (taskWorktreeMergeResult, error) {
 	return s.mergeTaskWorktreeWithOptions(ctx, host, before, revision, true, false)
 }
 
-func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host native.Host, before assistant.Item, revision uint64, postAlert, abortOnConflict bool) (taskWorktreeMergeResult, error) {
+func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host native.Host, before assistant.Item, revision uint64, postAlert, preReview bool) (taskWorktreeMergeResult, error) {
+	return s.mergeTaskWorktreePinned(ctx, host, before, revision, postAlert, preReview, nil)
+}
+
+// A recovery pass can only reconcile the observed receipt. Never start a
+// new merge if a concurrent action has already changed or released it.
+func (s *BoardService) mergeTaskWorktreePinned(ctx context.Context, host native.Host, before assistant.Item, revision uint64, postAlert, preReview bool, pinned *assistant.TaskMerge) (taskWorktreeMergeResult, error) {
 	var result taskWorktreeMergeResult
 	ctx, release, err := s.store.GuardTask(ctx, before.ID)
 	if err != nil {
@@ -410,8 +426,11 @@ func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host na
 	if err != nil {
 		return result, err
 	}
+	if pinned != nil && *pinned != receipt {
+		return result, mapStoreErr(assistant.ErrRevisionConflict)
+	}
 	accepted := receipt.Accepted && receipt.Revision == revision && item.Status == assistant.Done
-	inReviewOrPreReview := item.Status == assistant.InReview || (abortOnConflict && item.Status == assistant.InProgress && item.PreReviewStatus == assistant.PreReviewPending)
+	inReviewOrPreReview := item.Status == assistant.InReview || (preReview && item.PendingMergeDelivery())
 	if !accepted && (item.Revision != revision || !inReviewOrPreReview || !item.ManagedWorktree || item.Worktree == (protocol.WorktreeID{}) || item.Branch == "") {
 		return result, mapStoreErr(assistant.ErrRevisionConflict)
 	}
@@ -427,14 +446,24 @@ func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host na
 	}
 	if !accepted {
 		if receipt == (assistant.TaskMerge{}) {
+			if checked, err := s.validateAcceptance(ctx, host, item); err != nil {
+				if checked.Revision != item.Revision {
+					result.Item = checked
+				}
+				return result, mapStoreErr(err)
+			}
+			if preReview && !item.HasDeliveryProof(item.Acceptance.RuleHash) {
+				return result, mapStoreErr(assistant.ErrAcceptanceRequired)
+			}
 			receipt, err = w.externallyMerged(ctx, item)
 			if err != nil {
 				return result, err
 			}
 			if receipt != (assistant.TaskMerge{}) {
-				err = s.store.SetTaskMerge(ctx, item.ID, receipt)
+				receipt.Automatic = preReview
+				err = s.pinReviewedMerge(ctx, host, item, receipt)
 			} else {
-				receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, abortOnConflict)
+				receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, preReview)
 			}
 		} else if receipt.RequestID == (protocol.RequestID{}) {
 			// No local merge request exists. On restart re-prove the external
@@ -445,7 +474,7 @@ func (s *BoardService) mergeTaskWorktreeWithOptions(ctx context.Context, host na
 				err = mergeNeedsReview()
 			}
 		} else {
-			receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, abortOnConflict)
+			receipt, err = s.applyReviewedMerge(ctx, host, w, item, receipt, preReview)
 		}
 		if err != nil {
 			return result, err

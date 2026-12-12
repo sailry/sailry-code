@@ -95,14 +95,6 @@ func (pr *repository) choose(title string, choices []native.GitChoice) {
 	pr.view.picker = picker{open: true, title: title, items: items}
 }
 
-func (pr *repository) refreshControls(c *ui.Context) {
-	if pr.host.Refresh != nil {
-		pr.host.Refresh()
-		return
-	}
-	sampled(c, func() bool { return !pr.live() })
-}
-
 func (pr *repository) readVisibleDiff(path, scope string) {
 	if pr.host.Read != nil {
 		pr.readDiff(path, scope)

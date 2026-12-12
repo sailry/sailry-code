@@ -119,7 +119,7 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 		}
 	}
 	p := theme.Of(c)
-	box := ui.Scroll(c.Key("tree")).Grow(1).Padding(8)
+	box := ui.Scroll(c.Key("tree")).Grow(1).PaddingY(8)
 	scroll := ui.Local(box, "scroll", func() ui.ScrollState { return ui.ScrollState{} })
 	box.TrackScroll(scroll).ContextMenu(func(m *ui.Menu) { t.treeMenu(c, m, t.selection("")) }).Children(func() {
 		if root.name == "" {
@@ -136,7 +136,12 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 					folder = t.folder(entry.path)
 				}
 				item := tree.Item(folder)
-				row := item.Row.Height(28).PaddingStart(8 + 16*float32(item.Depth())).PaddingEnd(8).Gap(8).
+				// Indent the whole row past the parent guide, keeping the
+				// icon inset inside the highlight at every depth.
+				const inset, iconSize, guideGap = 8, 16, 6
+				const center = inset + iconSize/2
+				indent := (center + guideGap) * float32(item.Depth())
+				row := item.Row.Height(28).MarginStart(indent).PaddingX(inset).Gap(8).
 					Radius(p.Radius).Cursor(ui.CursorPointer).Label(entry.name)
 				if t.focus != nil && *t.focus == entry.path {
 					row.Focus()
@@ -166,14 +171,14 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 					t.action(c, native.FileAction{Kind: "files_move", Paths: []string{d.path}, Directory: dir})
 				}
 				if d, ok := ui.DragOver[fileDrag](row); ok && movable(d) {
-					row.Background(p.Hover)
+					row.Background(p.SidebarItem(false, true))
 				}
 				text := p.MutedForeground
 				if t.sel.selected[entry.path] {
-					row.Background(p.Selected()).AccessSelected(true)
+					row.Background(p.SidebarItem(true, false)).AccessSelected(true)
 					text = p.HoverForeground
 				} else if row.Hovered() {
-					row.Background(p.Hover)
+					row.Background(p.SidebarItem(false, true))
 					text = p.Foreground
 				}
 				row.TextColor(text).Children(func() {
@@ -184,11 +189,12 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 							icon = icons.FileTreeFolderOpen
 						}
 					}
-					ui.Icon(c, icon).FontSize(16).TextColor(p.MutedForeground).Shrink(0)
+					ui.Icon(c, icon).FontSize(iconSize).TextColor(p.MutedForeground).Shrink(0)
 					ui.Text(c, entry.name).FontSize(controls.RowFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				})
 				if folder != nil {
 					item.Group(func() {
+						controls.SidebarTreeGuide(c, indent+center)
 						t.ensurePage(entry.path)
 						t.children(entry, sample, draw)
 						t.tail(c, entry.path)
@@ -207,12 +213,12 @@ func (t *fileTree) tail(c *ui.Context, name string) {
 		return
 	}
 	if state.read != nil && !state.loaded {
-		ui.Row(c.Key("loading")).Height(28).PaddingX(12).Children(func() { controls.FileTreeBusy(c) })
+		ui.Row(c.Key("loading")).Height(28).Children(func() { controls.FileTreeBusy(c) })
 		return
 	}
 	button := func(key string, disabled bool, choose func()) {
 		label := i18n.T(c, key)
-		controls.Ghost(c.Key(key), label, false).Disabled(disabled).Height(28).PaddingX(12).
+		controls.Ghost(c.Key(key), label, false).Disabled(disabled).Height(28).PaddingX(0).
 			Children(func() { ui.Text(c, label).FontSize(controls.RowFont) }).OnClick(choose)
 	}
 	if state.failed {
@@ -222,7 +228,7 @@ func (t *fileTree) tail(c *ui.Context, name string) {
 		button("files_load_more", state.read != nil, func() { t.more(name) })
 	}
 	if state.partial {
-		ui.Text(c.Key("partial"), i18n.T(c, "files_listing_partial")).FontSize(controls.RowFont).PaddingX(12).TextColor(theme.Of(c).MutedForeground)
+		ui.Text(c.Key("partial"), i18n.T(c, "files_listing_partial")).FontSize(controls.RowFont).TextColor(theme.Of(c).MutedForeground)
 	}
 }
 

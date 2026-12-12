@@ -33,7 +33,7 @@ func (p *repository) readDiff(relative, scope string) {
 	captured := workspaceGitDiff{index: p.status.IndexRevision, head: p.status.Head, branch: p.status.Branch}
 	p.read("diff/"+key, codecmd.MustCommand("git", "read_git_diff", true, protocol.CommandReadGitDiffPayload{Worktree: p.host.Worktree, Path: relative, Scope: value}), func(c *ui.Context, out protocol.Output) {
 		diff, ok := codecmd.Decode[protocol.GitDiff](out)
-		if !ok || p.host.TurnReview() || !p.Git.UsesDiff(relative) {
+		if !ok || p.host.TurnReview() || !p.usesDiff(relative) {
 			return
 		}
 		p.diffs[key] = true
@@ -56,11 +56,18 @@ func (p *repository) readDiff(relative, scope string) {
 	})
 }
 func (p *repository) projectDiff(relative, scope string, hunks []native.WorkspaceHunk, source protocol.GitDiff) {
-	for i := range p.Data.Changes {
-		if p.Data.Changes[i].Path == relative {
-			p.Data.Changes[i].Hunks = hunks
-			p.Data.Changes[i].Diff = native.WorkspaceDiffState{Scope: scope, Binary: source.Binary, Partial: source.Truncated, Size: source.Size}
-			return
+	row, ok := p.changeIndex[relative]
+	if p.changeIndex == nil {
+		// A preview or a restored workspace can have changes before its first status read.
+		for i := range p.Data.Changes {
+			if p.Data.Changes[i].Path == relative {
+				row, ok = i, true
+				break
+			}
 		}
+	}
+	if ok && row < len(p.Data.Changes) && p.Data.Changes[row].Path == relative {
+		p.Data.Changes[row].Hunks = hunks
+		p.Data.Changes[row].Diff = native.WorkspaceDiffState{Scope: scope, Binary: source.Binary, Partial: source.Truncated, Size: source.Size}
 	}
 }

@@ -235,7 +235,7 @@ func assertWorkspaceReadSentryEvent(t *testing.T, server *nodetest.SentryFixture
 	if len(lines) != 3 || json.Unmarshal(lines[1], &item) != nil || item.Type != "event" || json.Unmarshal(lines[2], &event) != nil {
 		t.Fatal("expected one Sentry event without attachments")
 	}
-	const message = "command.inspect_git:unavailable"
+	const message = "command.inspect_git:unavailable:run_status:" + string(protocol.GitInspectionStatusCommandFailed)
 	if event.Message != message || event.Level != sentry.LevelError {
 		t.Error("Sentry event does not describe an inspect_git error")
 	}

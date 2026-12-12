@@ -30,6 +30,7 @@ var engineeringSourceKinds = []service.SourceKind{
 }
 
 type sourcesDialogState struct {
+	contact            string
 	open               bool
 	lastSeq            uint64
 	project            protocol.ProjectID
@@ -61,6 +62,7 @@ func (d *sourcesDialogState) sync(b *boardView) {
 	if seq == 0 || seq == d.lastSeq || proj == (protocol.ProjectID{}) {
 		return
 	}
+	d.contact = ""
 	d.lastSeq = seq
 	d.open = true
 	d.project = proj
@@ -241,7 +243,12 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 			d.problem = noAccErrMsg
 			return
 		}
-		src.Enabled = true
+		if d.sourceID == "" {
+			src.Enabled = true
+		}
+		if d.contact != "" {
+			src.SubscriptionContact = d.contact
+		}
 		src.Target = target
 		src.Branch = strings.TrimSpace(d.branch)
 		src.TwoWay = service.SourceTwoWay{
@@ -282,17 +289,43 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 				return
 			}
 			d.editing = false
+			if d.contact != "" {
+				closeDialog()
+			}
 			b.postToast(kit.Done, savedMsg)
 		})
 	}
 
 	title := i18n.T(c, "tasks_sources_title")
+	if d.contact != "" {
+		title = i18n.T(c, "tasks_subscription_add")
+		if d.sourceID != "" {
+			title = i18n.T(c, "tasks_subscription_edit")
+		}
+	}
 	kit.Dialog(c.Key("tasks-sources-dialog"), &open, func() {
 		kit.DialogHeader(c, title)
 
-		ui.Scroll(c.Key("body")).FillWidth().MaxHeight(min(max(h-220, 220), 480)).Children(func() {
-			ui.Column(c.Key("content")).FillWidth().Gap(10).Children(func() {
+		ui.Scroll(c.Key("body")).FillWidth().MaxHeight(min(max(h-220, 220), 600)).Children(func() {
+			ui.Column(c.Key("content")).FillWidth().Gap(kit.FormFieldGap).Children(func() {
 				if d.editing {
+					if d.contact != "" {
+						label := i18n.T(c, "tasks_subscription_project")
+						renderStackedField(c, "project", label, true, func() {
+							var opts []kit.SelectOption
+							for _, p := range b.charterProjects() {
+								opts = append(opts, kit.SelectOption{Value: p.ProjectID.String(), Label: p.Name})
+							}
+							value := d.project.String()
+							_, changed := kit.SelectField(c.Key("project-picker"), "tasks-subscription-project", &value, kit.SelectProps{Label: label, Options: opts, Disabled: d.busy || !canWrite || d.sourceID != ""})
+							if changed {
+								if pid, err := protocol.ParseProjectID(value); err == nil {
+									d.project = pid
+									d.problem = ""
+								}
+							}
+						})
+					}
 					renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
 						opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
 						for _, k := range engineeringSourceKinds {
@@ -346,7 +379,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 						})
 					}
 					if d.kind != service.SourceKindRSSFeed {
-						ui.Column(c.Key("twoway")).FillWidth().Gap(6).Children(func() {
+						ui.Column(c.Key("twoway")).FillWidth().Gap(10).Children(func() {
 							ui.Checkbox(c.Key("deliv"), &d.commentOnDelivered, i18n.T(c, "tasks_sources_two_way_delivered")).Disabled(!canWrite || d.busy)
 							ui.Checkbox(c.Key("done"), &d.commentOnDone, i18n.T(c, "tasks_sources_two_way_done")).Disabled(!canWrite || d.busy)
 							ui.Checkbox(c.Key("close"), &d.closeIssueOnDone, i18n.T(c, "tasks_sources_two_way_close")).Disabled(!canWrite || d.busy)
@@ -409,6 +442,10 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		kit.DialogFooter(c, func() {
 			if d.editing {
 				kit.Secondary(c.Key("back"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(func() {
+					if d.contact != "" {
+						closeDialog()
+						return
+					}
 					d.editing = false
 					d.problem = ""
 				})

@@ -326,6 +326,36 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 		}
 		return res.Items
 	}
+	// An idle executor can still have a pending owner review. Wait for that
+	// review to commit its revision before requesting the next continuation.
+	waitForReview := func(id uint64) {
+		t.Helper()
+		waitP1b(t, 10*time.Second, fmt.Sprintf("owner pre-review of task %d", id), func() bool {
+			return slices.ContainsFunc(listTasks(), func(item assistant.Item) bool {
+				return item.ID == id && item.PreReviewStatus == assistant.PreReviewPassed
+			})
+		})
+	}
+	checkContinuation := func(turn protocol.QueuedTurn, toolID string, expected protocol.SessionID) {
+		t.Helper()
+		mu.Lock()
+		captures := slices.Clone(capturesBySess[turn.Session])
+		mu.Unlock()
+		var result string
+		for _, capture := range captures {
+			if capture.Binding.Turn == turn.ID && capture.ToolResults[toolID] != "" {
+				result = capture.ToolResults[toolID]
+			}
+		}
+		var receipt struct {
+			OK      bool   `json:"ok"`
+			Reused  bool   `json:"reused_session"`
+			Session string `json:"session"`
+		}
+		if err := json.Unmarshal([]byte(result), &receipt); err != nil || !receipt.OK || !receipt.Reused || receipt.Session != expected.String() {
+			t.Fatalf("%s did not continue session %s: %q", toolID, expected, result)
+		}
+	}
 	waitForCaptures := func(sess protocol.SessionID, want int) []simTurnCapture {
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
@@ -409,6 +439,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 		t.Fatalf("phase 1 read-only role unexpectedly created blocked.txt (err=%v)", err)
 	}
 	simWaitSessionIdle(t, owner, task1.Assignment)
+	waitForReview(task1.ID)
 
 	// --- PHASE 2: In-place continuation switching role (architect -> fullstack) + model + mode ---
 	mu.Lock()
@@ -439,6 +470,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 	})
 	assistantAwaitTurn(t, owner, turn2, func(protocol.ConversationApproval) string { return "approve" })
 
+	checkContinuation(turn2, "continue-switch", task1.Assignment)
 	caps2 := waitForCaptures(task1.Assignment, 4)
 	second := caps2[2]
 	if second.Binding.Config.Model != "model-dev" {
@@ -451,6 +483,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 		t.Fatalf("phase 2 permission = %q, want smart", second.Binding.Config.Permission)
 	}
 	simWaitSessionIdle(t, owner, task1.Assignment)
+	waitForReview(task1.ID)
 	if content, err := os.ReadFile(filepath.Join(projA.Path, "implemented.txt")); err != nil || string(content) != "ok\n" {
 		t.Fatalf("phase 2 writable fullstack role failed to write implemented.txt: content=%q err=%v toolRes=%q", content, err, caps2[3].ToolResults["dev-write-ok"])
 	}
@@ -485,6 +518,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 	})
 	assistantAwaitTurn(t, owner, turn3, func(protocol.ConversationApproval) string { return "approve" })
 
+	checkContinuation(turn3, "start-held", task1.Assignment)
 	select {
 	case <-held.Started:
 	case <-time.After(10 * time.Second):
@@ -634,7 +668,7 @@ func TestProjectTaskSimulationModelPermissionSwitchSteerAndHandoff(t *testing.T)
 // the direct 1:1 Bot lifecycle end-to-end with simulated model responses:
 //  1. 1:1 Bot dispatch under Smart permission carries Bot model & Smart
 //     permission into execution.
-//  2. Automatic owner_pre_review -> return_task_for_rework preserves model and
+//  2. An explicit owner request after the report preserves model and
 //     Smart permission on the rework turn -> second owner_pre_review calls
 //     complete_task_pre_review(outcome="done") and finishes the card cleanly.
 //  3. A failing execution turn does not falsely mark a task Done.
@@ -685,14 +719,13 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 					return &recordingSimModel{
 						inner: nodetest.NewScript(
 							nodetest.Step{
-								ID:   "pre-rework",
-								Tool: "return_task_for_rework",
+								ID:   "pre-report",
+								Tool: "complete_task_pre_review",
 								Arguments: nodetest.Arguments(map[string]any{
-									"item":     id,
-									"feedback": "Please run verification tests before finishing.",
+									"item": id, "outcome": "reply", "summary": "Implementation reported without verification.", "owner_ask": "Run verification tests?",
 								}),
 							},
-							nodetest.Step{Text: "Returned for verification."},
+							nodetest.Step{Text: "Waiting for owner input."},
 						),
 						binding: b,
 						record:  recordCapture,
@@ -766,7 +799,7 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 		return res.Items
 	}
 
-	// 1. Dispatch from 1:1 Bot desk chat -> triggers execution -> pre-review rework -> 2nd execution -> pre-review done.
+	// 1. No second execution until the owner asks for it.
 	assoc := map[string]any{"namespace": "sailry-code", "kind": assistant.BotDeskAssociation, "id": dev.ID.String()}
 	desk.Reset(
 		nodetest.Step{
@@ -787,27 +820,44 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 	}))
 	assistantAwaitTurn(t, owner, turn1, func(protocol.ConversationApproval) string { return "approve" })
 
-	var settled assistant.Item
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, it := range listTasks() {
-			if it.Project == proj.ID {
+	awaitCard := func(status assistant.Status) assistant.Item {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, it := range listTasks() {
+				if it.Project != proj.ID {
+					continue
+				}
 				mu.Lock()
 				task1ID = it.ID
 				mu.Unlock()
-				if it.Status == assistant.Done {
-					settled = it
-					break
+				if it.Status == status && (status != assistant.InReview || it.NeedsOwnerReview()) {
+					return it
 				}
 			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		if settled.ID != 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+		t.Fatalf("expected task in %s, got %+v", status, listTasks())
+		return assistant.Item{}
 	}
-	if settled.Status != assistant.Done {
-		t.Fatalf("expected task #1 to finish via pre-review rework->done loop, got items: %+v", listTasks())
+	reported := awaitCard(assistant.InReview)
+	mu.Lock()
+	initialRuns := execRunCount
+	mu.Unlock()
+	if initialRuns != 1 || reported.OwnerAction != assistant.OwnerActionReply {
+		t.Fatalf("unexpected execution count %d or report: %+v", initialRuns, reported)
+	}
+	desk.Reset(nodetest.Step{ID: "owner-rework", Tool: "return_task_for_rework", Arguments: nodetest.Arguments(map[string]any{
+		"item": reported.ID, "feedback": "Please run verification tests before finishing.",
+	})}, nodetest.Step{Text: "Resumed verification."})
+	deskState := simReadSession(t, owner, deskSess)
+	rework := nodetest.Do[protocol.QueuedTurn](t, owner, protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{
+		Session: deskSess, ExpectedRevision: deskState.Revision, Message: protocol.ConversationInput{Text: "Please run verification tests before finishing."},
+	}})
+	assistantAwaitTurn(t, owner, rework, func(protocol.ConversationApproval) string { return "approve" })
+	settled := awaitCard(assistant.Done)
+	if settled.ID != reported.ID || settled.Assignment != reported.Assignment {
+		t.Fatalf("rework forked a new task: %+v", settled)
 	}
 
 	mu.Lock()
@@ -854,7 +904,7 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 	assistantAwaitTurn(t, owner, turn2, func(protocol.ConversationApproval) string { return "approve" })
 
 	var failedCard assistant.Item
-	deadline = time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, it := range listTasks() {
 			if it.ID != settled.ID && it.Assignment != (protocol.SessionID{}) {

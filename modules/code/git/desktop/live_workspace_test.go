@@ -77,10 +77,9 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 		}
 		return ui.AccessInfo{}, false
 	}
-	w.Await("composer branch and Changes did not load", func() bool {
+	w.Await("composer branch did not load", func() bool {
 		_, branch := find(ui.RoleMenuButton, "main")
-		_, badge := find(ui.RoleButton, "Git")
-		return branch && badge
+		return branch
 	})
 	branch, _ := find(ui.RoleMenuButton, "main")
 	w.Click(branch)
@@ -104,10 +103,12 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 	w.Await("project branch picker did not load", func() bool { return slices.Contains(w.Tester.Texts(), "topic") })
 	w.Tester.Key(0, ui.KeyEscape)
 	w.Tester.Frame()
-	badge, _ := find(ui.RoleButton, "Git")
-	w.Click(badge)
-	w.Await("Changes did not open this conversation's Git diff", func() bool {
-		return w.App.PanelOpen && w.App.Panel.Active.Kind == native.Changes && w.App.Panel.Active.ID == ":changes"
+	if _, found := find(ui.RoleButton, "Git"); found {
+		t.Fatal("the composer duplicated the header's Git totals")
+	}
+	w.Tester.Key(ui.Ctrl|ui.Shift, ui.KeyG)
+	w.Await("the Git shortcut did not open Changes", func() bool {
+		return w.App.PanelOpen && w.App.Panel.Active.Kind == native.Changes
 	})
 	app, window := w.App, w.Tester
 	app.Navigate(native.GitPage)
@@ -241,9 +242,12 @@ func TestGitLegacyReleaseCoexistsAndDisables(t *testing.T) {
 				}
 				return n
 			}
-			w.Await("Git rail, badge and branch contributions did not resolve", func() bool {
+			w.Await("Git rail and branch contributions did not resolve", func() bool {
 				if test.unrelated {
-					return count("Git") == 4 && count("main") == 2
+					return count("Git") == 3 && count("main") == 2
+				}
+				if withNative {
+					return count("Git") == 1 && count("main") == 1
 				}
 				return count("Git") == 2 && count("main") == 1
 			})
@@ -258,7 +262,7 @@ func TestGitLegacyReleaseCoexistsAndDisables(t *testing.T) {
 			w.Await("disabling the legacy contribution affected the wrong owner", func() bool {
 				if withNative {
 					_, watched := w.Controller.Workspace(session.Worktree, true)
-					return count("Git") == 2 && count("main") == 1 && watched
+					return count("Git") == 1 && count("main") == 1 && watched
 				}
 				return count("Git") == 0 && count("main") == 0
 			})

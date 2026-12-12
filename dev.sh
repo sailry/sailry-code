@@ -12,7 +12,7 @@ No command: prepare the exact Harness SDK pin and .runtime/go.work; no submodule
 For local commands, a root go.work can use Code and a local Harness checkout.
 Code preinstalls no plugins or themes; their repositories are not build dependencies.
 Requires Bash, Go, Git and jq; native builds also need rustup and a system linker.
-Go 1.27.3, CGO_ENABLED=0, no inherited GOROOT; manifests/locks stay read-only.
+Go 1.27.3, CGO_ENABLED=0 (1 for test -race), no inherited GOROOT; manifests/locks stay read-only.
   just desktop        Code default; no --data-dir, preserving first-start migration
   just desktop dev    ~/.sailry-code-dev; demo [zh-CN|en] [reset] uses an isolated demo
   just desktop NAME   This Code checkout's .runtime/profiles/NAME
@@ -24,7 +24,7 @@ just native builds/reuses FTS Turso; Desktop prepares it and sets SAILRY_TURSO_L
 Libraries stage in <harness>/.runtime/native/<goos>-<goarch>/; tests use SAILRY_TURSO_LIB.
 Verify the matching library with file and otool -L (macOS) or ldd (Linux), then
 run just desktop native-smoke twice: window/history must open without loader errors.
-Optional native features need the pinned Harness native setup and separate checks.
+Desktop stages the pinned speech libraries next to the temporary Go executable.
 
 Script-only checks: bash -n dev.sh; just --fmt --check; just test-scripts.
 Only clean, managed, detached checkouts are reused; mismatched pins, development
@@ -76,6 +76,14 @@ cd "$root"
 runtime=$root/.runtime
 unset GOROOT
 export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 GOFLAGS=-mod=readonly
+if test "$mode" = test; then
+  for argument in "$@"; do
+    case "$argument" in
+      -args | --) break ;;
+      -race | -race=true) export CGO_ENABLED=1 ;;
+    esac
+  done
+fi
 if test -n "$mode" && test -f "$root/go.work"; then
   workspace=$root/go.work
   export GOWORK=$workspace
@@ -171,7 +179,12 @@ case "$mode" in
     fi
     export SAILRY_HELPERS_DIR=${SAILRY_HELPERS_DIR:-$native/helpers}
     export SAILRY_PPROF=${SAILRY_PPROF-127.0.0.1:6061}
-    arguments=(run ./cmd/sailry-code-desktop)
+    arguments=(run)
+    if test -f "$harness/native/onnxruntime.lock.json"; then
+      export SAILRY_DEV_NATIVE="$native"
+      arguments+=(-exec 'bash cmd/sailry-code-desktop/dev-run.sh')
+    fi
+    arguments+=(./cmd/sailry-code-desktop)
     case "$name" in
       '') ;;
       dev) arguments+=(--data-dir "$HOME/.sailry-code-dev") ;;

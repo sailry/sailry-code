@@ -52,7 +52,7 @@ func TestPromptCacheHygieneNoStaticDuplicationInModelContext(t *testing.T) {
 		"central task dispatcher",
 		"Evidence-Pack",
 		"Available registered dispatch_project_task modes",
-		"ordered numbered list",
+		"Quote the relevant owner request verbatim",
 	} {
 		if strings.Contains(joined, staticSnippet) {
 			t.Fatalf("ephemeral ModelContextForTurn unexpectedly duplicated static prompt %q", staticSnippet)
@@ -72,7 +72,7 @@ func TestPromptCacheHygieneNoStaticDuplicationInModelContext(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(turnInst, "central task dispatcher") || !strings.Contains(turnInst, "ordered numbered list") || !strings.Contains(turnInst, "Evidence-Pack") {
+	if !strings.Contains(turnInst, "central task dispatcher") || !strings.Contains(turnInst, "Quote the relevant owner request verbatim") || !strings.Contains(turnInst, "Evidence-Pack") {
 		t.Fatalf("contact_discussion TurnInstruction missing expected static dispatcher/briefing rules: %q", turnInst)
 	}
 	if strings.Contains(turnInst, "Keep cache prefix stable") {

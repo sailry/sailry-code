@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:sailry_bridge/bridge.dart' show BridgeFailure;
 import 'package:sailry_mobile/l10n/strings.dart';
 import 'package:sailry_mobile/runtime/json.dart';
 import 'package:sailry_mobile/runtime/notices.dart';
@@ -39,155 +40,178 @@ Future<Map<String, dynamic>> readAssistantData(
 String _boardCacheKey(HostConnection desktop) =>
     '${desktop.cacheScope}metadata/assistant_board_v1';
 
+// Scope deletion matches prefixes. Delimit the ID so 1 cannot match 10.
 String _taskReportCacheKey(HostConnection desktop, int id) =>
-    '${desktop.cacheScope}detail/assistant_task_report/$id';
+    '${desktop.cacheScope}detail/assistant_task_report/$id/';
 
-final Expando<List<Map<String, dynamic>>> _boardItemsCache = Expando();
-final Expando<String> _boardVersionCache = Expando();
-final Expando<Future<Map<String, dynamic>>> _inflightBoards = Expando();
-final Expando<Map<int, Map<String, dynamic>>> _taskReportsCache = Expando();
+final _caches = Expando<_AssistantCache>();
+_AssistantCache _cache(HostConnection host) =>
+    _caches[host] ??= _AssistantCache(host);
 
-const _maxCachedTaskReports = 32;
+/// Retained by pages that display a snapshot beyond a host notification.
+/// A normal disconnect keeps the same access. Revocation retires it forever.
+Object? assistantAccess(HostConnection host) => _cache(host).access;
 
-Map<int, Map<String, dynamic>> _taskReportsFor(HostConnection desktop) =>
-    _taskReportsCache[desktop] ??= <int, Map<String, dynamic>>{};
+bool taskAccessEnded(Object? code) => const {
+  'permission_denied',
+  'not_found',
+  'expired',
+  'removed',
+}.contains(code);
 
-void _putTaskReport(
-  HostConnection desktop,
-  int id,
-  Map<String, dynamic> report,
-) {
-  final cache = _taskReportsFor(desktop);
-  cache.remove(id);
-  cache[id] = report;
-  while (cache.length > _maxCachedTaskReports) {
-    cache.remove(cache.keys.first);
+class _AssistantCache {
+  _AssistantCache(this.host) {
+    // The cache and listener share the host's lifetime.
+    host.addListener(_hostChanged);
+    _hostChanged();
+  }
+
+  final HostConnection host;
+  Object? access = Object();
+  _Board board = _Board();
+  final reports = <int, Map<String, dynamic>>{};
+
+  void _hostChanged() {
+    if (host.connected) {
+      access ??= Object();
+      return;
+    }
+    final code = switch (host.error) {
+      BridgeFailure failure => failure.code,
+      CommandFailure failure => failure.code,
+      final fault => object(fault)['code'],
+    };
+    if (access != null && taskAccessEnded(code)) {
+      access = null;
+      board = _Board();
+      reports.clear();
+    }
+  }
+
+  void putReport(int id, Map<String, dynamic> report) {
+    reports.remove(id);
+    reports[id] = report;
+    if (reports.length > 32) reports.remove(reports.keys.first);
   }
 }
 
-List<Map<String, dynamic>>? _hydrateBoardCache(
-  HostConnection desktop,
-  Map<String, dynamic>? stored,
-) {
-  if (stored == null || stored['items'] is! List) return null;
-  final items = objects(stored['items']);
-  _boardItemsCache[desktop] = items;
-  final version = text(stored['version']);
-  if (version.isNotEmpty) {
-    _boardVersionCache[desktop] = version;
+// A mutation replaces the board, retiring both the cached version and any
+// request (including a paged read) started against that version.
+class _Board {
+  List<Map<String, dynamic>>? items;
+  String? version;
+  Future<Map<String, dynamic>>? pending;
+
+  List<Map<String, dynamic>>? hydrate(Map<String, dynamic>? stored) {
+    if (stored == null || stored['items'] is! List) return null;
+    version = text(stored['version']);
+    return items = objects(stored['items']);
   }
-  return items;
+
+  void store(
+    HostConnection desktop,
+    List<Map<String, dynamic>> values,
+    String stamp,
+  ) {
+    items = values;
+    version = stamp;
+    final entry = <String, dynamic>{
+      if (stamp.isNotEmpty) 'version': stamp,
+      'items': values,
+    };
+    desktop.cache?.put(_boardCacheKey(desktop), entry, raw: jsonEncode(entry));
+  }
 }
 
-void _storeBoardCache(
-  HostConnection desktop,
-  List<Map<String, dynamic>> items,
-  String version,
-) {
-  _boardItemsCache[desktop] = items;
-  _boardVersionCache[desktop] = version.isEmpty ? null : version;
-  final entry = <String, dynamic>{
-    if (version.isNotEmpty) 'version': version,
-    'items': items,
-  };
-  desktop.cache?.put(_boardCacheKey(desktop), entry, raw: jsonEncode(entry));
-}
-
-/// Returns the most recently fetched board items for [desktop], if cached.
 List<Map<String, dynamic>>? cachedAssistantBoardItems(HostConnection desktop) {
-  final mem = _boardItemsCache[desktop];
-  if (mem != null) return mem;
-  final stored = desktop.cache?.peek<Map<String, dynamic>>(
-    _boardCacheKey(desktop),
-  );
-  return _hydrateBoardCache(desktop, stored);
+  final cache = _cache(desktop);
+  if (cache.access == null) return null;
+  final board = cache.board;
+  return board.items ??
+      board.hydrate(
+        desktop.cache?.peek<Map<String, dynamic>>(_boardCacheKey(desktop)),
+      );
 }
 
-/// Restores cached board items for [desktop] from memory or persisted [QueryCache].
 Future<List<Map<String, dynamic>>?> restoreAssistantBoardItems(
   HostConnection desktop,
 ) async {
+  final cache = _cache(desktop);
+  if (cache.access == null) return null;
+  final board = cache.board;
   final immediate = cachedAssistantBoardItems(desktop);
   if (immediate != null) return immediate;
   final stored = await desktop.cache?.read(_boardCacheKey(desktop), jsonObject);
-  final current = _boardItemsCache[desktop];
-  if (current != null) return current;
-  return _hydrateBoardCache(desktop, stored);
+  if (!identical(board, cache.board)) return null;
+  return board.items ?? board.hydrate(stored);
 }
 
-/// Clears cached board items for [desktop] after a mutation (e.g. accept/return).
 void invalidateAssistantBoardCache(HostConnection desktop) {
-  _boardItemsCache[desktop] = null;
-  _boardVersionCache[desktop] = null;
+  _cache(desktop).board = _Board();
   unawaited(desktop.cache?.removeScope(_boardCacheKey(desktop)));
 }
 
-Map<String, dynamic>? _hydrateTaskReportCache(
-  HostConnection desktop,
-  int id,
-  Map<String, dynamic>? stored,
-) {
-  if (stored == null || stored['id'] != id) return null;
-  _putTaskReport(desktop, id, stored);
-  return stored;
-}
-
-/// Returns the most recently fetched task report for [desktop] and [id], if cached.
 Map<String, dynamic>? cachedTaskReport(HostConnection desktop, int id) {
-  if (id <= 0) return null;
-  final reports = _taskReportsCache[desktop];
-  final mem = reports?.remove(id);
-  if (mem != null) {
-    reports![id] = mem;
-    return mem;
-  }
-  final stored = desktop.cache?.peek<Map<String, dynamic>>(
-    _taskReportCacheKey(desktop, id),
-  );
-  return _hydrateTaskReportCache(desktop, id, stored);
+  final cache = _cache(desktop);
+  if (id <= 0 || cache.access == null) return null;
+  final report =
+      cache.reports.remove(id) ??
+      desktop.cache?.peek<Map<String, dynamic>>(
+        _taskReportCacheKey(desktop, id),
+      );
+  if (report == null || report['id'] != id) return null;
+  cache.putReport(id, report);
+  return report;
 }
 
-/// Restores a cached task report for [desktop] and [id] from memory or disk.
 Future<Map<String, dynamic>?> restoreTaskReport(
   HostConnection desktop,
   int id,
 ) async {
-  if (id <= 0) return null;
+  final cache = _cache(desktop);
+  final access = cache.access;
+  if (id <= 0 || access == null) return null;
   final immediate = cachedTaskReport(desktop, id);
   if (immediate != null) return immediate;
   final stored = await desktop.cache?.read(
     _taskReportCacheKey(desktop, id),
     jsonObject,
   );
-  final current = _taskReportsCache[desktop]?[id];
+  if (access != cache.access) return null;
+  final current = cache.reports[id];
   if (current != null) return current;
-  return _hydrateTaskReportCache(desktop, id, stored);
+  if (stored == null || stored['id'] != id) return null;
+  cache.putReport(id, stored);
+  return stored;
 }
 
-/// Clears a cached task report for [desktop] and [id] after a mutation or denial.
 void invalidateTaskReportCache(HostConnection desktop, int id) {
   if (id <= 0) return;
-  _taskReportsCache[desktop]?.remove(id);
+  _cache(desktop).reports.remove(id);
   unawaited(desktop.cache?.removeScope(_taskReportCacheKey(desktop, id)));
 }
 
-Future<Map<String, dynamic>> readAssistantBoard(HostConnection desktop) {
-  final existing = _inflightBoards[desktop];
-  if (existing != null) return existing;
-  final future = _readAssistantBoardUncached(desktop);
-  _inflightBoards[desktop] = future;
-  return future.whenComplete(() {
-    if (identical(_inflightBoards[desktop], future)) {
-      _inflightBoards[desktop] = null;
-    }
-  });
+Future<Map<String, dynamic>> readAssistantBoard(HostConnection desktop) async {
+  final cache = _cache(desktop);
+  if (cache.access == null) throw const CommandFailure('permission_denied');
+  final board = cache.board;
+  return board.pending ??= _readAssistantBoardUncached(
+    desktop,
+    board,
+  ).whenComplete(() => board.pending = null);
 }
 
 Future<Map<String, dynamic>> _readAssistantBoardUncached(
   HostConnection desktop,
+  _Board board,
 ) async {
-  if (_boardItemsCache[desktop] == null && desktop.cache != null) {
+  void requireCurrent() {
+    if (_cache(desktop).board != board) throw const CommandFailure('cancelled');
+  }
+
+  if (board.items == null && desktop.cache != null) {
     await restoreAssistantBoardItems(desktop);
+    requireCurrent();
   }
   for (var attempt = 0; ; attempt++) {
     final bytes = BytesBuilder(copy: false);
@@ -196,10 +220,8 @@ Future<Map<String, dynamic>> _readAssistantBoardUncached(
     int? pageSize;
     try {
       while (true) {
-        final cachedItems = _boardItemsCache[desktop];
-        final cachedVersion = cachedItems != null
-            ? _boardVersionCache[desktop]
-            : null;
+        final cachedItems = board.items;
+        final cachedVersion = cachedItems != null ? board.version : null;
         final page = await readAssistantData(desktop, 'command_center_list', {
           'summary_only': true,
           if (snapshot == null &&
@@ -209,12 +231,13 @@ Future<Map<String, dynamic>> _readAssistantBoardUncached(
           'snapshot': ?snapshot,
           if (snapshot != null) 'offset': bytes.length,
         });
+        requireCurrent();
         if (snapshot == null &&
             page['unchanged'] == true &&
             cachedItems != null) {
           final version = text(page['version'], cachedVersion ?? '');
           if (version.isNotEmpty) {
-            _boardVersionCache[desktop] = version;
+            board.version = version;
           }
           return {
             'unchanged': true,
@@ -226,11 +249,7 @@ Future<Map<String, dynamic>> _readAssistantBoardUncached(
             !page.containsKey('snapshot') &&
             !page.containsKey('chunk')) {
           if (page['items'] is List) {
-            _storeBoardCache(
-              desktop,
-              objects(page['items']),
-              text(page['version']),
-            );
+            board.store(desktop, objects(page['items']), text(page['version']));
             return page;
           }
           throw const CommandFailure('outcome_unknown');
@@ -257,14 +276,14 @@ Future<Map<String, dynamic>> _readAssistantBoardUncached(
         }
         bytes.add(part);
         if (bytes.length == total) {
-          final board = jsonDecode(utf8.decode(bytes.takeBytes()));
-          if (board is Map<String, dynamic> && board['items'] is List) {
-            _storeBoardCache(
+          final decoded = jsonDecode(utf8.decode(bytes.takeBytes()));
+          if (decoded is Map<String, dynamic> && decoded['items'] is List) {
+            board.store(
               desktop,
-              objects(board['items']),
-              text(board['version']),
+              objects(decoded['items']),
+              text(decoded['version']),
             );
-            return board;
+            return decoded;
           }
           throw const CommandFailure('outcome_unknown');
         }
@@ -272,6 +291,7 @@ Future<Map<String, dynamic>> _readAssistantBoardUncached(
     } on FormatException {
       throw const CommandFailure('outcome_unknown');
     } on CommandFailure catch (error) {
+      requireCurrent();
       if (error.code != 'revision_conflict' || bytes.isEmpty || attempt >= 3) {
         rethrow;
       }
@@ -301,8 +321,12 @@ Future<Map<String, dynamic>?> readTaskReport(
   HostConnection desktop,
   Map<String, dynamic> key,
 ) async {
+  final cache = _cache(desktop);
+  final access = cache.access;
+  if (access == null) throw const CommandFailure('permission_denied');
   try {
     final report = await readAssistantData(desktop, 'task_report', key);
+    if (access != cache.access) throw const CommandFailure('cancelled');
     final id = report['id'];
     if (id is! int ||
         id <= 0 ||
@@ -310,24 +334,34 @@ Future<Map<String, dynamic>?> readTaskReport(
         key['session'] != null && report['session'] != key['session']) {
       throw const CommandFailure('outcome_unknown');
     }
-    _putTaskReport(desktop, id, report);
+    // During a long check the same report can arrive many times. Compare
+    // the full projection as permissions or project rules can change even
+    // when the card revision stays the same.
+    final previous = cache.reports[id];
+    String? raw;
+    if (previous != null &&
+        previous['revision'] == report['revision'] &&
+        const {
+          'pending',
+          'running',
+        }.contains(object(report['acceptance'])['state'])) {
+      raw = jsonEncode(report);
+      if (raw == jsonEncode(previous)) return previous;
+    }
+    cache.putReport(id, report);
     desktop.cache?.put(
       _taskReportCacheKey(desktop, id),
       report,
-      raw: jsonEncode(report),
+      raw: raw ?? jsonEncode(report),
     );
     return report;
   } on CommandFailure catch (error) {
+    if (access != cache.access) throw const CommandFailure('cancelled');
     final itemId = key['item'];
-    if (error.code == 'not_found') {
-      if (itemId is int && itemId > 0) {
-        invalidateTaskReportCache(desktop, itemId);
-      }
-      return null;
-    }
-    if (error.code == 'permission_denied' && itemId is int && itemId > 0) {
+    if (taskAccessEnded(error.code) && itemId is int && itemId > 0) {
       invalidateTaskReportCache(desktop, itemId);
     }
+    if (error.code == 'not_found') return null;
     rethrow;
   }
 }

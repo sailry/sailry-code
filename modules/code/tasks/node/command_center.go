@@ -131,6 +131,7 @@ func buildLeadTurnContext(
 	}
 	fmt.Fprintf(&b, "All board reads, card updates, reports, and escalations in this conversation are scoped strictly to project %s. When calling dispatch_project_task, pass this exact project ID (%s) and never invent IDs or target other projects.\n", projectID.String(), projectID.String())
 
+	b.WriteString("Preserve the original request, exclusions and authorization limits verbatim. Separate verified context from instructions. Never add objectives or acceptance criteria.\n")
 	autonomy := assistant.AutonomyObserve
 	if hasCharter && charter.Autonomy != "" {
 		autonomy = charter.Autonomy

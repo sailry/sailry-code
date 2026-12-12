@@ -448,6 +448,36 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
         self.assertEqual(desktop["cgo"], "0")
         self.assertFalse((self.code / ".runtime/profiles").exists())
 
+    def test_demo_stages_speech_next_to_go_run_executable(self):
+        harness = self.base / "local Harness"
+        shutil.copytree(self.source / "native", harness / "native")
+        (self.code / "go.work").write_text(f'go 1.27.3\nuse (\n.\n"{harness}"\n)\n')
+        files = ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]
+        lock = {"targets": {"aarch64-apple-darwin": {"files": [{"name": name} for name in files]}}}
+        (harness / "native/onnxruntime.lock.json").write_text(json.dumps(lock))
+        native = harness / ".runtime/native/darwin-arm64"
+        native.mkdir(parents=True)
+        files.append("libsailry-capture.dylib")
+        for name in files:
+            (native / name).write_text(name)
+        self.assert_success(self.bootstrap("desktop", "demo", "en", FIXTURE_LOCAL_HARNESS=str(harness)))
+        launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
+        self.assertEqual(launch, ["run", "-exec", "bash cmd/sailry-code-desktop/dev-run.sh",
+                                  "./cmd/sailry-code-desktop", "--demo", "--demo-lang", "en"])
+        output = self.base / "go build" / "exe"
+        output.mkdir(parents=True)
+        executable = output / "sailry-code-desktop"
+        self.tool(executable, f"""import sys
+from pathlib import Path
+assert sys.argv[1:] == ['--demo', '--demo-lang', 'en']
+for name in {files!r}:
+    assert Path(__file__).with_name(name).read_text() == name
+""")
+        subprocess.run(["bash", str(ROOT / "cmd/sailry-code-desktop/dev-run.sh"), str(executable), *launch[4:]],
+                       check=True, env={**self.environment, "SAILRY_DEV_NATIVE": str(native),
+                                        "SAILRY_HARNESS_DIR": str(harness)})
+        self.assertEqual(list(output.iterdir()), [executable])
+
     def test_desktop_pprof_defaults_and_allows_override_or_disable(self):
         self.assert_success(self.bootstrap("desktop", "native-smoke", SAILRY_PPROF="127.0.0.1:6062"))
         overridden = json.loads(self.go_log.read_text().splitlines()[-1])

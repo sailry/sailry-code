@@ -20,18 +20,19 @@ import (
 // The host supplies Node IDs and admission plumbing; checkout status, branch
 // listing and proof of containment all come from the production Git service.
 type cardGitHost struct {
-	*fakeWorktreeCommandHost
+	*mergePermissionHost
 	repo                   *git.Service
 	main, source, reviewed string
 	beforeResolve          func()
+	beforeMerge            func()
 }
 
 func (h *cardGitHost) ReadProjectCatalog(ctx context.Context) (protocol.ProjectsCatalog, error) {
 	h.commands = append(h.commands, "read_project_catalog")
 	trees, err := h.repo.ListWorktrees(ctx, h.main)
-	var page protocol.ProjectsCatalog
+	page := protocol.ProjectsCatalog{Projects: []protocol.Project{{ID: h.project, Name: "Test", Path: h.main}}}
 	for _, tree := range trees.Entries {
-		entry := protocol.Worktree{Project: &h.project}
+		entry := protocol.Worktree{Project: &h.project, Path: tree.Path}
 		switch filepath.Clean(tree.Path) {
 		case h.main:
 			entry.ID, entry.Main = h.mainWT, true
@@ -45,14 +46,21 @@ func (h *cardGitHost) ReadProjectCatalog(ctx context.Context) (protocol.Projects
 	return page, err
 }
 
-func (h *cardGitHost) RunWorkspaceRequest(_ context.Context, req protocol.Request) (protocol.Output, error) {
+func (h *cardGitHost) RunWorkspaceRequest(ctx context.Context, req protocol.Request) (protocol.Output, error) {
 	h.commands = append(h.commands, req.Command.Kind)
+	if h.beforeMerge != nil {
+		h.beforeMerge()
+		value, err := h.repo.MergeBranch(ctx, h.main, *req.Command.Data.(*protocol.CommandMergeGitBranchPayload))
+		return protocol.Output{Kind: "git_merged", Data: value}, err
+	}
 	return protocol.Output{}, fmt.Errorf("manual merge must not submit %q", req.Command.Kind)
 }
 
 func (h *cardGitHost) RunLocalWorkspaceCommand(ctx context.Context, cmd protocol.Command) (protocol.Output, error) {
 	h.commands = append(h.commands, cmd.Kind)
 	switch p := cmd.Data.(type) {
+	case *protocol.CommandRunGitActionPayload:
+		return protocol.Output{Kind: "git_action_completed"}, h.repo.Action(ctx, h.main, *p)
 	case *protocol.CommandInspectGitPayload:
 		root := h.main
 		if p.Worktree == h.taskWT {
@@ -96,7 +104,7 @@ func TestCardAcceptManualMergeRealGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git executable required")
 	}
-	for _, scenario := range []string{"merged second parent", "source deleted unmerged", "same tree different commit", "dirty source", "source advanced", "dirty target", "target staged during proof", "target changed during proof", "stale card revision"} {
+	for _, scenario := range []string{"merged second parent", "source deleted unmerged", "same tree different commit", "dirty source", "source advanced", "dirty target", "target staged during proof", "target changed during proof", "stale card revision", "existing user merge", "concurrent user merge"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -109,7 +117,7 @@ func TestCardAcceptManualMergeRealGit(t *testing.T) {
 				t.Helper()
 				cmd := exec.CommandContext(t.Context(), "git", args...)
 				cmd.Dir, cmd.Env = dir, env
-				out, err := cmd.CombinedOutput()
+				out, err := cmd.Output()
 				if err != nil {
 					t.Fatalf("git %v: %v: %s", args, err, out)
 				}
@@ -135,8 +143,9 @@ func TestCardAcceptManualMergeRealGit(t *testing.T) {
 
 			project := protocol.ProjectID{7}
 			base, svc, store := newWorktreeTestHost(t, project, protocol.WorktreeID{2}, protocol.WorktreeID{3})
-			h := &cardGitHost{fakeWorktreeCommandHost: base, repo: git.New(git.Options{Environment: env}), main: main, source: source, reviewed: reviewed}
-			const owner = "role:lead"
+			h := &cardGitHost{mergePermissionHost: &mergePermissionHost{fakeWorktreeCommandHost: base}, repo: git.New(git.Options{Environment: env}), main: main, source: source, reviewed: reviewed}
+			role := protocol.RoleReference{ID: protocol.RoleID{8}, Revision: 1}
+			owner := "role:" + role.ID.String()
 			prior := func() assistant.Item {
 				t.Helper()
 				item, err := store.Create(assistant.Draft{Node: h.LocalNodeID(), Project: project, Owner: owner, Title: "Check delivery"})
@@ -148,7 +157,7 @@ func TestCardAcceptManualMergeRealGit(t *testing.T) {
 			linked, reassigned := prior(), prior()
 			_, card, _, err := store.ImportNodeWorkDetailedWithOwner(h.LocalNodeID(), protocol.ProjectTaskWork{
 				ID: protocol.NewRequestID(), Revision: 1, Project: project, Worktree: h.taskWT, Branch: branch, ManagedWorktree: true, Title: "Check delivery",
-				State: protocol.ProjectTaskWorkSubmitted, Session: new(protocol.SessionID{5}), Turn: new(protocol.TurnID{6}), Detail: "Ready", DeliveryCommit: reviewed,
+				State: protocol.ProjectTaskWorkSubmitted, Session: new(protocol.SessionID{5}), Role: &role, Turn: new(protocol.TurnID{6}), Detail: "Ready", DeliveryCommit: reviewed,
 			}, owner)
 			if err != nil {
 				t.Fatal(err)
@@ -184,6 +193,44 @@ func TestCardAcceptManualMergeRealGit(t *testing.T) {
 				if scenario == "stale card revision" {
 					revision--
 				}
+			case "existing user merge", "concurrent user merge":
+				h.authority = openTaskBotAuthority(t)
+				h.setPermission(t, owner, protocol.PermissionFull)
+				h.storedSessions = map[protocol.SessionID]protocol.Session{
+					card.Assignment: {ID: card.Assignment, Config: protocol.SessionConfig{Permission: protocol.PermissionFull}},
+				}
+				run(main, "switch", "-c", "user-branch")
+				if scenario == "concurrent user merge" {
+					write(filepath.Join(main, "personal"), "branch text")
+					run(main, "add", "personal")
+				}
+				run(main, "commit", "--allow-empty", "-m", "user commit")
+				userHead := run(main, "rev-parse", "HEAD")
+				run(main, "switch", "main")
+				startMerge := func() {
+					run(main, "merge", "--no-commit", "--no-ff", "user-branch")
+					if scenario == "concurrent user merge" {
+						write(filepath.Join(main, "personal"), "new manually resolved text")
+						run(main, "add", "personal")
+					}
+				}
+				if scenario == "existing user merge" {
+					startMerge()
+					h.beforeMerge = func() {}
+				} else {
+					h.beforeMerge = startMerge
+				}
+				card = checkedMergeDelivery(t, store, card)
+				if _, err := svc.mergeTaskWorktreeWithOptions(t.Context(), h, card, card.Revision, false, true); err == nil || !slices.Contains(h.commands, "merge_git_branch") || slices.Contains(h.commands, "run_git_action") {
+					t.Fatalf("unexpected merge result: %v calls=%v", err, h.commands)
+				}
+				if got := run(main, "rev-parse", "MERGE_HEAD"); got != userHead {
+					t.Fatalf("user's merge changed: %v", got)
+				}
+				if scenario == "concurrent user merge" && run(main, "show", ":personal") != "new manually resolved text" {
+					t.Fatal("user's index changed")
+				}
+				return
 			case "same tree different commit":
 				run(main, "cherry-pick", reviewed)
 				if run(main, "rev-parse", "HEAD") == reviewed || run(main, "rev-parse", "HEAD^{tree}") != run(source, "rev-parse", "HEAD^{tree}") {

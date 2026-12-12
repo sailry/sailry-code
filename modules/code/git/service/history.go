@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -303,6 +304,16 @@ func (s *Service) Commit(ctx context.Context, root, revision string) (protocol.G
 	commit, err := r.CommitObject(hash)
 	if err != nil {
 		return protocol.GitCommit{}, mapError(err)
+	}
+	shallow, err := r.Storer.Shallow()
+	if err != nil {
+		return protocol.GitCommit{}, mapError(err)
+	}
+	if slices.Contains(shallow, hash) {
+		// Match the history graph and Git's root diff at a declared boundary.
+		boundary := *commit
+		boundary.ParentHashes = nil
+		commit = &boundary
 	}
 	refs, _, err := references(ctx, r)
 	if err != nil {

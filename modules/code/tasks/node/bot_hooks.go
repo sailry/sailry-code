@@ -37,6 +37,13 @@ func onBotTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCom
 	svc.handleChannelTurnReply(ctx, host, ev)
 }
 
+// Keep the Bot origin exception local to product-authored contact turns.
+// Background project wakes must still originate from the task module.
+func hasContactTurnOrigin(inv *native.AgentInvocation, label string) bool {
+	return hasAssistantTurnOrigin(inv, label) || inv != nil && codeContact(inv.Session.Association) &&
+		inv.Run.TurnOrigin != nil && inv.Run.TurnOrigin.Module == bot.ModuleID && inv.Run.TurnOrigin.Label == label
+}
+
 func isTaskTurnOrigin(inv *native.AgentInvocation) bool {
 	return isTriageHandoffTurn(inv) || isOwnerPreReviewTurn(inv) || isOwnerApprovalReviewTurn(inv) ||
 		isMemberOpinionsTurn(inv) || isExternalChannelTurn(inv)
@@ -55,8 +62,13 @@ func taskPromptContributor(ctx context.Context, host native.Host, inv *native.Ag
 	// contactTools' TurnInstruction ("contact_discussion") so Harness persists
 	// them once and preserves KV-cache prefix stability across turns.
 	var sections []string
-	if projects := managerProjects(ctx, host, svc); projects != "" {
-		sections = append(sections, projects)
+	projects, err := authorizedProjects(ctx, host)
+	if err != nil {
+		// Skip optional context if the user's project visibility is unknown.
+		return nil, nil
+	}
+	if summary := managerProjectSummary(svc, projects); summary != "" {
+		sections = append(sections, summary)
 	}
 	if part := triageHandoffTurnInstruction(ctx, host, svc, inv); part.Text != "" {
 		sections = append(sections, part.Text)
@@ -64,11 +76,12 @@ func taskPromptContributor(ctx context.Context, host native.Host, inv *native.Ag
 	if contact.GroupObserver {
 		return sections, nil
 	}
-	executorFilter := ""
-	if strings.HasPrefix(contact.Key, "team:") && !contact.IsGroupLead && contact.Speaker != "" {
-		executorFilter = contact.Speaker
-	}
-	if openTasks := openContactTasksSummaryForExecutor(svc, contact.Key, executorFilter, protocol.ProjectID{}, 0); openTasks != "" {
+	identity := taskContact(contact)
+	node := host.LocalNodeID()
+	if openTasks := identity.openTasksSummary(svc, func(it assistant.Item) bool {
+		_, allowed := projects[it.Project]
+		return allowed && (it.Node == (protocol.NodeID{}) || it.Node == node)
+	}); openTasks != "" {
 		sections = append(sections, "Open project tasks:\n"+openTasks)
 	}
 	return sections, nil
@@ -80,8 +93,8 @@ func (taskToolContributor) Catalog() []native.ToolMeta {
 	return module{}.Catalog()
 }
 
-func (taskToolContributor) ToolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, _ bot.ContactInfo) ([]native.Tool, error) {
-	return contactTools(ctx, host, inv)
+func (taskToolContributor) ToolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, contact bot.ContactInfo) ([]native.Tool, error) {
+	return toolsForContact(ctx, host, inv, taskContact(contact))
 }
 
 func taskIMCommandHandler(ctx context.Context, host native.Host, channel bot.ChannelConfig, session protocol.SessionID, text string) (bool, string, error) {

@@ -1767,13 +1767,18 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 			}
 			p.sidebar.render(c, p.profiles, p.connectedProfileSet(), activeID, p.locked(), p.importHintDismissed(), p.sidebarCallbacks())
 		},
-		Title:  p.renderTitle,
+		Title: func(c *ui.Context) {
+			ui.Text(c.Key("title"), i18n.T(c, "ssh")).FontSize(kit.RowFont).SingleLine().Shrink(1).TextColor(theme.Of(c).Foreground)
+		},
 		Header: p.renderHeader,
 		Close: func(c *ui.Context) {
 			if !p.home && p.activeTerminal != (protocol.TerminalID{}) {
 				p.closeTerminal(c, p.activeTerminal)
 			}
 		},
+	}
+	if len(p.terminals) > 0 {
+		slots.Tabs = p.renderTabs
 	}
 	if prof, ok := p.activeProfile(); ok {
 		profileID := prof.ID
@@ -1793,11 +1798,7 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 	return slots
 }
 
-func (p *sshPage) renderTitle(c *ui.Context) {
-	if len(p.terminals) == 0 {
-		ui.Text(c.Key("title"), i18n.T(c, "ssh")).FontSize(kit.RowFont).SingleLine().Shrink(1).TextColor(theme.Of(c).Foreground)
-		return
-	}
+func (p *sshPage) renderTabs(c *ui.Context) {
 	tabs := make([]kit.NavigationTab, 0, len(p.terminals))
 	for _, info := range p.terminals {
 		label := i18n.T(c, "ssh")

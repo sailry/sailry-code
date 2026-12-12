@@ -18,9 +18,7 @@ func Page() native.NativePage {
 		Render: func(c *ui.Context, app *native.App) {
 			app.RenderResource(c, func(project *native.Project) {
 				ui.Column(c.Key(native.Files)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-					project.Files.Show(project.Files.File())
 					project.ActionDialog(c)
-					project.DocumentTabs(c, native.Files)
 					project.FileEditor(c, project.Files.File(), true)
 				})
 			})

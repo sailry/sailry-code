@@ -37,5 +37,6 @@ func run(args []string, start func([]string, desktop.Options) error) error {
 		DemoSeed:            codedesktop.DemoSeed,
 		NativeName:          "Sailry Code",
 		ComposerPlaceholder: codedesktop.ComposerPlaceholder,
+		LongTasks:           true,
 	})
 }

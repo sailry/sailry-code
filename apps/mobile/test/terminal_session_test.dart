@@ -32,39 +32,35 @@ class Fixture {
   Map<String, dynamic> result = info();
   bool uncertain = false;
 
-  TerminalSession page({
-    String? terminal,
-    bool createNew = false,
-    String? sharedEntry,
-  }) => TerminalSession(
-    controller: sharedEntry == null ? jsonEncode(controller) : null,
-    sharedEntry: sharedEntry,
-    worktree: 'worktree-1',
-    terminal: terminal,
-    createNew: createNew,
-    command: (kind, data) async {
-      expect(kind, 'call_native_module');
-      expect(data?['module'], 'terminal');
-      sent.add((
-        data!['action'] as String,
-        data['input'] as Map<String, dynamic>?,
-      ));
-      if (uncertain) {
-        throw CommandFailure('outcome_unknown', request: 'original');
-      }
-      return {
-        'kind': 'native_module_result',
-        'data': {'output': result},
-      };
-    },
-    resolve: (request) async {
-      recovered.add(request);
-      return {
-        'kind': 'native_module_result',
-        'data': {'output': result},
-      };
-    },
-  );
+  TerminalSession page({String? terminal, String? sharedEntry}) =>
+      TerminalSession(
+        controller: sharedEntry == null ? jsonEncode(controller) : null,
+        sharedEntry: sharedEntry,
+        worktree: 'worktree-1',
+        terminal: terminal,
+        command: (kind, data) async {
+          expect(kind, 'call_native_module');
+          expect(data?['module'], 'terminal');
+          sent.add((
+            data!['action'] as String,
+            data['input'] as Map<String, dynamic>?,
+          ));
+          if (uncertain) {
+            throw CommandFailure('outcome_unknown', request: 'original');
+          }
+          return {
+            'kind': 'native_module_result',
+            'data': {'output': result},
+          };
+        },
+        resolve: (request) async {
+          recovered.add(request);
+          return {
+            'kind': 'native_module_result',
+            'data': {'output': result},
+          };
+        },
+      );
 }
 
 void main() {
@@ -212,11 +208,5 @@ void main() {
     expect(fixture.sent.single.$1, 'open_terminal');
     expect(fixture.sent.single.$2, {'terminal': 'terminal-1', ...launch});
     expect(opened['access'], 'workspace');
-  });
-
-  test('explicit creation bypasses reusable terminals', () async {
-    final fixture = Fixture();
-    await fixture.page(createNew: true).open(launch, [info()]);
-    expect(fixture.sent.single.$1, 'create_terminal');
   });
 }

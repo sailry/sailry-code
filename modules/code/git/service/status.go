@@ -28,7 +28,9 @@ func StatusArgs(drivers []string) []string {
 			args = append(args, "-c", "filter."+driver+"."+setting)
 		}
 	}
-	return append(args, "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--no-renames")
+	// Branch sync computes divergence separately. Avoid walking history on
+	// every worktree refresh, especially on large tracking branches.
+	return append(args, "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=all", "--no-renames")
 }
 func filterDrivers(r *gogit.Repository) ([]string, error) {
 	config, err := readFilterConfig(r)

@@ -3,7 +3,6 @@ package desktop
 import (
 	"cmp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -147,36 +146,6 @@ func (pr *repository) showPickerOverlay(current func() bool) {
 		pr.ActionDialog(c)
 		return pr.view.picker.open || pr.view.confirm.open || pr.HasActionPrompt()
 	}, func() { pr.view.picker, pr.view.confirm = picker{}, confirm{} })
-}
-
-var gitTranslations = i18n.New(Locales)
-
-func (pr *repository) changeBadge(status protocol.GitStatus) *native.StatusBadge {
-	if status.Kind == protocol.RepositoryKindDirectory {
-		return nil
-	}
-	var added, removed uint64
-	partial := status.Truncated || status.OmittedPaths != 0
-	for _, entry := range status.Entries {
-		added += uint64(entry.Diff.Additions)
-		removed += uint64(entry.Diff.Deletions)
-		partial = partial || entry.Diff.Truncated
-	}
-	positive, negative := strconv.FormatUint(added, 10), strconv.FormatUint(removed, 10)
-	label := func(key string) native.StatusText {
-		return native.StatusText{Label: gitTranslations.In("en", key), Locales: map[string]string{"zh-CN": gitTranslations.In("zh-CN", key)}}
-	}
-	badge := &native.StatusBadge{
-		ID: "native:git:changes", Label: native.StatusText{Label: "Git"}, Icon: icons.Network,
-		Segment: []native.StatusSegment{{Text: native.StatusText{Label: "+" + positive}, Tone: kit.Positive}, {Text: native.StatusText{Label: "-" + negative}, Tone: kit.Negative}},
-		Details: []native.StatusDetail{{Label: label("git_badge_added"), Value: positive}, {Label: label("git_badge_removed"), Value: negative},
-			{Label: label("files"), Value: strconv.Itoa(len(status.Entries))}},
-		Activate: func() { pr.host.OpenDiff(allChanges) },
-	}
-	if partial {
-		badge.Details = append(badge.Details, native.StatusDetail{Label: label("git_badge_partial")})
-	}
-	return badge
 }
 
 func summarizeChanges(status protocol.GitStatus) *native.WorkspaceChanges {

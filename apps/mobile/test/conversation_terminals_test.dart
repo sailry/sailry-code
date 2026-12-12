@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sailry_code_mobile/assembly/demo.dart';
-import 'package:sailry_code_mobile/features/conversations/live/conversation_terminals.dart';
+import 'package:sailry_code_mobile/features/terminal/project_resource.dart';
 import 'package:sailry_code_mobile/features/conversations/live/terminal_tasks.dart';
 import 'package:sailry_code_mobile/features/terminal/terminal_page.dart';
 import 'package:sailry_mobile/l10n/strings.dart';
@@ -59,20 +59,27 @@ void main() {
   test('demo terminal closes and a new terminal starts it again', () async {
     final connection = CodeDemoConnection(translate: tr);
     expect(objects(connection.snapshot['terminals']), hasLength(1));
-    final closed = await moduleCommand(connection, 'terminal', 'close_terminal', {
-      'worktree': 'demo-lumen-main',
-      'terminal': 'demo-terminal',
-    });
+    final closed = await moduleCommand(
+      connection,
+      'terminal',
+      'close_terminal',
+      {'worktree': 'demo-lumen-main', 'terminal': 'demo-terminal'},
+    );
     expect(closed, contains('Ok'));
     expect(objects(connection.snapshot['terminals']), isEmpty);
-    final reopened = await moduleCommand(connection, 'terminal', 'open_terminal', {
-      'terminal': 'demo-terminal',
-    });
+    final reopened = await moduleCommand(
+      connection,
+      'terminal',
+      'open_terminal',
+      {'terminal': 'demo-terminal'},
+    );
     expect(reopened, isNot(contains('Ok')));
-    final created = await moduleCommand(connection, 'terminal', 'create_terminal', {
-      'worktree': 'demo-lumen-main',
-      'access': 'unrestricted',
-    });
+    final created = await moduleCommand(
+      connection,
+      'terminal',
+      'create_terminal',
+      {'worktree': 'demo-lumen-main', 'access': 'unrestricted'},
+    );
     expect(created, contains('Ok'));
     expect(
       objects(connection.snapshot['terminals']).map((value) => value['id']),
@@ -126,8 +133,9 @@ void main() {
     session.dispose();
   });
 
-  testWidgets('conversation terminals list, end and start shells in its '
-      'worktree', (tester) async {
+  testWidgets('terminal task swipe ends the selected shell in its worktree', (
+    tester,
+  ) async {
     final calls = <(String, Map<String, dynamic>?)>[];
     final host = HostConnection.test(
       id: 'host',
@@ -156,7 +164,15 @@ void main() {
       screen(
         session,
         Scaffold(
-          body: ConversationTerminals(host: host, worktree: 'scratch'),
+          body: Builder(
+            builder: (context) => terminalResource.taskSection!.row(
+              context,
+              const ValueKey('mine'),
+              host,
+              terminal('mine'),
+              divider: false,
+            ),
+          ),
         ),
       ),
     );
@@ -166,16 +182,9 @@ void main() {
         .toList();
     expect(rows, ['mine']);
 
-    final row = tester.widget<Slidable>(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is Slidable &&
-            (widget.key as ValueKey?)?.value ==
-                ('conversation-terminal', 'mine'),
-      ),
-    );
+    final row = tester.widget<Slidable>(find.byKey(const ValueKey('mine')));
     final end = row.endActionPane!.children.single as SwipeAction;
-    end.onPressed!(tester.element(find.byType(ConversationTerminals)));
+    end.onPressed!(tester.element(find.byType(TerminalTask)));
     await tester.pump();
     expect(calls.single.$1, 'call_native_module');
     expect(calls.single.$2?['module'], 'terminal');
@@ -185,19 +194,6 @@ void main() {
       'terminal': 'mine',
     });
 
-    host.snapshot['terminals'] = <dynamic>[];
-    host.notifyListeners();
-    await tester.pump();
-    expect(find.byType(TerminalTask), findsNothing);
-    expect(find.text('No running terminals'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('conversation-terminal-new')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    final page = tester.widget<TerminalPage>(find.byType(TerminalPage));
-    expect(page.hostId, 'host');
-    expect(page.worktreeId, 'scratch');
-    expect(page.createNew, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     await session.close();
     session.dispose();

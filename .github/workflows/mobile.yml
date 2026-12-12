@@ -106,8 +106,8 @@ jobs:
       - name: Analyze and test Code Mobile
         working-directory: apps/mobile
         run: |
-          flutter analyze
-          flutter test --concurrency=4
+          flutter analyze --no-pub
+          flutter test --no-pub --concurrency=4
 
   android:
     needs: [policy, checks]
@@ -120,6 +120,7 @@ jobs:
       run:
         shell: bash
     env:
+      GO_CACHE_ROLE: mobile-android
       SAILRY_NATIVE_DIR: ${{ github.workspace }}/apps/mobile/build/native/android-mobile-jni
       ANDROID_SIGNING_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
     steps:
@@ -145,7 +146,24 @@ jobs:
           ANDROID_STORE_PASSWORD: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_STORE_PASSWORD || '' }}
           ANDROID_KEY_ALIAS: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
           ANDROID_KEY_PASSWORD: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
-        run: flutter build apk --release --no-pub --target-platform android-arm64
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/code-android-build.XXXXXX")
+          trap 'rm -- "$log"' EXIT
+          # Flutter's immediate retry can still fall inside a Maven rate limit.
+          for delay in 0 60 120; do
+            if (( delay > 0 )); then
+              echo "Gradle dependency download failed temporarily. Retrying in ${delay}s."
+              sleep "$delay"
+            fi
+            if flutter build apk --release --no-pub --target-platform android-arm64 2>&1 | tee "$log"; then
+              exit 0
+            else
+              status=$?
+            fi
+            grep -Eq "Could not (GET|HEAD) 'https://[^']+'[.] Received status code (429|500|502|503|504) from server" "$log" || exit "$status"
+          done
+          exit "$status"
       - name: Verify and stage Android distribution APK
         if: needs.policy.outputs.android_upload == 'true'
         env:
@@ -189,6 +207,7 @@ jobs:
       run:
         shell: bash
     env:
+      GO_CACHE_ROLE: mobile-ios
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
     steps:

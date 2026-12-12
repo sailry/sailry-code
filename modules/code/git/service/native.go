@@ -143,6 +143,9 @@ func nativeRunner(environment []string, profile string, lookup native.ProcessCre
 				env[k] = v
 			}
 		}
+		if index, ok := ctx.Value(gitIndexFileKey{}).(string); ok {
+			env["GIT_INDEX_FILE"] = index
+		}
 		env["LC_ALL"] = "C"
 		env["GIT_TERMINAL_PROMPT"] = "0"
 		if remote {

@@ -51,7 +51,7 @@ func (bc *boardCallCtx) callItemsAction() (json.RawMessage, []protocol.Event, er
 		if err := requireItemProject(item, false); err != nil {
 			return nil, nil, err
 		}
-		return encodeJSON(taskReportFor(item), nil)
+		return encodeJSON(bc.taskReport(item), nil)
 
 	case "board_history":
 		var req struct {
@@ -222,6 +222,11 @@ func (bc *boardCallCtx) callItemsAction() (json.RawMessage, []protocol.Event, er
 		if err != nil {
 			return nil, nil, err
 		}
+		if req.Status == assistant.Done && before.Status != assistant.Done {
+			if _, err := s.validateAcceptance(ctx, host, before); err != nil {
+				return nil, nil, mapStoreErr(err)
+			}
+		}
 		var (
 			item  assistant.Item
 			delta assistant.InboxTransition
@@ -245,6 +250,9 @@ func (bc *boardCallCtx) callItemsAction() (json.RawMessage, []protocol.Event, er
 			if item.Status == assistant.Cancelled {
 				item = s.finishCancellation(ctx, host, before, item, delta)
 				return encodeJSON(item, changedEvents(true))
+			}
+			if item.Status != before.Status {
+				s.checks.cancelThrough(before)
 			}
 			reconcileInboxTransitionNotices(ctx, host, delta, false)
 			if item.NeedsInput == "" {
@@ -406,9 +414,32 @@ func (bc *boardCallCtx) callItemsAction() (json.RawMessage, []protocol.Event, er
 			reconcileInboxTransitionNotices(ctx, host, delta, false)
 			removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
 			s.emitFeedback(ctx, item, protocol.TaskFeedbackDelivered, "Ready for review", item.Delivery, false)
+			if running, started, err := s.queueAcceptance(ctx, host, item, ownerPreReviewPayload{}, false); err == nil && started {
+				item = running
+			}
 		}
 		return encodeJSON(item, changedEvents(changed))
 
+	case "card_recheck":
+		var req struct {
+			Item     uint64 `json:"item"`
+			Revision uint64 `json:"revision"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Item == 0 || req.Revision == 0 {
+			return nil, nil, invalidCall("invalid card_recheck payload")
+		}
+		before, err := requireItemAccess(req.Item, req.Revision, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		updated, started, err := s.queueAcceptance(ctx, host, before, ownerPreReviewPayload{}, true)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		if !started {
+			return nil, nil, invalidCall("no project delivery checks configured")
+		}
+		return encodeJSON(updated, changedEvents(true))
 	case "card_return":
 		var req struct {
 			Item     uint64 `json:"item"`

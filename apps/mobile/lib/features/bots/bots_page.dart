@@ -73,6 +73,7 @@ class _BotsPageState extends State<BotsPage> {
   String _query = '';
   Timer? _clock;
   HostConnection? _boardHost;
+  Object? _boardAccess;
   bool _boardOnline = false;
   int _boardHostEpoch = 0;
   int _boardRequest = 0;
@@ -125,7 +126,7 @@ class _BotsPageState extends State<BotsPage> {
       _boardError = null;
       _dirty = true;
     }
-    if (!_boardLoadedLive && host.connected) {
+    if (host.connected) {
       unawaited(_loadBoard(host));
     }
   }
@@ -151,6 +152,7 @@ class _BotsPageState extends State<BotsPage> {
   void initState() {
     super.initState();
     _clock = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (_active) _syncResumedBoard(_boardHost);
       _markDirty();
     });
   }
@@ -172,13 +174,16 @@ class _BotsPageState extends State<BotsPage> {
     _wasActive = nowActive;
     final host = AppSession.of(context).selectedDesktop;
     final online = host?.connected == true;
-    final hostChanged = !identical(host, _boardHost);
+    final access = host == null ? null : assistantAccess(host);
+    final hostChanged = !identical(host, _boardHost) || _boardAccess != access;
     if (hostChanged || online != _boardOnline) {
       _boardRequest++;
       _boardHost = host;
+      _boardAccess = access;
       _boardOnline = online;
       _boardError = null;
-      if (host == null) {
+      if (host == null || access == null) {
+        _cachedPage = null;
         _boardHostEpoch++;
         _boardLoadedLive = false;
         _boardItems = const [];
@@ -219,6 +224,7 @@ class _BotsPageState extends State<BotsPage> {
   }
 
   Future<void> _loadBoard(HostConnection host) async {
+    if (!mounted || host != _boardHost || !host.connected) return;
     final request = ++_boardRequest;
     try {
       final items = await loadAssistantBoardItems(host);
@@ -642,39 +648,42 @@ class _BotsPageState extends State<BotsPage> {
     showAppSheet<void>(
       context,
       l10n.needsAttentionCount(total),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final task in reviewTasks)
-            _ActionSheetTile(
-              key: ValueKey('pending-task-${task['id']}'),
-              icon: 'task',
-              title: '#T-${task['id']} ${text(task['title'])}',
-              subtitle: taskStatusLabel(text(task['status']), l10n: l10n),
-              onTap: () {
-                Navigator.pop(context);
-                pushPage(
-                  context,
-                  BotTaskDetailPage(
-                    host: host,
-                    itemId: number(task['id']).toInt(),
-                    initialItem: task,
-                    onMutated: () => unawaited(_loadBoard(host)),
-                  ),
-                );
-              },
-            ),
-          for (final item in waiting)
-            _ActionSheetTile(
-              icon: item.kind == _ContactKind.group ? 'user' : 'bot',
-              title: item.name,
-              subtitle: item.preview ?? item.subtitle,
-              onTap: () {
-                Navigator.pop(context);
-                _openContact(host, item);
-              },
-            ),
-        ],
+      child: taskSheetContent(
+        host,
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final task in reviewTasks)
+              _ActionSheetTile(
+                key: ValueKey('pending-task-${task['id']}'),
+                icon: 'task',
+                title: '#T-${task['id']} ${text(task['title'])}',
+                subtitle: taskStatusLabel(text(task['status']), l10n: l10n),
+                onTap: () {
+                  Navigator.pop(context);
+                  pushPage(
+                    context,
+                    BotTaskDetailPage(
+                      host: host,
+                      itemId: number(task['id']).toInt(),
+                      initialItem: task,
+                      onMutated: () => unawaited(_loadBoard(host)),
+                    ),
+                  );
+                },
+              ),
+            for (final item in waiting)
+              _ActionSheetTile(
+                icon: item.kind == _ContactKind.group ? 'user' : 'bot',
+                title: item.name,
+                subtitle: item.preview ?? item.subtitle,
+                onTap: () {
+                  Navigator.pop(context);
+                  _openContact(host, item);
+                },
+              ),
+          ],
+        ),
       ),
     );
   }

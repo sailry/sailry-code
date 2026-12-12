@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
-	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
@@ -117,7 +116,7 @@ func checkTerminalAddMenu(w *support.Window) {
 	w.Await("the conversation details add button did not settle", func() bool {
 		entry, ok := w.Tester.AccessByRole(ui.RoleMenuButton, support.Label("details"))
 		b := entry.Bounds
-		if !ok || entry.Disabled || !w.InDetails(entry) || b.Y+b.H > native.HeaderHeight {
+		if !ok || entry.Disabled || !inDetailsStrip(w, entry) {
 			return false
 		}
 		previous := add.Bounds

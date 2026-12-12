@@ -36,7 +36,7 @@ func (p *repository) inspectGit() {
 	p.read("git-status", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) {
 		if value, ok := codecmd.Decode[protocol.GitStatus](out); ok {
 			p.status = value
-			p.badge = p.changeBadge(value)
+			p.summary = summarizeChanges(value)
 			p.host.PublishStatus(value, true)
 			p.projectStatus(value)
 			if value.Kind != protocol.RepositoryKindDirectory {
@@ -48,7 +48,7 @@ func (p *repository) inspectGit() {
 			}
 		}
 	}, func(*ui.Context, error) {
-		p.badge = nil
+		p.summary = nil
 		p.host.PublishStatus(protocol.GitStatus{}, false)
 		p.view.state = native.GitState{}
 	})
@@ -72,13 +72,11 @@ func (p *repository) projectStatus(value protocol.GitStatus) {
 	if p.host.TurnReview() {
 		return
 	}
-	old := map[string][]native.WorkspaceHunk{}
-	for _, change := range p.Data.Changes {
-		old[change.Path] = change.Hunks
-	}
-	p.Data.Changes = []native.WorkspaceChange{}
+	old := p.Data.Changes
+	p.changeIndex = make(map[string]int, len(value.Entries))
+	p.Data.Changes = make([]native.WorkspaceChange, 0, len(value.Entries))
 	for _, entry := range value.Entries {
-		change := native.WorkspaceChange{Path: entry.Path, Staged: workspaceChange(entry.Staged), Unstaged: workspaceChange(entry.Unstaged), Untracked: entry.Untracked, Added: int(entry.Diff.Additions), Removed: int(entry.Diff.Deletions), Hunks: old[entry.Path]}
+		change := native.WorkspaceChange{Path: entry.Path, Staged: workspaceChange(entry.Staged), Unstaged: workspaceChange(entry.Unstaged), Untracked: entry.Untracked, Added: int(entry.Diff.Additions), Removed: int(entry.Diff.Deletions)}
 		if entry.Conflicted {
 			// An unmerged path is a change still to be staged.
 			change.Unstaged = "U"
@@ -90,7 +88,18 @@ func (p *repository) projectStatus(value protocol.GitStatus) {
 		if entry.Untracked {
 			change.Status = "A"
 		}
+		p.changeIndex[entry.Path] = len(p.Data.Changes)
 		p.Data.Changes = append(p.Data.Changes, change)
+	}
+	for i := range old {
+		if row, ok := p.changeIndex[old[i].Path]; ok {
+			p.Data.Changes[row].Hunks = old[i].Hunks
+		}
+	}
+	for path := range p.view.diffOpen {
+		if _, ok := p.changeIndex[path]; !ok {
+			delete(p.view.diffOpen, path)
+		}
 	}
 	if value.Branch != nil {
 		p.Data.Repo.Branch = *value.Branch

@@ -242,3 +242,88 @@ func TestTaskReportResolvesOlderDeliveryActions(t *testing.T) {
 		t.Fatalf("pending pre-review exposed an owner action: %+v", report)
 	}
 }
+
+func TestTaskReportGatesAcceptanceOnDeliveryChecks(t *testing.T) {
+	project := protocol.ProjectID{11}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{project: "Tests"})
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+	item, err := store.Create(assistant.Draft{Node: host.nodeID, Project: project, Title: "Delivery", Owner: "self"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err = store.Move(item.ID, item.Revision, assistant.InProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err = store.Deliver(item.ID, item.Revision, "Ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(state string, canRecheck, canConfirm bool) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]uint64{"item": item.ID})
+		out, events, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{
+			Module: assistantModuleID, Scope: protocol.NativeModuleScopeProfile, Action: "task_report", Input: raw, ReadOnly: true,
+		})
+		var report taskReport
+		if err != nil || json.Unmarshal(out, &report) != nil || len(events) != 0 {
+			t.Fatalf("report: %s %v", out, err)
+		}
+		if report.Acceptance.State != state || report.Acceptance.CanRecheck != canRecheck ||
+			report.NeedsOwnerReview != canConfirm || (report.OwnerAction == assistant.OwnerActionConfirm) != canConfirm ||
+			report.OwnerAsk != "" || report.Revision != item.Revision {
+			t.Fatalf("state %q, retry %t, confirm %t: %s", state, canRecheck, canConfirm, out)
+		}
+	}
+	check("", false, true)
+	charter, err := store.SaveCharter(assistant.Charter{Project: project, AcceptanceCommands: "git diff --exit-code"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("pending", true, false)
+	item, _, err = store.StartAcceptance(ctx, item, assistant.AcceptanceRuleHash(charter.AcceptanceCommands))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("running", false, false)
+	failure := item.Acceptance
+	failure.State, failure.Detail = "failed", "Delivery checks failed."
+	item, _, err = store.FinishAcceptance(ctx, item, failure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("failed", true, false)
+	host.user = protocol.User{ID: protocol.UserID{2}, State: "active"}
+	check("failed", false, false)
+}
+
+func TestTaskReportStaleProofDoesNotMutateDelivery(t *testing.T) {
+	project := protocol.ProjectID{12}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{project: "Tests"})
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+	if _, err := store.SaveCharter(assistant.Charter{Project: project, AcceptanceCommands: "git diff --exit-code"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	bc := boardCallCtx{s: svc, host: host, ctx: ctx, user: protocol.User{Local: true}, nodeID: host.nodeID}
+	item := assistant.Item{
+		Node: host.nodeID, Project: project, ID: 7, Revision: 2, Status: assistant.InReview, Owner: "self",
+		Acceptance: assistant.AcceptanceResult{State: "passed", RuleHash: assistant.AcceptanceRuleHash("old command"), Commit: "old"},
+	}
+	report := bc.taskReport(item)
+	if report.Acceptance.State != "blocked" || !report.Acceptance.CanRecheck || report.OwnerAction != "" || report.NeedsOwnerReview {
+		t.Fatalf("stale check: %+v", report)
+	}
+	item.Acceptance.RuleHash = assistant.AcceptanceRuleHash("git diff --exit-code")
+	if unverified := bc.taskReport(item); unverified.Acceptance.State != "blocked" || !unverified.Acceptance.CanRecheck || unverified.NeedsOwnerReview {
+		t.Fatalf("missing local checkout: %+v", unverified)
+	}
+	item.PreReviewTurn = protocol.TurnID{9}
+	if reviewing := bc.taskReport(item); reviewing.Acceptance.CanRecheck || reviewing.NeedsOwnerReview {
+		t.Fatalf("active review: %+v", reviewing)
+	}
+	item.PreReviewTurn = protocol.TurnID{}
+	item.ExecutionNode = protocol.NodeID{7}
+	if remote := bc.taskReport(item); remote.Acceptance.CanRecheck || remote.NeedsOwnerReview {
+		t.Fatalf("remote checkout: %+v", remote)
+	}
+}

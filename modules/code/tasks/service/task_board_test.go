@@ -426,3 +426,25 @@ func TestCommittedBoardStartBindsOriginalCardDuringRecovery(t *testing.T) {
 		t.Fatalf("recovery created another card: %+v, %v", items, err)
 	}
 }
+
+func TestExplicitReviewWithoutQuestionAndPendingDelivery(t *testing.T) {
+	card := Item{Status: InReview, Owner: "role:desk"}
+	if card.NeedsOwnerReview() {
+		t.Fatal("implicit desk review leaked to owner")
+	}
+	for _, action := range []string{OwnerActionMerge, OwnerActionConfirm, OwnerActionReply} {
+		card.OwnerAction = action
+		card.PreReviewStatus = PreReviewPending
+		if card.NeedsOwnerReview() {
+			t.Fatal("review still pending")
+		}
+		card.PreReviewStatus = PreReviewPassed
+		if !card.NeedsOwnerReview() || card.RequestedReviewAction() != action {
+			t.Fatalf("missing action %q", action)
+		}
+	}
+	card.Status, card.PendingDelivery, card.OwnerAction = Done, "new delivery", OwnerActionMerge
+	if !card.NeedsOwnerReview() || card.RequestedReviewAction() != OwnerActionConfirm {
+		t.Fatal("pending delivery inherited an old merge")
+	}
+}

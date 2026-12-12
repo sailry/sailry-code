@@ -116,6 +116,46 @@ func TestFilesTreeSelectionAndKeys(t *testing.T) {
 	}
 }
 
+func TestFilesTreeKeyboardIgnoresDeselectedRow(t *testing.T) {
+	var act native.FileAction
+	project := fixtures.NewProject("fixture", exampleTree(), &fixtures.Actions{File: func(_ *ui.Context, a native.FileAction) { act = a }})
+	tree := treeFor(project)
+	window := ui.NewTesterWith(func(c *ui.Context) { theme.Apply(c, "", theme.Light); renderTree(project, c, true, project.Files.Show) }, 480, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	window.SetLocale("en")
+	window.Frame()
+	click := func(name string, mods ui.Modifiers) {
+		role, ok := window.AccessByRole(ui.RoleTreeItem, name)
+		if !ok {
+			t.Fatal(name)
+		}
+		b := role.Bounds
+		window.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+		window.Frame()
+		window.Advance(300 * time.Millisecond)
+		window.Frame()
+	}
+	click("go.mod", 0)
+	click("example.md", ui.Cmd)
+	click("example.md", ui.Cmd)
+	selected := tree.sel.paths(tree.visible)
+	if len(selected) != 1 || selected[0] != "fixture/go.mod" {
+		t.Fatal(selected)
+	}
+	window.Key(0, ui.KeyDelete)
+	window.Frame()
+	if act.Kind != "files_trash" || len(act.Paths) != 1 || act.Paths[0] != selected[0] {
+		t.Errorf("selected %v but Delete triggered %v", selected, act)
+	}
+
+	act = native.FileAction{}
+	click("go.mod", ui.Cmd)
+	window.Key(0, ui.KeyDelete)
+	window.Frame()
+	if act.Kind != "" {
+		t.Fatalf("empty selection triggered %v", act)
+	}
+}
+
 func TestLiveTreeSelectAllTargetsEntries(t *testing.T) {
 	visible := []string{"", "docs", "docs/readme.md", "main.go"}
 	sel := selection{selected: map[string]bool{}}

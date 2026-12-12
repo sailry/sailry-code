@@ -19,12 +19,24 @@ import (
 
 	"charm.land/fantasy"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
+	gitservice "github.com/sailry/sailry-code/modules/code/git/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	process "github.com/sailry/sailry-harness/sdk/native/process"
 	p "github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
 	wire "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
+
+// Git re-executes the host binary to read the per-transfer credential pipe.
+func TestMain(m *testing.M) {
+	if handled, err := gitservice.RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
 
 func TestOwnerPushPreservesRepositoryHooksAndSystemHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

@@ -143,6 +143,14 @@ func TestCodeSSHRemoveSelectedHonorsConfirmedRevisions(t *testing.T) {
 	}
 }
 
+func TestCodeSSHEmptySidebar(t *testing.T) {
+	w := newCodeSSHWindow(t)
+	w.openSSHPage()
+	w.Await("expected only the empty server list hint", func() bool {
+		return w.Tester.HasText(sshText("ssh_sidebar_empty")) && !w.Tester.HasText(sshText("ssh_sidebar_connected_empty"))
+	})
+}
+
 func TestCodeSSHConnectedGroupNotesAndSearch(t *testing.T) {
 	peer := newCodeSSHPeer(t)
 	w := newCodeSSHWindow(t)
@@ -188,6 +196,10 @@ func TestCodeSSHConnectedGroupNotesAndSearch(t *testing.T) {
 	w.Tester.Type("East Primary")
 	w.Await("search did not filter servers by notes", func() bool {
 		return w.Tester.HasText(first.Name) && !w.Tester.HasText(second.Name)
+	})
+	w.Tester.Type(" unmatched")
+	w.Await("a search miss should not imply disconnection", func() bool {
+		return w.Tester.HasText(sshText("ssh_sidebar_search_empty")) && !w.Tester.HasText(sshText("ssh_sidebar_connected_empty"))
 	})
 
 	// Clear and collapse search by clicking the header search toggle again.

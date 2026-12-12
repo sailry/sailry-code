@@ -31,12 +31,13 @@ type repository struct {
 	host   native.GitWorkspaceHost
 	status protocol.GitStatus
 
-	badge                *native.StatusBadge
+	summary              *native.WorkspaceChanges
 	branches             protocol.GitBranches
 	logCursor            *protocol.GitLogCursor
 	logCommits           map[string]struct{}
 	logDirty             bool
 	diffs                map[string]bool
+	changeIndex          map[string]int
 	diffContents         map[string][]native.WorkspaceHunk
 	manualDiffs          map[string]workspaceGitDiff
 	loading, failedReads map[string]bool
@@ -59,7 +60,7 @@ func mount(project *native.Project, host native.GitWorkspaceHost) native.GitWork
 		Initialize: p.initialize, HasPending: func() bool { return len(p.mutations) != 0 },
 		Checkout: p.checkoutControl,
 
-		Badge: func() *native.StatusBadge { return p.badge },
+		Changes: func() *native.WorkspaceChanges { return p.summary },
 	}
 }
 
@@ -163,6 +164,7 @@ func (p *repository) release() {
 		p.host.PublishInspectionNotice("")
 	}
 	clear(p.diffs)
+	p.changeIndex = nil
 	clear(p.diffContents)
 	clear(p.manualDiffs)
 	if !p.host.TurnReview() {
@@ -172,11 +174,19 @@ func (p *repository) release() {
 	}
 }
 
+// The combined view only owns patches for paths still in the status list.
+func (p *repository) usesDiff(path string) bool {
+	if _, changed := p.changeIndex[path]; p.changeIndex != nil && !changed {
+		return p.Git.UsesFileDiff(path)
+	}
+	return p.Git.UsesDiff(path)
+}
+
 func (p *repository) prune() {
 	var released map[string]bool
 	for key := range p.diffContents {
 		_, relative, _ := strings.Cut(key, "/")
-		if p.Git.UsesDiff(relative) {
+		if p.usesDiff(relative) {
 			continue
 		}
 		delete(p.diffs, key)

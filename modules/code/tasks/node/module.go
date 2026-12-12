@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -83,8 +84,17 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if !ok || svc.store == nil {
 		return
 	}
+	if ev.OriginModule == assistantModuleID && ev.OriginLabel == heartbeatOrigin().Label {
+		if err := svc.deliverInspectionSummary(ctx, host, ev); err != nil {
+			sdklogging.Warn("tasks", "deliver_inspection_summary", sdklogging.ErrorDetail(err))
+		}
+		return
+	}
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
 	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
+	if pending, ok := svc.batchSynthesis.pop(ev.Turn); ok {
+		svc.finishBatchSynthesis(ctx, host, pending)
+	}
 	svc.handleOwnerPreReviewTurnCompleted(ctx, host, ev)
 	svc.handleOwnerApprovalReviewTurnCompleted(ctx, host, ev)
 	svc.handleChannelTurnReply(ctx, host, ev)
@@ -238,15 +248,6 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 					return nil, err
 				}
 				tools = append(tools, tool)
-			case "return_task_for_rework":
-				if batchSynth {
-					continue
-				}
-				tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
-				if err != nil {
-					return nil, err
-				}
-				tools = append(tools, tool)
 			case "complete_task_pre_review":
 				if batchSynth {
 					continue
@@ -327,6 +328,11 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		expectedLead := assistant.LeadBot
 		if team := inv.Turn.Roles.Team; team != nil {
 			expectedLead = "team:" + team.ID.String()
+		} else if inv.Turn.Roles.Execution == protocol.ConversationExecutionTeam {
+			expectedLead = assistant.LeadDefaultGroup
+			if role := inv.Turn.Roles.SelectedRole; role != (protocol.RoleID{}) {
+				expectedLead = "role:" + role.String()
+			}
 		}
 		if err != nil || !hasCharter || charter.Lead != expectedLead {
 			// No active charter for this project: treat project_lead session as
@@ -367,13 +373,21 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		observeOnly := charter.Autonomy == assistant.AutonomyObserve
 		endMeeting := isEndMeetingTurn(inv)
 		planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
-		leadWriteBlocked := !localUser || observeOnly || endMeeting || planMode
+		triage := hasAssistantTurnOrigin(inv, leadEventOrigin().Label)
+		leadWriteBlocked := !localUser || observeOnly || endMeeting || planMode || triage
 		customLeadWriteBlocked := !localUser || endMeeting
 		leadContext := buildLeadTurnContext(ctx, host, svc, leadProj, projectName, charter, true)
 		pollGuard := newTurnTaskPollGuard(inv)
-		board := taskBoard{svc: svc, leadProject: leadProj, heartbeatTurn: isHeartbeatWakeTurn(inv)}
+		board := taskBoard{svc: svc, leadProject: leadProj, leadContact: charter.Lead, heartbeatTurn: isHeartbeatWakeTurn(inv)}
 		tools := make([]native.Tool, 0, len(catalog.Tools))
 		for _, spec := range catalog.Tools {
+			if triage {
+				switch spec.Name {
+				case "list_project_tasks", "post_project_report", "escalate_to_owner":
+				default:
+					continue
+				}
+			}
 			switch spec.Name {
 			case "list_project_reports", "cancel_task", "read_project_task":
 				continue
@@ -395,7 +409,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 				continue
 			case "return_task_for_rework":
-				if leadWriteBlocked {
+				if leadWriteBlocked || !ownerConfirmationTurn(inv) {
 					continue
 				}
 				tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, leadProj)
@@ -405,14 +419,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 				continue
 			case "complete_task_pre_review":
-				if leadWriteBlocked {
-					continue
-				}
-				tool, err := buildCompleteTaskPreReviewTool(spec, host, svc, inv, leadProj)
-				if err != nil {
-					return nil, err
-				}
-				tools = append(tools, tool)
+				// Only a tracked hidden delivery may settle a card.
 				continue
 			case "review_task_approval":
 				if leadWriteBlocked {
@@ -572,7 +579,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, wrapAsyncResumeTool(tool, pollGuard))
 			continue
 		case "return_task_for_rework":
-			if !localUser || planMode {
+			if !localUser || planMode || !ownerConfirmationTurn(inv) {
 				continue
 			}
 			tool, err := buildReturnTaskForReworkTool(spec, host, svc, inv, protocol.ProjectID{})
@@ -725,13 +732,17 @@ func sessionMatchesLeadRoster(session protocol.Session, lead string) bool {
 			session.Roles.Team == nil && len(session.Roles.Profiles) == 0
 	}
 	switch {
+	case lead == assistant.LeadDefaultGroup:
+		return session.Roles.Execution == protocol.ConversationExecutionTeam && session.Roles.Team == nil &&
+			session.Roles.SelectedRole == (protocol.RoleID{}) && len(session.Roles.Profiles) > 0
 	case strings.HasPrefix(lead, "team:"):
 		return session.Roles.Execution == protocol.ConversationExecutionTeam &&
 			session.Roles.Team != nil && "team:"+session.Roles.Team.ID.String() == lead
 	case strings.HasPrefix(lead, "role:"):
 		return session.Roles.Execution == protocol.ConversationExecutionTeam &&
-			session.Roles.Team == nil && len(session.Roles.Profiles) == 1 &&
-			"role:"+session.Roles.Profiles[0].ID.String() == lead
+			session.Roles.Team == nil && session.Roles.SelectedRole != (protocol.RoleID{}) &&
+			"role:"+session.Roles.SelectedRole.String() == lead &&
+			slices.ContainsFunc(session.Roles.Profiles, func(p protocol.RoleProfile) bool { return p.ID == session.Roles.SelectedRole })
 	default:
 		return false
 	}
@@ -826,12 +837,23 @@ func botConversation(inv *native.AgentInvocation) bool {
 		return false
 	}
 	roles := inv.Turn.Roles
-	// Project wakes run as the group itself. Addressed members and delegated
-	// roles execute with a separate identity and cannot inherit its tools.
+	_, lead := a.ProjectLeadID()
+	// A solo lead or the default group can only inherit the exact bound roster
+	// on a trusted project wake. An addressed group member never acts as lead.
+	if lead && s.Roles.Execution == protocol.ConversationExecutionTeam && s.Roles.Team == nil {
+		if roles.Execution != s.Roles.Execution || roles.Team != nil || roles.SelectedRole != s.Roles.SelectedRole ||
+			!(isHeartbeatWakeTurn(inv) || isBriefWakeTurn(inv) || hasAssistantTurnOrigin(inv, leadEventOrigin().Label)) {
+			return false
+		}
+		if role := roles.SelectedRole; role != (protocol.RoleID{}) {
+			return len(s.Roles.Profiles) == 1 && len(roles.Profiles) == 1 && roles.Profiles[0].ID == role &&
+				roles.Profiles[0].Revision == s.Roles.Profiles[0].Revision && sessionMatchesLeadRoster(s, "role:"+role.String())
+		}
+		return roles.ReplySpeaker == "" && sessionMatchesLeadRoster(s, assistant.LeadDefaultGroup) && slices.EqualFunc(s.Roles.Profiles, roles.Profiles, func(a, b protocol.RoleProfile) bool { return a.ID == b.ID && a.Revision == b.Revision })
+	}
 	if roles.ReplySpeaker != "" || roles.SelectedRole != (protocol.RoleID{}) {
 		return false
 	}
-	_, lead := a.ProjectLeadID()
 	if lead && s.Roles.Team != nil {
 		return s.Roles.Execution == protocol.ConversationExecutionTeam &&
 			roles.Execution == protocol.ConversationExecutionTeam && roles.Team != nil && *roles.Team == *s.Roles.Team

@@ -257,6 +257,45 @@ class MobileReleaseTests(unittest.TestCase):
         step = re.split(r"\n(?=      - |  [^ ])", text.split(f"      - name: {name}\n", 1)[1], maxsplit=1)[0]
         return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
+    def test_android_only_retries_temporary_gradle_download_failures(self):
+        script = self.step_script("mobile", "Build Android ARM64 APK")
+        with tempfile.TemporaryDirectory(prefix="code-android-build-") as temporary:
+            root = Path(temporary)
+            flutter, sleep = root / "flutter", root / "sleep"
+            flutter.write_text(f"#!{sys.executable}\n" + '''import os, sys
+from pathlib import Path
+assert sys.argv[1:] == ["build", "apk", "--release", "--no-pub", "--target-platform", "android-arm64"]
+attempts = Path("attempts")
+attempt = len(attempts.read_text())
+attempts.write_text("x" * (attempt + 1))
+status = os.environ["RESPONSES"].split(",")[attempt]
+if status == "ok":
+    sys.exit(0)
+if status == "compile":
+    print("Compilation failed", file=sys.stderr)
+else:
+    print(f"Could not GET 'https://repo.maven.apache.org/maven2/fixture.pom'. Received status code {status} from server", file=sys.stderr)
+sys.exit(41)
+''')
+            sleep.write_text('#!/bin/sh\necho "$1" >> delays\n')
+            flutter.chmod(0o755)
+            sleep.chmod(0o755)
+            for responses, delays, status in [
+                ("ok", [], 0), ("429,ok", ["60"], 0), ("503,429,ok", ["60", "120"], 0),
+                ("429,503,502", ["60", "120"], 41), ("429,compile", ["60"], 41),
+                ("403", [], 41), ("404", [], 41), ("compile", [], 41),
+            ]:
+                with self.subTest(responses=responses):
+                    (root / "attempts").write_text("")
+                    (root / "delays").write_text("")
+                    env = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"],
+                           "RESPONSES": responses, "RUNNER_TEMP": temporary}
+                    result = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual((root / "attempts").read_text(), "x" * (len(delays) + 1))
+                    self.assertEqual((root / "delays").read_text().splitlines(), delays)
+                    self.assertFalse(list(root.glob("code-android-build.*")))
+
     def test_release_tag_desktop_and_mobile_build_agree(self):
         script = self.step_script("release", "Code tag, product and mobile metadata agree")
         with tempfile.TemporaryDirectory(prefix="code-release-version-") as temporary:
@@ -318,8 +357,8 @@ class MobileReleaseTests(unittest.TestCase):
 class WorkflowConfigurationTests(unittest.TestCase):
     def test_only_distribution_packages_receive_telemetry_and_are_uploaded(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        for name in ["macos", "windows", "host-linux"]:
-            job = re.split(r"\n(?=  [^ ])", workflow.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+        unix = (ROOT / ".github/workflows/package-unix.yml").read_text()
+        for name, job in [("macOS and Linux", unix), ("windows", workflow.split("\n  windows:\n", 1)[1])]:
             with self.subTest(job=name):
                 for secret in ["SAILRY_SENTRY_DSN", "SAILRY_TELEMETRY_KEY"]:
                     self.assertIn(f"      {secret}: ${{{{ inputs.distribution && secrets.{secret} || '' }}}}", job)
@@ -328,6 +367,65 @@ class WorkflowConfigurationTests(unittest.TestCase):
         action = (ROOT / ".github/actions/native-runtime/action.yml").read_text()
         upload = action.split("    - uses: actions/upload-artifact@", 1)[1]
         self.assertNotIn("if: inputs.distribution", upload)
+
+    def test_mobile_verification_has_no_distribution_access(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        checks = ci.split("\n  mobile-checks:\n", 1)[1].split("\n  native-linux:\n", 1)[0]
+        self.assertIn("uses: ./.github/actions/mobile", checks)
+        self.assertIn("flutter analyze --no-pub", checks)
+        self.assertIn("flutter test --no-pub", checks)
+        for forbidden in ("secrets.", "mobile.yml", "upload-artifact", "flutter build"):
+            self.assertNotIn(forbidden, checks)
+        mobile = (ROOT / ".github/workflows/mobile.yml").read_text()
+        for role in ("mobile-android", "mobile-ios"):
+            self.assertIn(f"GO_CACHE_ROLE: {role}", mobile)
+
+    def test_build_cache_scope_and_writers(self):
+        action = (ROOT / ".github/actions/harness/action.yml").read_text()
+
+        def step(name):
+            body = action.split(f"    - name: {name}\n", 1)[1].split("\n    - ", 1)[0]
+            return textwrap.dedent(body.split("      run: |\n", 1)[1])
+
+        with tempfile.TemporaryDirectory(prefix="code-go-cache-") as temporary:
+            root = Path(temporary)
+            output = root / "outputs"
+            tool = root / "go"
+            tool.write_text('#!/bin/sh\necho "$2"\n')
+            tool.chmod(0o755)
+            for role, event, ref, readonly in [
+                ("package-macos", "push", "tag", "true"),
+                ("package-host-linux", "workflow_dispatch", "tag", "true"),
+                ("package-windows", "push", "branch", "false"),
+                ("checks-0", "pull_request", "branch", "true"),
+                ("checks-0", "push", "tag", "false"),
+                ("mobile-ios", "push", "tag", "false"),
+                ("mobile-android", "workflow_dispatch", "branch", "false"),
+                ("mobile-style", "push", "branch", "false"),
+                ("lint-scripts", "push", "branch", "false"),
+            ]:
+                with self.subTest(role=role, event=event, ref=ref):
+                    output.write_text("")
+                    mobile = role.startswith("mobile-")
+                    env = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"],
+                           "GITHUB_WORKSPACE": temporary, "GITHUB_OUTPUT": str(output),
+                           "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref, "GO_CACHE_ROLE": role,
+                           "GITHUB_RUN_ID": "123", "VERSION": "go1.27.3", "SUM": "abcd",
+                           "MOBILE_INPUTS": "sdk" if mobile else "", "RUNNER_ARCH": "ARM64", "RUNNER_OS": "macOS"}
+                    for name in ("Go cache paths", "Go build cache key"):
+                        subprocess.run(["bash", "-eu", "-c", step(name)], check=True, env=env)
+                    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(values["readonly"], readonly)
+                    scope = "mobile-" if mobile else ""
+                    self.assertEqual(values["scope"], "mobile-style-" if role == "mobile-style" else scope)
+                    self.assertEqual(values["build"], (f"{temporary}/.runtime/harness/.runtime/native/gocache"
+                                                       if role == "mobile-ios" else "GOCACHE"))
+                    expected = f"code-go-build-v1-macOS-ARM64-go1.27.3-{role}-" + ("sdk-" if mobile else "")
+                    self.assertEqual(values["key"], expected + "abcd-123")
+        self.assertIn("!.runtime/harness/.runtime/**", action)
+        self.assertIn("env.GO_CACHE_ROLE != 'lint-scripts'", action)
+        self.assertIn("if: steps.build.outputs.readonly == 'true'", action)
+        self.assertIn("if: steps.build.outputs.readonly == 'false'", action)
 
     def test_mobile_policy_does_not_receive_credentials_without_upload_request(self):
         workflow = (ROOT / ".github/workflows/mobile.yml").read_text()
@@ -374,49 +472,101 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
                 result = subprocess.run(["bash", "-c", script], cwd=ROOT,
                                         env={**environment, "FIXTURE_STATUS": str(status)}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, result.stderr)
-                self.assertEqual(json.loads(output.read_text()), ["test", "-p", "1", "-timeout", "20m", "-tags", "integration", *packages])
+                self.assertEqual(json.loads(output.read_text()), ["run", "./.github/scripts/integration", *packages])
         release = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("      distribution: true\n", release)
 
+    def test_each_consumer_waits_for_its_own_native_artifact(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        native = (ROOT / ".github/workflows/native.yml").read_text()
+        package = (ROOT / ".github/workflows/package-unix.yml").read_text()
+        self.assertIn("uses: ./.github/actions/native-runtime", native)
+        self.assertIn("target: ${{ inputs.target }}", native)
+        self.assertIn("name: code-native-${{ inputs.target }}", package)
+        self.assertIn("if: runner.os == 'macOS' && inputs.distribution", package)
+        self.assertIn("name: code-${{ runner.os == 'macOS' && 'macos' || 'host' }}-${{ inputs.triple }}", package)
+
+        def job(name):
+            return re.split(r"\n(?=  [^ ])", ci.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+
+        for suffix, target, runner, consumer, checks in [
+            ("linux", "linux-amd64", "ubuntu-24.04", "host-linux", "repository-integration"),
+            ("linux-arm", "linux-arm64", "ubuntu-24.04-arm", "host-linux-arm", None),
+            ("macos", "darwin-arm64", "macos-15", "macos", "platform-macos"),
+            ("macos-intel", "darwin-amd64", "macos-15-intel", "macos-intel", None),
+            ("windows", "windows-amd64", "windows-2025", "windows", "platform-windows"),
+        ]:
+            with self.subTest(target=target):
+                producer = job("native-" + suffix)
+                self.assertIn("    needs: scope\n", producer)
+                self.assertIn("uses: ./.github/workflows/native.yml", producer)
+                self.assertNotIn("secrets:", producer)
+                self.assertIn(f"      runner: {runner}\n", producer)
+                self.assertIn(f"      target: {target}\n", producer)
+                build = job(consumer)
+                self.assertIn(f"    needs: [scope, lint, vet, checks, race, native-{suffix}]\n", build)
+                if consumer == "windows":
+                    self.assertIn("name: code-native-windows-amd64", build)
+                else:
+                    self.assertIn("uses: ./.github/workflows/package-unix.yml", build)
+                    self.assertIn(f"      runner: {runner}\n", build)
+                    self.assertIn(f"      target: {target}\n", build)
+                    expected = {"SAILRY_SENTRY_DSN", "SAILRY_TELEMETRY_KEY"}
+                    if suffix.startswith("macos"):
+                        expected.update(("APPLE_CERTIFICATE_P12", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_PRIVATE_KEY"))
+                    forwarded = build.split("    secrets:\n", 1)[1].strip().splitlines()
+                    self.assertEqual({line.strip() for line in forwarded}, {
+                        f"{secret}: ${{{{ inputs.distribution && secrets.{secret} || '' }}}}" for secret in expected
+                    })
+                if checks:
+                    platform = job(checks)
+                    self.assertIn(f"    needs: [scope, native-{suffix}]\n", platform)
+                    self.assertIn("uses: ./.github/workflows/platform.yml", platform)
+                    self.assertIn(f"      runner: {runner}\n", platform)
+                    self.assertIn(f"      target: {target}\n", platform)
+                    self.assertIn("integration: ${{ inputs.integration || inputs.distribution || false }}", platform)
+                    self.assertNotIn("secrets:", platform)
+        self.assertIn("    if: inputs.integration || inputs.distribution\n", job("repository-integration"))
+
     def test_repository_integration_preserves_engine_platform_coverage(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        job = workflow.split("\n  repository-integration:\n", 1)[1].split("\n  native:\n", 1)[0]
-        self.assertIn("    needs: [native-linux, native]\n", job)
-        self.assertIn("    if: inputs.integration || inputs.distribution\n", job)
-        for target in ["linux-amd64", "darwin-arm64", "windows-amd64"]:
-            self.assertIn(f"target: {target}, turso:", job)
-        self.assertIn("setup-linux-command-sandbox.sh", job)
+        job = (ROOT / ".github/workflows/platform.yml").read_text()
+        self.assertIn("setup-linux-command-sandbox.sh\" zsh", job)
         self.assertLess(job.index("go mod download"), job.index("export GOPROXY=off"))
-        self.assertIn("          name: code-native-${{ matrix.target }}\n", job)
+        self.assertIn("          name: code-native-${{ inputs.target }}\n", job)
         self.assertIn('test -f "$SAILRY_TURSO_LIB"', job)
-        script = textwrap.dedent(job.split("      - name: Git engine and Node module integration tests\n", 1)[1].split("        run: |\n", 1)[1])
+        step = job.split("      - name: Git engine and Node module integration tests\n", 1)[1]
+        self.assertIn("        if: inputs.integration\n", step)
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
         engine = "./modules/code/git/service"
-        modules = ["./modules/code/git/node", "./modules/code/worktrees/node", "./modules/code/terminal/service", "./internal/assembly/codehost"]
-        for package in [engine, *modules]:
-            self.assertTrue(any((ROOT / package).glob("*integration_test.go")), package)
+        node = "./modules/code/git/node"
+        linux = [engine, node, "./modules/code/worktrees/node", "./modules/code/terminal/service", "./internal/assembly/codehost"]
         with tempfile.TemporaryDirectory(prefix="code-repository-integration-") as temporary:
             tool = Path(temporary) / "go"
-            tool.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
-print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
-''')
+            tool.write_text(f"#!{sys.executable}\n" + 'import json, os, sys\nprint(json.dumps([os.environ["GOPROXY"], *sys.argv[1:]]))\n')
             tool.chmod(0o755)
+            zsh = Path(temporary) / "zsh"
+            zsh.write_text("#!/bin/sh\nexit 0\n")
+            zsh.chmod(0o755)
             env = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
-            for platform in ["Linux", "macOS", "Windows"]:
+            for platform, groups in [("Linux", [linux]), ("macOS", [[engine], [node]]), ("Windows", [[engine]])]:
                 result = subprocess.run(["bash", "-c", script], cwd=ROOT,
                                         env={**env, "RUNNER_OS": platform}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                packages = [engine, *modules] if platform == "Linux" else [engine]
-                self.assertEqual(json.loads(result.stdout), ["off", ["test", "-p", "1", "-timeout", "20m", "-tags", "integration", *packages]])
+                actual = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
+                self.assertEqual(actual, [["off", "run", "./.github/scripts/integration", *packages] for packages in groups])
 
     def test_go_checks_download_native_linux_runtime_before_running_tests(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
         native_linux = text.split("  native-linux:\n", 1)[1].split("\n  lint:\n", 1)[0]
-        lint = text.split("  lint:\n", 1)[1].split("\n  checks:\n", 1)[0]
+        lint = text.split("  lint:\n", 1)[1].split("\n  vet:\n", 1)[0]
+        vet = text.split("  vet:\n", 1)[1].split("\n  checks:\n", 1)[0]
         checks = text.split("  checks:\n", 1)[1].split("\n  race:\n", 1)[0]
         race = text.split("  race:\n", 1)[1].split("\n  integration:\n", 1)[0]
-        native = text.split("  native:\n", 1)[1].split("\n  macos:\n", 1)[0]
-        self.assertIn("          target: linux-amd64\n", native_linux)
-        self.assertIn("go vet -tags integration ./...", lint)
+        self.assertIn("      target: linux-amd64\n", native_linux)
+        self.assertIn("goos: [linux, windows, darwin]", vet)
+        self.assertIn("GOOS: ${{ matrix.goos }}", vet)
+        self.assertIn("GO_CACHE_ROLE: vet-${{ matrix.goos }}", vet)
+        self.assertIn("go vet -tags integration ./...", vet)
         self.assertIn("gofmt -l", lint)
         self.assertIn("    needs: [scope, native-linux]\n", checks)
         self.assertIn("        shard: [0, 1, 2]\n", checks)
@@ -426,8 +576,8 @@ print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
         self.assertLess(checks.index("name: Verify Go test runtime"), checks.index(".github/scripts/test-shard.sh"))
         self.assertIn("    needs: [scope, native-linux]\n", race)
         self.assertIn("go test -race", race)
-        self.assertIn("    needs: [scope, lint, checks, race]\n", native)
-        self.assertNotIn("linux-amd64", native)
+        self.assertIn('for script in dev.sh .github/scripts/*.sh; do bash -n "$script"; done', lint)
+        self.assertIn("go test -count=1 ./.github/scripts/integration", lint)
 
     def test_test_shard_partitions_all_packages_without_duplication_or_omission(self):
         packages = [
@@ -463,12 +613,39 @@ print(json.dumps([os.environ.get("GOPROXY"), sys.argv[1:]]))
                 )
                 self.assertNotEqual(result.returncode, 0, bad_args)
 
+    def test_shard_fails_on_discovery_or_planner_errors_and_empty_lanes(self):
+        script = ROOT / ".github/scripts/test-shard.sh"
+        with tempfile.TemporaryDirectory(prefix="code-shard-errors-") as temporary:
+            tools = Path(temporary)
+            fake_go = tools / "go"
+            fake_go.write_text("#!/bin/sh\nprintf 'first\\nsecond\\nthird\\n'\nexit 44\n")
+            fake_go.chmod(0o755)
+            env = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"]}
+            env.pop("SAILRY_TEST_PACKAGES_FILE", None)
+
+            def check_failure():
+                result = subprocess.run(["bash", str(script), "--list", "0", "3"],
+                                        env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+            check_failure()
+            packages = tools / "packages"
+            packages.write_text("one\ntwo\n")
+            env["SAILRY_TEST_PACKAGES_FILE"] = str(packages)
+            check_failure()
+            packages.write_text("one\ntwo\nthree\n")
+            planner = tools / "python3"
+            planner.write_text("#!/bin/sh\necho partial\nexit 45\n")
+            planner.chmod(0o755)
+            check_failure()
+            planner.write_text("#!/bin/sh\nexit 0\n")
+            check_failure()
+
     def test_platform_tests_cover_macos_and_windows_os_packages(self):
-        text = (ROOT / ".github/workflows/ci.yml").read_text()
-        job = text.split("\n  platform-tests:\n", 1)[1].split("\n  macos:\n", 1)[0]
-        self.assertIn("    needs: [scope, native]\n", job)
-        for target in ["darwin-arm64", "windows-amd64"]:
-            self.assertIn(f"target: {target}", job)
+        text = (ROOT / ".github/workflows/platform.yml").read_text()
+        job = text.split("      - name: Platform-sensitive Go tests\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("if: runner.os != 'Linux'", job)
         for pkg in ["./modules/code/git/service", "./modules/code/databases/service", "./modules/code/terminal/service", "./modules/code/terminal/node"]:
             self.assertIn(pkg, job)
 

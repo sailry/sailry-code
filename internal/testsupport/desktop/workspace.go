@@ -35,8 +35,15 @@ func (w *Window) OpenProjectSession(project protocol.ProjectID) protocol.Session
 		if w.App.Page != native.ConversationPage || w.App.Sidebar.Selected != id || w.App.FocusedConversation() != id || w.App.ActiveTerminal() != "" || !w.App.Panel.Session {
 			return false
 		}
+		// The shell can already show a focused composer while the new
+		// session's first snapshot is still replacing the welcome draft.
+		cv := w.App.SelectedConversation()
+		if cv == nil || cv.Session.Loading || w.App.DraftComposer(id) == nil {
+			return false
+		}
+		state, watched := w.Controller.Conversation(session.ID)
 		composer, ok := w.Tester.AccessByRole(ui.RoleTextField, Label("composer"))
-		return ok && visible(composer)
+		return watched && state.Connected && !state.Loading && ok && visible(composer) && !composer.Disabled
 	})
 	return session
 }
@@ -67,8 +74,8 @@ func (w *Window) OpenConversationDetails() {
 	}
 	if !w.App.PanelOpen {
 		toggle, ok := w.Tester.AccessByRole(ui.RoleButton, Label("details"))
-		if !ok || toggle.Offscreen || toggle.Disabled || toggle.Bounds.Y+toggle.Bounds.H > native.HeaderHeight {
-			w.T.Fatalf("no enabled conversation details toggle in the header: %+v", toggle)
+		if !ok || toggle.Offscreen || toggle.Disabled || toggle.Bounds.Y < 0 || toggle.Bounds.Y+toggle.Bounds.H > native.HeaderHeight || toggle.Bounds.X < w.Bounds().W/2 {
+			w.T.Fatalf("no enabled conversation details toggle in the window header: %+v", toggle)
 		}
 		w.Click(toggle)
 	}

@@ -144,3 +144,43 @@ func TestGitIndexMutationAndBusyBelongToTheWorkbench(t *testing.T) {
 		t.Fatal("settled Git action retained the busy state")
 	}
 }
+
+func TestGitWorkspaceSharesStatusWithOverview(t *testing.T) {
+	project := fixtures.NewProject("test", &fixtures.Workspace{}, &fixtures.Actions{})
+	var inspect func(*ui.Context, protocol.Output, error)
+	binding := mount(project, native.GitWorkspaceHost{
+		Context: t.Context(),
+		Read: func(_ context.Context, cmd protocol.Command, done func(*ui.Context, protocol.Output, error)) {
+			if _, action, ok := codecmd.ActionOf(cmd); ok && action == "inspect_git" {
+				inspect = done
+			}
+		},
+		PublishStatus: func(protocol.GitStatus, bool) {},
+		TurnReview:    func() bool { return true },
+	})
+	defer binding.Release()
+	if binding.Changes == nil || binding.Changes() != nil {
+		t.Fatal("expected an empty worktree summary before inspection")
+	}
+	update := func(status protocol.GitStatus) {
+		t.Helper()
+		binding.Inspect()
+		raw, err := json.Marshal(status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspect(nil, protocol.Output{Kind: "native_module_result", Data: &protocol.NativeModuleResult{Output: raw}}, nil)
+	}
+	update(protocol.GitStatus{Kind: protocol.RepositoryKindReady, Entries: []protocol.GitEntry{{Path: "app.go", Diff: protocol.GitLineStats{Additions: 402, Deletions: 115}}}})
+	if got := binding.Changes(); got == nil || got.Added != 402 || got.Removed != 115 || len(got.Recent) != 1 || got.Recent[0].Path != "app.go" {
+		t.Fatalf("missing live changes during turn review: %+v", got)
+	}
+	update(protocol.GitStatus{Kind: protocol.RepositoryKindReady})
+	if got := binding.Changes(); got == nil || got.Added != 0 || got.Removed != 0 || len(got.Recent) != 0 {
+		t.Fatalf("stale worktree summary: %+v", got)
+	}
+	update(protocol.GitStatus{Kind: protocol.RepositoryKindDirectory})
+	if binding.Changes() != nil {
+		t.Fatal("non-Git folder retained worktree counts")
+	}
+}

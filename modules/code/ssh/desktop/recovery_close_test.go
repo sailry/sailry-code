@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -51,26 +52,25 @@ func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 
 func TestSSHCloseTerminalWorksWhilePendingUnknown(t *testing.T) {
 	var closed atomic.Int32
-	done := make(chan struct{}, 1)
+	var work sync.WaitGroup
 	services := view.Services{
-		Async: func(fn func()) bool { go fn(); return true },
+		Async: func(fn func()) bool { work.Go(fn); return true },
 		Post: func(fn func(*ui.Context)) bool {
 			fn(nil)
-			select {
-			case done <- struct{}{}:
-			default:
-			}
 			return true
 		},
 		Prepare: func(cmd protocol.Command) protocol.Request {
 			return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
 		},
 		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
-			closed.Add(1)
+			if req.Command.Kind == "close_ssh_terminal" {
+				closed.Add(1)
+			}
 			return protocol.Output{Kind: "ok"}, nil
 		},
 	}
-	p := newSSHPage(t.Context(), services, newTransferStore(), newSSHSidebar())
+	// Track the close and its inventory refresh, without a long-lived transfer watcher.
+	p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
 	defer p.close()
 	termID := protocol.TerminalID(protocol.NewRequestID())
 	p.terminals = []protocol.TerminalInfo{{ID: termID, Status: protocol.TerminalStatus{Kind: "running"}}}
@@ -86,7 +86,7 @@ func TestSSHCloseTerminalWorksWhilePendingUnknown(t *testing.T) {
 		t.Fatal("expected page to be locked while pending is unknown")
 	}
 	p.closeTerminal(nil, termID)
-	<-done
+	work.Wait()
 	if len(p.terminals) != 0 {
 		t.Fatalf("closeTerminal failed to remove terminal while pending unknown: %+v", p.terminals)
 	}

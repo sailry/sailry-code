@@ -122,12 +122,16 @@ unset GOROOT && export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 GOWORK="$PWD/.runtime/
 for goos in linux windows darwin; do GOOS=$goos go vet -tags integration ./...; done
 
 # Race detector on concurrency-heavy Code modules (requires cgo + SAILRY_TURSO_LIB):
-CGO_ENABLED=1 go test -race -p 2 -parallel 4 \
-  ./modules/code/ssh/service ./modules/code/databases/service \
-  ./modules/code/git/service ./modules/code/terminal/node ./modules/code/worktrees/node
+CGO_ENABLED=1 go test -race -p 4 -parallel 4 \
+  ./modules/code/tasks/service ./modules/code/tasks/node \
+  ./modules/code/ssh/service ./modules/code/ssh/service/transport ./modules/code/ssh/node \
+  ./modules/code/databases/service ./modules/code/databases/node \
+  ./modules/code/git/service ./modules/code/git/node \
+  ./modules/code/terminal/service ./modules/code/terminal/node \
+  ./modules/code/worktrees/node ./internal/codecmd
 
 # SSH and database integration tests (require PostgreSQL 17, MySQL 8.4, and SSH fixtures):
-go test -p 1 -timeout 20m -tags integration \
+go run ./.github/scripts/integration \
   ./modules/code/ssh/service ./modules/code/databases/service
 
 # Visual parity captures against legacy baseline fixtures:
@@ -148,36 +152,37 @@ exact same `sailry-harness` commit SHA; do not add `apps/mobile/pubspec_override
 
 ## Continuous integration
 
-- **`.github/workflows/ci.yml`** runs on pull requests, pushes to `main`, manual
-  dispatch (with optional `integration: true`), and `workflow_call` from `release.yml`:
-  - `scope` uses `.github/scripts/ci-scope.sh` to skip Go/package jobs when only
-    non-Go docs/licenses change. A Desktop version change on `main` must pass
-    the tag-first promotion check below; it does not repeat the release matrix.
-  - `checks` runs the closed fixtures under `.github/scripts/test_*.py`, Linux
-    Bubblewrap setup, `gofmt`, cross-OS `go vet -tags integration ./...`,
-    `go test ./...`, and `-race` tests across the 5 Code service/node packages.
-  - `native` stages Turso, Capture, and Windows CRT (`SHA256SUMS`) for `linux-arm64`,
-    `darwin-arm64`, `darwin-amd64`, and `windows-amd64`; `platform-tests` validates
-    OS-sensitive Code modules on macOS ARM64 and Windows x64.
-  - `macos` builds ARM64/Intel DMGs, unsigned ZIPs, and Host archives (`ad-hoc` on PRs,
-    Developer ID + notarization when `distribution: true`); `windows` cross-builds
-    NSIS installer + portable ZIP on Ubuntu; `host-linux` builds x64 and ARM64 Host tarballs.
-  - Optional `integration` and `repository-integration` run live Postgres 17, MySQL 8.4,
-    SSH, and multi-OS Git/worktree suites.
-- **`.github/workflows/mobile.yml`** runs once as part of a tagged Code Release,
-  or independently via `workflow_dispatch` (never automatically on PRs or `main`).
-  It runs `flutter analyze` and `flutter test`. Manual package builds can produce
-  an Android ARM64 APK or an unsigned iOS app. With uploads enabled, all seven
-  signing secrets, and the selected platform’s distribution settings, Android
-  publishes the signed APK as a GitHub Actions artifact. iOS exports a signed IPA
-  as an artifact and uploads it to App Store Connect. The tagged release requires
-  both signed packages in the same draft, not another mobile build or release run.
-  A successful upload alone does not establish TestFlight availability.
+Code CI runs for pull requests, pushes to `main`, manual dispatches and Code
+Release. The scope check skips documentation-only changes and verifies releases
+promoted to `main` as described below.
+
+- Go changes run script fixtures, formatting, three-OS vet with integration tags,
+  three disjoint Linux test shards and race detection on 13 backend packages.
+  Package discovery or planning failures stop the shard.
+- Mobile changes and shared dependency updates run locked Flutter analysis and
+  tests without signing credentials. Mobile-only changes also run the workflow
+  fixtures and Go checks for architecture, style and version consistency.
+- Packages run on regular main code pushes, packaging-sensitive pull requests,
+  manual dispatches and releases. Each target stages its own checksummed native
+  libraries in parallel with Go checks. Packaging waits for its own runtime,
+  lint, all three vet jobs, Linux tests and race detection. macOS builds Desktop
+  and Host on Intel and ARM64. Linux builds both Host architectures and
+  cross-builds Windows x64.
+- Windows and macOS run their platform suites on native runners. A release or a
+  manual run with `integration: true` also tests Git, worktrees, SSH, PostgreSQL
+  17 and MySQL 8.4. The integration runner selects tests added by the integration
+  tag for each platform. Linux supplies zsh for login tests and macOS exercises
+  owner Git pushes and credential helpers.
+- `mobile.yml` runs once per Code Release or via manual dispatch. Manual builds
+  can produce an Android ARM64 APK or unsigned iOS app. Uploads require all seven
+  signing secrets and the relevant platform settings. A release requires both
+  signed packages and uploads the IPA to App Store Connect. Successful upload
+  alone does not establish TestFlight availability.
 
 ## Release packages
 
 Desktop, Host and mobile releases are tag-first. `Code Release` (`.github/workflows/release.yml`)
-triggers automatically on `v*` tags and creates or fills a **draft** GitHub release.
+triggers on `v*` tags, stages verified assets in a draft and publishes that release.
 
 1. Start with a clean worktree at the current remote `main`. Prepare the candidate
    commit there without pushing it to `main`: set `internal/product/identity.go`
@@ -195,16 +200,15 @@ triggers automatically on `v*` tags and creates or fills a **draft** GitHub rele
 3. Fast-forward `main` to that exact tagged commit, e.g.
    `git push --no-follow-tags origin 'refs/tags/vX.Y.Z^{commit}:refs/heads/main'`.
    Do not squash, rebase, or add a merge commit after the run. If `main` has
-   diverged, stop; do not force the push or move the tag. Publishing the verified
-   draft is a separate action.
+   diverged, stop without forcing the push or moving the tag.
 
 On `main`, `scope` compares the Desktop version at GitHub's `before` SHA and the
-pushed tip. If it changed, only this gate runs: it requires the tag to resolve to
-that tip and the same repository's tag-push `release.yml` run (including `ci.yml`)
-to have completed successfully before the main push. An unverifiable range, tag,
-run, or ordering fails the gate. Pushing the version to `main` early fails even if
-Code Release succeeds before a rerun; manual CI or a manual release dispatch
-cannot replace the tag-push result.
+pushed tip. A version change requires the exact tag and a successful tag-push
+`release.yml` run for the same repository and commit, including the pinned
+`ci.yml` call. It must have finished before the main push. An unverifiable range,
+tag, run or ordering fails the gate. A rerun or manual release cannot establish
+an earlier tag-push result. A same-version revision with the same proof also
+reuses the release. Other same-version changes follow the usual path checks.
 
 ## Updating Harness
 

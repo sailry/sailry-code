@@ -146,14 +146,19 @@ func (i Item) HasDeskOwner() (string, bool) {
 // NeedsOwnerReview reports whether i requires human acceptance review right now.
 func (i Item) NeedsOwnerReview() bool {
 	_, hasDesk := i.HasDeskOwner()
-	return (i.Status == InReview && i.PreReviewStatus != PreReviewPending && (!hasDesk || strings.TrimSpace(i.OwnerAsk) != "")) ||
+	action := strings.ToLower(strings.TrimSpace(i.OwnerAction))
+	explicit := action == OwnerActionConfirm || action == OwnerActionMerge || action == OwnerActionReply
+	return (i.Status == InReview && i.PreReviewStatus != PreReviewPending && (!hasDesk || explicit || strings.TrimSpace(i.OwnerAsk) != "")) ||
 		(i.Status == Done && strings.TrimSpace(i.PendingDelivery) != "")
 }
 
 // RequestedReviewAction includes older deliveries saved before owner_action
 // was recorded. A managed checkout on those cards used the Merge action.
 func (i Item) RequestedReviewAction() string {
-	if i.Status != InReview && !(i.Status == Done && strings.TrimSpace(i.PendingDelivery) != "") {
+	if i.Status == Done && strings.TrimSpace(i.PendingDelivery) != "" {
+		return OwnerActionConfirm
+	}
+	if i.Status != InReview {
 		return ""
 	}
 	switch action := strings.ToLower(strings.TrimSpace(i.OwnerAction)); action {
@@ -349,6 +354,12 @@ func (item Item) ContactExecutor() string {
 	return item.Owner
 }
 
+// BelongsToBot reports whether a card is assigned to this Bot outside a
+// group. Executing a group assignment does not make it a private assignment.
+func (item Item) BelongsToBot(key string) bool {
+	return key != "" && item.SourceGroup == "" && item.ContactExecutor() == key
+}
+
 // BelongsToGroup reports whether item originated from or is assigned to
 // groupKey ("team:<id>"). A member Bot's private DM tasks never match a group.
 func (item Item) BelongsToGroup(groupKey string) bool {
@@ -367,7 +378,7 @@ func (s *Store) ReadContactCards(ctx context.Context, node protocol.NodeID, owne
 	}
 	return s.readMatchingCards(input, func(item Item) bool {
 		_, visible := projects[item.Project]
-		return visible && owner != "" && item.Node == node && item.ContactExecutor() == owner &&
+		return visible && item.Node == node && item.BelongsToBot(owner) &&
 			(input.Project == nil || *input.Project == item.Project) && (input.Task == nil || *input.Task == item.WorkID) && (input.Session == nil || *input.Session == item.Assignment)
 	})
 }

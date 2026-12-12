@@ -2,13 +2,14 @@ package tasksnode
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -151,6 +152,25 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 	if err != nil || after.ID == 0 {
 		return false
 	}
+	if effect.Changed {
+		reconcileInboxTransitionNotices(ctx, s.host, effect.InboxDelta, effect.AppliedLateDelivery)
+		if before.NeedsInput != "" && !effect.AppliedNeedsInput && after.NeedsInput == "" {
+			removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
+		}
+	}
+	// Routed and recovered executions can report a failure without a local
+	// turn callback. Share the turn receipt with the local completion path.
+	if work.State == protocol.ProjectTaskWorkFailed && after.WorkID == work.ID && after.WorkRevision == work.Revision &&
+		after.Status == assistant.Failed && after.ExecutionState == assistant.ExecutionTurnEnded && after.FailureReason == strings.TrimSpace(work.Detail) {
+		turn := after.WorkTurn
+		if work.ReportTurn != nil {
+			turn = *work.ReportTurn
+		}
+		s.handleTaskExecutionFailure(ctx, s.host, after, native.TurnCompletionEvent{
+			Session: after.Assignment, Turn: turn, Status: protocol.ConversationStatusFailed, Error: work.Detail,
+		})
+		return true
+	}
 	if !effect.Changed {
 		if after.WorkID == work.ID && after.WorkRevision == work.Revision && after.Status != assistant.Cancelled {
 			switch work.State {
@@ -163,6 +183,15 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 						}
 						return false
 					}
+					if after.PendingDeliveryCheck() {
+						// A replay may be the first opportunity to start the check
+						// after persisting this delivery. Reuse an active worker.
+						_, _, _ = s.queueAcceptance(ctx, s.host, after, ownerPreReviewPayload{}, false)
+						return true
+					}
+					if after.AcceptanceStopped() {
+						return true
+					}
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
 				} else if after.Status == assistant.Done && after.PendingDelivery != "" {
 					s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackLateDelivery, after.PendingDelivery)
@@ -174,10 +203,6 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 			}
 		}
 		return false
-	}
-	reconcileInboxTransitionNotices(ctx, s.host, effect.InboxDelta, effect.AppliedLateDelivery)
-	if before.NeedsInput != "" && !effect.AppliedNeedsInput && after.NeedsInput == "" {
-		removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
 	}
 	if effect.Started {
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackStarted, "Execution started", "", false)
@@ -206,6 +231,9 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 				}
 			}
 			s.ensureOwnerPreReview(ctx, after)
+			return true
+		}
+		if _, started, checkErr := s.queueAcceptance(ctx, s.host, after, ownerPreReviewPayload{}, false); started || checkErr != nil {
 			return true
 		}
 		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackDelivered, after.Delivery)
@@ -323,54 +351,124 @@ func (s *BoardService) maybePublishDeliveryLeadEvent(ctx context.Context, item a
 	_ = publishLeadEventWake(ctx, s.host, item.Project, "delivery", item.ID, ver)
 }
 
-// resolveDeskDeliveryTargets resolves the active visible Bot/Group/Sailry
-// conversation(s) that should receive new task reports or alerts. For Bot and
-// Group tasks it always routes to the latest active directory session so that
-// after a user starts a new Bot/Group session (archiving the old one), ongoing
-// task reports land in the new active session rather than archived history.
+// Prefer the conversation that dispatched this task. Background jobs and
+// archived sources use the contact default, never another member's inbox.
 func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assistant.Item, isProgress bool) []protocol.SessionID {
-	var targets []protocol.SessionID
-	addTarget := func(id protocol.SessionID) {
-		if id != (protocol.SessionID{}) && !slices.Contains(targets, id) {
-			targets = append(targets, id)
-		}
-	}
-	resolveDirectory := func(kind, identity string, fallback protocol.SessionID, fallbackArchived bool) {
-		if latest, err := s.host.LatestDirectorySession(ctx, "sailry-code", kind, identity); err == nil && latest != (protocol.SessionID{}) {
-			addTarget(latest)
-			return
-		}
-		if fallback != (protocol.SessionID{}) && !fallbackArchived {
-			addTarget(fallback)
-		}
-	}
-
-	groupKey := strings.TrimSpace(item.SourceGroup)
-	if groupKey == "" && item.Session == (protocol.SessionID{}) && strings.HasPrefix(item.ContactExecutor(), "team:") {
-		groupKey = item.ContactExecutor()
-	}
-	if strings.HasPrefix(groupKey, "team:") {
-		resolveDirectory(assistant.SquadDeskAssociation, strings.TrimPrefix(groupKey, "team:"), protocol.SessionID{}, true)
-	}
+	contact := strings.TrimSpace(item.SourceGroup)
 	if item.Session != (protocol.SessionID{}) {
-		if sess, err := s.host.ReadSession(ctx, item.Session); err == nil && sess.Association != nil && sess.Association.Channel == nil {
-			switch {
-			case sess.Association.Kind == assistant.SquadDeskAssociation:
-				resolveDirectory(assistant.SquadDeskAssociation, sess.Association.ID, item.Session, sess.Archived)
-			case sess.Association.Kind == assistant.BotDeskAssociation:
-				resolveDirectory(assistant.BotDeskAssociation, sess.Association.ID, item.Session, sess.Archived)
-			case !sess.Archived && (!isProgress) && activeSailryDiscussion(sess):
-				// Sailry hears what needs the owner, not every step of every project.
-				addTarget(item.Session)
+		sess, err := s.host.ReadSession(ctx, item.Session)
+		if err == nil && sess.Association != nil {
+			a := sess.Association
+			if a.Channel != nil || a.Namespace != "sailry-code" {
+				return nil
+			}
+			origin := ""
+			switch a.Kind {
+			case assistant.BotDeskAssociation:
+				origin = "role:" + a.ID
+			case assistant.SquadDeskAssociation:
+				origin = "team:" + a.ID
+			case protocol.ProjectLeadAssociationKind:
+				project, ok := a.ProjectLeadID()
+				if !ok || project != item.Project || s.store == nil {
+					return nil
+				}
+				charter, found, readErr := s.store.ReadCharter(project)
+				if readErr != nil || !found || charter.Session != item.Session || sessionMatchesBoundCharter(sess, charter) != nil {
+					return nil
+				}
+				contact = charter.Lead
+			default:
+				if !sess.Archived && !isProgress && activeSailryDiscussion(sess) {
+					return []protocol.SessionID{item.Session}
+				}
+			}
+			if origin != "" && (contact == "" || contact == origin) {
+				if !sess.Archived && sess.Project == nil {
+					return []protocol.SessionID{item.Session}
+				}
+				contact = origin
 			}
 		}
 	}
-	if len(targets) == 0 {
-		if owner := strings.TrimSpace(item.Owner); strings.HasPrefix(owner, "role:") {
-			resolveDirectory(assistant.BotDeskAssociation, strings.TrimPrefix(owner, "role:"), protocol.SessionID{}, true)
+	if contact == "" {
+		// Reassigning a board label must not redirect a deleted chat's replies.
+		contact = item.ContactExecutor()
+		if contact == "" && item.WorkExecutor == "" {
+			contact = item.Owner
 		}
 	}
-	return targets
+	if contact == "" {
+		return nil
+	}
+	var target protocol.SessionID
+	var err error
+	if contact == assistant.LeadBot {
+		if isProgress {
+			return nil
+		}
+		target, err = ensureSailrySession(ctx, s.host, s)
+	} else if _, registered := native.ServiceFor(s.host, bot.ModuleID); registered {
+		target, err = bot.EnsureContactSession(ctx, s.host, contact)
+	} else {
+		// Hosts without a registered Bot module cannot create contact sessions.
+		kind, id, ok := strings.Cut(contact, ":")
+		if !ok || id == "" {
+			return nil
+		}
+		switch kind {
+		case "team":
+			kind = assistant.SquadDeskAssociation
+		case "role":
+			kind = assistant.BotDeskAssociation
+		default:
+			return nil
+		}
+		target, err = bot.DefaultDirectorySession(ctx, s.host, "sailry-code", kind, id)
+	}
+	if err != nil {
+		if ctx.Err() != context.Canceled || !errors.Is(err, context.Canceled) {
+			sdklogging.Warn("tasks", "resolve_task_destination", sdklogging.ErrorDetail(err))
+		}
+		return nil
+	}
+	if target == (protocol.SessionID{}) {
+		return nil
+	}
+	return []protocol.SessionID{target}
+}
+
+// A session can be archived between resolution and the write. Only a
+// confirmed missing destination may be retried, never an ambiguous failure.
+func postRoutedDelivery(target protocol.SessionID, send func(protocol.SessionID) error, resolve func() (protocol.SessionID, error)) error {
+	err := send(target)
+	if !faultIs(err, protocol.ErrorCodeNotFound) {
+		return err
+	}
+	next, resolveErr := resolve()
+	if resolveErr != nil {
+		return resolveErr
+	}
+	if next == (protocol.SessionID{}) || next == target {
+		return err
+	}
+	return send(next)
+}
+
+func (s *BoardService) postItemDelivery(ctx context.Context, item assistant.Item, progress bool, post native.TaskDeliveryPost) error {
+	key := post.DedupKey
+	return postRoutedDelivery(post.Session, func(target protocol.SessionID) error {
+		post.RequireActive = true
+		post.Session = target
+		post.DedupKey = key + ":" + target.String()
+		_, err := s.host.PostTaskDelivery(ctx, post)
+		return err
+	}, func() (protocol.SessionID, error) {
+		if targets := s.resolveDeskDeliveryTargets(ctx, item, progress); len(targets) > 0 {
+			return targets[0], nil
+		}
+		return protocol.SessionID{}, nil
+	})
 }
 
 func escapeMarkdownLinkLabel(s string) string {
@@ -463,8 +561,8 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	}
 	text := head + "\n\n" + body
 	for _, target := range targets {
-		key := fmt.Sprintf("item:%d:%s:%s:%s", item.ID, kind, version, target.String())
-		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+		key := fmt.Sprintf("item:%d:%s:%s", item.ID, kind, version)
+		if err := s.postItemDelivery(ctx, item, kind == protocol.TaskFeedbackProgress, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
@@ -492,8 +590,8 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 	head := formatTaskHeaderTitle(item)
 	text := head + "\n\n" + body
 	for _, target := range targets {
-		key := fmt.Sprintf("alert:%d:%s:%s", item.ID, dedupeKey, target.String())
-		if _, err := s.host.PostTaskDelivery(ctx, native.TaskDeliveryPost{
+		key := fmt.Sprintf("alert:%d:%s", item.ID, dedupeKey)
+		if err := s.postItemDelivery(ctx, item, false, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
@@ -571,20 +669,26 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if item.Status == assistant.InReview {
 		return
 	}
+	s.handleTaskExecutionFailure(ctx, host, item, ev)
+}
+
+func (s *BoardService) handleTaskExecutionFailure(ctx context.Context, host native.Host, item assistant.Item, ev native.TurnCompletionEvent) {
 	var reason, heading string
 	switch ev.Status {
 	case protocol.ConversationStatusFailed:
 		reason, heading = "failed", "Execution failed"
 	case protocol.ConversationStatusInterrupted:
 		reason, heading = "interrupted", "Execution interrupted"
-	}
-	if reason == "" {
+	default:
 		return
 	}
 	now := nowOrWall(host)
-	dedupeKey := fmt.Sprintf("task-turn:%d:%s:%s", item.ID, ev.Turn.String(), reason)
-	alreadyHandled, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now)
-	if err != nil || alreadyHandled {
+	turnKey := ev.Turn.String()
+	if ev.Turn == (protocol.TurnID{}) {
+		turnKey = fmt.Sprintf("work-%d", item.WorkRevision)
+	}
+	dedupeKey := fmt.Sprintf("task-turn:%d:%s:%s", item.ID, turnKey, reason)
+	if alreadyHandled, err := s.store.HasWakeHandled(dedupeKey, "task_turn_event"); err != nil || alreadyHandled {
 		return
 	}
 	snippet := compactLine(ev.Error, 240)
@@ -598,17 +702,21 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 	if item.Assignment != (protocol.SessionID{}) {
 		detail += fmt.Sprintf("\n\n[Inspect session](sailry-session://%s)", item.Assignment.String())
 	}
-	if _, hasDeskOwner := taskHasDeskOwner(item); hasDeskOwner {
-		if started, perr := s.startOwnerTurnReview(ctx, host, item, detail); perr == nil {
-			item = started
-		}
-		if eventID, werr := publishOwnerTurnReviewWake(ctx, host, item, ev); werr == nil && eventID != (protocol.EventID{}) {
+	// A formal failure has already committed the original error. Otherwise
+	// fail the card before acknowledging the event so replay can recover it.
+	if item.Status != assistant.Failed || item.FailureReason != strings.TrimSpace(ev.Error) {
+		failed, delta, err := s.store.MarkFailedWithDelta(item.ID, item.Revision, detail)
+		if err != nil {
 			return
 		}
-	}
-	if failedItem, delta, ferr := s.store.MarkFailedWithDelta(item.ID, item.Revision, detail); ferr == nil {
-		item = failedItem
+		if item.NeedsInput != "" {
+			removeNeedsInputSchedulesForItem(ctx, host, item.ID, "")
+		}
+		item = failed
 		reconcileInboxTransitionNotices(ctx, host, delta, false)
+	}
+	if alreadyHandled, err := s.store.RecordWakeHandled(dedupeKey, "task_turn_event", now); err != nil || alreadyHandled {
+		return
 	}
 	workRev := item.WorkRevision
 	if workRev == 0 {
@@ -622,14 +730,14 @@ func (s *BoardService) handleTaskExecutionTurnCompleted(ctx context.Context, hos
 		if blockedItem, created, changed, uerr := s.store.UpsertTaskBlockedInbox(item.Project, item.ID, workRev, item.Assignment, title, detail, now.UnixMilli()); uerr == nil && (created || changed) && blockedItem.State == assistant.InboxOpen {
 			publishInboxNotice(ctx, host, blockedItem)
 		}
-		if charter, hasCharter, cerr := s.store.ReadCharter(item.Project); cerr == nil && hasCharter && charter.Lead != "" && charter.Autonomy != assistant.AutonomyObserve {
-			_ = publishLeadEventWake(ctx, host, item.Project, reason, item.ID, workRev)
-		}
 	}
-	if reason == "failed" || reason == "interrupted" {
-		s.postSignedTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), detail)
+	if item.BatchID != "" {
+		s.maybeTriggerBatchSynthesis(ctx, host, item)
+		return
 	}
-	s.notifyOwnerIMTaskAlert(ctx, item, fmt.Sprintf("turn:%s:%s", ev.Turn.String(), reason), fmt.Sprintf("#T-%d %s", item.ID, heading), detail)
+	alertKey := fmt.Sprintf("turn:%s:%s", turnKey, reason)
+	s.postSignedTaskAlert(ctx, item, alertKey, detail)
+	s.notifyOwnerIMTaskAlert(ctx, item, alertKey, fmt.Sprintf("#T-%d %s", item.ID, heading), detail)
 }
 
 func (s *BoardService) handleTaskApprovalPending(ctx context.Context, host native.Host, ev native.ApprovalPendingEvent) {

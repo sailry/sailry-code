@@ -61,12 +61,15 @@ func fixture(t *testing.T) (string, *gogit.Repository, string) {
 	return root, r, hash.String()
 }
 
-// fixtureService answers native Git without a process. Hunk staging asks Git
+// fixtureService uses Git for detached index updates only. Hunk staging asks Git
 // for a path's filter driver and for the blob of the staged text; the fixture
 // reports no driver and stores the text unconverted. Asked for the stored form
 // of worktree files, it hashes their bytes: the fixture converts nothing.
 func fixtureService() *Service {
-	return New(Options{Run: func(_ context.Context, root string, args []string, input []byte) (CommandResult, error) {
+	return New(Options{Run: func(ctx context.Context, root string, args []string, input []byte) (CommandResult, error) {
+		if ctx.Value(gitIndexFileKey{}) != nil {
+			return nativeRunner(nil, "", nil)(ctx, root, args, input)
+		}
 		switch args[0] {
 		case "check-attr":
 			return CommandResult{Stdout: []byte(args[len(args)-1] + "\x00filter\x00unspecified\x00")}, nil
@@ -832,7 +835,7 @@ func TestCLIArgs(t *testing.T) {
 			}
 		})
 	}
-	want := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--no-renames"}
+	want := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=all", "--no-renames"}
 	if got := StatusArgs([]string{"lfs"}); !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}

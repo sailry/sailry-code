@@ -26,6 +26,25 @@ StatusTone? taskStatusTone(String status) => switch (status) {
   _ => null,
 };
 
+/// A sheet captures a list of tasks when opened. Discard it permanently if
+/// this authorization is revoked, even if the desktop reconnects later.
+Widget taskSheetContent(HostConnection host, Widget child) {
+  final access = assistantAccess(host);
+  return ListenableBuilder(
+    listenable: host,
+    builder: (context, _) {
+      final session = AppSession.maybeOf(context);
+      final removed =
+          session != null &&
+          (session.host(host.id) != host || session.isRemovingHost(host));
+      if (removed || access == null || access != assistantAccess(host)) {
+        return Text(context.tr('hostRemoved'));
+      }
+      return child;
+    },
+  );
+}
+
 /// Unified mobile Task Detail page used by Bots pending reminders and Bot chat
 /// task drawers. Supports viewing reports, opening the linked execution session,
 /// and accepting or returning deliveries in `in_review`.
@@ -47,17 +66,97 @@ class BotTaskDetailPage extends StatefulWidget {
   State<BotTaskDetailPage> createState() => _BotTaskDetailPageState();
 }
 
-class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
+class _BotTaskDetailPageState extends State<BotTaskDetailPage>
+    with WidgetsBindingObserver {
   Map<String, dynamic>? _report;
+  Timer? _checkRefresh;
+  bool _visible = false;
   Object? _failure;
   int _reading = 0;
   bool _loading = true;
+  bool _refreshing = false;
   bool _loadedLive = false;
   bool _acting = false;
+  bool _online = false;
+  Object? _access;
+  Map<String, dynamic>? _initial;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _bind();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (_visible != visible) {
+      _visible = visible;
+      _scheduleCheckRefresh();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _scheduleCheckRefresh();
+  }
+
+  // A report is a point-in-time read. Refresh only this open, active card
+  // while its controller is checking the delivery, one read at a time.
+  void _scheduleCheckRefresh() {
+    _checkRefresh?.cancel();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!_visible ||
+        !_online ||
+        !_loadedLive ||
+        _acting ||
+        _refreshing ||
+        _report?['status'] != 'in_review' ||
+        lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      return;
+    }
+    final state = object(_report?['acceptance'])['state'];
+    if (state == 'running' || state == 'pending') {
+      _checkRefresh = Timer(const Duration(seconds: 3), _refresh);
+    }
+  }
+
+  @override
+  void didUpdateWidget(BotTaskDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.host == widget.host && oldWidget.itemId == widget.itemId) {
+      return;
+    }
+    _checkRefresh?.cancel();
+    oldWidget.host.removeListener(_hostChanged);
+    _reading++;
+    _failure = null;
+    _report = null;
+    _loadedLive = false;
+    _loading = true;
+    _acting = false;
+    _bind();
+  }
+
+  @override
+  void dispose() {
+    _checkRefresh?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    widget.host.removeListener(_hostChanged);
+    super.dispose();
+  }
+
+  void _bind() {
+    _access = assistantAccess(widget.host);
+    _initial = _access == null ? null : widget.initialItem;
+    _online = widget.host.connected;
+    widget.host.addListener(_hostChanged);
+    if (_access == null) {
+      _loading = false;
+      return;
+    }
     final cached = cachedTaskReport(widget.host, widget.itemId);
     if (cached != null) {
       _report = cached;
@@ -72,15 +171,37 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     }
   }
 
+  void _hostChanged() {
+    final access = assistantAccess(widget.host);
+    if (_online == widget.host.connected && _access == access) return;
+    _checkRefresh?.cancel();
+    setState(() {
+      _online = widget.host.connected;
+      _reading++;
+      _loadedLive = false;
+      _loading = false;
+      if (_access != access) {
+        _access = access;
+        _acting = false;
+        _initial = null;
+        _report = null;
+        _failure = null;
+      }
+    });
+    if (_online) unawaited(_refresh());
+  }
+
   bool _isAuthoritativeFailure(Object error) =>
-      error is CommandFailure &&
-      (error.code == 'permission_denied' ||
-          error.code == 'not_found' ||
-          error.code == 'removed');
+      error is CommandFailure && taskAccessEnded(error.code);
 
   Future<void> _restoreCached() async {
+    final owner = widget;
+    final access = _access;
     final restored = await restoreTaskReport(widget.host, widget.itemId);
     if (!mounted ||
+        owner.host != widget.host ||
+        owner.itemId != widget.itemId ||
+        access != _access ||
         _loadedLive ||
         (_failure != null && _isAuthoritativeFailure(_failure!))) {
       return;
@@ -99,6 +220,8 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
   }
 
   Future<void> _refresh() async {
+    _checkRefresh?.cancel();
+    _refreshing = true;
     final request = ++_reading;
     if (_loading != (_report == null) && mounted) {
       setState(() => _loading = _report == null);
@@ -107,6 +230,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
       final report = await readTaskReport(widget.host, {'item': widget.itemId});
       if (report == null) throw const CommandFailure('not_found');
       if (mounted && request == _reading) {
+        if (_loadedLive && identical(_report, report)) return;
         _loadedLive = true;
         setState(() {
           _report = report;
@@ -126,13 +250,25 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
           _loading = false;
         });
       }
+    } finally {
+      if (mounted && request == _reading) {
+        _refreshing = false;
+        _scheduleCheckRefresh();
+      }
     }
   }
 
   Future<void> _act(String action, int revision, {String? note}) async {
     if (_acting || !widget.host.connected) return;
+    final owner = widget;
+    final access = _access;
+    bool current() =>
+        owner.host == widget.host &&
+        owner.itemId == widget.itemId &&
+        access == _access;
     final l10n = BotsL10n.of(context);
     final tr = context.tr;
+    _checkRefresh?.cancel();
     setState(() => _acting = true);
     try {
       final result = await widget.host.command('call_native_module', {
@@ -145,16 +281,18 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
       final merge = action == 'task_merge_worktree';
       final updated = merge ? object(output['item']) : output;
       if (result['kind'] != 'native_module_result' ||
-          updated['id'] != widget.itemId ||
+          updated['id'] != owner.itemId ||
           merge &&
               (output['merged'] != true ||
                   output['worktree_removed'] is! bool)) {
         throw const CommandFailure('outcome_unknown');
       }
-      invalidateAssistantBoardCache(widget.host);
-      invalidateTaskReportCache(widget.host, widget.itemId);
-      widget.onMutated?.call();
-      if (mounted) {
+      if (assistantAccess(owner.host) != access) return;
+      invalidateAssistantBoardCache(owner.host);
+      invalidateTaskReportCache(owner.host, owner.itemId);
+      owner.onMutated?.call();
+      if (action == 'card_recheck') return;
+      if (mounted && current()) {
         final message = switch (action) {
           'task_merge_worktree' =>
             output['worktree_removed'] == true
@@ -167,16 +305,23 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
         showToast(context, message);
       }
     } catch (error) {
-      if (mounted) showToast(context, assistantFailureText(error, tr));
+      if (mounted && current()) {
+        showToast(context, assistantFailureText(error, tr));
+      }
     } finally {
-      if (mounted) {
+      if (mounted && current()) {
         await _refresh();
-        if (mounted) setState(() => _acting = false);
+        if (mounted && current()) {
+          setState(() => _acting = false);
+          _scheduleCheckRefresh();
+        }
       }
     }
   }
 
   Future<void> _returnForRework(int revision) async {
+    final owner = widget;
+    final access = _access;
     final l10n = BotsL10n.of(context);
     var draft = '';
     final note = await showAppSheet<String>(
@@ -209,7 +354,12 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
         ],
       ),
     );
-    if (note != null && note.isNotEmpty && mounted) {
+    if (note != null &&
+        note.isNotEmpty &&
+        mounted &&
+        widget.host == owner.host &&
+        widget.itemId == owner.itemId &&
+        access == _access) {
       await _act('card_return', revision, note: note);
     }
   }
@@ -236,7 +386,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     final colors = Theme.of(context).colorScheme;
     final data =
         _report ??
-        (_failure == null ? widget.initialItem : null) ??
+        (_failure == null ? _initial : null) ??
         const <String, dynamic>{};
     final title = text(data['title'], l10n.taskDetailFallbackTitle);
     final status = text(data['status'], 'todo');
@@ -266,7 +416,7 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     final sections = objects(_report?['sections']);
     final description = text(
       _report?['description'],
-      text(widget.initialItem?['description']),
+      text(_initial?['description']),
     );
     final criteria = (data['acceptance_criteria'] as List? ?? const [])
         .whereType<String>()
@@ -278,15 +428,32 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
     final merge = status == 'in_review' && ownerAction == 'merge';
     final pending = text(_report?['pending_delivery']).trim();
     final late = status == 'done' && pending.isNotEmpty;
-    final canReview =
+    // Older reports omit acceptance. Keep matching board evidence, never
+    // carry it forward to a different revision or grant an action from it.
+    final useBoardCheck =
+        !data.containsKey('acceptance') && _initial?['revision'] == revision;
+    final check = object((useBoardCheck ? _initial : data)?['acceptance']);
+    final checkState = text(check['state']);
+    final checkLabel = l10n.deliveryCheckStatus(checkState);
+    final canAct =
         !removed &&
         _loadedLive &&
-        (status == 'in_review' || late) &&
-        _report?['needs_owner_review'] == true &&
         revision is int &&
         revision > 0 &&
-        (late || merge || ownerAction == 'confirm' || ownerAction == 'reply') &&
         widget.host.connected;
+    final canReview =
+        canAct &&
+        (status == 'in_review' || late) &&
+        _report?['needs_owner_review'] == true &&
+        (late ||
+            ownerAction == 'reply' ||
+            (merge || ownerAction == 'confirm') &&
+                (checkState.isEmpty || checkState == 'passed'));
+    final canRecheck =
+        canAct &&
+        status == 'in_review' &&
+        const {'pending', 'failed', 'blocked'}.contains(checkState) &&
+        object(_report?['acceptance'])['can_recheck'] == true;
     final failed = _failure;
     final offlineWithoutCache = !widget.host.connected && _report == null;
 
@@ -410,6 +577,27 @@ class _BotTaskDetailPageState extends State<BotTaskDetailPage> {
                       ),
                     ],
                   ),
+                if (checkLabel != null) ...[
+                  Wrap(
+                    spacing: 10,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(checkLabel),
+                      if (canRecheck)
+                        OutlinedButton(
+                          key: const ValueKey('task-detail-recheck'),
+                          onPressed: _acting
+                              ? null
+                              : () => _act('card_recheck', revision),
+                          child: Text(l10n.runDeliveryChecks),
+                        ),
+                    ],
+                  ),
+                  if ((checkState == 'failed' || checkState == 'blocked') &&
+                      text(check['detail']).isNotEmpty &&
+                      check['detail'] != data['owner_ask'])
+                    Text(text(check['detail'])),
+                ],
                 if (canReview)
                   Row(
                     spacing: 10,
