@@ -1060,7 +1060,7 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	}
 	cardTester.ClickAt(otherBtn.Bounds.X+otherBtn.Bounds.W/2, otherBtn.Bounds.Y+otherBtn.Bounds.H/2)
 	cardTester.Frame()
-	if _, hasInput := cardTester.Access("Enter your reply…"); !hasInput {
+	if _, hasInput := cardTester.Access("Enter your reply"); !hasInput {
 		t.Fatalf("selecting Other should reveal inline reply input: %v", cardTester.Texts())
 	}
 
