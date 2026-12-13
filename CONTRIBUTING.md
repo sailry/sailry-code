@@ -71,6 +71,16 @@ export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0
 go work init . ../sailry-go
 ```
 
+If the pinned Harness commit is only available locally, point that exact
+version at the sibling checkout. This lets Go read the module graph without
+fetching an unpublished version on a machine with an empty module cache.
+
+```sh
+module=github.com/sailry/sailry-harness
+pin=$(go mod edit -json | jq -er --arg module "$module" '.Require[] | select(.Path == $module) | .Version')
+go work edit -replace="$module@$pin=../sailry-go"
+```
+
 With a root `go.work`, `just build`, `just vet`, `just test`, `just native`, and
 `just desktop` use the local Harness checkout. The last two commands stage or
 reuse its Turso library. Keep `go.work` and `go.work.sum` local.
