@@ -519,6 +519,8 @@ github.com/sailry/sailry-harness v0.5.1-0.20261213184739-61db94633b8a h1:Zx0A2nR
 github.com/sailry/sailry-harness v0.5.1-0.20261213184739-61db94633b8a/go.mod h1:/CJEF25pXGm1gEFtTApTcSVG54fLR8VmfViiJUBQBtI=
 github.com/sailry/sailry-harness v0.5.1-0.20261213191535-9b92e381f43f h1:qMfrZ9puFVP9/B0VMOHEE3tEMVLldb7pfsuRUJ/hMQQ=
 github.com/sailry/sailry-harness v0.5.1-0.20261213191535-9b92e381f43f/go.mod h1:/CJEF25pXGm1gEFtTApTcSVG54fLR8VmfViiJUBQBtI=
+github.com/sailry/sailry-harness v0.5.1-0.20261213201058-7710dcd15aa8 h1:ew/mbe8iyabKt9VWcZgyr8A4VMkU7e5zSNzqPVHVhLg=
+github.com/sailry/sailry-harness v0.5.1-0.20261213201058-7710dcd15aa8/go.mod h1:/CJEF25pXGm1gEFtTApTcSVG54fLR8VmfViiJUBQBtI=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/sebdah/goldie/v2 v2.8.0 h1:dZb9wR8q5++oplmEiJT+U/5KyotVD+HNGCAc5gNr8rc=
