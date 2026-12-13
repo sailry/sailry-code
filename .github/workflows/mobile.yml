@@ -63,10 +63,22 @@ jobs:
       build_ios: ${{ steps.policy.outputs.build_ios }}
       android_upload: ${{ steps.policy.outputs.android_upload }}
       ios_upload: ${{ steps.policy.outputs.ios_upload }}
+      version: ${{ steps.metadata.outputs.version }}
+      build: ${{ steps.metadata.outputs.build }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
+      - name: Validate mobile distribution metadata
+        id: metadata
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_BUILD: ${{ inputs.release_build }}
+        run: |
+          set -euo pipefail
+          metadata=$(bash .github/scripts/mobile-version.sh "$RELEASE_VERSION" "$RELEASE_BUILD")
+          IFS=$'\t' read -r version build <<< "$metadata"
+          printf 'version=%s\nbuild=%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
       - name: Select builds and credential-gated uploads
         id: policy
         env:
@@ -98,16 +110,15 @@ jobs:
   checks:
     needs: policy
     runs-on: ubuntu-24.04
+    env:
+      GO_CACHE_ROLE: mobile-checks
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/mobile
       - name: Analyze and test Code Mobile
-        working-directory: apps/mobile
-        run: |
-          flutter analyze --no-pub
-          flutter test --no-pub --concurrency=4
+        run: bash apps/mobile/tool/test.sh
 
   android:
     needs: [policy, checks]
@@ -121,14 +132,24 @@ jobs:
         shell: bash
     env:
       GO_CACHE_ROLE: mobile-android
-      SAILRY_NATIVE_DIR: ${{ github.workspace }}/apps/mobile/build/native/android-mobile-jni
       ANDROID_SIGNING_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/mobile
-      - uses: ./.runtime/harness/.github/actions/android
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.0.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: go.sum
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.0
+        with:
+          cmdline-tools-version: '15859902'
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358
+      - name: Select Android NDK
+        run: printf 'ANDROID_NDK_HOME=%s/ndk/28.2.13676358\n' "$ANDROID_HOME" >> "$GITHUB_ENV"
       - name: Android distribution keystore
         if: needs.policy.outputs.android_upload == 'true'
         env:
@@ -138,11 +159,11 @@ jobs:
           umask 077
           keystore=$RUNNER_TEMP/code-mobile-release.jks
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          printf 'ANDROID_KEYSTORE_PATH=%s\nSAILRY_ANDROID_RELEASE=1\n' "$keystore" >> "$GITHUB_ENV"
+          printf 'ANDROID_KEYSTORE_PATH=%s\n' "$keystore" >> "$GITHUB_ENV"
       - name: Build Android ARM64 APK
         id: build
-        working-directory: apps/mobile
         env:
+          DISTRIBUTION: ${{ needs.policy.outputs.android_upload }}
           ANDROID_STORE_PASSWORD: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_STORE_PASSWORD || '' }}
           ANDROID_KEY_ALIAS: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
           ANDROID_KEY_PASSWORD: ${{ needs.policy.outputs.android_upload == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
@@ -150,13 +171,15 @@ jobs:
           set -euo pipefail
           log=$(mktemp "$RUNNER_TEMP/code-android-build.XXXXXX")
           trap 'rm -- "$log"' EXIT
-          # Flutter's immediate retry can still fall inside a Maven rate limit.
+          args=(android)
+          if test "$DISTRIBUTION" = true; then args+=(--distribution); fi
+          # Retry only transient Gradle repository failures.
           for delay in 0 60 120; do
             if (( delay > 0 )); then
               echo "Gradle dependency download failed temporarily. Retrying in ${delay}s."
               sleep "$delay"
             fi
-            if flutter build apk --release --no-pub --target-platform android-arm64 2>&1 | tee "$log"; then
+            if bash apps/mobile/tool/build.sh "${args[@]}" 2>&1 | tee "$log"; then
               exit 0
             else
               status=$?
@@ -167,21 +190,19 @@ jobs:
       - name: Verify and stage Android distribution APK
         if: needs.policy.outputs.android_upload == 'true'
         env:
-          RELEASE_VERSION: ${{ inputs.release_version }}
-          RELEASE_BUILD: ${{ inputs.release_build }}
+          RELEASE_VERSION: ${{ needs.policy.outputs.version }}
+          RELEASE_BUILD: ${{ needs.policy.outputs.build }}
         run: |
           set -euo pipefail
-          apk=apps/mobile/build/app/outputs/flutter-apk/app-release.apk
+          apk=apps/mobile/build/Sailry-android-arm64.apk
           tools=$ANDROID_HOME/build-tools/36.0.0
           signer=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           expected=$(printf '%s' "$ANDROID_SIGNING_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')
           test -n "$signer" && test "$signer" = "$expected" || { echo 'The APK does not use the distribution signer' >&2; exit 1; }
-          if test -n "$RELEASE_VERSION"; then
-            badging=$("$tools/aapt2" dump badging "$apk")
-            grep -Fq "package: name='com.sailry.sailry_mobile' versionCode='$RELEASE_BUILD' versionName='$RELEASE_VERSION'" <<< "$badging" &&
-              grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" <<< "$badging" ||
-              { echo 'The APK does not match the expected Code ARM64 release' >&2; exit 1; }
-          fi
+          badging=$("$tools/aapt2" dump badging "$apk")
+          grep -Fq "package: name='com.sailry.sailry_mobile' versionCode='$RELEASE_BUILD' versionName='$RELEASE_VERSION'" <<< "$badging" &&
+            grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" <<< "$badging" ||
+            { echo 'The APK does not match the expected Code ARM64 release' >&2; exit 1; }
           cp "$apk" "$RUNNER_TEMP/Sailry-android-arm64.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -201,7 +222,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     outputs:
-      built: ${{ steps.build.outcome == 'success' && 'true' || 'false' }}
+      built: ${{ (steps.build.outcome == 'success' || steps.preview.outcome == 'success') && 'true' || 'false' }}
       uploaded: ${{ steps.upload.outcome == 'success' && 'true' || 'false' }}
     defaults:
       run:
@@ -215,51 +236,27 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mobile
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            apps/mobile/ios/Pods
-            ~/Library/Caches/CocoaPods
-          key: code-pods-${{ runner.os }}-${{ hashFiles('apps/mobile/ios/Podfile.lock') }}
-          restore-keys: |
-            code-pods-${{ runner.os }}-
-      - name: Test iOS FFI symbols in Simulator
+      - name: Build and launch the simulator preview
+        if: needs.policy.outputs.ios_upload != 'true'
+        id: preview
         run: |
           set -euo pipefail
-          (cd apps/mobile && flutter build ios --debug --simulator --config-only --no-pub)
-          sim_id=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" not in runtime:
-                  continue
-              for dev in devices:
-                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
-                      print(dev["udid"])
-                      sys.exit(0)
-          sys.exit(1)
-          ')
-          xcodebuild test \
-            -workspace apps/mobile/ios/Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$sim_id" \
-            -only-testing:RunnerTests \
-            DEPLOYMENT_POSTPROCESSING=YES \
-            STRIP_INSTALLED_PRODUCT=YES
-      - name: Configure iOS
-        working-directory: apps/mobile
-        env:
-          RELEASE_VERSION: ${{ inputs.release_version }}
-        run: |
-          printf 'SIGNING=%s/code-mobile-ios\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          version=${RELEASE_VERSION:-$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*$/\1/p' pubspec.yaml)}
-          set --
-          # iOS marketing versions cannot include a GitHub prerelease suffix.
-          if [[ $version == *-* ]]; then
-            set -- --build-name "${version%%-*}"
-          fi
-          flutter build ios --release --config-only --no-pub "$@"
+          bash apps/mobile/tool/build.sh ios-simulator
+          app="apps/mobile/build/ios-simulator/Sailry Code.app"
+          id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          test "$id" = dev.sailry.code.preview
+          sim=$(xcrun simctl list devices available -j | jq -er '
+            first(.devices | to_entries | sort_by(.key) | reverse[] |
+              select(.key | contains("iOS")) | .value[] |
+              select(.isAvailable and (.name | startswith("iPhone"))) | .udid)')
+          trap 'xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl bootstatus "$sim" -b
+          xcrun simctl install "$sim" "$app"
+          launched=$(xcrun simctl launch "$sim" "$id")
+          pid=${launched##*: }
+          [[ $pid =~ ^[1-9][0-9]*$ ]]
+          sleep 3
+          kill -0 "$pid"
       - name: iOS distribution signing
         if: needs.policy.outputs.ios_upload == 'true'
         env:
@@ -269,12 +266,14 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          mkdir -p "$SIGNING"
+          SIGNING=$(mktemp -d "$RUNNER_TEMP/code-mobile-ios.XXXXXX")
+          printf 'SIGNING=%s\n' "$SIGNING" >> "$GITHUB_ENV"
           printf '%s' "$IOS_CERTIFICATE_P12" | base64 --decode > "$SIGNING/distribution.p12"
           printf '%s' "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$SIGNING/distribution.mobileprovision"
           security cms -D -i "$SIGNING/distribution.mobileprovision" > "$SIGNING/profile.plist"
           profile=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$SIGNING/profile.plist")
           test "$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$SIGNING/profile.plist")" = "$APPLE_TEAM_ID"
+          [[ $profile =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
           keychain=$SIGNING/distribution.keychain-db
           password=$(uuidgen)
           security create-keychain -p "$password" "$keychain"
@@ -290,75 +289,31 @@ jobs:
           mkdir -p "$profiles"
           cp "$SIGNING/distribution.mobileprovision" "$profiles/$profile.mobileprovision"
           printf '%s' "$profile" > "$SIGNING/installed-profile"
-          project=apps/mobile/ios/Runner.xcodeproj/project.pbxproj
-          test "$(grep -c 'DEVELOPMENT_TEAM = ' "$project")" = 3
-          sed -i '' "s/^\([[:space:]]*\)DEVELOPMENT_TEAM = .*;\$/\1CODE_SIGN_STYLE = Manual; \"CODE_SIGN_IDENTITY[sdk=iphoneos*]\" = \"$identity\"; DEVELOPMENT_TEAM = $APPLE_TEAM_ID; PROVISIONING_PROFILE_SPECIFIER = \"$profile\";/" "$project"
-          plutil -lint "$project"
-          cat > "$SIGNING/ExportOptions.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>export</string>
-            <key>teamID</key><string>$APPLE_TEAM_ID</string>
-            <key>signingStyle</key><string>manual</string>
-            <key>signingCertificate</key><string>$identity</string>
-            <key>provisioningProfiles</key><dict><key>com.sailry.sailryMobile</key><string>$profile</string></dict>
-            <key>manageAppVersionAndBuildNumber</key><false/>
-            <key>stripSwiftSymbols</key><true/>
-            <key>uploadSymbols</key><true/>
-          </dict></plist>
-          PLIST
-          plutil -lint "$SIGNING/ExportOptions.plist"
-      - name: Build iOS package
+          printf 'IOS_PROFILE_UUID=%s\n' "$profile" >> "$GITHUB_ENV"
+      - name: Build iOS distribution package
+        if: needs.policy.outputs.ios_upload == 'true'
         id: build
-        env:
-          DISTRIBUTION: ${{ needs.policy.outputs.ios_upload }}
-        run: |
-          set -euo pipefail
-          if test "$DISTRIBUTION" = true; then
-            xcodebuild -workspace apps/mobile/ios/Runner.xcworkspace -scheme Runner -configuration Release \
-              -destination 'generic/platform=iOS' -archivePath "$PWD/apps/mobile/build/ios/archive/Runner.xcarchive" archive
-            xcodebuild -exportArchive -archivePath "$PWD/apps/mobile/build/ios/archive/Runner.xcarchive" \
-              -exportPath "$PWD/apps/mobile/build/ios/ipa" -exportOptionsPlist "$SIGNING/ExportOptions.plist"
-          else
-            version=$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*$/\1/p' apps/mobile/pubspec.yaml)
-            set --
-            if [[ $version == *-* ]]; then
-              set -- --build-name "${version%%-*}"
-            fi
-            (cd apps/mobile && flutter build ios --release --no-pub --no-codesign "$@")
-            exports=$(xcrun dyld_info -exports apps/mobile/build/ios/iphoneos/Runner.app/Runner)
-            for sym in _sailry_open _sailry_invoke _sailry_subscribe _sailry_cancel _sailry_free _sailry_close; do
-              grep -Eq "[[:space:]]${sym}\$" <<< "$exports" ||
-                { echo "Release Runner binary is missing FFI symbol ${sym}" >&2; exit 1; }
-            done
-          fi
+        run: bash apps/mobile/tool/build.sh ios --distribution
       - name: Verify and stage App Store Connect IPA
         if: needs.policy.outputs.ios_upload == 'true'
         env:
-          RELEASE_VERSION: ${{ inputs.release_version }}
-          RELEASE_BUILD: ${{ inputs.release_build }}
+          RELEASE_VERSION: ${{ needs.policy.outputs.version }}
+          RELEASE_BUILD: ${{ needs.policy.outputs.build }}
         run: |
           set -euo pipefail
-          set -- apps/mobile/build/ios/ipa/*.ipa
-          test "$#" = 1 && test -f "$1" || { echo 'Expected exactly one exported IPA' >&2; exit 1; }
-          runner=$SIGNING/Runner
-          unzip -p "$1" Payload/Runner.app/Runner > "$runner"
-          exports=$(xcrun dyld_info -exports "$runner")
-          for sym in _sailry_open _sailry_invoke _sailry_subscribe _sailry_cancel _sailry_free _sailry_close; do
-            grep -Eq "[[:space:]]${sym}\$" <<< "$exports" ||
-              { echo "Exported IPA binary is missing FFI symbol ${sym}" >&2; exit 1; }
-          done
-          if test -n "$RELEASE_VERSION"; then
-            info=$SIGNING/package-info.plist
-            unzip -p "$1" Payload/Runner.app/Info.plist > "$info"
-            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = com.sailry.sailryMobile &&
-              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "${RELEASE_VERSION%%-*}" &&
-              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$RELEASE_BUILD" ||
-              { echo 'The IPA does not match the expected Code iOS release' >&2; exit 1; }
-          fi
-          cp "$1" "$RUNNER_TEMP/Sailry-ios.ipa"
+          ipa=apps/mobile/build/Sailry-ios.ipa
+          ditto -x -k "$ipa" "$SIGNING/archive"
+          set -- "$SIGNING/archive/Payload/"*.app
+          test "$#" = 1 && test -d "$1" || { echo 'Expected exactly one app in the IPA' >&2; exit 1; }
+          codesign --verify --deep --strict "$1"
+          security cms -D -i "$1/embedded.mobileprovision" > "$SIGNING/embedded.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$SIGNING/embedded.plist")" = "$IOS_PROFILE_UUID"
+          info=$1/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = com.sailry.sailryMobile &&
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "${RELEASE_VERSION%%-*}" &&
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$RELEASE_BUILD" ||
+            { echo 'The IPA does not match the expected Code iOS release' >&2; exit 1; }
+          cp "$ipa" "$RUNNER_TEMP/Sailry-ios.ipa"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.policy.outputs.ios_upload == 'true'
         with:
@@ -381,7 +336,8 @@ jobs:
           printf '%s' "$APPLE_API_PRIVATE_KEY" > "$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY_ID.p8"
           unset APPLE_API_PRIVATE_KEY
           ipa=$RUNNER_TEMP/Sailry-ios.ipa
-          if xcrun altool --help 2>&1 | grep -q -- '--upload-package'; then
+          help=$(xcrun altool --help 2>&1 || true)
+          if grep -q -- '--upload-package' <<< "$help"; then
             xcrun altool --upload-package "$ipa" --wait --api-key "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID"
           else
             xcrun altool --upload-app -f "$ipa" -t ios --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER_ID"
@@ -389,6 +345,7 @@ jobs:
       - name: Remove iOS signing files
         if: always() && needs.policy.outputs.ios_upload == 'true'
         run: |
+          test -n "${SIGNING:-}" || exit 0
           if test -f "$SIGNING/installed-profile"; then
             rm -f -- "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$(cat "$SIGNING/installed-profile").mobileprovision"
           fi

@@ -1,0 +1,38 @@
+package viewport
+
+import "github.com/egoist/mygo/ui"
+
+// Segments keeps the ink inset while the full height responds to touch.
+func Segments(c *ui.Context, labels []string, selected int, disabled bool, choose func(int)) {
+	t := c.Theme()
+	ui.Row(c).Role(ui.RoleTabList).FillWidth().Height(44).Shrink(0).PaddingX(4).Gap(3).Radius(16).Background(t.SurfaceHover).Children(func() {
+		for i, label := range labels {
+			ui.Box(c.Key(i)).Grow(1).Basis(0).MinWidth(0).FillHeight().Center().Role(ui.RoleTab).
+				Label(label).AccessSelected(i == selected).Disabled(disabled).OnClick(func() { choose(i) }).Children(func() {
+				ink := t.TextMuted
+				pill := ui.Row(c).FillWidth().Height(36).Center().Radius(12).Transition(ui.ElementTransition{Colors: true})
+				if i == selected {
+					ink = t.Text
+					pill.Background(t.Surface).Shadow(0, 2, 4, 0, t.Text.Alpha(.06))
+				}
+				pill.Children(func() {
+					ui.Text(c, label).FontSize(14).TextColor(ink).MinWidth(0).SingleLine().Ellipsis("…")
+				})
+			})
+		}
+	})
+}
+
+// LabelValue lets the value drop below the label before either is clipped.
+// The parent row owns the leading icon, disclosure arrow and hit target.
+func LabelValue(c *ui.Context, title, value string) {
+	t := c.Theme()
+	if value == "" {
+		ui.Text(c, title).FontSize(16).TextColor(t.Text).MinWidth(0).Grow(1).Basis(0).MaxLines(2)
+		return
+	}
+	ui.Row(c).Grow(1).Basis(0).MinWidth(0).Wrap().Justify(ui.SpaceBetween).AlignItems(ui.Center).GapX(8).GapY(2).Children(func() {
+		ui.Text(c, title).FontSize(16).TextColor(t.Text).MaxWidthPercent(100).SingleLine().Ellipsis("…")
+		ui.Text(c, value).FontSize(14).TextColor(t.TextMuted).MaxWidthPercent(100).SingleLine().Ellipsis("…")
+	})
+}

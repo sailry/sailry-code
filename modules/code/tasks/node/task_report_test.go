@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -325,5 +326,50 @@ func TestTaskReportStaleProofDoesNotMutateDelivery(t *testing.T) {
 	item.ExecutionNode = protocol.NodeID{7}
 	if remote := bc.taskReport(item); remote.Acceptance.CanRecheck || remote.NeedsOwnerReview {
 		t.Fatalf("remote checkout: %+v", remote)
+	}
+}
+
+func TestTaskReportMobileQuestion(t *testing.T) {
+	project := protocol.ProjectID{11}
+	host, svc, store := newWorkHost(t, map[protocol.ProjectID]string{project: "Test"})
+	ctx := sdktest.WithModuleCallEnvironment(t.Context(), host, "")
+	item := importWaitingTask(t, store, host.nodeID, project, protocol.SessionID{7}, "Review", "Question")
+	item, _, err := store.MarkNeedsInputWithOptionsDelta(item.ID, item.Revision, strings.Repeat("Question ", 50), []string{"One", "Two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report, got taskReport
+	for _, include := range []bool{false, true} {
+		key := map[string]any{"item": item.ID}
+		if include {
+			key["include_question"] = true
+		}
+		input, err := json.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, events, err := svc.CallWithEvents(ctx, protocol.NodeID{}, protocol.NewRequestID(), protocol.NativeModuleCall{Module: assistantModuleID, Scope: protocol.NativeModuleScopeProfile, ReadOnly: true, Action: "task_report", Input: input})
+		if err != nil || len(events) > 0 || json.Unmarshal(raw, &got) != nil {
+			t.Fatalf("reading task question: %v", err)
+		}
+		if !include {
+			if got.NeedsInput != "" || !got.NeedsInputOptions.IsZero() {
+				t.Fatal("question unexpectedly included by default")
+			}
+			report = got
+		} else if got.NeedsInput != item.NeedsInput || got.NeedsInputOptions != item.NeedsInputOptions {
+			t.Fatalf("incomplete question: %+v", got)
+		}
+	}
+	for _, readOnly := range []bool{true, false} {
+		report.ReadOnly = readOnly
+		if !readOnly {
+			item.NeedsInput = strings.Repeat("x", protocol.NativeModuleJSONLimit)
+		}
+		raw, _, err := report.withQuestion(item)
+		got = taskReport{}
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.NeedsInput != "" || !got.NeedsInputOptions.IsZero() || got.ID != item.ID || got.ReadOnly != readOnly {
+			t.Fatalf("unavailable question: %v", err)
+		}
 	}
 }

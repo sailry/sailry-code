@@ -1,0 +1,27 @@
+--- a/internal/mobile/surface.go
++++ b/internal/mobile/surface.go
+@@ -81 +81,3 @@
+-	if size {
++	if size || insets {
++		// A keyboard can change the content bounds without resizing the
++		// native surface. RequestFrame alone can replay the previous layout.
+@@ -83,2 +84,0 @@
+-	}
+-	if size || insets {
+--- a/internal/mobile/phone_test.go
++++ b/internal/mobile/phone_test.go
+@@ -105,0 +106,14 @@
++func TestMobileKeyboardInsetsRebuildLayout(t *testing.T) {
++	h := &surfaceEvents{}
++	w := &window{h: h}
++	w.s = newSurface(w)
++	w.s.pending = true
++	// A pending frame (for example, a spinner) must not hide these changes.
++	for i, height := range []float64{310, 310, 0, 0} {
++		w.resized(&wire.ResizedEvent{Keyboard: height})
++		if n := h.kinds(platform.SurfaceResize); n != 1+i/2 {
++			t.Fatalf("after keyboard update %d got %d layout changes", i, n)
++		}
++	}
++}
++

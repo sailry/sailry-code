@@ -1,28 +1,22 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
-mobile=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-cd "$mobile"
-stamp=".dart_tool/sailry_prepare.stamp"
-fresh=0
-if [ -f "$stamp" ] && [ -e .dart_tool/harness ] && [ -f .dart_tool/package_config.json ]; then
-  fresh=1
-  for dep in pubspec.yaml pubspec.lock pubspec_overrides.yaml tool/prepare.dart; do
-    if [ -f "$dep" ] && [ "$dep" -nt "$stamp" ]; then
-      fresh=0
-      break
-    fi
-  done
+# Use one workspace and the module's pinned MyGo for the client and packager.
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+cd "$root"
+unset GOROOT
+export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 GOFLAGS=-mod=readonly
+if [[ -z "${GOWORK:-}" ]]; then
+  if [[ -f "$root/go.work" ]]; then
+    export GOWORK="$root/go.work"
+  else
+    bash dev.sh
+    export GOWORK="$root/.runtime/go.work"
+  fi
 fi
-if [ "$fresh" -eq 1 ]; then
-  exit 0
+mkdir -p "$root/.runtime"
+if ! go list -deps ./apps/mobile >/dev/null; then
+  echo 'Check that the selected Harness workspace provides sdk/mobile.' >&2
+  exit 1
 fi
-lock_backup=""
-if [ -f pubspec_overrides.yaml ] && [ -f pubspec.lock ]; then
-  lock_backup=$(mktemp "${TMPDIR:-/tmp}/sailry-mobile-pubspec-lock.XXXXXX")
-  cp pubspec.lock "$lock_backup"
-  trap 'if [ -n "$lock_backup" ] && [ -f "$lock_backup" ]; then cp "$lock_backup" "$mobile/pubspec.lock"; rm -f "$lock_backup"; fi' EXIT
-fi
-flutter pub get
-dart run tool/prepare.dart
-touch "$stamp"
+go build -o "$root/.runtime/mygo" github.com/egoist/mygo/cmd/mygo

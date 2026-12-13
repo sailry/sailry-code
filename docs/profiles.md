@@ -30,7 +30,7 @@ Passing `--data-dir` disables automatic migration.
   - Switch between **Stable** and **Experience** (prerelease) channels in Settings.
   - On Windows, install initially via the setup executable (`Sailry-x86_64-pc-windows-msvc-setup.exe`) or portable ZIP (`Sailry-x86_64-pc-windows-msvc.zip`); in-app updates cleanly replace files on exit.
 - **Host**: One-click remote SSH updates from Desktop (or re-running `install-host.sh`) upgrade remote `sailry-host` binaries from Sailry Code Releases while keeping your Host data directory and paired identity intact.
-- **Mobile (`apps/mobile`)**: Follows an independent mobile update feed ensuring only newer semantic versions and increasing build numbers are offered.
+- On [Mobile](../apps/mobile/README.md), open Me → Version and updates to check the latest stable release. A distribution build offers an update only when the platform asset has a higher build number and the release version is at least the installed version. The check opens release notes on request. Installation stays with the original distribution channel. Previews have a separate app ID. Demo mode skips release checks.
 
 ## Telemetry and privacy
 

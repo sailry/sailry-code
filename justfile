@@ -1,10 +1,5 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Prefer the project-local Flutter SDK when installed.
-flutter_bin := justfile_directory() / ".runtime/flutter/bin"
-path_separator := if os_family() == "windows" { ";" } else { ":" }
-export PATH := flutter_bin + path_separator + env("PATH")
-
 # List the independent Code development commands.
 default:
     @just --list
@@ -60,31 +55,27 @@ test-scripts:
     done
     exit "$status"
 
-# List phones and running simulators recognized by Flutter.
+# List connected Android devices and running iOS simulators.
 mobile-devices:
-    flutter devices
+    bash apps/mobile/tool/run.sh --list
 
-# Prepare pinned Flutter dependencies and the Harness mobile bridge link.
+# Build the workspace's pinned MyGo tool.
 mobile-prepare:
-    sh apps/mobile/tool/prepare.sh
+    bash apps/mobile/tool/prepare.sh
 
-# Run the mobile app; optionally pass a device ID from `just mobile-devices`.
-[working-directory('apps/mobile')]
-mobile device="": mobile-prepare
-    flutter run --no-pub --target lib/main.dart {{ if device == "" { "" } else { "-d " + quote(device) } }}
+# Install and run an isolated preview on one phone or simulator.
+mobile device="":
+    bash apps/mobile/tool/run.sh {{ quote(device) }}
 
-# Analyze and test the Flutter mobile app.
-[working-directory('apps/mobile')]
-mobile-test: mobile-prepare
-    flutter analyze
-    flutter test --concurrency=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+# Check the native mobile UI, protocol adapters and release metadata.
+mobile-test:
+    bash apps/mobile/tool/test.sh
+    bash dev.sh test ./internal/archcheck
 
-# Build the Android arm64 debug APK.
-[working-directory('apps/mobile')]
-mobile-apk: mobile-prepare
-    flutter build apk --debug --no-pub --target lib/main.dart --target-platform android-arm64
+# Build an Android ARM64 preview APK.
+mobile-apk:
+    bash apps/mobile/tool/build.sh android
 
-# Build the iOS Simulator debug application.
-[working-directory('apps/mobile')]
-mobile-ios: mobile-prepare
-    flutter build ios --simulator --debug --no-pub --target lib/main.dart
+# Build an iOS simulator preview.
+mobile-ios:
+    bash apps/mobile/tool/build.sh ios-simulator

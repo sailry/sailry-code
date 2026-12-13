@@ -31,10 +31,6 @@ runs:
           mobile-style) scope=mobile-style- ;;
           mobile-*) scope=mobile- ;;
         esac
-        if [ "$GO_CACHE_ROLE" = mobile-ios ]; then
-          # The Harness bridge overrides GOCACHE per simulator/device slice.
-          build=$GITHUB_WORKSPACE/.runtime/harness/.runtime/native/gocache
-        fi
         printf 'modules=%s\nbuild=%s\ngo=%s\nscope=%s\n' \
           "$(go env GOMODCACHE)" "$build" "$(go env GOVERSION)" "$scope" >> "$GITHUB_OUTPUT"
     # The selector uses the standard library. A partial download during
@@ -62,7 +58,7 @@ runs:
       env:
         VERSION: ${{ steps.go-paths.outputs.go }}
         SUM: ${{ hashFiles('go.sum') }}
-        MOBILE_INPUTS: ${{ startsWith(env.GO_CACHE_ROLE, 'mobile-') && hashFiles('.github/workflows/mobile.yml', '.runtime/harness/cmd/sailry-mobile/*.sh', '.runtime/harness/.github/actions/android/action.yml') || '' }}
+        MOBILE_INPUTS: ${{ startsWith(env.GO_CACHE_ROLE, 'mobile-') && hashFiles('.github/workflows/mobile.yml', '.github/actions/mobile/action.yml', 'apps/mobile/tool/*.sh', 'apps/mobile/mygo.json') || '' }}
       run: |
         prefix=code-go-build-v1-$RUNNER_OS-$RUNNER_ARCH-$VERSION-$GO_CACHE_ROLE-
         if [ -n "$MOBILE_INPUTS" ]; then prefix=$prefix$MOBILE_INPUTS-; fi

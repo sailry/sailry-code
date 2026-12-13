@@ -150,13 +150,18 @@ sys.stdout.write(response.read_text())
         self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "true", "true")
 
     def test_mobile_inputs_and_mixed_changes_select_the_right_checks(self):
-        for path in ("apps/mobile/lib/main.dart", "apps/mobile/test/ui_test.dart", "apps/mobile/pubspec.lock",
-                     "apps/mobile/ios/build_native.sh", ".github/actions/mobile/action.yml",
+        for path in ("apps/mobile/mygo.json", "apps/mobile/tool/prepare.sh", "apps/mobile/tool/build.sh",
+                     "internal/mobile/mark.svg", ".github/actions/mobile/action.yml", ".github/scripts/mobile-version.sh",
                      ".github/scripts/mobile-policy.sh", ".github/workflows/mobile.yml"):
             with self.subTest(path=path):
                 self.commit(path, "mobile\n")
                 self.assert_scope(self.run_scope(), "false", "false", "true")
                 self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "false", "false", "true")
+        for path in ("apps/mobile/main.go", "internal/mobile/inbox/overview.go", "internal/mobile/integration/loopback_test.go"):
+            with self.subTest(path=path):
+                self.commit(path, "package fixture\n")
+                self.assert_scope(self.run_scope(), "true", "true", "true")
+                self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "false", "true")
         self.commit("modules/code/git/node/file.go", "source\n")
         self.assert_scope(self.run_scope(), "true", "true", "true")
         self.assert_scope(self.run_scope(GITHUB_EVENT_NAME="pull_request"), "true", "false")

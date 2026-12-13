@@ -10,20 +10,20 @@ cmd/sailry-code-desktop ─▶ codedesktop.Assembly() ─▶ Harness sdk/desktop
 
 cmd/sailry-code-host    ─▶ codehost.Assembly()    ─▶ Headless Host runtime + Code node modules
 
-apps/mobile (Flutter)   ─▶ codeAssembly           ─▶ Harness sailry_mobile + sailry_bridge (Dart FFI)
+apps/mobile (MyGo)      ─▶ internal/mobile        ─▶ Harness sdk/mobile + sdk/native/protocol
                                                    + Code git & files project resources
 ```
 
 Desktop owns the contact directory, personal chats, task records and reports.
 An executor runs projects using its local model, tools, plugins and MCP, under a
-separate user for each paired desktop. Mobile connects to Desktop by QR code
+separate user for each paired desktop. Mobile connects to Desktop by QR code or six-digit code
 and uses its resource directory to reach projects.
 
-Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its public `sdk/*` Go packages and Flutter packages (`sailry_mobile`, `sailry_bridge`):
+Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its public `sdk/*` Go packages.
 
-- **`go.mod` and `apps/mobile/pubspec.yaml`** pin the exact same `sailry-harness` Git commit SHA (verified by `.github/actions/mobile/action.yml`).
+- `go.mod` pins the Harness revision used for desktop, mobile and host builds.
 - **Node execution, Link v2 P2P transport, Client projections, Shell/Kit, and general modules** (browser, computer use, files core, memory, OCR, web search, scheduled tasks, reminders, statistics, provider status) come from Harness via `sdk/native/node.HarnessAssembly()` and `sdk/desktop/harness.Modules()`.
-- **Code adds compile-time native developer modules** under `modules/code/*`, product identity under `internal/product`, Mobile views under `apps/mobile`, and end-user Desktop/Host/Mobile releases.
+- **Code adds compile-time native developer modules** under `modules/code/*`, product identity under `internal/product`, Mobile views under `internal/mobile`, and end-user Desktop/Host/Mobile releases.
 - **Zero preinstalled plugins or themes**: `internal/assembly/codehost/defaults.go` returns an empty `[]node.DefaultPlugin{}`. Users install optional packages from [sailry-plugins](https://github.com/sailry/sailry-plugins) and themes from [sailry-themes](https://github.com/sailry/sailry-themes) at runtime.
 
 ## Repository layout and assemblies
@@ -38,7 +38,7 @@ Sailry Code depends one-way on `github.com/sailry/sailry-harness` through its pu
 | `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
 | `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` with Code's native Node modules |
 | `modules/code/*` | Native Code Desktop, Node, and backend service implementations |
-| `apps/mobile` | Flutter controller (`sailry_code_mobile`), `codeAssembly`, Code `git` & `files` project resources |
+| `apps/mobile`, `internal/mobile` | MyGo phone entry point, controller, conversations, project resources and terminal |
 | `internal/testsupport` | Shared Go test fixtures |
 
 ## Native developer modules (`modules/code/`)
@@ -55,7 +55,7 @@ Code modules register directly with Harness contracts in Go. Modules replacing a
 | `terminal` | `commands` slots | Registered main-workspace terminal pane for project rows and header tabs, `native.Terminal` panel (`Ctrl+\``), project "new terminal" action, `settings.Terminal` page, replaces `commands` terminal slots (`terminal-cli`, `terminal-menu-new`, `terminal-menu-cli`) | `terminalnode.Module()` (`TerminalServiceProvider` via `node.NewTerminalService`) + embedded `python` skill (`$SAILRY_PYTHON`, Python 3.12.13) |
 | `worktrees` | `worktrees` | Project/conversation worktree workflows (`worktree_create`, `worktree_manage`, `worktree_fork_from`, branch forks), replaces `worktrees` controls (`location`, `manage`, `create`, `fork`) | `worktreesnode.Module()` (`WorkspaceServiceProvider{Worktrees: true}`), managed `.sailry/worktrees/<id>` lifecycle & cleanup, 5 workspace commands, 4 tools (`list_worktrees`, `create_worktree`, `register_worktree`, `remove_worktree`) |
 
-Code registers its application links in the Harness desktop assembly. Mobile resource features can register URI schemes through `ProjectLinkContribution.scheme`. Desktop card actions and Markdown links use the desktop registry. Mobile Markdown links use the mobile registry.
+Code registers its application links in the Harness desktop assembly. Desktop card actions and Markdown links use the desktop registry.
 
 ## Project Tasks and Bot Extension Architecture (`modules/code/tasks`)
 
@@ -129,15 +129,14 @@ Code registers its application links in the Harness desktop assembly. Mobile res
 
 ## Mobile architecture (`apps/mobile`)
 
-- Package `sailry_code_mobile` (`0.4.0+43`) shares Harness's Go C ABI bridge (`sailry_bridge`) prepared by `apps/mobile/tool/prepare.sh` and `tool/build_native.sh`.
-- `lib/assembly/code.dart` registers Bots, chat, devices and settings. The devices page opens project resources. The assembly also registers `DraftWorkspace` for worktree and branch selection and `ModePicker` for the `code`, `plan` and `flagship` modes. Its `createDemo` factory supplies Code's sample contacts, group conversations, task reports and review commands to the local demo host.
-- Pairing scans the desktop's remote invitation. Mobile reaches executor projects through that desktop and shows desktop availability when the connection drops.
-- Mobile report links read one authorized task from the originating desktop. The execution link follows that task's saved Node through the same desktop. An offline executor leaves the delivered report readable, and a removed session on an online executor opens a new conversation in its original project and worktree.
-- Uses the unified Code release feed (`sailry/sailry-code`, `v<Version>`, `AppUpdates(..., requireBuildNumber: true, maxPages: 10)`).
+- `apps/mobile` packages a MyGo entry point. `internal/mobile` owns the four phone tabs, navigation, offline demo, appearance and notification settings. `wire` uses Harness `sdk/mobile` in process and shares native protocol types with the desktop.
+- A paired entry owns a directory of remote resources. The phone retains both entry and target in the route. Unpairing an entry removes its resource routes. Only the selected route supplies chats, projects, tasks and permissions.
+- `inbox` projects conversation and task state. Independent observers end with their pages. The UI coalesces complete snapshots and keeps ordered terminal output separate. A new chat is created on first send. An unknown send result is resolved using its prepared request.
+- `resources` works with the selected project and worktree. `term` decodes the remote PTY stream with the Go CVT library and draws cells using MyGo. Shells and model execution stay on the paired machine.
 
 ## Packaging, signing, and updates
 
 - `cmd/sailry-code-desktop/{macos,windows}/package.sh` and `cmd/sailry-code-host/package.sh` source `cmd/package-env.sh` and delegate to `$SAILRY_HARNESS_DIR/cmd/sailry-desktop/*/package.sh` and `$SAILRY_HARNESS_DIR/cmd/sailry-host/package.sh` (falling back to `internal/node/host/deployment/archive.sh` for older pinned tags).
-- `.github/workflows/release.yml` checks that the `v<Version>` tag agrees with `product.Version`, `mygo.json`, and the `<Version>+<build>` in the Mobile pubspec. It builds Desktop and Host packages via `ci.yml` in parallel with signed Mobile packages via `mobile.yml`. It generates Ed25519-signed `*.zip.update.json` catalogs for all three Desktop targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`).
+- `.github/workflows/release.yml` checks that the `v<Version>` tag agrees with `product.Version`, both MyGo manifests and matching Android and iOS build numbers. It builds Desktop and Host packages via `ci.yml` in parallel with signed Mobile packages via `mobile.yml`. It generates Ed25519-signed `*.zip.update.json` catalogs for all three Desktop targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`).
 - The same GitHub release draft includes `Sailry-android-arm64.apk`, `Sailry-ios.ipa` (App Store Connect export), and their `SHA256SUMS-mobile`. A release requires both mobile platforms' signing and upload settings, verifies the built packages against the expected version and build number, and collects artifacts from the same run. No separate mobile tag or build is required.
-- `mobile.yml` also supports manual runs for Flutter analysis, tests, and optional packaging or upload. Signed iOS runs upload the exported IPA to TestFlight; App Store Connect export-compliance declarations remain separate.
+- `mobile.yml` also supports manual runs for mobile Go vet, tests, and optional packaging or upload. Signed iOS runs upload the exported IPA to TestFlight; App Store Connect export-compliance declarations remain separate.

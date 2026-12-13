@@ -261,10 +261,12 @@ class MobileReleaseTests(unittest.TestCase):
         script = self.step_script("mobile", "Build Android ARM64 APK")
         with tempfile.TemporaryDirectory(prefix="code-android-build-") as temporary:
             root = Path(temporary)
-            flutter, sleep = root / "flutter", root / "sleep"
-            flutter.write_text(f"#!{sys.executable}\n" + '''import os, sys
+            build, sleep = root / "apps/mobile/tool/build.sh", root / "sleep"
+            build.parent.mkdir(parents=True)
+            build.write_text(f'exec "{sys.executable}" - "$@" <<\'PYTHON\'\n' + '''import os, sys
 from pathlib import Path
-assert sys.argv[1:] == ["build", "apk", "--release", "--no-pub", "--target-platform", "android-arm64"]
+expected = ["android", "--distribution"] if os.environ["DISTRIBUTION"] == "true" else ["android"]
+assert sys.argv[1:] == expected
 attempts = Path("attempts")
 attempt = len(attempts.read_text())
 attempts.write_text("x" * (attempt + 1))
@@ -276,9 +278,9 @@ if status == "compile":
 else:
     print(f"Could not GET 'https://repo.maven.apache.org/maven2/fixture.pom'. Received status code {status} from server", file=sys.stderr)
 sys.exit(41)
+PYTHON
 ''')
             sleep.write_text('#!/bin/sh\necho "$1" >> delays\n')
-            flutter.chmod(0o755)
             sleep.chmod(0o755)
             for responses, delays, status in [
                 ("ok", [], 0), ("429,ok", ["60"], 0), ("503,429,ok", ["60", "120"], 0),
@@ -289,7 +291,8 @@ sys.exit(41)
                     (root / "attempts").write_text("")
                     (root / "delays").write_text("")
                     env = {**os.environ, "PATH": temporary + os.pathsep + os.environ["PATH"],
-                           "RESPONSES": responses, "RUNNER_TEMP": temporary}
+                           "RESPONSES": responses, "RUNNER_TEMP": temporary,
+                           "DISTRIBUTION": "true" if delays else "false"}
                     result = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual((root / "attempts").read_text(), "x" * (len(delays) + 1))
@@ -302,7 +305,10 @@ sys.exit(41)
             root = Path(temporary)
             identity = root / "internal/product/identity.go"
             desktop = root / "cmd/sailry-code-desktop/mygo.json"
-            mobile = root / "apps/mobile/pubspec.yaml"
+            mobile = root / "apps/mobile/mygo.json"
+            validation = root / ".github/scripts/mobile-version.sh"
+            validation.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / ".github/scripts/mobile-version.sh", validation)
             for path in [identity, desktop, mobile]:
                 path.parent.mkdir(parents=True)
             identity.write_text('const (\n\tID = "code"\n\tVersion = "9.8.7"\n)\n')
@@ -310,15 +316,22 @@ sys.exit(41)
             output = root / "output"
             environment = {**os.environ, "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v9.8.7", "GITHUB_OUTPUT": str(output)}
 
-            mobile.write_text("version: 9.8.7+42\n")
+            def config(version="9.8.7", android=42, ios="42", package="com.sailry.sailry_mobile", bundle="com.sailry.sailryMobile"):
+                mobile.write_text(json.dumps({"version": version, "identifier": bundle,
+                                              "android": {"versionCode": android, "identifier": package},
+                                              "ios": {"buildNumber": ios}}))
+
+            config()
             result = subprocess.run(["bash", "-c", script], env=environment, cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text(), "version=9.8.7\nmobile_build=42\n")
             output.unlink()
 
-            for version in ["9.8.6+42", "9.8.7", "9.8.7+0", "9.8.7+42+43", "9.8.7+bad"]:
-                with self.subTest(version=version):
-                    mobile.write_text(f"version: {version}\n")
+            for invalid in [{"version": "9.8.6"}, {"version": "9.8.7+42"}, {"android": "42"}, {"ios": 42},
+                            {"android": 42.5, "ios": "42.5"}, {"android": 0, "ios": "0"}, {"android": 43},
+                            {"ios": "042"}, {"ios": "42\n"}, {"package": "preview"}, {"bundle": "preview"}]:
+                with self.subTest(invalid=invalid):
+                    config(**invalid)
                     result = subprocess.run(["bash", "-c", script], env=environment, cwd=root, capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(output.exists())
@@ -372,9 +385,13 @@ class WorkflowConfigurationTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         checks = ci.split("\n  mobile-checks:\n", 1)[1].split("\n  native-linux:\n", 1)[0]
         self.assertIn("uses: ./.github/actions/mobile", checks)
-        self.assertIn("flutter analyze --no-pub", checks)
-        self.assertIn("flutter test --no-pub", checks)
-        for forbidden in ("secrets.", "mobile.yml", "upload-artifact", "flutter build"):
+        self.assertIn("if: needs.scope.outputs.go != 'true'", checks)
+        self.assertIn("run: bash apps/mobile/tool/test.sh --touch", checks)
+        self.assertIn("run: bash apps/mobile/tool/test.sh\n", checks)
+        runner = (ROOT / "apps/mobile/tool/test.sh").read_text()
+        self.assertIn("go vet -tags=mobileui ./internal/mobile/... ./apps/mobile", runner)
+        self.assertIn("go test -tags=mobileui ./internal/mobile/... ./apps/mobile", runner)
+        for forbidden in ("secrets.", "mobile.yml", "upload-artifact", "tool/build.sh"):
             self.assertNotIn(forbidden, checks)
         mobile = (ROOT / ".github/workflows/mobile.yml").read_text()
         for role in ("mobile-android", "mobile-ios"):
@@ -418,8 +435,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
                     self.assertEqual(values["readonly"], readonly)
                     scope = "mobile-" if mobile else ""
                     self.assertEqual(values["scope"], "mobile-style-" if role == "mobile-style" else scope)
-                    self.assertEqual(values["build"], (f"{temporary}/.runtime/harness/.runtime/native/gocache"
-                                                       if role == "mobile-ios" else "GOCACHE"))
+                    self.assertEqual(values["build"], "GOCACHE")
                     expected = f"code-go-build-v1-macOS-ARM64-go1.27.3-{role}-" + ("sdk-" if mobile else "")
                     self.assertEqual(values["key"], expected + "abcd-123")
         self.assertIn("!.runtime/harness/.runtime/**", action)
@@ -534,6 +550,7 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
         self.assertLess(job.index("go mod download"), job.index("export GOPROXY=off"))
         self.assertIn("          name: code-native-${{ inputs.target }}\n", job)
         self.assertIn('test -f "$SAILRY_TURSO_LIB"', job)
+        self.assertIn("GOPROXY=off go test -tags=integration -count=1 ./internal/mobile/integration", job)
         step = job.split("      - name: Git engine and Node module integration tests\n", 1)[1]
         self.assertIn("        if: inputs.integration\n", step)
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])

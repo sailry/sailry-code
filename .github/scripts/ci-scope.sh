@@ -81,7 +81,7 @@ case "${GITHUB_EVENT_NAME:-}:${GITHUB_REF:-}" in
     ;;
 esac
 
-# Manual CI keeps the complete Go matrix. Release runs check Flutter in mobile.yml.
+# Manual CI keeps the complete Go matrix. Release runs also package the apps in mobile.yml.
 if [ -z "$base" ]; then
   write_scope true true
   exit 0
@@ -99,9 +99,10 @@ packages=false
 mobile=false
 while IFS= read -r -d '' path; do
   case "$path" in
-    apps/mobile/* | .github/workflows/mobile.yml | .github/actions/mobile/* | .github/scripts/mobile-*.sh)
+    apps/mobile/* | internal/mobile/* | .github/workflows/mobile.yml | .github/actions/mobile/* | \
+    .github/scripts/mobile-*.sh | .github/scripts/test_mobile_*.py)
       mobile=true
-      # A future Go adapter under apps/mobile must still get the full Go checks.
+      # The regular Go shards and cross-platform vet cover mobile Go sources.
       case "$path" in *.go) ;; *) continue ;; esac ;;
     go.mod | go.sum | dev.sh | .github/actions/harness/* | .github/scripts/harness-revision.sh | \
     .github/workflows/ci.yml | .github/workflows/release.yml)

@@ -87,8 +87,7 @@ printf '%s\\n' 'Fixture library; no native compilation' > "$output/$FIXTURE_LIBR
         self.manifests = {
             "go.mod": f"module github.com/sailry/sailry-code\n\ngo 1.27.3\n\nrequire {MODULE} v0.1.0\n",
             "go.sum": "Fixture Go checksum file\n",
-            "apps/mobile/pubspec.yaml": "name: fixture\n",
-            "apps/mobile/pubspec.lock": "Fixture Dart lockfile\n",
+            "apps/mobile/mygo.json": '{"version":"0.5.0"}\n',
         }
         for name, content in self.manifests.items():
             path = self.code / name

@@ -10,12 +10,12 @@ Most core development happens upstream in **[Sailry Harness](https://github.com/
 
 - Core agent runtime, tool execution/sandboxing, approvals, model routing, and storage
 - P2P Link v2 networking, relays, pairing, and Client state recovery
-- Desktop Kit/shell, Flutter Mobile core (`sailry_mobile` / `sailry_bridge`), general modules, and Go/Flutter/Plugin SDKs
+- Desktop Kit/shell, mobile controller (`sdk/mobile`), shared protocol, general modules, and plugin SDKs
 
 Contribute here in **`sailry-code`** for:
 
 - Code's 7 native developer modules (`modules/code/*`: `tasks`, `files`, `git`, `worktrees`, `terminal`, `databases`, `ssh`)
-- Product identity, `~/.sailry-code` / legacy migration (`internal/product`), and Code's Mobile views (`apps/mobile`)
+- Product identity, `~/.sailry-code` / legacy migration (`internal/product`), and Code's Mobile views (`internal/mobile`)
 - Desktop, Host, and Mobile packaging, signing, and end-user releases (`cmd/*`, `.github/`)
 
 ## Setup
@@ -25,8 +25,7 @@ Contribute here in **`sailry-code`** for:
 - **Go 1.27.3**, **Git**, **Bash**, and **jq**.
 - **Rust (`rustup` + system C linker)** for building the local FTS-enabled Turso
   shared library (toolchain version pinned in `<harness>/native/turso/rust-toolchain.toml`).
-- **Flutter** matching `$SAILRY_HARNESS_DIR/apps/mobile/.flutter-version` (plus
-  Android NDK or Xcode) for `apps/mobile/`.
+- The [mobile build tools](apps/mobile/README.md) for Android or iOS packaging.
 - **Python 3** for closed workflow/bootstrap script unit tests (`just test-scripts`).
 - **Linux runtime sandboxes** require system Bubblewrap (`--bind-fd` / `--ro-bind-fd`),
   `openat2` (Linux 5.6+), user namespaces, and `git`.
@@ -88,7 +87,7 @@ reuse its Turso library. Keep `go.work` and `go.work.sum` local.
 | `internal/assembly/codedesktop` | Combines Code's Desktop modules with `sdk/desktop/harness.Modules()` |
 | `internal/assembly/codehost` | Combines `sdk/native/node.HarnessAssembly()` (empty `BundledDefaults`) with Code's 6 Node modules |
 | `modules/code/{databases,files,git,ssh,tasks,terminal,worktrees}` | Code-owned Desktop, Node, and backend service packages |
-| `apps/mobile` | Flutter controller (`sailry_code_mobile`), Code project views (`git`, `files`), native FFI bridge |
+| `apps/mobile`, `internal/mobile` | MyGo launcher, packaging, native phone UI and Go controller adapters |
 | `internal/testsupport` | Shared Go test fixtures |
 | `docs/` | Code user guides |
 | `.github/` | CI, Release, Mobile workflows, composite actions, and Python/shell script test suites |
@@ -141,14 +140,13 @@ bash internal/visualparity/run.sh
 ### Mobile checks
 
 ```sh
-sh apps/mobile/tool/prepare.sh
-cd apps/mobile
-flutter analyze
-flutter test --concurrency=4
+just mobile-test
+just mobile-devices
+just mobile <device-id>
 ```
 
-Both `go.mod` and `apps/mobile/pubspec.yaml` (plus `pubspec.lock`) must pin the
-exact same `sailry-harness` commit SHA; do not add `apps/mobile/pubspec_overrides.yaml`.
+Preview builds use an isolated identity. See the [mobile guide](apps/mobile/README.md)
+for the loopback integration test and distribution configuration.
 
 ## Continuous integration
 
@@ -159,7 +157,7 @@ promoted to `main` as described below.
 - Go changes run script fixtures, formatting, three-OS vet with integration tags,
   three disjoint Linux test shards and race detection on 13 backend packages.
   Package discovery or planning failures stop the shard.
-- Mobile changes and shared dependency updates run locked Flutter analysis and
+- Mobile changes and shared dependency updates run Go vet and the native mobile
   tests without signing credentials. Mobile-only changes also run the workflow
   fixtures and Go checks for architecture, style and version consistency.
 - Packages run on regular main code pushes, packaging-sensitive pull requests,
@@ -174,7 +172,7 @@ promoted to `main` as described below.
   tag for each platform. Linux supplies zsh for login tests and macOS exercises
   owner Git pushes and credential helpers.
 - `mobile.yml` runs once per Code Release or via manual dispatch. Manual builds
-  can produce an Android ARM64 APK or unsigned iOS app. Uploads require all seven
+  can produce an Android ARM64 APK or iOS simulator app. Uploads require all seven
   signing secrets and the relevant platform settings. A release requires both
   signed packages and uploads the IPA to App Store Connect. Successful upload
   alone does not establish TestFlight availability.
@@ -187,8 +185,8 @@ triggers on `v*` tags, stages verified assets in a draft and publishes that rele
 1. Start with a clean worktree at the current remote `main`. Prepare the candidate
    commit there without pushing it to `main`: set `internal/product/identity.go`
    (`ID = "code"`, `Version`) and `cmd/sailry-code-desktop/mygo.json` (`.version`)
-   to match `vX.Y.Z`. Set `apps/mobile/pubspec.yaml` to `X.Y.Z+N` with a new
-   mobile build number. Tag that commit and push **only** the tag:
+   to match `vX.Y.Z`. Set `apps/mobile/mygo.json` to version `X.Y.Z`. Increment
+   `android.versionCode`, `ios.buildNumber` and `internal/mobile/identity.Build` together. Tag that commit and push **only** the tag:
    `git push --no-follow-tags origin refs/tags/vX.Y.Z`.
 2. Wait for the tag-triggered `Code Release` run to succeed. It calls `ci.yml` with
    `distribution: true` once: checks, integration, Developer ID signing and
@@ -214,8 +212,7 @@ reuses the release. Other same-version changes follow the usual path checks.
 
 When advancing the pinned `sailry-harness` revision:
 
-1. Update `github.com/sailry/sailry-harness` in `go.mod` / `go.sum` AND the matching
-   exact commit `ref` in `apps/mobile/pubspec.yaml` + `apps/mobile/pubspec.lock`.
+1. Update `github.com/sailry/sailry-harness` in `go.mod` and `go.sum`. All platforms use that revision.
 2. Move any obsolete `.runtime/harness` and `.runtime/go.work` aside before running
    `just bootstrap` (since `dev.sh` refuses to overwrite a mismatched checkout automatically).
-3. Run `just test-scripts`, `just vet`, `just test`, and Mobile checks (`sh apps/mobile/tool/prepare.sh && cd apps/mobile && flutter analyze && flutter test`).
+3. Run `just test-scripts`, `just vet`, `just test`, and `just mobile-test`.

@@ -40,10 +40,8 @@ jobs:
           desktop=$(jq -er .version cmd/sailry-code-desktop/mygo.json)
           test "$id" = code && test "$product" = "$version" && test "$desktop" = "$version" ||
             { echo 'The Code tag, product identity and Desktop metadata differ' >&2; exit 1; }
-          mobile=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' apps/mobile/pubspec.yaml)
-          mobile_build=${mobile#*+}
-          test "${mobile%+*}" = "$version" && [[ $mobile_build =~ ^[1-9][0-9]*$ ]] ||
-            { echo 'The Mobile version must match the Code tag with a positive build number' >&2; exit 1; }
+          mobile=$(bash .github/scripts/mobile-version.sh "$version")
+          mobile_build=${mobile##*$'\t'}
           printf 'version=%s\nmobile_build=%s\n' "$version" "$mobile_build" >> "$GITHUB_OUTPUT"
 
   packages:
@@ -156,24 +154,25 @@ jobs:
           test "$(jq -r .isDraft <<<"$release")" = true || { echo "$tag is already published; its assets stay unchanged" >&2; exit 1; }
           gh api --paginate "repos/$GH_REPO/releases/$(jq -r .databaseId <<<"$release")/assets" \
             --jq '.[] | [.name, .state, (.digest // ""), (.label // "")] | @tsv' > ../existing.tsv
-          # The mobile job verified the signed APK against this build number.
-          apk_label="Android build $MOBILE_BUILD"
+          # Both packages were checked against the same build number.
           upload=()
           for file in *; do
+            label=
+            case "$file" in
+              Sailry-android-arm64.apk) label="Android build $MOBILE_BUILD" ;;
+              Sailry-ios.ipa) label="iOS build $MOBILE_BUILD" ;;
+            esac
             row=$(awk -F '\t' -v name="$file" '$1 == name' ../existing.tsv)
             if test -z "$row"; then
-              case "$file" in
-                Sailry-android-arm64.apk) upload+=("$file#$apk_label") ;;
-                *) upload+=("$file") ;;
-              esac
+              upload+=("$file${label:+#$label}")
               continue
             fi
             sum=$(sha256sum "$file")
             test "${row%$'\t'*}" = "$(printf '%s\tuploaded\tsha256:%s' "$file" "${sum%% *}")" ||
               { echo "$file already exists with other content" >&2; exit 1; }
-            if test "$file" = Sailry-android-arm64.apk; then
-              test "${row##*$'\t'}" = "$apk_label" ||
-                { echo "$file already exists with a different label (expected $apk_label)" >&2; exit 1; }
+            if test -n "$label"; then
+              test "${row##*$'\t'}" = "$label" ||
+                { echo "$file already exists with a different label (expected $label)" >&2; exit 1; }
             fi
           done
           if test ${#upload[@]} -gt 0; then gh release upload "$tag" "${upload[@]}"; fi

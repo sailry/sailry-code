@@ -1,0 +1,19 @@
+{
+  "slug": "sailry-code-mobile",
+  "name": "Sailry Code",
+  "identifier": "com.sailry.sailryMobile",
+  "icon": "icon.png",
+  "version": "0.5.1",
+  "ios": {
+    "buildNumber": "61",
+    "minimumSystemVersion": "17.0",
+    "distribution": "app-store"
+  },
+  "android": {
+    "identifier": "com.sailry.sailry_mobile",
+    "versionCode": 61,
+    "minSdk": 26,
+    "abis": ["arm64"],
+    "permissions": ["INTERNET", "CAMERA", "POST_NOTIFICATIONS"]
+  }
+}

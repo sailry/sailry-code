@@ -70,6 +70,11 @@ jobs:
           unset GOROOT
           go test -p 4 -timeout 20m \
             ./modules/code/git/service ./modules/code/databases/service ./modules/code/terminal/service ./modules/code/terminal/node
+      - name: Mobile pairing and conversation loopback
+        if: inputs.integration && runner.os == 'Linux'
+        run: |
+          unset GOROOT
+          GOPROXY=off go test -tags=integration -count=1 ./internal/mobile/integration
       - name: Git engine and Node module integration tests
         if: inputs.integration
         run: |

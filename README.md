@@ -31,7 +31,7 @@ Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sa
 
 - **Desktop:** macOS 13+ (Apple silicon or Intel) and Windows 10+ (x64).
 - **Host:** macOS 13+ and Linux (glibc 2.34+). See [Install and pair a Host](https://sailry.dev/docs/hosts/#install-and-pair).
-- **Mobile:** Android 7.0+ ([download `Sailry-android-arm64.apk` from Releases](https://github.com/sailry/sailry-code/releases)) and iOS 15+ (TestFlight).
+- **Mobile:** Android 8.0+ (ARM64) ([download `Sailry-android-arm64.apk` from Releases](https://github.com/sailry/sailry-code/releases)) and iOS 17+ (TestFlight). [Build and pair the MyGo client](apps/mobile/README.md).
 
 [Build from source](CONTRIBUTING.md) · [Profiles, updates & privacy](docs/profiles.md)
 
@@ -62,7 +62,7 @@ Find Desktop and Host installers on [Sailry Code Releases](https://github.com/sa
 | **Model Freedom (BYOK)** | Mainstream providers, private OpenAI/Anthropic endpoints, Bedrock, Vertex AI, per-role routing, and live Cache/TTFT/TPS metrics. |
 | **Engineering Workbench** | Native Files, Git hunk staging, integrated terminal, bundled Python, and **PostgreSQL / MySQL / SQLite / SSH / SFTP** (credentials never enter prompts). |
 | **Computer Mirror & Automation** | Right-sidebar live Computer Use mirror (zoom + click highlights), browser automation, Office/PDF/OCR, HTML preview, knowledge, memory, schedules, and voice. |
-| **Encrypted P2P & Mobile** | Background `sailry-host` (macOS/Linux) with libp2p E2E encryption + relay fallback and iOS/Android QR pairing. |
+| **Encrypted P2P & Mobile** | Background `sailry-host` (macOS/Linux) with libp2p E2E encryption + relay fallback and iOS/Android QR and six-digit pairing. |
 | **QuickJS Native GUI Plugins** | Sandboxed plugins rendering native GUI controls (tools, skills, MCP, model protocols, themes, and mini-games). |
 | **Local-First & Apache-2.0** | Data stays in `~/.sailry-code` with full backup/restore, built on open-source [Sailry Harness](https://github.com/sailry/sailry-harness). |
 
@@ -87,7 +87,7 @@ Anonymous error reports and feature counts are on by default. They do not includ
 
 ## Built on Sailry Harness & Contributing
 
-[Sailry Harness](https://github.com/sailry/sailry-harness) provides the agent runtime, model layer, P2P networking, UI framework, and Go/Flutter/QuickJS SDKs. Sailry Code assembles the developer workbench and ships the product.
+[Sailry Harness](https://github.com/sailry/sailry-harness) provides the agent runtime, model layer, P2P networking, UI framework, and Go and QuickJS SDKs. Sailry Code assembles the developer workbench and ships the product.
 
 [Build and contribute](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Engineering rules](AGENTS.md)
 

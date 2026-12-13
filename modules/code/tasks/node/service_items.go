@@ -51,7 +51,17 @@ func (bc *boardCallCtx) callItemsAction() (json.RawMessage, []protocol.Event, er
 		if err := requireItemProject(item, false); err != nil {
 			return nil, nil, err
 		}
-		return encodeJSON(bc.taskReport(item), nil)
+		report := bc.taskReport(item)
+		// Older clients expect only the report. A mobile detail request can
+		// opt into the unabridged question without changing board pagination.
+		var options struct {
+			IncludeQuestion bool `json:"include_question"`
+		}
+		if json.Unmarshal(call.Input, &options) == nil && options.IncludeQuestion {
+			report.ReadOnly = requireItemProject(item, true) != nil
+			return report.withQuestion(item)
+		}
+		return encodeJSON(report, nil)
 
 	case "board_history":
 		var req struct {

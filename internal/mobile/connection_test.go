@@ -1,0 +1,211 @@
+package mobile
+
+import (
+	"context"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/inbox"
+	"github.com/sailry/sailry-code/internal/mobile/wire"
+)
+
+func childRoute(entry, target string) wire.Object {
+	return wire.Object{"id": target, "entry_address": wire.Object{"id": entry},
+		"route": wire.Object{"entry": entry, "target": target}, "relationship": wire.Object{"direct": false}}
+}
+
+func TestSelectedComputerRespectsRouteAndTrust(t *testing.T) {
+	a, b := wire.Object{"id": "a"}, wire.Object{"id": "b"}
+	ab := childRoute("a", "b")
+	got := []wire.Object{a, ab}
+	if wire.RouteKey(selectPeer(got, "")) != "a" || wire.RouteKey(selectPeer(got, "a/b")) != "a/b" {
+		t.Fatal("picked wrong computer")
+	}
+	got = append(got, b)
+	if selectPeer(got, "") != nil || selectPeer(got, "c/b") != nil {
+		t.Fatal("ambiguous or stale selection changed target")
+	}
+	ab["source_fault"] = wire.Object{"code": "permission_denied"}
+	if selectPeer(got, "a/b") != nil || wire.RouteKey(selectPeer(got, "b")) != "b" {
+		t.Fatal("offline child leaked to a different route")
+	}
+}
+
+func TestDraftIsolationOnSwitchAndUnpair(t *testing.T) {
+	a := newApp()
+	direct := wire.Object{"id": "a"}
+	via := childRoute("a", "b")
+	a.peers = []wire.Object{direct, via, {"id": "b"}}
+	a.address = via
+	a.preferred = "a/b"
+	a.drafts["new:"] = &composer{draft: "private", request: "unconfirmed"}
+	a.disconnectDevice()
+	a.restoreDrafts("b")
+	if len(a.drafts) != 0 {
+		t.Fatal("same target on another route saw a draft")
+	}
+	a.restoreDrafts("a/b")
+	if a.drafts["new:"].request != "unconfirmed" {
+		t.Fatal("lost original request identity")
+	}
+	a.address = via
+	a.disconnectDevice()
+	a.deviceResult(direct, nil)
+	if len(a.peers) != 1 || wire.RouteKey(a.peers[0]) != "b" || a.preferred != "" || len(a.suspended) != 0 {
+		t.Fatal("unpair left a resource, selection or draft behind")
+	}
+}
+
+func TestNoUnpairForIndirectConnection(t *testing.T) {
+	a := newApp()
+	a.page = devices
+	a.peers = []wire.Object{
+		{"id": "a", "relationship": wire.Object{"name": "Desktop"}}, childRoute("a", "b"),
+	}
+	v := ui.NewTester(a.view, 350, 740)
+	for _, name := range v.Texts() {
+		if name == "Unpair Computer b" {
+			t.Fatal("child has own trust control")
+		}
+	}
+	if _, ok := v.Find("Via Desktop"); !ok {
+		t.Fatalf("missing route origin: %v", v.Texts())
+	}
+	tap(t, v, "Computer b")
+	if a.deviceSheet != "device" || v.HasText("Unpair") || !v.HasText("Connect") {
+		t.Fatal("child cannot be connected or exposes trust controls")
+	}
+	a.forgetDevice()
+	if a.removing || a.host != nil {
+		t.Fatal("tried to unpair a resource")
+	}
+}
+
+func TestCancelPairLeavesCurrentChatAndDraft(t *testing.T) {
+	a := newApp()
+	a.host, a.disconnect = context.WithCancel(t.Context())
+	defer a.reset()
+	pairCtx, cancel := context.WithCancel(a.host)
+	a.page, a.busy, a.stopPair = pairing, true, cancel
+	a.drafts["chat:one"] = &composer{draft: "hello"}
+	a.back()
+	if a.host.Err() != nil || pairCtx.Err() == nil || a.busy || a.drafts["chat:one"].draft != "hello" {
+		t.Fatal("canceling pairing must only cancel the invitation")
+	}
+}
+
+func TestNotificationBaselineDeduplicationAndIsolation(t *testing.T) {
+	n := notificationState{}
+	via := childRoute("a", "b")
+	chats := inbox.Overview{Chats: []inbox.Chat{{ID: "chat", Unread: true}}}
+	notice := func(origin string, cursor int, kind string) wire.Object {
+		return wire.Object{"kind": kind, "id": wire.Object{"entry": origin, "node": "b", "cursor": cursor, "target": wire.Object{"Session": "chat"}}, "message": "private content"}
+	}
+	old := notice("a", 1, "Completed")
+	if got := n.fresh([]wire.Object{old}, chats, via); len(got) > 0 {
+		t.Fatal("history produced notifications")
+	}
+	recent := []wire.Object{notice("b", 1, "Approval"), old, notice("a", 2, "Input"), notice("a", 3, "Failed")}
+	got := n.fresh(recent, chats, via)
+	if len(got) != 1 || got[0].session != "chat" || got[0].message != "Your reply is needed" {
+		t.Fatalf("unexpected notices: %+v", got)
+	}
+	if len(n.fresh(recent, chats, via)) > 0 {
+		t.Fatal("repeated snapshot notified twice")
+	}
+	if alertID("a/b", "chat") == alertID("b", "chat") {
+		t.Fatal("notification route collision")
+	}
+	n.reset()
+	if len(n.fresh(recent, chats, via)) > 0 {
+		t.Fatal("switching devices replayed old notifications")
+	}
+}
+
+func TestSessionPreferenceSurvivesDemoAndStop(t *testing.T) {
+	a := newApp()
+	a.long = true
+	a.startDemo()
+	defer a.reset()
+	a.openThread(a.overview.Chats[1])
+	a.toggleLong()
+	a.submit(a.thread.active())
+	if !a.long || a.thread.active() != "" {
+		t.Fatal("stopping a turn changed the long task preference")
+	}
+	a.toggleLong()
+	a.reset()
+	if !a.long {
+		t.Fatal("demo overwrote live preferences")
+	}
+}
+
+func TestTerminalDisconnectRetainsUncertainDraftUntilReconnection(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.page = home
+	a.host, a.disconnect = context.WithCancel(t.Context())
+	a.address = wire.Object{"id": "work"}
+	d := &composer{draft: "Keep me", sending: true}
+	a.drafts["chat:one"] = d
+	a.lost = true
+	a.finishFailure()
+	if a.host == nil || a.drafts["chat:one"] == nil {
+		t.Fatal("dropped an in-flight request")
+	}
+	d.request, d.sending = "original", false
+	a.finishFailure()
+	if a.page != pairing || a.host != nil || len(a.drafts) > 0 {
+		t.Fatal("failed to leave the failed connection")
+	}
+	a.restoreDrafts("work")
+	if a.drafts["chat:one"] != d || d.request != "original" || d.draft != "Keep me" || d.sending {
+		t.Fatal("lost the original request or its draft")
+	}
+}
+
+func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.peers = []wire.Object{{"id": "saved"}}
+	a.preferred = "saved"
+	a.startDemo()
+	a.showDevices()
+	v := ui.NewTester(a.view, 320, 650)
+	v.SetInsets(34, 0, 34, 0)
+	tap(t, v, "Studio Mac")
+	tap(t, v, "Disconnect")
+	if a.deviceSheet != "disconnect" || a.demo == nil {
+		t.Fatal("disconnect without confirmation")
+	}
+	tap(t, v, "Cancel")
+	tap(t, v, "Close")
+	tap(t, v, "Build server")
+	if v.HasText("Unpair") {
+		t.Fatal("indirect route exposed unpair")
+	}
+	tap(t, v, "Connect")
+	if a.page != home || a.hostLabel() != "Build server" || a.address != nil {
+		t.Fatal("wrong sample switch")
+	}
+	a.showDevices()
+	v.Frame()
+	tap(t, v, "Studio Mac")
+	tap(t, v, "Unpair")
+	tap(t, v, "Confirm unpair")
+	current, peers := a.computers()
+	if len(peers) != 1 || wire.RouteKey(current) != "notebook" || a.hostLabel() != "MacBook Pro" {
+		t.Fatal("sample unpair did not remove dependent routes")
+	}
+	tap(t, v, "Connect computer")
+	tap(t, v, "Back")
+	if a.page != devices {
+		t.Fatal("pair returned to wrong page")
+	}
+	tap(t, v, "MacBook Pro")
+	tap(t, v, "Unpair")
+	tap(t, v, "Confirm unpair")
+	if a.page != pairing || a.demo != nil || a.preferred != "saved" || len(a.peers) != 1 || wire.RouteKey(a.peers[0]) != "saved" {
+		t.Fatal("sample mutation affected saved computers")
+	}
+}

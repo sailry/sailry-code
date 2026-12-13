@@ -31,6 +31,10 @@ func (s *BoardService) readInboxItem(id uint64) (assistant.InboxItem, bool, erro
 // A report link resolves against the board of the desktop that posted it.
 // The owner can act on the reviewed revision and open its execution transcript.
 type taskReport struct {
+	ReadOnly          bool                   `json:"read_only,omitempty"`
+	NeedsInput        string                 `json:"needs_input,omitempty"`
+	NeedsInputOptions assistant.InputOptions `json:"needs_input_options,omitzero"`
+
 	ID                 uint64              `json:"id"`
 	Revision           uint64              `json:"revision"`
 	Title              string              `json:"title"`
@@ -51,6 +55,18 @@ type taskReport struct {
 	ExecutionNode      protocol.NodeID     `json:"execution_node,omitzero"`
 	Project            protocol.ProjectID  `json:"project,omitzero"`
 	Worktree           protocol.WorktreeID `json:"worktree,omitzero"`
+}
+
+func (report taskReport) withQuestion(item assistant.Item) (json.RawMessage, []protocol.Event, error) {
+	if !report.ReadOnly && item.NeedsInput != "" && !item.Finished() && item.Status != assistant.InReview && item.Assignment != (protocol.SessionID{}) {
+		full := report
+		full.NeedsInput, full.NeedsInputOptions = item.NeedsInput, item.NeedsInputOptions
+		raw, err := json.Marshal(full)
+		if err == nil && (protocol.NativeModuleResult{Output: raw}).Validate() == nil {
+			return raw, nil, nil
+		}
+	}
+	return encodeJSON(report, nil)
 }
 
 // Report only the display result and the available action. The project rule

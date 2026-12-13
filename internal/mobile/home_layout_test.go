@@ -1,0 +1,319 @@
+package mobile
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/inbox"
+	"github.com/sailry/sailry-code/internal/mobile/viewport"
+	"github.com/sailry/sailry-code/internal/mobile/wire"
+)
+
+func TestChatKeepsPageGradientAcrossScrolledEdge(t *testing.T) {
+	for _, connected := range []bool{true, false} {
+		a := newApp()
+		defer a.reset()
+		a.startDemo()
+		a.openThread(a.overview.Chats[2])
+		a.demo, a.mode, a.overview.Connected = nil, mygo.ThemeLight, connected
+		th := a.thread
+		th.items = nil
+		for i := range 30 {
+			id := fmt.Sprintf("Message %d", i)
+			th.items = append(th.items, inbox.Message{ID: id, Text: id, User: i%2 == 0})
+		}
+		v := ui.NewTester(a.view, 390, 844)
+		v.SetInsets(48, 0, 34, 0)
+		v.Advance(time.Second)
+		v.Scroll(150, 415, 0, -230)
+		v.Advance(time.Second)
+		if r, ok := v.Find("Message 0"); ok && r.Y >= 100 {
+			t.Fatal("expected an exposed upper scroll edge")
+		}
+		// The side gutter spans the header, optional offline notice and
+		// message list. No row or avatar should touch this strip.
+		frame := v.Image()
+		for _, x := range []int{4, 385} {
+			for y := 92; y < 200; y++ {
+				before, after := frame.RGBAAt(x, y-1), frame.RGBAAt(x, y)
+				if d := int(after.R) - int(before.R); d < -2 || d > 2 {
+					t.Fatalf("gradient seam at (%d,%d) when connected=%t: %v to %v", x, y, connected, before, after)
+				}
+			}
+		}
+	}
+}
+
+func TestPreferencesKeepSeparateCardsAndClearTheDock(t *testing.T) {
+	for _, mode := range []mygo.ThemeSource{mygo.ThemeLight, mygo.ThemeDark} {
+		a := newApp()
+		defer a.reset()
+		a.startDemo()
+		a.tab, a.mode = 3, mode
+		v := ui.NewTester(a.view, 390, 844)
+		v.SetInsets(48, 0, 34, 0)
+		v.Advance(time.Second)
+		rect := func(name string) ui.Rect {
+			t.Helper()
+			box, ok := v.Access(name)
+			if !ok || box.Offscreen {
+				t.Fatalf("unreachable %q: %v", name, v.Texts())
+			}
+			return box.Bounds
+		}
+		frame := v.Image()
+		for _, pair := range [][2]string{{"Appearance", "Models"}, {"Usage", "Session notifications"}, {"Version and updates", "Disconnect"}} {
+			first, next := rect(pair[0]), rect(pair[1])
+			mid := int((first.Y + first.H + next.Y) / 2)
+			if next.Y-(first.Y+first.H) < 10 || frame.RGBAAt(210, mid) == frame.RGBAAt(210, int(next.Y+6)) {
+				t.Errorf("expected a clear gutter between %q and %q: %v %v", pair[0], pair[1], first, next)
+			}
+		}
+		v.SetSize(320, 650)
+		v.Frame()
+		before := rect("Sailry Code")
+		v.Scroll(153, 420, 0, 800)
+		v.Advance(time.Second)
+		disconnect := rect("Disconnect")
+		if disconnect.H < 44 || disconnect.Y+disconnect.H > rect("Projects").Y-8 || before != rect("Sailry Code") {
+			t.Fatalf("header or action overlapped after scrolling: %v %v %v", before, disconnect, rect("Projects"))
+		}
+	}
+}
+
+func TestAppearanceSamplesRepresentTheirOwnModes(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	a.page = themes
+	a.mode = mygo.ThemeLight
+	v := ui.NewTester(a.view, 390, 844)
+	v.SetInsets(48, 0, 34, 0)
+	before := v.Image()
+	tap(t, v, "Dark")
+	after := v.Image()
+	for _, name := range []string{"Light", "Dark", "System"} {
+		button, ok := v.AccessByRole(ui.RoleButton, name)
+		if !ok || button.Checked != (name == "Dark") {
+			t.Fatalf("bad appearance choice %q: %v", name, button)
+		}
+		r := button.Bounds
+		for y := int(r.Y) + 14; y < int(r.Y)+130; y++ {
+			for x := int(r.X) + 14; x < int(r.X+r.W)-14; x++ {
+				if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+					t.Fatalf("%s sample changed with active appearance at %d,%d", name, x, y)
+				}
+			}
+		}
+	}
+}
+
+func TestSearchAcrossFiltersRestoresInbox(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	v := ui.NewTester(a.view, 375, 730)
+	v.SetInsets(45, 0, 28, 0)
+	v.Scroll(170, 420, 0, 200)
+	tap(t, v, "Unread")
+	pos := a.scroll[0].Y
+	tap(t, v, "Search")
+	v.Type("sailry-go")
+	if v.HasText("Unread") || !v.HasText("Check network changes") {
+		t.Fatalf("search retained a filter: %v", v.Texts())
+	}
+	tap(t, v, "Cancel")
+	if a.filter != 1 || a.query != "" || a.searching || a.scroll[0].Y != pos || v.HasText("Check network changes") {
+		t.Fatalf("search changed inbox: offset %.1f -> %.1f, filter %d", pos, a.scroll[0].Y, a.filter)
+	}
+}
+
+func TestEmptyHomesOfferRelevantActions(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	a.overview.Chats = nil
+	a.overview.Bots = nil
+	a.overview.Projects = nil
+	a.overview.Archived = nil
+	v := ui.NewTester(a.view, 320, 650)
+	tap(t, v, "New chat")
+	if a.page != composeChat {
+		t.Fatal("missing new conversation route")
+	}
+	a.back()
+	a.tab = 1
+	v.Frame()
+	tap(t, v, "New assistant")
+	if a.panel == nil {
+		t.Fatal("missing assistant route")
+	}
+	a.pop()
+	a.tab = 2
+	v.Frame()
+	tap(t, v, "My devices")
+	if a.page != devices {
+		t.Fatal("missing devices route")
+	}
+	a.back()
+	a.tab, a.alerts.denied = 3, true
+	v.Frame()
+	if !a.handlesBack() {
+		t.Fatal("permission state must support back")
+	}
+	tap(t, v, "Back to settings")
+	if a.alerts.denied || !v.HasText("Appearance") {
+		t.Fatal("could not leave notification settings")
+	}
+	v.Scroll(180, 430, 0, 900)
+	tap(t, v, "Archived chats")
+	tap(t, v, "Back to messages")
+	if a.page != home || a.tab != 0 {
+		t.Fatal("could not leave empty archive")
+	}
+}
+
+func TestPINFieldRejectsAnOverlongPaste(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.enterCode()
+	v := ui.NewTester(a.view, 375, 745)
+	v.Frame()
+	for _, bad := range []string{wire.DemoPIN + "7", "8a88888", wire.DemoPIN + "x"} {
+		v.Type(bad)
+		v.Frame()
+		if a.demo != nil || a.busy || a.pin != "" || a.notice == "" {
+			t.Fatalf("invalid paste submitted or left a partial code: %q", a.pin)
+		}
+	}
+	v.Type(wire.DemoPIN)
+	if a.demo == nil {
+		t.Fatal("valid code after invalid paste did not work")
+	}
+}
+
+func TestChatFiltersKeepTheFullSearchableText(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	chat := &a.overview.Chats[0]
+	chat.Preview = "A\n  " + strings.Repeat("user🌐", 3000) + " LastWord"
+	line := previewLine(chat.Preview)
+	if !strings.HasPrefix(line, "A user🌐") || !strings.HasSuffix(line, "…") || !utf8.ValidString(line) || len(line) > 800 {
+		t.Fatalf("invalid long preview of %d bytes", len(line))
+	}
+	var index viewport.TextSearch
+	find := func(filter int, query string) chatRows {
+		index.Prepare(query, len(a.overview.Chats))
+		return a.filteredChats(filter, &index)
+	}
+	results := find(1, "  LASTword  ")
+	if results.count() != 1 || results.at(0).ID != chat.ID || results.at(0).Preview != chat.Preview {
+		t.Fatal("filtered preview replaced searchable text")
+	}
+	if find(0, "no such message").count() != 0 || find(0, "  ").count() != len(a.overview.Chats) {
+		t.Fatal("an empty search and no search results were conflated")
+	}
+}
+
+func TestGroupProfileClosesEachCardAtItsContent(t *testing.T) {
+	for _, mode := range []mygo.ThemeSource{mygo.ThemeLight, mygo.ThemeDark} {
+		a := newApp()
+		a.startDemo()
+		defer a.reset()
+		a.mode = mode
+		a.showBot(a.overview.Bots[5])
+		v := ui.NewTester(a.view, 390, 844)
+		v.SetInsets(48, 0, 34, 0)
+		v.Advance(time.Second)
+		button := func(name string) ui.Rect {
+			t.Helper()
+			b, ok := v.AccessByRole(ui.RoleButton, name)
+			if !ok || b.Offscreen || b.Bounds.H < 44 {
+				t.Fatalf("missing or clipped %s: %v %v", name, b.Bounds, v.Texts())
+			}
+			return b.Bounds
+		}
+		add, newChat := button("Add"), button("New chat")
+		manage := button("Manage")
+		chat := button("Which screens should we review this afternoon")
+		if add.Y <= manage.Y || chat.Y < newChat.Y+newChat.H || manage.X+manage.W != newChat.X+newChat.W {
+			t.Fatalf("misaligned sections: %v %v %v %v", manage, add, newChat, chat)
+		}
+		frame := v.Image()
+		const x = 48
+		surface := frame.RGBAAt(x, int(newChat.Y+4))
+		gutter := 0
+		for y := int(add.Y+add.H) + 1; y < int(newChat.Y); y++ {
+			if frame.RGBAAt(x, y) != surface {
+				gutter++
+			}
+		}
+		if gutter < viewport.CardGap-1 || gutter > viewport.CardGap+1 || frame.RGBAAt(x, int(chat.Y+chat.H+8)) == surface {
+			t.Fatalf("expected separate, content-sized cards: gap=%d bottom=%v", gutter, chat)
+		}
+		tap(t, v, "Tang")
+		tap(t, v, "Back")
+		if !v.HasText("Design team") || !v.HasText("Recent chats") {
+			t.Fatal("lost the group after inspecting a member", v.Texts())
+		}
+	}
+}
+
+func TestLongDirectoriesKeepTheirHeadingsAndClearTheDock(t *testing.T) {
+	for _, tab := range []int{1, 2, 3} {
+		a := newApp()
+		a.startDemo()
+		defer a.reset()
+		a.tab = tab
+		heading, last := "My assistants", "item-599"
+		if tab == 2 {
+			a.overview.Chats = nil
+			heading = a.hostLabel()
+		}
+		if tab == 3 {
+			a.page = archived
+			last = "Restore " + last
+		}
+		for i := range 600 {
+			id := fmt.Sprintf("item-%d", i)
+			switch tab {
+			case 1:
+				a.overview.Bots = append(a.overview.Bots, inbox.Bot{ID: "role:" + id, Name: id})
+			case 2:
+				a.overview.Projects = append(a.overview.Projects, wire.Object{"id": id, "name": id})
+			case 3:
+				a.overview.Archived = append(a.overview.Archived, inbox.Chat{ID: id, Title: id})
+			}
+		}
+		v := ui.NewTester(a.view, 320, 650)
+		v.SetInsets(48, 0, 34, 0)
+		v.Frame()
+		if v.HasText("item-599") {
+			t.Fatalf("tab %d built the entire directory", tab)
+		}
+		for range 4 {
+			v.Scroll(155, 355, 0, 75000)
+			v.Advance(350 * time.Millisecond)
+			v.Frame()
+		}
+		b, ok := v.AccessByRole(ui.RoleButton, last)
+		limit := float32(650 - 34)
+		if tab != 3 {
+			dock, _ := v.AccessByRole(ui.RoleButton, "Me")
+			limit = dock.Bounds.Y - 8
+			r, ok := v.Find(heading)
+			if !ok || r.Y < 48 || r.Y > 200 {
+				t.Fatalf("tab %d lost its sticky heading: %v %v", tab, r, v.Texts())
+			}
+		}
+		if !ok || b.Offscreen || b.Bounds.Y+b.Bounds.H > limit || b.Bounds.H < 44 {
+			t.Fatalf("tab %d final item %v outside %.1f: %v", tab, b.Bounds, limit, v.Texts())
+		}
+	}
+}

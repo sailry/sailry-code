@@ -10,12 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	mygoi18n "github.com/egoist/mygo/i18n"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	"github.com/sailry/sailry-code/internal/mobile/identity"
 	"github.com/sailry/sailry-code/internal/product"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 )
@@ -41,7 +44,7 @@ func walkGoFiles(t *testing.T, root string, fn func(rel string, abs string, isTe
 		".claude":  true,
 		"testdata": true,
 	}
-	for _, top := range []string{"cmd", "internal", "modules"} {
+	for _, top := range []string{"cmd", "internal", "modules", "apps/mobile"} {
 		base := filepath.Join(root, top)
 		if _, err := os.Stat(base); os.IsNotExist(err) {
 			continue
@@ -51,7 +54,7 @@ func walkGoFiles(t *testing.T, root string, fn func(rel string, abs string, isTe
 				return err
 			}
 			if d.IsDir() {
-				if skipDirs[d.Name()] {
+				if skipDirs[d.Name()] || top == "apps/mobile" && (d.Name() == "build" || d.Name() == ".mygo" || d.Name() == "dist") {
 					return filepath.SkipDir
 				}
 				return nil
@@ -110,10 +113,6 @@ func TestHarnessBoundaryAndManifests(t *testing.T) {
 	if replaceRe.Match(goModBytes) {
 		t.Errorf("go.mod must not contain a replace directive for github.com/sailry/sailry-harness (use gitignored go.work)")
 	}
-
-	if _, err := os.Stat(filepath.Join(root, "apps/mobile/pubspec_overrides.yaml")); err == nil {
-		t.Errorf("apps/mobile/pubspec_overrides.yaml must not exist in repository")
-	}
 }
 
 func TestIntraModuleImportDAG(t *testing.T) {
@@ -129,6 +128,14 @@ func TestIntraModuleImportDAG(t *testing.T) {
 				}
 			}
 			return
+		}
+		if !isTest && (strings.HasPrefix(rel, "internal/mobile/") || strings.HasPrefix(rel, "apps/mobile/")) {
+			for _, imp := range imps {
+				if strings.HasPrefix(imp, "github.com/sailry/sailry-harness/") && imp != "github.com/sailry/sailry-harness/sdk/mobile" && imp != "github.com/sailry/sailry-harness/sdk/native/protocol" ||
+					strings.HasPrefix(imp, "github.com/sailry/sailry-code/") && !strings.HasPrefix(imp, "github.com/sailry/sailry-code/internal/mobile") && imp != "github.com/sailry/sailry-code/internal/product" {
+					t.Errorf("%s embeds a host or desktop dependency %q", rel, imp)
+				}
+			}
 		}
 		m := modLayerRe.FindStringSubmatch(rel)
 		if m == nil {
@@ -177,15 +184,28 @@ func TestVersionIdentityAndZeroDefaultPlugins(t *testing.T) {
 		t.Errorf("version mismatch: internal/product.Version=%q != cmd/sailry-code-desktop/mygo.json=%q", product.Version, mygo.Version)
 	}
 
-	pubspecBytes, err := os.ReadFile(filepath.Join(root, "apps/mobile/pubspec.yaml"))
-	if err != nil {
-		t.Fatalf("read pubspec.yaml: %v", err)
+	var mobile struct {
+		Version, Identifier, Slug string
+		Android                   struct {
+			Identifier  string
+			VersionCode int
+			ABIs        []string
+		}
+		IOS struct{ BuildNumber string }
 	}
-	pubVerRe := regexp.MustCompile(`(?m)^version:\s*([^\s+]+)`)
-	if m := pubVerRe.FindSubmatch(pubspecBytes); len(m) < 2 {
-		t.Errorf("could not parse version from apps/mobile/pubspec.yaml")
-	} else if got := string(m[1]); got != product.Version {
-		t.Errorf("version mismatch: internal/product.Version=%q != apps/mobile/pubspec.yaml=%q", product.Version, got)
+	raw, err = os.ReadFile(filepath.Join(root, "apps/mobile/mygo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &mobile); err != nil {
+		t.Fatal(err)
+	}
+	if mobile.Version != product.Version || mobile.Android.VersionCode != identity.Build || mobile.IOS.BuildNumber != strconv.Itoa(identity.Build) {
+		t.Errorf("mobile version mismatch: expected %s build %d, got %+v", product.Version, identity.Build, mobile)
+	}
+	if mobile.Slug != "sailry-code-mobile" || mobile.Identifier != "com.sailry.sailryMobile" || mobile.Android.Identifier != "com.sailry.sailry_mobile" ||
+		len(mobile.Android.ABIs) != 1 || mobile.Android.ABIs[0] != "arm64" {
+		t.Error("mobile app identities and ABI must match the distribution packages")
 	}
 
 	if defaults := codehost.Assembly().BundledDefaults; len(defaults) != 0 {
@@ -315,39 +335,128 @@ func TestDesktopUIStyleTokensAndSafety(t *testing.T) {
 	})
 }
 
+// Every call site names a message. Missing keys and argument mismatches
+// must fail here, even when the app can fall back to the source catalog.
+func TestMobileLocaleCatalogs(t *testing.T) {
+	root := repoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "internal/mobile/i18n/locales/en.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog map[string]string
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	keys := make(map[string][]mygoi18n.Arg, len(catalog))
+	for key, value := range catalog {
+		msg, err := mygoi18n.ParseMessage(value)
+		if err != nil {
+			t.Fatalf("invalid message %q: %v", key, err)
+		}
+		keys[key] = msg.Args()
+	}
+	used := map[string]bool{}
+	// The mobile packager reads these keys directly for native permission
+	// prompts. They cannot use ICU arguments or depend on the running app.
+	for _, key := range []string{"NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "NSLocalNetworkUsageDescription"} {
+		if args, ok := keys[key]; !ok || len(args) != 0 {
+			t.Errorf("expected a static permission message for %q", key)
+		}
+		used[key] = true
+	}
+	han := regexp.MustCompile("\\p{Han}")
+	walkGoFiles(t, root, func(rel, abs string, isTest bool) {
+		if !strings.HasPrefix(rel, "internal/mobile/") && !strings.HasPrefix(rel, "apps/mobile/") {
+			return
+		}
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if han.MatchString(line) {
+				t.Errorf("%s:%d: put translated copy in the mobile catalog and use English in tests", rel, i+1)
+			}
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, rel, data, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		literal := func(x ast.Expr) string {
+			lit, ok := x.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return ""
+			}
+			s, _ := strconv.Unquote(lit.Value)
+			return s
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if lit, ok := node.(*ast.BasicLit); ok && strings.Contains(lit.Value, "\\") {
+				if s, _ := strconv.Unquote(lit.Value); han.MatchString(s) {
+					t.Errorf("%s: use the mobile catalog for translations", fset.Position(lit.Pos()))
+				}
+			}
+			call, ok := node.(*ast.CallExpr)
+			if !ok || isTest || strings.HasPrefix(rel, "internal/mobile/i18n/") {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if !ok || pkg.Name != "i18n" {
+				return true
+			}
+			var want []mygoi18n.Arg
+			switch sel.Sel.Name {
+			case "Key", "T", "Matches":
+			case "With":
+				want = []mygoi18n.Arg{{Name: literal(call.Args[1])}}
+			case "Count":
+				want = []mygoi18n.Arg{{Name: "count", Kind: "plural"}}
+			default:
+				return true
+			}
+			key := literal(call.Args[0])
+			if args, ok := keys[key]; !ok {
+				t.Errorf("%s: use a defined mobile i18n key, got %q", fset.Position(call.Pos()), key)
+			} else if !slices.Equal(args, want) {
+				t.Errorf("%s: message %q expects %v, got %v", fset.Position(call.Pos()), key, args, want)
+			}
+			used[key] = true
+			return true
+		})
+	})
+	for key := range keys {
+		if !used[key] {
+			t.Errorf("unused mobile message %q", key)
+		}
+	}
+}
+
 func TestMobileUIStyleTokens(t *testing.T) {
 	root := repoRoot(t)
-	libDir := filepath.Join(root, "apps/mobile/lib")
-	if _, err := os.Stat(libDir); os.IsNotExist(err) {
-		return
-	}
-	badRe := regexp.MustCompile(`Color\s*\(\s*0x[0-9a-fA-F]+|fontSize\s*:\s*[0-9]`)
-	err := filepath.WalkDir(libDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+	inlineColor := regexp.MustCompile(`ui\.(Hex|RGB|RGBA)\(\s*["0-9]`)
+	style := regexp.MustCompile(`\.(Bold|SemiBold|FontWeight)\(|\.FontSize\(\s*(?:[0-9]|1[0-3])\s*\)`)
+	walkGoFiles(t, root, func(rel, abs string, isTest bool) {
+		if isTest || !strings.HasPrefix(rel, "internal/mobile/") && !strings.HasPrefix(rel, "apps/mobile/") {
+			return
 		}
-		if !strings.HasSuffix(d.Name(), ".dart") || strings.HasSuffix(d.Name(), ".g.dart") || strings.HasSuffix(d.Name(), ".freezed.dart") {
-			return nil
-		}
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(abs)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		rel, _ := filepath.Rel(root, path)
 		for i, line := range strings.Split(string(data), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if m := badRe.FindString(line); m != "" {
-				t.Errorf("%s:%d: hardcoded mobile style %q is forbidden; use SailryTheme / TypeScale", filepath.ToSlash(rel), i+1, m)
+			if style.MatchString(line) || rel != "internal/mobile/style.go" && inlineColor.MatchString(line) {
+				t.Errorf("%s:%d: use mobile theme colors and regular text at 14 DIP or above", rel, i+1)
 			}
 		}
-		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk mobile dart files: %v", err)
-	}
 }
 
 var placeholderRe = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)

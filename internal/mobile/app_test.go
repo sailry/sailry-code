@@ -1,0 +1,540 @@
+package mobile
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/inbox"
+	"github.com/sailry/sailry-code/internal/mobile/wire"
+)
+
+func tap(t *testing.T, v *ui.Tester, title string) {
+	t.Helper()
+	v.Advance(260 * time.Millisecond)
+	if err := v.Click(title); err != nil {
+		t.Fatalf("%v: %v", err, v.Texts())
+	}
+	v.Advance(260 * time.Millisecond)
+}
+
+func TestDemoFlow(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	v := ui.NewTester(a.view, 402, 874)
+	v.SetInsets(59, 0, 34, 0)
+	if v.HasText("Demo") || v.HasText(wire.DemoPIN) {
+		t.Fatal("pairing must not advertise the local PIN")
+	}
+	tap(t, v, "Enter pairing code")
+	// The PIN keyboard can still cover the safe area in the first home frame.
+	v.SetInsets(59, 0, 334, 0)
+	v.Type("888888")
+	if _, ok := v.Find("Me"); !ok {
+		t.Fatal("PIN keyboard hid the floating navigation")
+	}
+	v.SetInsets(59, 0, 34, 0)
+	if a.demo == nil || a.client != nil || a.page != home || v.HasText("Demo") {
+		t.Fatalf("expected offline demo: %v", v.Texts())
+	}
+	tap(t, v, "Unread")
+	if _, ok := v.Find("Zhou"); !ok {
+		t.Fatal("contacts should remain available")
+	}
+	tap(t, v, "Recent")
+	// The first occurrence of the name is the contact shortcut.
+	tap(t, v, "Chen")
+	tap(t, v, "New chat")
+	v.SetInsets(59, 0, 334, 0)
+	tap(t, v, "Message")
+	v.Type("Hello")
+	tap(t, v, "Send")
+	if !v.HasText("Hello") || !v.HasText("Hi! What are you working on") || v.HasText("Demo") {
+		t.Fatalf("unexpected local conversation: %v", v.Texts())
+	}
+	tap(t, v, "Back")
+	v.SetInsets(59, 0, 34, 0)
+	tap(t, v, "Back")
+	tap(t, v, "Projects")
+	tap(t, v, "Harbor API")
+	tap(t, v, "Terminal")
+	if a.terminal == nil {
+		t.Fatal("missing terminal")
+	}
+	tap(t, v, "Back")
+	if a.terminal != nil {
+		t.Fatal("terminal stayed open")
+	}
+	tap(t, v, "Back")
+	tap(t, v, "Me")
+	tap(t, v, "Appearance")
+	tap(t, v, "Dark")
+	tap(t, v, "Back")
+	tap(t, v, "Disconnect")
+	tap(t, v, "Confirm disconnect")
+	if a.page != pairing || a.host != nil || len(a.overview.Chats) != 0 || a.demo != nil {
+		t.Fatal("retained demo state")
+	}
+}
+
+func TestInvalidCodeDoesNotOpenHost(t *testing.T) {
+	a := newApp()
+	for _, s := range []string{"12345", "12345x", "１２３４５６"} {
+		a.connect(s, "", nil)
+		if a.busy || a.host != nil || a.demo != nil {
+			t.Fatal("invalid code started a connection")
+		}
+	}
+	a.connect(wire.DemoPIN, "https://example.invalid", nil)
+	if a.host != nil {
+		t.Fatal("an external invitation must never start the demo")
+	}
+}
+
+func TestDemoStopAndDraftIsolation(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	v := ui.NewTester(a.view, 375, 760)
+	v.SetInsets(48, 0, 34, 0)
+	a.openThread(a.overview.Chats[1])
+	v.Frame()
+	tap(t, v, "Read 2 files, ran 1 command")
+	if _, ok := v.Find("LoginForm.tsx"); ok || a.thread.menu != "" {
+		t.Fatal("a tool summary exposed raw details")
+	}
+	tap(t, v, "Stop")
+	if _, ok := v.Find("Stop"); ok {
+		t.Fatal("stopped turn still running")
+	}
+	tap(t, v, "Message")
+	v.Type("draft")
+	tap(t, v, "Back")
+	a.openThread(a.overview.Chats[0])
+	if a.thread.draft != "" {
+		t.Fatal("draft leaked between chats")
+	}
+	a.back()
+	a.openThread(a.overview.Chats[1])
+	if a.thread.draft != "draft" {
+		t.Fatal("lost draft")
+	}
+}
+
+func TestChatOnlyBuildsVisibleMessages(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[2])
+	for i := range 1500 {
+		key := fmt.Sprintf("message-%d", i)
+		a.thread.items = append(a.thread.items, inbox.Message{ID: key, Text: key, User: true})
+	}
+	v := ui.NewTester(a.view, 375, 740)
+	v.SetInsets(40, 0, 315, 0)
+	if _, ok := v.Find("message-1499"); !ok {
+		t.Fatal("latest message not visible above keyboard")
+	}
+	if _, ok := v.Find("message-0"); ok || len(v.Texts()) > 75 {
+		t.Fatal("long chat built hidden rows")
+	}
+}
+
+func TestComposerWaitsForIMEAndNeverStopsFromPreedit(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[1])
+	view := ui.NewTester(a.view, 390, 840)
+	view.SetInsets(48, 0, 315, 0)
+	turn := a.thread.active()
+	if turn == "" {
+		t.Fatal("expected running demo turn")
+	}
+	tap(t, view, "Queue a message")
+	view.Compose("Hello", 5)
+	if _, ok := view.Find("Stop"); ok {
+		t.Fatal("preedit must not expose Stop")
+	}
+	before := len(a.thread.items)
+	view.Type("Hello ")
+	view.Compose("world", 5)
+	if r, ok := view.Find("Send"); ok {
+		view.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	}
+	if a.thread.active() != turn || len(a.thread.items) != before {
+		t.Fatalf("preedit stopped the turn or sent a partial message: %v", view.Texts())
+	}
+	view.Type("world")
+	tap(t, view, "Send")
+	if len(a.thread.items) != before+1 || !a.thread.items[before].Queued || a.thread.items[before].Text != "Hello world" || a.thread.draft != "" {
+		t.Fatalf("expected one complete message: %v", view.Texts())
+	}
+}
+
+func TestBackOnRootPairingScreenBelongsToSystem(t *testing.T) {
+	a := newApp()
+	if a.handlesBack() {
+		t.Fatal("first launch would trap system back")
+	}
+	a.code, a.pin = true, "888"
+	if !a.handlesBack() {
+		t.Fatal("back should dismiss the code field")
+	}
+	a.back()
+	if a.handlesBack() || a.pin != "" {
+		t.Fatal("back should clear partial PIN and return to root")
+	}
+}
+
+func TestProjectToolsReturnToTheirChat(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.overview.Chats[2].Worktree = "topic"
+	a.openThread(a.overview.Chats[2])
+	a.thread.draft = "keep editing"
+	p := a.overview.Projects[0]
+	if a.projectResources(p)["worktree"] != "topic" || p["worktree"] != nil || a.projectResources(a.overview.Projects[1])["worktree"] != nil {
+		t.Fatal("worktree must only follow its own chat")
+	}
+	v := ui.NewTester(a.view, 390, 844)
+	for _, section := range []string{"Terminal", "Files", "Git", "Ports"} {
+		tap(t, v, "Chat settings")
+		tap(t, v, section)
+		if a.page != terminal && a.page != details {
+			t.Fatalf("could not open %s", section)
+		}
+		tap(t, v, "Back")
+		if section == "Ports" {
+			tap(t, v, "Cancel")
+			if a.page != details || a.panel == nil {
+				t.Fatal("cancel left the forwarded ports page")
+			}
+			tap(t, v, "Back")
+			tap(t, v, "Stop and leave")
+		}
+		if a.page != chat || a.terminal != nil || a.panel != nil || a.thread.menu != "" || a.thread.draft != "keep editing" {
+			t.Fatalf("%s did not return to the original draft", section)
+		}
+	}
+}
+
+func TestDisconnectedComposerKeepsOneStatusAndTheDraft(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[2])
+	a.demo = nil
+	a.thread.draft = "unsent"
+	v := ui.NewTester(a.view, 375, 760)
+	if _, ok := v.Find("Reconnecting"); !ok {
+		t.Fatal("missing connection state")
+	}
+	// Also cover a tap that raced the disconnect before the next frame.
+	a.submit("")
+	if a.thread.issue != "" || a.thread.draft != "unsent" || a.thread.inputSeq != 0 || a.thread.sending {
+		t.Fatal("offline send changed the draft or showed a duplicate status")
+	}
+}
+
+func TestPendingRequestsRequireExplicitActions(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[0])
+	a.thread.draft = "any other updates?"
+	a.submit("")
+	if !a.currentChat().Pending {
+		t.Fatal("ordinary chat acknowledged a pending request")
+	}
+	v := ui.NewTester(a.view, 390, 844)
+	tap(t, v, "Review pending requests")
+	tap(t, v, "Run tests")
+	tap(t, v, "Allow once")
+	tap(t, v, "Back")
+	if !a.currentChat().Pending {
+		t.Fatal("permission acknowledged the separate question")
+	}
+	tap(t, v, "Review pending requests")
+	if _, ok := v.Find("Allow once"); ok {
+		t.Fatal("a handled permission was presented again")
+	}
+	tap(t, v, "Which theme should I preview")
+	tap(t, v, "Cancel request")
+	tap(t, v, "Back")
+	if a.currentChat().Pending || a.pending() {
+		t.Fatal("last action did not clear the pending marker")
+	}
+}
+
+func TestNavigationStaysAboveScrollableContent(t *testing.T) {
+	for _, tc := range []struct {
+		page          route
+		tab           int
+		fixed, moving string
+	}{
+		{home, 0, "Search", "Harbor API"},
+		{home, 1, "Tasks", "Design team"},
+		{home, 2, "Projects", "Lumen Web"},
+		{home, 3, "Me", "Appearance"},
+		{composeChat, 0, "Back", "Dev team"},
+		{contact, 1, "Edit group", "Dev team"},
+		{project, 2, "Back", "Files"},
+		{archived, 3, "Back", "Chen"},
+	} {
+		t.Run(tc.moving, func(t *testing.T) {
+			a := newApp()
+			a.startDemo()
+			defer a.reset()
+			a.overview.Archived = a.overview.Chats
+			a.project, a.bot = a.overview.Projects[0], a.overview.Bots[0]
+			a.page, a.tab = tc.page, tc.tab
+			h := float32(350)
+			if tc.tab == 0 && tc.page == home {
+				h = 620
+			}
+			v := ui.NewTester(a.view, 390, int(h))
+			v.SetInsets(28, 0, 12, 0)
+			find := func(title string) ui.Rect {
+				t.Helper()
+				r, ok := v.Find(title)
+				if !ok {
+					t.Fatalf("missing %s in %v", title, v.Texts())
+				}
+				return r
+			}
+			top, row := find(tc.fixed), find(tc.moving)
+			if top.Y > 250 {
+				t.Fatalf("expected header, got %v", top)
+			}
+			v.Scroll(190, h-135, 0, 35)
+			if after := find(tc.fixed); after != top {
+				t.Errorf("navigation moved from %v to %v", top, after)
+			}
+			if after := find(tc.moving); after.Y >= row.Y {
+				t.Errorf("content did not scroll from %v to %v", row, after)
+			}
+		})
+	}
+}
+
+func TestMessageSearchAndFiltersStayReachable(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	v := ui.NewTester(a.view, 375, 740)
+	v.SetInsets(45, 0, 28, 0)
+	before, ok := v.Find("Search")
+	if !ok {
+		t.Fatal("missing search action")
+	}
+	v.Scroll(170, 430, 0, 800)
+	if first, _ := a.list.Visible(); first == 0 {
+		t.Fatal("inbox did not scroll")
+	}
+	if after, ok := v.Find("Search"); !ok || after != before {
+		t.Fatal("search moved off screen")
+	}
+	tap(t, v, "Unread")
+	if first, _ := a.list.Visible(); first != 1 {
+		t.Fatal("filter did not reset inbox")
+	}
+	tap(t, v, "Recent")
+	tap(t, v, "Search")
+	v.SetInsets(45, 0, 320, 0)
+	v.Type("sailry-go")
+	if !v.HasText("Check network changes") || v.HasText("Harbor API") {
+		t.Fatalf("search did not filter: %v", v.Texts())
+	}
+	v.Type("x")
+	if !v.HasText("No matches") {
+		t.Fatalf("missing empty state: %v", v.Texts())
+	}
+}
+
+func TestInboxFiltersPinAfterShortcutsAndReturn(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	v := ui.NewTester(a.view, 375, 690)
+	v.SetInsets(45, 0, 28, 0)
+	y := func() float32 {
+		t.Helper()
+		r, ok := v.Find("Recent")
+		if !ok {
+			t.Fatal("missing inbox filter")
+		}
+		return r.Y
+	}
+	start := y()
+	v.Scroll(170, 450, 0, 42)
+	if got := y(); got >= start || got <= start-shortcutHeight {
+		t.Fatalf("filter did not follow the shortcuts: %v -> %v", start, got)
+	}
+	v.Scroll(170, 450, 0, 130)
+	pinned := y()
+	if pinned != start-shortcutHeight {
+		t.Fatalf("unexpected filter position: %v -> %v", start, pinned)
+	}
+	v.Scroll(170, 450, 0, 160)
+	if y() != pinned {
+		t.Fatal("filter moved with chats")
+	}
+	// The unread badge on a chat also has the accessible label "Unread".
+	v.ClickAt(145, pinned+20)
+	v.Advance(260 * time.Millisecond)
+	if y() != pinned || a.filter != 1 {
+		t.Fatal("switch to short results lost the pinned filter")
+	}
+	tap(t, v, "New chat")
+	tap(t, v, "Back")
+	if y() != pinned {
+		t.Fatalf("return lost the pinned filter: %v -> %v", pinned, y())
+	}
+	v.Scroll(170, 450, 0, -200)
+	if y() != start {
+		t.Fatal("pulling down did not reveal shortcuts")
+	}
+}
+
+func TestPageTransitions(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	v := ui.NewTester(a.view, 375, 740)
+	x := func(title string) float32 {
+		t.Helper()
+		r, ok := v.Find(title)
+		if !ok {
+			t.Fatalf("missing %q", title)
+		}
+		return r.X
+	}
+	click := func(title string) {
+		t.Helper()
+		if err := v.Click(title); err != nil {
+			t.Fatal(err)
+		}
+		v.Advance(60 * time.Millisecond)
+	}
+	homeX := x("Search")
+	click("New chat")
+	coming := x("Back")
+	v.Advance(240 * time.Millisecond)
+	backX := x("Back")
+	if coming <= backX {
+		t.Fatal("detail did not slide in from the right")
+	}
+	click("Back")
+	if x("Search") >= homeX {
+		t.Fatal("inbox did not return from the left")
+	}
+	v.Advance(240 * time.Millisecond)
+	click("New chat")
+	a.back()
+	v.Frame()
+	v.Advance(300 * time.Millisecond)
+	if x("Search") != homeX || a.page != home {
+		t.Fatal("interrupted transition left a displaced page")
+	}
+	v.SetPreferences(ui.Preferences{ReduceMotion: true})
+	click("New chat")
+	if x("Back") != backX {
+		t.Fatal("reduced motion still slides")
+	}
+}
+
+func TestQuickSettingsRequireExplicitEscalation(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[2])
+	v := ui.NewTester(a.view, 390, 844)
+	v.SetInsets(48, 0, 34, 0)
+	v.Frame()
+	open := func(name string) { a.openConfiguration(name); v.Frame() }
+	open("permission")
+	tap(t, v, "Full access")
+	if a.configFor(a.currentChat())["permission"] == "full" || !v.HasText("Confirm") {
+		t.Fatal("full access missing confirmation", v.Texts())
+	}
+	tap(t, v, "Close")
+	if a.configFor(a.currentChat())["permission"] == "full" {
+		t.Fatal("dismiss applied elevated permissions")
+	}
+	open("permission")
+	tap(t, v, "Full access")
+	tap(t, v, "Confirm")
+	if a.configFor(a.currentChat())["permission"] != "full" || a.thread.menu != "" {
+		t.Fatal("explicit approval did not apply")
+	}
+	open("permission")
+	tap(t, v, "Ask first")
+	if a.configFor(a.currentChat())["permission"] != "ask" || a.thread.menu != "" {
+		t.Fatal("permission downgrade did not apply")
+	}
+	open("model")
+	tap(t, v, "gpt-5.4-mini")
+	cfg := a.configFor(a.currentChat())
+	if cfg["permission"] != "ask" || cfg["model"] != "gpt-5.4-mini" || a.thread.menu != "" {
+		t.Fatal("model choice did not preserve permissions", cfg)
+	}
+}
+
+func TestInboxPinsOnlyAfterShortcutsAndClipsRows(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	v := ui.NewTester(a.view, 390, 730)
+	v.SetInsets(48, 0, 28, 0)
+	filter := func() ui.Rect {
+		t.Helper()
+		r, ok := v.Find("Recent")
+		if !ok {
+			t.Fatalf("missing filter for offset %.1f", a.scroll[0].Y)
+		}
+		return r
+	}
+	full := filter()
+	scroll := func(y float32) {
+		t.Helper()
+		v.Scroll(190, 442, 0, y-a.scroll[0].Y)
+	}
+	scroll(40)
+	if offset := full.Y - filter().Y; offset != 40 {
+		t.Fatalf("filters detached from shortcuts: %.1f", offset)
+	}
+	scroll(shortcutHeight)
+	pinned := filter()
+	if full.Y-pinned.Y != shortcutHeight {
+		t.Fatalf("bad sticky threshold %v, %v", full, pinned)
+	}
+	// Compare the area above and outside both curved edges with an empty
+	// edge. A row underneath must never tint it, even between two swipes.
+	frame := v.Image()
+	top := int(pinned.Y) + filterHeight
+	for _, delta := range []float32{1, 12, 44, 80, 90, 113, 147, 220, 900, 87, 1} {
+		scroll(shortcutHeight + delta)
+		if got := filter(); got != pinned {
+			t.Fatalf("pinned filter moved at %.1f: %v -> %v", a.scroll[0].Y, pinned, got)
+		}
+		moved := v.Image()
+		for _, x := range []int{11, 14, 375, 378} {
+			for y := top - 5; y <= top+4; y++ {
+				if frame.RGBAAt(x, y) != moved.RGBAAt(x, y) {
+					t.Fatalf("row leaked at (%d,%d), scroll %.1f", x, y, a.scroll[0].Y)
+				}
+			}
+		}
+	}
+	tap(t, v, "Unread")
+	if filter() != pinned {
+		t.Fatal("short list moved the filters")
+	}
+	scroll(0)
+	if filter() != full {
+		t.Fatal("shortcuts did not return with the list")
+	}
+}
