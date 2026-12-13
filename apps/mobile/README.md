@@ -61,11 +61,9 @@ Retest these behaviors when updating MyGo. Run `just mobile-test` to include
 the packaged touch and keyboard tests.
 
 Use the Harness revision pinned in `go.mod`. It includes `sdk/mobile` and
-the thumbnail transfer fix. For local builds before that revision is
-available upstream, include both checkouts in a gitignored `go.work` and
-map that exact version to the local Harness directory in the workspace.
-See [local workspace setup](../../CONTRIBUTING.md#option-b-co-development-with-a-local-sailry-harness-checkout).
-Standalone CI and release builds need the pinned commit upstream.
+the thumbnail transfer fix. To develop both repositories together, include
+both checkouts in a gitignored `go.work` and map that exact version to the
+local Harness directory. See [local workspace setup](../../CONTRIBUTING.md#option-b-co-development-with-a-local-sailry-harness-checkout).
 
 | Command | Result |
 | --- | --- |
