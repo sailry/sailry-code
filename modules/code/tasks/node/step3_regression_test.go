@@ -3,6 +3,7 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -174,6 +175,7 @@ func TestEnrichDispatchMessageWithReferencedTasksAndReadProjectTaskTool(t *testi
 
 type fakeSteerContinueHost struct {
 	sessionContinueTestHost
+	guideErr      error
 	guidedCalls   []native.ModuleTurn
 	guidedPerms   []protocol.Permission
 	startedReqs   []native.ModuleSessionStart
@@ -184,7 +186,7 @@ type fakeSteerContinueHost struct {
 func (f *fakeSteerContinueHost) GuideModuleTurnWithPermission(_ context.Context, turn native.ModuleTurn, perm protocol.Permission) (protocol.TurnID, bool, error) {
 	f.guidedCalls = append(f.guidedCalls, turn)
 	f.guidedPerms = append(f.guidedPerms, perm)
-	return protocol.TurnID{99}, true, nil
+	return protocol.TurnID{99}, true, f.guideErr
 }
 
 func (f *fakeSteerContinueHost) StartModuleSession(_ context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
@@ -223,6 +225,7 @@ func TestContinueRunningTaskSteersMidFlightUnlessSwitching(t *testing.T) {
 		Project:  proj,
 		Worktree: wtID,
 		Session:  &sessID,
+		Role:     &protocol.RoleReference{ID: roleID, Revision: 1},
 		Title:    "Long running audit",
 		State:    protocol.ProjectTaskWorkInProgress,
 		Revision: 1,
@@ -239,6 +242,9 @@ func TestContinueRunningTaskSteersMidFlightUnlessSwitching(t *testing.T) {
 	if !res.Steered || !res.ReusedSession || res.Session != sessID || len(host.guidedCalls) != 1 {
 		t.Fatalf("unexpected steer result: %+v, guided=%d", res, len(host.guidedCalls))
 	}
+	if res.Item.Status != assistant.InProgress || res.Item.WorkRevision != item.WorkRevision {
+		t.Fatalf("steering an active task must not create a new work cycle: before=%+v after=%+v", item, res.Item)
+	}
 
 	// 2. Requesting a mode switch while running still returns busy.
 	if _, err := svc.continueTaskSession(ctx, host, nil, item, continueTaskRequest{
@@ -246,6 +252,128 @@ func TestContinueRunningTaskSteersMidFlightUnlessSwitching(t *testing.T) {
 		Mode:    protocol.WorkModePlan,
 	}); err == nil {
 		t.Fatal("expected busy error when switching mode on running session")
+	}
+}
+
+func TestContinueRunningTaskReopensDoneReviewAndNeedsInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := assistant.NewStore(t.TempDir())
+	proj := protocol.ProjectID{4, 10}
+	sessID := protocol.SessionID{4, 11}
+	wtID := protocol.WorktreeID{4, 12}
+	roleID := protocol.RoleID{4, 13}
+	svc := &BoardService{store: store}
+	host := &fakeSteerContinueHost{
+		sessionContinueTestHost: sessionContinueTestHost{
+			preReviewTestHost: preReviewTestHost{svc: svc},
+			stats:             native.SessionContextStats{Running: true, ContextTokens: 5000},
+			roles:             []protocol.RoleProfile{{ID: roleID, Revision: 1, Key: "dev", Name: "Dev"}},
+		},
+	}
+	svc.host = host
+	_, item, _, err := store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID:       protocol.NewRequestID(),
+		Project:  proj,
+		Worktree: wtID,
+		Session:  &sessID,
+		Role:     &protocol.RoleReference{ID: roleID, Revision: 1},
+		Title:    "Closed task follow-up",
+		State:    protocol.ProjectTaskWorkInProgress,
+		Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waiting, _, err := store.MarkNeedsInputWithDelta(item.ID, item.Revision, "Which runner should be used?")
+	if err != nil {
+		t.Fatalf("mark task as waiting for input: %v", err)
+	}
+	beforeWorkRevision := waiting.WorkRevision
+	result, err := svc.continueTaskSession(ctx, host, nil, waiting, continueTaskRequest{Message: "Use runner #1"})
+	if err != nil {
+		t.Fatalf("answer task input while its session is active: %v", err)
+	}
+	if result.Item.Status != assistant.InProgress || result.Item.NeedsInput != "" || result.Item.WorkRevision != beforeWorkRevision+1 {
+		t.Fatalf("continuing a waiting task did not clear its prompt and start a fresh work cycle: %+v", result.Item)
+	}
+	current, _, _ := store.Item(item.ID)
+
+	closed, err := store.Move(current.ID, current.Revision, assistant.Done)
+	if err != nil {
+		t.Fatalf("close task: %v", err)
+	}
+	beforeWorkRevision = closed.WorkRevision
+	result, err = svc.continueTaskSession(ctx, host, nil, closed, continueTaskRequest{Message: "Resume after closure"})
+	if err != nil {
+		t.Fatalf("continue closed task: %v", err)
+	}
+	if !result.Steered || result.Item.Status != assistant.InProgress || result.Item.WorkRevision != beforeWorkRevision+1 {
+		t.Fatalf("closed task was not reopened before steering: %+v", result)
+	}
+	current, _, _ = store.Item(item.ID)
+	if current.Status != assistant.InProgress || current.WorkRevision != beforeWorkRevision+1 {
+		t.Fatalf("stored closed task was not reopened: %+v", current)
+	}
+
+	// A delivery awaiting owner review also starts a new active work cycle when
+	// the user explicitly continues it through the task continuation action.
+	review, _, err := store.DeliverWithDelta(current.ID, current.Revision, "Previous delivery needs follow-up")
+	if err != nil {
+		t.Fatalf("move to review: %v", err)
+	}
+	beforeWorkRevision = review.WorkRevision
+	result, err = svc.continueTaskSession(ctx, host, nil, review, continueTaskRequest{Message: "Continue after review"})
+	if err != nil {
+		t.Fatalf("continue reviewed task: %v", err)
+	}
+	if !result.Steered || result.Item.Status != assistant.InProgress || result.Item.WorkRevision != beforeWorkRevision+1 || len(host.guidedCalls) != 3 {
+		t.Fatalf("reviewed task was not reopened before steering: result=%+v guided=%d", result, len(host.guidedCalls))
+	}
+}
+
+func TestContinueRunningTaskMarksReopenedTaskFailedWhenSteerRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := assistant.NewStore(t.TempDir())
+	proj := protocol.ProjectID{4, 20}
+	sessID := protocol.SessionID{4, 21}
+	wtID := protocol.WorktreeID{4, 22}
+	roleID := protocol.RoleID{4, 23}
+	svc := &BoardService{store: store}
+	host := &fakeSteerContinueHost{
+		sessionContinueTestHost: sessionContinueTestHost{
+			preReviewTestHost: preReviewTestHost{svc: svc},
+			stats:             native.SessionContextStats{Running: true, ContextTokens: 5000},
+			roles:             []protocol.RoleProfile{{ID: roleID, Revision: 1, Key: "dev", Name: "Dev"}},
+		},
+		guideErr: errors.New("session rejected follow-up"),
+	}
+	svc.host = host
+	_, item, _, err := store.ImportNodeWorkDetailed(host.LocalNodeID(), protocol.ProjectTaskWork{
+		ID:       protocol.NewRequestID(),
+		Project:  proj,
+		Worktree: wtID,
+		Session:  &sessID,
+		Role:     &protocol.RoleReference{ID: roleID, Revision: 1},
+		Title:    "Closed task dispatch rejection",
+		State:    protocol.ProjectTaskWorkInProgress,
+		Revision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := store.Move(item.ID, item.Revision, assistant.Done)
+	if err != nil {
+		t.Fatalf("close task: %v", err)
+	}
+	if _, err := svc.continueTaskSession(ctx, host, nil, closed, continueTaskRequest{Message: "Resume"}); err == nil {
+		t.Fatal("expected steering failure")
+	}
+	failed, _, _ := store.Item(item.ID)
+	if failed.Status != assistant.Failed || !strings.Contains(failed.FailureReason, "Could not queue task continuation") {
+		t.Fatalf("reopened task was left in a misleading state after rejection: %+v", failed)
 	}
 }
 

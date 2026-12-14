@@ -99,10 +99,6 @@ func handleLeadReportWake(ctx context.Context, host native.Host, event native.Wa
 			Done: r.Done, Doing: r.Doing, Risks: r.Risks, Next: r.Next, Items: r.Items,
 		})
 	}
-	block, err := json.Marshal(report)
-	if err != nil {
-		return err
-	}
 	session, err := svc.leadDeliverySession(ctx, host, lead)
 	if err != nil {
 		if faultIs(err, protocol.ErrorCodePermissionDenied) || faultIs(err, protocol.ErrorCodeInvalidRequest) {
@@ -117,11 +113,53 @@ func handleLeadReportWake(ctx context.Context, host native.Host, event native.Wa
 		DedupKey:    fmt.Sprintf("lead-report:%s:%d", lead, maxID),
 		Speaker:     speaker,
 		SpeakerRole: speakerRole,
-		Text:        "```" + assistant.LeadReportBlock + "\n" + string(block) + "\n```",
+		Text:        formatLeadReport(report),
 	}); err != nil {
 		return err
 	}
 	return svc.store.AdvanceLeadReport(lead, maxID)
+}
+
+func formatLeadReport(report assistant.LeadReport) string {
+	var text strings.Builder
+	text.WriteString("# Daily report")
+	for _, project := range report.Projects {
+		text.WriteString("\n\n## ")
+		name := strings.TrimSpace(project.Name)
+		if name == "" {
+			name = project.Project.String()
+		}
+		text.WriteString(name)
+		if project.Health != "" {
+			text.WriteString("\n\nHealth: ")
+			text.WriteString(strings.ReplaceAll(string(project.Health), "_", " "))
+		}
+		if summary := strings.TrimSpace(project.Summary); summary != "" {
+			text.WriteString("\n\n")
+			text.WriteString(summary)
+		}
+		for _, section := range []struct {
+			name  string
+			items []string
+		}{{"Done", project.Done}, {"Doing", project.Doing}, {"Risks", project.Risks}, {"Next", project.Next}} {
+			items := make([]string, 0, len(section.items))
+			for _, item := range section.items {
+				if item = strings.TrimSpace(item); item != "" {
+					items = append(items, item)
+				}
+			}
+			if len(items) == 0 {
+				continue
+			}
+			text.WriteString("\n\n### ")
+			text.WriteString(section.name)
+			for _, item := range items {
+				text.WriteString("\n- ")
+				text.WriteString(item)
+			}
+		}
+	}
+	return text.String()
 }
 
 // leadSpeaker names who speaks for lead in its chat: a Group's lead member

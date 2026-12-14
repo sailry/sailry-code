@@ -44,14 +44,80 @@ func TestToolSummaryUsesTheDeviceLanguage(t *testing.T) {
 	}
 }
 
+func TestChatHeaderUsesScopeBeforeSessionTitle(t *testing.T) {
+	a, v := threadTester(t, 0)
+	a.thread.items = nil
+	ch := &a.overview.Chats[0]
+	ch.Title = "Session title"
+	ch.Pending = false
+	for _, tc := range []struct {
+		project, bot, want string
+	}{
+		{"atlas", "team:dev", "Harbor API"},
+		{"", "team:dev", a.overview.Bots[0].Name},
+		{"", "role:b", "Chen"},
+		{"missing", "role:b", "Chen"},
+		{"", "missing", ch.Title},
+	} {
+		ch.ProjectID, ch.BotID, ch.Group = tc.project, tc.bot, tc.bot == "team:dev"
+		v.Frame()
+		if r, ok := v.Find(tc.want); !ok || r.Y < 48 || r.Y+r.H > 48+56 {
+			t.Fatalf("project=%q bot=%q: expected header %q, got %v", tc.project, tc.bot, tc.want, v.Texts())
+		}
+	}
+}
+
+func TestChatReplyAlignsWithSenderAcrossAgents(t *testing.T) {
+	a, v := threadTester(t, 0)
+	a.overview.Chats[0].Pending = false
+	a.thread.items = []inbox.Message{
+		{ID: "prompt", Turn: "t", User: true, Text: "Question"},
+		{ID: "first", Turn: "t", Author: "Zhou", Text: "First"},
+		{ID: "second", Turn: "t", Author: "Zhou", Text: "Second"},
+		{ID: "third", Turn: "t", Author: "Tang", Text: "Third"},
+	}
+	v.SetSize(320, 680)
+	v.Frame()
+	find := func(text string) ui.Rect {
+		t.Helper()
+		r, ok := v.Find(text)
+		if !ok {
+			t.Fatalf("missing %q: %v", text, v.Texts())
+		}
+		return r
+	}
+	if r := find("Question"); r.X+r.W != 320-17 {
+		t.Fatalf("outgoing bubble not right aligned: %v", r)
+	}
+	for _, pair := range [][2]string{{"Zhou", "First"}, {"Tang", "Third"}} {
+		name, body := find(pair[0]), find(pair[1])
+		// Both the 26-point avatar and the bubble start at the list gutter.
+		if name.X-26-7 != 17 || body.X-14 != 17 || body.Y <= name.Y+name.H {
+			t.Fatalf("%s: sender and bubble misaligned: %v %v", pair[0], name, body)
+		}
+	}
+	if second := find("Second"); second.X != find("First").X || second.Y >= find("Tang").Y {
+		t.Fatalf("joined bubble moved out of the first reply: %v", second)
+	}
+	count := 0
+	for _, text := range v.Texts() {
+		if text == "Zhou" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("same author and turn rendered %d headers", count)
+	}
+}
+
 func TestRequestCardFollowsSender(t *testing.T) {
 	a, v := threadTester(t, 0)
 	check := func(heading string) {
 		t.Helper()
 		name, named := v.Find("Chen")
 		title, shown := v.Find(heading)
-		// The 5-point reply gap and 14-point card inset follow the name directly.
-		if gap := title.Y - (name.Y + name.H); !named || !shown || gap < 19 || gap > 20 {
+		// The name is centered beside a 26-point avatar, then a 5-point gap and 14-point card inset.
+		if gap := title.Y - (name.Y + name.H/2); !named || !shown || gap < 31 || gap > 33 {
 			t.Fatalf("%s separated from sender: name=%v title=%v gap=%v", heading, name, title, gap)
 		}
 	}

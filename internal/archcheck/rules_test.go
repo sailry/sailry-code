@@ -132,7 +132,7 @@ func TestIntraModuleImportDAG(t *testing.T) {
 		if !isTest && (strings.HasPrefix(rel, "internal/mobile/") || strings.HasPrefix(rel, "apps/mobile/")) {
 			for _, imp := range imps {
 				if strings.HasPrefix(imp, "github.com/sailry/sailry-harness/") && imp != "github.com/sailry/sailry-harness/sdk/mobile" && imp != "github.com/sailry/sailry-harness/sdk/native/protocol" ||
-					strings.HasPrefix(imp, "github.com/sailry/sailry-code/") && !strings.HasPrefix(imp, "github.com/sailry/sailry-code/internal/mobile") && imp != "github.com/sailry/sailry-code/internal/product" {
+					strings.HasPrefix(imp, "github.com/sailry/sailry-code/") && !strings.HasPrefix(imp, "github.com/sailry/sailry-code/internal/mobile") && imp != "github.com/sailry/sailry-code/internal/product" && imp != "github.com/sailry/sailry-code/internal/reportblock" {
 					t.Errorf("%s embeds a host or desktop dependency %q", rel, imp)
 				}
 			}

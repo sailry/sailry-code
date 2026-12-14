@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -294,6 +295,17 @@ func (th *thread) leaveMenu() bool {
 	return true
 }
 
+func (a *app) chatBot(ch inbox.Chat) inbox.Bot {
+	if ch.BotID != "" {
+		for _, b := range a.overview.Bots {
+			if b.ID == ch.BotID {
+				return b
+			}
+		}
+	}
+	return inbox.Bot{}
+}
+
 func (a *app) chatView(c *ui.Context) {
 	th := a.thread
 	t := c.Theme()
@@ -312,25 +324,22 @@ func (a *app) chatView(c *ui.Context) {
 	ui.Row(c).Height(headerHeight).Shrink(0).AlignItems(ui.Center).PaddingX(12).Gap(10).Children(func() {
 		circle(c, i18n.T("common_back"), arrow, a.back)
 		title := ui.Row(c).Grow(1).Basis(0).MinWidth(0).Height(44).Gap(8).Center()
-		if ch.BotID != "" {
-			for _, b := range a.overview.Bots {
-				if b.ID == ch.BotID {
-					open := i18n.T("chat_assistant_profile")
-					if b.Group {
-						open = i18n.T("chat_group_profile")
-					}
-					button(title, open, func() { a.openProfile(b) })
-					break
-				}
+		bot := a.chatBot(ch)
+		if bot.ID != "" {
+			open := i18n.T("chat_assistant_profile")
+			if bot.Group {
+				open = i18n.T("chat_group_profile")
 			}
+			button(title, open, func() { a.openProfile(bot) })
 		}
 		title.Children(func() {
 			a.chatAvatar(c, ch, 30)
-			name := ch.Title
-			if name == "" {
-				name = i18n.T("chat_conversation")
+			var project string
+			if ch.ProjectID != "" {
+				project = wire.String(a.overview.Project(ch.ProjectID), "name")
 			}
-			label(c, name, 17, t.Text).Shrink(1)
+			name := cmp.Or(strings.TrimSpace(project), strings.TrimSpace(bot.Name), strings.TrimSpace(ch.Title), i18n.T("chat_conversation"))
+			label(c, name, 17, t.Text).Shrink(1).Ellipsis("…")
 		})
 		circle(c, i18n.T("chat_settings"), moreIcon, func() { th.menu = "options" })
 	})
@@ -356,7 +365,7 @@ func (a *app) chatView(c *ui.Context) {
 	th.scroll.FollowEnd = true
 	pending := a.pendingMessages(ch)
 	count := len(th.items)
-	list := viewport.Fade(c, ui.List(c, &th.scroll, count+len(pending)), nil, 0).Grow(1).Basis(0).MinHeight(0)
+	list := viewport.ChatFade(c, ui.List(c, &th.scroll, count+len(pending))).Grow(1).Basis(0).MinHeight(0)
 	a.pullHistory(list)
 	list.ItemKey(func(i int) any {
 		if i >= count {
@@ -519,64 +528,65 @@ func (a *app) requestCard(c *ui.Context, q inbox.QuestionPreview) {
 
 func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, pending *inbox.QuestionPreview) {
 	th, t := a.thread, c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
-		// Keep the same text column across bubbles, tool summaries and tasks.
-		// Consecutive parts of a single reply share one sender.
-		ui.Box(c).Width(35).MarginTop(2).Shrink(0).Children(func() {
-			if !joined {
-				a.chatAvatar(c, a.authorChat(ch, m.Author), 35)
-			}
-		})
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(5).AlignItems(ui.Start).Children(func() {
-			if !joined && m.Author != "" && (ch.Group || m.Author != ch.Title) {
-				label(c, m.Author, 14, t.TextMuted).MaxWidthPercent(100).PaddingLeft(3)
-			}
-			if m.Result != nil {
-				a.turnResultView(c, m)
-			} else if m.Retry != nil {
-				retryRow(c, m.Retry)
-			} else if m.Text != "" {
-				corner := float32(6)
-				if joined {
-					corner = 9
+	ui.Column(c).FillWidth().Gap(5).AlignItems(ui.Start).Children(func() {
+		if !joined {
+			name := strings.TrimSpace(m.Author)
+			if name == "" {
+				name = strings.TrimSpace(a.chatBot(ch).Name)
+				if name == "" && ch.ProjectID == "" && (ch.Group || ch.BotID != "") {
+					name = strings.TrimSpace(ch.Title)
 				}
-				bubble := ui.Box(c).MaxWidthPercent(100).MinWidth(0).Padding(10, 14).Background(t.Surface).Radius(corner, 17, 17, 17)
-				origin := a.origin(ch.ID, m.Turn, cmp.Or(m.Worktree, ch.Worktree), "")
-				md := a.links(th.ctx, origin).Markdown(c, bubble)
-				bubble.Children(func() {
-					if m.Running {
-						markdown.Stream(c, m.Text, md).Selectable()
-					} else {
-						markdown.View(c, m.Text, md).Selectable()
-					}
-				})
 			}
-			for i, f := range m.Files {
-				a.attachmentView(c.Key(i), f, &m)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Children(func() {
+				a.chatAvatar(c, a.authorChat(ch, m.Author), 26)
+				label(c, cmp.Or(name, "Sailry"), 14, t.TextMuted).Shrink(1).Ellipsis("…")
+			})
+		}
+		if m.Result != nil {
+			a.turnResultView(c, m)
+		} else if m.Retry != nil {
+			retryRow(c, m.Retry)
+		} else if m.Text != "" {
+			corner := float32(6)
+			if joined {
+				corner = 9
 			}
-			for i, d := range m.Deliveries {
-				a.publicationCard(c.Key(i), d)
-			}
-			working := false
-			if len(m.Activity) > 0 {
-				working = activityRow(c, m)
-			}
-			if len(m.Steps) > 0 {
-				working = th.checklist(c, m) || working
-			}
-			if pending != nil {
-				a.requestCard(c, *pending)
-			} else if m.Running && (m.LongTask || !working) {
-				ui.Row(c).Height(32).AlignItems(ui.Center).Gap(7).Children(func() {
-					if m.LongTask {
-						icon(c, clockIcon, 16, t.Accent)
-						label(c, i18n.T("chat_long_task_in_progress"), 14, t.Accent)
-					} else {
-						ui.Spinner(c).Size(14, 14).TextColor(t.TextMuted)
-						label(c, i18n.T("chat_working"), 14, t.TextMuted)
-					}
-				})
-			}
-		})
+			bubble := ui.Box(c).MaxWidthPercent(100).MinWidth(0).Padding(10, 14).Background(t.Surface).Radius(corner, 17, 17, 17)
+			origin := a.origin(ch.ID, m.Turn, cmp.Or(m.Worktree, ch.Worktree), "")
+			md := a.links(th.ctx, origin).Markdown(c, bubble)
+			bubble.Children(func() {
+				if m.Running {
+					markdown.Stream(c, m.Text, md).Selectable()
+				} else {
+					markdown.View(c, m.Text, md).Selectable()
+				}
+			})
+		}
+		for i, f := range m.Files {
+			a.attachmentView(c.Key(i), f, &m)
+		}
+		for i, d := range m.Deliveries {
+			a.publicationCard(c.Key(i), d)
+		}
+		working := false
+		if len(m.Activity) > 0 {
+			working = activityRow(c, m)
+		}
+		if len(m.Steps) > 0 {
+			working = th.checklist(c, m) || working
+		}
+		if pending != nil {
+			a.requestCard(c, *pending)
+		} else if m.Running && (m.LongTask || !working) {
+			ui.Row(c).Height(32).AlignItems(ui.Center).Gap(7).Children(func() {
+				if m.LongTask {
+					icon(c, clockIcon, 16, t.Accent)
+					label(c, i18n.T("chat_long_task_in_progress"), 14, t.Accent)
+				} else {
+					ui.Spinner(c).Size(14, 14).TextColor(t.TextMuted)
+					label(c, i18n.T("chat_working"), 14, t.TextMuted)
+				}
+			})
+		}
 	})
 }

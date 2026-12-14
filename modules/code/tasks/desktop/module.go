@@ -71,6 +71,9 @@ func Module(board *Board) native.Module {
 		assembly.RegisterMarkdownBlock("sailry-task-ask", func(c *ui.Context, node protocol.NodeID, code string) bool {
 			return renderTaskAskBlock(c, bv, router, node, code)
 		})
+		assembly.RegisterMarkdownBlock("report", func(c *ui.Context, _ protocol.NodeID, code string) bool {
+			return renderLeadReportBlock(c, code)
+		})
 		assembly.Locales = append(assembly.Locales, Locales)
 	}
 }

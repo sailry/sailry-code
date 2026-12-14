@@ -94,11 +94,15 @@ func TestDeliveryStaysInOriginAndInspectionUsesDefault(t *testing.T) {
 			if botConversation(&inv) {
 				t.Fatal("mismatched speaker inherited lead tools")
 			}
-			ev := native.TurnCompletionEvent{Session: background, Turn: protocol.TurnID{8}, Status: protocol.ConversationStatusCompleted, ReplyText: "Filed an issue", OriginLabel: wake.Label, OriginModule: wake.Module}
+			ev := native.TurnCompletionEvent{Session: background, Turn: protocol.TurnID{8}, Status: protocol.ConversationStatusCompleted, ReplyText: "## Inspection\n\n- Filed an issue", OriginLabel: wake.Label, OriginModule: wake.Module}
 			(module{}).OnTurnCompleted(ctx, host, ev)
 			(module{}).OnTurnCompleted(ctx, host, ev)
-			if len(host.deliveries) != 1 || host.deliveries[0].Session != first || !strings.Contains(host.deliveries[0].Text, ev.ReplyText) {
-				t.Fatalf("inspection delivery: %+v", host.deliveries)
+			wantText := "Example\n\n" + ev.ReplyText
+			if len(host.deliveries) != 1 || host.deliveries[0].Session != first || host.deliveries[0].Text != wantText {
+				t.Fatalf("inspection delivery = %+v, want readable Markdown %q", host.deliveries, wantText)
+			}
+			if strings.Contains(host.deliveries[0].Text, "```report") {
+				t.Fatalf("inspection delivery must not use a report card block: %q", host.deliveries[0].Text)
 			}
 			ev.Turn = protocol.TurnID{9}
 			ev.Status = protocol.ConversationStatusCancelled

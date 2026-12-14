@@ -272,26 +272,56 @@ func (s *BoardService) continueTaskSession(ctx context.Context, host native.Host
 	}
 	defer release()
 	if plan.steerRunning {
+		updated := item
+		var delta assistant.InboxTransition
+		reopened := item.Status != assistant.InProgress || strings.TrimSpace(item.NeedsInput) != ""
+		if reopened {
+			updated, delta, err = s.store.ContinueGuardedTask(locked, item, plan.newOwner, plan.newExecutor, item.Assignment, item.Worktree, req.Message)
+			if err != nil {
+				return continueTaskResult{}, mapStoreErr(err)
+			}
+		}
 		input := protocol.DefaultConversationInput()
 		input.Text = strings.TrimSpace(req.Message)
 		sum := sha256.Sum256([]byte(input.Text))
-		turn, _, err := s.guideTaskSessionTurn(ctx, host, item, native.ModuleTurn{
-			Session:        item.Assignment,
+		turn, _, err := s.guideTaskSessionTurn(ctx, host, updated, native.ModuleTurn{
+			Session:        updated.Assignment,
 			Message:        input,
 			Origin:         taskFollowUpOrigin(),
-			IdempotencyKey: fmt.Sprintf("task-steer:%d:rev%d:%x", item.ID, item.Revision, sum[:8]),
+			IdempotencyKey: fmt.Sprintf("task-steer:%d:rev%d:%x", updated.ID, updated.Revision, sum[:8]),
 			AutoStart:      true,
 		})
 		if err != nil {
+			var failedDelta assistant.InboxTransition
+			if reopened {
+				reason := fmt.Sprintf("Could not queue task continuation: %v", err)
+				var markErr error
+				_, failedDelta, markErr = s.store.MarkFailedWithDeltaContext(context.WithoutCancel(locked), updated.ID, updated.Revision, reason)
+				if markErr != nil {
+					err = errors.Join(err, mapStoreErr(markErr))
+				}
+			}
+			release()
+			if reopened {
+				reconcileInboxTransitionNotices(ctx, host, delta, false)
+				removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
+				reconcileInboxTransitionNotices(ctx, host, failedDelta, false)
+			}
 			return continueTaskResult{}, err
 		}
+		release()
+		if reopened {
+			reconcileInboxTransitionNotices(ctx, host, delta, false)
+			removeNeedsInputSchedulesForItem(ctx, host, updated.ID, "")
+			s.emitFeedback(ctx, updated, protocol.TaskFeedbackStarted, "Task continued", updated.ReviewNote, false)
+		}
 		return continueTaskResult{
-			Item:          item,
-			Session:       item.Assignment,
+			Item:          updated,
+			Session:       updated.Assignment,
 			ReusedSession: true,
 			Steered:       true,
 			Turn:          turn,
-			Worktree:      item.Worktree,
+			Worktree:      updated.Worktree,
 		}, nil
 	}
 	handoffHost := host.(native.SessionHandoffHost)

@@ -43,6 +43,10 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 			t.Fatalf("dynamic panel tab %q must not be registered as a picker resource", kind)
 		}
 	}
+	markdownBlocks := native.NewPreview(assembly).MarkdownBlockNames()
+	if !slices.Contains(markdownBlocks, "report") {
+		t.Fatalf("markdown blocks = %v, want report", markdownBlocks)
+	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, lang := range []string{"en", "zh-CN"} {
 		for _, key := range []string{
@@ -54,6 +58,10 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 			"tasks_prompt_today",
 			"tasks_charter_title",
 			"tasks_sources_title",
+			"tasks_report_done",
+			"tasks_report_doing",
+			"tasks_report_risks",
+			"tasks_report_next",
 		} {
 			if got := catalog.In(lang, key); got == key {
 				t.Errorf("locale %s missing key %q", lang, key)

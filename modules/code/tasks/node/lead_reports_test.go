@@ -2,7 +2,6 @@ package tasksnode
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +70,13 @@ func TestLeadReportCombinesBriefsInTheGroupChat(t *testing.T) {
 		t.Fatalf("deliveries = %+v", host.deliveries)
 	}
 	first := host.deliveries[0]
-	report := decodeLeadReport(t, first.Text)
-	if first.Session != groupChat || first.Speaker != "Lin" || len(report.Projects) != 1 ||
-		report.Projects[0].Project != alpha || report.Projects[0].Name != "Alpha" || report.Projects[0].Summary != "Alpha shipped login" {
-		t.Fatalf("combined report = %+v in %+v", report, first)
+	if first.Session != groupChat || first.Speaker != "Lin" ||
+		!strings.Contains(first.Text, "# Daily report\n\n## Alpha") ||
+		!strings.Contains(first.Text, "Health: on track") ||
+		!strings.Contains(first.Text, "Alpha shipped login") ||
+		!strings.Contains(first.Text, "### Done\n- Login") ||
+		strings.Contains(first.Text, "```report") || strings.Contains(first.Text, `"projects"`) {
+		t.Fatalf("combined report is not readable Markdown: %+v", first)
 	}
 
 	wake()
@@ -88,19 +90,9 @@ func TestLeadReportCombinesBriefsInTheGroupChat(t *testing.T) {
 	if len(host.deliveries) != 2 {
 		t.Fatalf("deliveries = %+v", host.deliveries)
 	}
-	report = decodeLeadReport(t, host.deliveries[1].Text)
-	if len(report.Projects) != 2 || report.Projects[0].Project != beta || report.Projects[1].Summary != "Alpha is green" {
-		t.Fatalf("second report = %+v", report)
+	second := host.deliveries[1].Text
+	if !strings.Contains(second, "## Beta") || !strings.Contains(second, "Beta fixed the crash") ||
+		!strings.Contains(second, "## Alpha") || !strings.Contains(second, "Alpha is green") {
+		t.Fatalf("second report = %q", second)
 	}
-}
-
-func decodeLeadReport(t *testing.T, text string) assistant.LeadReport {
-	t.Helper()
-	body, ok := strings.CutPrefix(text, "```"+assistant.LeadReportBlock+"\n")
-	body, closed := strings.CutSuffix(body, "\n```")
-	var report assistant.LeadReport
-	if !ok || !closed || json.Unmarshal([]byte(body), &report) != nil {
-		t.Fatalf("not a lead report block: %q", text)
-	}
-	return report
 }
