@@ -68,7 +68,9 @@ type sshPage struct {
 	worktrees     []protocol.Worktree
 
 	selected          protocol.SshID
+	fileProfile       protocol.SshID
 	openGen           uint64
+	opening           bool
 	terminals         []protocol.TerminalInfo
 	activeTerminal    protocol.TerminalID
 	home              bool
@@ -133,6 +135,10 @@ func newSSHPage(parent context.Context, services view.Services, store *transferS
 	p.startWatchers()
 	return p
 }
+
+// The current window supplies embedded terminals only when the product
+// registered a terminal runtime. Standalone SSH retains file browsing.
+func (p *sshPage) hasTerminal() bool { return p.services.MountTerminal != nil }
 
 func (p *sshPage) setVisible(shown bool) {
 	p.shown = shown
@@ -277,7 +283,7 @@ func (p *sshPage) connectionLocked(profile protocol.SshProfile) bool {
 		return false
 	}
 	return !(p.pending.target != nil && p.pending.target.id == profile.ID &&
-		p.pending.task.commandKind() == "open_ssh_terminal" &&
+		(p.pending.task.commandKind() == "open_ssh_terminal" || (!p.hasTerminal() && p.resume && p.pending.task.commandKind() == "check_ssh")) &&
 		p.pending.task.isUnknown() && !p.pending.task.isRunning())
 }
 
@@ -307,6 +313,9 @@ func (p *sshPage) activeTerminalInfo() (protocol.TerminalInfo, bool) {
 }
 
 func (p *sshPage) activeProfile() (protocol.SshProfile, bool) {
+	if !p.hasTerminal() {
+		return p.findProfile(p.fileProfile)
+	}
 	info, ok := p.activeTerminalInfo()
 	if !ok || info.Ssh == nil {
 		return protocol.SshProfile{}, false
@@ -324,6 +333,12 @@ func (p *sshPage) activeBrowser() *sftpBrowser {
 
 func (p *sshPage) connectedProfileSet() map[protocol.SshID]bool {
 	set := make(map[protocol.SshID]bool, len(p.terminals))
+	if !p.hasTerminal() {
+		for id := range p.browsers {
+			set[id] = true
+		}
+		return set
+	}
 	for _, info := range p.terminals {
 		if info.Status.Kind == "running" && info.Ssh != nil {
 			set[*info.Ssh] = true
@@ -429,47 +444,49 @@ func (p *sshPage) runNextRefresh() {
 		if nextSelected == (protocol.SshID{}) && len(profiles) > 0 {
 			nextSelected = profiles[0].ID
 		}
-		profSet := map[protocol.SshID]bool{}
-		for _, prof := range profiles {
-			profSet[prof.ID] = true
-		}
-		ids := map[protocol.SshID]bool{}
-		if initialLoad {
+		termMap := map[protocol.TerminalID]protocol.TerminalInfo{}
+		if p.hasTerminal() {
+			profSet := map[protocol.SshID]bool{}
 			for _, prof := range profiles {
-				ids[prof.ID] = true
+				profSet[prof.ID] = true
 			}
-		} else {
-			for _, info := range known {
-				if info.Ssh != nil && profSet[*info.Ssh] {
-					ids[*info.Ssh] = true
+			ids := map[protocol.SshID]bool{}
+			if initialLoad {
+				for _, prof := range profiles {
+					ids[prof.ID] = true
+				}
+			} else {
+				for _, info := range known {
+					if info.Ssh != nil && profSet[*info.Ssh] {
+						ids[*info.Ssh] = true
+					}
+				}
+				if nextSelected != (protocol.SshID{}) && profSet[nextSelected] {
+					ids[nextSelected] = true
 				}
 			}
-			if nextSelected != (protocol.SshID{}) && profSet[nextSelected] {
-				ids[nextSelected] = true
-			}
-		}
-		termMap := map[protocol.TerminalID]protocol.TerminalInfo{}
-		for id := range ids {
-			cmd, cErr := dataCommand("list_ssh_terminals", map[string]any{"profile": id})
-			if cErr != nil {
-				continue
-			}
-			tOut, tErr := p.readCommand(p.ctx, cmd)
-			if tErr == nil && tOut.Kind == "terminals" {
-				if list, ok := protocol.DataAs[[]protocol.TerminalInfo](tOut.Data); ok {
-					for _, info := range list {
-						termMap[info.ID] = info
+			for id := range ids {
+				cmd, cErr := dataCommand("list_ssh_terminals", map[string]any{"profile": id})
+				if cErr != nil {
+					continue
+				}
+				tOut, tErr := p.readCommand(p.ctx, cmd)
+				if tErr == nil && tOut.Kind == "terminals" {
+					if list, ok := protocol.DataAs[[]protocol.TerminalInfo](tOut.Data); ok {
+						for _, info := range list {
+							termMap[info.ID] = info
+						}
 					}
 				}
 			}
-		}
-		for _, prev := range known {
-			if _, ok := termMap[prev.ID]; ok {
-				continue
-			}
-			inspected := p.inspectTerminalSync(prev)
-			if inspected != nil && inspected.Status.Kind != "closed" {
-				termMap[inspected.ID] = *inspected
+			for _, prev := range known {
+				if _, ok := termMap[prev.ID]; ok {
+					continue
+				}
+				inspected := p.inspectTerminalSync(prev)
+				if inspected != nil && inspected.Status.Kind != "closed" {
+					termMap[inspected.ID] = *inspected
+				}
 			}
 		}
 		var projects []protocol.Project
@@ -559,17 +576,37 @@ func (p *sshPage) applyInventory(
 			openProfs[*info.Ssh] = true
 		}
 	}
-	for id, b := range p.browsers {
-		if profIDs[id] && openProfs[id] {
-			continue
+	if !p.hasTerminal() {
+		for _, prof := range profiles {
+			if b := p.browsers[prof.ID]; b != nil && b.profile.Revision == prof.Revision {
+				openProfs[prof.ID] = true
+			}
 		}
-		b.close()
-		delete(p.browsers, id)
-		p.views.releaseConversation(id)
+	}
+	for id := range p.browsers {
+		if !profIDs[id] || !openProfs[id] {
+			p.releaseBrowser(id)
+		}
 	}
 	p.profiles = profiles
-	p.selected = selected
+	// A refresh can finish while a double-click is looking up terminals.
+	// Keep the newer selection unless that profile is no longer available.
+	if !profIDs[p.selected] {
+		p.selected = selected
+	}
 
+	// If connection editor is open on an existing profile whose revision updated (e.g. via trust), keep revision aligned.
+	if p.editor != nil && p.editor.original.Revision > 0 {
+		if latest, ok := p.findProfile(p.editor.original.ID); ok && latest.Revision > p.editor.original.Revision {
+			p.editor.original.Revision = latest.Revision
+			p.editor.original.HostKey = latest.HostKey
+		}
+	}
+
+	p.loaded = true
+	if !p.hasTerminal() {
+		return
+	}
 	// Keep existing terminal order stable, appending any new terminals.
 	var nextTerms []protocol.TerminalInfo
 	added := map[protocol.TerminalID]bool{}
@@ -589,15 +626,6 @@ func (p *sshPage) applyInventory(
 		return strings.Compare(a.ID.String(), b.ID.String())
 	})
 	p.terminals = append(nextTerms, extra...)
-	p.loaded = true
-
-	// If connection editor is open on an existing profile whose revision updated (e.g. via trust), keep revision aligned.
-	if p.editor != nil && p.editor.original.Revision > 0 {
-		if latest, ok := p.findProfile(p.editor.original.ID); ok && latest.Revision > p.editor.original.Revision {
-			p.editor.original.Revision = latest.Revision
-			p.editor.original.HostKey = latest.HostKey
-		}
-	}
 
 	for id := range p.ended {
 		if _, exists := termMap[id]; !exists {
@@ -744,7 +772,10 @@ func (p *sshPage) finishPending(c *ui.Context) {
 		p.outcome = &outcome
 		switch outcome.Kind {
 		case "connected":
-			p.toast(c, "success", "info", i18n.T(c, "ssh_connected"))
+			// Opening files already shows the connection. A toast would cover its path editor.
+			if p.hasTerminal() || !p.resume {
+				p.toast(c, "success", "info", i18n.T(c, "ssh_connected"))
+			}
 		case "transferred":
 			if payload, ok := protocol.DataAs[protocol.SshOutcomeTransferredPayload](outcome.Data); ok {
 				p.toast(c, "success", "info", i18n.T(c, "ssh_transferred", "size", payload.Bytes))
@@ -855,7 +886,12 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 		return
 	}
 	p.selected = profile.ID
+	if !p.hasTerminal() {
+		p.checkConnection(c, profile, true)
+		return
+	}
 	p.openGen++
+	p.opening = true
 	gen := p.openGen
 	p.resume = true
 	launchVal := p.lastLaunch
@@ -873,7 +909,14 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 			out, err = p.readCommand(p.ctx, listCmd)
 		}
 		p.post(func(c *ui.Context) {
-			if gen != p.openGen || p.selected != profile.ID || p.locked() {
+			if gen != p.openGen {
+				return
+			}
+			p.opening = false
+			if p.selected != profile.ID || p.locked() {
+				return
+			}
+			if _, exists := p.findProfile(profile.ID); !exists {
 				return
 			}
 			if err != nil {
@@ -936,20 +979,12 @@ func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
 		p.home = false
 	}
 	p.activeTerminal = id
-	if !p.commandOpen && info.Ssh != nil {
+	if !p.commandOpen && info.Ssh != nil && (focus || !p.opening) {
 		p.selected = *info.Ssh
 	}
 	if info.Ssh != nil {
 		if prof, ok := p.findProfile(*info.Ssh); ok {
-			b := p.browsers[prof.ID]
-			if b == nil || !reflect.DeepEqual(b.profile, prof) {
-				if b != nil {
-					b.close()
-				}
-				b = newSFTPBrowser(prof)
-				p.browsers[prof.ID] = b
-				p.loadBrowser(b, ".", false)
-			}
+			p.ensureBrowser(prof)
 		}
 	}
 	if focus {
@@ -958,6 +993,29 @@ func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
 		if p.shown {
 			p.views.focus(id)
 		}
+	}
+}
+
+func (p *sshPage) ensureBrowser(prof protocol.SshProfile) {
+	b := p.browsers[prof.ID]
+	if b == nil || !reflect.DeepEqual(b.profile, prof) {
+		if b != nil {
+			b.close()
+		}
+		b = newSFTPBrowser(prof)
+		p.browsers[prof.ID] = b
+		p.loadBrowser(b, ".", false)
+	}
+}
+
+func (p *sshPage) releaseBrowser(id protocol.SshID) {
+	if b := p.browsers[id]; b != nil {
+		b.close()
+		delete(p.browsers, id)
+		p.views.releaseConversation(id)
+	}
+	if p.fileProfile == id {
+		p.fileProfile = protocol.SshID{}
 	}
 }
 
@@ -1146,13 +1204,33 @@ func (p *sshPage) saveEditor(c *ui.Context, ed *connectionEditor) {
 }
 
 func (p *sshPage) checkProfile(c *ui.Context, profile protocol.SshProfile) {
+	p.checkConnection(c, profile, false)
+}
+
+func (p *sshPage) checkConnection(c *ui.Context, profile protocol.SshProfile, openFiles bool) {
 	if p.locked() {
 		return
 	}
-	p.resume = false
+	p.resume = openFiles
 	ref := &profileRef{id: profile.ID, revision: profile.Revision}
 	cmd := codecmd.MustCommand("ssh", "check_ssh", false, protocol.CommandCheckSshPayload{Profile: profile.ID, ExpectedRevision: profile.Revision})
-	p.executeCommand(c, cmd, ref, false, nil)
+	var after func(*ui.Context, protocol.Output)
+	if openFiles {
+		after = func(_ *ui.Context, out protocol.Output) {
+			// The trust dialog resumes the same open request after saving the key.
+			outcome, ok := decodeSshOutcome(out)
+			if !ok || outcome.Kind != "connected" {
+				return
+			}
+			current, ok := p.findProfile(profile.ID)
+			if !ok || current.Revision != profile.Revision {
+				return
+			}
+			p.ensureBrowser(current)
+			p.focusConnectedProfile(current.ID)
+		}
+	}
+	p.executeCommand(c, cmd, ref, false, after)
 }
 
 func (p *sshPage) moveProfile(c *ui.Context, id protocol.SshID, folder string) {
@@ -1686,6 +1764,12 @@ func (p *sshPage) handleTransferAction(c *ui.Context, id protocol.RequestID, act
 // Sidebar callbacks and Shell workspace slots.
 
 func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
+	if !p.hasTerminal() {
+		if p.browsers[id] != nil {
+			p.fileProfile, p.selected = id, id
+		}
+		return
+	}
 	for _, info := range p.terminals {
 		if info.Status.Kind == "running" && info.Ssh != nil && *info.Ssh == id {
 			p.selectTerminal(info.ID, true)
@@ -1695,6 +1779,10 @@ func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
 }
 
 func (p *sshPage) disconnectProfile(c *ui.Context, id protocol.SshID) {
+	if !p.hasTerminal() {
+		p.releaseBrowser(id)
+		return
+	}
 	var ids []protocol.TerminalID
 	for _, info := range p.terminals {
 		if info.Status.Kind == "running" && info.Ssh != nil && *info.Ssh == id {
@@ -1777,7 +1865,10 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 			}
 		},
 	}
-	if len(p.terminals) > 0 {
+	if !p.hasTerminal() {
+		slots.Header = nil
+		slots.Close = func(c *ui.Context) { p.disconnectProfile(c, p.fileProfile) }
+	} else if len(p.terminals) > 0 {
 		slots.Tabs = p.renderTabs
 	}
 	if prof, ok := p.activeProfile(); ok {
@@ -1856,7 +1947,7 @@ func (p *sshPage) renderHeader(c *ui.Context) {
 // Main content rendering.
 
 func (p *sshPage) render(c *ui.Context) {
-	if p.services.TerminalLaunch != nil {
+	if p.hasTerminal() && p.services.TerminalLaunch != nil {
 		p.lastLaunch = p.services.TerminalLaunch(c)
 	}
 	pal := theme.Of(c)
@@ -1876,6 +1967,8 @@ func (p *sshPage) render(c *ui.Context) {
 				switch {
 				case !p.loaded || connecting:
 					ui.Box(c).Fill()
+				case !p.hasTerminal() && browser != nil:
+					ui.Column(c.Key("ssh-sftp-drawer")).Fill().MinHeight(0).MinWidth(0).Children(func() { p.renderFilesPanel(c, browser) })
 				case hasActive && p.sftpOpen && browser != nil:
 					p.renderTerminalWithSFTP(c, active, browser, pal)
 				case hasActive:

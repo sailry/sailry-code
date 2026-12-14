@@ -323,7 +323,7 @@ func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
 
 	bv.openSourcesDialog(proj)
 	tester.Frame()
-	for _, want := range []string{"ISSUE 订阅", "添加来源"} {
+	for _, want := range []string{"Issue 订阅", "添加来源"} {
 		if !tester.HasText(want) {
 			t.Errorf("sources dialog missing expected text %q", want)
 		}

@@ -1,0 +1,51 @@
+package archcheck_test
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// Inspect both production entry points. A settings menu disappearing at runtime
+// does not prove that an omitted implementation left the linked product.
+func TestProductModuleSelection(t *testing.T) {
+	const code = "github.com/sailry/sailry-code/modules/code/"
+	const harness = "github.com/sailry/sailry-harness/modules/"
+	for _, tc := range []struct {
+		tag             string
+		absent, present []string
+	}{
+		{"tasks", []string{code + "tasks/"}, []string{harness + "bot/desktop", harness + "bot/node"}},
+		{"bot", []string{harness + "bot/", code + "tasks/"}, []string{harness + "projects/desktop"}},
+		{"projects", []string{harness + "projects/", code + "tasks/"}, []string{harness + "bot/desktop"}},
+		{"databases", []string{code + "databases/"}, []string{code + "ssh/desktop"}},
+		{"files", []string{code + "files/", harness + "files/"}, []string{code + "git/desktop"}},
+		{"git", []string{code + "git/", code + "worktrees/"}, []string{code + "files/desktop"}},
+		{"worktrees", []string{code + "worktrees/"}, []string{code + "git/node"}},
+		{"welcome", []string{code + "welcome/"}, []string{harness + "projects/desktop"}},
+		{"ssh", []string{code + "ssh/desktop", code + "ssh/node"}, []string{code + "databases/node", code + "terminal/desktop"}},
+		{"speech", []string{harness + "speech/"}, []string{code + "terminal/desktop"}},
+		{"knowledge", []string{harness + "knowledge/"}, []string{harness + "memory/desktop"}},
+		{"memory", []string{harness + "memory/"}, []string{harness + "knowledge/desktop/citations"}},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags=sailry_no_"+tc.tag, "./cmd/sailry-code-desktop", "./cmd/sailry-code-host")
+			cmd.Dir = repoRoot(t)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("list dependencies: %v\n%s", err, output)
+			}
+			deps := "\n" + string(output)
+			for _, p := range tc.absent {
+				if strings.Contains(deps, "\n"+p) {
+					t.Errorf("retained %s", p)
+				}
+			}
+			for _, p := range tc.present {
+				if !strings.Contains(deps, "\n"+p+"\n") {
+					t.Errorf("dropped %s", p)
+				}
+			}
+		})
+	}
+}

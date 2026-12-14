@@ -40,7 +40,7 @@ func (b *boardView) subscriptionRow(c *ui.Context, contact string, src service.P
 		d.startEdit(src)
 		b.connectorAccounts(true)
 	}
-	kit.InspectorActionRow(c, "issue-source-"+src.ID, name, editLabel, false, edit, func() {
+	kit.InspectorStatusRow(c, "issue-source-"+src.ID, name, editLabel, false, edit, func() {
 		tone := pal.Success
 		if !src.Enabled {
 			tone = pal.SecondaryInk()
@@ -50,6 +50,7 @@ func (b *boardView) subscriptionRow(c *ui.Context, contact string, src service.P
 		ui.Icon(c, icons.Inbox).FontSize(16).TextColor(tone)
 		label := ui.Text(c, name).Grow(1).MinWidth(0).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
 		kit.Tooltip(c, label, strings.TrimSpace(b.projectName(src.Project)+"  "+target+"  "+src.Cursor.LastError))
+	}, func() {
 		status := engineeringSourceLabel(c, src.Kind)
 		if !src.Enabled {
 			status = i18n.T(c, "tasks_paused")

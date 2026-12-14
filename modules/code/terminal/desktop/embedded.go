@@ -108,11 +108,9 @@ func (rt *terminalRuntime) mountEmbedded(
 					ready: make(chan struct{}), info: snapshot.Info, self: owner.ControllerID(),
 				}
 				scoped := &embeddedTerminalConn{terminalConn: connection, execute: execute}
-				terminal, err = myterminal.New(myterminal.Options{
-					Conn: scoped, ResizeByConn: true, ClipboardRead: myterminal.ClipboardAsk, Transparent: true,
-					Font:    terminalFont(display),
-					OnClear: func(myterminal.Clear) bool { connection.clearScreen(); return true },
-				})
+				options := terminalOptions(scoped, display)
+				options.OnClear = func(myterminal.Clear) bool { connection.clearScreen(); return true }
+				terminal, err = myterminal.New(options)
 				if err == nil {
 					connection.terminal = terminal
 					close(connection.ready)

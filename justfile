@@ -13,6 +13,16 @@ bootstrap:
 desktop *args:
     bash dev.sh desktop ${1+"$@"}
 
+# Inspect captured registrations or use 'just event source' for static call sites.
+[positional-arguments]
+event *args:
+    bash dev.sh event ${1+"$@"}
+
+# List captured turn IDs or inspect one turn using --turn ID.
+[positional-arguments]
+trace *args:
+    bash dev.sh trace ${1+"$@"}
+
 # Prepare the required local Turso library, or use SAILRY_TURSO_LIB.
 native:
     bash dev.sh native

@@ -4,15 +4,13 @@ import (
 	"fmt"
 	"os"
 
-	gitservice "github.com/sailry/sailry-code/modules/code/git/service"
-
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	"github.com/sailry/sailry-code/internal/product"
 	"github.com/sailry/sailry-harness/sdk/host"
 )
 
 func main() {
-	if handled, err := gitservice.RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
+	if handled, err := codehost.RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
 		if err != nil {
 			os.Exit(1)
 		}

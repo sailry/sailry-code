@@ -177,9 +177,6 @@ func validateStoredWakeUsage(u ProjectWakeUsage) error {
 	if u.Project == (protocol.ProjectID{}) || !validWakeUsageDay(u.Day) || u.Count < 0 {
 		return errors.New("invalid project wake usage record")
 	}
-	if len(u.EventKeys) > MaxProjectDailyWakeLimit*2 {
-		return errors.New("invalid project wake usage keys")
-	}
 	for _, k := range u.EventKeys {
 		if k == "" || len(k) > maxWakeEventKeyBytes || strings.TrimSpace(k) != k || strings.ContainsFunc(k, unicode.IsControl) {
 			return errors.New("invalid project wake usage key")
@@ -202,13 +199,6 @@ func (data *storeData) pruneWakeUsage(now time.Time) {
 	data.WakeUsage = kept
 }
 
-func (data *storeData) effectiveWakeLimit(project protocol.ProjectID) int {
-	if idx := data.charterIndex(project); idx >= 0 {
-		return data.Charters[idx].EffectiveDailyWakeLimit()
-	}
-	return DefaultProjectDailyWakeLimit
-}
-
 func normalizeWakeEventKey(eventKey string) string {
 	eventKey = strings.TrimSpace(eventKey)
 	if len(eventKey) > maxWakeEventKeyBytes {
@@ -220,8 +210,8 @@ func normalizeWakeEventKey(eventKey string) string {
 	return eventKey
 }
 
-// ReserveProjectWakeBudget atomically checks whether project has remaining UTC
-// daily wake budget for now and, if allowed, increments the day's counter.
+// ReserveProjectWakeBudget records usage only. The legacy return values are
+// always allowed=true and limit=0 (unlimited) on success.
 // Passing a non-empty eventKey makes repeated calls for the same wake event
 // idempotent without double-counting (returning newlyReserved == false).
 func (s *Store) ReserveProjectWakeBudget(project protocol.ProjectID, now time.Time, eventKey string) (allowed bool, newlyReserved bool, used int, limit int, err error) {
@@ -239,7 +229,6 @@ func (s *Store) ReserveProjectWakeBudget(project protocol.ProjectID, now time.Ti
 	if err != nil {
 		return false, false, 0, 0, err
 	}
-	limit = data.effectiveWakeLimit(project)
 	day := wakeUsageDay(now)
 	data.pruneWakeUsage(now)
 
@@ -251,18 +240,12 @@ func (s *Store) ReserveProjectWakeBudget(project protocol.ProjectID, now time.Ti
 		if eventKey != "" && slices.Contains(entry.EventKeys, eventKey) {
 			return true, false, entry.Count, limit, nil
 		}
-		if entry.Count >= limit {
-			return false, false, entry.Count, limit, nil
-		}
 		entry.Count++
-		if eventKey != "" && len(entry.EventKeys) < MaxProjectDailyWakeLimit*2 {
+		if eventKey != "" {
 			entry.EventKeys = append(entry.EventKeys, eventKey)
 		}
 		used = entry.Count
 	} else {
-		if limit <= 0 {
-			return false, false, 0, limit, nil
-		}
 		entry := ProjectWakeUsage{
 			Project: project,
 			Day:     day,
@@ -281,7 +264,7 @@ func (s *Store) ReserveProjectWakeBudget(project protocol.ProjectID, now time.Ti
 	return true, true, used, limit, nil
 }
 
-// ReleaseProjectWakeBudget rolls back a newly reserved wake budget slot when
+// ReleaseProjectWakeBudget rolls back a newly recorded wake when
 // queueing the module turn fails.
 func (s *Store) ReleaseProjectWakeBudget(project protocol.ProjectID, now time.Time, eventKey string) error {
 	if project == (protocol.ProjectID{}) {
@@ -321,11 +304,10 @@ func (s *Store) ReleaseProjectWakeBudget(project protocol.ProjectID, now time.Ti
 	return s.save(data)
 }
 
-// ProjectWakeUsageToday returns today's UTC wake turn count and effective daily
-// budget for project.
+// ProjectWakeUsageToday returns today's UTC wake turn count and a zero limit (unlimited).
 func (s *Store) ProjectWakeUsageToday(project protocol.ProjectID, now time.Time) (used int, limit int, err error) {
 	if project == (protocol.ProjectID{}) {
-		return 0, DefaultProjectDailyWakeLimit, nil
+		return 0, 0, nil
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -336,7 +318,6 @@ func (s *Store) ProjectWakeUsageToday(project protocol.ProjectID, now time.Time)
 	if err != nil {
 		return 0, 0, err
 	}
-	limit = data.effectiveWakeLimit(project)
 	day := wakeUsageDay(now)
 	for _, u := range data.WakeUsage {
 		if u.Project == project && u.Day == day {

@@ -1,3 +1,5 @@
+//go:build !(sailry_no_tasks || sailry_no_bot || sailry_no_projects)
+
 package codedesktop
 
 import (
@@ -137,17 +139,21 @@ func DemoSeed(ctx context.Context, w desktop.DemoWorkspace) error {
 	}
 
 	// 3. Synthetic local SQLite database and synthetic SSH profile.
-	dbPath := filepath.Join(w.ProjectRoot, "beacon-metrics.db")
-	if err := seedDemoSQLite(dbPath, copy); err != nil {
-		return fmt.Errorf("seed demo sqlite: %w", err)
+	if demoDatabase {
+		dbPath := filepath.Join(w.ProjectRoot, "beacon-metrics.db")
+		if err := seedDemoSQLite(dbPath, copy); err != nil {
+			return fmt.Errorf("seed demo sqlite: %w", err)
+		}
+		if err := ensureDemoDatabase(ctx, w, copy.databaseName, dbPath); err != nil {
+			return fmt.Errorf("register demo database: %w", err)
+		}
 	}
-	if err := ensureDemoDatabase(ctx, w, copy.databaseName, dbPath); err != nil {
-		return fmt.Errorf("register demo database: %w", err)
-	}
-	if err := ensureDemoSSH(ctx, w, copy.sshName, harbor.ID); err != nil {
-		return fmt.Errorf("register demo ssh: %w", err)
-	}
+	if demoSSH {
+		if err := ensureDemoSSH(ctx, w, copy.sshName, harbor.ID); err != nil {
+			return fmt.Errorf("register demo ssh: %w", err)
+		}
 
+	}
 	// 4. Seeded conversations and Boss Mode tasks.
 	store := workitems.NewStore(w.ProfileDir)
 	existingItems, _, err := store.Read()

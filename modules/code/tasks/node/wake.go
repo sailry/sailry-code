@@ -294,9 +294,9 @@ func escalateNeedsInputBlockedInbox(
 	return blockedItem, created || changed, created || blockedItem.State == assistant.InboxOpen
 }
 
-func formatBudgetFallbackBriefSummary(digest assistant.ProjectDigest) string {
+func formatFallbackBriefSummary(digest assistant.ProjectDigest) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Automated digest brief (daily wake turn budget reached): todo=%d, in progress=%d, in review=%d, done=%d.",
+	fmt.Fprintf(&b, "Automated digest brief (host limit reached): todo=%d, in progress=%d, in review=%d, done=%d.",
 		digest.Counts.Todo, digest.Counts.InProgress, digest.Counts.InReview, digest.Counts.Done)
 	if len(digest.RecentRecords) > 0 {
 		fmt.Fprintf(&b, " %d board update(s) since last brief.", len(digest.RecentRecords))
@@ -375,15 +375,10 @@ func queueProjectWakeTurn(
 ) (bool, error) {
 	var newlyReserved bool
 	if svc != nil && svc.store != nil {
-		var allowed bool
 		var err error
-		allowed, newlyReserved, _, _, err = svc.store.ReserveProjectWakeBudget(charter.Project, now, idempotencyKey)
+		_, newlyReserved, _, _, err = svc.store.ReserveProjectWakeBudget(charter.Project, now, idempotencyKey)
 		if err != nil {
 			return false, err
-		}
-		if !allowed {
-			// Per-project UTC daily wake budget exhausted; degrade gracefully.
-			return false, nil
 		}
 	}
 	_, _, err := queueLeadTurn(ctx, host, svc, charter, text, origin, idempotencyKey)
@@ -395,7 +390,7 @@ func queueProjectWakeTurn(
 			return false, nil
 		}
 		if faultIs(err, protocol.ErrorCodeLimitExceeded) {
-			// Respect Harness's daily module turn budget without failing or retrying.
+			// A host limit is not a retryable queue error.
 			return false, nil
 		}
 		if faultIs(err, protocol.ErrorCodeNotFound) {
@@ -457,11 +452,10 @@ func handleBriefWake(ctx context.Context, host native.Host, event native.WakeEve
 		return postWakeBriefReport(ctx, host, svc, charter, noChangeBriefSummary, event.ID, snapshot, now)
 	}
 
-	// Scheduled briefs are outside the per-project daily wake budget (at most
-	// one per schedule slot). Persist the digest snapshot and wake event ID
+	// Persist the digest snapshot and wake event ID
 	// before queueing so post_project_report advances cursors ONLY up to this
 	// snapshot and atomically records WakeHandled even across Node restarts.
-	// If Harness's module daily turn budget is spent, fall back to writing a
+	// If Harness rejects admission due to a limit, fall back to writing a
 	// Go-generated digest brief instead of returning nil.
 	wakeID := eventIDKey(event.ID)
 	if wakeID != "" {
@@ -480,7 +474,7 @@ func handleBriefWake(ctx context.Context, host native.Host, event native.WakeEve
 	_, turnID, err := queueLeadTurn(ctx, host, svc, charter, prompt, dailyBriefOrigin(), wakeID)
 	if err != nil {
 		if faultIs(err, protocol.ErrorCodeLimitExceeded) {
-			return postWakeBriefReport(ctx, host, svc, charter, formatBudgetFallbackBriefSummary(digest), event.ID, snapshot, now)
+			return postWakeBriefReport(ctx, host, svc, charter, formatFallbackBriefSummary(digest), event.ID, snapshot, now)
 		}
 		if wakeID != "" {
 			_ = svc.store.DeletePendingBriefWake(projectID, wakeID)

@@ -1,3 +1,5 @@
+//go:build !sailry_no_terminal
+
 package service
 
 import (
@@ -10,6 +12,8 @@ import (
 	terminalservice "github.com/sailry/sailry-code/modules/code/terminal/service"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+type terminalOpener = func(context.Context, terminalservice.Launch) (protocol.TerminalInfo, error)
 
 // sshTerminalTimeout bounds connecting and requesting the remote shell.
 const sshTerminalTimeout = 30 * time.Second

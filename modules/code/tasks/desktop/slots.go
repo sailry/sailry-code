@@ -3,7 +3,6 @@ package desktop
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -18,33 +17,25 @@ import (
 )
 
 func (b *boardView) decorateSidebarItem(_ *ui.Context, contact bot.ContactView) bot.SidebarBadge {
-	waiting, abnormal, running, _ := b.contactTasks(contact.Key)
-	waitingCount := b.contactWaitingCount(contact.Node, contact.Key)
-	if waitingCount == 0 {
-		waitingCount = len(waiting)
-	}
+	waitingCount, abnormal, running := b.contactCounts(contact.Node, contact.Key)
 	return bot.SidebarBadge{
 		WaitingCount: waitingCount,
-		Running:      len(running) > 0,
-		Failed:       len(abnormal) > 0,
+		Running:      running > 0,
+		Failed:       abnormal > 0,
 	}
 }
 
 func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.OverviewMeta {
 	b.bindTaskContact(sctx)
-	waiting, abnormal, running, _ := b.contactTasks(sctx.Contact.Key)
-	waitingCount := b.contactWaitingCount(sctx.Node, sctx.Contact.Key)
-	if waitingCount == 0 {
-		waitingCount = len(waiting)
-	}
-	attentionCount := waitingCount + len(abnormal)
+	waitingCount, abnormal, running := b.contactCounts(sctx.Node, sctx.Contact.Key)
+	attentionCount := waitingCount + abnormal
 	badge := attentionCount
 	if badge == 0 {
-		badge = len(running)
+		badge = running
 	}
 	return &bot.OverviewMeta{
 		Icon:       icons.Tasks,
-		Active:     len(running) > 0,
+		Active:     running > 0,
 		Badge:      badge,
 		Attention:  attentionCount > 0,
 		EmptyLabel: i18n.T(c, "tasks_empty"),
@@ -57,14 +48,14 @@ func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	renderCharterDialog(c, b, sctx.CanWrite)
 	renderSourcesDialog(c, b, sctx.CanWrite)
 
-	waiting, _, running, _ := b.contactTasks(sctx.Contact.Key)
+	rows := b.contactTasks(sctx.Contact.Key)
 	var preReviewing []service.Item
-	for _, it := range running {
+	for _, it := range rows.running {
 		if b.itemIsPreReviewing(it) {
 			preReviewing = append(preReviewing, it)
 		}
 	}
-	for _, it := range waiting {
+	for _, it := range rows.waiting {
 		if b.itemIsPreReviewing(it) {
 			preReviewing = append(preReviewing, it)
 		}
@@ -101,11 +92,30 @@ func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	})
 }
 
+func inspectorHint(c *ui.Context, key string) {
+	label := i18n.T(c, key)
+	hint := ui.Text(c.Key("hint"), label).FontSize(kit.RowFont).TextColor(theme.Of(c).SecondaryInk()).SingleLine().Ellipsis("…").MinWidth(0).MaxWidthPercent(45).Shrink(1)
+	kit.Tooltip(c, hint, label)
+}
+
+func inspectorAdd(c *ui.Context, label string, enabled bool, run func()) {
+	button := ui.ButtonBase(c.Key("add")).Label(label).Disabled(!enabled).OnClick(run).Height(34).MarginStart(23).
+		Gap(7).Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).TextColor(theme.Of(c).Primary)
+	if !enabled {
+		button.TextColor(theme.Of(c).SecondaryInk())
+	}
+	button.Children(func() {
+		ui.Icon(c, icons.Plus).FontSize(14).Shrink(0)
+		ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+	})
+}
+
 func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) []bot.InspectorSection {
 	b.bindTaskContact(sctx)
 	key := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
-	waiting, abnormal, running, done := b.contactTasks(key)
-	tasks := slices.Concat(waiting, abnormal, running, done)
+	rows := b.contactTasks(key)
+	tasks := rows.all
+	active := len(tasks) - len(rows.done)
 	all := b.charterProjects()
 	var bound []projectNavRow
 	for _, p := range all {
@@ -115,10 +125,26 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 	}
 	subscriptions := b.subscriptions(key)
 	issues := b.openIssues(key, protocol.ProjectID{})
+	canInspect := sctx.CanWrite && len(all) > 0
+	inspect := func(c *ui.Context) { charterDialogOf(c).startBatch(key, sctx.Contact.Name, all) }
+	subscribe := func(c *ui.Context) {
+		if len(all) == 0 {
+			b.postFailedToast(i18n.T(c, "tasks_subscription_project_needed"))
+			return
+		}
+		d := sourcesDialogOf(c)
+		*d = sourcesDialogState{lastSeq: d.lastSeq, open: true, contact: key, project: all[0].ProjectID}
+		d.startAdd()
+		b.connectorAccounts(true)
+	}
+	feedback := func(c *ui.Context) { b.router.openFeedback(c, feedbackSelection{contact: key}) }
 	return []bot.InspectorSection{
-		{ID: "tasks", Title: i18n.T(c, "tasks_tab_tasks"), Order: 10, Empty: len(tasks) == 0, Count: len(tasks), Badge: len(tasks) - len(done),
+		{ID: "tasks", Title: i18n.T(c, "tasks_tab_tasks"), Order: 10, Empty: active == 0, Count: active, Badge: active,
 			Actions: func(c *ui.Context, close func()) {
-				kit.IconButton(c.Key("timeline"), icons.Tasks, i18n.T(c, "tasks_view_timeline"), 24, false).OnClick(func() {
+				if active == 0 {
+					inspectorHint(c, "tasks_empty")
+				}
+				kit.IconButton(c.Key("timeline"), icons.Tasks, i18n.T(c, "tasks_view_timeline"), 30, false).OnClick(func() {
 					if close != nil {
 						close()
 					}
@@ -127,21 +153,18 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 			},
 			Render: func(c *ui.Context, close func()) {
 				if len(tasks) == 0 {
-					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_empty"))
+					ui.Text(c, i18n.T(c, "tasks_history_empty")).FontSize(kit.RowFont).TextColor(theme.Of(c).MutedForeground).LineHeight(1.7).PaddingStart(23).FillWidth()
 					return
 				}
 				kit.InspectorList(c, len(tasks), 2, func(c *ui.Context, i int) {
 					item := tasks[i]
 					pal := theme.Of(c)
 					label, tone, _ := taskStatus(c, b, item)
-					if i < len(waiting) && !item.NeedsOwnerAction() {
+					if i < len(rows.waiting) && !item.NeedsOwnerAction() {
 						tone = pal.Warning
 						label = i18n.T(c, "tasks_waiting")
 					}
-					row := ui.ButtonBase(c.Key(item.ID)).FillWidth().Height(34).PaddingX(8).AlignItems(ui.Center).Gap(10).Radius(pal.Radius).Label(item.Title).Cursor(ui.CursorPointer)
-					if row.Hovered() {
-						row.Background(pal.Hover)
-					}
+					row := kit.InspectorButton(c.Key(item.ID), item.Title)
 					row.OnClick(func() {
 						if close != nil {
 							close()
@@ -150,56 +173,61 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 					})
 					bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
 					row.Children(func() {
-						if b.itemIsBusy(item) {
-							kit.Loader(c, 14)
+						if item.Finished() {
+							ui.Icon(c, icons.Tasks).FontSize(16).Shrink(0).TextColor(pal.MutedForeground)
+						} else if b.itemIsBusy(item) {
+							kit.Loader(c, 16)
 						} else {
-							ui.Box(c).Size(7, 7).MarginX(3).Radius(4).Background(tone)
+							ui.Box(c).Size(7, 7).MarginX(4).Radius(4).Background(tone).Shrink(0)
 						}
-						ui.Text(c, item.Title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+						title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
+						name := ui.Text(c, title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Basis(0).MinWidth(0)
+						kit.Tooltip(c, name, title)
+						status := ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.SecondaryInk()).SingleLine().MaxWidthPercent(46).Ellipsis("…").Shrink(0)
+						kit.Tooltip(c, status, label)
 					})
 				})
 			}},
 		{ID: "projects", Title: i18n.T(c, "tasks_tab_projects"), Order: 30, Count: len(bound), Empty: len(bound) == 0,
 			Actions: func(c *ui.Context, close func()) {
-				kit.IconButton(c.Key("inspect"), icons.Plus, i18n.T(c, "tasks_bind_project"), 24, false).Disabled(!sctx.CanWrite || len(all) == 0).OnClick(func() {
-					charterDialogOf(c).startBatch(key, sctx.Contact.Name, all)
-				})
+				if len(bound) == 0 {
+					inspectorHint(c, "tasks_projects_empty")
+				}
+				kit.IconButton(c.Key("inspect"), icons.Plus, i18n.T(c, "tasks_bind_project"), 30, false).Disabled(!canInspect).OnClick(func() { inspect(c) })
 			},
 			Render: func(c *ui.Context, close func()) {
 				if len(bound) == 0 {
-					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_projects_empty"))
+					ui.Text(c, i18n.T(c, "tasks_inspection_setup")).FontSize(kit.RowFont).TextColor(theme.Of(c).MutedForeground).LineHeight(1.7).PaddingStart(23).FillWidth()
+					inspectorAdd(c, i18n.T(c, "tasks_inspection_add"), canInspect, func() { inspect(c) })
 					return
 				}
 				kit.InspectorList(c, len(bound), 2, func(c *ui.Context, i int) { b.inspectionRow(c, bound[i], sctx.CanWrite) })
 			}},
 		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: len(subscriptions), Empty: len(subscriptions) == 0,
 			Actions: func(c *ui.Context, _ func()) {
-				kit.IconButton(c.Key("add-source"), icons.Plus, i18n.T(c, "tasks_subscription_add"), 24, false).Disabled(!sctx.CanWrite).OnClick(func() {
-					if len(all) == 0 {
-						b.postFailedToast(i18n.T(c, "tasks_subscription_project_needed"))
-						return
-					}
-					d := sourcesDialogOf(c)
-					*d = sourcesDialogState{lastSeq: d.lastSeq, open: true, contact: key, project: all[0].ProjectID}
-					d.startAdd()
-					b.connectorAccounts(true)
-				})
+				kit.IconButton(c.Key("add-source"), icons.Plus, i18n.T(c, "tasks_subscription_add"), 30, false).Disabled(!sctx.CanWrite).OnClick(func() { subscribe(c) })
 			},
 			Render: func(c *ui.Context, _ func()) {
 				if len(subscriptions) == 0 {
-					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_subscription_empty"))
+					inspectorAdd(c, i18n.T(c, "tasks_subscription_choose"), sctx.CanWrite, func() { subscribe(c) })
 					return
 				}
 				kit.InspectorList(c, len(subscriptions), 2, func(c *ui.Context, i int) { b.subscriptionRow(c, key, subscriptions[i], sctx.CanWrite) })
 			}},
 		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: len(issues), Empty: len(issues) == 0,
 			Actions: func(c *ui.Context, _ func()) {
-				kit.IconButton(c.Key("view-feedback"), icons.Maximize, i18n.T(c, "tasks_feedback_all"), 24, false).OnClick(func() { b.router.openFeedback(c, feedbackSelection{contact: key}) })
+				kit.IconButton(c.Key("view-feedback"), icons.Maximize, i18n.T(c, "tasks_feedback_all"), 30, false).OnClick(func() { feedback(c) })
 			},
 			Render: func(c *ui.Context, close func()) {
 				if len(issues) == 0 {
-					kit.SidebarEmptyRow(c, i18n.T(c, "tasks_feedback_empty"))
+					pal := theme.Of(c)
+					label := i18n.T(c, "tasks_feedback_view")
+					row := kit.InspectorButton(c.Key("feedback"), label).OnClick(func() { feedback(c) })
+					row.Children(func() {
+						ui.Icon(c, icons.Inbox).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
+						ui.Text(c, label).Grow(1).MinWidth(0).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
+						ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
+					})
 					return
 				}
 				kit.InspectorList(c, len(issues), 2, func(c *ui.Context, i int) {
@@ -216,9 +244,13 @@ func (b *boardView) inspectionRow(c *ui.Context, project projectNavRow, canWrite
 	pid := project.ProjectID
 	cfg := i18n.T(c, "tasks_project_configure")
 	edit := func() { b.openCharterDialog(pid) }
-	kit.InspectorActionRow(c, "tasks-proj-more-"+pid.String(), project.Name, cfg, false, edit, func() {
-		ui.Icon(c, icons.Folder).FontSize(16).TextColor(pal.MutedForeground)
-		ui.Text(c, project.Name).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+	kit.InspectorStatusRow(c, "tasks-proj-more-"+pid.String(), project.Name, cfg, false, edit, func() {
+		ui.Box(c).Size(22, 22).Shrink(0).Center().Children(func() {
+			ui.Icon(c, icons.Folder).FontSize(18).TextColor(pal.MutedForeground)
+		})
+		name := ui.Text(c, project.Name).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
+		kit.Tooltip(c, name, project.Name)
+	}, func() {
 		label := i18n.T(c, "tasks_inspection_paused")
 		switch {
 		case ch.InspectionPaused:
@@ -228,8 +260,14 @@ func (b *boardView) inspectionRow(c *ui.Context, project projectNavRow, canWrite
 		case ch.Brief.Enabled:
 			label = i18n.T(c, "tasks_report_brief")
 		}
-		ui.Icon(c, icons.Clock).FontSize(14).TextColor(pal.MutedForeground)
-		ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Shrink(0)
+		rate := ui.Row(c.Key("rate")).AlignItems(ui.Center).Gap(7).MinWidth(0).Shrink(1).TextColor(pal.SecondaryInk())
+		kit.Tooltip(c, rate, label)
+		rate.Children(func() {
+			if !ch.InspectionPaused && (ch.Heartbeat > 0 || ch.Brief.Enabled) {
+				ui.Icon(c, icons.Clock).FontSize(15).Shrink(0)
+			}
+			ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+		})
 	}, func(m *kit.Menu) {
 		if m.Item(cfg).Chosen() {
 			edit()
@@ -338,6 +376,8 @@ func renderTaskGroups(
 							ui.Row(c.Key("status-slot")).Size(14, 14).Center().Shrink(0).Children(func() {
 								if filter == timelineFilterRunning && (bv.itemHasRunningSession(item) || item.PreReviewStatus == service.PreReviewPending) {
 									kit.Loader(c, 12)
+								} else if item.Status == service.Cancelled {
+									ui.Icon(c, icons.CircleX).FontSize(14).TextColor(pal.SecondaryInk())
 								} else {
 									ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(tone).Shrink(0)
 								}
@@ -398,6 +438,9 @@ func renderTaskGroups(
 		return "", it.CreatedAt
 	})
 	renderGroup("done", i18n.T(c, "tasks_recent_done"), pal.Success, timelineFilterDone, recentDone, func(it service.Item) (string, int64) {
+		if it.Status == service.Cancelled {
+			return statusLabel(c, it.Status), it.UpdatedAt
+		}
 		return "", it.UpdatedAt
 	})
 
@@ -475,11 +518,7 @@ func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *t
 
 func (b *boardView) buildProfileStats(c *ui.Context, sctx bot.SlotContext) []bot.ProfileStat {
 	b.bindTaskContact(sctx)
-	waiting, _, running, _ := b.contactTasks(sctx.Contact.Key)
-	waitingCount := b.contactWaitingCount(sctx.Node, sctx.Contact.Key)
-	if waitingCount == 0 {
-		waitingCount = len(waiting)
-	}
+	waitingCount, _, running := b.contactCounts(sctx.Node, sctx.Contact.Key)
 	return []bot.ProfileStat{
 		{
 			Key:       "tasks-waiting",
@@ -490,7 +529,7 @@ func (b *boardView) buildProfileStats(c *ui.Context, sctx bot.SlotContext) []bot
 		{
 			Key:   "tasks-running",
 			Label: i18n.T(c, "tasks_running"),
-			Value: fmt.Sprint(len(running)),
+			Value: fmt.Sprint(running),
 		},
 	}
 }

@@ -562,8 +562,8 @@ func TestStage2L6L7BriefNoChangesBudgetFallbackAndRestartDedupe(t *testing.T) {
 			beforeCursors.Cursor, beforeCursors.InboxCursor, afterManual.Cursor, afterManual.InboxCursor)
 	}
 
-	// L7 budget rule: exhaust per-project DailyWakeLimit (1/1) via heartbeat -> scheduled brief is OUTSIDE per-project budget!
-	if _, _, _, _, err := restartedStore.ReserveProjectWakeBudget(proj, now, "hb-exhaust"); err != nil {
+	// A legacy limit of one and prior heartbeat usage cannot block scheduled briefs.
+	if _, _, _, _, err := restartedStore.ReserveProjectWakeBudget(proj, now, "hb-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
@@ -585,7 +585,7 @@ func TestStage2L6L7BriefNoChangesBudgetFallbackAndRestartDedupe(t *testing.T) {
 		t.Fatalf("brief wake on budget spent returned error: %v", err)
 	}
 	repsAfterFallback, _ := restartedStore.ListReports(proj, 20)
-	if len(repsAfterFallback) != len(repsBeforeFallback)+1 || !strings.Contains(repsAfterFallback[0].Summary, "Automated digest brief") {
+	if len(repsAfterFallback) != len(repsBeforeFallback)+1 || !strings.Contains(repsAfterFallback[0].Summary, "Automated digest brief (host limit reached)") {
 		t.Fatalf("expected Go-generated digest brief when budget spent, got %+v", repsAfterFallback)
 	}
 	host.queueTurnErr = nil

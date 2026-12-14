@@ -30,7 +30,6 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		deskSess protocol.SessionID
-		execRuns int
 	)
 	owner := nodetest.Start(t, profile, nil, node.Options{
 		Assembly: codehost.Assembly(),
@@ -43,7 +42,6 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 			if b.Session == deskSess {
 				return desk, nil
 			}
-			execRuns++
 			return nodetest.NewScript(nodetest.Step{Text: "Execution resumed and completed."}), nil
 		},
 	})
@@ -109,23 +107,33 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 		t.Fatalf("dispatched task card with execution session not created: %+v", item)
 	}
 
-	// Wait for the initial execution run to finish before marking NeedsInput.
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := execRuns
-		mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	// Binding the model only starts execution. Wait for the worker, not just
+	// the lead, before creating the next question against the card revision.
+	waitWorker := func(n int) {
+		t.Helper()
+		waitP1b(t, 10*time.Second, "worker turn completion", func() bool {
+			runs := readP1bConversation(t, owner, item.Assignment).Page.Runs
+			return len(runs) >= n && runs[n-1].Status == protocol.ConversationStatusCompleted
+		})
 	}
-
-	// Re-read latest item revision and mark NeedsInput.
-	cur, ok, err := board.Item(item.ID)
-	if err != nil || !ok {
-		t.Fatalf("board.Item: found=%v err=%v", ok, err)
+	// The completed run is visible before its work report and owner pre-review
+	// finish updating the card. Let both settle before staging a new question.
+	waitPreReview := func() assistant.Item {
+		t.Helper()
+		var card assistant.Item
+		waitP1b(t, 10*time.Second, "owner pre-review completion", func() bool {
+			cur, ok, err := board.Item(item.ID)
+			if err != nil || !ok {
+				t.Fatalf("board.Item: found=%v err=%v", ok, err)
+			}
+			card = cur
+			return card.PreReviewStatus == assistant.PreReviewPassed
+		})
+		return card
 	}
+	waitWorker(1)
+	cur := waitPreReview()
+	var err error
 	if cur.Status != assistant.InProgress {
 		cur, err = board.Move(cur.ID, cur.Revision, assistant.InProgress)
 		if err != nil {
@@ -156,12 +164,14 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 	if strings.Contains(obs, "permission_denied") || strings.Contains(obs, "resource access is unavailable") {
 		t.Fatalf("answer_task_question from group chat failed with permission error: %s", obs)
 	}
+	waitWorker(2)
 	afterTool, ok, err := board.Item(cur.ID)
 	if err != nil || !ok || afterTool.NeedsInput != "" {
 		t.Fatalf("expected NeedsInput cleared after answer_task_question, got item=%+v err=%v", afterTool, err)
 	}
 
 	// 2. Re-arm NeedsInput and invoke direct card_answer RPC.
+	afterTool = waitPreReview()
 	if afterTool.Status != assistant.InProgress {
 		afterTool, err = board.Move(afterTool.ID, afterTool.Revision, assistant.InProgress)
 		if err != nil {
@@ -183,6 +193,7 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 	if res.NeedsInput != "" {
 		t.Fatalf("card_answer RPC did not clear NeedsInput: %+v", res)
 	}
+	waitWorker(3)
 }
 
 // TestDispatchWithOrchestrationAndContinueDoneTask exercises the real Harness

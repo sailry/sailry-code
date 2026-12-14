@@ -243,13 +243,13 @@ func ComputeContactWaitingCounts(
 		return leadByProj[it.Project]
 	}
 
-	itemsByID := make(map[uint64]Item, len(items))
+	itemsByID := make(map[uint64]int, len(items))
 	countedItems := make(map[uint64]bool)
-	for _, it := range items {
+	for i, it := range items {
 		if node != (protocol.NodeID{}) && it.Node != node {
 			continue
 		}
-		itemsByID[it.ID] = it
+		itemsByID[it.ID] = i
 		c := itemContact(it)
 		if c != "" {
 			if it.Assignment != (protocol.SessionID{}) {
@@ -300,7 +300,7 @@ func ComputeContactWaitingCounts(
 			continue
 		case InboxReview:
 			linked, ok := itemsByID[inb.Item]
-			if !ok || !linked.NeedsOwnerReview() {
+			if !ok || !items[linked].NeedsOwnerReview() {
 				continue
 			}
 		case InboxApproval:
@@ -314,7 +314,7 @@ func ComputeContactWaitingCounts(
 		c := NormalizeContactKey(inb.Recipient)
 		if c == "" && inb.Item != 0 {
 			if linked, ok := itemsByID[inb.Item]; ok {
-				c = itemContact(linked)
+				c = itemContact(items[linked])
 			}
 		}
 		if c == "" && inb.Session != (protocol.SessionID{}) {

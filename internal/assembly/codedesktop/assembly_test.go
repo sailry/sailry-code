@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
+	"github.com/sailry/sailry-code/internal/features"
 	databases "github.com/sailry/sailry-code/modules/code/databases/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
@@ -54,13 +55,15 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	if len(assembly.MetricContributions) != len(base.MetricContributions) {
 		t.Fatal("Code is missing Harness composer and provider metrics")
 	}
-	if !assembly.HasPanelResource(native.Terminal) || !slices.ContainsFunc(assembly.SettingsPages, func(page settings.NativePage) bool { return page.Section == settings.Terminal }) {
-		t.Fatal("Code terminal actions or settings are absent")
+	if assembly.HasPanelResource(native.Terminal) != features.Terminal || features.Terminal != slices.ContainsFunc(assembly.SettingsPages, func(page settings.NativePage) bool { return page.Section == settings.Terminal }) {
+		t.Fatal("terminal actions or settings do not match the build")
 	}
-	app := native.NewPreview(assembly)
-	app.OpenWorkspaceTerminal("project-shell", "Project shell")
-	if app.ActiveTerminal() != "project-shell" {
-		t.Fatal("Code did not open the terminal workspace pane")
+	if features.Terminal {
+		app := native.NewPreview(assembly)
+		app.OpenWorkspaceTerminal("project-shell", "Project shell")
+		if app.ActiveTerminal() != "project-shell" {
+			t.Fatal("Code did not open the terminal workspace pane")
+		}
 	}
 	if assembly.ProviderUI == nil {
 		t.Fatal("base provider contribution is absent")
@@ -73,7 +76,11 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		for _, key := range []string{"git_page", "ssh", "terminal_environment", "terminal_variable", "tasks_tab_tasks", "tasks_tab_projects", "tasks_waiting", "bot_page_title"} {
+		keys := []string{"git_page", "ssh", "tasks_tab_tasks", "tasks_tab_projects", "tasks_waiting", "bot_page_title"}
+		if features.Terminal {
+			keys = append(keys, "terminal_environment", "terminal_variable")
+		}
+		for _, key := range keys {
 			if catalog.In(language, key) == key {
 				t.Errorf("%s is not localized in %s", key, language)
 			}

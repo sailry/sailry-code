@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 
-	terminalservice "github.com/sailry/sailry-code/modules/code/terminal/service"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -13,7 +12,7 @@ type Options struct {
 	ReadSSH       func(context.Context, protocol.SshID, uint64) (protocol.SshProfile, protocol.SshCredential, error)
 	WorkspaceRoot func(context.Context, protocol.WorktreeID, bool) (string, error)
 	Transfers     *node.Transfers
-	OpenTerminal  func(context.Context, terminalservice.Launch) (protocol.TerminalInfo, error)
+	OpenTerminal  terminalOpener
 	Installations *node.HostInstallations
 	Link          func() *node.Link
 }

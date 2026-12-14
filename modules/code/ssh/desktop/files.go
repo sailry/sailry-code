@@ -230,7 +230,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				pathBox.Children(func() {
 					label := i18n.T(c, "ssh_remote_path")
 					in := ui.TextInputBase(c.Key("path-input"), &b.pathInput).
-						Grow(1).FontSize(kit.RowFont).TextColor(pal.Foreground).PlaceholderColor(pal.MutedForeground).
+						Grow(1).FontSize(kit.RowFont).TextColor(pal.Foreground).PlaceholderColor(pal.HeadingInk()).
 						Label(label).Placeholder(label).Disabled(busy)
 					if b.needFocusPath {
 						in.Focus()
@@ -287,7 +287,13 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				}
 			})
 			kit.IconButton(c.Key("close"), icons.Close, i18n.T(c, "close"), 26, false).
-				Shrink(0).OnClick(func() { p.sftpOpen = false })
+				Shrink(0).OnClick(func() {
+				if !p.hasTerminal() {
+					p.releaseBrowser(b.profile.ID)
+					return
+				}
+				p.sftpOpen = false
+			})
 		})
 
 		// Body with flat table, empty/error states, context menu, and centered Busy overlay.

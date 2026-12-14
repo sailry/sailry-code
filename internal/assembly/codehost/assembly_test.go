@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	"github.com/sailry/sailry-code/internal/features"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	"github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
@@ -21,6 +22,9 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 		}
 	}
 
+	if !features.Terminal {
+		delete(development, "terminal")
+	}
 	assembly := codehost.Assembly()
 	if assembly.BundledDefaults == nil || len(assembly.BundledDefaults) != 0 {
 		t.Fatalf("Code must explicitly select no default plugins: %#v", assembly.BundledDefaults)
@@ -55,11 +59,21 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 			cmds := handler.RegisteredCommands()
 			_, hasDatabase = cmds["query_database"]
 			_, hasSSH = cmds["check_ssh"]
+			if id == "ssh" {
+				if _, ok := cmds["open_ssh_terminal"]; ok != features.Terminal {
+					t.Fatal("unexpected SSH terminal support")
+				}
+				for _, name := range []string{"browse_ssh_directory", "run_ssh", "transfer_ssh", "download_ssh_file", "finish_ssh_upload"} {
+					if _, ok := cmds[name]; !ok {
+						t.Errorf("SSH missing %s", name)
+					}
+				}
+			}
 			_, hasTerminal = cmds["create_terminal"]
 		}
 		database, ssh, terminal = database || hasDatabase, ssh || hasSSH, terminal || hasTerminal
 	}
-	if !hasGit || !hasWorktrees || !database || !ssh || !terminal {
+	if !hasGit || !hasWorktrees || !database || !ssh || terminal != features.Terminal {
 		t.Fatal("Code modules did not provide all development services")
 	}
 	for id, present := range development {

@@ -111,7 +111,11 @@ with Path(os.environ["FIXTURE_GO_LOG"]).open("a") as log:
                          "pprof": os.environ.get("SAILRY_PPROF"),
                          "goroot": os.environ.get("GOROOT"), "toolchain": os.environ.get("GOTOOLCHAIN"),
                          "cgo": os.environ.get("CGO_ENABLED")}) + "\\n")
-if args == ["mod", "edit", "-json"]:
+if args == ["run", module + "/cmd/harness", "modules", "--omit", "onnx", "--tags"]:
+    print("sailry_no_onnx")
+elif args == ["run", module + "/cmd/harness", "modules", "--omit", "speech", "--tags"]:
+    print("sailry_no_speech")
+elif args == ["mod", "edit", "-json"]:
     assert Path.cwd() == code
     metadata = {"Require": [{"Path": module, "Version": version}]}
     if "replace " + module in manifest:
@@ -447,17 +451,31 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
         self.assertEqual(desktop["cgo"], "0")
         self.assertFalse((self.code / ".runtime/profiles").exists())
 
-    def test_demo_stages_speech_next_to_go_run_executable(self):
+    def test_only_omitting_speech_disables_capture(self):
         harness = self.base / "local Harness"
         shutil.copytree(self.source / "native", harness / "native")
         (self.code / "go.work").write_text(f'go 1.27.3\nuse (\n.\n"{harness}"\n)\n')
-        files = ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]
-        lock = {"targets": {"aarch64-apple-darwin": {"files": [{"name": name} for name in files]}}}
-        (harness / "native/onnxruntime.lock.json").write_text(json.dumps(lock))
+        (harness / "native/capture").mkdir()
+        (harness / "native/capture/build.sh").touch()
+        self.assert_success(self.bootstrap("desktop", "demo", FIXTURE_LOCAL_HARNESS=str(harness), SAILRY_OMIT="onnx"))
+        launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
+        self.assertEqual(launch, ["run", "-tags", "sailry_no_onnx",
+                                  "-exec", "bash cmd/sailry-code-desktop/dev-run.sh",
+                                  "./cmd/sailry-code-desktop", "--demo"])
+        self.assert_success(self.bootstrap("desktop", "demo", FIXTURE_LOCAL_HARNESS=str(harness), SAILRY_OMIT="speech"))
+        launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
+        self.assertEqual(launch, ["run", "-tags", "sailry_no_speech", "./cmd/sailry-code-desktop", "--demo"])
+
+    def test_demo_stages_only_capture_even_with_cached_engines(self):
+        harness = self.base / "local Harness"
+        shutil.copytree(self.source / "native", harness / "native")
+        (self.code / "go.work").write_text(f'go 1.27.3\nuse (\n.\n"{harness}"\n)\n')
+        (harness / "native/capture").mkdir()
+        (harness / "native/capture/build.sh").touch()
+        files = ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib", "libllama.dylib", "libggml.dylib", "model.gguf"]
         native = harness / ".runtime/native/darwin-arm64"
         native.mkdir(parents=True)
-        files.append("libsailry-capture.dylib")
-        for name in files:
+        for name in [*files, "libsailry-capture.dylib"]:
             (native / name).write_text(name)
         self.assert_success(self.bootstrap("desktop", "demo", "en", FIXTURE_LOCAL_HARNESS=str(harness)))
         launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
@@ -469,8 +487,9 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
         self.tool(executable, f"""import sys
 from pathlib import Path
 assert sys.argv[1:] == ['--demo', '--demo-lang', 'en']
+assert Path(__file__).with_name("libsailry-capture.dylib").read_text() == "libsailry-capture.dylib"
 for name in {files!r}:
-    assert Path(__file__).with_name(name).read_text() == name
+    assert not Path(__file__).with_name(name).exists()
 """)
         subprocess.run(["bash", str(ROOT / "cmd/sailry-code-desktop/dev-run.sh"), str(executable), *launch[4:]],
                        check=True, env={**self.environment, "SAILRY_DEV_NATIVE": str(native),

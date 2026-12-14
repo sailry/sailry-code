@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/kernel"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"github.com/sailry/sailry-harness/sdk/sdktest"
@@ -224,12 +225,21 @@ func TestLegacyPluginChannelOwnerMessageRoutesToBotAndReplies(t *testing.T) {
 
 	// 5. Subscribe to EventBus for work.delivery.queued and complete the turn.
 	var busEvents []native.WorkDeliveryEvent
-	host.events.On(native.EventWorkDeliveryQueued, func(_ context.Context, payload any) error {
-		if ev, ok := payload.(native.WorkDeliveryEvent); ok {
+	kit, err := kernel.Start(t.Context(), kernel.Module{ID: "delivery-test", Register: func(s *kernel.Scope) error {
+		return kernel.On(s, native.EventWorkDeliveryQueued, func(_ context.Context, ev native.WorkDeliveryEvent) error {
 			busEvents = append(busEvents, ev)
+			return nil
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := kit.Close(); err != nil {
+			t.Error(err)
 		}
-		return nil
 	})
+	host.events = kit.Events()
 	mod.OnTurnCompleted(context.Background(), host, native.TurnCompletionEvent{
 		Session:   reportRes.SessionID,
 		Turn:      reportRes.TurnID,

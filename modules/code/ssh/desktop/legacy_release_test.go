@@ -73,7 +73,8 @@ func TestCodeSSHLegacyReleaseRuns(t *testing.T) {
 		t.Fatalf("legacy turn captured %v, approvals %d, peer commands %d", captured, approvals, peer.commands.Load())
 	}
 	if rejected := results["outside-scope"]; rejected == nil || rejected.Status != sdktest.ToolErrorStatus ||
-		!strings.Contains(string(rejected.Result.Value), "SSH connection is unavailable to this session") {
+		!strings.Contains(string(rejected.Result.Value), "SSH connection is unavailable to this session. No SSH request was sent.") ||
+		!strings.Contains(string(rejected.Result.Value), "ssh_connections to verify the ID for the same target") {
 		t.Fatalf("a target outside the captured catalog did not return its scope error: %+v", rejected)
 	}
 	result := nodetest.Result(t, results, "bound-command", "ssh_run")

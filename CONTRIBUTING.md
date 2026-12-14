@@ -14,9 +14,24 @@ Most core development happens upstream in **[Sailry Harness](https://github.com/
 
 Contribute here in **`sailry-code`** for:
 
-- Code's 7 native developer modules (`modules/code/*`: `tasks`, `files`, `git`, `worktrees`, `terminal`, `databases`, `ssh`)
+- Code's native modules (`modules/code/*`: `tasks`, `files`, `git`, `worktrees`, `terminal`, `databases`, `ssh`, `welcome`)
 - Product identity, `~/.sailry-code` / legacy migration (`internal/product`), and Code's Mobile views (`internal/mobile`)
 - Desktop, Host, and Mobile packaging, signing, and end-user releases (`cmd/*`, `.github/`)
+
+## Selecting modules
+
+The Desktop and Host assemblies use matching Go build tags. For example,
+`go build -tags=sailry_no_terminal,sailry_no_speech ./cmd/sailry-code-desktop`
+excludes the interactive terminal and speech. SSH file browsing and ordinary
+agent shell commands remain available.
+
+Code also accepts `sailry_no_databases`, `sailry_no_ssh`, `sailry_no_files`,
+`sailry_no_git`, `sailry_no_worktrees`, `sailry_no_tasks`, `sailry_no_welcome`,
+`sailry_no_projects` and `sailry_no_bot`. Worktrees need Git. The task board
+and its demo fixture need both Projects and Bot. Database tunnels use the
+SSH transport even when the SSH workspace is excluded. Use the Harness
+`modules --omit all --tags` output for the shared preset and append the
+Code-specific exclusions when checking a minimal build.
 
 ## Setup
 
@@ -84,6 +99,30 @@ go work edit -replace="$module@$pin=../sailry-go"
 With a root `go.work`, `just build`, `just vet`, `just test`, `just native`, and
 `just desktop` use the local Harness checkout. The last two commands stage or
 reuse its Turso library. Keep `go.work` and `go.work.sum` local.
+
+## Inspect event routes
+
+Use a Harness checkout that includes `cmd/harness event`. Source inspection
+follows the desktop entry's build graph. A startup snapshot records actual
+registrations for one Node or kit. To capture a deterministic Node without
+opening the desktop, use the assembly test below.
+
+```sh
+just event source --name work.delivery.queued
+SAILRY_EVENT_DIR="$PWD/.runtime/events" just test -count=1 \
+  -run '^TestCodeSystemPromptReachesModel$' ./internal/assembly/codehost
+just event --name work.delivery.queued
+just event --module tasks --json
+```
+
+For interactive development, run
+`SAILRY_EVENT_DIR="$PWD/.runtime/events" just desktop dev`. The default
+capture directory for `just event` is `.runtime/events`. Each launch adds a
+separate file. Supply a file or directory as the last argument to inspect a
+specific capture. Use `--kind event`, `request`, `command`, `topic`, `wake` or
+`service` to narrow the results. Listener order, priority, isolation and
+module dependencies come from registrations. A snapshot cannot confirm that
+a particular event reached its destination. No message contents are saved.
 
 ## Layout
 
@@ -226,3 +265,44 @@ When advancing the pinned `sailry-harness` revision:
 2. Move any obsolete `.runtime/harness` and `.runtime/go.work` aside before running
    `just bootstrap` (since `dev.sh` refuses to overwrite a mismatched checkout automatically).
 3. Run `just test-scripts`, `just vet`, `just test`, and `just mobile-test`.
+
+## Trace native turns and event delivery
+
+Enable tracing for one run. Use a fresh directory so results from other
+processes stay separate. The following offline test exercises a native turn.
+
+```sh
+export SAILRY_TRACE_DIR="$(mktemp -d)"
+just test -count=1 -run '^TestCodeSystemPromptReachesModel$' ./internal/assembly/codehost
+just trace --list
+just trace --turn "$TURN_ID"
+just test -count=1 -run '^TestLegacyPluginChannelOwnerMessageRoutesToBotAndReplies$' ./modules/code/tasks/node
+just event history --name work.delivery.queued
+unset SAILRY_TRACE_DIR
+```
+
+Set `TURN_ID` to an ID from the list. To inspect the desktop, launch
+`just desktop dev` with the same environment variable. The readers default
+to `.runtime/traces`. Recording is opt-in. Traces contain identifiers,
+timings and failure flags. They omit messages, tool arguments and error
+text. Remove local diagnostic files after the investigation.
+
+## Test a reduced desktop
+
+The default profile keeps microphone capture for configured transcription
+providers. Desktop and Host omit ONNX Runtime, sherpa-onnx, llama.cpp,
+GGML and model weights. With a matching Harness checkout, use
+`SAILRY_OMIT=speech just desktop demo` to remove the microphone and
+speech capability too. Use a separate demo profile for testing.
+
+```sh
+tags=$(go run github.com/sailry/sailry-harness/cmd/harness modules --omit speech --tags)
+just build -tags "$tags" ./cmd/sailry-code-desktop ./cmd/sailry-code-host
+go run github.com/sailry/sailry-harness/cmd/harness doctor --omit speech ./cmd/sailry-code-desktop
+```
+
+For a custom bundle use the same omission list when running Harness
+`native/fetch` for staging and sealing. The release scripts retain the
+default profile. To build a custom legacy configuration use
+`sailry_with_onnx` or `sailry_with_decision` consistently on the application,
+the Harness profile tool and both invocations of `native/fetch`.

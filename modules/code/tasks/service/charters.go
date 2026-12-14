@@ -51,13 +51,6 @@ const (
 	// LeadDefaultGroup is the built-in group backed by the live role catalog.
 	LeadDefaultGroup = "team:default"
 
-	// DefaultProjectDailyWakeLimit bounds how many wake-triggered lead turns a
-	// single project may spend per UTC day when DailyWakeLimit is unset (0).
-	DefaultProjectDailyWakeLimit = 12
-	// MaxProjectDailyWakeLimit caps a project's daily wake budget at Harness's
-	// default per-module daily limit (48).
-	MaxProjectDailyWakeLimit = 48
-
 	maxCharterGoalBytes     = 4096
 	maxCharterStatusBytes   = 512
 	maxCharterErrorBytes    = 512
@@ -126,9 +119,9 @@ func validateStoredBriefSchedule(b BriefSchedule) error {
 }
 
 // Charter configures a project's lead, goal, autonomy, brief schedule,
-// heartbeat interval, per-project daily wake budget, and last reported status.
+// heartbeat interval, and last reported status.
 // Revision covers owner-edited config fields only (Lead, Goal, Autonomy, Brief,
-// Heartbeat, DailyWakeLimit). Status/runtime fields (Health, Status, StatusAt,
+// Heartbeat). Status/runtime fields (Health, Status, StatusAt,
 // cursors, Session, ScheduleError) update without bumping Revision.
 // Changing Lead increments LeadGeneration, records LeadChangedAt and
 // LeadMinCreationOrder, retires the previous Session, and clears Session so the
@@ -149,7 +142,7 @@ type Charter struct {
 	Brief                 BriefSchedule        `json:"brief,omitzero"`
 	InspectionPaused      bool                 `json:"inspection_paused"`
 	Heartbeat             int                  `json:"heartbeat,omitempty"`
-	DailyWakeLimit        int                  `json:"daily_wake_limit,omitempty"`
+	DailyWakeLimit        int                  `json:"daily_wake_limit,omitempty"` // Legacy value; never gates turns.
 	Health                Health               `json:"health,omitempty"`
 	Status                string               `json:"status,omitempty"`
 	StatusAt              int64                `json:"status_at,omitempty"`
@@ -173,17 +166,8 @@ func (c Charter) HeartbeatEnabled() bool {
 	return !c.InspectionPaused && c.Heartbeat > 0
 }
 
-// EffectiveDailyWakeLimit returns the project's UTC daily wake-triggered turn
-// cap, falling back to DefaultProjectDailyWakeLimit when unset (0).
-func (c Charter) EffectiveDailyWakeLimit() int {
-	if c.DailyWakeLimit <= 0 {
-		return DefaultProjectDailyWakeLimit
-	}
-	if c.DailyWakeLimit > MaxProjectDailyWakeLimit {
-		return MaxProjectDailyWakeLimit
-	}
-	return c.DailyWakeLimit
-}
+// EffectiveDailyWakeLimit returns zero (unlimited), including for legacy charters.
+func (Charter) EffectiveDailyWakeLimit() int { return 0 }
 
 // forOwner presents legacy autonomy consistently while migration still has access
 // to the saved value and its revision.
@@ -271,7 +255,7 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 	if draft.Heartbeat < 0 || draft.Heartbeat > maxCharterHeartbeat {
 		return Charter{}, fmt.Errorf("invalid charter heartbeat %d", draft.Heartbeat)
 	}
-	if draft.DailyWakeLimit < 0 || draft.DailyWakeLimit > MaxProjectDailyWakeLimit {
+	if draft.DailyWakeLimit < 0 {
 		return Charter{}, fmt.Errorf("invalid charter daily wake limit %d", draft.DailyWakeLimit)
 	}
 	if !draft.Health.valid() {
@@ -296,7 +280,7 @@ func validateStoredCharter(c Charter) error {
 	if c.Heartbeat < 0 || c.Heartbeat > maxCharterHeartbeat {
 		return errors.New("invalid project charter")
 	}
-	if c.DailyWakeLimit < 0 || c.DailyWakeLimit > MaxProjectDailyWakeLimit {
+	if c.DailyWakeLimit < 0 {
 		return errors.New("invalid project charter")
 	}
 	return validateStoredBriefSchedule(c.Brief)

@@ -111,7 +111,11 @@ func TestTerminalConnReadResizesLocalTerminal(t *testing.T) {
 		info:   info,
 		self:   nodeID,
 	}
-	term, err := myterminal.New(myterminal.Options{Conn: conn, ResizeByConn: true})
+	options := terminalOptions(conn, native.TerminalDisplay{})
+	if options.Padding != (myterminal.Padding{X: 6, Y: 8}) {
+		t.Fatalf("terminal grid padding = %+v, want 6 DIP horizontally and 8 DIP vertically", options.Padding)
+	}
+	term, err := myterminal.New(options)
 	if err != nil {
 		t.Fatalf("create terminal: %v", err)
 	}

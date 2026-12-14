@@ -87,7 +87,7 @@ type Item struct {
 	ReviewNote           string              `json:"review_note,omitempty"`
 	ReviewCommit         string              `json:"review_commit,omitempty"` // Clean source commit captured for this delivery or owner pre-review.
 	PreReviewStatus      string              `json:"pre_review_status,omitempty"`
-	PreReviewRound       uint8               `json:"pre_review_round,omitempty"`
+	PreReviewRound       uint64              `json:"pre_review_round,omitempty"`
 	PreReviewNote        string              `json:"pre_review_note,omitempty"`
 	PreReviewTurn        protocol.TurnID     `json:"pre_review_turn,omitzero"`
 	LocalReworkRevision  uint64              `json:"local_rework_revision,omitempty"`  // Board decision awaiting admission to its local execution session.

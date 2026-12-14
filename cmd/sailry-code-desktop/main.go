@@ -4,8 +4,6 @@ import (
 	"log"
 	"os"
 
-	gitservice "github.com/sailry/sailry-code/modules/code/git/service"
-
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	"github.com/sailry/sailry-code/internal/product"
@@ -13,7 +11,7 @@ import (
 )
 
 func main() {
-	if handled, err := gitservice.RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
+	if handled, err := codehost.RunCredentialHelper(os.Args[1:], os.Stdin, os.Stdout); handled {
 		if err != nil {
 			os.Exit(1)
 		}
@@ -37,6 +35,6 @@ func run(args []string, start func([]string, desktop.Options) error) error {
 		DemoSeed:            codedesktop.DemoSeed,
 		NativeName:          "Sailry Code",
 		ComposerPlaceholder: codedesktop.ComposerPlaceholder,
-		LongTasks:           true,
+		LongTasks:           codedesktop.LongTasks,
 	})
 }

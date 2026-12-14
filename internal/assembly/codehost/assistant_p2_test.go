@@ -148,11 +148,11 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	if hist.Page.Runs[0].TurnOrigin == nil || hist.Page.Runs[0].TurnOrigin.Label != "Heartbeat" {
 		t.Fatalf("unexpected heartbeat TurnOrigin: %+v", hist.Page.Runs[0].TurnOrigin)
 	}
-	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 1 || limit != 2 {
-		t.Fatalf("wake budget after heartbeat #1 = %d/%d; want 1/2", used, limit)
+	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 1 || limit != 0 {
+		t.Fatalf("wake budget after heartbeat #1 = %d/%d; want 1 with no cap", used, limit)
 	}
 
-	// 4. Worker reports fresh needs_input (<= 30m, propose) -> NO blocked inbox item yet, publishes lead.event -> "Lead triage" turn runs (budget 2/2)!
+	// 4. Worker reports fresh needs_input (<= 30m, propose) -> NO blocked inbox item yet, publishes lead.event -> "Lead triage" turn runs.
 	rawSvc, ok := node.ServiceFor(spy.Host(), "tasks")
 	if !ok {
 		t.Fatal("assistant BoardService missing from Host")
@@ -190,8 +190,8 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	if hist2.Page.Runs[1].TurnOrigin == nil || hist2.Page.Runs[1].TurnOrigin.Label != "Lead triage" {
 		t.Fatalf("unexpected lead.event TurnOrigin: %+v", hist2.Page.Runs[1].TurnOrigin)
 	}
-	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 2 || limit != 2 {
-		t.Fatalf("wake budget after lead.event = %d/%d; want 2/2", used, limit)
+	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 2 || limit != 0 {
+		t.Fatalf("wake budget after lead.event = %d/%d; want 2 with no cap", used, limit)
 	}
 
 	// 4b. Worker reports overdue needs_input (> 30m) -> creates blocked inbox item directly + H3 notice with ZERO model turns!
@@ -245,16 +245,16 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 		t.Fatalf("worker delivery fallback unexpectedly spent a model turn: before=%d after=%d", callsBeforeDeliver, model.CallCount())
 	}
 
-	// 5. Next heartbeat hits per-project daily cap (2/2) -> degrades gracefully with ZERO model calls!
-	callsAtCap := model.CallCount()
-	eventsBeforeCap := len(spy.Events())
+	// A saved legacy limit of two must not block the next changed heartbeat.
+	callsBefore := model.CallCount()
+	script.Reset(nodetest.Step{})
 	clock.Advance(31 * time.Minute)
 	owner.CheckSchedules()
-	waitP1b(t, 8*time.Second, "capped heartbeat wake delivery", func() bool {
-		return len(spy.Events()) > eventsBeforeCap
+	waitP1b(t, 12*time.Second, "heartbeat past legacy limit", func() bool {
+		h := readP1bConversation(t, owner, updatedCharter.Session)
+		return len(h.Page.Runs) == 3 && h.Page.Runs[2].Status == protocol.ConversationStatusCompleted
 	})
-	time.Sleep(150 * time.Millisecond)
-	if model.CallCount() != callsAtCap {
-		t.Fatalf("over-cap heartbeat spent a model turn: before=%d after=%d", callsAtCap, model.CallCount())
+	if used, limit, err := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); err != nil || used != 3 || limit != 0 || model.CallCount() <= callsBefore {
+		t.Fatalf("third wake: used=%d limit=%d err=%v calls=%d (before=%d)", used, limit, err, model.CallCount(), callsBefore)
 	}
 }

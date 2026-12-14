@@ -75,6 +75,7 @@ type boardView struct {
 	fetchedAt         time.Time
 	pollInterval      time.Duration
 	state             service.CommandCenterState
+	contacts          contactTaskIndex
 	router            *taskLinkRouter
 
 	// Active modal dialog requests triggered from the Projects tab.
@@ -347,6 +348,7 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 				b.clearTaskRecordsLocked()
 			}
 			b.rpcVersion = resp.Version
+			b.contacts = contactTaskIndex{}
 			b.state = service.CommandCenterState{
 				Bots:               resp.Bots,
 				Items:              resp.Items,
@@ -663,80 +665,6 @@ func itemContactKey(item service.Item, leadByProj map[protocol.ProjectID]string)
 	return service.NormalizeContactKey(leadByProj[item.Project])
 }
 
-func (b *boardView) contactTasks(contactKey string) (waiting, abnormal, running, recentDone []service.Item) {
-	st := b.snapshot()
-	leadByProj := make(map[protocol.ProjectID]string, len(st.Charters))
-	for _, ch := range st.Charters {
-		if strings.TrimSpace(ch.Lead) != "" {
-			leadByProj[ch.Project] = ch.Lead
-		}
-	}
-	blockedItems := make(map[uint64]bool)
-	for _, inb := range st.Inbox {
-		if inb.State == service.InboxOpen && inb.Item != 0 &&
-			(inb.Kind == service.InboxBlocked || inb.Kind == service.InboxDecision || inb.Kind == service.InboxApproval) {
-			blockedItems[inb.Item] = true
-		}
-	}
-	target := cmp.Or(service.NormalizeContactKey(contactKey), contactKey)
-	for _, it := range st.Items {
-		if itemContactKey(it, leadByProj) != target {
-			continue
-		}
-		switch {
-		case it.NeedsOwnerAction() || blockedItems[it.ID]:
-			waiting = append(waiting, it)
-		case it.Status == service.Failed:
-			abnormal = append(abnormal, it)
-		case it.Status == service.InProgress || it.Status == service.Todo || it.Status == service.InReview:
-			running = append(running, it)
-		case it.Status == service.Done:
-			recentDone = append(recentDone, it)
-		}
-	}
-	sortRecent := func(list []service.Item) {
-		slices.SortFunc(list, func(a, b service.Item) int {
-			if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
-				return c
-			}
-			return cmp.Compare(b.ID, a.ID)
-		})
-	}
-	sortRecent(waiting)
-	sortRecent(abnormal)
-	sortRecent(running)
-	sortRecent(recentDone)
-	if len(recentDone) > 5 {
-		recentDone = recentDone[:5]
-	}
-	return waiting, abnormal, running, recentDone
-}
-
-func (b *boardView) contactWaitingCount(node protocol.NodeID, contactKey string) int {
-	st := b.snapshot()
-	var openInbox []service.InboxItem
-	for _, inb := range st.Inbox {
-		if inb.State == service.InboxOpen {
-			openInbox = append(openInbox, inb)
-		}
-	}
-	awaitingSummary := make(map[protocol.ProjectID]bool, len(st.Charters))
-	for _, ch := range st.Charters {
-		if ch.FeedbackSummaryAt > 0 && strings.TrimSpace(ch.Lead) != "" {
-			awaitingSummary[ch.Project] = true
-		}
-	}
-	var openTriage []service.TriageItem
-	for _, tr := range st.TriageItems {
-		if tr.Status == service.TriageOpen && awaitingSummary[tr.Project] {
-			openTriage = append(openTriage, tr)
-		}
-	}
-	counts := service.ComputeContactWaitingCounts(node, st.Items, st.Charters, nil, openInbox, openTriage)
-	target := cmp.Or(service.NormalizeContactKey(contactKey), contactKey)
-	return counts[target]
-}
-
 func (b *boardView) projectEngineeringSources(project protocol.ProjectID) []service.ProjectSource {
 	st := b.snapshot()
 	var out []service.ProjectSource
@@ -840,6 +768,7 @@ func (b *boardView) applyUpdatedItem(updated service.Item) {
 		return
 	}
 	b.mu.Lock()
+	b.contacts = contactTaskIndex{}
 	replaced := false
 	for i := range b.state.Items {
 		if b.state.Items[i].ID == updated.ID {

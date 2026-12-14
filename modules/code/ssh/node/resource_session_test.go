@@ -296,6 +296,7 @@ func assertNativeSSHResourceScope(t *testing.T, node *native.Node, session proto
 	assertDenied(protocol.Command{Kind: "save_ssh", Data: protocol.CommandSaveSshPayload{Profile: primary, ExpectedRevision: primary.Revision}},
 		&sdktest.ApprovalBinding{Tool: "ssh_save_connection", Operation: &save})
 	assertDenied(protocol.Command{Kind: "run_ssh", Data: protocol.CommandRunSshPayload{Profile: primary.ID, ExpectedRevision: primary.Revision, Command: "fixture", TimeoutMs: 1000}}, nil)
+	tools := nodetest.ConnectionTools(t, node, inv)
 	for _, profile := range denied {
 		assertDenied(protocol.Command{Kind: "check_ssh", Data: protocol.CommandCheckSshPayload{Profile: profile.ID, ExpectedRevision: profile.Revision}}, nil)
 		// Even a captured target supplied to the translator cannot widen the stored binding.
@@ -315,6 +316,16 @@ func assertNativeSSHResourceScope(t *testing.T, node *native.Node, session proto
 			}}, `{"connection":%q,"path":"fixture","remote_path":"fixture","direction":"upload","timeout_ms":1000}`},
 		} {
 			args := json.RawMessage(fmt.Sprintf(test.args, profile.ID.String()))
+			tool := tools[test.operation]
+			if tool.Prepare == nil {
+				t.Fatalf("missing bound tool %s", test.tool)
+			}
+			// The tool supplies the timeout when preparing the store arguments.
+			input := strings.Replace(string(args), `,"timeout_ms":1000`, "", 1)
+			if err := tool.Prepare(t.Context(), native.ToolRequest{ID: "wrong-target", Arguments: json.RawMessage(input)}); !nodetest.FaultIs(err, protocol.ErrorCodePermissionDenied) ||
+				!strings.Contains(err.Error(), "bound SSH connection") || strings.Contains(err.Error(), "ssh_connections") {
+				t.Fatalf("incorrect recovery advice for bound %s: %v", test.tool, err)
+			}
 			declaration := sdktest.Declaration{Spec: sdktest.Spec{Operation: test.operation}}
 			if _, err := access.ConnectionCommand(t.Context(), inv, declaration, args, captured); !nodetest.FaultIs(err, protocol.ErrorCodePermissionDenied) {
 				t.Fatalf("%s allowed another SSH target: %v", test.operation, err)

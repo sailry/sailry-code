@@ -121,6 +121,19 @@ func (h *preReviewTestHost) CheckProjectAccess(_ context.Context, _ protocol.Pro
 	return nil
 }
 
+func TestPreReviewReworkInstructionHasNoRoundLimit(t *testing.T) {
+	var item assistant.Item
+	if err := json.Unmarshal([]byte(`{"id":7,"pre_review_round":255}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	item.PreReviewRound++
+	item.PreReviewStatus = assistant.PreReviewReturned
+	item.PreReviewNote = "Check the result again."
+	if got := taskReworkInstruction(item); got != "[Pre-review rework requested for #T-7 (round 256)]\n\nCheck the result again." {
+		t.Fatalf("unexpected rework instruction: %q", got)
+	}
+}
+
 func TestOwnerPreReviewLifecycleNoAutomaticReworkAndFallback(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	project := protocol.ProjectID{0x10, 0x01}

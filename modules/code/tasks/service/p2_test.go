@@ -3,6 +3,7 @@ package tasks
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,7 +55,7 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 	if len(state.Items) != 1 || len(state.Charters) != 1 || len(state.Reports) != 1 || len(state.Inbox) != 1 {
 		t.Fatalf("v2 data mismatch on read: %+v", state)
 	}
-	if state.Charters[0].EffectiveDailyWakeLimit() != DefaultProjectDailyWakeLimit || !state.Charters[0].HeartbeatEnabled() {
+	if state.Charters[0].EffectiveDailyWakeLimit() != 0 || !state.Charters[0].HeartbeatEnabled() {
 		t.Fatalf("unexpected v2 charter defaults: %+v", state.Charters[0])
 	}
 	// Read-only call must NOT modify v2 file on disk.
@@ -85,54 +86,44 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 	}
 }
 
-func TestCharterDailyWakeLimitBoundsAndWakeBudgetLifecycle(t *testing.T) {
-	store := NewStore(t.TempDir())
+func TestCharterLegacyDailyWakeLimitDoesNotCapUsage(t *testing.T) {
+	profile := t.TempDir()
+	store := NewStore(profile)
 	proj := protocol.ProjectID{42}
 
 	if _, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, DailyWakeLimit: -1}, 0); err == nil {
 		t.Fatal("accepted negative DailyWakeLimit")
 	}
-	if _, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, DailyWakeLimit: MaxProjectDailyWakeLimit + 1}, 0); err == nil {
-		t.Fatal("accepted DailyWakeLimit > MaxProjectDailyWakeLimit")
-	}
-
 	charter, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, Heartbeat: 30, DailyWakeLimit: 2}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if charter.EffectiveDailyWakeLimit() != 2 || !charter.HeartbeatEnabled() {
+	if charter.DailyWakeLimit != 2 || charter.EffectiveDailyWakeLimit() != 0 || !charter.HeartbeatEnabled() {
 		t.Fatalf("unexpected charter: %+v", charter)
 	}
 
 	day1 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	allowed, newlyReserved, used, limit, err := store.ReserveProjectWakeBudget(proj, day1, "ev-1")
-	if err != nil || !allowed || !newlyReserved || used != 1 || limit != 2 {
-		t.Fatalf("reserve #1 = (%v,%v,%d,%d,%v)", allowed, newlyReserved, used, limit, err)
+	// Cross the old configured, default, maximum and event-key thresholds.
+	for n := 1; n <= 100; n++ {
+		allowed, fresh, used, limit, err := store.ReserveProjectWakeBudget(proj, day1, fmt.Sprintf("ev-%d", n))
+		if err != nil || !allowed || !fresh || used != n || limit != 0 {
+			t.Fatalf("reserve #%d = (%v,%v,%d,%d,%v)", n, allowed, fresh, used, limit, err)
+		}
 	}
-	// Idempotent replay of ev-1 does not double-count and reports newlyReserved=false.
-	allowed, newlyReserved, used, limit, err = store.ReserveProjectWakeBudget(proj, day1, "ev-1")
-	if err != nil || !allowed || newlyReserved || used != 1 || limit != 2 {
+	store = NewStore(profile)
+	allowed, newlyReserved, used, limit, err := store.ReserveProjectWakeBudget(proj, day1, "ev-100")
+	if err != nil || !allowed || newlyReserved || used != 100 || limit != 0 {
 		t.Fatalf("idempotent replay = (%v,%v,%d,%d,%v)", allowed, newlyReserved, used, limit, err)
 	}
-	allowed, newlyReserved, used, limit, err = store.ReserveProjectWakeBudget(proj, day1, "ev-2")
-	if err != nil || !allowed || !newlyReserved || used != 2 || limit != 2 {
-		t.Fatalf("reserve #2 = (%v,%v,%d,%d,%v)", allowed, newlyReserved, used, limit, err)
-	}
-	// Third distinct event hits cap.
-	allowed, newlyReserved, used, limit, err = store.ReserveProjectWakeBudget(proj, day1, "ev-3")
-	if err != nil || allowed || newlyReserved || used != 2 || limit != 2 {
-		t.Fatalf("reserve #3 over cap = (%v,%v,%d,%d,%v); want allowed=false", allowed, newlyReserved, used, limit, err)
-	}
-	// Releasing ev-2 frees 1 slot.
-	if err := store.ReleaseProjectWakeBudget(proj, day1, "ev-2"); err != nil {
+	if err := store.ReleaseProjectWakeBudget(proj, day1, "ev-100"); err != nil {
 		t.Fatal(err)
 	}
 	u, lim, err := store.ProjectWakeUsageToday(proj, day1)
-	if err != nil || u != 1 || lim != 2 {
-		t.Fatalf("after release usage = (%d,%d,%v); want (1,2,nil)", u, lim, err)
+	if err != nil || u != 99 || lim != 0 {
+		t.Fatalf("after release usage = (%d,%d,%v); want (99,0,nil)", u, lim, err)
 	}
-	allowed, newlyReserved, used, _, err = store.ReserveProjectWakeBudget(proj, day1, "ev-3")
-	if err != nil || !allowed || !newlyReserved || used != 2 {
+	allowed, newlyReserved, used, _, err = store.ReserveProjectWakeBudget(proj, day1, "ev-100")
+	if err != nil || !allowed || !newlyReserved || used != 100 {
 		t.Fatalf("reserve after release = (%v,%v,%d,%v)", allowed, newlyReserved, used, err)
 	}
 
@@ -149,7 +140,7 @@ func TestCharterDailyWakeLimitBoundsAndWakeBudgetLifecycle(t *testing.T) {
 		t.Fatalf("control-char key release left count=%d; want 0", u)
 	}
 
-	// Next UTC day resets budget and prunes entries older than 30 days.
+	// Next UTC day starts a new count and prunes entries older than 30 days.
 	allowed, newlyReserved, used, _, err = store.ReserveProjectWakeBudget(proj, dayNext, "ev-next")
 	if err != nil || !allowed || !newlyReserved || used != 1 {
 		t.Fatalf("next day reserve = (%v,%v,%d,%v)", allowed, newlyReserved, used, err)

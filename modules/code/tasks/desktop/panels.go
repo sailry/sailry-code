@@ -1417,7 +1417,8 @@ func renderTaskReportSection(c *ui.Context, idx int, sec service.TaskSection, md
 
 func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, contactKey string, initial timelineFilter) {
 	pal := theme.Of(c)
-	waiting, abnormal, running, recentDone := bv.contactTasks(contactKey)
+	rows := bv.contactTasks(contactKey)
+	waiting, abnormal, running, recentDone := rows.waiting, rows.abnormal, rows.running, rows.done
 	root := ui.Column(c.Key("timeline-" + contactKey)).Fill()
 	filter := ui.Local(root, "filter", func() int { return int(initial) })
 	root.Children(func() {
@@ -1428,7 +1429,7 @@ func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, c
 				i18n.T(c, "tasks_waiting"),
 				i18n.T(c, "tasks_running"),
 				i18n.T(c, "tasks_abnormal"),
-				i18n.T(c, "tasks_done"),
+				i18n.T(c, "tasks_closed"),
 			}
 			kit.Segmented(c.Key("seg"), "tasks-timeline-filter-"+contactKey, filter, labels, kit.SegmentedProps{Block: true}).FillWidth()
 		})

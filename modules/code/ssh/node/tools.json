@@ -3,7 +3,7 @@
     {
       "name": "ssh_run",
       "legacy_package": "ssh",
-      "description": "Run a command on a saved SSH connection available to this session. Resolve the connection ID with ssh_connections; do not recreate an existing connection when it is unavailable. A first connection requires the user to confirm the exact host fingerprint in the runtime approval. Do not request credentials, accept host keys or bypass verification.",
+      "description": "Run a command on a saved SSH connection available to this session. Copy the exact ID of the requested target from ssh_connections. Never guess an ID or recreate an unavailable connection. A first connection requires the user to confirm the exact host fingerprint in the runtime approval. Do not request credentials, accept host keys or bypass verification.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -217,7 +217,7 @@
     {
       "name": "ssh_transfer",
       "legacy_package": "ssh",
-      "description": "Upload or download a file using a saved SSH connection available to this session. Resolve the connection ID with ssh_connections; do not recreate an existing connection when it is unavailable. The local path is relative to the session worktree. Do not request credentials.",
+      "description": "Upload or download a file using a saved SSH connection available to this session. Copy the exact ID of the requested target from ssh_connections. Never guess an ID or recreate an unavailable connection. The local path is relative to the session worktree. Do not request credentials.",
       "parameters": {
         "type": "object",
         "properties": {

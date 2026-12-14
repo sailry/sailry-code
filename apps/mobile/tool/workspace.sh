@@ -14,7 +14,7 @@ trap cleanup_mobile_build EXIT
 
 # Work in a private copy. Local MyGo checkouts and the module cache stay
 # untouched. Re-test both gestures when upgrading the pinned version.
-pinned=$(go list -m -f '{{if and (eq .Version "v0.11.1") (not .Replace)}}{{.Dir}}{{end}}' github.com/egoist/mygo)
+pinned=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Dir}}{{end}}' github.com/egoist/mygo)
 if [[ -n "$pinned" ]]; then
   cp -R "$pinned" "$stage/mygo"
   chmod -R u+w "$stage/mygo"

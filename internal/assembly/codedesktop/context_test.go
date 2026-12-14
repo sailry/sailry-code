@@ -7,6 +7,7 @@ import (
 
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	"github.com/sailry/sailry-code/internal/features"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	git "github.com/sailry/sailry-code/modules/code/git/desktop"
 	worktrees "github.com/sailry/sailry-code/modules/code/worktrees/desktop"
@@ -26,12 +27,15 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 	label := support.Label
 	wantMenu := []string{label("workspace_project"), label("project_edit"), "-", label("workspace_new_session"),
 		label("workspace_new_terminal"), label("worktree_manage"), "-", label("workspace_copy_path"), "-", label("project_remove")}
+	if !features.Terminal {
+		wantMenu = slices.DeleteFunc(wantMenu, func(label string) bool { return label == support.Label("workspace_new_terminal") })
+	}
 	if items := w.ProjectMenu(project.Name); !slices.Equal(items, wantMenu) {
 		t.Fatalf("the Code project menu is %q, want %q", items, wantMenu)
 	}
 	w.Tester.CloseMenu()
 	actions := w.App.Sidebar.Actions
-	if actions == nil || len(actions.ProjectMenus) == 0 || !slices.ContainsFunc(actions.ProjectResources, func(action native.ProjectResourceAction) bool {
+	if actions == nil || len(actions.ProjectMenus) == 0 || features.Terminal != slices.ContainsFunc(actions.ProjectResources, func(action native.ProjectResourceAction) bool {
 		return action.Label == "workspace_new_terminal" && action.Open != nil
 	}) {
 		t.Fatal("Code did not bind the project terminal and worktree adapters")
@@ -44,7 +48,12 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 		}
 		labels = append(labels, entry.Name)
 	}
-	if want := []string{label("resource_browser"), label("terminal"), label("files"), label("git")}; !slices.Equal(labels, want) {
+	want := []string{label("resource_browser")}
+	if features.Terminal {
+		want = append(want, label("terminal"))
+	}
+	want = append(want, label("files"), label("git"))
+	if !slices.Equal(labels, want) {
 		t.Fatalf("Code conversation launcher entries %q, want %q", labels, want)
 	}
 }

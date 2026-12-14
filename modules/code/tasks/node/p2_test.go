@@ -80,7 +80,7 @@ func (h *pauseDuringInspectionHost) StartModuleSession(ctx context.Context, req 
 	return id, err
 }
 
-func TestPauseBeforeInspectionAdmissionKeepsDigestAndBudget(t *testing.T) {
+func TestPauseBeforeInspectionAdmissionKeepsDigestAndUsage(t *testing.T) {
 	for _, topic := range []string{wakeTopicHeartbeat, wakeTopicBrief} {
 		t.Run(topic, func(t *testing.T) {
 			store := assistant.NewStore(t.TempDir())
@@ -118,7 +118,7 @@ func TestPauseBeforeInspectionAdmissionKeepsDigestAndBudget(t *testing.T) {
 				t.Fatalf("paused inspection: %v turns=%d cursors=%d/%d", err, len(host.turns), current.HeartbeatCursor, current.Cursor)
 			}
 			if used, _, err := store.ProjectWakeUsageToday(project, host.Now()); err != nil || used != 0 {
-				t.Fatalf("paused inspection consumed budget: %d %v", used, err)
+				t.Fatalf("paused inspection recorded usage: %d %v", used, err)
 			}
 			if _, found, err := store.LookupPendingBriefWake(project, eventIDKey(event.ID), protocol.TurnID{}); err != nil || found {
 				t.Fatalf("pending brief after pause: %v %v", found, err)
@@ -181,7 +181,7 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 	}
 
 	// 2. Heartbeat on quiet board (even with an existing owned task once HeartbeatCursor has caught up)
-	// spends ZERO model turns and ZERO budget (L6).
+	// spends zero model turns and records no usage.
 	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Owned fresh task", Owner: "self"}); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 		t.Fatalf("quiet heartbeat spent %d turns; want 0", len(host.turns))
 	}
 	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 0 {
-		t.Fatalf("quiet heartbeat consumed %d budget; want 0", used)
+		t.Fatalf("quiet heartbeat recorded %d turns; want 0", used)
 	}
 
 	// 3. New board record triggers Heartbeat turn with Origin.Label == "Heartbeat" and IdempotencyKey == event.ID.
@@ -219,10 +219,10 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 		t.Fatalf("unexpected heartbeat turn: %+v", host.turns)
 	}
 	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 1 {
-		t.Fatalf("used budget = %d; want 1", used)
+		t.Fatalf("usage = %d; want 1", used)
 	}
 
-	// 4. Budget cap (2/day): second change succeeds, third change degrades gracefully with 0 extra turns.
+	// 4. A saved legacy limit of two must not block the third heartbeat.
 	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Second change"}); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(host.turns) != 2 {
-		t.Fatalf("expected 2 turns before cap, got %d", len(host.turns))
+		t.Fatalf("expected 2 turns, got %d", len(host.turns))
 	}
 	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Third change"}); err != nil {
 		t.Fatal(err)
@@ -242,24 +242,27 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
 		ID: ev3, Topic: wakeTopicHeartbeat, Payload: payload,
 	}); err != nil {
-		t.Fatalf("over-cap heartbeat returned error: %v", err)
+		t.Fatal(err)
 	}
-	if len(host.turns) != 2 {
-		t.Fatalf("over-cap heartbeat queued extra turn: %d", len(host.turns))
+	if len(host.turns) != 3 || host.turns[2].IdempotencyKey != ev3.String() {
+		t.Fatalf("third heartbeat not queued: %+v", host.turns)
 	}
 
-	// 5. Transient failure on an idempotent retry of ev1 must NOT release the already-committed budget slot!
+	// 5. Failure on an idempotent retry must not roll back committed usage.
+	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Pending change"}); err != nil {
+		t.Fatal(err)
+	}
 	host.queueTurnErr = &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "transient retry"}
 	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
 		ID: ev1, Topic: wakeTopicHeartbeat, Payload: payload,
 	}); err == nil {
 		t.Fatal("expected error from failing idempotent retry")
 	}
-	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 2 {
-		t.Fatalf("failed idempotent retry corrupted committed budget: used=%d; want 2", used)
+	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 3 {
+		t.Fatalf("failed idempotent retry corrupted usage: used=%d; want 3", used)
 	}
 
-	// 6. Failed fresh QueueModuleTurn releases its newly reserved budget slot cleanly.
+	// 6. Failed fresh QueueModuleTurn rolls back its newly recorded usage.
 	host.now = now.AddDate(0, 0, 1) // next UTC day
 	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
 		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
@@ -267,7 +270,7 @@ func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
 		t.Fatal("expected error from failing QueueModuleTurn")
 	}
 	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 0 {
-		t.Fatalf("failed turn did not release budget: used=%d", used)
+		t.Fatalf("failed turn did not roll back usage: used=%d", used)
 	}
 	host.queueTurnErr = nil
 

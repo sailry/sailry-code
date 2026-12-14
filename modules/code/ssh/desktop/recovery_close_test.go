@@ -7,9 +7,57 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/features"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestSSHInventoryCannotCancelOpeningAnotherProfile(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		name := "landing"
+		if active {
+			name = "active terminal"
+		}
+		t.Run(name, func(t *testing.T) {
+			var jobs []func()
+			services := view.Services{
+				Async: func(fn func()) bool { jobs = append(jobs, fn); return true },
+				Post:  func(fn func(*ui.Context)) bool { fn(nil); return true },
+				Prepare: func(cmd protocol.Command) protocol.Request {
+					return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+				},
+				Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+					return protocol.Output{Kind: "terminals", Data: []protocol.TerminalInfo{}}, nil
+				},
+			}
+			if features.Terminal {
+				services.MountTerminal = func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} }
+			}
+			p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+			defer p.close()
+			first, second := protocol.SshID{1}, protocol.SshID{2}
+			p.profiles = []protocol.SshProfile{{ID: first}, {ID: second}}
+			p.selected = first
+			inventory := map[protocol.TerminalID]protocol.TerminalInfo{}
+			if active {
+				p.activeTerminal = protocol.TerminalID{1}
+				inventory[p.activeTerminal] = protocol.TerminalInfo{ID: p.activeTerminal, Ssh: &first, Status: protocol.TerminalStatus{Kind: "running"}}
+			}
+			// An earlier inventory lands between the double-click and the
+			// asynchronous search for an existing terminal on the new profile.
+			p.openProfile(nil, second)
+			p.applyInventory(nil, nil, -1, p.profiles, first, inventory, nil, nil)
+			kind := "check_ssh"
+			if features.Terminal {
+				jobs[0]()
+				kind = "open_ssh_terminal"
+			}
+			if p.pending == nil || p.pending.target == nil || p.pending.target.id != second || p.pending.task.commandKind() != kind {
+				t.Fatalf("inventory dropped or redirected the open request: selected %v, pending %v", p.selected, p.pending)
+			}
+		})
+	}
+}
 
 func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 	reqID := protocol.NewRequestID()

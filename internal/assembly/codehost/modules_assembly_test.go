@@ -103,10 +103,22 @@ func TestNativeHostAssemblyLifecycleAndOmission(t *testing.T) {
 				},
 			},
 		}
+		// Only the local OCR preset contributes model management tools.
+		assembly := codehost.Assembly()
+		_, localOCR := assembly.LookupTool("list_ocr_models")
+		if !localOCR {
+			script.steps[0][0][2] = strings.Replace(script.steps[0][0][2], "list_ocr_models,", "", 1)
+			script.steps[1] = slices.DeleteFunc(script.steps[1], func(call [3]string) bool { return call[0] == "ocr" })
+			for _, tool := range []string{"install_ocr_model", "uninstall_ocr_model"} {
+				if _, found := assembly.LookupTool(tool); found {
+					t.Fatalf("API-only OCR preset exposed %s", tool)
+				}
+			}
+		}
 		env := process.NewEnvironment([]string{"PATH=/usr/bin:/bin"})
 		profileDir := filepath.Join(t.TempDir(), "profile")
 		n, err := native.StartWithOptions(t.Context(), profileDir, native.Options{
-			Assembly:    codehost.Assembly(),
+			Assembly:    assembly,
 			Environment: &env,
 			Model: func(context.Context, sdktest.Binding) (fantasy.LanguageModel, error) {
 				return script, nil
@@ -303,7 +315,7 @@ func TestNativeHostAssemblyLifecycleAndOmission(t *testing.T) {
 		if !strings.Contains(results["read-legacy"], "legacy alias content") {
 			t.Fatalf("read-legacy (alias) = %q", results["read-legacy"])
 		}
-		if !strings.Contains(results["ocr"], `"models"`) {
+		if localOCR && !strings.Contains(results["ocr"], `"models"`) {
 			t.Fatalf("list_ocr_models = %q", results["ocr"])
 		}
 		if !strings.Contains(results["db"], `"kind":"database_profiles"`) {

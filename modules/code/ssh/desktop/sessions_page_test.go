@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/features"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -123,8 +124,12 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 			running++
 		}
 	}
-	if running != 2 {
-		t.Fatalf("leaving the SSH page left %d remote terminals running, want 2", running)
+	wantRunning := 0
+	if features.Terminal {
+		wantRunning = 2
+	}
+	if running != wantRunning {
+		t.Fatalf("leaving the SSH page left %d remote terminals running, want %d", running, wantRunning)
 	}
 	w.checkLegacySession(legacy, binding)
 	shells := peer.shells.Load()
@@ -137,24 +142,28 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 		t.Fatalf("after returning the active other connection's history = %q, want %q", titles, otherTitle)
 	}
 	w.closeSessionHistory()
-	// Both tabs remain in the shell header after returning. Clicking the
-	// primary tab switches back to its running terminal without spawning a shell.
-	var primaryTab, otherTab ui.AccessInfo
-	for _, entry := range w.Tester.AccessAll() {
-		if b := entry.Bounds; entry.Role != ui.RoleButton || entry.Offscreen || b.W <= 0 || b.Y < 0 || b.Y+b.H > native.HeaderHeight {
-			continue
+	if !features.Terminal {
+		w.Click(w.control(ui.RoleButton, primary.Name))
+	} else {
+		// Both tabs remain in the shell header after returning. Clicking the
+		// primary tab switches back to its running terminal without spawning a shell.
+		var primaryTab, otherTab ui.AccessInfo
+		for _, entry := range w.Tester.AccessAll() {
+			if b := entry.Bounds; entry.Role != ui.RoleButton || entry.Offscreen || b.W <= 0 || b.Y < 0 || b.Y+b.H > native.HeaderHeight {
+				continue
+			}
+			switch entry.Name {
+			case primary.Name:
+				primaryTab = entry
+			case other.Name:
+				otherTab = entry
+			}
 		}
-		switch entry.Name {
-		case primary.Name:
-			primaryTab = entry
-		case other.Name:
-			otherTab = entry
+		if primaryTab.Bounds.W <= 0 || otherTab.Bounds.W <= 0 {
+			t.Fatalf("returning to SSH did not preserve both open tabs (%q, %q)", primary.Name, other.Name)
 		}
+		w.Click(primaryTab)
 	}
-	if primaryTab.Bounds.W <= 0 || otherTab.Bounds.W <= 0 {
-		t.Fatalf("returning to SSH did not preserve both open tabs (%q, %q)", primary.Name, other.Name)
-	}
-	w.Click(primaryTab)
 	w.checkSSHResourceEntry()
 	if started := peer.shells.Load(); started != shells {
 		t.Fatalf("switching back to the preserved primary tab started %d remote shells, want none", started-shells)
@@ -195,6 +204,13 @@ func (w *codeSSHWindow) openSSHTerminal(profile protocol.SshProfile) {
 	w.T.Helper()
 	// Reopening a saved connection requires a double-click; single-click only selects it.
 	w.doubleClickNamed(profile.Name)
+	if !features.Terminal {
+		w.Await("opening "+profile.Name+" did not show its files", func() bool {
+			entry, ok := w.Tester.AccessByRole(ui.RoleButton, profile.Name)
+			return ok && entry.Current == ui.CurrentItem && w.Tester.HasText("docs")
+		})
+		return
+	}
 	w.Await("opening "+profile.Name+" did not show its running terminal", func() bool {
 		for _, terminal := range w.Controller.Snapshot().Terminals {
 			if terminal.Ssh != nil && *terminal.Ssh == profile.ID && terminal.Status.Kind == "running" {

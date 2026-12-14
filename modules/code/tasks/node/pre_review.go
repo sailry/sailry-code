@@ -20,7 +20,6 @@ const (
 	ownerPreReviewSenderPrefix    = "system:pre_review:"
 	ownerPreReviewAssociationKind = "owner_pre_review"
 	wakeHandledKindPreReview      = "owner_pre_review"
-	maxAutoPreReviewRounds        = 2
 	maxPreReviewTextBytes         = 8192
 	maxPreReviewPreviewBytes      = 12000
 	maxPreReviewPromptBytes       = 24576
@@ -1001,7 +1000,7 @@ func buildReturnTaskForReworkTool(
 			OK            bool               `json:"ok"`
 			Item          uint64             `json:"item"`
 			Revision      uint64             `json:"revision"`
-			Round         uint8              `json:"round"`
+			Round         uint64             `json:"round"`
 			Session       protocol.SessionID `json:"session"`
 			Turn          protocol.TurnID    `json:"turn"`
 			ExecutionNode protocol.NodeID    `json:"execution_node"`
@@ -1098,7 +1097,7 @@ func (s *BoardService) returnTaskForRework(ctx context.Context, host native.Host
 
 func taskReworkInstruction(item assistant.Item) string {
 	if item.PreReviewStatus == assistant.PreReviewReturned {
-		return fmt.Sprintf("[Pre-review rework requested for #T-%d (round %d/%d)]\n\n%s", item.ID, item.PreReviewRound, maxAutoPreReviewRounds, item.PreReviewNote)
+		return fmt.Sprintf("[Pre-review rework requested for #T-%d (round %d)]\n\n%s", item.ID, item.PreReviewRound, item.PreReviewNote)
 	}
 	return fmt.Sprintf("[Rework requested for #T-%d]\n\n%s", item.ID, item.ReviewNote)
 }

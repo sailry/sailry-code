@@ -6,8 +6,7 @@ case "${1:-}" in
     cat <<'HELP'
 Usage: ./dev.sh [build|test|vet GO_ARGUMENTS...]
        ./dev.sh desktop [dev|demo [LANG] [reset]|NAME]
-       ./dev.sh native[-build]
-
+       ./dev.sh native[-build] | event [source|history] [FILTERS...] | trace [FILTERS...]
 No command: prepare the exact Harness SDK pin and .runtime/go.work; no submodules.
 For local commands, a root go.work can use Code and a local Harness checkout.
 Code preinstalls no plugins or themes; their repositories are not build dependencies.
@@ -16,6 +15,7 @@ Go 1.27.3, CGO_ENABLED=0 (1 for test -race), no inherited GOROOT; manifests/lock
   just desktop        Code default; no --data-dir, preserving first-start migration
   just desktop dev    ~/.sailry-code-dev; demo [zh-CN|en] [reset] uses an isolated demo
   just desktop NAME   This Code checkout's .runtime/profiles/NAME
+  just event / just trace   Inspect module routes and turns (see CONTRIBUTING.md)
 Names use letters/digits/._-, cannot start with a dot; close other profile users.
 
 Native setup: install the pinned Rust toolchain in the selected Harness checkout
@@ -24,15 +24,15 @@ just native builds/reuses FTS Turso; Desktop prepares it and sets SAILRY_TURSO_L
 Libraries stage in <harness>/.runtime/native/<goos>-<goarch>/; tests use SAILRY_TURSO_LIB.
 Verify the matching library with file and otool -L (macOS) or ldd (Linux), then
 run just desktop native-smoke twice: window/history must open without loader errors.
-Desktop stages the pinned speech libraries next to the temporary Go executable.
+Desktop stages microphone capture next to the temporary Go executable.
 
 Script-only checks: bash -n dev.sh; just --fmt --check; just test-scripts.
 Only clean, managed, detached checkouts are reused; mismatched pins, development
 checkouts and custom workspaces are never overwritten. First setup needs network.
 HELP
     exit 0 ;;
-  '' | build | test | vet | desktop | native | native-build) ;;
-  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | desktop [dev|demo [LANG] [reset]|NAME] | native[-build]' >&2; exit 2 ;;
+  '' | build | test | vet | desktop | native | native-build | event | trace) ;;
+  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | desktop [dev|demo [LANG] [reset]|NAME] | native[-build] | event [source|history] [FILTERS...] | trace [FILTERS...]' >&2; exit 2 ;;
 esac
 mode=${1:-}
 demo_lang=
@@ -150,6 +150,19 @@ else
 fi
 export GOWORK=$workspace SAILRY_HARNESS_DIR=$harness
 case "$mode" in
+  trace)
+    shift
+    export SAILRY_TRACE_DIR=${SAILRY_TRACE_DIR:-"$runtime/traces"}
+    exec go run github.com/sailry/sailry-harness/cmd/harness trace "$@" ;;
+  event)
+    shift
+    export SAILRY_TRACE_DIR=${SAILRY_TRACE_DIR:-"$runtime/traces"}
+    if test "${1:-}" = source; then
+      shift
+      exec go run github.com/sailry/sailry-harness/cmd/harness event source ./cmd/sailry-code-desktop "$@"
+    fi
+    export SAILRY_EVENT_DIR=${SAILRY_EVENT_DIR:-"$runtime/events"}
+    exec go run github.com/sailry/sailry-harness/cmd/harness event "$@" ;;
   desktop | native | native-build)
     case "$(uname -s)" in
       Darwin) platform=darwin; library=libturso_sync_sdk_kit.dylib ;;
@@ -180,7 +193,12 @@ case "$mode" in
     export SAILRY_HELPERS_DIR=${SAILRY_HELPERS_DIR:-$native/helpers}
     export SAILRY_PPROF=${SAILRY_PPROF-127.0.0.1:6061}
     arguments=(run)
-    if test -f "$harness/native/onnxruntime.lock.json"; then
+    tags=
+    if test -n "${SAILRY_OMIT:-}"; then
+      tags=$(go run github.com/sailry/sailry-harness/cmd/harness modules --omit "$SAILRY_OMIT" --tags)
+      arguments+=(-tags "$tags")
+    fi
+    if [[ ,$tags, != *,sailry_no_speech,* ]] && test -f "$harness/native/capture/build.sh"; then
       export SAILRY_DEV_NATIVE="$native"
       arguments+=(-exec 'bash cmd/sailry-code-desktop/dev-run.sh')
     fi

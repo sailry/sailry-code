@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,7 +84,7 @@ func mountRuntime(host native.TerminalRuntimeHost) native.TerminalRuntimeBinding
 	}
 	actions := host.App.Sidebar.Actions
 	actions.NewTerminal = func(project *native.TerminalProject) { rt.newProjectTerminal(project, "") }
-	actions.Terminals = rt.projectTerminals
+	actions.Terminals = rt.sidebarTerminals
 	if host.App.HasWorkspacePane(native.TerminalPaneKind) {
 		actions.TerminalPane = native.TerminalPaneKind
 	}
@@ -160,12 +161,10 @@ func (rt *terminalRuntime) attachLiveTerminal(state *liveTerminal, info protocol
 				owner: owner, ctx: ctx, cancel: cancel, stream: stream,
 				ready: make(chan struct{}), info: info, self: owner.ControllerID(),
 			}
-			terminal, err = myterminal.New(myterminal.Options{
-				Conn: connection, ResizeByConn: true, ClipboardRead: myterminal.ClipboardAsk,
-				Font: terminalFont(display), Transparent: true,
-				OnClear: func(myterminal.Clear) bool { connection.clearScreen(); return true },
-				OnPaste: func(data transfer.Data) bool { return rt.holdTerminalPaste(id, data) },
-			})
+			options := terminalOptions(connection, display)
+			options.OnClear = func(myterminal.Clear) bool { connection.clearScreen(); return true }
+			options.OnPaste = func(data transfer.Data) bool { return rt.holdTerminalPaste(id, data) }
+			terminal, err = myterminal.New(options)
 			if err == nil {
 				connection.terminal = terminal
 				close(connection.ready)
@@ -597,6 +596,12 @@ func (rt *terminalRuntime) newProjectTerminal(project *native.TerminalProject, r
 		return
 	}
 	rt.createLiveTerminal(owner, worktree.ID, protocol.ProcessAccessUnrestricted, terminalWorkspace)
+}
+
+func (rt *terminalRuntime) sidebarTerminals(project *native.TerminalProject) []native.ProjectTerminal {
+	return slices.DeleteFunc(rt.projectTerminals(project), func(item native.ProjectTerminal) bool {
+		return rt.host.App.HasPanelTab(native.PanelTab{Kind: native.Terminal, ID: item.ID})
+	})
 }
 
 func (rt *terminalRuntime) projectTerminals(project *native.TerminalProject) []native.ProjectTerminal {

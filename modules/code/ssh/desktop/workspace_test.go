@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/features"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	ssh "github.com/sailry/sailry-code/modules/code/ssh/desktop"
 	sshnode "github.com/sailry/sailry-code/modules/code/ssh/node"
@@ -62,6 +63,30 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 	}
 	openUntrusted()
 	w.Click(w.control(ui.RoleButton, sshText("ssh_trust")))
+	if !features.Terminal {
+		w.Await("host trust did not resume file browsing", func() bool { return w.Tester.HasText("docs") })
+		trusted := w.onlySSHProfile()
+		if trusted.ID != profile.ID || trusted.Revision != profile.Revision+1 || trusted.HostKey == nil || *trusted.HostKey != peer.key {
+			t.Fatalf("unexpected SSH trust: %+v", trusted)
+		}
+		w.checkSSHFiles(trusted)
+		w.checkSSHResourceEntry()
+		if peer.shells.Load() != 0 || len(w.Controller.Snapshot().Terminals) != 0 || w.hasControl(ui.RoleButton, sshText("ssh_sftp")) {
+			t.Fatal("file browsing started a shell or exposed a terminal drawer toggle")
+		}
+		refresh := w.control(ui.RoleButton, sshText("refresh"))
+		for _, item := range w.Tester.AccessAll() {
+			if item.Role == ui.RoleButton && item.Name == sshText("close") && !item.Offscreen && item.Bounds.X > refresh.Bounds.X && item.Bounds.Y == refresh.Bounds.Y {
+				w.Click(item)
+				w.Await("closing SSH files left a connected view", func() bool {
+					return w.Tester.HasText(sshText("ssh_workspace_empty")) && w.Tester.HasText(sshText("ssh_sidebar_connected_empty"))
+				})
+				return
+			}
+		}
+		t.Fatal("missing close control for SSH files")
+		return
+	}
 	var terminal nativeprotocol.TerminalID
 	w.Await("trusting the key did not resume opening the saved SSH terminal", func() bool {
 		terminals := w.Controller.Snapshot().Terminals
@@ -210,12 +235,18 @@ type codeSSHWindow struct{ *support.Window }
 // sshHost is the Harness Node with the Code modules SSH terminals use.
 func sshHost() node.Assembly {
 	host := node.HarnessAssembly()
-	host.Modules = append(host.Modules, sshnode.Module(), terminalnode.Module())
+	host.Modules = append(host.Modules, sshnode.Module())
+	if features.Terminal {
+		host.Modules = append(host.Modules, terminalnode.Module())
+	}
 	return host
 }
 
 // sshDesktop is the shared Desktop with Projects and this module's page.
 func sshDesktop() native.Assembly {
+	if !features.Terminal {
+		return native.Assemble(projects.Register, ssh.Register)
+	}
 	return native.Assemble(projects.Register, terminaldesktop.Register, ssh.Register)
 }
 
@@ -348,7 +379,11 @@ func (w *codeSSHWindow) checkSSHSplit() {
 func (w *codeSSHWindow) checkSSHResourceEntry() {
 	w.T.Helper()
 	w.Await("the active SSH connection did not expose its resource-session entry in the right column", func() bool {
-		terminal, ok := w.Tester.Find(support.Label("terminal"))
+		anchor := support.Label("terminal")
+		if !features.Terminal {
+			anchor = "docs"
+		}
+		terminal, ok := w.Tester.Find(anchor)
 		if !ok || terminal.W <= 0 {
 			return false
 		}

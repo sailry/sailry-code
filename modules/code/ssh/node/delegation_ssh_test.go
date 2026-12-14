@@ -128,7 +128,9 @@ func TestChildInheritsCapturedSSHTools(t *testing.T) {
 			if listed := resultText(call, "database-list"); !strings.Contains(listed, "database_profiles") {
 				return nil, fmt.Errorf("inherited database tool failed: %s", listed)
 			}
-			if rejected := resultText(call, "late"); !strings.Contains(rejected, "unavailable to this session") {
+			if rejected := resultText(call, "late"); !strings.Contains(rejected, "unavailable to this session") ||
+				!strings.Contains(rejected, "ssh_connections to verify the ID for the same target") ||
+				!strings.Contains(rejected, "Copy its exact ID") {
 				return nil, fmt.Errorf("late SSH target was not rejected: %s", rejected)
 			}
 			return []fantasy.StreamPart{invoke("run", "ssh_run", map[string]any{"connection": shared.ID, "command": sshfixture.PlatformCommand})}, nil

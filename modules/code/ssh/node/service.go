@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 
 	sshservice "github.com/sailry/sailry-code/modules/code/ssh/service"
-	terminalservice "github.com/sailry/sailry-code/modules/code/terminal/service"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -15,20 +14,23 @@ var (
 	_ native.CommandHandler        = module{}
 )
 
-var sshCommandPolicies = map[string]native.CommandPolicy{
-	"check_ssh":            {},
-	"install_host":         {},
-	"update_ssh_host":      {},
-	"browse_ssh_directory": {},
-	"download_ssh_file":    {},
-	"stage_ssh_upload":     {},
-	"finish_ssh_upload":    {},
-	"modify_ssh_file":      {},
-	"run_ssh":              {},
-	"transfer_ssh":         {},
-	"cancel_ssh":           {},
-	"open_ssh_terminal":    {},
-}
+var sshCommandPolicies = func() map[string]native.CommandPolicy {
+	commands := map[string]native.CommandPolicy{
+		"check_ssh":            {},
+		"install_host":         {},
+		"update_ssh_host":      {},
+		"browse_ssh_directory": {},
+		"download_ssh_file":    {},
+		"stage_ssh_upload":     {},
+		"finish_ssh_upload":    {},
+		"modify_ssh_file":      {},
+		"run_ssh":              {},
+		"transfer_ssh":         {},
+		"cancel_ssh":           {},
+	}
+	registerTerminalCommands(commands)
+	return commands
+}()
 
 func (module) RegisteredCommands() map[string]native.CommandPolicy {
 	return sshCommandPolicies
@@ -48,28 +50,16 @@ func (module) OpenModuleService(ctx context.Context, _ string) (native.ModuleSer
 	if !ok || host == nil {
 		return nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "ssh host is unavailable"}
 	}
-	svc := sshservice.New(sshservice.Options{
+	options := sshservice.Options{
 		Context:       ctx,
 		ReadSSH:       host.ReadSSHProfile,
 		WorkspaceRoot: host.WorkspaceRoot,
 		Transfers:     host.Transfers(),
-		OpenTerminal: func(callCtx context.Context, launch terminalservice.Launch) (protocol.TerminalInfo, error) {
-			raw, ok := native.ServiceFor(host, "terminal")
-			if !ok {
-				return protocol.TerminalInfo{}, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "terminal module is unavailable"}
-			}
-			starter, ok := raw.(interface {
-				StartLaunch(context.Context, terminalservice.Launch) (protocol.TerminalInfo, error)
-			})
-			if !ok || starter == nil {
-				return protocol.TerminalInfo{}, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "terminal module is unavailable"}
-			}
-			return starter.StartLaunch(callCtx, launch)
-		},
 		Installations: host.HostInstallations(),
 		Link:          host.Link,
-	})
-	return &sshServiceHandle{svc: svc}, nil
+	}
+	configureTerminal(&options, host)
+	return &sshServiceHandle{svc: sshservice.New(options)}, nil
 }
 
 func (*sshServiceHandle) AllowProfileScope() bool { return true }
@@ -148,6 +138,9 @@ func (h *sshServiceHandle) Call(ctx context.Context, caller protocol.NodeID, req
 		}
 		data = &payload
 	case "open_ssh_terminal":
+		if _, available := sshCommandPolicies[call.Action]; !available {
+			return nil, &protocol.Fault{Code: protocol.ErrorCodeNotConfigured, Message: "terminal module is unavailable"}
+		}
 		var payload protocol.CommandOpenSshTerminalPayload
 		if err := json.Unmarshal(call.Input, &payload); err != nil {
 			return nil, &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: "invalid open_ssh_terminal payload"}
@@ -219,13 +212,7 @@ func (module) ExecuteCommand(ctx context.Context, host native.Host, caller proto
 		return protocol.Output{}, nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "ssh service is unavailable"}
 	}
 	if input, ok := request.Command.Data.(*protocol.CommandOpenSshTerminalPayload); ok {
-		outcome, err := handle.svc.OpenTerminal(ctx, caller, request, *input)
-		if opened, valid := outcome.Data.(protocol.TerminalInfo); valid && err == nil {
-			if saveErr := host.SaveTerminal(ctx, opened, false); saveErr != nil {
-				return protocol.Output{Kind: "ssh_outcome", Data: outcome}, nil, saveErr
-			}
-		}
-		return protocol.Output{Kind: "ssh_outcome", Data: outcome}, nil, err
+		return openTerminal(ctx, host, handle.svc, caller, request, *input)
 	}
 	output, err := handle.svc.Execute(ctx, caller, request)
 	return output, nil, err

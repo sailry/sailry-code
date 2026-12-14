@@ -222,6 +222,44 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 	}
 }
 
+func TestGroupInspectorProjectSchedules(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	catalog := i18n.New(Locales)
+	key := "team:" + protocol.TeamID{1}.String()
+	projects := []protocol.Project{{ID: protocol.ProjectID{1}, Name: "Docs"}, {ID: protocol.ProjectID{2}, Name: "Web"}}
+	b.state.Charters = []service.Charter{{Project: projects[0].ID, Lead: key}, {Project: projects[1].ID, Lead: key, Heartbeat: 30}}
+	services := view.Services{Node: protocol.NodeID{1}, Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
+		return &sdkproto.Snapshot{Projects: projects}, true
+	}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Dark)
+		sections := b.buildInspectorSections(c, bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Kind: "group"}})
+		ui.Column(c).Fill().Children(func() {
+			for _, section := range sections {
+				ui.Column(c.Key(section.ID)).FillWidth().Children(func() {
+					ui.Text(c, section.Title)
+					section.Render(c, nil)
+				})
+			}
+		})
+	}, 280, 420)
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	for _, label := range []string{"任务", "暂无任务记录", "项目巡检", "Issue 订阅", "选择订阅项目", "项目反馈", "查看项目反馈"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing %q in %v", label, tt.Texts())
+		}
+	}
+	for _, row := range []struct{ name, status string }{{"Docs", "未开启"}, {"Web", "每 30 分钟"}} {
+		button, ok := tt.AccessByRole(ui.RoleButton, row.name)
+		label, found := tt.Find(row.status)
+		if !ok || !found || label.Y < button.Bounds.Y || label.Y+label.H > button.Bounds.Y+button.Bounds.H || label.X < button.Bounds.X+button.Bounds.W/2 {
+			t.Fatalf("misplaced status %q %v on %q %v: %v", row.status, label, row.name, button.Bounds, tt.Texts())
+		}
+	}
+}
+
 func TestInspectorInspectionActionOpensBatchPicker(t *testing.T) {
 	b, _ := boardViewFor(nil)
 	catalog := i18n.New(Locales)
@@ -351,5 +389,56 @@ func TestInspectorSubscriptionRouting(t *testing.T) {
 	}
 	if got := b.openIssues(lead, protocol.ProjectID{}); len(got) != 1 || got[0].ID != 2 {
 		t.Fatal(got)
+	}
+}
+
+func TestInspectorClosedTaskHistoryAndEmptyActions(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	cat := i18n.New(Locales)
+	key := "role:" + protocol.RoleID{1}.String()
+	b.state.Items = []service.Item{{ID: 18, Title: "Check host", Status: service.Cancelled, Owner: key}}
+	services := view.Services{Node: protocol.NodeID{1}, Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
+		return &sdkproto.Snapshot{Projects: []protocol.Project{{ID: protocol.ProjectID{1}, Name: "Docs"}}}, true
+	}}
+	sc := bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Name: "Reviewer", Kind: "bot"}}
+	var sections []bot.InspectorSection
+	var picker *charterDialogState
+	var source *sourcesDialogState
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		sections = b.buildInspectorSections(c, sc)
+		ui.Column(c).Fill().Children(func() {
+			for _, sec := range sections {
+				ui.Column(c.Key(sec.ID)).FillWidth().Children(func() {
+					ui.Row(c).FillWidth().Children(func() { sec.Actions(c, nil) })
+					sec.Render(c, nil)
+				})
+			}
+		})
+		picker, source = charterDialogOf(c), sourcesDialogOf(c)
+	}, 268, 540)
+	tt.SetLocale("en")
+	tt.Frame()
+	if s := sections[0]; !s.Empty || s.Count != 0 || s.Badge != 0 || !tt.HasText("Cancelled") || !tt.HasText("#T-18  Check host") || !tt.HasText("No active tasks") {
+		t.Fatalf("closed task missing or counted as active: %+v %v", s, tt.Texts())
+	}
+	for _, key := range []string{"tasks_bind_project", "tasks_inspection_add", "tasks_subscription_add", "tasks_subscription_choose"} {
+		action, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", key))
+		if !ok || !action.Disabled || action.Bounds.X+action.Bounds.W > 268.5 {
+			t.Fatalf("read-only action %q: %+v", key, action)
+		}
+		tt.ClickAt(action.Bounds.X+8, action.Bounds.Y+action.Bounds.H/2)
+	}
+	if picker.open || source.open {
+		t.Fatal("read-only contact opened an add dialog")
+	}
+	sc.CanWrite = true
+	tt.Frame()
+	if err := tt.Click(cat.In("en", "tasks_inspection_add")); err != nil || !picker.open || picker.lead != key {
+		t.Fatalf("inspection shortcut: lead=%q err=%v", picker.lead, err)
+	}
+	if err := tt.Click(cat.In("en", "tasks_subscription_choose")); err != nil || !source.open || source.contact != key {
+		t.Fatalf("subscription shortcut: contact=%q err=%v", source.contact, err)
 	}
 }

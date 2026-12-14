@@ -277,6 +277,14 @@ func uiTerminalAppearance(p *theme.Palette) protocol.TerminalAppearance {
 	return appearance
 }
 
+// Let the terminal account for both insets when sizing the PTY and mapping input.
+func terminalOptions(conn io.ReadWriteCloser, display native.TerminalDisplay) myterminal.Options {
+	return myterminal.Options{
+		Conn: conn, ResizeByConn: true, ClipboardRead: myterminal.ClipboardAsk, Transparent: true,
+		Font: terminalFont(display), Padding: myterminal.Padding{X: 6, Y: 8},
+	}
+}
+
 func terminalFont(display native.TerminalDisplay) myterminal.Font {
 	return myterminal.Font{Family: display.FontFamily, Size: float32(display.FontSize)}
 }

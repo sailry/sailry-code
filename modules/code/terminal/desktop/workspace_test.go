@@ -84,15 +84,33 @@ func TestProjectAndConversationTerminals(t *testing.T) {
 	})
 
 	tab := native.PanelTab{Kind: native.Terminal, ID: panelTerminal.String()}
+	checkOwnership := func() {
+		t.Helper()
+		var sidebarIDs []string
+		for _, project := range app.Data.Projects {
+			for _, item := range app.Sidebar.Actions.Terminals(project) {
+				sidebarIDs = append(sidebarIDs, item.ID)
+			}
+		}
+		if !slices.Equal(sidebarIDs, []string{workspaceTerminal.String()}) {
+			t.Fatalf("sidebar terminals = %v, want only the independent project terminal %s", sidebarIDs, workspaceTerminal)
+		}
+		if !slices.Contains(app.ConversationTabs(session.ID.String()), tab) || app.HasWorkspaceTerminal(tab.ID) {
+			t.Fatalf("terminal %s must remain in conversation %s and out of the main workspace", tab.ID, session.ID)
+		}
+	}
+	checkOwnership()
 	w.OpenProjectSession(mainProject.ID)
 	if slices.Contains(app.Panel.Tabs, tab) || !app.HasPanelTab(tab) {
 		t.Fatalf("leaving the conversation did not park its terminal: %v", app.Panel.Tabs)
 	}
+	checkOwnership()
 	checkTerminalDirectory(w, panelTerminal, session.Worktree, detailPath)
 	w.OpenSession(session.ID.String())
 	w.Await("returning to the conversation did not restore the terminal tab", func() bool {
 		return app.PanelOpen && app.Panel.Active == tab
 	})
+	checkOwnership()
 	requestClose := func() {
 		t.Helper()
 		var bounds ui.Rect

@@ -103,6 +103,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	if primaryOnly && primary == "" {
 		return nil, nil
 	}
+	state.primaryOnly = primaryOnly
 	var turnInstruction native.PromptPart
 	if primary != "" {
 		turnInstruction.Key = "module:ssh"
@@ -242,6 +243,7 @@ func saveParameters() json.RawMessage {
 
 type turnState struct {
 	mu          sync.Mutex
+	primaryOnly bool
 	connections []string
 	names       map[string]string
 }
@@ -277,8 +279,13 @@ func invalidConn() error {
 	return &protocol.Fault{Code: protocol.ErrorCodeInvalidRequest, Message: "Invalid SSH connection arguments"}
 }
 
-func unavailableConn() error {
-	return &protocol.Fault{Code: protocol.ErrorCodePermissionDenied, Message: "SSH connection is unavailable to this session"}
+func (s *turnState) unavailableConn() error {
+	const prefix = "SSH connection is unavailable to this session. No SSH request was sent. "
+	hint := "Use ssh_connections to verify the ID for the same target. Copy its exact ID before retrying. If the target is missing or ambiguous, ask the user. Never guess an ID or switch targets."
+	if s.primaryOnly {
+		hint = "Only the bound SSH connection is available. Copy its exact ID from the tool schema if it matches the requested target. Otherwise ask the user."
+	}
+	return &protocol.Fault{Code: protocol.ErrorCodePermissionDenied, Message: prefix + hint}
 }
 
 func decodeObject(raw json.RawMessage) (map[string]any, error) {
@@ -325,7 +332,7 @@ func (s *turnState) prepareRun(_ context.Context, raw json.RawMessage) (json.Raw
 		args["timeout_ms"] = 120000
 	}
 	if !s.has(conn) {
-		return nil, unavailableConn()
+		return nil, s.unavailableConn()
 	}
 	return json.Marshal(args)
 }
@@ -355,7 +362,7 @@ func (s *turnState) prepareTransfer(_ context.Context, raw json.RawMessage) (jso
 		return nil, invalidTool()
 	}
 	if !s.has(conn) {
-		return nil, unavailableConn()
+		return nil, s.unavailableConn()
 	}
 	args["timeout_ms"] = 120000
 	return json.Marshal(args)
