@@ -33,3 +33,8 @@ jobs:
       - uses: ./.github/actions/native-runtime
         with:
           target: ${{ inputs.target }}
+      - name: Verify Windows update handoff and restart
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: .runtime/harness
+        run: go test -count=1 -timeout=5m ./internal/desktop/updater

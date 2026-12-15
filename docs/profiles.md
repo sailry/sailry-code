@@ -28,7 +28,7 @@ Passing `--data-dir` disables automatic migration.
 
 - **Desktop (macOS ARM64, macOS Intel, Windows x64)**: In-app updates fetch signed update catalogs directly from [Sailry Code Releases](https://github.com/sailry/sailry-code/releases) and verify Ed25519 signatures before installing.
   - Switch between **Stable** and **Experience** (prerelease) channels in Settings.
-  - On Windows, install initially via the setup executable (`Sailry-x86_64-pc-windows-msvc-setup.exe`) or portable ZIP (`Sailry-x86_64-pc-windows-msvc.zip`); in-app updates cleanly replace files on exit.
+  - On Windows, install initially via the setup executable (`Sailry-x86_64-pc-windows-msvc-setup.exe`) or portable ZIP (`Sailry-x86_64-pc-windows-msvc.zip`). Both installed and portable copies use the same signed ZIP for in-app updates, including when running as administrator. The update helper waits for the app to exit, replaces packaged files and restarts the app.
 - **Host**: One-click remote SSH updates from Desktop (or re-running `install-host.sh`) upgrade remote `sailry-host` binaries from Sailry Code Releases while keeping your Host data directory and paired identity intact.
 - On [Mobile](../apps/mobile/README.md), open Me → Version and updates to check the latest stable release. A distribution build offers an update only when the platform asset has a higher build number and the release version is at least the installed version. The check opens release notes on request. Installation stays with the original distribution channel. Previews have a separate app ID. Demo mode skips release checks.
 

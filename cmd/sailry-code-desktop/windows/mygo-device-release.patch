@@ -1,0 +1,10 @@
+diff --git a/internal/gpu/d3d11/device/shared.go b/internal/gpu/d3d11/device/shared.go
+--- a/internal/gpu/d3d11/device/shared.go
++++ b/internal/gpu/d3d11/device/shared.go
+@@ -112 +112,5 @@ func (l *Lease) Release() {
+-	deviceCall(dev, release)
++	// The final device reference is no longer reachable from the pool.
++	// Keep context teardown ordered, but let the driver finish destroying
++	// the free-threaded device off the window thread. Some drivers wait
++	// for the window's message pump during the final Release.
++	go deviceCall(dev, release)
