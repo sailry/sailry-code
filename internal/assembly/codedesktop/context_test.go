@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	"github.com/sailry/sailry-code/internal/features"
@@ -41,6 +42,12 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 		t.Fatal("Code did not bind the project terminal and worktree adapters")
 	}
 	w.OpenProjectSession(project.ID)
+	if _, found := w.Tester.AccessByRole(ui.RoleButton, label("voice_chat_start")); found {
+		t.Fatal("Code mounted the continuous voice chat control")
+	}
+	if _, found := w.Tester.AccessByRole(ui.RoleButton, label("dictation_start")); found == w.App.Settings.HideMicrophone {
+		t.Fatal("dictation button and microphone settings disagree")
+	}
 	var labels []string
 	for _, entry := range w.DetailsLauncherButtons() {
 		if entry.Disabled {

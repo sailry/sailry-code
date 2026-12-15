@@ -30,5 +30,9 @@ func ForProfile(_ string) desktop.Assembly {
 	}
 	modules = append(modules, harness.SupplementalModules()...)
 	modules = append(modules, desktop.DefaultPage(native.ConversationPage))
-	return desktop.Assemble(modules...)
+	a := desktop.Assemble(modules...)
+	a.RequireDraftTarget = true
+	// Code keeps dictation. Continuous voice chat is for hosts that select it.
+	a.SetComposerEndControl(native.ComposerEndControl{ID: native.VoiceChatControlID})
+	return a
 }
