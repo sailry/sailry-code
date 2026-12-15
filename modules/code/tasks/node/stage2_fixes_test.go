@@ -507,8 +507,17 @@ func TestStage2L6L7BriefNoChangesBudgetFallbackAndRestartDedupe(t *testing.T) {
 		t.Fatalf("no-change brief queued %d turns; want 0", len(host.turns))
 	}
 	reps, _ := store.ListReports(proj, 10)
-	if len(reps) != 2 || reps[0].Summary != noChangeBriefSummary {
+	if len(reps) != 2 || reps[0].Summary != assistant.NoChangeBriefSummary {
 		t.Fatalf("expected Go no-changes brief, got %+v", reps)
+	}
+	if len(host.published) != 0 || len(host.resolved) != 0 || len(host.schedules) != 0 {
+		t.Fatalf("quiet brief changed notifications or scheduled delivery: published=%v resolved=%v schedules=%v", host.published, host.resolved, host.schedules)
+	}
+	if inbox, err := store.ListInbox(proj, true); err != nil || len(inbox) != 1 || inbox[0].Report != reps[1].ID || inbox[0].State != assistant.InboxOpen {
+		t.Fatalf("quiet brief displaced the open brief: %+v, %v", inbox, err)
+	}
+	if current, ok, err := store.ReadCharter(proj); err != nil || !ok || current.Status != ch.Status || current.StatusAt != ch.StatusAt {
+		t.Fatalf("quiet brief replaced the last project update: %+v, %v", current, err)
 	}
 	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
 		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,

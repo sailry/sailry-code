@@ -20,8 +20,11 @@ Contribute here in **`sailry-code`** for:
 
 ## Selecting modules
 
-The Desktop and Host assemblies use matching Go build tags. For example,
-`go build -tags=sailry_no_terminal,sailry_no_speech ./cmd/sailry-code-desktop`
+The Desktop and Host packages and `just desktop` use `cmd/code.tags` to omit
+the decision model and knowledge index, including embedding and reranking.
+Code keeps memory and microphone dictation without a continuous voice chat button.
+When setting explicit Go tags, include the product tags. For example,
+`go build -tags="$(cat cmd/code.tags),sailry_no_terminal,sailry_no_speech" ./cmd/sailry-code-desktop`
 excludes the interactive terminal and speech. SSH file browsing and ordinary
 agent shell commands remain available.
 

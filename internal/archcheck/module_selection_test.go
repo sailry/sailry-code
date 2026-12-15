@@ -1,10 +1,42 @@
 package archcheck_test
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func codeBuildTags(t *testing.T) string {
+	t.Helper()
+	root := repoRoot(t)
+	tags, err := os.ReadFile(filepath.Join(root, "cmd", "code.tags"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(tags))
+}
+
+func TestCodeDistributionModules(t *testing.T) {
+	root := repoRoot(t)
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags="+codeBuildTags(t), "./cmd/sailry-code-desktop", "./cmd/sailry-code-host")
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("list distribution dependencies: %v\n%s", err, out)
+	}
+	for _, path := range strings.Fields(string(out)) {
+		rel, ok := strings.CutPrefix(path, "github.com/sailry/sailry-harness/")
+		if !ok || rel == "internal/node/knowledge/contract" {
+			continue
+		}
+		if strings.HasPrefix(rel, "modules/decision/") || strings.HasPrefix(rel, "modules/knowledge/") ||
+			strings.HasPrefix(rel+"/", "internal/node/knowledge/") || rel == "internal/localmodels/decision" || rel == "internal/localmodels/embedding" {
+			t.Errorf("Code distribution retained %s", rel)
+		}
+	}
+}
 
 // Inspect both production entry points. A settings menu disappearing at runtime
 // does not prove that an omitted implementation left the linked product.
@@ -26,10 +58,10 @@ func TestProductModuleSelection(t *testing.T) {
 		{"ssh", []string{code + "ssh/desktop", code + "ssh/node"}, []string{code + "databases/node", code + "terminal/desktop"}},
 		{"speech", []string{harness + "speech/"}, []string{code + "terminal/desktop"}},
 		{"knowledge", []string{harness + "knowledge/"}, []string{harness + "memory/desktop"}},
-		{"memory", []string{harness + "memory/"}, []string{harness + "knowledge/desktop/citations"}},
+		{"memory", []string{harness + "memory/"}, []string{harness + "projects/desktop"}},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags=sailry_no_"+tc.tag, "./cmd/sailry-code-desktop", "./cmd/sailry-code-host")
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags="+codeBuildTags(t)+",sailry_no_"+tc.tag, "./cmd/sailry-code-desktop", "./cmd/sailry-code-host")
 			cmd.Dir = repoRoot(t)
 			output, err := cmd.CombinedOutput()
 			if err != nil {

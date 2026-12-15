@@ -342,11 +342,13 @@ func TestAssistantP1bBriefScheduleNoChangeShortcutAndIdempotency(t *testing.T) {
 	if got := model.CallCount(); got != callsBeforeTuesday {
 		t.Fatalf("no-change brief called model! before=%d after=%d", callsBeforeTuesday, got)
 	}
-	tuesdayNoticeKey := "brief:" + alpha.ID.String() + ":2"
-	waitP1b(t, 5*time.Second, "Tuesday no-change brief H3 notice", func() bool {
-		n, found := findNoticeByKey(nodetest.Snapshot(t, owner), tuesdayNoticeKey)
-		return found && n.Content.Target != nil && n.Content.Target.Page == "page:bot"
-	})
+	if inbox, err := store.ListInbox(alpha.ID, false); err != nil || len(inbox) != 0 {
+		t.Fatalf("Tuesday's quiet brief opened an inbox item: %+v, %v", inbox, err)
+	}
+	tuesdayNoticeKey := assistant.BriefInboxKey(alpha.ID, tuesdayReport.ID)
+	if _, found := findNoticeByKey(nodetest.Snapshot(t, owner), tuesdayNoticeKey); found {
+		t.Fatal("Tuesday's quiet brief triggered a notification")
+	}
 
 	// 3. Duplicate / restarted delivery with the SAME WakeEvent.ID runs only once!
 	//    Create a new task (#T-2) so Wednesday brief has changes and queues a turn with IdempotencyKey == event.ID.

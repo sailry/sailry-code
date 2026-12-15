@@ -701,14 +701,14 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
             harness.mkdir()
             (harness / "go.mod").write_text(f"module {MODULE}\n")
             environment = {
-                **os.environ, "SAILRY_HARNESS_DIR": str(harness), "SAILRY_PACKAGE_LDFLAGS": "",
+                **os.environ, "SAILRY_HARNESS_DIR": str(harness), "SAILRY_PACKAGE_LDFLAGS": "", "GOFLAGS": "-mod=readonly",
                 "SAILRY_SENTRY_DSN": "fixture-dsn", "SAILRY_TELEMETRY_KEY": "fixture-telemetry-key",
             }
-            command = 'source "$1"; printf "%s\\n" "$SAILRY_PRODUCT" "$SAILRY_SENTRY_DSN" "$SAILRY_TELEMETRY_KEY" "$SAILRY_DESKTOP_DIR" "$SAILRY_HOST_COMMAND" "$SAILRY_RELEASE_REPOSITORY" "$SAILRY_PACKAGE_LDFLAGS"'
+            command = 'source "$1"; printf "%s\\n" "$SAILRY_PRODUCT" "$SAILRY_SENTRY_DSN" "$SAILRY_TELEMETRY_KEY" "$SAILRY_DESKTOP_DIR" "$SAILRY_HOST_COMMAND" "$SAILRY_RELEASE_REPOSITORY" "$SAILRY_PACKAGE_LDFLAGS" "$GOFLAGS"'
             result = subprocess.run(["bash", "-eu", "-c", command, "fixture", str(ROOT / "cmd/package-env.sh")], cwd=root, env=environment, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout.splitlines(), [
                 "code", "fixture-dsn", "fixture-telemetry-key", "cmd/sailry-code-desktop", "./cmd/sailry-code-host",
-                "https://github.com/sailry/sailry-code", "",
+                "https://github.com/sailry/sailry-code", "", "-mod=readonly -tags=sailry_no_decision,sailry_no_knowledge",
             ])
 
     def test_only_actual_secret_and_variable_names_are_referenced(self):

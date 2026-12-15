@@ -106,6 +106,21 @@ func TestPostReportBriefAndUpdateLifecycle(t *testing.T) {
 	}
 }
 
+func TestStructuredBriefStillNotifiesWithPlaceholderSummary(t *testing.T) {
+	store := NewStore(t.TempDir())
+	project := protocol.ProjectID{1}
+	if _, err := store.SaveCharter(Charter{Project: project, Lead: LeadBot}, 0); err != nil {
+		t.Fatal(err)
+	}
+	report, _, item, err := store.PostReport(Report{
+		Project: project, Kind: ReportKindBrief, Summary: NoChangeBriefSummary,
+		Risks: []string{"Review pending"},
+	}, true)
+	if err != nil || item == nil || item.Report != report.ID || report.IsUnchangedBrief() {
+		t.Fatalf("structured brief lost its inbox item: %+v, %v", item, err)
+	}
+}
+
 func TestPostReportPruningPerProjectAndMonotonicIDs(t *testing.T) {
 	profile := t.TempDir()
 	store := NewStore(profile)

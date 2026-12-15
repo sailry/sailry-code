@@ -46,7 +46,7 @@ func TestLeadReportCombinesBriefsInTheGroupChat(t *testing.T) {
 	}
 	post(alpha, assistant.ReportKindBrief, "Alpha shipped login", "Login")
 	post(alpha, assistant.ReportKindUpdate, "Alpha mid-day update")
-	post(beta, assistant.ReportKindBrief, noChangeBriefSummary)
+	post(beta, assistant.ReportKindBrief, assistant.NoChangeBriefSummary)
 	post(gamma, assistant.ReportKindBrief, "Gamma has no brief plan")
 
 	scheduleLeadReport(ctx, host, lead)

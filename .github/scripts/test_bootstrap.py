@@ -83,6 +83,8 @@ printf '%s\\n' 'Fixture library; no native compilation' > "$output/$FIXTURE_LIBR
         self.code = Path(tempfile.mkdtemp(prefix="product-", dir=self.base)).resolve()
         (self.code / ".github/scripts").mkdir(parents=True)
         shutil.copyfile(ROOT / "dev.sh", self.code / "dev.sh")
+        (self.code / "cmd").mkdir()
+        shutil.copyfile(ROOT / "cmd/code.tags", self.code / "cmd/code.tags")
         shutil.copyfile(ROOT / ".github/scripts/harness-revision.sh", self.code / ".github/scripts/harness-revision.sh")
         self.manifests = {
             "go.mod": f"module github.com/sailry/sailry-code\n\ngo 1.27.3\n\nrequire {MODULE} v0.1.0\n",
@@ -141,7 +143,7 @@ elif args[:3] == ["list", "-m", "-f"]:
 elif args == ["work", "edit", "-json"]:
     print(Path(os.environ["GOWORK"]).read_text())
 elif args and args[0] in {"build", "test", "vet", "run"}:
-    assert os.environ["GOFLAGS"] == "-mod=readonly"
+    assert os.environ["GOFLAGS"] == "-mod=readonly -tags=sailry_no_decision,sailry_no_knowledge"
     local = os.environ.get("FIXTURE_LOCAL_HARNESS")
     assert os.environ["GOWORK"] == str(code / ("go.work" if local else ".runtime/go.work"))
     assert os.environ["SAILRY_HARNESS_DIR"] == (local or str(code / ".runtime/harness"))
@@ -459,12 +461,12 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
         (harness / "native/capture/build.sh").touch()
         self.assert_success(self.bootstrap("desktop", "demo", FIXTURE_LOCAL_HARNESS=str(harness), SAILRY_OMIT="onnx"))
         launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
-        self.assertEqual(launch, ["run", "-tags", "sailry_no_onnx",
+        self.assertEqual(launch, ["run", "-tags", "sailry_no_decision,sailry_no_knowledge,sailry_no_onnx",
                                   "-exec", "bash cmd/sailry-code-desktop/dev-run.sh",
                                   "./cmd/sailry-code-desktop", "--demo"])
         self.assert_success(self.bootstrap("desktop", "demo", FIXTURE_LOCAL_HARNESS=str(harness), SAILRY_OMIT="speech"))
         launch = json.loads(self.go_log.read_text().splitlines()[-1])["args"]
-        self.assertEqual(launch, ["run", "-tags", "sailry_no_speech", "./cmd/sailry-code-desktop", "--demo"])
+        self.assertEqual(launch, ["run", "-tags", "sailry_no_decision,sailry_no_knowledge,sailry_no_speech", "./cmd/sailry-code-desktop", "--demo"])
 
     def test_demo_stages_only_capture_even_with_cached_engines(self):
         harness = self.base / "local Harness"

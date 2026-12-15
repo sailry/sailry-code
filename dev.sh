@@ -149,6 +149,9 @@ else
   trap - EXIT
 fi
 export GOWORK=$workspace SAILRY_HARNESS_DIR=$harness
+code_tags=$(<cmd/code.tags)
+code_tags=${code_tags%$'\r'}
+export GOFLAGS="-mod=readonly -tags=$code_tags"
 case "$mode" in
   trace)
     shift
@@ -196,7 +199,7 @@ case "$mode" in
     tags=
     if test -n "${SAILRY_OMIT:-}"; then
       tags=$(go run github.com/sailry/sailry-harness/cmd/harness modules --omit "$SAILRY_OMIT" --tags)
-      arguments+=(-tags "$tags")
+      arguments+=(-tags "$code_tags${tags:+,$tags}")
     fi
     if [[ ,$tags, != *,sailry_no_speech,* ]] && test -f "$harness/native/capture/build.sh"; then
       export SAILRY_DEV_NATIVE="$native"

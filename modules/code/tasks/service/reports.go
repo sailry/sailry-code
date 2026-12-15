@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	ReportKindBrief  = "brief"
-	ReportKindUpdate = "update"
+	ReportKindBrief      = "brief"
+	ReportKindUpdate     = "update"
+	NoChangeBriefSummary = "No changes since the last brief."
 
 	maxReportsPerProject  = 200
 	maxReportSummaryBytes = 2048
@@ -216,6 +217,13 @@ type Report struct {
 	At      int64              `json:"at"`
 }
 
+// IsUnchangedBrief recognizes the stored scheduler placeholder, including past
+// reports. Never hide structured work or risks just because the summary matches.
+func (r Report) IsUnchangedBrief() bool {
+	return r.Kind == ReportKindBrief && r.Summary == NoChangeBriefSummary &&
+		len(r.Done)+len(r.Doing)+len(r.Risks)+len(r.Next)+len(r.Items) == 0
+}
+
 func cloneReport(r Report) Report {
 	r.Done = slices.Clone(r.Done)
 	r.Doing = slices.Clone(r.Doing)
@@ -367,7 +375,8 @@ func (data *storeData) pruneProjectReports(project protocol.ProjectID) {
 // latest 200 entries, updates the project's Charter status/health (without
 // bumping owner-config Revision; advancing Cursor and InboxCursor when
 // advanceCursor is true), closes any previous open brief item for the project,
-// and creates a new InboxBrief item for briefs.
+// and creates a new InboxBrief item for briefs. Unchanged briefs only record
+// history and advance the digest cursors, leaving the last update in place.
 func (s *Store) PostReport(draft Report, advanceCursor bool) (Report, Charter, *InboxItem, error) {
 	report, charter, briefInbox, _, _, err := s.PostReportDetailed(draft, advanceCursor, "", "")
 	return report, charter, briefInbox, err
@@ -434,11 +443,14 @@ func (s *Store) PostReportWithSnapshot(
 	data.Reports = append(data.Reports, report)
 	data.pruneProjectReports(report.Project)
 
-	if report.Health != HealthUnknown {
-		ch.Health = report.Health
+	quiet := report.IsUnchangedBrief()
+	if !quiet {
+		if report.Health != HealthUnknown {
+			ch.Health = report.Health
+		}
+		ch.Status = firstLineSummary(report.Summary, maxCharterStatusBytes)
+		ch.StatusAt = report.At
 	}
-	ch.Status = firstLineSummary(report.Summary, maxCharterStatusBytes)
-	ch.StatusAt = report.At
 	ch.UpdatedAt = max(ch.UpdatedAt, report.At, now)
 	if advanceCursor {
 		if snapshot != nil {
@@ -458,7 +470,7 @@ func (s *Store) PostReportWithSnapshot(
 		}
 	}
 
-	if report.Kind == ReportKindBrief {
+	if report.Kind == ReportKindBrief && !quiet {
 		closedBriefs = data.resolveProjectBriefInbox(report.Project, "", now)
 		title := firstLineSummary(report.Summary, maxInboxTitleBytes)
 		item, _, _, err := data.upsertInboxItem(InboxItem{

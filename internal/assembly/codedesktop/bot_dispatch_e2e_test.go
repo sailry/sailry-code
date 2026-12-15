@@ -37,14 +37,20 @@ type e2eRecordedCall struct {
 	Tools         []string
 }
 
+type e2eModelHandler func(binding sdktest.Binding, call fantasy.Call, promptText string) []fantasy.StreamPart
+
 type e2eModelRouter struct {
 	mu      sync.Mutex
 	calls   []e2eRecordedCall
-	handler func(binding sdktest.Binding, call fantasy.Call, promptText string) []fantasy.StreamPart
+	handler e2eModelHandler
 }
 
 func (r *e2eModelRouter) Open(_ context.Context, binding sdktest.Binding) (fantasy.LanguageModel, error) {
-	return &e2eBoundModel{router: r, binding: binding}, nil
+	// The board can show Done before the review turn consumes its tool
+	// result. Keep that turn on its script when the next scenario starts.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return &e2eBoundModel{router: r, binding: binding, handler: r.handler}, nil
 }
 
 func (r *e2eModelRouter) Calls() []e2eRecordedCall {
@@ -55,7 +61,7 @@ func (r *e2eModelRouter) Calls() []e2eRecordedCall {
 	return out
 }
 
-func (r *e2eModelRouter) SetHandler(fn func(binding sdktest.Binding, call fantasy.Call, promptText string) []fantasy.StreamPart) {
+func (r *e2eModelRouter) SetHandler(fn e2eModelHandler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handler = fn
@@ -65,6 +71,7 @@ type e2eBoundModel struct {
 	fantasy.LanguageModel
 	router  *e2eModelRouter
 	binding sdktest.Binding
+	handler e2eModelHandler
 }
 
 func flattenFantasyPrompt(prompt fantasy.Prompt) string {
@@ -100,12 +107,11 @@ func (m *e2eBoundModel) Stream(_ context.Context, call fantasy.Call) (fantasy.St
 	}
 	m.router.mu.Lock()
 	m.router.calls = append(m.router.calls, rec)
-	fn := m.router.handler
 	m.router.mu.Unlock()
 
 	var parts []fantasy.StreamPart
-	if fn != nil {
-		parts = fn(m.binding, call, promptText)
+	if m.handler != nil {
+		parts = m.handler(m.binding, call, promptText)
 	}
 	if len(parts) == 0 {
 		parts = []fantasy.StreamPart{{Type: fantasy.StreamPartTypeTextDelta, ID: "ans", Delta: "Done."}}
@@ -709,9 +715,7 @@ func TestBotDispatchEndToEndRealNodeAndModelInheritance(t *testing.T) {
 		t.Fatalf("Scenario 5 initial execution did not run in Flagship on lead-model (sess=%s)", oldExecSess)
 	}
 
-	// Wait for hidden pre-review turn to finish settling revision, then re-read
-	// latest flagshipItem via real command_center_list RPC.
-	time.Sleep(150 * time.Millisecond)
+	// Re-read the settled revision through the real command_center_list RPC.
 	e2eAwait(t, 10*time.Second, "command_center_list returns settled flagshipItem", func() bool {
 		out, fault := nodetest.Call[protocol.NativeModuleResult](t, node, protocol.Command{
 			Kind: protocol.CallNativeModule,

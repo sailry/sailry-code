@@ -29,7 +29,6 @@ const (
 	heartbeatSchedulePrefix        = "heartbeat/"
 	needsInputSchedulePrefix       = "needs-input/"
 	retiredDigestScheduleKey       = "digest"
-	noChangeBriefSummary           = "No changes since the last brief."
 	maxBotLeadMessageBytes         = 4096
 	needsInputWaitThreshold        = 30 * time.Minute
 	dailyBriefOriginLabel          = "Daily brief"
@@ -350,8 +349,6 @@ func postWakeBriefReport(
 	}
 	if briefInbox != nil {
 		publishInboxNotice(ctx, host, *briefInbox)
-	}
-	if summary != noChangeBriefSummary {
 		scheduleLeadReport(ctx, host, charter.Lead)
 	}
 	return nil
@@ -449,7 +446,7 @@ func handleBriefWake(ctx context.Context, host native.Host, event native.WakeEve
 	}
 
 	if !digest.HasChanges {
-		return postWakeBriefReport(ctx, host, svc, charter, noChangeBriefSummary, event.ID, snapshot, now)
+		return postWakeBriefReport(ctx, host, svc, charter, assistant.NoChangeBriefSummary, event.ID, snapshot, now)
 	}
 
 	// Persist the digest snapshot and wake event ID

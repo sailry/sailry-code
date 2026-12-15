@@ -84,7 +84,7 @@ func handleLeadReportWake(ctx context.Context, host native.Host, event native.Wa
 	}
 	reports, maxID, err := svc.store.PendingLeadReport(lead, func(r assistant.Report) bool {
 		_, visible := allowed[r.Project]
-		return !visible || r.Summary == noChangeBriefSummary
+		return !visible || r.IsUnchangedBrief()
 	})
 	if err != nil {
 		return err
@@ -221,7 +221,7 @@ func (s *BoardService) postLeadDelivery(ctx context.Context, host native.Host, l
 
 func (s *BoardService) deliverInspectionSummary(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) error {
 	text := strings.TrimSpace(ev.ReplyText)
-	if ev.Status != protocol.ConversationStatusCompleted || text == "" || text == noChangeBriefSummary {
+	if ev.Status != protocol.ConversationStatusCompleted || text == "" || text == assistant.NoChangeBriefSummary {
 		return nil
 	}
 	sess, err := host.ReadSession(ctx, ev.Session)

@@ -10,6 +10,7 @@ import (
 	"github.com/sailry/sailry-code/internal/features"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	"github.com/sailry/sailry-harness/sdk/native/node"
+	"github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
 
@@ -32,13 +33,30 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 	if !assembly.ReplacesPlugin("git") {
 		t.Fatal("Code assembly does not replace the legacy Git plugin")
 	}
-	if len(assembly.Modules) != len(base.Modules)+len(development) {
-		t.Fatalf("Code assembly has %d modules, want %d", len(assembly.Modules), len(base.Modules)+len(development))
+	expected := len(base.Modules) + len(development)
+	for _, id := range []string{"ai-decision", "ai-knowledge"} {
+		if base.HasModule(id) {
+			expected--
+		}
+		if assembly.HasModule(id) {
+			t.Errorf("unexpected Code module %q", id)
+		}
+	}
+	if len(assembly.Modules) != expected {
+		t.Fatalf("Code assembly has %d modules, want %d", len(assembly.Modules), expected)
 	}
 	seen := make(map[string]bool, len(assembly.Modules))
 	var hasGit, hasWorktrees, database, ssh, terminal bool
 	for _, module := range assembly.Modules {
 		id := module.ID()
+		if provider, ok := module.(api.AICapabilityProvider); ok {
+			for _, kind := range provider.AICapabilities() {
+				switch kind {
+				case api.AIDecision, api.AIEmbedding, api.AIRerank:
+					t.Errorf("%s exposed excluded capability %s", id, kind)
+				}
+			}
+		}
 		if seen[id] {
 			t.Fatalf("Code assembly repeats module %q", id)
 		}
@@ -82,7 +100,7 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 		}
 	}
 	for _, module := range base.Modules {
-		if !seen[module.ID()] {
+		if module.ID() != "ai-decision" && module.ID() != "ai-knowledge" && !seen[module.ID()] {
 			t.Errorf("Code assembly omitted Harness module %q", module.ID())
 		}
 	}

@@ -149,8 +149,6 @@ func buildPostProjectReportTool(
 		}
 		if inboxItem != nil {
 			publishInboxNotice(ctx, host, *inboxItem)
-		}
-		if report.Kind == assistant.ReportKindBrief {
 			scheduleLeadReport(ctx, host, charter.Lead)
 		}
 		charter.AcceptanceCommands = ""
