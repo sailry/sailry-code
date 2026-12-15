@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 		args []string
 	}{
 		{name: "default"},
+		{name: "plugin link", args: []string{"sailry-code://plugin-install?id=example-account"}},
 		{name: "explicit", args: []string{"--data-dir", override}},
 		{name: "explicit equals", args: []string{"--data-dir=" + override}},
 		{name: "explicit empty", args: []string{"--data-dir="}},
@@ -40,6 +42,18 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if !slices.Equal(args, fixture.args) {
 					t.Fatalf("Code rewrote SDK arguments: %q, want %q", args, fixture.args)
 				}
+				if fixture.name == "plugin link" {
+					data, err := os.ReadFile("mygo.json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var manifest struct {
+						URLSchemes []string `json:"urlSchemes"`
+					}
+					if json.Unmarshal(data, &manifest) != nil || options.PluginInstallScheme != "sailry-code" || !slices.Contains(manifest.URLSchemes, options.PluginInstallScheme) {
+						t.Fatal("plugin installation scheme must match the packaged URL handler")
+					}
+				}
 				if !options.LongTasks {
 					t.Fatal("Code must enable the long task toggle")
 				}
@@ -50,7 +64,7 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if got, err := identity.DataDir(""); err != nil || got != filepath.Join(home, ".sailry-code") {
 					t.Fatalf("desktop default directory = %q, %v", got, err)
 				}
-				if options.NativeName != "Sailry Code" || options.NativeName == identity.Release.Package.Name {
+				if options.NativeName == "" || options.NativeName != identity.Name || options.NativeName == identity.Release.Package.Name {
 					t.Fatalf("Code shares Harness preferences or its instance name: %q", options.NativeName)
 				}
 				if len(options.Assembly.ProjectWorkflows) == 0 || !options.Host.HasModule("git") {

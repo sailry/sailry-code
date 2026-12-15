@@ -227,6 +227,7 @@ func TestSSHDispatchPrivacy(t *testing.T) {
 		{sshfixture.Handshake, check, protocol.ErrorCodeCancelled, "", sdktest.RequestFailed},
 		{sshfixture.PlatformCommand, install, protocol.ErrorCodeCancelled, "", sdktest.RequestFailed},
 		{sshfixture.PathsCommand, install, protocol.ErrorCodeCancelled, "", sdktest.RequestFailed},
+		{sshfixture.ProbeCommand, install, protocol.ErrorCodeCancelled, "", sdktest.RequestFailed},
 		{sshfixture.InstallCommand, install, protocol.ErrorCodeOutcomeUnknown, protocol.SSHCommandInterrupted, sdktest.RequestUnknown},
 	} {
 		pause := peer.PauseAt(test.stage)

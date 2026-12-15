@@ -26,6 +26,7 @@ const (
 	Handshake       = "handshake"
 	PlatformCommand = "uname -s; uname -m"
 	PathsCommand    = "printf '%s\\n' \"$HOME\"; uname -s; id -u"
+	ProbeCommand    = "sh -s -- probe"
 	InstallCommand  = "sh -s"
 )
 
@@ -176,6 +177,8 @@ func (peer *Peer) exec(channel cryptossh.Channel, requests <-chan *cryptossh.Req
 		stdout = "Linux\nx86_64\n"
 	case PathsCommand:
 		stdout = Home + "\nLinux\n1000\n"
+	case ProbeCommand:
+		stdout = "fresh\n"
 	case InstallCommand:
 		stdout, stderr, status = Stdout, Stderr+" "+Home+"\n", 1
 	default:
@@ -185,11 +188,13 @@ func (peer *Peer) exec(channel cryptossh.Channel, requests <-chan *cryptossh.Req
 	if request.Reply(true, nil) != nil {
 		return
 	}
-	if payload.Command == InstallCommand {
+	if payload.Command == InstallCommand || payload.Command == ProbeCommand {
 		if size, err := io.Copy(io.Discard, channel); err != nil || size == 0 {
 			return
 		}
-		peer.installerRuns.Add(1)
+		if payload.Command == InstallCommand {
+			peer.installerRuns.Add(1)
+		}
 	}
 	if pause := peer.arrive(payload.Command); pause != nil {
 		select {

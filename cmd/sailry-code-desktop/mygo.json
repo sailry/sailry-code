@@ -1,6 +1,7 @@
 {
   "name": "Sailry",
   "slug": "sailry",
+  "urlSchemes": ["sailry-code"],
   "identifier": "ai.sailry.desktop",
   "version": "0.5.2",
   "copyright": "Copyright © 2026 Sailry",

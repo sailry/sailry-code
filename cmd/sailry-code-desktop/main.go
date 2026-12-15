@@ -33,7 +33,8 @@ func run(args []string, start func([]string, desktop.Options) error) error {
 		AssemblyForProfile:  codedesktop.ForProfile,
 		Host:                codehost.Assembly(),
 		DemoSeed:            codedesktop.DemoSeed,
-		NativeName:          "Sailry Code",
+		NativeName:          identity.Name,
+		PluginInstallScheme: "sailry-code",
 		ComposerPlaceholder: codedesktop.ComposerPlaceholder,
 		LongTasks:           codedesktop.LongTasks,
 	})

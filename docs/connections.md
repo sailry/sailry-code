@@ -19,7 +19,7 @@ Sailry Code connects directly to external databases and remote SSH servers from 
 - **Remote servers & SFTP**: Open the **SSH** page to save a connection with a password or a private key, pasted or selected from a file. Open a remote terminal or use the SFTP browser to browse, upload, download, move, and delete files.
 - **Host-key verification**: First-time connections and changed host-key fingerprints always require explicit confirmation before connecting.
 - **Agent actions**: With session permissions, agents can list or update SSH connection profiles, run commands on saved connections (up to a `600,000 ms` timeout), and transfer files over SFTP — referencing saved profiles by ID rather than seeing credentials.
-- **One-click Host installation**: From **Add host**, you can install or update `sailry-host` over a verified SSH connection on macOS 13+ or Linux (glibc 2.34+) and pair it automatically (see the [Remote hosts guide](https://sailry.dev/docs/hosts/) for prerequisites).
+- **One-click Host installation**: From **Add host**, you can install or update `sailry-host` over a verified SSH connection on macOS 13+ or Linux (glibc 2.34+) and pair it automatically (see the [Remote hosts guide](https://sailry.dev/docs/hosts/) for prerequisites). Adding a running, verified release installation again reinstalls the selected release in place. It keeps the Host identity, data, network settings, and existing pairings. Pairing a new controller with that Host requires access to the pairing service from both machines.
 
 ## P2P Hosts & Relays
 
