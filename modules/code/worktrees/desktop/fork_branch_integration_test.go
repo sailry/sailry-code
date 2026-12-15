@@ -209,6 +209,7 @@ func completedForkSource(t *testing.T, w *support.Window, project protocol.Proje
 	provider.Api, provider.Authentication, provider.Endpoint = protocol.ConversationModelApiChatCompletions, protocol.AuthenticationApiKey, server.URL+"/v1"
 	model := protocol.DefaultConversationModel()
 	model.ID, model.Context, model.Output = "fixture", 32000, 8000
+	model.Capabilities = &protocol.ConversationDiscoveryCapabilities{Tools: new(true)}
 	provider.DefaultModel, provider.Models = model.ID, []protocol.ConversationModel{model}
 	secret := protocol.NewSecret(key)
 	saved := support.Result[protocol.ConversationProvider](t, w.Do(protocol.Command{Kind: "save_provider", Data: protocol.CommandSaveProviderPayload{Provider: provider, Secret: &secret}}))
