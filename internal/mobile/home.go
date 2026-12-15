@@ -326,7 +326,7 @@ func (a *app) homeSummary(c *ui.Context) {
 	case 3:
 		ui.Row(c).Height(60).Shrink(0).AlignItems(ui.Center).Gap(12).Children(func() {
 			ui.Box(c).Size(54, 54).Center().Background(t.Surface).Radius(18).Children(func() { ui.Image(c, mark).Size(44, 44) })
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() { label(c, "Sailry", 19, t.Text); label(c, a.hostLabel(), 14, t.TextMuted) })
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() { label(c, "Sailry Code", 19, t.Text); label(c, a.hostLabel(), 14, t.TextMuted) })
 			a.connectedBadge(c)
 		})
 	}

@@ -1,4 +1,4 @@
-# Sailry Mobile
+# Sailry Code Mobile
 
 The phone runs a Go application drawn with MyGo. Projects, conversations,
 model calls and PTYs run on the paired computer. The client uses the Harness
@@ -6,7 +6,7 @@ model calls and PTYs run on the paired computer. The client uses the Harness
 
 ## Connect
 
-1. On the computer, open Sailry and go to Settings → Devices. Create
+1. On the computer, open Sailry Code and go to Settings → Devices. Create
    a pairing invitation for a remote device.
 2. On the phone, scan the QR code or enter the six digits under Pairing code.
    The code submits automatically. Allow camera access to scan.
@@ -71,7 +71,7 @@ local Harness directory. See [local workspace setup](../../CONTRIBUTING.md#optio
 | `just mobile-devices` | List connected Android devices and booted iOS simulators |
 | `just mobile DEVICE_ID` | Build, install and launch the preview on the specified device |
 | `just mobile-apk` | Build `apps/mobile/build/Sailry-android-arm64.apk` |
-| `just mobile-ios` | Build `apps/mobile/build/ios-simulator/Sailry.app` |
+| `just mobile-ios` | Build `apps/mobile/build/ios-simulator/Sailry Code.app` |
 
 Android targets ARM64 devices running Android 8 or newer. Set `JAVA_HOME`
 to JDK 21 and `ANDROID_HOME` to the Android SDK. Install platform-tools,

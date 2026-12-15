@@ -643,7 +643,7 @@
   "pair_scan_qr": "扫码连接",
   "pair_scan_qr_code": "扫描二维码",
   "pair_scan_sailry_code": "请扫描 Sailry 配对二维码",
-  "pair_setup_hint": "在电脑上打开 Sailry\n进入「设置 → 设备」查看二维码和配对码",
+  "pair_setup_hint": "在电脑上打开 Sailry Code\n进入「设置 → 设备」查看二维码和配对码",
   "pair_six_digits": "六位数字",
   "pair_syncing_chats": "正在同步最新会话",
   "pair_use_pairing_code": "改用配对码",

@@ -1,4 +1,4 @@
-// Package mobile implements the native, remote-only Sailry client.
+// Package mobile implements the native, remote-only Sailry Code client.
 package mobile
 
 import (
@@ -107,7 +107,7 @@ func Start() {
 	if err == nil {
 		a.path = filepath.Join(dir, "controller")
 	}
-	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry", Width: 402, Height: 874, Content: ui.View(a.view)})
+	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry Code", Width: 402, Height: 874, Content: ui.View(a.view)})
 	preferences.Get("notifications", &a.alerts.enabled)
 	offClick := mygo.App.OnNotificationClick(a.openNotification)
 	offActive := mygo.App.OnDidBecomeActive(a.resume)

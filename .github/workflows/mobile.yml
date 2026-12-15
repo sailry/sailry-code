@@ -242,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           bash apps/mobile/tool/build.sh ios-simulator
-          app="apps/mobile/build/ios-simulator/Sailry.app"
+          app="apps/mobile/build/ios-simulator/Sailry Code.app"
           id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
           test "$id" = dev.sailry.code.preview
           sim=$(xcrun simctl list devices available -j | jq -er '

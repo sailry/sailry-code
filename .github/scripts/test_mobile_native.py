@@ -90,7 +90,7 @@ echo "native-code: '${ARCH:-arm64-v8a}'"
                 self.assertEqual((self.root / package.name).exists(), not changes)
 
     def test_ios_distribution_signature_profile_and_version(self):
-        self.tool("ditto", 'mkdir -p "$4/Payload/Sailry.app"')
+        self.tool("ditto", 'mkdir -p "$4/Payload/Sailry Code.app"')
         self.tool("codesign", 'test "$1" = --verify && test "${VALID:-yes}" = yes')
         self.tool("security", 'test "$1" = cms')
         self.tool("fixture-plist", '''case "$2" in
@@ -117,7 +117,7 @@ esac''')
         self.tool("sleep", "exit 0")
         self.tool("xcrun", """case "$*" in
   "simctl list devices available -j") echo '{"devices":{"iOS-26":[{"name":"iPhone","isAvailable":true,"udid":"fixture"}]}}' ;;
-  "simctl install fixture apps/mobile/build/ios-simulator/Sailry.app") touch installed ;;
+  "simctl install fixture apps/mobile/build/ios-simulator/Sailry Code.app") touch installed ;;
   "simctl bootstatus fixture -b") exit 0 ;;
   "simctl shutdown fixture") touch stopped ;;
   "simctl launch fixture dev.sailry.code.preview") test -f installed; echo "preview: $FIXTURE_PID"; exit "$STATUS" ;;
