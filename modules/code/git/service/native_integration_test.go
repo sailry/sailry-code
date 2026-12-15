@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -104,7 +105,7 @@ func TestNativeGitIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg.Raw.Section("filter").Subsection("slow").SetOption("clean", "touch .git/filter-started; sleep 30; cat")
+		cfg.Raw.Section("filter").Subsection("slow").SetOption("clean", "sleep 30")
 		if err := repo.SetConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -121,11 +122,24 @@ func TestNativeGitIntegration(t *testing.T) {
 		if err := os.Chtimes(file, older, older); err != nil {
 			t.Fatal(err)
 		}
-		limited, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		status, err := service(t).readStatus(limited, root, false)
-		if _, statErr := os.Stat(filepath.Join(root, ".git", "filter-started")); statErr != nil {
-			t.Fatal("Git did not run the test filter")
+		// Status runs with a read-only worktree on Linux. Observe the real
+		// command timeout without asking the filter to write a marker. Use
+		// the normal read budget so process cleanup leaves time for the retry.
+		s := service(t)
+		run := s.run
+		var timedOut, retried bool
+		s.run = func(ctx context.Context, root string, args []string, input []byte) (CommandResult, error) {
+			result, err := run(ctx, root, args, input)
+			if slices.Equal(args, StatusArgs(nil)) {
+				timedOut = errors.Is(err, context.DeadlineExceeded)
+			} else if timedOut && slices.Equal(args, StatusArgs([]string{"slow"})) {
+				retried = err == nil
+			}
+			return result, err
+		}
+		status, err := s.readStatus(ctx, root, false)
+		if !timedOut || !retried {
+			t.Fatalf("native status timeout = %v, filter-free retry = %v, error = %v", timedOut, retried, err)
 		}
 		if err != nil || !sameString(status.Head, &commit) || len(status.Entries) != 2 || !status.Entries[0].Untracked || status.Entries[1].Unstaged == nil {
 			t.Fatalf("status after filter timeout = %+v, %v", status, err)
