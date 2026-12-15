@@ -76,11 +76,11 @@ func TestPreferencesKeepSeparateCardsAndClearTheDock(t *testing.T) {
 		}
 		v.SetSize(320, 650)
 		v.Frame()
-		before := rect("Sailry Code")
+		before := rect("Sailry")
 		v.Scroll(153, 420, 0, 800)
 		v.Advance(time.Second)
 		disconnect := rect("Disconnect")
-		if disconnect.H < 44 || disconnect.Y+disconnect.H > rect("Projects").Y-8 || before != rect("Sailry Code") {
+		if disconnect.H < 44 || disconnect.Y+disconnect.H > rect("Projects").Y-8 || before != rect("Sailry") {
 			t.Fatalf("header or action overlapped after scrolling: %v %v %v", before, disconnect, rect("Projects"))
 		}
 	}

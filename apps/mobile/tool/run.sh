@@ -39,7 +39,7 @@ for i in "${!devices[@]}"; do
     "$adb" -s "$device" install -r apps/mobile/build/Sailry-android-arm64.apk
     "$adb" -s "$device" shell am start -W -n dev.sailry.code.preview/dev.mygo.MyGoActivity
   else
-    xcrun simctl install "$device" 'apps/mobile/build/ios-simulator/Sailry Code.app'
+    xcrun simctl install "$device" 'apps/mobile/build/ios-simulator/Sailry.app'
     xcrun simctl launch --terminate-running-process "$device" dev.sailry.code.preview
   fi
   exit 0

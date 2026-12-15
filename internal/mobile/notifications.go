@@ -228,7 +228,7 @@ func (a *app) showNotice(ctx context.Context, msg sessionAlert) {
 	go func() {
 		delivery, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		err := mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: "Sailry Code", Body: msg.message}).ShowContext(delivery)
+		err := mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: "Sailry", Body: msg.message}).ShowContext(delivery)
 		if err != nil && ctx.Err() == nil {
 			a.post(ctx, func() { a.alerts.toast = i18n.T("notifications_check_permissions") })
 		}
