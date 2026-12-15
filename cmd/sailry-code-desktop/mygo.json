@@ -9,7 +9,7 @@
   "main": ".",
   "out": "../../.runtime/package/out",
   "windows": {
-    "displayName": "Sailry Code"
+    "displayName": "Sailry"
   },
   "macos": {
     "icon": "../../assets/branding/Sailry.icns",
@@ -19,7 +19,7 @@
       "python/bin/python3.12": "macos/python.entitlements.plist"
     },
     "infoPlist": {
-      "CFBundleDisplayName": "Sailry Code",
+      "CFBundleDisplayName": "Sailry",
       "NSAppTransportSecurity": {
         "NSAllowsArbitraryLoadsInWebContent": true
       },

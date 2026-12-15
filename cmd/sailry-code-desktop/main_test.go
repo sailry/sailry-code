@@ -64,7 +64,7 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if got, err := identity.DataDir(""); err != nil || got != filepath.Join(home, ".sailry-code") {
 					t.Fatalf("desktop default directory = %q, %v", got, err)
 				}
-				if options.NativeName == "" || options.NativeName != identity.Name || options.NativeName == identity.Release.Package.Name {
+				if options.NativeName != "Sailry Code" || identity.Name != "Sailry" || options.NativeName == identity.Release.Package.Name {
 					t.Fatalf("Code shares Harness preferences or its instance name: %q", options.NativeName)
 				}
 				if len(options.Assembly.ProjectWorkflows) == 0 || !options.Host.HasModule("git") {

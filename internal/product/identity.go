@@ -1,4 +1,4 @@
-// Package product owns the identity of the independently released Sailry Code application.
+// Package product owns the identity of the independently released Sailry application.
 package product
 
 import (
@@ -18,13 +18,15 @@ var publicKeys string
 
 func Desktop() product.Desktop {
 	return product.Desktop{
-		ID: ID, Name: "Sailry Code", Version: Version,
+		ID: ID, Name: "Sailry", Version: Version,
 		Website: "https://sailry.dev", Feedback: "https://github.com/" + repository + "/issues",
 		DefaultProfile: "~/.sailry-code", LegacyProfile: "~/.sailry", DefaultEntry: "page:conversation",
 		Release: product.Release{
-			Source:    "https://api.github.com/repos/" + repository + "/releases",
-			Downloads: "https://github.com/" + repository + "/releases/download", PublicKeys: publicKeys,
-			Package: product.Package{ID: "ai.sailry.desktop", Name: "Sailry", Executable: "sailry-desktop"},
+			Source:        "https://api.github.com/repos/" + repository + "/releases",
+			Downloads:     "https://github.com/" + repository + "/releases/download",
+			GitHubMirrors: "gh-proxy.org cdn.gh-proxy.com ghproxy.net ghfile.geekertao.top",
+			PublicKeys:    publicKeys,
+			Package:       product.Package{ID: "ai.sailry.desktop", Name: "Sailry", Executable: "sailry-desktop"},
 		},
 		HostRelease: product.SuccessorHost(repository),
 	}

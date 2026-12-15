@@ -1,4 +1,4 @@
-// Package desktop renders the shared project and contact draft screen for Sailry Code.
+// Package desktop renders the shared project and contact draft screen for Sailry.
 package desktop
 
 import (
@@ -61,13 +61,13 @@ func contactCards(c *ui.Context, w desktop.WelcomeContext) []welcome.Card {
 
 // Each filled cell in the wordmark normally contains four square dots.
 var lettering = [...]string{
-	"##### ##### ### #     ##### #   #    ##### ##### ####  #####",
-	"#     #   #  #  #     #   # #   #    #     #   # #   # #    ",
-	"#     #   #  #  #     #   #  # #     #     #   # #   # #    ",
-	"##### #####  #  #     #####   #      #     #   # #   # #### ",
-	"    # #   #  #  #     # #     #      #     #   # #   # #    ",
-	"    # #   #  #  #     #  #    #      #     #   # #   # #    ",
-	"##### #   # ### ##### #   #   #      ##### ##### ####  #####",
+	"##### ##### ### #     ##### #   #",
+	"#     #   #  #  #     #   # #   #",
+	"#     #   #  #  #     #   #  # # ",
+	"##### #####  #  #     #####   #  ",
+	"    # #   #  #  #     # #     #  ",
+	"    # #   #  #  #     #  #    #  ",
+	"##### #   # ### ##### #   #   #  ",
 }
 
 var underline = ui.MustParseSVG([]byte(`<svg viewBox="0 0 120 6"><path fill="currentColor" d="M2 5Q55 -2 118 2Q54 2 2 6Z"/></svg>`))
@@ -137,10 +137,10 @@ func wordmark(pt *ui.Painter, r ui.Rect, p *theme.Palette, effects bool) {
 func heading(c *ui.Context, width float32, effects bool) {
 	p := theme.Of(c)
 	brand := p.Primary
-	mark := min(float32(360), width*.85)
+	mark := min(float32(len(lettering[0])*6), width*.85)
 	title := min(float32(34), width/13)
 	ui.Column(c.Key("heading")).FillWidth().AlignItems(ui.Center).Gap(22).Children(func() {
-		ui.Box(c).Size(mark, mark*14/120).Label("Sailry Code").Draw(func(pt *ui.Painter, r ui.Rect) {
+		ui.Box(c).Size(mark, mark*float32(len(lettering))/float32(len(lettering[0]))).Label("Sailry").Draw(func(pt *ui.Painter, r ui.Rect) {
 			wordmark(pt, r, p, effects)
 		})
 		ui.Row(c).AlignItems(ui.Center).Children(func() {

@@ -146,7 +146,7 @@ jobs:
           set -euo pipefail
           tag=$GITHUB_REF_NAME
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            options=(--draft --verify-tag --title "Sailry Code $VERSION" --generate-notes)
+            options=(--draft --verify-tag --title "Sailry $VERSION" --generate-notes)
             case "$VERSION" in *-*) options+=(--prerelease) ;; esac
             gh release create "$tag" "${options[@]}"
           fi

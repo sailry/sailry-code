@@ -28,12 +28,13 @@ func run(args []string, start func([]string, desktop.Options) error) error {
 	// isolated --demo profile directory; AssemblyForProfile binds Code's local
 	// work-item store to that resolved profile path only for live windows.
 	return start(args, desktop.Options{
-		Identity:            identity,
-		Assembly:            codedesktop.Assembly(),
-		AssemblyForProfile:  codedesktop.ForProfile,
-		Host:                codehost.Assembly(),
-		DemoSeed:            codedesktop.DemoSeed,
-		NativeName:          identity.Name,
+		Identity:           identity,
+		Assembly:           codedesktop.Assembly(),
+		AssemblyForProfile: codedesktop.ForProfile,
+		Host:               codehost.Assembly(),
+		DemoSeed:           codedesktop.DemoSeed,
+		// Keep the original preference directory and instance lock across the display rename.
+		NativeName:          "Sailry Code",
 		PluginInstallScheme: "sailry-code",
 		ComposerPlaceholder: codedesktop.ComposerPlaceholder,
 		LongTasks:           codedesktop.LongTasks,

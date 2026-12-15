@@ -126,7 +126,7 @@ func (v *View) Draw(c *ui.Context) {
 						ui.Image(c, v.Mark).Size(46, 46)
 					})
 				}
-				ui.Text(c, "Sailry Code").FontSize(22).TextColor(t.Text)
+				ui.Text(c, "Sailry").FontSize(22).TextColor(t.Text)
 				version := v.app.version + " (" + strconv.Itoa(v.app.build) + ")"
 				if v.app.preview {
 					version = i18n.T("update_preview") + "  " + version

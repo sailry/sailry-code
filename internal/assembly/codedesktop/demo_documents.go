@@ -34,14 +34,14 @@ func writeDemoDocuments(dir string) error {
 
 func demoPDF() []byte {
 	page1 := pdfTextStream(
-		"Sailry Code Desktop - Release Overview (Page 1)",
+		"Sailry Desktop - Release Overview (Page 1)",
 		"Demo document for embedded offline PDF preview.",
 		"1. Unified Harness document viewer with clean chrome-free preview and zoom.",
 		"2. Supports PDF, Word, Excel, PowerPoint, OFD, eBook, and more.",
 		"3. Strictly local loopback sandbox with zero external network access.",
 	)
 	page2 := pdfTextStream(
-		"Sailry Code Desktop - Verification Checklist (Page 2)",
+		"Sailry Desktop - Verification Checklist (Page 2)",
 		"All checks below can be inspected directly inside the right panel:",
 		"- Open PDF, DOCX, XLSX, and PPTX from the Files sidebar.",
 		"- Click document links inside conversation replies.",
@@ -126,7 +126,7 @@ func demoDOCX() []byte {
 		"word/document.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Sailry Code Architecture Specification</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Sailry Architecture Specification</w:t></w:r></w:p>
     <w:p><w:r><w:t>This Word document demonstrates embedded offline DOCX preview inside the Harness document viewer.</w:t></w:r></w:p>
     <w:p><w:r><w:t>Core capabilities verified in this demo workspace:</w:t></w:r></w:p>
     <w:tbl>
@@ -336,7 +336,7 @@ func demoPPTX() []byte {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
 </Relationships>`,
-		"ppt/slides/slide1.xml": slide("Sailry Code Launch Review", "Offline embedded presentation preview powered by Harness docviewer."),
+		"ppt/slides/slide1.xml": slide("Sailry Launch Review", "Offline embedded presentation preview powered by Harness docviewer."),
 		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>

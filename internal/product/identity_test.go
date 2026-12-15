@@ -15,7 +15,7 @@ import (
 
 func TestDesktopReleaseIdentityMatchesCodePackage(t *testing.T) {
 	desktop := product.Desktop()
-	if product.ID != "code" || desktop.ID != product.ID || desktop.Name != "Sailry Code" || desktop.Version != product.Version {
+	if product.ID != "code" || desktop.ID != product.ID || desktop.Name != "Sailry" || desktop.Version != product.Version {
 		t.Fatalf("Code desktop identity = %+v", desktop)
 	}
 	const releases = "https://api.github.com/repos/sailry/sailry-code/releases"
