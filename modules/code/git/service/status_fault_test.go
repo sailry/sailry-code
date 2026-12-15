@@ -8,11 +8,72 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestStatusDriverTimeout(t *testing.T) {
+	root, repo, commit := fixture(t)
+	cfg, err := repo.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Raw.Section("filter").Subsection("example").SetOption("clean", "private-filter-command")
+	if err := repo.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		strict, stalled bool
+	}{
+		{name: "recover"},
+		{name: "both commands stall", stalled: true},
+		{name: "fresh read keeps full filter budget", strict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := 0
+				s := New(Options{Run: func(ctx context.Context, _ string, args []string, _ []byte) (CommandResult, error) {
+					calls++
+					if calls == 1 {
+						if !slices.Equal(args, StatusArgs(nil)) {
+							t.Fatalf("unexpected status command: %v", args)
+						}
+						<-ctx.Done()
+						return CommandResult{}, ctx.Err()
+					}
+					if calls > 2 || tc.strict || ctx.Err() != nil || !slices.Equal(args, StatusArgs([]string{"example"})) {
+						t.Fatalf("unexpected status retry: %v, %v", args, ctx.Err())
+					}
+					if tc.stalled {
+						<-ctx.Done()
+						return CommandResult{}, ctx.Err()
+					}
+					return CommandResult{Stdout: []byte("# branch.oid " + commit + "\x00# branch.head main\x00? new.txt\x00")}, nil
+				}})
+				s.stats = 0
+				status, err := s.readStatus(t.Context(), root, tc.strict)
+				if strings.Contains(s.Output(root), "private-filter-command") {
+					t.Fatal("status exposed the configured filter command")
+				}
+				if tc.strict || tc.stalled {
+					var f *protocol.Fault
+					if !errors.As(err, &f) || f.Code != protocol.ErrorCodeBusy || f.GitInspectionReason != protocol.GitInspectionDeadlineExceeded || time.Since(start) != readTimeout {
+						t.Fatalf("deadline: elapsed=%s, fault=%+v", time.Since(start), f)
+					}
+					return
+				}
+				if err != nil || calls != 2 || time.Since(start) >= readTimeout || len(status.Entries) != 1 || !status.Entries[0].Untracked || status.Entries[0].Path != "new.txt" {
+					t.Fatalf("retry: calls=%d, elapsed=%s, status=%+v, err=%v", calls, time.Since(start), status, err)
+				}
+			})
+		})
+	}
+}
 
 func TestInspectGitResamplesChangingMetadata(t *testing.T) {
 	for _, reason := range []protocol.GitInspectionReason{protocol.GitInspectionIndexChanged, protocol.GitInspectionHeadChanged} {

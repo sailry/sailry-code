@@ -95,6 +95,42 @@ func TestNativeGitIntegration(t *testing.T) {
 			t.Fatalf("go-git patch:\n%s\nnative patch:\n%s", actual.Text, capture.Stdout)
 		}
 	})
+	t.Run("stalled_status_filter", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the fixture filter uses a shell command")
+		}
+		root, repo, commit := fixture(t)
+		cfg, err := repo.Config()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Raw.Section("filter").Subsection("slow").SetOption("clean", "touch .git/filter-started; sleep 30; cat")
+		if err := repo.SetConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("*.txt filter=slow\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		// Git checks the contents of a tracked file with a changed timestamp
+		// and the same size as the index entry.
+		file := filepath.Join(root, "file.txt")
+		if err := os.WriteFile(file, []byte("one\nTWO\nthree\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		older := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(file, older, older); err != nil {
+			t.Fatal(err)
+		}
+		limited, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		status, err := service(t).readStatus(limited, root, false)
+		if _, statErr := os.Stat(filepath.Join(root, ".git", "filter-started")); statErr != nil {
+			t.Fatal("Git did not run the test filter")
+		}
+		if err != nil || !sameString(status.Head, &commit) || len(status.Entries) != 2 || !status.Entries[0].Untracked || status.Entries[1].Unstaged == nil {
+			t.Fatalf("status after filter timeout = %+v, %v", status, err)
+		}
+	})
 	t.Run("discard_keeps_staged_new_file", func(t *testing.T) {
 		root, _, commit := fixture(t)
 		s := service(t)

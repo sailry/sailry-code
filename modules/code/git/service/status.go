@@ -138,7 +138,7 @@ func (s *Service) readStatus(ctx context.Context, root string, strict bool) (pro
 	}
 	var firstErr error
 	for attempt := 0; ; attempt++ {
-		value, err := s.readStatusSnapshot(ctx, root)
+		value, err := s.readStatusSnapshot(ctx, root, strict)
 		if attempt > 0 && err == nil && value.Kind == protocol.RepositoryKindDirectory {
 			// The repository disappeared between reads; no Git snapshot was verified.
 			return protocol.GitStatus{}, firstErr
@@ -187,7 +187,7 @@ type indexedLineStats struct {
 	diff     protocol.GitLineStats
 }
 
-func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol.GitStatus, error) {
+func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bool) (protocol.GitStatus, error) {
 	r, err := s.openDiffWorktree(ctx, root)
 	if err != nil {
 		if _, e := os.Lstat(filepath.Join(root, ".git")); isMissingPathError(e) {
@@ -207,14 +207,25 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string) (protocol
 	if err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionFilterConfigReadFailed)
 	}
-	// Git runs the conversions of the paths it has to read again, as git status
-	// does. A required filter that cannot run fails the whole status, which
-	// then answers without the configured filter programs.
-	capture, err := s.command(ctx, root, StatusArgs(nil), nil, true)
-	if err != nil && len(drivers) > 0 && ctx.Err() == nil {
+	// An external clean or process filter can hang instead of exiting with
+	// an error. Reserve the last quarter of a background read for the same
+	// filter-free retry. Review and admission keep the full original deadline.
+	deadline, _ := ctx.Deadline() // readStatus bounds the entire snapshot.
+	first := ctx
+	if len(drivers) > 0 && !strict {
+		var cancel context.CancelFunc
+		first, cancel = context.WithDeadline(ctx, deadline.Add(-time.Until(deadline)/4))
+		defer cancel()
+	}
+	capture, err := s.command(first, root, StatusArgs(nil), nil, true)
+	if err != nil && len(drivers) > 0 && ctx.Err() == nil && time.Until(deadline) > 0 {
 		capture, err = s.command(ctx, root, StatusArgs(drivers), nil, true)
 	}
 	if err != nil {
+		// Git's own timer may fire just before the matching context timer.
+		if ctx.Err() != context.Canceled && time.Until(deadline) <= 0 {
+			return protocol.GitStatus{}, statusFailure(mapError(context.DeadlineExceeded), protocol.GitInspectionDeadlineExceeded)
+		}
 		return protocol.GitStatus{}, statusCommandFailure(err, capture)
 	}
 	result, err := ParseStatus(capture.Stdout, capture.Truncated)
