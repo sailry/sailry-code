@@ -498,3 +498,72 @@ func verifyDeliveries(t *testing.T, ctx context.Context, c *wire.Connection, tre
 		t.Fatalf("stale publication returned %v", err)
 	}
 }
+
+// A second controller must retain the mode even when the first one
+// started the run, and stopping produced no final assistant message.
+func TestMobileStopsRemoteLongTask(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	script := nodetest.NewScript(nodetest.Step{ID: "wait", Tool: "ask_user", Arguments: nodetest.Arguments(obj{"prompt": "Choose", "input": obj{"kind": "choice", "options": []string{"One", "Two"}, "multiple": false}})})
+	n := nodetest.Start(t, filepath.Join(t.TempDir(), "node"), script, native.Options{Assembly: codehost.Assembly(), SoftwareVersion: product.Version, Network: &sdktest.NetworkScope{Bind: "127.0.0.1:0"}})
+	defer n.Stop(context.Background())
+	nodetest.SeedDefaults(t, n, nodetest.SessionConfig(t, n, 200000, protocol.PermissionAsk))
+	project := nodetest.Do[protocol.Project](t, n, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
+		Name: "Remote", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
+	}})
+	connect := func() *wire.Connection {
+		dir := filepath.Join(t.TempDir(), "controller")
+		pair(t, ctx, n, dir)
+		ctrl, err := wire.OpenLocal(ctx, dir, product.Version)
+		check(t, err)
+		t.Cleanup(func() { ctrl.Close() })
+		saved, err := ctrl.Saved(ctx)
+		check(t, err)
+		conn, err := ctrl.Connect(ctx, saved[0])
+		check(t, err)
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	sender, phone := connect(), connect()
+	chat, err := inbox.Start(ctx, sender, overview(t, ctx, sender), inbox.Chat{ProjectID: project.ID.String()}, inbox.Draft{Text: "Please ask", LongTask: true})
+	check(t, err)
+	watch, done := context.WithCancel(ctx)
+	defer done()
+	var stopped string
+	settled := false
+	err = inbox.Follow(watch, phone, chat, func(v inbox.Timeline) {
+		if !v.Connected {
+			return
+		}
+		if stopped == "" {
+			if v.Question.ID == "" {
+				return
+			}
+			if !v.LastTask.Long || v.LastTask.Turn != v.Question.Turn {
+				t.Fatalf("missing running long task: %+v", v.LastTask)
+			}
+			stopped = v.LastTask.Turn
+			check(t, inbox.Stop(ctx, phone, chat, stopped))
+			return
+		}
+		for _, m := range v.Items {
+			if m.Running {
+				return
+			}
+		}
+		if !v.LastTask.Long || v.LastTask.Turn != stopped {
+			t.Fatalf("lost mode on stop: %+v", v.LastTask)
+		}
+		settled = true
+		done()
+	})
+	if !settled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("missing stopped task: %q %v", stopped, err)
+	}
+	for _, ch := range overview(t, ctx, phone).Chats {
+		if ch.ID == chat.ID && ch.LastTask.Long && ch.LastTask.Turn == stopped {
+			return
+		}
+	}
+	t.Fatal("mode missing when reopening from the directory")
+}

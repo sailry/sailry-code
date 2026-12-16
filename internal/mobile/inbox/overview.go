@@ -68,7 +68,24 @@ const (
 	PermissionDirectory
 )
 
+// TaskMode identifies the most recent user submission. A stopped run
+// still owns its mode even when its reply was replaced by a result.
+type TaskMode struct {
+	Turn     string
+	Sequence int64
+	Long     bool
+}
+
+func taskMode(run wire.Object) TaskMode {
+	if run["kind"] != "task" || run["status"] == "queued" || run["notice"] == true || run["turn_origin"] != nil ||
+		run["joined"] != nil || run["guidance"] != nil || run["continuation"] != nil {
+		return TaskMode{}
+	}
+	return TaskMode{Turn: wire.String(run, "turn"), Sequence: number(run, "sequence"), Long: run["long_task"] == true}
+}
+
 type Chat struct {
+	LastTask                                       TaskMode
 	ID, Title, Preview, BotID, ProjectID, Worktree string
 	Config, Roles                                  wire.Object
 	PermissionScope                                PermissionScope
@@ -114,6 +131,7 @@ func sessionChat(session wire.Object) (Chat, bool) {
 		Unread: attention["unread"] == true, Pending: activity["waiting"] != nil,
 		turn: wire.String(run, "turn"), status: wire.String(run, "status"),
 	}
+	chat.LastTask = taskMode(run)
 	chat.Running = chat.status == "running"
 	if session["association"] == nil && config != nil {
 		chat.PermissionScope = PermissionWorkspace

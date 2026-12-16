@@ -118,7 +118,7 @@ func (a *app) chatOptions(c *ui.Context, ch inbox.Chat) {
 
 func (a *app) longRow(c *ui.Context, ch inbox.Chat) {
 	t := c.Theme()
-	on := a.long
+	on := a.longEnabled(ch)
 	canRun := a.canRunLong(ch)
 	title := i18n.T("common_long_task")
 	ui.SwitchBase(c.Key(title), &on).Height(56).Gap(12).AlignItems(ui.Center).PaddingX(16).Label(title).Disabled(!canRun && !on).OnChange(a.toggleLong).Children(func() {

@@ -20,6 +20,8 @@ type Publication = mobile.Delivery
 // Timeline is a complete view. Older pages arrive through the same observer,
 // keeping stream updates, queue order and guidance at their canonical positions.
 type Timeline struct {
+	ThinkingTurn                      string
+	LastTask                          TaskMode
 	Items                             []Message
 	Question                          QuestionPreview
 	Started                           map[string]int64
@@ -80,7 +82,11 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 		}
 		missing, _ := snapshot["missing"].([]any)
 		started := make(map[string]int64)
+		var latest TaskMode
 		for _, run := range wire.Objects(page, "runs") {
+			if task := taskMode(run); task.Turn != "" && (latest.Turn == "" || task.Sequence > latest.Sequence) {
+				latest = task
+			}
 			if ms := number(run, "started_ms"); ms > 0 {
 				started[wire.String(run, "turn")] = ms
 			}
@@ -88,7 +94,7 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 		// Merge against the last accepted page, never the original seed.
 		// Reconnecting with a shorter page must not restore deleted text.
 		last = withEarlier(Timeline{
-			Items: mobile.ConciseMessages(view), Started: started,
+			ThinkingTurn: thinkingTurn(snapshot), LastTask: latest, Items: mobile.ConciseMessages(view), Started: started,
 			Question: pendingQuestion(view, page, chat.ID),
 			Older:    page["next_before"] != nil || len(missing) > 0,
 			Loading:  view["loading_older"] == true, Failed: view["older_error"] != nil,
@@ -157,6 +163,26 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 		update(Timeline{Items: offline.Items, Started: offline.Started})
 	}
 	return err
+}
+
+// Only project the phase of the current draft. The reasoning itself
+// never enters the message list, notifications or disk cache.
+func thinkingTurn(snapshot wire.Object) string {
+	var turn string
+	for _, draft := range wire.Objects(snapshot, "drafts") {
+		if draft["author"] == "user" {
+			continue
+		}
+		parts := wire.Objects(draft, "parts")
+		if len(parts) == 0 {
+			continue
+		}
+		turn = ""
+		if parts[len(parts)-1]["kind"] == "thinking" {
+			turn = wire.String(draft, "turn")
+		}
+	}
+	return turn
 }
 
 // A fitted snapshot can contain only one exchange, or just tool

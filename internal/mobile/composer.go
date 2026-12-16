@@ -36,7 +36,7 @@ func (a *app) submit(turn string) {
 	}
 	ch := a.currentChat()
 	if a.canQueueText(ch, turn) {
-		if !a.outbox.Enqueue(ch, strings.TrimSpace(d.draft), a.long && a.canRunLong(ch)) {
+		if !a.outbox.Enqueue(ch, strings.TrimSpace(d.draft), a.longEnabled(ch) && a.canRunLong(ch)) {
 			d.issue = i18n.T("chat_queue_failed")
 			return
 		}
@@ -55,7 +55,7 @@ func (a *app) submit(turn string) {
 		a.simulate(ch, strings.TrimSpace(d.draft), turn)
 		return
 	}
-	draft := inbox.Draft{LongTask: a.long && a.canRunLong(ch), Text: strings.TrimSpace(d.draft), Files: slices.Clone(d.files), Config: d.config, Worktree: d.worktree}
+	draft := inbox.Draft{LongTask: a.longEnabled(ch) && a.canRunLong(ch), Text: strings.TrimSpace(d.draft), Files: slices.Clone(d.files), Config: d.config, Worktree: d.worktree}
 	for _, b := range d.mentions {
 		if d.request != "" || turn != "" {
 			break
@@ -171,21 +171,6 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 	} else if issue != "" {
 		hint(c, issue)
 	}
-	if room >= 175 && a.long && a.canRunLong(ch) {
-		room -= 50
-		button(ui.Row(c).Margin(3, 13).PaddingX(14).Height(44).Shrink(0).Gap(8).Background(t.Surface).Radius(19).AlignItems(ui.Center), i18n.T("composer_disable_long_title"), a.toggleLong).Children(func() {
-			icon(c, clockIcon, 17, t.Accent)
-			status := i18n.T("composer_long_tasks_on")
-			for i := len(th.items) - 1; active != "" && i >= 0; i-- {
-				if th.items[i].Turn == active && (th.items[i].LongTask || a.demo != nil) {
-					status = i18n.T("composer_long_task_running")
-					break
-				}
-			}
-			label(c, status, 14, t.Accent).Grow(1).Basis(0)
-			label(c, i18n.T("composer_turn_off"), 14, t.Accent)
-		})
-	}
 	if !compact {
 		if th.attaching {
 			hint(c, i18n.T("composer_preparing_attachment"))
@@ -235,7 +220,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 			border = t.Accent.Alpha(.33)
 		}
 		panel.Border(1, border).Radius(27 - 4*amount)
-		input.ZIndex(1).MarginX(46*(1-amount)).Padding(10, 11*amount)
+		input.ZIndex(1).MarginLeft(94*(1-amount)).MarginRight(46*(1-amount)).Padding(10, 11*amount)
 		ui.Row(c.Key("controls")).FillWidth().Height(44).MarginTop(-44 * (1 - amount)).AlignItems(ui.Center).Gap(4).Children(func() {
 			button(ui.Box(c).Size(44, 44).Shrink(0).Radius(22).Center().Disabled(th.locked() || inputs.Composing), i18n.T("common_more_actions"), func() {
 				th.inputSeq++
@@ -253,6 +238,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 				i := icon(c, plus, 22, t.Text)
 				i.Rotate(i.Animate("open", angle, 165*time.Millisecond))
 			})
+			a.longTaskButton(c, ch, th.locked() || inputs.Composing)
 			if target > 0 && amount > .5 {
 				ui.Row(c.Key("options")).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Opacity(amount).Children(func() {
 					a.composerOptions(c, ch, th.locked() || inputs.Composing)
@@ -281,6 +267,21 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 	}
 }
 
+func (a *app) longTaskButton(c *ui.Context, ch inbox.Chat, disabled bool) {
+	t := c.Theme()
+	ink, title := t.TextMuted, i18n.T("common_enable_long_tasks")
+	if a.longEnabled(ch) {
+		ink, title = t.Accent, i18n.T("common_disable_long_tasks")
+	}
+	button(ui.Box(c.Key("long")).Size(44, 44).Shrink(0).Center().AccessSelected(a.longEnabled(ch)).Disabled(disabled), title, func() {
+		if a.canRunLong(ch) || a.longEnabled(ch) {
+			a.toggleLong()
+		} else {
+			a.thread.issue = i18n.T("config_long_task_requirement")
+		}
+	}).Children(func() { icon(c, clockIcon, 22, ink) })
+}
+
 // Show model and permission controls only when the input is expanded.
 func (a *app) composerOptions(c *ui.Context, ch inbox.Chat, disabled bool) {
 	t, config := c.Theme(), a.configFor(ch)
@@ -297,17 +298,6 @@ func (a *app) composerOptions(c *ui.Context, ch inbox.Chat, disabled bool) {
 			}
 		})
 	}
-	ink, title := t.TextMuted, i18n.T("common_enable_long_tasks")
-	if a.long {
-		ink, title = t.Accent, i18n.T("common_disable_long_tasks")
-	}
-	button(ui.Box(c.Key("long")).Size(44, 44).Center().Disabled(disabled), title, func() {
-		if a.canRunLong(ch) || a.long {
-			a.toggleLong()
-		} else {
-			a.thread.issue = i18n.T("config_long_task_requirement")
-		}
-	}).Children(func() { icon(c, clockIcon, 22, ink) })
 	ui.Box(c).Grow(1)
 	name := wire.String(config, "model")
 	if name == "" {

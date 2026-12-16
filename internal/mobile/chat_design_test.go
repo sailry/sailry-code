@@ -685,3 +685,110 @@ func TestModelPickerFitsWideKeyboardAndPreservesFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteLongTaskModeAfterStop(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	a.demo = nil
+	a.overview.Connected = true
+	th.opening = true
+	mode := inbox.TaskMode{Turn: "desktop", Sequence: 12, Long: true}
+	timeline := inbox.Timeline{Connected: true, LastTask: mode, Items: []inbox.Message{{ID: "run", Turn: "desktop", Running: true, LongTask: true}}}
+	th.applyTimeline(timeline)
+	v.Frame()
+	if !v.HasText("Thinking") || !v.HasText("Disable long tasks") || v.HasText("Long task running") {
+		t.Fatal(v.Texts())
+	}
+	th.stopped = "desktop"
+	timeline.Items = []inbox.Message{{ID: "last", Turn: "desktop", Text: "Partial reply"}}
+	th.applyTimeline(timeline)
+	v.Frame()
+	if !v.HasText("Disable long tasks") || v.HasText("Long tasks on") || v.HasText("Thinking") || a.long || !a.longEnabled(a.currentChat()) {
+		t.Fatalf("lost mode or changed the profile on stop: %v", v.Texts())
+	}
+	tap(t, v, "Disable long tasks")
+	th.applyTimeline(timeline)
+	if a.longEnabled(a.currentChat()) {
+		t.Fatal("snapshot replay overwrote manual choice")
+	}
+	timeline.LastTask = inbox.TaskMode{Turn: "again", Sequence: 13, Long: true}
+	th.applyTimeline(timeline)
+	if !a.longEnabled(a.currentChat()) {
+		t.Fatal("new host turn did not supersede old draft preference")
+	}
+	ch := a.currentChat()
+	ch.LastTask = inbox.TaskMode{Turn: "normal", Sequence: 14}
+	if a.longEnabled(ch) {
+		t.Fatal("older transcript superseded a newer normal turn")
+	}
+}
+
+func TestChatOpensAtNewestThenKeepsHistoryPosition(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	th.opening = true
+	th.items = nil
+	history := func(start, end int) []inbox.Message {
+		var items []inbox.Message
+		for i := start; i < end; i++ {
+			id := fmt.Sprintf("row-%d", i)
+			items = append(items, inbox.Message{ID: id, Turn: id, Text: id, User: true})
+		}
+		return items
+	}
+	assertBottom := func(last string) {
+		t.Helper()
+		v.Frame()
+		v.Advance(300 * time.Millisecond)
+		r, ok := v.Find(last)
+		if !ok || r.Y+r.H > 844 || !th.scroll.AtEnd() {
+			t.Fatalf("latest %s is not visible: %v, %v", last, r, v.Texts())
+		}
+	}
+	th.applyTimeline(inbox.Timeline{Items: history(0, 100)})
+	assertBottom("row-99")
+	th.applyTimeline(inbox.Timeline{Connected: true, Items: history(1000, 1050)})
+	assertBottom("row-1049")
+	v.Scroll(150, 400, 0, -410)
+	v.Advance(400 * time.Millisecond)
+	first, _ := th.scroll.Visible()
+	if th.scroll.AtEnd() || first <= 0 {
+		t.Fatal("could not scroll back")
+	}
+	anchor := th.items[first+1].Text
+	before, ok := v.Find(anchor)
+	th.applyTimeline(inbox.Timeline{Connected: true, Items: history(980, 1051)})
+	v.Frame()
+	v.Advance(400 * time.Millisecond)
+	after, found := v.Find(anchor)
+	if !ok || !found || before.Y != after.Y || th.scroll.AtEnd() {
+		t.Fatalf("history moved %q %v -> %v", anchor, before, after)
+	}
+}
+
+func TestThinkingFollowsReplyPhase(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	m := inbox.Message{Turn: "turn", ID: "status", Running: true}
+	check := func(want bool) {
+		t.Helper()
+		th.items = []inbox.Message{m}
+		v.Frame()
+		if v.HasText("Thinking") != want {
+			t.Fatalf("want thinking=%t: %v", want, v.Texts())
+		}
+	}
+	check(true)
+	m.Text = "Partial"
+	check(false)
+	th.thinkingTurn = m.Turn
+	check(true)
+	m.Activity = []inbox.Activity{{Kind: "read", Count: 1, Running: true}}
+	check(false)
+	m.Activity = nil
+	th.stopped = m.Turn
+	check(false)
+	th.stopped = ""
+	m.Running = false
+	check(false)
+}

@@ -20,12 +20,15 @@ import (
 var offlineIcon = glyph("<path d='M2 2l20 20M2 8a16 16 0 0 1 3-2m4-1a16 16 0 0 1 13 3M5 12a11 11 0 0 1 4-2m5 0a10 10 0 0 1 5 2M8 16c2-2 5-2 7-1M12 20h.01'/>")
 
 type thread struct {
-	artifacts  *artifactsPage
-	inputSeq   int
-	stopConfig context.CancelFunc
+	thinkingTurn string
+	artifacts    *artifactsPage
+	inputSeq     int
+	stopConfig   context.CancelFunc
 	*composer
 	from                       route
 	chat                       inbox.Chat
+	lastTask                   inbox.TaskMode
+	longChoice                 *taskChoice
 	ctx                        context.Context
 	cancel                     context.CancelFunc
 	items                      []inbox.Message
@@ -72,6 +75,9 @@ func (a *app) openThread(ch inbox.Chat) {
 	}
 	a.thread = &thread{composer: d, from: a.page, chat: ch, ctx: ctx, cancel: cancel, expanded: map[string]bool{}}
 	a.page = chat
+	if ch.ID != "" && a.win != nil && a.demo == nil {
+		a.restoreLongChoice()
+	}
 	if ch.ID != "" {
 		a.watchThread()
 	}
@@ -119,12 +125,8 @@ func (a *app) watchThread() {
 			if v.Failed && !th.olderError {
 				a.alerts.toast = i18n.T("chat_history_failed")
 			}
-			th.byTurn = nil
-			th.items, th.older, th.loading, th.olderError, th.observer = v.Items, v.Older, v.Loading, v.Failed, v.Observer
-			th.started, th.question = v.Started, v.Question
-			th.ready = v.Connected
+			th.applyTimeline(v)
 			if v.Connected {
-				th.opening = false
 				a.outbox.Observe(ch.ID, v.Items)
 			}
 			a.acknowledgeRead()
@@ -142,6 +144,23 @@ func (a *app) watchThread() {
 			})
 		}
 	}()
+}
+
+// The cache and the first live snapshot can have disjoint row keys.
+// Anchor each initial page explicitly. After that, ListState owns the
+// reading position, including when an earlier page is prepended.
+func (th *thread) applyTimeline(v inbox.Timeline) {
+	if th.opening && (len(th.items) == 0 || v.Connected) {
+		th.scroll.ScrollToEnd()
+	}
+	if v.Connected {
+		th.opening = false
+		th.lastTask = v.LastTask
+	}
+	th.byTurn = nil
+	th.items, th.older, th.loading, th.olderError, th.observer = v.Items, v.Older, v.Loading, v.Failed, v.Observer
+	th.thinkingTurn = v.ThinkingTurn
+	th.started, th.question, th.ready = v.Started, v.Question, v.Connected
 }
 
 // A revoked chat must no longer accept offline messages. An independent
@@ -387,7 +406,7 @@ func (a *app) chatView(c *ui.Context) {
 	if th.older && th.observer != nil {
 		prefix = 1
 	}
-	list := viewport.ChatFade(c, ui.List(c, &th.scroll, prefix+count+len(pending))).Grow(1).Basis(0).MinHeight(0)
+	list := viewport.ChatFade(c, ui.List(c.Key(th), &th.scroll, prefix+count+len(pending))).Grow(1).Basis(0).MinHeight(0)
 	a.pullHistory(list)
 	list.ItemKey(func(i int) any {
 		if i < prefix {
@@ -612,15 +631,11 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		}
 		if pending != nil {
 			a.requestCard(c, *pending)
-		} else if m.Running && (m.LongTask || !working) {
+		} else if m.Running && m.Turn != th.stopped && !ch.Pending && !working && m.Result == nil && m.Retry == nil &&
+			(m.Turn == th.thinkingTurn || m.Text == "" && len(m.Files) == 0 && len(m.Deliveries) == 0) {
 			ui.Row(c).Height(32).AlignItems(ui.Center).Gap(7).Children(func() {
-				if m.LongTask {
-					icon(c, clockIcon, 16, t.Accent)
-					label(c, i18n.T("chat_long_task_in_progress"), 14, t.Accent)
-				} else {
-					ui.Spinner(c).Size(14, 14).TextColor(t.TextMuted)
-					label(c, i18n.T("chat_working"), 14, t.TextMuted)
-				}
+				ui.Spinner(c).Size(14, 14).TextColor(t.TextMuted)
+				label(c, i18n.T("chat_thinking"), 14, t.TextMuted)
 			})
 		}
 	})

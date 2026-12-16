@@ -282,3 +282,25 @@ func TestShortLiveHistoryAdvancesAcrossPartialTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestThinkingDraftOnlyReportsItsTurn(t *testing.T) {
+	view := func(kind string) record {
+		return record{"connected": true, "snapshot": record{
+			"page":   record{"session": "s", "runs": []record{{"kind": "task", "turn": "t", "sequence": 1, "status": "running"}}},
+			"drafts": []record{{"turn": "t", "author": "assistant", "parts": []record{{"kind": "thinking", "data": "private"}, {"kind": kind, "data": "private"}}}},
+		}}
+	}
+	client := &script{views: []record{view("thinking"), view("text"), {"connected": false}}}
+	var got []string
+	err := Follow(t.Context(), client, Chat{ID: "s"}, func(v Timeline) {
+		got = append(got, v.ThinkingTurn)
+		for _, m := range v.Items {
+			if m.Text == "private" {
+				t.Fatal("raw reasoning reached transcript")
+			}
+		}
+	})
+	if err != nil || len(got) != 3 || got[0] != "t" || got[1] != "" || got[2] != "" {
+		t.Fatalf("phase: %q %v", got, err)
+	}
+}

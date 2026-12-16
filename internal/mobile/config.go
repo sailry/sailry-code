@@ -2,6 +2,8 @@ package mobile
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -59,8 +61,57 @@ func (a *app) canRunLong(ch inbox.Chat) bool {
 	return a.overview.Model(cfg)["tools"] == true
 }
 
+type taskChoice struct {
+	Turn    string
+	Enabled bool
+}
+
+func (a *app) longChoiceKey() string {
+	return fmt.Sprintf("longTask.%x", sha256.Sum256([]byte(wire.RouteKey(a.address)+"\x00"+a.thread.chat.ID)))
+}
+
+func (a *app) restoreLongChoice() {
+	var choice taskChoice
+	if preferences.Get(a.longChoiceKey(), &choice) && choice.Turn != "" {
+		a.thread.longChoice = &choice
+	}
+}
+
+func (a *app) latestTask(ch inbox.Chat) inbox.TaskMode {
+	m := ch.LastTask
+	if th := a.thread; th != nil && th.chat.ID == ch.ID && th.lastTask.Turn != "" && (m.Turn == "" || th.lastTask.Sequence >= m.Sequence) {
+		m = th.lastTask
+	}
+	return m
+}
+
+// Follow the Host across devices without changing the default for other
+// chats. A manual choice overrides replays of this turn, not a new turn.
+func (a *app) longEnabled(ch inbox.Chat) bool {
+	mode := a.latestTask(ch)
+	if a.thread != nil && a.thread.longChoice != nil && a.thread.longChoice.Turn == mode.Turn {
+		return a.thread.longChoice.Enabled
+	}
+	if mode.Turn != "" {
+		return mode.Long
+	}
+	return a.long
+}
+
 func (a *app) toggleLong() {
-	next := !a.long
+	ch := a.currentChat()
+	next := !a.longEnabled(ch)
+	if mode := a.latestTask(ch); mode.Turn != "" && a.demo == nil {
+		choice := &taskChoice{Turn: mode.Turn, Enabled: next}
+		if a.win != nil {
+			if err := preferences.Set(a.longChoiceKey(), choice); err != nil {
+				a.thread.issue = i18n.T("config_save_failed")
+				return
+			}
+		}
+		a.thread.longChoice = choice
+		return
+	}
 	if a.win != nil && a.demo == nil {
 		if err := preferences.Set("longTask", next); err != nil {
 			a.thread.issue = i18n.T("config_save_failed")
