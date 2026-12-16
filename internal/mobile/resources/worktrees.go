@@ -79,7 +79,7 @@ func (v *View) switchTree(id string) {
 
 func (v *View) heading(c *ui.Context) {
 	if v.section == "git" || v.client == nil || len(v.trees) < 2 || !v.rootView() {
-		text(c, v.title(), 18, c.Theme().Text).Grow(1).Basis(0).TextAlign(ui.Center)
+		viewport.PageTitle(c, v.title(), v.Recovering)
 		return
 	}
 	title := v.title()
@@ -96,6 +96,9 @@ func (v *View) heading(c *ui.Context) {
 			}
 		}
 	})
+	if v.Recovering != nil && v.Recovering() {
+		viewport.HeaderSpinner(c)
+	}
 }
 
 func (v *View) createWorktree() {

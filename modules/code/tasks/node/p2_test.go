@@ -3,6 +3,7 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ type p2FakeHost struct {
 	user           protocol.User
 	publishedWakes []publishedWakeRecord
 	queueTurnErr   error
+	publishErr     error
 }
 
 func (h *p2FakeHost) CurrentUser(_ context.Context) (protocol.User, error) {
@@ -53,6 +55,9 @@ func testEventID() protocol.EventID {
 }
 
 func (h *p2FakeHost) PublishWake(_ context.Context, topic string, payload json.RawMessage, dedupeKey string) (protocol.EventID, error) {
+	if h.publishErr != nil {
+		return protocol.EventID{}, h.publishErr
+	}
 	h.publishedWakes = append(h.publishedWakes, publishedWakeRecord{
 		Topic: topic, Payload: append(json.RawMessage(nil), payload...), DedupeKey: dedupeKey,
 	})
@@ -66,259 +71,33 @@ func (h *p2FakeHost) QueueModuleTurn(ctx context.Context, req native.ModuleTurn)
 	return h.fakeCommandCenterHost.QueueModuleTurn(ctx, req)
 }
 
-type pauseDuringInspectionHost struct {
-	*p2FakeHost
-	pause func()
-}
-
-func (h *pauseDuringInspectionHost) StartModuleSession(ctx context.Context, req native.ModuleSessionStart) (protocol.SessionID, error) {
-	id, err := h.p2FakeHost.StartModuleSession(ctx, req)
-	if h.pause != nil {
-		h.pause()
-		h.pause = nil
-	}
-	return id, err
-}
-
-func TestPauseBeforeInspectionAdmissionKeepsDigestAndUsage(t *testing.T) {
-	for _, topic := range []string{wakeTopicHeartbeat, wakeTopicBrief} {
-		t.Run(topic, func(t *testing.T) {
-			store := assistant.NewStore(t.TempDir())
-			project := protocol.ProjectID{2}
-			base := &p2FakeHost{fakeCommandCenterHost: fakeCommandCenterHost{
-				nodeID: protocol.NodeID{1}, now: time.Now(), projects: map[protocol.ProjectID]string{project: "Demo"},
-			}}
-			charter, err := store.SaveCharter(assistant.Charter{
-				Project: project, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose, Heartbeat: 30, DailyWakeLimit: 2,
-			}, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			host := &pauseDuringInspectionHost{p2FakeHost: base, pause: func() {
-				charter.InspectionPaused = true
-				if _, err := store.SaveCharter(charter, charter.Revision); err != nil {
-					t.Fatal(err)
-				}
-			}}
-			host.svc = &BoardService{host: host, store: store}
-			if _, err := store.Create(assistant.Draft{Node: host.nodeID, Project: project, Title: "Needs triage"}); err != nil {
-				t.Fatal(err)
-			}
-			raw, _ := json.Marshal(briefWakePayload{Project: project.String()})
-			event := native.WakeEvent{ID: testEventID(), Topic: topic, Payload: raw}
-			handle := handleHeartbeatWake
-			if topic == wakeTopicBrief {
-				handle = handleBriefWake
-			}
-			if err := handle(t.Context(), host, event); err != nil {
-				t.Fatal(err)
-			}
-			current, _, err := store.ReadCharter(project)
-			if err != nil || !current.InspectionPaused || len(host.turns) != 0 || current.HeartbeatCursor != 0 || current.Cursor != 0 {
-				t.Fatalf("paused inspection: %v turns=%d cursors=%d/%d", err, len(host.turns), current.HeartbeatCursor, current.Cursor)
-			}
-			if used, _, err := store.ProjectWakeUsageToday(project, host.Now()); err != nil || used != 0 {
-				t.Fatalf("paused inspection recorded usage: %d %v", used, err)
-			}
-			if _, found, err := store.LookupPendingBriefWake(project, eventIDKey(event.ID), protocol.TurnID{}); err != nil || found {
-				t.Fatalf("pending brief after pause: %v %v", found, err)
-			}
-			current.InspectionPaused = false
-			if _, err := store.SaveCharter(current, current.Revision); err != nil {
-				t.Fatal(err)
-			}
-			event.ID = testEventID()
-			if err := handle(t.Context(), host, event); err != nil || len(host.turns) != 1 {
-				t.Fatalf("resume inspection: %v turns=%d", err, len(host.turns))
-			}
-		})
-	}
-}
-
-func TestP2HeartbeatScheduleReconcileAndZeroTurnPrecheck(t *testing.T) {
+func TestRemovedInspectionCannotRunOrDisplaceProjectReports(t *testing.T) {
+	ctx := t.Context()
+	project := protocol.ProjectID{1}
 	store := assistant.NewStore(t.TempDir())
-	nodeID := protocol.NodeID{1}
-	proj := protocol.ProjectID{2}
-	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-
-	host := &p2FakeHost{
-		fakeCommandCenterHost: fakeCommandCenterHost{
-			nodeID:   nodeID,
-			now:      now,
-			projects: map[protocol.ProjectID]string{proj: "Alpha"},
-		},
-	}
-	svc := &BoardService{host: host, store: store}
-	host.svc = svc
-
-	charter, err := store.SaveCharter(assistant.Charter{
-		Project:        proj,
-		Lead:           assistant.LeadBot,
-		Autonomy:       assistant.AutonomyPropose,
-		Heartbeat:      30,
-		DailyWakeLimit: 2,
-	}, 0)
-	if err != nil {
+	host := &p2FakeHost{svc: &BoardService{store: store}}
+	host.projects = map[protocol.ProjectID]string{project: "Shop"}
+	host.schedules = map[string]native.WakeSchedule{}
+	if _, err := store.SaveCharter(assistant.Charter{Project: project, Lead: assistant.LeadBot}, 0); err != nil {
 		t.Fatal(err)
 	}
-
-	// 1. Reconcile creates heartbeat/<project> every schedule; second reconcile is idempotent.
-	if err := reconcileCharterSchedules(context.Background(), host, charter); err != nil {
-		t.Fatal(err)
-	}
-	hbKey := heartbeatScheduleKey(proj)
-	sched, ok := host.schedules[hbKey]
-	if !ok || !sched.Enabled || sched.Topic != wakeTopicHeartbeat || sched.Timing.Kind != "every" {
-		t.Fatalf("unexpected heartbeat schedule: %+v", host.schedules)
-	}
-	rev1 := sched.Revision
-	host.now = now.Add(5 * time.Minute)
-	if err := reconcileCharterSchedules(context.Background(), host, charter); err != nil {
-		t.Fatal(err)
-	}
-	if host.schedules[hbKey].Revision != rev1 {
-		t.Fatalf("idempotent heartbeat reconcile bumped revision: %d -> %d", rev1, host.schedules[hbKey].Revision)
-	}
-
-	// 2. Heartbeat on quiet board (even with an existing owned task once HeartbeatCursor has caught up)
-	// spends zero model turns and records no usage.
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Owned fresh task", Owner: "self"}); err != nil {
-		t.Fatal(err)
-	}
-	pos, err := store.RecordPosition()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AdvanceCharterHeartbeatCursor(proj, pos, 0); err != nil {
-		t.Fatal(err)
-	}
-	payload, _ := json.Marshal(briefWakePayload{Project: proj.String()})
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 0 {
-		t.Fatalf("quiet heartbeat spent %d turns; want 0", len(host.turns))
-	}
-	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 0 {
-		t.Fatalf("quiet heartbeat recorded %d turns; want 0", used)
-	}
-
-	// 3. New board record triggers Heartbeat turn with Origin.Label == "Heartbeat" and IdempotencyKey == event.ID.
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Needs triage"}); err != nil {
-		t.Fatal(err)
-	}
-	ev1 := testEventID()
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: ev1, Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 1 || host.turns[0].Origin.Label != "Heartbeat" || host.turns[0].IdempotencyKey != ev1.String() {
-		t.Fatalf("unexpected heartbeat turn: %+v", host.turns)
-	}
-	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 1 {
-		t.Fatalf("usage = %d; want 1", used)
-	}
-
-	// 4. A saved legacy limit of two must not block the third heartbeat.
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Second change"}); err != nil {
-		t.Fatal(err)
-	}
-	ev2 := testEventID()
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: ev2, Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 2 {
-		t.Fatalf("expected 2 turns, got %d", len(host.turns))
-	}
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Third change"}); err != nil {
-		t.Fatal(err)
-	}
-	ev3 := testEventID()
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: ev3, Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 3 || host.turns[2].IdempotencyKey != ev3.String() {
-		t.Fatalf("third heartbeat not queued: %+v", host.turns)
-	}
-
-	// 5. Failure on an idempotent retry must not roll back committed usage.
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Pending change"}); err != nil {
-		t.Fatal(err)
-	}
-	host.queueTurnErr = &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "transient retry"}
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: ev1, Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err == nil {
-		t.Fatal("expected error from failing idempotent retry")
-	}
-	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 3 {
-		t.Fatalf("failed idempotent retry corrupted usage: used=%d; want 3", used)
-	}
-
-	// 6. Failed fresh QueueModuleTurn rolls back its newly recorded usage.
-	host.now = now.AddDate(0, 0, 1) // next UTC day
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err == nil {
-		t.Fatal("expected error from failing QueueModuleTurn")
-	}
-	if used, _, _ := store.ProjectWakeUsageToday(proj, host.Now()); used != 0 {
-		t.Fatalf("failed turn did not roll back usage: used=%d", used)
-	}
-	host.queueTurnErr = nil
-
-	// 7. Repeated heartbeats on an overdue needs_input item publish the blocked H3 notice ONCE (no spam).
-	role := protocol.RoleReference{ID: [16]byte{9}, Revision: 1}
-	child := protocol.SessionID{99}
-	overdueAt := host.now.Add(-45 * time.Minute).UnixMilli()
-	if _, _, _, err := store.ImportNodeWorkDetailed(nodeID, protocol.ProjectTaskWork{
-		ID: protocol.RequestID{71}, Project: proj, Worktree: protocol.WorktreeID{72}, Role: &role,
-		Session: &child, Title: "Overdue blocker", Message: "Fix", State: protocol.ProjectTaskWorkNeedsInput,
-		Detail: "Need secret", Revision: 1, CreatedAt: overdueAt, UpdatedAt: overdueAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Resolve unowned todo so only the overdue needs_input item exists on the board.
-	items, _ := store.List()
-	for _, it := range items {
-		if it.Status == assistant.Todo && it.Owner == "" {
-			if _, err := store.Reassign(it.ID, it.Revision, "self"); err != nil {
-				t.Fatal(err)
-			}
+	for _, topic := range []string{"brief", "heartbeat", "lead.report"} {
+		key := map[string]string{"brief": "brief/", "heartbeat": "heartbeat/", "lead.report": "lead-report/"}[topic] + project.String()
+		host.schedules[key] = native.WakeSchedule{Key: key, Revision: 1, Enabled: true, Topic: topic}
+		payload, _ := json.Marshal(map[string]string{"project": project.String(), "lead": assistant.LeadBot})
+		if err := (module{}).OnWake(ctx, host, native.WakeEvent{ID: testEventID(), Topic: topic, Payload: payload}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	pubBefore := len(host.published)
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
+	key := projectReportPrefix + "kept"
+	host.schedules[key] = native.WakeSchedule{Key: key, Revision: 4, Enabled: true, Topic: projectReportTopic}
+	for range 2 {
+		if err := reconcileAllAssistantSchedules(ctx, host, store); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(host.published) != pubBefore+1 {
-		t.Fatalf("expected 1 blocked H3 notice on first overdue heartbeat, got %d", len(host.published)-pubBefore)
-	}
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.published) != pubBefore+1 {
-		t.Fatalf("repeated overdue heartbeat republished H3 notice! delta=%d", len(host.published)-pubBefore)
-	}
-
-	// 8. Disabling heartbeat removes heartbeat/<project> schedule.
-	charter.Heartbeat = 0
-	if err := reconcileCharterSchedules(context.Background(), host, charter); err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := host.schedules[hbKey]; exists {
-		t.Fatalf("disabled heartbeat schedule was not removed")
+	if len(host.schedules) != 1 || host.schedules[key].Revision != 4 || len(host.turns) != 0 {
+		t.Fatalf("schedules=%v turns=%v", host.schedules, host.turns)
 	}
 }
 
@@ -478,5 +257,46 @@ func TestRetiredDailyReportScheduleAndSailryPointer(t *testing.T) {
 	}
 	if chat, err := store.ReadSailryChat(); err != nil || chat.Session != active {
 		t.Fatalf("Sailry pointer = %+v (%v); want %v", chat, err, active)
+	}
+}
+
+func TestQuestionReachesInboxWithoutLeadOrScheduler(t *testing.T) {
+	for _, failure := range []string{"timer", "publish", "checks only"} {
+		t.Run(failure, func(t *testing.T) {
+			store := assistant.NewStore(t.TempDir())
+			pid := protocol.ProjectID{8}
+			h := &p2FakeHost{}
+			h.nodeID = protocol.NodeID{1}
+			h.projects = map[protocol.ProjectID]string{pid: "Shop"}
+			h.now = time.Now()
+			svc := &BoardService{host: h, store: store}
+			h.svc = svc
+			if failure == "checks only" {
+				if _, err := store.SaveDeliveryChecks(pid, "go test ./...", 0); err != nil {
+					t.Fatal(err)
+				}
+				if direct, err := svc.directProjectTasks(pid); err != nil || !direct {
+					t.Fatalf("delivery checks changed dispatch: %v %v", direct, err)
+				}
+			} else {
+				if _, err := store.SaveCharter(assistant.Charter{Project: pid, Lead: assistant.LeadBot}, 0); err != nil {
+					t.Fatal(err)
+				}
+				if failure == "timer" {
+					h.setScheduleErr = errors.New("timer unavailable")
+				} else {
+					h.publishErr = errors.New("event unavailable")
+				}
+			}
+			child := protocol.SessionID{20}
+			w := protocol.ProjectTaskWork{ID: protocol.RequestID{1}, Project: pid, Worktree: protocol.WorktreeID{3}, Role: &protocol.RoleReference{ID: protocol.RoleID{5}, Revision: 1}, Session: &child, Title: "Billing", Message: "Check", State: protocol.ProjectTaskWorkNeedsInput, Detail: "Which currency?", Revision: 1, CreatedAt: h.now.UnixMilli(), UpdatedAt: h.now.UnixMilli()}
+			for range 2 {
+				svc.OnProjectTaskWorkReported(t.Context(), w)
+			}
+			inbox, err := store.ListInbox(pid, false)
+			if err != nil || len(inbox) != 1 || inbox[0].Kind != assistant.InboxBlocked || len(h.schedules) != 0 || len(h.publishedWakes) != 0 {
+				t.Fatalf("inbox=%v timers=%v events=%v err=%v", inbox, h.schedules, h.publishedWakes, err)
+			}
+		})
 	}
 }

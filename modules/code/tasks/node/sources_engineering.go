@@ -20,7 +20,7 @@ import (
 // Include the binding, connector and configured project in the reference so identical
 // issue numbers on two installations cannot dispatch writes to each other.
 func engineeringRefPrefix(src assistant.ProjectSource) string {
-	h := sha256.Sum256([]byte(strings.Join([]string{src.Project.String(), src.ID, src.Account.String(), src.Owner, src.Repo, src.GitLabProjectPath, src.LinearTeamKey, src.JiraProjectKey, src.FeedURL}, "\x00")))
+	h := sha256.Sum256([]byte(strings.Join([]string{src.Project.String(), src.ID, src.Account.String(), src.Owner, src.Repo, src.GitLabProjectPath, src.LinearTeamKey, src.JiraProjectKey, src.FeedURL + src.Table}, "\x00")))
 	return fmt.Sprintf("%x#", h[:16])
 }
 
@@ -67,6 +67,12 @@ func pollEngineeringSource(ctx context.Context, host native.Host, account native
 	base, err := connectorAPIBase(account, src.Kind)
 	if err != nil {
 		return nil, src.Cursor, err
+	}
+	if src.Kind == assistant.SourceKindBitable {
+		return pollBitable(ctx, host, src, base, now)
+	}
+	if src.Kind.TableSource() {
+		return pollTable(ctx, host, src, base, now)
 	}
 	cursor := src.Cursor
 	queries := engineeringQueries(base, src, &cursor)

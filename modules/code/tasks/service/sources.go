@@ -25,6 +25,11 @@ const (
 	SourceKindBitbucketRepo SourceKind = "bitbucket_repo"
 	SourceKindLinearTeam    SourceKind = "linear_team"
 	SourceKindJiraProject   SourceKind = "jira_project"
+	SourceKindTencentDocs   SourceKind = "tencentdocs_table"
+	SourceKindDingTable     SourceKind = "dingtable_table"
+	SourceKindWeComTable    SourceKind = "wecomtable_table"
+	SourceKindBitable       SourceKind = "bitable_table"
+	SourceKindWebhook       SourceKind = "webhook"
 	SourceKindRSSFeed       SourceKind = "rss_feed"
 	SourceKindFeishu        SourceKind = "feishu"
 	SourceKindPlugin        SourceKind = "plugin"
@@ -32,13 +37,17 @@ const (
 	SourceKindSentryProject SourceKind = "sentry_project"
 )
 
+func (k SourceKind) TableSource() bool {
+	return k == SourceKindBitable || k == SourceKindTencentDocs || k == SourceKindDingTable || k == SourceKindWeComTable
+}
+
 func (k SourceKind) valid() bool {
-	return k.Polled() || k == SourceKindFeishu || k.Channel()
+	return k.Polled() || k == SourceKindWebhook || k == SourceKindFeishu || k.Channel()
 }
 
 func (k SourceKind) ConnectorKind() protocol.ConnectorKind {
 	switch k {
-	case SourceKindGitHubRepo, SourceKindGiteeRepo, SourceKindGiteaRepo, SourceKindBitbucketRepo, SourceKindGitLabProject, SourceKindJiraProject, SourceKindLinearTeam, SourceKindSentryProject:
+	case SourceKindTencentDocs, SourceKindDingTable, SourceKindWeComTable, SourceKindBitable, SourceKindGitHubRepo, SourceKindGiteeRepo, SourceKindGiteaRepo, SourceKindBitbucketRepo, SourceKindGitLabProject, SourceKindJiraProject, SourceKindLinearTeam, SourceKindSentryProject:
 		provider, _, _ := strings.Cut(string(k), "_")
 		return protocol.ConnectorKind(provider)
 	}
@@ -118,7 +127,7 @@ const maxDismissedTriageRefs = 512
 // DismissedTriageRef records a tombstone for a pruned dismissed external
 // triage item so subsequent unchanged polls do not resurrect it.
 type DismissedTriageRef struct {
-	Project  protocol.ProjectID `json:"project"`
+	Project  protocol.ProjectID `json:"project,omitzero"`
 	RefKey   string             `json:"ref_key"`
 	Revision string             `json:"revision,omitempty"`
 	At       int64              `json:"at"`
@@ -127,7 +136,11 @@ type DismissedTriageRef struct {
 // ProjectSource binds one external feed to a Work project. Polled sources use
 // a connector account. Push sources retain their own authenticated binding.
 type ProjectSource struct {
-	// SubscriptionContact routes polled feedback independently of the inspection lead.
+	Mode         string `json:"mode,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	// AdditionalProjects extends the execution scope without duplicating polls or cursors.
+	AdditionalProjects []protocol.ProjectID `json:"additional_projects,omitempty"`
+	// SubscriptionContact identifies the team or Bot responsible for incoming feedback.
 	SubscriptionContact string                      `json:"subscription_contact,omitempty"`
 	ID                  string                      `json:"id"`
 	Project             protocol.ProjectID          `json:"project,omitzero"`
@@ -149,6 +162,8 @@ type ProjectSource struct {
 	LinearStates        []string                    `json:"linear_states,omitempty"`
 	JiraProjectKey      string                      `json:"jira_project_key,omitempty"`
 	JiraJQL             string                      `json:"jira_jql,omitempty"`
+	Table               string                      `json:"table,omitempty"`
+	ResultField         string                      `json:"result_field,omitempty"`
 	FeedURL             string                      `json:"feed_url,omitempty"`
 	Config              map[string]string           `json:"config,omitempty"`
 	FeishuAppID         string                      `json:"feishu_app_id,omitempty"`
@@ -179,7 +194,7 @@ type TriageItem struct {
 	SubscriptionContact string               `json:"subscription_contact,omitempty"`
 	ID                  uint64               `json:"id"`
 	Key                 string               `json:"key"`
-	Project             protocol.ProjectID   `json:"project"`
+	Project             protocol.ProjectID   `json:"project,omitzero"`
 	SourceID            string               `json:"source_id"`
 	Ref                 protocol.ExternalRef `json:"ref"`
 	Title               string               `json:"title"`
@@ -189,6 +204,7 @@ type TriageItem struct {
 	Status              string               `json:"status"`
 	CIState             string               `json:"ci_state,omitempty"`
 	CardID              uint64               `json:"card_id,omitempty"`
+	CardIDs             []uint64             `json:"card_ids,omitempty"`
 	FirstSeenAt         int64                `json:"first_seen_at"`
 	UpdatedAt           int64                `json:"updated_at"`
 	UpdatedSeq          uint64               `json:"updated_seq,omitempty"`
@@ -284,6 +300,7 @@ func sanitizeSourceCursor(c SourceCursor) SourceCursor {
 }
 
 func cloneProjectSource(src ProjectSource) ProjectSource {
+	src.AdditionalProjects = slices.Clone(src.AdditionalProjects)
 	src.Labels = slices.Clone(src.Labels)
 	src.LinearStates = slices.Clone(src.LinearStates)
 	src.ExternalMembers = slices.Clone(src.ExternalMembers)
@@ -295,6 +312,7 @@ func cloneProjectSource(src ProjectSource) ProjectSource {
 
 func cloneTriageItem(it TriageItem) TriageItem {
 	it.Labels = slices.Clone(it.Labels)
+	it.CardIDs = slices.Clone(it.CardIDs)
 	return it
 }
 
@@ -332,9 +350,59 @@ func validSourceRecipient(recipient string) bool {
 	return (strings.HasPrefix(recipient, "role:") || strings.HasPrefix(recipient, "team:")) && validOwner(recipient)
 }
 
+// TaskSource excludes conversational bindings, even for packages supporting both APIs.
+func (src ProjectSource) TaskSource() bool {
+	return src.Kind.Polled() || src.Kind == SourceKindWebhook || src.Kind == SourceKindPlugin && src.TargetRecipient == "" && !src.AllowOwnerCommands && src.OwnerExternalID == "" && len(src.ExternalMembers) == 0
+}
+
+func (src ProjectSource) WorkspaceSource() bool {
+	return src.Project == (protocol.ProjectID{}) && src.TaskSource() && currentContactLead(src.SubscriptionContact)
+}
+
+func (src ProjectSource) ExecutionProjects() []protocol.ProjectID {
+	if src.Project == (protocol.ProjectID{}) {
+		return slices.Clone(src.AdditionalProjects)
+	}
+	return append([]protocol.ProjectID{src.Project}, src.AdditionalProjects...)
+}
+
+func validProjectSet(ids []protocol.ProjectID) bool {
+	seen := map[protocol.ProjectID]bool{}
+	for _, id := range ids {
+		if id == (protocol.ProjectID{}) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return len(ids) > 0
+}
+
+const (
+	SourceCollect = "collect"
+	SourceSmart   = "smart"
+	SourceAuto    = "auto"
+)
+
 func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 	draft.SubscriptionContact = strings.TrimSpace(draft.SubscriptionContact)
-	if draft.SubscriptionContact != "" && (!draft.Kind.Polled() || !currentContactLead(draft.SubscriptionContact)) {
+	draft.Instructions = strings.TrimSpace(draft.Instructions)
+	if len(draft.Instructions) > 2048 || (draft.Mode != "" || draft.Instructions != "") && draft.SubscriptionContact == "" {
+		return ProjectSource{}, errors.New("invalid source routing settings")
+	}
+	switch draft.Mode {
+	case "", SourceCollect, SourceSmart:
+	case SourceAuto:
+		if len(draft.ExecutionProjects()) != 1 {
+			return ProjectSource{}, errors.New("automatic dispatch requires a single project")
+		}
+	default:
+		return ProjectSource{}, errors.New("invalid source routing mode")
+	}
+	if len(draft.AdditionalProjects) > 0 && (!draft.TaskSource() || !validProjectSet(draft.ExecutionProjects())) {
+		return ProjectSource{}, errors.New("invalid source project scope")
+	}
+	draft.AdditionalProjects = slices.Clone(draft.AdditionalProjects)
+	if draft.SubscriptionContact != "" && (!draft.TaskSource() || !currentContactLead(draft.SubscriptionContact)) {
 		return ProjectSource{}, errors.New("invalid subscription contact")
 	}
 	draft.ConfiguredSecrets = nil
@@ -350,7 +418,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 	if !draft.Kind.valid() {
 		return ProjectSource{}, fmt.Errorf("invalid source kind %q", draft.Kind)
 	}
-	if draft.Project == (protocol.ProjectID{}) && !(draft.Kind.Channel() && draft.TargetRecipient != "") {
+	if draft.Project == (protocol.ProjectID{}) && !draft.WorkspaceSource() && !(draft.Kind.Channel() && draft.TargetRecipient != "") {
 		return ProjectSource{}, errors.New("source project is required")
 	}
 	if draft.Kind.ConnectorKind() != "" && draft.Account == (protocol.ConnectorAccountID{}) {
@@ -413,7 +481,7 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 		draft.IncludePRs = false
 		draft.IncludeCI = false
 		draft.Labels = nil
-	case SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
+	case SourceKindWebhook, SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
 		if err := validatePushBinding(draft); err != nil {
 			return ProjectSource{}, err
 		}
@@ -449,7 +517,10 @@ func normalizeProjectSourceDraft(draft ProjectSource) (ProjectSource, error) {
 }
 
 func validateStoredProjectSource(src ProjectSource) error {
-	projectMissing := src.Project == (protocol.ProjectID{}) && !(src.Kind.Channel() && src.TargetRecipient != "")
+	if len(src.AdditionalProjects) > 0 && (!src.TaskSource() || !validProjectSet(src.ExecutionProjects())) {
+		return errors.New("invalid source project scope")
+	}
+	projectMissing := src.Project == (protocol.ProjectID{}) && !src.WorkspaceSource() && !(src.Kind.Channel() && src.TargetRecipient != "")
 	if !validSourceID(src.ID) || projectMissing || src.Revision == 0 || !src.Kind.valid() || src.Kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
 		return errors.New("invalid project source")
 	}
@@ -457,7 +528,7 @@ func validateStoredProjectSource(src ProjectSource) error {
 		return errors.New("invalid project source name")
 	}
 	switch src.Kind {
-	case SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
+	case SourceKindWebhook, SourceKindPlugin, SourceKindChannel, SourceKindFeishu:
 		if src.Binding == "" {
 			return errors.New("missing push source binding")
 		}
@@ -506,7 +577,7 @@ func validateStoredProjectSource(src ProjectSource) error {
 }
 
 func validateStoredTriageItem(it TriageItem) error {
-	if it.ID == 0 || it.Project == (protocol.ProjectID{}) || !validTriageStatus(it.Status) {
+	if it.ID == 0 || it.Project == (protocol.ProjectID{}) && it.SourceID == "" || !validTriageStatus(it.Status) {
 		return errors.New("invalid triage item")
 	}
 	if err := it.Ref.Validate(); err != nil {
@@ -607,7 +678,7 @@ func (data *storeData) validateP3() (bool, error) {
 		seenTomb := make(map[triageKey]bool, len(data.DismissedTriageRefs))
 		keptTomb := data.DismissedTriageRefs[:0]
 		for _, tb := range data.DismissedTriageRefs {
-			if tb.Project == (protocol.ProjectID{}) || tb.RefKey == "" || len(tb.RefKey) > maxTriageKeyBytes || len(tb.Revision) > maxSourceCursorBytes || tb.At < 0 {
+			if tb.RefKey == "" || len(tb.RefKey) > maxTriageKeyBytes || len(tb.Revision) > maxSourceCursorBytes || tb.At < 0 {
 				dropped = true
 				continue
 			}
@@ -671,9 +742,11 @@ func sourceTargetChanged(a, b ProjectSource) bool {
 		return a.JiraProjectKey != b.JiraProjectKey || a.JiraJQL != b.JiraJQL
 	case SourceKindLinearTeam:
 		return a.LinearTeamKey != b.LinearTeamKey || !slices.Equal(a.LinearStates, b.LinearStates)
+	case SourceKindTencentDocs, SourceKindDingTable, SourceKindWeComTable, SourceKindBitable:
+		return a.Table != b.Table
 	case SourceKindRSSFeed:
 		return a.FeedURL != b.FeedURL
-	case SourceKindFeishu, SourceKindChannel, SourceKindPlugin:
+	case SourceKindWebhook, SourceKindFeishu, SourceKindChannel, SourceKindPlugin:
 		return a.Binding != b.Binding
 	case SourceKindSentryProject:
 		return !strings.EqualFold(a.SentryOrg, b.SentryOrg) ||
@@ -748,7 +821,7 @@ func (s *Store) ListContactSources(recipient string) ([]ProjectSource, error) {
 // ReadProjectSource returns one configured source by project and ID.
 func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (ProjectSource, bool, error) {
 	id = strings.TrimSpace(id)
-	if project == (protocol.ProjectID{}) || id == "" {
+	if id == "" {
 		return ProjectSource{}, false, nil
 	}
 	s.lock()
@@ -767,6 +840,9 @@ func (s *Store) ReadProjectSource(project protocol.ProjectID, id string) (Projec
 // Projectless channels consume their own group's budget.
 func (s ProjectSource) budgetScope() string {
 	if s.Project == (protocol.ProjectID{}) {
+		if s.WorkspaceSource() {
+			return "workspace:" + s.SubscriptionContact
+		}
 		return s.TargetRecipient
 	}
 	return s.Project.String()
@@ -856,7 +932,7 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 	}
 
 	next := normalized
-	if existing.SubscriptionContact != "" && next.Kind.Polled() {
+	if existing.SubscriptionContact != "" && next.TaskSource() {
 		if next.SubscriptionContact != "" && existing.SubscriptionContact != next.SubscriptionContact {
 			return ProjectSource{}, errors.New("subscription belongs to another contact")
 		}
@@ -905,11 +981,11 @@ func (s *Store) SaveProjectSource(draft ProjectSource, expectedRevision uint64) 
 }
 
 // UpdateProjectSourceCursor persists updated polling cursor metadata without
-// advancing the source's configuration Revision or Charter Revision, so
-// background heartbeat polls never conflict with user edits.
+// advancing the source's configuration revision, so polling
+// never conflicts with user edits.
 func (s *Store) UpdateProjectSourceCursor(project protocol.ProjectID, id string, cursor SourceCursor) (ProjectSource, error) {
 	id = strings.TrimSpace(id)
-	if project == (protocol.ProjectID{}) || id == "" {
+	if id == "" {
 		return ProjectSource{}, ErrSourceNotFound
 	}
 	cursor = sanitizeSourceCursor(cursor)
@@ -939,7 +1015,7 @@ func (s *Store) UpdateProjectSourceCursor(project protocol.ProjectID, id string,
 // flight, or if a newer poll has already committed fresher timestamps/cursors.
 func (s *Store) ApplyProjectSourcePollCursor(polled ProjectSource, cursor SourceCursor) (ProjectSource, bool, error) {
 	id := strings.TrimSpace(polled.ID)
-	if polled.Project == (protocol.ProjectID{}) || id == "" {
+	if id == "" {
 		return ProjectSource{}, false, ErrSourceNotFound
 	}
 	cursor = sanitizeSourceCursor(cursor)
@@ -996,7 +1072,7 @@ func newerRFC3339(a, b string) string {
 // written by concurrent polls or cleared by target edits.
 func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError string) (ProjectSource, error) {
 	id = strings.TrimSpace(id)
-	if project == (protocol.ProjectID{}) || id == "" {
+	if id == "" {
 		return ProjectSource{}, ErrSourceNotFound
 	}
 	cleanErr := TruncateUTF8Bytes(sanitizeSingleLine(lastError), maxSourceErrorBytes)
@@ -1018,20 +1094,6 @@ func (s *Store) SetProjectSourceError(project protocol.ProjectID, id, lastError 
 		return ProjectSource{}, err
 	}
 	return cloneProjectSource(data.Sources[idx]), nil
-}
-
-// Older subscriptions followed the project lead implicitly. Keep them with
-// that contact if the project is unlinked or reassigned.
-func (data *storeData) pinProjectSubscriptions(ch Charter) {
-	if !currentContactLead(ch.Lead) {
-		return
-	}
-	for i := range data.Sources {
-		src := &data.Sources[i]
-		if src.Project == ch.Project && src.Kind.Polled() && src.SubscriptionContact == "" {
-			src.SubscriptionContact = ch.Lead
-		}
-	}
 }
 
 // DeleteProjectSource removes a project or contact external source when expectedRevision matches.
@@ -1056,7 +1118,7 @@ func (s *Store) DeleteProjectSource(project protocol.ProjectID, id string, expec
 	if data.Sources[idx].Revision != expectedRevision {
 		return ErrRevisionConflict
 	}
-	if src := data.Sources[idx]; src.Kind.Polled() {
+	if src := data.Sources[idx]; src.TaskSource() {
 		contact := src.SubscriptionContact
 		if i := data.charterIndex(project); contact == "" && i >= 0 {
 			contact = data.Charters[i].Lead
@@ -1112,29 +1174,6 @@ func (s *Store) MaxOpenTriageSeq(project protocol.ProjectID) (uint64, error) {
 	return data.maxProjectTriageSeq(project), nil
 }
 
-// ListOpenTriageSince returns open triage items for project whose UpdatedSeq > sinceSeq
-// along with the highest observed sequence for project.
-func (s *Store) ListOpenTriageSince(project protocol.ProjectID, sinceSeq uint64) ([]TriageItem, uint64, error) {
-	if project == (protocol.ProjectID{}) {
-		return nil, sinceSeq, nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.loadReadOnly()
-	if err != nil {
-		return nil, sinceSeq, err
-	}
-	maxSeq := data.maxProjectTriageSeq(project)
-	var out []TriageItem
-	for _, it := range data.TriageItems {
-		if it.Project == project && it.Status == TriageOpen && it.UpdatedSeq > sinceSeq {
-			out = append(out, cloneTriageItem(it))
-		}
-	}
-	sortTriageItems(out)
-	return out, max(sinceSeq, maxSeq), nil
-}
-
 func (data *storeData) maxProjectTriageSeq(project protocol.ProjectID) uint64 {
 	var maxSeq uint64
 	for _, it := range data.TriageItems {
@@ -1187,7 +1226,7 @@ func (s *Store) ReadTriageItem(id uint64) (TriageItem, bool, error) {
 }
 
 func normalizeTriageDraft(project protocol.ProjectID, sourceID string, draft TriageItem, nowMs int64) (TriageItem, error) {
-	if project == (protocol.ProjectID{}) {
+	if project == (protocol.ProjectID{}) && sourceID == "" {
 		return TriageItem{}, errors.New("triage project is required")
 	}
 	if err := draft.Ref.Validate(); err != nil {
@@ -1283,7 +1322,7 @@ func (data *storeData) boardCardRefsByProject(node protocol.NodeID, project prot
 
 func (data *storeData) recordDismissedTriageRef(project protocol.ProjectID, it TriageItem, at int64) {
 	key := externalRefMatchKey(it.Ref)
-	if project == (protocol.ProjectID{}) || key == "" {
+	if key == "" {
 		return
 	}
 	if at <= 0 {
@@ -1403,8 +1442,7 @@ func triageContentChanged(existing, incoming TriageItem) bool {
 // UpsertTriageItems atomically inserts or updates polled triage items for a
 // project source. Items matching an existing board card's ExternalRefs are
 // linked with CardID and marked promoted (never creating duplicate open triage
-// items). Returns only newly created or meaningfully changed OPEN triage items
-// so heartbeat callers can apply the zero-turn rule cleanly.
+// items). Returns only newly created or meaningfully changed open triage items.
 func (s *Store) UpsertTriageItems(node protocol.NodeID, project protocol.ProjectID, sourceID string, drafts []TriageItem, nowMs int64) ([]TriageItem, error) {
 	if project == (protocol.ProjectID{}) {
 		return nil, errors.New("triage project is required")
@@ -1663,28 +1701,191 @@ func (s *Store) PromoteTriageItemInGroup(
 	}
 
 	now := time.Now().UnixMilli()
-	if existingID, found := data.findBoardCardByRef(node, project, triage.Ref); found {
-		if existingCard, err := data.item(existingID); err == nil {
-			triage.Status = TriagePromoted
-			triage.CardID = existingCard.ID
-			triage.UpdatedAt = max(triage.UpdatedAt, now)
-			result := cloneTriageItem(*triage)
-			data.closeTriageInbox(result, InboxResolved, now)
-			data.pruneProjectTriage(project)
-			if err := s.save(data); err != nil {
-				return TriageItem{}, Item{}, err
-			}
-			return result, *existingCard, nil
+	card, err := data.triageCard(*triage, project, node, owner, sourceGroup, createdBy, titleOverride, descOverride, criteriaOverride, now)
+	if err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	result := data.finishPromotion(triage, card.ID, now)
+	if err := s.save(data); err != nil {
+		return TriageItem{}, Item{}, err
+	}
+	return result, card, nil
+}
+
+func (data *storeData) finishPromotion(triage *TriageItem, cardID uint64, now int64) TriageItem {
+	triage.Status = TriagePromoted
+	triage.CardID = cardID
+	triage.UpdatedAt = max(triage.UpdatedAt, now)
+	result := cloneTriageItem(*triage)
+	data.closeTriageInbox(result, InboxResolved, now)
+	data.pruneProjectTriage(result.Project)
+	return result
+}
+
+// PromoteToProjects commits all selected tasks and the source disposition together.
+// The source may have changed since the desktop opened its confirmation dialog.
+func (s *Store) PromoteToProjects(project protocol.ProjectID, id uint64, node protocol.NodeID, targets []protocol.ProjectID, owner, actor, title string, link uint64) (TriageItem, []Item, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return TriageItem{}, nil, err
+	}
+	result, cards, err := data.promoteToProjects(project, id, node, targets, owner, actor, title, link, nil)
+	if err != nil {
+		return TriageItem{}, nil, err
+	}
+	if err := s.save(data); err != nil {
+		return TriageItem{}, nil, err
+	}
+	return result, cards, nil
+}
+
+// MaxFeedbackBatch limits one inbox mutation.
+const MaxFeedbackBatch = 1000
+
+// FeedbackTarget identifies one selected inbox item in its original scope.
+type FeedbackTarget struct {
+	Project protocol.ProjectID `json:"project,omitzero"`
+	ID      uint64             `json:"id"`
+}
+
+// PromoteFeedbackBatch validates each binding against the same snapshot and
+// saves once. A stale selection or invalid link leaves the entire batch open.
+func (s *Store) PromoteFeedbackBatch(batch []FeedbackTarget, node protocol.NodeID, targets []protocol.ProjectID, owner, actor string, link uint64) error {
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return err
+	}
+	for _, ref := range batch {
+		if _, _, err := data.promoteToProjects(ref.Project, ref.ID, node, targets, owner, actor, "", link, nil); err != nil {
+			return err
 		}
 	}
+	return s.save(data)
+}
 
+// RouteFeedback promotes a poll batch with one load and one commit. A replay,
+// stale binding or concurrent manual decision must never cause a second start.
+func (s *Store) RouteFeedback(src ProjectSource, node protocol.NodeID, ids ...uint64) ([]uint64, error) {
+	targets := src.ExecutionProjects()
+	if len(ids) == 0 || !src.TaskSource() || !src.Enabled || (src.Mode != SourceSmart && src.Mode != SourceAuto) || len(targets) != 1 {
+		return nil, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var created []uint64
+	for _, id := range ids {
+		_, cards, err := data.promoteToProjects(src.Project, id, node, targets, src.SubscriptionContact, "system:inbox", "", 0, &src)
+		if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrTriageItemNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		created = append(created, cards[0].ID)
+	}
+	if len(created) > 0 {
+		if err := s.save(data); err != nil {
+			return nil, err
+		}
+	}
+	return created, nil
+}
+
+func (data *storeData) promoteToProjects(project protocol.ProjectID, id uint64, node protocol.NodeID, targets []protocol.ProjectID, owner, actor, title string, link uint64, expected *ProjectSource) (TriageItem, []Item, error) {
+	if !validProjectSet(targets) || link != 0 && len(targets) != 1 {
+		return TriageItem{}, nil, errors.New("invalid target projects")
+	}
+	idx := slices.IndexFunc(data.TriageItems, func(t TriageItem) bool { return t.ID == id && t.Project == project })
+	if idx < 0 {
+		return TriageItem{}, nil, ErrTriageItemNotFound
+	}
+	t := &data.TriageItems[idx]
+	if t.Status != TriageOpen {
+		return TriageItem{}, nil, ErrRevisionConflict
+	}
+	allowed := []protocol.ProjectID{project}
+	if i := data.sourceIndex(project, t.SourceID); i >= 0 {
+		src := data.Sources[i]
+		if expected != nil && (src.ID != expected.ID || src.Revision != expected.Revision || !src.Enabled || src.Mode != expected.Mode || src.SubscriptionContact != owner || src.Binding != expected.Binding || src.CreatedAt != expected.CreatedAt) {
+			return TriageItem{}, nil, ErrRevisionConflict
+		}
+		allowed = src.ExecutionProjects()
+	} else if expected != nil {
+		return TriageItem{}, nil, ErrRevisionConflict
+	}
+	for _, pid := range targets {
+		if len(allowed) > 0 && !slices.Contains(allowed, pid) {
+			return TriageItem{}, nil, errors.New("project outside source scope")
+		}
+	}
+	now := time.Now().UnixMilli()
+	cards := make([]Item, 0, len(targets))
+	for _, pid := range targets {
+		if link != 0 {
+			card, err := data.item(link)
+			if err != nil || card.Node != node || card.Project != pid || card.Status == Cancelled {
+				return TriageItem{}, nil, ErrRevisionConflict
+			}
+			if other, ok := data.findBoardCardByRef(node, pid, t.Ref); ok && other != card.ID {
+				return TriageItem{}, nil, ErrRevisionConflict
+			}
+			refs, err := card.ExternalRefs.Upsert(t.Ref)
+			if err != nil {
+				return TriageItem{}, nil, err
+			}
+			card.ExternalRefs = refs
+			card.Revision++
+			card.UpdatedAt = max(card.UpdatedAt, now)
+			data.appendRecord(*card, TaskRecord{Kind: RecordEdited, Owner: card.Owner, Status: card.Status})
+			cards = append(cards, *card)
+			continue
+		}
+		_, existed := data.findBoardCardByRef(node, pid, t.Ref)
+		if expected != nil && (existed || !currentContactLead(owner)) {
+			return TriageItem{}, nil, ErrRevisionConflict
+		}
+		card, err := data.triageCard(*t, pid, node, owner, "", actor, title, "", nil, now)
+		if err != nil {
+			return TriageItem{}, nil, err
+		}
+		if !existed && currentContactLead(owner) {
+			notice := InboxItem{Key: SourceStartKey(card.ID), Kind: InboxDecision, Project: pid, Item: card.ID, Recipient: owner, SourceID: t.SourceID, Title: TruncateUTF8Bytes(card.Title, maxInboxTitleBytes), Body: TruncateUTF8Bytes(t.Summary, maxInboxBodyBytes)}
+			if _, _, _, err := data.upsertInboxItem(notice, now, false); err != nil {
+				return TriageItem{}, nil, err
+			}
+		}
+		cards = append(cards, card)
+	}
+	if len(cards) > 1 {
+		t.CardIDs = make([]uint64, len(cards))
+		for i, card := range cards {
+			t.CardIDs[i] = card.ID
+		}
+	}
+	return data.finishPromotion(t, cards[0].ID, now), cards, nil
+}
+
+func (data *storeData) triageCard(triage TriageItem, project protocol.ProjectID, node protocol.NodeID, owner, sourceGroup, createdBy, titleOverride, descOverride string, criteriaOverride []string, now int64) (Item, error) {
+	if existingID, found := data.findBoardCardByRef(node, project, triage.Ref); found {
+		if existingCard, err := data.item(existingID); err == nil {
+			return *existingCard, nil
+		}
+	}
 	title := strings.TrimSpace(titleOverride)
 	if title == "" {
 		title = triage.Title
 	}
 	desc := strings.TrimSpace(descOverride)
 	if desc == "" {
-		desc = defaultTriageTaskDescription(*triage)
+		desc = defaultTriageTaskDescription(triage)
 	}
 	draft, err := normalizeTaskDraft(Draft{
 		Title:              title,
@@ -1697,14 +1898,14 @@ func (s *Store) PromoteTriageItemInGroup(
 		ExternalRefs:       []protocol.ExternalRef{triage.Ref},
 	})
 	if err != nil {
-		return TriageItem{}, Item{}, err
+		return Item{}, err
 	}
 	if err := checkWorkOwner(Item{}, Todo, draft.Owner); err != nil {
-		return TriageItem{}, Item{}, err
+		return Item{}, err
 	}
 	refs, err := NewExternalRefs(draft.ExternalRefs)
 	if err != nil {
-		return TriageItem{}, Item{}, err
+		return Item{}, err
 	}
 	cleanGroup := strings.TrimSpace(sourceGroup)
 	if !strings.HasPrefix(cleanGroup, "team:") {
@@ -1727,28 +1928,18 @@ func (s *Store) PromoteTriageItemInGroup(
 		ExternalRefs:       refs,
 	}
 	if err := data.indexNodeWork(card); err != nil {
-		return TriageItem{}, Item{}, err
+		return Item{}, err
 	}
 	data.Items = append(data.Items, card)
 	data.appendRecord(card, TaskRecord{Kind: RecordCreated, Owner: card.Owner, Status: Todo})
 
-	triage.Status = TriagePromoted
-	triage.CardID = card.ID
-	triage.UpdatedAt = max(triage.UpdatedAt, now)
-	result := cloneTriageItem(*triage)
-	data.closeTriageInbox(result, InboxResolved, now)
-	data.pruneProjectTriage(project)
-
-	if err := s.save(data); err != nil {
-		return TriageItem{}, Item{}, err
-	}
-	return result, card, nil
+	return card, nil
 }
 
 // DismissTriageItem marks an open triage item as dismissed so future unchanged
 // polls ignore it.
 func (s *Store) DismissTriageItem(project protocol.ProjectID, triageID uint64) (TriageItem, error) {
-	if project == (protocol.ProjectID{}) || triageID == 0 {
+	if triageID == 0 {
 		return TriageItem{}, ErrTriageItemNotFound
 	}
 	s.lock()
@@ -1785,7 +1976,7 @@ func (s *Store) DismissTriageItem(project protocol.ProjectID, triageID uint64) (
 // DismissOpenTriageItems dismisses the listed items of project that are
 // still open in one write, skipping promoted, dismissed and unknown IDs.
 func (s *Store) DismissOpenTriageItems(project protocol.ProjectID, ids []uint64) ([]TriageItem, error) {
-	if project == (protocol.ProjectID{}) || len(ids) == 0 {
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	s.lock()

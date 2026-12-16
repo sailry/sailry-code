@@ -127,6 +127,24 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 			Sources []assistant.ProjectSource `json:"sources"`
 		}{redactClientSources(sources, user.Local)}, nil)
 
+	case "source_webhook_url":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !user.Local || projectScoped || json.Unmarshal(call.Input, &req) != nil {
+			return nil, nil, permissionDenied("local workspace required")
+		}
+		src, ok, err := s.store.ReadSourceByID(req.ID)
+		if err != nil || !ok || src.Kind != assistant.SourceKindWebhook || !src.Enabled {
+			return nil, nil, invalidCall("webhook unavailable")
+		}
+		if err := requireProject(src.Project, true); err != nil {
+			return nil, nil, err
+		}
+		if err := s.syncReceiver(); err != nil {
+			return nil, nil, err
+		}
+		return encodeJSON(s.webhookURL(src), nil)
 	case "source_save":
 		var req struct {
 			assistant.ProjectSource
@@ -160,11 +178,16 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 		if isLegacyChannel() && req.ExpectedRevision == 0 {
 			return nil, nil, invalidCall("new channel bindings require a group")
 		}
-		if req.Project == (protocol.ProjectID{}) && (!req.Kind.Channel() || targetRecipient == "") {
+		if req.Project == (protocol.ProjectID{}) && !req.WorkspaceSource() && (!req.Kind.Channel() || targetRecipient == "") {
 			return nil, nil, invalidCall("invalid source_save payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
+		}
+		for _, pid := range req.AdditionalProjects {
+			if err := requireProject(pid, true); err != nil {
+				return nil, nil, err
+			}
 		}
 		if targetRecipient != "" && !user.Local {
 			return nil, nil, permissionDenied("channel bindings are restricted to the local user")
@@ -176,6 +199,11 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 			}
 			if !found {
 				return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
+			}
+			for _, pid := range old.AdditionalProjects {
+				if err := requireProject(pid, true); err != nil {
+					return nil, nil, err
+				}
 			}
 			req.RetainChannelSecrets(old)
 			if wxOwner != "" {
@@ -269,21 +297,41 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 			}
 		}
 		if req.SubscriptionContact != "" {
-			if !req.Kind.Polled() {
-				return nil, nil, invalidCall("subscription requires a polled source")
+			if !req.TaskSource() {
+				return nil, nil, invalidCall("a task source is required")
 			}
 			if err := validateOwnerCatalog(ctx, host, req.SubscriptionContact, ""); err != nil {
 				return nil, nil, err
 			}
 		}
 		req.TargetRecipient = targetRecipient
+		if req.Kind == assistant.SourceKindWebhook && req.Enabled {
+			s.webhooks.mu.Lock()
+			err := s.listenWebhookLocked()
+			s.webhooks.mu.Unlock()
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		saved, err := s.store.SaveProjectSource(req.ProjectSource, req.ExpectedRevision)
+		if req.Kind == assistant.SourceKindWebhook {
+			if e := s.syncReceiver(); e != nil && err == nil {
+				return nil, nil, e
+			}
+		}
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
 		if saved.Kind.Polled() {
 			if err := bc.syncSubscriptionSchedule(saved.Project); err != nil {
 				sdklogging.Warn("tasks", "schedule_subscription", sdklogging.ErrorDetail(err))
+				if activeSubscription(saved) {
+					updated, writeErr := s.store.SetProjectSourceError(saved.Project, saved.ID, sourceScheduleProblem)
+					if writeErr != nil {
+						return nil, nil, mapStoreErr(writeErr)
+					}
+					saved = updated
+				}
 			}
 		}
 		return encodeJSON(redactClientSource(saved, user.Local), changedEvents(true))
@@ -300,11 +348,28 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
+		src, exists, err := s.store.ReadSourceByID(req.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !exists || src.Project != req.Project {
+			return nil, nil, mapStoreErr(assistant.ErrSourceNotFound)
+		}
+		for _, pid := range src.AdditionalProjects {
+			if err := requireProject(pid, true); err != nil {
+				return nil, nil, err
+			}
+		}
 		if err := s.store.DeleteProjectSource(req.Project, req.ID, req.ExpectedRevision); err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
 		s.deleteSourcePollLock(req.Project, req.ID)
-		if req.Project != (protocol.ProjectID{}) {
+		if src.Kind == assistant.SourceKindWebhook {
+			if err := s.syncReceiver(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if src.Kind.Polled() {
 			if err := bc.syncSubscriptionSchedule(req.Project); err != nil {
 				sdklogging.Warn("tasks", "remove_subscription", sdklogging.ErrorDetail(err))
 			}
@@ -315,16 +380,34 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 
 	case "source_poll_now":
 		var req struct {
-			Project  protocol.ProjectID `json:"project"`
-			SourceID string             `json:"source_id,omitempty"`
+			Project     protocol.ProjectID `json:"project"`
+			SummaryOnly bool               `json:"summary_only,omitempty"`
+			SourceID    string             `json:"source_id,omitempty"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) {
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) && req.SourceID == "" {
 			return nil, nil, invalidCall("invalid source_poll_now payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
 			return nil, nil, err
 		}
 		pollRes := pollProjectSources(ctx, host, s, req.Project, nowOrWall(host), req.SourceID)
+		if scheduleErr := bc.syncSubscriptionSchedule(req.Project); scheduleErr != nil {
+			if pollRes.Errors == nil {
+				pollRes.Errors = map[string]string{}
+			}
+			pollRes.Errors["schedule"] = sourceScheduleProblem
+			if req.SourceID != "" && pollRes.Polled > 0 && pollRes.Errors[req.SourceID] == "" {
+				_, _ = s.store.SetProjectSourceError(req.Project, req.SourceID, sourceScheduleProblem)
+			}
+		}
+		// Desktop reloads its paginated board after the mutation. Avoid sending the full history twice.
+		if req.SummaryOnly {
+			return encodeJSON(struct {
+				Polled       int               `json:"polled"`
+				NewOrChanged int               `json:"new_or_changed"`
+				Errors       map[string]string `json:"errors,omitempty"`
+			}{pollRes.Polled, len(pollRes.NewOrChanged), pollRes.Errors}, changedEvents(pollRes.Polled > 0))
+		}
 		sources, err := s.store.ListProjectSources(req.Project)
 		if err != nil {
 			return nil, nil, err
@@ -332,6 +415,10 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 		triage, err := s.store.ListTriageItems(req.Project, true)
 		if err != nil {
 			return nil, nil, err
+		}
+		if req.Project == (protocol.ProjectID{}) {
+			sources = slices.DeleteFunc(sources, func(src assistant.ProjectSource) bool { return !src.WorkspaceSource() || src.ID != req.SourceID })
+			triage = slices.DeleteFunc(triage, func(t assistant.TriageItem) bool { return t.Project != req.Project || t.SourceID != req.SourceID })
 		}
 		return encodeJSON(struct {
 			Polled       int                       `json:"polled"`
@@ -352,15 +439,10 @@ func (bc *boardCallCtx) callSourcesAction() (json.RawMessage, []protocol.Event, 
 	}
 }
 
+const sourceScheduleProblem = "Automatic sync unavailable. Sync manually to retry."
+
 func (bc *boardCallCtx) syncSubscriptionSchedule(project protocol.ProjectID) error {
-	charter, ok, err := bc.s.store.ReadCharter(project)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		charter.Project = project
-	}
-	return reconcileProjectPoll(bc.ctx, bc.host, bc.s.store, charter)
+	return reconcileProjectPoll(bc.ctx, bc.host, bc.s.store, project)
 }
 
 func redactClientSource(src assistant.ProjectSource, local bool) assistant.ProjectSource {

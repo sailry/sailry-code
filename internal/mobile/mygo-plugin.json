@@ -1,0 +1,11 @@
+{
+  "mobile": {
+    "id": "sailryMessaging",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "SailryMessagingPlugin",
+      "permissions": ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_REMOTE_MESSAGING"],
+      "application": ["<service android:name=\"dev.mygo.SailryMessagingService\" android:foregroundServiceType=\"remoteMessaging\" android:exported=\"false\" android:stopWithTask=\"true\" />"]
+    }
+  }
+}

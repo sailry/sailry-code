@@ -381,7 +381,7 @@ func (s *Store) BatchReadyForSynthesis(batchID string, scopes ...BatchScope) ([]
 	if err != nil || len(items) == 0 {
 		return items, false, err
 	}
-	charter, _, err := s.ReadCharter(items[0].Project)
+	charter, _, err := s.ReadProjectSettings(items[0].Project)
 	if err != nil {
 		return nil, false, err
 	}

@@ -18,15 +18,17 @@ func TestDeliveryCheckSettingsRPC(t *testing.T) {
 		Name: "Checks", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
 	input := map[string]any{"project": project.ID, "acceptance_commands": "git status\r\ngo test ./..."}
+	action := "delivery_checks_save"
 	save := func(want string) {
 		t.Helper()
-		ch, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", project.ID, input)
+		ch, fault := callAssistantBoard[assistant.Charter](t, owner, action, project.ID, input)
 		if fault != nil || ch.AcceptanceCommands != want {
 			t.Fatalf("settings: %q, fault %v", ch.AcceptanceCommands, fault)
 		}
 		input["expected_revision"] = ch.Revision
 	}
 	save("git status\ngo test ./...")
+	action = "charter_save"
 	delete(input, "acceptance_commands")
 	save("git status\ngo test ./...")
 	input["acceptance_commands"] = ""

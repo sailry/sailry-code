@@ -1,0 +1,306 @@
+{
+  "plans": {
+    "timezone": "UTC",
+    "dailyName": "Daily project brief",
+    "dailyInstructions": "Summarize completed work, blockers and decisions I need to make today.",
+    "incidentName": "API incident update",
+    "incidentInstructions": "List new API incidents by impact, with progress and owners.",
+    "weeklyName": "Documentation weekly",
+    "weeklyInstructions": "Summarize this week's documentation changes and missing examples.",
+    "releaseName": "Release readiness",
+    "releaseInstructions": "List acceptance checks that are still pending.",
+    "summary": "[#T-%[1]d](sailry-task://%[1]d) The booking race fix is ready for review.\n\n[#T-%[2]d](sailry-task://%[2]d) Beacon Docs needs your decision on keyboard focus in narrow windows."
+  },
+  "beaconName": "Beacon Docs",
+  "harborName": "Harbor API",
+  "beaconReadme": "# Beacon Docs\n\nDesktop onboarding guides, keyboard accessibility specs, and release checklists.\n\n- Inspect `docs/onboarding-narrow.md` for compact-window onboarding steps\n- Verify `docs/release-checklist.md` before tagging a desktop build\n- Sample rich documents: `docs/release-overview.pdf`, `docs/architecture-spec.docx`, `docs/release-metrics.xlsx`, `docs/launch-review.pptx`\n",
+  "beaconOnboardingBefore": "# Narrow-Window Onboarding\n\nWhen opening the workspace in a narrow window, the sidebar collapses into a drawer.\n\n1. Press `Tab` to step through navigation controls.\n2. Select a contact to open its Contact Card and waiting tasks.\n",
+  "beaconOnboardingAfter": "# Narrow-Window Onboarding\n\nWhen opening the workspace in a narrow window, the sidebar collapses into a drawer so the main surface stays readable (>= 640px).\n\n1. Decide whether initial `Tab` focuses the sidebar contact list or jumps directly to the Contact Card (pending review).\n2. Press `Esc` to dismiss the Task Detail panel and restore Contact Card focus.\n3. Verify focus ring contrast in both light and dark themes (>= 4.5:1).\n",
+  "beaconChecklist": "# Desktop Release Checklist\n\n- [x] Verify macOS arm64 local Turso runtime loading\n- [x] Complete light and dark theme contrast audit\n- [ ] Confirm narrow-window keyboard focus order\n- [ ] Capture bilingual zh-CN and en demo screenshots\n",
+  "harborReadme": "# Harbor API\n\nHigh-concurrency seat reservation and bookings service for desktop demos.\n\n- Key routes: `POST /bookings`, `POST /seats/reserve`\n- Verify locally: `go test -race ./...`\n",
+  "mayaName": "Maya Chen",
+  "mayaDesc": "Refines desktop interaction flows, narrow-window layouts, and keyboard accessibility",
+  "mayaInstructions": "Focus on user-visible interaction polish, narrow-window ergonomics, and keyboard focus order. Ask concise clarifying questions when product trade-offs arise.",
+  "liamName": "Liam Park",
+  "liamDesc": "Owns backend concurrency safety, rate-limiting middleware, and transaction design",
+  "liamInstructions": "Reproduce race conditions first, add deterministic regression tests, and deliver concise verification summaries.",
+  "noahName": "Noah Brooks",
+  "noahDesc": "Verifies release checklists, light/dark contrast regressions, and smoke coverage",
+  "noahInstructions": "Check every release criterion methodically and record concrete verification evidence.",
+  "defaultTeamName": "Default Group",
+  "defaultTeamDesc": "Core backend engineering and release quality group",
+  "defaultTeamInstructions": "Own backend stability, race-safe delivery, and release verification with reproducible test proof.",
+  "designTeamName": "Experience Design",
+  "designTeamDesc": "Focuses on desktop UX polish, onboarding guides, and accessibility audits",
+  "designTeamInstructions": "Polish desktop workflows, compact layouts, and keyboard accessibility across themes.",
+  "botSourceTitle": "Audit onboarding keyboard steps and narrow-window screenshots",
+  "botSourceUser": "Please audit the onboarding keyboard flow and narrow-window screenshots. Assign this task to Maya Chen.",
+  "botSourceAssistant": "Dispatched the narrow-window keyboard audit under Beacon Docs to Maya Chen in Experience Design.",
+  "botSourceTurn2User": "Give me a quick overview of all active tasks and what needs my attention.",
+  "botSourceTurn2Assistant": "There are **4 active tasks** right now:\n\n- **Waiting for reply**: [#T-2 Narrow-window onboarding & focus audit](sailry-task://2) (Beacon Docs) needs a decision on compact-window Tab focus.\n- **Ready for review**: [#T-5 Fix race condition in seat reservation test](sailry-task://5) (Harbor API) passed 1,000 stress runs.\n- **In flight**: [#T-1 Desktop release checklist](sailry-task://1) and [#T-3 POST /bookings rate limiting](sailry-task://3) are on track.",
+  "mayaDeskTitle": "Narrow-window keyboard focus audit",
+  "mayaDeskTaskShort": "Narrow-window onboarding & focus audit",
+  "mayaDeskUserFmt": "Can you check what @%s is blocked on and summarize your current items?",
+  "mayaDeskAssistantFmt": "I finished auditing [#T-%d](sailry-task://%d) and updated compact-mode focus filtering. One interaction choice needs your call:\n\n- **Option A (recommended)**: Focus the sidebar contact list first, matching wide windows.\n- **Option B**: Jump straight to the task title to save one Tab.\n\n[#T-%d](sailry-task://%d) is also in progress; once confirmed, I will sync with [Noah Brooks](sailry-bot://role/%s) for final QA.",
+  "liamDeskTitle": "Harbor API race fix & rate limiting",
+  "liamDeskTaskShort": "Fix seat reservation race condition",
+  "liamDeskUserFmt": "Did all regression tests pass for @%s? What is next for rate limiting?",
+  "liamDeskAssistantFmt": "[#T-%d](sailry-task://%d) is delivered for review with all concurrency checks green:\n\n| Check | Result | Notes |\n| --- | --- | --- |\n| `TestReserveSeat` × 1,000 | **0 failures** | Serialized transaction boundary |\n| `go test -race` × 20 | **Passed** | 64-goroutine regression suite |\n| P95 reservation latency | **110ms** | Target < 120ms |\n\nOnce merged, I will start [#T-%d](sailry-task://%d) for per-client rate limiting and ping [Noah Brooks](sailry-bot://role/%s) for release smoke checks.",
+  "squadDeskTitle": "Default Group · v0.3 backend & release sync",
+  "squadDeskTurn1User": "Let's sync on backend stability and release checklist status.",
+  "squadDeskTurn1AssistantFmt": "Backend side: [#T-%d](sailry-task://%d) passed stress tests and is ready for review, with [#T-%d](sailry-task://%d) queued next. [Noah Brooks](sailry-bot://role/%s), how is [#T-%d](sailry-task://%d) looking?",
+  "squadDeskTurn2User": "Noah, any blockers left on contrast checks or the release checklist?",
+  "squadDeskTurn2AssistantFmt": "Light/dark contrast audit [#T-%d](sailry-task://%d) is accepted. Once [Liam Park](sailry-bot://role/%s)'s [#T-%d](sailry-task://%d) merges, I'll run the final release smoke pass.",
+  "t1Title": "Review desktop release checklist",
+  "t1Desc": "Walk through the v0.3 desktop packaging, signing, and update-channel checklist and verify bilingual release notes.",
+  "t1Criteria": [
+    "Every release gate checked off",
+    "Zero open P0/P1 regressions"
+  ],
+  "t2Title": "Refine narrow-window onboarding guide and audit keyboard focus order",
+  "t2Desc": "Update `docs/onboarding-narrow.md` and `src/focus_order.ts` for windows under 768px and verify Tab / Shift+Tab / Esc focus restoration.",
+  "t2Criteria": [
+    "Onboarding steps match current compact-window behavior",
+    "Full keyboard loop verified without focus traps",
+    "Bilingual screenshot notes ready"
+  ],
+  "t2Question": "In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?",
+  "t2ExecUser": "Audit Beacon Docs narrow-window onboarding steps and review keyboard focus order in `src/focus_order.ts`.",
+  "t2ExecAssistant": "I reviewed `docs/onboarding-narrow.md` and updated `src/focus_order.ts` with compact-mode filtering.\n\nPreviewable reference documents: [release-overview.pdf](docs/release-overview.pdf), [architecture-spec.docx](docs/architecture-spec.docx), [release-metrics.xlsx](docs/release-metrics.xlsx), and [launch-review.pptx](docs/launch-review.pptx).\n\nBefore finalizing, please confirm one interaction choice: **In narrow windows, should Tab focus the sidebar contact list first or jump straight to the Contact Card?**",
+  "t3Title": "Add per-client rate limiting middleware to POST /bookings",
+  "t3Desc": "Implement a token bucket keyed by `X-Client-ID` for `POST /bookings` only, returning HTTP 429 with `Retry-After` when throttled.",
+  "t3Criteria": [
+    "Read routes remain unthrottled",
+    "Plan quotas configurable without redeploys",
+    "Keep p99 latency under 40ms"
+  ],
+  "t4Title": "Prepare v0.3 release notes and screenshots",
+  "t4Desc": "Capture clean zh-CN and en screenshots of the Contact Card, Task Detail panel, Records page, Git diffs, and SQLite browser for the release post.",
+  "t4Criteria": [
+    "Cover light and dark themes in both locales",
+    "Crisp copy with zero placeholder text"
+  ],
+  "t5Title": "Fix race condition in seat reservation test",
+  "t5Desc": "`TestReserveSeat` fails roughly once every five CI runs with `seat 14C reserved 2 times`.",
+  "t5Criteria": [
+    "Eliminate check-then-insert race window",
+    "Add 64-goroutine concurrent regression test",
+    "Pass `go test -race ./...` 20 consecutive times"
+  ],
+  "t5Delivery": "Serialized availability check and reservation insert under one critical section and added a 64-goroutine regression test; `TestReserveSeat` x 1,000 and `-race` x 20 all pass.",
+  "t5PreReviewNote": "Pre-reviewed by Default Group: critical-section boundary and 64-goroutine stress regression verified cleanly.",
+  "t5OwnerAsk": "Confirm merging the seat-reservation concurrency fix into the v0.3 release branch",
+  "releaseChannel": "Release coordination",
+  "harborIssue": "Rate limit responses omit the retry interval",
+  "harborSummary": "Return Retry-After with HTTP 429 so clients can schedule their next request.",
+  "beaconIssue": "Add an environment example to the quickstart",
+  "beaconSummary": "Include a local configuration example before the first run instructions.",
+  "harborLinkedSummary": "Limit new bookings per client without slowing down read requests.",
+  "duplicateTitle": "Broken screenshot link in the quickstart",
+  "duplicateSummary": "Issue #12 already fixed the link. Reload the page to see the new screenshot.",
+  "t5ExecTurn1User": "`TestReserveSeat` flakes about 1 in 5 CI runs with `seat 14C reserved 2 times`.",
+  "t5ExecTurn1Assistant": "Reproduced: 3 failures in 50 runs. `Reserve` checked seat availability and inserted the booking in two separate operations, allowing concurrent callers to both observe an empty seat.",
+  "t5ExecTurn2User": "Fix the race and run the full concurrent test suite.",
+  "t5ExecTurn2Assistant": "Fixed and verified across stress runs:\n\n| Check | Result |\n|---|---|\n| `TestReserveSeat` x 1,000 | 0 failures |\n| Full suite with `-race` x 20 | Passed |\n| Duplicate reservation error | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
+  "t6Title": "Complete light and dark theme contrast audit",
+  "t6Desc": "Inspect Contact Cards, the Task Detail panel, Records rows, and warning banners across light and dark palettes.",
+  "t6Criteria": [
+    "Body text and badges meet WCAG AA contrast",
+    "Status pills remain crisp on dark surfaces"
+  ],
+  "t6Delivery": "Audited Contact Cards, the Task Detail panel, and the Records page across both themes; headers, status pills, and callouts all measure >= 4.5:1 contrast.",
+  "t6ReviewNote": "Contrast checks look great in both themes. Accepted.",
+  "chatTitle": "Design per-client rate limiting for bookings API",
+  "chatTurn1User": "Add per-client rate limiting to `POST /bookings` — anonymous traffic spikes hard during flash sales.",
+  "chatTurn1Assistant": "I recommend a **per-client token bucket middleware**:\n\n1. Key quotas by `X-Client-ID` with plan-level limits.\n2. Attach only to `POST /bookings` so read routes stay fast.\n3. Return `429 Too Many Requests` with a `Retry-After` header.\n\nI drafted the starter middleware in `internal/middleware/ratelimit.go` so you can inspect the diff right away in the Git workbench.",
+  "databaseName": "Beacon Release Metrics (SQLite)",
+  "sshName": "Staging Bastion (Demo)",
+  "dbCheckRows": [
+    [
+      "Contact Card Focus Loop",
+      "Maya Chen",
+      "In Progress",
+      "Waiting on narrow-window focus choice"
+    ],
+    [
+      "Seat Reservation Race",
+      "Liam Park",
+      "In Review",
+      "1,000 stress runs green"
+    ],
+    [
+      "Theme Contrast Audit",
+      "Noah Brooks",
+      "Accepted",
+      "WCAG AA verified on light & dark"
+    ],
+    [
+      "Bilingual Demo Seed",
+      "Noah Brooks",
+      "Accepted",
+      "Isolated zh-CN and en workspaces"
+    ]
+  ],
+  "noticeInputTitle": "#T-2 Waiting for reply · Maya Chen",
+  "noticeReviewTitle": "#T-5 Ready for review · Liam Park",
+  "beaconGoal": "Ship the accessible Contact Card and Records experience by Dec 15, with narrow windows and keyboard use fully working.",
+  "harborGoal": "Bring reservation P95 latency under 120 ms this quarter with zero overbooking.",
+  "beaconBrief": {
+    "summary": "Accessibility redesign is about 60% done. The open focus decision may put the Dec 15 date at risk.",
+    "done": [
+      "#T-6 theme contrast audit passed AA"
+    ],
+    "doing": [
+      "#T-1 release checklist review",
+      "#T-2 narrow-window Contact Card focus"
+    ],
+    "risks": [
+      "Two more days without a focus decision will squeeze testing"
+    ],
+    "next": [
+      "Maya implements the chosen option",
+      "Noah schedules regression tests"
+    ]
+  },
+  "harborUpdate": {
+    "summary": "Reservation concurrency is delivered for review; P95 dropped from 180 ms to 110 ms.",
+    "done": [
+      "#T-5 reservation transactions, 1,000 stress runs green"
+    ],
+    "doing": [
+      "#T-3 GitHub #142 rate-limit retries"
+    ],
+    "risks": [
+      "No production read-only credentials for real-data stress tests"
+    ],
+    "next": [
+      "Merge and release after you accept #T-5"
+    ]
+  },
+  "decisionTitle": "Which keyboard focus order should narrow windows use?",
+  "decisionBody": "A: sidebar contact list first, then the Contact Card, as on wide windows. B: Contact Card first, saving one Tab. Maya prefers A.",
+  "decisionOptions": [
+    "Option A",
+    "Option B"
+  ],
+  "blockedTitle": "Stress tests need production read-only credentials",
+  "blockedBody": "Real-data stress tests need the production read-only replica. Add credentials in Connections, or decide to use an anonymized snapshot first.",
+  "approvalTitle": "Run Harbor API race stress benchmark",
+  "approvalBody": "Liam Park requested approval to run go test -race -count=20 ./internal/booking/... in the Harbor API workspace.",
+  "inboxSamples": [
+    {
+      "repo": "harbor-api",
+      "ref": "#143",
+      "title": "429 response is missing Retry-After",
+      "summary": "The mobile client retries during the rate limit window because the response does not include a wait interval.",
+      "author": "kai-chen",
+      "labels": [
+        "bug",
+        "api"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#144",
+      "title": "Booking webhook is delivered twice",
+      "summary": "The same booking.created event occasionally arrives twice. Check whether retries use the same idempotency key.",
+      "author": "mira-li",
+      "labels": [
+        "bug",
+        "webhook"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#145",
+      "title": "Add a client example for rate limiting",
+      "summary": "Document how callers should handle 429 and Retry-After when using the booking API.",
+      "author": "jun-wu",
+      "labels": [
+        "documentation"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#139",
+      "title": "Duplicate booking after client retry",
+      "summary": "A gateway timeout followed by a client retry created two bookings in the test environment.",
+      "author": "evan-zhou",
+      "labels": [
+        "duplicate"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#140",
+      "title": "Document the booking stress-test fixture",
+      "summary": "The issue came from using an anonymous snapshot and the test instructions have been updated.",
+      "author": "lin-xu",
+      "labels": [
+        "testing"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#18",
+      "title": "Sidebar descriptions truncate in narrow windows",
+      "summary": "Below 900px, project names and their supporting descriptions both truncate.",
+      "author": "nina-gu",
+      "labels": [
+        "ui",
+        "accessibility"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#19",
+      "title": "Release checklist needs a Windows screenshot",
+      "summary": "The demo assets currently show macOS only. Confirm whether the Windows window chrome should be included.",
+      "author": "leo-sun",
+      "labels": [
+        "release"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#20",
+      "title": "Show documents at full width in preview",
+      "summary": "When reviewing architecture diagrams, users need a full-width preview with zoom controls.",
+      "author": "zoe-han",
+      "labels": [
+        "enhancement",
+        "preview"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#14",
+      "title": "Update the old navigation label in onboarding",
+      "summary": "The sidebar menu was renamed. Update its text and the screenshot in the guide.",
+      "author": "rui-qi",
+      "labels": [
+        "documentation"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#15",
+      "title": "Add keyboard shortcuts to the quickstart",
+      "summary": "The onboarding guide now explains Tab, Enter, and Escape.",
+      "author": "wen-yu",
+      "labels": [
+        "accessibility"
+      ],
+      "processed": true
+    }
+  ]
+}

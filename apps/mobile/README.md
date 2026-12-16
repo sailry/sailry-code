@@ -20,6 +20,8 @@ or Me → Disconnect to return to the pairing screen.
 
 ## Use the client
 
+Swipe right to go back one level. Horizontal scroll areas keep their own gestures.
+
 - Messages shows recent conversations, unread messages, groups and pending
   requests. Open a conversation to send a message, inspect tool calls,
   review a request or stop the active turn. A message sent during a turn
@@ -38,9 +40,19 @@ or Me → Disconnect to return to the pairing screen.
   files, Git, terminal sessions, ports and tasks. From a project chat, the
   tools in chat settings follow the chat's worktree.
 - Me includes system, light and dark appearances, model channels, usage,
-  device settings, session notifications and manual release checks.
+  device settings, session notifications and version information.
+  Opening Version and updates on Android distribution builds checks GitHub
+  for a newer build. Choose a direct or mirrored download and keep the page
+  open while it downloads. Leaving the page cancels an unfinished transfer.
+  The app verifies the official SHA-256, package, build and signing identity
+  before opening Android's installer. Android may require permission to
+  install from this source. Return and tap Install update after granting it.
+  Previews cannot install distribution updates. iOS checks are manual.
   Notifications depend on a running client and an available connection.
-  Mobile operating systems can suspend the app in the background.
+  On Android, enable Keep connected in background in Me to keep a
+  messaging foreground service active while paired and running. It shows
+  an ongoing notification and stops on disconnect or task removal. Device
+  power policies can still suspend networking. The client retries on resume.
 
 Drafts survive navigation and reconnection in the same process. When a
 request may already have reached the computer, check its status before

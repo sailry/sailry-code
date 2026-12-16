@@ -600,6 +600,7 @@ for name in {files!r}:
     def test_just_recipes_route_to_code_without_interpolating_profile_names(self):
         recipes = (ROOT / "justfile").read_text()
         self.assertIn('[positional-arguments]\ndesktop *args:\n    bash dev.sh desktop ${1+"$@"}\n', recipes)
+        self.assertIn('demo: (desktop "demo" "zh-CN")\n', recipes)
         for recipe in ["native", "native-build"]:
             self.assertIn(f"{recipe}:\n    bash dev.sh {recipe}\n", recipes)
         self.assertNotIn("import ", recipes)

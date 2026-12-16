@@ -71,12 +71,12 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 	if len(assembly.ExecutionSettings) != len(base.ExecutionSettings) {
 		t.Fatal("Code added execution settings beyond those supplied by Harness")
 	}
-	if got := len(assembly.ProjectWorkflows); got != 2 {
-		t.Fatalf("project workflows = %d, want Git and Worktrees", got)
+	if got := len(assembly.ProjectWorkflows); got != 3 {
+		t.Fatalf("project workflows = %d, want Git, Worktrees and delivery checks", got)
 	}
 	catalog := i18n.New(assembly.Locales...)
 	for _, language := range []string{"en", "zh-CN"} {
-		keys := []string{"git_page", "ssh", "tasks_tab_tasks", "tasks_tab_projects", "tasks_waiting", "bot_page_title"}
+		keys := []string{"git_page", "ssh", "tasks_tab_tasks", "tasks_checks_title", "tasks_waiting", "bot_page_title"}
 		if features.Terminal {
 			keys = append(keys, "terminal_environment", "terminal_variable")
 		}

@@ -101,34 +101,7 @@ func buildPostProjectReportTool(
 			}
 		}
 		kind := strings.TrimSpace(req.Kind)
-		var (
-			advanceCursor  bool
-			cursorSnapshot *assistant.BriefCursorSnapshot
-			wakeEventID    string
-			wakeKind       string
-		)
-		if kind == assistant.ReportKindBrief && isBriefWakeTurn(inv) {
-			advanceCursor = true
-			wakeKind = wakeHandledKindBrief
-			eventID := extractBriefWakeEventID(inv)
-			var turnID protocol.TurnID
-			if inv != nil {
-				turnID = inv.Run.Turn
-				if turnID == (protocol.TurnID{}) {
-					turnID = inv.Turn.ID
-				}
-			}
-			if pending, ok, lookupErr := svc.store.LookupPendingBriefWake(projectID, eventID, turnID); lookupErr == nil && ok {
-				wakeEventID = pending.EventID
-				cursorSnapshot = &assistant.BriefCursorSnapshot{
-					RecordCursor: pending.RecordCursor,
-					InboxCursor:  pending.InboxCursor,
-				}
-			} else if eventID != "" {
-				wakeEventID = eventID
-			}
-		}
-		report, charter, inboxItem, closedBriefs, _, err := svc.store.PostReportWithSnapshot(assistant.Report{
+		report, charter, inboxItem, closedBriefs, _, err := svc.store.PostReportDetailed(assistant.Report{
 			Project: projectID,
 			Kind:    kind,
 			Health:  assistant.Health(strings.TrimSpace(req.Health)),
@@ -140,7 +113,7 @@ func buildPostProjectReportTool(
 			Items:   req.Items,
 			Session: inv.Session.ID,
 			At:      host.Now().UnixMilli(),
-		}, advanceCursor, cursorSnapshot, wakeEventID, wakeKind)
+		}, false, "", "")
 		if err != nil {
 			return toolFaultResult(err)
 		}
@@ -149,7 +122,6 @@ func buildPostProjectReportTool(
 		}
 		if inboxItem != nil {
 			publishInboxNotice(ctx, host, *inboxItem)
-			scheduleLeadReport(ctx, host, charter.Lead)
 		}
 		charter.AcceptanceCommands = ""
 		return native.ToolResult{Value: struct {
@@ -203,11 +175,6 @@ func buildEscalateToOwnerTool(
 				return toolFaultResult(invalidCall(fmt.Sprintf("task #%d does not belong to this project", req.Item)))
 			}
 		}
-		var beforeRec, beforeInb uint64
-		trackHeartbeat := isHeartbeatWakeTurn(inv)
-		if trackHeartbeat {
-			beforeRec, beforeInb, _ = svc.store.ProjectChangeCursors(projectID)
-		}
 		item, created, changed, err := svc.store.UpsertEscalation(assistant.InboxItem{
 			Key:       req.Key,
 			Kind:      kind,
@@ -221,9 +188,6 @@ func buildEscalateToOwnerTool(
 		})
 		if err != nil {
 			return toolFaultResult(err)
-		}
-		if trackHeartbeat {
-			_ = svc.store.SyncHeartbeatCursorAfterSelfMutation(projectID, beforeRec, beforeInb)
 		}
 		if created || changed {
 			publishInboxNotice(ctx, host, item)
@@ -290,7 +254,7 @@ func buildResolveEscalationTool(
 			if target.Project != projectID {
 				return toolFaultResult(permissionDenied("inbox item does not belong to this project"))
 			}
-			if !isLeadResolvableKind(target.Kind) {
+			if sourceDecision(target) || !isLeadResolvableKind(target.Kind) {
 				return toolFaultResult(permissionDenied("leads can only resolve decision or blocked escalations"))
 			}
 			if req.Key != "" && target.Key != req.Key && target.Key != scopedKey {
@@ -322,7 +286,7 @@ func buildResolveEscalationTool(
 				foreignMatch = true
 				continue
 			}
-			if !isLeadResolvableKind(it.Kind) {
+			if sourceDecision(it) || !isLeadResolvableKind(it.Kind) {
 				disallowedKind = true
 				continue
 			}
@@ -685,6 +649,10 @@ func buildListTriageItemsTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
+		rawItems, err = filterLeadTriage(svc.store, leadProject, rawItems)
+		if err != nil {
+			return toolFaultResult(err)
+		}
 		filtered := make([]assistant.TriageItem, 0, len(rawItems))
 		for _, it := range rawItems {
 			if leadProject == (protocol.ProjectID{}) && filterProject == (protocol.ProjectID{}) {
@@ -743,7 +711,11 @@ func buildReadTriageDetailTool(
 		if !found {
 			return toolFaultResult(notFound)
 		}
-		if leadProject != (protocol.ProjectID{}) && item.Project != leadProject {
+		visible, err := filterLeadTriage(svc.store, leadProject, []assistant.TriageItem{item})
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		if leadProject != (protocol.ProjectID{}) && (item.Project != leadProject || len(visible) == 0) {
 			return toolFaultResult(notFound)
 		}
 		if raw := strings.TrimSpace(req.Project); raw != "" {
@@ -922,6 +894,17 @@ func buildTriageExternalItemToolWithLeadKey(
 			if !hasCharter || charter.Autonomy == assistant.AutonomyObserve {
 				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
 			}
+			item, found, err := svc.store.ReadTriageItem(req.ID)
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			visible, err := filterLeadTriage(svc.store, leadProject, []assistant.TriageItem{item})
+			if err != nil {
+				return toolFaultResult(err)
+			}
+			if !found || item.Project != leadProject || len(visible) == 0 {
+				return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()})
+			}
 			targetProject = leadProject
 		} else {
 			existing, found, err := svc.store.ReadTriageItem(req.ID)
@@ -964,11 +947,6 @@ func buildTriageExternalItemToolWithLeadKey(
 			if err != nil {
 				return toolFaultResult(err)
 			}
-			var beforeRec, beforeInb uint64
-			trackHeartbeat := isHeartbeatWakeTurn(inv)
-			if trackHeartbeat {
-				beforeRec, beforeInb, _ = svc.store.ProjectChangeCursors(targetProject)
-			}
 			sourceGroup := ""
 			if strings.HasPrefix(strings.TrimSpace(leadKey), "team:") {
 				sourceGroup = strings.TrimSpace(leadKey)
@@ -992,9 +970,6 @@ func buildTriageExternalItemToolWithLeadKey(
 			)
 			if err != nil {
 				return toolFaultResult(err)
-			}
-			if trackHeartbeat {
-				_ = svc.store.SyncHeartbeatCursorAfterSelfMutation(targetProject, beforeRec, beforeInb)
 			}
 			if card.Owner != "" {
 				svc.emitFeedback(ctx, card, protocol.TaskFeedbackAssigned, "Assigned", "", false)

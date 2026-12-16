@@ -315,6 +315,7 @@ func (s *Store) unlock() {
 }
 
 type storeData struct {
+	ReportDeliveries      []ReportDelivery               `json:"report_deliveries,omitempty"`
 	PendingExecutionStops []ExecutionStop                `json:"pending_execution_stops,omitempty"`
 	IMCursors             map[string]string              `json:"im_cursors,omitempty"`
 	WorkMigration         uint64                         `json:"work_migration,omitempty"`
@@ -335,10 +336,8 @@ type storeData struct {
 	NextReportID          uint64                         `json:"next_report_id,omitempty"`
 	NextInboxID           uint64                         `json:"next_inbox_id,omitempty"`
 	SailryChat            *storedSailryChat              `json:"digest_config,omitempty"`
-	LeadReports           map[string]uint64              `json:"lead_reports,omitempty"`
 	WakeUsage             []ProjectWakeUsage             `json:"wake_usage,omitempty"`
 	WakeHandled           []WakeHandled                  `json:"wake_handled,omitempty"`
-	PendingBriefWakes     []PendingBriefWake             `json:"pending_brief_wakes,omitempty"`
 	Minutes               []MeetingMinutes               `json:"minutes,omitempty"`
 	NextMinutesID         uint64                         `json:"next_minutes_id,omitempty"`
 	SourceWakes           map[string]SourceWake          `json:"source_wakes,omitempty"`
@@ -378,7 +377,6 @@ func cloneStoreData(d storeData) storeData {
 		}
 	}
 	out.IMCursors = maps.Clone(d.IMCursors)
-	out.LeadReports = maps.Clone(d.LeadReports)
 	out.SourceEvents = maps.Clone(d.SourceEvents)
 	out.SourceEffects = maps.Clone(d.SourceEffects)
 	out.ContactPermissions = maps.Clone(d.ContactPermissions)
@@ -422,7 +420,7 @@ func cloneStoreData(d storeData) storeData {
 	}
 	out.WakeUsage = slices.Clone(d.WakeUsage)
 	out.WakeHandled = slices.Clone(d.WakeHandled)
-	out.PendingBriefWakes = slices.Clone(d.PendingBriefWakes)
+	out.ReportDeliveries = slices.Clone(d.ReportDeliveries)
 	if d.Minutes != nil {
 		out.Minutes = make([]MeetingMinutes, len(d.Minutes))
 		for i, m := range d.Minutes {
@@ -478,66 +476,6 @@ func allocNextID[T any](nextPtr *uint64, items []T, idOf func(T) uint64, exhaust
 	}
 	*nextPtr = next + 1
 	return next, nil
-}
-
-func normalizeWeeklySchedule(hour, minute int, tz string, weekdays []int, allowAllOnEmptyEnabled bool, label string) (string, []int, error) {
-	if hour < 0 || hour > 23 {
-		return "", nil, fmt.Errorf("invalid %s hour %d", label, hour)
-	}
-	if minute < 0 || minute > 59 {
-		return "", nil, fmt.Errorf("invalid %s minute %d", label, minute)
-	}
-	cleanTZ := strings.TrimSpace(tz)
-	if len(cleanTZ) > maxCharterTimezoneBytes || strings.ContainsFunc(cleanTZ, unicode.IsControl) {
-		return "", nil, fmt.Errorf("invalid %s timezone", label)
-	}
-	if cleanTZ != "" {
-		if _, err := time.LoadLocation(cleanTZ); err != nil {
-			return "", nil, fmt.Errorf("invalid %s timezone %q", label, cleanTZ)
-		}
-	}
-	if len(weekdays) == 0 {
-		if allowAllOnEmptyEnabled {
-			return cleanTZ, []int{1, 2, 3, 4, 5, 6, 7}, nil
-		}
-		return cleanTZ, nil, nil
-	}
-	var seen [8]bool
-	days := make([]int, 0, len(weekdays))
-	for _, d := range weekdays {
-		if d < 1 || d > 7 || seen[d] {
-			return "", nil, fmt.Errorf("invalid %s weekday %d", label, d)
-		}
-		seen[d] = true
-		days = append(days, d)
-	}
-	slices.Sort(days)
-	return cleanTZ, days, nil
-}
-
-func validateWeeklySchedule(enabled bool, hour, minute int, tz string, weekdays []int, label string) error {
-	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		return fmt.Errorf("invalid %s time", label)
-	}
-	if len(tz) > maxCharterTimezoneBytes || strings.TrimSpace(tz) != tz || strings.ContainsFunc(tz, unicode.IsControl) {
-		return fmt.Errorf("invalid %s timezone", label)
-	}
-	if tz != "" {
-		if _, err := time.LoadLocation(tz); err != nil {
-			return fmt.Errorf("invalid %s timezone", label)
-		}
-	}
-	if enabled && len(weekdays) == 0 {
-		return fmt.Errorf("enabled %s requires weekdays", label)
-	}
-	prev := 0
-	for _, d := range weekdays {
-		if d < 1 || d > 7 || d <= prev {
-			return fmt.Errorf("invalid %s weekdays", label)
-		}
-		prev = d
-	}
-	return nil
 }
 
 var testSkipSync atomic.Bool

@@ -88,6 +88,7 @@ func (a *app) push(section string, scope wire.Object) {
 			project["avatar"] = a.avatar
 		}
 		v := resources.New(ctx, a.client, project, section, post, exit)
+		v.Recovering = a.recovering
 		v.Window = a.win
 		v.Links = func(ctx context.Context, tree, name string) document.Links {
 			return a.links(ctx, a.origin("", "", tree, name))
@@ -95,10 +96,12 @@ func (a *app) push(section string, scope wire.Object) {
 		owner.subpage = v
 	case "updates":
 		v := updates.New(ctx, a.demo != nil, post, exit)
+		v.Recovering = a.recovering
 		v.Mark = mark
 		owner.subpage = v
 	case "models", "usage":
 		v := settings.New(ctx, a.client, section, post, exit)
+		v.Recovering = a.recovering
 		v.DefaultProvider = wire.String(a.overview.Defaults, "provider")
 		if a.demo != nil {
 			v.UseSample(a.sample)
@@ -137,6 +140,7 @@ func (a *app) push(section string, scope wire.Object) {
 			}
 		}
 		editor := contacts.New(ctx, a.client, scope, post, exit)
+		editor.Recovering = a.recovering
 		editor.Avatar = a.avatar
 		owner.subpage = editor
 	case "tasks":
@@ -181,6 +185,7 @@ func (a *app) push(section string, scope wire.Object) {
 			scope["demo"] = a.sample
 		}
 		v := attention.New(ctx, a.client, scope, post, exit)
+		v.Recovering = a.recovering
 		v.Links = func(ctx context.Context, session, tree string) document.Links {
 			if tree == "" && a.thread != nil && session != "" && session == a.thread.chat.ID {
 				tree = a.thread.chat.Worktree

@@ -12,9 +12,9 @@ import (
 )
 
 // Local previews have no app API, host origin, form submission or network.
-// Only inline code in the opaque frame can run. Both layers restrict
+// The opaque frame runs inline and in-memory JavaScript. Both layers restrict
 // navigation, including on engines that only report main-frame navigation.
-const restrictions = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; webrtc 'block'; "
+const restrictions = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src blob:; form-action 'none'; object-src 'none'; base-uri 'none'; webrtc 'block'; "
 
 // Low-specificity defaults keep unstyled reports legible. A standalone
 // page can override every rule without changing its original source.

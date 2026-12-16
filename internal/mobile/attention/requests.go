@@ -3,6 +3,7 @@ package attention
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -24,6 +25,19 @@ func (r request) title() string {
 		return i18n.T("request_confirm_plan")
 	}
 	return i18n.T("request_reply_title")
+}
+
+func (r request) countdown(c *ui.Context, fallback string) string {
+	left := r.autoAtMs - c.Now().UnixMilli()
+	if r.autoAtMs <= 0 || left <= 0 {
+		return fallback
+	}
+	c.After(time.Duration((left-1)%1000+1) * time.Millisecond)
+	seconds := min(120, (left+999)/1000)
+	if r.approval {
+		return i18n.With("request_auto_once", "seconds", seconds)
+	}
+	return i18n.With("request_auto_choice", "seconds", seconds)
 }
 
 func (v *View) requestRow(c *ui.Context, r request) {
@@ -49,7 +63,7 @@ func (v *View) requestRow(c *ui.Context, r request) {
 				ui.Text(c, sub.name).SingleLine().Ellipsis("…").FontSize(14).TextColor(t.TextMuted)
 			}
 		})
-		ui.Text(c, act).SingleLine().FontSize(14).TextColor(t.TextMuted)
+		ui.Text(c, r.countdown(c, act)).SingleLine().FontSize(14).TextColor(t.TextMuted)
 		arrow(c)
 	})
 }
@@ -82,7 +96,7 @@ func (v *View) approval(c *ui.Context, r request) {
 	t := c.Theme()
 	name := r.toolName()
 	v.formPage(c, func() {
-		v.owner(c, nil, i18n.T("request_pending_approval"))
+		v.owner(c, nil, r.countdown(c, i18n.T("request_pending_approval")))
 		panel(c, func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 				tile(c, alertIcon, 36, t.Warning)
@@ -182,7 +196,7 @@ func (v *View) question(c *ui.Context, r request, d *draft) {
 				button(c, i18n.T("task_return_to_chat"), t.Accent, v.exit)
 			}
 		} else {
-			v.owner(c, nil, i18n.T("request_reply_badge"))
+			v.owner(c, nil, r.countdown(c, i18n.T("request_reply_badge")))
 		}
 		panel(c, func() {
 			if prompt != "" && kind != "plan" {

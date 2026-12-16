@@ -143,6 +143,9 @@ func validJiraJQLFragment(jql string) bool {
 	return true
 }
 
+var sheetIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var tencentFilePattern = regexp.MustCompile(`^[A-Za-z0-9_$-]+$`)
+
 func normalizeFeedbackFields(s *ProjectSource) error {
 	if s.Kind != SourceKindGitLabProject {
 		s.GitLabProjectPath = ""
@@ -154,6 +157,9 @@ func normalizeFeedbackFields(s *ProjectSource) error {
 	if s.Kind != SourceKindJiraProject {
 		s.JiraProjectKey = ""
 		s.JiraJQL = ""
+	}
+	if !s.Kind.TableSource() {
+		s.Table, s.ResultField = "", ""
 	}
 	if s.Kind != SourceKindRSSFeed {
 		s.FeedURL = ""
@@ -204,6 +210,37 @@ func normalizeFeedbackFields(s *ProjectSource) error {
 		s.JiraJQL = strings.TrimSpace(s.JiraJQL)
 		if !issueProjectKey.MatchString(s.JiraProjectKey) || !validJiraJQLFragment(s.JiraJQL) {
 			return errors.New("invalid Jira project key or filter")
+		}
+		return nil
+	case SourceKindTencentDocs, SourceKindDingTable, SourceKindWeComTable, SourceKindBitable:
+		raw := strings.TrimSpace(s.Table)
+		if s.Kind == SourceKindBitable && strings.HasPrefix(raw, "https://") {
+			u, err := url.Parse(raw)
+			if err != nil || u.User != nil || !strings.HasSuffix(u.Hostname(), ".feishu.cn") || !strings.HasPrefix(u.Path, "/base/") {
+				return errors.New("invalid Feishu base link")
+			}
+			raw = strings.TrimPrefix(u.Path, "/base/") + "/" + u.Query().Get("table")
+		}
+		app, table, ok := strings.Cut(raw, "/")
+		if !ok || !validPathSegmentToken(app, 128) || s.Kind == SourceKindBitable && !strings.HasPrefix(table, "tbl") || !validPathSegmentToken(table, 128) {
+			return errors.New("specify the document ID and sheet ID separated by a slash")
+		}
+		if s.Kind != SourceKindBitable {
+			docID := sheetIDPattern
+			if s.Kind == SourceKindTencentDocs {
+				docID = tencentFilePattern
+			}
+			if !docID.MatchString(app) || !sheetIDPattern.MatchString(table) {
+				return errors.New("invalid document or sheet ID")
+			}
+		}
+		s.Table = raw
+		s.ResultField = strings.TrimSpace(s.ResultField)
+		if s.TwoWay.CloseIssueOnDone || s.TwoWay != (SourceTwoWay{}) && !validSourceValue(s.ResultField, 128) {
+			return errors.New("provide a text column for table write-back")
+		}
+		if s.TwoWay == (SourceTwoWay{}) {
+			s.ResultField = ""
 		}
 		return nil
 	case SourceKindRSSFeed:

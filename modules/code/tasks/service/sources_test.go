@@ -17,7 +17,7 @@ func TestStoreP3SchemaV3ToV4LosslessMigration(t *testing.T) {
 	path := filepath.Join(profile, storeFilename)
 	proj := protocol.ProjectID{0x11, 0x22}
 	acct := protocol.ConnectorAccountID{0x33, 0x44}
-	v3JSON := fmt.Sprintf(`{"version":3,"items":[{"id":1,"revision":1,"title":"Existing card","status":"todo","project":%q,"target":""}],"charters":[{"project":%q,"revision":2,"lead":"bot","autonomy":"propose","heartbeat":30}]}`,
+	v3JSON := fmt.Sprintf(`{"version":3,"items":[{"id":1,"revision":1,"title":"Existing card","status":"todo","project":%q,"target":""}],"charters":[{"project":%q,"revision":2,"lead":"bot","autonomy":"propose","goal":"Launch"}]}`,
 		proj.String(), proj.String())
 	if err := os.WriteFile(path, []byte(v3JSON), 0o600); err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestStoreP3SchemaV3ToV4LosslessMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load v3 store failed: %v", err)
 	}
-	if len(state.Items) != 1 || len(state.Charters) != 1 || len(state.Sources) != 0 || len(state.TriageItems) != 0 {
+	if len(state.Items) != 1 || len(state.Charters) != 1 || state.Charters[0].Goal != "Launch" || len(state.Sources) != 0 || len(state.TriageItems) != 0 {
 		t.Fatalf("unexpected migrated state: %+v", state)
 	}
 	// Read-only load must not rewrite file.

@@ -1,6 +1,23 @@
 package viewport
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
+)
+
+// PageTitle keeps the navigation controls stationary during recovery.
+func PageTitle(c *ui.Context, title string, recovering func() bool) {
+	ui.Row(c).MinWidth(0).Grow(1).Basis(0).Gap(8).Center().Children(func() {
+		ui.Text(c, title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").FontSize(18).TextColor(c.Theme().Text)
+		if recovering != nil && recovering() {
+			HeaderSpinner(c)
+		}
+	})
+}
+
+func HeaderSpinner(c *ui.Context) {
+	ui.Spinner(c).Size(16, 16).Shrink(0).TextColor(c.Theme().TextMuted).Label(i18n.T("common_loading"))
+}
 
 // Segments keeps the ink inset while the full height responds to touch.
 func Segments(c *ui.Context, labels []string, selected int, disabled bool, choose func(int)) {

@@ -8,24 +8,8 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-// Read the full stored row, including closed history. ListInbox is unpaged on
-// stores that predate the ID lookup and is not the client board projection.
 func (s *BoardService) readInboxItem(id uint64) (assistant.InboxItem, bool, error) {
-	if byID, ok := any(s.store).(interface {
-		ReadInboxItem(uint64) (assistant.InboxItem, bool, error)
-	}); ok {
-		return byID.ReadInboxItem(id)
-	}
-	rows, err := s.store.ListInbox(protocol.ProjectID{}, true)
-	if err != nil {
-		return assistant.InboxItem{}, false, err
-	}
-	for _, row := range rows {
-		if row.ID == id {
-			return row, true, nil
-		}
-	}
-	return assistant.InboxItem{}, false, nil
+	return s.store.ReadInboxItem(id)
 }
 
 // A report link resolves against the board of the desktop that posted it.
@@ -119,7 +103,7 @@ func (bc *boardCallCtx) taskReport(item assistant.Item) taskReport {
 	if item.Status != assistant.InReview || item.Acceptance.State == "running" {
 		return taskReportFor(item)
 	}
-	charter, _, err := bc.s.store.ReadCharter(item.Project)
+	charter, _, err := bc.s.store.ReadProjectSettings(item.Project)
 	if err != nil {
 		item.Acceptance = assistant.AcceptanceResult{State: "blocked"}
 		return taskReportFor(item)

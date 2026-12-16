@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -57,8 +58,9 @@ func TestSentryDetailLeavesOutRepeatsAndReportingFrames(t *testing.T) {
 		Kind: assistant.SourceKindSentryProject, Account: acct.ID, Enabled: true, SentryOrg: "sailry", SentryProject: "sailry-go",
 	}
 	item := assistant.TriageItem{
-		Title: "command.plugin_command:revision_conflict",
-		Ref:   protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/1"},
+		Title:   "command.plugin_command:revision_conflict",
+		Summary: "level=error · 12 events · 2 users",
+		Ref:     protocol.ExternalRef{Provider: "sentry", Kind: "issue", ID: "sailry/sailry-go/1"},
 	}
 	detail, err := fetchSentryTriageDetail(t.Context(), host, acct, src, item, time.Now())
 	if err != nil {
@@ -78,16 +80,21 @@ func TestSentryDetailLeavesOutRepeatsAndReportingFrames(t *testing.T) {
 	if got := byID["stacktrace"].Code; got != want {
 		t.Fatalf("stack trace:\n%s\nwant:\n%s", got, want)
 	}
+	facts := map[string]string{}
 	for _, fact := range detail.Facts {
+		facts[fact.Label] = fact.Value
 		if fact.Label == "Location" || fact.Label == "Event" {
 			t.Fatalf("unexpected fact %+v in %+v", fact, detail.Facts)
 		}
+	}
+	if facts["OS"] != "macOS" || facts["Events"] != "12" || facts["Users"] != "2" {
+		t.Fatalf("missing merged event and issue facts: %v", facts)
 	}
 	keys := map[string]bool{}
 	for _, kv := range byID["context"].Items {
 		keys[kv.Key] = true
 	}
-	if keys["level"] || keys["environment"] || !keys["Event"] || !keys["os.name"] {
+	if keys["level"] || keys["environment"] || !keys["Event"] || keys["os.name"] {
 		t.Fatalf("context repeats facts or misses the event: %+v", byID["context"].Items)
 	}
 }
@@ -455,6 +462,15 @@ func TestReadTriageDetailGitHubIssueCIAndFallback(t *testing.T) {
 	if fallback.Live || warn == "" || fallback.BodyMarkdown != "short summary" {
 		t.Fatalf("unexpected fallback result: detail=%+v warn=%q", fallback, warn)
 	}
+	src.Enabled = false
+	if _, err := store.SaveProjectSource(src, src.Revision); err != nil {
+		t.Fatal(err)
+	}
+	host.accounts = nil
+	paused, warning, err := svc.ReadTriageDetail(t.Context(), host, proj, issueItem.ID, true)
+	if err != nil || warning != "" || paused.Live || paused.BodyMarkdown != "short summary" {
+		t.Fatalf("paused source should use its stored summary: %+v %q %v", paused, warning, err)
+	}
 }
 
 func TestReadTriageDetailToolWrapsUntrustedDetailInScope(t *testing.T) {
@@ -498,5 +514,22 @@ func TestReadTriageDetailToolWrapsUntrustedDetailInScope(t *testing.T) {
 	}
 	if res := runTool(t, otherTool, fmt.Sprintf(`{"id":%d}`, items[0].ID)); res.Failure == nil || res.Failure.Code != protocol.ErrorCodeNotFound {
 		t.Fatalf("another project's lead read the item: %+v", res)
+	}
+}
+
+func TestSentryNativeStack(t *testing.T) {
+	frames := sentryStructuredFrames([]sentryFrame{
+		{Function: "rquickjs_core::ffi::call", Module: "native"},
+		{Module: "native"}, {Filename: "native"}, {Function: "native"},
+		{Function: "logging::Entry::write", Package: "native"},
+		{Function: "[native]", Filename: "native", AbsPath: "src/app.rs", LineNo: 5},
+		{Module: "native", Function: "native", InApp: true},
+	})
+	want := []assistant.TriageStackFrame{{Folded: 1}, {Function: "src/app.rs:5"}, {Function: "logging::Entry::write"}, {Folded: 3}, {Function: "rquickjs_core::ffi::call"}}
+	if !slices.Equal(frames, want) {
+		t.Fatalf("native stack = %+v", frames)
+	}
+	if text := strings.Join(sentryFrameLines(frames), "\n"); strings.Contains(text, "native") || !strings.Contains(text, "3 frames without symbols") {
+		t.Fatalf("fallback = %s", text)
 	}
 }

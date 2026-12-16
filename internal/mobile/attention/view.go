@@ -14,6 +14,7 @@ import (
 )
 
 type View struct {
+	Recovering                            func() bool
 	reader                                document.Reader
 	Links                                 func(context.Context, string, string) document.Links
 	ctx                                   context.Context

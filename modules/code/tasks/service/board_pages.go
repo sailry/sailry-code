@@ -130,8 +130,8 @@ func ReadBoardDocument(ctx context.Context, fetch func(BoardCursor) (json.RawMes
 // ReadOnlyAction declares which board operations can bypass the mutation ledger.
 func ReadOnlyAction(action string) bool {
 	switch action {
-	case "board_history", "task_report", "command_center_list", "command_center_index", "desk_proposals",
-		"report_list", "inbox_list", "inbox_detail", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
+	case "project_reports", "board_history", "task_report", "command_center_list", "command_center_index", "desk_proposals",
+		"report_list", "inbox_list", "inbox_detail", "source_webhook_url", "source_accounts", "source_plugins", "source_contact_list", "triage_detail":
 		return true
 	default:
 		return false

@@ -678,7 +678,7 @@ func pollSentrySource(
 // pollProjectSources polls enabled external sources (or a single requested
 // sourceID) for projectID. Authenticated reads use host.ConnectorHTTP. Per-source
 // errors are captured as sanitized cursor.LastError without blocking other
-// sources or failing the caller's heartbeat.
+// sources in the same poll.
 func pollProjectSources(
 	ctx context.Context,
 	host native.Host,
@@ -690,7 +690,7 @@ func pollProjectSources(
 	onlySourceID = strings.TrimSpace(onlySourceID)
 	return pollSelectedSources(ctx, host, svc, projectID, now, func(src assistant.ProjectSource) bool {
 		if onlySourceID != "" {
-			return src.ID == onlySourceID
+			return src.ID == onlySourceID && src.Enabled
 		}
 		return src.Enabled
 	})
@@ -698,7 +698,7 @@ func pollProjectSources(
 
 func pollSelectedSources(ctx context.Context, host native.Host, svc *BoardService, projectID protocol.ProjectID, now time.Time, include func(assistant.ProjectSource) bool) pollSourcesResult {
 	var res pollSourcesResult
-	if host == nil || svc == nil || svc.store == nil || projectID == (protocol.ProjectID{}) {
+	if host == nil || svc == nil || svc.store == nil {
 		return res
 	}
 	sources, err := svc.store.ListProjectSources(projectID)
@@ -707,7 +707,7 @@ func pollSelectedSources(ctx context.Context, host native.Host, svc *BoardServic
 	}
 	targets := make([]assistant.ProjectSource, 0, len(sources))
 	for _, src := range sources {
-		if src.Kind.Polled() && include(src) {
+		if src.Project == projectID && src.Kind.Polled() && include(src) {
 			targets = append(targets, src)
 		}
 	}
@@ -832,6 +832,15 @@ func pollSelectedSources(ctx context.Context, host native.Host, svc *BoardServic
 		}
 		if !applied {
 			continue
+		}
+		if f.src.Mode == assistant.SourceSmart || f.src.Mode == assistant.SourceAuto {
+			ids := make([]uint64, 0, len(changed))
+			for _, item := range changed {
+				if item.Status == assistant.TriageOpen {
+					ids = append(ids, item.ID)
+				}
+			}
+			svc.routeFeedback(ctx, host, f.src, ids...)
 		}
 		appendChanged(changed)
 		if pollErr != nil {

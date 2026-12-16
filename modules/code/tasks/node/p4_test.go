@@ -2,7 +2,6 @@ package tasksnode
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -63,11 +62,10 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 	svc := &BoardService{host: host, store: store}
 
 	charterAct, err := store.SaveCharter(assistant.Charter{
-		Project:   projA,
-		Lead:      assistant.LeadBot,
-		Goal:      "Ship Alpha autonomously",
-		Autonomy:  assistant.AutonomyAct,
-		Heartbeat: 30,
+		Project:  projA,
+		Lead:     assistant.LeadBot,
+		Goal:     "Ship Alpha autonomously",
+		Autonomy: assistant.AutonomyAct,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -138,15 +136,6 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 		t.Fatalf("unexpected active act lead context:\n%s", ctxActive.Text)
 	}
 
-	// 4. Heartbeat & lead.event prompts include standing grant status (active vs inactive) and Done owner-only rule.
-	hbActive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, 0, []protocol.StandingApproval{projGrant}, now)
-	if !strings.Contains(hbActive, "triage and start the work") || !strings.Contains(hbActive, "ACTIVE") || !strings.Contains(hbActive, "3/5 uses remaining") || !strings.Contains(hbActive, "only the owner moves tasks to Done") {
-		t.Fatalf("unexpected active heartbeat prompt:\n%s", hbActive)
-	}
-	hbInactive := heartbeatWakePrompt(projA, "Alpha", charterAct, assistant.ProjectDigest{}, nil, nil, 2, nil, now)
-	if !strings.Contains(hbInactive, "INACTIVE") || !strings.Contains(hbInactive, "one-time owner approval") || !strings.Contains(hbInactive, "上次还有 2 条没处理") {
-		t.Fatalf("unexpected inactive heartbeat prompt:\n%s", hbInactive)
-	}
 	event := leadEventWakePrompt(projA, "Alpha", charterAct, nil, nil)
 	if !strings.Contains(event, "Autonomy is act") || !strings.Contains(event, "Do not answer for the owner") || strings.Contains(event, "return_task_for_rework") {
 		t.Fatalf("unexpected lead event guidance: %s", event)
@@ -243,45 +232,6 @@ func TestP4ActAutonomyStandingGrantPromptsAndToolGating(t *testing.T) {
 		}
 	}
 
-	// 7. handleHeartbeatWake & handleLeadEventWake inject live standing grant status into queued AutonomyAct turns.
-	if _, err := store.Create(assistant.Draft{
-		Title: "Unowned Alpha todo", Node: nodeID, Project: projA,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	wakeHost := &p2FakeHost{
-		fakeCommandCenterHost: fakeCommandCenterHost{
-			nodeID:         nodeID,
-			now:            now,
-			projects:       map[protocol.ProjectID]string{projA: "Alpha"},
-			standingGrants: []protocol.StandingApproval{projGrant},
-		},
-		svc: svc,
-	}
-	payloadRaw, _ := json.Marshal(briefWakePayload{Project: projA.String()})
-	if err := handleHeartbeatWake(context.Background(), wakeHost, native.WakeEvent{
-		ID: protocol.EventID{0x91}, Topic: wakeTopicHeartbeat, Payload: payloadRaw,
-	}); err != nil {
-		t.Fatalf("handleHeartbeatWake failed: %v", err)
-	}
-	if len(wakeHost.turns) != 1 || !strings.Contains(wakeHost.turns[0].Message.Text, "ACTIVE") || !strings.Contains(wakeHost.turns[0].Message.Text, "3/5 uses remaining") {
-		t.Fatalf("heartbeat wake turn missing ACTIVE standing grant details: %+v", wakeHost.turns)
-	}
-	// Clear standing grants and add a new board change -> next heartbeat wake turn reports INACTIVE.
-	wakeHost.standingGrants = nil
-	if _, err := store.Create(assistant.Draft{
-		Title: "Follow-up Alpha todo", Node: nodeID, Project: projA,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := handleHeartbeatWake(context.Background(), wakeHost, native.WakeEvent{
-		ID: protocol.EventID{0x92}, Topic: wakeTopicHeartbeat, Payload: payloadRaw,
-	}); err != nil {
-		t.Fatalf("handleHeartbeatWake #2 failed: %v", err)
-	}
-	if len(wakeHost.turns) != 2 || !strings.Contains(wakeHost.turns[1].Message.Text, "INACTIVE") {
-		t.Fatalf("heartbeat wake turn #2 missing INACTIVE standing grant details: %+v", wakeHost.turns)
-	}
 }
 
 type p4BoardHost struct {

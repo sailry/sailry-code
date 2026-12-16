@@ -113,7 +113,7 @@
     },
     {
       "name": "post_project_report",
-      "description": "Publish a structured brief or status update for this project. Call in a project lead conversation when asked for a status report, after completing a review/brief, or when summarizing meaningful project progress. Updates the project's health and one-line status, adds a brief item to the owner's Inbox (superseding any previous open brief) when kind is \"brief\", and advances the lead's digest cursors when posting a scheduled brief wake. Never invent task numbers, progress, or health; cite only verified facts and real task numbers from this project's board.",
+      "description": "Publish a structured brief or status update for this project. Call in a project lead conversation when asked for a status report, after completing a review/brief, or when summarizing meaningful project progress. Updates the project's health and one-line status and adds a brief item to the owner's Inbox (superseding any previous open brief) when kind is \"brief\". Never invent task numbers, progress, or health; cite only verified facts and real task numbers from this project's board.",
       "parameters": {
         "type": "object",
         "properties": {

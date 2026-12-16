@@ -913,3 +913,28 @@ func TestFinishClassifiesStdoutMergeConflictAsConflict(t *testing.T) {
 	}, nil)
 	requireFault(t, err, protocol.ErrorCodeConflict)
 }
+
+func TestStatusStatsMatchFullDiffAtLineBoundaries(t *testing.T) {
+	// Exercise shared edges, repeated lines, files with no final newline,
+	// mode-only edits, and binary checks outside the middle of the diff.
+	for _, pair := range [][2]string{
+		{"", "one\ntwo"}, {"", "\n\n"}, {"first\nlast", "first\nlast\n"},
+		{"left\nwait\nright", "left\nright"}, {"left\nrepeat\nrepeat\nright\n", "left\nrepeat\nright\n"},
+		{"a\nrest\nlast\n", "a\nbest\nlast\n"}, {"α\r\nβ\r\n", "α\r\nγ\r\n"},
+		{"identical", "identical"}, {"a\x00\nfirst\n", "a\x00\nlast\n"},
+		{"one\n\xff", "two\n\xff"}, {"a\nx\nb\nx\nc", "a\ny\nb\ny\nc"},
+	} {
+		for i := range 2 {
+			before := content{data: []byte(pair[i]), exists: true, hash: plumbing.NewHash("01")}
+			after := content{data: []byte(pair[1-i]), exists: true, hash: plumbing.NewHash("02")}
+			diff, err := renderDiff("text", protocol.GitDiffScopeAll, before, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := protocol.GitLineStats{Additions: diff.Additions, Deletions: diff.Deletions}
+			if got := lineStats(before, after, nil, nil, time.Minute); got != want {
+				t.Fatalf("%q -> %q: got %+v, want %+v", before.data, after.data, got, want)
+			}
+		}
+	}
+}

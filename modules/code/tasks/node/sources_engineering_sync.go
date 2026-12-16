@@ -25,7 +25,7 @@ func engineeringIssueID(s assistant.ProjectSource, ref protocol.ExternalRef) (st
 	switch s.Kind {
 	case assistant.SourceKindGitLabProject, assistant.SourceKindBitbucketRepo, assistant.SourceKindGiteaRepo:
 		return id, allDigits(id)
-	case assistant.SourceKindGiteeRepo, assistant.SourceKindLinearTeam:
+	case assistant.SourceKindTencentDocs, assistant.SourceKindDingTable, assistant.SourceKindWeComTable, assistant.SourceKindBitable, assistant.SourceKindGiteeRepo, assistant.SourceKindLinearTeam:
 		return id, true
 	case assistant.SourceKindJiraProject:
 		return id, strings.HasPrefix(strings.ToUpper(id), strings.ToUpper(s.JiraProjectKey)+"-")
@@ -151,6 +151,10 @@ func writeEngineeringFeedback(ctx context.Context, h native.Host, store *assista
 	var transitionEndpoint string
 	var alreadyDone bool
 	switch s.Kind {
+	case assistant.SourceKindTencentDocs, assistant.SourceKindDingTable, assistant.SourceKindWeComTable:
+		comment = tableUpdate(s, base, id, formatGitHubSyncComment(p))
+	case assistant.SourceKindBitable:
+		comment = engineeringWrite{method: http.MethodPut, endpoint: bitableRecords(base, s) + "/" + n, body: map[string]any{"fields": map[string]string{s.ResultField: formatGitHubSyncComment(p)}}}
 	case assistant.SourceKindGiteeRepo:
 		comment.endpoint = base + "/repos/" + repo + "/issues/" + n + "/comments"
 		closeIssue.endpoint = base + "/repos/" + url.PathEscape(s.Owner) + "/issues/" + n
@@ -244,6 +248,9 @@ func writeEngineeringFeedback(ctx context.Context, h native.Host, store *assista
 // Recover only from evidence on the original issue. A missing marker or an
 // unreadable response keeps the request reserved for inspection.
 func observeEngineeringWrite(ctx context.Context, h native.Host, s assistant.ProjectSource, req native.HTTPRequest, marker string) bool {
+	if s.Kind.TableSource() && s.Kind != assistant.SourceKindBitable {
+		return observedTableUpdate(ctx, h, s, req)
+	}
 	endpoint := req.URL
 	if s.Kind == assistant.SourceKindLinearTeam {
 		var mutation struct {
@@ -318,6 +325,9 @@ func observeEngineeringWrite(ctx context.Context, h native.Host, s assistant.Pro
 	r, err := connectorHTTPWithTimeout(ctx, h, s.Account, native.HTTPRequest{Method: http.MethodGet, URL: endpoint, Headers: map[string]string{"Accept": "application/json"}})
 	if err != nil || r.StatusCode != 200 {
 		return false
+	}
+	if s.Kind == assistant.SourceKindBitable {
+		return bitableWriteObserved(s, req, r.Body)
 	}
 	if isTransition {
 		var issue struct {

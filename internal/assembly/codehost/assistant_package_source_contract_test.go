@@ -113,11 +113,12 @@ export async function exchange({operation, data}) {
 	}{{alpha, provider, release}, {beta, provider, design}, {alpha, other, otherSource}} {
 		var result struct {
 			Bindings []struct {
-				ID     string `json:"source_id"`
-				Target string `json:"target"`
+				Purpose string `json:"purpose"`
+				ID      string `json:"source_id"`
+				Target  string `json:"target"`
 			} `json:"bindings"`
 		}
-		if err := exchange(entry.pkg, entry.p, "bindings", nil, &result); err != "" || len(result.Bindings) != 1 || result.Bindings[0].ID != entry.source.ID || result.Bindings[0].Target != entry.source.Target {
+		if err := exchange(entry.pkg, entry.p, "bindings", nil, &result); err != "" || len(result.Bindings) != 1 || result.Bindings[0].Purpose != "task" || result.Bindings[0].ID != entry.source.ID || result.Bindings[0].Target != entry.source.Target {
 			t.Fatalf("bindings for %s/%s: %+v, %s", entry.pkg.Summary.Name, entry.p.Name, result, err)
 		}
 	}

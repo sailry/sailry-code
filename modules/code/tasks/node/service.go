@@ -29,6 +29,8 @@ type BoardService struct {
 	channels               *assistant.FeedbackDispatcher
 	notices                *assistant.FeedbackDispatcher
 	channelAdmission       sync.Mutex
+	reportAdmission        sync.Mutex
+	dispatchAdmission      sync.Mutex
 	sourcePollMu           sync.Mutex
 	detailCacheOnce        sync.Once
 	detailCache            *triageDetailCache
@@ -40,6 +42,7 @@ type BoardService struct {
 	boardVersionKnown      bool
 	boardVersionExists     bool
 	boardVersionEpoch      string
+	webhooks               webhookReceiver
 	sourcePollLocks        map[string]*sync.Mutex
 	batchSynthesis         batchSynthesisTracker
 	preReviewMu            sync.Mutex
@@ -113,7 +116,7 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 	}
 	if host != nil {
 		svc.notices = assistant.NewFeedbackDispatcher(nodeNoticeSink{host: host})
-		for _, provider := range []string{"github", "sentry", "gitlab", "gitee", "gitea", "bitbucket", "linear", "jira"} {
+		for _, provider := range []string{"github", "sentry", "gitlab", "gitee", "gitea", "bitbucket", "linear", "jira", "bitable", "tencentdocs", "dingtable", "wecomtable"} {
 			svc.RegisterChannelAdapter(&sourceChannelAdapter{provider: provider, host: host, store: svc.store})
 		}
 		if err := svc.store.MigrateWork(ctx, host); err != nil {
@@ -123,6 +126,12 @@ func openBoardService(ctx context.Context, profilePath string) (*BoardService, e
 		}
 		if err := svc.store.MigrateGroups(ctx, host); err != nil {
 			sdklogging.Error("tasks", "migrate_groups", sdklogging.Reason("incomplete"), sdklogging.ErrorDetail(err))
+		}
+		if err := svc.syncReceiver(); err != nil {
+			sdklogging.Warn("tasks", "restore_webhook", sdklogging.ErrorDetail(err))
+		}
+		if err := svc.restoreSourceWakes(ctx); err != nil {
+			sdklogging.Warn("tasks", "restore_source_wakes", sdklogging.ErrorDetail(err))
 		}
 		svc.deliverExecutionStops(ctx)
 		if err := svc.restoreRoutedRework(ctx); err != nil {
@@ -190,6 +199,7 @@ func (*BoardService) RegisteredCommands() map[string]native.CommandPolicy {
 }
 func (s *BoardService) Close() error {
 	if s != nil && s.store != nil {
+		s.webhooks.stop()
 		s.checks.stop()
 		s.store.DetachDB()
 	}
@@ -407,13 +417,17 @@ func (s *BoardService) CallWithEvents(ctx context.Context, _ protocol.NodeID, re
 		call:          call,
 	}
 	switch call.Action {
+	case "project_reports", "project_report_save", "project_report_delete":
+		return bc.projectReports()
 	case "desk_proposals", "task_report", "board_history", "card_create", "card_edit", "card_claim", "card_move", "card_answer", "card_cancel", "card_delete", "report_prune", "card_reassign", "card_deliver", "card_recheck", "card_return", "card_dismiss_late_delivery", "card_accept", "task_merge_worktree", "card_attach_external_ref":
 		return bc.callItemsAction()
 	case "command_center_list", "command_center_index", "report_list", "inbox_detail", "inbox_list", "inbox_resolve", "inbox_delete", "inbox_reopen", "inbox_resolve_session":
 		return bc.callInboxAction()
-	case "charter_save", "charter_bind_session", "charter_delete", "set_contact_permission":
+	case "delivery_checks_save", "charter_save", "charter_bind_session", "charter_delete", "set_contact_permission":
 		return bc.callChartersAction()
-	case "source_accounts", "source_plugins", "source_contact_list", "source_save", "source_delete", "source_poll_now":
+	case "source_start":
+		return bc.startSourceTask()
+	case "source_webhook_url", "source_accounts", "source_plugins", "source_contact_list", "source_save", "source_delete", "source_poll_now":
 		return bc.callSourcesAction()
 	case "triage_promote", "triage_dismiss", "triage_dismiss_open", "triage_handoff", "triage_detail":
 		return bc.callTriageAction()

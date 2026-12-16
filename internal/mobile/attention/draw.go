@@ -48,7 +48,7 @@ func (v *View) Draw(c *ui.Context) {
 				v.exit()
 			}
 		}).Children(func() { icon(c, backIcon, 21, t.Text) })
-		ui.Text(c, v.heading()).FontSize(18).TextColor(t.Text).Grow(1).Basis(0).MinWidth(0).SingleLine().TextAlign(ui.Center)
+		viewport.PageTitle(c, v.heading(), v.Recovering)
 		if v.client != nil && v.composing == "" {
 			ui.Box(c).Size(44, 44).Center().Radius(22).Background(t.Surface).Role(ui.RoleButton).Label(i18n.T("common_refresh")).Disabled(v.blocked() || v.reading).OnClick(v.refresh).Children(func() { icon(c, refreshIcon, 20, t.Text) })
 		} else {

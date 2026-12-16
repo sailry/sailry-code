@@ -65,22 +65,24 @@ func validClosedInboxState(state string) bool {
 // InboxItem represents an owner-facing item produced by a lead report,
 // escalation, or automatic task review hook.
 type InboxItem struct {
-	SourceID   string             `json:"source_id,omitempty"`
-	TriageID   uint64             `json:"triage_id,omitempty"`
-	Recipient  string             `json:"recipient,omitempty"`
-	ID         uint64             `json:"id"`
-	Key        string             `json:"key,omitempty"`
-	Kind       InboxKind          `json:"kind"`
-	Project    protocol.ProjectID `json:"project,omitzero"`
-	Item       uint64             `json:"item,omitempty"`
-	Session    protocol.SessionID `json:"session,omitzero"`
-	Report     uint64             `json:"report,omitempty"`
-	Title      string             `json:"title"`
-	Body       string             `json:"body,omitempty"`
-	Options    []string           `json:"options,omitempty"`
-	State      string             `json:"state"`
-	CreatedAt  int64              `json:"created_at"`
-	ResolvedAt int64              `json:"resolved_at,omitempty"`
+	DispatchTurn    protocol.TurnID    `json:"dispatch_turn,omitzero"`
+	DispatchAttempt uint64             `json:"dispatch_attempt,omitempty"`
+	SourceID        string             `json:"source_id,omitempty"`
+	TriageID        uint64             `json:"triage_id,omitempty"`
+	Recipient       string             `json:"recipient,omitempty"`
+	ID              uint64             `json:"id"`
+	Key             string             `json:"key,omitempty"`
+	Kind            InboxKind          `json:"kind"`
+	Project         protocol.ProjectID `json:"project,omitzero"`
+	Item            uint64             `json:"item,omitempty"`
+	Session         protocol.SessionID `json:"session,omitzero"`
+	Report          uint64             `json:"report,omitempty"`
+	Title           string             `json:"title"`
+	Body            string             `json:"body,omitempty"`
+	Options         []string           `json:"options,omitempty"`
+	State           string             `json:"state"`
+	CreatedAt       int64              `json:"created_at"`
+	ResolvedAt      int64              `json:"resolved_at,omitempty"`
 }
 
 // NoticePayload carries deep-link routing metadata inside a Harness H3
@@ -226,8 +228,13 @@ func (data *storeData) pruneClosedInbox() {
 	data.Inbox = kept
 }
 
-// ReviewInboxKey returns the canonical service-owned key for an automatic task
-// review inbox item.
+func SourceStartKey(itemID uint64) string { return fmt.Sprintf("source-start:%d", itemID) }
+
+func (it InboxItem) SourceStart() bool {
+	return it.Kind == InboxDecision && it.Item != 0 && it.Key == SourceStartKey(it.Item)
+}
+
+// ReviewInboxKey returns the canonical key for a task review.
 func ReviewInboxKey(project protocol.ProjectID, itemID, version uint64) string {
 	return fmt.Sprintf("review:%s:%d:%d", project.String(), itemID, version)
 }
@@ -340,6 +347,23 @@ func (data *storeData) upsertInboxItem(draft InboxItem, now int64, reopenClosedA
 	data.Inbox = append(data.Inbox, next)
 	data.pruneClosedInbox()
 	return cloneInboxItem(next), true, true, nil
+}
+
+// ReadInboxItem returns one detached entry, including resolved history, without
+// cloning or sorting the remaining inbox for an authorization check.
+func (s *Store) ReadInboxItem(id uint64) (InboxItem, bool, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.loadReadOnly()
+	if err != nil {
+		return InboxItem{}, false, err
+	}
+	for i := range data.Inbox {
+		if data.Inbox[i].ID == id {
+			return cloneInboxItem(data.Inbox[i]), true, nil
+		}
+	}
+	return InboxItem{}, false, nil
 }
 
 // ListInbox returns inbox items filtered by optional project and closed state.
@@ -642,6 +666,18 @@ func (data *storeData) resolveTaskApprovalInboxDelta(itemID uint64, now int64) [
 
 // ResolveInboxItem transitions an inbox item to "resolved" or "dismissed".
 func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
+	return s.resolveInboxItem(id, state, protocol.TurnID{}, 0)
+}
+
+// RecordSourceDispatch associates one queued contact turn with its decision.
+func (s *Store) RecordSourceDispatch(m InboxItem, turn protocol.TurnID) (InboxItem, error) {
+	if turn == (protocol.TurnID{}) || !m.SourceStart() {
+		return InboxItem{}, ErrRevisionConflict
+	}
+	return s.resolveInboxItem(m.ID, InboxResolved, turn, m.DispatchAttempt)
+}
+
+func (s *Store) resolveInboxItem(id uint64, state string, turn protocol.TurnID, attempt uint64) (InboxItem, error) {
 	if id == 0 {
 		return InboxItem{}, errors.New("inbox item ID is required")
 	}
@@ -659,6 +695,13 @@ func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
 		return InboxItem{}, fmt.Errorf("inbox item %d not found", id)
 	}
 	entry := &data.Inbox[idx]
+	if turn != (protocol.TurnID{}) {
+		if !entry.SourceStart() || entry.State != InboxOpen || entry.DispatchAttempt != attempt {
+			return InboxItem{}, ErrRevisionConflict
+		}
+		entry.DispatchTurn = turn
+		entry.DispatchAttempt++
+	}
 	if entry.State == state {
 		return cloneInboxItem(*entry), nil
 	}
@@ -673,6 +716,37 @@ func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
 		return InboxItem{}, err
 	}
 	return resolved, nil
+}
+
+// FinishSourceDispatch returns an unstarted task to the owner. Completion of a
+// previous attempt cannot reopen a later decision or an already running card.
+func (s *Store) FinishSourceDispatch(turn protocol.TurnID) (InboxItem, bool, error) {
+	if turn == (protocol.TurnID{}) {
+		return InboxItem{}, false, nil
+	}
+	s.lock()
+	defer s.unlock()
+	data, err := s.load()
+	if err != nil {
+		return InboxItem{}, false, err
+	}
+	for i := range data.Inbox {
+		m := &data.Inbox[i]
+		if m.DispatchTurn != turn || !m.SourceStart() || m.State != InboxResolved {
+			continue
+		}
+		card, err := data.item(m.Item)
+		if err != nil || card.Project != m.Project || card.Owner != m.Recipient || card.Status != Todo || card.PendingStart != "" || card.WorkID != (protocol.RequestID{}) {
+			return InboxItem{}, false, nil
+		}
+		m.DispatchTurn = protocol.TurnID{}
+		m.State, m.ResolvedAt = InboxOpen, 0
+		if err := s.save(data); err != nil {
+			return InboxItem{}, false, err
+		}
+		return cloneInboxItem(*m), true, nil
+	}
+	return InboxItem{}, false, nil
 }
 
 // DeleteInboxItems removes items from the inbox outright, open or closed,

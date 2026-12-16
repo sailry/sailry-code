@@ -229,7 +229,7 @@ func TestDisconnectedComposerKeepsOneStatusAndTheDraft(t *testing.T) {
 	a.demo = nil
 	a.thread.draft = "unsent"
 	v := ui.NewTester(a.view, 375, 760)
-	if _, ok := v.Find("Reconnecting"); !ok {
+	if _, ok := v.Find("Reconnect"); !ok {
 		t.Fatal("missing connection state")
 	}
 	// Also cover a tap that raced the disconnect before the next frame.
@@ -536,5 +536,107 @@ func TestInboxPinsOnlyAfterShortcutsAndClipsRows(t *testing.T) {
 	scroll(0)
 	if filter() != full {
 		t.Fatal("shortcuts did not return with the list")
+	}
+}
+
+func TestInboxFourAcrossScrollsThroughEveryBot(t *testing.T) {
+	for _, width := range []float32{320, 390, 430} {
+		a := newApp()
+		a.startDemo()
+		defer a.reset()
+		a.overview.Bots = nil
+		for i := range 6 {
+			name := fmt.Sprintf("Bot %d", i)
+			a.overview.Bots = append(a.overview.Bots, inbox.Bot{ID: fmt.Sprintf("role:%d", i), Name: name})
+		}
+		v := ui.NewTester(a.view, int(width), 780)
+		v.Advance(time.Second)
+		b, ok := v.Access("Bot 0")
+		fourth, yes := v.Access("Bot 3")
+		if !ok || !yes || b.Bounds.X != 16 || fourth.Bounds.X+fourth.Bounds.W != width-16 || b.Bounds.W != (width-32)/4 {
+			t.Fatalf("expected four equal shortcuts at %v: %+v %+v", width, b, fourth)
+		}
+		y := b.Bounds.Y + 24
+		phoneDrag(v, width-38, y, -width*.62, 1, false)
+		last, ok := v.Access("Bot 5")
+		if !ok || last.Offscreen || last.Bounds.X+last.Bounds.W > width || a.page != home {
+			t.Fatalf("last shortcut unreachable at %v: %+v", width, last)
+		}
+		phoneDrag(v, 34, y, width*.62, 2, false)
+		tap(t, v, "Bot 0")
+		if a.page != contact || a.bot.Name != "Bot 0" {
+			t.Fatal("shortcut lost its target")
+		}
+	}
+}
+
+func TestHeaderRecoveryAndHistoryBusy(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[2])
+	a.demo = nil
+	a.overview.Connected = true
+	a.thread.opening = true
+	v := ui.NewTester(a.view, 390, 844)
+	busy := func(want bool) {
+		t.Helper()
+		v.Frame()
+		if _, ok := v.Access("Loading"); ok != want {
+			t.Fatalf("expected busy=%t, got %v", want, v.Texts())
+		}
+	}
+	busy(true)
+	a.thread.opening = false
+	busy(false)
+	a.thread.loading = true
+	busy(true)
+	a.thread.loading = false
+	a.applyOverview(inbox.Overview{})
+	busy(true)
+	if v.HasText("Reconnect") {
+		t.Fatal("flashed offline warning")
+	}
+	a.applyOverview(inbox.Overview{Connected: true})
+	busy(false)
+	a.applyOverview(inbox.Overview{})
+	v.Advance(11 * time.Second)
+	busy(false)
+	if !v.HasText("Reconnect") {
+		t.Fatal("offline retry missing")
+	}
+	a.closeThread()
+	a.page = home
+	a.beginRecovery()
+	v = ui.NewTester(a.view, 390, 844)
+	busy(true)
+	if v.HasText("Reconnect") {
+		t.Fatal("home flashed offline warning")
+	}
+}
+
+func TestLargeShortcutStripBuildsOnlyNearbyBots(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	for i := range 600 {
+		id := fmt.Sprintf("extra-%d", i)
+		a.overview.Bots = append(a.overview.Bots, inbox.Bot{ID: id, Name: id})
+	}
+	v := ui.NewTester(a.view, 390, 844)
+	v.Advance(time.Second)
+	if _, ok := v.Access("extra-599"); ok {
+		t.Fatal("built every assistant")
+	}
+	r, ok := v.Access("Chen")
+	if !ok {
+		t.Fatal("missing first shortcuts")
+	}
+	v.Scroll(190, r.Bounds.Y+22, 90000, 0)
+	v.Frame()
+	v.Advance(time.Second)
+	last, ok := v.Access("extra-599")
+	if !ok || last.Offscreen || last.Bounds.X+last.Bounds.W > 390 {
+		t.Fatalf("last assistant unreachable: %+v", last)
 	}
 }

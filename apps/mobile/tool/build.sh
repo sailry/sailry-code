@@ -38,7 +38,8 @@ if [[ -z "$distribution" ]]; then
 else
   export MYGO_LDFLAGS='-X github.com/sailry/sailry-code/internal/mobile/identity.channel=distribution'
   if [[ "$platform" = android ]]; then
-    jq '.android.keystore = env.ANDROID_KEYSTORE_PATH | .android.keyAlias = env.ANDROID_KEY_ALIAS' "$mobile/mygo.json" > "$stage/mygo.json"
+    jq '.android.permissions += ["REQUEST_INSTALL_PACKAGES"] |
+      .android.keystore = env.ANDROID_KEYSTORE_PATH | .android.keyAlias = env.ANDROID_KEY_ALIAS' "$mobile/mygo.json" > "$stage/mygo.json"
     export MYGO_ANDROID_KEYSTORE_PASSWORD="$ANDROID_STORE_PASSWORD"
     export MYGO_ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
     unset ANDROID_STORE_PASSWORD ANDROID_KEY_PASSWORD

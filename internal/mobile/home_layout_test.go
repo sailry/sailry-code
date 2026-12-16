@@ -317,3 +317,79 @@ func TestLongDirectoriesKeepTheirHeadingsAndClearTheDock(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyMessageFiltersCenterAboveDock(t *testing.T) {
+	for _, online := range []bool{true, false} {
+		a := newApp()
+		a.startDemo()
+		defer a.reset()
+		a.demo = nil
+		a.overview.Connected = online
+		a.overview.Chats = []inbox.Chat{{ID: "read", Title: "Read chat"}}
+		v := ui.NewTester(a.view, 390, 844)
+		v.SetInsets(48, 0, 34, 0)
+		for i, title := range []string{"No conversations", "No unread messages", "No group chats", "Nothing pending"} {
+			a.filter = i
+			if i == 0 {
+				a.overview.Chats = nil
+				if !online {
+					title = "Waiting for your computer"
+				}
+			} else {
+				a.overview.Chats = []inbox.Chat{{ID: "read", Title: "Read chat"}}
+			}
+			v.Frame()
+			v.Advance(time.Second)
+			r, ok := v.Find(title)
+			bar, _ := v.Find("Recent")
+			dock, _ := v.AccessByRole(ui.RoleButton, "Projects")
+			center := (bar.Y + bar.H + dock.Bounds.Y) / 2
+			if !ok || r.Y+r.H/2 < center || r.Y+r.H/2 > center+48 || v.HasText("My devices") || v.HasText("Reconnect") == online {
+				t.Fatalf("empty filter %d online=%v: %v wanted near %.1f, %v", i, online, r, center, v.Texts())
+			}
+		}
+	}
+}
+
+func TestEmptyDirectoryContentCentersAndKeepsActions(t *testing.T) {
+	for _, page := range []route{project, contact} {
+		for _, group := range []bool{false, true} {
+			a := newApp()
+			a.startDemo()
+			defer a.reset()
+			a.overview.Chats = nil
+			a.page = page
+			a.project = a.overview.Projects[0]
+			a.bot = a.overview.Bots[1]
+			if group {
+				a.bot = a.overview.Bots[0]
+			}
+			title := "Recent chats"
+			if page == project {
+				title = "Project chats"
+			}
+			v := ui.NewTester(a.view, 390, 844)
+			v.SetInsets(48, 0, 34, 0)
+			v.Advance(time.Second)
+			head, ok := v.Find(title)
+			empty, shown := v.Find("No conversations")
+			mid := (head.Y + head.H + 800) / 2
+			if !ok || !shown || empty.Y+empty.H/2 < mid || empty.Y+empty.H/2 > mid+52 || empty.X+empty.W/2 < 192 || empty.X+empty.W/2 > 198 {
+				t.Fatalf("empty %v/%v header=%v text=%v midpoint=%v: %v", page, group, head, empty, mid, v.Texts())
+			}
+			a.demo = nil
+			a.beginRecovery()
+			v.Frame()
+			if _, ok := v.Access("Loading"); !ok || v.HasText("No conversations") {
+				t.Fatal("empty content flashed during recovery")
+			}
+			a.applyOverview(inbox.Overview{Connected: true, Bots: a.overview.Bots, Projects: a.overview.Projects})
+			v.SetSize(760, 360)
+			v.Scroll(170, 230, 0, 900)
+			v.Advance(time.Second)
+			if r, ok := v.Find("No conversations"); !ok || r.Y+r.H > 360 || r.Y < 0 {
+				t.Fatalf("landscape content unreachable: %v %v", r, v.Texts())
+			}
+		}
+	}
+}

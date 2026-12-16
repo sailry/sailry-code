@@ -17,7 +17,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func TestScheduleSavePreservesAutonomy(t *testing.T) {
+func TestDeliverySettingsPreserveAutonomy(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		existing bool
@@ -32,20 +32,24 @@ func TestScheduleSavePreservesAutonomy(t *testing.T) {
 				}
 			}
 			b := newTestBoardView(store)
-			b.openCharterDialog(project)
+			state := b.charterFor(project)
+			var d *deliveryChecks
 			cat := i18n.New(Locales)
 			tt := ui.NewTesterWith(func(c *ui.Context) {
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Light)
-				renderCharterDialog(c, b, true)
+				if d == nil {
+					d = checksForWindow(c)
+					*d = deliveryChecks{project: state, node: b.getServices().Node, name: "API", commands: state.AcceptanceCommands}
+				}
+				renderDeliverySettings(c, b, b.getServices().Node)
 			}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 			tt.SetLocale("en")
 			tt.Frame()
-			check, ok := tt.AccessByRole(ui.RoleSwitch, "Periodic check")
-			if !ok {
-				t.Fatal("periodic check switch missing")
+			if _, ok := tt.AccessByRole(ui.RoleTextField, "Delivery check commands"); !ok {
+				t.Fatal("missing project delivery checks")
 			}
-			tt.ClickAt(check.Bounds.X+check.Bounds.W/2, check.Bounds.Y+check.Bounds.H/2)
+			d.commands = "go test ./..."
 			tt.Frame()
 			save, ok := tt.AccessByRole(ui.RoleButton, "Save")
 			if !ok {
@@ -53,9 +57,12 @@ func TestScheduleSavePreservesAutonomy(t *testing.T) {
 			}
 			tt.ClickAt(save.Bounds.X+save.Bounds.W/2, save.Bounds.Y+save.Bounds.H/2)
 			tt.Frame()
-			got, ok, err := store.ReadCharter(project)
-			if err != nil || !ok || got.Autonomy != tc.want || got.Heartbeat != 30 {
-				t.Fatalf("saved autonomy=%q heartbeat=%d, found=%v err=%v; want %q and 30", got.Autonomy, got.Heartbeat, ok, err, tc.want)
+			if _, assigned, err := store.ReadCharter(project); err != nil || assigned != tc.existing {
+				t.Fatalf("delivery checks changed project ownership: %v %v", assigned, err)
+			}
+			got, ok, err := store.ReadProjectSettings(project)
+			if err != nil || !ok || got.Autonomy != tc.want || got.AcceptanceCommands != "go test ./..." {
+				t.Fatalf("saved project=%+v found=%v err=%v", got, ok, err)
 			}
 		})
 	}

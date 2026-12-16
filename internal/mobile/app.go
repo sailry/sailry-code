@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/camera"
@@ -66,12 +67,15 @@ type app struct {
 	suspended             map[string]map[string]*composer
 	controller            *wire.Controller
 	refreshing, removing  bool
+	recheckNetwork        bool
 	device, connecting    wire.Object
 	deviceSheet           string
 	pairFromDevices       bool
 	restoring             string
 	alerts                notificationState
+	background            backgroundMessaging
 	inactive              bool
+	retryUntil            time.Time
 	client                wire.Client
 	overview              inbox.Overview
 	modeCache             map[modePackage][]wire.Object
@@ -109,8 +113,10 @@ func Start() {
 	}
 	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry", Width: 402, Height: 874, Content: ui.View(a.view)})
 	preferences.Get("notifications", &a.alerts.enabled)
+	preferences.Get("backgroundMessaging", &a.background.enabled)
 	offClick := mygo.App.OnNotificationClick(a.openNotification)
 	offActive := mygo.App.OnDidBecomeActive(a.resume)
+	offNetwork := mygo.Network.OnChanged(a.networkChanged)
 	offInactive := mygo.App.OnDidResignActive(func() {
 		a.inactive = true
 		a.repo.Flush()
@@ -119,7 +125,14 @@ func Start() {
 			a.win.Invalidate()
 		}
 	})
-	a.win.OnClosed(func() { offActive(); offClick(); offInactive(); off(); a.reset() })
+	a.win.OnClosed(func() {
+		offNetwork()
+		offActive()
+		offClick()
+		offInactive()
+		off()
+		a.reset()
+	})
 	if a.path != "" && wire.HasSavedPeers(a.path) {
 		a.connect("", "", nil)
 	}
@@ -134,7 +147,7 @@ func (a *app) reset() {
 		a.stopPair()
 		a.stopPair = nil
 	}
-	a.discovering, a.lost = false, false
+	a.discovering, a.lost, a.recheckNetwork = false, false, false
 	a.closeCamera()
 	a.closeThread()
 	a.closePanels()
@@ -147,11 +160,13 @@ func (a *app) reset() {
 		a.disconnect = nil
 	}
 	a.host = nil
+	a.retryUntil = time.Time{}
 	if a.alerts.enabled && a.win != nil && a.controller != nil {
 		mygo.ClearNotifications()
 	}
 	a.alerts.reset()
 	a.controller, a.device, a.connecting = nil, nil, nil
+	a.syncBackground()
 	a.deviceSheet, a.pairFromDevices = "", false
 	a.removing, a.refreshing, a.restoring = false, false, ""
 	if a.demo != nil {
@@ -317,6 +332,11 @@ func (a *app) handlesBack() bool {
 }
 
 func (a *app) view(c *ui.Context) {
+	if left := a.retryUntil.Sub(c.Now()); left > 0 {
+		c.After(left)
+	} else {
+		a.retryUntil = time.Time{}
+	}
 	colors := a.color()
 	dark := a.mode == mygo.ThemeDark || a.mode == mygo.ThemeSystem && c.Theme().Dark || a.page == scanning && !a.cameraFailed
 	theme, bars := colors.day, mygo.BarStyleDark
@@ -335,10 +355,11 @@ func (a *app) view(c *ui.Context) {
 		c.Toast(a.alerts.toast)
 		a.alerts.toast = ""
 	}
-	if a.page == terminal {
+	if a.handlesBack() {
 		c.OnShortcut(0, ui.KeyBack, a.back)
-	} else if a.handlesBack() {
-		c.OnShortcut(0, ui.KeyEscape, a.back)
+		if a.page != terminal {
+			c.OnShortcut(0, ui.KeyEscape, a.back)
+		}
 	}
 	a.navigation(c)
 	if p := a.reader; p != nil {

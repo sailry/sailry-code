@@ -35,8 +35,7 @@ type sourceSyncBackPayload struct {
 	Ref        protocol.ExternalRef `json:"ref"`
 }
 
-// sourceChannelAdapter implements native.ChannelAdapter for built-in GitHub
-// and Sentry two-way sync. EmitTaskFeedback never performs blocking network
+// sourceChannelAdapter handles built-in tracker sync. It never performs network
 // HTTP on the board RPC path; it publishes a deduped "source.sync_back" wake
 // event so Harness H1 executes it asynchronously with exponential retry.
 type sourceChannelAdapter struct {
@@ -58,8 +57,42 @@ func newSentrySourceAdapter(host native.Host, store *assistant.Store) native.Cha
 func (a *sourceChannelAdapter) Provider() string { return a.provider }
 
 func (a *sourceChannelAdapter) EmitTaskFeedback(ctx context.Context, ev protocol.TaskFeedbackEvent) error {
-	return a.emit(ctx, ev, "", 0)
+	if a == nil || a.host == nil || a.store == nil || (ev.Kind != protocol.TaskFeedbackAccepted && ev.Kind != protocol.TaskFeedbackDelivered) {
+		return nil
+	}
+	for _, ref := range ev.ExternalRefs {
+		if ref.Provider == a.provider {
+			return a.publishPending(ctx, ev.Key)
+		}
+	}
+	return nil
 }
+
+func (s *BoardService) restoreSourceWakes(ctx context.Context) error {
+	return (&sourceChannelAdapter{host: s.host, store: s.store}).publishPending(ctx, "")
+}
+
+func (a *sourceChannelAdapter) publishPending(ctx context.Context, eventKey string) error {
+	pending, err := a.store.PendingSourceWakes()
+	if err != nil {
+		return err
+	}
+	var joined error
+	var finished []string
+	for _, wake := range pending {
+		if eventKey != "" && (wake.Event.Key != eventKey || wake.Provider != a.provider) {
+			continue
+		}
+		adapter := sourceChannelAdapter{provider: wake.Provider, store: a.store, host: a.host}
+		if err := adapter.emit(ctx, wake.Event, wake.SourceID, wake.Revision); err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
+		finished = append(finished, wake.ID)
+	}
+	return errors.Join(joined, a.store.FinishSourceWakes(finished...))
+}
+
 func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbackEvent, capturedID string, capturedRevision uint64) error {
 	if a == nil || a.host == nil || a.store == nil {
 		return nil
@@ -78,10 +111,6 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 	}
 	if len(matchingRefs) == 0 {
 		return nil
-	}
-	sources, err := a.store.ListProjectSources(ev.Project)
-	if err != nil || len(sources) == 0 {
-		return err
 	}
 	var delivery, reviewNote string
 	if ev.Item != 0 {
@@ -110,6 +139,11 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 
 	var joined error
 	for _, ref := range matchingRefs {
+		sources, err := a.store.FeedbackSources(ev.Project, ev.Item, ref, ev.Kind)
+		if err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
 		src, ok := matchEnabledSourceForRef(sources, a.provider, ref, accountByID)
 		if !ok || capturedID != "" && (src.ID != capturedID || src.Revision != capturedRevision) {
 			continue
@@ -139,7 +173,7 @@ func (a *sourceChannelAdapter) emit(ctx context.Context, ev protocol.TaskFeedbac
 		}
 		dedupeKey := ev.Key
 		if len(ev.ExternalRefs) > 1 {
-			dedupeKey = assistant.TruncateUTF8Bytes(fmt.Sprintf("%s:%s:%s:%s", ev.Key, a.provider, src.ID, ref.ID), 256)
+			dedupeKey = fmt.Sprintf("source:%x", sha256.Sum256([]byte(strings.Join([]string{ev.Key, a.provider, src.ID, ref.ID}, "\x00"))))
 		}
 		if _, err := a.host.PublishWake(ctx, wakeTopicSourceSyncBack, raw, dedupeKey); err != nil {
 			joined = errors.Join(joined, err)
@@ -300,7 +334,7 @@ func twoWayActionNeeded(src assistant.ProjectSource, ref protocol.ExternalRef, k
 		case protocol.TaskFeedbackDelivered:
 			return src.TwoWay.CommentOnDelivered
 		}
-	case assistant.SourceKindSentryProject, assistant.SourceKindGiteeRepo, assistant.SourceKindGiteaRepo, assistant.SourceKindGitLabProject, assistant.SourceKindBitbucketRepo, assistant.SourceKindLinearTeam, assistant.SourceKindJiraProject:
+	case assistant.SourceKindTencentDocs, assistant.SourceKindDingTable, assistant.SourceKindWeComTable, assistant.SourceKindBitable, assistant.SourceKindSentryProject, assistant.SourceKindGiteeRepo, assistant.SourceKindGiteaRepo, assistant.SourceKindGitLabProject, assistant.SourceKindBitbucketRepo, assistant.SourceKindLinearTeam, assistant.SourceKindJiraProject:
 		if ref.Kind != "issue" {
 			return false
 		}
@@ -523,6 +557,29 @@ func runSyncHTTP(
 		}
 		return store.FinishSync(src, step.id, "failed", target), true
 	}
+	if src.Kind.TableSource() && src.Kind != assistant.SourceKindBitable {
+		if outcome := tableReceipt(src, req, resp.Body); outcome != "succeeded" {
+			err := errors.New("table update requires remote inspection")
+			if outcome == "failed" {
+				err = errors.New("table write-back failed, check the result column and permissions")
+				recordSyncError(store, src, err)
+			}
+			return errors.Join(err, store.FinishSync(src, step.id, outcome, target)), true
+		}
+	}
+	if src.Kind == assistant.SourceKindBitable {
+		var result struct {
+			Code *int `json:"code"`
+		}
+		if json.Unmarshal(resp.Body, &result) != nil || result.Code == nil {
+			return errors.Join(errors.New("Bitable update requires remote inspection"), store.FinishSync(src, step.id, "unknown", target)), true
+		}
+		if *result.Code != 0 {
+			err := errors.New("Bitable write-back failed, check the text column and table permissions")
+			recordSyncError(store, src, err)
+			return errors.Join(err, store.FinishSync(src, step.id, "failed", target)), true
+		}
+	}
 	if src.Kind == assistant.SourceKindLinearTeam && !linearMutationOK(resp.Body) {
 		return errors.Join(errors.New("Linear mutation requires remote inspection"), store.FinishSync(src, step.id, "unknown", target)), true
 	}
@@ -554,14 +611,24 @@ func handleSourceSyncBack(ctx context.Context, host native.Host, event native.Wa
 	if !hasProjectAccess(ctx, host, projectID) {
 		return nil
 	}
-	src, found, err := svc.store.ReadProjectSource(projectID, payload.SourceID)
+	kind := protocol.TaskFeedbackKind(payload.EventKind)
+	candidates, err := svc.store.FeedbackSources(projectID, payload.ItemID, payload.Ref, kind)
 	if err != nil {
 		return err
 	}
-	if !found || !src.Enabled || payload.SourceRev != 0 && payload.SourceRev != src.Revision {
+	var src assistant.ProjectSource
+	for _, candidate := range candidates {
+		if candidate.ID == payload.SourceID && candidate.Kind.Provider() == payload.Ref.Provider {
+			src = candidate
+			break
+		}
+	}
+	if !src.Enabled || payload.SourceRev != 0 && payload.SourceRev != src.Revision {
 		return nil
 	}
-	kind := protocol.TaskFeedbackKind(payload.EventKind)
+	if src.Project != projectID && (payload.SourceRev == 0 || src.Project != (protocol.ProjectID{}) && !hasProjectAccess(ctx, host, src.Project)) {
+		return nil
+	}
 	if !twoWayActionNeeded(src, payload.Ref, kind) {
 		return nil
 	}

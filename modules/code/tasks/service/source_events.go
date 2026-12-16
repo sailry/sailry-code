@@ -32,6 +32,10 @@ func validSourceValue(v string, n int) bool {
 
 func validatePushBinding(s ProjectSource) error {
 	switch s.Kind {
+	case SourceKindWebhook:
+		if !validSourceValue(s.Target, 128) || s.SubscriptionContact == "" || s.TargetRecipient != "" || s.AllowOwnerCommands || s.TwoWay != (SourceTwoWay{}) {
+			return errors.New("invalid webhook source")
+		}
 	case SourceKindChannel:
 		return validateBuiltinChannel(s)
 	case SourceKindPlugin:
@@ -303,6 +307,12 @@ func (data *storeData) checkPushBinding(expected ProjectSource) error {
 // IngestSourceReport commits the original event receipt and resulting inbox and
 // triage rows together. The channel adapter checks the sender before admitting a message.
 func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, error) {
+	receipt, _, err := s.ReceiveSourceReport(node, source, report, ownerMessage, now)
+	return receipt, err
+}
+
+// ReceiveSourceReport distinguishes new deliveries from retries without changing the receipt.
+func (s *Store) ReceiveSourceReport(node protocol.NodeID, source ProjectSource, report SourceReport, ownerMessage bool, now int64) (SourceReceipt, bool, error) {
 	hasConfiguredOwner := source.OwnerExternalID != "" || slices.ContainsFunc(source.ExternalMembers, func(m ExternalMember) bool { return m.Role == ExternalMemberOwner })
 	senderIsOwner := report.Sender == nil || func() bool {
 		m, ok := source.ExternalMemberByID(report.Sender.ExternalID)
@@ -310,22 +320,22 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 	}()
 	ownerAllowed := source.Kind == SourceKindFeishu || (source.Kind.Channel() && source.AllowOwnerCommands && hasConfiguredOwner && senderIsOwner)
 	if !validSourceValue(report.EventID, 128) || !validSourceValue(report.ExternalID, 128) || strings.TrimSpace(report.Title) == "" || len(report.Title) > maxTriageTitleBytes || (!ownerMessage && report.Sender == nil && len(report.Body) > maxTriageSummaryBytes || len(report.Body) > 65536) || ownerMessage && !ownerAllowed {
-		return SourceReceipt{}, errors.New("invalid source event")
+		return SourceReceipt{}, false, errors.New("invalid source event")
 	}
 	if report.Target != "" && !validSourceValue(report.Target, 128) || report.ThreadID != "" && !validSourceValue(report.ThreadID, 128) || report.ReplyTo != "" && !validSourceValue(report.ReplyTo, 128) {
-		return SourceReceipt{}, errors.New("invalid external message routing")
+		return SourceReceipt{}, false, errors.New("invalid external message routing")
 	}
-	if !ownerMessage && source.Project == (protocol.ProjectID{}) && !strings.HasPrefix(source.TargetRecipient, "team:") {
-		return SourceReceipt{}, errors.New("project is required for triage reports")
+	if !ownerMessage && source.Project == (protocol.ProjectID{}) && !source.WorkspaceSource() && !strings.HasPrefix(source.TargetRecipient, "team:") {
+		return SourceReceipt{}, false, errors.New("project is required for triage reports")
 	}
 	pending := !ownerMessage && report.Role != ExternalMemberObserver
 	var in TriageItem
-	if pending && source.Project != (protocol.ProjectID{}) {
+	if pending && (source.Project != (protocol.ProjectID{}) || source.WorkspaceSource()) {
 		ref := protocol.ExternalRef{Provider: string(source.Kind), Kind: "request", ID: source.Binding + ":" + report.ExternalID, Key: report.ExternalID, URL: report.URL, Revision: report.Revision}
 		var err error
 		in, err = normalizeTriageDraft(source.Project, source.ID, TriageItem{Ref: ref, Title: report.Title, Summary: report.Body}, now)
 		if err != nil {
-			return SourceReceipt{}, err
+			return SourceReceipt{}, false, err
 		}
 	}
 	key := sourceHash(source.Binding, report.EventID)
@@ -338,22 +348,22 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
-		return SourceReceipt{}, err
+		return SourceReceipt{}, false, err
 	}
 	if err := data.checkPushBinding(source); err != nil {
-		return SourceReceipt{}, err
+		return SourceReceipt{}, false, err
 	}
 	if prev, ok := data.SourceEvents[key]; ok {
 		legacyOwnerReplay := prev.OwnerMessage && ownerMessage && prev.Fingerprint == sourceHash(string(raw)) && report.Sender != nil && report.Sender.ExternalID == source.OwnerExternalID
 		if prev.OwnerMessage != ownerMessage || prev.Fingerprint != fingerprint && !legacyOwnerReplay {
-			return SourceReceipt{}, ErrRevisionConflict
+			return SourceReceipt{}, false, ErrRevisionConflict
 		}
-		return prev, nil
+		return prev, false, nil
 	}
 	receipt := SourceReceipt{Order: nextSourceReceiptOrder(data.SourceEvents), FirstSeenAt: now, Fingerprint: fingerprint, Binding: source.Binding, ExternalID: report.ExternalID, OwnerMessage: ownerMessage, Target: report.Target, ThreadID: report.ThreadID, ReplyTo: report.ReplyTo}
-	if pending && source.Project != (protocol.ProjectID{}) {
+	if pending && (source.Project != (protocol.ProjectID{}) || source.WorkspaceSource()) {
 		if _, _, err = data.upsertTriage(node, source.Project, []TriageItem{in}, now); err != nil {
-			return SourceReceipt{}, err
+			return SourceReceipt{}, false, err
 		}
 		for _, item := range data.TriageItems {
 			if item.Project == source.Project && item.Key == in.Key {
@@ -363,13 +373,13 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		}
 	}
 	if pending && (receipt.Triage != 0 || source.Project == (protocol.ProjectID{})) {
-		draft, err := normalizeInboxDraft(InboxItem{SourceID: source.ID, TriageID: receipt.Triage, Recipient: source.TargetRecipient, Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: TruncateUTF8Bytes(report.Title, maxInboxTitleBytes), Body: TruncateUTF8Bytes(report.Body, maxTriageSummaryBytes), CreatedAt: now})
+		draft, err := normalizeInboxDraft(InboxItem{SourceID: source.ID, TriageID: receipt.Triage, Recipient: cmp.Or(source.SubscriptionContact, source.TargetRecipient), Project: source.Project, Kind: InboxDecision, Key: "source:" + sourceHash(source.Binding, report.ExternalID), Title: TruncateUTF8Bytes(report.Title, maxInboxTitleBytes), Body: TruncateUTF8Bytes(report.Body, maxTriageSummaryBytes), CreatedAt: now})
 		if err != nil {
-			return SourceReceipt{}, err
+			return SourceReceipt{}, false, err
 		}
 		inbox, _, _, err := data.upsertInboxItem(draft, now, false)
 		if err != nil {
-			return SourceReceipt{}, err
+			return SourceReceipt{}, false, err
 		}
 		receipt.Inbox = inbox.ID
 	}
@@ -377,7 +387,7 @@ func (s *Store) IngestSourceReport(node protocol.NodeID, source ProjectSource, r
 		data.SourceEvents = make(map[string]SourceReceipt)
 	}
 	data.SourceEvents[key] = receipt
-	return receipt, s.save(data)
+	return receipt, true, s.save(data)
 }
 
 // RecordChannelSession pins retries to the original conversation even after the group is reopened.
@@ -662,27 +672,39 @@ type SourceWake struct {
 func (s *Store) PendingSourceWakes() ([]SourceWake, error) {
 	s.lock()
 	defer s.unlock()
-	data, err := s.load()
+	data, err := s.loadReadOnly()
 	if err != nil {
 		return nil, err
 	}
 	values := make([]SourceWake, 0, len(data.SourceWakes))
 	for _, w := range data.SourceWakes {
+		w.Event.ExternalRefs = slices.Clone(w.Event.ExternalRefs)
 		values = append(values, w)
 	}
 	return values, nil
 }
 func (s *Store) FinishSourceWake(id string) error {
+	return s.FinishSourceWakes(id)
+}
+
+// FinishSourceWakes clears the published batch in one board transaction.
+func (s *Store) FinishSourceWakes(ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
 		return err
 	}
-	if _, ok := data.SourceWakes[id]; !ok {
+	before := len(data.SourceWakes)
+	for _, id := range ids {
+		delete(data.SourceWakes, id)
+	}
+	if len(data.SourceWakes) == before {
 		return nil
 	}
-	delete(data.SourceWakes, id)
 	return s.save(data)
 }
 
@@ -702,6 +724,80 @@ func (data *storeData) sourceTaskRoute(binding, externalID string) (string, stri
 	return first.Target, first.ThreadID, first.ReplyTo
 }
 
+// A promoted reference belongs to the source that supplied it. A manually
+// attached reference can only use the task's own project bindings. For a
+// split task, wait for every selected project to reach the same milestone.
+func (data *storeData) feedbackSources(item Item, ref protocol.ExternalRef, kind protocol.TaskFeedbackKind) []ProjectSource {
+	key := externalRefMatchKey(ref)
+	for _, t := range data.TriageItems {
+		if t.Status != TriagePromoted || t.SourceID == "" || (t.CardID != item.ID && !slices.Contains(t.CardIDs, item.ID)) || externalRefMatchKey(t.Ref) != key {
+			continue
+		}
+		i := data.sourceIndex(t.Project, t.SourceID)
+		if i < 0 {
+			return nil
+		}
+		src := data.Sources[i]
+		scope := src.ExecutionProjects()
+		if len(scope) > 0 && !slices.Contains(scope, item.Project) {
+			return nil
+		}
+		for _, id := range t.CardIDs {
+			other, err := data.item(id)
+			if err != nil || other.Node != item.Node || (len(scope) > 0 && !slices.Contains(scope, other.Project)) || !itemHasRef(*other, key) {
+				return nil
+			}
+			if other.Status != Done && !(kind == protocol.TaskFeedbackDelivered && other.Status == InReview) {
+				return nil
+			}
+		}
+		return []ProjectSource{src}
+	}
+	var sources []ProjectSource
+	for _, src := range data.Sources {
+		if src.Project == item.Project && src.Kind.Provider() == ref.Provider {
+			sources = append(sources, src)
+		}
+	}
+	return sources
+}
+
+func itemHasRef(item Item, key string) bool {
+	for i := 0; i < item.ExternalRefs.Len(); i++ {
+		if externalRefMatchKey(item.ExternalRefs.At(i)) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// FeedbackSources rechecks the binding and linked tasks before publishing or
+// consuming a wake. Legacy wakes without an item stay in their original project.
+func (s *Store) FeedbackSources(project protocol.ProjectID, id uint64, ref protocol.ExternalRef, kind protocol.TaskFeedbackKind) ([]ProjectSource, error) {
+	s.lock()
+	defer s.unlock()
+	data, err := s.loadReadOnly()
+	if err != nil {
+		return nil, err
+	}
+	item := Item{Project: project}
+	if id != 0 {
+		current, err := data.item(id)
+		if err != nil || current.Project != project || !itemHasRef(*current, externalRefMatchKey(ref)) {
+			return nil, nil
+		}
+		if kind == protocol.TaskFeedbackDelivered && current.Status != InReview || kind == protocol.TaskFeedbackAccepted && current.Status != Done {
+			return nil, nil
+		}
+		item = *current
+	}
+	sources := data.feedbackSources(item, ref, kind)
+	for i, src := range sources {
+		sources[i] = cloneProjectSource(src)
+	}
+	return sources, nil
+}
+
 // The external intent shares the board transition's durable write. Rebuilding
 // the wake after a restart uses the originally captured issue reference.
 func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbackKind, detail string) {
@@ -709,22 +805,20 @@ func (data *storeData) recordSourceFeedback(item Item, kind protocol.TaskFeedbac
 		return
 	}
 	event := string(kind)
-	for _, source := range data.Sources {
-		if source.Enabled && source.Project == item.Project && source.Kind.Polled() {
-			provider := source.Kind.Provider()
-			if source.Kind == SourceKindRSSFeed || source.TwoWay == (SourceTwoWay{}) {
+	for _, ref := range item.ExternalRefs.Slice() {
+		for _, source := range data.feedbackSources(item, ref, kind) {
+			if !source.Enabled || !source.Kind.Polled() || source.Kind.Provider() != ref.Provider || source.Kind == SourceKindRSSFeed || source.TwoWay == (SourceTwoWay{}) {
 				continue
 			}
-			if slices.ContainsFunc(item.ExternalRefs.Slice(), func(r protocol.ExternalRef) bool { return r.Provider == provider }) {
-				captured := BuildFeedbackEvent(item, kind, item.Title, detail, item.UpdatedAt)
-				id := sourceHash(source.ID, fmt.Sprint(source.Revision), captured.Key)
-				if data.SourceWakes == nil {
-					data.SourceWakes = map[string]SourceWake{}
-				}
-				data.SourceWakes[id] = SourceWake{ID: id, SourceID: source.ID, Revision: source.Revision, Provider: provider, Event: captured}
+			captured := BuildFeedbackEvent(item, kind, item.Title, detail, item.UpdatedAt)
+			id := sourceHash(source.ID, fmt.Sprint(source.Revision), captured.Key)
+			if data.SourceWakes == nil {
+				data.SourceWakes = map[string]SourceWake{}
 			}
-			continue
+			data.SourceWakes[id] = SourceWake{ID: id, SourceID: source.ID, Revision: source.Revision, Provider: ref.Provider, Event: captured}
 		}
+	}
+	for _, source := range data.Sources {
 		if !source.Enabled || !source.Kind.Channel() || source.Project != item.Project ||
 			!(event == "accepted" && source.TwoWay.CommentOnDone || event == "delivered" && source.TwoWay.CommentOnDelivered) {
 			continue

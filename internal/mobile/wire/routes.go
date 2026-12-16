@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/netip"
 	"strings"
 
 	"github.com/sailry/sailry-harness/sdk/mobile"
@@ -61,6 +62,27 @@ func EntryID(address Object) string {
 func Direct(address Object) bool {
 	entry := EntryID(address)
 	return entry != "" && entry == String(address, "id")
+}
+
+// LocalOnly reports a known set of private direct hints on the paired
+// computer. A child resource's addresses are not the phone's dial targets.
+// Avoid inferring a network problem for unknown or public transports.
+func LocalOnly(address Object) bool {
+	if address["entry_address"] != nil {
+		address = mobile.ObjectAt(address, "entry_address")
+	}
+	hints := Objects(address, "addrs")
+	for _, hint := range hints {
+		parts := strings.Split(String(hint, "Libp2p"), "/")
+		if len(parts) < 5 || (parts[1] != "ip4" && parts[1] != "ip6") || !(len(parts) == 5 && parts[3] == "tcp" || len(parts) == 6 && parts[3] == "udp" && parts[5] == "quic-v1") {
+			return false
+		}
+		ip, err := netip.ParseAddr(parts[2])
+		if err != nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return false
+		}
+	}
+	return len(hints) > 0
 }
 
 // RouteKey scopes selection and history even when two entries list the same

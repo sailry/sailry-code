@@ -156,11 +156,22 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 			if !projectVisible(src.Project) || src.TargetRecipient != "" && !user.Local {
 				continue
 			}
+			src.AdditionalProjects = slices.DeleteFunc(slices.Clone(src.AdditionalProjects), func(id protocol.ProjectID) bool { return !projectVisible(id) })
 			filteredSources = append(filteredSources, redactClientSource(src, user.Local))
 		}
 		filteredTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
-			if inboxVisible(assistant.InboxItem{Project: it.Project, Item: it.CardID, SourceID: it.SourceID}, nil) {
+			visible := inboxVisible(assistant.InboxItem{Project: it.Project, Item: it.CardID, SourceID: it.SourceID}, itemsByID)
+			if !visible && user.Local && !bc.projectScoped && it.CardID != 0 && projectVisible(it.Project) {
+				// A source may be converted into a task in a different authorized project.
+				linked, ok := itemsByID[it.CardID]
+				visible = ok && linked.Node == nodeID && requireItemProject(linked, false) == nil
+			}
+			if visible {
+				it.CardIDs = slices.DeleteFunc(slices.Clone(it.CardIDs), func(id uint64) bool {
+					item, ok := itemsByID[id]
+					return !ok || item.Node != nodeID || requireItemProject(item, false) != nil
+				})
 				filteredTriage = append(filteredTriage, it)
 			}
 		}
@@ -258,7 +269,7 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 		slices.SortStableFunc(openInbox, compareInboxOpenNewestFirst)
 		openTriage := make([]assistant.TriageItem, 0, len(state.TriageItems))
 		for _, it := range state.TriageItems {
-			if it.Status == assistant.TriageOpen && projectVisible(it.Project) {
+			if it.Status == assistant.TriageOpen && projectVisible(it.Project) && requireFeedbackSource(it.Project, it.SourceID) == nil {
 				openTriage = append(openTriage, it)
 			}
 		}
@@ -440,15 +451,14 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 		if state == "" {
 			state = assistant.InboxResolved
 		}
-		all, err := s.store.ListInbox(protocol.ProjectID{}, true)
+		row, found, err := s.readInboxItem(req.ID)
 		if err != nil {
 			return nil, nil, err
 		}
-		idx := slices.IndexFunc(all, func(it assistant.InboxItem) bool { return it.ID == req.ID })
-		if idx < 0 {
+		if !found {
 			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: fmt.Sprintf("inbox item %d not found", req.ID)}
 		}
-		if err := requireInboxAccess(all[idx], true); err != nil {
+		if err := requireInboxAccess(row, true); err != nil {
 			return nil, nil, err
 		}
 		resolved, err := s.store.ResolveInboxItem(req.ID, state)
@@ -496,15 +506,14 @@ func (bc *boardCallCtx) callInboxAction() (json.RawMessage, []protocol.Event, er
 		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
 			return nil, nil, invalidCall("invalid inbox_reopen payload")
 		}
-		all, err := s.store.ListInbox(protocol.ProjectID{}, true)
+		row, found, err := s.readInboxItem(req.ID)
 		if err != nil {
 			return nil, nil, err
 		}
-		idx := slices.IndexFunc(all, func(it assistant.InboxItem) bool { return it.ID == req.ID })
-		if idx < 0 {
+		if !found {
 			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: fmt.Sprintf("inbox item %d not found", req.ID)}
 		}
-		if err := requireInboxAccess(all[idx], true); err != nil {
+		if err := requireInboxAccess(row, true); err != nil {
 			return nil, nil, err
 		}
 		reopened, changed, err := s.store.ReopenInboxItem(req.ID)
@@ -701,10 +710,12 @@ func compactTriageForList(items []assistant.TriageItem) []assistant.TriageItem {
 				ID:       it.Ref.ID,
 				Key:      it.Ref.Key,
 			},
+			Author:      it.Author,
 			Title:       assistant.TruncateUTF8Bytes(it.Title, 200),
 			Status:      it.Status,
 			CIState:     it.CIState,
 			CardID:      it.CardID,
+			CardIDs:     it.CardIDs,
 			FirstSeenAt: it.FirstSeenAt,
 			UpdatedAt:   it.UpdatedAt,
 			UpdatedSeq:  it.UpdatedSeq,

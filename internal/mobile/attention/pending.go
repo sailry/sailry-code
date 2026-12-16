@@ -16,6 +16,7 @@ import (
 )
 
 type request struct {
+	autoAtMs                                 int64
 	id, session, tool, plan                  string
 	approval, ready, unrestricted, completed bool
 	spec, toolLabel                          obj
@@ -97,6 +98,7 @@ func inspect(view obj, session string) (pending, []obj) {
 		switch {
 		case a["session"] == session && a["state"] == "pending":
 			r.approval = true
+			r.autoAtMs = num(a, "auto_at_ms")
 			r.id = str(a, "id")
 			// Keep only the public label, never the full tool payload. Details
 			// can be omitted on subsequent observations of the same call.
@@ -113,6 +115,7 @@ func inspect(view obj, session string) (pending, []obj) {
 			r.ready = state == "ready" || state == "too_large"
 		case q["session"] == session && at(q, "state")["kind"] == "pending":
 			r.id = str(q, "id")
+			r.autoAtMs = num(q, "auto_at_ms")
 			if entries == nil {
 				entries = map[string]obj{}
 				for _, e := range wire.Objects(page, "entries") {

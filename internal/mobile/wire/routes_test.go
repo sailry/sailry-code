@@ -114,3 +114,24 @@ func checkRoutes(t *testing.T, peers []Object, want ...string) {
 		t.Fatalf("routes %q, want %q", got, want)
 	}
 }
+
+func TestLocalOnlyUsesPairedComputer(t *testing.T) {
+	local := Object{"Libp2p": "/ip4/192.168.1.10/tcp/1234"}
+	relay := Object{"Libp2p": "/dns4/relay.example/tcp/4001/p2p/id/p2p-circuit"}
+	child := directoryPeer("a", "b")
+	child["addrs"] = []Object{relay}
+	entry := child["entry_address"].(Object)
+	entry["addrs"] = []Object{local, {"Libp2p": "/ip6/fd00::1/udp/2345/quic-v1"}}
+	if !LocalOnly(child) || !LocalOnly(entry) {
+		t.Fatal("missing local route hint")
+	}
+	for _, extra := range []Object{relay, {"Libp2p": "/ip4/192.168.1.10/tcp/1234/p2p/id/p2p-circuit"}, {"Libp2p": "/ip4/203.0.113.1/tcp/2345"}, {"Future": "opaque"}} {
+		entry["addrs"] = []Object{local, extra}
+		if LocalOnly(child) {
+			t.Fatal("misidentified potential remote route")
+		}
+	}
+	if LocalOnly(nil) {
+		t.Fatal("missing metadata is not local-only")
+	}
+}

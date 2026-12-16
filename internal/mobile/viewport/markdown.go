@@ -46,8 +46,7 @@ func Markdown(t *ui.Theme) *markdown.Options {
 
 func renderLeadReport(c *ui.Context, report reportblock.Report) {
 	t := c.Theme()
-	ui.Column(c.Key("lead-report")).FillWidth().Gap(10).Padding(12, 14).Radius(15).
-		Background(t.Surface).Border(1, t.Border).Children(func() {
+	ui.Column(c.Key("lead-report")).FillWidth().Gap(10).Children(func() {
 		for i, project := range report.Projects {
 			if i > 0 {
 				ui.Box(c.Key(fmt.Sprintf("divider-%d", i))).FillWidth().Height(1).Background(t.Border)
@@ -69,8 +68,7 @@ func renderLeadReport(c *ui.Context, report reportblock.Report) {
 						case "off_track":
 							ink = t.Danger
 						}
-						ui.Text(c.Key("health"), health).FontSize(14).SingleLine().Padding(3, 7).
-							Radius(8).Background(ink.Alpha(.09)).TextColor(ink).Shrink(0)
+						ui.Text(c.Key("health"), health).FontSize(14).SingleLine().TextColor(ink).Shrink(0)
 					}
 				})
 				if summary := strings.TrimSpace(project.Summary); summary != "" {

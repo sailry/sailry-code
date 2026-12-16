@@ -216,17 +216,14 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("card_create existing failed: %+v", fault)
 	}
 
-	// Allow the scheduled Atlas triage to promote its source items directly.
-	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
-		"project": alpha.ID, "expected_revision": 0, "lead": assistant.LeadBot,
-		"goal": "Triage Atlas sources", "autonomy": assistant.AutonomyAct, "heartbeat": 30,
-	}); fault != nil {
-		t.Fatalf("charter_save alpha failed: %+v", fault)
-	}
+	role := nativeprotocol.DefaultRoleProfile()
+	role.ID, role.Key, role.Name = nativeprotocol.NewRoleID(), "triage", "Triage"
+	role = nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": role, "expected_revision": 0}))
+	contact := "role:" + role.ID.String()
 	// Save GitHub and Sentry sources via source_save RPC.
 	ghSrc, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0,
-		"kind": assistant.SourceKindGitHubRepo, "account": ghAcctID, "enabled": true,
+		"mode": assistant.SourceCollect, "subscription_contact": contact, "kind": assistant.SourceKindGitHubRepo, "account": ghAcctID, "enabled": true,
 		"owner": "acme", "repo": "atlas", "branch": "main",
 		"include_issues": true, "include_prs": true, "include_ci": true,
 		"two_way": assistant.SourceTwoWay{CommentOnDone: true, CloseIssueOnDone: true, CommentOnDelivered: true},
@@ -236,7 +233,7 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 	}
 	sentrySrc, fault := callAssistantBoard[assistant.ProjectSource](t, owner, "source_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0,
-		"kind": assistant.SourceKindSentryProject, "account": sentryAcctID, "enabled": true,
+		"mode": assistant.SourceCollect, "subscription_contact": contact, "kind": assistant.SourceKindSentryProject, "account": sentryAcctID, "enabled": true,
 		"sentry_org": "acme", "sentry_project": "atlas-api",
 		"two_way": assistant.SourceTwoWay{CloseIssueOnDone: true},
 	})
@@ -244,35 +241,26 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("source_save sentry failed: %+v fault=%+v", sentrySrc, fault)
 	}
 
-	// 1. Heartbeat #1 polls GitHub (issues, PRs, CI) & Sentry via real Harness ConnectorHTTP!
-	// Lead promotes triage item #2 (GitHub issue #101) via triage_external_item tool!
-	script.Reset(
-		nodetest.Step{
-			ID:   "list-triage",
-			Tool: "list_triage_items",
-			Arguments: nodetest.Arguments(map[string]any{
-				"status": "open",
-			}),
-		},
-		nodetest.Step{
-			ID:   "promote-gh-101",
-			Tool: "triage_external_item",
-			Arguments: nodetest.Arguments(map[string]any{
-				"id":     1,
-				"action": "promote",
-				"owner":  "self",
-			}),
-		},
-		nodetest.Step{},
-	)
+	// Both providers share one poll. Collection does not start a model turn.
 	clock.Advance(31 * time.Minute)
 	owner.CheckSchedules()
-
 	store := assistant.NewStore(profile)
-	waitP1b(t, 12*time.Second, "heartbeat polled sources and lead promoted #101", func() bool {
-		items, err := store.List()
-		return err == nil && len(items) == 2
+	var issue uint64
+	waitP1b(t, 12*time.Second, "source poll", func() bool {
+		items, err := store.ListTriageItems(alpha.ID, true)
+		for _, it := range items {
+			if it.Ref.ID == "acme/atlas#101" && it.Status == assistant.TriageOpen {
+				issue = it.ID
+			}
+		}
+		return err == nil && len(items) == 5 && issue != 0
 	})
+	if model.CallCount() != 0 {
+		t.Fatal("collection started a model turn")
+	}
+	if _, fault := callAssistantBoard[struct{}](t, owner, "triage_promote", alpha.ID, map[string]any{"project": alpha.ID, "id": issue, "owner": "self"}); fault != nil {
+		t.Fatal(fault)
+	}
 	if !ghAuthSawBearer.Load() || !sentrySawBearer.Load() {
 		t.Fatalf("ConnectorHTTP did not inject Bearer tokens: gh=%v sentry=%v", ghAuthSawBearer.Load(), sentrySawBearer.Load())
 	}
@@ -299,14 +287,7 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 		t.Fatalf("unexpected triage state: linked50=%v sentryID=%d prID=%d all=%+v", linked50OK, sentryTriageID, prTriageID, allTriage)
 	}
 
-	// Wait for heartbeat turn to finish so call count stabilizes.
-	alphaCharter, _, _ := store.ReadCharter(alpha.ID)
-	waitP1b(t, 10*time.Second, "heartbeat #1 turn completion", func() bool {
-		h := readP1bConversation(t, owner, alphaCharter.Session)
-		return len(h.Page.Runs) == 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
-	})
-
-	// 2. Heartbeat #2 with 304 Not Modified -> ZERO extra model turns (zero-turn rule)!
+	// An unchanged second poll must not spend a model turn.
 	mu.Lock()
 	return304 = true
 	mu.Unlock()
@@ -314,12 +295,12 @@ func TestAssistantP3ExternalSourcesPollingTriageAndTwoWaySync(t *testing.T) {
 	eventsBefore304 := len(spy.Events())
 	clock.Advance(31 * time.Minute)
 	owner.CheckSchedules()
-	waitP1b(t, 8*time.Second, "304 heartbeat wake delivery", func() bool {
+	waitP1b(t, 8*time.Second, "304 poll wake delivery", func() bool {
 		return len(spy.Events()) > eventsBefore304
 	})
 	time.Sleep(150 * time.Millisecond)
 	if model.CallCount() != callsBefore304 {
-		t.Fatalf("304 unchanged heartbeat spent model turns: before=%d after=%d", callsBefore304, model.CallCount())
+		t.Fatalf("304 unchanged poll spent model turns: before=%d after=%d", callsBefore304, model.CallCount())
 	}
 
 	// 4. Two-way sync via card_deliver + card_accept on promoted GitHub issue #101!

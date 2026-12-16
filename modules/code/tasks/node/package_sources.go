@@ -24,6 +24,7 @@ const sourcePackageAction = "work.sources"
 const sourceOwnerCommandAction = string(protocol.PluginActionWorkSourcesOwnerCommand)
 
 type pluginSourceBinding struct {
+	Purpose            string                     `json:"purpose"`
 	SourceID           string                     `json:"source_id"`
 	Target             string                     `json:"target"`
 	Project            string                     `json:"project,omitempty"`
@@ -39,6 +40,10 @@ func pluginBinding(s assistant.ProjectSource) pluginSourceBinding {
 		SourceID: s.ID, Target: s.Target, TargetRecipient: s.TargetRecipient,
 		AllowOwnerCommands: s.AllowOwnerCommands, OwnerExternalID: s.OwnerExternalID,
 		ExternalMembers: s.ExternalMembers, Config: s.Config,
+	}
+	b.Purpose = "channel"
+	if s.TaskSource() {
+		b.Purpose = "task"
 	}
 	if s.Project != (protocol.ProjectID{}) {
 		b.Project = s.Project.String()
@@ -137,9 +142,12 @@ func (module) CallPackageSource(ctx context.Context, host native.Host, pkg strin
 		if err := decodeSourceInput(raw, &in); err != nil {
 			return nil, err
 		}
-		r, err := svc.store.IngestSourceReport(host.LocalNodeID(), src, in, false, nowOrWall(host).UnixMilli())
+		r, fresh, err := svc.store.ReceiveSourceReport(host.LocalNodeID(), src, in, false, nowOrWall(host).UnixMilli())
 		if err != nil {
 			return nil, mapStoreErr(err)
+		}
+		if fresh {
+			svc.routeFeedback(ctx, host, src, r.Triage)
 		}
 		return json.Marshal(map[string]any{"triage_id": r.Triage, "inbox_id": r.Inbox})
 

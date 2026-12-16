@@ -176,29 +176,6 @@ func (data *storeData) validateP2() (bool, error) {
 		}
 		data.WakeHandled = kept
 	}
-	if len(data.PendingBriefWakes) > 0 {
-		type pendingKey struct {
-			project protocol.ProjectID
-			eventID string
-		}
-		seenPending := make(map[pendingKey]bool, len(data.PendingBriefWakes))
-		keptPending := data.PendingBriefWakes[:0]
-		for _, p := range data.PendingBriefWakes {
-			if err := validateStoredPendingBriefWake(p); err != nil {
-				sdklogging.Warn("tasks", "drop_invalid_pending_brief_wake", sdklogging.ErrorDetail(err))
-				dropped = true
-				continue
-			}
-			k := pendingKey{p.Project, p.EventID}
-			if seenPending[k] {
-				dropped = true
-				continue
-			}
-			seenPending[k] = true
-			keptPending = append(keptPending, p)
-		}
-		data.PendingBriefWakes = keptPending
-	}
 	droppedP3, err := data.validateP3()
 	return dropped || droppedP3, err
 }

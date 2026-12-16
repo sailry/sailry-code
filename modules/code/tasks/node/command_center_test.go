@@ -532,35 +532,6 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 		t.Fatalf("expected %s notice resolved, got %+v", fullKeyA, host.resolved)
 	}
 
-	// 8. Reconciling brief schedules creates, updates, and removes schedules cleanly.
-	charterWithBrief := assistant.Charter{
-		Project:  projA,
-		Lead:     assistant.LeadBot,
-		Autonomy: assistant.AutonomyPropose,
-		Brief:    assistant.BriefSchedule{Enabled: true, Weekdays: []int{1, 2, 3, 4, 5}, Hour: 9, Minute: 0, Timezone: "UTC"},
-	}
-	if err := reconcileCharterBriefSchedule(context.Background(), host, charterWithBrief); err != nil {
-		t.Fatalf("reconcileCharterBriefSchedule create: %v", err)
-	}
-	if sched, ok := host.schedules[briefScheduleKey(projA)]; !ok || !sched.Enabled || sched.Topic != wakeTopicBrief || sched.Missed != native.WakeMissedCoalesce {
-		t.Fatalf("unexpected reconciled schedule: %+v", host.schedules)
-	}
-	// Idempotent second reconcile does not bump revision.
-	rev1 := host.schedules[briefScheduleKey(projA)].Revision
-	if err := reconcileCharterBriefSchedule(context.Background(), host, charterWithBrief); err != nil {
-		t.Fatalf("reconcileCharterBriefSchedule no-op: %v", err)
-	}
-	if host.schedules[briefScheduleKey(projA)].Revision != rev1 {
-		t.Fatalf("no-op reconcile unexpectedly bumped revision from %d to %d", rev1, host.schedules[briefScheduleKey(projA)].Revision)
-	}
-	// Disabling removes the schedule.
-	charterWithBrief.Brief.Enabled = false
-	if err := reconcileCharterBriefSchedule(context.Background(), host, charterWithBrief); err != nil {
-		t.Fatalf("reconcileCharterBriefSchedule disable: %v", err)
-	}
-	if _, exists := host.schedules[briefScheduleKey(projA)]; exists {
-		t.Fatalf("disabled brief schedule was not removed: %+v", host.schedules)
-	}
 }
 
 func jsonNumber(n uint64) string {

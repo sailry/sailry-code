@@ -44,6 +44,7 @@ type lookup struct {
 // View is owned by one project page. All state mutations run on the UI
 // thread. Each request captures its own inputs before leaving that thread.
 type View struct {
+	Recovering                         func() bool
 	Window                             *mygo.Window
 	Links                              func(context.Context, string, string) document.Links
 	projectName, computer, toast, menu string

@@ -69,6 +69,8 @@ Linux), then launch Code Desktop:
 ```sh
 just desktop               # Default profile ~/.sailry-code (preserves ~/.sailry migration)
 just desktop dev           # Isolated Code dev profile ~/.sailry-code-dev
+just demo                  # Seeded Chinese Code workspace, equivalent to just desktop demo zh-CN
+just desktop demo en       # Separate English demo workspace
 just desktop native-smoke  # Isolated checkout profile .runtime/profiles/native-smoke
 ```
 
@@ -162,6 +164,32 @@ just --fmt --check
 
 For storage tests, run `just native` and set `SAILRY_TURSO_LIB` to the library
 path it prints before running `just test`.
+
+### Desktop memory stress
+
+With a local Harness checkout containing the stress tests and the staged Turso
+library, run `just stress-memory` on macOS or Linux (arm64 or amd64). The suite
+uses isolated test processes, temporary databases and synthetic conversations.
+It touches 640 MiB of temporary pages by default and keeps about 200 MiB live.
+`just stress-memory 2816` raises the combined load to about 3 GiB. Allow extra
+headroom for the toolchain and native libraries.
+
+The eight accelerated bursts advance the governor clock between sweeps. Each
+burst starts with a baseline GC. Reported CPU time, elapsed time, stop-the-world
+pause and additional forced collections cover the second sweep only. CPU time
+sums work across cores. To also observe natural reclamation over two real
+intervals, run `SAILRY_MEMORY_REALTIME=1 just stress-memory 2816` (adds 245 s).
+The real-time test permits the runtime to return pages before the second sweep.
+
+The suite also reopens 2,048 history records 16 times, switches and closes child
+tabs in a fixed inventory, verifies that the window reuses scroll handles, and
+opens a 3072 × 3072 image six times with HTML and Markdown previews. It checks
+for reachable closed objects and applies regression budgets of 4 MiB for closed
+histories and 2 MiB for the post-warmup tab heap. Set `SAILRY_CHILD_HEAP_DIR`
+to an existing directory to compare the first and last post-close heap profiles
+with `go tool pprof -base`. Go heap tests exclude the native window and GPU.
+For a running desktop, compare OS footprint separately and use binary heap
+profiles. Formatting large stack tables with `debug=1` can distort peak usage.
 
 ### Cross-OS vet, race detector, integration & parity
 

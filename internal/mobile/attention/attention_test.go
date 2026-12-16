@@ -126,7 +126,7 @@ func TestActionGates(t *testing.T) {
 
 func TestSessionScopedPrompts(t *testing.T) {
 	source := obj{"entry": "e", "index": 0}
-	a := obj{"session": sessionID, "state": "pending", "id": requestID}
+	a := obj{"session": sessionID, "state": "pending", "id": requestID, "auto_at_ms": int64(1800000000123)}
 	question := obj{"session": sessionID, "state": obj{"kind": "pending"}, "id": sessionID}
 	spec := obj{"prompt": "why", "input": obj{"kind": "text", "max_bytes": 3}}
 	entry := obj{"id": "e", "parts": []obj{command("tool_call", obj{"summary": obj{"question": spec}})}}
@@ -136,6 +136,9 @@ func TestSessionScopedPrompts(t *testing.T) {
 	p, sources := inspect(view, sessionID)
 	if len(p.requests) != 2 || p.turn != requestID || len(sources) != 1 || str(sources[0], "entry") != "e" {
 		t.Fatalf("%#v %#v", p, sources)
+	}
+	if p.requests[0].autoAtMs != 1800000000123 || p.requests[1].autoAtMs != 0 {
+		t.Fatal("host deadlines leaked across interactions")
 	}
 	if strings.Contains(wire.Encode(p.requests[0].spec), "private") || p.requests[0].build("approve", nil, 1) != nil {
 		t.Fatal("unsafe approval")

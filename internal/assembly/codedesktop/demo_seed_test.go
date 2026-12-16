@@ -2,6 +2,7 @@ package codedesktop
 
 import (
 	"context"
+	"github.com/sailry/sailry-code/internal/assembly/codedesktop/internal/demoi18n"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,30 +19,16 @@ import (
 
 func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		locale            string
-		wantBeacon        string
-		wantDefaultTeam   string
-		wantDesignTeam    string
-		wantQuestionStart string
-	}{
-		{
-			locale:            "zh-CN",
-			wantBeacon:        "灯塔文档",
-			wantDefaultTeam:   "默认群组",
-			wantDesignTeam:    "体验设计组",
-			wantQuestionStart: "在窄窗口里",
-		},
-		{
-			locale:            "en",
-			wantBeacon:        "Beacon Docs",
-			wantDefaultTeam:   "Default Group",
-			wantDesignTeam:    "Experience Design",
-			wantQuestionStart: "In narrow windows",
-		},
-	} {
-		t.Run(tc.locale, func(t *testing.T) {
+	for _, locale := range []string{"zh-CN", "en"} {
+		t.Run(locale, func(t *testing.T) {
 			t.Parallel()
+			catalog, err := demoi18n.Load(locale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if catalog.BeaconName == "" || catalog.T2Question == "" || (locale == "en") != (catalog.BeaconName == "Beacon Docs") {
+				t.Fatal("wrong demo locale")
+			}
 			root := t.TempDir()
 			profileDir := filepath.Join(root, "profile")
 			projectRoot := filepath.Join(root, "projects")
@@ -72,18 +59,25 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				Root:        root,
 				ProfileDir:  profileDir,
 				ProjectRoot: projectRoot,
-				Locale:      tc.locale,
+				Locale:      locale,
 				Node:        n,
 			}
 			if err := DemoSeed(t.Context(), workspace); err != nil {
-				t.Fatalf("DemoSeed(%s): %v", tc.locale, err)
+				t.Fatalf("DemoSeed(%s): %v", locale, err)
 			}
 
 			// Calling DemoSeed a second time must be idempotent/retry-safe.
 			if err := DemoSeed(t.Context(), workspace); err != nil {
-				t.Fatalf("DemoSeed(%s) retry: %v", tc.locale, err)
+				t.Fatalf("DemoSeed(%s) retry: %v", locale, err)
 			}
 
+			var planList workitems.ProjectReports
+			if err := demoReportsCall(t.Context(), workspace, "project_reports", workitems.ReportPlan{}, &planList); err != nil {
+				t.Fatal(err)
+			}
+			if len(planList.Plans) != 4 || len(planList.Deliveries) != 1 || !planList.Plans[3].Paused || planList.Plans[0].Next == 0 || planList.Deliveries[0].Session == (protocol.SessionID{}) {
+				t.Fatalf("unexpected seeded reports: %+v", planList)
+			}
 			// Verify projects.
 			projects, err := listDemoProjects(t.Context(), workspace)
 			if err != nil {
@@ -94,8 +88,8 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			}
 			beaconPath := canonicalDemoPath(filepath.Join(projectRoot, "beacon-docs"))
 			beaconProj, ok := projects[beaconPath]
-			if !ok || beaconProj.Name != tc.wantBeacon {
-				t.Fatalf("beacon project = %+v, want %q", beaconProj, tc.wantBeacon)
+			if !ok || beaconProj.Name != catalog.BeaconName {
+				t.Fatalf("beacon project = %+v, want %q", beaconProj, catalog.BeaconName)
 			}
 			harborPath := canonicalDemoPath(filepath.Join(projectRoot, "harbor-api"))
 			harborProj, ok := projects[harborPath]
@@ -117,15 +111,15 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 				if len(team.Members) == 0 || team.Lead == nil || *team.Lead != team.Members[0] {
 					t.Fatalf("demo group %s has no designated coordinator among its members: %+v", team.Key, team)
 				}
-				if team.Name == tc.wantDefaultTeam {
+				if team.Name == catalog.DefaultTeamName {
 					foundDefault = true
 				}
-				if team.Name == tc.wantDesignTeam {
+				if team.Name == catalog.DesignTeamName {
 					foundDesign = true
 				}
 			}
 			if !foundDefault || !foundDesign {
-				t.Fatalf("teams = %+v, want %q and %q", teams, tc.wantDefaultTeam, tc.wantDesignTeam)
+				t.Fatalf("teams = %+v, want %q and %q", teams, catalog.DefaultTeamName, catalog.DesignTeamName)
 			}
 
 			rolesOut, err := workspace.Do(t.Context(), protocol.Command{Kind: "list_roles"})
@@ -150,14 +144,42 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			if err != nil || len(state.Channels) != 1 || state.Channels[0].Enabled || state.Channels[0].TargetRecipient == "" {
 				t.Fatalf("expected one offline demo channel, got %d: %v", len(state.Channels), err)
 			}
-			for _, project := range []protocol.ProjectID{harborProj.ID, beaconProj.ID} {
-				sources, err := store.ListProjectSources(project)
-				if err != nil || len(sources) != 1 || sources[0].Enabled || sources[0].SubscriptionContact != state.Channels[0].TargetRecipient {
-					t.Fatalf("demo subscription for %v: %v (%v)", project, sources, err)
+
+			for _, sample := range []struct {
+				project                          protocol.ProjectID
+				name, pending, processed, status string
+			}{
+				{harborProj.ID, catalog.HarborName, catalog.HarborIssue, catalog.T3Title, workitems.TriagePromoted},
+				{beaconProj.ID, catalog.BeaconName, catalog.BeaconIssue, catalog.DuplicateTitle, workitems.TriageDismissed},
+			} {
+				sources, err := store.ListProjectSources(sample.project)
+				if err != nil || len(sources) != 1 || sources[0].Enabled || !sources[0].TaskSource() ||
+					sources[0].SubscriptionContact != state.Channels[0].TargetRecipient ||
+					sources[0].Name != sample.name || sources[0].Mode != workitems.SourceCollect {
+					t.Fatalf("demo subscription for %v: %v (%v)", sample.project, sources, err)
 				}
-				feedback, err := store.ListTriageItems(project, false)
-				if err != nil || len(feedback) != 1 || feedback[0].SourceID != sources[0].ID || feedback[0].Title == "" {
-					t.Fatalf("demo feedback for %v: %v (%v)", project, feedback, err)
+				feedback, err := store.ListTriageItems(sample.project, true)
+				if err != nil || len(feedback) != 7 {
+					t.Fatalf("demo feedback for %v: got %d items, want 7: %v (%v)", sample.project, len(feedback), feedback, err)
+				}
+				seen := map[string]string{}
+				statusCounts := map[string]int{}
+				labeled := 0
+				for _, item := range feedback {
+					if item.SourceID != sources[0].ID || item.Title == "" || item.Summary == "" {
+						t.Fatalf("incomplete demo feedback: %+v", item)
+					}
+					statusCounts[item.Status]++
+					seen[item.Title] = item.Status
+					if item.Author == "" || len(item.Labels) == 0 {
+						labeled++
+					}
+					if item.Status == workitems.TriagePromoted && item.CardID != 3 {
+						t.Fatalf("expected a link to #T-3, got %d", item.CardID)
+					}
+				}
+				if seen[sample.pending] != workitems.TriageOpen || seen[sample.processed] != sample.status || statusCounts[workitems.TriageOpen] != 4 || statusCounts[workitems.TriageDismissed] < 2 || labeled != 0 {
+					t.Fatalf("unexpected inbox items for %s: statuses=%v titles=%v unlabeled=%d", sample.name, statusCounts, seen, labeled)
 				}
 			}
 			items, _, groups, err := store.ReadWithGroups()
@@ -348,8 +370,8 @@ func TestDemoSeedBilingualWorkspacesAndRetrySafety(t *testing.T) {
 			if needsInputItem.ID == 0 || needsInputItem.Session == (protocol.SessionID{}) || needsInputItem.Assignment == (protocol.SessionID{}) || needsInputItem.WorkExecutor == "" {
 				t.Fatalf("#T-2 needs-input card missing links: %+v", needsInputItem)
 			}
-			if !strings.HasPrefix(needsInputItem.NeedsInput, tc.wantQuestionStart) {
-				t.Fatalf("#T-2 needs_input = %q, want prefix %q", needsInputItem.NeedsInput, tc.wantQuestionStart)
+			if !strings.HasPrefix(needsInputItem.NeedsInput, catalog.T2Question) {
+				t.Fatalf("#T-2 needs_input = %q, want prefix %q", needsInputItem.NeedsInput, catalog.T2Question)
 			}
 			if reviewItem.ID == 0 || reviewItem.Delivery == "" || reviewItem.Session == (protocol.SessionID{}) || reviewItem.Assignment == (protocol.SessionID{}) ||
 				reviewItem.SourceGroup == "" || !reviewItem.BelongsToGroup(reviewItem.Owner) ||
@@ -450,7 +472,10 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 	}
 
 	// Simulate interruption after creating Beacon Docs, one Bot and the first card.
-	copy := demoCatalogFor("en")
+	copy, err := demoi18n.Load("en")
+	if err != nil {
+		t.Fatal(err)
+	}
 	beaconDir := filepath.Join(projectRoot, "beacon-docs")
 	if err := seedBeaconDocsRepo(beaconDir, copy); err != nil {
 		t.Fatal(err)
@@ -460,7 +485,7 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	beacon, err := ensureDemoProject(t.Context(), workspace, existingProjects, protocol.ProjectsDraft{
-		Name:       copy.beaconName,
+		Name:       copy.BeaconName,
 		Path:       beaconDir,
 		Source:     protocol.ProjectsSource{Kind: "local"},
 		Appearance: protocol.ProjectsAppearance{Icon: "book", Color: "teal"},
@@ -470,20 +495,20 @@ func TestDemoSeedPartialRetryIdempotency(t *testing.T) {
 	}
 	_, err = ensureDemoRole(t.Context(), workspace, roleSpec{
 		key:          "ux_designer",
-		name:         copy.mayaName,
-		description:  copy.mayaDesc,
-		instructions: copy.mayaInstructions,
+		name:         copy.MayaName,
+		description:  copy.MayaDesc,
+		instructions: copy.MayaInstructions,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := workitems.NewStore(profileDir)
 	t1, err := store.Create(workitems.Draft{
-		Title:              copy.t1Title,
+		Title:              copy.T1Title,
 		Node:               n.ID(),
 		Project:            beacon.ID,
-		Description:        copy.t1Desc,
-		AcceptanceCriteria: copy.t1Criteria,
+		Description:        copy.T1Desc,
+		AcceptanceCriteria: copy.T1Criteria,
 		Owner:              "self",
 	})
 	if err != nil {

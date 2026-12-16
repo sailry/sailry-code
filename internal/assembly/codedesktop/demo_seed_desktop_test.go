@@ -2,13 +2,15 @@ package codedesktop_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
+	"github.com/sailry/sailry-code/internal/assembly/codedesktop/internal/demoi18n"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
@@ -19,30 +21,15 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/node"
 )
 
-// TestDemoSeedDesktopChecklist opens Work in both demo locales: the seeded
-// Bots and projects are in the sidebar under the Records entry, with no Board
-// or Inbox page left, and Records opens on the seeded history.
+// Check the workspace and private reports against a live demo node in both locales.
 func TestDemoSeedDesktopChecklist(t *testing.T) {
-	for _, tc := range []struct {
-		locale         string
-		wantBeacon     string
-		wantHarbor     string
-		absentNavItems []string
-	}{
-		{
-			locale:         "zh-CN",
-			wantBeacon:     "灯塔文档",
-			wantHarbor:     "星港接口",
-			absentNavItems: []string{"总览", "团队", "角色", "设计负责人", "平台负责人", "版本发布协作群"},
-		},
-		{
-			locale:         "en",
-			wantBeacon:     "Beacon Docs",
-			wantHarbor:     "Harbor API",
-			absentNavItems: []string{"Overview", "Teams", "Roles", "Design Lead", "Platform Lead", "Release Coordination"},
-		},
-	} {
-		t.Run(tc.locale, func(t *testing.T) {
+	catalog := i18n.New(assistant.Locales)
+	for _, locale := range []string{"zh-CN", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			demo, err := demoi18n.Load(locale)
+			if err != nil {
+				t.Fatal(err)
+			}
 			root := t.TempDir()
 			profile := filepath.Join(root, "profile")
 			projectRoot := filepath.Join(root, "projects")
@@ -68,20 +55,20 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				Root:        root,
 				ProfileDir:  profile,
 				ProjectRoot: projectRoot,
-				Locale:      tc.locale,
+				Locale:      locale,
 				Node:        owner,
 			}
 			if err := codedesktop.DemoSeed(t.Context(), workspace); err != nil {
-				t.Fatalf("DemoSeed(%s): %v", tc.locale, err)
+				t.Fatalf("DemoSeed(%s): %v", locale, err)
 			}
 
 			n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 			w := n.Connect(codedesktop.ForProfile(profile))
-			w.Tester.SetLocale(tc.locale)
+			w.Tester.SetLocale(locale)
 			w.Tester.SetSize(1600, 920)
 			w.App.Navigate(assistant.PageID)
 
-			labelIn := func(key string) string { return i18n.In(tc.locale, key) }
+			labelIn := func(key string) string { return catalog.In(locale, key) }
 			mainBounds := func() ui.Rect {
 				main, _ := assistantColumnsWithLabels(w, labelIn)
 				return main
@@ -92,21 +79,23 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 
 			// Harness modules/bot renders the flat Bot & Group sidebar, clickable
 			// task links, and Sailry Code's Tasks/Projects inspector slots.
-			firstBot := "Liam Park"
-			defaultGroup := "Default Group"
-			if tc.locale == "zh-CN" {
-				firstBot = "陆沉"
-				defaultGroup = "默认群组"
-			}
 			w.Await("Bot workspace did not render seeded Bots, Groups, and live task strips", func() bool {
-				return w.Tester.HasText(firstBot) && w.Tester.HasText(defaultGroup) && w.Tester.HasText("#T-5")
+				return w.Tester.HasText(demo.LiamName) && w.Tester.HasText(demo.DefaultTeamName) && w.Tester.HasText("#T-5")
 			})
 			if w.Tester.HasText(labelIn("composer_notice_select_model")) || w.Tester.HasText(labelIn("composer_notice_no_model")) {
 				t.Fatalf("demo Bot workspace unexpectedly displayed a missing-model composer warning")
 			}
 
 			sb := sidebarBounds()
-			for _, absent := range slices.Clone(tc.absentNavItems) {
+			var absentNavItems []string
+			raw, err := os.ReadFile(filepath.Join("testdata", "locales", locale+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &absentNavItems); err != nil {
+				t.Fatal(err)
+			}
+			for _, absent := range absentNavItems {
 				if _, ok := assistantColumnControl(w, sb, ui.RoleDisclosure, absent); ok {
 					t.Fatalf("navigation unexpectedly rendered disclosure %q", absent)
 				}
@@ -118,6 +107,50 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			if items, err := workitems.NewStore(profile).List(); err != nil || len(items) == 0 {
 				t.Fatalf("the demo seeded no work: %+v, %v", items, err)
 			}
+			click := func(name string) {
+				t.Helper()
+				w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, name))
+			}
+			click(labelIn("tasks_project_reports"))
+			w.Await("report plans", func() bool {
+				return w.Tester.HasText(demo.Plans.DailyName) && w.Tester.HasText(demo.Plans.WeeklyName)
+			})
+			w.Await("report details", func() bool { return w.Tester.HasText(labelIn("tasks_plan_next")) })
+			for _, btn := range w.Tester.AccessAll() {
+				if btn.Role == ui.RoleButton && strings.HasPrefix(btn.Name, demo.Plans.DailyName+" ") {
+					click(btn.Name)
+					break
+				}
+			}
+			w.Await("daily report details", func() bool { return w.Tester.HasText(labelIn("tasks_plan_chat")) })
+			click(labelIn("tasks_plan_edit"))
+			w.Await("report form", func() bool { return w.Tester.HasText(labelIn("tasks_plan_name")) })
+			click(labelIn("tasks_charter_save"))
+			w.Await("dismiss report form", func() bool { return !w.Tester.HasText(labelIn("tasks_plan_name")) })
+			click(labelIn("tasks_plan_pause"))
+			w.Await("paused report", func() bool {
+				btn, ok := w.Tester.AccessByRole(ui.RoleButton, labelIn("tasks_plan_resume"))
+				return ok && !btn.Disabled
+			})
+			click(labelIn("tasks_plan_resume"))
+			w.Await("resumed report", func() bool {
+				btn, ok := w.Tester.AccessByRole(ui.RoleButton, labelIn("tasks_plan_pause"))
+				return ok && !btn.Disabled
+			})
+			click(labelIn("tasks_report_deliveries"))
+			w.Await("report in private chat", func() bool {
+				return !w.Tester.HasText(labelIn("tasks_plan_next")) && w.Tester.HasText(labelIn("tasks_plan_chat"))
+			})
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleLink, "#T-5"))
+			w.Await("report task details", func() bool { return w.Tester.HasText(demo.T5Title) })
+			click(labelIn("close"))
+			click(labelIn("tasks_plan_chat"))
+			w.Await("opened report chat", func() bool {
+				return w.App.Page == assistant.PageID && w.Tester.HasText(demo.Plans.DailyName) && !w.Tester.HasText(labelIn("tasks_plan_chat"))
+			})
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleLink, "#T-2"))
+			w.Await("chat task details", func() bool { return w.Tester.HasText(demo.T2Title) })
+
 		})
 	}
 }

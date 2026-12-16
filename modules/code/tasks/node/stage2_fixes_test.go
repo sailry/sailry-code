@@ -3,7 +3,6 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -457,187 +456,7 @@ func TestStage2L5OldLeadSessionAndMismatchedRosterCannotBind(t *testing.T) {
 	}
 }
 
-func TestStage2L6L7BriefNoChangesBudgetFallbackAndRestartDedupe(t *testing.T) {
-	profile := t.TempDir()
-	store := assistant.NewStore(profile)
-	nodeID := protocol.NodeID{1}
-	proj := protocol.ProjectID{6, 7}
-	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-
-	host := &p2FakeHost{
-		fakeCommandCenterHost: fakeCommandCenterHost{
-			nodeID:   nodeID,
-			now:      now,
-			projects: map[protocol.ProjectID]string{proj: "Alpha"},
-		},
-	}
-	svc := &BoardService{host: host, store: store}
-	host.svc = svc
-
-	if _, err := store.SaveCharter(assistant.Charter{
-		Project: proj, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose,
-		Heartbeat: 30, DailyWakeLimit: 1,
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
-	// Seed 1 unowned todo and advance both brief & heartbeat cursors + open brief.
-	if _, err := store.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "Unowned todo"}); err != nil {
-		t.Fatal(err)
-	}
-	_, ch, _, err := store.PostReport(assistant.Report{
-		Project: proj, Kind: assistant.ReportKindBrief, Health: assistant.HealthOnTrack, Summary: "Seed brief", At: now.Add(-time.Hour).UnixMilli(),
-	}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AdvanceCharterHeartbeatCursor(proj, ch.Cursor, ch.InboxCursor); err != nil {
-		t.Fatal(err)
-	}
-
-	// L6: With 1 unowned todo + 1 open brief and NOTHING new ->
-	// brief wake writes Go "no changes" brief (0 turns) AND heartbeat queues nothing (0 turns)!
-	payload, _ := json.Marshal(briefWakePayload{Project: proj.String()})
-	evNoChange := testEventID()
-	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
-		ID: evNoChange, Topic: wakeTopicBrief, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 0 {
-		t.Fatalf("no-change brief queued %d turns; want 0", len(host.turns))
-	}
-	reps, _ := store.ListReports(proj, 10)
-	if len(reps) != 2 || reps[0].Summary != assistant.NoChangeBriefSummary {
-		t.Fatalf("expected Go no-changes brief, got %+v", reps)
-	}
-	if len(host.published) != 0 || len(host.resolved) != 0 || len(host.schedules) != 0 {
-		t.Fatalf("quiet brief changed notifications or scheduled delivery: published=%v resolved=%v schedules=%v", host.published, host.resolved, host.schedules)
-	}
-	if inbox, err := store.ListInbox(proj, true); err != nil || len(inbox) != 1 || inbox[0].Report != reps[1].ID || inbox[0].State != assistant.InboxOpen {
-		t.Fatalf("quiet brief displaced the open brief: %+v, %v", inbox, err)
-	}
-	if current, ok, err := store.ReadCharter(proj); err != nil || !ok || current.Status != ch.Status || current.StatusAt != ch.StatusAt {
-		t.Fatalf("quiet brief replaced the last project update: %+v, %v", current, err)
-	}
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 0 {
-		t.Fatalf("no-change heartbeat queued %d turns; want 0", len(host.turns))
-	}
-
-	// L7 restart dedupe: simulate restart (new BoardService + Store) replaying evNoChange -> still 2 briefs (no duplicate)!
-	restartedStore := assistant.NewStore(profile)
-	host.svc = &BoardService{host: host, store: restartedStore}
-	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
-		ID: evNoChange, Topic: wakeTopicBrief, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if reps2, _ := restartedStore.ListReports(proj, 10); len(reps2) != 2 {
-		t.Fatalf("replayed brief after restart created duplicate: %+v", reps2)
-	}
-
-	// L7 cursor rule: post_project_report advances Cursor/InboxCursor ONLY for kind=brief in a Daily brief wake turn!
-	if _, err := restartedStore.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "New change"}); err != nil {
-		t.Fatal(err)
-	}
-	catalog, _ := loadCatalog()
-	var postSpec native.ToolSpec
-	for _, s := range catalog.Tools {
-		if s.Name == "post_project_report" {
-			postSpec = s
-		}
-	}
-	beforeCursors, _, _ := restartedStore.ReadCharter(proj)
-	// Ad-hoc update in manual chat -> does NOT advance Cursor.
-	manualInv := &native.AgentInvocation{Session: protocol.Session{ID: protocol.SessionID{0x88}}}
-	postManual, _ := buildPostProjectReportTool(postSpec, host, host.svc, manualInv, proj)
-	if res := postManual.Execute(context.Background(), native.ToolRequest{
-		Arguments: json.RawMessage(`{"kind":"update","health":"on_track","summary":"Ad-hoc update"}`),
-	}); res.Failure != nil {
-		t.Fatalf("manual update failed: %+v", res.Failure)
-	}
-	if res := postManual.Execute(context.Background(), native.ToolRequest{
-		Arguments: json.RawMessage(`{"kind":"brief","health":"on_track","summary":"Manual brief"}`),
-	}); res.Failure != nil {
-		t.Fatalf("manual brief failed: %+v", res.Failure)
-	}
-	afterManual, _, _ := restartedStore.ReadCharter(proj)
-	if afterManual.Cursor != beforeCursors.Cursor || afterManual.InboxCursor != beforeCursors.InboxCursor {
-		t.Fatalf("non-wake report unexpectedly advanced cursors: before=(%d,%d) after=(%d,%d)",
-			beforeCursors.Cursor, beforeCursors.InboxCursor, afterManual.Cursor, afterManual.InboxCursor)
-	}
-
-	// A legacy limit of one and prior heartbeat usage cannot block scheduled briefs.
-	if _, _, _, _, err := restartedStore.ReserveProjectWakeBudget(proj, now, "hb-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicBrief, Payload: payload,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(host.turns) != 1 || host.turns[0].Origin.Label != dailyBriefOriginLabel {
-		t.Fatalf("scheduled brief was blocked by per-project daily wake budget: turns=%+v", host.turns)
-	}
-
-	// When Harness daily turn budget is spent (ErrorCodeLimitExceeded), brief wake writes Go-generated digest brief!
-	host.queueTurnErr = &protocol.Fault{Code: protocol.ErrorCodeLimitExceeded, Message: "daily module turn limit reached"}
-	repsBeforeFallback, _ := restartedStore.ListReports(proj, 20)
-	evFallback := testEventID()
-	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
-		ID: evFallback, Topic: wakeTopicBrief, Payload: payload,
-	}); err != nil {
-		t.Fatalf("brief wake on budget spent returned error: %v", err)
-	}
-	repsAfterFallback, _ := restartedStore.ListReports(proj, 20)
-	if len(repsAfterFallback) != len(repsBeforeFallback)+1 || !strings.Contains(repsAfterFallback[0].Summary, "Automated digest brief (host limit reached)") {
-		t.Fatalf("expected Go-generated digest brief when budget spent, got %+v", repsAfterFallback)
-	}
-	host.queueTurnErr = nil
-
-	// Simulate restart + new board change + budget reset before Harness replays evFallback:
-	// handleBriefWake MUST skip early via persisted WakeHandled and queue 0 extra turns / write 0 extra briefs!
-	restartedStore2 := assistant.NewStore(profile)
-	host.svc = &BoardService{host: host, store: restartedStore2}
-	if _, err := restartedStore2.Create(assistant.Draft{Node: nodeID, Project: proj, Title: "After fallback"}); err != nil {
-		t.Fatal(err)
-	}
-	turnsBeforeReplay := len(host.turns)
-	repsBeforeReplay, _ := restartedStore2.ListReports(proj, 20)
-	if err := handleBriefWake(context.Background(), host, native.WakeEvent{
-		ID: evFallback, Topic: wakeTopicBrief, Payload: payload,
-	}); err != nil {
-		t.Fatalf("replayed fallback brief wake returned error: %v", err)
-	}
-	if len(host.turns) != turnsBeforeReplay {
-		t.Fatalf("replayed evFallback after restart + new change queued extra turn: %d -> %d", turnsBeforeReplay, len(host.turns))
-	}
-	if repsAfterReplay, _ := restartedStore2.ListReports(proj, 20); len(repsAfterReplay) != len(repsBeforeReplay) {
-		t.Fatalf("replayed evFallback wrote duplicate brief: %d -> %d", len(repsBeforeReplay), len(repsAfterReplay))
-	}
-
-	// Brief wake turn calling post_project_report(kind=brief) DOES advance Cursor & InboxCursor!
-	restartedStore = restartedStore2
-	wakeInv := &native.AgentInvocation{Session: protocol.Session{ID: protocol.SessionID{0x88}}}
-	wakeInv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: dailyBriefOriginLabel}
-	postWake, _ := buildPostProjectReportTool(postSpec, host, host.svc, wakeInv, proj)
-	beforeWake, _, _ := restartedStore.ReadCharter(proj)
-	if res := postWake.Execute(context.Background(), native.ToolRequest{
-		Arguments: json.RawMessage(`{"kind":"brief","health":"on_track","summary":"Scheduled brief"}`),
-	}); res.Failure != nil {
-		t.Fatalf("wake brief failed: %+v", res.Failure)
-	}
-	afterWake, _, _ := restartedStore.ReadCharter(proj)
-	if afterWake.Cursor <= beforeWake.Cursor {
-		t.Fatalf("scheduled brief wake turn did not advance cursor: %d -> %d", beforeWake.Cursor, afterWake.Cursor)
-	}
-}
-
-func TestStage2L9NeedsInput30MinTimerWithHeartbeatOff(t *testing.T) {
+func TestStage2L9NeedsInput30MinTimer(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	nodeID := protocol.NodeID{1}
 	proj := protocol.ProjectID{9}
@@ -653,9 +472,8 @@ func TestStage2L9NeedsInput30MinTimerWithHeartbeatOff(t *testing.T) {
 	svc := &BoardService{host: host, store: store}
 	host.svc = svc
 
-	// Heartbeat is OFF (Heartbeat == 0), Autonomy == propose.
 	if _, err := store.SaveCharter(assistant.Charter{
-		Project: proj, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose, Heartbeat: 0,
+		Project: proj, Lead: assistant.LeadBot, Autonomy: assistant.AutonomyPropose,
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +558,7 @@ func TestStage2L9NeedsInput30MinTimerWithHeartbeatOff(t *testing.T) {
 	}
 }
 
-func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedulesAndScheduleError(t *testing.T) {
+func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedules(t *testing.T) {
 	store := assistant.NewStore(t.TempDir())
 	proj := protocol.ProjectID{10}
 	orphanProj := protocol.ProjectID{10, 99}
@@ -812,16 +630,15 @@ func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedulesAndScheduleError(t *test
 	host.queueTurnErr = nil
 
 	// 3. Reconcile on open removes schedules for projects with no charter OR where ProjectExists is false,
-	// and persists/retries Charter.ScheduleError without bumping Revision!
 	if _, err := store.SaveCharter(assistant.Charter{
-		Project: missingProj, Lead: assistant.LeadBot, Heartbeat: 15,
+		Project: missingProj, Lead: assistant.LeadBot,
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
 	// Seed schedules for orphanProj (no charter) and missingProj (ProjectExists==false).
 	host.schedules = map[string]native.WakeSchedule{
-		briefScheduleKey(orphanProj):      {Key: briefScheduleKey(orphanProj), Revision: 1, Enabled: true},
-		heartbeatScheduleKey(missingProj): {Key: heartbeatScheduleKey(missingProj), Revision: 1, Enabled: true},
+		sourcePollKey(orphanProj):  {Key: sourcePollKey(orphanProj), Revision: 1, Enabled: true},
+		sourcePollKey(missingProj): {Key: sourcePollKey(missingProj), Revision: 1, Enabled: true},
 		needsInputScheduleKey(99, 1): {
 			Key: needsInputScheduleKey(99, 1), Revision: 1, Enabled: true,
 			Payload: json.RawMessage(`{"project":"` + missingProj.String() + `","item":99,"work_revision":1}`),
@@ -830,34 +647,16 @@ func TestStage2L10QueueLeadTurnErrorCodesOrphanSchedulesAndScheduleError(t *test
 	if err := reconcileAllAssistantSchedules(context.Background(), host, store); err != nil {
 		t.Fatalf("reconcileAllAssistantSchedules failed: %v", err)
 	}
-	if _, ok := host.schedules[briefScheduleKey(orphanProj)]; ok {
+	if _, ok := host.schedules[sourcePollKey(orphanProj)]; ok {
 		t.Fatal("orphan schedule without charter was not removed")
 	}
-	if _, ok := host.schedules[heartbeatScheduleKey(missingProj)]; ok {
+	if _, ok := host.schedules[sourcePollKey(missingProj)]; ok {
 		t.Fatal("schedule for non-existent project was not removed")
 	}
 	if _, ok := host.schedules[needsInputScheduleKey(99, 1)]; ok {
 		t.Fatal("needs-input schedule for non-existent project was not removed")
 	}
 
-	// Schedule reconcile error is stored in Charter.ScheduleError without bumping Revision, and cleared on retry!
-	cActive, _, _ := store.ReadCharter(proj)
-	cActive.Heartbeat = 30
-	cActive, err = store.SaveCharter(cActive, cActive.Revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host.setScheduleErr = errors.New("dispatch calendar offline")
-	withErr, err := reconcileCharterAndRecordError(context.Background(), host, store, cActive)
-	if err == nil || withErr.ScheduleError == "" || withErr.Revision != cActive.Revision {
-		t.Fatalf("expected ScheduleError recorded without bumping Revision: charter=%+v err=%v", withErr, err)
-	}
-	// Retry when dispatch recovers clears ScheduleError (without bumping Revision).
-	host.setScheduleErr = nil
-	cleared, err := reconcileCharterAndRecordError(context.Background(), host, store, withErr)
-	if err != nil || cleared.ScheduleError != "" || cleared.Revision != cActive.Revision {
-		t.Fatalf("expected ScheduleError cleared on retry: charter=%+v err=%v", cleared, err)
-	}
 }
 
 type oneShotFailQueueHost struct {

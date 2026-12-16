@@ -37,7 +37,7 @@ type thread struct {
 	older, loading, olderError bool
 	observer                   *wire.Observation
 	read                       int64
-	ready, reading             bool
+	ready, reading, opening    bool
 	menu, edit                 string
 	stopped, queueTurn         string
 	queueRevision, queueActive string
@@ -109,6 +109,7 @@ func (a *app) watchThread() {
 		}
 		return
 	}
+	th.opening = true
 	client, repo := a.client, a.repo
 	if repo == nil {
 		repo = inbox.NewRepository(nil)
@@ -123,6 +124,7 @@ func (a *app) watchThread() {
 			th.started, th.question = v.Started, v.Question
 			th.ready = v.Connected
 			if v.Connected {
+				th.opening = false
 				a.outbox.Observe(ch.ID, v.Items)
 			}
 			a.acknowledgeRead()
@@ -130,7 +132,7 @@ func (a *app) watchThread() {
 		err := repo.Follow(th.ctx, client, ch, publish)
 		if err != nil {
 			a.post(th.ctx, func() {
-				th.ready = false
+				th.ready, th.opening = false, false
 				th.observer, th.older, th.loading = nil, false, false
 				if errors.Is(err, inbox.ErrAccessEnded) {
 					a.expireThread(th)
@@ -174,7 +176,13 @@ func (a *app) expireThread(th *thread) {
 }
 
 func (a *app) applyOverview(v inbox.Overview) {
+	wasLive := a.overview.Connected
 	a.overview = v
+	if v.Connected {
+		a.retryUntil = time.Time{}
+	} else if wasLive {
+		a.beginRecovery()
+	}
 	// Invalidate the picker only when a new host snapshot arrives.
 	if th := a.thread; th != nil && th.cfg != nil {
 		th.cfg.models, th.cfg.host = nil, nil
@@ -224,15 +232,18 @@ func (a *app) currentChat() inbox.Chat {
 func (a *app) pullHistory(list ui.Element) {
 	th := a.thread
 	refresh := ui.Local(list, "history", func() ui.RefreshState { return ui.RefreshState{} })
-	available := th.older && th.observer != nil
-	if !available && !refresh.Refreshing {
+	// A pull arms the request. The header owns the only busy indicator.
+	if th.older && th.observer != nil && list.PullToRefresh(refresh) {
+		a.loadHistory()
+	}
+}
+
+func (a *app) loadHistory() {
+	th := a.thread
+	if th == nil || !th.older || th.observer == nil || th.loading {
 		return
 	}
-	refresh.Refreshing = th.loading && available
-	if !list.PullToRefresh(refresh) || !available || th.loading {
-		return
-	}
-	refresh.Refreshing, th.loading, th.olderError = true, true, false
+	th.loading, th.olderError = true, false
 	obs := th.observer
 	go func() {
 		ctx, cancel := context.WithTimeout(th.ctx, 10*time.Second)
@@ -340,11 +351,14 @@ func (a *app) chatView(c *ui.Context) {
 			}
 			name := cmp.Or(strings.TrimSpace(project), strings.TrimSpace(bot.Name), strings.TrimSpace(ch.Title), i18n.T("chat_conversation"))
 			label(c, name, 17, t.Text).Shrink(1).Ellipsis("…")
+			if a.recovering() || a.overview.Connected && (th.opening || th.loading) {
+				viewport.HeaderSpinner(c)
+			}
 		})
 		circle(c, i18n.T("chat_settings"), moreIcon, func() { th.menu = "options" })
 	})
-	if !a.overview.Connected && a.demo == nil && room >= 168 {
-		room -= 64
+	if a.showOffline() && room >= 168 {
+		room -= 72
 		ui.Row(c).Shrink(0).MinHeight(42).Margin(6, 15).Padding(8, 13).Gap(9).Background(t.Warning.Alpha(.11)).Radius(16).AlignItems(ui.Center).Children(func() {
 			icon(c, offlineIcon, 17, t.Warning)
 			info := i18n.T("chat_computer_offline")
@@ -352,7 +366,11 @@ func (a *app) chatView(c *ui.Context) {
 				info = i18n.T("chat_send_when_online")
 			}
 			ui.Text(c, info).FontSize(14).TextColor(t.Warning).Grow(1).Basis(0)
-			label(c, i18n.T("chat_reconnecting"), 14, t.Warning).Shrink(0)
+			retry := i18n.T("home_reconnect")
+			button(ui.Box(c).MinWidth(44).Height(44).Center().Shrink(0), retry, func() {
+				a.beginRecovery()
+				a.reconnect()
+			}).Children(func() { label(c, retry, 14, t.Warning) })
 		})
 	}
 	if ch.ID == "" && len(th.items) == 0 && height-top-bottom >= 425 {
@@ -365,14 +383,31 @@ func (a *app) chatView(c *ui.Context) {
 	th.scroll.FollowEnd = true
 	pending := a.pendingMessages(ch)
 	count := len(th.items)
-	list := viewport.ChatFade(c, ui.List(c, &th.scroll, count+len(pending))).Grow(1).Basis(0).MinHeight(0)
+	prefix := 0
+	if th.older && th.observer != nil {
+		prefix = 1
+	}
+	list := viewport.ChatFade(c, ui.List(c, &th.scroll, prefix+count+len(pending))).Grow(1).Basis(0).MinHeight(0)
 	a.pullHistory(list)
 	list.ItemKey(func(i int) any {
+		if i < prefix {
+			return "history:before"
+		}
+		i -= prefix
 		if i >= count {
 			return pending[i-count].ID
 		}
 		return th.items[i].ID
 	}).Rows(func(row ui.ListRow) {
+		if row.Index < prefix {
+			ui.Row(row.Context).Height(44).Center().Children(func() {
+				if !th.loading {
+					inlineAction(row.Context, i18n.T("chat_history_more"), nil, a.loadHistory)
+				}
+			})
+			return
+		}
+		row.Index -= prefix
 		if row.Index >= count {
 			a.pendingBubble(row.Context, pending[row.Index-count])
 			return

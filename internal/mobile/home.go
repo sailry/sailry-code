@@ -65,10 +65,9 @@ func (a *app) header(c *ui.Context, title string) {
 }
 
 func (a *app) headerAction(c *ui.Context, title string, action func()) {
-	t := c.Theme()
 	ui.Row(c).Height(56).Shrink(0).AlignItems(ui.Center).PaddingX(12).Gap(10).Children(func() {
 		circle(c, i18n.T("common_back"), arrow, a.back)
-		label(c, title, 18, t.Text).Grow(1).Basis(0).TextAlign(ui.Center)
+		viewport.PageTitle(c, title, a.recovering)
 		if action != nil {
 			action()
 		} else {
@@ -104,7 +103,7 @@ func (a *app) pageHeader(c *ui.Context) {
 				return
 			}
 			a.mainHeader(c)
-			if a.tab == 0 && !a.overview.Connected && a.demo == nil {
+			if a.tab == 0 && a.showOffline() {
 				a.offlineBanner(c)
 			}
 		})
@@ -144,11 +143,15 @@ func (a *app) pageHeader(c *ui.Context) {
 func (a *app) mainHeader(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().PaddingX(4).Height(52).AlignItems(ui.Center).Gap(8).Children(func() {
-		label(c, tabs()[a.tab], 28, t.Text).Grow(1)
+		label(c, tabs()[a.tab], 28, t.Text).Shrink(1)
+		if a.recovering() {
+			viewport.HeaderSpinner(c)
+		}
+		ui.Box(c).Grow(1)
 		if a.homePlaceholder() {
 			return
 		}
-		if a.tab != 0 && !a.overview.Connected && a.demo == nil {
+		if a.tab != 0 && a.showOffline() {
 			label(c, i18n.T("chat_reconnecting"), 14, t.Warning)
 		}
 		if a.tab == 0 {
@@ -173,8 +176,6 @@ func (a *app) homePlaceholder() bool {
 		return a.alerts.denied
 	}
 	switch a.tab {
-	case 0:
-		return !a.searching && a.filter == 0 && len(a.overview.Chats) == 0 && (a.overview.Connected || a.demo != nil)
 	case 1:
 		return len(a.overview.Bots) == 0
 	case 2:
@@ -187,13 +188,14 @@ var bellOff = glyph("<path d='M2 2l20 20M8 5a6 6 0 0 1 10 4v4M6 8v4c0 3-2 4-2 5h
 
 func (a *app) emptyHome(c *ui.Context) {
 	ui.Column(c).Grow(1).Basis(0).MinHeight(0).PaddingBottom(dockClearance).Children(func() {
-		if a.tab != 3 && !a.overview.Connected && a.demo == nil {
+		if a.tab != 3 && a.recovering() {
+			return
+		}
+		if a.tab != 3 && a.showOffline() {
 			emptyState(c, offlineIcon, i18n.T("home_waiting_for_your_computer"), "", i18n.T("home_my_devices"), a.showDevices)
 			return
 		}
 		switch a.tab {
-		case 0:
-			emptyState(c, messages, i18n.T("directory_no_conversations"), "", i18n.T("chat_new"), a.newConversation)
 		case 1:
 			emptyState(c, bots, i18n.T("home_no_assistants"), "", i18n.T("contact_new_assistant"), func() { a.push("contacts", wire.Object{"kind": "role"}) })
 		case 2:
@@ -217,7 +219,13 @@ func (a *app) offlineBanner(c *ui.Context) {
 			ui.Spinner(c).Size(16, 16).TextColor(t.Warning)
 		} else {
 			retry := i18n.T("home_reconnect")
-			button(ui.Box(c).MinWidth(44).Height(44).Center(), retry, a.reconnect).Children(func() { label(c, retry, 14, t.Warning) })
+			button(ui.Box(c).MinWidth(44).Height(44).Center(), retry, func() {
+				if wire.LocalOnly(a.address) {
+					a.alerts.toast = i18n.T("home_local_only")
+				}
+				a.beginRecovery()
+				a.reconnect()
+			}).Children(func() { label(c, retry, 14, t.Warning) })
 		}
 	})
 }
@@ -230,6 +238,9 @@ func (a *app) searchHeader(c *ui.Context) {
 			title := i18n.T("home_search_messages")
 			form.Input(c.Key("message-search"), &a.query).Grow(1).Basis(0).MinWidth(0).Height(44).Padding(0).Background(ui.Color{}).Border(0, t.Border).FocusRing(false).Placeholder(title).Label(title).AutoFocus()
 		})
+		if a.recovering() {
+			viewport.HeaderSpinner(c)
+		}
 		inlineAction(c, i18n.T("common_cancel"), nil, a.back)
 	})
 }
@@ -241,22 +252,29 @@ const (
 )
 
 func (a *app) shortcuts(c *ui.Context) {
-	// Fit all five shortcuts across a phone, even at narrower widths.
-	width := viewport.ContentWidth(c) - 32
-	cell := min(76, max(56, width/5))
+	const visible = 4
+	cell := max(1, (viewport.ContentWidth(c)-32)/visible)
 	ui.Column(c).FillWidth().Height(shortcutHeight).Shrink(0).Padding(0, 16, 6, 16).Children(func() {
 		var strip ui.Element
-		if cell*float32(min(5, len(a.overview.Bots))) > width {
-			strip = viewport.Strip(c).Fill()
+		shortcuts := a.overview.Bots
+		first, end := 0, len(shortcuts)
+		if len(shortcuts) > visible {
+			strip = ui.ScrollHorizontal(c).Scrollbars(false).Fill()
+			offset := ui.Local(strip, "shortcuts", func() ui.ScrollState { return ui.ScrollState{} })
+			strip.TrackScroll(offset)
+			// Leave a screen on either side for a fling, without building
+			// every assistant and group avatar in a large directory.
+			start := min(len(shortcuts)-visible, max(0, int(offset.X/cell)))
+			first, end = max(0, start-visible), min(len(shortcuts), start+visible*2+1)
 		} else {
 			strip = ui.Column(c).Fill()
 		}
 		strip.Children(func() {
-			ui.Row(c).Height(88).Children(func() {
-				for _, b := range a.overview.Bots[:min(5, len(a.overview.Bots))] {
-					button(ui.Column(c.Key(b.ID)).Width(cell).Center().Gap(6), b.Name, func() { a.showBot(b) }).Children(func() {
+			ui.Row(c).Height(88).Width(cell * float32(len(shortcuts))).PaddingLeft(cell * float32(first)).Children(func() {
+				for _, b := range shortcuts[first:end] {
+					button(ui.Column(c.Key(b.ID)).Width(cell).Shrink(0).Center().Gap(6), b.Name, func() { a.showBot(b) }).Children(func() {
 						a.drawAvatar(c, b.ID, b.Group, min(52, cell-8), true)
-						label(c, b.Name, 14, c.Theme().Text).MaxWidth(cell - 2)
+						label(c, b.Name, 14, c.Theme().Text).MaxWidth(max(1, cell-8)).Ellipsis("…")
 					})
 				}
 			})
@@ -296,6 +314,9 @@ func (a *app) messageFilters(c *ui.Context, header int, pinned bool) {
 }
 
 func (a *app) connectedBadge(c *ui.Context) {
+	if a.recovering() {
+		return
+	}
 	t := c.Theme()
 	ink, title := t.Success, i18n.T("home_connected")
 	if !a.overview.Connected && a.demo == nil {
@@ -407,7 +428,7 @@ func (a *app) searchResults(c *ui.Context) {
 	panel.Children(func() {
 		viewport.Frame(c).Children(func() {
 			if count == 0 {
-				hint(c, i18n.T("home_no_matches"))
+				ui.Column(c).Fill().PaddingBottom(cover).Center().Children(func() { a.emptyContent(c, search, i18n.T("home_no_matches")) })
 				return
 			}
 			view := ui.List(c.Key(a.query), nil, count+1).Fill().MinHeight(0)
@@ -451,6 +472,26 @@ func (a *app) messagesView(c *ui.Context) {
 				a.messageFilters(c, header, true)
 			})
 		}
+		if count == 0 {
+			// Center in the visible card, excluding the dock and any shortcuts
+			// still on screen. Leave gestures with the list underneath.
+			top := filterHeight + max(0, height-state.Y)
+			ui.Column(c.Key("empty-messages")).Absolute().Top(top).Bottom(dockClearance).Left(16).Right(16).Center().PassThrough().Children(func() {
+				title, symbol := i18n.T("directory_no_conversations"), messages
+				switch a.filter {
+				case 1:
+					title = i18n.T("home_no_unread")
+				case 2:
+					title, symbol = i18n.T("home_no_group_chats"), bots
+				case 3:
+					title, symbol = i18n.T("home_no_pending"), tasksIcon
+				}
+				if a.showOffline() && len(a.overview.Chats) == 0 {
+					title, symbol = i18n.T("home_waiting_for_your_computer"), offlineIcon
+				}
+				a.emptyContent(c, symbol, title)
+			})
+		}
 		// Keep a collapsed strip collapsed when filtering to a short list.
 		content := filterHeight + count*(chatRowHeight+1) - min(1, count)
 		h := view.LayoutBounds().H
@@ -485,17 +526,7 @@ func (a *app) messagesView(c *ui.Context) {
 			}
 			i -= firstChat
 			if i == count {
-				ui.Column(c).PaddingX(16).MinHeight(tail).Children(func() {
-					if count == 0 {
-						switch {
-						case !a.overview.Connected && a.demo == nil:
-							hint(c, i18n.T("home_waiting_for_your_computer"))
-							primary(c, i18n.T("home_my_devices"), a.showDevices)
-						default:
-							hint(c, i18n.T("directory_no_conversations"))
-						}
-					}
-				})
+				ui.Box(c).Height(tail)
 				return
 			}
 			ui.Column(c).MarginX(10).Children(func() {

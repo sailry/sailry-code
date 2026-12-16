@@ -3,7 +3,6 @@ package tasksnode
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -20,7 +19,7 @@ func (h *routingHost) DefaultDirectorySession(context.Context, string, string, s
 	return h.first, nil
 }
 
-func TestDeliveryStaysInOriginAndInspectionUsesDefault(t *testing.T) {
+func TestDeliveryStaysInOrigin(t *testing.T) {
 	for _, kind := range []string{assistant.BotDeskAssociation, assistant.SquadDeskAssociation} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
@@ -47,7 +46,7 @@ func TestDeliveryStaysInOriginAndInspectionUsesDefault(t *testing.T) {
 				projects: map[protocol.ProjectID]string{project: "Example"}, roles: []protocol.RoleProfile{role}, teams: []protocol.TeamProfile{group}, storedSessions: map[protocol.SessionID]protocol.Session{origin: discussion, background: lead}, directorySessions: map[string]protocol.SessionID{id: latest},
 			}}}}
 			svc.host = host
-			ch, err := store.SaveCharter(assistant.Charter{Project: project, Lead: key, Heartbeat: 30}, 0)
+			ch, err := store.SaveCharter(assistant.Charter{Project: project, Lead: key}, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,33 +82,18 @@ func TestDeliveryStaysInOriginAndInspectionUsesDefault(t *testing.T) {
 			inv := native.AgentInvocation{Session: lead}
 			inv.Turn.Roles = lead.Roles
 			inv.Turn.Config.Mode = protocol.WorkModeCode
-			wake := heartbeatOrigin()
+			wake := leadEventOrigin()
 			wake.Module = assistantModuleID
 			inv.Run.TurnOrigin = &wake
 			tools, err := (module{}).ToolsForTurn(ctx, host, &inv)
-			if err != nil || !slices.ContainsFunc(tools, func(tool native.Tool) bool { return tool.Definition.Name == "triage_external_item" }) {
-				t.Fatalf("lead triage tool unavailable: %v", err)
+			if err != nil || !slices.ContainsFunc(tools, func(tool native.Tool) bool { return tool.Definition.Name == "escalate_to_owner" }) {
+				t.Fatalf("lead escalation tool unavailable: %v", err)
 			}
 			inv.Turn.Roles.SelectedRole = protocol.RoleID{99}
 			if botConversation(&inv) {
 				t.Fatal("mismatched speaker inherited lead tools")
 			}
-			ev := native.TurnCompletionEvent{Session: background, Turn: protocol.TurnID{8}, Status: protocol.ConversationStatusCompleted, ReplyText: "## Inspection\n\n- Filed an issue", OriginLabel: wake.Label, OriginModule: wake.Module}
-			(module{}).OnTurnCompleted(ctx, host, ev)
-			(module{}).OnTurnCompleted(ctx, host, ev)
-			wantText := "Example\n\n" + ev.ReplyText
-			if len(host.deliveries) != 1 || host.deliveries[0].Session != first || host.deliveries[0].Text != wantText {
-				t.Fatalf("inspection delivery = %+v, want readable Markdown %q", host.deliveries, wantText)
-			}
-			if strings.Contains(host.deliveries[0].Text, "```report") {
-				t.Fatalf("inspection delivery must not use a report card block: %q", host.deliveries[0].Text)
-			}
-			ev.Turn = protocol.TurnID{9}
-			ev.Status = protocol.ConversationStatusCancelled
-			(module{}).OnTurnCompleted(ctx, host, ev)
-			if len(host.deliveries) != 1 {
-				t.Fatal("cancelled inspection posted a summary")
-			}
+
 		})
 	}
 }
@@ -132,7 +116,7 @@ func (h *archivingDeliveryHost) PostTaskDelivery(ctx context.Context, post nativ
 
 func TestArchiveDuringDeliveryRetriesOnceAndDeduplicates(t *testing.T) {
 	ctx := t.Context()
-	first, second, third := protocol.SessionID{1}, protocol.SessionID{2}, protocol.SessionID{3}
+	first, second := protocol.SessionID{1}, protocol.SessionID{2}
 	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Writer", Revision: 1}
 	host := &archivingDeliveryHost{routingHost: &routingHost{stage2ToolHost: &stage2ToolHost{}, first: first}, next: second}
 	host.roles = []protocol.RoleProfile{role}
@@ -146,13 +130,5 @@ func TestArchiveDuringDeliveryRetriesOnceAndDeduplicates(t *testing.T) {
 	if len(host.deliveries) != 1 || host.deliveries[0].Session != second {
 		t.Fatalf("expected one alert in the new default: %+v", host.deliveries)
 	}
-	host.next = third
-	for range 2 {
-		if err := svc.postLeadDelivery(ctx, host, key, native.TaskDeliveryPost{Session: host.first, DedupKey: "report", Text: "Brief"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(host.deliveries) != 2 || host.deliveries[1].Session != third {
-		t.Fatalf("expected one brief in the new default: %+v", host.deliveries)
-	}
+
 }

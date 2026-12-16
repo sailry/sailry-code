@@ -199,6 +199,12 @@ func isWorktreeFileGone(err error, target string) bool {
 }
 
 func workingContent(root, path string, limit int) (content, error) {
+	return readWorkingContent(root, path, limit, new(bytes.Buffer))
+}
+
+// The returned file data borrows buf until its next use. Only the status
+// worker reuses a buffer, after reducing each file to numeric counts.
+func readWorkingContent(root, path string, limit int, buf *bytes.Buffer) (content, error) {
 	target, present, err := workingTarget(root, path)
 	if err != nil || !present {
 		return content{}, err
@@ -259,13 +265,17 @@ func workingContent(root, path string, limit int) (content, error) {
 		}
 		return content{hash: hash.Sum(), mode: mode, exists: true, binary: true, large: true, size: info.Size()}, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	if err != nil {
+	// Leave room for ReadFrom to check EOF without growing the buffer.
+	// The file can change after Lstat, so keep the read limit independent.
+	buf.Reset()
+	buf.Grow(int(info.Size()) + bytes.MinRead)
+	if _, err := buf.ReadFrom(io.LimitReader(file, int64(limit)+1)); err != nil {
 		if isWorktreeFileGone(err, target) {
 			return content{}, nil
 		}
 		return content{}, mapError(err)
 	}
+	data := buf.Bytes()
 	if len(data) > limit {
 		return content{}, invalid("Git file exceeds the operation size limit")
 	}

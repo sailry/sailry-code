@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +31,8 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 	if PageID != bot.PageID {
 		t.Fatalf("PageID = %q, want %q", PageID, bot.PageID)
 	}
-	if len(assembly.WorkspacePages) != 0 {
-		t.Fatalf("tasks module should not register a duplicate workspace page, got %d", len(assembly.WorkspacePages))
+	if len(assembly.WorkspacePages) != 1 || assembly.WorkspacePages[0].Page != intakePageID || !assembly.WorkspacePages[0].HideRail {
+		t.Fatalf("tasks module should register the sidebar-only inbox, got %d", len(assembly.WorkspacePages))
 	}
 	for _, kind := range []native.PanelKind{panelKindTimeline, panelKindFeedback} {
 		if !assembly.HasPanelResource(kind) {
@@ -52,11 +53,11 @@ func TestModuleRegistersResourcesLocalesAndBlocks(t *testing.T) {
 		for _, key := range []string{
 			"tasks_composer_placeholder",
 			"tasks_tab_tasks",
-			"tasks_tab_projects",
+			"tasks_checks_title",
 			"tasks_waiting",
 			"tasks_running",
 			"tasks_prompt_today",
-			"tasks_charter_title",
+			"tasks_charter_checks",
 			"tasks_sources_title",
 			"tasks_report_done",
 			"tasks_report_doing",
@@ -197,15 +198,11 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	if renderedMeta == nil || renderedMeta.Icon != icons.Tasks || !renderedMeta.Active || renderedMeta.Badge != 1 {
 		t.Fatalf("unexpected OverviewMeta: %+v", renderedMeta)
 	}
-	// Tasks, inspections, subscriptions and feedback are available to all contacts.
-	if len(renderedSections) != 4 || renderedSections[3].Order != 60 || renderedSections[3].GroupOnly || renderedSections[2].Order != 50 || renderedSections[2].GroupOnly {
-		t.Fatalf("inspector sections = %d, want 4", len(renderedSections))
+	if len(renderedSections) != 3 || renderedSections[1].ID != "subscriptions" || renderedSections[2].ID != "feedback" {
+		t.Fatalf("unexpected inspector sections: %+v", renderedSections)
 	}
 	if renderedSections[0].Order != 10 || renderedSections[0].GroupOnly || renderedSections[0].Empty {
 		t.Fatalf("unexpected tasks section metadata: %+v", renderedSections[0])
-	}
-	if renderedSections[1].Order != 30 || renderedSections[1].GroupOnly || renderedSections[1].Count != 1 {
-		t.Fatalf("unexpected projects section metadata: %+v", renderedSections[1])
 	}
 	// Real project name must render, never raw UUID!
 	// Also verify renderAboveChatChips does not render any floating #T- chips above chat.
@@ -225,7 +222,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 		t.Fatalf("renderAboveChatChips unexpectedly rendered floating task chips: %q", chipTester.Texts())
 	}
 	if !tester.HasText("Harbor API") {
-		t.Fatal("Projects tab did not render real project name 'Harbor API'")
+		t.Fatal("Task details did not render real project name 'Harbor API'")
 	}
 	if tester.HasText(proj.String()) {
 		t.Fatalf("UI leaked raw project UUID %q", proj.String())
@@ -263,73 +260,42 @@ func TestEmptyBotTasksSectionReportsEmpty(t *testing.T) {
 	tester.SetLocale("en")
 	tester.Frame()
 
-	if len(sections) != 4 || sections[3].GroupOnly || !sections[0].Empty || sections[1].GroupOnly || sections[2].GroupOnly {
-		t.Fatalf("empty 1-on-1 bot should mark tasks Empty=true and show inspections, subscriptions and feedback, got %+v", sections)
+	if len(sections) != 3 || !sections[0].Empty || sections[1].GroupOnly || sections[2].GroupOnly {
+		t.Fatalf("empty 1-on-1 bot should mark tasks Empty=true and show subscriptions and feedback, got %+v", sections)
 	}
 }
 
-func TestCharterAndSourcesDialogsRenderLabelsAndSaveButton(t *testing.T) {
+func TestSourceDialogLabels(t *testing.T) {
 	store := service.NewStore(t.TempDir())
 	proj := protocol.ProjectID{7, 8, 9}
-	if _, err := store.SaveCharter(service.Charter{
-		Project: proj,
-		Lead:    service.LeadBot,
-		Brief: service.BriefSchedule{
-			Enabled:  true,
-			Weekdays: []int{1, 2, 3, 4, 5},
-			Hour:     9,
-			Minute:   0,
-		},
-		Heartbeat: 30,
-	}, 0); err != nil {
-		t.Fatalf("SaveCharter: %v", err)
-	}
 	bv, _ := boardViewFor(store)
 	bv.attachSlotContext(view.Services{
 		Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
 			return &sdkproto.Snapshot{Projects: []protocol.Project{{ID: proj, Name: "Beacon Docs"}}}, true
 		},
 	}, nil)
-	bv.openCharterDialog(proj)
 
-	catalog := i18n.New(Locales)
+	catalog := i18n.New(Locales, os.DirFS("testdata"))
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
-		renderCharterDialog(c, bv, true)
+		if !sourcesDialogOf(c).open {
+			bv.editSource(c, nil, service.LeadBot)
+		}
 		renderSourcesDialog(c, bv, true)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tester.SetLocale("zh-CN")
 	tester.Frame()
 
-	for _, want := range []string{"项目巡检", "定时简报", "日期", "周一", "时间", "定时巡检", "间隔", "保存"} {
-		if !tester.HasText(want) {
-			t.Errorf("report dialog missing expected text %q", want)
-		}
-	}
-	if _, ok := tester.AccessByRole(ui.RoleTextField, "交付检查命令"); !ok {
-		t.Fatal("missing project delivery checks field")
-	}
-	// Toggle a weekday and verify no unsaved footer hint text appears.
-	if btn, ok := tester.AccessByRole(ui.RoleButton, "周六"); ok {
-		tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
-		tester.Frame()
-	}
-	for _, unwanted := range []string{"Beacon Docs", "项目目标", "自主级别", "有未保存的更改"} {
-		if tester.HasText(unwanted) {
-			t.Errorf("report dialog unexpectedly rendered %q", unwanted)
-		}
-	}
-
-	bv.openSourcesDialog(proj)
-	tester.Frame()
-	for _, want := range []string{"Issue 订阅", "添加来源"} {
+	zh := func(key string) string { return catalog.In("zh-CN", key) }
+	for _, key := range []string{"tasks_subscription_add", "tasks_sources_add", "tasks_handling"} {
+		want := zh(key)
 		if !tester.HasText(want) {
 			t.Errorf("sources dialog missing expected text %q", want)
 		}
 	}
-	if tester.HasText("Beacon Docs") {
-		t.Errorf("sources dialog unexpectedly rendered project subtitle")
+	if !tester.HasText("Beacon Docs") {
+		t.Errorf("sources dialog did not offer the live project")
 	}
 
 	// Verify engineering sources list excludes generic IM channels.
@@ -485,7 +451,7 @@ func TestTaskDetailCriteriaAndTimelineHaveNoCountsAndLocalizedRecords(t *testing
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
-	for _, want := range []string{"验收标准", "动态记录", "已创建", "执行更新", "已编辑", "Verified mutex boundary"} {
+	for _, want := range []string{cat.In("zh-CN", "tasks_detail_criteria"), cat.In("zh-CN", "tasks_detail_timeline"), cat.In("zh-CN", "tasks_record_created"), cat.In("zh-CN", "tasks_record_execution"), cat.In("zh-CN", "tasks_record_edited"), "Verified mutex boundary"} {
 		if !tt.HasText(want) {
 			t.Errorf("task detail missing %q in %v", want, tt.Texts())
 		}
@@ -495,8 +461,8 @@ func TestTaskDetailCriteriaAndTimelineHaveNoCountsAndLocalizedRecords(t *testing
 			t.Errorf("task detail leaked raw record kind %q in %v", unwanted, tt.Texts())
 		}
 	}
-	if _, ok := tt.AccessByRole(ui.RoleList, "动态记录"); !ok {
-		t.Fatalf("missing RoleList timeline for 动态记录: %+v", tt.AccessAll())
+	if _, ok := tt.AccessByRole(ui.RoleList, cat.In("zh-CN", "tasks_detail_timeline")); !ok {
+		t.Fatalf("missing RoleList timeline: %+v", tt.AccessAll())
 	}
 }
 
@@ -539,18 +505,19 @@ func TestTaskDetailPinnedActionsAndSections(t *testing.T) {
 	frame()
 	action := func() ui.Rect {
 		t.Helper()
-		btn, ok := tt.AccessByRole(ui.RoleButton, "确认验收")
+		btn, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_menu_confirm"))
 		if !ok || btn.Offscreen || btn.Bounds.Y+btn.Bounds.H > 530 || btn.Bounds.Y < 450 {
 			t.Fatalf("expected pinned action: %+v", btn)
 		}
 		return btn.Bounds
 	}
 	before := action()
-	if before.X != 14 || before.W != 292 || !tt.HasText("已整理") {
+	cancel, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_menu_cancel"))
+	if !ok || cancel.Bounds.X <= 14 || before.W > 130 || before.H != 32 || cancel.Bounds.Y != before.Y || cancel.Bounds.X+cancel.Bounds.W+8 != before.X || before.X+before.W != 306 || !tt.HasText(cat.In("zh-CN", "tasks_detail_summary_ready")) {
 		t.Fatalf("wrong footer or missing review status: %+v %v", before, tt.Texts())
 	}
 	for _, expanded := range []bool{true, false} {
-		heading, ok := tt.AccessByRole(ui.RoleButton, "验收标准")
+		heading, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_detail_criteria"))
 		if !ok || heading.Expanded != expanded || tt.HasText("Check the transaction") != expanded {
 			t.Fatalf("criteria expanded=%v: %v", expanded, tt.Texts())
 		}
@@ -571,6 +538,99 @@ func TestTaskDetailPinnedActionsAndSections(t *testing.T) {
 		}
 		if compact != (delta > 0) {
 			t.Fatalf("unexpected compact title after scrolling by %v: %v", delta, tt.Texts())
+		}
+	}
+}
+
+func TestTaskDialogActions(t *testing.T) {
+	for _, locale := range []string{"en", "zh-CN"} {
+		for _, width := range []int{320, 960} {
+			t.Run(fmt.Sprintf("%s/%d", locale, width), func(t *testing.T) {
+				b, _ := boardViewFor(service.NewStore(t.TempDir()))
+				b.snapshot()
+				b.state.Items = []service.Item{{ID: 5, Owner: "role:demo", Title: "Review reservations", UpdatedAt: 1700000000000, AcceptanceCriteria: service.Criteria(strings.Repeat("Criterion\n", 19) + "Final criterion"), Status: service.InReview, PreReviewStatus: service.PreReviewPassed, OwnerAction: service.OwnerActionConfirm, OwnerAsk: "Approve this change?"}}
+				b.records[5] = &taskRecordCache{loaded: true}
+				v := &intakeWindow{b: b, modal: 5}
+				cat := i18n.New(Locales)
+				tt := ui.NewTesterWith(func(c *ui.Context) {
+					i18n.Bind(c, cat)
+					theme.Apply(c, "", theme.Dark)
+					v.renderTaskDialog(c)
+				}, width, 500, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+				tt.SetLocale(locale)
+				tt.Frame()
+				tt.Advance(time.Second)
+				tt.Frame()
+				button := func(key string) ui.Rect {
+					t.Helper()
+					btn, ok := tt.AccessByRole(ui.RoleButton, cat.In(locale, key))
+					if !ok || btn.Offscreen || btn.Disabled {
+						t.Fatalf("missing %s: %+v", key, tt.AccessAll())
+					}
+					return btn.Bounds
+				}
+				closeBtn, cancel, confirm := button("close"), button("tasks_menu_cancel"), button("tasks_menu_confirm")
+				var closeCount int
+				for _, node := range tt.AccessAll() {
+					if node.Role == ui.RoleButton && node.Name == cat.In(locale, "close") {
+						closeCount++
+					}
+				}
+				if closeBtn.W != 28 || closeBtn.Y > 45 || closeCount != 1 {
+					t.Fatalf("expected only a top-right close icon: %v", closeBtn)
+				}
+				right := closeBtn.X + closeBtn.W - confirm.X - confirm.W
+				adjacent := cancel.Y == confirm.Y && cancel.X+cancel.W+8 == confirm.X
+				wrapped := cancel.Y+cancel.H+8 == confirm.Y && cancel.X+cancel.W == confirm.X+confirm.W
+				if cancel.H != 32 || confirm.H != 32 || confirm.W > 180 || right < 0 || right > 8 ||
+					confirm.Y < 420 || confirm.Y > 432 || cancel.X < 24 || !(adjacent || width == 320 && wrapped) {
+					t.Fatalf("unexpected dialog buttons: close=%v cancel=%v confirm=%v", closeBtn, cancel, confirm)
+				}
+				if width == 960 {
+					title := func() ui.Rect {
+						t.Helper()
+						var rect ui.Rect
+						count := 0
+						for _, n := range tt.AccessAll() {
+							if n.Role == ui.RoleText && n.Name == "Review reservations" {
+								count++
+								rect = n.Bounds
+							}
+						}
+						if count != 1 || rect.Y < closeBtn.Y+closeBtn.H || rect.Y > closeBtn.Y+70 {
+							t.Fatalf("expected a single fixed title, got %d at %v", count, rect)
+						}
+						return rect
+					}
+					header := title()
+					prop, ok := tt.AccessByRole(ui.RoleText, cat.In(locale, "tasks_queue_updated"))
+					if !ok || prop.Offscreen || prop.Bounds.X < header.X+header.W {
+						t.Fatalf("missing properties beside title: %+v", prop)
+					}
+					lastVisible := false
+					for _, dy := range []float32{1000, -1000} {
+						tt.Scroll(float32(width/2), 230, 0, dy)
+						tt.Frame()
+						tt.Advance(time.Second)
+						tt.Frame()
+						if last, ok := tt.AccessByRole(ui.RoleText, "Final criterion"); ok && !last.Offscreen && last.Bounds.Y+last.Bounds.H <= confirm.Y {
+							lastVisible = true
+						}
+						current, ok := tt.AccessByRole(ui.RoleText, cat.In(locale, "tasks_queue_updated"))
+						if !ok || current.Bounds != prop.Bounds || title() != header || button("close") != closeBtn || button("tasks_menu_confirm") != confirm {
+							t.Fatal("scroll moved the task header or footer")
+						}
+					}
+					if !lastVisible {
+						t.Fatal("last criterion was unreachable while scrolling")
+					}
+				}
+				tt.Key(0, ui.KeyEscape)
+				tt.Frame()
+				if v.modal != 0 {
+					t.Fatal("Escape left the task open")
+				}
+			})
 		}
 	}
 }
@@ -668,18 +728,28 @@ func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+		// Match the shell's top toast placement. MyGo's standalone default covers the footer.
+		ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
+			viewport.Justify(ui.Start).AlignItems(ui.Center)
+			for _, toast := range toasts {
+				ui.ToastBase(c, toast).Root.Children(func() { ui.Text(c, toast.Title) })
+			}
+		})
 	}, 460, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
-	mergeBtn, ok := tt.AccessByRole(ui.RoleButton, "合并并验收")
+	mergeBtn, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_menu_merge"))
 	if !ok {
 		t.Fatalf("missing merge button: %+v", tt.AccessAll())
 	}
 	tt.ClickAt(mergeBtn.Bounds.X+mergeBtn.Bounds.W/2, mergeBtn.Bounds.Y+mergeBtn.Bounds.H/2)
 	tt.Frame()
 
-	if _, ok := tt.AccessByRole(ui.RoleButton, "确认合并"); ok {
+	if !tt.HasText(cat.In("zh-CN", "tasks_merge_unavailable")) {
+		t.Fatal("missing explanation for unavailable merge")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_merge_confirm")); ok {
 		t.Fatal("cannot confirm a merge without a branch and commit")
 	}
 	latest, found, err := store.Item(item.ID)
@@ -687,19 +757,13 @@ func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 		t.Fatalf("incomplete merge must not mutate task, got status=%s err=%v", latest.Status, err)
 	}
 
-	// Cancellation is only available from the menu, away from the primary action.
-	if _, found := tt.AccessByRole(ui.RoleButton, "取消任务"); found {
-		t.Fatal("unexpected secondary cancel action")
-	}
-	more, ok := tt.AccessByRole(ui.RoleMenuButton, "更多操作")
+	// Cancellation sits in the task footer beside the primary review action.
+	cancelBtn, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_menu_cancel"))
 	if !ok {
-		t.Fatal("missing task menu")
+		t.Fatalf("missing footer cancel button: %+v", tt.AccessAll())
 	}
-	tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
-	tt.Frame()
-	cancelBtn, ok := tt.AccessByRole(ui.RoleMenuItem, "取消任务")
-	if !ok {
-		t.Fatalf("missing cancel button: %+v", tt.AccessAll())
+	if _, found := tt.AccessByRole(ui.RoleMenuButton, cat.In("zh-CN", "tasks_detail_more")); found {
+		t.Fatal("unexpected task detail overflow menu")
 	}
 	tt.ClickAt(cancelBtn.Bounds.X+cancelBtn.Bounds.W/2, cancelBtn.Bounds.Y+cancelBtn.Bounds.H/2)
 	tt.Frame()
@@ -795,7 +859,7 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 	projID := protocol.ProjectID{5}
 	item, err := store.Create(service.Draft{
 		Project:     projID,
-		Title:       "修复复审核实的七项桌面端问题",
+		Title:       "Fix seven desktop review issues",
 		Owner:       "team:group-1",
 		SourceGroup: "team:group-1",
 	})
@@ -804,7 +868,7 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 	}
 	item, _ = store.Move(item.ID, item.Revision, service.InProgress)
 	item, _ = store.Move(item.ID, item.Revision, service.InReview)
-	item, _, err = store.CompletePreReviewStructuredWithDelta(item.ID, item.Revision, "Ready", service.OwnerActionMerge, "是否批准合并隔离分支？", nil)
+	item, _, err = store.CompletePreReviewStructuredWithDelta(item.ID, item.Revision, "Ready", service.OwnerActionMerge, "Approve merging the isolated branch?", nil)
 	if err != nil {
 		t.Fatalf("pre-review: %v", err)
 	}
@@ -813,7 +877,7 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 		Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
 			return &sdkproto.Snapshot{
 				Projects: []protocol.Project{{ID: projID, Name: "sailry-code-product"}},
-				Teams:    []protocol.TeamProfile{{ID: protocol.TeamID{1}, Name: "开发群组"}},
+				Teams:    []protocol.TeamProfile{{ID: protocol.TeamID{1}, Name: "Development"}},
 			}, true
 		},
 	}, nil)
@@ -830,7 +894,7 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 	texts := tt.Texts()
 	noteIdx, projIdx := -1, -1
 	for i, s := range texts {
-		if s == "是否批准合并隔离分支？" && noteIdx < 0 {
+		if s == "Approve merging the isolated branch?" && noteIdx < 0 {
 			noteIdx = i
 		}
 		if s == "sailry-code-product" && projIdx < 0 {
@@ -1459,7 +1523,7 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 
 func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 	bv := newBoardView()
-	proj := protocol.ProjectID{9}
+	reopen := true
 	ghID := protocol.ConnectorAccountID{0x11}
 	sentryID := protocol.ConnectorAccountID{0x22}
 
@@ -1522,18 +1586,15 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
+		if reopen {
+			bv.editSource(c, nil, service.LeadBot)
+			reopen = false
+		}
 		renderSourcesDialog(c, bv, true)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tester.SetLocale("zh-CN")
 
 	// 1. Open dialog before any connector is configured.
-	bv.openSourcesDialog(proj)
-	tester.Frame()
-	addBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add"))
-	if !ok {
-		t.Fatalf("missing add source button: %q", tester.Texts())
-	}
-	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
 	tester.Frame()
 	noAccMsg := cat.In("zh-CN", "tasks_sources_no_account")
 	if !tester.HasText(noAccMsg) {
@@ -1550,9 +1611,11 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 			break
 		}
 	}
-	if saveBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_charter_save")); ok {
+	if saveBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add")); ok {
 		tester.ClickAt(saveBtn.Bounds.X+saveBtn.Bounds.W/2, saveBtn.Bounds.Y+saveBtn.Bounds.H/2)
 		tester.Frame()
+	} else {
+		t.Fatal("missing add source button")
 	}
 	if saveCalls != 0 {
 		t.Fatalf("expected local validation to block source_save when connector is missing, got %d calls", saveCalls)
@@ -1564,17 +1627,11 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 		{ID: sentryID, Kind: "sentry", Label: "Sentry"},
 	}
 	callsBefore := accountsCalls
-	bv.openSourcesDialog(proj)
+	reopen = true
 	tester.Frame()
 	if accountsCalls <= callsBefore {
-		t.Fatalf("expected openSourcesDialog to refresh source_accounts (before=%d after=%d)", callsBefore, accountsCalls)
+		t.Fatalf("expected editSource to refresh source_accounts (before=%d after=%d)", callsBefore, accountsCalls)
 	}
-	addBtn, ok = tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add"))
-	if !ok {
-		t.Fatalf("missing add source button after reopen: %q", tester.Texts())
-	}
-	tester.ClickAt(addBtn.Bounds.X+addBtn.Bounds.W/2, addBtn.Bounds.Y+addBtn.Bounds.H/2)
-	tester.Frame()
 	if tester.HasText(noAccMsg) {
 		t.Fatalf("stale empty connector cache persisted after adding GitHub connector: %q", tester.Texts())
 	}

@@ -52,6 +52,7 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 		update(last)
 	}
 	var obs *wire.Observation
+	var primer historyPrimer
 	args := wire.Object{"session": chat.ID, "recent": true}
 	handle := func(view wire.Object) {
 		if watch.Err() != nil {
@@ -62,6 +63,9 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 			return
 		}
 		live := view["connected"] == true
+		if !live {
+			primer = historyPrimer{}
+		}
 		if !live && found {
 			if last.Connected {
 				last = Timeline{Items: offline.Items, Started: offline.Started}
@@ -91,6 +95,15 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 			Observer: obs, Connected: live,
 		}, offline)
 		if live {
+			if obs != nil && primer.advance(last, page, missing) {
+				// The control queues work on the same watch. Never issue a
+				// parallel read against a separately changing history.
+				if err := obs.LoadOlder(watch); err != nil {
+					last.Failed = true
+				} else {
+					last.Loading = true
+				}
+			}
 			offline = r.saveMessages(watch, chat.ID, last)
 		} else {
 			offline = offlinePage(chat.ID, last)
@@ -144,6 +157,36 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 		update(Timeline{Items: offline.Items, Started: offline.Started})
 	}
 	return err
+}
+
+// A fitted snapshot can contain only one exchange, or just tool
+// records. A short list may not even scroll. Fill its first screen from
+// authenticated continuations, never by joining disjoint cached turns.
+type historyPrimer struct {
+	requests        int
+	before, missing string
+	entries         int
+	done            bool
+}
+
+func (p *historyPrimer) advance(t Timeline, page wire.Object, missing []any) bool {
+	if p.done || !t.Connected || t.Loading {
+		return false
+	}
+	if !t.Older || t.Failed || len(t.Items) >= 8 || p.requests >= 4 {
+		p.done = true
+		return false
+	}
+	before := wire.String(page, "next_before")
+	gaps := wire.Encode(missing)
+	entries, _ := page["entries"].([]any)
+	// Partial turns may advance without changing the page cursor.
+	if p.requests > 0 && before == p.before && gaps == p.missing && len(entries) <= p.entries {
+		return false
+	}
+	p.before, p.missing, p.entries = before, gaps, len(entries)
+	p.requests++
+	return true
 }
 
 // MarkRead acknowledges a specific attention revision. A new event that

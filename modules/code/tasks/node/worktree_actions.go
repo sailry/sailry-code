@@ -370,7 +370,7 @@ func (s *BoardService) canAutoMergeWorkspace(ctx context.Context, host native.Ho
 		item.Status != assistant.InReview || item.NeedsPeerReview() || item.NeedsInput != "" || item.OwnerAsk != "" {
 		return false
 	}
-	charter, _, err := s.store.ReadCharter(item.Project)
+	charter, _, err := s.store.ReadProjectSettings(item.Project)
 	if err != nil || !item.HasDeliveryProof(assistant.AcceptanceRuleHash(charter.AcceptanceCommands)) {
 		return false
 	}

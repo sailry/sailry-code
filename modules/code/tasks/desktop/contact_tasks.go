@@ -143,17 +143,5 @@ func waitingCounts(node protocol.NodeID, st service.CommandCenterState) map[stri
 			openInbox = append(openInbox, inb)
 		}
 	}
-	awaitingSummary := make(map[protocol.ProjectID]bool, len(st.Charters))
-	for _, ch := range st.Charters {
-		if ch.FeedbackSummaryAt > 0 && strings.TrimSpace(ch.Lead) != "" {
-			awaitingSummary[ch.Project] = true
-		}
-	}
-	var openTriage []service.TriageItem
-	for _, tr := range st.TriageItems {
-		if tr.Status == service.TriageOpen && awaitingSummary[tr.Project] {
-			openTriage = append(openTriage, tr)
-		}
-	}
-	return service.ComputeContactWaitingCounts(node, st.Items, st.Charters, nil, openInbox, openTriage)
+	return service.ComputeContactWaitingCounts(node, st.Items, st.Charters, nil, openInbox, nil)
 }

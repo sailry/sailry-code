@@ -1,5 +1,4 @@
-// Package updates checks the public release metadata on request. The system
-// browser may open the release notes, never an asset or an installer.
+// Package updates checks official release metadata and verifies Android downloads.
 package updates
 
 import (
@@ -17,6 +16,7 @@ import (
 )
 
 const (
+	androidAPK       = "Sailry-android-arm64.apk"
 	metadataLimit    = 1 << 20
 	firstNativeBuild = 61
 )
@@ -30,11 +30,12 @@ type release struct {
 }
 
 type asset struct {
-	Name  string `json:"name"`
-	State string `json:"state"`
-	Label string `json:"label"`
-	Size  int64  `json:"size"`
-	URL   string `json:"browser_download_url"`
+	Digest string `json:"digest"`
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Label  string `json:"label"`
+	Size   int64  `json:"size"`
+	URL    string `json:"browser_download_url"`
 }
 
 type installed struct {
@@ -61,7 +62,7 @@ func (r release) match(app installed) (int, status) {
 	var name, prefix string
 	switch app.os {
 	case "android":
-		name, prefix = "Sailry-android-arm64.apk", "Android build "
+		name, prefix = androidAPK, "Android build "
 	case "ios":
 		name, prefix = "Sailry-ios.ipa", "iOS build "
 	default:

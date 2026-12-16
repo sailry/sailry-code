@@ -46,7 +46,7 @@ func (m *toolCapturingScriptModel) LastOfferedTools() []string {
 	return slices.Clone(m.offeredSet[len(m.offeredSet)-1])
 }
 
-func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
+func TestAssistantLeadEventWithoutRecurringInspections(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "profile")
 	// Saturday 2026-11-28 09:00 UTC.
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -71,87 +71,22 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 		Name: "Alpha", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
 
-	// 1. Save Charter with Heartbeat=30m and DailyWakeLimit=2.
+	// A project lead handles events without recurring schedules.
 	charter, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project":           alpha.ID,
 		"expected_revision": 0,
 		"lead":              assistant.LeadBot,
 		"goal":              "Keep Alpha reliable",
 		"autonomy":          assistant.AutonomyPropose,
-		"heartbeat":         30,
 		"daily_wake_limit":  2,
 	})
-	if fault != nil || charter.Heartbeat != 30 || charter.DailyWakeLimit != 2 {
+	if fault != nil || charter.DailyWakeLimit != 2 {
 		t.Fatalf("charter_save failed: charter=%+v fault=%+v", charter, fault)
 	}
-	hbSchedules, err := spy.Host().ListWakeSchedules(t.Context(), "heartbeat/")
-	if err != nil || len(hbSchedules) != 1 || hbSchedules[0].Key != "heartbeat/"+alpha.ID.String() || !hbSchedules[0].Enabled {
-		t.Fatalf("expected 1 enabled heartbeat schedule, got %+v (%v)", hbSchedules, err)
-	}
-
-	// 2. Advance 31 minutes on a QUIET board (already-seen owned fresh todo, HeartbeatCursor caught up) -> ZERO model turns!
-	if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_create", alpha.ID, map[string]any{
-		"title": "Owned fresh task", "project": alpha.ID, "owner": "self",
-	}); fault != nil {
-		t.Fatalf("card_create owned failed: %+v", fault)
+	if schedules, err := spy.Host().ListWakeSchedules(t.Context(), "heartbeat/"); err != nil || len(schedules) != 0 {
+		t.Fatalf("unexpected schedule %v %v", schedules, err)
 	}
 	store := assistant.NewStore(profile)
-	if pos, err := store.RecordPosition(); err != nil {
-		t.Fatal(err)
-	} else if _, err := store.AdvanceCharterHeartbeatCursor(alpha.ID, pos, 0); err != nil {
-		t.Fatal(err)
-	}
-	eventsBefore := len(spy.Events())
-	clock.Advance(31 * time.Minute)
-	owner.CheckSchedules()
-	waitP1b(t, 8*time.Second, "quiet heartbeat wake delivery", func() bool {
-		return len(spy.Events()) > eventsBefore
-	})
-	time.Sleep(150 * time.Millisecond)
-	if model.CallCount() != 0 {
-		t.Fatalf("quiet heartbeat unexpectedly invoked model %d times", model.CallCount())
-	}
-
-	// 3. Add an UNOWNED todo -> next heartbeat fires -> queues "Heartbeat" turn (budget 1/2)!
-	if _, fault := callAssistantBoard[assistant.Item](t, owner, "card_create", alpha.ID, map[string]any{
-		"title": "Unowned incident follow-up", "project": alpha.ID,
-	}); fault != nil {
-		t.Fatalf("card_create unowned failed: %+v", fault)
-	}
-	script.Reset(
-		nodetest.Step{
-			ID:   "hb-report",
-			Tool: "post_project_report",
-			Arguments: nodetest.Arguments(map[string]any{
-				"kind": "update", "health": "on_track", "summary": "Triaged unowned todo #2",
-				"items": []uint64{2},
-			}),
-		},
-		nodetest.Step{},
-	)
-	clock.Advance(31 * time.Minute)
-	owner.CheckSchedules()
-
-	waitP1b(t, 12*time.Second, "heartbeat report posted", func() bool {
-		reps, err := store.ListReports(alpha.ID, 5)
-		return err == nil && len(reps) >= 1 && reps[0].Summary == "Triaged unowned todo #2"
-	})
-	updatedCharter, ok, err := store.ReadCharter(alpha.ID)
-	if err != nil || !ok || updatedCharter.Session == (protocol.SessionID{}) {
-		t.Fatalf("lead session not bound after heartbeat: %+v ok=%v err=%v", updatedCharter, ok, err)
-	}
-	waitP1b(t, 10*time.Second, "heartbeat turn completion", func() bool {
-		hist := readP1bConversation(t, owner, updatedCharter.Session)
-		return len(hist.Page.Runs) == 1 && hist.Page.Runs[0].Status == protocol.ConversationStatusCompleted
-	})
-	hist := readP1bConversation(t, owner, updatedCharter.Session)
-	if hist.Page.Runs[0].TurnOrigin == nil || hist.Page.Runs[0].TurnOrigin.Label != "Heartbeat" {
-		t.Fatalf("unexpected heartbeat TurnOrigin: %+v", hist.Page.Runs[0].TurnOrigin)
-	}
-	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 1 || limit != 0 {
-		t.Fatalf("wake budget after heartbeat #1 = %d/%d; want 1 with no cap", used, limit)
-	}
-
 	// 4. Worker reports fresh needs_input (<= 30m, propose) -> NO blocked inbox item yet, publishes lead.event -> "Lead triage" turn runs.
 	rawSvc, ok := node.ServiceFor(spy.Host(), "tasks")
 	if !ok {
@@ -182,16 +117,21 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 	if inb, _ := store.ListInbox(alpha.ID, false); len(inb) != 0 {
 		t.Fatalf("fresh needs_input created blocked inbox directly: %+v", inb)
 	}
+	var updatedCharter assistant.Charter
 	waitP1b(t, 12*time.Second, "lead.event needs_input triage turn", func() bool {
+		updatedCharter, _, _ = store.ReadCharter(alpha.ID)
+		if updatedCharter.Session == (protocol.SessionID{}) {
+			return false
+		}
 		h := readP1bConversation(t, owner, updatedCharter.Session)
-		return len(h.Page.Runs) == 2 && h.Page.Runs[1].Status == protocol.ConversationStatusCompleted
+		return len(h.Page.Runs) == 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
 	})
 	hist2 := readP1bConversation(t, owner, updatedCharter.Session)
-	if hist2.Page.Runs[1].TurnOrigin == nil || hist2.Page.Runs[1].TurnOrigin.Label != "Lead triage" {
-		t.Fatalf("unexpected lead.event TurnOrigin: %+v", hist2.Page.Runs[1].TurnOrigin)
+	if hist2.Page.Runs[0].TurnOrigin == nil || hist2.Page.Runs[0].TurnOrigin.Label != "Lead triage" {
+		t.Fatalf("unexpected lead.event TurnOrigin: %+v", hist2.Page.Runs[0].TurnOrigin)
 	}
-	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 2 || limit != 0 {
-		t.Fatalf("wake budget after lead.event = %d/%d; want 2 with no cap", used, limit)
+	if used, limit, _ := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); used != 1 || limit != 0 {
+		t.Fatalf("wake budget after lead.event = %d/%d; want 1 with no cap", used, limit)
 	}
 
 	// 4b. Worker reports overdue needs_input (> 30m) -> creates blocked inbox item directly + H3 notice with ZERO model turns!
@@ -245,16 +185,4 @@ func TestAssistantP2HeartbeatBudgetAndLeadEvent(t *testing.T) {
 		t.Fatalf("worker delivery fallback unexpectedly spent a model turn: before=%d after=%d", callsBeforeDeliver, model.CallCount())
 	}
 
-	// A saved legacy limit of two must not block the next changed heartbeat.
-	callsBefore := model.CallCount()
-	script.Reset(nodetest.Step{})
-	clock.Advance(31 * time.Minute)
-	owner.CheckSchedules()
-	waitP1b(t, 12*time.Second, "heartbeat past legacy limit", func() bool {
-		h := readP1bConversation(t, owner, updatedCharter.Session)
-		return len(h.Page.Runs) == 3 && h.Page.Runs[2].Status == protocol.ConversationStatusCompleted
-	})
-	if used, limit, err := store.ProjectWakeUsageToday(alpha.ID, clock.Now()); err != nil || used != 3 || limit != 0 || model.CallCount() <= callsBefore {
-		t.Fatalf("third wake: used=%d limit=%d err=%v calls=%d (before=%d)", used, limit, err, model.CallCount(), callsBefore)
-	}
 }

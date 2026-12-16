@@ -250,80 +250,6 @@ func TestReview5TaskLinkedBlockedNotClosedByOrdinaryProgress(t *testing.T) {
 	}
 }
 
-func TestReview6PostReportWithSnapshotDoesNotSkipConcurrentChanges(t *testing.T) {
-	store := NewStore(t.TempDir())
-	node := protocol.NodeID{1}
-	proj := protocol.ProjectID{6, 1}
-	sess := protocol.SessionID{0x61}
-	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-
-	if _, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot}, 0); err != nil {
-		t.Fatal(err)
-	}
-	card1, err := store.Create(Draft{Node: node, Project: proj, Title: "Initial task", Owner: "self"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := store.UpsertEscalation(InboxItem{
-		Key: "before-snap", Kind: InboxDecision, Project: proj, Session: sess, Title: "Before snapshot", CreatedAt: now.UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Capture digest snapshot (N, M) before concurrent changes arrive.
-	digest1, err := store.BuildProjectDigest(node, proj, 0, 0, time.Hour, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapN := digest1.RecordCursor
-	snapM := digest1.InboxCursor
-	if err := store.SavePendingBriefWake(PendingBriefWake{
-		Project: proj, EventID: "ev-snap-1", RecordCursor: snapN, InboxCursor: snapM, CreatedAt: now.UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Concurrent delivery (record N+1) and escalation (inbox M+1) arrive while brief turn runs.
-	card1, err = store.Move(card1.ID, card1.Revision, InProgress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Deliver(card1.ID, card1.Revision, "Delivered concurrently"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := store.UpsertEscalation(InboxItem{
-		Key: "concurrent-esc", Kind: InboxDecision, Project: proj, Session: sess, Title: "Concurrent escalation", CreatedAt: now.Add(time.Second).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Post brief using the captured snapshot.
-	_, ch, _, _, skipped, err := store.PostReportWithSnapshot(Report{
-		Project: proj, Kind: ReportKindBrief, Health: HealthOnTrack, Summary: "Snapshot brief", Session: sess, At: now.Add(2 * time.Second).UnixMilli(),
-	}, true, &BriefCursorSnapshot{RecordCursor: snapN, InboxCursor: snapM}, "ev-snap-1", "brief")
-	if err != nil || skipped {
-		t.Fatalf("PostReportWithSnapshot = (skipped=%v, err=%v)", skipped, err)
-	}
-	if ch.Cursor != snapN || ch.InboxCursor != snapM {
-		t.Fatalf("cursors jumped past snapshot: got (%d, %d), want (%d, %d)", ch.Cursor, ch.InboxCursor, snapN, snapM)
-	}
-	if handled, err := store.HasWakeHandled("ev-snap-1", "brief"); err != nil || !handled {
-		t.Fatalf("HasWakeHandled = (%v, %v); want true", handled, err)
-	}
-	if _, found, err := store.LookupPendingBriefWake(proj, "ev-snap-1", protocol.TurnID{}); err != nil || found {
-		t.Fatalf("consumed PendingBriefWake still present: found=%v err=%v", found, err)
-	}
-
-	// Next digest built from ch.Cursor/ch.InboxCursor MUST see HasChanges == true!
-	digest2, err := store.BuildProjectDigest(node, proj, ch.Cursor, ch.InboxCursor, time.Hour, now.Add(3*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !digest2.HasChanges || len(digest2.RecentRecords) == 0 || len(digest2.NewInbox) == 0 {
-		t.Fatalf("next digest missed concurrent changes: %+v", digest2)
-	}
-}
-
 func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 	profile := t.TempDir()
 	path := filepath.Join(profile, storeFilename)
@@ -359,10 +285,7 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 			{ID: 2, Session: sess, GroupKey: "sailry", Title: "   ", Summary: "Bad.", State: MeetingMinutesPending, CreatedAt: 100},         // corrupt blank title
 		},
 		NextMinutesID: 1, // corrupt counter (<= maxMinutesID 1)
-		PendingBriefWakes: []PendingBriefWake{
-			{Project: projOK, EventID: "ev-good", RecordCursor: 1, InboxCursor: 0, CreatedAt: 100},
-			{Project: protocol.ProjectID{}, EventID: "ev-bad", CreatedAt: 100}, // corrupt zero project
-		},
+
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
@@ -398,47 +321,6 @@ func TestReview8aCompleteCorruptEntryTolerance(t *testing.T) {
 	loadedAfter, err := store.load()
 	if err != nil || len(loadedAfter.Minutes) != 1 || loadedAfter.Minutes[0].Title != loadedBefore.Minutes[0].Title {
 		t.Fatalf("historical minutes changed after updating settings: %+v, %v", loadedAfter.Minutes, err)
-	}
-}
-
-func TestReviewHeartbeatAdvancePastSelfItemsRespectsConcurrentExternal(t *testing.T) {
-	store := NewStore(t.TempDir())
-	proj := protocol.ProjectID{9, 1}
-	sess := protocol.SessionID{0x91}
-
-	if _, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, Heartbeat: 15}, 0); err != nil {
-		t.Fatal(err)
-	}
-	// Self-generated item #1 with no concurrent external item -> cursor advances to #1.
-	b1, _, _, err := store.UpsertTaskBlockedInbox(proj, 1, 1, sess, "Overdue 1", "Waiting", 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AdvanceHeartbeatInboxPastSelfItems(proj, []uint64{b1.ID}); err != nil {
-		t.Fatal(err)
-	}
-	ch, _, _ := store.ReadCharter(proj)
-	if ch.HeartbeatInboxCursor != b1.ID {
-		t.Fatalf("HeartbeatInboxCursor = %d; want %d", ch.HeartbeatInboxCursor, b1.ID)
-	}
-
-	// Concurrent external item #2 arrives BEFORE self-generated item #3 -> cursor MUST NOT skip #2!
-	ext, _, _, err := store.UpsertEscalation(InboxItem{
-		Key: "concurrent-ext", Kind: InboxDecision, Project: proj, Session: sess, Title: "External", CreatedAt: 2000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b2, _, _, err := store.UpsertTaskBlockedInbox(proj, 2, 1, sess, "Overdue 2", "Waiting", 2100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.AdvanceHeartbeatInboxPastSelfItems(proj, []uint64{b2.ID}); err != nil {
-		t.Fatal(err)
-	}
-	ch, _, _ = store.ReadCharter(proj)
-	if ch.HeartbeatInboxCursor >= ext.ID {
-		t.Fatalf("HeartbeatInboxCursor (%d) skipped concurrent external inbox item (%d)", ch.HeartbeatInboxCursor, ext.ID)
 	}
 }
 
@@ -624,17 +506,14 @@ func TestStepAServiceHardeningInvariants(t *testing.T) {
 		if _, _, _, err := store.PostReport(Report{Project: proj, Kind: ReportKindUpdate, Health: HealthOnTrack, Summary: "OK", Session: s1}, true); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.AdvanceCharterHeartbeatCursors(proj, 5, 6, 7); err != nil {
-			t.Fatal(err)
-		}
 		c2, err := store.SaveCharter(Charter{
 			Project: proj, Lead: LeadBot, Goal: "Updated goal",
-			Health: HealthOffTrack, Status: "overwrite", Cursor: 1, HeartbeatTriageCursor: 999,
+			Health: HealthOffTrack, Status: "overwrite", Cursor: 1,
 		}, c.Revision)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c2.Health != HealthOnTrack || c2.Status != "OK" || c2.HeartbeatTriageCursor != 7 || c2.Session != s1 {
+		if c2.Health != HealthOnTrack || c2.Status != "OK" || c2.Session != s1 {
 			t.Fatalf("update did not unconditionally preserve runtime fields: %+v", c2)
 		}
 	})

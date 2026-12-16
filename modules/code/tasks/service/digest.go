@@ -102,7 +102,7 @@ type ProjectDigest struct {
 	HasChanges       bool               `json:"has_changes"`
 }
 
-// HasActionableSignals reports whether any heartbeat-actionable signal is
+// HasActionableSignals reports whether any task requiring attention is
 // present (unowned todos, stale in-progress items, needs_input items, or
 // unresolved failed starts).
 func (d ProjectDigest) HasActionableSignals() bool {

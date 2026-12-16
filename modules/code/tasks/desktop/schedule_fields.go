@@ -13,35 +13,8 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-func selectedWeekdays(days [7]bool) []int {
-	var out []int
-	for i, on := range days {
-		if on {
-			out = append(out, i+1)
-		}
-	}
-	return out
-}
-
-func weekdaysArray(days []int) [7]bool {
-	var out [7]bool
-	for _, d := range days {
-		if d >= 1 && d <= 7 {
-			out[d-1] = true
-		}
-	}
-	return out
-}
-
 func weekdayShortLabel(c *ui.Context, day int) string {
 	return i18n.T(c, fmt.Sprintf("tasks_weekday_%d", day))
-}
-
-func heartbeatIntervalLabel(c *ui.Context, minutes int) string {
-	if minutes >= 60 && minutes%60 == 0 {
-		return i18n.T(c, "tasks_heartbeat_hours", "count", minutes/60)
-	}
-	return i18n.T(c, "tasks_heartbeat_minutes", "count", minutes)
 }
 
 func localIANATimezone() string {
@@ -68,28 +41,6 @@ func localIANATimezone() string {
 var commonTimezones = []string{
 	"UTC", "Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "Europe/London",
 	"Europe/Berlin", "America/New_York", "America/Los_Angeles",
-}
-
-func scheduleRow(c *ui.Context, key, label string, controls func()) {
-	p := theme.Of(c)
-	ui.Row(c.Key(key)).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c.Key("label"), label).Width(60).Shrink(0).FontSize(kit.RowFont).TextColor(p.Description()).TextAlign(ui.Start).SingleLine()
-		ui.Row(c.Key("controls")).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(controls)
-	})
-}
-
-func renderWeekdayToggles(c *ui.Context, key string, days *[7]bool, disabled bool, onChange func()) {
-	ui.Row(c.Key(key)).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		for day := 1; day <= 7; day++ {
-			idx := day - 1
-			scheduleChip(c, fmt.Sprintf("day-%d", day), weekdayShortLabel(c, day), days[idx], disabled, func() {
-				days[idx] = !days[idx]
-				if onChange != nil {
-					onChange()
-				}
-			}).Grow(1).Basis(0).MinWidth(0)
-		}
-	})
 }
 
 func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, toggle func()) ui.Element {

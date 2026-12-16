@@ -5,10 +5,8 @@ import (
 
 	mygoi18n "github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
-	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
-	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 func clickScheduleControl(t *testing.T, tt *ui.Tester, role ui.Role, name string) {
@@ -22,23 +20,14 @@ func clickScheduleControl(t *testing.T, tt *ui.Tester, role ui.Role, name string
 	tt.Frame()
 }
 
-func TestScheduleMouseSave(t *testing.T) {
-	dir := t.TempDir()
-	store := service.NewStore(dir)
-	project := protocol.ProjectID{1}
-	_, err := store.SaveCharter(service.Charter{Project: project, Lead: service.LeadBot,
-		Brief: service.BriefSchedule{Enabled: true, Weekdays: []int{1}, Hour: 9}}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := newTestBoardView(store)
-	b.openCharterDialog(project)
+func TestReportScheduleMouseEdit(t *testing.T) {
+	hour, minute := 9, 0
 	catalog := i18n.New(Locales)
 	canWrite := false
 	tt := ui.NewTesterWith(func(c *ui.Context) {
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
-		renderCharterDialog(c, b, canWrite)
+		renderScheduleTime(c, "time", &hour, &minute, !canWrite)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	tt.SetLocale("en")
 	tt.Frame()
@@ -51,10 +40,8 @@ func TestScheduleMouseSave(t *testing.T) {
 	clickScheduleControl(t, tt, ui.RoleButton, "Time")
 	clickScheduleControl(t, tt, ui.RoleButton, "23:–")
 	clickScheduleControl(t, tt, ui.RoleButton, "23:47")
-	clickScheduleControl(t, tt, ui.RoleButton, "Save")
-	got, found, err := service.NewStore(dir).ReadCharter(project)
-	if err != nil || !found || got.Brief.Hour != 23 || got.Brief.Minute != 47 {
-		t.Fatalf("reloaded brief = %+v; found=%v err=%v", got.Brief, found, err)
+	if hour != 23 || minute != 47 {
+		t.Fatalf("time = %02d:%02d", hour, minute)
 	}
 }
 

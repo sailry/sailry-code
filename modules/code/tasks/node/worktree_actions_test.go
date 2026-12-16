@@ -456,7 +456,7 @@ func TestOwnerAcceptanceUsesRequestedAction(t *testing.T) {
 			}
 			if entry == "accept_task" {
 				inv := &native.AgentInvocation{}
-				inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: "Heartbeat"}
+				inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: leadEventOrigin().Label}
 				tool, err := buildAcceptTaskTool(catalogSpec(t, "accept_task"), host, svc, inv, protocol.ProjectID{})
 				if err != nil {
 					t.Fatal(err)

@@ -28,7 +28,7 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 			{ItemID: 1, Revision: 1, At: 100, Kind: RecordCreated, Status: Todo},
 		},
 		Charters: []Charter{
-			{Project: project, Revision: 1, Lead: LeadBot, Goal: "Preserve v2 charter", Autonomy: AutonomyPropose, Heartbeat: 30},
+			{Project: project, Revision: 1, Lead: LeadBot, Goal: "Preserve v2 charter", Autonomy: AutonomyPropose},
 		},
 		Reports: []Report{
 			{ID: 1, Project: project, Kind: ReportKindBrief, Health: HealthOnTrack, Summary: "All green", Session: session, At: 200},
@@ -55,7 +55,7 @@ func TestStoreMigratesV2ToV3Losslessly(t *testing.T) {
 	if len(state.Items) != 1 || len(state.Charters) != 1 || len(state.Reports) != 1 || len(state.Inbox) != 1 {
 		t.Fatalf("v2 data mismatch on read: %+v", state)
 	}
-	if state.Charters[0].EffectiveDailyWakeLimit() != 0 || !state.Charters[0].HeartbeatEnabled() {
+	if state.Charters[0].EffectiveDailyWakeLimit() != 0 {
 		t.Fatalf("unexpected v2 charter defaults: %+v", state.Charters[0])
 	}
 	// Read-only call must NOT modify v2 file on disk.
@@ -94,11 +94,11 @@ func TestCharterLegacyDailyWakeLimitDoesNotCapUsage(t *testing.T) {
 	if _, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, DailyWakeLimit: -1}, 0); err == nil {
 		t.Fatal("accepted negative DailyWakeLimit")
 	}
-	charter, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, Heartbeat: 30, DailyWakeLimit: 2}, 0)
+	charter, err := store.SaveCharter(Charter{Project: proj, Lead: LeadBot, DailyWakeLimit: 2}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if charter.DailyWakeLimit != 2 || charter.EffectiveDailyWakeLimit() != 0 || !charter.HeartbeatEnabled() {
+	if charter.DailyWakeLimit != 2 || charter.EffectiveDailyWakeLimit() != 0 {
 		t.Fatalf("unexpected charter: %+v", charter)
 	}
 

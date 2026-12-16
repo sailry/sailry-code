@@ -89,7 +89,6 @@ func TestAssistantCommandCenterLeadWorkflowAndAutonomy(t *testing.T) {
 		"lead":              assistant.LeadBot,
 		"goal":              "Ship v1 checkout reliably",
 		"autonomy":          assistant.AutonomyPropose,
-		"brief":             assistant.BriefSchedule{Enabled: true, Weekdays: []int{1, 2, 3, 4, 5}, Hour: 9, Minute: 0},
 	})
 	if fault != nil {
 		t.Fatalf("charter_save Alpha failed: %+v", fault)

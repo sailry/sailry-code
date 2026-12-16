@@ -2,6 +2,7 @@ package tasksnode
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -10,29 +11,11 @@ import (
 )
 
 type taskBoard struct {
-	svc           *BoardService
-	leadProject   protocol.ProjectID
-	leadContact   string
-	heartbeatTurn bool
-	contact       contactIdentity
-}
-
-func (b taskBoard) snapshotHeartbeatCursors(store *assistant.Store, project protocol.ProjectID) (uint64, uint64, bool) {
-	if !b.heartbeatTurn || store == nil || project == (protocol.ProjectID{}) {
-		return 0, 0, false
-	}
-	rec, inb, err := store.ProjectChangeCursors(project)
-	if err != nil {
-		return 0, 0, false
-	}
-	return rec, inb, true
-}
-
-func (b taskBoard) syncHeartbeatCursors(store *assistant.Store, project protocol.ProjectID, beforeRec, beforeInb uint64, ok bool) {
-	if !ok || store == nil || project == (protocol.ProjectID{}) {
-		return
-	}
-	_ = store.SyncHeartbeatCursorAfterSelfMutation(project, beforeRec, beforeInb)
+	svc            *BoardService
+	leadProject    protocol.ProjectID
+	leadContact    string
+	contact        contactIdentity
+	sourceDispatch *sourceDispatch
 }
 
 func (b taskBoard) checkScope(project protocol.ProjectID, write bool) error {
@@ -67,7 +50,22 @@ func (b taskBoard) readCards(ctx context.Context, scope native.ProjectTaskBoardS
 	input.Project = &scope.Project
 	store := b.storeFor(scope)
 	if b.contact.empty() {
-		return store.ReadProjectTaskCards(ctx, scope.Node, input)
+		page, err := store.ReadProjectTaskCards(ctx, scope.Node, input)
+		if err != nil || b.leadProject == (protocol.ProjectID{}) || !slices.ContainsFunc(page.Tasks, func(t assistant.ProjectTaskCard) bool { return t.Status == assistant.Todo }) {
+			return page, err
+		}
+		inbox, err := store.ListInbox(scope.Project, true)
+		if err != nil {
+			return assistant.ProjectTaskCards{}, err
+		}
+		managed := map[uint64]bool{}
+		for _, m := range inbox {
+			if m.SourceStart() {
+				managed[m.Item] = true
+			}
+		}
+		page.Tasks = slices.DeleteFunc(page.Tasks, func(t assistant.ProjectTaskCard) bool { return t.Status == assistant.Todo && managed[t.Item] })
+		return page, nil
 	}
 	return b.contact.readCards(ctx, store, scope.Node, map[protocol.ProjectID]string{scope.Project: ""}, input)
 }
@@ -94,12 +92,23 @@ func (b taskBoard) CheckStart(ctx context.Context, scope native.ProjectTaskBoard
 }
 
 func (b taskBoard) checkContactCard(scope native.ProjectTaskBoardScope, item uint64) error {
-	if b.contact.empty() {
+	if b.contact.empty() && b.leadProject == (protocol.ProjectID{}) {
 		return nil
 	}
 	card, ok, err := b.storeFor(scope).Item(item)
 	if err != nil {
 		return err
+	}
+	if b.leadProject != (protocol.ProjectID{}) && card.Status == assistant.Todo {
+		// Queuing a handoff resolves the prompt before the Bot starts the card.
+		if exists, _, err := b.storeFor(scope).HasInboxKey(assistant.SourceStartKey(item)); err != nil {
+			return err
+		} else if exists {
+			return permissionDenied("this Inbox task belongs to its assigned contact")
+		}
+	}
+	if b.contact.empty() {
+		return nil
 	}
 	if !ok || card.Node != scope.Node || card.Project != scope.Project || !b.contact.ownsTask(card) {
 		return permissionDenied("the task is outside this contact's assignments")
@@ -114,6 +123,14 @@ func (b taskBoard) CheckCardStart(ctx context.Context, scope native.ProjectTaskB
 	if err := b.checkContactCard(scope, item); err != nil {
 		return protocol.RequestID{}, err
 	}
+	if d := b.sourceDispatch; d != nil {
+		if scope.Project != d.project || item != d.item || revision != d.revision || task != nil {
+			return protocol.RequestID{}, permissionDenied("source dispatch does not match the selected card")
+		}
+		if err := d.check(b.svc, b.contact.key); err != nil {
+			return protocol.RequestID{}, err
+		}
+	}
 	return b.storeFor(scope).CheckProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, task)
 }
 
@@ -126,7 +143,6 @@ func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBo
 		return false, err
 	}
 	store := b.storeFor(scope)
-	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
 	changed, err := store.BindProjectTaskCardStart(ctx, scope.Node, scope.Project, item, revision, work)
 	if err != nil {
 		return false, err
@@ -134,7 +150,6 @@ func (b taskBoard) BindCardStart(ctx context.Context, scope native.ProjectTaskBo
 	if !changed {
 		return false, nil
 	}
-	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
 	b.emit(ctx, item, protocol.TaskFeedbackStarted, "Execution started", "")
 	return true, nil
 }
@@ -180,12 +195,10 @@ func (b taskBoard) CreateTodo(ctx context.Context, scope native.ProjectTaskBoard
 	}
 	input.Project = scope.Project
 	store := b.storeFor(scope)
-	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
 	card, err := store.CreateProjectTaskCardWithSourceGroup(ctx, scope.Node, input, b.sourceGroup())
 	if err != nil {
 		return nil, err
 	}
-	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
 	if card.Owner != "" {
 		b.emit(ctx, card.Item, protocol.TaskFeedbackAssigned, "Assigned", "")
 	}
@@ -201,12 +214,10 @@ func (b taskBoard) AssignOwner(ctx context.Context, scope native.ProjectTaskBoar
 	}
 	input.Project = scope.Project
 	store := b.storeFor(scope)
-	beforeRec, beforeInb, track := b.snapshotHeartbeatCursors(store, scope.Project)
 	card, err := store.AssignProjectTaskOwner(ctx, scope.Node, input)
 	if err != nil {
 		return nil, err
 	}
-	b.syncHeartbeatCursors(store, scope.Project, beforeRec, beforeInb, track)
 	if card.Owner != "" && card.Revision != input.Revision {
 		b.emit(ctx, card.Item, protocol.TaskFeedbackAssigned, "Owner updated", "")
 	}

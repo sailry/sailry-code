@@ -34,14 +34,24 @@ func (bc *boardCallCtx) callTriageAction() (json.RawMessage, []protocol.Event, e
 	switch call.Action {
 	case "triage_promote":
 		var req struct {
-			Project            protocol.ProjectID `json:"project"`
-			ID                 uint64             `json:"id"`
-			Title              string             `json:"title,omitempty"`
-			Description        string             `json:"description,omitempty"`
-			AcceptanceCriteria []string           `json:"acceptance_criteria,omitempty"`
-			Owner              string             `json:"owner,omitempty"`
+			Project            protocol.ProjectID         `json:"project"`
+			ID                 uint64                     `json:"id"`
+			Batch              []assistant.FeedbackTarget `json:"batch,omitempty"`
+			Targets            []protocol.ProjectID       `json:"targets"`
+			Link               uint64                     `json:"link"`
+			Title              string                     `json:"title,omitempty"`
+			Description        string                     `json:"description,omitempty"`
+			AcceptanceCriteria []string                   `json:"acceptance_criteria,omitempty"`
+			Owner              string                     `json:"owner,omitempty"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
+		if err := json.Unmarshal(call.Input, &req); err != nil {
+			return nil, nil, invalidCall("invalid triage_promote payload")
+		}
+		if len(req.Batch) > 0 {
+			if req.ID != 0 || len(req.Targets) == 0 || len(req.Batch) > assistant.MaxFeedbackBatch {
+				return nil, nil, invalidCall("invalid promotion batch")
+			}
+		} else if req.ID == 0 || req.Project == (protocol.ProjectID{}) && len(req.Targets) == 0 {
 			return nil, nil, invalidCall("invalid triage_promote payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
@@ -49,6 +59,56 @@ func (bc *boardCallCtx) callTriageAction() (json.RawMessage, []protocol.Event, e
 		}
 		if err := validateOwnerCatalog(ctx, host, req.Owner, ""); err != nil {
 			return nil, nil, err
+		}
+		if req.Targets != nil || req.Link != 0 {
+			if len(req.Targets) == 0 || (req.Link == 0 && req.Owner == "") {
+				return nil, nil, invalidCall("missing target or owner")
+			}
+			for _, pid := range req.Targets {
+				if err := requireProject(pid, true); err != nil {
+					return nil, nil, err
+				}
+			}
+			if req.Link != 0 {
+				if _, e := requireItemAccess(req.Link, 0, true); e != nil {
+					return nil, nil, e
+				}
+			}
+			if len(req.Batch) > 0 {
+				if !user.Local || projectScoped {
+					return nil, nil, permissionDenied("batch promotion requires a local workspace")
+				}
+				checked := map[protocol.ProjectID]bool{}
+				for _, ref := range req.Batch {
+					if !checked[ref.Project] {
+						if err := requireProject(ref.Project, true); err != nil {
+							return nil, nil, err
+						}
+						checked[ref.Project] = true
+					}
+				}
+				if err := s.store.PromoteFeedbackBatch(req.Batch, nodeID, req.Targets, req.Owner, user.ID.String(), req.Link); err != nil {
+					return nil, nil, mapStoreErr(err)
+				}
+				return encodeJSON(struct {
+					Promoted int `json:"promoted"`
+				}{len(req.Batch)}, changedEvents(true))
+			}
+			triage, exists, err := s.store.ReadTriageItem(req.ID)
+			if err != nil || !exists || triage.Project != req.Project {
+				return nil, nil, mapStoreErr(assistant.ErrTriageItemNotFound)
+			}
+			if err := requireFeedbackSource(req.Project, triage.SourceID); err != nil {
+				return nil, nil, err
+			}
+			updated, cards, err := s.store.PromoteToProjects(req.Project, req.ID, nodeID, req.Targets, req.Owner, user.ID.String(), req.Title, req.Link)
+			if err != nil {
+				return nil, nil, mapStoreErr(err)
+			}
+			return encodeJSON(struct {
+				Triage assistant.TriageItem `json:"triage"`
+				Items  []assistant.Item     `json:"items"`
+			}{updated, cards}, changedEvents(true))
 		}
 		triageItem, card, err := s.store.PromoteTriageItem(req.Project, req.ID, nodeID, req.Owner, user.ID.String(), req.Title, req.Description, req.AcceptanceCriteria)
 		if err != nil {
@@ -67,7 +127,7 @@ func (bc *boardCallCtx) callTriageAction() (json.RawMessage, []protocol.Event, e
 			Project protocol.ProjectID `json:"project"`
 			ID      uint64             `json:"id"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
 			return nil, nil, invalidCall("invalid triage_dismiss payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
@@ -84,7 +144,7 @@ func (bc *boardCallCtx) callTriageAction() (json.RawMessage, []protocol.Event, e
 			Project protocol.ProjectID `json:"project"`
 			IDs     []uint64           `json:"ids"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || len(req.IDs) == 0 || len(req.IDs) > 1000 {
+		if err := json.Unmarshal(call.Input, &req); err != nil || len(req.IDs) == 0 || len(req.IDs) > assistant.MaxFeedbackBatch {
 			return nil, nil, invalidCall("invalid triage_dismiss_open payload")
 		}
 		if err := requireProject(req.Project, true); err != nil {
@@ -124,7 +184,7 @@ func (bc *boardCallCtx) callTriageAction() (json.RawMessage, []protocol.Event, e
 			ID      uint64             `json:"id"`
 			Refresh bool               `json:"refresh,omitempty"`
 		}
-		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.ID == 0 {
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.ID == 0 {
 			return nil, nil, invalidCall("invalid triage_detail payload")
 		}
 		if err := requireProject(req.Project, false); err != nil {

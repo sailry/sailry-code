@@ -263,8 +263,10 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 		defer outbox.Close()
 		a.post(ctx, func() {
 			a.repo, a.overview, a.outbox = repo, cached, outbox
+			a.beginRecovery()
 			a.peers = peers
 			a.address, a.client, a.controller = selected, conn, ctrl
+			a.syncBackground()
 			a.connecting = nil
 			a.page, a.busy, a.code = home, false, false
 			a.rememberRoute(wire.RouteKey(selected))

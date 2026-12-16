@@ -220,7 +220,7 @@ func parseSentryFallbackSummary(summary string) (TriageDetail, bool) {
 					lineMatched = true
 					switch strings.ToLower(k) {
 					case "level", "priority", "platform", "status":
-						// Already shown as header badges on the issue.
+						facts = append(facts, TriageDetailFact{Label: strings.ToUpper(k[:1]) + strings.ToLower(k[1:]), Value: v})
 					default:
 						addKV(k, v, false)
 					}

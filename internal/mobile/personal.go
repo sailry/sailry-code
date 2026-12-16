@@ -51,6 +51,7 @@ func (a *app) preferencesView(c *ui.Context) {
 			}
 			ui.Switch(c, &on).Size(44, 26).Radius(13).IgnoreInput(true).AccessHidden(true)
 		})
+		a.backgroundSwitch(c)
 		line(c, 48)
 		row(c, i18n.T("home_archived_chats"), "", archiveIcon, func() { a.page = archived }).Height(height)
 		line(c, 48)
@@ -79,12 +80,47 @@ func (a *app) sampleArchive() {
 	}
 }
 
+// Never delay offline semantics for sending, permissions or read receipts.
+// Only the visual warning waits for a route probe to finish.
+const recoveryWindow = 10 * time.Second
+
+func (a *app) beginRecovery() {
+	if !a.overview.Connected && a.demo == nil {
+		a.retryUntil = time.Now().Add(recoveryWindow)
+	}
+}
+
+func (a *app) recovering() bool {
+	return a.demo == nil && !a.overview.Connected && !a.retryUntil.IsZero()
+}
+
+func (a *app) showOffline() bool {
+	return a.demo == nil && !a.overview.Connected && !a.recovering()
+}
+
 func (a *app) resume() {
+	if a.inactive && a.controller != nil {
+		a.beginRecovery()
+	}
 	a.inactive = false
+	a.syncBackground()
 	if a.alerts.enabled && a.controller != nil {
 		mygo.ClearNotifications()
 	}
 	a.acknowledgeRead()
+	a.reconnect()
+}
+
+// Switching from Wi-Fi to cellular does not necessarily suspend the app.
+// If a probe still uses the old network, check the new route once it returns.
+func (a *app) networkChanged(network mygo.NetworkStatus) {
+	if !network.Online || (a.inactive && !a.background.running) || a.controller == nil {
+		return
+	}
+	if a.refreshing {
+		a.recheckNetwork = true
+		return
+	}
 	a.reconnect()
 }
 
@@ -95,13 +131,20 @@ func (a *app) reconnect() {
 	a.refreshing = true
 	ctrl, host := a.controller, a.host
 	go func() {
-		ctx, cancel := context.WithTimeout(host, 10*time.Second)
+		ctx, cancel := context.WithTimeout(host, recoveryWindow)
 		defer cancel()
 		// NetworkChanged asks every active route to retry, retaining the
 		// same chat observer, prepared request identities and local drafts.
 		_ = ctrl.NetworkChanged(ctx)
 		a.post(host, func() {
 			a.refreshing = false
+			if a.recheckNetwork {
+				a.recheckNetwork = false
+				if !a.inactive || a.background.running {
+					a.reconnect()
+					return
+				}
+			}
 			if a.page == devices {
 				a.refreshPeers()
 			}

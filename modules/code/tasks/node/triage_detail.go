@@ -133,7 +133,7 @@ func (s *BoardService) ReadTriageDetail(
 		return fallback, "", nil
 	}
 	src, found, err := s.store.ReadProjectSource(project, item.SourceID)
-	if err != nil || !found || !src.Kind.Polled() {
+	if err != nil || !found || !src.Enabled || !src.Kind.Polled() {
 		return fallback, "", nil
 	}
 	if !sourceSupportsLiveDetail(src.Kind) {
@@ -276,59 +276,38 @@ type sentryFrame struct {
 // sentryMaxFrames bounds the frames a stack shows, newest first.
 const sentryMaxFrames = 40
 
-// sentryFrameLines prints a stack newest call first, in-app frames marked
-// with "*": error reporting's own frames are left out and runs of frames
-// without symbols fold into one line.
-func sentryFrameLines(frames []sentryFrame) []string {
+// The plain-text fallback and the inspector use the same normalized frames.
+func sentryFrameLines(frames []assistant.TriageStackFrame) []string {
 	var lines []string
-	unknown, shown := 0, 0
-	fold := func() {
-		if unknown > 0 {
-			lines = append(lines, fmt.Sprintf("  … %d frames without symbols", unknown))
-			unknown = 0
-		}
-	}
-	for i := len(frames) - 1; i >= 0 && shown < sentryMaxFrames; i-- {
-		fr := frames[i]
-		file := strings.TrimSpace(fr.Filename)
-		if file == "" {
-			file = strings.TrimSpace(fr.AbsPath)
-		}
-		fn := strings.TrimSpace(fr.Function)
-		if sentryReportingFrame(fn, strings.TrimSpace(fr.AbsPath)+" "+file) {
+	for _, f := range frames {
+		if f.Folded > 0 {
+			lines = append(lines, fmt.Sprintf("  … %d frames without symbols", f.Folded))
 			continue
 		}
-		if fn == "" && file == "" {
-			unknown++
-			continue
-		}
-		fold()
 		marker := "  "
-		if fr.InApp {
+		if f.InApp {
 			marker = "* "
 		}
-		loc := file
-		if file != "" && fr.LineNo > 0 {
-			loc = fmt.Sprintf("%s:%d", file, fr.LineNo)
-			if fr.ColNo > 0 {
-				loc = fmt.Sprintf("%s:%d", loc, fr.ColNo)
-			}
+		line := f.Function
+		if f.Location != "" {
+			line += " (" + f.Location + ")"
 		}
-		switch {
-		case fn == "":
-			lines = append(lines, marker+loc)
-		case loc == "":
-			lines = append(lines, marker+fn)
-		default:
-			lines = append(lines, fmt.Sprintf("%s%s (%s)", marker, fn, loc))
+		lines = append(lines, marker+line)
+		if f.ContextLine != "" {
+			lines = append(lines, "    "+f.ContextLine)
 		}
-		if ctxLine := strings.TrimSpace(fr.ContextLine); ctxLine != "" {
-			lines = append(lines, "    "+ctxLine)
-		}
-		shown++
 	}
-	fold()
 	return lines
+}
+
+// Native runtimes may repeat the platform as a placeholder in several fields.
+func sentrySymbol(value string) string {
+	value = strings.TrimSpace(value)
+	switch strings.ToLower(value) {
+	case "native", "[native]", "(native)", "<native>", "?", "??", "<unknown>":
+		return ""
+	}
+	return value
 }
 
 // sentryStructuredFrames turns Sentry frames into structured stack rows
@@ -346,12 +325,12 @@ func sentryStructuredFrames(frames []sentryFrame) []assistant.TriageStackFrame {
 	}
 	for i := len(frames) - 1; i >= 0 && shown < sentryMaxFrames; i-- {
 		fr := frames[i]
-		file := strings.TrimSpace(fr.Filename)
-		if file == "" {
-			file = strings.TrimSpace(fr.AbsPath)
+		file := cmp.Or(sentrySymbol(fr.Filename), sentrySymbol(fr.AbsPath))
+		fn := sentrySymbol(fr.Function)
+		mod := cmp.Or(sentrySymbol(fr.Module), sentrySymbol(fr.Package))
+		if mod == fn {
+			mod = ""
 		}
-		fn := strings.TrimSpace(fr.Function)
-		mod := cmp.Or(strings.TrimSpace(fr.Module), strings.TrimSpace(fr.Package))
 		if sentryReportingFrame(fn, strings.TrimSpace(fr.AbsPath)+" "+file) {
 			continue
 		}
@@ -387,20 +366,10 @@ func sentryStructuredFrames(frames []sentryFrame) []assistant.TriageStackFrame {
 		shown++
 	}
 	fold()
-	marked := false
 	for i := range out {
-		if out[i].Folded == 0 && out[i].InApp {
+		if out[i].InApp {
 			out[i].Culprit = true
-			marked = true
 			break
-		}
-	}
-	if !marked {
-		for i := range out {
-			if out[i].Folded == 0 {
-				out[i].Culprit = true
-				break
-			}
 		}
 	}
 	return out
@@ -589,7 +558,6 @@ func fetchSentryTriageDetail(
 
 	type stack struct {
 		header string
-		lines  []string
 		frames []assistant.TriageStackFrame
 	}
 	var bodyParts []string
@@ -621,12 +589,8 @@ func fetchSentryTriageDetail(
 				if val.Stacktrace == nil || len(val.Stacktrace.Frames) == 0 {
 					continue
 				}
-				if lines := sentryFrameLines(val.Stacktrace.Frames); len(lines) > 0 {
-					stacks = append(stacks, stack{
-						header: header,
-						lines:  lines,
-						frames: sentryStructuredFrames(val.Stacktrace.Frames),
-					})
+				if frames := sentryStructuredFrames(val.Stacktrace.Frames); len(frames) > 0 {
+					stacks = append(stacks, stack{header: header, frames: frames})
 				}
 			}
 		case "message":
@@ -719,7 +683,7 @@ func fetchSentryTriageDetail(
 			}
 			stackLines = append(stackLines, st.header)
 		}
-		stackLines = append(stackLines, st.lines...)
+		stackLines = append(stackLines, sentryFrameLines(st.frames)...)
 		if len(st.frames) > 0 {
 			frames := slices.Clone(st.frames)
 			if len(stacks) > 1 && st.header != "" {
@@ -785,7 +749,11 @@ func fetchSentryTriageDetail(
 		}
 		addKV("Event", eid)
 	}
-	for _, k := range []string{"os", "os.name", "runtime", "runtime.name", "browser", "browser.name", "server_name", "url"} {
+	if system := cmp.Or(tagMap["os"], tagMap["os.name"]); system != "" {
+		facts = append(facts, assistant.TriageDetailFact{Label: "OS", Value: system})
+		seenKV["os"], seenKV["os.name"] = true, true
+	}
+	for _, k := range []string{"runtime", "runtime.name", "browser", "browser.name", "server_name", "url"} {
 		if v := tagMap[k]; v != "" {
 			addKV(k, v)
 		}
@@ -799,6 +767,15 @@ func fetchSentryTriageDetail(
 	slices.Sort(sortedTagKeys)
 	for _, k := range sortedTagKeys {
 		addKV(k, tagMap[k])
+	}
+	summary := assistant.FallbackTriageDetail(item)
+	for _, section := range summary.Sections {
+		if section.ID != "context" {
+			continue
+		}
+		for _, pair := range section.Items {
+			addKV(pair.Key, pair.Value)
+		}
 	}
 	if len(contextItems) > 0 {
 		sections = append(sections, assistant.TriageDetailSection{
@@ -825,6 +802,23 @@ func fetchSentryTriageDetail(
 		})
 	}
 
+	// The event describes one occurrence. Retain aggregate issue data from the poll.
+	for _, fact := range summary.Facts {
+		if !slices.ContainsFunc(facts, func(f assistant.TriageDetailFact) bool { return f.Label == fact.Label }) {
+			facts = append(facts, fact)
+		}
+	}
+	if !slices.ContainsFunc(facts, func(f assistant.TriageDetailFact) bool { return f.Label == "Location" || f.Label == "Transaction" }) {
+		for _, frame := range stackFrames {
+			if frame.Culprit && frame.InApp && frame.Function != "" {
+				facts = append(facts, assistant.TriageDetailFact{Label: "Location", Value: frame.Function})
+				break
+			}
+		}
+	}
+	if len(bodyParts) == 0 && summary.BodyMarkdown != "" {
+		bodyParts = append(bodyParts, summary.BodyMarkdown)
+	}
 	return assistant.TriageDetail{
 		Facts:        facts,
 		BodyMarkdown: strings.Join(bodyParts, "\n\n"),

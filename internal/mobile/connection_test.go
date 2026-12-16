@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
@@ -207,5 +208,24 @@ func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
 	tap(t, v, "Confirm unpair")
 	if a.page != pairing || a.demo != nil || a.preferred != "saved" || len(a.peers) != 1 || wire.RouteKey(a.peers[0]) != "saved" {
 		t.Fatal("sample mutation affected saved computers")
+	}
+}
+
+func TestNetworkSwitchWhileReconnecting(t *testing.T) {
+	a := newApp()
+	a.controller = &wire.Controller{}
+	a.refreshing = true
+	a.networkChanged(mygo.NetworkStatus{})
+	if a.recheckNetwork {
+		t.Fatal("offline change triggered a new check")
+	}
+	a.networkChanged(mygo.NetworkStatus{Online: true, Metered: true})
+	if !a.recheckNetwork {
+		t.Fatal("lost cellular handover during a probe")
+	}
+	a.reset()
+	a.networkChanged(mygo.NetworkStatus{Online: true})
+	if a.refreshing || a.recheckNetwork {
+		t.Fatal("retry leaked to the next pairing")
 	}
 }

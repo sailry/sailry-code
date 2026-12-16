@@ -17,6 +17,10 @@ import (
 var backIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 
 type View struct {
+	Recovering func() bool
+	transfer
+	source                               int
+	installer                            installer
 	build                                int
 	app                                  installed
 	state                                status
@@ -33,23 +37,28 @@ type View struct {
 
 func New(parent context.Context, demo bool, post func(func()), exit func()) *View {
 	ctx, cancel := context.WithCancel(parent)
-	return &View{
+	v := &View{installer: androidInstaller{},
 		app: installed{os: runtime.GOOS, arch: runtime.GOARCH, version: product.Version, build: identity.Build, preview: identity.Preview()},
 		ctx: ctx, cancel: cancel, demo: demo, post: post, exit: exit, open: mygo.Shell.OpenExternal,
 	}
+	if v.app.os == "android" && !v.app.preview && !demo {
+		v.check()
+	}
+	return v
 }
 
 func (v *View) Back() bool { return false }
 func (v *View) Close()     { v.cancel() }
 
 func (v *View) check() {
-	if v.checking || v.ctx.Err() != nil {
+	if v.checking || v.stop != nil || v.installing || v.ctx.Err() != nil {
 		return
 	}
 	if v.demo {
 		v.failed = true
 		return
 	}
+	v.transfer = transfer{}
 	v.checking, v.failed, v.browserError, v.tag = true, false, false, ""
 	go func() {
 		r, err := latest(v.ctx, v.transport)
@@ -60,13 +69,24 @@ func (v *View) check() {
 			if v.ctx.Err() == nil {
 				v.checking, v.failed, v.tag = false, err != nil, r.Tag
 				v.build, v.state = r.match(v.app)
+				if v.app.os == "android" && v.state == available {
+					for _, a := range r.Assets {
+						if a.Name == androidAPK {
+							v.apk = a
+							break
+						}
+					}
+					if v.apk.filename() == "" {
+						v.state = unavailable
+					}
+				}
 			}
 		})
 	}()
 }
 
 func (v *View) visit() {
-	if !v.demo && v.ctx.Err() == nil {
+	if !v.demo && v.app.os != "android" && v.ctx.Err() == nil {
 		v.browserError = v.open(releasePage(v.tag)) != nil
 	}
 }
@@ -115,7 +135,7 @@ func (v *View) Draw(c *ui.Context) {
 		ui.Box(c).Size(44, 44).Shrink(0).Center().Radius(22).Background(t.Surface).Role(ui.RoleButton).Label(i18n.T("common_back")).OnClick(v.exit).Children(func() {
 			ui.Icon(c, backIcon).Size(21, 21).TextColor(t.Text)
 		})
-		ui.Text(c, i18n.T("profile_version_and_updates")).SingleLine().MinWidth(0).Grow(1).Basis(0).FontSize(18).TextColor(t.Text).TextAlign(ui.Center)
+		viewport.PageTitle(c, i18n.T("profile_version_and_updates"), v.Recovering)
 		ui.Box(c).Width(44)
 	})
 	viewport.Scroll(c).Fill().Children(func() {
@@ -148,6 +168,9 @@ func (v *View) Draw(c *ui.Context) {
 			} else if v.tag != "" && v.state != current {
 				v.releaseInfo(c)
 			}
+			if v.stop != nil || v.installing {
+				return
+			}
 			title := i18n.T("update_check_for_updates")
 			if v.failed {
 				title = i18n.T("update_try_again")
@@ -179,11 +202,17 @@ func (v *View) releaseInfo(c *ui.Context) {
 			note = i18n.T("update_preview_warning")
 		case v.state == unavailable:
 			note = i18n.T("update_incompatible")
-		case v.state == available:
+		case v.state == available && v.app.os != "android":
 			note = i18n.T("update_original_channel")
 		}
 		if note != "" {
 			ui.Text(c, note).FontSize(14).LineHeight(1.5).TextColor(t.TextMuted)
+		}
+		if v.app.os == "android" {
+			if v.state == available {
+				v.downloadControls(c)
+			}
+			return
 		}
 		title := i18n.T("update_view_releases_on_github")
 		ui.Row(c).FillWidth().Height(44).Center().Radius(14).Background(t.Accent.Alpha(.1)).Role(ui.RoleButton).Label(title).OnClick(v.visit).Children(func() { ui.Text(c, title).FontSize(15).TextColor(t.Accent) })

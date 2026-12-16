@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
+	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
@@ -20,33 +20,6 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	sdkproto "github.com/sailry/sailry-harness/sdk/sdktest/protocol"
 )
-
-func TestDeliveryCheckCommandsStayWithOneProject(t *testing.T) {
-	b, _ := boardViewFor(nil)
-	first := service.Charter{Project: protocol.ProjectID{1}, AcceptanceCommands: "go test ./...\ngo vet ./..."}
-	second := service.Charter{Project: protocol.ProjectID{2}, AcceptanceCommands: "npm test"}
-	b.state.Charters = []service.Charter{first, second}
-	b.openCharterDialog(first.Project)
-	var d charterDialogState
-	d.sync(b)
-	if d.acceptanceCommands != first.AcceptanceCommands || d.draftKey() != d.initial {
-		t.Fatal("project commands were not loaded")
-	}
-	d.acceptanceCommands = ""
-	if d.draftKey() == d.initial || d.apply(first).AcceptanceCommands != "" {
-		t.Fatal("clearing delivery checks did not change the draft")
-	}
-	d.acceptanceCommands = "go test ./cmd/..."
-	if d.apply(first).AcceptanceCommands != d.acceptanceCommands || d.apply(second).AcceptanceCommands != second.AcceptanceCommands {
-		t.Fatal("editing delivery checks targeted the wrong project")
-	}
-	d.startBatch(service.LeadBot, "Bot", []projectNavRow{{first.Project, "API", first}, {second.Project, "Web", second}})
-	for _, ch := range b.state.Charters {
-		if d.apply(ch).AcceptanceCommands != ch.AcceptanceCommands {
-			t.Fatal("batch schedule changes must preserve per-project commands")
-		}
-	}
-}
 
 func TestDeliveryCheckStatusAndRetry(t *testing.T) {
 	const commands = "go test ./..."
@@ -122,59 +95,6 @@ func TestDeliveryCheckStatusAndRetry(t *testing.T) {
 	}
 }
 
-func TestInspectionBatchRetryAndIsolation(t *testing.T) {
-	store := service.NewStore(t.TempDir())
-	b, _ := boardViewFor(store)
-	lead := "role:" + protocol.NewRoleID().String()
-	first, second, other := protocol.ProjectID{1}, protocol.ProjectID{2}, protocol.ProjectID{3}
-	saved, err := store.SaveCharter(service.Charter{Project: first, Lead: lead, Goal: "Keep this goal", Heartbeat: 15}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := []projectNavRow{{first, "Web API", saved}, {second, "Web Client", service.Charter{Project: second}}, {other, "Docs", service.Charter{Project: other}}}
-	d := charterDialogState{}
-	d.startBatch(lead, "Reviewer", rows)
-	d.query = " WEB "
-	for _, row := range d.filteredProjects() {
-		d.setChecked(row.ProjectID, true)
-	}
-	if len(d.selected) != 2 || d.selected[other] {
-		t.Fatal("filter selected unrelated projects")
-	}
-	services := storeBackedTestServices(store)
-	exec := services.Execute
-	fail := true
-	services.Execute = func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
-		call := req.Command.Data.(*protocol.NativeModuleCall)
-		if fail && call.Action == "charter_save" && strings.Contains(string(call.Input), second.String()) {
-			return protocol.Output{}, errors.New("unavailable")
-		}
-		return exec(ctx, req)
-	}
-	b.attachSlotContext(services, nil)
-	d.saveBatch(b, func(e error) { err = e })
-	if err == nil || !strings.Contains(err.Error(), "Web Client") || len(d.selected) != 1 || !d.selected[second] {
-		t.Fatalf("retry selection %v, error %v", d.selected, err)
-	}
-	fail = false
-	d.saveBatch(b, func(e error) { err = e })
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []protocol.ProjectID{first, second} {
-		ch, ok, err := store.ReadCharter(id)
-		if !ok || err != nil || ch.Lead != lead || ch.Heartbeat != 30 || !ch.Brief.Enabled || ch.Brief.Hour != 9 || ch.Brief.Minute != 30 || !slices.Equal(ch.Brief.Weekdays, []int{1, 2, 3, 4, 5}) {
-			t.Fatalf("saved charter %+v, error %v", ch, err)
-		}
-		if id == first && (ch.Revision != saved.Revision+1 || ch.Goal != saved.Goal) {
-			t.Fatalf("previous write overwritten: %+v", ch)
-		}
-	}
-	if _, ok, err := store.ReadCharter(other); ok || err != nil {
-		t.Fatal("unselected project changed")
-	}
-}
-
 func TestFeedbackSelectionAndGutters(t *testing.T) {
 	b, r := boardViewFor(nil)
 	key := "role:reviewer"
@@ -187,7 +107,7 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 		{ID: 4, Project: pid, Title: "Closed", Status: "closed"},
 	}
 	state := &native.PanelState{Scope: "page/" + string(PageID) + "#bot:node:" + key}
-	state.SetResources([]native.PanelResource{{Kind: panelKindFeedback}})
+	state.SetResources([]native.PanelResource{{Kind: panelKindFeedback, OwnsInset: true}})
 	r.attachApp(&native.App{Panel: state})
 	catalog := i18n.New(Locales)
 	var pick uint64
@@ -202,17 +122,44 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 	}, 320, 620)
 	tt.SetLocale("en")
 	tt.Frame()
-	if tt.HasText("Private") || tt.HasText("Closed") || !tt.HasText("Second summary") || !tt.HasText("First summary") {
+	if tt.HasText("Private") || tt.HasText("Closed") || !tt.HasText("Second summary") || tt.HasText("First summary") || !tt.HasText("Older") {
 		t.Fatalf("wrong feedback: %v", tt.Texts())
+	}
+	for _, label := range []string{"Promote to task", "Dismiss"} {
+		count := 0
+		for _, entry := range tt.AccessAll() {
+			if entry.Role != ui.RoleButton || entry.Name != label {
+				continue
+			}
+			count++
+			if label == "Dismiss" && 320-entry.Bounds.X-entry.Bounds.W != entry.Bounds.Y {
+				t.Fatalf("uneven toolbar insets: %+v", entry.Bounds)
+			}
+			if !entry.Disabled || entry.Bounds.W != 32 || entry.Bounds.H != 32 || entry.Bounds.X < 240 || entry.Bounds.Y > 12 {
+				t.Fatalf("unexpected read-only toolbar action: %+v", entry)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one %q action, got %d", label, count)
+		}
+	}
+	older, ok := tt.AccessByRole(ui.RoleButton, "Older")
+	if !ok {
+		t.Fatal("missing feedback row")
+	}
+	tt.ClickAt(older.Bounds.X+older.Bounds.W/2, older.Bounds.Y+older.Bounds.H/2)
+	tt.Frame()
+	if !tt.HasText("First summary") || tt.HasText("Second summary") {
+		t.Fatalf("row did not switch detail: %v", tt.Texts())
 	}
 	for _, id := range []uint64{2, 1} {
 		pick = id
 		tt.Frame()
-		if len(state.Tabs) != 1 || state.Active.Kind != panelKindFeedback {
+		if len(state.Tabs) != 1 || state.Active.Kind != panelKindFeedback || !state.ActiveOwnsInset() {
 			t.Fatalf("feedback tabs = %+v", state.Tabs)
 		}
 	}
-	if rect, ok := tt.Find("First summary"); !ok || rect.X > 1 || !tt.HasText("Other pending issues") {
+	if rect, ok := tt.Find("First summary"); !ok || rect.X != kit.PanelInset || !tt.HasText("Other pending issues") {
 		t.Fatalf("detail inset or selection %v, %v", rect, tt.Texts())
 	}
 	b.state.TriageItems = nil
@@ -222,12 +169,62 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 	}
 }
 
-func TestGroupInspectorProjectSchedules(t *testing.T) {
+func TestFeedbackToolbarActsOnCurrentIssue(t *testing.T) {
+	store := service.NewStore(t.TempDir())
+	pid := protocol.ProjectID{2}
+	src, err := store.SaveProjectSource(service.ProjectSource{Project: pid, Kind: service.SourceKindGitHubRepo, Owner: "acme", Repo: "shop", IncludeIssues: true, Account: protocol.ConnectorAccountID{1}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.UpsertTriageItems(protocol.NodeID{1}, pid, src.ID, []service.TriageItem{
+		{Title: "First issue", Summary: "First summary", Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/shop#42", Key: "#42"}},
+		{Title: "Second issue", Summary: "Second summary", Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "acme/shop#17", Key: "#17"}},
+	}, time.Now().UnixMilli())
+	if err != nil || len(items) != 2 {
+		t.Fatalf("seed feedback: %v %v", items, err)
+	}
+	b, _ := boardViewFor(store)
+	sel := feedbackSelection{project: pid, item: items[0].ID}
+	cat := i18n.New(Locales)
+	var dialog *promotion
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		dialog = promotionOf(c)
+		renderFeedbackPanel(c, b, &sel)
+	}, 300, 580)
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	click := func(key string) {
+		t.Helper()
+		action, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", key))
+		if !ok || action.Disabled {
+			t.Fatalf("missing %s action: %v", key, tt.Texts())
+		}
+		tt.ClickAt(action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
+		tt.Frame()
+	}
+	click("tasks_feedback_dismiss")
+	first, found, err := store.ReadTriageItem(items[0].ID)
+	if err != nil || !found || first.Status != service.TriageDismissed {
+		t.Fatalf("dismissed item: %v %v", first, err)
+	}
+	tt.Frame()
+	if sel.item != items[1].ID || !tt.HasText(items[1].Summary) {
+		t.Fatal(tt.Texts())
+	}
+	click("tasks_feedback_promote")
+	if !dialog.open || dialog.item.ID != items[1].ID || dialog.link {
+		t.Fatalf("incorrect promotion: %+v", dialog)
+	}
+}
+
+func TestGroupInspectorWithoutProjectSchedules(t *testing.T) {
 	b, _ := boardViewFor(nil)
 	catalog := i18n.New(Locales)
 	key := "team:" + protocol.TeamID{1}.String()
 	projects := []protocol.Project{{ID: protocol.ProjectID{1}, Name: "Docs"}, {ID: protocol.ProjectID{2}, Name: "Web"}}
-	b.state.Charters = []service.Charter{{Project: projects[0].ID, Lead: key}, {Project: projects[1].ID, Lead: key, Heartbeat: 30}}
+	b.state.Charters = []service.Charter{{Project: projects[0].ID, Lead: key}, {Project: projects[1].ID, Lead: key}}
 	services := view.Services{Node: protocol.NodeID{1}, Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
 		return &sdkproto.Snapshot{Projects: projects}, true
 	}}
@@ -246,54 +243,14 @@ func TestGroupInspectorProjectSchedules(t *testing.T) {
 	}, 280, 420)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
-	for _, label := range []string{"任务", "暂无任务记录", "项目巡检", "Issue 订阅", "选择订阅项目", "项目反馈", "查看项目反馈"} {
+	for _, key := range []string{"tasks_tab_tasks", "tasks_history_empty", "tasks_project_sources", "tasks_subscription_choose", "tasks_project_feedback", "tasks_feedback_view"} {
+		label := catalog.In("zh-CN", key)
 		if !tt.HasText(label) {
 			t.Fatalf("missing %q in %v", label, tt.Texts())
 		}
 	}
-	for _, row := range []struct{ name, status string }{{"Docs", "未开启"}, {"Web", "每 30 分钟"}} {
-		button, ok := tt.AccessByRole(ui.RoleButton, row.name)
-		label, found := tt.Find(row.status)
-		if !ok || !found || label.Y < button.Bounds.Y || label.Y+label.H > button.Bounds.Y+button.Bounds.H || label.X < button.Bounds.X+button.Bounds.W/2 {
-			t.Fatalf("misplaced status %q %v on %q %v: %v", row.status, label, row.name, button.Bounds, tt.Texts())
-		}
-	}
-}
-
-func TestInspectorInspectionActionOpensBatchPicker(t *testing.T) {
-	b, _ := boardViewFor(nil)
-	catalog := i18n.New(Locales)
-	services := view.Services{Node: protocol.NodeID{1}, Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
-		return &sdkproto.Snapshot{Projects: []protocol.Project{{ID: protocol.ProjectID{1}, Name: "Docs"}, {ID: protocol.ProjectID{2}, Name: "Web"}}}, true
-	}}
-	contact := bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot", Name: "Reviewer"}
-	var draft *charterDialogState
-	tt := ui.NewTester(func(c *ui.Context) {
-		i18n.Bind(c, catalog)
-		theme.Apply(c, "", theme.Dark)
-		sc := bot.SlotContext{Services: services, CanWrite: true, Contact: contact}
-		b.renderAboveChatChips(c, sc)
-		sections := b.buildInspectorSections(c, sc)
-		sections[1].Actions(c, nil)
-		draft = charterDialogOf(c)
-	}, 800, 820)
-	tt.SetLocale("en")
-	tt.Frame()
-	action, ok := tt.AccessByRole(ui.RoleButton, "Set up project inspections")
-	if !ok {
-		t.Fatal("missing inspection action")
-	}
-	tt.ClickAt(action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
-	tt.Frame()
-	tt.Advance(time.Second)
-	tt.Frame()
-	if !tt.HasText("Web") || !tt.HasText("Docs") || draft.lead != contact.Key || tt.HasText("Delivery check commands") {
-		t.Fatalf("picker missing projects or lead %v", tt.Texts())
-	}
-	tt.Click("Select all results")
-	tt.Frame()
-	if len(draft.selected) != 2 || !tt.HasText("Apply to 2 projects") {
-		t.Fatalf("unexpected selection %v", tt.Texts())
+	if tt.HasText("Docs") || tt.HasText("Web") {
+		t.Fatal("unexpected project inspector")
 	}
 }
 
@@ -349,15 +306,15 @@ func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
 		sc := bot.SlotContext{Services: services, CanWrite: true, Contact: contact}
 		b.renderAboveChatChips(c, sc)
 		sections := b.buildInspectorSections(c, sc)
-		if sections[2].ID != "subscriptions" || sections[3].ID != "feedback" {
+		if len(sections) != 3 || sections[1].ID != "subscriptions" || sections[2].ID != "feedback" {
 			t.Fatal("missing independent feedback sections")
 		}
-		sections[2].Actions(c, nil)
+		sections[1].Actions(c, nil)
 		draft = sourcesDialogOf(c)
 	}, 800, 820)
 	tt.SetLocale("en")
 	tt.Frame()
-	action, ok := tt.AccessByRole(ui.RoleButton, "Add subscription")
+	action, ok := tt.AccessByRole(ui.RoleButton, "Add source")
 	if !ok {
 		t.Fatal("missing subscription action")
 	}
@@ -365,7 +322,7 @@ func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	if !tt.HasText("Docs") || draft.contact != contact.Key || draft.project != pid || !draft.editing {
+	if !tt.HasText("Docs") || draft.contact != contact.Key || draft.mode != service.SourceCollect || !tt.HasText(catalog.In("en", "tasks_handling")) || !draft.open {
 		t.Fatalf("missing project or recipient %v", tt.Texts())
 	}
 }
@@ -402,7 +359,6 @@ func TestInspectorClosedTaskHistoryAndEmptyActions(t *testing.T) {
 	}}
 	sc := bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Name: "Reviewer", Kind: "bot"}}
 	var sections []bot.InspectorSection
-	var picker *charterDialogState
 	var source *sourcesDialogState
 	tt := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
@@ -416,28 +372,25 @@ func TestInspectorClosedTaskHistoryAndEmptyActions(t *testing.T) {
 				})
 			}
 		})
-		picker, source = charterDialogOf(c), sourcesDialogOf(c)
+		source = sourcesDialogOf(c)
 	}, 268, 540)
 	tt.SetLocale("en")
 	tt.Frame()
 	if s := sections[0]; !s.Empty || s.Count != 0 || s.Badge != 0 || !tt.HasText("Cancelled") || !tt.HasText("#T-18  Check host") || !tt.HasText("No active tasks") {
 		t.Fatalf("closed task missing or counted as active: %+v %v", s, tt.Texts())
 	}
-	for _, key := range []string{"tasks_bind_project", "tasks_inspection_add", "tasks_subscription_add", "tasks_subscription_choose"} {
+	for _, key := range []string{"tasks_subscription_add", "tasks_subscription_choose"} {
 		action, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", key))
 		if !ok || !action.Disabled || action.Bounds.X+action.Bounds.W > 268.5 {
 			t.Fatalf("read-only action %q: %+v", key, action)
 		}
 		tt.ClickAt(action.Bounds.X+8, action.Bounds.Y+action.Bounds.H/2)
 	}
-	if picker.open || source.open {
+	if source.open {
 		t.Fatal("read-only contact opened an add dialog")
 	}
 	sc.CanWrite = true
 	tt.Frame()
-	if err := tt.Click(cat.In("en", "tasks_inspection_add")); err != nil || !picker.open || picker.lead != key {
-		t.Fatalf("inspection shortcut: lead=%q err=%v", picker.lead, err)
-	}
 	if err := tt.Click(cat.In("en", "tasks_subscription_choose")); err != nil || !source.open || source.contact != key {
 		t.Fatalf("subscription shortcut: contact=%q err=%v", source.contact, err)
 	}

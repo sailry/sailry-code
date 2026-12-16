@@ -87,7 +87,7 @@ func renderAskOptionRow(c *ui.Context, key, label string, selected, disabled boo
 	}).OnClick(onClick)
 }
 
-func renderTaskAskOptions(c *ui.Context, scope ui.Element, bv *boardView, item service.Item, options []string, onAnswered func(string)) {
+func renderTaskAskOptions(c *ui.Context, scope ui.Element, bv *boardView, item service.Item, options []string, onAnswered func(string), footer bool) {
 	pal := theme.Of(c)
 	st := ui.Local(scope, "ask-state", func() taskAskSelectionState {
 		return taskAskSelectionState{itemRev: item.Revision, selected: -1}
@@ -113,28 +113,31 @@ func renderTaskAskOptions(c *ui.Context, scope ui.Element, bv *boardView, item s
 		selected = st.selected
 	}
 
-	ui.Column(c.Key("opts")).FillWidth().Gap(6).Margin(4, 0, 0, 0).Children(func() {
-		for i, opt := range options {
-			idx := i
-			optLabel := opt
-			renderAskOptionRow(c, fmt.Sprintf("opt-%d", i), optLabel, selected == idx, busy, func() {
+	if !footer {
+		ui.Column(c.Key("opts")).FillWidth().Gap(6).Margin(4, 0, 0, 0).Children(func() {
+			for i, opt := range options {
+				idx := i
+				optLabel := opt
+				renderAskOptionRow(c, fmt.Sprintf("opt-%d", i), optLabel, selected == idx, busy, func() {
+					if st != nil {
+						st.selected = idx
+					}
+				})
+			}
+			renderAskOptionRow(c, "opt-other", otherLabel, selected == otherIdx, busy, func() {
 				if st != nil {
-					st.selected = idx
+					st.selected = otherIdx
 				}
 			})
-		}
-		renderAskOptionRow(c, "opt-other", otherLabel, selected == otherIdx, busy, func() {
-			if st != nil {
-				st.selected = otherIdx
+			if st != nil && st.selected == otherIdx {
+				ui.TextAreaBase(c.Key("other-input"), &st.custom).
+					FillWidth().Label(otherPlaceholder).Placeholder(otherPlaceholder).PlaceholderColor(pal.HeadingInk()).
+					Lines(2, 4).FontSize(kit.RowFont).Padding(8, 10).Radius(pal.Radius).Border(1, pal.Border).
+					Disabled(busy)
 			}
 		})
-		if st != nil && st.selected == otherIdx {
-			ui.TextAreaBase(c.Key("other-input"), &st.custom).
-				FillWidth().Label(otherPlaceholder).Placeholder(otherPlaceholder).PlaceholderColor(pal.HeadingInk()).
-				Lines(2, 4).FontSize(kit.RowFont).Padding(8, 10).Radius(pal.Radius).Border(1, pal.Border).
-				Disabled(busy)
-		}
-	})
+		return
+	}
 
 	finalAnswer := ""
 	if st != nil {
@@ -147,7 +150,7 @@ func renderTaskAskOptions(c *ui.Context, scope ui.Element, bv *boardView, item s
 	}
 	canConfirm := !busy && finalAnswer != "" && bv != nil
 
-	ui.Row(c.Key("actions")).FillWidth().Justify(ui.End).Gap(8).Margin(4, 0, 0, 0).Children(func() {
+	taskActions(c).Children(func() {
 		reqRev := item.Revision
 		if !item.Finished() {
 			kit.Secondary(c.Key("cancel"), cancelLabel).Disabled(busy || bv == nil).OnClick(func() {
@@ -283,12 +286,13 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 		})
 		kit.Markdown(c.Key("q"), spec.Question, router.markdownProps(c, node)).FillWidth()
 		if isActive {
+			renderTaskAskOptions(c, card, bv, liveItem, options, nil, false)
 			renderTaskAskOptions(c, card, bv, liveItem, options, func(choice string) {
 				if sent != nil {
 					sent.rev = liveItem.Revision
 					sent.choice = choice
 				}
-			})
+			}, true)
 		}
 	})
 	return true

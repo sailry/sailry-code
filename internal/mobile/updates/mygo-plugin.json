@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "sailryUpdate",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "SailryUpdatePlugin"
+    }
+  }
+}

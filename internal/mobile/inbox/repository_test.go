@@ -248,3 +248,37 @@ func TestCloseCancelsDirectoryAndConversation(t *testing.T) {
 		}
 	}
 }
+
+func TestShortLiveHistoryAdvancesAcrossPartialTurns(t *testing.T) {
+	var p historyPrimer
+	live := Timeline{Items: []Message{{Turn: "latest", User: true}, {Turn: "latest"}}, Older: true, Connected: true}
+	old := savedTimeline{Items: []Message{{Turn: "disjoint"}}}
+	page := record{"next_before": "latest"}
+	missing := []any{"latest"}
+	if len(withEarlier(live, old).Items) != 2 || !p.advance(live, page, missing) || p.advance(live, page, missing) {
+		t.Fatal("must request one continuation without splicing stale turns")
+	}
+	page["entries"] = []any{record{"turn": "latest", "sequence": 12}}
+	if !p.advance(live, page, missing) || !p.advance(live, page, nil) {
+		t.Fatal("partial turn made no progress")
+	}
+	page["next_before"] = "older"
+	live.Loading = true
+	if p.advance(live, page, nil) {
+		t.Fatal("overlapping reads")
+	}
+	live.Loading = false
+	if !p.advance(live, page, nil) {
+		t.Fatal("cursor did not advance")
+	}
+	page["next_before"] = "earlier"
+	if p.advance(live, page, nil) {
+		t.Fatal("unbounded auto paging")
+	}
+	for _, v := range []Timeline{{Connected: true, Older: true, Failed: true}, {Connected: true}, {Connected: true, Older: true, Items: make([]Message, 8)}, {Older: true}} {
+		var primer historyPrimer
+		if primer.advance(v, page, nil) {
+			t.Fatalf("unexpected history request: %+v", v)
+		}
+	}
+}

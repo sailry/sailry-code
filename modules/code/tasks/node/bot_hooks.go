@@ -2,7 +2,6 @@ package tasksnode
 
 import (
 	"context"
-	"strings"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/native/bot"
@@ -27,13 +26,18 @@ func BotOptions() []bot.Option {
 }
 
 func onBotTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
-	if host == nil || ev.Turn == (protocol.TurnID{}) || strings.TrimSpace(ev.ReplyText) == "" {
+	if ev.OriginModule == bot.ModuleID && ev.OriginLabel == projectReportOrigin {
+		finishProjectReport(host, ev)
+		return
+	}
+	if host == nil || ev.Turn == (protocol.TurnID{}) {
 		return
 	}
 	svc, ok := boardServiceFor(host)
 	if !ok || svc == nil || svc.store == nil {
 		return
 	}
+	svc.finishSourceDispatch(ctx, host, ev)
 	svc.handleChannelTurnReply(ctx, host, ev)
 }
 
@@ -45,11 +49,14 @@ func hasContactTurnOrigin(inv *native.AgentInvocation, label string) bool {
 }
 
 func isTaskTurnOrigin(inv *native.AgentInvocation) bool {
-	return isTriageHandoffTurn(inv) || isOwnerPreReviewTurn(inv) || isOwnerApprovalReviewTurn(inv) ||
+	return hasContactTurnOrigin(inv, projectReportOrigin) || isTriageHandoffTurn(inv) || isOwnerPreReviewTurn(inv) || isOwnerApprovalReviewTurn(inv) ||
 		isMemberOpinionsTurn(inv) || isExternalChannelTurn(inv)
 }
 
 func taskPromptContributor(ctx context.Context, host native.Host, inv *native.AgentInvocation, contact bot.ContactInfo) ([]string, error) {
+	if hasContactTurnOrigin(inv, projectReportOrigin) {
+		return reportTurnContext(ctx, host, inv)
+	}
 	if host == nil || inv == nil {
 		return nil, nil
 	}
@@ -94,6 +101,9 @@ func (taskToolContributor) Catalog() []native.ToolMeta {
 }
 
 func (taskToolContributor) ToolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, contact bot.ContactInfo) ([]native.Tool, error) {
+	if hasContactTurnOrigin(inv, projectReportOrigin) {
+		return nil, nil
+	}
 	return toolsForContact(ctx, host, inv, taskContact(contact))
 }
 

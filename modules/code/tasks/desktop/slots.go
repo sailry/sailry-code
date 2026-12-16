@@ -45,7 +45,6 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.bindTaskContact(sctx)
 	// Mount inspector dialogs in the active chat window.
-	renderCharterDialog(c, b, sctx.CanWrite)
 	renderSourcesDialog(c, b, sctx.CanWrite)
 
 	rows := b.contactTasks(sctx.Contact.Key)
@@ -116,27 +115,9 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 	rows := b.contactTasks(key)
 	tasks := rows.all
 	active := len(tasks) - len(rows.done)
-	all := b.charterProjects()
-	var bound []projectNavRow
-	for _, p := range all {
-		if service.NormalizeContactKey(p.Charter.Lead) == key {
-			bound = append(bound, p)
-		}
-	}
 	subscriptions := b.subscriptions(key)
 	issues := b.openIssues(key, protocol.ProjectID{})
-	canInspect := sctx.CanWrite && len(all) > 0
-	inspect := func(c *ui.Context) { charterDialogOf(c).startBatch(key, sctx.Contact.Name, all) }
-	subscribe := func(c *ui.Context) {
-		if len(all) == 0 {
-			b.postFailedToast(i18n.T(c, "tasks_subscription_project_needed"))
-			return
-		}
-		d := sourcesDialogOf(c)
-		*d = sourcesDialogState{lastSeq: d.lastSeq, open: true, contact: key, project: all[0].ProjectID}
-		d.startAdd()
-		b.connectorAccounts(true)
-	}
+	subscribe := func(c *ui.Context) { b.editSource(c, nil, key) }
 	feedback := func(c *ui.Context) { b.router.openFeedback(c, feedbackSelection{contact: key}) }
 	return []bot.InspectorSection{
 		{ID: "tasks", Title: i18n.T(c, "tasks_tab_tasks"), Order: 10, Empty: active == 0, Count: active, Badge: active,
@@ -188,21 +169,6 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 					})
 				})
 			}},
-		{ID: "projects", Title: i18n.T(c, "tasks_tab_projects"), Order: 30, Count: len(bound), Empty: len(bound) == 0,
-			Actions: func(c *ui.Context, close func()) {
-				if len(bound) == 0 {
-					inspectorHint(c, "tasks_projects_empty")
-				}
-				kit.IconButton(c.Key("inspect"), icons.Plus, i18n.T(c, "tasks_bind_project"), 30, false).Disabled(!canInspect).OnClick(func() { inspect(c) })
-			},
-			Render: func(c *ui.Context, close func()) {
-				if len(bound) == 0 {
-					ui.Text(c, i18n.T(c, "tasks_inspection_setup")).FontSize(kit.RowFont).TextColor(theme.Of(c).MutedForeground).LineHeight(1.7).PaddingStart(23).FillWidth()
-					inspectorAdd(c, i18n.T(c, "tasks_inspection_add"), canInspect, func() { inspect(c) })
-					return
-				}
-				kit.InspectorList(c, len(bound), 2, func(c *ui.Context, i int) { b.inspectionRow(c, bound[i], sctx.CanWrite) })
-			}},
 		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: len(subscriptions), Empty: len(subscriptions) == 0,
 			Actions: func(c *ui.Context, _ func()) {
 				kit.IconButton(c.Key("add-source"), icons.Plus, i18n.T(c, "tasks_subscription_add"), 30, false).Disabled(!sctx.CanWrite).OnClick(func() { subscribe(c) })
@@ -212,7 +178,7 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 					inspectorAdd(c, i18n.T(c, "tasks_subscription_choose"), sctx.CanWrite, func() { subscribe(c) })
 					return
 				}
-				kit.InspectorList(c, len(subscriptions), 2, func(c *ui.Context, i int) { b.subscriptionRow(c, key, subscriptions[i], sctx.CanWrite) })
+				kit.InspectorList(c, len(subscriptions), 2, func(c *ui.Context, i int) { b.subscriptionRow(c, subscriptions[i], sctx.CanWrite) })
 			}},
 		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: len(issues), Empty: len(issues) == 0,
 			Actions: func(c *ui.Context, _ func()) {
@@ -236,69 +202,6 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 				})
 			}},
 	}
-}
-
-func (b *boardView) inspectionRow(c *ui.Context, project projectNavRow, canWrite bool) {
-	pal := theme.Of(c)
-	ch := project.Charter
-	pid := project.ProjectID
-	cfg := i18n.T(c, "tasks_project_configure")
-	edit := func() { b.openCharterDialog(pid) }
-	kit.InspectorStatusRow(c, "tasks-proj-more-"+pid.String(), project.Name, cfg, false, edit, func() {
-		ui.Box(c).Size(22, 22).Shrink(0).Center().Children(func() {
-			ui.Icon(c, icons.Folder).FontSize(18).TextColor(pal.MutedForeground)
-		})
-		name := ui.Text(c, project.Name).FontSize(kit.RowFont).TextColor(pal.Foreground).Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
-		kit.Tooltip(c, name, project.Name)
-	}, func() {
-		label := i18n.T(c, "tasks_inspection_paused")
-		switch {
-		case ch.InspectionPaused:
-			label = i18n.T(c, "tasks_paused")
-		case ch.HeartbeatEnabled():
-			label = heartbeatIntervalLabel(c, ch.Heartbeat)
-		case ch.Brief.Enabled:
-			label = i18n.T(c, "tasks_report_brief")
-		}
-		rate := ui.Row(c.Key("rate")).AlignItems(ui.Center).Gap(7).MinWidth(0).Shrink(1).TextColor(pal.SecondaryInk())
-		kit.Tooltip(c, rate, label)
-		rate.Children(func() {
-			if !ch.InspectionPaused && (ch.Heartbeat > 0 || ch.Brief.Enabled) {
-				ui.Icon(c, icons.Clock).FontSize(15).Shrink(0)
-			}
-			ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-		})
-	}, func(m *kit.Menu) {
-		if m.Item(cfg).Chosen() {
-			edit()
-		}
-		toggle := i18n.T(c, "tasks_inspection_pause")
-		if ch.InspectionPaused {
-			toggle = i18n.T(c, "tasks_inspection_resume")
-		}
-		save := func(next service.Charter) {
-			msg := i18n.T(c, "tasks_charter_saved")
-			b.saveCharter(next, ch.Revision, func(err error) {
-				if err != nil {
-					b.postFailedToast(err.Error())
-					return
-				}
-				b.postToast(kit.Done, msg)
-			})
-		}
-		if m.Item(toggle).Disabled(!canWrite || ch.Heartbeat == 0 && !ch.Brief.Enabled).Chosen() {
-			next := ch
-			next.InspectionPaused = !ch.InspectionPaused
-			save(next)
-		}
-		m.Separator()
-		if m.Item(i18n.T(c, "tasks_unbind_project")).Disabled(!canWrite).Chosen() {
-			next := ch
-			next.Lead = service.LeadBot
-			next.InspectionPaused = true
-			save(next)
-		}
-	})
 }
 
 func renderTaskGroups(

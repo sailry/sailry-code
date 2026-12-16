@@ -142,12 +142,11 @@ func TestP3PollingGitHubSentry304ZeroTurnAndPerSourceIsolation(t *testing.T) {
 	svc := &BoardService{host: host, store: store, channels: assistant.NewFeedbackDispatcher()}
 	host.svc = svc
 
-	// Seed charter with heartbeat enabled.
+	// Seed a project lead independently of source polling.
 	if _, err := store.SaveCharter(assistant.Charter{
-		Project:   proj,
-		Lead:      assistant.LeadBot,
-		Autonomy:  assistant.AutonomyPropose,
-		Heartbeat: 15,
+		Project:  proj,
+		Lead:     assistant.LeadBot,
+		Autonomy: assistant.AutonomyPropose,
 	}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +163,7 @@ func TestP3PollingGitHubSentry304ZeroTurnAndPerSourceIsolation(t *testing.T) {
 	}
 
 	ghSrc, err := store.SaveProjectSource(assistant.ProjectSource{
-		Project: proj, Kind: assistant.SourceKindGitHubRepo, Account: ghAcct, Enabled: true,
+		Project: proj, SubscriptionContact: "role:" + protocol.NewRoleID().String(), Kind: assistant.SourceKindGitHubRepo, Account: ghAcct, Enabled: true,
 		Owner: "acme", Repo: "atlas", Branch: "main",
 		IncludeIssues: true, IncludePRs: true, IncludeCI: true,
 	}, 0)
@@ -172,37 +171,29 @@ func TestP3PollingGitHubSentry304ZeroTurnAndPerSourceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	sentrySrc, err := store.SaveProjectSource(assistant.ProjectSource{
-		Project: proj, Kind: assistant.SourceKindSentryProject, Account: sentryAcct, Enabled: true,
+		Project: proj, SubscriptionContact: "role:" + protocol.NewRoleID().String(), Kind: assistant.SourceKindSentryProject, Account: sentryAcct, Enabled: true,
 		SentryOrg: "acme", SentryProject: "atlas-api",
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	brokenSrc, err := store.SaveProjectSource(assistant.ProjectSource{
-		Project: proj, Kind: assistant.SourceKindGitHubRepo, Account: brokenAcct, Enabled: true,
+		Project: proj, SubscriptionContact: "role:" + protocol.NewRoleID().String(), Kind: assistant.SourceKindGitHubRepo, Account: brokenAcct, Enabled: true,
 		Owner: "acme", Repo: "broken", IncludeIssues: true,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Heartbeat #1: polls all 3 sources; broken source records sanitized error without blocking the other 2!
-	// New triage items (issue #101, PR #102, CI 7788, Sentry ATLAS-42) trigger 1 Heartbeat lead turn.
-	payload, _ := json.Marshal(briefWakePayload{Project: proj.String()})
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
+	payload, _ := json.Marshal(sourcePollPayload{Project: proj.String()})
+	if err := handleSourcePoll(context.Background(), host, native.WakeEvent{
+		ID: testEventID(), Topic: wakeTopicSourcePoll, Payload: payload,
 	}); err != nil {
-		t.Fatalf("handleHeartbeatWake #1 failed: %v", err)
+		t.Fatalf("handleSourcePoll #1 failed: %v", err)
 	}
-	if len(host.turns) != 1 || host.turns[0].Origin.Label != "Heartbeat" {
-		t.Fatalf("expected 1 heartbeat turn after new triage items, got %+v", host.turns)
+	if len(host.turns) != 0 {
+		t.Fatal("poll started a lead turn")
 	}
-	if !strings.Contains(host.turns[0].Message.Text, "#101") ||
-		!strings.Contains(host.turns[0].Message.Text, "PR #102") ||
-		!strings.Contains(host.turns[0].Message.Text, "ATLAS-42") {
-		t.Fatalf("heartbeat prompt missing new triage items: %s", host.turns[0].Message.Text)
-	}
-
 	// Verify open triage items (4 open: #101, PR #102, CI, Sentry) and #99 linked to existingCard!
 	openTriage, err := store.ListTriageItems(proj, false)
 	if err != nil || len(openTriage) != 4 {
@@ -232,16 +223,16 @@ func TestP3PollingGitHubSentry304ZeroTurnAndPerSourceIsolation(t *testing.T) {
 		t.Fatalf("unexpected Sentry cursor: %+v", sSrc.Cursor)
 	}
 
-	// Heartbeat #2 with 304 Not Modified + unchanged CI -> ZERO model turns!
+	// Poll #2 with 304 Not Modified + unchanged CI -> ZERO model turns!
 	return304 = true
 	host.now = now.Add(15 * time.Minute)
-	if err := handleHeartbeatWake(context.Background(), host, native.WakeEvent{
-		ID: testEventID(), Topic: wakeTopicHeartbeat, Payload: payload,
+	if err := handleSourcePoll(context.Background(), host, native.WakeEvent{
+		ID: testEventID(), Topic: wakeTopicSourcePoll, Payload: payload,
 	}); err != nil {
-		t.Fatalf("handleHeartbeatWake #2 failed: %v", err)
+		t.Fatalf("handleSourcePoll #2 failed: %v", err)
 	}
-	if len(host.turns) != 1 {
-		t.Fatalf("304/unchanged heartbeat unexpectedly spent model turns: total=%d", len(host.turns))
+	if len(host.turns) != 0 {
+		t.Fatalf("304/unchanged poll unexpectedly spent model turns: total=%d", len(host.turns))
 	}
 
 	// Lead turn context injects open triage items within 8 KiB budget.
@@ -685,6 +676,10 @@ func TestPollSentrySourceEnrichesSummaryAndMetadata(t *testing.T) {
 		t.Fatalf("got %d drafts, want 1", len(drafts))
 	}
 	got := drafts[0]
+	lastSeen := time.Date(2026, 11, 30, 21, 40, 0, 0, time.UTC).UnixMilli()
+	if got.UpdatedAt != lastSeen || got.Ref.UpdatedAt != lastSeen {
+		t.Fatalf("Sentry sort timestamp must use lastSeen: %v %v", got.UpdatedAt, got.Ref.UpdatedAt)
+	}
 	for _, want := range []string{
 		"desktop.inspect_git:busy: git status timed out after 5s",
 		"Location: internal/desktop/git/control.go ((*Control).Record)",

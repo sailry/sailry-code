@@ -28,6 +28,7 @@ var icons = []string{"bot-drop-pink", "bot-star-yellow", "bot-square-blue", "bot
 func IconIndex(icon string) int { return slices.Index(icons, icon) }
 
 type View struct {
+	Recovering                                            func() bool
 	Avatar                                                func(*ui.Context, string, bool, float32)
 	ctx                                                   context.Context
 	cancel                                                context.CancelFunc

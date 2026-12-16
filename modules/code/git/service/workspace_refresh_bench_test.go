@@ -11,6 +11,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sailry/sailry-harness/sdk/native/files"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -104,5 +105,68 @@ func BenchmarkWorkspaceResourceRefresh(b *testing.B) {
 			runtime.KeepAlive(f)
 			runtime.KeepAlive(roots)
 		})
+	}
+}
+
+// Force a fresh snapshot each time. Most lines of a changed source file
+// are unchanged across a typical edit, including both ends of each file.
+func BenchmarkGitStatusLineCounts(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("HOME", home)
+	b.Setenv("XDG_CONFIG_HOME", home)
+	b.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	b.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root, err := filepath.EvalSymlinks(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	repo, err := gogit.PlainInit(root, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	work, err := repo.Worktree()
+	if err != nil {
+		b.Fatal(err)
+	}
+	const tracked = 24
+	var common strings.Builder
+	for i := range 1024 {
+		fmt.Fprintf(&common, "var item%04d = %d\n", i, i)
+	}
+	write := func(i int, version string) string {
+		name := fmt.Sprintf("entry-%02d.txt", i)
+		text := common.String() + fmt.Sprintf("%d %s\n", i, version) + common.String()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			b.Fatal(err)
+		}
+		return name
+	}
+	for i := range tracked {
+		if _, err := work.Add(write(i, "initial")); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if _, err := work.Commit("Initial", &gogit.CommitOptions{Author: &object.Signature{Name: "Fixture", Email: "fixture@example.test", When: time.Unix(100, 0)}}); err != nil {
+		b.Fatal(err)
+	}
+	for i := range tracked + 8 {
+		write(i, "edited")
+	}
+	service := New(Options{})
+	b.ReportAllocs()
+	for b.Loop() {
+		status, err := service.FreshStatus(b.Context(), root)
+		if err != nil || len(status.Entries) != tracked+8 {
+			b.Fatal(len(status.Entries), err)
+		}
+		for _, entry := range status.Entries {
+			want := protocol.GitLineStats{Additions: 1, Deletions: 1}
+			if entry.Untracked {
+				want = protocol.GitLineStats{Additions: 2049}
+			}
+			if entry.Diff != want {
+				b.Fatal(entry.Path, entry.Diff)
+			}
+		}
 	}
 }

@@ -103,7 +103,7 @@ func deliveryCheckout(ctx context.Context, host native.Host, item assistant.Item
 }
 
 func (s *BoardService) checkAcceptanceCurrent(ctx context.Context, host native.Host, item assistant.Item) error {
-	charter, _, err := s.store.ReadCharter(item.Project)
+	charter, _, err := s.store.ReadProjectSettings(item.Project)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,7 @@ func executeDeliveryChecks(ctx context.Context, host native.Host, item assistant
 // A wake has a shorter lifetime than a test suite. Reserve the delivery
 // synchronously, then continue review only after persisting a current result.
 func (s *BoardService) queueAcceptance(ctx context.Context, host native.Host, item assistant.Item, payload ownerPreReviewPayload, retry bool) (assistant.Item, bool, error) {
-	charter, _, err := s.store.ReadCharter(item.Project)
+	charter, _, err := s.store.ReadProjectSettings(item.Project)
 	if err != nil {
 		return item, false, err
 	}

@@ -42,7 +42,7 @@ func resolveBoard(board *Board) (*boardView, *taskLinkRouter) {
 
 // BotOptions returns the Harness sdk/desktop/bot options that mount Sailry
 // Code's project-task slots (sidebar badges, overview meta, linked task chips
-// above chat, Tasks & Projects inspector tabs, Contact Profile task stats,
+// above chat, task inspector sections, Contact Profile task stats,
 // starter prompts, and @project mentions) onto Harness's Bot & Group workspace.
 func BotOptions(board *Board) []bot.Option {
 	bv, _ := resolveBoard(board)
@@ -67,12 +67,14 @@ func Module(board *Board) native.Module {
 	bv, router := resolveBoard(board)
 	return func(assembly *native.Assembly) {
 		router.register(assembly)
+		assembly.ProjectWorkflows = append(assembly.ProjectWorkflows, bv.deliveryCheckMenu)
+		assembly.WorkspacePages = append(assembly.WorkspacePages, intakePage(bv))
 		registerTaskPanelResources(assembly, bv, router)
 		assembly.RegisterMarkdownBlock("sailry-task-ask", func(c *ui.Context, node protocol.NodeID, code string) bool {
 			return renderTaskAskBlock(c, bv, router, node, code)
 		})
-		assembly.RegisterMarkdownBlock("report", func(c *ui.Context, _ protocol.NodeID, code string) bool {
-			return renderLeadReportBlock(c, code)
+		assembly.RegisterMarkdownBlock("report", func(c *ui.Context, node protocol.NodeID, code string) bool {
+			return renderLeadReportBlock(c, code, router.markdownProps(c, node))
 		})
 		assembly.Locales = append(assembly.Locales, Locales)
 	}

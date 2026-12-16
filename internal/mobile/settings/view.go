@@ -45,6 +45,7 @@ type pendingChange struct {
 }
 
 type View struct {
+	Recovering         func() bool
 	ctx                context.Context
 	cancel, stop       context.CancelFunc
 	client             wire.Client
@@ -260,7 +261,7 @@ func (v *View) Draw(c *ui.Context) {
 	var inputs form.Fields
 	ui.Row(c).FillWidth().Height(56).Shrink(0).AlignItems(ui.Center).PaddingX(16).Gap(8).Children(func() {
 		circle(c, i18n.T("common_back"), backIcon, false, v.back)
-		text(c, v.title(), 18, t.Text).Grow(1).Basis(0).TextAlign(ui.Center)
+		viewport.PageTitle(c, v.title(), v.Recovering)
 		switch v.page {
 		case "models", "usage":
 			circle(c, i18n.T("common_refresh"), refreshIcon, v.busy, func() {

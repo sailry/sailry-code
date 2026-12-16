@@ -262,39 +262,35 @@ func (s *BoardService) handleTaskQuestion(ctx context.Context, after assistant.I
 		now := nowOrWall(s.host)
 		waitingOver30m := work.UpdatedAt > 0 && now.Sub(time.UnixMilli(work.UpdatedAt)) > needsInputWaitThreshold
 		if readErr == nil && hasCharter && charter.Lead != "" {
-			if charter.Autonomy == assistant.AutonomyObserve || waitingOver30m {
-				removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
-				if _, _, active := escalateNeedsInputBlockedInbox(ctx, s.host, s, charter, after.ID, workRev, after.Title, body, after.Assignment, now); active {
-					_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
-					return true
-				}
-			} else {
-				// L9: Schedule a one-off 30-minute escalation timer (works
-				// even with heartbeat disabled) and publish deduped
-				// lead.event so the project lead triages first.
+			if charter.Autonomy != assistant.AutonomyObserve && !waitingOver30m {
 				baseAtMs := work.UpdatedAt
 				if baseAtMs <= 0 {
 					baseAtMs = now.UnixMilli()
 				}
-				dueAtMs := baseAtMs + needsInputWaitThreshold.Milliseconds()
-				schedErr := scheduleNeedsInputEscalation(ctx, s.host, after.Project, after.ID, workRev, dueAtMs)
-				if schedErr != nil {
-					sdklogging.Warn("tasks", "schedule_needs_input_escalation", sdklogging.ErrorDetail(schedErr))
-					_, _ = s.store.SetCharterScheduleError(after.Project, sanitizeExternalError(schedErr))
-				}
-				wakeKey := needsInputTriageKey(after.ID, workRev)
-				if handled, _ := s.store.HasWakeHandled(wakeKey, "needs_input_wake"); handled {
-					return true
-				}
-				if err := publishLeadEventWake(ctx, s.host, after.Project, "needs_input", after.ID, workRev); err == nil {
-					if schedErr == nil {
-						_, _ = s.store.RecordWakeHandled(wakeKey, "needs_input_wake", now)
+				due := baseAtMs + needsInputWaitThreshold.Milliseconds()
+				if err := scheduleNeedsInputEscalation(ctx, s.host, after.Project, after.ID, workRev, due); err != nil {
+					sdklogging.Warn("tasks", "schedule_needs_input_escalation", sdklogging.ErrorDetail(err))
+				} else {
+					wakeKey := needsInputTriageKey(after.ID, workRev)
+					if handled, _ := s.store.HasWakeHandled(wakeKey, "needs_input_wake"); handled {
+						return true
 					}
-					_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
-					return true
+					if err := publishLeadEventWake(ctx, s.host, after.Project, "needs_input", after.ID, workRev); err == nil {
+						_, _ = s.store.RecordWakeHandled(wakeKey, "needs_input_wake", now)
+						_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
+						return true
+					} else {
+						sdklogging.Warn("tasks", "publish_needs_input", sdklogging.ErrorDetail(err))
+					}
 				}
 			}
-		} else if after.Project != (protocol.ProjectID{}) {
+			// A failed timer or event must never strand an unanswered question.
+			if _, _, active := escalateNeedsInputBlockedInbox(ctx, s.host, s, charter, after.ID, workRev, after.Title, body, after.Assignment, now); active {
+				removeNeedsInputSchedulesForItem(ctx, s.host, after.ID, "")
+				_ = s.emitFeedback(ctx, after, protocol.TaskFeedbackNeedsInput, "Waiting for reply", after.NeedsInput, false)
+				return true
+			}
+		} else {
 			// Even without a project charter, surface human-blocking questions in Inbox.
 			_, _, _ = escalateNeedsInputBlockedInbox(ctx, s.host, s, assistant.Charter{Project: after.Project, Session: after.Session}, after.ID, workRev, after.Title, body, after.Assignment, now)
 		}

@@ -8,10 +8,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
-	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
 	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -84,13 +82,8 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if !ok || svc.store == nil {
 		return
 	}
-	if ev.OriginModule == assistantModuleID && ev.OriginLabel == heartbeatOrigin().Label {
-		if err := svc.deliverInspectionSummary(ctx, host, ev); err != nil {
-			sdklogging.Warn("tasks", "deliver_inspection_summary", sdklogging.ErrorDetail(err))
-		}
-		return
-	}
 	// A fast completion may arrive before QueueModuleTurn returns to the channel.
+	svc.finishSourceDispatch(ctx, host, ev)
 	svc.handleTaskExecutionTurnCompleted(ctx, host, ev)
 	if pending, ok := svc.batchSynthesis.pop(ev.Turn); ok {
 		svc.finishBatchSynthesis(ctx, host, pending)
@@ -367,9 +360,6 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			return nil, nil
 		}
 
-		if localUser && inv.Run.TurnOrigin == nil {
-			_ = svc.store.ClearFeedbackSummaries(charter.Lead)
-		}
 		observeOnly := charter.Autonomy == assistant.AutonomyObserve
 		endMeeting := isEndMeetingTurn(inv)
 		planMode := inv.Turn.Config.Mode == protocol.WorkModePlan
@@ -378,7 +368,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		customLeadWriteBlocked := !localUser || endMeeting
 		leadContext := buildLeadTurnContext(ctx, host, svc, leadProj, projectName, charter, true)
 		pollGuard := newTurnTaskPollGuard(inv)
-		board := taskBoard{svc: svc, leadProject: leadProj, leadContact: charter.Lead, heartbeatTurn: isHeartbeatWakeTurn(inv)}
+		board := taskBoard{svc: svc, leadProject: leadProj, leadContact: charter.Lead}
 		tools := make([]native.Tool, 0, len(catalog.Tools))
 		for _, spec := range catalog.Tools {
 			if triage {
@@ -528,7 +518,6 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	}
 
 	if localUser && svc != nil && svc.store != nil && inv.Run.TurnOrigin == nil && inv.Session.ID != (protocol.SessionID{}) {
-		_ = svc.store.ClearFeedbackSummaries(assistant.LeadBot)
 		chat, err := svc.store.ReadSailryChat()
 		if err != nil {
 			return nil, err
@@ -693,31 +682,6 @@ func hasAssistantTurnOrigin(inv *native.AgentInvocation, label string) bool {
 		inv.Run.TurnOrigin.Module == assistantModuleID && inv.Run.TurnOrigin.Label == label
 }
 
-func isBriefWakeTurn(inv *native.AgentInvocation) bool {
-	return hasAssistantTurnOrigin(inv, dailyBriefOriginLabel)
-}
-
-func extractBriefWakeEventID(inv *native.AgentInvocation) string {
-	if !isBriefWakeTurn(inv) {
-		return ""
-	}
-	for _, line := range strings.Split(inv.Message.Text, "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), briefWakeIDPrefix); ok {
-			id := strings.TrimSpace(rest)
-			if id != "" && len(id) <= 256 &&
-				!strings.ContainsFunc(id, unicode.IsSpace) &&
-				!strings.ContainsFunc(id, unicode.IsControl) {
-				return id
-			}
-		}
-	}
-	return ""
-}
-
-func isHeartbeatWakeTurn(inv *native.AgentInvocation) bool {
-	return hasAssistantTurnOrigin(inv, "Heartbeat")
-}
-
 func isEndMeetingTurn(inv *native.AgentInvocation) bool {
 	return hasAssistantTurnOrigin(inv, endMeetingOriginLabel)
 }
@@ -842,7 +806,7 @@ func botConversation(inv *native.AgentInvocation) bool {
 	// on a trusted project wake. An addressed group member never acts as lead.
 	if lead && s.Roles.Execution == protocol.ConversationExecutionTeam && s.Roles.Team == nil {
 		if roles.Execution != s.Roles.Execution || roles.Team != nil || roles.SelectedRole != s.Roles.SelectedRole ||
-			!(isHeartbeatWakeTurn(inv) || isBriefWakeTurn(inv) || hasAssistantTurnOrigin(inv, leadEventOrigin().Label)) {
+			!hasAssistantTurnOrigin(inv, leadEventOrigin().Label) {
 			return false
 		}
 		if role := roles.SelectedRole; role != (protocol.RoleID{}) {

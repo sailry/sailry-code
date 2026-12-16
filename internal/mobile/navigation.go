@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -70,6 +71,25 @@ var reveal = ui.ElementTransition{
 
 var pageEase = ui.CubicBezier(.24, .72, .26, 1)
 
+// Ask MyGo to arbitrate horizontal drags with nested scrollers. Keep the
+// page stationary until release so navigation owns the only exit animation.
+func swipeBack(page ui.Element, width float32) bool {
+	page.Draggable(nil, ui.DraggableOptions{Axis: ui.Horizontal, Bounds: &ui.Rect{}, Rigid: true})
+	distance := ui.Local(page, "back-swipe", func() ui.Point { return ui.Point{} })
+	if dx, dy, held := page.Dragged(); held {
+		distance.X += dx
+		distance.Y += dy
+		return false
+	}
+	d := *distance
+	*distance = ui.Point{}
+	vx, _, ended := page.DragEnded()
+	if !ended || d.X < 48 || float64(d.X) < 2*math.Abs(float64(d.Y)) {
+		return false
+	}
+	return d.X >= min(120, width*.25) || vx >= 600
+}
+
 // Slide a new page above its parent. The outgoing layer is a noninteractive
 // drawing retained by MyGo, never a second running view or subscription.
 func (a *app) navigation(c *ui.Context) {
@@ -94,6 +114,8 @@ func (a *app) navigation(c *ui.Context) {
 	}
 	stack.ChildExit(motion.exit).Children(func() {
 		page := ui.Column(c.Key(key)).Fill().Background(c.Theme().Background).ZIndex(key.depth)
+		width, _ := c.Size()
+		back := a.handlesBack() && swipeBack(page, width)
 		if !c.Preferences().ReduceMotion {
 			change := ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: pageEase, Colors: true, Enter: &motion.enter}
 			// Native camera surfaces and live terminal painters are released on back.
@@ -117,6 +139,11 @@ func (a *app) navigation(c *ui.Context) {
 				a.drawPage(c)
 			})
 		})
+		// Finish drawing the outgoing page before releasing its resources.
+		if back && a.navigationKey() == key && a.handlesBack() {
+			a.back()
+			c.AnimationFrame()
+		}
 	})
 }
 

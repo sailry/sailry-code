@@ -51,12 +51,10 @@ const (
 	// LeadDefaultGroup is the built-in group backed by the live role catalog.
 	LeadDefaultGroup = "team:default"
 
-	maxCharterGoalBytes     = 4096
-	maxCharterStatusBytes   = 512
-	maxCharterErrorBytes    = 512
-	maxCharterHeartbeat     = 1440
-	maxCharterTimezoneBytes = 128
-	maxRetiredLeadSessions  = 64
+	maxCharterGoalBytes    = 4096
+	maxCharterStatusBytes  = 512
+	maxCharterErrorBytes   = 512
+	maxRetiredLeadSessions = 64
 )
 
 func currentContactLead(lead string) bool {
@@ -87,83 +85,33 @@ func ValidLead(lead string) bool {
 		!strings.ContainsFunc(id, unicode.IsControl)
 }
 
-// BriefSchedule defines a project's recurring brief schedule in a form
-// compatible with protocol.DispatchTimingWeeklyPayload (weekdays 1=Mon..7=Sun).
-type BriefSchedule struct {
-	Enabled  bool   `json:"enabled,omitempty"`
-	Weekdays []int  `json:"weekdays,omitempty"`
-	Hour     int    `json:"hour,omitempty"`
-	Minute   int    `json:"minute,omitempty"`
-	Timezone string `json:"timezone,omitempty"`
-}
-
-// IsZero reports whether the schedule is completely unset.
-func (b BriefSchedule) IsZero() bool {
-	return !b.Enabled && len(b.Weekdays) == 0 && b.Hour == 0 && b.Minute == 0 && b.Timezone == ""
-}
-
-func normalizeBriefSchedule(b BriefSchedule) (BriefSchedule, error) {
-	if b.Enabled && len(b.Weekdays) == 0 {
-		return BriefSchedule{}, errors.New("enabled brief schedule requires at least one weekday")
-	}
-	tz, days, err := normalizeWeeklySchedule(b.Hour, b.Minute, b.Timezone, b.Weekdays, false, "brief schedule")
-	if err != nil {
-		return BriefSchedule{}, err
-	}
-	b.Timezone, b.Weekdays = tz, days
-	return b, nil
-}
-
-func validateStoredBriefSchedule(b BriefSchedule) error {
-	return validateWeeklySchedule(b.Enabled, b.Hour, b.Minute, b.Timezone, b.Weekdays, "brief schedule")
-}
-
-// Charter configures a project's lead, goal, autonomy, brief schedule,
-// heartbeat interval, and last reported status.
-// Revision covers owner-edited config fields only (Lead, Goal, Autonomy, Brief,
-// Heartbeat). Status/runtime fields (Health, Status, StatusAt,
-// cursors, Session, ScheduleError) update without bumping Revision.
-// Changing Lead increments LeadGeneration, records LeadChangedAt and
-// LeadMinCreationOrder, retires the previous Session, and clears Session so the
-// new lead starts a fresh conversation while previous sessions remain history.
+// Charter holds project settings and lead state. Only owner edits advance Revision.
 type Charter struct {
-	AcceptanceCommands    string               `json:"acceptance_commands"`
-	Project               protocol.ProjectID   `json:"project"`
-	Revision              uint64               `json:"revision"`
-	Lead                  string               `json:"lead"`
-	LeadRevision          uint64               `json:"lead_revision,omitempty"`
-	LeadGeneration        uint64               `json:"lead_generation,omitempty"`
-	LeadChangedAt         int64                `json:"lead_changed_at,omitempty"`
-	LeadMinCreationOrder  uint64               `json:"lead_min_creation_order,omitempty"`
-	RetiredSessions       []protocol.SessionID `json:"retired_sessions,omitempty"`
-	Session               protocol.SessionID   `json:"session,omitzero"`
-	Goal                  string               `json:"goal,omitempty"`
-	Autonomy              Autonomy             `json:"autonomy"`
-	Brief                 BriefSchedule        `json:"brief,omitzero"`
-	InspectionPaused      bool                 `json:"inspection_paused"`
-	Heartbeat             int                  `json:"heartbeat,omitempty"`
-	DailyWakeLimit        int                  `json:"daily_wake_limit,omitempty"` // Legacy value; never gates turns.
-	Health                Health               `json:"health,omitempty"`
-	Status                string               `json:"status,omitempty"`
-	StatusAt              int64                `json:"status_at,omitempty"`
-	Cursor                uint64               `json:"cursor,omitempty"`
-	InboxCursor           uint64               `json:"inbox_cursor,omitempty"`
-	HeartbeatCursor       uint64               `json:"heartbeat_cursor,omitempty"`
-	HeartbeatInboxCursor  uint64               `json:"heartbeat_inbox_cursor,omitempty"`
-	HeartbeatTriageCursor uint64               `json:"heartbeat_triage_cursor,omitempty"`
-	// FeedbackSummaryAt is when the lead last posted a feedback summary the
-	// owner has not replied to yet; zero once the owner writes to the lead.
-	FeedbackSummaryAt int64  `json:"feedback_summary_at,omitempty"`
-	ScheduleError     string `json:"schedule_error,omitempty"`
+	// ChecksOnly stores local commands without assigning a lead or changing dispatch policy.
+	ChecksOnly           bool                 `json:"checks_only,omitempty"`
+	AcceptanceCommands   string               `json:"acceptance_commands"`
+	Project              protocol.ProjectID   `json:"project"`
+	Revision             uint64               `json:"revision"`
+	Lead                 string               `json:"lead"`
+	LeadRevision         uint64               `json:"lead_revision,omitempty"`
+	LeadGeneration       uint64               `json:"lead_generation,omitempty"`
+	LeadChangedAt        int64                `json:"lead_changed_at,omitempty"`
+	LeadMinCreationOrder uint64               `json:"lead_min_creation_order,omitempty"`
+	RetiredSessions      []protocol.SessionID `json:"retired_sessions,omitempty"`
+	Session              protocol.SessionID   `json:"session,omitzero"`
+	Goal                 string               `json:"goal,omitempty"`
+	Autonomy             Autonomy             `json:"autonomy"`
+	DailyWakeLimit       int                  `json:"daily_wake_limit,omitempty"` // Legacy value; never gates turns.
+	Health               Health               `json:"health,omitempty"`
+	Status               string               `json:"status,omitempty"`
+	StatusAt             int64                `json:"status_at,omitempty"`
+	Cursor               uint64               `json:"cursor,omitempty"`
+	InboxCursor          uint64               `json:"inbox_cursor,omitempty"`
+	ScheduleError        string               `json:"schedule_error,omitempty"`
 	// ExecutorModel runs dispatched work whose team or role has no bound
 	// model; nil falls back to the Node default.
 	ExecutorModel *protocol.RoleModel `json:"executor_model,omitempty"`
 	UpdatedAt     int64               `json:"updated_at,omitempty"`
-}
-
-// HeartbeatEnabled reports whether periodic heartbeat wakes are enabled.
-func (c Charter) HeartbeatEnabled() bool {
-	return !c.InspectionPaused && c.Heartbeat > 0
 }
 
 // EffectiveDailyWakeLimit returns zero (unlimited), including for legacy charters.
@@ -172,6 +120,9 @@ func (Charter) EffectiveDailyWakeLimit() int { return 0 }
 // forOwner presents legacy autonomy consistently while migration still has access
 // to the saved value and its revision.
 func (c Charter) forOwner() Charter {
+	if c.ChecksOnly {
+		c.Lead = ""
+	}
 	if c.Autonomy == AutonomyObserve {
 		c.Autonomy = AutonomyPropose
 	}
@@ -179,7 +130,6 @@ func (c Charter) forOwner() Charter {
 }
 
 func cloneCharter(c Charter) Charter {
-	c.Brief.Weekdays = slices.Clone(c.Brief.Weekdays)
 	c.RetiredSessions = slices.Clone(c.RetiredSessions)
 	c.ExecutorModel = cloneRoleModel(c.ExecutorModel)
 	return c
@@ -247,14 +197,6 @@ func normalizeCharterDraft(draft Charter) (Charter, error) {
 	if !draft.Autonomy.valid() {
 		return Charter{}, fmt.Errorf("invalid charter autonomy %q", draft.Autonomy)
 	}
-	var err error
-	draft.Brief, err = normalizeBriefSchedule(draft.Brief)
-	if err != nil {
-		return Charter{}, err
-	}
-	if draft.Heartbeat < 0 || draft.Heartbeat > maxCharterHeartbeat {
-		return Charter{}, fmt.Errorf("invalid charter heartbeat %d", draft.Heartbeat)
-	}
 	if draft.DailyWakeLimit < 0 {
 		return Charter{}, fmt.Errorf("invalid charter daily wake limit %d", draft.DailyWakeLimit)
 	}
@@ -277,13 +219,10 @@ func validateStoredCharter(c Charter) error {
 	if len(c.Goal) > maxCharterGoalBytes || (!c.Autonomy.valid() && c.Autonomy != AutonomyObserve) || !c.Health.valid() || len(c.Status) > maxCharterStatusBytes {
 		return errors.New("invalid project charter")
 	}
-	if c.Heartbeat < 0 || c.Heartbeat > maxCharterHeartbeat {
-		return errors.New("invalid project charter")
-	}
 	if c.DailyWakeLimit < 0 {
 		return errors.New("invalid project charter")
 	}
-	return validateStoredBriefSchedule(c.Brief)
+	return nil
 }
 
 func (data *storeData) charterIndex(project protocol.ProjectID) int {
@@ -416,7 +355,9 @@ func (s *Store) ListChartersMap() (map[protocol.ProjectID]Charter, error) {
 	}
 	out := make(map[protocol.ProjectID]Charter, len(data.Charters))
 	for _, c := range data.Charters {
-		out[c.Project] = cloneCharter(c.forOwner())
+		if !c.ChecksOnly {
+			out[c.Project] = cloneCharter(c.forOwner())
+		}
 	}
 	return out, nil
 }
@@ -429,9 +370,11 @@ func (s *Store) ListCharters() ([]Charter, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Charter, len(data.Charters))
-	for i, c := range data.Charters {
-		out[i] = cloneCharter(c.forOwner())
+	out := make([]Charter, 0, len(data.Charters))
+	for _, c := range data.Charters {
+		if !c.ChecksOnly {
+			out = append(out, cloneCharter(c.forOwner()))
+		}
 	}
 	return out, nil
 }
@@ -439,7 +382,27 @@ func (s *Store) ListCharters() ([]Charter, error) {
 // ReadCharter returns the charter for project, if one exists.
 func (s *Store) ReadCharter(project protocol.ProjectID) (Charter, bool, error) {
 	c, found, err := s.readStoredCharter(project)
+	if c.ChecksOnly {
+		return Charter{}, false, err
+	}
 	return c.forOwner(), found, err
+}
+
+// ReadProjectSettings includes local delivery checks even on projects without a lead.
+func (s *Store) ReadProjectSettings(project protocol.ProjectID) (Charter, bool, error) {
+	return s.readStoredCharter(project)
+}
+
+func (s *Store) SaveDeliveryChecks(project protocol.ProjectID, commands string, expected uint64) (Charter, error) {
+	ch, found, err := s.readStoredCharter(project)
+	if err != nil {
+		return Charter{}, err
+	}
+	if !found {
+		ch = Charter{Project: project, ChecksOnly: true}
+	}
+	ch.AcceptanceCommands = commands
+	return s.SaveCharter(ch, expected)
 }
 
 func (s *Store) readStoredCharter(project protocol.ProjectID) (Charter, bool, error) {
@@ -492,10 +455,6 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 		normalized.StatusAt = 0
 		normalized.Cursor = 0
 		normalized.InboxCursor = 0
-		normalized.HeartbeatCursor = 0
-		normalized.HeartbeatInboxCursor = 0
-		normalized.HeartbeatTriageCursor = 0
-		normalized.FeedbackSummaryAt = 0
 		normalized.ScheduleError = ""
 		normalized.LeadGeneration = prevGen + 1
 		if normalized.LeadChangedAt <= 0 {
@@ -557,14 +516,7 @@ func (s *Store) SaveCharter(draft Charter, expectedRevision uint64) (Charter, er
 	next.StatusAt = existing.StatusAt
 	next.Cursor = existing.Cursor
 	next.InboxCursor = existing.InboxCursor
-	next.HeartbeatCursor = existing.HeartbeatCursor
-	next.HeartbeatInboxCursor = existing.HeartbeatInboxCursor
-	next.HeartbeatTriageCursor = existing.HeartbeatTriageCursor
-	next.FeedbackSummaryAt = existing.FeedbackSummaryAt
 	next.ScheduleError = existing.ScheduleError
-	if existing.Lead != next.Lead || next.InspectionPaused || (existing.HeartbeatEnabled() && !next.HeartbeatEnabled()) {
-		data.pinProjectSubscriptions(existing)
-	}
 	data.Charters[idx] = next
 	if err := s.save(data); err != nil {
 		return Charter{}, err
@@ -697,191 +649,6 @@ func (s *Store) SetCharterScheduleError(project protocol.ProjectID, scheduleErr 
 	return cloneCharter(*existing), nil
 }
 
-// AdvanceCharterHeartbeatCursor monotonically advances a charter's heartbeat
-// record and non-brief inbox cursors without bumping owner-config Revision.
-func (s *Store) AdvanceCharterHeartbeatCursor(project protocol.ProjectID, recordCursor, inboxCursor uint64) (Charter, error) {
-	return s.AdvanceCharterHeartbeatCursors(project, recordCursor, inboxCursor, 0)
-}
-
-// AdvanceCharterHeartbeatCursors monotonically advances a charter's heartbeat
-// record, non-brief inbox, and triage sequence cursors without bumping
-// owner-config Revision.
-func (s *Store) AdvanceCharterHeartbeatCursors(project protocol.ProjectID, recordCursor, inboxCursor, triageCursor uint64) (Charter, error) {
-	if project == (protocol.ProjectID{}) {
-		return Charter{}, errors.New("charter project is required")
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return Charter{}, err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 {
-		return Charter{}, ErrCharterNotFound
-	}
-	existing := &data.Charters[idx]
-	changed := false
-	if recordCursor > existing.HeartbeatCursor {
-		existing.HeartbeatCursor = recordCursor
-		changed = true
-	}
-	if inboxCursor > existing.HeartbeatInboxCursor {
-		existing.HeartbeatInboxCursor = inboxCursor
-		changed = true
-	}
-	if triageCursor > existing.HeartbeatTriageCursor {
-		existing.HeartbeatTriageCursor = triageCursor
-		changed = true
-	}
-	if !changed {
-		return cloneCharter(*existing), nil
-	}
-	if err := s.save(data); err != nil {
-		return Charter{}, err
-	}
-	return cloneCharter(*existing), nil
-}
-
-// MarkFeedbackSummary records that project's lead posted a feedback summary
-// at, so the lead's chat waits on the owner until the owner replies.
-func (s *Store) MarkFeedbackSummary(project protocol.ProjectID, at int64) error {
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 {
-		return ErrCharterNotFound
-	}
-	data.Charters[idx].FeedbackSummaryAt = at
-	return s.save(data)
-}
-
-// ClearFeedbackSummaries marks every summary of the projects lead leads as
-// answered: the owner wrote to the lead after it.
-func (s *Store) ClearFeedbackSummaries(lead string) error {
-	if lead == "" {
-		return nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	changed := false
-	for i := range data.Charters {
-		if data.Charters[i].Lead == lead && data.Charters[i].FeedbackSummaryAt != 0 {
-			data.Charters[i].FeedbackSummaryAt = 0
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return s.save(data)
-}
-
-// ProjectChangeCursors returns the current board record position and highest
-// non-brief inbox item ID for project.
-func (s *Store) ProjectChangeCursors(project protocol.ProjectID) (uint64, uint64, error) {
-	s.lock()
-	defer s.unlock()
-	data, err := s.loadReadOnly()
-	if err != nil {
-		return 0, 0, err
-	}
-	return uint64(len(data.Records)), data.maxProjectInboxID(project), nil
-}
-
-// SyncHeartbeatCursorAfterSelfMutation advances a project's HeartbeatCursor
-// and HeartbeatInboxCursor past a mutation performed by the lead itself during
-// a Heartbeat turn, ONLY when those cursors still match beforeRecords /
-// beforeInbox (so concurrent external changes are never skipped).
-func (s *Store) SyncHeartbeatCursorAfterSelfMutation(project protocol.ProjectID, beforeRecords, beforeInbox uint64) error {
-	if project == (protocol.ProjectID{}) {
-		return nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 {
-		return nil
-	}
-	existing := &data.Charters[idx]
-	nowRecords := uint64(len(data.Records))
-	nowInbox := data.maxProjectInboxID(project)
-	changed := false
-	if existing.HeartbeatCursor == beforeRecords && nowRecords > beforeRecords {
-		existing.HeartbeatCursor = nowRecords
-		changed = true
-	}
-	if existing.HeartbeatInboxCursor == beforeInbox && nowInbox > beforeInbox {
-		existing.HeartbeatInboxCursor = nowInbox
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return s.save(data)
-}
-
-// AdvanceHeartbeatInboxPastSelfItems advances a charter's HeartbeatInboxCursor
-// across self-generated inbox item IDs ONLY while every non-brief project inbox
-// item above HeartbeatInboxCursor is in selfIDs. Any concurrent external inbox
-// item stops the advance so it is never skipped.
-func (s *Store) AdvanceHeartbeatInboxPastSelfItems(project protocol.ProjectID, selfIDs []uint64) error {
-	if project == (protocol.ProjectID{}) || len(selfIDs) == 0 {
-		return nil
-	}
-	selfSet := make(map[uint64]bool, len(selfIDs))
-	for _, id := range selfIDs {
-		if id > 0 {
-			selfSet[id] = true
-		}
-	}
-	if len(selfSet) == 0 {
-		return nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	idx := data.charterIndex(project)
-	if idx < 0 {
-		return nil
-	}
-	ch := &data.Charters[idx]
-	var above []uint64
-	for _, it := range data.Inbox {
-		if it.Project == project && it.Kind != InboxBrief && it.ID > ch.HeartbeatInboxCursor {
-			above = append(above, it.ID)
-		}
-	}
-	slices.Sort(above)
-	newCursor := ch.HeartbeatInboxCursor
-	for _, id := range above {
-		if !selfSet[id] {
-			break
-		}
-		newCursor = id
-	}
-	if newCursor == ch.HeartbeatInboxCursor {
-		return nil
-	}
-	ch.HeartbeatInboxCursor = newCursor
-	return s.save(data)
-}
-
 // DeleteCharter removes a project's charter when expectedRevision matches and
 // dismisses all open inbox items for that project (retaining reports as
 // read-only history).
@@ -916,7 +683,6 @@ func (s *Store) DeleteCharterDismissed(project protocol.ProjectID, expectedRevis
 	now := time.Now().UnixMilli()
 	dismissed := data.dismissProjectOpenInbox(project, now)
 	data.recordLeadGeneration(project, max(data.Charters[idx].LeadGeneration, 1))
-	data.pinProjectSubscriptions(data.Charters[idx])
 	data.Charters = slices.Delete(data.Charters, idx, idx+1)
 	if err := s.save(data); err != nil {
 		return nil, err

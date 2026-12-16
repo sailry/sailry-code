@@ -27,14 +27,23 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 	w.App.Navigate(native.ConversationPage)
 	label := support.Label
 	wantMenu := []string{label("workspace_project"), label("project_edit"), "-", label("workspace_new_session"),
-		label("workspace_new_terminal"), label("worktree_manage"), "-", label("workspace_copy_path"), "-", label("project_remove")}
+		label("workspace_new_terminal"), label("worktree_manage"), "Delivery checks", "-", label("workspace_copy_path"), "-", label("project_remove")}
 	if !features.Terminal {
 		wantMenu = slices.DeleteFunc(wantMenu, func(label string) bool { return label == support.Label("workspace_new_terminal") })
 	}
 	if items := w.ProjectMenu(project.Name); !slices.Equal(items, wantMenu) {
 		t.Fatalf("the Code project menu is %q, want %q", items, wantMenu)
 	}
-	w.Tester.CloseMenu()
+	if err := w.Tester.ChooseMenuItem("Delivery checks"); err != nil {
+		t.Fatal(err)
+	}
+	w.Await("delivery checks did not open", func() bool { _, ok := w.Tester.AccessByRole(ui.RoleTextField, "Delivery check commands"); return ok })
+	cancel, ok := w.Tester.AccessByRole(ui.RoleButton, "Cancel")
+	if !ok {
+		t.Fatal("missing cancel button")
+	}
+	w.Click(cancel)
+	w.Await("delivery checks did not close", func() bool { _, ok := w.Tester.AccessByRole(ui.RoleTextField, "Delivery check commands"); return !ok })
 	actions := w.App.Sidebar.Actions
 	if actions == nil || len(actions.ProjectMenus) == 0 || features.Terminal != slices.ContainsFunc(actions.ProjectResources, func(action native.ProjectResourceAction) bool {
 		return action.Label == "workspace_new_terminal" && action.Open != nil

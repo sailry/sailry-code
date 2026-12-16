@@ -282,6 +282,19 @@ func (a *app) drawAvatar(c *ui.Context, id string, group bool, size float32, sho
 	})
 }
 
+// The containing card decides the available height. Empty content
+// never competes with a header action or claims the scroll gesture.
+func (a *app) emptyContent(c *ui.Context, symbol *ui.SVG, title string) {
+	if a.recovering() {
+		return
+	}
+	ink := c.Theme().TextMuted
+	ui.Column(c).FillWidth().Center().Gap(12).PaddingX(16).Children(func() {
+		icon(c, symbol, 40, ink)
+		ui.Text(c, title).FontSize(16).TextColor(ink).TextAlign(ui.Center).MaxLines(2).Ellipsis("…")
+	})
+}
+
 func emptyState(c *ui.Context, g *ui.SVG, title, detail, action string, fn func()) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Grow(1).Basis(0).Center().PaddingX(20).Gap(15).Children(func() {

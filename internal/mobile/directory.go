@@ -236,7 +236,9 @@ func (a *app) directoryView(c *ui.Context) {
 			}
 		})
 		if len(recent) == 0 {
-			hint(c, i18n.T("directory_no_conversations"))
+			ui.Column(c).FillWidth().Grow(1).MinHeight(132).Center().PaddingBottom(16).Children(func() {
+				a.emptyContent(c, messages, i18n.T("directory_no_conversations"))
+			})
 		}
 	}
 	conversation := func(c *ui.Context, j int) {
@@ -272,6 +274,13 @@ func (a *app) directoryView(c *ui.Context) {
 		}
 		if !compact {
 			header(c)
+		}
+		if len(recent) == 0 && !compact && (!b.Group || a.page == project || h-top-bottom >= 640) {
+			if a.page == contact && b.Group {
+				card(c, func() { a.roster(c, b) })
+			}
+			viewport.Frame(c).Children(func() { heading(c) })
+			return
 		}
 		key := "bot:" + b.ID
 		if a.page == project {
@@ -342,7 +351,13 @@ func (a *app) recipients(c *ui.Context) {
 	}
 	total := len(bots) + len(projects)
 	if total == 0 {
-		card(c, func() { hint(c, i18n.T("directory_no_contacts")) })
+		viewport.Frame(c).Center().Children(func() {
+			symbol := person
+			if a.recipient == "project" {
+				symbol = folder
+			}
+			a.emptyContent(c, symbol, i18n.T("directory_no_contacts"))
+		})
 		return
 	}
 	viewport.CardList(c, nil, total).Rows(func(item ui.ListRow) {

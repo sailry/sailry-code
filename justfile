@@ -13,6 +13,9 @@ bootstrap:
 desktop *args:
     bash dev.sh desktop ${1+"$@"}
 
+# Open the seeded Chinese Code workspace without resetting existing demo data.
+demo: (desktop "demo" "zh-CN")
+
 # Inspect captured registrations or use 'just event source' for static call sites.
 [positional-arguments]
 event *args:
@@ -40,6 +43,21 @@ build *args:
 [positional-arguments]
 test *args:
     if [ $# -eq 0 ]; then set -- ./...; fi; bash dev.sh test "$@"
+
+# Check idle pages, long histories and child tabs in isolated processes (640 to 3072 MiB).
+stress-memory mib="640":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export SAILRY_MEMORY_STRESS={{ quote(mib) }}
+    export SAILRY_CHILD_TABS=32 SAILRY_CHILD_ROUNDS=20 SAILRY_CHILD_PASSES=3
+    output=$(mktemp)
+    trap 'rm -f "$output"' EXIT
+    bash dev.sh test -p 1 -count=1 -v -timeout=10m -tags="$(cat cmd/code.tags)" \
+      -run '^Test(IdlePageStress|IdlePageRealTime|IdlePagesRequireSustainedExcessAndCooldown|AgentHistoryMemoryStress|ResponsesMemoryStress|ChildPanelStress|OverviewPreviewChurn|CrossArtifactReopen|DocumentImageMemoryStress|TranscriptBindingsBoundedAcrossSessions)$' \
+      github.com/sailry/sailry-harness/internal/{memory,node/store,node/agent/model,desktop/conversation,desktop/live} | tee "$output"
+    for name in IdlePageStress AgentHistoryMemoryStress ChildPanelStress DocumentImageMemoryStress TranscriptBindingsBoundedAcrossSessions; do
+      grep -q "^--- PASS: Test$name " "$output" || { echo "Missing Test$name. Check the local Harness revision and platform." >&2; exit 1; }
+    done
 
 # Run race detector on concurrency-critical packages.
 test-race:

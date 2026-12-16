@@ -19,12 +19,12 @@ func TestGroupLeadWakeTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := &idempotentSessionFakeHost{p2FakeHost: p2FakeHost{svc: svc, fakeCommandCenterHost: fakeCommandCenterHost{projects: map[protocol.ProjectID]string{project: "Demo"}, teams: []protocol.TeamProfile{{ID: group, Revision: 1, Members: []protocol.RoleID{member.ID}, Lead: &member.ID}}}}}
-	ok, err := queueProjectWakeTurn(t.Context(), host, svc, charter, "Review the project", heartbeatOrigin(), "heartbeat-1", host.Now())
+	ok, err := queueProjectWakeTurn(t.Context(), host, svc, charter, "Review the project", leadEventOrigin(), "lead-event-1", host.Now())
 	if err != nil || !ok || len(host.sessions) != 1 || len(host.turns) != 1 {
 		t.Fatalf("wake admitted %v: %v, sessions %d turns %d", ok, err, len(host.sessions), len(host.turns))
 	}
 	start, queued := host.sessions[0].Start, host.turns[0]
-	if start.Team == nil || start.Team.ID != group || !queued.AutoStart || queued.IdempotencyKey != "heartbeat-1" || start.Association.Kind != protocol.ProjectLeadAssociationKind {
+	if start.Team == nil || start.Team.ID != group || !queued.AutoStart || queued.IdempotencyKey != "lead-event-1" || start.Association.Kind != protocol.ProjectLeadAssociationKind {
 		t.Fatalf("start %+v, queued %+v", start, queued)
 	}
 	toolHost := &stage2ToolHost{p2FakeHost: host.p2FakeHost}
@@ -50,7 +50,10 @@ func TestGroupLeadWakeTools(t *testing.T) {
 		return names
 	}
 	names := getTools(inv)
-	for _, name := range []string{"list_project_tasks", "list_triage_items", "read_triage_detail", "triage_external_item", "post_project_report", "dispatch_project_task"} {
+	if len(names) != 3 {
+		t.Fatalf("unexpected event tools: %v", names)
+	}
+	for _, name := range []string{"list_project_tasks", "post_project_report", "escalate_to_owner"} {
 		if !slices.Contains(names, name) {
 			t.Fatalf("missing group wake tool %s: %v", name, names)
 		}
@@ -75,7 +78,7 @@ func TestGroupLeadWakeTools(t *testing.T) {
 	}
 }
 
-func TestInspectionLeadCatalogAndRoster(t *testing.T) {
+func TestProjectLeadCatalogAndRoster(t *testing.T) {
 	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Reviewer", Revision: 1}
 	project := protocol.ProjectID{1}
 	host := &fakeCommandCenterHost{projects: map[protocol.ProjectID]string{project: "Web"}, roles: []protocol.RoleProfile{role}}

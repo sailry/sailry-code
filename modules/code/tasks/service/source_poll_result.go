@@ -61,7 +61,7 @@ func (s *Store) ApplyProjectSourcePollResultReconciled(node protocol.NodeID, pol
 }
 
 func (data *storeData) reconcileClosedTriage(project protocol.ProjectID, sourceID string, openRefKeys map[string]bool, now int64) int {
-	if project == (protocol.ProjectID{}) || sourceID == "" {
+	if sourceID == "" {
 		return 0
 	}
 	closed := 0
@@ -87,7 +87,7 @@ func (data *storeData) reconcileClosedTriage(project protocol.ProjectID, sourceI
 // writing a permanent tombstone, so items closed upstream disappear cleanly and
 // reappear if reopened later.
 func (s *Store) ReconcileClosedTriageItems(project protocol.ProjectID, sourceID string, openRefKeys map[string]bool, now int64) (int, error) {
-	if project == (protocol.ProjectID{}) || sourceID == "" {
+	if sourceID == "" {
 		return 0, nil
 	}
 	s.lock()

@@ -265,10 +265,10 @@ func TestAssistantStage2L4L9NeedsInputTimerChatNoAutoResolveAndWorkClose(t *test
 	alpha := nodetest.Do[protocol.Project](t, owner, protocol.Command{Kind: "create_project", Data: protocol.ProjectsDraft{
 		Name: "Alpha", Path: t.TempDir(), Source: protocol.ProjectsSource{Kind: "local"}, Appearance: protocol.DefaultProjectsAppearance(),
 	}})
-	// Heartbeat is OFF (0), Autonomy == propose.
+	// A task can request input without any recurring schedule.
 	if _, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0, "lead": assistant.LeadBot,
-		"goal": "Alpha L9", "autonomy": assistant.AutonomyPropose, "heartbeat": 0,
+		"goal": "Alpha L9", "autonomy": assistant.AutonomyPropose,
 	}); fault != nil {
 		t.Fatalf("charter_save failed: %+v", fault)
 	}
@@ -319,7 +319,7 @@ func TestAssistantStage2L4L9NeedsInputTimerChatNoAutoResolveAndWorkClose(t *test
 		return len(h.Page.Runs) >= 1 && h.Page.Runs[0].Status == protocol.ConversationStatusCompleted
 	})
 
-	// Advance fake clock past 30m with heartbeat OFF -> Harness fires needs_input wake -> 1 blocked item + H3 notice + schedule removed!
+	// Advance fake clock past 30m -> Harness fires needs_input wake -> 1 blocked item + H3 notice + schedule removed!
 	clock.Advance(31 * time.Minute)
 	owner.CheckSchedules()
 	blockedKey := assistant.TaskBlockedInboxKey(alpha.ID, 1, 1)
@@ -420,7 +420,7 @@ func TestAssistantStage2L5L10LeadChangeSessionRetirementReportThenSaveAndDelete(
 	// 1. Create charter (Gen 1, Bot) and start lead session S1 posting a report.
 	c1, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": 0, "lead": assistant.LeadBot,
-		"goal": "Gen 1 goal", "autonomy": assistant.AutonomyPropose, "heartbeat": 30,
+		"goal": "Gen 1 goal", "autonomy": assistant.AutonomyPropose,
 	})
 	if fault != nil || c1.Revision != 1 || c1.LeadGeneration != 1 {
 		t.Fatalf("charter_save Gen1 = (%+v, %+v)", c1, fault)
@@ -446,7 +446,7 @@ func TestAssistantStage2L5L10LeadChangeSessionRetirementReportThenSaveAndDelete(
 	// L10: Report-then-save with original c1.Revision (1) MUST NOT conflict!
 	c1Updated, fault := callAssistantBoard[assistant.Charter](t, owner, "charter_save", alpha.ID, map[string]any{
 		"project": alpha.ID, "expected_revision": c1.Revision, "lead": assistant.LeadBot,
-		"goal": "Gen 1 updated goal", "autonomy": assistant.AutonomyPropose, "heartbeat": 30,
+		"goal": "Gen 1 updated goal", "autonomy": assistant.AutonomyPropose,
 	})
 	if fault != nil || c1Updated.Revision != 2 || c1Updated.Session != s1 {
 		t.Fatalf("report-then-save conflicted or lost session: charter=%+v fault=%+v", c1Updated, fault)

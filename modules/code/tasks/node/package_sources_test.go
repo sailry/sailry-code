@@ -592,11 +592,8 @@ func TestClientSourceSecretRedactionWeixinQROwnerAndEarlyTurnCompletion(t *testi
 		t.Fatalf("source_poll_now leaked channel secret: %s", rawPoll)
 	}
 
-	// 2. Interactive local-user Sailry turn clears LeadBot FeedbackSummaries, and command_center_index returns waiting_counts.
+	// 2. An interactive Sailry turn and command_center_index returns waiting_counts.
 	if _, err := store.SaveCharter(assistant.Charter{Project: proj, Lead: assistant.LeadBot}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.MarkFeedbackSummary(proj, 12345); err != nil {
 		t.Fatal(err)
 	}
 	sailryInv := &native.AgentInvocation{
@@ -612,9 +609,6 @@ func TestClientSourceSecretRedactionWeixinQROwnerAndEarlyTurnCompletion(t *testi
 	sailryInv.Session.Roles.Execution = protocol.ConversationExecutionModel
 	if _, err := (module{}).ToolsForTurn(t.Context(), host, sailryInv); err != nil {
 		t.Fatalf("ToolsForTurn Sailry: %v", err)
-	}
-	if ch, _, _ := store.ReadCharter(proj); ch.FeedbackSummaryAt != 0 {
-		t.Fatalf("expected Sailry interactive turn to clear FeedbackSummaryAt, got %d", ch.FeedbackSummaryAt)
 	}
 
 	// Verify command_center_index exposes waiting_counts via ComputeContactWaitingCounts.

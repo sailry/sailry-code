@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -20,186 +19,7 @@ const (
 	maxReportSummaryBytes = 2048
 	maxReportListItems    = 20
 	maxReportEntryBytes   = 512
-	maxPendingBriefWakes  = 256
 )
-
-// BriefCursorSnapshot captures the exact board record and non-brief inbox
-// cursors observed when a scheduled brief digest was built.
-type BriefCursorSnapshot struct {
-	RecordCursor uint64
-	InboxCursor  uint64
-}
-
-// PendingBriefWake durably associates an in-flight scheduled brief wake event
-// (and its queued turn ID, once known) with the digest snapshot cursors
-// captured when the wake ran.
-type PendingBriefWake struct {
-	Project      protocol.ProjectID `json:"project,omitzero"`
-	EventID      string             `json:"event_id"`
-	Turn         protocol.TurnID    `json:"turn,omitzero"`
-	RecordCursor uint64             `json:"record_cursor"`
-	InboxCursor  uint64             `json:"inbox_cursor"`
-	CreatedAt    int64              `json:"created_at"`
-}
-
-func validateStoredPendingBriefWake(p PendingBriefWake) error {
-	if p.Project == (protocol.ProjectID{}) {
-		return errors.New("invalid pending brief wake project")
-	}
-	if p.EventID == "" || len(p.EventID) > maxWakeEventKeyBytes || strings.TrimSpace(p.EventID) != p.EventID || strings.ContainsFunc(p.EventID, unicode.IsControl) {
-		return errors.New("invalid pending brief wake event ID")
-	}
-	if p.CreatedAt < 0 {
-		return errors.New("invalid pending brief wake timestamp")
-	}
-	return nil
-}
-
-func (data *storeData) prunePendingBriefWakes(nowMs int64) {
-	if len(data.PendingBriefWakes) == 0 {
-		return
-	}
-	var cutoff int64
-	if nowMs > wakeHandledRetain.Milliseconds() {
-		cutoff = nowMs - wakeHandledRetain.Milliseconds()
-	}
-	kept := data.PendingBriefWakes[:0]
-	for _, entry := range data.PendingBriefWakes {
-		if cutoff > 0 && entry.CreatedAt > 0 && entry.CreatedAt < cutoff {
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	if len(kept) > maxPendingBriefWakes {
-		kept = append([]PendingBriefWake(nil), kept[len(kept)-maxPendingBriefWakes:]...)
-	}
-	data.PendingBriefWakes = kept
-}
-
-func (data *storeData) deletePendingBriefWake(project protocol.ProjectID, eventID string) bool {
-	eventID = strings.TrimSpace(eventID)
-	if project == (protocol.ProjectID{}) || eventID == "" || len(data.PendingBriefWakes) == 0 {
-		return false
-	}
-	kept := data.PendingBriefWakes[:0]
-	removed := false
-	for _, entry := range data.PendingBriefWakes {
-		if entry.Project == project && entry.EventID == eventID {
-			removed = true
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	data.PendingBriefWakes = kept
-	return removed
-}
-
-// SavePendingBriefWake durably records an in-flight brief wake's event ID and
-// digest cursor snapshot before queueing the model turn. Repeated calls for the
-// same (Project, EventID) preserve the original cursor snapshot.
-func (s *Store) SavePendingBriefWake(pending PendingBriefWake) error {
-	pending.EventID = strings.TrimSpace(pending.EventID)
-	if err := validateStoredPendingBriefWake(pending); err != nil {
-		return err
-	}
-	if pending.CreatedAt <= 0 {
-		pending.CreatedAt = time.Now().UnixMilli()
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	for i := range data.PendingBriefWakes {
-		entry := &data.PendingBriefWakes[i]
-		if entry.Project == pending.Project && entry.EventID == pending.EventID {
-			if pending.Turn != (protocol.TurnID{}) && entry.Turn == (protocol.TurnID{}) {
-				entry.Turn = pending.Turn
-				return s.save(data)
-			}
-			return nil
-		}
-	}
-	data.PendingBriefWakes = append(data.PendingBriefWakes, pending)
-	data.prunePendingBriefWakes(pending.CreatedAt)
-	return s.save(data)
-}
-
-// BindPendingBriefWakeTurn associates a queued TurnID with an existing pending
-// brief wake entry if it has not already been completed.
-func (s *Store) BindPendingBriefWakeTurn(project protocol.ProjectID, eventID string, turn protocol.TurnID) error {
-	eventID = strings.TrimSpace(eventID)
-	if project == (protocol.ProjectID{}) || eventID == "" || turn == (protocol.TurnID{}) {
-		return nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	for i := range data.PendingBriefWakes {
-		entry := &data.PendingBriefWakes[i]
-		if entry.Project == project && entry.EventID == eventID {
-			if entry.Turn == turn {
-				return nil
-			}
-			entry.Turn = turn
-			return s.save(data)
-		}
-	}
-	return nil
-}
-
-// DeletePendingBriefWake removes a pending brief wake entry (for example when
-// queueing the brief turn fails with a retryable error).
-func (s *Store) DeletePendingBriefWake(project protocol.ProjectID, eventID string) error {
-	eventID = strings.TrimSpace(eventID)
-	if project == (protocol.ProjectID{}) || eventID == "" {
-		return nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return err
-	}
-	if !data.deletePendingBriefWake(project, eventID) {
-		return nil
-	}
-	return s.save(data)
-}
-
-// LookupPendingBriefWake retrieves the persisted digest cursor snapshot and
-// wake event ID for an active brief wake turn by exact eventID or turnID.
-func (s *Store) LookupPendingBriefWake(project protocol.ProjectID, eventID string, turn protocol.TurnID) (PendingBriefWake, bool, error) {
-	eventID = strings.TrimSpace(eventID)
-	if project == (protocol.ProjectID{}) || (eventID == "" && turn == (protocol.TurnID{})) {
-		return PendingBriefWake{}, false, nil
-	}
-	s.lock()
-	defer s.unlock()
-	data, err := s.loadReadOnly()
-	if err != nil {
-		return PendingBriefWake{}, false, err
-	}
-	if eventID != "" {
-		for _, entry := range data.PendingBriefWakes {
-			if entry.Project == project && entry.EventID == eventID {
-				return entry, true, nil
-			}
-		}
-	}
-	if turn != (protocol.TurnID{}) {
-		for _, entry := range data.PendingBriefWakes {
-			if entry.Project == project && entry.Turn == turn {
-				return entry, true, nil
-			}
-		}
-	}
-	return PendingBriefWake{}, false, nil
-}
 
 // Report is a structured brief or status update posted by a project lead.
 type Report struct {
@@ -391,19 +211,6 @@ func (s *Store) PostReportDetailed(
 	advanceCursor bool,
 	wakeEventID, wakeKind string,
 ) (report Report, charter Charter, briefInbox *InboxItem, closedBriefs []InboxItem, skipped bool, err error) {
-	return s.PostReportWithSnapshot(draft, advanceCursor, nil, wakeEventID, wakeKind)
-}
-
-// PostReportWithSnapshot behaves like PostReportDetailed and, when advanceCursor
-// is true and snapshot is non-nil, advances Charter.Cursor and
-// Charter.InboxCursor monotonically ONLY up to snapshot (never skipping board
-// records or inbox items that arrived after the brief digest was captured).
-func (s *Store) PostReportWithSnapshot(
-	draft Report,
-	advanceCursor bool,
-	snapshot *BriefCursorSnapshot,
-	wakeEventID, wakeKind string,
-) (report Report, charter Charter, briefInbox *InboxItem, closedBriefs []InboxItem, skipped bool, err error) {
 	report, err = normalizeReportDraft(draft)
 	if err != nil {
 		return Report{}, Charter{}, nil, nil, false, err
@@ -453,20 +260,11 @@ func (s *Store) PostReportWithSnapshot(
 	}
 	ch.UpdatedAt = max(ch.UpdatedAt, report.At, now)
 	if advanceCursor {
-		if snapshot != nil {
-			if snapshot.RecordCursor > ch.Cursor {
-				ch.Cursor = snapshot.RecordCursor
-			}
-			if snapshot.InboxCursor > ch.InboxCursor {
-				ch.InboxCursor = snapshot.InboxCursor
-			}
-		} else {
-			if recPos := uint64(len(data.Records)); recPos > ch.Cursor {
-				ch.Cursor = recPos
-			}
-			if maxInbox := data.maxProjectInboxID(report.Project); maxInbox > ch.InboxCursor {
-				ch.InboxCursor = maxInbox
-			}
+		if recPos := uint64(len(data.Records)); recPos > ch.Cursor {
+			ch.Cursor = recPos
+		}
+		if maxInbox := data.maxProjectInboxID(report.Project); maxInbox > ch.InboxCursor {
+			ch.InboxCursor = maxInbox
 		}
 	}
 
@@ -492,7 +290,6 @@ func (s *Store) PostReportWithSnapshot(
 
 	if wakeEventID != "" {
 		data.recordWakeHandled(wakeEventID, wakeKind, report.At)
-		data.deletePendingBriefWake(report.Project, wakeEventID)
 	}
 
 	if err := s.save(data); err != nil {

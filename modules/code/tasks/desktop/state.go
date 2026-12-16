@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
-
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -22,7 +22,6 @@ import (
 type projectNavRow struct {
 	ProjectID protocol.ProjectID
 	Name      string
-	Charter   service.Charter
 }
 
 type executorMeta struct {
@@ -69,6 +68,7 @@ type boardView struct {
 	activeContactKey  string
 	readOnly          bool
 	accepting         map[uint64]bool
+	polling           map[string]bool
 	rpcVersion        string
 	fetching          bool
 	reloadNeeded      bool
@@ -76,13 +76,8 @@ type boardView struct {
 	pollInterval      time.Duration
 	state             service.CommandCenterState
 	contacts          contactTaskIndex
+	intake            *intakeIndex
 	router            *taskLinkRouter
-
-	// Active modal dialog requests triggered from the Projects tab.
-	charterDialogSeq  uint64
-	charterDialogProj protocol.ProjectID
-	sourcesDialogSeq  uint64
-	sourcesDialogProj protocol.ProjectID
 
 	// Cached per-item activity records fetched asynchronously for task detail tabs.
 	records map[uint64]*taskRecordCache
@@ -93,6 +88,7 @@ type boardView struct {
 
 	// Cached connector accounts for External Sources dialog.
 	sourceAccounts       []connectorAccountOption
+	sourcePackages       []string
 	sourceAccountsLoaded bool
 	sourceAccountsBusy   bool
 	sourceAccountsReload bool
@@ -349,6 +345,7 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 			}
 			b.rpcVersion = resp.Version
 			b.contacts = contactTaskIndex{}
+			b.intake = nil
 			b.state = service.CommandCenterState{
 				Bots:               resp.Bots,
 				Items:              resp.Items,
@@ -445,46 +442,10 @@ func (b *boardView) projectName(id protocol.ProjectID) string {
 	return ""
 }
 
-// charterProjects returns all live projects paired with their stored Charter
-// (or a default Charter if not yet configured), sorted by name.
-func (b *boardView) charterProjects() []projectNavRow {
-	st := b.snapshot()
-	charterByProj := make(map[protocol.ProjectID]service.Charter, len(st.Charters))
-	for _, ch := range st.Charters {
-		charterByProj[ch.Project] = ch
-	}
+func (b *boardView) availableProjects() []projectNavRow {
 	var rows []projectNavRow
-	seen := make(map[protocol.ProjectID]bool)
-	cat := b.liveCatalog()
-	for _, proj := range cat.projects {
-		ch, ok := charterByProj[proj.ID]
-		if !ok {
-			ch = service.Charter{
-				Project:  proj.ID,
-				Lead:     service.LeadBot,
-				Autonomy: service.AutonomyPropose,
-			}
-		}
-		rows = append(rows, projectNavRow{
-			ProjectID: proj.ID,
-			Name:      strings.TrimSpace(proj.Name),
-			Charter:   ch,
-		})
-		seen[proj.ID] = true
-	}
-	// Include any stored charter whose project is not currently in the snapshot
-	// only if we have a real name; never display raw UUIDs when live projects exist.
-	for _, ch := range st.Charters {
-		if seen[ch.Project] {
-			continue
-		}
-		if name := b.projectName(ch.Project); name != "" {
-			rows = append(rows, projectNavRow{
-				ProjectID: ch.Project,
-				Name:      name,
-				Charter:   ch,
-			})
-		}
+	for _, proj := range b.liveCatalog().projects {
+		rows = append(rows, projectNavRow{ProjectID: proj.ID, Name: strings.TrimSpace(proj.Name)})
 	}
 	slices.SortFunc(rows, func(a, b projectNavRow) int {
 		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
@@ -665,52 +626,6 @@ func itemContactKey(item service.Item, leadByProj map[protocol.ProjectID]string)
 	return service.NormalizeContactKey(leadByProj[item.Project])
 }
 
-func (b *boardView) projectEngineeringSources(project protocol.ProjectID) []service.ProjectSource {
-	st := b.snapshot()
-	var out []service.ProjectSource
-	for _, src := range st.Sources {
-		if src.Project == project && src.Kind.Polled() {
-			out = append(out, src)
-		}
-	}
-	return out
-}
-
-func (b *boardView) openCharterDialog(project protocol.ProjectID) {
-	if b == nil || project == (protocol.ProjectID{}) {
-		return
-	}
-	b.mu.Lock()
-	b.charterDialogSeq++
-	b.charterDialogProj = project
-	b.mu.Unlock()
-	b.invalidate()
-}
-
-func (b *boardView) openSourcesDialog(project protocol.ProjectID) {
-	if b == nil || project == (protocol.ProjectID{}) {
-		return
-	}
-	b.mu.Lock()
-	b.sourcesDialogSeq++
-	b.sourcesDialogProj = project
-	b.mu.Unlock()
-	b.connectorAccounts(true)
-	b.invalidate()
-}
-
-func (b *boardView) pendingCharterDialog() (uint64, protocol.ProjectID) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.charterDialogSeq, b.charterDialogProj
-}
-
-func (b *boardView) pendingSourcesDialog() (uint64, protocol.ProjectID) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.sourcesDialogSeq, b.sourcesDialogProj
-}
-
 func callTasksModule[T any](services view.Services, ctx context.Context, action string, project protocol.ProjectID, payload any) (T, error) {
 	var zero T
 	if services.Prepare == nil || services.Execute == nil {
@@ -769,6 +684,7 @@ func (b *boardView) applyUpdatedItem(updated service.Item) {
 	}
 	b.mu.Lock()
 	b.contacts = contactTaskIndex{}
+	b.intake = nil
 	replaced := false
 	for i := range b.state.Items {
 		if b.state.Items[i].ID == updated.ID {
@@ -815,93 +731,113 @@ func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done
 	}
 }
 
-func (b *boardView) saveCharter(ch service.Charter, expectedRev uint64, done func(error)) {
+func (b *boardView) saveDeliveryChecks(ch service.Charter, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
-		_, err := saveCharterWith(services, ch, expectedRev)
+		_, err := callTasksModule[service.Charter](services, context.Background(), "delivery_checks_save", ch.Project, struct {
+			Project          protocol.ProjectID `json:"project"`
+			ExpectedRevision uint64             `json:"expected_revision"`
+			Commands         string             `json:"acceptance_commands"`
+		}{ch.Project, ch.Revision, ch.AcceptanceCommands})
 		return err
 	}, done)
 }
 
-func saveCharterWith(services view.Services, ch service.Charter, expectedRev uint64) (service.Charter, error) {
-	saved, err := callTasksModule[service.Charter](services, context.Background(), "charter_save", ch.Project, struct {
-		service.Charter
-		ExpectedRevision uint64 `json:"expected_revision"`
-	}{ch, expectedRev})
-	if err == nil && saved.ScheduleError != "" {
-		err = errors.New(saved.ScheduleError)
-	}
-	return saved, err
-}
-
-func (b *boardView) saveEngineeringSource(src service.ProjectSource, expectedRev uint64, done func(error)) {
+func (b *boardView) saveEngineeringSource(src service.ProjectSource, expectedRev uint64, done func(service.ProjectSource, error)) {
+	var saved service.ProjectSource
 	b.runAsyncMutation(func(services view.Services) error {
-		if !src.Kind.Polled() {
+		if !src.TaskSource() {
 			return fmt.Errorf("unsupported engineering source kind %q", src.Kind)
 		}
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[service.ProjectSource](services, context.Background(), "source_save", src.Project, struct {
+			var err error
+			saved, err = callTasksModule[service.ProjectSource](services, context.Background(), "source_save", protocol.ProjectID{}, struct {
 				service.ProjectSource
 				ExpectedRevision uint64 `json:"expected_revision"`
 			}{src, expectedRev})
 			return err
 		}
 		return errors.New("tasks service unavailable")
-	}, done)
+	}, func(err error) { done(saved, err) })
+}
+
+// The protocol rejects nil UUIDs. Omit project entirely for workspace sources.
+func sourceInput(project protocol.ProjectID, fields map[string]any) map[string]any {
+	if project != (protocol.ProjectID{}) {
+		fields["project"] = project
+	}
+	return fields
 }
 
 func (b *boardView) deleteEngineeringSource(project protocol.ProjectID, id string, expectedRev uint64, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[json.RawMessage](services, context.Background(), "source_delete", project, map[string]any{
-				"project":           project,
+			_, err := callTasksModule[json.RawMessage](services, context.Background(), "source_delete", protocol.ProjectID{}, sourceInput(project, map[string]any{
 				"id":                id,
 				"expected_revision": expectedRev,
-			})
+			}))
 			return err
 		}
 		return errors.New("tasks service unavailable")
 	}, done)
 }
 
-func (b *boardView) pollEngineeringSources(project protocol.ProjectID, sourceID string, done func(int, error)) {
-	services := b.getServices()
-	run := func() (int, error) {
-		if services.Execute == nil || services.Prepare == nil {
-			return 0, errors.New("tasks service unavailable")
-		}
-		res, err := callTasksModule[struct {
-			NewOrChanged int               `json:"new_or_changed"`
-			Errors       map[string]string `json:"errors,omitempty"`
-		}](services, context.Background(), "source_poll_now", project, map[string]any{
-			"project":   project,
-			"source_id": sourceID,
-		})
-		if err != nil {
-			return res.NewOrChanged, err
-		}
-		for _, msg := range res.Errors {
-			if strings.TrimSpace(msg) != "" {
-				return res.NewOrChanged, errors.New(msg)
-			}
-		}
-		return res.NewOrChanged, nil
-	}
-	if services.Async == nil || services.Post == nil {
-		n, err := run()
-		b.forceReload()
-		if done != nil {
-			done(n, err)
-		}
+func (b *boardView) sourcePolling(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.polling[id]
+}
+
+func (b *boardView) syncSource(src service.ProjectSource) {
+	b.mu.Lock()
+	if !src.Enabled || !src.Kind.Polled() || src.ID == "" || b.polling[src.ID] {
+		b.mu.Unlock()
 		return
 	}
-	services.Async(func() {
-		n, err := run()
-		services.Post(func(_ *ui.Context) {
-			b.forceReload()
-			if done != nil {
-				done(n, err)
-			}
-		})
+	if b.polling == nil {
+		b.polling = make(map[string]bool)
+	}
+	b.polling[src.ID] = true
+	b.mu.Unlock()
+	b.invalidate()
+	type syncResult struct {
+		Polled       int               `json:"polled"`
+		NewOrChanged int               `json:"new_or_changed"`
+		Errors       map[string]string `json:"errors,omitempty"`
+	}
+	var result syncResult
+	b.runAsyncMutation(func(services view.Services) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var err error
+		result, err = callTasksModule[syncResult](services, ctx, "source_poll_now", src.Project, sourceInput(src.Project, map[string]any{"source_id": src.ID, "summary_only": true}))
+		return err
+	}, func(err error) {
+		b.mu.Lock()
+		delete(b.polling, src.ID)
+		b.mu.Unlock()
+		if post := b.getServices().Post; post != nil {
+			post(func(c *ui.Context) {
+				if c == nil {
+					return
+				}
+				name := feedLabel(&src)
+				problem := cmp.Or(result.Errors[src.ID], result.Errors["schedule"])
+				switch {
+				case err != nil:
+					problem = err.Error()
+				case result.Polled == 0 && problem == "":
+					problem = i18n.T(c, "tasks_sync_unavailable")
+				}
+				switch {
+				case problem != "":
+					kit.Toast(c, kit.Failed, i18n.T(c, "tasks_sync_failed", "source", name, "reason", problem))
+				case result.NewOrChanged == 0:
+					kit.Toast(c, kit.Done, i18n.T(c, "tasks_sync_current", "source", name))
+				default:
+					kit.Toast(c, kit.Done, i18n.T(c, "tasks_sources_polled", "source", name, "count", result.NewOrChanged))
+				}
+			})
+		}
 	})
 }
 
@@ -1003,26 +939,10 @@ func (b *boardView) cancelTask(item service.Item, done func(error)) {
 	}, done)
 }
 
-func (b *boardView) promoteTriage(project protocol.ProjectID, triageID uint64, done func(error)) {
-	b.runAsyncMutation(func(services view.Services) error {
-		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[service.Item](services, context.Background(), "triage_promote", project, map[string]any{
-				"project": project,
-				"id":      triageID,
-			})
-			return err
-		}
-		return errors.New("tasks service unavailable")
-	}, done)
-}
-
 func (b *boardView) dismissTriage(project protocol.ProjectID, triageID uint64, done func(error)) {
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
-			_, err := callTasksModule[json.RawMessage](services, context.Background(), "triage_dismiss", project, map[string]any{
-				"project": project,
-				"id":      triageID,
-			})
+			_, err := callTasksModule[json.RawMessage](services, context.Background(), "triage_dismiss", project, sourceInput(project, map[string]any{"id": triageID}))
 			return err
 		}
 		return errors.New("tasks service unavailable")
@@ -1289,11 +1209,12 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 	out := slices.Clone(b.sourceAccounts)
 	b.mu.Unlock()
 
-	finish := func(accounts []connectorAccountOption, ok bool) bool {
+	finish := func(accounts []connectorAccountOption, packages []string, ok bool) bool {
 		b.mu.Lock()
 		b.sourceAccountsBusy = false
 		if ok {
 			b.sourceAccounts = accounts
+			b.sourcePackages = packages
 			b.sourceAccountsLoaded = true
 		}
 		retry := b.sourceAccountsReload
@@ -1308,18 +1229,19 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 	if !services.Async(func() {
 		res, err := callTasksModule[struct {
 			Accounts []connectorAccountOption `json:"accounts"`
+			Packages []string                 `json:"packages"`
 		}](services, context.Background(), "source_accounts", protocol.ProjectID{}, map[string]any{})
 		if !services.Post(func(_ *ui.Context) {
-			if finish(res.Accounts, err == nil) {
+			if finish(res.Accounts, res.Packages, err == nil) {
 				b.invalidate()
 			}
 		}) {
-			if finish(res.Accounts, err == nil) && services.Wake != nil {
+			if finish(res.Accounts, res.Packages, err == nil) && services.Wake != nil {
 				services.Wake()
 			}
 		}
 	}) {
-		finish(nil, false)
+		finish(nil, nil, false)
 	}
 	return out
 }

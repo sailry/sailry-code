@@ -199,6 +199,11 @@ func TestHTMLRemainsInOpaqueFrame(t *testing.T) {
 	const source = "<h1>Doc</h1></iframe><script>test()</script>"
 	for _, tint := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
 		page := htmlPage(source, tint)
+		for _, rule := range []string{"script-src 'unsafe-inline' 'unsafe-eval' data: blob:", "worker-src blob:"} {
+			if strings.Count(html.UnescapeString(page), rule) != 2 {
+				t.Fatalf("missing preview rule: %s", rule)
+			}
+		}
 		if strings.Contains(page, source) || !strings.Contains(page, html.EscapeString(source)) || strings.Count(page, "<iframe ") != 1 || !strings.Contains(page, "sandbox=\"allow-scripts\"") || strings.Contains(page, "allow-same-origin") || strings.Count(html.UnescapeString(page), "connect-src 'none'") != 2 {
 			t.Fatal("unexpected frame privileges")
 		}

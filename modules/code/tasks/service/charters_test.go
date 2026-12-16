@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,21 +60,12 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 		Lead:         LeadBot,
 		LeadRevision: 0,
 		Goal:         "  Keep CI green  ",
-		Brief: BriefSchedule{
-			Enabled:  true,
-			Weekdays: []int{5, 1, 3, 2, 4},
-			Hour:     9,
-			Minute:   30,
-			Timezone: "UTC",
-		},
-		Heartbeat: 30,
 	}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if created.Revision != 1 || created.Autonomy != AutonomyPropose || created.Goal != "Keep CI green" ||
-		created.Lead != LeadBot || created.LeadRevision != 0 || created.UpdatedAt <= 0 ||
-		!slices.Equal(created.Brief.Weekdays, []int{1, 2, 3, 4, 5}) {
+		created.Lead != LeadBot || created.LeadRevision != 0 || created.UpdatedAt <= 0 {
 		t.Fatalf("created charter = %+v", created)
 	}
 	if notifications.Load() != 1 {
@@ -130,8 +120,6 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 		LeadRevision: 0,
 		Goal:         "Ship v1",
 		Autonomy:     AutonomyAct,
-		Brief:        BriefSchedule{Enabled: false},
-		Heartbeat:    0,
 	}, created.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +131,7 @@ func TestCharterCRUDRevisionAndLeadChange(t *testing.T) {
 	if updated.Revision != afterReport.Revision+1 || updated.Session != s1 ||
 		updated.Health != HealthOnTrack || updated.Status != "All systems nominal" ||
 		updated.StatusAt != afterReport.StatusAt || updated.Cursor != 1 ||
-		updated.Autonomy != AutonomyAct || updated.Brief.Enabled {
+		updated.Autonomy != AutonomyAct {
 		t.Fatalf("same-lead update = %+v", updated)
 	}
 
@@ -187,12 +175,10 @@ func TestCharterValidationAndBounds(t *testing.T) {
 
 	// Exact boundary values succeed.
 	if _, err := store.SaveCharter(Charter{
-		Project:   p,
-		Lead:      LeadBot,
-		Goal:      strings.Repeat("a", maxCharterGoalBytes),
-		Autonomy:  AutonomyAct,
-		Heartbeat: maxCharterHeartbeat,
-		Brief:     BriefSchedule{Enabled: true, Weekdays: []int{1, 7}, Hour: 23, Minute: 59, Timezone: "Asia/Shanghai"},
+		Project:  p,
+		Lead:     LeadBot,
+		Goal:     strings.Repeat("a", maxCharterGoalBytes),
+		Autonomy: AutonomyAct,
 	}, 0); err != nil {
 		t.Fatalf("valid boundary charter rejected: %v", err)
 	}
@@ -208,15 +194,6 @@ func TestCharterValidationAndBounds(t *testing.T) {
 		{"invalid autonomy", Charter{Project: p2, Lead: LeadBot, Autonomy: Autonomy("yolo")}},
 		{"invalid health", Charter{Project: p2, Lead: LeadBot, Health: Health("green")}},
 		{"status too large", Charter{Project: p2, Lead: LeadBot, Status: strings.Repeat("s", maxCharterStatusBytes+1)}},
-		{"negative heartbeat", Charter{Project: p2, Lead: LeadBot, Heartbeat: -1}},
-		{"heartbeat > 1440", Charter{Project: p2, Lead: LeadBot, Heartbeat: 1441}},
-		{"enabled brief no weekdays", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Hour: 9}}},
-		{"brief weekday 0", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{0}}}},
-		{"brief weekday 8", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{8}}}},
-		{"brief duplicate weekday", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{1, 1}}}},
-		{"brief hour 24", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{1}, Hour: 24}}},
-		{"brief minute 60", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{1}, Minute: 60}}},
-		{"brief invalid timezone", Charter{Project: p2, Lead: LeadBot, Brief: BriefSchedule{Enabled: true, Weekdays: []int{1}, Timezone: "Mars/Olympus"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,7 +209,7 @@ func TestGroupCharterBindingSurvivesMigrationAndUnbind(t *testing.T) {
 	store := NewStore(dir)
 	project := protocol.ProjectID{7}
 	lead := "team:" + protocol.NewTeamID().String()
-	saved, err := store.SaveCharter(Charter{Project: project, Lead: lead, Goal: "Maintain release", Heartbeat: 30}, 0)
+	saved, err := store.SaveCharter(Charter{Project: project, Lead: lead, Goal: "Maintain release"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +222,7 @@ func TestGroupCharterBindingSurvivesMigrationAndUnbind(t *testing.T) {
 	}
 	persisted.Lead = LeadBot
 	reset, err := store.SaveCharter(persisted, persisted.Revision)
-	if err != nil || reset.Lead != LeadBot || reset.Goal != saved.Goal || reset.Heartbeat != 30 {
+	if err != nil || reset.Lead != LeadBot || reset.Goal != saved.Goal {
 		t.Fatalf("unbind %+v, %v", reset, err)
 	}
 }

@@ -60,7 +60,7 @@ func (v *View) Draw(c *ui.Context) {
 				v.exit()
 			}
 		}).Children(func() { ui.Icon(c, backIcon).Size(21, 21).TextColor(t.Text) })
-		ui.Text(c, title).SingleLine().MinWidth(0).Grow(1).Basis(0).TextAlign(ui.Center).FontSize(18).TextColor(t.Text)
+		viewport.PageTitle(c, title, v.Recovering)
 		if v.request == "" && !v.working && !v.unavailable && !v.confirm && v.picking == "" {
 			action(c, i18n.T("common_save"), t.Accent, inputs.Guard(c, v.save))
 		} else {

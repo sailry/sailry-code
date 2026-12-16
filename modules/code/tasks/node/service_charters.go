@@ -3,7 +3,6 @@ package tasksnode
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -38,18 +37,35 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 	_, _, _, _, _, _, _, _, _ = changedEvents, requireProject, requireItemProject, requireItemAccess, projectVisible, requireFeedbackSource, inboxVisible, requireInboxAccess, historyBots
 
 	switch call.Action {
+	case "delivery_checks_save":
+		var req struct {
+			Project          protocol.ProjectID `json:"project"`
+			ExpectedRevision uint64             `json:"expected_revision"`
+			Commands         *string            `json:"acceptance_commands"`
+		}
+		if err := json.Unmarshal(call.Input, &req); err != nil || req.Project == (protocol.ProjectID{}) || req.Commands == nil {
+			return nil, nil, invalidCall("invalid delivery checks")
+		}
+		if !native.IsLocalProcessOwner(ctx) {
+			return nil, nil, permissionDenied("only the local owner can configure delivery checks")
+		}
+		if err := requireProject(req.Project, true); err != nil {
+			return nil, nil, err
+		}
+		saved, err := s.store.SaveDeliveryChecks(req.Project, *req.Commands, req.ExpectedRevision)
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		return encodeJSON(saved, changedEvents(true))
 	case "charter_save":
 		var req struct {
-			Project            protocol.ProjectID      `json:"project"`
-			ExpectedRevision   uint64                  `json:"expected_revision"`
-			Lead               *string                 `json:"lead,omitempty"`
-			Goal               string                  `json:"goal,omitempty"`
-			Autonomy           assistant.Autonomy      `json:"autonomy,omitempty"`
-			Brief              assistant.BriefSchedule `json:"brief,omitzero"`
-			AcceptanceCommands *string                 `json:"acceptance_commands"`
-			InspectionPaused   *bool                   `json:"inspection_paused,omitempty"`
-			Heartbeat          int                     `json:"heartbeat,omitempty"`
-			DailyWakeLimit     *int                    `json:"daily_wake_limit,omitempty"`
+			Project            protocol.ProjectID `json:"project"`
+			ExpectedRevision   uint64             `json:"expected_revision"`
+			Lead               *string            `json:"lead,omitempty"`
+			Goal               string             `json:"goal,omitempty"`
+			Autonomy           assistant.Autonomy `json:"autonomy,omitempty"`
+			AcceptanceCommands *string            `json:"acceptance_commands"`
+			DailyWakeLimit     *int               `json:"daily_wake_limit,omitempty"`
 			// ExecutorModel is kept when absent; null or an empty provider or
 			// model clears it.
 			ExecutorModel json.RawMessage `json:"executor_model,omitempty"`
@@ -71,7 +87,7 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 		var existingCharter assistant.Charter
 		var hasExisting bool
 		if req.ExpectedRevision > 0 {
-			if existing, ok, readErr := s.store.ReadCharter(req.Project); readErr == nil && ok {
+			if existing, ok, readErr := s.store.ReadProjectSettings(req.Project); readErr == nil && ok {
 				existingCharter, hasExisting = existing, true
 			}
 		}
@@ -116,10 +132,6 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 				}
 			}
 		}
-		paused := existingCharter.InspectionPaused
-		if req.InspectionPaused != nil {
-			paused = *req.InspectionPaused
-		}
 		commands := existingCharter.AcceptanceCommands
 		if req.AcceptanceCommands != nil && commands != *req.AcceptanceCommands {
 			if !native.IsLocalProcessOwner(ctx) {
@@ -129,22 +141,18 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 		}
 		saved, err := s.store.SaveCharter(assistant.Charter{
 			AcceptanceCommands:   commands,
-			InspectionPaused:     paused,
 			Project:              req.Project,
 			Lead:                 lead,
 			LeadChangedAt:        nowOrWall(host).UnixMilli(),
 			LeadMinCreationOrder: minOrder,
 			Goal:                 req.Goal,
 			Autonomy:             req.Autonomy,
-			Brief:                req.Brief,
-			Heartbeat:            req.Heartbeat,
 			DailyWakeLimit:       dailyWakeLimit,
 			ExecutorModel:        executorModel,
 		}, req.ExpectedRevision)
 		if err != nil {
 			return nil, nil, mapStoreErr(err)
 		}
-		saved, _ = reconcileCharterAndRecordError(ctx, host, s.store, saved)
 		return encodeJSON(saved, changedEvents(true))
 
 	case "charter_bind_session":
@@ -202,10 +210,7 @@ func (bc *boardCallCtx) callChartersAction() (json.RawMessage, []protocol.Event,
 		if len(dismissed) > 0 {
 			resolveInboxNotices(ctx, host, dismissed...)
 		}
-		if rmErr := errors.Join(
-			reconcileProjectSchedules(ctx, host, s.store, assistant.Charter{Project: req.Project}),
-			removeNeedsInputSchedulesForProject(ctx, host, req.Project),
-		); rmErr != nil {
+		if rmErr := removeNeedsInputSchedulesForProject(ctx, host, req.Project); rmErr != nil {
 			sdklogging.Warn("tasks", "remove_charter_schedules", sdklogging.ErrorDetail(rmErr))
 		}
 		return encodeJSON(struct {

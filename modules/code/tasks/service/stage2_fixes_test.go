@@ -430,7 +430,7 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 	if err != nil || c0.Revision != 1 || c0.LeadGeneration != 1 {
 		t.Fatalf("create charter = %+v, %v", c0, err)
 	}
-	// Runtime mutations (Bind, PostReport, ScheduleError, HeartbeatCursor) NEVER bump Revision.
+	// Runtime mutations (Bind, PostReport, ScheduleError) NEVER bump Revision.
 	c1, err := store.BindCharterSession(proj, s1, c0.LeadGeneration)
 	if err != nil || c1.Revision != 1 {
 		t.Fatalf("bind bumped revision: %+v, %v", c1, err)
@@ -442,10 +442,6 @@ func TestStage2L10CharterSplitRevisionLeadGenerationAndDelete(t *testing.T) {
 	c3, err := store.SetCharterScheduleError(proj, "temporary dispatch outage")
 	if err != nil || c3.Revision != 1 || c3.ScheduleError != "temporary dispatch outage" {
 		t.Fatalf("SetCharterScheduleError = %+v, %v", c3, err)
-	}
-	c4, err := store.AdvanceCharterHeartbeatCursor(proj, 5, 2)
-	if err != nil || c4.Revision != 1 {
-		t.Fatalf("AdvanceCharterHeartbeatCursor bumped revision: %+v, %v", c4, err)
 	}
 
 	// Owner dialog saving with original Revision=1 succeeds (report-then-save does NOT conflict!).

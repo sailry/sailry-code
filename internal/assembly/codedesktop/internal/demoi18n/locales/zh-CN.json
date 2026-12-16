@@ -1,0 +1,306 @@
+{
+  "plans": {
+    "timezone": "Asia/Shanghai",
+    "dailyName": "每日项目简报",
+    "dailyInstructions": "汇总昨天完成的工作和仍在阻塞的任务，列出今天需要我决定的事。",
+    "incidentName": "接口异常跟踪",
+    "incidentInstructions": "汇总新增的接口异常，按影响范围排序，附上处理进展和负责人。",
+    "weeklyName": "文档周报",
+    "weeklyInstructions": "整理本周更新的说明文档，标出还缺截图和示例的章节。",
+    "releaseName": "发布前检查",
+    "releaseInstructions": "列出发版前还没有通过的验收项。",
+    "summary": "[#T-%[1]d](sailry-task://%[1]d) 星港接口的订座并发修复已提交验收。\n\n[#T-%[2]d](sailry-task://%[2]d) 灯塔文档还需要你确认窄窗口下的键盘焦点顺序。"
+  },
+  "beaconName": "灯塔文档",
+  "harborName": "星港接口",
+  "beaconReadme": "# 灯塔文档\n\n桌面端新手引导、键盘可达性规范与版本发布清单仓库。\n\n- 运行 `docs/onboarding-narrow.md` 检查窄窗口首屏流程\n- 发布前按 `docs/release-checklist.md` 逐项核对\n- 演示文档预览：`docs/release-overview.pdf`、`docs/architecture-spec.docx`、`docs/release-metrics.xlsx`、`docs/launch-review.pptx`\n",
+  "beaconOnboardingBefore": "# 窄窗口新手引导\n\n首次打开工作台时，左侧栏自动折叠为抽屉菜单。\n\n1. 按 `Tab` 依次遍历导航区域。\n2. 选中联系人后查看联系人名片与待处理任务。\n",
+  "beaconOnboardingAfter": "# 窄窗口新手引导\n\n首次打开工作台时，左侧栏自动折叠为抽屉菜单，保证正文阅读宽度不低于 640px。\n\n1. 窄窗口下优先聚焦联系人名片中的待办任务，或保留侧边栏联系人列表入口（待确认）。\n2. 按 `Esc` 关闭任务详情面板并返回联系人名片焦点。\n3. 核对深浅色主题下的焦点轮廓对比度（>= 4.5:1）。\n",
+  "beaconChecklist": "# 桌面版发布清单\n\n- [x] macOS arm64 本地 Turso 运行时校验\n- [x] 深浅色主题对比度巡检\n- [ ] 窄窗口键盘焦点顺序最终确认\n- [ ] 补充中英文演示截图素材\n",
+  "harborReadme": "# 星港接口 (Harbor API)\n\n高并发订座与预订网关服务，面向桌面端工作台演示项目。\n\n- 核心路由：`POST /bookings`、`POST /seats/reserve`\n- 验证命令：`go test -race ./...`\n",
+  "mayaName": "许棠",
+  "mayaDesc": "负责桌面端交互细化、窄窗口适配与键盘可达性核对",
+  "mayaInstructions": "聚焦用户可见的交互细节、窄窗口布局与键盘焦点顺序，遇到产品取舍时直接向用户提出清晰问题。",
+  "liamName": "陆沉",
+  "liamDesc": "负责服务端并发安全、限流中间件与数据库事务设计",
+  "liamInstructions": "优先复现并发问题并补充回归测试，交付时给出清晰的测试指标表与风险说明。",
+  "noahName": "林舟",
+  "noahDesc": "负责版本发布清单复核、深浅色对比度巡检与回归验证",
+  "noahInstructions": "按发布清单逐项验证回归结果，保留可复查的验收依据。",
+  "defaultTeamName": "默认群组",
+  "defaultTeamDesc": "负责后端研发与发布质量的群组",
+  "defaultTeamInstructions": "负责服务端稳定性、测试回归与发布验证，确保每次交付附带可复现测试结论。",
+  "designTeamName": "体验设计组",
+  "designTeamDesc": "聚焦桌面交互细节、帮助文档与无障碍走查",
+  "designTeamInstructions": "负责界面细节打磨、新手引导文案和键盘可达性检查。",
+  "botSourceTitle": "请核对帮助文档中的键盘步骤和窄窗截图。",
+  "botSourceUser": "请核对帮助文档中的键盘步骤和窄窗截图。请把这项工作派发给许棠。",
+  "botSourceAssistant": "已派发窄窗口的键盘流程核对，并关联至灯塔文档项目，由体验设计组的许棠跟进。",
+  "botSourceTurn2User": "帮我汇总一下当前所有活跃任务的进度和待处理事项。",
+  "botSourceTurn2Assistant": "当前共有 **4 项活跃任务**，关键进展如下：\n\n- **待你回复**：[#T-2 窄窗口操作说明与焦点审计](sailry-task://2)（灯塔文档）需要确认窄窗口下的 Tab 首焦方案。\n- **待你验收**：[#T-5 修复订座并发测试的竞态条件](sailry-task://5)（星港接口）已通过 1,000 次压力回归。\n- **推进中**：[#T-1 复核桌面版发布清单](sailry-task://1) 与 [#T-3 POST /bookings 限流中间件](sailry-task://3) 正在按计划排期。",
+  "mayaDeskTitle": "窄窗口键盘焦点顺序核对",
+  "mayaDeskTaskShort": "窄窗口操作说明与焦点审计",
+  "mayaDeskUserFmt": "帮我看下 @%s 目前卡在哪个交互决策上，顺便列出你手头相关任务。",
+  "mayaDeskAssistantFmt": "我已核对完 [#T-%d](sailry-task://%d) 的窄窗引导文档与焦点顺序，目前只剩一个交互取舍需要你拍板：\n\n- **方案 A（推荐）**：先聚焦侧栏联系人列表，与宽窗口心智保持一致。\n- **方案 B**：直接进入任务标题，少按一次 Tab。\n\n另外 [#T-%d](sailry-task://%d) 正在进行中，确认后我会同步给 [林舟](sailry-bot://role/%s) 安排最后一轮回归检查。",
+  "liamDeskTitle": "星港接口并发修复与限流排期",
+  "liamDeskTaskShort": "修复订座并发测试竞态条件",
+  "liamDeskUserFmt": "@%s 的回归测试都过了吗？接下来限流中间件怎么安排？",
+  "liamDeskAssistantFmt": "[#T-%d](sailry-task://%d) 并发竞态修复已提交验收，回归指标全部通过：\n\n| 验证项 | 结果 | 备注 |\n| --- | --- | --- |\n| `TestReserveSeat` × 1,000 | **0 次失败** | 互斥事务边界消除超卖 |\n| `go test -race` × 20 | **全部通过** | 64 并发协程回归 |\n| P95 订座延迟 | **110ms** | 目标 < 120ms |\n\n验收合并后我立即启动 [#T-%d](sailry-task://%d) 按客户端限流中间件，并通知 [林舟](sailry-bot://role/%s) 做发布前冒烟。",
+  "squadDeskTitle": "默认群组 · v0.3 后端与发布同步",
+  "squadDeskTurn1User": "群组同步一下当前后端稳定性和发布清单的状态。",
+  "squadDeskTurn1AssistantFmt": "后端这边 [#T-%d](sailry-task://%d) 已完成压测并提交验收，下一步紧接 [#T-%d](sailry-task://%d)。请 [林舟](sailry-bot://role/%s) 同步下 [#T-%d](sailry-task://%d) 的核对进展。",
+  "squadDeskTurn2User": "林舟，对比度巡检和发布清单这边还有阻塞项吗？",
+  "squadDeskTurn2AssistantFmt": "深浅色主题对比度巡检 [#T-%d](sailry-task://%d) 已验收完成，等 [陆沉](sailry-bot://role/%s) 的 [#T-%d](sailry-task://%d) 合并后我来做最后一轮发布冒烟。",
+  "t1Title": "复核桌面版的发布清单",
+  "t1Desc": "逐项确认 v0.3 桌面端打包、签名与更新通道配置，核对中英文发布说明是否一致。",
+  "t1Criteria": [
+    "清单中所有必选项勾选完成",
+    "确认无阻塞级已知问题残留"
+  ],
+  "t2Title": "完善第一次打开工作台时的窄窗口操作说明，并逐项核对键盘焦点顺序",
+  "t2Desc": "结合 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，补齐 768px 以下窗口的首次引导步骤，并验证键盘焦点顺序和 `Esc` 返回行为。",
+  "t2Criteria": [
+    "窄窗口步骤与实际界面一致",
+    "键盘 Tab / Shift+Tab / Esc 焦点回路完整",
+    "补充中英文操作说明截图位"
+  ],
+  "t2Question": "在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？",
+  "t2ExecUser": "请核对灯塔文档中的窄窗口引导说明，并检查 `src/focus_order.ts` 的键盘焦点顺序。",
+  "t2ExecAssistant": "我已核对 `docs/onboarding-narrow.md` 与 `src/focus_order.ts`，并补齐了紧凑模式下的焦点过滤逻辑。\n\n相关参考文档可直接点击预览：[release-overview.pdf](docs/release-overview.pdf)、[architecture-spec.docx](docs/architecture-spec.docx)、[release-metrics.xlsx](docs/release-metrics.xlsx)、[launch-review.pptx](docs/launch-review.pptx)。\n\n在定稿前需要你确认一个交互细节：**在窄窗口里，Tab 应该先聚焦侧栏联系人列表，还是直接进入联系人名片？**",
+  "t3Title": "为 POST /bookings 接入按客户端限流中间件",
+  "t3Desc": "以 `X-Client-ID` 为维度实现令牌桶限流，仅作用于写接口 `POST /bookings`，超限时返回 HTTP 429 与 `Retry-After` 响应头。",
+  "t3Criteria": [
+    "读接口不受影响",
+    "限流额度支持按套餐配置",
+    "p99 延迟保持在 40ms 以内"
+  ],
+  "t4Title": "整理 v0.3 发布公告与截图素材",
+  "t4Desc": "分别使用中英文演示环境截取联系人名片、任务详情面板、记录页、文件差异与数据库面板的高清截图，配合版本亮点文案整理发布公告。",
+  "t4Criteria": [
+    "覆盖深浅色主题与中英文界面",
+    "文案简洁准确、无测试占位符"
+  ],
+  "t5Title": "修复订座并发测试的竞态条件",
+  "t5Desc": "`TestReserveSeat` 在 CI 中约每五次失败一次，日志显示同一座位 `14C` 被并发写入两次。",
+  "t5Criteria": [
+    "消除检查与写入之间的竞态窗口",
+    "新增 64 并发协程回归测试",
+    "`go test -race ./...` 连续 20 次全通过"
+  ],
+  "t5Delivery": "已将座位占用校验与写入收口至同一互斥/串行事务边界，补充 64 并发回归测试，`TestReserveSeat` × 1000 与 `-race` × 20 全部通过。",
+  "t5PreReviewNote": "默认群组已完成预审：互斥事务边界与 64 并发回归测试全部复核通过。",
+  "t5OwnerAsk": "请确认合并订座并发修复并纳入 v0.3 发布分支",
+  "releaseChannel": "版本发布群",
+  "harborIssue": "高峰时段的限流响应缺少重试时间",
+  "harborSummary": "请在 429 响应中返回 Retry-After，方便客户端安排下一次请求。",
+  "beaconIssue": "快速入门缺少环境变量示例",
+  "beaconSummary": "在首次运行步骤前补充一份可以直接复制的本地配置示例。",
+  "harborLinkedSummary": "限制每个客户端创建订单的频率，查询接口保持不变。",
+  "duplicateTitle": "快速入门中的截图链接失效",
+  "duplicateSummary": "同一问题已在 #12 中修复，刷新页面后可以看到新截图。",
+  "t5ExecTurn1User": "`TestReserveSeat` 在 CI 上大约每五次失败一次，日志提示 `seat 14C reserved 2 times`。",
+  "t5ExecTurn1Assistant": "已复现：50 次运行中有 3 次失败。根因是 `Reserve` 先读取座位状态再写入预订记录，两条操作未处于同一互斥边界内，导致并发请求同时判断座位空闲。",
+  "t5ExecTurn2User": "请修复竞态并跑一遍完整的并发回归测试。",
+  "t5ExecTurn2Assistant": "已修复并完成验证，详情如下：\n\n| 检查项 | 结果 |\n|---|---|\n| `TestReserveSeat` × 1000 | 0 次失败 |\n| 完整测试加 `-race` × 20 | 全部通过 |\n| 并发冲突错误返回 | `ErrSeatTaken` |\n\n```go\nif got := reserved.Load(); got != 1 {\n    t.Fatalf(\"seat 14C reserved %d times, want 1\", got)\n}\n```",
+  "t6Title": "补齐深浅色主题对比度回归检查",
+  "t6Desc": "巡检联系人名片、任务详情面板、记录页与待回复提醒条在深浅色主题下的文字对比度。",
+  "t6Criteria": [
+    "正文与状态标签满足 WCAG AA 对比度",
+    "深色模式下无发灰难辨状态胶囊"
+  ],
+  "t6Delivery": "已完成深浅色两套主题下联系人名片、任务详情面板与记录页走查，标题、状态胶囊与提醒横幅对比度均达到 >= 4.5:1，相关截图已归档。",
+  "t6ReviewNote": "对比度检查完整，深浅色视觉层次清晰，验收通过。",
+  "chatTitle": "为预订接口设计按客户端限流方案",
+  "chatTurn1User": "给 `POST /bookings` 加上按客户端限流，秒杀期间匿名请求峰值很高。",
+  "chatTurn1Assistant": "建议使用**按客户端 ID 的令牌桶中间件**：\n\n1. 以 `X-Client-ID` 为限流键，额度按套餐动态读取。\n2. 仅挂载至 `POST /bookings`，`GET` 查询接口保持放行。\n3. 触发限流时返回 `429 Too Many Requests` 并附带 `Retry-After` 响应头。\n\n`internal/middleware/ratelimit.go` 已起草基础骨架，你可以直接在 Git 差异面板中查看改动。",
+  "databaseName": "灯塔发布指标 (SQLite)",
+  "sshName": "预发布跳板机（示例）",
+  "dbCheckRows": [
+    [
+      "联系人名片焦点回路",
+      "许棠",
+      "进行中",
+      "等待窄窗口焦点顺序确认"
+    ],
+    [
+      "订座并发事务",
+      "陆沉",
+      "待验收",
+      "1000 次压测零失败"
+    ],
+    [
+      "深浅色对比度",
+      "林舟",
+      "已通过",
+      "AA 标准全部达标"
+    ],
+    [
+      "中英文演示数据",
+      "林舟",
+      "已通过",
+      "独立隔离目录互不污染"
+    ]
+  ],
+  "noticeInputTitle": "#T-2 等你回复 · 许棠",
+  "noticeReviewTitle": "#T-5 待你验收 · 陆沉",
+  "beaconGoal": "12 月 15 日前交付联系人名片与记录页可访问性改版，窄窗口与键盘操作全部可用。",
+  "harborGoal": "本季度把订座接口的 P95 延迟压到 120ms 以内，零超卖。",
+  "beaconBrief": {
+    "summary": "可访问性改版完成约 60%，焦点方案待确认，可能影响 12 月 15 日交付。",
+    "done": [
+      "#T-6 深浅色对比度审计通过 AA"
+    ],
+    "doing": [
+      "#T-1 发布清单复核",
+      "#T-2 窄窗口名片焦点顺序"
+    ],
+    "risks": [
+      "焦点方案未定，再拖两天会挤压测试时间"
+    ],
+    "next": [
+      "确认方案后由许棠完成实现",
+      "林舟安排回归测试"
+    ]
+  },
+  "harborUpdate": {
+    "summary": "订座并发事务已交付待验收，P95 从 180ms 降到 110ms。",
+    "done": [
+      "#T-5 订座并发事务，1000 次压测零失败"
+    ],
+    "doing": [
+      "#T-3 GitHub #142 限流重试"
+    ],
+    "risks": [
+      "缺生产只读库凭据，无法做真实数据压测"
+    ],
+    "next": [
+      "你验收 #T-5 后合并发布"
+    ]
+  },
+  "decisionTitle": "窄窗口下用哪种键盘焦点顺序？",
+  "decisionBody": "A：先侧栏联系人列表再联系人名片，和宽窗口一致；B：直接进入联系人名片，减少一次 Tab。许棠倾向 A。",
+  "decisionOptions": [
+    "方案 A",
+    "方案 B"
+  ],
+  "blockedTitle": "压测需要生产只读数据库凭据",
+  "blockedBody": "真实数据压测要连生产只读副本，请在连接设置里添加凭据，或者决定先用脱敏快照。",
+  "approvalTitle": "运行星港接口压测基准脚本",
+  "approvalBody": "陆沉请求在星港接口工作区执行 go test -race -count=20 ./internal/booking/... 以验证修复结果。",
+  "inboxSamples": [
+    {
+      "repo": "harbor-api",
+      "ref": "#143",
+      "title": "429 响应没有返回 Retry-After",
+      "summary": "移动端连续重试时会在限流窗口内重复失败，响应中缺少等待秒数。",
+      "author": "kai-chen",
+      "labels": [
+        "bug",
+        "api"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#144",
+      "title": "预订 webhook 偶尔重复投递",
+      "summary": "相同 booking.created 事件偶尔收到两次，需要确认幂等键是否覆盖重试路径。",
+      "author": "mira-li",
+      "labels": [
+        "bug",
+        "webhook"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#145",
+      "title": "为限流接口补充客户端示例",
+      "summary": "文档需要展示 429 和 Retry-After 的处理方式，方便 SDK 调用方实现退避。",
+      "author": "jun-wu",
+      "labels": [
+        "documentation"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#139",
+      "title": "重复提交预订请求",
+      "summary": "网关超时后客户端再次提交，测试环境出现两条相同预订记录。",
+      "author": "evan-zhou",
+      "labels": [
+        "duplicate"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "harbor-api",
+      "ref": "#140",
+      "title": "补充预订压力测试数据说明",
+      "summary": "问题已确认由匿名快照数据造成，相关说明已补到测试文档。",
+      "author": "lin-xu",
+      "labels": [
+        "testing"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#18",
+      "title": "窄窗口下侧栏说明文字被截断",
+      "summary": "窗口宽度小于 900px 时，项目名称和辅助说明会同时出现省略号。",
+      "author": "nina-gu",
+      "labels": [
+        "ui",
+        "accessibility"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#19",
+      "title": "发布清单缺少 Windows 截图",
+      "summary": "本次演示素材只有 macOS 截图，需要确认是否补充 Windows 窗口样式。",
+      "author": "leo-sun",
+      "labels": [
+        "release"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#20",
+      "title": "文档图片预览需要显示原始尺寸",
+      "summary": "查看架构图时希望能在右侧预览中查看完整宽度并保留缩放操作。",
+      "author": "zoe-han",
+      "labels": [
+        "enhancement",
+        "preview"
+      ],
+      "processed": false
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#14",
+      "title": "修正新手引导中的旧菜单名称",
+      "summary": "导航菜单已经改名，旧截图和文字示例需要一并更新。",
+      "author": "rui-qi",
+      "labels": [
+        "documentation"
+      ],
+      "processed": true
+    },
+    {
+      "repo": "beacon-docs",
+      "ref": "#15",
+      "title": "快速入门缺少键盘操作提示",
+      "summary": "已在引导页补充 Tab、Enter 和 Escape 的操作说明。",
+      "author": "wen-yu",
+      "labels": [
+        "accessibility"
+      ],
+      "processed": true
+    }
+  ]
+}

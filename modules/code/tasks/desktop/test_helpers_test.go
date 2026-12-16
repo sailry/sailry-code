@@ -111,7 +111,7 @@ func storeBackedTestServices(store *service.Store) view.Services {
 					return protocol.Output{}, err
 				}
 				return protocol.Output{Kind: "native_module_result", Data: protocol.NativeModuleResult{Output: raw}}, nil
-			case "charter_save":
+			case "delivery_checks_save":
 				var payload struct {
 					service.Charter
 					ExpectedRevision uint64 `json:"expected_revision"`
@@ -119,7 +119,7 @@ func storeBackedTestServices(store *service.Store) view.Services {
 				if err := json.Unmarshal(call.Input, &payload); err != nil {
 					return protocol.Output{}, err
 				}
-				saved, err := store.SaveCharter(payload.Charter, payload.ExpectedRevision)
+				saved, err := store.SaveDeliveryChecks(payload.Project, payload.AcceptanceCommands, payload.ExpectedRevision)
 				if err != nil {
 					return protocol.Output{}, err
 				}

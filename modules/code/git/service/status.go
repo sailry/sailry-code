@@ -305,6 +305,7 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 					ids = s.storedIDs(counting, root, paths, statLimit)
 				}
 			}
+			var scratch bytes.Buffer
 			for i, entry := range entries {
 				if entry.Conflicted || counting.Err() != nil || time.Until(budget) <= 0 {
 					continue
@@ -338,7 +339,7 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 					// already says that it changed.
 					working = content{exists: true, binary: true, large: true}
 				} else {
-					working, workingErr = workingContent(root, entry.Path, statLimit)
+					working, workingErr = readWorkingContent(root, entry.Path, statLimit, &scratch)
 					if workingErr == nil {
 						working = stored(working, ids[entry.Path])
 					}
@@ -448,8 +449,16 @@ func lineStats(before, after content, beforeErr, afterErr error, limit time.Dura
 		return protocol.GitLineStats{}
 	}
 	started := time.Now()
+	// The line diff strips equal edges after interning both files. Strip
+	// those same complete lines before building its strings and line table.
+	a, b := changedLines(before.data, after.data)
 	var stats protocol.GitLineStats
-	for _, chunk := range chunksWithin(before.data, after.data, limit) {
+	if len(a) == 0 || len(b) == 0 {
+		stats.Additions, stats.Deletions = countLines(b), countLines(a)
+		stats.Truncated = time.Since(started) >= limit
+		return stats
+	}
+	for _, chunk := range chunksWithin(a, b, limit) {
 		lines := uint64(strings.Count(chunk.Content(), "\n"))
 		if chunk.Content() != "" && !strings.HasSuffix(chunk.Content(), "\n") {
 			lines++
@@ -463,6 +472,33 @@ func lineStats(before, after content, beforeErr, afterErr error, limit time.Dura
 	}
 	stats.Truncated = time.Since(started) >= limit
 	return stats
+}
+
+func changedLines(a, b []byte) ([]byte, []byte) {
+	for {
+		n := bytes.IndexByte(a, '\n') + 1
+		if n == 0 || !bytes.HasPrefix(b, a[:n]) {
+			break
+		}
+		a, b = a[n:], b[n:]
+	}
+	for len(a) > 0 && len(b) > 0 {
+		i := bytes.LastIndexByte(a[:len(a)-1], '\n') + 1
+		j := bytes.LastIndexByte(b[:len(b)-1], '\n') + 1
+		if !bytes.Equal(a[i:], b[j:]) {
+			break
+		}
+		a, b = a[:i], b[:j]
+	}
+	return a, b
+}
+
+func countLines(data []byte) uint64 {
+	n := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	return uint64(n)
 }
 
 // ParseStatus reads source-native porcelain v2, including its NUL-framed paths.
