@@ -1,7 +1,7 @@
 // Package identity holds the mobile distribution metadata checked against mygo.json.
 package identity
 
-const Build = 68
+const Build = 69
 
 // Distribution builds opt in only when packaging with the production identity.
 var channel = "preview"
