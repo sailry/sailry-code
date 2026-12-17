@@ -10,7 +10,7 @@ import (
 
 func (a *app) canQueueText(ch inbox.Chat, turn string) bool {
 	d := a.thread.composer
-	return a.outbox != nil && a.demo == nil && ch.ID != "" && ch.Revision() > 0 && turn == "" && d.request == "" && len(d.files) == 0 && d.pending == nil &&
+	return !ch.ReadOnly && a.outbox != nil && a.demo == nil && ch.ID != "" && ch.Revision() > 0 && turn == "" && d.request == "" && len(d.files) == 0 && d.pending == nil &&
 		!slices.ContainsFunc(d.mentions, func(b inbox.Bot) bool { return b.Mentioned(d.draft) })
 }
 
@@ -34,6 +34,9 @@ func deliveryLabel(state inbox.Delivery) string {
 }
 
 func (a *app) pendingMessages(ch inbox.Chat) []inbox.Outgoing {
+	if ch.ReadOnly {
+		return nil
+	}
 	return slices.DeleteFunc(a.outbox.Messages(ch.ID), func(p inbox.Outgoing) bool {
 		return p.Turn != "" && slices.ContainsFunc(a.thread.items, func(m inbox.Message) bool { return m.User && m.Turn == p.Turn })
 	})

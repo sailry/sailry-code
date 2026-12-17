@@ -208,6 +208,9 @@ func TestPhase3NamedSubtasksAndSailryExternalRouting(t *testing.T) {
 			sessSailry: {ID: sessSailry, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: protocol.GroupChatAssociationKind, ID: "sailry"}},
 		},
 	}
+	sailry := host.storedSessions[sessSailry]
+	sailry.Roles.Execution = protocol.ConversationExecutionModel
+	host.storedSessions[sessSailry] = sailry
 	svc := &BoardService{host: host, store: store, channels: assistant.NewFeedbackDispatcher(sink), notices: assistant.NewFeedbackDispatcher()}
 
 	// 1. Two named subtasks under a coordinator goal each emit a signed delivery by their own responsible Bot.

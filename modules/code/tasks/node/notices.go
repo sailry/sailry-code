@@ -29,6 +29,32 @@ func publishInboxNotice(ctx context.Context, host native.Host, item assistant.In
 	publishInboxNoticeWithOverride(ctx, host, item, "", "", "")
 }
 
+// Only the notification link follows a contact switch. Approval actions and
+// the stored inbox entry must still identify the requesting execution.
+func inboxNoticeSession(ctx context.Context, host native.Host, item assistant.InboxItem) protocol.SessionID {
+	if item.Kind == assistant.InboxApproval {
+		return item.Session
+	}
+	if item.Item != 0 {
+		if svc, ok := boardServiceFor(host); ok && svc.store != nil && svc.host != nil {
+			if task, found, err := svc.store.Item(item.Item); err == nil && found && task.Project == item.Project {
+				if targets := svc.resolveDeskDeliveryTargets(ctx, task); len(targets) > 0 {
+					return targets[0]
+				}
+			}
+		}
+	}
+	if item.Session != (protocol.SessionID{}) {
+		if session, err := host.ReadSession(ctx, item.Session); err == nil {
+			if a := session.Association; codeContact(a) && a.Channel == nil {
+				current, _ := bot.DefaultDirectorySession(ctx, host, a.Namespace, a.Kind, a.ID)
+				return current
+			}
+		}
+	}
+	return item.Session
+}
+
 func publishInboxNoticeWithOverride(
 	ctx context.Context,
 	host native.Host,
@@ -55,6 +81,7 @@ func publishInboxNoticeWithOverride(
 		zhHeading = overrideZhHeading
 	}
 
+	item.Session = inboxNoticeSession(ctx, host, item)
 	payload := assistant.NoticePayload{
 		Kind:    string(item.Kind),
 		Item:    item.Item,

@@ -19,7 +19,7 @@ func (h *routingHost) DefaultDirectorySession(context.Context, string, string, s
 	return h.first, nil
 }
 
-func TestDeliveryStaysInOrigin(t *testing.T) {
+func TestDeliveryFollowsCurrentConversationOfOrigin(t *testing.T) {
 	for _, kind := range []string{assistant.BotDeskAssociation, assistant.SquadDeskAssociation} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
@@ -60,11 +60,14 @@ func TestDeliveryStaysInOrigin(t *testing.T) {
 			}
 			assertTarget := func(want protocol.SessionID) {
 				t.Helper()
-				if got := svc.resolveDeskDeliveryTargets(ctx, item, false); len(got) != 1 || got[0] != want {
+				if got := svc.resolveDeskDeliveryTargets(ctx, item); len(got) != 1 || got[0] != want {
 					t.Fatalf("got targets %v, want %v", got, want)
 				}
 			}
+			assertTarget(first)
+			host.first = origin
 			assertTarget(origin)
+			host.first = first
 			discussion.Archived = true
 			host.storedSessions[origin] = discussion
 			assertTarget(first)
@@ -76,7 +79,7 @@ func TestDeliveryStaysInOrigin(t *testing.T) {
 			stale.ID = protocol.SessionID{10}
 			host.storedSessions[stale.ID] = stale
 			item.Session = stale.ID
-			if got := svc.resolveDeskDeliveryTargets(ctx, item, false); len(got) != 0 {
+			if got := svc.resolveDeskDeliveryTargets(ctx, item); len(got) != 0 {
 				t.Fatalf("stale project lead routed to %v", got)
 			}
 			inv := native.AgentInvocation{Session: lead}
@@ -131,4 +134,77 @@ func TestArchiveDuringDeliveryRetriesOnceAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected one alert in the new default: %+v", host.deliveries)
 	}
 
+}
+
+type switchingTurnHost struct {
+	*routingHost
+	next     protocol.SessionID
+	failure  *protocol.Fault
+	attempts []native.ModuleTurn
+}
+
+func (h *switchingTurnHost) QueueModuleTurn(ctx context.Context, req native.ModuleTurn) (protocol.TurnID, error) {
+	h.attempts = append(h.attempts, req)
+	if len(h.attempts) == 1 {
+		h.first = h.next
+		return protocol.TurnID{}, h.failure
+	}
+	return h.routingHost.QueueModuleTurn(ctx, req)
+}
+
+func TestDeskTurnFollowsSwitchOnlyOnDefiniteRejection(t *testing.T) {
+	first, next := protocol.SessionID{1}, protocol.SessionID{2}
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Writer", Revision: 1}
+	for _, failure := range []*protocol.Fault{{Code: protocol.ErrorCodeExpired}, {Code: protocol.ErrorCodeNotFound}, {Code: protocol.ErrorCodeUnavailable}} {
+		h := &switchingTurnHost{routingHost: &routingHost{stage2ToolHost: &stage2ToolHost{}, first: first}, next: next, failure: failure}
+		h.roles = []protocol.RoleProfile{role}
+		req := native.ModuleTurn{Message: protocol.ConversationInput{Text: "Report"}, IdempotencyKey: "daily"}
+		session, turn, err := queueDeskTurn(t.Context(), h, nil, "role:"+role.ID.String(), req)
+		if failure.Code == protocol.ErrorCodeUnavailable {
+			if err != failure || len(h.attempts) != 1 {
+				t.Fatalf("ambiguous failure retried: %v, %v", err, h.attempts)
+			}
+			continue
+		}
+		if err != nil || session != next || turn == (protocol.TurnID{}) || len(h.attempts) != 2 || h.attempts[0].Session != first || h.attempts[1].Session != next || h.attempts[1].IdempotencyKey != req.IdempotencyKey {
+			t.Fatalf("switch after %s: %v, %v, %v", failure.Code, session, err, h.attempts)
+		}
+	}
+}
+
+func TestTaskUpdatesAndNoticesFollowContactWithoutMovingExecution(t *testing.T) {
+	ctx := t.Context()
+	origin, next, execution := protocol.SessionID{1}, protocol.SessionID{2}, protocol.SessionID{3}
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Name: "Engineer", Revision: 1}
+	host := &routingHost{stage2ToolHost: &stage2ToolHost{}, first: origin}
+	host.roles = []protocol.RoleProfile{role}
+	host.storedSessions = map[protocol.SessionID]protocol.Session{origin: {ID: origin, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, ID: role.ID.String()}}}
+	svc := &BoardService{host: host, store: assistant.NewStore(t.TempDir())}
+	host.svc = svc
+	item, err := svc.store.Create(assistant.Draft{Node: protocol.NodeID{1}, Project: protocol.ProjectID{1}, Title: "Review", Session: origin, Owner: "role:" + role.ID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	board := taskBoard{svc: svc}
+	card := assistant.ProjectTaskCard{Item: item.ID, Revision: item.Revision, Owner: item.Owner, Project: item.Project}
+	board.AfterProjectTaskBoardWrite(ctx, card, item.Revision)
+	if len(host.deliveries) != 0 {
+		t.Fatal("unchanged assignment was announced")
+	}
+	board.AfterProjectTaskBoardWrite(ctx, card, 0)
+	host.first = next
+	item.Assignment = execution
+	item.WorkRevision = 2
+	svc.postSignedTaskDelivery(ctx, item, protocol.TaskFeedbackProgress, "Checking")
+	svc.postSignedTaskDelivery(ctx, item, protocol.TaskFeedbackDelivered, "Finished")
+	if len(host.deliveries) != 3 || host.deliveries[0].Session != origin || host.deliveries[1].Session != next || host.deliveries[2].Session != next {
+		t.Fatalf("task deliveries: %+v", host.deliveries)
+	}
+	notice := assistant.InboxItem{ID: 1, Item: item.ID, Project: item.Project, Session: execution, Kind: assistant.InboxReview}
+	publishInboxNotice(ctx, host, notice)
+	notice.Kind = assistant.InboxApproval
+	publishInboxNotice(ctx, host, notice)
+	if len(host.published) != 2 || host.published[0].Session == nil || *host.published[0].Session != next || host.published[1].Session == nil || *host.published[1].Session != execution {
+		t.Fatalf("notice links: %+v", host.published)
+	}
 }

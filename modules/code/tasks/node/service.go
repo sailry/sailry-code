@@ -216,10 +216,7 @@ func (s *BoardService) RegisterChannelAdapter(adapter native.ChannelAdapter) {
 	s.channels.Register(adapter)
 }
 
-func (s *BoardService) emitFeedback(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, summary, detail string, localNotice bool) bool {
-	if s == nil {
-		return false
-	}
+func (s *BoardService) emitChannelFeedback(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, summary, detail string) protocol.TaskFeedbackEvent {
 	var at int64
 	if s.host != nil {
 		at = s.host.Now().UnixMilli()
@@ -228,7 +225,23 @@ func (s *BoardService) emitFeedback(ctx context.Context, item assistant.Item, ki
 	if s.channels != nil {
 		_ = s.channels.Emit(ctx, ev)
 	}
+	return ev
+}
+
+func (s *BoardService) emitFeedback(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, summary, detail string, localNotice bool) bool {
+	if s == nil {
+		return false
+	}
+	ev := s.emitChannelFeedback(ctx, item, kind, summary, detail)
+	if kind == protocol.TaskFeedbackAssigned {
+		s.postAssignment(ctx, item, summary)
+	}
 	if localNotice && s.notices != nil {
+		if s.host != nil {
+			if targets := s.resolveDeskDeliveryTargets(ctx, item); len(targets) > 0 {
+				ev.Session = targets[0]
+			}
+		}
 		return s.notices.Emit(ctx, ev) == nil
 	}
 	return false

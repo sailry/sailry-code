@@ -75,6 +75,7 @@ func TestDMTaskReassignedToGroupDoesNotLeakAndExposesSession(t *testing.T) {
 			},
 		},
 		latestByDir: map[string]protocol.SessionID{
+			"sailry-code:" + assistant.BotDeskAssociation + ":" + botA.String():     botADesk,
 			"sailry-code:" + assistant.SquadDeskAssociation + ":" + groupB.String(): groupBDesk,
 		},
 	}
@@ -141,7 +142,7 @@ func TestDMTaskReassignedToGroupDoesNotLeakAndExposesSession(t *testing.T) {
 	delete(host.sessions, botADesk)
 	replacement := protocol.SessionID{13}
 	host.latestByDir["sailry-code:"+assistant.BotDeskAssociation+":"+botA.String()] = replacement
-	if got := svc.resolveDeskDeliveryTargets(t.Context(), updated, false); len(got) != 1 || got[0] != replacement {
+	if got := svc.resolveDeskDeliveryTargets(t.Context(), updated); len(got) != 1 || got[0] != replacement {
 		t.Fatalf("deleted source fallback: %v", got)
 	}
 	host.sessions[botADesk] = protocol.Session{ID: botADesk, Association: &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, ID: botA.String()}}
@@ -158,8 +159,8 @@ func TestDMTaskReassignedToGroupDoesNotLeakAndExposesSession(t *testing.T) {
 	work3.Detail = "Late audit summary"
 	svc.OnProjectTaskWorkReported(context.Background(), work3)
 
-	if len(host.deliveries) != 1 || host.deliveries[0].Session != botADesk {
-		t.Fatalf("late delivery targeted wrong sessions (expected only Bot A DM %s): %+v (done rev=%d)", botADesk, host.deliveries, doneItem.Revision)
+	if len(host.deliveries) != 1 || host.deliveries[0].Session != replacement {
+		t.Fatalf("late delivery targeted wrong sessions (expected only Bot A DM %s): %+v (done rev=%d)", replacement, host.deliveries, doneItem.Revision)
 	}
 }
 
@@ -181,6 +182,9 @@ func TestSignedTaskDeliveryRetriesOnSameRevisionReplayAfterFailure(t *testing.T)
 					ID:        botID.String(),
 				},
 			},
+		},
+		latestByDir: map[string]protocol.SessionID{
+			"sailry-code:" + assistant.BotDeskAssociation + ":" + botID.String(): botDesk,
 		},
 		failNextPost: 1,
 		postErr:      errors.New("transient store busy"),

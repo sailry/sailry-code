@@ -63,11 +63,9 @@ func (a *app) syncBackground() {
 			if err == nil {
 				b.running = want
 			} else if a.wantsBackground() == want {
-				b.enabled = b.running
+				// Android may reject a start if the activity just lost focus.
+				// Preserve the preference and retry when the app resumes.
 				a.alerts.toast = i18n.T("profile_background_failed")
-				if saveErr := preferences.Set("backgroundMessaging", b.enabled); saveErr != nil {
-					a.notice = i18n.T("notifications_save_failed")
-				}
 				return
 			}
 			// A device switch or disconnect may have raced the platform call.

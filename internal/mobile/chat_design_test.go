@@ -696,16 +696,17 @@ func TestRemoteLongTaskModeAfterStop(t *testing.T) {
 	timeline := inbox.Timeline{Connected: true, LastTask: mode, Items: []inbox.Message{{ID: "run", Turn: "desktop", Running: true, LongTask: true}}}
 	th.applyTimeline(timeline)
 	v.Frame()
-	if !v.HasText("Thinking") || !v.HasText("Disable long tasks") || v.HasText("Long task running") {
+	if !v.HasText("Thinking") || v.HasText("Disable long tasks") || v.HasText("Long task running") {
 		t.Fatal(v.Texts())
 	}
 	th.stopped = "desktop"
 	timeline.Items = []inbox.Message{{ID: "last", Turn: "desktop", Text: "Partial reply"}}
 	th.applyTimeline(timeline)
 	v.Frame()
-	if !v.HasText("Disable long tasks") || v.HasText("Long tasks on") || v.HasText("Thinking") || a.long || !a.longEnabled(a.currentChat()) {
+	if v.HasText("Disable long tasks") || v.HasText("Long tasks on") || v.HasText("Thinking") || a.long || !a.longEnabled(a.currentChat()) {
 		t.Fatalf("lost mode or changed the profile on stop: %v", v.Texts())
 	}
+	tap(t, v, "Message")
 	tap(t, v, "Disable long tasks")
 	th.applyTimeline(timeline)
 	if a.longEnabled(a.currentChat()) {
@@ -791,4 +792,69 @@ func TestThinkingFollowsReplyPhase(t *testing.T) {
 	th.stopped = ""
 	m.Running = false
 	check(false)
+}
+
+func TestChatRotatedOnAnotherClientBecomesReadOnly(t *testing.T) {
+	a, v := threadTester(t, 0)
+	old := a.thread.chat
+	old.ReadOnly = true
+	next := a.overview
+	next.Archived = []inbox.Chat{old}
+	next.Chats = next.Chats[1:]
+	a.thread.menu = "options"
+	a.applyOverview(next)
+	v.Frame()
+	if !v.HasText(i18n.T("chat_read_only")) || a.thread.menu != "" || !a.currentChat().ReadOnly {
+		t.Fatalf("expected read-only transcript: %v", v.Texts())
+	}
+	if _, ok := v.Access(i18n.T("chat_settings")); ok {
+		t.Fatal("history offers editable chat settings")
+	}
+	before := len(a.thread.items)
+	a.thread.draft = "Not sent"
+	a.submit("")
+	if len(a.thread.items) != before || a.thread.draft != "Not sent" {
+		t.Fatal("history accepted an outgoing message")
+	}
+	a.restore(old)
+	if len(a.overview.Archived) != 1 {
+		t.Fatal("restored contact history")
+	}
+}
+
+func TestCompactComposerControlsAndAlignment(t *testing.T) {
+	defer i18n.Set("en")
+	for _, lang := range []string{"en", "zh-CN"} {
+		i18n.Set(lang)
+		for _, index := range []int{1, 2} {
+			a, v := threadTester(t, index)
+			v.SetSize(320, 620)
+			v.Advance(time.Second)
+			hint, action := i18n.T("common_message"), i18n.T("composer_send")
+			if index == 1 {
+				hint, action = i18n.T("composer_queue_a_message"), i18n.T("composer_stop")
+			}
+			field, ok := v.Find(hint)
+			left, hasLeft := v.Find(i18n.T("common_more_actions"))
+			right, hasRight := v.Find(action)
+			if !ok || !hasLeft || !hasRight || field.Y+field.H/2 != left.Y+left.H/2 || field.Y+field.H/2 != right.Y+right.H/2 || field.X-left.X-left.W > 6 || field.X < left.X+left.W {
+				t.Fatalf("%s compact input %+v should line up with %+v and %+v: %v", lang, field, left, right, v.Texts())
+			}
+			if v.HasText(i18n.T("common_enable_long_tasks")) || v.HasText(i18n.T("common_disable_long_tasks")) {
+				t.Fatal("long task control visible before expansion")
+			}
+			tap(t, v, hint)
+			if !v.HasText(i18n.T("common_enable_long_tasks")) {
+				t.Fatalf("missing expanded clock: %v", v.Texts())
+			}
+			v.Type("Hello")
+			v.Advance(time.Second)
+			field, ok = v.Find(hint)
+			caret, active := v.TextCaret()
+			if !ok || !active || caret.Y+caret.H/2 != field.Y+field.H/2 {
+				t.Fatalf("caret %+v not centered in %+v", caret, field)
+			}
+			a.reset()
+		}
+	}
 }

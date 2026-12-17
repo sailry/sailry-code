@@ -21,7 +21,7 @@ import (
 
 	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/sailry/sailry-harness/sdk/native/files"
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 	"golang.org/x/sys/unix"
 )

@@ -71,7 +71,7 @@ func (a *app) sampleArchive() {
 		{"archive-docs", "", "atlas", i18n.T("demo_archived_docs"), i18n.T("demo_archived_docs_question"), i18n.T("demo_archived_docs_reply")},
 	} {
 		a.overview.Archived = append(a.overview.Archived, inbox.Chat{
-			ID: item.id, BotID: item.bot, ProjectID: item.project, Title: item.title, Preview: item.reply, Updated: time.Now().AddDate(0, 0, -i-3),
+			ID: item.id, BotID: item.bot, ReadOnly: item.bot != "", ProjectID: item.project, Title: item.title, Preview: item.reply, Updated: time.Now().AddDate(0, 0, -i-3),
 		})
 		a.demo[item.id] = []inbox.Message{
 			{ID: "question", Turn: item.id, User: true, Text: item.question},
@@ -104,6 +104,9 @@ func (a *app) resume() {
 	}
 	a.inactive = false
 	a.syncBackground()
+	if a.alerts.askOnConnect {
+		a.onNotices(a.overview)
+	}
 	if a.alerts.enabled && a.controller != nil {
 		mygo.ClearNotifications()
 	}
@@ -253,10 +256,14 @@ func (a *app) archivedView(c *ui.Context) {
 					}
 				})
 				action := i18n.T("archive_restore")
-				if a.restoring == ch.ID {
+				run := func() { a.restore(ch) }
+				if ch.ReadOnly {
+					action = i18n.T("archive_view")
+					run = func() { a.openThread(ch) }
+				} else if a.restoring == ch.ID {
 					action = i18n.T("archive_restoring")
 				}
-				button(ui.Box(c).MinWidth(48).Height(44).Center().Disabled(a.restoring != ""), action+" "+title, func() { a.restore(ch) }).Children(func() {
+				button(ui.Box(c).MinWidth(48).Height(44).Center().Disabled(a.restoring != ""), action+" "+title, run).Children(func() {
 					label(c, action, 15, t.Accent)
 				})
 			})
@@ -265,7 +272,7 @@ func (a *app) archivedView(c *ui.Context) {
 }
 
 func (a *app) restore(ch inbox.Chat) {
-	if a.restoring != "" || ch.ID == "" {
+	if ch.ReadOnly || a.restoring != "" || ch.ID == "" {
 		return
 	}
 	if a.demo != nil {

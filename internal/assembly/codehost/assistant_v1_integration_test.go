@@ -221,7 +221,7 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 	waitP1b(t, 10*time.Second, "durable Ready for review notification", func() bool {
 		snap := nodetest.Snapshot(t, owner)
 		for _, notice := range snap.Notifications {
-			if notice.Content.Session == nil || *notice.Content.Session != started.Session || notice.Content.Presentation == nil {
+			if notice.Content.Session == nil || *notice.Content.Session != discussion.Session || notice.Content.Presentation == nil {
 				continue
 			}
 			if notice.Content.Presentation.Heading == "Ready for review" &&
@@ -312,7 +312,7 @@ func TestAssistantDispatchExistingManualCardAndReportNotifications(t *testing.T)
 	waitP1b(t, 10*time.Second, "durable late-delivery notification after manual Done", func() bool {
 		snap2 := nodetest.Snapshot(t, owner)
 		for _, notice := range snap2.Notifications {
-			if notice.Content.Session == nil || *notice.Content.Session != started2.Session || notice.Content.Presentation == nil {
+			if notice.Content.Session == nil || *notice.Content.Session != discussion.Session || notice.Content.Presentation == nil {
 				continue
 			}
 			if notice.Content.Presentation.Heading == "New delivery, not yet accepted" &&

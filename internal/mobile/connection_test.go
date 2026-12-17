@@ -229,3 +229,79 @@ func TestNetworkSwitchWhileReconnecting(t *testing.T) {
 		t.Fatal("retry leaked to the next pairing")
 	}
 }
+
+func TestLocalNotificationKindsAndPendingTransitions(t *testing.T) {
+	via := childRoute("phone", "host")
+	v := inbox.Overview{Chats: []inbox.Chat{{ID: "chat", Unread: true, Pending: true, Waiting: "approval"}}}
+	approval := alertSignature(v)
+	v.Chats[0].Waiting = "input"
+	if approval == alertSignature(v) {
+		t.Fatal("new question after an approval did not refresh the inbox")
+	}
+	for _, tc := range []struct {
+		kind any
+		body string
+	}{
+		{"Approval", "Approval needed"}, {"Input", "Your reply is needed"}, {"Completed", "Task completed"}, {"Failed", "Task failed"},
+		{wire.Object{"Notification": "error"}, "A session encountered an error"},
+	} {
+		n := notificationState{}
+		n.fresh(nil, v, via)
+		notices := []wire.Object{{"kind": tc.kind, "session": "chat", "message": "private text", "id": wire.Object{"entry": "phone", "node": "host", "cursor": 1}}}
+		if got := n.fresh(notices, v, via); len(got) != 1 || got[0].message != tc.body || got[0].session != "chat" {
+			t.Fatalf("%v: %+v", tc.kind, got)
+		}
+		if got := n.fresh(notices, v, via); len(got) != 0 {
+			t.Fatalf("duplicate: %+v", got)
+		}
+	}
+}
+
+func TestBackgroundConnectionFollowsDeviceLifetime(t *testing.T) {
+	a := newApp()
+	a.background.enabled = true
+	a.alerts.askOnConnect = true
+	a.alerts.reset()
+	if a.wantsBackground() || !a.alerts.askOnConnect {
+		t.Fatal("detached controller changed the initial settings")
+	}
+	a.controller = &wire.Controller{}
+	a.inactive = true
+	if !a.wantsBackground() {
+		t.Fatal("locking or temporarily losing transport stopped background messaging")
+	}
+	a.background.enabled = false
+	if a.wantsBackground() {
+		t.Fatal("user opt-out ignored")
+	}
+	a.background.enabled = true
+	a.demo = map[string][]inbox.Message{}
+	if a.wantsBackground() {
+		t.Fatal("demo must not start a service")
+	}
+}
+
+func TestNotificationFollowsOriginalReadOnlyDiscussion(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	a.page = home
+	a.address = childRoute("entry", "computer")
+	a.overview = inbox.Overview{
+		Connected: true,
+		Chats:     []inbox.Chat{{ID: "new", BotID: "role:a", PermissionScope: inbox.PermissionDirectory}},
+		Archived:  []inbox.Chat{{ID: "old", BotID: "role:a", PermissionScope: inbox.PermissionDirectory, ReadOnly: true}, {ID: "other"}},
+	}
+	for _, id := range []string{alertID("elsewhere", "old"), alertID(wire.RouteKey(a.address), "other")} {
+		a.alerts.tapped = id
+		a.routeNotification()
+		if a.thread != nil {
+			t.Fatal("notification opened a different route or an unrelated archive")
+		}
+	}
+	a.alerts.tapped = alertID(wire.RouteKey(a.address), "old")
+	a.routeNotification()
+	if a.thread == nil || a.thread.chat.ID != "old" || !a.thread.chat.ReadOnly || a.alerts.tapped != "" {
+		t.Fatal("notification must open the original transcript in read-only mode")
+	}
+}

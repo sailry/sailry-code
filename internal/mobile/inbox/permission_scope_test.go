@@ -39,3 +39,22 @@ func TestPermissionScopeRequiresExactAssociation(t *testing.T) {
 	delete(session, "config")
 	check(PermissionAskOnly)
 }
+
+func TestOneCurrentDeskAndReadOnlyHistory(t *testing.T) {
+	desk := func(id, kind, dir string, order int64, archived bool) record {
+		return record{"id": id, "creation_order": order, "archived": archived, "config": record{"permission": "ask"}, "association": record{"namespace": "sailry-code", "kind": kind, "directory": dir, "id": "one"}}
+	}
+	view := projectOverview(record{"snapshot": record{"sessions": []any{
+		desk("old", "bot_desk", "role", 1, false),
+		desk("group", "squad_desk", "team", 2, false),
+		desk("current", "bot_desk", "role", 4, false),
+		desk("past", "squad_desk", "team", 3, true),
+		record{"id": "project", "project": "root", "archived": true},
+	}}})
+	if len(view.Chats) != 2 || len(view.Archived) != 3 || view.Chats[0].ID != "current" || view.Chats[1].ID != "group" || view.Chats[0].ReadOnly || view.Chats[1].ReadOnly {
+		t.Fatalf("current desks: %+v", view.Chats)
+	}
+	if view.Archived[0].ID != "past" || view.Archived[1].ID != "old" || !view.Archived[0].ReadOnly || !view.Archived[1].ReadOnly || view.Archived[2].ReadOnly {
+		t.Fatalf("unexpected history: %+v", view.Archived)
+	}
+}

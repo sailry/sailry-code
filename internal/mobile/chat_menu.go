@@ -223,10 +223,15 @@ func (a *app) sessionSheet(c *ui.Context, ch inbox.Chat) {
 		return
 	}
 	a.chatDrawer(c.Key("archive"), i18n.T("chat_archive_chat"), 136, func() {
-		ui.Text(c, i18n.T("chat_restore_hint")).FontSize(15).TextColor(t.TextMuted).FillWidth().Padding(17).Background(t.Surface).Radius(18)
+		hint := i18n.T("chat_restore_hint")
+		if ch.PermissionScope == inbox.PermissionDirectory || a.demo != nil && ch.BotID != "" && ch.ProjectID == "" {
+			hint = i18n.T("chat_archive_read_only")
+		}
+		ui.Text(c, hint).FontSize(15).TextColor(t.TextMuted).FillWidth().Padding(17).Background(t.Surface).Radius(18)
 		drawerActions(c, i18n.T("chat_archive"), false, a.back, func() {
 			a.chatAction("set_session_archived", wire.Object{"session": ch.ID, "expected_revision": ch.Revision(), "archived": true}, func(wire.Object) {
 				if a.demo != nil {
+					ch.ReadOnly = ch.BotID != "" && ch.ProjectID == ""
 					a.overview.Archived = append(a.overview.Archived, ch)
 					a.overview.Chats = slices.DeleteFunc(a.overview.Chats, func(v inbox.Chat) bool { return v.ID == ch.ID })
 				}

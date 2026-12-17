@@ -21,7 +21,7 @@ import (
 	"time"
 	"unicode"
 
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 

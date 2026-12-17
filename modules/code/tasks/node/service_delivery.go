@@ -208,6 +208,7 @@ func (s *BoardService) OnProjectTaskWorkReported(ctx context.Context, work proto
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackStarted, "Execution started", "", false)
 	}
 	if effect.AppliedProgress {
+		s.postSignedTaskDelivery(ctx, after, protocol.TaskFeedbackProgress, after.Progress)
 		s.emitFeedback(ctx, after, protocol.TaskFeedbackProgress, "Progress updated", after.Progress, false)
 	}
 	if effect.AppliedNeedsInput {
@@ -347,9 +348,9 @@ func (s *BoardService) maybePublishDeliveryLeadEvent(ctx context.Context, item a
 	_ = publishLeadEventWake(ctx, s.host, item.Project, "delivery", item.ID, ver)
 }
 
-// Prefer the conversation that dispatched this task. Background jobs and
-// archived sources use the contact default, never another member's inbox.
-func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assistant.Item, isProgress bool) []protocol.SessionID {
+// The original discussion identifies the contact, never the destination.
+// Keep group tasks in their group even when a member executes the work.
+func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assistant.Item) []protocol.SessionID {
 	contact := strings.TrimSpace(item.SourceGroup)
 	if item.Session != (protocol.SessionID{}) {
 		sess, err := s.host.ReadSession(ctx, item.Session)
@@ -375,14 +376,15 @@ func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assi
 				}
 				contact = charter.Lead
 			default:
-				if !sess.Archived && !isProgress && activeSailryDiscussion(sess) {
-					return []protocol.SessionID{item.Session}
+				if contact == "" && activeSailryDiscussion(sess) {
+					if owner, assigned := item.HasDeskOwner(); assigned {
+						contact = owner
+					} else {
+						return []protocol.SessionID{item.Session}
+					}
 				}
 			}
-			if origin != "" && (contact == "" || contact == origin) {
-				if !sess.Archived && sess.Project == nil {
-					return []protocol.SessionID{item.Session}
-				}
+			if origin != "" && contact == "" {
 				contact = origin
 			}
 		}
@@ -400,10 +402,9 @@ func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assi
 	var target protocol.SessionID
 	var err error
 	if contact == assistant.LeadBot {
-		if isProgress {
-			return nil
-		}
 		target, err = ensureSailrySession(ctx, s.host, s)
+	} else if !strings.HasPrefix(contact, "role:") && !strings.HasPrefix(contact, "team:") {
+		return nil
 	} else if _, registered := native.ServiceFor(s.host, bot.ModuleID); registered {
 		target, err = bot.EnsureContactSession(ctx, s.host, contact)
 	} else {
@@ -435,10 +436,10 @@ func (s *BoardService) resolveDeskDeliveryTargets(ctx context.Context, item assi
 }
 
 // A session can be archived between resolution and the write. Only a
-// confirmed missing destination may be retried, never an ambiguous failure.
+// confirmed missing or superseded destination may be retried, never an ambiguous failure.
 func postRoutedDelivery(target protocol.SessionID, send func(protocol.SessionID) error, resolve func() (protocol.SessionID, error)) error {
 	err := send(target)
-	if !faultIs(err, protocol.ErrorCodeNotFound) {
+	if !faultIs(err, protocol.ErrorCodeNotFound) && !faultIs(err, protocol.ErrorCodeExpired) {
 		return err
 	}
 	next, resolveErr := resolve()
@@ -451,16 +452,14 @@ func postRoutedDelivery(target protocol.SessionID, send func(protocol.SessionID)
 	return send(next)
 }
 
-func (s *BoardService) postItemDelivery(ctx context.Context, item assistant.Item, progress bool, post native.TaskDeliveryPost) error {
-	key := post.DedupKey
+func (s *BoardService) postItemDelivery(ctx context.Context, item assistant.Item, post native.TaskDeliveryPost) error {
 	return postRoutedDelivery(post.Session, func(target protocol.SessionID) error {
 		post.RequireActive = true
 		post.Session = target
-		post.DedupKey = key + ":" + target.String()
 		_, err := s.host.PostTaskDelivery(ctx, post)
 		return err
 	}, func() (protocol.SessionID, error) {
-		if targets := s.resolveDeskDeliveryTargets(ctx, item, progress); len(targets) > 0 {
+		if targets := s.resolveDeskDeliveryTargets(ctx, item); len(targets) > 0 {
 			return targets[0], nil
 		}
 		return protocol.SessionID{}, nil
@@ -521,7 +520,7 @@ func (s *BoardService) formatTaskArtifactLinks(ctx context.Context, item assista
 }
 
 func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistant.Item, kind protocol.TaskFeedbackKind, detail string) {
-	if s == nil || s.host == nil || item.ID == 0 || kind == protocol.TaskFeedbackProgress {
+	if s == nil || s.host == nil || item.ID == 0 {
 		return
 	}
 	body := strings.TrimSpace(detail)
@@ -537,7 +536,7 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 			body = body + "\n\n" + artLinks
 		}
 	}
-	targets := s.resolveDeskDeliveryTargets(ctx, item, kind == protocol.TaskFeedbackProgress)
+	targets := s.resolveDeskDeliveryTargets(ctx, item)
 	if len(targets) == 0 {
 		return
 	}
@@ -552,13 +551,13 @@ func (s *BoardService) postSignedTaskDelivery(ctx context.Context, item assistan
 	if waiting {
 		head += fmt.Sprintf(" r%d", item.Revision)
 		version += fmt.Sprintf(":r%d", item.Revision)
-	} else if kind == protocol.TaskFeedbackNeedsInput {
+	} else if kind == protocol.TaskFeedbackNeedsInput || kind == protocol.TaskFeedbackAssigned {
 		version += fmt.Sprintf(":r%d", item.Revision)
 	}
 	text := head + "\n\n" + body
 	for _, target := range targets {
 		key := fmt.Sprintf("item:%d:%s:%s", item.ID, kind, version)
-		if err := s.postItemDelivery(ctx, item, kind == protocol.TaskFeedbackProgress, native.TaskDeliveryPost{
+		if err := s.postItemDelivery(ctx, item, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
@@ -578,7 +577,7 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 	if body == "" {
 		return
 	}
-	targets := s.resolveDeskDeliveryTargets(ctx, item, false)
+	targets := s.resolveDeskDeliveryTargets(ctx, item)
 	if len(targets) == 0 {
 		return
 	}
@@ -587,7 +586,7 @@ func (s *BoardService) postSignedTaskAlert(ctx context.Context, item assistant.I
 	text := head + "\n\n" + body
 	for _, target := range targets {
 		key := fmt.Sprintf("alert:%d:%s", item.ID, dedupeKey)
-		if err := s.postItemDelivery(ctx, item, false, native.TaskDeliveryPost{
+		if err := s.postItemDelivery(ctx, item, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,

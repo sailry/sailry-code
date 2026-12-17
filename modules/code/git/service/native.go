@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 

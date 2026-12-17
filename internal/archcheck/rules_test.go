@@ -145,6 +145,10 @@ func TestIntraModuleImportDAG(t *testing.T) {
 		for _, imp := range imps {
 			switch layer {
 			case "service":
+				if !isTest && (imp == "github.com/sailry/sailry-harness/sdk/native/node" ||
+					strings.HasPrefix(imp, "github.com/sailry/sailry-harness/sdk/native/node/") && imp != "github.com/sailry/sailry-harness/sdk/native/node/api") {
+					t.Errorf("%s imports the Node implementation %q; use sdk/native/node/api for service contracts", rel, imp)
+				}
 				if (strings.HasPrefix(imp, "github.com/sailry/sailry-code/modules/code/") &&
 					(strings.Contains(imp, "/node") || strings.Contains(imp, "/desktop"))) ||
 					strings.HasPrefix(imp, "github.com/sailry/sailry-harness/sdk/desktop") {

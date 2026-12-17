@@ -22,6 +22,7 @@ import (
 // turn a reconnect, history page or repeated snapshot into a new alert.
 type notificationState struct {
 	enabled, requesting, reading, dirty, denied bool
+	askOnConnect                                bool
 	last                                        string
 	seen                                        map[string]bool
 	toast, tapped                               string
@@ -33,7 +34,7 @@ func (n *notificationState) reset() {
 	if n.cancel != nil {
 		n.cancel()
 	}
-	*n = notificationState{enabled: n.enabled}
+	*n = notificationState{enabled: n.enabled, askOnConnect: n.askOnConnect}
 }
 
 func (a *app) toggleNotifications() {
@@ -52,6 +53,7 @@ func (a *app) toggleNotifications() {
 		mygo.ClearNotifications()
 		return
 	}
+	n.askOnConnect = false
 	n.requesting = true
 	host := a.host
 	go func() {
@@ -59,6 +61,13 @@ func (a *app) toggleNotifications() {
 		a.post(host, func() {
 			n.requesting = false
 			if err != nil || status != permissionflow.Granted {
+				// A declined prompt is a choice. Reconnecting must not ask again.
+				if err == nil {
+					if saveErr := preferences.Set("notifications", false); saveErr != nil {
+						n.toast = i18n.T("notifications_save_failed")
+						return
+					}
+				}
 				if a.page == home && a.tab == 3 {
 					a.notice, n.denied = "", true
 				} else {
@@ -96,20 +105,40 @@ func (a *app) routeNotification() {
 	if a.alerts.tapped == "" || !a.overview.Connected || a.address == nil {
 		return
 	}
-	for _, ch := range a.overview.Chats {
-		if alertID(wire.RouteKey(a.address), ch.ID) != a.alerts.tapped {
-			continue
-		}
-		a.alerts.tapped = ""
-		if a.page == home || a.page == chat && a.thread.menu == "" {
-			a.tab, a.filter, a.searching, a.query = 0, 0, false, ""
-			a.jumpChat(ch.ID)
-			if a.win != nil {
-				a.win.Invalidate()
-			}
-		}
+	ch, found := notificationChat(a.overview, wire.RouteKey(a.address), a.alerts.tapped)
+	if !found {
 		return
 	}
+	a.alerts.tapped = ""
+	if a.page != home && (a.page != chat || a.thread == nil || a.thread.menu != "") {
+		return
+	}
+	a.tab, a.filter, a.searching, a.query = 0, 0, false, ""
+	if ch.ReadOnly {
+		a.page = home
+		a.openThread(ch)
+	} else {
+		a.jumpChat(ch.ID)
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func notificationChat(v inbox.Overview, peer, id string) (inbox.Chat, bool) {
+	for _, ch := range v.Chats {
+		if alertID(peer, ch.ID) == id {
+			return ch, true
+		}
+	}
+	// A new conversation may have replaced the original since the alert.
+	// Only directory history can be opened directly in read-only mode.
+	for _, ch := range v.Archived {
+		if ch.ReadOnly && ch.PermissionScope == inbox.PermissionDirectory && alertID(peer, ch.ID) == id {
+			return ch, true
+		}
+	}
+	return inbox.Chat{}, false
 }
 
 func alertSignature(v inbox.Overview) string {
@@ -125,6 +154,8 @@ func alertSignature(v inbox.Overview) string {
 		b.WriteString(strconv.FormatBool(ch.Pending))
 		b.WriteByte('/')
 		b.WriteString(strconv.FormatBool(ch.Running))
+		b.WriteByte('/')
+		b.WriteString(ch.Waiting)
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -132,7 +163,14 @@ func alertSignature(v inbox.Overview) string {
 
 func (a *app) onNotices(v inbox.Overview) {
 	n := &a.alerts
-	if !n.enabled || a.demo != nil || a.controller == nil || !v.Connected {
+	if a.demo != nil || a.controller == nil || !v.Connected {
+		return
+	}
+	if n.askOnConnect && !a.inactive && !n.enabled {
+		a.toggleNotifications()
+		return
+	}
+	if !n.enabled {
 		return
 	}
 	a.routeNotification()
@@ -208,7 +246,12 @@ func (n *notificationState) fresh(notices []wire.Object, overview inbox.Overview
 		case "Input":
 			message = i18n.T("notifications_your_reply_is_needed")
 		default:
-			continue
+			// Diagnostics such as compaction errors replace the ordinary
+			// Failed notice. Never forward raw diagnostics to the lock screen.
+			if wire.String(sdk.ObjectAt(notice, "kind"), "Notification") != "error" {
+				continue
+			}
+			message = i18n.T("notifications_session_error")
 		}
 		seenChat[session] = true
 		alerts = append(alerts, sessionAlert{session, message})

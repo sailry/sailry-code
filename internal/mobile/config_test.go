@@ -184,3 +184,34 @@ func TestModeChangeClearsHistoricalSelectionWithoutChangingPermission(t *testing
 		t.Fatal("switching back to built-in mode kept the plugin or changed unrelated settings")
 	}
 }
+
+type preconnectClient struct {
+	wire.Client
+	commands chan wire.Object
+}
+
+func (c preconnectClient) Command(_ context.Context, cmd wire.Object) (wire.Object, error) {
+	c.commands <- cmd
+	return nil, errors.New("optional hint unsupported")
+}
+
+func TestPickModelPreconnect(t *testing.T) {
+	client := preconnectClient{commands: make(chan wire.Object, 3)}
+	s := modeConfig()
+	a := &app{client: client, thread: &thread{ctx: t.Context(), cfg: s}}
+	a.overview.Connected = true
+	provider := wire.Object{"id": s.value["provider"], "credential": "private"}
+	a.pickModel(s, provider, wire.Object{"id": "next"})
+	select {
+	case cmd := <-client.commands:
+		data := sdk.ObjectAt(cmd, "data")
+		if cmd["kind"] != "preconnect_model" || len(data) != 2 || data["provider"] != provider["id"] || data["model"] != "next" {
+			t.Fatal(cmd)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no preconnect after changing model")
+	}
+	if s.value["model"] != "next" {
+		t.Fatal("optional hint changed the selection")
+	}
+}

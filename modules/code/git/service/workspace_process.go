@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 )
 
 // BindProcess uses the native credential pipe for a literal network transfer.

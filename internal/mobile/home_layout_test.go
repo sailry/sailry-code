@@ -357,7 +357,7 @@ func TestEmptyDirectoryContentCentersAndKeepsActions(t *testing.T) {
 			a := newApp()
 			a.startDemo()
 			defer a.reset()
-			a.overview.Chats = nil
+			a.overview.Chats, a.overview.Archived = nil, nil
 			a.page = page
 			a.project = a.overview.Projects[0]
 			a.bot = a.overview.Bots[1]

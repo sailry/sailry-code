@@ -26,8 +26,15 @@ func TestPreviewNotificationsAndRestore(t *testing.T) {
 		t.Fatal("notification toggle did not switch back")
 	}
 	n := len(a.overview.Chats)
-	entry := a.overview.Archived[0]
+	old := a.overview.Archived[0]
+	entry := a.overview.Archived[len(a.overview.Archived)-1]
 	tap(t, view, "Archived chats")
+	tap(t, view, "View "+old.Title)
+	if a.thread == nil || !a.thread.chat.ReadOnly || len(a.thread.items) == 0 {
+		t.Fatal("contact history did not open read-only")
+	}
+	a.back()
+	view.Frame()
 	tap(t, view, "Restore "+entry.Title)
 	if len(a.overview.Chats) != n+1 || a.overview.Chats[0].ID != entry.ID || len(a.demo[entry.ID]) == 0 {
 		t.Fatal("restoring a preview chat did not preserve its messages")

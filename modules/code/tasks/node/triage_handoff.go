@@ -229,10 +229,6 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 	if !ok || lead == "" {
 		return protocol.TurnID{}, invalidCall("this project has no lead to hand feedback to")
 	}
-	session, err := s.leadDeliverySession(ctx, host, lead)
-	if err != nil {
-		return protocol.TurnID{}, err
-	}
 	suffix := reqID.String()
 	if reqID == (protocol.RequestID{}) {
 		suffix = fmt.Sprintf("%d", nowOrWall(host).UnixNano())
@@ -268,14 +264,11 @@ func (s *BoardService) handoffTriage(ctx context.Context, host native.Host, proj
 		Label: triageLabel,
 	})
 	req := native.ModuleTurn{
-		Session:        session,
 		Message:        msg,
 		Origin:         triageHandoffOrigin(),
 		IdempotencyKey: assistant.TruncateUTF8Bytes(key, 256),
 		AutoStart:      true,
 	}
-	if lead == assistant.LeadBot {
-		return host.QueueModuleTurn(ctx, req)
-	}
-	return queueContactTurn(ctx, host, req)
+	_, turn, err := queueDeskTurn(ctx, host, s, lead, req)
+	return turn, err
 }

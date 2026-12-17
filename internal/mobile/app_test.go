@@ -43,13 +43,17 @@ func TestDemoFlow(t *testing.T) {
 		t.Fatal("contacts should remain available")
 	}
 	tap(t, v, "Recent")
-	// The first occurrence of the name is the contact shortcut.
-	tap(t, v, "Chen")
+	// Use an idle contact. Chen already has a running task.
+	tap(t, v, "Tang")
 	tap(t, v, "New chat")
+	previous := len(a.overview.Archived)
 	v.SetInsets(59, 0, 334, 0)
 	tap(t, v, "Message")
 	v.Type("Hello")
 	tap(t, v, "Send")
+	if len(a.overview.Archived) != previous+1 || !a.overview.Archived[0].ReadOnly || a.overview.Archived[0].BotID != a.thread.chat.BotID {
+		t.Fatal("first message did not rotate the idle assistant conversation")
+	}
 	if !v.HasText("Hello") || !v.HasText("Hi! What are you working on") || v.HasText("Demo") {
 		t.Fatalf("unexpected local conversation: %v", v.Texts())
 	}

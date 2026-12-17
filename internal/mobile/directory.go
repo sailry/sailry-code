@@ -205,12 +205,20 @@ func (a *app) directoryView(c *ui.Context) {
 	t := c.Theme()
 	b := a.currentBot()
 	pid := wire.String(a.project, "id")
-	chats := a.overview.Chats
-	var recent []int
+	var recent []*inbox.Chat
 	if a.page != composeChat {
-		for i, ch := range chats {
-			if a.page == contact && ch.BotID == b.ID || a.page == project && ch.ProjectID == pid {
-				recent = append(recent, i)
+		for i := range a.overview.Chats {
+			ch := &a.overview.Chats[i]
+			if a.page == contact && ch.BotID == b.ID && ch.ProjectID == "" && (ch.PermissionScope == inbox.PermissionDirectory || a.demo != nil) || a.page == project && ch.ProjectID == pid {
+				recent = append(recent, ch)
+			}
+		}
+	}
+	if a.page == contact {
+		for i := range a.overview.Archived {
+			old := &a.overview.Archived[i]
+			if old.ReadOnly && old.BotID == b.ID {
+				recent = append(recent, old)
 			}
 		}
 	}
@@ -218,8 +226,8 @@ func (a *app) directoryView(c *ui.Context) {
 		switch a.page {
 		case contact:
 			var latest inbox.Chat
-			if len(recent) > 0 {
-				latest = chats[recent[0]]
+			if len(recent) > 0 && !recent[0].ReadOnly {
+				latest = *recent[0]
 			}
 			a.profileSummary(c, b, latest)
 		case project:
@@ -242,7 +250,7 @@ func (a *app) directoryView(c *ui.Context) {
 		}
 	}
 	conversation := func(c *ui.Context, j int) {
-		ch := chats[recent[j]]
+		ch := *recent[j]
 		if j > 0 {
 			line(c, 16)
 		}
@@ -259,6 +267,9 @@ func (a *app) directoryView(c *ui.Context) {
 		button(ui.Row(c.Key(ch.ID)).FillWidth().Height(58).Gap(12).PaddingX(16).AlignItems(ui.Center), ch.Title, func() { a.openThread(ch) }).Children(func() {
 			icon(c, messages, 20, t.Text)
 			label(c, ch.Title, 16, t.Text).Grow(1).Basis(0).Ellipsis("…")
+			if ch.ReadOnly {
+				label(c, i18n.T("chat_read_only"), 14, t.TextMuted)
+			}
 			label(c, age(ch.Updated), 14, t.TextMuted)
 			icon(c, arrow, 15, t.TextMuted)
 		})
@@ -290,7 +301,7 @@ func (a *app) directoryView(c *ui.Context) {
 			if i == 0 {
 				return "summary"
 			}
-			return "chat:" + chats[recent[i-1]].ID
+			return "chat:" + recent[i-1].ID
 		}).Rows(func(item ui.ListRow) {
 			c, i := item.Context, item.Index
 			if i == 0 {

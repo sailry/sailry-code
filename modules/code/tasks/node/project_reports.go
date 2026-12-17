@@ -318,12 +318,7 @@ func handleProjectReport(ctx context.Context, host native.Host, event native.Wak
 	if p.Timezone != "" && p.Timezone != "UTC" {
 		scope += "|" + p.Timezone
 	}
-	d.Session, err = channelContactSession(ctx, host, p.Bot)
-	if err != nil {
-		return fail(err)
-	}
-	d.Turn, err = queueContactTurn(ctx, host, native.ModuleTurn{
-		Session: d.Session,
+	d.Session, d.Turn, err = queueDeskTurn(ctx, host, svc, p.Bot, native.ModuleTurn{
 		Message: protocol.ConversationInput{
 			Text:           p.Instructions,
 			ExternalSender: &protocol.ConversationExternalSender{Name: p.Name, ExternalID: projectReportSender + scope},

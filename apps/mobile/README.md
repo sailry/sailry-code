@@ -48,11 +48,14 @@ Swipe right to go back one level. Horizontal scroll areas keep their own gesture
   before opening Android's installer. Android may require permission to
   install from this source. Return and tap Install update after granting it.
   Previews cannot install distribution updates. iOS checks are manual.
-  Notifications depend on a running client and an available connection.
-  On Android, enable Keep connected in background in Me to keep a
-  messaging foreground service active while paired and running. It shows
-  an ongoing notification and stops on disconnect or task removal. Device
-  power policies can still suspend networking. The client retries on resume.
+  Local notifications cover completion, failure, approval requests and
+  questions. They require a running, connected client. Android asks for
+  notification permission on the first live connection and keeps a messaging
+  foreground service active by default. Me retains explicit choices for both
+  switches. The ongoing service notification stops on disconnect or task
+  removal. Power policies can still interrupt networking. On iOS, enable
+  Session notifications in Me. A suspended app cannot receive live events
+  through the connection.
 
 Drafts survive navigation and reconnection in the same process. When a
 request may already have reached the computer, check its status before

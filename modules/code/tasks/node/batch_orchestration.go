@@ -36,6 +36,7 @@ type batchSynthesisPayload struct {
 }
 
 type memberOpinionsPayload struct {
+	Group   string                   `json:"group,omitempty"`
 	Session protocol.SessionID       `json:"session"`
 	Topic   string                   `json:"topic"`
 	Members []protocol.RoleReference `json:"members"`
@@ -1116,7 +1117,7 @@ func (s *BoardService) postBatchSynthesisReport(ctx context.Context, batchID str
 		return
 	}
 	anchor := items[0]
-	targets := s.resolveDeskDeliveryTargets(ctx, anchor, false)
+	targets := s.resolveDeskDeliveryTargets(ctx, anchor)
 	if len(targets) == 0 {
 		return
 	}
@@ -1133,7 +1134,7 @@ func (s *BoardService) postBatchSynthesisReport(ctx context.Context, batchID str
 	sig := batchDeliverySignature(items)
 	for _, target := range targets {
 		key := fmt.Sprintf("batch:%s:%s:synthesis", batchID, sig)
-		if err := s.postItemDelivery(ctx, anchor, false, native.TaskDeliveryPost{
+		if err := s.postItemDelivery(ctx, anchor, native.TaskDeliveryPost{
 			Session:     target,
 			DedupKey:    key,
 			Speaker:     speaker,
@@ -1206,7 +1207,12 @@ func buildRequestMemberOpinionsTool(
 		if len(members) == 0 {
 			return memberOpinionsPayload{}, invalidCall("at least one non-coordinator group member is required")
 		}
+		group := owner.key
+		if a := inv.Session.Association; a != nil && a.Channel != nil {
+			group = ""
+		}
 		return memberOpinionsPayload{
+			Group:   group,
 			Session: inv.Session.ID,
 			Topic:   assistant.TruncateUTF8Bytes(topic, 1200),
 			Members: members,
@@ -1267,13 +1273,32 @@ func handleMemberOpinionsWake(ctx context.Context, host native.Host, event nativ
 			Target: protocol.ConversationReferenceTarget{Kind: "agent", Data: payload.Lead},
 		})
 	}
-	_, err := queueContactTurn(ctx, host, native.ModuleTurn{
-		Session:        payload.Session,
+	req := native.ModuleTurn{
 		Message:        msg,
 		Origin:         native.TurnOrigin{Label: memberOpinionsOriginLabel, Locales: map[string]string{"zh-CN": "群内专家讨论", "en": "Group discussion"}},
 		IdempotencyKey: fmt.Sprintf("member-opinions:%s", event.ID.String()),
 		AutoStart:      true,
-	})
+	}
+	if payload.Group == "" {
+		session, err := host.ReadSession(ctx, payload.Session)
+		if err != nil {
+			return err
+		}
+		a := session.Association
+		if !codeContact(a) || a.Kind != assistant.SquadDeskAssociation {
+			return invalidCall("group discussion is unavailable")
+		}
+		if a.Channel != nil {
+			req.Session = payload.Session
+			_, err = queueContactTurn(ctx, host, req)
+			return err
+		}
+		payload.Group = "team:" + a.ID
+	}
+	if !strings.HasPrefix(payload.Group, "team:") {
+		return invalidCall("invalid discussion group")
+	}
+	_, _, err := queueDeskTurn(ctx, host, nil, payload.Group, req)
 	return err
 }
 

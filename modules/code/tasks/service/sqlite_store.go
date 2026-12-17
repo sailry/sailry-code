@@ -11,7 +11,7 @@ import (
 	"reflect"
 
 	sdklogging "github.com/sailry/sailry-harness/sdk/logging"
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 )
 
 const sqliteTasksSchema = `

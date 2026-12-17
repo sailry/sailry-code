@@ -205,6 +205,16 @@ case "$mode" in
       export SAILRY_DEV_NATIVE="$native"
       arguments+=(-exec 'bash cmd/sailry-code-desktop/dev-run.sh')
     fi
+    # A go run executable disappears on exit. Browser registrations must
+    # survive the next launch. Registration still requires a Settings click.
+    unset SAILRY_DEV_TAB_HOST
+    if test "$name" != demo && [[ ,$tags, != *,sailry_no_browser,* ]] && test -f "$harness/cmd/sailry-tab-host/main.go"; then
+      tab_host=$native/helpers/sailry-tab-host
+      if test "$platform" = windows; then tab_host+=.exe; fi
+      go build -o "$tab_host" github.com/sailry/sailry-harness/cmd/sailry-tab-host
+      if test "$platform" = windows; then tab_host=$(cygpath -aw "$tab_host"); fi
+      export SAILRY_DEV_TAB_HOST=$tab_host
+    fi
     arguments+=(./cmd/sailry-code-desktop)
     case "$name" in
       '') ;;

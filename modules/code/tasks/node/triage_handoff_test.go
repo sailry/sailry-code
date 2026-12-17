@@ -324,7 +324,9 @@ func TestFeedbackAndMemberDiscussionUseRegisteredBotHost(t *testing.T) {
 	if _, err = svc.handoffTriage(ctx, host, project, items[0].ID, "en", protocol.NewRequestID()); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := json.Marshal(memberOpinionsPayload{Session: session, Topic: "Review", Lead: protocol.RoleReference{ID: protocol.RoleID{5}, Revision: 1}, Members: []protocol.RoleReference{{ID: protocol.RoleID{6}, Revision: 1}}})
+	next := protocol.SessionID{99}
+	directory.first = next
+	payload, err := json.Marshal(memberOpinionsPayload{Group: "team:" + group.String(), Session: session, Topic: "Review", Lead: protocol.RoleReference{ID: protocol.RoleID{5}, Revision: 1}, Members: []protocol.RoleReference{{ID: protocol.RoleID{6}, Revision: 1}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +341,7 @@ func TestFeedbackAndMemberDiscussionUseRegisteredBotHost(t *testing.T) {
 		inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: group.String()}
 		inv.Message = req.Message
 		inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: bot.ModuleID, Label: req.Origin.Label}
-		if req.Session != session || (i == 0 && !isTriageHandoffTurn(inv)) || (i == 1 && !isMemberOpinionsTurn(inv)) {
+		if req.Session != []protocol.SessionID{session, next}[i] || (i == 0 && !isTriageHandoffTurn(inv)) || (i == 1 && !isMemberOpinionsTurn(inv)) {
 			t.Fatalf("unrecognized contact turn %d", i)
 		}
 		inv.Run.TurnOrigin.Module = "unrelated"

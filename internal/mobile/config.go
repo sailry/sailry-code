@@ -559,6 +559,15 @@ func (a *app) pickModel(s *configuration, p, m wire.Object) {
 			cfg["effort"] = "default"
 		}
 		s.model = m
+		if a.demo == nil && a.thread != nil && a.thread.cfg == s && a.client != nil && a.overview.Connected && p["api"] != "plugin" {
+			client, owner := a.client, a.thread.ctx
+			hint := wire.Object{"provider": p["id"], "model": m["id"]}
+			go func() {
+				ctx, cancel := context.WithTimeout(owner, 3*time.Second)
+				defer cancel()
+				_, _ = client.Command(ctx, wire.Object{"kind": "preconnect_model", "data": hint})
+			}()
+		}
 		if s.shortcut == "" && a.demo == nil && s.scope == inbox.PermissionWorkspace {
 			a.projectModes(s, false)
 		}

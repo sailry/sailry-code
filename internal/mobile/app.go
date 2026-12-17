@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -112,7 +113,9 @@ func Start() {
 		a.path = filepath.Join(dir, "controller")
 	}
 	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry", Width: 402, Height: 874, Content: ui.View(a.view)})
-	preferences.Get("notifications", &a.alerts.enabled)
+	configured := preferences.Get("notifications", &a.alerts.enabled)
+	a.alerts.askOnConnect = runtime.GOOS == "android" && !configured
+	a.background.enabled = runtime.GOOS == "android"
 	preferences.Get("backgroundMessaging", &a.background.enabled)
 	offClick := mygo.App.OnNotificationClick(a.openNotification)
 	offActive := mygo.App.OnDidBecomeActive(a.resume)

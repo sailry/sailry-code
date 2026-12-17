@@ -2,6 +2,7 @@
 package inbox
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"time"
@@ -89,6 +90,9 @@ type Chat struct {
 	ID, Title, Preview, BotID, ProjectID, Worktree string
 	Config, Roles                                  wire.Object
 	PermissionScope                                PermissionScope
+	ReadOnly                                       bool
+	Waiting                                        string
+	creationOrder                                  int64
 	Group, Unread, Pending, Running                bool
 	Updated                                        time.Time
 	revision, attention                            int64
@@ -127,8 +131,8 @@ func sessionChat(session wire.Object) (Chat, bool) {
 	run, attention := object(activity, "run"), object(activity, "attention")
 	chat := Chat{
 		ID: id, Title: wire.String(activity, "title"), ProjectID: project, Worktree: wire.String(session, "worktree"), Config: config, Roles: object(session, "roles"),
-		revision: number(session, "revision"), attention: number(attention, "revision"),
-		Unread: attention["unread"] == true, Pending: activity["waiting"] != nil,
+		creationOrder: number(session, "creation_order"), revision: number(session, "revision"), attention: number(attention, "revision"),
+		Unread: attention["unread"] == true, Pending: activity["waiting"] != nil, Waiting: wire.String(activity, "waiting"),
 		turn: wire.String(run, "turn"), status: wire.String(run, "status"),
 	}
 	chat.LastTask = taskMode(run)
@@ -154,6 +158,7 @@ func sessionChat(session wire.Object) (Chat, bool) {
 			(assoc["kind"] == "bot_desk" && assoc["directory"] == "role" ||
 				assoc["kind"] == "squad_desk" && assoc["directory"] == "team") {
 			chat.PermissionScope = PermissionDirectory
+			chat.ReadOnly = session["archived"] == true
 		}
 		switch assoc["kind"] {
 		case "owner_pre_review", "owner_approval":
@@ -213,6 +218,7 @@ func projectOverview(view wire.Object) Overview {
 	}
 	lanes := object(view, "session_lanes")
 	seen := map[string]bool{}
+	current := map[string]int{}
 	for _, s := range wire.Objects(snapshot, "sessions") {
 		chat, ok := sessionChat(s)
 		if !ok || seen[chat.ID] {
@@ -228,10 +234,24 @@ func projectOverview(view wire.Object) Overview {
 		}
 		if s["archived"] == true {
 			out.Archived = append(out.Archived, chat)
-		} else {
-			out.Chats = append(out.Chats, chat)
+			continue
 		}
+		// Older hosts may still list several active desks. Keep their
+		// transcripts available without offering a second composer.
+		if chat.PermissionScope == PermissionDirectory {
+			if i, ok := current[chat.BotID]; ok {
+				if chat.creationOrder > out.Chats[i].creationOrder {
+					chat, out.Chats[i] = out.Chats[i], chat
+				}
+				chat.ReadOnly = true
+				out.Archived = append(out.Archived, chat)
+				continue
+			}
+			current[chat.BotID] = len(out.Chats)
+		}
+		out.Chats = append(out.Chats, chat)
 	}
+	slices.SortStableFunc(out.Archived, func(a, b Chat) int { return cmp.Compare(b.creationOrder, a.creationOrder) })
 	slices.SortStableFunc(out.Chats, func(a, b Chat) int { return b.Updated.Compare(a.Updated) })
 	return out
 }

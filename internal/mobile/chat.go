@@ -75,7 +75,7 @@ func (a *app) openThread(ch inbox.Chat) {
 	}
 	a.thread = &thread{composer: d, from: a.page, chat: ch, ctx: ctx, cancel: cancel, expanded: map[string]bool{}}
 	a.page = chat
-	if ch.ID != "" && a.win != nil && a.demo == nil {
+	if !ch.ReadOnly && ch.ID != "" && a.win != nil && a.demo == nil {
 		a.restoreLongChoice()
 	}
 	if ch.ID != "" {
@@ -197,6 +197,14 @@ func (a *app) expireThread(th *thread) {
 func (a *app) applyOverview(v inbox.Overview) {
 	wasLive := a.overview.Connected
 	a.overview = v
+	if th := a.thread; th != nil && !th.chat.ReadOnly && th.chat.ID != "" {
+		for _, old := range v.Archived {
+			if old.ReadOnly && old.ID == th.chat.ID {
+				th.chat, th.menu = old, ""
+				break
+			}
+		}
+	}
 	if v.Connected {
 		a.retryUntil = time.Time{}
 	} else if wasLive {
@@ -220,7 +228,7 @@ func (a *app) acknowledgeRead() {
 		return
 	}
 	current := a.currentChat()
-	if !current.Unread || current.ReadRevision() <= th.read {
+	if current.ReadOnly || !current.Unread || current.ReadRevision() <= th.read {
 		return
 	}
 	th.reading = true
@@ -238,6 +246,9 @@ func (a *app) acknowledgeRead() {
 }
 
 func (a *app) currentChat() inbox.Chat {
+	if a.thread.chat.ReadOnly {
+		return a.thread.chat
+	}
 	for _, v := range a.overview.Chats {
 		if v.ID == a.thread.chat.ID {
 			return v
@@ -374,7 +385,11 @@ func (a *app) chatView(c *ui.Context) {
 				viewport.HeaderSpinner(c)
 			}
 		})
-		circle(c, i18n.T("chat_settings"), moreIcon, func() { th.menu = "options" })
+		if ch.ReadOnly {
+			label(c, i18n.T("chat_read_only"), 14, t.TextMuted)
+		} else {
+			circle(c, i18n.T("chat_settings"), moreIcon, func() { th.menu = "options" })
+		}
 	})
 	if a.showOffline() && room >= 168 {
 		room -= 72
@@ -433,6 +448,9 @@ func (a *app) chatView(c *ui.Context) {
 		}
 		a.message(row.Context, ch, row.Index)
 	})
+	if ch.ReadOnly {
+		return
+	}
 	if room >= 220 && ch.Pending && (len(th.items) == 0 || th.items[len(th.items)-1].User) {
 		room -= 46
 		title := i18n.T("chat_review_pending_requests")
@@ -502,7 +520,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 		}
 		if !m.User {
 			var pending *inbox.QuestionPreview
-			if ch.Pending && index == len(th.items)-1 {
+			if !ch.ReadOnly && ch.Pending && index == len(th.items)-1 {
 				q := inbox.QuestionPreview{}
 				if a.demo != nil {
 					q = attention.SampleQuestion(a.sample, ch.ID)
@@ -531,7 +549,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 			for i, f := range m.Files {
 				a.attachmentView(c.Key(i), f, &m)
 			}
-			if m.Queued {
+			if m.Queued && !ch.ReadOnly {
 				a.queuedView(c, m)
 			}
 		})

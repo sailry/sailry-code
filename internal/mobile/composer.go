@@ -35,6 +35,9 @@ func (a *app) submit(turn string) {
 		return
 	}
 	ch := a.currentChat()
+	if ch.ReadOnly {
+		return
+	}
 	if a.canQueueText(ch, turn) {
 		if !a.outbox.Enqueue(ch, strings.TrimSpace(d.draft), a.longEnabled(ch) && a.canRunLong(ch)) {
 			d.issue = i18n.T("chat_queue_failed")
@@ -141,8 +144,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 	}
 	active := th.active()
 	// A tall IME can leave less than 250 DIP for the entire conversation.
-	// Reserve the send action and staged files first. The shield and clock
-	// still show their state when the duplicate status rows do not fit.
+	// Reserve the send action and staged files first.
 	tray := th.menu == "attach" || th.menu == "quick" && th.cfg != nil && th.cfg.tray
 	mentions := !tray && (th.menu == "members" || ch.Group && th.mentionTrigger() != "")
 	available := room
@@ -198,10 +200,11 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 		// A single editor keeps its native selection, undo history and marked
 		// text while the buttons move into the second row.
 		var inputs form.Fields
-		lines := min(5, max(1, 1+int((room-118)/23)))
+		const lineHeight = 24
+		lines := min(5, max(1, 1+int((room-118)/lineHeight)))
 		input := inputs.Editor(c.Key(th.inputSeq), &th.draft, true).Placeholder(placeholder).Label(placeholder).
 			MinHeight(44).Lines(1, lines).Background(ui.Transparent).Border(0, t.Border).
-			FontSize(16).FocusRing(false).Disabled(th.sending)
+			FontSize(16).FixedLineHeight(lineHeight).FocusRing(false).Disabled(th.sending)
 		focused := input.Focused()
 		if focused && th.menu == "attach" {
 			th.menu = ""
@@ -220,7 +223,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 			border = t.Accent.Alpha(.33)
 		}
 		panel.Border(1, border).Radius(27 - 4*amount)
-		input.ZIndex(1).MarginLeft(94*(1-amount)).MarginRight(46*(1-amount)).Padding(10, 11*amount)
+		input.ZIndex(1).MarginLeft(48*(1-amount)).MarginRight(48*(1-amount)).Padding((44-lineHeight)/2, 11*amount)
 		ui.Row(c.Key("controls")).FillWidth().Height(44).MarginTop(-44 * (1 - amount)).AlignItems(ui.Center).Gap(4).Children(func() {
 			button(ui.Box(c).Size(44, 44).Shrink(0).Radius(22).Center().Disabled(th.locked() || inputs.Composing), i18n.T("common_more_actions"), func() {
 				th.inputSeq++
@@ -238,9 +241,9 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 				i := icon(c, plus, 22, t.Text)
 				i.Rotate(i.Animate("open", angle, 165*time.Millisecond))
 			})
-			a.longTaskButton(c, ch, th.locked() || inputs.Composing)
 			if target > 0 && amount > .5 {
 				ui.Row(c.Key("options")).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Opacity(amount).Children(func() {
+					a.longTaskButton(c, ch, th.locked() || inputs.Composing)
 					a.composerOptions(c, ch, th.locked() || inputs.Composing)
 				})
 			} else {

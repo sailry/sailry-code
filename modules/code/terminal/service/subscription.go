@@ -7,7 +7,7 @@ import (
 	"time"
 
 	myterminal "github.com/egoist/mygo/plugins/terminal"
-	link "github.com/sailry/sailry-harness/sdk/native/node"
+	link "github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 

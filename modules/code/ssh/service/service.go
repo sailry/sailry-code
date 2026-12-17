@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"github.com/sailry/sailry-harness/sdk/native/node"
+	node "github.com/sailry/sailry-harness/sdk/native/node/api"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 

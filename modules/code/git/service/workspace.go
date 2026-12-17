@@ -3,7 +3,7 @@ package git
 import (
 	"context"
 
-	native "github.com/sailry/sailry-harness/sdk/native/node"
+	native "github.com/sailry/sailry-harness/sdk/native/node/api"
 )
 
 type Options = native.GitOptions

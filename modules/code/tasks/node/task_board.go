@@ -43,7 +43,30 @@ func (b taskBoard) emit(ctx context.Context, itemID uint64, kind protocol.TaskFe
 	if err != nil || !ok {
 		return
 	}
-	b.svc.emitFeedback(ctx, item, kind, summary, detail, false)
+	// Board tools hold the publication lock. Only external feedback is safe here.
+	b.svc.emitChannelFeedback(ctx, item, kind, summary, detail)
+}
+
+func (b taskBoard) AfterProjectTaskBoardWrite(ctx context.Context, result any, previousRevision uint64) {
+	card, ok := result.(assistant.ProjectTaskCard)
+	if !ok || b.svc == nil || card.Owner == "" || card.Revision == previousRevision {
+		return
+	}
+	item, found, err := b.svc.store.Item(card.Item)
+	if err != nil || !found || item.Owner != card.Owner || item.Project != card.Project {
+		return
+	}
+	summary := "Assigned"
+	if previousRevision != 0 {
+		summary = "Owner updated"
+	}
+	b.svc.postAssignment(ctx, item, summary)
+}
+
+func (s *BoardService) postAssignment(ctx context.Context, item assistant.Item, summary string) {
+	if _, owned := item.HasDeskOwner(); owned {
+		s.postSignedTaskDelivery(ctx, item, protocol.TaskFeedbackAssigned, summary)
+	}
 }
 
 func (b taskBoard) readCards(ctx context.Context, scope native.ProjectTaskBoardScope, input protocol.ReadProjectTaskInput) (assistant.ProjectTaskCards, error) {
