@@ -7,6 +7,7 @@ import (
 	"time"
 
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/service"
+	"github.com/sailry/sailry-harness/sdk/native/bot"
 	native "github.com/sailry/sailry-harness/sdk/native/node"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -80,7 +81,10 @@ func TestProjectReportLifecycle(t *testing.T) {
 		}
 	}
 	history("pending")
-	onBotTurnCompleted(ctx, host, native.TurnCompletionEvent{OriginModule: "bot", OriginLabel: projectReportOrigin, Session: turn.Session, Turn: protocol.TurnID{0x66, 1}, Status: protocol.ConversationStatusCompleted, ReplyText: "Ready for review"})
+	done := native.TurnCompletionEvent{OriginModule: assistantModuleID, OriginLabel: projectReportOrigin, Session: turn.Session, Turn: protocol.TurnID{0x66, 1}, Status: protocol.ConversationStatusCompleted, ReplyText: "Ready for review"}
+	onBotTurnCompleted(ctx, host, done)
+	history("pending")
+	(module{}).OnTurnCompleted(ctx, host, done)
 	history("sent")
 	prev := p
 	p.Paused = true
@@ -167,5 +171,106 @@ func TestProjectReportTaskLinksAndHistory(t *testing.T) {
 	}
 	if text := prompt(boundary); strings.Contains(text, "accepted=") || !strings.Contains(text, "updated=") {
 		t.Fatal(text)
+	}
+}
+
+func TestPrivateBotReportTools(t *testing.T) {
+	h, inv, key := privateBotFixture(t)
+	// Bot and task modules have independent wake namespaces.
+	taskHost := &p2FakeHost{fakeCommandCenterHost: h.fakeCommandCenterHost, svc: h.svc}
+	h.svc.host = taskHost
+	tools := privateBotTools(t, h, inv)
+	list, manage := tools["list_project_reports"], tools["manage_project_report"]
+	if list.Execute == nil || manage.Execute == nil || !list.ReadOnly || list.Approval || manage.ReadOnly || !manage.Approval {
+		t.Fatal("expected a report reader and an approval-gated editor")
+	}
+	project := protocol.ProjectID{1}
+	args := `{"action":"create","name":"Morning","project":"` + project.String() + `","instructions":"Summarize work","frequency":"daily","hour":9,"timezone":"UTC"}`
+	for _, bad := range []string{
+		strings.Replace(args, project.String(), "", 1),
+		strings.Replace(args, project.String(), (protocol.ProjectID{5}).String(), 1),
+		`{"action":"create","name":"Invalid","project":"all","instructions":"Test","frequency":"interval","hours":1,"timezone":"Not/AZone"}`,
+		strings.Replace(args, `"action"`, `"bot":"role:other","action"`, 1),
+		`{"action":"delete"}`,
+	} {
+		if runTool(t, manage, bad).Failure == nil {
+			t.Fatalf("accepted invalid request: %s", bad)
+		}
+	}
+	plan := decodeToolValue[assistant.ReportPlan](t, runTool(t, manage, args))
+	if plan.Bot != key || plan.Project != project || len(taskHost.schedules) != 1 || len(h.schedules) != 0 {
+		t.Fatal("wrong schedule namespace or recipient")
+	}
+	schedule := taskHost.schedules[projectReportPrefix+plan.ID]
+	ev := native.WakeEvent{ID: testEventID(), Topic: schedule.Topic, Payload: schedule.Payload}
+	for range 2 {
+		if err := (module{}).OnWake(t.Context(), taskHost, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(taskHost.turns) != 1 {
+		t.Fatal("duplicate or missing delivery")
+	}
+	turn := taskHost.turns[0]
+	onBotTurnCompleted(t.Context(), h, native.TurnCompletionEvent{OriginModule: "bot", OriginLabel: projectReportOrigin, Session: turn.Session, Turn: protocol.TurnID{0x66, 1}, Status: protocol.ConversationStatusCompleted, ReplyText: "Summary"})
+	foreign := plan
+	foreign.ID = strings.Repeat("a", 32)
+	foreign.Bot = "role:" + protocol.NewRoleID().String()
+	raw, _ := json.Marshal(foreign)
+	taskHost.schedules[projectReportPrefix+foreign.ID] = native.WakeSchedule{Key: projectReportPrefix + foreign.ID, Topic: projectReportTopic, Payload: raw, Revision: 1, Enabled: true}
+	if err := h.svc.store.RecordReportDelivery(assistant.ReportDelivery{Event: "other", Bot: foreign.Bot, Project: project, Body: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	page := decodeToolValue[assistant.ProjectReports](t, runTool(t, list, `{"limit":1}`))
+	if len(page.Plans) != 1 || page.Plans[0].ID != plan.ID || len(page.Deliveries) != 1 || page.Deliveries[0].Body != "Summary" {
+		t.Fatalf("wrong scoped reports: %+v", page)
+	}
+	change := func(action string, p assistant.ReportPlan) native.ToolResult {
+		raw, _ := json.Marshal(map[string]any{"action": action, "id": p.ID, "revision": p.Revision})
+		return runTool(t, manage, string(raw))
+	}
+	if change("delete", foreign).Failure == nil {
+		t.Fatal("deleted another Bot's plan")
+	}
+	paused := decodeToolValue[assistant.ReportPlan](t, change("pause", plan))
+	if !paused.Paused || change("delete", plan).Failure == nil {
+		t.Fatal("stale revision accepted or pause failed")
+	}
+	edit, _ := json.Marshal(map[string]any{"id": paused.ID, "revision": paused.Revision, "action": "update", "name": "Afternoon", "instructions": "Summarize work", "project": project.String(), "frequency": "daily", "hour": 15, "timezone": "UTC"})
+	paused = decodeToolValue[assistant.ReportPlan](t, runTool(t, manage, string(edit)))
+	if !paused.Paused || paused.Hour != 15 {
+		t.Fatal("edit should preserve paused state")
+	}
+	resumed := decodeToolValue[assistant.ReportPlan](t, change("resume", paused))
+	if resumed.Paused || change("delete", resumed).Failure != nil {
+		t.Fatal("resume/delete failed")
+	}
+	page = decodeToolValue[assistant.ProjectReports](t, runTool(t, list, "{}"))
+	if len(page.Plans) != 0 || len(page.Deliveries) != 1 {
+		t.Fatal("history must survive plan deletion")
+	}
+	delete(h.projects, project)
+	page = decodeToolValue[assistant.ProjectReports](t, runTool(t, list, "{}"))
+	if len(page.Deliveries) != 0 {
+		t.Fatal("revoked project still visible")
+	}
+	inv.Turn.Config.Mode = protocol.WorkModePlan
+	tools = privateBotTools(t, h, inv)
+	if tools["manage_project_report"].Execute != nil || tools["list_project_reports"].Execute == nil || runTool(t, manage, args).Failure == nil {
+		t.Fatal("plan mode should only read reports")
+	}
+	inv.Turn.Config.Mode = protocol.WorkModeCode
+	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: "bot", Label: projectReportOrigin}
+	if got, err := (taskToolContributor{}).ToolsForContact(t.Context(), h, inv, bot.ContactInfo{Key: key}); err != nil || len(got) > 0 {
+		t.Fatal("report wake received task tools")
+	}
+	inv.Run.TurnOrigin.Module = assistantModuleID
+	if len(privateBotTools(t, h, inv)) != 0 {
+		t.Fatal("fallback report wake received task tools")
+	}
+	inv.Run.TurnOrigin = nil
+	inv.Session.Archived = true
+	if runTool(t, list, "{}").Failure == nil {
+		t.Fatal("stale private chat received reports")
 	}
 }

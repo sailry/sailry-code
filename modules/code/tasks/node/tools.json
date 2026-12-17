@@ -220,6 +220,7 @@
         "type": "object",
         "properties": {
           "project": {"type": "string"},
+          "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 20}
         },
         "additionalProperties": false
@@ -232,8 +233,8 @@
         "label": "List project reports",
         "locales": {
           "en": "List project reports",
-          "zh-CN": "查看项目简报",
-          "zh-TW": "查看專案簡報",
+          "zh-CN": "查看项目报告",
+          "zh-TW": "查看專案報告",
           "ja": "プロジェクト報告一覧",
           "ko": "프로젝트 보고서 목록",
           "fr": "Lister les rapports",
@@ -241,6 +242,47 @@
           "es": "Listar informes",
           "pt-BR": "Listar relatórios",
           "ru": "Список отчётов проекта"
+        }
+      }
+    },
+    {
+      "name": "manage_project_report",
+      "description": "Manage a scheduled private report only at the owner's explicit request. Use create or update with the full name, instructions, project (exact ID, or all only if requested), frequency and IANA timezone. Daily and weekly require hour and optional minute, weekly also requires weekday (Monday=1). Interval requires hours. For update, pause, resume or delete, first get the current id and revision from list_project_reports. Pause, resume and delete take only id and revision. Delivery history is retained.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string", "enum":["create","update","pause","resume","delete"]},
+          "id": {"type":"string"},
+          "revision": {"type":"integer","minimum":1},
+          "name": {"type":"string"},
+          "project": {"type":"string"},
+          "instructions": {"type":"string"},
+          "frequency": {"type":"string","enum":["daily","weekly","interval"]},
+          "hour": {"type":"integer","minimum":0,"maximum":23},
+          "minute": {"type":"integer","minimum":0,"maximum":59},
+          "weekday": {"type":"integer","minimum":1,"maximum":7},
+          "hours": {"type":"integer","minimum":1,"maximum":168},
+          "timezone": {"type":"string"}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      },
+      "initial": true,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Manage project report",
+        "locales": {
+          "en": "Manage project report",
+          "zh-CN": "管理项目报告",
+          "zh-TW": "管理專案報告",
+          "ja": "プロジェクトレポートを管理",
+          "ko": "프로젝트 보고서 관리",
+          "fr": "Gérer le rapport de projet",
+          "de": "Projektbericht verwalten",
+          "es": "Gestionar informe del proyecto",
+          "pt-BR": "Gerenciar relatório do projeto",
+          "ru": "Управление отчётом по проекту"
         }
       }
     },
@@ -324,6 +366,37 @@
           "es": "Leer elemento de la bandeja de entrada",
           "pt-BR": "Ler item da caixa de entrada",
           "ru": "Прочитать входящее сообщение"
+        }
+      }
+    },
+    {
+      "name": "update_inbox_notice",
+      "description": "On an explicit owner request, mark an ordinary decision or blocker notice processed (resolve), or reopen it. Use the exact notice/N key from list_inbox_items. This only changes the notice, never a task, approval, review, dispatch or feedback. Use triage_external_item for external feedback and the dedicated task tools for task actions.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {"type":"string"},
+          "action": {"type":"string","enum":["resolve","reopen"]}
+        },
+        "required": ["key","action"],
+        "additionalProperties": false
+      },
+      "initial": false,
+      "read_only": false,
+      "discussion_allowed": true,
+      "display": {
+        "label": "Update inbox notice",
+        "locales": {
+          "en": "Update inbox notice",
+          "zh-CN": "更新收件箱通知",
+          "zh-TW": "更新收件匣通知",
+          "ja": "受信トレイの通知を更新",
+          "ko": "받은 편지함 알림 업데이트",
+          "fr": "Mettre à jour la notification",
+          "de": "Benachrichtigung aktualisieren",
+          "es": "Actualizar notificación",
+          "pt-BR": "Atualizar notificação",
+          "ru": "Обновить уведомление"
         }
       }
     },

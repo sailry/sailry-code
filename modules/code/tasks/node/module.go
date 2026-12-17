@@ -78,6 +78,10 @@ func (module) OnTurnCompleted(ctx context.Context, host native.Host, ev native.T
 	if host == nil || ev.Turn == (protocol.TurnID{}) {
 		return
 	}
+	if ev.OriginModule == assistantModuleID && ev.OriginLabel == projectReportOrigin {
+		finishProjectReport(host, ev)
+		return
+	}
 	svc, ok := boardServiceFor(host)
 	if !ok || svc.store == nil {
 		return
@@ -173,7 +177,10 @@ func (module) Catalog() []native.ToolMeta {
 }
 
 func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.AgentInvocation) ([]native.Tool, error) {
-	if inv != nil && codeContact(inv.Session.Association) {
+	if inv == nil {
+		return nil, nil
+	}
+	if codeContact(inv.Session.Association) {
 		// When Harness modules/bot is registered on host, BotOptions() mounts
 		// taskToolContributor directly on modules/bot; avoid duplicate tools.
 		if _, hasBot := native.ServiceFor(host, bot.ModuleID); hasBot {
@@ -181,7 +188,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		}
 		return contactTools(ctx, host, inv)
 	}
-	if inv != nil && isOwnerApprovalSession(inv.Session) {
+	if isOwnerApprovalSession(inv.Session) {
 		if !isOwnerApprovalReviewTurn(inv) {
 			return nil, nil
 		}
@@ -207,7 +214,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		}
 		return nil, nil
 	}
-	if inv != nil && isOwnerPreReviewSession(inv.Session) {
+	if isOwnerPreReviewSession(inv.Session) {
 		batchSynth := isBatchSynthesisTurn(inv)
 		if !isOwnerPreReviewTurn(inv) && !batchSynth {
 			return nil, nil
@@ -489,7 +496,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				tools = append(tools, tool)
 				continue
 			}
-			if !spec.Available(inv) || (!spec.ReadOnly && leadWriteBlocked) {
+			if spec.Operation == "" || !spec.Available(inv) || (!spec.ReadOnly && leadWriteBlocked) {
 				continue
 			}
 			cfg := native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: board}
@@ -552,6 +559,17 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 	for _, spec := range catalog.Tools {
 		switch spec.Name {
 		case "post_project_report", "escalate_to_owner", "resolve_escalation", "complete_task_pre_review", "complete_batch_synthesis", "request_task_input", "read_project_task":
+			continue
+		case "read_task_session":
+			if !localUser || inv.ChildRole != nil || inv.Run.TurnOrigin != nil {
+				continue
+			}
+			tool, err := buildReadTaskSessionToolWithGuard(spec, host, svc, inv, protocol.ProjectID{}, pollGuard)
+			if err != nil {
+				return nil, err
+			}
+			tool.Deferred = true
+			tools = append(tools, tool)
 			continue
 		case "list_project_reports":
 			tool, err := buildListProjectReportsTool(spec, host, svc)
@@ -617,6 +635,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			}
 			tools = append(tools, tool)
 			continue
+		case "update_inbox_notice":
+			if !localUser || planMode || inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
+				continue
+			}
+			tool, err := (inboxScope{}).noticeTool(spec, host, svc, inv)
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
 		case "list_inbox_items", "read_inbox_detail":
 			if inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
 				continue
@@ -655,7 +683,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 			tools = append(tools, tool)
 			continue
 		}
-		if !spec.Available(inv) || (!spec.ReadOnly && (!localUser || planMode)) {
+		if spec.Operation == "" || !spec.Available(inv) || (!spec.ReadOnly && (!localUser || planMode)) {
 			continue
 		}
 		cfg := native.ScopedToolConfig{Spec: spec, ProjectTaskBoard: board}

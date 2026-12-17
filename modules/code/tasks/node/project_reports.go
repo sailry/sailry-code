@@ -27,6 +27,9 @@ const (
 )
 
 func reportTiming(p assistant.ReportPlan, now time.Time) (protocol.DispatchTiming, error) {
+	if _, err := time.LoadLocation(p.Timezone); err != nil {
+		return protocol.DispatchTiming{}, invalidCall("invalid report timezone")
+	}
 	if p.Frequency == "interval" && p.Hours >= 1 && p.Hours <= 168 {
 		return everyDispatchTiming(p.Hours*60, now), nil
 	}
@@ -39,7 +42,7 @@ func reportTiming(p assistant.ReportPlan, now time.Time) (protocol.DispatchTimin
 	default:
 		return protocol.DispatchTiming{}, invalidCall("invalid report frequency")
 	}
-	if _, err := time.LoadLocation(p.Timezone); err != nil || p.Timezone == "" || p.Hour < 0 || p.Hour > 23 || p.Minute < 0 || p.Minute > 59 {
+	if p.Timezone == "" || p.Hour < 0 || p.Hour > 23 || p.Minute < 0 || p.Minute > 59 {
 		return protocol.DispatchTiming{}, invalidCall("invalid report time")
 	}
 	return protocol.DispatchTiming{Kind: "weekly", Data: protocol.DispatchTimingWeeklyPayload{
@@ -51,35 +54,8 @@ func (bc *boardCallCtx) projectReports() (json.RawMessage, []protocol.Event, err
 	if !bc.user.Local || bc.projectScoped {
 		return nil, nil, permissionDenied("project reports require the profile owner")
 	}
-	ctx, host := bc.ctx, bc.host
 	if bc.call.Action == "project_reports" {
-		schedules, err := host.ListWakeSchedules(ctx, projectReportPrefix)
-		if err != nil {
-			return nil, nil, err
-		}
-		var result assistant.ProjectReports
-		for _, s := range schedules {
-			var p assistant.ReportPlan
-			if s.Topic != projectReportTopic || json.Unmarshal(s.Payload, &p) != nil || s.Key != projectReportPrefix+p.ID {
-				continue
-			}
-			p.Revision = s.Revision
-			p.Paused = !s.Enabled
-			if s.Enabled && s.NextMs != nil {
-				p.Next = *s.NextMs
-			}
-			result.Plans = append(result.Plans, p)
-		}
-		slices.SortFunc(result.Plans, func(a, b assistant.ReportPlan) int {
-			if a.Paused != b.Paused {
-				if a.Paused {
-					return 1
-				}
-				return -1
-			}
-			return cmp.Or(cmp.Compare(a.Next, b.Next), cmp.Compare(a.ID, b.ID))
-		})
-		result.Deliveries, err = bc.s.store.ReportDeliveries()
+		result, err := bc.scheduledReports()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -98,11 +74,52 @@ func (bc *boardCallCtx) projectReports() (json.RawMessage, []protocol.Event, err
 	if err := json.Unmarshal(bc.call.Input, &p); err != nil {
 		return nil, nil, invalidCall("invalid report plan")
 	}
+	return bc.changeReportPlan(p, bc.call.Action, "")
+}
+
+func (bc *boardCallCtx) scheduledReports() (assistant.ProjectReports, error) {
+	schedules, err := bc.host.ListWakeSchedules(bc.ctx, projectReportPrefix)
+	if err != nil {
+		return assistant.ProjectReports{}, err
+	}
+	var result assistant.ProjectReports
+	for _, s := range schedules {
+		var p assistant.ReportPlan
+		if s.Topic != projectReportTopic || json.Unmarshal(s.Payload, &p) != nil || s.Key != projectReportPrefix+p.ID {
+			continue
+		}
+		p.Revision = s.Revision
+		p.Paused = !s.Enabled
+		if s.Enabled && s.NextMs != nil {
+			p.Next = *s.NextMs
+		}
+		result.Plans = append(result.Plans, p)
+	}
+	slices.SortFunc(result.Plans, func(a, b assistant.ReportPlan) int {
+		if a.Paused != b.Paused {
+			if a.Paused {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(a.Next, b.Next), cmp.Compare(a.ID, b.ID))
+	})
+	result.Deliveries, err = bc.s.store.ReportDeliveries()
+	if err != nil {
+		return assistant.ProjectReports{}, err
+	}
+	return result, nil
+}
+
+// Desktop and private Bot tools serialize edits against the same schedule.
+// A Bot may only edit a plan already addressed to its own private chat.
+func (bc *boardCallCtx) changeReportPlan(p assistant.ReportPlan, action, contact string) (json.RawMessage, []protocol.Event, error) {
+	ctx, host := bc.ctx, bc.host
 	bc.s.reportAdmission.Lock()
 	defer bc.s.reportAdmission.Unlock()
 	var existing native.WakeSchedule
 	if p.ID == "" {
-		if p.Revision != 0 || bc.call.Action == "project_report_delete" {
+		if p.Revision != 0 || action == "project_report_delete" {
 			return nil, nil, invalidCall("missing report plan ID")
 		}
 		key := make([]byte, 16)
@@ -120,8 +137,21 @@ func (bc *boardCallCtx) projectReports() (json.RawMessage, []protocol.Event, err
 			return nil, nil, &protocol.Fault{Code: protocol.ErrorCodeConflict, Message: "report plan changed"}
 		}
 		existing = schedules[0]
+		if contact != "" {
+			var current assistant.ReportPlan
+			if existing.Topic != projectReportTopic || json.Unmarshal(existing.Payload, &current) != nil || current.ID != p.ID || current.Bot != contact || !bc.projectVisible(current.Project) {
+				return nil, nil, permissionDenied("report plan is outside this Bot's scope")
+			}
+			switch action {
+			case "pause", "resume":
+				p = current
+				p.Revision, p.Paused = existing.Revision, action == "pause"
+			default:
+				p.Paused = !existing.Enabled
+			}
+		}
 	}
-	if bc.call.Action == "project_report_delete" {
+	if action == "project_report_delete" {
 		if err := host.RemoveWakeSchedule(ctx, existing.Key, p.Revision); err != nil {
 			return nil, nil, err
 		}

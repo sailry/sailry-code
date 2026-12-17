@@ -332,6 +332,7 @@ func buildListProjectReportsTool(
 		var req struct {
 			Project string `json:"project"`
 			Limit   int    `json:"limit"`
+			Offset  int    `json:"offset"`
 		}
 		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
 			return toolFaultResult(err)
@@ -340,17 +341,20 @@ func buildListProjectReportsTool(
 		if err != nil {
 			return toolFaultResult(err)
 		}
-		return readProjectReportsFor(svc, allowed, nowOrWall(host), req.Project, req.Limit)
+		user, err := host.CurrentUser(ctx)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		bc := boardCallCtx{ctx: ctx, host: host, user: user, s: svc, allowed: allowed, nodeID: host.LocalNodeID()}
+		return bc.readProjectReportsFor(req.Project, req.Limit, req.Offset)
 	})
 }
 
-func readProjectReportsFor(
-	svc *BoardService,
-	allowed map[protocol.ProjectID]string,
-	now time.Time,
-	projectArg string,
-	limit int,
-) native.ToolResult {
+func (bc boardCallCtx) readProjectReportsFor(projectArg string, limit, offset int) native.ToolResult {
+	allowed, now := bc.allowed, nowOrWall(bc.host)
+	if offset < 0 {
+		return toolFaultResult(invalidCall("invalid report offset"))
+	}
 	if limit == 0 {
 		limit = 5
 	}
@@ -369,11 +373,12 @@ func readProjectReportsFor(
 		filterProject = parsed
 	}
 
-	_, _, _, charters, reports, inbox, err := svc.store.ReadCommandCenter()
+	st, err := bc.s.store.ReadCommandCenterState(now)
 	if err != nil {
 		return toolFaultResult(err)
 	}
 
+	charters, reports := st.Charters, st.Reports
 	type projectReportView struct {
 		Project        protocol.ProjectID `json:"project"`
 		Name           string             `json:"name"`
@@ -420,6 +425,7 @@ func readProjectReportsFor(
 		ensure(filterProject)
 	}
 
+	skipped := make(map[protocol.ProjectID]int)
 	slices.SortStableFunc(reports, compareReportsNewestFirst)
 	for _, r := range reports {
 		if filterProject != (protocol.ProjectID{}) && r.Project != filterProject {
@@ -428,13 +434,17 @@ func readProjectReportsFor(
 		if _, ok := allowed[r.Project]; !ok {
 			continue
 		}
+		if skipped[r.Project] < offset {
+			skipped[r.Project]++
+			continue
+		}
 		v := ensure(r.Project)
 		if len(v.Reports) < limit {
 			v.Reports = append(v.Reports, r)
 		}
 	}
-	for _, it := range inbox {
-		if it.State != assistant.InboxOpen {
+	for _, it := range (inboxScope{}).visibleRows(bc, st, contactIdentity{}) {
+		if it.Tab == "processed" {
 			continue
 		}
 		if filterProject != (protocol.ProjectID{}) && it.Project != filterProject {
@@ -585,6 +595,11 @@ func buildListTriageItemsTool(
 	svc *BoardService,
 	leadProject protocol.ProjectID,
 ) (native.Tool, error) {
+	return (inboxScope{project: leadProject, lead: leadProject != (protocol.ProjectID{})}).buildListTriageItemsTool(spec, host, svc)
+}
+
+func (scope inboxScope) buildListTriageItemsTool(spec native.ToolSpec, host native.Host, svc *BoardService) (native.Tool, error) {
+	leadProject := scope.project
 	spec.ReadOnly = true
 	spec.Concurrent = true
 	spec.DiscussionAllowed = true
@@ -618,7 +633,6 @@ func buildListTriageItemsTool(
 		}
 
 		var filterProject protocol.ProjectID
-		var allowed map[protocol.ProjectID]string
 		if leadProject != (protocol.ProjectID{}) {
 			if err := host.CheckProjectAccess(ctx, leadProject, false); err != nil {
 				return toolFaultResult(err)
@@ -629,36 +643,25 @@ func buildListTriageItemsTool(
 				}
 			}
 			filterProject = leadProject
-		} else {
-			var err error
-			allowed, err = authorizedProjects(ctx, host)
+		} else if raw := strings.TrimSpace(req.Project); raw != "" {
+			allowed, err := authorizedProjects(ctx, host)
 			if err != nil {
 				return toolFaultResult(err)
 			}
-			if raw := strings.TrimSpace(req.Project); raw != "" {
-				parsed, err := resolveTriageProjectInput(raw, allowed)
-				if err != nil {
-					return toolFaultResult(err)
-				}
-				filterProject = parsed
+			filterProject, err = resolveTriageProjectInput(raw, allowed)
+			if err != nil {
+				return toolFaultResult(err)
 			}
 		}
 
-		includeClosed := statusFilter != assistant.TriageOpen
-		rawItems, err := svc.store.ListTriageItems(filterProject, includeClosed)
-		if err != nil {
-			return toolFaultResult(err)
-		}
-		rawItems, err = filterLeadTriage(svc.store, leadProject, rawItems)
+		rawItems, err := scope.feedback(ctx, host, svc)
 		if err != nil {
 			return toolFaultResult(err)
 		}
 		filtered := make([]assistant.TriageItem, 0, len(rawItems))
 		for _, it := range rawItems {
-			if leadProject == (protocol.ProjectID{}) && filterProject == (protocol.ProjectID{}) {
-				if _, ok := allowed[it.Project]; !ok {
-					continue
-				}
+			if filterProject != (protocol.ProjectID{}) && it.Project != filterProject {
+				continue
 			}
 			if statusFilter != "all" && it.Status != statusFilter {
 				continue
@@ -686,6 +689,11 @@ func buildReadTriageDetailTool(
 	svc *BoardService,
 	leadProject protocol.ProjectID,
 ) (native.Tool, error) {
+	return (inboxScope{project: leadProject, lead: leadProject != (protocol.ProjectID{})}).buildReadTriageDetailTool(spec, host, svc)
+}
+
+func (scope inboxScope) buildReadTriageDetailTool(spec native.ToolSpec, host native.Host, svc *BoardService) (native.Tool, error) {
+	leadProject := scope.project
 	spec.ReadOnly = true
 	spec.Concurrent = true
 	spec.DiscussionAllowed = true
@@ -703,20 +711,9 @@ func buildReadTriageDetailTool(
 		if req.ID == 0 {
 			return toolFaultResult(invalidCall("triage item id is required"))
 		}
-		item, found, err := svc.store.ReadTriageItem(req.ID)
+		item, err := scope.feedbackByID(ctx, host, svc, req.ID)
 		if err != nil {
 			return toolFaultResult(err)
-		}
-		notFound := &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()}
-		if !found {
-			return toolFaultResult(notFound)
-		}
-		visible, err := filterLeadTriage(svc.store, leadProject, []assistant.TriageItem{item})
-		if err != nil {
-			return toolFaultResult(err)
-		}
-		if leadProject != (protocol.ProjectID{}) && (item.Project != leadProject || len(visible) == 0) {
-			return toolFaultResult(notFound)
 		}
 		if raw := strings.TrimSpace(req.Project); raw != "" {
 			if !matchesProjectInput(ctx, host, item.Project, raw, leadProject != (protocol.ProjectID{})) {
@@ -874,64 +871,28 @@ func buildTriageExternalItemToolWithLeadKey(
 			return toolFaultResult(invalidCall("action must be promote or dismiss"))
 		}
 
-		var targetProject protocol.ProjectID
-		var charter assistant.Charter
-		var hasCharter bool
-		if leadProject != (protocol.ProjectID{}) {
-			if raw := strings.TrimSpace(req.Project); raw != "" {
-				if !matchesProjectInput(ctx, host, leadProject, raw, true) {
-					return toolFaultResult(permissionDenied("triage project does not match the project lead scope"))
-				}
-			}
-			if err := host.CheckProjectAccess(ctx, leadProject, true); err != nil {
-				return toolFaultResult(err)
-			}
-			var err error
-			charter, hasCharter, err = svc.store.ReadCharter(leadProject)
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			if !hasCharter || charter.Autonomy == assistant.AutonomyObserve {
-				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
-			}
-			item, found, err := svc.store.ReadTriageItem(req.ID)
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			visible, err := filterLeadTriage(svc.store, leadProject, []assistant.TriageItem{item})
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			if !found || item.Project != leadProject || len(visible) == 0 {
-				return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()})
-			}
-			targetProject = leadProject
-		} else {
-			existing, found, err := svc.store.ReadTriageItem(req.ID)
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			if !found {
-				return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()})
-			}
-			if raw := strings.TrimSpace(req.Project); raw != "" {
-				if !matchesProjectInput(ctx, host, existing.Project, raw, false) {
-					return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
-				}
-			}
-			if err := host.CheckProjectAccess(ctx, existing.Project, true); err != nil {
-				return toolFaultResult(err)
-			}
-			charter, hasCharter, err = svc.store.ReadCharter(existing.Project)
-			if err != nil {
-				return toolFaultResult(err)
-			}
-			if hasCharter && charter.Autonomy == assistant.AutonomyObserve {
-				return toolFaultResult(permissionDenied("observe autonomy does not permit triaging external items"))
-			}
-			targetProject = existing.Project
+		scope := inboxScope{project: leadProject, lead: leadProject != (protocol.ProjectID{})}
+		if inv != nil && codeContact(inv.Session.Association) {
+			scope.contact, scope.inv, scope.write = leadKey, inv, true
 		}
-
+		existing, err := scope.feedbackByID(ctx, host, svc, req.ID)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		targetProject := existing.Project
+		if raw := strings.TrimSpace(req.Project); raw != "" && !matchesProjectInput(ctx, host, targetProject, raw, scope.lead) {
+			return toolFaultResult(permissionDenied("triage item does not belong to the specified project"))
+		}
+		if err := host.CheckProjectAccess(ctx, targetProject, true); err != nil {
+			return toolFaultResult(err)
+		}
+		charter, hasCharter, err := svc.store.ReadCharter(targetProject)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		if scope.lead && !hasCharter || hasCharter && charter.Autonomy == assistant.AutonomyObserve {
+			return toolFaultResult(permissionDenied("project policy does not permit triaging external items"))
+		}
 		if isTriageHandoffTurn(inv) && leadProject == (protocol.ProjectID{}) {
 			handoffProj, handoffID, ok := parseTriageHandoffSender(inv)
 			if !ok || targetProject != handoffProj || req.ID != handoffID {

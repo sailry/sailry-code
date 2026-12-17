@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -666,7 +667,7 @@ func (data *storeData) resolveTaskApprovalInboxDelta(itemID uint64, now int64) [
 
 // ResolveInboxItem transitions an inbox item to "resolved" or "dismissed".
 func (s *Store) ResolveInboxItem(id uint64, state string) (InboxItem, error) {
-	return s.resolveInboxItem(id, state, protocol.TurnID{}, 0)
+	return s.resolveInboxItem(id, state, protocol.TurnID{}, 0, nil)
 }
 
 // RecordSourceDispatch associates one queued contact turn with its decision.
@@ -674,10 +675,23 @@ func (s *Store) RecordSourceDispatch(m InboxItem, turn protocol.TurnID) (InboxIt
 	if turn == (protocol.TurnID{}) || !m.SourceStart() {
 		return InboxItem{}, ErrRevisionConflict
 	}
-	return s.resolveInboxItem(m.ID, InboxResolved, turn, m.DispatchAttempt)
+	return s.resolveInboxItem(m.ID, InboxResolved, turn, m.DispatchAttempt, nil)
 }
 
-func (s *Store) resolveInboxItem(id uint64, state string, turn protocol.TurnID, attempt uint64) (InboxItem, error) {
+// UpdateInboxNotice checks the exact notice authorized by the caller. An
+// upsert may change the recipient or linked task without changing the ID.
+func (s *Store) UpdateInboxNotice(expected InboxItem, reopen bool) (InboxItem, bool, error) {
+	if reopen {
+		return s.reopenInboxItem(expected.ID, &expected)
+	}
+	if expected.State != InboxOpen {
+		return expected, false, nil
+	}
+	result, err := s.resolveInboxItem(expected.ID, InboxResolved, protocol.TurnID{}, 0, &expected)
+	return result, err == nil, err
+}
+
+func (s *Store) resolveInboxItem(id uint64, state string, turn protocol.TurnID, attempt uint64, expected *InboxItem) (InboxItem, error) {
 	if id == 0 {
 		return InboxItem{}, errors.New("inbox item ID is required")
 	}
@@ -695,6 +709,9 @@ func (s *Store) resolveInboxItem(id uint64, state string, turn protocol.TurnID, 
 		return InboxItem{}, fmt.Errorf("inbox item %d not found", id)
 	}
 	entry := &data.Inbox[idx]
+	if expected != nil && !reflect.DeepEqual(*entry, *expected) {
+		return InboxItem{}, ErrRevisionConflict
+	}
 	if turn != (protocol.TurnID{}) {
 		if !entry.SourceStart() || entry.State != InboxOpen || entry.DispatchAttempt != attempt {
 			return InboxItem{}, ErrRevisionConflict
@@ -783,6 +800,10 @@ func (s *Store) DeleteInboxItems(ids []uint64, handledApprovalsOnly bool) ([]Inb
 // keeps the item closed when another open item already holds its key, and
 // reports whether the state changed.
 func (s *Store) ReopenInboxItem(id uint64) (InboxItem, bool, error) {
+	return s.reopenInboxItem(id, nil)
+}
+
+func (s *Store) reopenInboxItem(id uint64, expected *InboxItem) (InboxItem, bool, error) {
 	if id == 0 {
 		return InboxItem{}, false, errors.New("inbox item ID is required")
 	}
@@ -797,6 +818,9 @@ func (s *Store) ReopenInboxItem(id uint64) (InboxItem, bool, error) {
 		return InboxItem{}, false, fmt.Errorf("inbox item %d not found", id)
 	}
 	entry := &data.Inbox[idx]
+	if expected != nil && !reflect.DeepEqual(*entry, *expected) {
+		return InboxItem{}, false, ErrRevisionConflict
+	}
 	if entry.State == InboxOpen {
 		return cloneInboxItem(*entry), false, nil
 	}

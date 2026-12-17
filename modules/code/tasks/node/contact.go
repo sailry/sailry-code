@@ -240,6 +240,9 @@ func contactTools(ctx context.Context, host native.Host, inv *native.AgentInvoca
 }
 
 func toolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, owner contactIdentity) ([]native.Tool, error) {
+	if hasContactTurnOrigin(inv, projectReportOrigin) {
+		return nil, nil
+	}
 	svc, ok := boardServiceFor(host)
 	if !ok || svc.store == nil {
 		return nil, nil
@@ -262,6 +265,7 @@ func toolsForContact(ctx context.Context, host native.Host, inv *native.AgentInv
 		return nil, nil
 	}
 	board := taskBoard{svc: svc, contact: owner, sourceDispatch: dispatch}
+	inbox := inboxScope{contact: owner.key, inv: inv}
 	taskHost := host
 	if svc.host != nil {
 		taskHost = svc.host
@@ -358,18 +362,28 @@ func toolsForContact(ctx context.Context, host native.Host, inv *native.AgentInv
 			if err == nil {
 				tool.Deferred = true
 			}
+		case "list_project_reports", "manage_project_report":
+			if !user.Local || inv.Run.TurnOrigin != nil || inv.ChildRole != nil || !strings.HasPrefix(owner.key, "role:") || (planMode && spec.Name == "manage_project_report") {
+				continue
+			}
+			tool, err = buildContactReportTool(spec, host, svc, inv, owner.key)
+		case "update_inbox_notice":
+			if !user.Local || planMode || inv.Run.TurnOrigin != nil || inv.ChildRole != nil || strings.HasPrefix(owner.key, "team:") && !owner.isGroupLead {
+				continue
+			}
+			tool, err = inbox.noticeTool(spec, host, svc, inv)
 		case "list_inbox_items", "read_inbox_detail":
 			if inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
 				continue
 			}
-			tool, err = buildInboxTool(spec, host, svc, inboxScope{contact: owner.key, inv: inv})
+			tool, err = buildInboxTool(spec, host, svc, inbox)
 		case "list_triage_items":
-			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
+			tool, err = inbox.buildListTriageItemsTool(spec, host, svc)
 			if err == nil {
 				tool.Deferred = true
 			}
 		case "read_triage_detail":
-			tool, err = buildReadTriageDetailTool(spec, host, svc, protocol.ProjectID{})
+			tool, err = inbox.buildReadTriageDetailTool(spec, host, svc)
 			if err == nil {
 				tool.Deferred = true
 			}

@@ -483,14 +483,14 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 	}
 
 	// 4. list_project_reports returns ONLY authorized projects (Alpha, Beta) and never projSecret.
-	listTool, err := buildListProjectReportsTool(specByName["list_project_reports"], host, svc)
+	listTool, err := buildListProjectReportsTool(specByName["list_project_reports"], &p2FakeHost{fakeCommandCenterHost: *host, svc: svc}, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !listTool.ReadOnly || listTool.Binding == nil || !listTool.Binding.DiscussionAllowed {
 		t.Fatalf("list_project_reports must be ReadOnly + DiscussionAllowed: %+v", listTool.Binding)
 	}
-	listRes := readProjectReportsFor(svc, host.projects, host.Now(), "", 5)
+	listRes := runTool(t, listTool, "{}")
 	if listRes.Failure != nil {
 		t.Fatalf("list_project_reports failed: %+v", listRes.Failure)
 	}
@@ -505,7 +505,7 @@ func TestCommandCenterCustomToolsDirect(t *testing.T) {
 		t.Fatalf("list_project_reports missing expected Alpha report: %s", raw)
 	}
 	// Requesting unauthorized project directly fails with PermissionDenied.
-	unauthRes := readProjectReportsFor(svc, host.projects, host.Now(), projSecret.String(), 5)
+	unauthRes := runTool(t, listTool, `{"project":"`+projSecret.String()+`"}`)
 	if unauthRes.Failure == nil || unauthRes.Failure.Code != protocol.ErrorCodePermissionDenied {
 		t.Fatalf("expected unauthorized project request to fail with PermissionDenied, got %+v", unauthRes)
 	}

@@ -136,6 +136,10 @@ func TestInboxReadersFollowCurrentContact(t *testing.T) {
 		var list, detail native.Tool
 		for _, tool := range tools {
 			switch tool.Definition.Name {
+			case "list_project_reports", "manage_project_report":
+				if recipient == assistant.LeadDefaultGroup {
+					t.Fatal("group received private report tools")
+				}
 			case "list_inbox_items":
 				list = tool
 			case "read_inbox_detail":
@@ -163,6 +167,188 @@ func TestInboxReadersFollowCurrentContact(t *testing.T) {
 		inv.Session.Archived = true
 		if runTool(t, detail, fmt.Sprintf(`{"key":%q}`, page.Items[0].Key)).Failure == nil {
 			t.Fatal("archived contact kept reader access")
+		}
+	}
+}
+
+func privateBotFixture(t *testing.T) (*stage2ToolHost, *native.AgentInvocation, string) {
+	t.Helper()
+	h := &stage2ToolHost{}
+	h.nodeID = protocol.NodeID{1}
+	h.projects = map[protocol.ProjectID]string{{1}: "Alpha", {2}: "Beta"}
+	h.svc = &BoardService{host: h, store: assistant.NewStore(t.TempDir())}
+	role := protocol.RoleProfile{ID: protocol.NewRoleID(), Key: "writer", Name: "Writer", Revision: 1}
+	h.roles = []protocol.RoleProfile{role}
+	inv := &native.AgentInvocation{}
+	inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, ID: role.ID.String()}
+	inv.Turn.Roles.Profiles = h.roles
+	return h, inv, "role:" + role.ID.String()
+}
+
+func privateBotTools(t *testing.T, h *stage2ToolHost, inv *native.AgentInvocation) map[string]native.Tool {
+	t.Helper()
+	tools, err := contactTools(t.Context(), h, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]native.Tool{}
+	for _, tool := range tools {
+		name := tool.Definition.Name
+		if _, dup := out[name]; dup {
+			t.Fatalf("duplicate tool %q", name)
+		}
+		out[name] = tool
+	}
+	return out
+}
+
+func TestContactTriageMatchesInbox(t *testing.T) {
+	h, inv, key := privateBotFixture(t)
+	var other uint64
+	for id := range h.projects {
+		lead := key
+		if id[0] == 2 {
+			lead = assistant.LeadDefaultGroup
+		}
+		if _, err := h.svc.store.SaveCharter(assistant.Charter{Project: id, Lead: lead, Autonomy: assistant.AutonomyPropose}, 0); err != nil {
+			t.Fatal(err)
+		}
+		items, err := h.svc.store.UpsertTriageItems(h.nodeID, id, "", []assistant.TriageItem{{Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: fmt.Sprintf("repo#%d", id[0]), Key: "#5", Revision: "r1"}, Title: h.projects[id]}}, 1700000000000)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%v %v", items, err)
+		}
+		if id[0] == 2 {
+			other = items[0].ID
+		}
+	}
+	tools := privateBotTools(t, h, inv)
+	inbox := decodeToolValue[inboxPage](t, runTool(t, tools["list_inbox_items"], "{}"))
+	if inbox.Total != 1 || inbox.Items[0].Title != "Alpha" {
+		t.Fatal(inbox)
+	}
+	type result struct{ Items []assistant.TriageItem }
+	list := decodeToolValue[result](t, runTool(t, tools["list_triage_items"], "{}"))
+	if len(list.Items) != 1 || list.Items[0].Title != "Alpha" {
+		t.Errorf("other contact feedback in list: %d", len(list.Items))
+	}
+	for name, args := range map[string]string{"read_triage_detail": fmt.Sprintf(`{"id":%d}`, other), "triage_external_item": fmt.Sprintf(`{"id":%d,"action":"dismiss"}`, other)} {
+		if res := runTool(t, tools[name], args); res.Failure == nil || res.Failure.Code != protocol.ErrorCodeNotFound {
+			t.Errorf("other contact feedback accessible through %s", name)
+		}
+	}
+	if item, _, err := h.svc.store.ReadTriageItem(other); err != nil || item.Status != assistant.TriageOpen {
+		t.Error("other contact feedback modified")
+	}
+	if len(list.Items) == 1 {
+		if res := runTool(t, tools["triage_external_item"], fmt.Sprintf(`{"id":%d,"action":"dismiss"}`, list.Items[0].ID)); res.Failure != nil {
+			t.Fatal(res.Failure)
+		}
+	}
+}
+
+func TestContactNoticeActionsAndReportCounts(t *testing.T) {
+	h, inv, contact := privateBotFixture(t)
+	store := h.svc.store
+	p := protocol.ProjectID{1}
+	add := func(kind assistant.InboxKind, recipient, key string) assistant.InboxItem {
+		t.Helper()
+		m, _, err := store.UpsertInboxItem(assistant.InboxItem{Kind: kind, Recipient: recipient, Project: p, Title: "Notice", Key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := add(assistant.InboxBlocked, contact, "a")
+	other := add(assistant.InboxDecision, assistant.LeadDefaultGroup, "b")
+	approval := add(assistant.InboxApproval, contact, "c")
+	add(assistant.InboxBrief, contact, "brief")
+	tools := privateBotTools(t, h, inv)
+	update := tools["update_inbox_notice"]
+	if update.Execute == nil || !update.Approval || update.ReadOnly {
+		t.Fatal("missing approval-gated tool")
+	}
+	change := func(id uint64, action string) native.ToolResult {
+		return runTool(t, update, fmt.Sprintf(`{"key":"notice/%d","action":%q}`, id, action))
+	}
+	if change(other.ID, "resolve").Failure == nil || change(approval.ID, "resolve").Failure == nil || change(m.ID, "delete").Failure == nil {
+		t.Fatal("accepted an invalid notice action")
+	}
+	report, err := buildListProjectReportsTool(catalogSpec(t, "list_project_reports"), h, h.svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(want int) {
+		t.Helper()
+		type summary struct {
+			Projects []struct {
+				Open int `json:"open_inbox_count"`
+			}
+		}
+		got := decodeToolValue[summary](t, runTool(t, report, fmt.Sprintf(`{"project":%q}`, p.String())))
+		if len(got.Projects) != 1 || got.Projects[0].Open != want {
+			t.Fatalf("pending count should exclude briefs: %+v", got)
+		}
+	}
+	count(3)
+	if res := change(m.ID, "resolve"); res.Failure != nil {
+		t.Fatal(res.Failure)
+	}
+	count(2)
+	if res := change(m.ID, "reopen"); res.Failure != nil {
+		t.Fatal(res.Failure)
+	}
+	count(3)
+	reassigned := add(m.Kind, assistant.LeadDefaultGroup, m.Key)
+	if reassigned.ID != m.ID {
+		t.Fatal("fixture did not update notice in place")
+	}
+	if _, _, err := store.UpdateInboxNotice(m, false); err != assistant.ErrRevisionConflict {
+		t.Fatalf("stale recipient: %v", err)
+	}
+	if change(m.ID, "resolve").Failure == nil {
+		t.Fatal("former recipient retained access")
+	}
+	inv.Turn.Config.Mode = protocol.WorkModePlan
+	if privateBotTools(t, h, inv)["update_inbox_notice"].Execute != nil {
+		t.Fatal("plan mode can update notices")
+	}
+}
+
+func TestInboxWritesRecheckGroupLead(t *testing.T) {
+	h, inv, _ := privateBotFixture(t)
+	first, next := h.roles[0].ID, protocol.NewRoleID()
+	team := protocol.NewTeamID()
+	contact := "team:" + team.String()
+	h.teams = []protocol.TeamProfile{{ID: team, Revision: 1, Members: []protocol.RoleID{first, next}, Lead: &first}}
+	inv.Session.Association = &protocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.SquadDeskAssociation, ID: team.String()}
+	inv.Turn.Roles.Team = &protocol.TeamReference{ID: team, Revision: 1}
+	inv.Turn.Roles.SelectedRole = first
+	inv.Turn.Roles.Execution = protocol.ConversationExecutionTeam
+	project := protocol.ProjectID{1}
+	store := h.svc.store
+	if _, err := store.SaveCharter(assistant.Charter{Project: project, Lead: contact, Autonomy: assistant.AutonomyPropose}, 0); err != nil {
+		t.Fatal(err)
+	}
+	notice, _, err := store.UpsertInboxItem(assistant.InboxItem{Kind: assistant.InboxBlocked, Recipient: contact, Project: project, Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.UpsertTriageItems(h.nodeID, project, "", []assistant.TriageItem{{Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "repo#5", Key: "#5", Revision: "r1"}, Title: "Review issue"}}, 1700000000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := privateBotTools(t, h, inv)
+	h.teams[0].Lead = &next
+	h.teams[0].Revision++
+	for name, args := range map[string]string{
+		"update_inbox_notice":  fmt.Sprintf(`{"key":"notice/%d","action":"resolve"}`, notice.ID),
+		"triage_external_item": fmt.Sprintf(`{"id":%d,"action":"dismiss"}`, items[0].ID),
+	} {
+		if tools[name].Execute == nil {
+			t.Fatalf("lead missing %s", name)
+		}
+		if res := runTool(t, tools[name], args); res.Failure == nil || res.Failure.Code != protocol.ErrorCodePermissionDenied {
+			t.Errorf("%s should reject the former lead", name)
 		}
 	}
 }

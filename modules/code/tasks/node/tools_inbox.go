@@ -14,6 +14,7 @@ import (
 
 type inboxScope struct {
 	lead    bool
+	write   bool
 	project protocol.ProjectID
 	contact string
 	inv     *native.AgentInvocation
@@ -171,6 +172,10 @@ func (scope inboxScope) rows(ctx context.Context, host native.Host, svc *BoardSe
 		if current.key == "" || current.key != scope.contact || current.groupObserver {
 			return nil, permissionDenied("contact changed")
 		}
+		// Approval can outlive a change of group coordinator.
+		if scope.write && strings.HasPrefix(current.key, "team:") && !current.isGroupLead {
+			return nil, permissionDenied("only the current group lead may change the inbox")
+		}
 		contact = current
 	}
 	user, err := host.CurrentUser(ctx)
@@ -187,6 +192,11 @@ func (scope inboxScope) rows(ctx context.Context, host native.Host, svc *BoardSe
 	if err != nil {
 		return nil, err
 	}
+	return scope.visibleRows(bc, st, contact), nil
+}
+
+func (scope inboxScope) visibleRows(bc boardCallCtx, st assistant.CommandCenterState, contact contactIdentity) []inboxRow {
+	user, pinned := bc.user, bc.projectScoped
 	tasks := make(map[uint64]assistant.Item, len(st.Items))
 	for _, it := range st.Items {
 		tasks[it.ID] = it
@@ -211,7 +221,7 @@ func (scope inboxScope) rows(ctx context.Context, host native.Host, svc *BoardSe
 		}
 		if project != (protocol.ProjectID{}) {
 			if _, ok := checked[project]; !ok {
-				checked[project] = host.CheckProjectAccess(ctx, project, false) == nil
+				checked[project] = bc.host.CheckProjectAccess(bc.ctx, project, false) == nil
 			}
 			if !checked[project] {
 				return false
@@ -272,5 +282,98 @@ func (scope inboxScope) rows(ctx context.Context, host native.Host, svc *BoardSe
 		}
 		rows = append(rows, inboxRow{Key: fmt.Sprintf("notice/%d", m.ID), Tab: tab, Kind: string(m.Kind), State: m.State, Project: m.Project, Title: escapeUntrustedExternal(m.Title), At: cmp.Or(m.ResolvedAt, m.CreatedAt), Item: m.Item, notice: m})
 	}
-	return rows, nil
+	return rows
+}
+
+// Feedback tools share the Inbox snapshot, including recipient, source and
+// project visibility. A handoff is limited to the single forwarded item.
+func (scope inboxScope) feedback(ctx context.Context, host native.Host, svc *BoardService) ([]assistant.TriageItem, error) {
+	rows, err := scope.rows(ctx, host, svc)
+	if err != nil {
+		return nil, err
+	}
+	handoff := isTriageHandoffTurn(scope.inv)
+	project, id, valid := parseTriageHandoffSender(scope.inv)
+	var items []assistant.TriageItem
+	for _, row := range rows {
+		if t := row.feedback; t != nil && (!handoff || valid && t.Project == project && t.ID == id) {
+			items = append(items, *t)
+		}
+	}
+	return items, nil
+}
+
+func (scope inboxScope) feedbackByID(ctx context.Context, host native.Host, svc *BoardService, id uint64) (assistant.TriageItem, error) {
+	items, err := scope.feedback(ctx, host, svc)
+	if err != nil {
+		return assistant.TriageItem{}, err
+	}
+	for _, item := range items {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return assistant.TriageItem{}, &protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: assistant.ErrTriageItemNotFound.Error()}
+}
+
+// Only ordinary notices can be filed from chat. Task, approval and dispatch
+// workflows own their own transitions and notifications.
+func (scope inboxScope) noticeTool(spec native.ToolSpec, host native.Host, svc *BoardService, inv *native.AgentInvocation) (native.Tool, error) {
+	scope.write = true
+	return native.BuildCustomTool(spec, "", func(ctx context.Context, call native.ToolRequest) native.ToolResult {
+		if svc == nil || svc.store == nil || host == nil || inv.Run.TurnOrigin != nil || inv.ChildRole != nil || inv.Turn.Config.Mode == protocol.WorkModePlan || inv.Session.Archived {
+			return toolFaultResult(permissionDenied("notice updates require an interactive owner conversation"))
+		}
+		user, err := host.CurrentUser(ctx)
+		if err != nil || !user.Local {
+			return toolFaultResult(permissionDenied("only the owner can update notices"))
+		}
+		var req struct {
+			Key    string `json:"key"`
+			Action string `json:"action"`
+		}
+		if err := decodeStrictArgs(call.Arguments, &req); err != nil {
+			return toolFaultResult(err)
+		}
+		if req.Action != "resolve" && req.Action != "reopen" {
+			return toolFaultResult(invalidCall("invalid notice action"))
+		}
+		rows, err := scope.rows(ctx, host, svc)
+		if err != nil {
+			return toolFaultResult(err)
+		}
+		for _, row := range rows {
+			m := row.notice
+			if row.Key != req.Key || m == nil {
+				continue
+			}
+			if !isLeadResolvableKind(m.Kind) || m.Item != 0 || sourceDecision(*m) {
+				return toolFaultResult(permissionDenied("use the dedicated workflow for this notice"))
+			}
+			bc := boardCallCtx{ctx: ctx, host: host, user: user, nodeID: host.LocalNodeID(), s: svc}
+			if err := bc.requireInboxAccess(*m, true); err != nil {
+				return toolFaultResult(err)
+			}
+			notice, changed, err := svc.store.UpdateInboxNotice(*m, req.Action == "reopen")
+			if err != nil {
+				return toolFaultResult(mapStoreErr(err))
+			}
+			if changed {
+				taskHost := host
+				if svc.host != nil {
+					taskHost = svc.host
+				}
+				if notice.State == assistant.InboxOpen {
+					publishInboxNotice(ctx, taskHost, notice)
+				} else {
+					resolveInboxNotices(ctx, taskHost, notice)
+				}
+				if pub, ok := taskHost.(native.ProjectTaskWorkPublisher); ok {
+					_ = pub.NotifyProjectTaskWorkChanged(ctx)
+				}
+			}
+			return native.ToolResult{Value: map[string]any{"key": row.Key, "state": notice.State, "changed": changed}}
+		}
+		return toolFaultResult(&protocol.Fault{Code: protocol.ErrorCodeNotFound, Message: "inbox notice is unavailable"})
+	})
 }

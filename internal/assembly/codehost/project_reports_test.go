@@ -62,4 +62,26 @@ func TestProjectReportScheduledPrivateDelivery(t *testing.T) {
 	if err != nil || delivery.Body != reply || delivery.PlanID != p.ID || session.Association == nil || session.Association.Kind != assistant.BotDeskAssociation || session.Association.ID != role.ID.String() {
 		t.Fatalf("wrong private report: %+v %+v %v", delivery, session.Association, err)
 	}
+
+	// A later interactive message in the very same Bot chat must see the
+	// task scheduler's plan and history, and be able to pause it.
+	model.Reset(
+		nodetest.Step{ID: "reports", Tool: "list_project_reports", Arguments: nodetest.Arguments(map[string]any{})},
+		nodetest.Step{ID: "pause", Tool: "manage_project_report", Arguments: nodetest.Arguments(map[string]any{"action": "pause", "id": p.ID, "revision": p.Revision})},
+		nodetest.Step{Text: "Paused."},
+	)
+	query := submitAssistantTurn(t, owner, delivery.Session, "Read the latest report and pause this plan.")
+	assistantAwaitTurn(t, owner, query, func(protocol.ConversationApproval) string { return "approve" })
+	page := readAssistantToolResult[assistant.ProjectReports](t, owner, query, "reports", "list_project_reports")
+	if len(page.Plans) != 1 || page.Plans[0].ID != p.ID || len(page.Deliveries) != 1 || page.Deliveries[0].Body != reply {
+		t.Fatalf("wrong report query: %+v", page)
+	}
+	paused := readAssistantToolResult[assistant.ReportPlan](t, owner, query, "pause", "manage_project_report")
+	if paused.ID != p.ID || !paused.Paused || paused.Revision <= p.Revision {
+		t.Fatal("report plan was not paused")
+	}
+	saved, fault := callAssistantBoard[assistant.ProjectReports](t, owner, "project_reports", protocol.ProjectID{}, nil)
+	if fault != nil || len(saved.Plans) != 1 || !saved.Plans[0].Paused || saved.Plans[0].Revision != paused.Revision {
+		t.Fatalf("desktop and Bot plan diverged: %+v %v", saved, fault)
+	}
 }

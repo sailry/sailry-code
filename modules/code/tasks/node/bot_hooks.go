@@ -26,11 +26,11 @@ func BotOptions() []bot.Option {
 }
 
 func onBotTurnCompleted(ctx context.Context, host native.Host, ev native.TurnCompletionEvent) {
-	if ev.OriginModule == bot.ModuleID && ev.OriginLabel == projectReportOrigin {
-		finishProjectReport(host, ev)
+	if ev.OriginModule != bot.ModuleID || host == nil || ev.Turn == (protocol.TurnID{}) {
 		return
 	}
-	if host == nil || ev.Turn == (protocol.TurnID{}) {
+	if ev.OriginLabel == projectReportOrigin {
+		finishProjectReport(host, ev)
 		return
 	}
 	svc, ok := boardServiceFor(host)
@@ -101,9 +101,6 @@ func (taskToolContributor) Catalog() []native.ToolMeta {
 }
 
 func (taskToolContributor) ToolsForContact(ctx context.Context, host native.Host, inv *native.AgentInvocation, contact bot.ContactInfo) ([]native.Tool, error) {
-	if hasContactTurnOrigin(inv, projectReportOrigin) {
-		return nil, nil
-	}
 	return toolsForContact(ctx, host, inv, taskContact(contact))
 }
 
