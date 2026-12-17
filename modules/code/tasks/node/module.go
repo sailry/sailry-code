@@ -285,7 +285,7 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 		return nil, nil
 	}
 	if !botConversation(inv) {
-		return nil, nil
+		return projectInboxTools(host, inv)
 	}
 	localUser := true
 	if host != nil {
@@ -451,6 +451,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				}
 				tools = append(tools, tool)
 				continue
+			case "list_inbox_items", "read_inbox_detail":
+				if inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
+					continue
+				}
+				tool, err := buildInboxTool(spec, host, svc, inboxScope{project: leadProj, lead: true})
+				if err != nil {
+					return nil, err
+				}
+				tools = append(tools, tool)
+				continue
 			case "list_triage_items":
 				tool, err := buildListTriageItemsTool(spec, host, svc, leadProj)
 				if err != nil {
@@ -602,6 +612,16 @@ func (module) ToolsForTurn(ctx context.Context, host native.Host, inv *native.Ag
 				continue
 			}
 			tool, err := buildReviewTaskApprovalTool(spec, host, svc, inv, protocol.ProjectID{})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+			continue
+		case "list_inbox_items", "read_inbox_detail":
+			if inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
+				continue
+			}
+			tool, err := buildInboxTool(spec, host, svc, inboxScope{})
 			if err != nil {
 				return nil, err
 			}

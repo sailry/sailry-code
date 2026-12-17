@@ -358,6 +358,11 @@ func toolsForContact(ctx context.Context, host native.Host, inv *native.AgentInv
 			if err == nil {
 				tool.Deferred = true
 			}
+		case "list_inbox_items", "read_inbox_detail":
+			if inv.Run.TurnOrigin != nil || inv.ChildRole != nil {
+				continue
+			}
+			tool, err = buildInboxTool(spec, host, svc, inboxScope{contact: owner.key, inv: inv})
 		case "list_triage_items":
 			tool, err = buildListTriageItemsTool(spec, host, svc, protocol.ProjectID{})
 			if err == nil {
