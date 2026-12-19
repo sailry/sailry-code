@@ -97,10 +97,10 @@ func TestDrawerRespondsToKeyboardWithoutRemount(t *testing.T) {
 	if r, ok := v.Find("Form"); !ok || r.Y != before.Y {
 		t.Fatalf("blocked dismissal lost drawer: %v", r)
 	}
-	checkDrawerBindings(t, v)
+	checkViewportBindings(t, v)
 }
 
-func checkDrawerBindings(t *testing.T, v *ui.Tester) {
+func checkViewportBindings(t *testing.T, v *ui.Tester) {
 	t.Helper()
 	if len(v.Untracked()) != 0 || len(v.OwnedWrites()) != 0 || len(v.StaticEffects()) != 0 {
 		t.Errorf("untracked reads %v, owned writes %v, static effects %v", v.Untracked(), v.OwnedWrites(), v.StaticEffects())
@@ -125,7 +125,7 @@ func TestDrawerActionReachableOnFirstFrame(t *testing.T) {
 	if open.Peek() {
 		t.Fatal("first-frame click did not dismiss the drawer")
 	}
-	checkDrawerBindings(t, v)
+	checkViewportBindings(t, v)
 }
 
 func TestDrawerScrimFollowsMotionPreference(t *testing.T) {
@@ -148,7 +148,7 @@ func TestDrawerScrimFollowsMotionPreference(t *testing.T) {
 		}
 		v.Advance(time.Second)
 	}
-	checkDrawerBindings(t, v)
+	checkViewportBindings(t, v)
 }
 
 func TestActionSheetFollowsMotionAndLiftWithoutRemount(t *testing.T) {
@@ -189,7 +189,7 @@ func TestActionSheetFollowsMotionAndLiftWithoutRemount(t *testing.T) {
 		if !bytes.Equal(v.Image().Pix, empty) {
 			t.Error("sheet remained visible after exit")
 		}
-		checkDrawerBindings(t, v)
+		checkViewportBindings(t, v)
 		return frame
 	}
 	exit(0, false, true)
@@ -202,6 +202,29 @@ func TestActionSheetFollowsMotionAndLiftWithoutRemount(t *testing.T) {
 	if !bytes.Equal(exit(400, false, false), want) {
 		t.Error("exit retained the keyboard lift from mount")
 	}
+}
+
+func TestNativeEdgesFollowTheme(t *testing.T) {
+	v := newTester(t, func(c *ui.Context) {
+		ui.Column().Style(s.Size(s.Fill)).Children(func() {
+			for _, strip := range []func(*ui.Context) ui.Element{Strip, SurfaceStrip} {
+				strip(c).Style(s.Width(s.Fill), s.Height(44)).Children(func() {
+					ui.Box().Style(s.Size(320, 44), s.Shrink(0), s.Background(s.Hex("#6d74d9")))
+				})
+			}
+			Inbox(c, ui.ScrollView().Style(s.Width(s.Fill), s.Height(120)), ui.NewScrollState(), 0, 0, 0, false)
+		})
+	}, 160, 208)
+	v.SetDark(false)
+	light := edgeImage(v)
+	v.SetDark(true)
+	dark := edgeImage(v)
+	for _, p := range []struct{ x, y int }{{158, 22}, {158, 66}, {80, 148}} {
+		if light.RGBAAt(p.x, p.y) == dark.RGBAAt(p.x, p.y) {
+			t.Errorf("stale edge color at (%d, %d) after theme switch", p.x, p.y)
+		}
+	}
+	checkViewportBindings(t, v)
 }
 
 func TestNativeCardListRetainsScrollOnRemount(t *testing.T) {

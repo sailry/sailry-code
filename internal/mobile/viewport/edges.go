@@ -48,9 +48,16 @@ func ChatFade(c *ui.Context, e ui.Element) ui.Element {
 	})
 }
 
+func edgeColor(p *ui.Painter, surface bool) viewColor {
+	if surface {
+		return p.Theme().Surface
+	}
+	return p.Theme().Background
+}
+
 func edges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, surface bool) ui.Element {
 	return scrollEdges(c, e, s, cover, surface, func(p *ui.Painter, r ui.Rect, color viewColor) {
-		if surface || c.Theme().Dark {
+		if surface || p.Theme().Dark {
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, From: color, To: color.Alpha(0)}, 0)
 		}
 	})
@@ -68,10 +75,7 @@ func scrollEdges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, 
 		if r.H <= 0 {
 			return
 		}
-		color := c.Theme().Background
-		if surface {
-			color = c.Theme().Surface
-		}
+		color := edgeColor(p, surface)
 		y, maxY := verticalOffset(s)
 		if top := min(max(0, y), 16, r.H*.15); top > 0 {
 			drawTop(p, ui.Rect{X: r.X, Y: r.Y, W: r.W, H: top}, color)
@@ -96,7 +100,6 @@ func Inbox(c *ui.Context, e ui.Element, s *ui.ScrollState, cover, header, collap
 	if pinned {
 		clipInbox(e, header)
 	}
-	ink := c.Theme().Surface
 	card := func(r ui.Rect, y float32) ui.Rect {
 		skip := max(0, collapse-y) + header
 		return ui.Rect{X: r.X + 10, Y: r.Y + skip, W: r.W - 20, H: r.H - skip}
@@ -105,7 +108,7 @@ func Inbox(c *ui.Context, e ui.Element, s *ui.ScrollState, cover, header, collap
 		y, _ := verticalOffset(s)
 		box := card(r, y)
 		if box.H > 0 {
-			p.Fill(box, ink, 23)
+			p.Fill(box, p.Theme().Surface, 23)
 		}
 	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		y, _ := verticalOffset(s)
@@ -113,6 +116,7 @@ func Inbox(c *ui.Context, e ui.Element, s *ui.ScrollState, cover, header, collap
 		if box.H <= 0 {
 			return
 		}
+		ink := p.Theme().Surface
 		if pinned && y > collapse {
 			cap := box
 			cap.H = min(cap.H, 46)
@@ -152,17 +156,18 @@ func CardRow(c *ui.Context, first, last bool) ui.Element {
 
 // Strip lets input controls scroll without fading a key at either limit.
 func Strip(c *ui.Context) ui.Element {
-	return strip(c, c.Theme().Background)
+	return strip(c, false)
 }
 
 func SurfaceStrip(c *ui.Context) ui.Element {
-	return strip(c, c.Theme().Surface)
+	return strip(c, true)
 }
 
-func strip(c *ui.Context, color viewColor) ui.Element {
+func strip(c *ui.Context, surface bool) ui.Element {
 	e := horizontalScroll(c)
 	s := edgeState(e, "strip")
 	return trackEdges(c, e, s).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		color := edgeColor(p, surface)
 		x, maxX := horizontalOffset(s)
 		if l := min(18, max(0, x), r.W*.15); l > 0 {
 			p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: l, H: r.H}, ui.LinearGradient{Angle: 90, From: color, To: color.Alpha(0)}, 0)
