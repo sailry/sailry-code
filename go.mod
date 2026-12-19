@@ -16,7 +16,7 @@ require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/pkg/sftp v1.13.12
-	github.com/sailry/sailry-harness v0.5.4-0.20261219061925-0a4a0a3fe41a
+	github.com/sailry/sailry-harness v0.6.2-0.20261219124222-6c79938f8756
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/sergi/go-diff v1.4.0
 	golang.org/x/crypto v0.59.0

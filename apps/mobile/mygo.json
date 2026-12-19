@@ -3,15 +3,15 @@
   "name": "Sailry",
   "identifier": "com.sailry.sailryMobile",
   "icon": "icon.png",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "ios": {
-    "buildNumber": "73",
+    "buildNumber": "74",
     "minimumSystemVersion": "17.0",
     "distribution": "app-store"
   },
   "android": {
     "identifier": "com.sailry.sailry_mobile",
-    "versionCode": 73,
+    "versionCode": 74,
     "minSdk": 26,
     "abis": ["arm64"],
     "permissions": ["INTERNET", "CAMERA", "POST_NOTIFICATIONS"]

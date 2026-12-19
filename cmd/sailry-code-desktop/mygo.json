@@ -3,7 +3,7 @@
   "slug": "sailry",
   "urlSchemes": ["sailry-code"],
   "identifier": "ai.sailry.desktop",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "copyright": "Copyright © 2026 Sailry",
   "icon": "../../assets/branding/sailry-windows.png",
   "main": ".",
