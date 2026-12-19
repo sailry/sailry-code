@@ -47,10 +47,19 @@ func (s *markupState) close() {
 func (l Links) Markdown(c *ui.Context, container ui.Element) *markdown.Options {
 	state := mountState[markupState](container, "markdown")
 	onUnmount(container, state.close)
-	if state.options == nil || state.theme != c.Theme() || state.origin != l.Origin || state.ctx != l.Context || !slices.Equal(state.published, l.Published) {
+	watchTheme(c, func(theme *ui.Theme) {
+		if state.options != nil && state.origin == l.Origin && state.ctx == l.Context && slices.Equal(state.published, l.Published) {
+			if state.theme != theme {
+				// Standalone views keep the same options and image cache. Both
+				// image blocks and code fences share this theme pointer.
+				state.theme = theme
+				*state.options.Theme = *viewport.Markdown(theme).Theme
+			}
+			return
+		}
 		state.close()
 		state.published = l.Published
-		state.ctx, state.origin, state.theme = l.Context, l.Origin, c.Theme()
+		state.ctx, state.origin, state.theme = l.Context, l.Origin, theme
 		state.options = viewport.Markdown(state.theme)
 		if l.Context != nil && l.Client != nil && l.Origin.Worktree != "" {
 			ctx, cancel := context.WithCancel(l.Context)
@@ -60,7 +69,7 @@ func (l Links) Markdown(c *ui.Context, container ui.Element) *markdown.Options {
 		// One MyGo cache for every image in this document. No Block recursion,
 		// selection owner or mobile OnLink handler inside an image view.
 		state.images = &markdown.Options{Theme: state.options.Theme, LoadImage: state.options.LoadImage, ShareSelection: true}
-	}
+	})
 	o := state.options
 	l.bindImages(c, o, state.images)
 	o.OnLink = nil

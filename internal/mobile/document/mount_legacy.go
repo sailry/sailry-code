@@ -14,6 +14,8 @@ import (
 
 type viewColor = ui.Color
 
+func watchTheme(c *ui.Context, apply func(*ui.Theme)) { apply(c.Theme()) }
+
 func mountState[T any](slot ui.Element, key string) *T {
 	return ui.Local(slot, key, func() (v T) { return })
 }

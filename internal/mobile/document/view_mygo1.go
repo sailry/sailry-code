@@ -29,10 +29,8 @@ func Page(c *ui.Context, title string, back, body func()) {
 
 // The caller can choose a mode before mounting or returning to this reader.
 func (r *Reader) sourceMode() *ui.Signal[bool] {
-	if r.mode == nil {
+	if r.mode == nil || r.mode.Peek() != r.ShowSource {
 		r.mode = ui.NewSignal(r.ShowSource)
-	} else {
-		r.mode.Set(r.ShowSource)
 	}
 	return r.mode
 }

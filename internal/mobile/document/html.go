@@ -76,9 +76,11 @@ func HTMLView(c *ui.Context, window *mygo.Window, source string) {
 	slot := webSlot(c)
 	state := mountState[browser](slot, "html")
 	onUnmount(slot, state.close)
-	slot.Children(func() {
-		if state.source != source || state.theme != c.Theme() {
-			state.source, state.theme = source, c.Theme()
+	// Keep one native view for this mount. Only reload its page when the
+	// source or the colors embedded in the HTML change.
+	watchTheme(c, func(theme *ui.Theme) {
+		if state.source != source || state.theme != theme {
+			state.source, state.theme = source, theme
 			if !validHTML(source) {
 				state.close()
 			} else if state.web == nil && window != nil {
@@ -95,9 +97,9 @@ func HTMLView(c *ui.Context, window *mygo.Window, source string) {
 				}
 			}
 			if state.web != nil {
-				state.web.Page().LoadHTML(htmlPage(source, c.Theme()), "about:blank")
+				state.web.Page().LoadHTML(htmlPage(source, theme), "about:blank")
 			}
 		}
-		showWebView(c, state.web)
 	})
+	slot.Children(func() { showWebView(c, state.web) })
 }
