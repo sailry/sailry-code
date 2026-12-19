@@ -24,6 +24,7 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 	}{
 		{name: "default"},
 		{name: "plugin link", args: []string{"sailry-code://plugin-install?id=example-account"}},
+		{name: "download page archive", args: []string{"sailry-code://plugin-install?url=https%3a%2f%2fcdn.sailry.dux.plus%2fplugins%2flingfan-compute%2flatest%2flingfan-compute.zip"}},
 		{name: "explicit", args: []string{"--data-dir", override}},
 		{name: "explicit equals", args: []string{"--data-dir=" + override}},
 		{name: "explicit empty", args: []string{"--data-dir="}},
@@ -42,7 +43,7 @@ func TestRunPreservesProfileSelectionAndSDKArguments(t *testing.T) {
 				if !slices.Equal(args, fixture.args) {
 					t.Fatalf("Code rewrote SDK arguments: %q, want %q", args, fixture.args)
 				}
-				if fixture.name == "plugin link" {
+				if fixture.name == "plugin link" || fixture.name == "download page archive" {
 					data, err := os.ReadFile("mygo.json")
 					if err != nil {
 						t.Fatal(err)
