@@ -35,6 +35,7 @@ func bindWindow(binding native.WindowContext) native.WindowBinding {
 		return native.WindowBinding{}
 	}
 	w := newWorkspace(binding.Context, binding.Visible, services)
+	w.app = binding.App
 	w.start()
 	return native.WindowBinding{
 		Render: w.render,

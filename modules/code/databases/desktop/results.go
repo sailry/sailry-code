@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 package desktop
 
 import (
@@ -384,27 +386,6 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 			})
 		}
 	})
-}
-
-func (w *dbWorkspace) formatLogStatus(c *ui.Context, entry *queryLogEntry) (string, bool) {
-	if entry.summary != nil {
-		if entry.summary.fault != nil {
-			return i18n.T(c, "db_failed"), true
-		}
-		if entry.summary.hasResult {
-			return i18n.T(c, "db_rows", "count", entry.summary.count), false
-		}
-		return i18n.T(c, "db_running"), false
-	}
-	if entry.pending != nil {
-		if entry.pending.unknown {
-			return i18n.T(c, "db_unknown"), true
-		}
-		if entry.pending.fault != nil {
-			return i18n.T(c, "db_failed"), true
-		}
-	}
-	return i18n.T(c, "db_running"), false
 }
 
 func (w *dbWorkspace) renderQueryActionButton(c *ui.Context, key string, small bool) {

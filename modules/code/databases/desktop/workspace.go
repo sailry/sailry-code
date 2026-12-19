@@ -13,7 +13,6 @@ import (
 	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -73,6 +72,7 @@ type removeTarget struct {
 }
 
 type dbWorkspace struct {
+	app       *native.App
 	parentCtx context.Context
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -101,10 +101,8 @@ type dbWorkspace struct {
 	historyPage int
 	histories   map[protocol.DatabaseID]view.ConversationToolHistory
 
-	catalogOpen  bool
-	catalogWidth float32
-	historyOpen  bool
-	resultsRatio float32
+	workspaceUI
+	onChange func(dbChange)
 
 	sqlOpen      bool
 	sqlDraft     string
@@ -138,16 +136,13 @@ func newWorkspace(parent context.Context, visible func() bool, services view.Ser
 		entries:         view.NewVisibility(),
 		connected:       true,
 		histories:       map[protocol.DatabaseID]view.ConversationToolHistory{},
-		catalogOpen:     true,
-		catalogWidth:    220,
-		historyOpen:     false,
-		resultsRatio:    68,
 		resultsTable:    newDBTableState(),
 		historyTable:    newDBTableState(),
 		refreshProjects: true,
 	}
 	w.sidebar = newDBSidebar(w)
 	w.assistant = newAssistantView(services, w.onAssistantTools)
+	w.initUI()
 	return w
 }
 
@@ -189,6 +184,7 @@ func (w *dbWorkspace) applyChange(change view.ChangeEvent) {
 	w.lastEntry = change.Entry
 	reconnected := !w.connected && change.Connected
 	w.connected = change.Connected
+	w.changed(changePending)
 	if entered || reconnected {
 		w.refreshProjects = true
 		w.refreshCatalog = true
@@ -392,6 +388,7 @@ func (w *dbWorkspace) startReload() {
 					w.showErrorToast(c, &f)
 				}
 			} else {
+				defer w.changed(changeProfiles | changeConnection)
 				w.sidebar.forgetMissingProfiles(profiles)
 				w.profiles = profiles
 				w.ssh = sshList
@@ -420,6 +417,7 @@ func (w *dbWorkspace) startReload() {
 }
 
 func (w *dbWorkspace) clearOpenedState() {
+	defer w.changed(changeConnection | changeResults | changeHistory | changeDialogs)
 	w.opened = protocol.DatabaseID{}
 	w.catalog = nil
 	w.result = nil
@@ -442,6 +440,7 @@ func (w *dbWorkspace) closeOpenedTab() {
 }
 
 func (w *dbWorkspace) openProfile(profile protocol.DatabaseProfile) {
+	defer w.changed(changeConnection | changeResults | changeHistory | changeDialogs)
 	if w.locked() {
 		return
 	}
@@ -482,6 +481,7 @@ func (w *dbWorkspace) loadCatalog(cat *dbCatalog, database *string, reset bool) 
 	}
 	cat.loading[key] = true
 	delete(cat.failed, key)
+	w.changed(changeCatalog)
 	profileID := cat.profile.ID
 	profileRev := cat.profile.Revision
 
@@ -489,6 +489,9 @@ func (w *dbWorkspace) loadCatalog(cat *dbCatalog, database *string, reset bool) 
 		data, err := w.reqs.browseDatabase(w.ctx, profileID, profileRev, database)
 		w.post(func(c *ui.Context) {
 			delete(cat.loading, key)
+			if w.catalog == cat {
+				defer w.changed(changeCatalog)
+			}
 			if err != nil {
 				cat.failed[key] = true
 				if w.catalog == cat && w.ctx.Err() == nil {
@@ -516,6 +519,7 @@ func (w *dbWorkspace) executePrepared(id protocol.RequestID, commandKind string,
 		after:       after,
 	}
 	w.pending = op
+	defer w.changed(changePending)
 	if commandKind == "query_database" {
 		entry := &queryLogEntry{
 			id:          id.String(),
@@ -524,6 +528,7 @@ func (w *dbWorkspace) executePrepared(id protocol.RequestID, commandKind string,
 			timestampMs: time.Now().UnixMilli(),
 			pending:     op,
 		}
+		defer w.changed(changeHistory)
 		w.logs = append(w.logs, entry)
 		if len(w.logs) > 100 {
 			w.logs = w.logs[len(w.logs)-100:]
@@ -533,6 +538,7 @@ func (w *dbWorkspace) executePrepared(id protocol.RequestID, commandKind string,
 	go func() {
 		output, flt, err := w.reqs.complete(w.ctx, id)
 		w.post(func(c *ui.Context) {
+			defer w.changed(changePending | changeDialogs)
 			op.running = false
 			if err != nil {
 				op.unknown = true
@@ -577,6 +583,9 @@ func (w *dbWorkspace) executeCommand(cmd protocol.Command, sqlText string, datab
 
 func (w *dbWorkspace) finishPending(c *ui.Context) {
 	op := w.pending
+	if op != nil && op.commandKind == "query_database" {
+		defer w.changed(changeHistory)
+	}
 	if op == nil || !op.done {
 		return
 	}
@@ -617,6 +626,7 @@ func (w *dbWorkspace) finishPending(c *ui.Context) {
 	}
 
 	if op.present && queryResult != nil {
+		defer w.changed(changeResults)
 		w.result = queryResult
 		w.origin = op.origin
 		w.epoch++
@@ -645,9 +655,11 @@ func (w *dbWorkspace) checkPending() {
 		return
 	}
 	op.running = true
+	w.changed(changePending)
 	go func() {
 		kind, output, flt, err := w.reqs.outcome(w.ctx, op.id)
 		w.post(func(c *ui.Context) {
+			defer w.changed(changePending | changeDialogs)
 			op.running = false
 			if err != nil {
 				f := requestFault(err)
@@ -746,6 +758,7 @@ func (w *dbWorkspace) openSQLDialog(text *string, database *string) {
 		w.catalog.database = database
 	}
 	w.sqlOpen = true
+	w.changed(changeDialogs)
 }
 
 func (w *dbWorkspace) runSQL() {
@@ -937,6 +950,7 @@ func (w *dbWorkspace) confirmTableMutation(c *ui.Context, action, dbName string,
 		},
 	}
 	w.confirmOpen = true
+	w.changed(changeDialogs)
 }
 
 func (w *dbWorkspace) collectResultRows(indices []int) [][]protocol.DatabaseValue {
@@ -1013,6 +1027,7 @@ func (w *dbWorkspace) confirmDeleteResultRows(c *ui.Context, indices []int) {
 		},
 	}
 	w.confirmOpen = true
+	w.changed(changeDialogs)
 }
 
 func (w *dbWorkspace) openEditor(profile *protocol.DatabaseProfile, defaultFolder string) {
@@ -1022,9 +1037,11 @@ func (w *dbWorkspace) openEditor(profile *protocol.DatabaseProfile, defaultFolde
 	w.closeDialogs()
 	w.editor = newEditorDraft(profile, defaultFolder)
 	w.editorOpen = true
+	w.changed(changeDialogs)
 }
 
 func (w *dbWorkspace) closeDialogs() {
+	defer w.changed(changeDialogs)
 	w.editor = nil
 	w.editorOpen = false
 	w.confirmation = nil
@@ -1173,6 +1190,7 @@ func (w *dbWorkspace) confirmRemoveProfile(c *ui.Context, profile protocol.Datab
 		},
 	}
 	w.confirmOpen = true
+	w.changed(changeDialogs)
 }
 
 func removeTargetDetail(profile protocol.DatabaseProfile) string {
@@ -1234,6 +1252,7 @@ func (w *dbWorkspace) confirmRemoveProfiles(c *ui.Context, profiles []protocol.D
 		},
 	}
 	w.confirmOpen = true
+	w.changed(changeDialogs)
 }
 
 // Run the confirmed revision-checked removals in order. On error, stop and
@@ -1255,6 +1274,7 @@ func (w *dbWorkspace) removeProfiles(commands []protocol.Command) {
 }
 
 func (w *dbWorkspace) executeConfirmation() {
+	defer w.changed(changeDialogs)
 	conf := w.confirmation
 	if conf == nil || w.locked() {
 		return
@@ -1291,6 +1311,9 @@ func (w *dbWorkspace) onAssistantTools(id protocol.DatabaseID, snapshot view.Con
 	}
 	w.histories[id] = snapshot
 	updates := assistantToolUpdates(snapshot, prevPtr)
+	if len(updates) > 0 {
+		defer w.changed(changeHistory | changeResults)
+	}
 	profile := w.openedProfile()
 	for _, upd := range updates {
 		var args struct {
@@ -1338,157 +1361,42 @@ func (w *dbWorkspace) onAssistantTools(id protocol.DatabaseID, snapshot view.Con
 	}
 }
 
-func (w *dbWorkspace) slots() native.WorkspaceSlots {
-	current := w.openedProfile()
-	var active *protocol.DatabaseProfile
-	if !w.home {
-		active = current
+// A change identifies just the projections affected by a UI-thread mutation.
+type dbChange uint8
+
+const (
+	changeProfiles dbChange = 1 << iota
+	changeConnection
+	changeCatalog
+	changeResults
+	changeHistory
+	changePending
+	changeDialogs
+)
+
+func (w *dbWorkspace) changed(parts dbChange) {
+	if w.onChange != nil {
+		w.onChange(parts)
 	}
-	slots := native.WorkspaceSlots{
-		PreferenceKey:      preferenceKey,
-		MinNavigationWidth: 220,
-		MinDetailsWidth:    320,
-		Navigation:         w.sidebar.render,
-		Title: func(c *ui.Context) {
-			ui.Text(c, i18n.T(c, "db_title")).FontSize(kit.RowFont).SingleLine()
-		},
-		Header: func(c *ui.Context) {
-			locked := w.locked()
-			catLoading := w.catalog != nil && w.catalog.isLoading()
-			kit.IconButton(c.Key("db-catalog-toggle"), icons.Table, i18n.T(c, "db_tables_panel"), 28, w.catalogOpen && active != nil).
-				Shrink(0).Disabled(active == nil || locked).OnClick(func() {
-				if active != nil && !w.locked() {
-					w.catalogOpen = !w.catalogOpen
-				}
-			})
-			kit.IconButton(c.Key("db-refresh-catalog"), icons.RotateCw, i18n.T(c, "db_refresh"), 28, false).
-				Shrink(0).Disabled(active == nil || catLoading || locked).OnClick(func() {
-				if w.catalog != nil && w.openedProfile() != nil && !w.catalog.isLoading() && !w.locked() {
-					w.loadCatalog(w.catalog, nil, true)
-				}
-			})
-		},
-		Close: func(*ui.Context) {
-			w.closeOpenedTab()
-		},
-	}
-	if current != nil {
-		slots.Tabs = func(c *ui.Context) {
-			selected := ""
-			if !w.home {
-				selected = current.ID.String()
-			}
-			kit.NavigationTabs(c, []kit.NavigationTab{{
-				ID:            current.ID.String(),
-				Label:         current.Name,
-				Icon:          icons.HardDrive,
-				Closable:      true,
-				CloseDisabled: w.pending != nil,
-				CloseLabel:    i18n.T(c, "db_close"),
-			}}, kit.NavigationTabsProps{
-				Selected:   selected,
-				CloseLabel: i18n.T(c, "db_close"),
-				MaxWidth:   180,
-				Select: func(id string) {
-					if id == current.ID.String() && w.pending == nil {
-						w.home = false
-					}
-				},
-				Close: func(id string) {
-					if id == current.ID.String() {
-						w.closeOpenedTab()
-					}
-				},
-			})
-		}
-	}
-	if active != nil {
-		id := active.ID
-		slots.DetailsLabel = "db_assistant"
-		slots.Details = func(c *ui.Context) {
-			w.assistant.renderBody(c, id)
-		}
-		slots.DetailsHeader = func(c *ui.Context) {
-			w.assistant.renderHeader(c, id, i18n.T(c, "db_assistant"))
-		}
-	}
-	return slots
 }
 
-func (w *dbWorkspace) render(c *ui.Context) {
-	if w.ctx.Err() != nil {
-		return
-	}
-	profile := w.openedProfile()
-	if w.home {
-		profile = nil
-	}
-	dialogOpen := w.editor != nil || w.confirmation != nil || (w.sqlOpen && profile != nil)
-	modalRecovery := w.editor != nil || (w.sqlOpen && profile != nil && w.confirmation == nil)
-	connecting := !dialogOpen && ((w.pending != nil && !w.pending.unknown && w.pending.commandKind == "check_database") ||
-		(profile != nil && w.catalog != nil && w.catalog.isLoading() && len(w.catalog.names) == 0))
-
-	ui.Box(c.Key("db-root")).Fill().MinHeight(0).MinWidth(0).Children(func() {
-		ui.Column(c.Key("db-body")).Fill().MinHeight(0).MinWidth(0).Children(func() {
-			if w.pending != nil && w.pending.unknown && !modalRecovery {
-				w.renderUnknownRecoveryBar(c)
-			}
-			ui.Box(c.Key("db-content")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Children(func() {
-				if profile == nil {
-					// Clean empty landing state (NO saved-connection list!)
-					ui.Column(c.Key("db-landing")).Fill().MinHeight(0).MinWidth(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						kit.Result(c, kit.ResultProps{
-							Icon:  icons.Database,
-							Title: i18n.T(c, "db_workspace_empty"),
-							Extra: func() {
-								label := i18n.T(c, "db_new")
-								kit.Primary(c.Key("db-new"), label, w.locked()).Children(func() {
-									ui.Icon(c, icons.Plus).FontSize(15).Shrink(0)
-									ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
-								}).OnClick(func() {
-									w.openEditor(nil, "")
-								})
-							},
-						})
-					})
-				} else {
-					panels := func() {
-						if w.historyOpen {
-							ui.SplitVerticalPercent(c.Key("db-editor-results"), &w.resultsRatio, func() {
-								w.renderResults(c)
-							}, func() {
-								w.renderHistory(c)
-							}).Fill().MinHeight(0).MinWidth(0)
-						} else {
-							w.renderResults(c)
-						}
-					}
-					ui.Column(c.Key("db-page")).Fill().MinHeight(0).MinWidth(0).Clip().Children(func() {
-						if w.catalogOpen {
-							ui.Split(c.Key("db-catalog-split"), &w.catalogWidth, func() {
-								ui.Box(c.Key("db-catalog-pane")).Fill().MinHeight(0).MinWidth(0).Children(func() {
-									w.renderCatalog(c)
-								})
-							}, panels).Fill().MinHeight(0).MinWidth(0)
-						} else {
-							panels()
-						}
-					})
-				}
-			})
-		})
-
-		if connecting {
-			ui.Column(c.Key("db-connecting")).Absolute().Top(0).Right(0).Bottom(0).Left(0).
-				Background(c.Theme().Background.Alpha(0.55)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				kit.Loader(c, 28)
-			})
+func (w *dbWorkspace) formatLogStatus(c *ui.Context, entry *queryLogEntry) (string, bool) {
+	if entry.summary != nil {
+		if entry.summary.fault != nil {
+			return i18n.T(c, "db_failed"), true
 		}
-	})
-
-	// Modal dialogs
-	w.renderEditorDialog(c)
-	w.renderSQLDialog(c)
-	w.renderConfirmDialog(c)
-	w.sidebar.renderDialogs(c)
+		if entry.summary.hasResult {
+			return i18n.T(c, "db_rows", "count", entry.summary.count), false
+		}
+		return i18n.T(c, "db_running"), false
+	}
+	if entry.pending != nil {
+		if entry.pending.unknown {
+			return i18n.T(c, "db_unknown"), true
+		}
+		if entry.pending.fault != nil {
+			return i18n.T(c, "db_failed"), true
+		}
+	}
+	return i18n.T(c, "db_running"), false
 }
