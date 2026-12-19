@@ -25,6 +25,7 @@ func TestProjectContextWithCodeHost(t *testing.T) {
 	}
 	project := w.CreateProject("Code workspace", t.TempDir())
 	w.App.Navigate(native.ConversationPage)
+	w.Notify()
 	label := support.Label
 	wantMenu := []string{label("workspace_project"), label("project_edit"), "-", label("workspace_new_session"),
 		label("workspace_new_terminal"), label("worktree_manage"), "Delivery checks", "-", label("workspace_copy_path"), "-", label("project_remove")}
@@ -81,6 +82,7 @@ func TestCodeTerminalWithoutModule(t *testing.T) {
 	project := w.CreateProject("No terminal module", t.TempDir())
 	w.App.Navigate(native.ConversationPage)
 	w.App.Sidebar.NewChat()
+	w.Notify()
 	if actions := w.App.Sidebar.Actions; actions == nil || actions.NewTerminal != nil || len(actions.ProjectResources) != 0 ||
 		len(actions.ProjectMenus) == 0 || actions.ForkWorktree == nil || w.App.Panel.TerminalActions != nil {
 		t.Fatal("omitting the terminal module changed unrelated actions or bound terminal actions")

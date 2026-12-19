@@ -33,7 +33,7 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.SetWebViewWindow(new(mygo.Window))
-	w.Tester.SetSize(1640, 960)
+	w.Resize(1640, 960)
 
 	project := w.CreateProject("Browser fixture", t.TempDir())
 	ordinary := w.OpenProjectSession(project.ID)
@@ -72,8 +72,7 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 		return bounds
 	}
 
-	bounds := awaitLinkBounds()
-	w.Tester.ClickAt(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+	clickCenter(w.Tester, awaitLinkBounds(), 0)
 	sid := ordinary.ID.String()
 	browserTabs := func() int {
 		count := 0
@@ -115,8 +114,7 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		mod = ui.Cmd
 	}
-	bounds = awaitLinkBounds()
-	w.Tester.ClickAtWith(mod, bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+	clickCenter(w.Tester, awaitLinkBounds(), mod)
 	w.Await("modifier HTTPS click did not open externally", func() bool {
 		return slices.Equal(w.Tester.OpenedURLs(), []string{linkURL})
 	})

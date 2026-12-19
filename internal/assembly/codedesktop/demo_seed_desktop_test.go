@@ -65,8 +65,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 			w := n.Connect(codedesktop.ForProfile(profile))
 			w.Tester.SetLocale(locale)
-			w.Tester.SetSize(1600, 920)
+			w.Resize(1600, 920)
 			w.App.Navigate(assistant.PageID)
+			w.Notify()
 
 			labelIn := func(key string) string { return catalog.In(locale, key) }
 			mainBounds := func() ui.Rect {

@@ -31,7 +31,7 @@ func TestOrdinaryConversationOpensPublishedArtifact(t *testing.T) {
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
 	w.Tester.SetPreferences(ui.Preferences{ReduceMotion: true, ReduceTransparency: true})
-	w.Tester.SetSize(1640, 960)
+	w.Resize(1640, 960)
 	project := w.CreateProject("Artifact fixture", t.TempDir())
 	session := w.OpenProjectSession(project.ID)
 

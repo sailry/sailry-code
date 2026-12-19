@@ -56,11 +56,13 @@ func TestFilesAcrossDesktopAndNodeProducts(t *testing.T) {
 					}
 					if desktop.manage {
 						app.Navigate(native.FilesPage)
+						w.Notify()
 						w.Await("Code Files did not list the file", func() bool {
 							_, shown := w.Tester.AccessByRole(ui.RoleTreeItem, name)
 							return app.Page == native.FilesPage && shown && listings.Load() != 0
 						})
 						app.Navigate(native.ConversationPage)
+						w.Notify()
 					} else {
 						id := string(native.FilesPage)
 						app.SetFeaturePreferences([]string{id}, map[string]bool{id: true})
@@ -82,16 +84,17 @@ func TestFilesAcrossDesktopAndNodeProducts(t *testing.T) {
 						return workspace != nil && workspace.Actions != nil && workspace.Actions.OpenFileAt != nil
 					})
 					workspace.Actions.OpenFileAt(name, 1)
+					w.Notify()
 					tester := w.Tester
 					w.Await("the explicit path did not open in the conversation editor", func() bool {
 						var shown bool
-						editor, shown = tester.Access("Code editor")
+						editor, shown = codeEditor(tester)
 						return shown && strings.TrimSuffix(editor.Value, "\n") == strings.TrimSuffix(original, "\n") && app.Panel.Active == (native.PanelTab{Kind: native.Files, ID: name})
 					})
 					tester.Advance(300 * time.Millisecond)
 					tester.Frame()
-					editor, _ = tester.Access("Code editor")
-					tester.ClickAt(editor.Bounds.X+60, editor.Bounds.Y+8)
+					editor, _ = codeEditor(tester)
+					clickEditor(tester, ui.Point{X: editor.Bounds.X + 60, Y: editor.Bounds.Y + 8})
 					w.Await("the file editor did not take keyboard focus", func() bool { return tester.Focused("Code editor") })
 					tester.Type("X")
 					var draft string

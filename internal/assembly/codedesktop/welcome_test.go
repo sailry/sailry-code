@@ -16,16 +16,26 @@ import (
 func TestWelcomeDestinationSwitch(t *testing.T) {
 	w := support.Open(t, codehost.Assembly(), codedesktop.Assembly())
 	w.App.SetWelcome(true)
+	w.Notify()
+	w.Await("first-launch guide did not close", func() bool {
+		for _, e := range w.Tester.AccessAll() {
+			if e.Role == ui.RoleDialog && !e.Offscreen {
+				return false
+			}
+		}
+		return !w.App.Welcome.Open
+	})
 	project := w.CreateProject("Fixture", t.TempDir())
 	session := w.OpenProjectSession(project.ID)
 	model := &protocol.RoleModel{Model: session.Config.Model, Provider: session.Config.Provider}
 	for _, name := range []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"} {
 		e2eSaveRole(t, w.Owner, name, name, false, model)
 	}
-	w.Tester.SetSize(1440, 1000)
+	w.Resize(1440, 1000)
 	find := func(label string) (ui.AccessInfo, bool) {
+		main := assistantMain(w)
 		for _, e := range w.Tester.AccessAll() {
-			if e.Name == label && e.Role == ui.RoleButton && e.Bounds.H > 50 && e.Bounds.W > 0 && !e.Offscreen {
+			if e.Name == label && e.Role == ui.RoleButton && e.Bounds.H > 50 && !e.Offscreen && inAssistantColumn(main, e.Bounds) {
 				return e, true
 			}
 		}
@@ -39,18 +49,42 @@ func TestWelcomeDestinationSwitch(t *testing.T) {
 	}
 	field := func() ui.AccessInfo {
 		t.Helper()
+		main := assistantMain(w)
 		for _, e := range w.Tester.AccessAll() {
-			if e.Role == ui.RoleTextField && e.Bounds.W > 400 && !e.Offscreen {
+			if e.Role == ui.RoleTextField && e.Bounds.W > 400 && !e.Offscreen && inAssistantColumn(main, e.Bounds) {
 				return e
 			}
 		}
 		t.Fatal("missing draft editor")
 		return ui.AccessInfo{}
 	}
-	projectTile := button("Project")
+	// The Node publishes contacts incrementally. The centered strip grows
+	// until all four slots are occupied, moving Project before any scrolling.
+	var projectTile ui.AccessInfo
+	w.Await("welcome destinations did not settle", func() bool {
+		next, ok := find("Project")
+		if !ok || w.App.Page != native.ConversationPage || w.App.FocusedConversation() != session.ID.String() {
+			return false
+		}
+		main, pinned := assistantMain(w), next.Bounds
+		visible := 0
+		for _, e := range w.Tester.AccessAll() {
+			b := e.Bounds
+			if e.Role == ui.RoleButton && !e.Offscreen && inAssistantColumn(main, b) &&
+				b.X >= pinned.X+pinned.W && b.Y == pinned.Y && b.H == pinned.H {
+				visible++
+			}
+		}
+		if visible != 4 {
+			return false
+		}
+		stable := pinned == projectTile.Bounds
+		projectTile = next
+		return stable
+	})
 	input := field().Bounds
 	card := button(support.Label("welcome_explore"))
-	w.Tester.Move(card.Bounds.X+60, card.Bounds.Y+38)
+	movePointer(w.Tester, ui.Point{X: card.Bounds.X + 60, Y: card.Bounds.Y + 38})
 	w.Tester.Frame()
 	w.Tester.Advance(350 * time.Millisecond)
 	w.Tester.Frame()
@@ -67,14 +101,21 @@ func TestWelcomeDestinationSwitch(t *testing.T) {
 	if _, ok := find("foxtrot"); ok {
 		t.Fatal("more than four visible contacts")
 	}
-	w.Tester.Scroll(first.Bounds.X+30, first.Bounds.Y+36, 0, 700)
+	if before, ok := find("Project"); !ok || before.Bounds != projectTile.Bounds {
+		t.Fatalf("project moved before scrolling: %v to %v", projectTile.Bounds, before.Bounds)
+	}
+	b := first.Bounds
+	scrollContacts(w.Tester, ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, 700)
 	last := button("foxtrot")
-	if button("Project").Bounds != projectTile.Bounds {
-		t.Fatal("project scrolled with contacts")
+	if after, ok := find("Project"); !ok || after.Bounds != projectTile.Bounds {
+		t.Fatalf("project scrolled with contacts: %v to %v, alpha at %v, foxtrot at %v", projectTile.Bounds, after.Bounds, first.Bounds, last.Bounds)
 	}
 	w.Click(last)
-	w.Await("contact did not open", func() bool { return w.App.Page == bot.PageID })
-	w.Tester.Move(0, 0)
+	w.Await("foxtrot did not open", func() bool {
+		contact, ok := find("foxtrot")
+		return w.App.Page == bot.PageID && ok && contact.Selected
+	})
+	movePointer(w.Tester, ui.Point{})
 	w.Click(button("Summarize"))
 	w.Tester.Frame()
 	if got := field(); got.Bounds != input || got.Value == "" || got.Value == draft {

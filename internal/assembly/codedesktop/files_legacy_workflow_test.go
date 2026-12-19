@@ -49,6 +49,7 @@ func TestLegacyFilesInstalledDesktopWorkflow(t *testing.T) {
 	w := n.Connect(fixtures.HarnessAssembly())
 	requests := observeFilesFixtureRequests(w)
 	w.App.SetWelcome(true)
+	w.Notify()
 	if w.App.NativePageEnabled(native.FilesPage) || fixtures.HarnessAssembly().HasPanelResource(native.Files) {
 		t.Fatal("the fixture must not include the native Files workbench")
 	}
@@ -99,6 +100,7 @@ func TestLegacyFilesInstalledDesktopWorkflow(t *testing.T) {
 		t.Fatal("the other worktree displayed the previous worktree's file or document")
 	}
 	w.OpenSession(session.ID.String())
+	w.Notify()
 	w.Await("the original project session was not restored", func() bool {
 		return w.App.Page == native.ConversationPage && w.App.FocusedConversation() == session.ID.String()
 	})
@@ -157,21 +159,21 @@ func filesFixtureRowInWindow(row ui.AccessInfo) bool {
 }
 
 func filesFixtureEditorShows(w *support.Window, expected []byte) bool {
-	editor, shown := w.Tester.Access("Code editor")
+	editor, shown := codeEditor(w.Tester)
 	return shown && strings.TrimSuffix(editor.Value, "\n") == strings.TrimSuffix(string(expected), "\n")
 }
 
 func saveFilesFixtureDocument(w *support.Window, file string, original []byte, marker string, requests *filesFixtureRequests) []byte {
 	w.T.Helper()
-	editor, shown := w.Tester.Access("Code editor")
+	editor, shown := codeEditor(w.Tester)
 	if !shown || editor.ReadOnly || editor.Disabled {
 		w.T.Fatal("Files did not present a writable editor")
 	}
-	w.Tester.ClickAt(editor.Bounds.X+min(60, editor.Bounds.W/2), editor.Bounds.Y+min(8, editor.Bounds.H/2))
+	clickEditor(w.Tester, ui.Point{X: editor.Bounds.X + min(60, editor.Bounds.W/2), Y: editor.Bounds.Y + min(8, editor.Bounds.H/2)})
 	w.Await("the Files editor did not take focus", func() bool { return w.Tester.Focused("Code editor") })
 	w.Tester.Type(marker)
 	w.Await("the Files editor did not retain the edit", func() bool {
-		editor, visible := w.Tester.Access("Code editor")
+		editor, visible := codeEditor(w.Tester)
 		return visible && strings.Contains(editor.Value, marker)
 	})
 	before := requests.writes.Load()
@@ -220,7 +222,7 @@ func legacyFilesCopy(w *support.Window, name string) {
 	w.T.Helper()
 	b := legacyFilesTreeRow(w, name).Bounds
 	// Select without opening a document: opening would redirect the copy shortcut to its editor.
-	w.Tester.ClickAtWith(ui.Shift, b.X+b.W/2, b.Y+b.H/2)
+	clickCenter(w.Tester, b, ui.Shift)
 	w.Await("the source row did not receive keyboard focus", func() bool {
 		row, found := w.Tester.AccessByRole(ui.RoleTreeItem, name)
 		return found && row.Selected && row.Focused
@@ -237,7 +239,7 @@ func legacyFilesCopy(w *support.Window, name string) {
 func legacyFilesChooseDestination(w *support.Window, name string) {
 	w.T.Helper()
 	b := legacyFilesTreeRow(w, name).Bounds
-	w.Tester.RightClickAt(b.X+min(28, b.W/2), b.Y+b.H/2)
+	w.RightClickAt(ui.Point{X: b.X + min(28, b.W/2), Y: b.Y + b.H/2})
 	if len(w.Tester.Menu()) == 0 {
 		w.T.Fatal("the destination did not open its native context menu")
 	}

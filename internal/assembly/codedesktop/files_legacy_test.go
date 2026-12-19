@@ -46,6 +46,7 @@ func TestLegacyFilesReleaseRoutingAndPreferences(t *testing.T) {
 	page := string(native.FilesPage)
 	harness := n.Connect(fixtures.HarnessAssembly())
 	harness.App.SetWelcome(true)
+	harness.Notify()
 	if harness.App.NativePageEnabled(native.FilesPage) {
 		t.Fatal("the Harness profile gained an uninstalled native Files page")
 	}
@@ -128,12 +129,14 @@ func testLegacyAndNativeFiles(t *testing.T, assembly node.Assembly) {
 		return harness.App.PluginFeature() == legacyID && harness.App.PluginDetails != nil
 	})
 	harness.App.RevealDetails()
+	harness.Notify()
 	code := n.Connect(codedesktop.Assembly())
 	codeRequests := observeFilesFixtureRequests(code)
 	code.App.SetWelcome(true)
 	code.OpenSession(session)
 	code.App.Navigate(native.FilesPage)
 	code.App.RevealDetails()
+	code.Notify()
 	openFilesFixtureDocument(code, native.FilesPage, "", name, original, codeRequests)
 	openFilesFixtureDocument(harness, native.Page("page:plugin"), legacyID, name, original, harnessRequests)
 

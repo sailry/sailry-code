@@ -47,7 +47,7 @@ func newProjectSessionResourceFixture(t *testing.T, script *nodetest.Script, wit
 	if withWebView {
 		w.SetWebViewWindow(new(mygo.Window))
 	}
-	w.Tester.SetSize(1640, 960)
+	w.Resize(1640, 960)
 
 	openSource := func(projectName, sessionTitle string) projectSessionSource {
 		project := w.CreateProject(projectName, t.TempDir())
@@ -84,9 +84,11 @@ func (f *projectSessionResourceFixture) selectSession(s projectSessionSource) {
 
 func (f *projectSessionResourceFixture) sendMessage(s projectSessionSource, prompt, wantText string, attachPaths ...string) {
 	f.t.Helper()
-	field := awaitAssistantTaskControl(f.w, func() ui.Rect { return assistantMain(f.w) }, ui.RoleTextField, support.Label("composer"))
+	composer := func() ui.AccessInfo {
+		return awaitAssistantTaskControl(f.w, func() ui.Rect { return assistantMain(f.w) }, ui.RoleTextField, support.Label("composer"))
+	}
 	if len(attachPaths) > 0 {
-		if !f.w.Tester.DropFiles(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2, attachPaths...) {
+		if !dropAttachments(f.w.Tester, composer(), attachPaths...) {
 			f.t.Fatalf("%s composer refused dropped attachment files %v", s.title, attachPaths)
 		}
 		for _, attachPath := range attachPaths {
@@ -96,7 +98,8 @@ func (f *projectSessionResourceFixture) sendMessage(s projectSessionSource, prom
 			})
 		}
 	}
-	f.w.Click(field)
+	// Attachment previews can move the input away from its original drop target.
+	f.w.Click(composer())
 	f.w.Await(s.title+" composer did not receive focus", func() bool {
 		return f.w.App.FocusedConversation() == s.id() && f.w.Tester.Focused(support.Label("composer"))
 	})

@@ -45,7 +45,7 @@ func inAssistantColumn(column, b ui.Rect) bool {
 		b.X+b.W <= column.X+column.W && b.Y+b.H <= column.Y+column.H
 }
 
-func assistantColumnControl(w *support.Window, column ui.Rect, role ui.Role, name string) (ui.AccessInfo, bool) {
+func assistantColumnControl(w *support.Window, column ui.Rect, role accessRole, name string) (ui.AccessInfo, bool) {
 	for _, entry := range w.Tester.AccessAll() {
 		if entry.Role == role && (name == "" || entry.Name == name) && !entry.Offscreen && inAssistantColumn(column, entry.Bounds) {
 			return entry, true
@@ -63,7 +63,7 @@ func assistantMain(w *support.Window) ui.Rect {
 	return main
 }
 
-func awaitAssistantTaskControl(w *support.Window, column func() ui.Rect, role ui.Role, label string) ui.AccessInfo {
+func awaitAssistantTaskControl(w *support.Window, column func() ui.Rect, role accessRole, label string) ui.AccessInfo {
 	w.T.Helper()
 	var control ui.AccessInfo
 	w.Await("no enabled task control "+label, func() bool {
@@ -132,12 +132,7 @@ func (p *assistantResourceProbe) awaitLinkBounds(label string) ui.Rect {
 
 func (p *assistantResourceProbe) clickTranscriptLink(label string, mods ui.Modifiers) {
 	p.t.Helper()
-	bounds := p.awaitLinkBounds(label)
-	if mods == 0 {
-		p.w.Tester.ClickAt(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
-		return
-	}
-	p.w.Tester.ClickAtWith(mods, bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+	clickCenter(p.w.Tester, p.awaitLinkBounds(label), mods)
 }
 
 func (p *assistantResourceProbe) clickTranscriptFileOpen(fileName string) {
