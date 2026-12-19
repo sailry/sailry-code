@@ -108,31 +108,37 @@ func (a *app) pick(source string) {
 	if ch.ID == "" {
 		tree = ""
 	}
-	host, d := a.host, th.composer
+	host := a.host
 	go func() {
-		path, err := pickFile(th.ctx, source)
+		path, pickErr := pickFile(th.ctx, source)
 		if path != "" && (runtime.GOOS == "ios" || runtime.GOOS == "android") {
 			// Both mobile system pickers return temporary copies owned by this app.
 			defer os.Remove(path)
 		}
 		var item wire.Object
-		if path != "" && err == nil && th.ctx.Err() == nil {
+		var uploadErr error
+		if path != "" && pickErr == nil && th.ctx.Err() == nil {
 			ctx, cancel := context.WithTimeout(host, 3*time.Minute)
 			defer cancel()
-			item, err = client.Upload(ctx, tree, path)
+			item, uploadErr = client.Upload(ctx, tree, path)
 		}
-		a.post(host, func() {
-			defer a.finishFailure()
-			d.attaching = false
-			if err != nil && th.ctx.Err() == nil {
-				d.issue = i18n.T("attachment_upload_failed")
-				return
-			}
-			if item != nil && !slices.ContainsFunc(d.files, func(v inbox.Attachment) bool { return v.Item["id"] == item["id"] }) {
-				d.files = append(d.files, inbox.Attachment{Item: item})
-			}
-		})
+		a.post(host, func() { a.finishAttachment(th, item, pickErr, uploadErr) })
 	}()
+}
+
+func (a *app) finishAttachment(th *thread, item wire.Object, pickErr, uploadErr error) {
+	defer a.finishFailure()
+	d := th.composer
+	d.attaching = false
+	// Closing the thread cancels only the picker. A host upload can finish
+	// after the same draft has been reopened on a new thread.
+	if uploadErr != nil || pickErr != nil && th.ctx.Err() == nil {
+		d.issue = i18n.T("attachment_upload_failed")
+		return
+	}
+	if item != nil && !slices.ContainsFunc(d.files, func(v inbox.Attachment) bool { return v.Item["id"] == item["id"] }) {
+		d.files = append(d.files, inbox.Attachment{Item: item})
+	}
 }
 
 func (a *app) removeFile(index int, file inbox.Attachment) {
