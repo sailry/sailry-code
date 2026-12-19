@@ -7,6 +7,7 @@ case "${1:-}" in
 Usage: ./dev.sh [build|test|vet GO_ARGUMENTS...]
        ./dev.sh desktop [dev|demo [LANG] [reset]|NAME]
        ./dev.sh native[-build] | event [source|history] [FILTERS...] | trace [FILTERS...]
+       ./dev.sh perf [quick|full|soak|compare|baseline|render] [OPTIONS...]
 No command: prepare the exact Harness SDK pin and .runtime/go.work; no submodules.
 For local commands, a root go.work can use Code and a local Harness checkout.
 Code preinstalls no plugins or themes; their repositories are not build dependencies.
@@ -31,8 +32,8 @@ Only clean, managed, detached checkouts are reused; mismatched pins, development
 checkouts and custom workspaces are never overwritten. First setup needs network.
 HELP
     exit 0 ;;
-  '' | build | test | vet | desktop | native | native-build | event | trace) ;;
-  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | desktop [dev|demo [LANG] [reset]|NAME] | native[-build] | event [source|history] [FILTERS...] | trace [FILTERS...]' >&2; exit 2 ;;
+  '' | build | test | vet | desktop | native | native-build | event | trace | perf) ;;
+  *) echo 'usage: ./dev.sh [build|test|vet GO_ARGUMENTS...] | perf [MODE] | desktop [dev|demo [LANG] [reset]|NAME] | native[-build] | event [source|history] [FILTERS...] | trace [FILTERS...]' >&2; exit 2 ;;
 esac
 mode=${1:-}
 demo_lang=
@@ -232,7 +233,7 @@ case "$mode" in
     exec go "${arguments[@]}" ;;
 esac
 if test $# -gt 0; then
-  if test "${1:-}" = test && test -z "${SAILRY_TURSO_LIB:-}"; then
+  if [[ $mode == test || $mode == perf ]] && test -z "${SAILRY_TURSO_LIB:-}"; then
     case "$(uname -s)" in
       Darwin) _plat=darwin; _lib=libturso_sync_sdk_kit.dylib ;;
       Linux) _plat=linux; _lib=libturso_sync_sdk_kit.so ;;
@@ -247,6 +248,10 @@ if test $# -gt 0; then
     if test -n "$_plat" && test -n "$_arch" && test -f "$harness/.runtime/native/$_plat-$_arch/$_lib"; then
       export SAILRY_TURSO_LIB=$harness/.runtime/native/$_plat-$_arch/$_lib
     fi
+  fi
+  if test "$mode" = perf; then
+    shift
+    exec go run ./tools/perf "$@"
   fi
   exec go "$@"
 fi

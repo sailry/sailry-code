@@ -44,6 +44,26 @@ build *args:
 test *args:
     if [ $# -eq 0 ]; then set -- ./...; fi; bash dev.sh test "$@"
 
+# Run isolated performance scenarios. See tools/perf/README.md for budgets and profiles.
+perf:
+    bash dev.sh perf quick
+
+# Use the larger fixtures and exercise recovery, multi-agent and memory workloads.
+perf-full:
+    bash dev.sh perf full
+
+# Repeatedly switch real persisted sessions for the specified Go duration.
+perf-soak duration="30m":
+    bash dev.sh perf soak -duration={{ quote(duration) }}
+
+# Explicitly accept the latest passing run of this mode as its baseline.
+perf-baseline mode="quick":
+    bash dev.sh perf baseline {{ quote(mode) }}
+
+# Recheck the last report against an existing matching baseline, without rerunning tests.
+perf-compare mode="quick":
+    bash dev.sh perf compare {{ quote(mode) }}
+
 # Check idle pages, long histories and child tabs in isolated processes (640 to 3072 MiB).
 stress-memory mib="640":
     #!/usr/bin/env bash

@@ -18,6 +18,10 @@ Contribute here in **`sailry-code`** for:
 - Product identity, `~/.sailry-code` / legacy migration (`internal/product`), and Code's Mobile views (`internal/mobile`)
 - Desktop, Host, and Mobile packaging, signing, and end-user releases (`cmd/*`, `.github/`)
 
+## Performance regression
+
+Use `just perf` for the isolated desktop and storage scenarios. See the [performance guide](tools/perf/README.md) for larger workloads, soak runs, local baselines, failure profiles and measurement boundaries.
+
 ## Selecting modules
 
 The Desktop and Host packages and `just desktop` use `cmd/code.tags` to omit
