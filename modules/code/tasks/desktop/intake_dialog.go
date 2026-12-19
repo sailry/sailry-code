@@ -249,6 +249,9 @@ func renderPromotion(c *ui.Context, b *boardView) {
 					req["targets"] = []protocol.ProjectID{linked.Project}
 					req["link"] = linked.ID
 					req["owner"] = ""
+				} else {
+					req["dispatch"] = true
+					req["locale"] = c.Locale()
 				}
 				if len(d.items) > 1 {
 					delete(req, "id")
@@ -260,8 +263,14 @@ func renderPromotion(c *ui.Context, b *boardView) {
 					}
 					req["batch"] = refs
 				}
+				failed := i18n.T(c, "tasks_queue_dispatch_failed")
+				var dispatchFailed bool
 				b.runAsyncMutation(func(s view.Services) error {
-					_, err := callTasksModule[json.RawMessage](s, context.Background(), "triage_promote", protocol.ProjectID{}, req)
+					out, err := callTasksModule[struct {
+						Failed *int `json:"dispatch_failed"`
+					}](s, context.Background(), "triage_promote", protocol.ProjectID{}, req)
+					// Older hosts create the card but leave a dispatch request open.
+					dispatchFailed = req["dispatch"] == true && (out.Failed == nil || *out.Failed > 0)
 					return err
 				}, func(err error) {
 					d.busy = false
@@ -270,6 +279,9 @@ func renderPromotion(c *ui.Context, b *boardView) {
 						return
 					}
 					closeDialog()
+					if dispatchFailed {
+						b.postFailedToast(failed)
+					}
 				})
 			})
 		})
@@ -287,8 +299,12 @@ func (v *intakeWindow) noticeAction(c *ui.Context, m service.InboxItem, can bool
 				return
 			}
 			*busy = true
+			req := map[string]any{"id": m.ID}
+			if action == "source_start" {
+				req["locale"] = c.Locale()
+			}
 			v.b.runAsyncMutation(func(s view.Services) error {
-				_, err := callTasksModule[json.RawMessage](s, context.Background(), action, m.Project, map[string]uint64{"id": m.ID})
+				_, err := callTasksModule[json.RawMessage](s, context.Background(), action, m.Project, req)
 				return err
 			}, func(err error) { *busy = false; v.b.intakeResult(err) })
 		}

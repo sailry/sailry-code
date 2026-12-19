@@ -1725,20 +1725,8 @@ func (data *storeData) finishPromotion(triage *TriageItem, cardID uint64, now in
 // PromoteToProjects commits all selected tasks and the source disposition together.
 // The source may have changed since the desktop opened its confirmation dialog.
 func (s *Store) PromoteToProjects(project protocol.ProjectID, id uint64, node protocol.NodeID, targets []protocol.ProjectID, owner, actor, title string, link uint64) (TriageItem, []Item, error) {
-	s.lock()
-	defer s.unlock()
-	data, err := s.load()
-	if err != nil {
-		return TriageItem{}, nil, err
-	}
-	result, cards, err := data.promoteToProjects(project, id, node, targets, owner, actor, title, link, nil)
-	if err != nil {
-		return TriageItem{}, nil, err
-	}
-	if err := s.save(data); err != nil {
-		return TriageItem{}, nil, err
-	}
-	return result, cards, nil
+	result, err := s.PromoteFeedback([]FeedbackTarget{{Project: project, ID: id}}, node, targets, Draft{Owner: owner, CreatedBy: actor, Title: title}, link)
+	return result.Triage, result.Cards, err
 }
 
 // MaxFeedbackBatch limits one inbox mutation.
@@ -1753,18 +1741,41 @@ type FeedbackTarget struct {
 // PromoteFeedbackBatch validates each binding against the same snapshot and
 // saves once. A stale selection or invalid link leaves the entire batch open.
 func (s *Store) PromoteFeedbackBatch(batch []FeedbackTarget, node protocol.NodeID, targets []protocol.ProjectID, owner, actor string, link uint64) error {
+	_, err := s.PromoteFeedback(batch, node, targets, Draft{Owner: owner, CreatedBy: actor}, link)
+	return err
+}
+
+// FeedbackPromotion includes card details for a single selection and only the
+// start decisions created by this commit, never older pending decisions.
+type FeedbackPromotion struct {
+	Triage TriageItem
+	Cards  []Item
+	Starts []InboxItem
+}
+
+// PromoteFeedback commits the entire selection before exposing new decisions
+// to the caller. The caller, not the source, decides whether to send them.
+func (s *Store) PromoteFeedback(batch []FeedbackTarget, node protocol.NodeID, targets []protocol.ProjectID, draft Draft, link uint64) (FeedbackPromotion, error) {
 	s.lock()
 	defer s.unlock()
 	data, err := s.load()
 	if err != nil {
-		return err
+		return FeedbackPromotion{}, err
 	}
+	var result FeedbackPromotion
 	for _, ref := range batch {
-		if _, _, err := data.promoteToProjects(ref.Project, ref.ID, node, targets, owner, actor, "", link, nil); err != nil {
-			return err
+		triage, cards, err := data.promoteToProjects(ref.Project, ref.ID, node, targets, draft, link, nil, &result.Starts)
+		if err != nil {
+			return FeedbackPromotion{}, err
+		}
+		if len(batch) == 1 {
+			result.Triage, result.Cards = triage, cards
 		}
 	}
-	return s.save(data)
+	if err := s.save(data); err != nil {
+		return FeedbackPromotion{}, err
+	}
+	return result, nil
 }
 
 // RouteFeedback promotes a poll batch with one load and one commit. A replay,
@@ -1782,7 +1793,7 @@ func (s *Store) RouteFeedback(src ProjectSource, node protocol.NodeID, ids ...ui
 	}
 	var created []uint64
 	for _, id := range ids {
-		_, cards, err := data.promoteToProjects(src.Project, id, node, targets, src.SubscriptionContact, "system:inbox", "", 0, &src)
+		_, cards, err := data.promoteToProjects(src.Project, id, node, targets, Draft{Owner: src.SubscriptionContact, CreatedBy: "system:inbox"}, 0, &src, nil)
 		if errors.Is(err, ErrRevisionConflict) || errors.Is(err, ErrTriageItemNotFound) {
 			continue
 		}
@@ -1799,7 +1810,8 @@ func (s *Store) RouteFeedback(src ProjectSource, node protocol.NodeID, ids ...ui
 	return created, nil
 }
 
-func (data *storeData) promoteToProjects(project protocol.ProjectID, id uint64, node protocol.NodeID, targets []protocol.ProjectID, owner, actor, title string, link uint64, expected *ProjectSource) (TriageItem, []Item, error) {
+func (data *storeData) promoteToProjects(project protocol.ProjectID, id uint64, node protocol.NodeID, targets []protocol.ProjectID, draft Draft, link uint64, expected *ProjectSource, starts *[]InboxItem) (TriageItem, []Item, error) {
+	owner := draft.Owner
 	if !validProjectSet(targets) || link != 0 && len(targets) != 1 {
 		return TriageItem{}, nil, errors.New("invalid target projects")
 	}
@@ -1852,14 +1864,18 @@ func (data *storeData) promoteToProjects(project protocol.ProjectID, id uint64, 
 		if expected != nil && (existed || !currentContactLead(owner)) {
 			return TriageItem{}, nil, ErrRevisionConflict
 		}
-		card, err := data.triageCard(*t, pid, node, owner, "", actor, title, "", nil, now)
+		card, err := data.triageCard(*t, pid, node, owner, "", draft.CreatedBy, draft.Title, draft.Description, draft.AcceptanceCriteria, now)
 		if err != nil {
 			return TriageItem{}, nil, err
 		}
 		if !existed && currentContactLead(owner) {
 			notice := InboxItem{Key: SourceStartKey(card.ID), Kind: InboxDecision, Project: pid, Item: card.ID, Recipient: owner, SourceID: t.SourceID, Title: TruncateUTF8Bytes(card.Title, maxInboxTitleBytes), Body: TruncateUTF8Bytes(t.Summary, maxInboxBodyBytes)}
-			if _, _, _, err := data.upsertInboxItem(notice, now, false); err != nil {
+			entry, created, _, err := data.upsertInboxItem(notice, now, false)
+			if err != nil {
 				return TriageItem{}, nil, err
+			}
+			if created && starts != nil {
+				*starts = append(*starts, entry)
 			}
 		}
 		cards = append(cards, card)

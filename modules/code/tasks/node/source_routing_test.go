@@ -24,6 +24,35 @@ func (h *sourceRoutingTestHost) ListStandingApprovals(_ context.Context, project
 	}
 	return []protocol.StandingApproval{{ID: protocol.NewStandingApprovalID(), Revision: 1, Operation: protocol.ToolOperationStartProjectTask, Module: assistantModuleID, Scope: protocol.StandingApprovalScope{Project: project}, CreatedAtMs: 1}}, nil
 }
+func TestSourceDispatchSummary(t *testing.T) {
+	for locale, want := range map[string]string{
+		"zh-CN":      "请处理任务 #T-20",
+		"zh_Hant_TW": "請處理任務 #T-20",
+		"en-US":      "Please handle task #T-20",
+		"":           "#T-20",
+	} {
+		if got := sourceDispatchSummary(locale, "", 20); got != want {
+			t.Errorf("%q: %q, want %q", locale, got, want)
+		}
+	}
+	for locale, want := range map[string]string{
+		"zh-CN": "请处理 @Checkout 的任务 #T-20",
+		"zh-TW": "請處理 @Checkout 的任務 #T-20",
+		"en":    "Please handle task #T-20 in @Checkout",
+		"":      "#T-20 (@Checkout)",
+	} {
+		if got := sourceDispatchSummary(locale, "@Checkout", 20); got != want {
+			t.Errorf("%q: %q, want %q", locale, got, want)
+		}
+	}
+	for locale := range triageHandoffOrigin().Locales {
+		got := sourceDispatchSummary(locale, "Checkout", 20)
+		if !strings.Contains(got, "#T-20") || !strings.Contains(got, "@Checkout") || (locale != "en" && strings.HasPrefix(got, "Please")) {
+			t.Errorf("%s: %q", locale, got)
+		}
+	}
+}
+
 func TestSourceRouting(t *testing.T) {
 	for _, tc := range []struct {
 		mode        string
@@ -73,7 +102,7 @@ func TestSourceRouting(t *testing.T) {
 					t.Fatalf("pending %v, turns %d", inbox, len(host.turns))
 				}
 				start := func() error {
-					input, _ := json.Marshal(map[string]uint64{"id": inbox[0].ID})
+					input, _ := json.Marshal(map[string]any{"id": inbox[0].ID, "locale": "zh-CN"})
 					_, err := svc.Call(ctx, host.LocalNodeID(), protocol.NewRequestID(), protocol.NativeModuleCall{Scope: protocol.NativeModuleScopeProfile, ProjectID: pid, Action: "source_start", Input: input})
 					return err
 				}
@@ -86,6 +115,13 @@ func TestSourceRouting(t *testing.T) {
 			}
 			if len(host.turns) != 1 || strings.Contains(host.turns[0].Message.Text, "External text") || !host.turns[0].AutoStart || host.turns[0].IdempotencyKey == "" {
 				t.Fatalf("unsafe or missing dispatch %v", host.turns)
+			}
+			msg := host.turns[0].Message
+			if !strings.Contains(msg.Text, "#T-1") || strings.Contains(msg.Text, pid.String()) || strings.Contains(msg.Text, "dispatch_project_task") || !strings.Contains(msg.Context, pid.String()) || !strings.Contains(msg.Context, "list_project_tasks") || !strings.Contains(msg.Context, "dispatch_project_task") {
+				t.Fatalf("expected separate dispatch summary and model instructions: %+v", msg)
+			}
+			if !tc.auto && !strings.Contains(msg.Text, "请处理") {
+				t.Fatalf("manual dispatch ignored locale: %q", msg.Text)
 			}
 			ev := native.TurnCompletionEvent{OriginModule: bot.ModuleID, OriginLabel: triageHandoffOriginLabel, Turn: protocol.TurnID{21}, Session: host.turns[0].Session, Status: protocol.ConversationStatusFailed}
 			if tc.auto {
