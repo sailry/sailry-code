@@ -64,7 +64,7 @@ func TestConnectionEditorsKeepCompositionAndDraft(t *testing.T) {
 	if page.notice != "" || !v.Focused("Channel name") || page.page != "connection" {
 		t.Fatal("save submitted an incomplete name or lost focus")
 	}
-	v.Type("中")
+	v.Type("★")
 	expireWarning(v)
 	tap(t, v, "Save")
 	if page.notice == "" || !v.HasText(page.notice) || !v.Focused("Channel name") {
@@ -81,10 +81,10 @@ func TestConnectionEditorsKeepCompositionAndDraft(t *testing.T) {
 	if page.page != "connection" || !v.Focused("Request headers") {
 		t.Fatal("save submitted incomplete headers or lost focus")
 	}
-	v.Type("文")
+	v.Type("♫")
 	expireWarning(v)
 	tap(t, v, "Save")
-	if page.page != "channel" || page.provider["name"] != "My 中!" || page.provider["api"] != "anthropic" || child(page.provider, "headers")["X-Test"] != "文" {
+	if page.page != "channel" || page.provider["name"] != "My ★!" || page.provider["api"] != "anthropic" || child(page.provider, "headers")["X-Test"] != "♫" {
 		t.Fatalf("draft not committed: %s %s", page.page, page.notice)
 	}
 	checkEffects(t, v)
@@ -101,7 +101,7 @@ func TestModelEditorsAndDiscovery(t *testing.T) {
 	if page.page != "model" || !v.Focused("Model ID") {
 		t.Fatal("the header submitted during composition")
 	}
-	v.Type("一")
+	v.Type("♪")
 	expireWarning(v)
 	tap(t, v, "Reasoning")
 	checkBindings(t, v)
@@ -119,7 +119,7 @@ func TestModelEditorsAndDiscovery(t *testing.T) {
 	v.Type("6")
 	expireWarning(v)
 	tap(t, v, "Add level", "4096", "Save")
-	if page.page != "channel" || !v.HasText("example一") {
+	if page.page != "channel" || !v.HasText("example♪") {
 		t.Fatalf("missing saved model: %v", v.Texts())
 	}
 	tap(t, v, "Discover models", "gpt-4.1", "Search models")

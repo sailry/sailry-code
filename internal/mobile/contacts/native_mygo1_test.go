@@ -51,7 +51,7 @@ func TestNativeEditorKeepsMarkedTextAndFocus(t *testing.T) {
 	if exits != 0 || !tt.Focused("Enter name") || v.name != "A" || avatars != 5 {
 		t.Fatalf("name composition lost: %q, exits=%d avatars=%d", v.name, exits, avatars)
 	}
-	tt.Type("中")
+	tt.Type("★")
 	tap(t, tt, "Short introduction")
 	tt.Type("description")
 	tap(t, tt, "Role and responsibilities")
@@ -61,7 +61,7 @@ func TestNativeEditorKeepsMarkedTextAndFocus(t *testing.T) {
 	if exits != 0 || !tt.Focused("Role and responsibilities") {
 		t.Fatal("submitted or blurred the marked multiline field")
 	}
-	tt.Type("好")
+	tt.Type("☀")
 	tap(t, tt, "Choose model")
 	if !tt.HasText("Choose model") || !v.Back() {
 		t.Fatal("external back did not consume model selection")
@@ -72,7 +72,7 @@ func TestNativeEditorKeepsMarkedTextAndFocus(t *testing.T) {
 	}
 	tap(t, tt, "Save")
 	p := child(child(scope, "demo"), "role:"+v.id)
-	if exits != 1 || p["name"] != "A中" || p["description"] != "description" || p["instructions"] != "line 1\n好" || child(p, "appearance")["icon"] != icons[1] {
+	if exits != 1 || p["name"] != "A★" || p["description"] != "description" || p["instructions"] != "line 1\n☀" || child(p, "appearance")["icon"] != icons[1] {
 		t.Fatalf("submitted %v, exits=%d", p, exits)
 	}
 	checkBindings(t, tt)
@@ -128,11 +128,11 @@ func TestNativeRosterKeepsDraftAcrossLayoutAndSelection(t *testing.T) {
 	if !tt.Focused("Short introduction") || v.lead != first || tt.HasText("Remove unavailable member") {
 		t.Fatalf("draft or selection lost after removing missing coordinator: %v", tt.Texts())
 	}
-	tt.Type("新")
+	tt.Type("☁")
 	tap(t, tt, "Two")
 	tap(t, tt, "Set lead")
 	tt.Resize(390, 860)
-	if v.description != "draft新" || v.lead != second || !tt.HasText("Choose model, Two, Follow assistant") {
+	if v.description != "draft☁" || v.lead != second || !tt.HasText("Choose model, Two, Follow assistant") {
 		t.Fatalf("missing selected member or draft: %q %v", v.description, tt.Texts())
 	}
 	checkBindings(t, tt)

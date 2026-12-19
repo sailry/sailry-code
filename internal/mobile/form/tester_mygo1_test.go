@@ -70,7 +70,7 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 		}
 	}
 	tap("Name")
-	v.Type("A界B")
+	v.Type("A☆B")
 	name.SetTextSelection(1, 2)
 	v.Compose("zhong", 5)
 	tap("Save")
@@ -79,8 +79,8 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 	if len(saved) != 0 || !v.Focused("Name") || !v.HasText("Composing") || a.Peek() != "AB" {
 		t.Fatalf("submit lost the marked selection: %q, saved %q", a.Peek(), saved)
 	}
-	v.Type("中")
-	if a.Peek() != "A中B" || v.HasText("Composing") {
+	v.Type("★")
+	if a.Peek() != "A★B" || v.HasText("Composing") {
 		t.Fatalf("candidate did not replace the selection: %q", a.Peek())
 	}
 	v.Compose("ni", 2)
@@ -99,7 +99,7 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 		t.Fatal("removed editor retained native focus or blocked submission")
 	}
 	tap("Save")
-	if len(saved) != 1 || saved[0] != "A中B:text" {
+	if len(saved) != 1 || saved[0] != "A★B:text" {
 		t.Fatalf("save after removal: %q", saved)
 	}
 	show.Set(true)
@@ -111,16 +111,16 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 	if len(saved) != 1 || !v.Focused("Body") {
 		t.Fatalf("remounted field lost its guard: %q", saved)
 	}
-	v.Type("新")
+	v.Type("☁")
 	tap("Save")
-	if len(saved) != 2 || saved[1] != "A中B:新" {
+	if len(saved) != 2 || saved[1] != "A★B:☁" {
 		t.Fatalf("save after replacing multiline selection: %q", saved)
 	}
 	checkBindings(t, v)
 }
 
 func TestModelSearchKeepsCompositionAcrossSplit(t *testing.T) {
-	models := []inbox.ModelOption{{Provider: wire.Object{"id": "channel"}, Model: wire.Object{"id": "a中"}}}
+	models := []inbox.ModelOption{{Provider: wire.Object{"id": "channel"}, Model: wire.Object{"id": "a★"}}}
 	v := modelTester(t, func(c *ui.Context) {
 		ModelList(c, models, nil, func(c *ui.Context, m inbox.ModelOption) { modelLabel(c, "matched "+wire.String(m.Model, "id")) })
 	})
@@ -133,12 +133,12 @@ func TestModelSearchKeepsCompositionAcrossSplit(t *testing.T) {
 	}
 	v.Compose("zhong", 5)
 	v.Resize(640, 235)
-	if _, ok := v.Find("Clear search"); ok || !v.Focused("Search models") || !v.HasText("matched a中") {
+	if _, ok := v.Find("Clear search"); ok || !v.Focused("Search models") || !v.HasText("matched a★") {
 		t.Fatal("split layout lost composition, focus or committed results")
 	}
-	v.Type("中")
+	v.Type("★")
 	v.Resize(320, 440)
-	if _, ok := v.Find("Clear search"); !ok || !v.Focused("Search models") || !v.HasText("matched a中") {
+	if _, ok := v.Find("Clear search"); !ok || !v.Focused("Search models") || !v.HasText("matched a★") {
 		t.Fatal("search did not retain the committed candidate")
 	}
 	checkBindings(t, v)

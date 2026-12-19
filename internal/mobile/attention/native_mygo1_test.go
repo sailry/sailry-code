@@ -48,8 +48,8 @@ func TestPendingEditorSurvivesLiveUpdates(t *testing.T) {
 	if v.focus != "question" || !screen.Focused("Your answer") {
 		t.Fatal("submitted a marked composition")
 	}
-	screen.Type("中")
-	if v.drafts[v.focus].text != "A中" {
+	screen.Type("★")
+	if v.drafts[v.focus].text != "A★" {
 		t.Fatal("lost committed draft")
 	}
 	mounted.Set(false)
