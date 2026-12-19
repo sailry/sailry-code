@@ -9,6 +9,29 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestTerminalThemeColors(t *testing.T) {
+	appearance := protocol.TerminalAppearance{
+		Foreground: protocol.TerminalRgb{Red: 255, Green: 128, Blue: 17},
+		Background: protocol.TerminalRgb{},
+	}
+	for i := range appearance.Palette {
+		appearance.Palette[i] = protocol.TerminalRgb{Red: uint8(i), Green: uint8(255 - i), Blue: uint8(i * 13)}
+	}
+	theme := terminalTheme(appearance)
+	check := func(want protocol.TerminalRgb, r, g, b, a uint8) {
+		t.Helper()
+		if r != want.Red || g != want.Green || b != want.Blue || a != 255 {
+			t.Errorf("terminal color = (%d, %d, %d, %d), want opaque %+v", r, g, b, a, want)
+		}
+	}
+	fg, bg := theme.Foreground, theme.Background
+	check(appearance.Foreground, fg.R, fg.G, fg.B, fg.A)
+	check(appearance.Background, bg.R, bg.G, bg.B, bg.A)
+	for i, color := range theme.Palette {
+		check(appearance.Palette[i], color.R, color.G, color.B, color.A)
+	}
+}
+
 func TestWorkspaceTerminalRequiresSandbox(t *testing.T) {
 	service := New(t.Context(), protocol.NodeID{1}, nil)
 	t.Cleanup(func() { _ = service.Close() })

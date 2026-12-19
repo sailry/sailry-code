@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	myterminal "github.com/egoist/mygo/plugins/terminal"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -431,10 +430,9 @@ func (service *Service) Close() error {
 }
 
 func terminalTheme(appearance protocol.TerminalAppearance) *myterminal.Theme {
-	color := func(value protocol.TerminalRgb) ui.Color { return ui.RGB(value.Red, value.Green, value.Blue) }
-	theme := &myterminal.Theme{Foreground: color(appearance.Foreground), Background: color(appearance.Background)}
+	theme := &myterminal.Theme{Foreground: terminalColor(appearance.Foreground), Background: terminalColor(appearance.Background)}
 	for index, entry := range appearance.Palette {
-		theme.Palette[index] = color(entry)
+		theme.Palette[index] = terminalColor(entry)
 	}
 	return theme
 }

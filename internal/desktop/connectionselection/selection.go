@@ -10,7 +10,7 @@ import (
 // Selection tracks the chosen rows and the starting point of a Shift range.
 // Its zero value is ready to use. Callers supply the current visible row order.
 type Selection[K comparable] struct {
-	selected ui.Selection[K]
+	selected map[K]bool
 	anchor   K
 	anchored bool
 }
@@ -21,6 +21,9 @@ func (s *Selection[K]) Click(key K, order []K, mods ui.Modifiers) bool {
 	end := slices.Index(order, key)
 	if end < 0 || mods&^(ui.Cmd|ui.Shift) != 0 {
 		return false
+	}
+	if s.selected == nil {
+		s.selected = make(map[K]bool)
 	}
 	add := mods&ui.Cmd != 0
 	if mods&ui.Shift != 0 {
@@ -33,36 +36,36 @@ func (s *Selection[K]) Click(key K, order []K, mods ui.Modifiers) bool {
 			s.anchor, s.anchored = key, true
 		}
 		if !add {
-			s.selected.Clear()
+			clear(s.selected)
 		}
 		for _, row := range order[min(start, end) : max(start, end)+1] {
-			s.selected.Add(row)
+			s.selected[row] = true
 		}
 		return false
 	}
 
 	s.anchor, s.anchored = key, true
 	if !add {
-		s.selected.Clear()
+		clear(s.selected)
 	}
-	if add && s.selected.Has(key) {
-		s.selected.Remove(key)
+	if add && s.selected[key] {
+		delete(s.selected, key)
 	} else {
-		s.selected.Add(key)
+		s.selected[key] = true
 	}
 	return !add
 }
 
 // Has reports whether the row is selected.
-func (s *Selection[K]) Has(key K) bool { return s.selected.Has(key) }
+func (s *Selection[K]) Has(key K) bool { return s.selected[key] }
 
 // Visible returns the selected rows in visible order, without duplicates.
 func (s *Selection[K]) Visible(order []K) []K {
-	if s.selected.Len() == 0 {
+	if len(s.selected) == 0 {
 		return nil
 	}
 	var rows []K
-	seen := make(map[K]struct{}, s.selected.Len())
+	seen := make(map[K]struct{}, len(s.selected))
 	for _, key := range order {
 		if _, exists := seen[key]; !exists && s.Has(key) {
 			rows = append(rows, key)
@@ -87,7 +90,7 @@ func (s *Selection[K]) Clear() { *s = Selection[K]{} }
 
 // Remove discards a row that is no longer available.
 func (s *Selection[K]) Remove(key K) {
-	s.selected.Remove(key)
+	delete(s.selected, key)
 	if s.anchored && s.anchor == key {
 		s.anchored = false
 	}
