@@ -120,8 +120,26 @@ func accepted(chat Chat, turn wire.Object) Chat {
 	return chat
 }
 
-func admit(ctx context.Context, client wire.Client, cmd wire.Object, session string) (wire.Object, error) {
-	result, err := client.Command(ctx, cmd)
+func executeAdmission(ctx context.Context, client wire.Client, cmd wire.Object, onID func(string)) (wire.Object, error) {
+	s, ok := client.(sender)
+	if onID == nil || !ok {
+		return client.Command(ctx, cmd)
+	}
+	request, err := s.Prepare(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	if request == "" {
+		return nil, errors.New("missing prepared command")
+	}
+	if id := preparedID(request); id != "" {
+		onID(id)
+	}
+	return s.Execute(ctx, request)
+}
+
+func admit(ctx context.Context, client wire.Client, cmd wire.Object, session string, onID func(string)) (wire.Object, error) {
+	result, err := executeAdmission(ctx, client, cmd, onID)
 	if err != nil {
 		// A lost reply does not imply failed admission. Look up the original
 		// request once; never issue a second command with a fresh identity.
@@ -210,7 +228,7 @@ func Start(ctx context.Context, client wire.Client, overview Overview, chat Chat
 		}
 	}
 	// The node resolves model defaults and per-role settings at admission.
-	turn, err := admit(ctx, client, command("start_session", data), "")
+	turn, err := admit(ctx, client, command("start_session", data), "", nil)
 	if err != nil {
 		return Chat{}, err
 	}
@@ -222,13 +240,32 @@ func Send(ctx context.Context, client wire.Client, chat Chat, text string) error
 }
 
 func Submit(ctx context.Context, client wire.Client, chat Chat, draft Draft) error {
-	cmd, err := submission(chat, draft)
-	if err != nil {
-		return err
-	}
-	_, err = admit(ctx, client, cmd, chat.ID)
+	_, err := SubmitTurn(ctx, client, chat, draft)
 	return err
 }
+
+// SubmitTurn keeps the receipt identity until the watch catches up.
+func SubmitTurn(ctx context.Context, client wire.Client, chat Chat, draft Draft) (Chat, error) {
+	return SubmitTurnWithID(ctx, client, chat, draft, nil)
+}
+
+// SubmitTurnWithID calls onID synchronously before Execute when the client
+// supports prepared requests and exposes a public ID. Match it against the
+// queue item's request field, not the private request used by Check.
+func SubmitTurnWithID(ctx context.Context, client wire.Client, chat Chat, draft Draft, onID func(string)) (Chat, error) {
+	cmd, err := submission(chat, draft)
+	if err != nil {
+		return Chat{}, err
+	}
+	turn, err := admit(ctx, client, cmd, chat.ID, onID)
+	if err != nil {
+		return Chat{}, err
+	}
+	return accepted(chat, turn), nil
+}
+
+// ReceiptTurn identifies a turn returned by Start, SubmitTurn or Check.
+func (c Chat) ReceiptTurn() string { return c.turn }
 
 func submission(chat Chat, draft Draft) (wire.Object, error) {
 	message, err := draft.input()

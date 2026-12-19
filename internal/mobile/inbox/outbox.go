@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ const (
 	Checking     Delivery = "checking"
 	Unconfirmed  Delivery = "unconfirmed"
 	NotSent      Delivery = "failed"
+	Editing      Delivery = "editing"
 	VerifyOnHost Delivery = "verify"
 	Sent         Delivery = "sent"
 	maxPending            = 48
@@ -38,6 +40,31 @@ type Outgoing struct {
 	Session, Text, Turn string
 	LongTask            bool
 	State               Delivery
+	requestID           string
+}
+
+// Matches recognizes a queue update that overtook its command receipt.
+// A repeated message body is not evidence of admission.
+func (p Outgoing) Matches(m Message) bool {
+	if !m.User {
+		return false
+	}
+	if p.Turn != "" {
+		return m.Turn == p.Turn
+	}
+	return p.requestID != "" && m.Queued && wire.String(m.QueueItem, "request") == p.requestID
+}
+
+// Prepared requests include the entire command. Extract only the public ID
+// once on the worker, never decode a private command on each UI frame.
+func preparedID(request string) string {
+	var header struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal([]byte(request), &header) != nil {
+		return ""
+	}
+	return header.ID
 }
 
 type envelope struct {
@@ -47,6 +74,7 @@ type envelope struct {
 	BaseTurn   string `json:",omitempty"`
 	BaseStatus string `json:",omitempty"`
 	observed   map[string]bool
+	queueSeen  bool
 	link       uint64
 }
 
@@ -110,6 +138,7 @@ func (r *Repository) StartOutbox(parent context.Context, client sender, notify f
 		// was checkpointed, resolving it is the only safe automatic action.
 		if item.Request != "" {
 			q.items[i].State = Unconfirmed
+			q.items[i].requestID = preparedID(item.Request)
 		} else if item.State == Sending {
 			q.items[i].State = Waiting
 		} else if item.State != Waiting && item.State != NotSent && item.State != VerifyOnHost {
@@ -163,6 +192,15 @@ func (q *Outbox) changed() {
 }
 
 func (q *Outbox) Enqueue(ch Chat, text string, long bool) bool {
+	return q.enqueue(ch, text, long, 0)
+}
+
+// Retry replaces only the reserved slot. Never append a stale edit as a new send.
+func (q *Outbox) Retry(id uint64, ch Chat, text string, long bool) bool {
+	return id != 0 && q.enqueue(ch, text, long, id)
+}
+
+func (q *Outbox) enqueue(ch Chat, text string, long bool, editing uint64) bool {
 	if q == nil || ch.ID == "" || ch.revision <= 0 || strings.TrimSpace(text) == "" || len(text) > 64<<10 {
 		return false
 	}
@@ -171,14 +209,26 @@ func (q *Outbox) Enqueue(ch Chat, text string, long bool) bool {
 	if q.closed || q.ctx.Err() != nil {
 		return false
 	}
-	if len(q.items) >= maxPending {
-		q.items = slices.DeleteFunc(q.items, func(e envelope) bool { return e.State == Sent })
-		if len(q.items) >= maxPending {
+	item := envelope{Outgoing: Outgoing{ID: editing, Session: ch.ID, Text: text, LongTask: long, State: Waiting}, Revision: ch.revision}
+	if editing != 0 {
+		i := slices.IndexFunc(q.items, func(e envelope) bool {
+			return e.ID == editing && e.Session == ch.ID && e.State == Editing
+		})
+		if i < 0 {
 			return false
 		}
+		q.items[i] = item
+	} else {
+		if len(q.items) >= maxPending {
+			q.items = slices.DeleteFunc(q.items, func(e envelope) bool { return e.State == Sent })
+			if len(q.items) >= maxPending {
+				return false
+			}
+		}
+		q.nextID++
+		item.ID = q.nextID
+		q.items = append(q.items, item)
 	}
-	q.nextID++
-	q.items = append(q.items, envelope{Outgoing: Outgoing{ID: q.nextID, Session: ch.ID, Text: text, LongTask: long, State: Waiting}, Revision: ch.revision})
 	q.changed()
 	signal(q.work)
 	return true
@@ -251,8 +301,8 @@ func (q *Outbox) Messages(id string) []Outgoing {
 	return items
 }
 
-// Edit takes an unsent item back out of the queue. In-flight messages
-// cannot be withdrawn or repurposed as a second submission.
+// Edit holds the original text and position until Retry or Discard. On a
+// cold start the composer is gone, so StartOutbox restores it as NotSent.
 func (q *Outbox) Edit(id uint64) bool {
 	if q == nil {
 		return false
@@ -263,7 +313,27 @@ func (q *Outbox) Edit(id uint64) bool {
 		return false
 	}
 	for i, e := range q.items {
-		if e.ID == id && (e.State == Waiting || e.State == NotSent || e.State == VerifyOnHost) {
+		if e.ID == id && (e.State == Waiting || e.State == NotSent) {
+			q.items[i].State = Editing
+			q.changed()
+			return true
+		}
+	}
+	return false
+}
+
+// Discard is explicit: clearing the composer must not release later messages.
+func (q *Outbox) Discard(id uint64) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.ctx.Err() != nil {
+		return false
+	}
+	for i, e := range q.items {
+		if e.ID == id && (e.State == Editing || e.State == NotSent || e.State == VerifyOnHost) {
 			q.items = slices.Delete(q.items, i, i+1)
 			q.changed()
 			signal(q.work)
@@ -314,6 +384,15 @@ func (q *Outbox) Observe(id string, messages []Message) {
 	for i, e := range q.items {
 		if e.Session == id && (e.State == Sending || e.Request != "") {
 			q.items[i].observed = seen
+			// A matching host queue row warrants one receipt lookup, not
+			// a replay or an inferred success. Repeated frames must not poll.
+			if !e.queueSeen && e.requestID != "" && slices.ContainsFunc(messages, e.Matches) {
+				q.items[i].queueSeen = true
+				if e.State == Unconfirmed && q.online {
+					q.items[i].State = Checking
+					signal(q.work)
+				}
+			}
 		}
 	}
 	q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
@@ -450,10 +529,12 @@ func (q *Outbox) dispatch(e envelope, ch liveChat) {
 			}
 			return
 		}
+		id := preparedID(e.Request)
 		q.mu.Lock()
 		index := slices.IndexFunc(q.items, func(item envelope) bool { return item.ID == e.ID })
 		if index >= 0 {
 			q.items[index].Request = e.Request
+			q.items[index].requestID = id
 			q.items[index].BaseTurn, q.items[index].BaseStatus = ch.turn, ch.status
 			q.version++
 		}
@@ -507,9 +588,9 @@ func (q *Outbox) finish(e envelope, state Delivery, turn string, revision int64)
 	if state == Waiting && q.online && !exists {
 		state = NotSent
 	}
-	if state == Unconfirmed && q.online && e.link != q.link {
-		// Reconnection can win the race against the old transport's
-		// lost reply. Resolve once on the new link, without replay.
+	if state == Unconfirmed && q.online && (e.link != q.link || e.State == Sending && item.queueSeen) {
+		// Either a reconnect or the host queue can beat a lost reply.
+		// A failed lookup itself must return to the manual check control.
 		state = Checking
 	}
 	item.State, item.Turn = state, turn
@@ -520,7 +601,8 @@ func (q *Outbox) finish(e envelope, state Delivery, turn string, revision int64)
 	observed := item.observed[turn]
 	sameRun := item.BaseTurn == current.turn && item.BaseStatus == current.status && item.Revision == current.revision
 	item.Request, item.BaseTurn, item.BaseStatus = "", "", ""
-	item.observed = nil
+	item.requestID = ""
+	item.observed, item.queueSeen = nil, false
 	if state != Sent {
 		return
 	}

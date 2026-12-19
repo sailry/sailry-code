@@ -34,6 +34,11 @@ type Repository struct {
 type reader struct {
 	session string
 	stop    context.CancelCauseFunc
+	warming bool
+	// Directory readers track only the visible refresh window. Foreground
+	// releases wake their owner without polling or queueing an event per chat.
+	targets  map[string]*refreshTarget
+	released chan struct{}
 }
 
 func (r *Repository) BindMedia(conn *wire.Connection) {
@@ -46,8 +51,12 @@ func (r *Repository) BindMedia(conn *wire.Connection) {
 }
 
 func (r *Repository) subscribe(parent context.Context, session string) (context.Context, func()) {
+	return r.register(parent, &reader{session: session})
+}
+
+func (r *Repository) register(parent context.Context, f *reader) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
-	f := &reader{session: session, stop: cancel}
+	f.stop = cancel
 	r.mu.Lock()
 	switch {
 	case r.closed:
@@ -55,6 +64,11 @@ func (r *Repository) subscribe(parent context.Context, session string) (context.
 	case r.revoked:
 		cancel(ErrAccessEnded)
 	default:
+		for other := range r.readers {
+			if other.warming && other.session == f.session {
+				other.stop(context.Canceled)
+			}
+		}
 		r.readers[f] = struct{}{}
 	}
 	r.mu.Unlock()
@@ -62,6 +76,14 @@ func (r *Repository) subscribe(parent context.Context, session string) (context.
 		cancel(nil)
 		r.mu.Lock()
 		delete(r.readers, f)
+		for observer := range r.readers {
+			if observer.targets[f.session] != nil {
+				select {
+				case observer.released <- struct{}{}:
+				default:
+				}
+			}
+		}
 		r.mu.Unlock()
 	}
 }
@@ -72,9 +94,10 @@ type savedOverview struct {
 }
 
 type savedTimeline struct {
-	Session string
-	Items   []Message
-	Started map[string]int64
+	TerminalCards bool
+	Session       string
+	Items         []Message
+	Started       map[string]int64
 }
 
 const (
@@ -283,16 +306,23 @@ func (r *Repository) revoke() {
 }
 
 func (r *Repository) remove(id string) {
+	r.removeIfActive(context.Background(), id)
+}
+
+func (r *Repository) removeIfActive(ctx context.Context, id string) {
 	// Serialize with Close and Clear, but never hold the UI-facing lock
 	// while removing cached files from the route directory.
 	r.writing.Lock()
 	defer r.writing.Unlock()
 	r.mu.Lock()
-	if r.closed || r.revoked || id == "" {
+	if r.closed || r.revoked || id == "" || ctx.Err() != nil {
 		r.mu.Unlock()
 		return
 	}
 	for f := range r.readers {
+		if target := f.targets[id]; target != nil {
+			target.removed.Store(true)
+		}
 		if f.session == id {
 			f.stop(ErrAccessEnded)
 		}
@@ -303,6 +333,23 @@ func (r *Repository) remove(id string) {
 	if r.media != nil {
 		r.media.ForgetMedia(id)
 	}
+}
+
+// Recent returns an immutable, non-authoritative first frame. Never wait
+// for a cache writer or perform disk I/O on the UI thread.
+func (r *Repository) Recent(id string) (Timeline, bool) {
+	if !r.mu.TryLock() {
+		return Timeline{}, false
+	}
+	defer r.mu.Unlock()
+	if !r.closed && !r.revoked {
+		for _, p := range r.recent {
+			if p.Session == id {
+				return Timeline{Items: p.Items, Started: p.Started}, true
+			}
+		}
+	}
+	return Timeline{}, false
 }
 
 func (r *Repository) cached(ctx context.Context, id string) (savedTimeline, bool) {
@@ -337,8 +384,15 @@ func (r *Repository) cached(ctx context.Context, id string) (savedTimeline, bool
 		var v savedTimeline
 		ok, err := r.db.Read(ctx, key, &v)
 		if ok && err == nil && v.Session == id {
+			// Older clients cached cards without recording whether their run
+			// ended. Only a fresh host snapshot can confirm those cards.
+			if !v.TerminalCards {
+				for i := range v.Items {
+					v.Items[i].Deliveries = nil
+				}
+			}
 			// Older records may still carry queued or running flags.
-			v = offlinePage(id, Timeline{Items: v.Items, Started: v.Started})
+			v = offlinePage(id, Timeline{Items: splitLegacyTasks(v.Items), Started: v.Started})
 		}
 		r.mu.Lock()
 		read = generation == r.checkpoint
@@ -363,6 +417,11 @@ func (r *Repository) saveMessages(ctx context.Context, id string, t Timeline) sa
 	defer r.mu.Unlock()
 	if r.closed || r.revoked || ctx.Err() != nil {
 		return savedTimeline{}
+	}
+	for f := range r.readers {
+		if target := f.targets[id]; target != nil {
+			target.saved.Store(true)
+		}
 	}
 	r.keep(page)
 	r.stage("chat/"+id, page)
@@ -398,7 +457,7 @@ func offlinePage(id string, t Timeline) savedTimeline {
 		}
 		start--
 	}
-	p := savedTimeline{Session: id, Items: make([]Message, 0, len(t.Items)-start), Started: map[string]int64{}}
+	p := savedTimeline{Session: id, TerminalCards: true, Items: make([]Message, 0, len(t.Items)-start), Started: map[string]int64{}}
 	for _, m := range t.Items[start:] {
 		m.QueueItem, m.Running, m.Queued = nil, false, false
 		if slices.ContainsFunc(m.Activity, func(a Activity) bool { return a.Running }) {

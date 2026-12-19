@@ -149,6 +149,23 @@ func (c *Connection) Watch(ctx context.Context, args Object, receive func(Object
 	return ctx.Err()
 }
 
+// RecentView borrows the existing connection for just the first live page.
+// Unlike an open conversation it never requests older pages or tool details.
+func (c *Connection) RecentView(ctx context.Context, id string) (Object, error) {
+	w, err := c.Observe(ctx, Object{"session": id, "recent": true})
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	for ctx.Err() == nil {
+		view, err := w.Next(ctx)
+		if err != nil || view["removed"] == true || view["error"] != nil || view["connected"] == true && view["snapshot"] != nil {
+			return view, err
+		}
+	}
+	return nil, ctx.Err()
+}
+
 // Observation owns one observer. Its reader and controls share one history
 // cursor and one set of retained tool details. Close it when its page exits.
 type Observation struct {

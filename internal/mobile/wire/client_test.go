@@ -158,6 +158,29 @@ func (s *script) Call(ctx context.Context, id uint64, method string, args, dest 
 	return nil
 }
 
+type recentScript struct{ script }
+
+func (s *recentScript) Call(ctx context.Context, id uint64, method string, args, dest any) error {
+	if method == "watch_conversation" && (args.(Object)["session"] != "one" || args.(Object)["recent"] != true) {
+		return errors.New("missing scope")
+	}
+	err := s.script.Call(ctx, id, method, args, dest)
+	if method == "next" && len(s.methods) == 3 {
+		(*dest.(*Object))["snapshot"] = Object{"page": Object{"session": "one"}}
+	}
+	return err
+}
+
+func TestRecentViewClosesOnFirstSnapshot(t *testing.T) {
+	s := new(recentScript)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	view, err := (&Connection{bridge: s}).RecentView(ctx, "one")
+	if err != nil || view["snapshot"] == nil || !s.closed || !slices.Equal(s.methods, []string{"watch_conversation", "next", "next", "close"}) {
+		t.Fatalf("methods %v, error %v", s.methods, err)
+	}
+}
+
 func TestUncertainCommandUsesLookupOnly(t *testing.T) {
 	s := new(script)
 	conn := &Connection{bridge: s}

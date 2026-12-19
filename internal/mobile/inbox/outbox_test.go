@@ -55,6 +55,25 @@ func eventually(t *testing.T, condition func() bool) {
 	}
 }
 
+func TestQueuePreviewMatchesByRequestBeforeReceipt(t *testing.T) {
+	const request = `{"version":1,"id":"req","command":{"data":{"id":"other"}}}`
+	q := &Outbox{items: []envelope{{Outgoing: Outgoing{Session: "one", State: Sending, ID: 1, Text: "same", requestID: preparedID(request)}, Request: request}}}
+	m := Message{User: true, Queued: true, Text: "same", Turn: "turn", QueueItem: record{"request": "other"}}
+	p := q.Messages("one")[0]
+	if p.Matches(m) {
+		t.Fatal("equal text is not the same request")
+	}
+	m.QueueItem["request"] = "req"
+	if !p.Matches(m) {
+		t.Fatal("queue overtook command receipt; duplicate preview")
+	}
+	q.Observe("one", []Message{m})
+	q.finish(envelope{Outgoing: p}, Sent, "turn", 1)
+	if len(q.Messages("one")) != 0 {
+		t.Fatal("late receipt left a duplicate local echo")
+	}
+}
+
 func TestOutboxRestartBetweenAdmissionAndReply(t *testing.T) {
 	dir := t.TempDir()
 	r := openRepo(t, dir)
