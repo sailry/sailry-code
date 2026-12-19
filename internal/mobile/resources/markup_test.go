@@ -10,12 +10,12 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/document"
 )
 
-func TestMarkupSourceAndEdit(t *testing.T) {
+func TestMarkupSearchSourceAndEdit(t *testing.T) {
 	v := New(t.Context(), nil, object{"id": "atlas", "sample": object{}}, "files", nil, func() {})
 	defer v.Close()
 	const name = "README.md"
 	v.sample[v.samplePath(name)] = "# Header\n" + strings.Repeat("line\n", 120) + "needle\n" + strings.Repeat("line\n", 100)
-	v.openFile(name)
+	v.openFileAt(name, 122)
 	screen := ui.NewTester(v.Draw, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	settle := func() { screen.Frame(); screen.Advance(500 * time.Millisecond); screen.Frame() }
@@ -27,20 +27,17 @@ func TestMarkupSourceAndEdit(t *testing.T) {
 		settle()
 	}
 	settle()
-	click("Source")
-	v.content.ScrollTo(121, ui.Center)
-	settle()
 	hit, ok := screen.Find("122")
-	if !ok || !v.reader.ShowSource || screen.HasText("Expand") {
-		t.Fatal("missing full-page source mode", screen.Texts())
+	if !ok || !v.reader.ShowSource || v.source.hitStart != 121 || screen.HasText("Expand") {
+		t.Fatal("search did not open in full-page source mode", screen.Texts())
 	}
 	click("Preview")
 	if !screen.HasText("Header") || v.reader.ShowSource {
 		t.Fatal("missing rendered Markdown", screen.Texts())
 	}
 	click("Source")
-	if after, ok := screen.Find("122"); !ok || after.Y != hit.Y {
-		t.Fatalf("source position lost: %v -> %v", hit, after)
+	if after, ok := screen.Find("122"); !ok || after.Y != hit.Y || v.source.hitStart != 121 {
+		t.Fatalf("search position lost: %v -> %v", hit, after)
 	}
 	click("More")
 	click("Edit")
@@ -49,7 +46,7 @@ func TestMarkupSourceAndEdit(t *testing.T) {
 	}
 	click("Close")
 	if after, ok := screen.Find("122"); !ok || after.Y != hit.Y || !v.reader.ShowSource {
-		t.Fatalf("closing an unchanged editor lost the source position: %v -> %v", hit, after)
+		t.Fatalf("closing an unchanged editor lost the search hit: %v -> %v", hit, after)
 	}
 	click("More")
 	click("Edit")

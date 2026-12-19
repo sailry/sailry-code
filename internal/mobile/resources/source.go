@@ -14,6 +14,25 @@ type sourceRows struct {
 	lexer   editor.Tokenizer
 	states  []uint64
 	scratch []editor.Token
+	// A search hit spans every chunk of the same physical line.
+	hitStart, hitEnd int
+}
+
+func (s *sourceRows) locate(line int64) bool {
+	if line <= 0 || line > int64(len(s.number)) {
+		return false
+	}
+	for i := int(line) - 1; i < len(s.number); i++ {
+		if s.number[i] != int(line) {
+			continue
+		}
+		s.hitStart, s.hitEnd = i, i+1
+		for s.hitEnd < len(s.number) && s.number[s.hitEnd] == 0 {
+			s.hitEnd++
+		}
+		return true
+	}
+	return false
 }
 
 func (s *sourceRows) prepare(name string, chunks []string) {
@@ -74,7 +93,11 @@ func (s *sourceRows) draw(c *ui.Context, i int, lines []string) {
 		label = strconv.Itoa(s.number[i])
 	}
 	width := float32(max(2, len(strconv.Itoa(len(lines))))*8 + 4)
-	ui.Row(c).FillWidth().Gap(10).MinHeight(24).AlignItems(ui.Start).Children(func() {
+	row := ui.Row(c).FillWidth().Gap(10).MinHeight(24).AlignItems(ui.Start)
+	if i >= s.hitStart && i < s.hitEnd {
+		row.Background(t.Accent.Alpha(.14))
+	}
+	row.Children(func() {
 		text(c, label, 14, t.TextMuted).Width(width).Shrink(0).TextAlign(ui.End).Font("monospace").FixedLineHeight(24)
 		if lines[i] != "" {
 			ui.RichText(c, s.spans(t, i, lines)...).Grow(1).Basis(0).Font("monospace").FontSize(14).FixedLineHeight(24).Selectable()

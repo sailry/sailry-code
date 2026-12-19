@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"path"
@@ -22,6 +23,9 @@ type files struct {
 	vector                     *ui.SVG
 	source                     sourceRows
 	highlight                  *regexp.Regexp
+	matchQuery                 string
+	stopRefresh                context.CancelFunc
+	refreshFailed              bool
 	editing                    bool
 	chunks                     []string
 	content                    ui.ListState
@@ -46,8 +50,7 @@ func (v *View) directory(dir string, after any) {
 	if v.client == nil {
 		v.list = ui.ListState{}
 		v.folder = dir
-		v.matches = nil
-		v.query = ""
+		v.resetSearch()
 		v.example()
 		return
 	}
@@ -61,37 +64,103 @@ func (v *View) directory(dir string, after any) {
 		} else {
 			v.list = ui.ListState{}
 		}
-		v.folder, v.listing, v.matches, v.query = dir, data, nil, ""
+		v.folder, v.listing = dir, data
+		v.resetSearch()
 	})
+}
+
+func (v *View) cancelRefresh() {
+	if v.stopRefresh != nil {
+		v.stopRefresh()
+		v.stopRefresh = nil
+	}
+}
+
+func (v *View) resetSearch() {
+	v.cancelRefresh()
+	v.refreshFailed = false
+	v.query, v.matchQuery, v.matches, v.highlight = "", "", nil, nil
+}
+
+func searchCommand(tree, query string) object {
+	options := object{"query": query, "regex": false, "case_sensitive": false, "globs": []string{}}
+	return object{"kind": "search_files", "data": object{"worktree": tree, "options": options}}
 }
 
 func (v *View) search() {
 	query := strings.TrimSpace(v.query)
 	if query == "" {
-		v.matches = nil
+		v.resetSearch()
+		v.list = ui.ListState{}
 		return
 	}
 	if v.busy {
 		return
 	}
-	if v.client == nil {
-		v.highlight, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
-		v.searchExample(query)
-		return
-	}
-	v.fileCall("search_files", object{"options": object{"query": query, "regex": false, "case_sensitive": false, "globs": []string{}}}, func(data object) {
-		v.matches = data
+	v.cancelRefresh()
+	accept := func(data object) {
+		if strings.TrimSpace(v.query) != query {
+			return
+		}
+		v.refreshFailed = false
+		v.matchQuery, v.matches = query, data
 		v.highlight, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
 		v.list = ui.ListState{}
-	})
+	}
+	if v.client == nil {
+		accept(v.searchExample(query))
+		return
+	}
+	v.run(searchCommand(v.tree, query), false, accept)
 }
 
-func (v *View) openFile(name string) {
+// Refresh the submitted search, not an unsubmitted change in the input. Leave
+// the list mounted and the drawer dismissible while the host searches again.
+func (v *View) refreshMatches() {
+	if v.matches == nil || v.matchQuery == "" {
+		return
+	}
+	if v.client == nil {
+		v.matches = v.searchExample(v.matchQuery)
+		return
+	}
+	v.cancelRefresh()
+	v.refreshFailed = false
+	ctx, cancel := context.WithCancel(v.ctx)
+	v.stopRefresh = cancel
+	client, cmd := v.client, searchCommand(v.tree, v.matchQuery)
+	go func() {
+		out, err := client.Command(ctx, cmd)
+		if ctx.Err() != nil {
+			return
+		}
+		v.post(func() {
+			// A later save, a new search (even the same term), or Back may
+			// have cancelled this refresh after its reply was queued.
+			if ctx.Err() != nil {
+				return
+			}
+			cancel()
+			v.stopRefresh = nil
+			data, _ := out["data"].(object)
+			if err != nil || out["kind"] != "search_results" || data == nil {
+				v.matches = object{}
+				v.refreshFailed = true
+				return
+			}
+			v.matches = data
+		})
+	}()
+}
+
+func (v *View) openFile(name string) { v.openFileAt(name, 0) }
+
+func (v *View) openFileAt(name string, line int64) {
 	if v.busy || v.pending != nil || !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\\x00") {
 		return
 	}
 	if v.client == nil {
-		v.openExample(name)
+		v.openExampleAt(name, line)
 		return
 	}
 	if v.openBinary(name) {
@@ -104,7 +173,7 @@ func (v *View) openFile(name string) {
 			return
 		}
 		v.file, v.path, v.draft = data, name, content
-		v.readMode()
+		v.readAt(line)
 	})
 }
 
@@ -154,9 +223,7 @@ func (v *View) save() {
 		v.file["text"] = submitted
 		v.readMode()
 		v.example()
-		if v.matches != nil {
-			v.search()
-		}
+		v.refreshMatches()
 		v.toast = i18n.T("attachment_saved")
 		return
 	}
@@ -167,6 +234,7 @@ func (v *View) save() {
 			v.toast = i18n.T("attachment_saved")
 		}
 		v.updateFileSize(data)
+		v.refreshMatches()
 	})
 }
 
@@ -213,9 +281,7 @@ func (v *View) drawFiles(c *ui.Context) {
 			}
 			if (v.query != "" || v.matches != nil) && !input.Composing() {
 				viewport.ClearSearch(c, v.busy, func() {
-					v.query = ""
-					v.matches = nil
-					v.highlight = nil
+					v.resetSearch()
 					v.list = ui.ListState{}
 				})
 			}

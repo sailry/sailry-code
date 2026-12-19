@@ -66,7 +66,8 @@ func (v *View) check() {
 				return
 			}
 			v.leaveFile()
-			v.folder, v.listing, v.matches, v.query = folder, data, nil, ""
+			v.folder, v.listing = folder, data
+			v.resetSearch()
 			v.list, v.pending = ui.ListState{}, nil
 		})
 	case "worktree":
@@ -122,6 +123,7 @@ func (v *View) verifyFile(data object) {
 	accept := func() {
 		v.file, v.pending = data, nil
 		v.updateFileSize(data)
+		v.refreshMatches()
 		if v.dirty() {
 			v.editing = true
 		} else {

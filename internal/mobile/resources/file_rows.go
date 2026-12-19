@@ -117,6 +117,10 @@ func fileRow(c *ui.Context, name, tag string, dir bool, tap func()) {
 }
 
 func (v *View) matchRows(c *ui.Context) {
+	if v.refreshFailed {
+		note(c, i18n.T("resource_request_failed"))
+		return
+	}
 	t := c.Theme()
 	list := wire.Objects(v.matches, "matches")
 	if v.matches["truncated"] == true || v.matches["partial"] == true {
@@ -135,7 +139,10 @@ func (v *View) matchRows(c *ui.Context) {
 			item := list[i]
 			name := wire.String(item, "path")
 			ui.Column(c).FillWidth().Children(func() {
-				ui.Row(c).FillWidth().Height(70).PaddingX(16).Gap(10).AlignItems(ui.Center).Role(ui.RoleButton).Label(name).OnClick(func() { v.openFile(name) }).Children(func() {
+				ui.Row(c).FillWidth().Height(70).PaddingX(16).Gap(10).AlignItems(ui.Center).Role(ui.RoleButton).Label(name).OnClick(func() {
+					line, _ := wire.Integer(item["line_number"])
+					v.openFileAt(name, line)
+				}).Children(func() {
 					fileGlyph(c, path.Base(name), false)
 					ui.Column(c).Grow(1).Basis(0).Gap(5).Children(func() {
 						text(c, name, 15, t.Text).FillWidth().Ellipsis("…")

@@ -26,12 +26,17 @@ func (v *View) markupPreview() bool {
 	return v.markupFile() && v.file["truncated"] != true && int64(len(v.draft)) <= document.Type(v.path, "").Limit()
 }
 
-func (v *View) prepareSource() {
+func (v *View) prepareSource(line int64) {
 	v.chunks, v.source.number = document.SplitSource(v.draft)
 	v.source.prepare(v.path, v.chunks)
+	if v.source.locate(line) {
+		v.content.ScrollTo(v.source.hitStart, ui.Center)
+	}
 }
 
-func (v *View) readMode() {
+func (v *View) readMode() { v.readAt(0) }
+
+func (v *View) readAt(line int64) {
 	v.editing = false
 	v.content = ui.ListState{}
 	v.chunks = nil
@@ -42,14 +47,17 @@ func (v *View) readMode() {
 	}
 	format := document.Type(v.path, "")
 	v.vector = nil
-	if format == document.Vector && v.file["truncated"] != true && int64(len(v.draft)) <= format.Limit() {
+	// Search results refer to source lines, not rendered Markdown, HTML or SVG.
+	if line <= 0 && format == document.Vector && v.file["truncated"] != true && int64(len(v.draft)) <= format.Limit() {
 		if pic, err := ui.ParseSVG([]byte(v.draft)); err == nil {
 			v.vector = pic
 			return
 		}
 	}
-	if !v.markupPreview() {
-		v.prepareSource()
+	preview := v.markupPreview()
+	v.reader.ShowSource = line > 0 && preview
+	if line > 0 || !preview {
+		v.prepareSource(line)
 	}
 }
 
@@ -100,7 +108,7 @@ func (v *View) document(c *ui.Context, inputs *form.Fields) {
 		content := document.Content{Format: document.Type(v.path, ""), Text: v.draft, Bitmap: v.preview, Vector: v.vector}
 		v.reader.ViewWithSource(c.Key(v.path), v.Window, content, links, func() {
 			if v.chunks == nil {
-				v.prepareSource()
+				v.prepareSource(0)
 			}
 			v.sourceOrEditor(c, inputs)
 		})
@@ -228,7 +236,7 @@ func (v *View) trash() {
 				}
 				v.leaveFile()
 				v.listing = nil
-				v.matches = nil
+				v.resetSearch()
 				v.directory(v.folder, nil)
 			})
 		})

@@ -55,7 +55,7 @@ func (v *View) projectFiles() []object {
 	return active
 }
 
-func (v *View) searchExample(query string) {
+func (v *View) searchExample(query string) object {
 	var matches []object
 	for _, f := range v.projectFiles() {
 		if f["binary"] == true {
@@ -67,11 +67,12 @@ func (v *View) searchExample(query string) {
 			}
 		}
 	}
-	v.matches = object{"matches": matches}
-	v.list = ui.ListState{}
+	return object{"matches": matches}
 }
 
-func (v *View) openExample(name string) {
+func (v *View) openExample(name string) { v.openExampleAt(name, 0) }
+
+func (v *View) openExampleAt(name string, line int64) {
 	for _, item := range v.projectFiles() {
 		if item["name"] == name {
 			v.file = object{"path": name, "text": item["text"], "binary": item["binary"] == true}
@@ -80,7 +81,7 @@ func (v *View) openExample(name string) {
 			}
 			v.path = name
 			v.draft = item["text"].(string)
-			v.readMode()
+			v.readAt(line)
 			return
 		}
 	}

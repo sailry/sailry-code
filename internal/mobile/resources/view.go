@@ -135,7 +135,7 @@ func (v *View) Back() bool {
 		if v.dirty() {
 			v.confirmRemoval(i18n.T("resource_discard_unsaved_edits"), v.path, i18n.T("git_discard"), v.leaveFile)
 		} else if v.editing && v.markupFile() {
-			// The original source and reading positions are still valid.
+			// The original source, search hit and reading positions are still valid.
 			v.editing = false
 		} else if v.editing {
 			v.readMode()
@@ -143,8 +143,7 @@ func (v *View) Back() bool {
 			v.leaveFile()
 		}
 	case v.matches != nil:
-		v.matches = nil
-		v.query = ""
+		v.resetSearch()
 		v.list = ui.ListState{}
 	case v.folder != "":
 		v.directory(parentFolder(v.folder), nil)
