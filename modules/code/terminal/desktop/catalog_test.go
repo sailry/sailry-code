@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 package desktop
 
 import (
@@ -16,26 +18,28 @@ import (
 
 func TestTerminalSourceKeys(t *testing.T) {
 	files := token.NewFileSet()
-	source, err := parser.ParseFile(files, "page.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ast.Inspect(source, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
+	for _, filename := range []string{"page.go", "page_legacy.go"} {
+		source, err := parser.ParseFile(files, filename, nil, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-		key, _ := strconv.Unquote(literal.Value)
-		if !strings.HasPrefix(key, "terminal_") && !strings.HasPrefix(key, "settings_") && !strings.HasPrefix(key, "form_") {
-			return true
-		}
-		for _, language := range []string{"en", "zh-CN"} {
-			if value := testCatalog.In(language, key); value == "" || value == key {
-				t.Errorf("%s: %s is not translated in %s", files.Position(literal.Pos()), key, language)
+		ast.Inspect(source, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
 			}
-		}
-		return true
-	})
+			key, _ := strconv.Unquote(literal.Value)
+			if !strings.HasPrefix(key, "terminal_") && !strings.HasPrefix(key, "settings_") && !strings.HasPrefix(key, "form_") {
+				return true
+			}
+			for _, language := range []string{"en", "zh-CN"} {
+				if value := testCatalog.In(language, key); value == "" || value == key {
+					t.Errorf("%s: %s is not translated in %s", files.Position(literal.Pos()), key, language)
+				}
+			}
+			return true
+		})
+	}
 }
 
 func TestTerminalTranslations(t *testing.T) {

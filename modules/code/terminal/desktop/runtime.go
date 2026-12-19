@@ -12,7 +12,6 @@ import (
 	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -53,7 +52,7 @@ type terminalRuntime struct {
 	live            map[string]*liveTerminal
 	pending         map[string]bool
 	nodes           map[string]protocol.NodeID
-	paned           map[string]bool
+	views           terminalViews
 	appearance      protocol.TerminalAppearance
 	display         native.TerminalDisplay
 	focus           string
@@ -69,7 +68,6 @@ func mountRuntime(host native.TerminalRuntimeHost) native.TerminalRuntimeBinding
 		live:       map[string]*liveTerminal{},
 		pending:    map[string]bool{},
 		nodes:      map[string]protocol.NodeID{},
-		paned:      map[string]bool{},
 		appearance: protocol.TerminalAppearance{ColorScheme: protocol.TerminalColorSchemeLight},
 		display:    host.Display(),
 	}
@@ -107,11 +105,6 @@ func mountRuntime(host native.TerminalRuntimeHost) native.TerminalRuntimeBinding
 		LiveTerminalInfo:      rt.liveTerminalInfoID,
 		MountEmbedded:         rt.mountEmbedded,
 	}
-}
-
-func (rt *terminalRuntime) frame(c *ui.Context) {
-	rt.settingsFrame()
-	rt.terminalsFrame(c)
 }
 
 func (rt *terminalRuntime) closeAll() {
@@ -152,6 +145,7 @@ func (rt *terminalRuntime) attachLiveTerminal(state *liveTerminal, info protocol
 	id := info.ID.String()
 	display := rt.display
 	ctx, cancel := context.WithCancel(owner.Context)
+	defer rt.publishTerminal(id)
 	state.cancel = cancel
 	if !owner.Async(func() {
 		stream, err := owner.SubscribeTopic(ctx, protocol.Topic{Kind: "terminal", Data: info.ID})
@@ -161,6 +155,7 @@ func (rt *terminalRuntime) attachLiveTerminal(state *liveTerminal, info protocol
 			connection = &terminalConn{
 				owner: owner, ctx: ctx, cancel: cancel, stream: stream,
 				ready: make(chan struct{}), info: info, self: owner.ControllerID(),
+				controlChanged: func() { rt.publishTerminal(id) },
 			}
 			options := terminalOptions(connection, display)
 			options.OnClear = func(myterminal.Clear) bool { connection.clearScreen(); return true }
@@ -183,6 +178,7 @@ func (rt *terminalRuntime) attachLiveTerminal(state *liveTerminal, info protocol
 				}
 				return
 			}
+			defer rt.publishTerminal(id)
 			state.reading = false
 			if err != nil {
 				state.failed = true
@@ -206,6 +202,7 @@ func (rt *terminalRuntime) releaseLiveTerminal(id string) {
 		return
 	}
 	delete(rt.live, id)
+	rt.publishTerminal(id)
 	if state.cancel != nil {
 		state.cancel()
 	}
@@ -227,19 +224,7 @@ func (rt *terminalRuntime) detachNode(nodeID protocol.NodeID) {
 	}
 }
 
-func (rt *terminalRuntime) terminalView(c *ui.Context, id string) {
-	if rt.paned[id] {
-		return
-	}
-	rt.terminalScreen(c, id)
-}
-
-func (rt *terminalRuntime) terminalPane(c *ui.Context, id string) {
-	rt.paned[id] = true
-	rt.terminalScreen(c, id)
-}
-
-func (rt *terminalRuntime) terminalScreen(c *ui.Context, id string) {
+func (rt *terminalRuntime) ensureTerminal(id string) *liveTerminal {
 	state := rt.live[id]
 	if state == nil {
 		terminalID, err := protocol.ParseTerminalID(id)
@@ -251,27 +236,7 @@ func (rt *terminalRuntime) terminalScreen(c *ui.Context, id string) {
 			}
 		}
 	}
-	if state != nil && state.reading {
-		ui.Row(c.Key("attaching")).Fill().Center().Children(func() { kit.Loader(c, 20) })
-		return
-	}
-	if state == nil || state.failed || state.terminal == nil {
-		props := kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "unavailable")}
-		if state != nil && state.failed {
-			props.Extra = func() {
-				kit.Secondary(c.Key("terminal-retry"), i18n.T(c, "chat_retry")).OnClick(func() { rt.retryLiveTerminal(id, state) })
-			}
-		}
-		kit.Result(c, props).Grow(1).Justify(ui.Center)
-		return
-	}
-	screen := myterminal.View(c, state.terminal).Grow(1).MinHeight(0).FillWidth()
-	if rt.focus == id {
-		screen.Focus()
-		rt.focus = ""
-	}
-	rt.terminalControl(c, id, state)
-	rt.terminalPasteDialog(c, id, state)
+	return state
 }
 
 func (rt *terminalRuntime) retryLiveTerminal(id string, state *liveTerminal) {
@@ -290,34 +255,13 @@ func (rt *terminalRuntime) retryLiveTerminal(id string, state *liveTerminal) {
 	rt.attachLiveTerminal(state, info)
 }
 
-func (rt *terminalRuntime) terminalControl(c *ui.Context, id string, state *liveTerminal) {
-	info := state.conn.current()
-	if state.conn.controlling() || info.Status.Kind != "running" || info.Ssh != nil {
-		return
-	}
-	if info.Owner == nil {
-		if !state.claiming && state.claimed != info.Revision {
-			rt.claimLiveTerminal(id, state)
-		}
-		return
-	}
-	palette := theme.Of(c)
-	ui.Column(c.Key("terminal-control")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Background(palette.Background.Alpha(0.9)).Children(func() {
-		kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "terminal_other_controller"), Extra: func() {
-			takeLabel := i18n.T(c, "terminal_take_control")
-			kit.Primary(c.Key("terminal-take-control"), takeLabel, state.claiming).OnClick(func() { rt.claimLiveTerminal(id, state) }).Children(func() {
-				ui.Text(c, takeLabel).FontSize(kit.RowFont)
-			})
-		}})
-	})
-}
-
 func (rt *terminalRuntime) claimLiveTerminal(id string, state *liveTerminal) {
 	connection := state.conn
 	if connection == nil || state.claiming {
 		return
 	}
 	info := connection.current()
+	defer rt.publishTerminal(id)
 	state.claiming, state.claimed = true, info.Revision
 	request := state.claimRequest
 	if request == nil {
@@ -338,6 +282,7 @@ func (rt *terminalRuntime) claimLiveTerminal(id string, state *liveTerminal) {
 			if rt.live[id] != state || state.conn != connection || connection.ctx.Err() != nil {
 				return
 			}
+			defer rt.publishTerminal(id)
 			state.claimRequest = nil
 			if native.MutationRetained(err) {
 				state.claimRequest = request
@@ -574,6 +519,7 @@ func (rt *terminalRuntime) showLiveTerminal(id string) {
 		return
 	}
 	rt.focus = id
+	defer rt.publishTerminal(id)
 	rt.host.App.DropWorkspaceTerminal(id)
 	rt.host.App.RevealConversationPanel()
 	rt.host.App.Panel.Show(native.PanelTab{Kind: native.Terminal, ID: id})
@@ -596,6 +542,7 @@ func (rt *terminalRuntime) showWorkspaceTerminal(id string) {
 		return
 	}
 	rt.focus = id
+	defer rt.publishTerminal(id)
 	rt.host.App.TakePanelTab(native.PanelTab{Kind: native.Terminal, ID: id})
 	rt.host.App.OpenWorkspaceTerminal(id, derefString(info.Title))
 }
@@ -687,7 +634,6 @@ func (rt *terminalRuntime) dropTerminalTab(id string) {
 }
 
 func (rt *terminalRuntime) terminalsFrame(c *ui.Context) {
-	clear(rt.paned)
 	if c != nil {
 		rt.appearance = uiTerminalAppearance(theme.Of(c))
 	}
@@ -784,27 +730,16 @@ func (rt *terminalRuntime) holdTerminalPaste(id string, data transfer.Data) bool
 	if err != nil || !strings.ContainsAny(string(text), "\n\r") {
 		return false
 	}
+	previous := rt.paste
 	rt.paste = &terminalPaste{terminal: id, data: data.Snapshot()}
+	if previous != nil && previous.terminal != id {
+		rt.publishTerminal(previous.terminal)
+	}
+	rt.publishTerminal(id)
 	if rt.host.Wake != nil {
 		rt.host.Wake()
 	}
 	return true
-}
-
-func (rt *terminalRuntime) terminalPasteDialog(c *ui.Context, id string, state *liveTerminal) {
-	paste := rt.paste
-	if paste == nil || paste.terminal != id {
-		return
-	}
-	open := true
-	if kit.AlertDialog(c.Key(paste), &open, i18n.T(c, "terminal_paste_confirm"), i18n.T(c, "terminal_paste_warning"),
-		i18n.T(c, "settings_cancel"), i18n.T(c, "terminal_paste")) == 1 {
-		rt.paste = nil
-		state.terminal.PasteData(paste.data)
-	}
-	if !open {
-		rt.paste = nil
-	}
 }
 
 func derefString(v *string) string {

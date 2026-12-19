@@ -7,7 +7,6 @@ import (
 	myterminal "github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/codecmd"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -20,6 +19,7 @@ type embeddedTerminal struct {
 	mu      sync.Mutex
 	view    *myterminal.Terminal
 	closed  bool
+	changed func()
 }
 
 type embeddedTerminalConn struct {
@@ -52,22 +52,6 @@ func (mounted *embeddedTerminal) release() {
 	if view != nil {
 		_ = view.Close()
 	}
-}
-
-func (mounted *embeddedTerminal) draw(view *ui.Context, display native.TerminalDisplay, suspended bool, focus *string) ui.Element {
-	if mounted.state.reading || mounted.state.terminal == nil {
-		return ui.Row(view).Fill().Center().Children(func() { kit.Loader(view, 20) })
-	}
-	if display != mounted.display {
-		mounted.state.terminal.SetFont(terminalFont(display))
-		mounted.display = display
-	}
-	terminal := myterminal.View(view, mounted.state.terminal).Grow(1).MinHeight(0).FillWidth().Disabled(suspended)
-	if !suspended && *focus == mounted.id.String() {
-		terminal.Focus()
-		*focus = ""
-	}
-	return terminal
 }
 
 func (rt *terminalRuntime) mountEmbedded(
@@ -131,6 +115,9 @@ func (rt *terminalRuntime) mountEmbedded(
 			if parent.Err() != nil || closed {
 				return
 			}
+			if mounted.changed != nil {
+				defer mounted.changed()
+			}
 			mounted.state.reading = false
 			if err != nil {
 				mounted.state.failed = true
@@ -150,7 +137,7 @@ func (rt *terminalRuntime) mountEmbedded(
 		cancelFn()
 	}
 	return func(c *ui.Context, suspended bool, focus *string) {
-			mounted.draw(c, rt.host.Display(), suspended, focus)
+			rt.drawEmbedded(c, mounted, suspended, focus)
 		},
 		cancelFn,
 		mounted.release,

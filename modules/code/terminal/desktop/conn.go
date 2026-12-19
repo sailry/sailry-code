@@ -17,21 +17,22 @@ import (
 const terminalInputLimit = 4096
 
 type terminalConn struct {
-	owner      *native.TerminalNodeHost
-	ctx        context.Context
-	cancel     context.CancelFunc
-	stream     native.TopicStream
-	ready      chan struct{}
-	terminal   *myterminal.Terminal
-	close      sync.Once
-	read       sync.Mutex
-	pending    []byte
-	self       protocol.NodeID
-	mu         sync.Mutex
-	info       protocol.TerminalInfo
-	rejected   bool
-	viewport   *protocol.TerminalViewport
-	appearance *protocol.TerminalAppearance
+	owner          *native.TerminalNodeHost
+	ctx            context.Context
+	cancel         context.CancelFunc
+	stream         native.TopicStream
+	ready          chan struct{}
+	terminal       *myterminal.Terminal
+	close          sync.Once
+	read           sync.Mutex
+	pending        []byte
+	self           protocol.NodeID
+	mu             sync.Mutex
+	info           protocol.TerminalInfo
+	rejected       bool
+	viewport       *protocol.TerminalViewport
+	appearance     *protocol.TerminalAppearance
+	controlChanged func()
 }
 
 func (connection *terminalConn) current() protocol.TerminalInfo {
@@ -84,8 +85,15 @@ func (connection *terminalConn) Read(destination []byte) (int, error) {
 			return 0, errors.New("terminal stream does not match its captured terminal")
 		}
 		connection.mu.Lock()
+		old := connection.info
 		connection.info = info
 		connection.mu.Unlock()
+		if connection.controlChanged != nil && connection.owner.Enqueue != nil &&
+			(old.Status.Kind != info.Status.Kind || (old.Owner == nil) != (info.Owner == nil) ||
+				info.Owner != nil && old.Owner != nil && *old.Owner != *info.Owner ||
+				info.Owner == nil && old.Revision != info.Revision) {
+			connection.owner.Enqueue(func(*ui.Context) { connection.controlChanged() })
+		}
 		resized := false
 		if connection.terminal != nil && screen.VT.Viewport.Columns > 0 && screen.VT.Viewport.Rows > 0 {
 			cols := min(int(screen.VT.Viewport.Columns), 500)
@@ -245,30 +253,24 @@ func (connection *terminalConn) Close() error {
 }
 
 func terminalThemeAppearance(palette *myterminal.Theme) protocol.TerminalAppearance {
-	color := func(value ui.Color) protocol.TerminalRgb {
-		return protocol.TerminalRgb{Red: value.R, Green: value.G, Blue: value.B}
-	}
 	appearance := protocol.TerminalAppearance{
-		Foreground:  color(palette.Foreground),
-		Background:  color(palette.Background),
+		Foreground:  terminalRGB(palette.Foreground),
+		Background:  terminalRGB(palette.Background),
 		ColorScheme: protocol.TerminalColorSchemeLight,
 	}
 	if 299*int(palette.Background.R)+587*int(palette.Background.G)+114*int(palette.Background.B) < 128000 {
 		appearance.ColorScheme = protocol.TerminalColorSchemeDark
 	}
 	for index, entry := range palette.Palette {
-		appearance.Palette[index] = color(entry)
+		appearance.Palette[index] = terminalRGB(entry)
 	}
 	return appearance
 }
 
 func uiTerminalAppearance(p *theme.Palette) protocol.TerminalAppearance {
-	color := func(value ui.Color) protocol.TerminalRgb {
-		return protocol.TerminalRgb{Red: value.R, Green: value.G, Blue: value.B}
-	}
 	appearance := protocol.TerminalAppearance{
-		Foreground:  color(p.Foreground),
-		Background:  color(p.Background),
+		Foreground:  terminalRGB(p.Foreground),
+		Background:  terminalRGB(p.Background),
 		ColorScheme: protocol.TerminalColorSchemeLight,
 	}
 	if 299*int(p.Background.R)+587*int(p.Background.G)+114*int(p.Background.B) < 128000 {
