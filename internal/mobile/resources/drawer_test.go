@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestPatchGuttersAndCounts(t *testing.T) {
@@ -19,7 +17,7 @@ func TestDocumentDrawer(t *testing.T) {
 	sample := object{}
 	v := New(t.Context(), nil, object{"id": "atlas", "sample": sample}, "files", nil, func() {})
 	defer v.Close()
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	settle := func() { screen.Frame(); screen.Advance(700 * time.Millisecond); screen.Frame() }
 	click := func(label string) {
@@ -56,6 +54,7 @@ func TestDocumentDrawer(t *testing.T) {
 	click("More")
 	click("Edit")
 	v.draft += "\nUpdates"
+	v.publish()
 	settle()
 	drag(after.Y+10, 360)
 	if v.ask == nil || !v.dirty() {

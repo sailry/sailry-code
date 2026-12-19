@@ -111,6 +111,7 @@ func (v *View) example() {
 			}
 			files = append(files, object{"kind": "file", "name": name, "size": len(wire.String(f, "text"))})
 		}
+		v.rowsRevision++
 		v.listing = object{"entries": append(dirs, files...)}
 	case "git":
 		v.exampleGit()

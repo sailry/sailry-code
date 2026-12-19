@@ -63,7 +63,7 @@ func TestUnknownSaveRequiresFreshRead(t *testing.T) {
 		t.Fatal("accepted incomplete file")
 	}
 	h.result = fileContent("sent", "new")
-	screen := ui.NewTester(v.Draw, 320, 600)
+	screen := newTester(t, v, 320, 600)
 	screen.SetInsets(32, 0, 260, 0)
 	screen.Frame()
 	screen.Advance(320 * time.Millisecond)

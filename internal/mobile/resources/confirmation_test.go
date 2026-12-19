@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -21,7 +20,7 @@ func TestFileEditConflictKeepsDraftUntilReload(t *testing.T) {
 	if v.ask == nil || v.ask.button != "Reload" || v.pending != nil || v.issue != "" {
 		t.Fatalf("unexpected state on conflict: %+v %q", v.ask, v.issue)
 	}
-	tt := ui.NewTester(v.Draw, 390, 844)
+	tt := newTester(t, v, 390, 844)
 	tt.SetInsets(48, 0, 34, 0)
 	tt.Frame()
 	tt.Advance(350 * time.Millisecond)
@@ -78,7 +77,7 @@ func TestUnavailableFilesRetryAndBinarySize(t *testing.T) {
 	h.err = &wire.CommandError{Fault: protocol.Fault{Code: "not_found"}}
 	v.directory("", nil)
 	h.receive(t)
-	tt := ui.NewTester(v.Draw, 390, 844)
+	tt := newTester(t, v, 390, 844)
 	tt.Frame()
 	if !tt.HasText("Cannot read files") {
 		t.Fatalf("missing unavailable state: %v", tt.Texts())

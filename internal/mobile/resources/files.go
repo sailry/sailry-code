@@ -11,9 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
-	"github.com/sailry/sailry-code/internal/mobile/form"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
@@ -28,7 +26,7 @@ type files struct {
 	refreshFailed              bool
 	editing                    bool
 	chunks                     []string
-	content                    ui.ListState
+	content                    listState
 	folder, path, query, draft string
 	listing, matches, file     object
 }
@@ -48,7 +46,7 @@ func (v *View) fileCall(kind string, input object, done func(object)) {
 
 func (v *View) directory(dir string, after any) {
 	if v.client == nil {
-		v.list = ui.ListState{}
+		v.list = listState{}
 		v.folder = dir
 		v.resetSearch()
 		v.example()
@@ -62,8 +60,9 @@ func (v *View) directory(dir string, after any) {
 		if after != nil {
 			data["entries"] = append(wire.Objects(v.listing, "entries"), wire.Objects(data, "entries")...)
 		} else {
-			v.list = ui.ListState{}
+			v.list = listState{}
 		}
+		v.rowsRevision++
 		v.folder, v.listing = dir, data
 		v.resetSearch()
 	})
@@ -91,7 +90,8 @@ func (v *View) search() {
 	query := strings.TrimSpace(v.query)
 	if query == "" {
 		v.resetSearch()
-		v.list = ui.ListState{}
+		v.rowsRevision++
+		v.list = listState{}
 		return
 	}
 	if v.busy {
@@ -105,7 +105,8 @@ func (v *View) search() {
 		v.refreshFailed = false
 		v.matchQuery, v.matches = query, data
 		v.highlight, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
-		v.list = ui.ListState{}
+		v.rowsRevision++
+		v.list = listState{}
 	}
 	if v.client == nil {
 		accept(v.searchExample(query))
@@ -121,6 +122,7 @@ func (v *View) refreshMatches() {
 		return
 	}
 	if v.client == nil {
+		v.rowsRevision++
 		v.matches = v.searchExample(v.matchQuery)
 		return
 	}
@@ -144,10 +146,12 @@ func (v *View) refreshMatches() {
 			v.stopRefresh = nil
 			data, _ := out["data"].(object)
 			if err != nil || out["kind"] != "search_results" || data == nil {
+				v.rowsRevision++
 				v.matches = object{}
 				v.refreshFailed = true
 				return
 			}
+			v.rowsRevision++
 			v.matches = data
 		})
 	}()
@@ -184,7 +188,7 @@ func (v *View) leaveFile() {
 	v.source = sourceRows{}
 	v.editing = false
 	v.chunks = nil
-	v.content = ui.ListState{}
+	v.content = listState{}
 	v.file, v.path, v.draft, v.issue = nil, "", "", ""
 }
 func (v *View) dirty() bool { return v.file != nil && wire.String(v.file, "text") != v.draft }
@@ -244,6 +248,9 @@ func (v *View) updateFileSize(data object) {
 	}
 	for _, row := range wire.Objects(v.listing, "entries") {
 		if path.Join(v.folder, wire.String(row, "name")) == v.path {
+			if v.matches == nil {
+				v.rowsRevision++
+			}
 			row["size"] = data["size"]
 			break
 		}
@@ -268,63 +275,6 @@ func formatSize(value any) string {
 	return ""
 }
 
-func (v *View) drawFiles(c *ui.Context) {
-	if v.client != nil && v.tree != "" || v.sample != nil {
-		t := c.Theme()
-		ui.Row(c).FillWidth().Height(44).Shrink(0).Radius(14).ClipInset(0, 0, 0, 0, 14).AlignItems(ui.Center).Background(t.Surface).Children(func() {
-			var inputs form.Fields
-			ui.Box(c).Size(44, 44).Center().Role(ui.RoleButton).Label(i18n.T("common_search")).Disabled(v.busy).OnClick(inputs.Guard(c, v.search)).Children(func() { glyph(c, viewport.SearchIcon, 18, t.TextMuted) })
-			label := i18n.T("file_search_file_contents")
-			input := inputs.Editor(c, &v.query, false).Placeholder(label).Label(label).FontSize(15).Keyboard(ui.KeyboardSearch).ReturnKey(ui.ReturnSearch).Grow(1).Basis(0).Height(44).Border(0, t.Surface).Padding(0).Background(t.Surface).ReadOnly(v.busy)
-			if input.Submitted() && !v.busy {
-				inputs.Guard(c, v.search)()
-			}
-			if (v.query != "" || v.matches != nil) && !input.Composing() {
-				viewport.ClearSearch(c, v.busy, func() {
-					v.resetSearch()
-					v.list = ui.ListState{}
-				})
-			}
-		})
-	}
-	if v.matches != nil {
-		v.matchRows(c)
-		return
-	}
-	v.breadcrumb(c, v.folder)
-	list := wire.Objects(v.listing, "entries")
-	next := v.listing["next"]
-	if next == nil && v.listing["truncated"] == true {
-		note(c, i18n.T("file_showing_partial_results"))
-	}
-	v.rows(c, len(list), func(i int) {
-		item := list[i]
-		name := wire.String(item, "name")
-		full := path.Join(v.folder, name)
-		dir := item["kind"] == "directory"
-		tag := ""
-		if dir {
-			tag = i18n.T("file_folder")
-		} else if item["size"] != nil {
-			tag = formatSize(item["size"])
-		}
-		fileRow(c, name, tag, dir, func() {
-			if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "/\\") {
-				return
-			}
-			switch {
-			case dir:
-				v.directory(full, nil)
-			default:
-				v.openFile(full)
-			}
-		})
-	})
-	if next != nil && ui.Button(c, i18n.T("file_load_more")).Height(44).Disabled(v.busy).Clicked() {
-		v.directory(v.folder, next)
-	}
-}
-
 func (v *View) editConflict() {
 	if v.ask != nil || !v.dirty() || v.busy || v.pending != nil {
 		return
@@ -341,18 +291,4 @@ func (v *View) editConflict() {
 			}
 		},
 	}
-}
-
-func (v *View) unavailableFiles(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).Center().Gap(12).Padding(0, 16, 84, 16).Children(func() {
-		ui.Box(c).Size(54, 54).Radius(18).Background(t.Accent.Alpha(.09)).Center().Children(func() {
-			glyph(c, folderIcon, 25, t.Accent)
-		})
-		ui.Text(c, i18n.T("file_cannot_read_files")).FontSize(16).TextColor(t.Text)
-		ui.Text(c, v.issue).FontSize(14).TextAlign(ui.Center).TextColor(t.TextMuted)
-		if v.client != nil && v.tree != "" && ui.Button(c, i18n.T("common_retry")).Height(44).Radius(14).Background(t.Accent.Alpha(.09)).Border(0, t.Surface).TextColor(t.Accent).Clicked() {
-			v.directory(v.folder, nil)
-		}
-	})
 }

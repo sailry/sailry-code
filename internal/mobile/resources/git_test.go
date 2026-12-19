@@ -57,7 +57,7 @@ func TestGitPatchProjection(t *testing.T) {
 	highlighted := 0
 	for _, span := range changedWords(line, "  read  data  from  v1", ui.LightTheme().Accent) {
 		out.WriteString(span.Text)
-		if span.Background.A > 0 {
+		if highlightedSpan(span) {
 			highlighted++
 		}
 	}
@@ -127,8 +127,8 @@ func TestGitPreviewLifecycle(t *testing.T) {
 	}
 }
 
-func gitTap(t *testing.T, screen *ui.Tester) func(ui.Role, string) {
-	return func(role ui.Role, label string) {
+func gitTap(t *testing.T, screen *resourceTester) func(testRole, string) {
+	return func(role testRole, label string) {
 		t.Helper()
 		control, ok := screen.AccessByRole(role, label)
 		if !ok || control.Disabled {
@@ -145,7 +145,7 @@ func gitTap(t *testing.T, screen *ui.Tester) func(ui.Role, string) {
 func TestGitMobileDrawerAndKeyboard(t *testing.T) {
 	v := New(t.Context(), nil, object{"id": "atlas", "sample": object{}}, "git", nil, func() {})
 	defer v.Close()
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	settle := func() { screen.Frame(); screen.Advance(300 * time.Millisecond); screen.Frame() }
 	settle()
@@ -176,6 +176,7 @@ func TestGitMobileDrawerAndKeyboard(t *testing.T) {
 	screen.SetSize(320, 600)
 	screen.SetDark(true)
 	v.change("README.md", "unstaged")
+	v.publish()
 	settle()
 	for _, label := range []string{"Stage file", "View source"} {
 		button, ok := screen.AccessByRole(ui.RoleButton, label)
@@ -211,7 +212,7 @@ func TestGitMobileCommitFilesAndBranches(t *testing.T) {
 	v.stage()
 	accept(t, v)
 	v.message = "Add tests and instructions"
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	screen.Frame()
 	tap := gitTap(t, screen)
@@ -247,7 +248,7 @@ func TestGitActionSheetsKeepLastRowAboveSafeInset(t *testing.T) {
 	for _, size := range [][3]float32{{390, 844, 34}, {320, 615, 22}, {430, 920, 34}} {
 		v := New(t.Context(), nil, object{"id": "atlas", "sample": object{}}, "git", nil, func() {})
 		t.Cleanup(v.Close)
-		tt := ui.NewTester(v.Draw, int(size[0]), int(size[1]))
+		tt := newTester(t, v, int(size[0]), int(size[1]))
 		tt.SetInsets(48, 0, size[2], 0)
 		tt.Frame()
 		tap := gitTap(t, tt)

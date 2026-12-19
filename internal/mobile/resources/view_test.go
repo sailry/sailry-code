@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -72,7 +71,7 @@ func TestDemoNavigation(t *testing.T) {
 		t.Run(section, func(t *testing.T) {
 			v := New(t.Context(), nil, nil, section, nil, func() {})
 			defer v.Close()
-			screen := ui.NewTester(v.Draw, 375, 720)
+			screen := newTester(t, v, 375, 720)
 			screen.SetDark(true)
 			screen.Frame()
 			click := func(label string) {

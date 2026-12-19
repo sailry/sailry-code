@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -54,7 +53,8 @@ func (v *View) selectTab(tab int) {
 	if v.busy || v.detailOpen() || tab < 0 || tab > 3 {
 		return
 	}
-	v.list = ui.ListState{}
+	v.rowsRevision++
+	v.list = listState{}
 	v.tab = tab
 	if v.status == nil || v.status["kind"] == "directory" {
 		return
@@ -74,6 +74,7 @@ func (v *View) log(cursor any) {
 			entries = append(wire.Objects(v.history, "entries"), entries...)
 		}
 		data["entries"] = entries
+		v.rowsRevision++
 		v.history = data
 	})
 }
@@ -81,6 +82,7 @@ func (v *View) log(cursor any) {
 // Cache the two filtered lists on receipt. A file can appear in both,
 // each with its own statistics and its own diff.
 func (v *View) setStatus(data object) {
+	v.rowsRevision++
 	v.status, v.staged, v.unstaged = data, nil, nil
 	if data != nil && v.client != nil {
 		for _, tree := range v.trees {
@@ -101,6 +103,10 @@ func (v *View) setStatus(data object) {
 }
 
 func (v *View) setBranches(data object) {
+	// Opening the remote menu can fetch branches over a live commit editor.
+	if v.tab == 2 {
+		v.rowsRevision++
+	}
 	v.branches, v.local, v.remote = data, nil, nil
 	for _, b := range wire.Objects(data, "entries") {
 		if b["remote"] == true {

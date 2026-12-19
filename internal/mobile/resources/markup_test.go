@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 )
 
@@ -16,7 +15,7 @@ func TestMarkupSearchSourceAndEdit(t *testing.T) {
 	const name = "README.md"
 	v.sample[v.samplePath(name)] = "# Header\n" + strings.Repeat("line\n", 120) + "needle\n" + strings.Repeat("line\n", 100)
 	v.openFileAt(name, 122)
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	settle := func() { screen.Frame(); screen.Advance(500 * time.Millisecond); screen.Frame() }
 	click := func(label string) {
@@ -51,6 +50,7 @@ func TestMarkupSearchSourceAndEdit(t *testing.T) {
 	click("More")
 	click("Edit")
 	v.draft += "edited"
+	v.publish()
 	settle()
 	click("Close")
 	if v.ask == nil || !v.dirty() {
@@ -69,7 +69,7 @@ func TestMarkupHTMLFileSource(t *testing.T) {
 	h.result = object{"kind": "file_content", "data": object{"path": name, "text": text, "truncated": false, "revision": "rev"}}
 	v.openFile(name)
 	h.receive(t)
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	if !screen.HasText("Couldn't load preview") || screen.HasText("Expand") {
 		t.Fatal("expected full-page HTML fallback without a WebView", screen.Texts())
 	}
@@ -94,7 +94,7 @@ func TestMarkupFileLimits(t *testing.T) {
 		h.result = object{"kind": "file_content", "data": object{"path": tc.name, "text": tc.text, "truncated": tc.truncated, "revision": "rev"}}
 		v.openFile(tc.name)
 		h.receive(t)
-		screen := ui.NewTester(v.Draw, 320, 540)
+		screen := newTester(t, v, 320, 540)
 		labels := screen.Texts()
 		if !slices.Contains(labels, tc.message) || slices.Contains(labels, "Preview") || slices.Contains(labels, "Source") || len(v.chunks) == 0 || v.draft != tc.text || v.canEdit() == tc.truncated {
 			t.Errorf("unexpected fallback for %s: %v", tc.name, screen.Texts())

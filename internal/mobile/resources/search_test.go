@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
@@ -28,10 +27,10 @@ func TestSearchHitOpensSourceAndKeepsResultsPosition(t *testing.T) {
 	}
 	results[35] = list[0]
 	v.matches["matches"] = results
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	settle := func() { screen.Frame(); screen.Advance(450 * time.Millisecond); screen.Frame() }
 	settle()
-	v.list.ScrollTo(35, ui.Center)
+	v.list.ScrollTo(35, centerLine)
 	settle()
 	before, ok := screen.Find(name)
 	if !ok || before.Y < 180 {
@@ -41,13 +40,13 @@ func TestSearchHitOpensSourceAndKeepsResultsPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle()
-	first, last := v.content.Visible()
+	first, last := visibleRows(&v.content)
 	if v.path != name || v.source.hitStart != 151 || v.source.hitEnd != 152 || first <= 0 || first > 151 || last < 151 || !screen.HasText("150") {
 		t.Fatalf("hit %d:%d, visible %d:%d, preview %v", v.source.hitStart, v.source.hitEnd, first, last, screen.Texts())
 	}
-	v.content.ScrollTo(0, ui.Start)
+	v.content.ScrollTo(0, startLine)
 	settle()
-	if first, _ := v.content.Visible(); first != 0 {
+	if first, _ := visibleRows(&v.content); first != 0 {
 		t.Fatal("opening position kept overriding user scrolling")
 	}
 	if !v.Back() {
@@ -89,7 +88,7 @@ func savedSearch(t *testing.T, refreshed object) (*View, *host, func()) {
 	v.search()
 	h.receive(t)
 	h.result = object{"kind": "file_content", "data": object{"path": "a.txt", "revision": "old", "text": "first\nneedle", "truncated": false}}
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.Frame()
 	if err := screen.Click("a.txt"); err != nil {
 		t.Fatal(err)

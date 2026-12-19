@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestEditViewportAndCaret(t *testing.T) {
@@ -15,7 +13,7 @@ func TestEditViewportAndCaret(t *testing.T) {
 	v.openExample("README.md")
 	v.draft = strings.Repeat("short line\n", 160)
 	v.editing = true
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	screen.SetInsets(48, 0, 34, 0)
 	screen.Frame()
 	screen.Advance(420 * time.Millisecond)
@@ -50,7 +48,7 @@ func TestEditViewportAndCaret(t *testing.T) {
 func TestDocumentDrawerLeavesPathInBrowser(t *testing.T) {
 	v := New(t.Context(), nil, object{"id": "atlas", "name": "Workspace", "sample": object{}, "art": []byte("<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='4'/></svg>")}, "files", nil, func() {})
 	defer v.Close()
-	browser := ui.NewTester(v.Draw, 390, 844)
+	browser := newTester(t, v, 390, 844)
 	if !browser.HasText("Workspace") || !browser.HasText("harbor-api") {
 		t.Fatalf("browser lost its project path: %v", browser.Texts())
 	}
@@ -64,7 +62,7 @@ func TestDocumentDrawerLeavesPathInBrowser(t *testing.T) {
 				continue
 			}
 			v.editing = edit
-			drawer := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.drawDetail(c) }) }, 320, 580)
+			drawer := detailTester(t, v, 320, 580)
 			labels := drawer.Texts()
 			if !slices.Contains(labels, v.detailTitle()) || slices.Contains(labels, "Workspace") || slices.Contains(labels, "harbor-api") || slices.Contains(labels, "internal") || slices.Contains(labels, "auth") {
 				t.Errorf("unexpected path or missing title in %s: %v", file, drawer.Texts())
@@ -77,7 +75,7 @@ func TestFolderTrailReturnsToAncestorInBrowser(t *testing.T) {
 	v := New(t.Context(), nil, object{"id": "atlas", "name": "Workspace", "sample": object{}}, "files", nil, func() {})
 	defer v.Close()
 	v.directory("internal/auth", nil)
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := newTester(t, v, 390, 844)
 	for _, step := range []struct{ label, folder string }{{"internal", "internal"}, {"harbor-api", ""}} {
 		screen.Frame()
 		if err := screen.Click(step.label); err != nil || v.folder != step.folder || v.file != nil {

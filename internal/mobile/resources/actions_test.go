@@ -7,7 +7,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -160,7 +159,7 @@ func TestNarrowFileEditorAndConfirmation(t *testing.T) {
 	h.result = object{"kind": "file_content", "data": object{"path": "notes.md", "text": "hello", "truncated": false, "revision": "rev"}}
 	v.openFile("notes.md")
 	h.receive(t)
-	tt := ui.NewTester(v.Draw, 320, 350)
+	tt := newTester(t, v, 320, 350)
 	tt.SetDark(true)
 	tt.Frame()
 	touch := func(label string) {
@@ -189,6 +188,7 @@ func TestNarrowFileEditorAndConfirmation(t *testing.T) {
 		t.Fatal("save failed")
 	}
 	v.confirm("Proceed?", strings.Repeat("a very long line\n", 150), func() { t.Fatal("unintended confirm") })
+	v.publish()
 	tt.Frame()
 	touch("Cancel")
 	if v.ask != nil {
