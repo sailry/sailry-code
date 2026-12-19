@@ -149,7 +149,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 				parent := wrap.Bounds().W
 				ui.List(c.Key("rows"), &v.list, len(v.display), func(i int) {
 					idx := v.display[i]
-					divider := idx >= 0 && i+1 < len(v.display) && v.display[i+1] >= 0
+					divider := idx >= 0 && i+1 < len(v.display) && v.display[i+1] >= 0 && !v.picked(v.rows[v.display[i+1]].key)
 					bottom := float32(2)
 					if divider {
 						bottom--
@@ -158,7 +158,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 						if idx >= 0 {
 							v.row(c, v.rows[idx], parent)
 							if divider {
-								ui.Box(c.Key("divider")).Height(1).MarginX(12).Background(pal.Separator())
+								ui.Box(c.Key("divider")).Height(1).Margin(0, 8, 0, 54).Background(pal.Separator())
 							}
 							return
 						}
@@ -274,9 +274,6 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 		provider = r.feedback.Ref.Provider
 		name = provider
 	}
-	if r.feedback != nil {
-		r.body = feedbackPreview(c, *r.feedback)
-	}
 	if r.tab == sourcesTab && r.title == r.body {
 		r.body = v.b.projectName(r.feed.Project)
 	}
@@ -285,7 +282,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 	}
 	meta, found := v.b.executorInfo(r.owner)
 	titleColor := p.Foreground
-	line := ui.ButtonBase(c.Key(r.key)).Label(strings.Join([]string{r.title, label, name, meta.Name}, " ")).FillWidth().MinWidth(0).Height(70).PaddingX(12).Gap(12).Radius(p.Radius).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+	line := ui.ButtonBase(c.Key(r.key)).Label(strings.Join([]string{r.title, label, name, meta.Name}, " ")).FillWidth().MinWidth(0).Height(70).PaddingX(9).Gap(12).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 	if line.Clicked() {
 		v.pick(r.key, line.ClickModifiers())
 		if app := v.b.router.activeApp(); app != nil {
@@ -303,7 +300,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 		line.Background(p.Hover)
 	}
 	line.Children(func() {
-		ui.Box(c.Key("mark")).Size(36, 36).Radius(p.Radius).Background(p.Secondary).Center().Shrink(0).Children(func() {
+		ui.Box(c.Key("mark")).Size(34, 34).Radius(p.Radius).Background(p.Secondary).Center().Shrink(0).Children(func() {
 			mark := icons.Brand(provider)
 			if mark == nil {
 				mark = icons.Plug
@@ -334,10 +331,17 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 				if r.status != pendingTab {
 					intakeTag(c, r.status)
 				}
+				if r.feedback != nil {
+					if width < 475 {
+						name = ""
+					}
+					feedbackMetaRow(c.Key("feedback-meta"), feedbackPreview(c, *r.feedback, name), true)
+					return
+				}
 				if name != "" && width >= 475 {
 					ui.Text(c, name).FontSize(kit.RowFont).TextColor(p.MutedForeground).MaxWidthPercent(28).SingleLine().Ellipsis("…")
 					if r.body != "" {
-						ui.Box(c).Width(1).Height(14).Background(p.Separator())
+						ui.Box(c).Width(1).Height(13).Background(p.Input)
 					}
 				}
 				if r.body != "" {
@@ -349,7 +353,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 				}
 			})
 		})
-		ui.Column(c.Key("stamp")).AlignItems(ui.End).Gap(4).MaxWidthPercent(25).Children(func() {
+		ui.Column(c.Key("stamp")).AlignSelf(ui.Start).Margin(12, 0, 0, 0).AlignItems(ui.End).Gap(4).MaxWidthPercent(25).Children(func() {
 			if r.at != 0 {
 				stamp := time.UnixMilli(r.at).Format("15:04")
 				if v.reporting() {
@@ -491,11 +495,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						ui.Text(c, src.Cursor.LastError).FontSize(kit.RowFont).TextColor(p.Danger).FillWidth()
 					}
 				}
-				items := r.linked
-				if len(items) == 0 && r.task != nil {
-					items = []*service.Item{r.task}
-				}
-				for _, it := range items {
+				for _, it := range r.linkedTasks() {
 					text := fmt.Sprintf("#T-%d  %s", it.ID, it.Title)
 					kit.InspectorButton(c.Key(it.ID), text).OnClick(func() { v.modal = it.ID }).Children(func() {
 						ui.Text(c, text).FontSize(kit.RowFont).TextColor(p.Primary).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)

@@ -253,7 +253,7 @@ func TestSourceSyncBusyAndResult(t *testing.T) {
 	}
 }
 
-func TestFeedbackDocumentFoldsTechnicalDetails(t *testing.T) {
+func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 	cat := i18n.New(Locales)
 	item := service.TriageItem{ID: 1, Ref: protocol.ExternalRef{Provider: "sentry", Key: "API-12"}, Summary: "Location: runInterface\nlevel=error · 12 events · 2 users · platform=native"}
 	detail := service.FallbackTriageDetail(item)
@@ -263,23 +263,23 @@ func TestFeedbackDocumentFoldsTechnicalDetails(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"detail": detail})
 		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
 	}
-	var preview string
+	var preview []string
 	tt := ui.NewTester(func(c *ui.Context) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		preview = feedbackPreview(c, item)
+		preview = feedbackPreview(c, item, "")
 		renderFeedbackBody(c, s, item)
 	}, 320, 720)
 	tt.SetLocale("en")
 	tt.Frame()
-	if preview != "API-12  Events 12" || tt.HasText("Duplicate stack") || tt.HasText("flexLayout") || !tt.HasText("runInterface") {
+	if !slices.Equal(preview, []string{"API-12", "Events 12"}) || tt.HasText("Duplicate stack") || !tt.HasText("flexLayout") || !tt.HasText("runInterface") {
 		t.Fatalf("preview %q: %v", preview, tt.Texts())
 	}
 	if err := tt.Click(cat.In("en", "tasks_feedback_stack")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Duplicate stack") || !tt.HasText("flexLayout") {
+	if tt.HasText("Duplicate stack") || tt.HasText("flexLayout") {
 		t.Fatalf("stack %v", tt.Texts())
 	}
 	item = service.TriageItem{ID: 2, Summary: strings.Repeat("Timeout\n", 25) + "trace tail"}
@@ -375,11 +375,13 @@ func TestStackInspectorModes(t *testing.T) {
 		frame()
 	}
 	tr := func(k string) string { return cat.In("zh-CN", "tasks_feedback_"+k) }
-	click(tr("stack"))
-	for _, value := range []string{"40", "Startup", "05", "Events::on_event", "sailry_node_runtime::logging::report", "39", "VTable::call_impl::<T>", "app.go:8", tr("in_app")} {
+	for _, value := range []string{"40", "Startup", "05", "Events::on_event", "sailry_node_runtime::logging::report", "39", "VTable::call_impl::<T>", "run", "app.go:8"} {
 		if !tt.HasText(value) {
 			t.Fatalf("missing %q: %v", value, tt.Texts())
 		}
+	}
+	if tt.HasText(tr("in_app")) {
+		t.Fatal("stack rows should not repeat the in-app tag")
 	}
 	click("JSON")
 	if tt.HasText("Events::on_event") {

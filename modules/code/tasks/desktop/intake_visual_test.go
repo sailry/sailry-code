@@ -54,7 +54,19 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 		Deliveries: []service.ReportDelivery{{Event: "last", Name: brief, PlanID: "daily", Bot: sender, Session: protocol.SessionID{3}, At: time.Now().Add(-time.Hour).UnixMilli(), State: "sent", Body: "[#T-14](sailry-task://14) The new invoice layout is ready for review. Checkout rounding still needs your decision."}},
 	}
 	var created service.ReportPlan
+	var promoted struct {
+		ID       uint64 `json:"id"`
+		Dispatch bool   `json:"dispatch"`
+		Locale   string `json:"locale"`
+		Owner    string `json:"owner"`
+	}
 	ctx := view.WithServices(t.Context(), view.Services{Node: node, Snapshot: func(protocol.NodeID) (*tests.Snapshot, bool) { return snap, true }, Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(node, cmd) }, Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+		if call, ok := req.Command.Data.(*protocol.NativeModuleCall); ok && call.Action == "triage_promote" {
+			if err := json.Unmarshal(call.Input, &promoted); err != nil {
+				return protocol.Output{}, err
+			}
+			return protocol.Output{Data: protocol.NativeModuleResult{Output: json.RawMessage(`{"dispatch_failed":0}`)}}, nil
+		}
 		if call, ok := req.Command.Data.(*protocol.NativeModuleCall); ok && call.Action == "project_report_save" {
 			if err := json.Unmarshal(call.Input, &created); err != nil {
 				return protocol.Output{}, err
@@ -246,8 +258,11 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	if !tt.HasText(tr("tasks_queue_execute")) {
 		t.Fatal(tt.Texts())
 	}
-	click(tr("tasks_charter_cancel"))
+	click(tr("tasks_queue_create"))
 	frame()
+	if !promoted.Dispatch || promoted.ID == 0 || promoted.Owner != owner || promoted.Locale != locale || tt.HasText(tr("tasks_queue_execute")) {
+		t.Fatalf("expected immediate dispatch with the active locale: %+v; %v", promoted, tt.Texts())
+	}
 	b.state.Items = []service.Item{{ID: 107, Title: "Verify the order total", Description: "Apply a coupon and a membership discount together. Confirm that checkout and order history show the same total.", Owner: owner, Project: pid, Node: node, Revision: 1, Status: service.Todo}}
 	b.state.Inbox = append(b.state.Inbox, service.InboxItem{ID: 6, Key: service.SourceStartKey(107), Item: 107, Title: "Verify the order total", SourceID: "repo", Body: "Check how the checkout service rounds membership discounts.", Kind: service.InboxDecision, CreatedAt: now + 1, State: service.InboxOpen, Project: pid, Recipient: owner})
 	b.intake = nil

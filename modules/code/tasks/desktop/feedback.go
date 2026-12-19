@@ -270,6 +270,9 @@ func renderFeedbackDocument(c *ui.Context, services view.Services, item service.
 		}
 		renderFeedbackFacts(c, detail)
 		if metadata != nil {
+			if len(detail.Facts) > 0 {
+				ui.Box(c.Key("metadata-rule")).FillWidth().Height(1).Shrink(0).Background(pal.Separator())
+			}
 			metadata()
 		}
 		if longBody != "" {
@@ -285,13 +288,71 @@ func renderFeedbackDocument(c *ui.Context, services view.Services, item service.
 	})
 }
 
+func feedbackMeta(parts ...string) []string {
+	fields := parts[:0]
+	for _, part := range parts {
+		if value := strings.TrimSpace(part); value != "" {
+			fields = append(fields, value)
+		}
+	}
+	return fields
+}
+
+// Keep identifiers and counts separate so truncation never cuts a rule in half.
+func feedbackMetaRow(c *ui.Context, fields []string, compact bool) {
+	if len(fields) == 0 {
+		return
+	}
+	p := theme.Of(c)
+	row := ui.Row(c).MinWidth(0).AlignItems(ui.Center).Gap(10)
+	if compact {
+		row.Grow(1).Basis(0)
+	} else {
+		row.FillWidth().Wrap()
+	}
+	row.Children(func() {
+		for i, field := range fields {
+			// Keep each separator with its label when the detail pane wraps.
+			cell := ui.Row(c.Key(i)).MinWidth(0).Gap(10).AlignItems(ui.Center)
+			if compact && i == 0 && len(fields) == 3 {
+				cell.MaxWidthPercent(30)
+			}
+			cell.Children(func() {
+				if i > 0 {
+					ui.Box(c).Width(1).Height(13).Shrink(0).Background(p.Input)
+				}
+				label := ui.Text(c, field).FontSize(kit.RowFont).TextColor(p.MutedForeground).MinWidth(0).FontFeatures("tnum")
+				if compact {
+					label.SingleLine().Ellipsis("…")
+					kit.Tooltip(c, label, field)
+				}
+			})
+		}
+	})
+}
+
+// Only convert timestamps with an explicit zone. Unstructured source text
+// and dates without a time zone must not acquire an assumed offset.
+func feedbackTime(raw string, zone *time.Location, layout string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	for _, format := range []string{time.RFC3339, "2006-01-02 15:04 UTC", "2006-01-02 15:04:05 UTC"} {
+		if stamp, err := time.Parse(format, value); err == nil {
+			return stamp.In(zone).Format(layout)
+		}
+	}
+	return raw
+}
+
 // Keep the searchable description intact and only shorten the list caption.
-func feedbackPreview(c *ui.Context, item service.TriageItem) string {
+func feedbackPreview(c *ui.Context, item service.TriageItem, source string) []string {
 	ref := strings.TrimSpace(item.Ref.Key)
 	summary := service.FallbackTriageDetail(item)
 	for _, fact := range summary.Facts {
 		if fact.Label == "Events" {
-			return strings.TrimSpace(ref + "  " + i18n.T(c, "tasks_feedback_events", "count", fact.Value))
+			return feedbackMeta(source, ref, i18n.T(c, "tasks_feedback_events", "count", fact.Value))
 		}
 	}
 	line := taskMarkdownPreview(summary.BodyMarkdown)
@@ -301,17 +362,22 @@ func feedbackPreview(c *ui.Context, item service.TriageItem) string {
 	if utf8.RuneCountInString(line) > 72 {
 		line = string([]rune(line)[:72]) + "…"
 	}
-	return strings.TrimSpace(ref + "  " + line)
+	return feedbackMeta(source, ref, line)
 }
 
-func feedbackField(c *ui.Context, label, value string) {
-	if value == "" {
+func feedbackField(c *ui.Context, label string, values ...string) {
+	fields := feedbackMeta(values...)
+	if len(fields) == 0 {
 		return
 	}
 	p := theme.Of(c)
 	ui.Row(c).FillWidth().MinWidth(0).Gap(10).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, label).Width(104).FontSize(kit.RowFont).TextColor(p.MutedForeground)
-		ui.Text(c, value).Grow(1).Basis(0).MinWidth(0).FontSize(kit.RowFont).TextColor(p.Foreground)
+		ui.Text(c, label).Width(78).FontSize(kit.RowFont).TextColor(p.MutedForeground)
+		if len(fields) == 1 {
+			ui.Text(c, fields[0]).Grow(1).Basis(0).MinWidth(0).FontSize(kit.RowFont).TextColor(p.Foreground)
+		} else {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() { feedbackMetaRow(c, fields, false) })
+		}
 	})
 }
 
@@ -356,7 +422,7 @@ func renderFeedbackFacts(c *ui.Context, d service.TriageDetail) {
 				kit.Tag(c, label).TextColor(ink).Background(ink.Alpha(.09))
 			}
 			if len(counts) > 0 {
-				ui.Text(c, strings.Join(counts, "    ")).FontSize(kit.RowFont).TextColor(p.MutedForeground)
+				ui.Column(c.Key("counts")).MinWidth(0).Children(func() { feedbackMetaRow(c, counts, false) })
 			}
 		})
 	}
@@ -368,9 +434,8 @@ func renderFeedbackFacts(c *ui.Context, d service.TriageDetail) {
 		if key := factLabels[f.Label]; key != "" {
 			label = i18n.T(c, key)
 		}
-		feedbackField(c, label, strings.TrimSpace(f.Value+"  "+f.SubValue))
+		feedbackField(c, label, feedbackTime(f.Value, time.Local, "2006-01-02 15:04"), feedbackTime(f.SubValue, time.Local, "2006-01-02 15:04"))
 	}
-	ui.Divider(c).FillWidth().Background(p.Separator())
 }
 
 var feedbackHeadings = map[string]string{
@@ -390,23 +455,23 @@ func feedbackSection(c *ui.Context, s service.TriageDetailSection) {
 	}
 	section := ui.Column(c.Key(s.ID)).FillWidth().MinWidth(0).Gap(6)
 	open := ui.Local(section, "expanded", func() bool {
-		return s.Kind == service.TriageDetailSectionMarkdown && utf8.RuneCountInString(s.Markdown) < 240
+		return len(s.Frames) > 0 || s.Kind == service.TriageDetailSectionMarkdown && utf8.RuneCountInString(s.Markdown) < 240
 	})
 	section.Children(func() {
-		ui.Divider(c).FillWidth().Background(p.Separator())
+		ui.Box(c.Key("rule")).FillWidth().Height(1).Shrink(0).Background(p.Separator())
 		label := heading
 		if count > 0 {
 			label = fmt.Sprintf("%s (%d)", heading, count)
 		}
-		kit.InspectorButton(c.Key("toggle"), label).Expanded(*open).OnClick(func() { *open = !*open }).Children(func() {
+		kit.InspectorButton(c.Key("toggle"), label).MinHeight(38).Expanded(*open).OnClick(func() { *open = !*open }).Children(func() {
 			icon := icons.ChevronRight
 			if *open {
 				icon = icons.ChevronDown
 			}
 			ui.Icon(c, icon).FontSize(14).TextColor(p.MutedForeground)
-			ui.Text(c, heading).FontSize(kit.RowFont).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			ui.Text(c, heading).FontSize(kit.RowFont).MinWidth(0).SingleLine().Ellipsis("…")
 			if count > 0 {
-				kit.Tag(c, fmt.Sprint(count))
+				kit.Tag(c, fmt.Sprint(count)).Shrink(0)
 			}
 		})
 		if !*open {
@@ -430,14 +495,14 @@ func feedbackSection(c *ui.Context, s service.TriageDetailSection) {
 			feedbackStack(c.Key("stack"), s.Frames)
 		}
 		for _, pair := range s.Items {
-			feedbackField(c, pair.Key, pair.Value)
+			feedbackField(c, pair.Key, feedbackTime(pair.Value, time.Local, "2006-01-02 15:04"))
 		}
 		for _, event := range s.Events {
-			heading := strings.TrimSpace(strings.Join([]string{event.Author, event.Kind, event.Time, event.Title}, "  "))
+			var repeats string
 			if event.Folded > 1 {
-				heading += fmt.Sprintf("  × %d", event.Folded)
+				repeats = fmt.Sprintf("× %d", event.Folded)
 			}
-			text(heading)
+			feedbackMetaRow(c, feedbackMeta(event.Author, event.Kind, feedbackTime(event.Time, time.Local, "15:04"), event.Title, repeats), false)
 			markdown(event.Body)
 		}
 	})

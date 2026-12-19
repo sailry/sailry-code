@@ -105,15 +105,15 @@ func feedbackStack(c *ui.Context, frames []service.TriageStackFrame) {
 
 func stackRow(c *ui.Context, number int, f service.TriageStackFrame) {
 	p := theme.Of(c)
-	row := ui.Row(c).FillWidth().MinWidth(0).Gap(10).Padding(6, 8).AlignItems(ui.Start).Radius(p.Radius)
-	if f.InApp && f.Culprit {
-		row.Background(p.Primary.Alpha(.06))
+	row := ui.Row(c).FillWidth().MinWidth(0).Gap(8).Padding(6, 5).AlignItems(ui.Start).Radius(6)
+	if f.InApp {
+		row.Background(p.Primary.Alpha(.1))
 	}
 	row.Children(func() {
-		ui.Text(c, fmt.Sprintf("%02d", number)).FontSize(kit.RowFont).FontFeatures("tnum").MinWidth(22).Shrink(0).TextColor(p.SecondaryInk())
-		guide := p.Separator()
+		ui.Text(c, fmt.Sprintf("%02d", number)).FontSize(kit.RowFont).FontFeatures("tnum").MinWidth(25).Shrink(0).TextColor(p.SecondaryInk())
+		guide, ink := p.Separator(), p.Foreground
 		if f.InApp {
-			guide = p.Primary
+			guide, ink = p.Primary, p.Primary
 		}
 		ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(1).Background(guide).Shrink(0)
 		if f.Folded > 0 {
@@ -125,20 +125,15 @@ func stackRow(c *ui.Context, number int, f service.TriageStackFrame) {
 			return
 		}
 		name, module := stackSymbol(f.Function)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				label := ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(kit.RowFont).TextColor(p.Foreground)
-				kit.Tooltip(c, label, f.Function)
-				if f.InApp {
-					kit.Tag(c, i18n.T(c, "tasks_feedback_in_app")).Shrink(0)
-				}
-			})
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).PaddingStart(1).Children(func() {
+			label := ui.Text(c, name).FillWidth().Font("monospace").FontSize(kit.RowFont).LineHeight(1.55).TextColor(ink)
+			kit.Tooltip(c, label, f.Function)
 			location := f.Location
 			if location == "" {
 				location = module
 			}
 			if location != "" && location != f.Function {
-				label := ui.Text(c, location).FillWidth().SingleLine().Ellipsis("…").FontSize(kit.RowFont).TextColor(p.MutedForeground)
+				label := ui.Text(c, location).FillWidth().Font("monospace").FontSize(kit.RowFont).LineHeight(1.55).TextColor(p.Description())
 				kit.Tooltip(c, label, location)
 			}
 			if f.ContextLine != "" {
