@@ -19,8 +19,7 @@ Go 1.27.3, CGO_ENABLED=0 (1 for test -race), no inherited GOROOT; manifests/lock
   just event / just trace   Inspect module routes and turns (see CONTRIBUTING.md)
 Names use letters/digits/._-, cannot start with a dot; close other profile users.
 
-Native setup: install the pinned Rust toolchain in the selected Harness checkout
-  (cd native/turso && rustup toolchain install)
+In the selected Harness checkout: (cd native/turso && rustup toolchain install)
 just native builds/reuses FTS Turso; Desktop prepares it and sets SAILRY_TURSO_LIB.
 Libraries stage in <harness>/.runtime/native/<goos>-<goarch>/; tests use SAILRY_TURSO_LIB.
 Verify the matching library with file and otool -L (macOS) or ldd (Linux), then
