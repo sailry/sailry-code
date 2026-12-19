@@ -18,8 +18,6 @@ type treeSelection struct {
 	File      bool
 }
 
-type fileDrag struct{ path string }
-
 func (t *fileTree) rebuild() {
 	if !t.dirty {
 		return
@@ -163,14 +161,16 @@ func (t *fileTree) draw(c *ui.Context, open func(string)) {
 				}
 				row.ContextMenu(func(m *ui.Menu) { t.sel.context(t.visible, entry.path); t.treeMenu(c, m, t.selection(entry.path)) })
 				if entry.path != root.path {
-					row.Drag(fileDrag{entry.path})
+					row.Drag(native.FileDrag{Source: t.project, Path: entry.path, Directory: entry.directory})
 				}
 				dir := t.directory(entry.path)
-				movable := func(d fileDrag) bool { return parentDir(d.path) != dir && !within(dir, d.path) }
-				if d, ok := ui.Drop[fileDrag](row); ok && movable(d) {
-					t.action(c, native.FileAction{Kind: "files_move", Paths: []string{d.path}, Directory: dir})
+				movable := func(d native.FileDrag) bool {
+					return d.Source == t.project && parentDir(d.Path) != dir && !within(dir, d.Path)
 				}
-				if d, ok := ui.DragOver[fileDrag](row); ok && movable(d) {
+				if d, ok := ui.Drop[native.FileDrag](row); ok && movable(d) {
+					t.action(c, native.FileAction{Kind: "files_move", Paths: []string{d.Path}, Directory: dir})
+				}
+				if d, ok := ui.DragOver[native.FileDrag](row); ok && movable(d) {
 					row.Background(p.SidebarItem(false, true))
 				}
 				text := p.MutedForeground
