@@ -17,7 +17,7 @@ func TestDemoSettings(t *testing.T) {
 	closed := false
 	v := New(t.Context(), nil, "models", nil, func() { closed = true })
 	defer v.Close()
-	uiTest := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 375, 860)
+	uiTest := newScreen(t, v, 375, 860, false)
 	tap := func(title string) {
 		t.Helper()
 		if err := uiTest.Click(title); err != nil {
@@ -56,7 +56,7 @@ func TestDemoSettings(t *testing.T) {
 	}
 	v = New(t.Context(), nil, "usage", nil, func() {})
 	defer v.Close()
-	uiTest.Frame()
+	uiTest = newScreen(t, v, 375, 860, false)
 	if a, ok := uiTest.AccessByRole(ui.RoleTab, "24h"); !ok || a.Offscreen || a.Bounds.H < 44 || a.Bounds.W < 44 {
 		t.Fatalf("usage tab target: %+v", a)
 	}

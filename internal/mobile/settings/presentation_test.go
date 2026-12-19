@@ -3,8 +3,6 @@ package settings
 import (
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestProviderSheetsPreserveEditsAndRespectManagedChannels(t *testing.T) {
@@ -12,9 +10,7 @@ func TestProviderSheetsPreserveEditsAndRespectManagedChannels(t *testing.T) {
 	v := New(t.Context(), nil, "models", nil, func() {})
 	defer v.Close()
 	v.UseSample(state)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { v.Draw(c) })
-	}, 390, 844, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tester := newScreen(t, v, 390, 844, true)
 	tester.SetInsets(48, 0, 34, 0)
 	tap := func(title string) {
 		t.Helper()
@@ -25,7 +21,7 @@ func TestProviderSheetsPreserveEditsAndRespectManagedChannels(t *testing.T) {
 	}
 	tap("ChatGPT OAuth")
 	for _, name := range []string{"Channel settings", "Add model", "Remove channel", "Discover models"} {
-		if _, ok := tester.Access(name); ok {
+		if hasAccess(tester, name) {
 			t.Fatalf("managed channel offers %s", name)
 		}
 	}
@@ -40,7 +36,7 @@ func TestProviderSheetsPreserveEditsAndRespectManagedChannels(t *testing.T) {
 	}
 	tap("Back")
 	tap("GPT-6.3-Astra")
-	tester.Scroll(150, 460, 0, 540)
+	scroll(tester, 150, 460, 540)
 	tester.Advance(300 * time.Millisecond)
 	tap("Default reasoning")
 	tap("high")

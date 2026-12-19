@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -59,7 +58,7 @@ func TestChannelWriteUsesOriginalRequestUntilConfirmed(t *testing.T) {
 	if v.busy {
 		t.Fatal("resent an unconfirmed save")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 320, 580)
+	tt := newScreen(t, v, 320, 580, false)
 	tap := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -68,7 +67,7 @@ func TestChannelWriteUsesOriginalRequestUntilConfirmed(t *testing.T) {
 		await()
 		tt.Frame()
 	}
-	if _, ok := tt.Access("Save"); ok {
+	if hasAccess(tt, "Save") {
 		t.Fatal("save is still offered while the result is unknown")
 	}
 	client.resolveErr = errors.New("offline")
