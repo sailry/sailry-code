@@ -91,9 +91,9 @@ func (g gitMenus) confirm(key, message, target string, enabled bool, label strin
 		if key == "git_stash_drop_all" {
 			action.Paths = append([]string(nil), g.v.stashIDs...)
 		}
-		g.v.confirm = confirm{open: true, title: g.t(key), message: g.t(message), target: target, run: func(c *ui.Context) {
+		g.pr.openConfirm(confirm{open: true, title: g.t(key), message: g.t(message), target: target, run: func(c *ui.Context) {
 			g.pr.dispatch(c, action)
-		}}
+		}})
 	}, enabled)
 	a.label = g.t(label)
 	return a
@@ -105,7 +105,7 @@ func (g gitMenus) choose(key string, items []action, label string) action {
 	if key == "git_checkout" {
 		title = "git_search_branches"
 	}
-	a := g.item(key, func(*ui.Context) { g.v.picker = picker{open: true, key: key, title: g.t(title), items: items} }, len(items) > 0)
+	a := g.item(key, func(*ui.Context) { g.pr.openPicker(picker{open: true, key: key, title: g.t(title), items: items}) }, len(items) > 0)
 	a.label = g.t(label)
 	return a
 }
@@ -160,13 +160,13 @@ func (g gitMenus) branch(op string, b native.WorkspaceBranch) func(c *ui.Context
 			c.WriteClipboard(b.Name)
 		case op == "switch" && b.Current:
 		case op == "delete":
-			g.v.confirm = confirm{open: true, title: g.t("git_delete_branch"), message: g.t("git_delete_confirm"), target: b.Name, run: func(c *ui.Context) {
+			g.pr.openConfirm(confirm{open: true, title: g.t("git_delete_branch"), message: g.t("git_delete_confirm"), target: b.Name, run: func(c *ui.Context) {
 				g.pr.dispatch(c, native.GitAction{Kind: "branch_" + op, Target: b.Name, Secondary: b.Commit})
-			}}
+			}})
 		case op == "merge":
-			g.v.confirm = confirm{open: true, title: g.t("git_merge_branch"), message: g.t("git_merge_branch_confirm"), target: b.Name, run: func(c *ui.Context) {
+			g.pr.openConfirm(confirm{open: true, title: g.t("git_merge_branch"), message: g.t("git_merge_branch_confirm"), target: b.Name, run: func(c *ui.Context) {
 				g.pr.dispatch(c, native.GitAction{Kind: "branch_" + op, Target: b.Name, Secondary: b.Commit})
-			}}
+			}})
 		default:
 			g.pr.dispatch(c, native.GitAction{Kind: "branch_" + op, Target: b.Name, Secondary: b.Commit})
 		}
@@ -206,9 +206,9 @@ func (g gitMenus) management() []action {
 		}
 		if b.Remote {
 			items = append(items, action{label: g.t("git_delete_remote_branch_open"), run: func(*ui.Context) {
-				g.v.confirm = confirm{open: true, title: g.t("git_delete_remote_branch"), message: g.t("git_delete_confirm"), target: b.Name, run: func(c *ui.Context) {
+				g.pr.openConfirm(confirm{open: true, title: g.t("git_delete_remote_branch"), message: g.t("git_delete_confirm"), target: b.Name, run: func(c *ui.Context) {
 					g.pr.dispatch(c, native.GitAction{Kind: "git_delete_remote_branch", Target: b.Name, Secondary: b.Commit})
-				}}
+				}})
 			}})
 		}
 		// The demo's worktrees are made from the sidebar and the composer.
@@ -226,7 +226,7 @@ func (g gitMenus) management() []action {
 			detail = b.Commit[:min(7, len(b.Commit))]
 		}
 		out = append(out, action{label: b.Name, icon: icons.Network, checked: b.Current, group: g.t(group), detail: detail,
-			run: func(*ui.Context) { g.v.picker = picker{open: true, title: b.Name, items: items} }})
+			run: func(*ui.Context) { g.pr.openPicker(picker{open: true, title: b.Name, items: items}) }})
 	}
 	return append(out, g.branchActions()...)
 }
@@ -247,7 +247,7 @@ func (g gitMenus) push(force bool) action {
 	return g.choose(key, g.remote(func(name string) func(c *ui.Context) {
 		if force {
 			return func(*ui.Context) {
-				g.v.confirm = confirm{open: true, title: g.t(key), message: g.t("git_force_push_confirm"), target: name, run: func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: key, Remote: name, Force: force}) }}
+				g.pr.openConfirm(confirm{open: true, title: g.t(key), message: g.t("git_force_push_confirm"), target: name, run: func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: key, Remote: name, Force: force}) }})
 			}
 		}
 		return func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: key, Remote: name, Force: force}) }
@@ -275,6 +275,7 @@ func (g gitMenus) viewOptions() []action {
 			on = *field == o.value
 		}
 		a := g.item(o.key, func(*ui.Context) {
+			defer g.pr.changed(gitNavigation)
 			if field == nil {
 				nav.hierarchical = o.value == "true"
 			} else {
@@ -319,7 +320,7 @@ func (g gitMenus) commits() []action {
 				g.run("git_continue", g.v.operation && len(g.pr.liveState().Conflicts) == 0), g.run("git_abort", g.v.operation))
 		}
 	}
-	skip := g.item("git_skip_hooks", func(*ui.Context) { g.v.skip = !g.v.skip }, true)
+	skip := g.item("git_skip_hooks", func(*ui.Context) { g.v.skip = !g.v.skip; g.pr.changed(gitDraft) }, true)
 	skip.checked = g.v.skip
 	return append(out, separatorItem, skip)
 }
@@ -396,7 +397,7 @@ func (g gitMenus) remotes() []action {
 	return []action{g.run("git_add_remote", true),
 		g.choose("git_remove_remote", g.remote(func(name string) func(*ui.Context) {
 			return func(*ui.Context) {
-				g.v.confirm = confirm{open: true, title: g.t("git_remove_remote"), message: g.t("git_remove_remote_confirm"), target: name, run: func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: "git_remove_remote", Remote: name}) }}
+				g.pr.openConfirm(confirm{open: true, title: g.t("git_remove_remote"), message: g.t("git_remove_remote_confirm"), target: name, run: func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: "git_remove_remote", Remote: name}) }})
 			}
 		}), "git_remove_remote_open")}
 }
@@ -429,7 +430,7 @@ func (g gitMenus) stashes() []action {
 		return func(c *ui.Context) { g.pr.dispatch(c, native.GitAction{Kind: "git_stash_drop", Target: id}) }
 	}) {
 		drop = append(drop, action{label: choice.label, run: func(*ui.Context) {
-			g.v.confirm = confirm{open: true, title: g.t("git_stash_drop"), message: g.t("git_delete_confirm"), target: choice.label, run: choice.run}
+			g.pr.openConfirm(confirm{open: true, title: g.t("git_stash_drop"), message: g.t("git_delete_confirm"), target: choice.label, run: choice.run})
 		}})
 	}
 	out = append(out, separatorItem, g.choose("git_stash_drop", drop, "git_stash_drop"),
@@ -448,9 +449,9 @@ func (g gitMenus) tags() []action {
 	for _, t := range g.repo().Tags {
 		commit := g.v.tagIDs[t]
 		del = append(del, action{label: t, run: func(*ui.Context) {
-			g.v.confirm = confirm{open: true, title: g.t("git_tag_delete"), message: g.t("git_delete_confirm"), target: t, run: func(c *ui.Context) {
+			g.pr.openConfirm(confirm{open: true, title: g.t("git_tag_delete"), message: g.t("git_delete_confirm"), target: t, run: func(c *ui.Context) {
 				g.pr.dispatch(c, native.GitAction{Kind: "git_tag_delete", Target: t, Secondary: commit})
-			}}
+			}})
 		}})
 	}
 	create := g.run("git_tag_create", g.head())
@@ -538,9 +539,9 @@ func (g gitMenus) commitActions(cm native.WorkspaceCommit) []action {
 	subject, _, _ := strings.Cut(cm.Message, "\n")
 	target := cm.ID[:min(8, len(cm.ID))] + " " + strings.TrimSpace(subject)
 	pick := g.item("git_cherry_pick", func(*ui.Context) {
-		g.v.confirm = confirm{open: true, title: g.t("git_cherry_pick"), message: g.t("git_cherry_pick_confirm"), target: target, run: func(c *ui.Context) {
+		g.pr.openConfirm(confirm{open: true, title: g.t("git_cherry_pick"), message: g.t("git_cherry_pick_confirm"), target: target, run: func(c *ui.Context) {
 			g.pr.dispatch(c, native.GitAction{Kind: "git_cherry_pick", Target: cm.ID})
-		}}
+		}})
 	}, g.pr.gitWritable() && g.head())
 	return []action{
 		g.item("git_copy_commit_id", func(c *ui.Context) { c.WriteClipboard(cm.ID) }, true), separatorItem,
@@ -566,9 +567,9 @@ func (g gitMenus) discard(entries []native.WorkspaceChange, paths []string) acti
 	}
 	target := strings.Join(paths, "\n")
 	return g.item("git_discard_changes", func(*ui.Context) {
-		g.v.confirm = confirm{open: true, title: g.t("git_discard_changes"), message: g.t(message), target: target, run: func(c *ui.Context) {
+		g.pr.openConfirm(confirm{open: true, title: g.t("git_discard_changes"), message: g.t(message), target: target, run: func(c *ui.Context) {
 			g.pr.dispatch(c, native.GitAction{Kind: kind, Target: target, Paths: paths})
-		}}
+		}})
 	}, len(paths) > 0)
 }
 
@@ -586,22 +587,6 @@ func fill(c *ui.Context, m *kit.Menu, list []action) {
 				it.Icon(a.icon)
 			}
 			if it.Chosen() {
-				a.run(c)
-			}
-		}
-	}
-}
-
-// fillNative adds actions to a right-click menu, the system's.
-func fillNative(c *ui.Context, m *ui.Menu, list []action) {
-	for _, a := range list {
-		switch {
-		case a.sep:
-			m.Separator()
-		case a.sub != nil:
-			m.Submenu(a.label, func(m *ui.Menu) { fillNative(c, m, a.sub) }).Disabled(a.disabled)
-		default:
-			if m.Item(a.label).Checked(a.checked).Disabled(a.disabled).Chosen() {
 				a.run(c)
 			}
 		}

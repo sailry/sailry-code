@@ -41,6 +41,7 @@ func (p *repository) readGit() {
 		}
 	}
 	p.diffs = map[string]bool{}
+	p.changed(gitInspector)
 	p.inspectGit()
 }
 func (p *repository) inspectGit() {
@@ -55,6 +56,7 @@ func (p *repository) inspectGit() {
 		p.projectStatus(value)
 		if value.Kind != protocol.RepositoryKindDirectory {
 			p.logDirty = true
+			p.changed(gitLog)
 			p.readGitBranches()
 		} else {
 			p.resetGitHistory()
@@ -80,6 +82,7 @@ func (p *repository) readGitBranches() {
 // Leaving a review must not turn a pending or failed inspection into a
 // writable repository by projecting a zero status.
 func (p *repository) resetChanges() {
+	defer p.changed(gitChanges)
 	if p.status.Kind != "" {
 		p.projectStatus(p.status)
 	}
@@ -199,4 +202,5 @@ func (p *repository) projectBranches(c *ui.Context, value protocol.GitBranches) 
 	if pk := &p.view.picker; pk.open && pk.key == "git_manage_branches" {
 		pk.items = p.menus(c).management()
 	}
+	p.changed(gitRefs)
 }

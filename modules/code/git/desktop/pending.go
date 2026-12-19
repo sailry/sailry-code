@@ -52,7 +52,9 @@ func (p *repository) runMutation(key string, operation *gitMutation) {
 	if tracked {
 		p.running++
 	}
+	p.changed(gitOperations)
 	p.host.Mutate(operation.command, func(c *ui.Context, out protocol.Output, err error) {
+		defer p.changed(gitOperations)
 		operation.running = false
 		if tracked {
 			p.running--

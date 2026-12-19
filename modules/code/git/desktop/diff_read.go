@@ -47,6 +47,7 @@ func (p *repository) readDiff(relative, scope string) {
 		}
 		p.diffContents[key] = native.ParseDiff(diff.Text)
 		p.projectDiff(relative, scope, p.diffContents[key], diff)
+		p.diffChanged(relative)
 		// An individual text diff compares the captured file revision when
 		// applying a hunk. The combined view and binary files need no body.
 		if !diff.Binary && p.Project.Git.UsesFileDiff(relative) {

@@ -17,27 +17,9 @@ func Page() native.NativePage {
 		ReplacesLegacyViews: true,
 		BindWorkspace:       mount,
 		Render: func(c *ui.Context, app *native.App) {
-			app.RenderResource(c, func(project *native.Project) { render(c, project) })
+			app.RenderResource(c, func(project *native.Project) { render(c, app, project) })
 		},
 		RenderDetails: details,
 		BindKeys:      func(c *ui.Context, project *native.Project, scope ui.Element) { viewOf(project).GitKeys(c, scope) },
 	}
-}
-
-func render(c *ui.Context, project *native.Project) {
-	column := ui.Column(c.Key(native.Changes)).Grow(1).MinWidth(0).MinHeight(0)
-	width := column.LayoutBounds().W
-	column.Children(func() {
-		workbench := viewOf(project)
-		project.ActionDialog(c)
-		workbench.renderDiff(c, project.Git.Change(), native.NarrowDiff(width))
-		workbench.GitDialogs(c)
-	})
-}
-
-func details(c *ui.Context, app *native.App, project *native.Project) {
-	reveal := app.RevealResourceFile()
-	ui.Column(c.Key(native.Changes)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-		viewOf(project).GitRepository(c, true, false, project.Git.Show, reveal)
-	})
 }

@@ -81,6 +81,7 @@ func (pr *repository) commitSaved(message string) {
 	}
 	v.amend, v.signoff, v.skip, v.tall = false, false, false, false
 	v.after, v.draft = "none", ""
+	pr.changed(gitDraft)
 }
 
 func (pr *repository) choose(title string, choices []native.GitChoice) {
@@ -88,7 +89,7 @@ func (pr *repository) choose(title string, choices []native.GitChoice) {
 	for _, choice := range choices {
 		items = append(items, action{label: choice.Label, detail: choice.Detail, run: choice.Run})
 	}
-	pr.view.picker = picker{open: true, title: title, items: items}
+	pr.openPicker(picker{open: true, title: title, items: items})
 }
 
 func (pr *repository) readVisibleDiff(path, scope string) {
@@ -138,6 +139,7 @@ func (pr *repository) renderDiff(c *ui.Context, path string, narrow bool) {
 			}
 			stageChange(change)
 			change.Unstaged = rest
+			pr.changed(gitChanges)
 			return true
 		})
 	})

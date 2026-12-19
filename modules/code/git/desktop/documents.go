@@ -29,6 +29,7 @@ func (p *repository) openGitCommit(id string) {
 		}
 		title := value.Entry.ID[:min(8, len(value.Entry.ID))]
 		p.host.OpenDiff(p.Project.SetGitCommit(id, title, value.Entry.Message, files, value.Truncated))
+		p.changed(gitSelection)
 	})
 }
 
@@ -41,6 +42,7 @@ func (p *repository) openGitStash(id string) {
 			return
 		}
 		p.host.OpenDiff(p.Project.SetGitDiff(id, i18n.T(c, "git_stash_menu"), workspaceGitDocumentFile(value)))
+		p.changed(gitSelection)
 	})
 }
 
@@ -53,5 +55,6 @@ func (p *repository) openGitOutput() {
 			return
 		}
 		p.host.OpenDiff(p.Project.SetGitText("output", i18n.T(c, "git_output"), value.Text))
+		p.changed(gitSelection)
 	})
 }

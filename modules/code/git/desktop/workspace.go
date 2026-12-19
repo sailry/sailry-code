@@ -27,9 +27,10 @@ const (
 
 type repository struct {
 	*native.Project
-	view   repositoryView
-	host   native.GitWorkspaceHost
-	status protocol.GitStatus
+	view    repositoryView
+	signals *gitSignals
+	host    native.GitWorkspaceHost
+	status  protocol.GitStatus
 
 	summary              *native.WorkspaceChanges
 	branches             protocol.GitBranches
@@ -62,7 +63,7 @@ func mount(project *native.Project, host native.GitWorkspaceHost) native.GitWork
 		Initialize: p.initialize, HasPending: func() bool { return len(p.mutations) != 0 },
 		Checkout: p.checkoutControl,
 
-		Changes: func() *native.WorkspaceChanges { return p.summary },
+		Changes: p.changeSummary,
 	}
 }
 
@@ -114,6 +115,12 @@ func (p *repository) readResult(key string, command protocol.Command, done func(
 		}
 		_, action, _ := codecmd.ActionOf(command)
 		p.reportRead(c, key, action, err)
+		if key == "git-status" {
+			p.changed(gitChanges)
+		}
+		if p.pending && snapshotRead(key) {
+			p.resumeWatch()
+		}
 	})
 }
 
@@ -123,7 +130,12 @@ func (p *repository) frame(invalidated bool) {
 	}
 	ctx := p.scope()
 	if p.unwatch == nil {
-		p.unwatch, _ = p.host.Observe(ctx, func() { p.pending = true })
+		p.unwatch, _ = p.host.Observe(ctx, func() {
+			if ctx.Err() == nil {
+				p.pending = true
+				p.resumeWatch()
+			}
+		})
 	}
 	if !p.initialized {
 		p.initialized = true
@@ -144,6 +156,7 @@ func (p *repository) frame(invalidated bool) {
 				p.host.Post(func(*ui.Context) {
 					if ctx.Err() == nil && p.gitRefreshTimer == timer {
 						p.gitRefreshTimer = nil
+						p.resumeWatch()
 					}
 				})
 			})
@@ -182,6 +195,7 @@ func (p *repository) release() {
 	clear(p.view.diffOpen)
 	p.view.chord, p.view.second = false, false
 	p.view.picker, p.view.confirm = picker{}, confirm{}
+	p.changed(gitDialogs)
 	clear(p.readReported)
 	if p.host.PublishInspectionNotice != nil {
 		p.host.PublishInspectionNotice("")

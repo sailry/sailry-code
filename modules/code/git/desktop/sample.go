@@ -43,6 +43,7 @@ func unstageChange(e *native.WorkspaceChange) {
 
 // sampleGit is a Git action on the demo's repository.
 func (pr *repository) sampleGit(c *ui.Context, a native.GitAction) bool {
+	defer pr.changed(gitChanges | gitLog | gitRefs)
 	w, v := pr.Data, &pr.view
 	repo := &w.Repo
 	each := func(fn func(*native.WorkspaceChange)) {

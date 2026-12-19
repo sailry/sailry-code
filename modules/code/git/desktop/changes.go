@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 )
 
@@ -162,13 +161,13 @@ func directories(prefix, parent string, entries []native.WorkspaceChange) []*cha
 
 // The navigator also edits sample status in place. Compare the fields it
 // presents, without retaining an open document's hunks in a sidebar row.
-func changeListRows(scroll ui.Element, changes []native.WorkspaceChange, nav changeNav) []*changeRow {
-	type projection struct {
-		nav     changeNav
-		entries []native.WorkspaceChange
-		rows    []*changeRow
-	}
-	cache := ui.Local(scroll, "git-status-rows", func() projection { return projection{} })
+type changeProjection struct {
+	nav     changeNav
+	entries []native.WorkspaceChange
+	rows    []*changeRow
+}
+
+func (cache *changeProjection) rowsFor(changes []native.WorkspaceChange, nav changeNav) []*changeRow {
 	if cache.nav == nav && slices.EqualFunc(cache.entries, changes, func(a, b native.WorkspaceChange) bool {
 		return a.Path == b.Path && a.Status == b.Status && a.Staged == b.Staged && a.Unstaged == b.Unstaged && a.Added == b.Added && a.Removed == b.Removed && a.Untracked == b.Untracked
 	}) {

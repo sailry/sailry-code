@@ -32,12 +32,14 @@ func (p *repository) readGitLog(cursor *protocol.GitLogCursor) {
 	}
 	delete(p.failedReads, "git-log")
 	p.view.log.Loading = true
+	p.changed(gitLog)
 	p.read("git-log", codecmd.MustCommand("git", "read_git_log", true, protocol.CommandReadGitLogPayload{Worktree: p.host.Worktree, Limit: 100, Cursor: cursor}), func(c *ui.Context, out protocol.Output) {
+		defer p.changed(gitLog)
 		p.view.log.Loading = false
 		if page, ok := codecmd.Decode[protocol.GitLog](out); ok && p.status.Kind != protocol.RepositoryKindDirectory {
 			p.projectGitHistory(page, cursor == nil)
 		}
-	}, func(*ui.Context, error) { p.view.log.Loading = false })
+	}, func(*ui.Context, error) { p.view.log.Loading = false; p.changed(gitLog) })
 }
 
 // A page can repeat commits after the repository changes between reads.

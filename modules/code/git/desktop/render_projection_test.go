@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 package desktop
 
 import (
@@ -11,10 +13,11 @@ func TestGitProjectionRefreshesTextAndInPlaceStatus(t *testing.T) {
 	file := native.WorkspaceChange{Path: "a", Unstaged: "M", Hunks: []native.WorkspaceHunk{{Lines: []native.WorkspaceDiffLine{{Kind: native.DiffAdded, Text: "first"}}}}}
 	var shown string
 	var row *changeRow
+	var cache changeProjection
 	tt := ui.NewTester(func(c *ui.Context) {
 		box := ui.Column(c.Key("file"))
 		_, shown = native.DiffTexts(box, file)
-		rows := changeListRows(box, []native.WorkspaceChange{file}, changeNav{grouping: "none"})
+		rows := cache.rowsFor([]native.WorkspaceChange{file}, changeNav{grouping: "none"})
 		if len(rows) != 1 {
 			t.Fatal("expected one status row")
 		}
