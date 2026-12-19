@@ -231,6 +231,15 @@ func TestSaveCopyReleasesTemporaryFiles(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Error("temporary file retained")
 	}
+	failure := errors.New("picker refused copy")
+	if _, err := SaveCopy(t.Context(), "sample.html", write, func(string, string) (string, error) {
+		return "", failure
+	}); !errors.Is(err, failure) {
+		t.Fatalf("copy error lost: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("failed copy retained its temporary file")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	if _, err = SaveCopy(ctx, "sample.html", func(w io.Writer) error { cancel(); return write(w) }, save); !errors.Is(err, context.Canceled) {
 		t.Fatal("saved after cancellation")

@@ -45,8 +45,8 @@ func (s *markupState) close() {
 // message. Sharing options across chats could resolve the same relative
 // URL to the previous computer's image.
 func (l Links) Markdown(c *ui.Context, container ui.Element) *markdown.Options {
-	state := ui.Local(container, "markdown", func() markupState { return markupState{} })
-	container.OnUnmount(state.close)
+	state := mountState[markupState](container, "markdown")
+	onUnmount(container, state.close)
 	if state.options == nil || state.theme != c.Theme() || state.origin != l.Origin || state.ctx != l.Context || !slices.Equal(state.published, l.Published) {
 		state.close()
 		state.published = l.Published
@@ -62,13 +62,13 @@ func (l Links) Markdown(c *ui.Context, container ui.Element) *markdown.Options {
 		state.images = &markdown.Options{Theme: state.options.Theme, LoadImage: state.options.LoadImage, ShareSelection: true}
 	}
 	o := state.options
-	o.Block = l.imageBlock(state.images)
+	l.bindImages(c, o, state.images)
 	o.OnLink = nil
 	if l.Open != nil {
+		scroll := anchorLink(o)
 		o.OnLink = func(dest string) {
 			if anchor, ok := strings.CutPrefix(dest, "#"); ok {
-				o.Anchor = anchor
-				o.AnchorVersion++
+				scroll(anchor)
 				return
 			}
 			if l.Context == nil || l.Context.Err() == nil {
@@ -91,54 +91,51 @@ func imageFile(file Source) bool {
 
 // Only replace paragraphs MyGo would render as images. In particular a link
 // containing an image belongs to OnLink, not to the image destination.
-func (l Links) imageBlock(o *markdown.Options) func(*ui.Context, *parser.Document, int) bool {
-	return func(c *ui.Context, d *parser.Document, i int) bool {
-		if d.Block(i).Kind != parser.Paragraph {
-			return false
-		}
-		in := d.Inlines(i)
-		hasImage, clickable := false, l.Open != nil
-		for k := 0; k < len(in); k = in[k].Next {
-			n := in[k]
-			switch n.Kind {
-			case parser.Image:
-				hasImage = true
-				clickable = clickable && !n.Pending && l.localImage(n.Dest)
-			case parser.SoftBreak, parser.LineBreak:
-			case parser.Text:
-				if strings.TrimSpace(n.Text) != "" {
-					return false
-				}
-			default:
+func (l Links) imageBlock(c *ui.Context, o *markdown.Options, d *parser.Document, i int) bool {
+	if d.Block(i).Kind != parser.Paragraph {
+		return false
+	}
+	in := d.Inlines(i)
+	hasImage, clickable := false, l.Open != nil
+	for k := 0; k < len(in); k = in[k].Next {
+		n := in[k]
+		switch n.Kind {
+		case parser.Image:
+			hasImage = true
+			clickable = clickable && !n.Pending && l.localImage(n.Dest)
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(n.Text) != "" {
 				return false
 			}
-		}
-		if !hasImage {
+		default:
 			return false
 		}
-		// The mobile renderer also routes plain images to OnLink. Keep even
-		// non-clickable image rows on the image-only options to prevent that.
-		ui.Row(c).Wrap().Gap(o.Theme.FontSize / 2).AlignSelf(ui.Stretch).Children(func() {
-			for k := 0; k < len(in); k = in[k].Next {
-				n := in[k]
-				if n.Kind != parser.Image {
-					continue
-				}
-				alt := parser.PlainText(in[k+1 : n.Next])
-				img := markdown.View(c, imageSource(d, n, alt), o)
-				img.MaxWidthPercent(100)
-				if !clickable {
-					continue
-				}
-				img.Role(ui.RoleButton).Label(alt).Focusable().OnClick(func() {
-					if (l.Context == nil || l.Context.Err() == nil) && l.localImage(n.Dest) {
-						l.Open(c, l.Origin, n.Dest)
-					}
-				})
-			}
-		})
-		return true
 	}
+	if !hasImage {
+		return false
+	}
+	// The mobile renderer also routes plain images to OnLink. Keep even
+	// non-clickable image rows on the image-only options to prevent that.
+	imageRow(c, o.Theme.FontSize/2).Children(func() {
+		for k := 0; k < len(in); k = in[k].Next {
+			n := in[k]
+			if n.Kind != parser.Image {
+				continue
+			}
+			alt := parser.PlainText(in[k+1 : n.Next])
+			img := imageView(c, imageSource(d, n, alt), o)
+			if !clickable {
+				continue
+			}
+			img.Role(ui.RoleButton).Label(alt).Focusable().OnClick(func() {
+				if (l.Context == nil || l.Context.Err() == nil) && l.localImage(n.Dest) {
+					l.Open(c, l.Origin, n.Dest)
+				}
+			})
+		}
+	})
+	return true
 }
 
 // A reference definition or a multiline container prefix is not available

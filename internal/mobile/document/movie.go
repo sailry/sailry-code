@@ -22,13 +22,13 @@ func MovieView(c *ui.Context, window *mygo.Window, data []byte, mime string, zoo
 	if c == nil || window == nil || len(data) == 0 {
 		return false
 	}
-	slot := ui.Box(c)
-	state := ui.Local(slot, "movie", func() moviePlayer { return moviePlayer{} })
-	slot.OnUnmount(state.close)
+	slot := webSlot(c)
+	state := mountState[moviePlayer](slot, "movie")
+	onUnmount(slot, state.close)
 	transform := movieTransform{zoom, degrees, x, y}.normalized()
 	if !state.matches(window, data, mime) {
 		state.close()
-		state.open(window, data, mime, transform)
+		state.open(window, data, mime, transform, movieFailure(c, window, slot, state))
 	}
 	if state.web == nil || state.web.IsDestroyed() || state.failed.Load() {
 		state.close()
@@ -39,7 +39,7 @@ func MovieView(c *ui.Context, window *mygo.Window, data []byte, mime string, zoo
 		state.transform = transform
 		state.update(transform)
 	}
-	slot.Fill().Clip().Children(func() { ui.WebView(c, state.web).Fill() })
+	slot.Children(func() { showWebView(c, state.web) })
 	return true
 }
 
@@ -66,7 +66,7 @@ func (p *moviePlayer) close() {
 	p.browser.close()
 }
 
-func (p *moviePlayer) open(window *mygo.Window, data []byte, mime string, transform movieTransform) {
+func (p *moviePlayer) open(window *mygo.Window, data []byte, mime string, transform movieTransform, notify func()) {
 	// Remember failures too: do not retry validation or native view creation
 	// on every frame while the parent shows its fallback.
 	*p = moviePlayer{window: window, data: data, mime: mime, transform: transform}
@@ -88,7 +88,7 @@ func (p *moviePlayer) open(window *mygo.Window, data []byte, mime string, transf
 	p.failed = failed
 	fail := func() {
 		if !failed.Swap(true) {
-			window.Invalidate()
+			notify()
 		}
 	}
 	page.OnDidFailLoad(func(*mygo.LoadError) { fail() })

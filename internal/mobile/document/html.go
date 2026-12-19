@@ -38,7 +38,7 @@ func validHTML(source string) bool {
 var mediaOverlay string
 
 func htmlPage(body string, t *ui.Theme) string {
-	color := func(c ui.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+	color := func(c viewColor) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
 	scheme := "light"
 	if t.Dark {
 		scheme = "dark"
@@ -73,9 +73,10 @@ func (b *browser) close() {
 // HTMLView owns the native web view for exactly the lifetime of its mount.
 // Callers keep the source available for export even on unsupported platforms.
 func HTMLView(c *ui.Context, window *mygo.Window, source string) {
-	slot := ui.Box(c).Fill().Clip()
-	state := ui.Local(slot, "html", func() browser { return browser{} })
-	slot.OnUnmount(state.close).Children(func() {
+	slot := webSlot(c)
+	state := mountState[browser](slot, "html")
+	onUnmount(slot, state.close)
+	slot.Children(func() {
 		if state.source != source || state.theme != c.Theme() {
 			state.source, state.theme = source, c.Theme()
 			if !validHTML(source) {
@@ -97,10 +98,6 @@ func HTMLView(c *ui.Context, window *mygo.Window, source string) {
 				state.web.Page().LoadHTML(htmlPage(source, c.Theme()), "about:blank")
 			}
 		}
-		if state.web != nil {
-			ui.WebView(c, state.web).Fill()
-			return
-		}
-		ui.Column(c).Fill().Center().Padding(16).Children(func() { ui.Text(c, i18n.T("attachment_preview_failed")).TextColor(c.Theme().TextMuted).FontSize(15) })
+		showWebView(c, state.web)
 	})
 }

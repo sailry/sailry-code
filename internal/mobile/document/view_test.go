@@ -23,14 +23,13 @@ func TestMarkdownNavigationInDrawer(t *testing.T) {
 		}
 		opened = append(opened, dest)
 	}}
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill()
+	view, _ := overlayTester(t, func(c *ui.Context) {
 		viewport.Drawer(c, "guide.md", .87, func() {}, func() {
 			viewport.DrawerHeader(c, "guide.md", "216 B", func() {})
 			reader.View(c, nil, Content{Format: Markdown, Text: "# Delivery notes\n\n**Ready** to preview. All files belong to this session.\n\n[Open HTML](page.html)\n\n[Open screenshot](photo.png)\n\n![Chart](sailry-image:call/0)"}, links)
-			ui.Box(c).FillWidth().Height(52)
+			testActionBar(c)
 		})
-	}, 390, 844)
+	})
 	view.SetInsets(48, 0, 34, 0)
 	view.Advance(time.Second)
 	view.Frame()
@@ -40,10 +39,7 @@ func TestMarkdownNavigationInDrawer(t *testing.T) {
 			t.Fatalf("missing link %q: %v", text, view.Texts())
 		}
 		x, y := r.X+32, r.Y+r.H/2
-		view.FingerDown(x, y)
-		view.Advance(50 * time.Millisecond)
-		view.FingerUp(x, y)
-		view.Advance(800 * time.Millisecond)
+		tapTest(view, x, y)
 		view.Frame()
 	}
 	if len(opened) != 3 || opened[0] != "page.html" || opened[1] != "photo.png" || opened[2] != "sailry-image:call/0" {
@@ -54,15 +50,11 @@ func TestMarkdownNavigationInDrawer(t *testing.T) {
 func TestMarkdownNavigationInDrawerPreservesScroll(t *testing.T) {
 	parent := Reader{Anchor: "details"}
 	body := Content{Format: Markdown, Text: strings.Repeat("Introduction.\n\n", 14) + "## Details\n\n" + strings.Repeat("Content.\n\n", 40)}
-	show := true
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill()
-		if show {
-			viewport.Drawer(c, "guide.md", .87, func() {}, func() {
-				parent.View(c, nil, body, Links{})
-			})
-		}
-	}, 390, 844)
+	v, show := overlayTester(t, func(c *ui.Context) {
+		viewport.Drawer(c, "guide.md", .87, func() {}, func() {
+			parent.View(c, nil, body, Links{})
+		})
+	})
 	settle := func() {
 		v.Frame()
 		for range 5 {
@@ -70,17 +62,17 @@ func TestMarkdownNavigationInDrawerPreservesScroll(t *testing.T) {
 		}
 	}
 	settle()
-	v.Scroll(185, 450, 0, 235)
+	scrollTest(v, 185, 450, 235)
 	settle()
-	y := parent.scroll.Y
+	y := previewY(&parent)
 	if y < 200 || parent.Anchor != "" {
 		t.Fatalf("reading position did not advance: %v", y)
 	}
-	show = false
+	show(false)
 	settle()
-	show = true
+	show(true)
 	settle()
-	if diff := parent.scroll.Y - y; diff < -1 || diff > 1 {
-		t.Fatalf("return moved from %v to %v", y, parent.scroll.Y)
+	if diff := previewY(&parent) - y; diff < -1 || diff > 1 {
+		t.Fatalf("return moved from %v to %v", y, previewY(&parent))
 	}
 }

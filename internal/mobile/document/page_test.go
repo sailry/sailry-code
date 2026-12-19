@@ -12,16 +12,12 @@ import (
 func TestMarkupPagePosition(t *testing.T) {
 	var r Reader
 	body := Content{Format: Markdown, Text: "# Heading\n\n" + strings.Repeat("A line of text.\n\n", 120)}
-	shown := true
-	screen := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill()
-		if shown {
-			Page(c, "guide.md", func() {}, func() {
-				r.Toggle(c)
-				r.View(c, nil, body, Links{})
-			})
-		}
-	}, 390, 844)
+	screen, show := overlayTester(t, func(c *ui.Context) {
+		Page(c, "guide.md", func() {}, func() {
+			r.Toggle(c)
+			r.View(c, nil, body, Links{})
+		})
+	})
 	screen.SetInsets(48, 0, 34, 0)
 	settle := func() { screen.Frame(); screen.Advance(400 * time.Millisecond); screen.Frame() }
 	toggle := func(label string) {
@@ -35,9 +31,9 @@ func TestMarkupPagePosition(t *testing.T) {
 	if b, ok := screen.Find("Source"); !ok || b.Y < 48 || b.Y > 85 {
 		t.Fatalf("reading controls not at the top of the safe area: %v", b)
 	}
-	screen.Scroll(188, 410, 0, 420)
+	scrollTest(screen, 188, 410, 420)
 	settle()
-	y := r.scroll.Y
+	y := previewY(&r)
 	if y < 200 {
 		t.Fatal("preview did not scroll")
 	}
@@ -45,37 +41,60 @@ func TestMarkupPagePosition(t *testing.T) {
 	if !r.ShowSource || !screen.HasText("# Heading") {
 		t.Fatal("missing literal Markdown source", screen.Texts())
 	}
-	screen.Scroll(188, 410, 0, 720)
+	scrollTest(screen, 188, 410, 720)
 	settle()
-	first, _ := r.source.Visible()
+	first, _ := sourceVisible(&r)
 	if first == 0 {
 		t.Fatal("source did not scroll")
 	}
 	toggle("Preview")
-	if d := r.scroll.Y - y; d < -1 || d > 1 {
-		t.Fatalf("source moved preview from %v to %v", y, r.scroll.Y)
+	if d := previewY(&r) - y; d < -1 || d > 1 {
+		t.Fatalf("source moved preview from %v to %v", y, previewY(&r))
 	}
-	shown = false
+	show(false)
 	settle()
-	shown = true
+	show(true)
 	settle()
-	if d := r.scroll.Y - y; d < -1 || d > 1 {
-		t.Fatalf("return moved preview from %v to %v", y, r.scroll.Y)
+	if d := previewY(&r) - y; d < -1 || d > 1 {
+		t.Fatalf("return moved preview from %v to %v", y, previewY(&r))
 	}
 	toggle("Source")
-	if after, _ := r.source.Visible(); after != first {
+	if after, _ := sourceVisible(&r); after != first {
 		t.Fatalf("source row changed: %d -> %d", first, after)
+	}
+}
+
+func TestMarkupRepeatAnchor(t *testing.T) {
+	var r Reader
+	body := Content{Format: Markdown, Text: "[Jump](#details)\n\n" + strings.Repeat("Introduction.\n\n", 40) + "## Details\n\n" + strings.Repeat("Content.\n\n", 40)}
+	links := Links{Context: t.Context(), Open: func(_ *ui.Context, _ Origin, dest string) { t.Errorf("local anchor escaped the document: %s", dest) }}
+	screen := columnTester(t, func(c *ui.Context, _ ui.Element) { r.View(c, nil, body, links) }, 390, 640)
+	for attempt := range 2 {
+		b, ok := screen.Find("Jump")
+		if !ok {
+			t.Fatal("missing jump link")
+		}
+		clickTest(screen, b.X+12, b.Y+b.H/2)
+		screen.Advance(500 * time.Millisecond)
+		screen.Frame()
+		if y := previewY(&r); y < 640 {
+			t.Fatalf("jump %d did not scroll: %v", attempt+1, y)
+		}
+		scrollTest(screen, 180, 300, -4000)
+		screen.Advance(500 * time.Millisecond)
+		screen.Frame()
+		if y := previewY(&r); y > 1 {
+			t.Fatalf("did not return to link: %v", y)
+		}
 	}
 }
 
 func TestMarkupHTMLSourceBeforePreview(t *testing.T) {
 	r := Reader{ShowSource: true}
 	body := Content{Format: HTML, Text: "<script>let a=1</script>"}
-	screen := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			r.Toggle(c)
-			r.View(c, nil, body, Links{})
-		})
+	screen := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		r.Toggle(c)
+		r.View(c, nil, body, Links{})
 	}, 320, 580)
 	if !screen.HasText(body.Text) || screen.HasText("Couldn't load preview") {
 		t.Fatal("expected literal HTML before preview")

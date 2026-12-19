@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 )
 
 func TestMarkdownImageClicks(t *testing.T) {
@@ -49,19 +48,16 @@ Before ![Mixed](mixed.png) after
 [![Explicit](inline.png)](guide.md)
 
 [Website](https://example.com)`
-	view := ui.NewTester(func(c *ui.Context) {
-		col := ui.Column(c).Fill()
-		col.Children(func() { markdown.View(c, text, links.Markdown(c, col)).Selectable() })
-	}, 390, 844)
+	view, _ := markdownTester(t, text, links)
 	for _, label := range []string{"Photo", "Chart", "Logo", "Web", "Outside", "Document", "Local", "Remote", "HTML", "Before [Mixed] after", "[Explicit]", "Website"} {
 		r, ok := view.Find(label)
 		if !ok {
 			t.Fatalf("missing %q; texts: %v", label, view.Texts())
 		}
 		if label == "Before [Mixed] after" {
-			view.ClickAt(r.X+75, r.Y+r.H/2)
+			clickTest(view, r.X+75, r.Y+r.H/2)
 		} else {
-			view.ClickAt(r.X+12, r.Y+r.H/2)
+			clickTest(view, r.X+12, r.Y+r.H/2)
 		}
 	}
 	cancel()
@@ -145,14 +141,7 @@ func TestMarkdownImageCacheAndNetworkBoundary(t *testing.T) {
 ![Network](//server/mark.png)
 
 [icon]: img/mark.png`
-	var selected bool
-	view := ui.NewTester(func(c *ui.Context) {
-		col := ui.Column(c).Fill()
-		col.Children(func() {
-			md := markdown.View(c, text, links.Markdown(c, col)).Selectable()
-			selected = len(md.SelectedTexts()) != 0
-		})
-	}, 390, 844)
+	view, hasSelection := markdownTester(t, text, links)
 	var x, y float32
 	for deadline := time.Now().Add(2 * time.Second); ; {
 		view.Frame()
@@ -167,23 +156,19 @@ func TestMarkdownImageCacheAndNetworkBoundary(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	r, _ := view.Find("Select this text")
-	view.Press(r.X+3, r.Y+r.H/2)
-	view.Move(x, y)
-	view.Release(x, y)
+	dragTest(view, r.X+3, r.Y+r.H/2, x, y)
 	view.Frame()
+	selected := hasSelection()
 	if !selected || len(opened) != 0 {
 		t.Fatalf("drag selection: selected=%v, opened=%q", selected, opened)
 	}
-	view.ClickAt(x, y)
+	clickTest(view, x, y)
 	if !slices.Equal(opened, []string{"img/mark.png"}) {
 		t.Fatalf("bitmap click after text selection: %q", opened)
 	}
-	view.FingerDown(x, y)
-	view.Advance(50 * time.Millisecond)
-	view.FingerUp(x, y)
-	view.Advance(800 * time.Millisecond)
+	tapTest(view, x, y)
 	r, _ = view.Find("[Explicit]")
-	view.ClickAt(r.X+20, r.Y+r.H/2)
+	clickTest(view, r.X+20, r.Y+r.H/2)
 	for _, label := range []string{"Again", "External", "Loopback", "Network"} {
 		if err := view.Click(label); err != nil {
 			t.Fatal(err)
