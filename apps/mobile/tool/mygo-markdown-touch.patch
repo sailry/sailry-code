@@ -1,24 +1,99 @@
---- a/ui/markdown/view.go
-+++ b/ui/markdown/view.go
-@@ -740 +740 @@
--		st.link(c, &in, pc.color, func() { ui.RichText(c, pc.spans...) })
-+		st.link(c, &in, pc.color, func() { ui.RichText(c, pc.spans...).PassThrough() })
 --- a/ui/markdown/image.go
 +++ b/ui/markdown/image.go
-@@ -90 +90,2 @@
--				ph.Children(func() { ui.Text(c, label).TextColor(th.Muted).FontSize(th.em(0.875)) })
-+				st.imageLink(c, ph, n.Dest, label, n.Pending)
-+				ph.Children(func() { ui.Text(c, label).TextColor(th.Muted).FontSize(th.em(0.875)).PassThrough() })
-@@ -104,0 +106 @@
-+			st.imageLink(c, img, n.Dest, alt, false)
-@@ -110,0 +113,10 @@
-+
+@@ -196 +196,2 @@
+-				if ref.title != "" {
++				st.imageLink(img.Element, ref, label)
++				if ref.title != "" {
+@@ -204,3 +205,5 @@
+-				ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
+-					Role(ui.RoleImage).Label(ref.alt).Children(func() {
+-					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875)))
++				ph := ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
++					Role(ui.RoleImage).Label(ref.alt)
++				st.imageLink(ph, ref, label)
++				ph.Children(func() {
++					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875))).PassThrough(true)
+@@ -213 +216,11 @@
+-// imageSize returns the size of an image's picture, 0 when not known.
 +// Route complete image destinations through the caller's existing resolver.
-+func (st *viewState) imageLink(c *ui.Context, e ui.Element, dest, label string, pending bool) {
-+	if open := st.o.OnLink; open != nil && dest != "" && !pending {
-+		if label == "" {
-+			label = l10n.In(c.Locale()).Image()
++func (st *viewState) imageLink(el ui.Element, ref imageRef, label string) {
++	if open := st.o.OnLink; open != nil && ref.dest != "" && !ref.pending {
++		if ref.alt != "" {
++			label = ref.alt
 +		}
-+		e.Role(ui.RoleLink).Label(label).Focusable().OnClick(func() { open(dest) })
++		el.Role(ui.RoleLink).Label(label).Focusable().OnClick(func() { open(ref.dest) })
++	}
++}
++
++// imageSize returns the size of an image's picture, 0 when not known.
+--- /dev/null
++++ b/ui/markdown/sailry_touch_test.go
+@@ -0,0 +1,68 @@
++package markdown
++
++import (
++	"image/color"
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/ui"
++)
++
++func TestMobileMarkdownTouch(t *testing.T) {
++	for _, tc := range []struct{ name, source, label, want string }{
++		{"styled", "[**Open** HTML](page.html)", "Open HTML", "page.html"},
++		{"placeholder", imageTestSource, "Diagram", imageTestURL},
++		{"loaded", imageTestSource, "Diagram", imageTestURL},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var opened []string
++			o := &Options{OnLink: func(dest string) { opened = append(opened, dest) }}
++			if tc.name == "loaded" {
++				o.SetImage(imageTestURL, markdownTestBitmap(color.RGBA{A: 255}))
++			}
++			tt := ui.NewTester(func() { View(tc.source, o) }, 390, 760)
++			defer tt.Close()
++			tt.Frame()
++			r, ok := tt.Find(tc.label)
++			if tc.name == "loaded" {
++				a, found := tt.AccessByRole(ui.RoleLink, tc.label)
++				r, ok = a.Bounds, found
++			}
++			if !ok {
++				t.Fatalf("missing %s: %v", tc.label, tt.Texts())
++			}
++			p := ui.Point{X: r.X + 10, Y: r.Y + r.H/2}
++			tt.FingerDown(p)
++			tt.Advance(50 * time.Millisecond)
++			tt.FingerUp(p)
++			tt.Advance(400 * time.Millisecond)
++			if len(opened) != 1 || opened[0] != tc.want {
++				t.Fatalf("opened %v, want %s", opened, tc.want)
++			}
++		})
++	}
++}
++
++func TestMobileMarkdownHold(t *testing.T) {
++	for _, text := range []string{"Paragraph", "```go\npackage sample\n```"} {
++		count := 0
++		tt := ui.NewTester(func() { View(text, nil).OnLongPress(func() { count++ }) }, 390, 760)
++		tt.Frame()
++		label := "Paragraph"
++		if text != label {
++			label = "package sample"
++		}
++		r, ok := tt.Find(label)
++		if !ok {
++			t.Fatalf("missing %s: %v", label, tt.Texts())
++		}
++		p := ui.Point{X: r.X + 10, Y: r.Y + r.H/2}
++		tt.FingerDown(p)
++		tt.Advance(650 * time.Millisecond)
++		tt.FingerUp(p)
++		if count != 1 {
++			t.Errorf("hold on %s notified the view %d times", label, count)
++		}
++		tt.Close()
 +	}
 +}

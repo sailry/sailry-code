@@ -1,43 +1,76 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -931 +931,9 @@
--		if s.longPress || s.drags() || s.flags&(flagContextMenu|flagEditable|flagSelectable) != 0 {
-+		// A paragraph inherits selection from its enclosing view. Let that
-+		// view handle a hold explicitly without losing mouse selection.
-+		if s.textScope != 0 && !s.longPress && !s.drags() && s.flags&flagContextMenu == 0 {
-+			owner := rt.states[s.textScope]
-+			if owner != nil && owner.longPress && owner.flags&flagDisabled == 0 {
-+				return owner.id
+@@ -1574 +1574,2 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
+-		if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
++		explicit := xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil)
++		if explicit || n.flags&flagTextInput != 0 || e.selectsWord(id) {
+@@ -1578 +1579,8 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
+-			return id
++			// Prefer the selection owner's explicit hold over inherited word
++			// selection, without taking over a child's menu, hold or drag.
++			if scope := e.scopeOfText(id); scope != nil && !explicit && (e.gesture == nil || !e.gesture.lifts(id)) {
++				if owner := e.ext[scope.id]; owner.touch != nil && owner.touch.onLongPress != nil {
++					return scope.id
++				}
 +			}
-+		}
-+		if s.longPress || s.drags() || s.flags&(flagContextMenu|flagEditable|flagSelectable) != 0 {
---- a/ui/text_input_client.go
-+++ b/ui/text_input_client.go
-@@ -87 +87,11 @@
--func (a *textInputAdapter) client() (TextInputClient, *state) {
-+func (a *textInputAdapter) client() (TextInputClient, *state) {
-+	c, s := a.selectionClient()
-+	if s != nil && s.editor != nil && s.editor.readOnly {
-+		return nil, nil
++			return id
+--- a/ui/touch_text.go
++++ b/ui/touch_text.go
+@@ -83 +83,6 @@ func (f *fingers) textClient() platform.TextInputClient {
+-	if a, ok := ed.inputState().Client.(*clientEditor); ok {
++	// Read-only fields expose no IME session. Use their selection and
++	// geometry only inside the touch handler; never expose passwords.
++	if field, ok := ed.(*textEdit); ok && field.readOnly && !field.password {
++		return contentClient{field.client()}
 +	}
-+	return c, s
-+}
++	if a, ok := ed.inputState().Client.(*clientEditor); ok {
+--- /dev/null
++++ b/ui/sailry_touch_test.go
+@@ -0,0 +1,47 @@
++package ui
 +
-+// Touch handles need geometry and selection even in a read-only editor.
-+// Keep composition, text retrieval and all writes behind client().
-+func (a *textInputAdapter) selectionClient() (TextInputClient, *state) {
-@@ -95 +105 @@
--	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 || (s.editor != nil && s.editor.readOnly) {
-+	if s == nil || s.textAdapter != a || s.textClient == nil || s.flags&flagDisabled != 0 || (s.editor != nil && s.editor.readOnly && s.editor.password) {
-@@ -115 +125 @@
--	if c, _ := a.client(); c != nil {
-+	if c, _ := a.selectionClient(); c != nil {
-@@ -150 +160 @@
--	if c, s := a.client(); c != nil {
-+	if c, s := a.selectionClient(); c != nil {
-@@ -159 +169 @@
--	if c, s := a.client(); c != nil {
-+	if c, s := a.selectionClient(); c != nil {
-@@ -173 +183 @@
--	c, _ := a.client()
-+	c, _ := a.selectionClient()
++import (
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/style"
++)
++
++func TestMobileReadOnlySelection(t *testing.T) {
++	const text = "Hi🌐 selection here\nnext line"
++	v := NewSignal(text)
++	var field *TextAreaElement
++	tt := NewTester(func() {
++		field = TextArea(v).ReadOnly(true)
++		field.Label("Message").Style(style.Width(300), style.Height(160), style.Padding(14), style.FontSize(16))
++	}, 390, 760)
++	defer tt.Close()
++	r := box(t, tt, "Message")
++	p := Point{r.X + 70, r.Y + 25}
++	tt.FingerDown(p)
++	tt.Advance(650 * time.Millisecond)
++	tt.FingerUp(p)
++	tt.Frame()
++	if a, b := field.TextSelection(); a != 4 || b != 13 {
++		t.Fatalf("word: %d..%d", a, b)
++	}
++	if st := tt.TextInputState(); st.Active || st.Client != nil || st.Text != "" {
++		t.Fatal("read-only input exposed to IME")
++	}
++	_, _, end, _, ok := tt.e.touch.(*fingers).handles()
++	if !ok {
++		t.Fatal("missing read-only handles")
++	}
++	tt.FingerDown(Point{float32(end.X), float32(end.Y + end.H)})
++	to := Point{r.X + 160, r.Y + 58}
++	tt.FingerMove(to)
++	tt.FingerUp(to)
++	tt.Frame()
++	tt.Type("wrong")
++	tt.SetClipboard("wrong")
++	tt.Command("paste")
++	tt.Command("copy")
++	if v.Peek() != text || tt.Clipboard() != "selection here\nnext line" {
++		t.Fatalf("value %q, selection %q", v.Peek(), tt.Clipboard())
++	}
++}

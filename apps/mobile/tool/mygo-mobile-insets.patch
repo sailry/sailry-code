@@ -10,7 +10,7 @@
 -	if size || insets {
 --- a/internal/mobile/phone_test.go
 +++ b/internal/mobile/phone_test.go
-@@ -105,0 +106,14 @@
+@@ -105,0 +106,20 @@
 +func TestMobileKeyboardInsetsRebuildLayout(t *testing.T) {
 +	h := &surfaceEvents{}
 +	w := &window{h: h}
@@ -21,6 +21,12 @@
 +		w.resized(&wire.ResizedEvent{Keyboard: height})
 +		if n := h.kinds(platform.SurfaceResize); n != 1+i/2 {
 +			t.Fatalf("after keyboard update %d got %d layout changes", i, n)
++		}
++	}
++	for i, bottom := range []float64{34, 34, 0, 0} {
++		w.resized(&wire.ResizedEvent{SafeBottom: bottom})
++		if n := h.kinds(platform.SurfaceResize); n != 3+i/2 {
++			t.Fatalf("after safe area update %d got %d layout changes", i, n)
 +		}
 +	}
 +}

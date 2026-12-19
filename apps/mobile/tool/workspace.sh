@@ -13,14 +13,25 @@ cleanup_mobile_build() {
 trap cleanup_mobile_build EXIT
 
 # Work in a private copy. Local MyGo checkouts and the module cache stay
-# untouched. Re-test both gestures when upgrading the pinned version.
-pinned=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Dir}}{{end}}' github.com/egoist/mygo)
+# untouched. The 0.11 and 1.0 touch engines have different event handlers.
+pinned=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Version}} {{.Dir}}{{end}}' github.com/egoist/mygo)
 if [[ -n "$pinned" ]]; then
-  cp -R "$pinned" "$stage/mygo"
+  read -r mygo_version mygo_dir <<< "$pinned"
+  case "$mygo_version" in
+    v0.11.*) touch="$mobile/tool/mygo-v0.11" ;;
+    v1.0.0-beta.14) touch="$mobile/tool/mygo" ;;
+    *) echo "Review mobile patches for MyGo $mygo_version" >&2; exit 1 ;;
+  esac
+  cp -R "$mygo_dir" "$stage/mygo"
   chmod -R u+w "$stage/mygo"
-  patches=("$mobile/tool/mygo-markdown-touch.patch" "$mobile/tool/mygo-readonly-selection.patch" "$mobile/tool/mygo-mobile-insets.patch" "$mobile/tool/mygo-pdf-reader.patch")
+  patches=(
+    "$touch-markdown-touch.patch"
+    "$touch-readonly-selection.patch"
+    "$mobile/tool/mygo-mobile-insets.patch"
+    "$mobile/tool/mygo-pdf-reader.patch"
+  )
   if [[ "$1" == android ]]; then
-    patches+=("$mobile/tool/mygo-android-fling.patch")
+    patches+=("$touch-android-fling.patch")
   fi
   git apply --unidiff-zero --directory="${stage#"$root"/}/mygo" "${patches[@]}"
   if [[ -f "$GOWORK" ]]; then

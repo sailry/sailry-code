@@ -1,9 +1,23 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -850 +850,3 @@ func (rt *engine) touchStep(now time.Time) {
--	rt.bounceAt = now
-+	rt.bounceAt = now
+@@ -1414 +1414,5 @@ func (f *fingers) tick(now time.Time) bool {
+-	if dt > 0 {
 +	// Advance the new spring on the frame that hands off the fling.
-+	rt.flingStep(now)
-@@ -860 +861,0 @@ func (rt *engine) touchStep(now time.Time) {
--	rt.flingStep(now)
++	if f.flingStep(now) {
++		moving = true
++	}
++	if dt > 0 {
+@@ -1420,3 +1423,0 @@ func (f *fingers) tick(now time.Time) bool {
+-	if f.flingStep(now) {
+-		moving = true
+-	}
+--- a/ui/touch_fling_test.go
++++ b/ui/touch_fling_test.go
+@@ -176 +176,6 @@ func TestFlingAndroidIntoEnd(t *testing.T) {
+-		tt.Advance(16 * time.Millisecond)
++		f := tt.e.touch.(*fingers)
++		flinging := f.fl.on
++		tt.Advance(16 * time.Millisecond)
++		if flinging && !f.fl.on && (f.overOf(sv.id) == nil || f.overOf(sv.id).over[1] <= 0) {
++			t.Fatal("the spring did not advance on the fling handoff frame")
++		}
