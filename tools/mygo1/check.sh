@@ -29,9 +29,22 @@ if (( $# )); then
 else
   packages=(
     ./internal/desktop/connectionselection ./modules/code/terminal/service ./internal/mobile/i18n
-    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter,mathview,rows,kit/crychic}
+    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter,mathview,rows,markdown,kit/crychic,kit/crychic/mermaid}
     "$h"/sdk/desktop/{theme,shell} "$h/examples/minimal" "$h/cmd/harness"
   )
   go vet "${packages[@]}"
   go test -count=1 "${packages[@]}"
+  mobile_packages=(./internal/mobile/{viewport,form,term,updates,document})
+  # An explicit -tags overrides GOFLAGS, so keep both the engine and app tags.
+  go vet -tags=mygo1,mobileui "${mobile_packages[@]}"
+  go test -count=1 -tags=mygo1,mobileui "${mobile_packages[@]}"
+  mkdir -p "$root/.runtime"
+  for platform in android ios; do
+    # The platform script installs an EXIT trap. Isolate it from our workspace.
+    (
+      source apps/mobile/tool/workspace.sh "$platform"
+      test "$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)" = "$stage/mygo"
+      go test -count=1 -tags=mygo1,mobileui ./internal/mobile/document
+    )
+  done
 fi
