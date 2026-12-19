@@ -30,6 +30,9 @@ if [[ -n "$pinned" ]]; then
     "$mobile/tool/mygo-mobile-insets.patch"
     "$mobile/tool/mygo-pdf-reader.patch"
   )
+  if [[ "$mygo_version" == v1.* ]]; then
+    patches+=("$touch-horizontal-pan.patch")
+  fi
   if [[ "$1" == android ]]; then
     patches+=("$touch-android-fling.patch")
   fi

@@ -1,0 +1,18 @@
+--- a/ui/touch.go
++++ b/ui/touch.go
+@@ -937 +937,9 @@ func (f *fingers) dragsPress(axis panAxes) bool {
+-		return xe.touch.drags&axis != 0
++		// A delayed press on blank strip content can reach the enclosing
++		// page. Keep that press with the same strip as an immediate drag.
++		if axis == panX {
++			id, _ := f.panTarget(f.t.x0, f.t.y0, axis)
++			if id != 0 && id != p && e.within(id, p) {
++				return false
++			}
++		}
++		return xe.touch.drags&axis != 0
+@@ -972 +980,3 @@ func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
+-			if toward <= 0 || f.pulls(id) || !f.atStart(id, axis) {
++			// A horizontal strip owns both directions, even at its leading
++			// edge. Only vertical lists hand a pull down to their sheet.
++			if axis == panX || toward <= 0 || f.pulls(id) || !f.atStart(id, axis) {
