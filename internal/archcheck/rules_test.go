@@ -218,24 +218,60 @@ func TestVersionIdentityAndZeroDefaultPlugins(t *testing.T) {
 }
 
 func chainContainsIcon(expr ast.Expr) bool {
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if found {
+	// Follow only the receiver, never icons nested in arguments or children.
+	for {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
 			return false
 		}
-		call, ok := n.(*ast.CallExpr)
+		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok {
-			return true
+			return false
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" && sel.Sel.Name == "Icon" {
-				found = true
-				return false
+		if id, ok := sel.X.(*ast.Ident); ok {
+			return id.Name == "ui" && sel.Sel.Name == "Icon"
+		}
+		expr = sel.X
+	}
+}
+
+// Only direct attributes of the icon's Style call size its glyph.
+func iconSizes(root ast.Node) map[ast.Expr]bool {
+	sizes := make(map[ast.Expr]bool)
+	ast.Inspect(root, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Style" && chainContainsIcon(sel.X) {
+				for _, arg := range call.Args {
+					sizes[arg] = true
+				}
 			}
 		}
 		return true
 	})
-	return found
+	return sizes
+}
+
+func TestIconStyleScope(t *testing.T) {
+	for code, want := range map[string]bool{
+		`ui.Icon(mark).Key("mark").Style(s.FontSize(16))`:                         true,
+		`ui.Text(label).Style(s.FontSize(16))`:                                    false,
+		`ui.Text(labelFor(ui.Icon(mark))).Style(s.FontSize(16))`:                  false,
+		`ui.Icon(mark).Style(s.Dynamic(func() s.Attr { return s.FontSize(16) }))`: false,
+	} {
+		expr, err := parser.ParseExpr(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes := iconSizes(expr)
+		ast.Inspect(expr, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "FontSize" && sizes[call] != want {
+					t.Errorf("%s: icon attribute = %v, want %v", code, sizes[call], want)
+				}
+			}
+			return true
+		})
+	}
 }
 
 func TestDesktopUIStyleTokensAndSafety(t *testing.T) {
@@ -283,6 +319,7 @@ func TestDesktopUIStyleTokensAndSafety(t *testing.T) {
 		if !inCodeDesktop {
 			return
 		}
+		glyphSizes := iconSizes(f)
 		ast.Inspect(f, func(n ast.Node) bool {
 			if assign, ok := n.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && len(assign.Rhs) == 1 {
 				if id, ok := assign.Lhs[0].(*ast.Ident); ok && id.Name == "_" {
@@ -328,7 +365,7 @@ func TestDesktopUIStyleTokensAndSafety(t *testing.T) {
 			case "FontSize":
 				if len(call.Args) == 1 {
 					if lit, ok := call.Args[0].(*ast.BasicLit); ok && (lit.Kind == token.INT || lit.Kind == token.FLOAT) {
-						if !chainContainsIcon(sel.X) {
+						if !glyphSizes[call] && !chainContainsIcon(sel.X) {
 							t.Errorf("%s: hardcoded text FontSize(%s) is forbidden; use kit.CaptionFont/RowFont/DialogTitleFont/PageTitleFont", fset.Position(call.Pos()), lit.Value)
 						}
 					}
