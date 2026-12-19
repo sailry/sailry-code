@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -8,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -46,16 +45,18 @@ func TestIntakeWorkspace(t *testing.T) {
 	var d *sourcesDialogState
 	var p *promotion
 	catalog := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Dark)
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c.Key("main")).Grow(1).MinWidth(0).FillHeight().Children(func() { v.render(c) })
-			ui.Column(c.Key("details")).Width(400).FillHeight().Children(func() { v.details(c) })
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("main").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() { v.render(c) })
+			ui.Column().Key("details").Style(style.Width(400), style.Height(style.Fill)).Children(func() { v.details(c) })
 		})
 		d = sourcesDialogOf(c)
 		p = promotionOf(c)
 	}, 1280, 900)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tr := func(key string) string { return catalog.In("zh-CN", key) }
 	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
@@ -65,7 +66,7 @@ func TestIntakeWorkspace(t *testing.T) {
 		if !ok || el.Bounds.W <= 0 {
 			t.Fatalf("missing %s in %v", label, tt.Texts())
 		}
-		tt.ClickAt(el.Bounds.X+el.Bounds.W/2, el.Bounds.Y+el.Bounds.H/2)
+		tt.ClickAt(el.Bounds.Center())
 		frame()
 	}
 	frame()
@@ -117,6 +118,7 @@ func TestIntakeWorkspace(t *testing.T) {
 		}
 		d.changeKind(kind)
 		d.advanced, d.commentOnDone = true, true
+		d.fields.bump()
 		frame()
 		if !tt.HasText(tr("tasks_source_"+string(kind))) || !tt.HasText(tr("tasks_table_field")) || tt.HasText(tr("tasks_sources_two_way_close")) {
 			t.Fatalf("invalid table editor for %s: %v", kind, tt.Texts())

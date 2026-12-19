@@ -1,15 +1,13 @@
-//go:build !mygo1
-
 package desktop
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -25,436 +23,325 @@ const (
 )
 
 type dbTableState struct {
-	list      ui.ListState
-	selected  int
-	selection ui.Selection[int]
-	revision  string
-	page      int
-	rowIDs    []string
+	layout    *ui.Signal[ui.TableLayout]
+	selected  *ui.Signal[string]
+	selection *ui.Set[string]
 }
 
 func newDBTableState() *dbTableState {
-	return &dbTableState{selected: -1}
+	return &dbTableState{ui.NewSignalFunc(ui.TableLayout{}, ui.TableLayout.Equal), ui.NewSignal(""), ui.NewSet[string]()}
 }
 
-func (s *dbTableState) sync(revision string, page, count int, rowIDs []string, first int) {
-	if s.revision != revision || s.page != page {
-		retained := map[string]struct{}{}
-		for index := range s.selection.All() {
-			abs := index + s.page*dbPageSize
-			if abs >= 0 && abs < len(s.rowIDs) {
-				retained[s.rowIDs[abs]] = struct{}{}
+// Stable history IDs keep selection attached to the query as entries arrive.
+// Result IDs include the query epoch so a new result cannot inherit a row.
+func (t *dbTableState) retain(ids []string) {
+	for _, id := range t.selection.PeekKeys() {
+		if !slices.Contains(ids, id) {
+			t.selection.Delete(id)
+		}
+	}
+	if !slices.Contains(ids, t.selected.Peek()) {
+		next := ""
+		for _, id := range ids {
+			if t.selection.PeekHas(id) {
+				next = id
+				break
 			}
 		}
-		s.selected = -1
-		s.selection.Clear()
-		for i := 0; i < count && first+i < len(rowIDs); i++ {
-			if _, ok := retained[rowIDs[first+i]]; ok {
-				s.selection.Add(i)
-				if s.selected < 0 {
-					s.selected = i
+		t.selected.Set(next)
+	}
+}
+
+func (t *dbTableState) indices(ids []string, first, fallback int) []int {
+	if fallback >= 0 && !t.selection.PeekHas(ids[fallback]) {
+		return []int{first + fallback}
+	}
+	var out []int
+	for i, id := range ids {
+		if t.selection.PeekHas(id) {
+			out = append(out, first+i)
+		}
+	}
+	if len(out) == 0 {
+		if i := slices.Index(ids, t.selected.Peek()); i >= 0 {
+			return []int{first + i}
+		}
+	}
+	return out
+}
+
+func (t *dbTableState) render(c *ui.Context, key string, ids []string, columns []ui.TableColumn, cell func(int, int), menu func(*ui.Menu, int, int), activate func(int), copyRows func()) {
+	t.retain(ids)
+	tableBox := ui.Column().Key(key+"-wrap").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.MinWidth(0))
+	if len(columns) > 0 {
+		kit.TableFlush(c, tableBox)
+	}
+	tableBox.Children(func() {
+		if len(columns) > 0 {
+			area := ui.Themed(func() *ui.Theme { return theme.Neutral(c) }).Key(key+"-area").Style(s.Background(s.Transparent), s.Width(s.Fill), s.MinHeight(0))
+			if len(ids) > 0 {
+				area.Style(s.Grow(1))
+			} else {
+				area.Style(s.Height(dbTableHeadHeight+1), s.Shrink(0))
+			}
+			area.Children(func() {
+				rows := make([]int, len(ids))
+				for i := range rows {
+					rows[i] = i
 				}
+				table := ui.Table(rows, func(i int) string { return ids[i] }, columns, cell).Columns(t.layout).Select(t.selected).SelectMany(t.selection).CellMenu(menu).RowHeight(dbTableRowHeight).HeaderCell(func(cell ui.Element, _ int) {
+					cell.Style(s.FontSize(kit.CaptionFont), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }))
+				}).Style(s.Grow(1), s.Width(s.Fill))
+				table.Key(key)
+				if activate != nil {
+					table.OnActivate(activate)
+				}
+				if len(rows) > 0 {
+					table.OnShortcut(ui.Cmd, ui.KeyC, copyRows)
+				}
+			})
+		}
+		if len(ids) == 0 {
+			icon, title := icons.Table, "db_data_empty"
+			if key == "database-history-table" {
+				icon, title = icons.Clock, "db_history_empty"
 			}
+			ui.Column().Key("empty").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center)).Children(func() { kit.Result(c, kit.ResultProps{Icon: icon, Title: i18n.T(c, title)}) })
 		}
-		s.list = ui.ListState{Columns: s.list.Columns}
-		s.revision = revision
-		s.page = page
-	}
-	s.rowIDs = rowIDs
-	s.list.Selected = &s.selected
-	s.list.Selection = &s.selection
-}
-
-func (s *dbTableState) selectedIndices(first int, fallbackRow int) []int {
-	if s.selection.Has(fallbackRow - first) {
-		var out []int
-		for index := range s.selection.All() {
-			out = append(out, index+first)
-		}
-		slices.Sort(out)
-		if len(out) > 0 {
-			return out
-		}
-	}
-	if fallbackRow >= 0 {
-		return []int{fallbackRow}
-	}
-	return nil
+	})
 }
 
 func (w *dbWorkspace) renderResults(c *ui.Context) {
-	p := theme.Of(c)
-	result := w.result
-	var columns []string
-	var allRows [][]protocol.DatabaseValue
-	if result != nil {
-		columns = result.Columns
-		allRows = result.Rows
-	}
-	totalRows := len(allRows)
-	pages := max(1, int(math.Ceil(float64(totalRows)/float64(dbPageSize))))
-	if w.page >= pages {
-		w.page = pages - 1
-	}
-	first := w.page * dbPageSize
-	count := min(dbPageSize, max(0, totalRows-first))
-
-	revision := strconv.FormatUint(w.epoch, 10)
-	w.resultsTable.sync(revision, w.page, count, nil, first)
-
-	runningQuery := w.pending != nil && !w.pending.unknown && !w.sqlOpen && w.pending.commandKind == "query_database"
-	historyLabel := i18n.T(c, "db_history")
-
-	ui.Column(c.Key("db-results")).Fill().MinHeight(0).MinWidth(0).Children(func() {
-		// Results table area (modern flat: no borders, no zebra stripes, 36px rows)
-		tableBox := ui.Column(c.Key("table-wrap")).Grow(1).FillWidth().MinHeight(0).MinWidth(0)
-		if len(columns) > 0 {
-			kit.TableFlush(c, tableBox)
-		}
-		tableBox.Children(func() {
-			if len(columns) > 0 {
-				defs := make([]ui.TableColumn, len(columns))
-				for i, title := range columns {
-					defs[i] = ui.TableColumn{
-						Title:    title,
-						ID:       strconv.Itoa(i),
-						Width:    180,
-						MinWidth: 16,
-						MaxWidth: 4096,
+	ui.Column().Key("db-results").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0)).Children(func() {
+		ui.DynamicOn(w.resultEpoch.Get, func(epoch uint64) {
+			result := w.result
+			var columns []ui.TableColumn
+			var rows [][]protocol.DatabaseValue
+			if result != nil {
+				rows = result.Rows
+				for i, title := range result.Columns {
+					columns = append(columns, ui.TableColumn{Title: title, ID: strconv.Itoa(i), Width: 180, MinWidth: 16, MaxWidth: 4096})
+				}
+			}
+			pages := max(1, (len(rows)+dbPageSize-1)/dbPageSize)
+			ui.DynamicOn(w.resultPage.Get, func(page int) {
+				first := min(page, pages-1) * dbPageSize
+				ids := make([]string, min(dbPageSize, len(rows)-first))
+				for i := range ids {
+					ids[i] = fmt.Sprintf("%d:%d", epoch, first+i)
+				}
+				w.resultsTable.render(c, "database-results", ids, columns, func(row, col int) {
+					var value protocol.DatabaseValue
+					if col < len(rows[first+row]) {
+						value = rows[first+row][col]
 					}
-				}
-				w.resultsTable.list.HeaderCell = func(cell ui.Element, _ int) {
-					cell.FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
-				}
-				w.resultsTable.list.CellMenu = func(m *ui.Menu, row, col int) {
-					absRow := first + row
-					w.buildResultRowMenu(c, m, absRow, col, first)
-				}
-
-				area := ui.Themed(c.Key("table-area"), theme.Neutral(c)).Background(ui.Transparent).FillWidth().MinHeight(0)
-				if count > 0 {
-					area.Grow(1)
-				} else {
-					area.Height(dbTableHeadHeight + 1).Shrink(0)
-				}
-				var tbl ui.Element
-				area.Children(func() {
-					tbl = ui.Table(c.Key("database-results"), &w.resultsTable.list, defs, count, func(row, col int) {
-						absRow := first + row
-						var val protocol.DatabaseValue
-						if absRow < len(allRows) && col < len(allRows[absRow]) {
-							val = allRows[absRow][col]
-						}
-						text := formatCellPreview(val)
-						cell := kit.TableCell(c, dbTableRowHeight, row+1 == count).Tooltip(text)
-						cell.Children(func() {
-							color := p.Foreground
-							if val.Kind == "null" {
-								color = p.MutedForeground
+					text := formatCellPreview(value)
+					kit.TableCell(c, dbTableRowHeight, row+1 == len(ids)).Tooltip(text).Children(func() {
+						ui.Text(text).Style(s.FontSize(kit.RowFont), s.FontFeatures("tnum"), s.TextColor(func() s.Color {
+							p := theme.Of(c)
+							if value.Kind == "null" {
+								return p.MutedForeground
 							}
-							ui.Text(c, text).FontSize(kit.RowFont).FontFeatures("tnum").TextColor(color).SingleLine().Ellipsis("…")
-						})
-					}).Grow(1).FillWidth()
-				})
-				if count > 0 && tbl.Shortcut(ui.Cmd, ui.KeyC) {
-					var selected []int
-					for idx := range w.resultsTable.selection.All() {
-						selected = append(selected, first+idx)
-					}
-					slices.Sort(selected)
-					if len(selected) == 0 && w.resultsTable.selected >= 0 {
-						selected = []int{first + w.resultsTable.selected}
-					}
-					w.copyResultRows(selected)
-				}
-			}
-			if count == 0 {
-				ui.Column(c.Key("empty")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					kit.Result(c, kit.ResultProps{
-						Icon:  icons.Table,
-						Title: i18n.T(c, "db_data_empty"),
+							return p.Foreground
+						}), s.SingleLine(true), s.Ellipsis("…"))
 					})
-				})
-			}
-		})
-
-		// Unified 40px bottom status/action bar
-		ui.Box(c.Key("db-results-footer-sep")).FillWidth().Height(1).Shrink(0).Background(p.Border)
-		ui.Row(c.Key("db-results-footer")).Height(40).FillWidth().Shrink(0).PaddingX(12).Gap(8).
-			AlignItems(ui.Center).Children(func() {
-			if len(columns) > 0 {
-				ui.Text(c, i18n.T(c, "db_rows", "count", totalRows)).FontSize(kit.CaptionFont).FontFeatures("tnum").
-					TextColor(p.MutedForeground).SingleLine().Shrink(0)
-				if result != nil && result.Truncated {
-					ui.Text(c, i18n.T(c, "db_truncated")).FontSize(kit.CaptionFont).TextColor(p.MutedForeground).
-						Padding(2, 8).Radius(p.Radius).Background(p.Muted).SingleLine().Shrink(0)
+				}, func(m *ui.Menu, row, col int) {
+					w.buildResultRowMenu(c, m, first+row, col, w.resultsTable.indices(ids, first, row))
+				}, nil, func() { w.copyResultRows(w.resultsTable.indices(ids, first, -1)) })
+			})
+			ui.Box().Key("db-results-footer-sep").Style(s.Width(s.Fill), s.Height(1), s.Shrink(0), s.Background(func() s.Color { return theme.Of(c).Border }))
+			ui.Row().Key("db-results-footer").Style(s.Height(40), s.Width(s.Fill), s.Shrink(0), s.PaddingX(12), s.Gap(8), s.Align(s.Center)).Children(func() {
+				if len(columns) > 0 {
+					ui.Text(i18n.T(c, "db_rows", "count", len(rows))).Style(s.FontSize(kit.CaptionFont), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.SingleLine(true), s.Shrink(0))
+					if result.Truncated {
+						ui.Text(i18n.T(c, "db_truncated")).Style(s.FontSize(kit.CaptionFont), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.Padding(2, 8), s.Radius(func() float32 { return theme.Of(c).Radius }), s.Background(func() s.Color { return theme.Of(c).Muted }), s.SingleLine(true), s.Shrink(0))
+					}
 				}
-			}
-			if runningQuery {
-				w.renderQueryActionButton(c, "footer-query-action", true)
-			}
-			ui.Box(c).Grow(1).MinWidth(0)
-			if len(columns) > 0 && pages > 1 {
-				renderPagination(c, "db-pages", w.page+1, pages, 3, func(nextPage int) {
-					w.page = nextPage - 1
-				})
-			}
-			histBtn := kit.GhostLook(c, ui.ButtonBase(c.Key("db-history-toggle")).Label(historyLabel).
-				Height(28).PaddingX(8).Gap(6).Radius(p.Radius).Center().Shrink(0).Cursor(ui.CursorPointer), w.historyOpen)
-			histBtn.Children(func() {
-				ui.Icon(c, icons.Clock).FontSize(14).Shrink(0)
-				ui.Text(c, historyLabel).FontSize(kit.RowFont).SingleLine()
-			})
-			histBtn.OnClick(func() {
-				w.historyOpen = !w.historyOpen
-			})
-
-			newQueryLabel := i18n.T(c, "db_new_query")
-			newBtn := kit.GhostLook(c, ui.ButtonBase(c.Key("db-new-query")).Label(newQueryLabel).
-				Height(28).PaddingX(8).Gap(6).Radius(p.Radius).Center().Shrink(0).Disabled(w.locked()).Cursor(ui.CursorPointer), false)
-			newBtn.Children(func() {
-				ui.Icon(c, icons.Plus).FontSize(14).Shrink(0)
-				ui.Text(c, newQueryLabel).FontSize(kit.RowFont).SingleLine()
-			})
-			newBtn.OnClick(func() {
-				if !w.locked() && w.openedProfile() != nil && w.catalog != nil {
-					w.openSQLDialog(nil, w.catalog.database)
+				ui.Show(func() bool {
+					op := w.operation.Get()
+					return op.kind == "query_database" && !op.unknown && !w.querying.Get()
+				}, func() { w.renderQueryActionButton(c, "footer-query-action", true) })
+				ui.Box().Style(s.Grow(1), s.MinWidth(0))
+				if len(columns) > 0 && pages > 1 {
+					ui.DynamicOn(w.resultPage.Get, func(page int) {
+						renderPagination(c, "db-pages", page+1, pages, 3, func(next int) { w.page = next - 1; w.resultPage.Set(w.page) })
+					})
 				}
+				action := func(key, label string, icon *ui.SVG, selected bool) ui.Element {
+					return kit.Ghost(c, label, selected).Key(key).Style(s.Height(28), s.PaddingX(8), s.Gap(6), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).Children(func() {
+						ui.Icon(icon).Style(s.FontSize(14), s.Shrink(0))
+						ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true))
+					})
+				}
+				action("db-history-toggle", i18n.T(c, "db_history"), icons.Clock, w.historyOpen.Peek()).OnClick(func() { w.historyOpen.Set(!w.historyOpen.Peek()) })
+				action("db-new-query", i18n.T(c, "db_new_query"), icons.Plus, false).Disabled(w.lockedUI).OnClick(func() {
+					if w.catalog != nil {
+						w.openSQLDialog(nil, w.catalog.database)
+					}
+				})
 			})
 		})
 	})
 }
 
-func (w *dbWorkspace) buildResultRowMenu(c *ui.Context, m *ui.Menu, absRow, col, first int) {
-	if w.result == nil || absRow < 0 || absRow >= len(w.result.Rows) || !w.validOrigin(w.origin) {
+func (w *dbWorkspace) buildResultRowMenu(c *ui.Context, m *ui.Menu, absRow, col int, indices []int) {
+	result, origin := w.result, w.origin
+	if result == nil || absRow < 0 || absRow >= len(result.Rows) || !w.validOrigin(origin) {
 		return
 	}
-	indices := w.resultsTable.selectedIndices(first, absRow)
-	hasTable := w.origin != nil && w.origin.table != nil
-	writable := hasTable && !w.origin.profile.ReadOnly && !w.locked()
-
-	if m.Item(i18n.T(c, "db_copy_cell")).Chosen() {
-		if col >= 0 && col < len(w.result.Rows[absRow]) {
-			w.writeClipboard(formatCell(w.result.Rows[absRow][col]))
+	hasTable := origin.table != nil
+	m.Item(i18n.T(c, "db_copy_cell")).OnClick(func() {
+		if col >= 0 && col < len(result.Rows[absRow]) {
+			w.writeClipboard(formatCell(result.Rows[absRow][col]))
 		}
-	}
-	if m.Item(i18n.T(c, "db_copy_row")).Chosen() {
-		w.copyResultRows(indices)
-	}
-	if m.Item(i18n.T(c, "db_copy_query")).Chosen() {
-		w.writeClipboard(w.origin.sql)
+	})
+	m.Item(i18n.T(c, "db_copy_row")).OnClick(func() {
+		if w.result == result {
+			w.copyResultRows(indices)
+		}
+	})
+	m.Item(i18n.T(c, "db_copy_query")).OnClick(func() { w.writeClipboard(origin.sql) })
+	m.Separator()
+	for _, kind := range []string{"insert", "update", "delete"} {
+		m.Item(i18n.T(c, "db_copy_"+kind)).Disabled(!hasTable).OnClick(func() {
+			if w.result == result {
+				w.copyResultSQL(indices, kind)
+			}
+		})
 	}
 	m.Separator()
-	if m.Item(i18n.T(c, "db_copy_insert")).Disabled(!hasTable).Chosen() {
-		w.copyResultSQL(indices, "insert")
-	}
-	if m.Item(i18n.T(c, "db_copy_update")).Disabled(!hasTable).Chosen() {
-		w.copyResultSQL(indices, "update")
-	}
-	if m.Item(i18n.T(c, "db_copy_delete")).Disabled(!hasTable).Chosen() {
-		w.copyResultSQL(indices, "delete")
-	}
-	m.Separator()
-	if m.Item(i18n.T(c, "db_edit_row_sql")).Disabled(!hasTable || len(indices) != 1 || w.locked()).Chosen() {
-		w.editResultRowSQL(indices)
-	}
-	if m.Item(i18n.T(c, "db_delete_row")).Danger().Disabled(!writable).Chosen() {
-		w.confirmDeleteResultRows(c, indices)
-	}
+	m.Item(i18n.T(c, "db_edit_row_sql")).Disabled(!hasTable || len(indices) != 1 || w.locked()).OnClick(func() {
+		if w.result == result {
+			w.editResultRowSQL(indices)
+		}
+	})
+	m.Item(i18n.T(c, "db_delete_row")).Danger().Disabled(!hasTable || origin.profile.ReadOnly || w.locked()).OnClick(func() {
+		if w.result == result {
+			w.confirmDeleteResultRows(c, indices)
+		}
+	})
 }
 
 func (w *dbWorkspace) renderHistory(c *ui.Context) {
-	p := theme.Of(c)
-	entries := w.historyEntries()
-	total := len(entries)
-	pages := max(1, int(math.Ceil(float64(total)/float64(dbPageSize))))
-	if w.historyPage >= pages {
-		w.historyPage = pages - 1
-	}
-	first := w.historyPage * dbPageSize
-	count := min(dbPageSize, max(0, total-first))
-
-	rowIDs := make([]string, total)
-	for i, e := range entries {
-		rowIDs[i] = e.id
-	}
-	w.historyTable.sync(w.historyRevision(), w.historyPage, count, rowIDs, first)
-
-	// Directly shows modern flat table without redundant "History ×" sub-header row
-	ui.Column(c.Key("database-history-panel")).Fill().MinHeight(0).MinWidth(0).Children(func() {
-		tableBox := ui.Column(c.Key("database-history")).Grow(1).FillWidth().MinHeight(0).MinWidth(0)
-		kit.TableFlush(c, tableBox)
-		tableBox.Children(func() {
-			defs := []ui.TableColumn{
-				{Title: i18n.T(c, "db_sql_tab"), ID: "sql", Width: 0, MinWidth: 200, MaxWidth: 4096},
-				{Title: i18n.T(c, "db_log_result"), ID: "result", Width: 140, MinWidth: 80, MaxWidth: 400},
-				{Title: i18n.T(c, "db_log_duration"), ID: "duration", Width: 84, MinWidth: 64, MaxWidth: 200, Align: ui.End},
+	ui.Column().Key("database-history-panel").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0)).Children(func() {
+		// Completion updates change cells, not the scrollable table or its focus.
+		type historyKey struct {
+			revision string
+			page     int
+		}
+		ui.DynamicOn(func() historyKey {
+			w.historyVersion.Get()
+			return historyKey{w.historyRevision(), w.logPage.Get()}
+		}, func(k historyKey) {
+			all := w.historyEntries()
+			pages := max(1, (len(all)+dbPageSize-1)/dbPageSize)
+			page := min(k.page, pages-1)
+			first := page * dbPageSize
+			entries := all[first:min(first+dbPageSize, len(all))]
+			ids := make([]string, len(entries))
+			for i, e := range entries {
+				ids[i] = e.id
 			}
-			w.historyTable.list.HeaderCell = func(cell ui.Element, _ int) {
-				cell.FontSize(kit.CaptionFont).TextColor(p.MutedForeground)
-			}
-			w.historyTable.list.CellMenu = func(m *ui.Menu, row, _ int) {
-				abs := first + row
-				if abs < 0 || abs >= len(entries) {
-					return
-				}
-				entry := entries[abs]
-				if m.Item(i18n.T(c, "db_copy_query")).Chosen() {
-					w.writeClipboard(entry.sql)
-				}
-				if m.Item(i18n.T(c, "db_open_sql")).Disabled(w.locked()).Chosen() {
-					text := entry.sql
-					w.openSQLDialog(&text, entry.database)
-				}
-			}
-
-			area := ui.Themed(c.Key("hist-table-area"), theme.Neutral(c)).Background(ui.Transparent).FillWidth().MinHeight(0)
-			if count > 0 {
-				area.Grow(1)
-			} else {
-				area.Height(dbTableHeadHeight + 1).Shrink(0)
-			}
-			var tbl ui.Element
-			area.Children(func() {
-				tbl = ui.Table(c.Key("database-history-table"), &w.historyTable.list, defs, count, func(row, col int) {
-					abs := first + row
-					entry := entries[abs]
-					statusText, isErr := w.formatLogStatus(c, entry)
-					durText := ""
-					if entry.hasElapsed {
-						durText = fmt.Sprintf("%.2fs", entry.elapsedSec)
-					}
-					tip := time.UnixMilli(entry.timestampMs).Format("15:04:05") + "\n" + entry.sql
+			columns := []ui.TableColumn{{Title: i18n.T(c, "db_sql_tab"), ID: "sql", MinWidth: 200, MaxWidth: 4096}, {Title: i18n.T(c, "db_log_result"), ID: "result", Width: 140, MinWidth: 80, MaxWidth: 400}, {Title: i18n.T(c, "db_log_duration"), ID: "duration", Width: 84, MinWidth: 64, MaxWidth: 200, Align: s.End}}
+			activate := func(row int) { e := entries[row]; w.openSQLDialog(&e.sql, e.database) }
+			w.historyTable.render(c, "database-history-table", ids, columns, func(row, col int) {
+				entry := entries[row]
+				tip := time.UnixMilli(entry.timestampMs).Format("15:04:05") + "\n" + entry.sql
+				cell := kit.TableCell(c, dbTableRowHeight, row+1 == len(entries)).Tooltip(func() string {
+					w.historyVersion.Get()
 					if entry.summary != nil && entry.summary.fault != nil && entry.summary.fault.Message != "" {
-						tip += "\n" + entry.summary.fault.Message
+						return tip + "\n" + entry.summary.fault.Message
 					}
-					cell := kit.TableCell(c, dbTableRowHeight, row+1 == count).Tooltip(tip)
-					if col == 2 {
-						cell.AlignItems(ui.End)
-					}
-					cell.Children(func() {
-						switch col {
-						case 0:
-							ui.Text(c, entry.sql).FontSize(kit.CaptionFont).Font("monospace").TextColor(p.Foreground).SingleLine().Ellipsis("…")
-						case 1:
-							tone := p.Foreground
-							if isErr {
-								tone = p.Danger
-							}
-							ui.Text(c, statusText).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(tone).SingleLine()
-						case 2:
-							ui.Text(c, durText).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(p.MutedForeground).SingleLine()
-						}
-					})
-				}).Grow(1).FillWidth()
-			})
-			if count == 0 {
-				ui.Column(c.Key("hist-empty")).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					kit.Result(c, kit.ResultProps{
-						Icon:  icons.Clock,
-						Title: i18n.T(c, "db_history_empty"),
-					})
+					return tip
 				})
-				return
-			}
-			tbl.OnChange(func() {
-				if w.historyTable.selected >= 0 && first+w.historyTable.selected < len(entries) {
-					w.selectedLog = entries[first+w.historyTable.selected].id
-				} else {
-					w.selectedLog = ""
+				if col == 2 {
+					cell.Style(s.Align(s.End))
+				}
+				cell.Children(func() {
+					base := s.Of(s.FontSize(kit.CaptionFont), s.SingleLine(true))
+					switch col {
+					case 0:
+						ui.Text(entry.sql).Style(base, s.Font("monospace"), s.Ellipsis("…"), s.TextColor(func() s.Color { return theme.Of(c).Foreground }))
+					case 1:
+						type summary struct {
+							status string
+							failed bool
+						}
+						state := ui.NewMemo(func() summary {
+							w.historyVersion.Get()
+							status, failed := w.formatLogStatus(c, entry)
+							return summary{status, failed}
+						})
+						ui.Text(func() string { return state.Get().status }).Style(base, s.FontFeatures("tnum"), s.TextColor(func() s.Color {
+							p := theme.Of(c)
+							if state.Get().failed {
+								return p.Danger
+							}
+							return p.Foreground
+						}))
+					case 2:
+						ui.Text(func() string {
+							w.historyVersion.Get()
+							if entry.hasElapsed {
+								return fmt.Sprintf("%.2fs", entry.elapsedSec)
+							}
+							return ""
+						}).Style(base, s.FontFeatures("tnum"), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }))
+					}
+				})
+			}, func(m *ui.Menu, row, _ int) {
+				m.Item(i18n.T(c, "db_copy_query")).OnClick(func() { w.writeClipboard(entries[row].sql) })
+				m.Item(i18n.T(c, "db_open_sql")).Disabled(w.locked()).OnClick(func() { activate(row) })
+			}, activate, func() {
+				if i := slices.Index(ids, w.historyTable.selected.Peek()); i >= 0 {
+					w.writeClipboard(entries[i].sql)
 				}
 			})
-			if tbl.Submitted() && w.historyTable.selected >= 0 && first+w.historyTable.selected < len(entries) {
-				entry := entries[first+w.historyTable.selected]
-				if !w.locked() {
-					text := entry.sql
-					w.openSQLDialog(&text, entry.database)
-				}
-			}
-			if tbl.Shortcut(ui.Cmd, ui.KeyC) && w.historyTable.selected >= 0 && first+w.historyTable.selected < len(entries) {
-				w.writeClipboard(entries[first+w.historyTable.selected].sql)
+			ui.Watch(w.historyTable.selected.Get, func(id, _ string) { w.selectedLog = id })
+			if pages > 1 {
+				ui.Box().Key("db-history-footer-sep").Style(s.Width(s.Fill), s.Height(1), s.Shrink(0), s.Background(func() s.Color { return theme.Of(c).Border }))
+				ui.Row().Key("db-history-footer").Style(s.Height(32), s.Width(s.Fill), s.Shrink(0), s.Align(s.Center), s.Justify(s.End), s.PaddingX(8)).Children(func() {
+					renderPagination(c, "db-history-pages", page+1, pages, 2, func(next int) { w.historyPage = next - 1; w.logPage.Set(w.historyPage) })
+				})
 			}
 		})
-
-		if len(w.logs) > dbPageSize {
-			ui.Box(c.Key("db-history-footer-sep")).FillWidth().Height(1).Shrink(0).Background(p.Border)
-			ui.Row(c.Key("db-history-footer")).Height(32).FillWidth().Shrink(0).AlignItems(ui.Center).Justify(ui.End).
-				PaddingX(8).Children(func() {
-				renderPagination(c, "db-history-pages", w.historyPage+1, pages, 2, func(nextPage int) {
-					w.historyPage = nextPage - 1
-				})
-			})
-		}
 	})
 }
 
 func (w *dbWorkspace) renderQueryActionButton(c *ui.Context, key string, small bool) {
-	p := theme.Of(c)
 	height := float32(32)
-	fontSize := float32(14)
 	if small {
 		height = 28
-		fontSize = 13
 	}
 	if w.pending != nil {
-		if w.pending.unknown {
-			label := i18n.T(c, "db_inspect")
-			btn := kit.SecondaryLook(c, ui.ButtonBase(c.Key(key+"-inspect")).Label(label).Height(height).Disabled(w.pending.running))
-			btn.Children(func() {
-				ui.Icon(c, icons.RotateCw).FontSize(14).Shrink(0)
-				ui.Text(c, label).FontSize(fontSize).SingleLine()
-			})
-			btn.OnClick(func() { w.checkPending() })
-			return
-		}
-		label := i18n.T(c, "db_stop")
-		btn := kit.SecondaryLook(c, ui.ButtonBase(c.Key(key+"-stop")).Label(label).Height(height))
-		btn.Children(func() {
-			ui.Icon(c, icons.Square).FontSize(14).Shrink(0)
-			ui.Text(c, label).FontSize(fontSize).SingleLine()
-		})
-		btn.OnClick(func() { w.cancelPending() })
+		kit.SecondaryIcon(c, icons.Square, i18n.T(c, "db_stop")).Key(key + "-stop").Style(s.Height(height)).OnClick(w.cancelPending)
 		return
 	}
 	label := i18n.T(c, "db_run")
-	disabled := w.locked() || strings.TrimSpace(w.sqlDraft) == ""
-	btn := kit.Primary(c.Key(key+"-run"), label, disabled).Height(height)
-	btn.Children(func() {
-		ui.Icon(c, icons.Play).FontSize(14).Shrink(0)
-		ui.Text(c, label).FontSize(fontSize).SingleLine()
-	})
-	btn.OnClick(func() {
-		_ = p
-		w.runSQL()
-	})
+	kit.Primary(c, label, false).Key(key + "-run").Style(s.Height(height)).Disabled(func() bool { return w.lockedUI.Get() || strings.TrimSpace(w.sqlText.Get()) == "" }).Children(func() {
+		ui.Icon(icons.Play).Style(s.FontSize(14), s.Shrink(0))
+		ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true))
+	}).OnClick(w.runSQL)
 }
 
 func renderPagination(c *ui.Context, key string, current, total, visible int, onChange func(int)) {
 	if total <= 1 {
 		return
 	}
-	ui.Row(c.Key(key)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		prev := kit.Ghost(c.Key("prev"), "‹", false).Label(i18n.T(c, "db_prev_page")).Height(26).PaddingX(6).Disabled(current <= 1)
-		prev.Children(func() {
-			ui.Text(c, "‹").FontSize(kit.RowFont).SingleLine()
-		})
-		prev.OnClick(func() { onChange(max(1, current-1)) })
-
+	ui.Row().Key(key).Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+		button := func(id any, text, label string, active, disabled bool, page int) {
+			pad := float32(6)
+			if text == label {
+				pad = 8
+			}
+			kit.Ghost(c, label, active).Key(id).Style(s.Height(26), s.PaddingX(pad)).Disabled(disabled).Children(func() { ui.Text(text).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) }).OnClick(func() { onChange(page) })
+		}
+		button("prev", "‹", i18n.T(c, "db_prev_page"), false, current <= 1, max(1, current-1))
 		start := max(1, min(current-visible/2, total-visible+1))
 		for page := start; page <= total && page < start+visible; page++ {
-			pg := page
-			label := strconv.Itoa(pg)
-			btn := kit.Ghost(c.Key(pg), label, pg == current).Height(26).PaddingX(8)
-			btn.Children(func() {
-				ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
-			})
-			btn.OnClick(func() { onChange(pg) })
+			label := strconv.Itoa(page)
+			button(page, label, label, page == current, false, page)
 		}
-
-		next := kit.Ghost(c.Key("next"), "›", false).Label(i18n.T(c, "db_next_page")).Height(26).PaddingX(6).Disabled(current >= total)
-		next.Children(func() {
-			ui.Text(c, "›").FontSize(kit.RowFont).SingleLine()
-		})
-		next.OnClick(func() { onChange(min(total, current+1)) })
+		button("next", "›", i18n.T(c, "db_next_page"), false, current >= total, min(total, current+1))
 	})
 }

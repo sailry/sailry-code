@@ -1,9 +1,0 @@
---- a/ui/touch.go
-+++ b/ui/touch.go
-@@ -850 +850,3 @@ func (rt *engine) touchStep(now time.Time) {
--	rt.bounceAt = now
-+	rt.bounceAt = now
-+	// Advance the new spring on the frame that hands off the fling.
-+	rt.flingStep(now)
-@@ -860 +861,0 @@ func (rt *engine) touchStep(now time.Time) {
--	rt.flingStep(now)

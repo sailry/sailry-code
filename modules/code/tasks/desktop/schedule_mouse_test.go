@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -11,33 +9,35 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-func clickScheduleControl(t *testing.T, tt *ui.Tester, role ui.Role, name string) {
+func clickScheduleControl(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) {
 	t.Helper()
 	item, ok := tt.AccessByRole(role, name)
 	if !ok || item.Bounds.W <= 0 || item.Bounds.H <= 0 {
 		t.Fatalf("missing %q: %v", name, tt.Texts())
 	}
 	b := item.Bounds
-	tt.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+	tt.ClickAt(b.Center())
 	tt.Frame()
 }
 
 func TestReportScheduleMouseEdit(t *testing.T) {
 	hour, minute := 9, 0
 	catalog := i18n.New(Locales)
-	canWrite := false
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	canWrite := ui.NewSignal(false)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
-		renderScheduleTime(c, "time", &hour, &minute, !canWrite)
+		ui.Dynamic(func() { renderScheduleTime(c, "time", &hour, &minute, !canWrite.Get()) })
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	clickScheduleControl(t, tt, ui.RoleButton, "Time")
 	if tt.HasText("23:–") {
 		t.Fatal("read-only time picker opened")
 	}
-	canWrite = true
+	canWrite.Set(true)
 	tt.Frame()
 	clickScheduleControl(t, tt, ui.RoleButton, "Time")
 	clickScheduleControl(t, tt, ui.RoleButton, "23:–")
@@ -50,10 +50,12 @@ func TestReportScheduleMouseEdit(t *testing.T) {
 func TestScheduleKeyboardEdit(t *testing.T) {
 	hour, minute := 23, 18
 	catalog := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		renderScheduleTime(c, "time", &hour, &minute, false)
 	}, 400, 300)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.SetRegion(mygoi18n.Region{Locale: "en-US", HourCycle: 12})
 	tt.Frame()

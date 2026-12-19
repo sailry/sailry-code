@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -37,27 +35,30 @@ func TestDeliverySettingsPreserveAutonomy(t *testing.T) {
 			state := b.charterFor(project)
 			var d *deliveryChecks
 			cat := i18n.New(Locales)
-			tt := ui.NewTesterWith(func(c *ui.Context) {
+			tt := ui.NewTesterWith(func() {
+				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Light)
-				if d == nil {
+				if d != checksForWindow(c) {
 					d = checksForWindow(c)
 					*d = deliveryChecks{project: state, node: b.getServices().Node, name: "API", commands: state.AcceptanceCommands}
 				}
 				renderDeliverySettings(c, b, b.getServices().Node)
 			}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			if _, ok := tt.AccessByRole(ui.RoleTextField, "Delivery check commands"); !ok {
 				t.Fatal("missing project delivery checks")
 			}
 			d.commands = "go test ./..."
+			d.validity.bump()
 			tt.Frame()
 			save, ok := tt.AccessByRole(ui.RoleButton, "Save")
 			if !ok {
 				t.Fatal("save button missing")
 			}
-			tt.ClickAt(save.Bounds.X+save.Bounds.W/2, save.Bounds.Y+save.Bounds.H/2)
+			tt.ClickAt(save.Bounds.Center())
 			tt.Frame()
 			if _, assigned, err := store.ReadCharter(project); err != nil || assigned != tc.existing {
 				t.Fatalf("delivery checks changed project ownership: %v %v", assigned, err)
@@ -141,11 +142,13 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 		},
 	}, func() { invalidations++ })
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		renderTaskDetailPanel(c, b, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	const retry = "Retry loading activity"
 	runJob := func() {
@@ -175,7 +178,7 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 	if !ok {
 		t.Fatal("retry button missing after failure")
 	}
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	reply = `{"records":[]}`
 	runJob()

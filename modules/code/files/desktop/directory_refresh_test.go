@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -37,15 +35,15 @@ func TestFilesDirectoryWatchPreservesViewport(t *testing.T) {
 func testFilesDirectoryWatchPreservesViewport(t *testing.T, sidebar bool) {
 	const rootName = "Listing fixture"
 	project := fixtures.NewProject("listing-worktree", &fixtures.Workspace{}, &fixtures.Actions{})
-	var revision uint64
+	revision := ui.NewSignal(uint64(0))
 	var reads []directoryFixtureRead
-	var deliveries []func(*ui.Context)
+	var window *ui.Context
 	project.FileDirectory = native.FileDirectoryHost{
-		Name: rootName, Context: t.Context(), Revision: func() uint64 { return revision },
+		Name: rootName, Context: t.Context(), Revision: revision.Get,
 		Observe: func(context.Context) func() { return func() {} },
 		Read: func(ctx context.Context, path string, after *protocol.DirectoryCursor, done func(*ui.Context, protocol.Directory, error)) {
 			reads = append(reads, directoryFixtureRead{path, after, ctx, func(page protocol.Directory, err error) {
-				deliveries = append(deliveries, func(c *ui.Context) { done(c, page, err) })
+				window.Post(func() { done(window, page, err) })
 			}})
 		},
 		Fault: func(error) protocol.ErrorCode { return protocol.ErrorCodePermissionDenied },
@@ -61,15 +59,15 @@ func testFilesDirectoryWatchPreservesViewport(t *testing.T, sidebar bool) {
 		app.Navigate(native.FilesPage)
 		app.RevealDetails()
 	}
-	view := ui.NewTesterWith(func(c *ui.Context) {
-		queued := deliveries
-		deliveries = nil
-		for _, deliver := range queued {
-			deliver(c)
-		}
-		app.View(c)
+	// Set the locale before mounting the observer; changing it may remount the view.
+	ready := ui.NewSignal(false)
+	view := ui.NewTesterWith(func() {
+		window = ui.Current()
+		ui.Show(ready, func() { app.View(window) })
 	}, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	defer view.Close()
 	view.SetLocale("en")
+	ready.Set(true)
 	frame := func() { view.Frame(); view.Frame() }
 	read := func(path string, after *protocol.DirectoryCursor) directoryFixtureRead {
 		t.Helper()
@@ -108,7 +106,7 @@ func testFilesDirectoryWatchPreservesViewport(t *testing.T, sidebar bool) {
 		}
 		return false
 	}
-	invalidate := func() { revision++; frame() }
+	invalidate := func() { revision.Set(revision.Peek() + 1); frame() }
 
 	frame()
 	first := read("", nil)
@@ -120,13 +118,13 @@ func testFilesDirectoryWatchPreservesViewport(t *testing.T, sidebar bool) {
 	invalidate()
 	root := read("", nil)
 	if !view.HasText(key("files_directory_empty")) || hasProgress() {
-		t.Fatal("refresh replaced the already loaded empty directory")
+		t.Fatalf("refresh replaced the already loaded empty directory: progress=%v, text=%q", hasProgress(), view.Texts())
 	}
 	rootEntries := []protocol.FileEntry{{Name: "plans", Kind: protocol.EntryKindDirectory}}
 	root.reply(rootEntries, nil)
 	frame()
 	plans := row("plans").Bounds
-	view.ClickAt(plans.X+plans.W/2, plans.Y+plans.H/2)
+	view.ClickAt(plans.Center())
 	frame()
 	child := read("plans", nil)
 	if !hasProgress() {
@@ -154,11 +152,13 @@ func testFilesDirectoryWatchPreservesViewport(t *testing.T, sidebar bool) {
 	if entry := row(selected); !entry.Offscreen && entry.Bounds.H > 0 {
 		t.Fatal("the fixture must require scrolling to the last row")
 	}
-	view.Wheel(plans.X+plans.W/2, plans.Y+plans.H/2, 0, 2000)
+	view.Wheel(plans.Center(), 0, 2000, false, 0)
 	view.Advance(400 * time.Millisecond)
 	frame()
 	anchor := row(selected).Bounds
-	view.ClickAtWith(ui.Cmd, anchor.X+anchor.W/2, anchor.Y+anchor.H/2)
+	view.Press(anchor.Center(), ui.Cmd)
+	view.Release(anchor.Center())
+	view.HoldModifiers(0)
 	frame()
 	before := row(selected)
 	if !before.Selected || before.Offscreen || before.Bounds.H == 0 {

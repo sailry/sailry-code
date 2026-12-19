@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -94,7 +92,8 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	for i, title := range []string{"Confirm checkout rounding rules", "Review the new invoice layout", "Approve a staging deploy", "Clarify the refund deadline", "Check order history after switching accounts"} {
 		b.state.Inbox = append(b.state.Inbox, service.InboxItem{ID: uint64(i + 1), Title: title, Body: []string{"Should discounts apply before rounding the order total?", "The print preview now matches the downloaded PDF.", "The release candidate is ready for testing.", "When does the 14-day return window start?", "The list is now refreshed after switching accounts."}[i], Kind: []service.InboxKind{service.InboxDecision, service.InboxReview, service.InboxApproval, service.InboxDecision, service.InboxReview}[i], CreatedAt: now - int64(i)*36000000, State: service.InboxOpen, Project: pid, Recipient: owner})
 	}
-	tt := ui.NewTesterWith(app.View, width, height, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tt := ui.NewTesterWith(func() { app.View(ui.Current()) }, float32(width), float32(height), ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tt.Close()
 	tt.SetLocale(locale)
 	frame := func() {
 		for range 4 {
@@ -110,7 +109,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 		if name == tr("tasks_project_feedback") && e.Bounds.H != 37 {
 			t.Fatalf("unexpected menu height %f", e.Bounds.H)
 		}
-		tt.ClickAt(e.Bounds.X+e.Bounds.W/2, e.Bounds.Y+e.Bounds.H/2)
+		tt.ClickAt(e.Bounds.Center())
 	}
 	frame()
 	menu, ok := tt.AccessByRole(ui.RoleButton, tr("tasks_project_feedback"))
@@ -160,7 +159,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	if !ok {
 		t.Fatal("missing weekly report")
 	}
-	tt.ClickAt(weekly.Bounds.X+8, weekly.Bounds.Y+8)
+	tt.ClickAt(ui.Point{X: weekly.Bounds.X + 8, Y: weekly.Bounds.Y + 8})
 	frame()
 	click(tr("tasks_plan_edit"))
 	frame()
@@ -174,13 +173,13 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	if btn, ok := tt.AccessByRole(ui.RoleButton, tr("tasks_plan_create")); !ok || btn.Disabled || !tt.HasText(tr("tasks_template_brief")) {
 		t.Fatal("default template must be ready to create")
 	}
-	choose := func(role ui.Role, name string) {
+	choose := func(role ui.AccessRole, name string) {
 		t.Helper()
 		el, ok := tt.AccessByRole(role, name)
 		if !ok || el.Offscreen || el.Disabled {
 			t.Fatalf("unavailable %s: %+v", name, el)
 		}
-		tt.ClickAt(el.Bounds.X+el.Bounds.W/2, el.Bounds.Y+el.Bounds.H/2)
+		tt.ClickAt(el.Bounds.Center())
 		frame()
 	}
 	trigger, ok := tt.AccessByRole(ui.RoleMenuButton, tr("tasks_plan_template"))
@@ -193,7 +192,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	if !hasSelected || !hasOption || selected.Bounds.W != option.Bounds.W || option.Bounds.W < trigger.Bounds.W-10 {
 		t.Fatalf("template rows should fill the menu: trigger=%v selected=%v option=%v", trigger.Bounds, selected.Bounds, option.Bounds)
 	}
-	tt.ClickAt(trigger.Bounds.X+trigger.Bounds.W-12, option.Bounds.Y+option.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: trigger.Bounds.X + trigger.Bounds.W - 12, Y: option.Bounds.Y + option.Bounds.H/2})
 	frame()
 	click(tr("tasks_plan_create"))
 	frame()
@@ -253,6 +252,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 		b.state.TriageItems = append(b.state.TriageItems, service.TriageItem{Project: pid, SourceID: []string{"repo", "errors", "repo"}[i], ID: uint64(i + 1), Title: title, Author: "Anna", Status: service.TriageOpen, Summary: []string{"Applying a coupon and a membership discount changes the total shown at checkout.", "A monthly export sometimes fails on larger accounts.", "The filter buttons blend into the background."}[i], UpdatedAt: now - int64(i)*36000000})
 	}
 	b.intake = nil
+	b.invalidate()
 	frame()
 	checkActions("tasks_feedback_dismiss", "tasks_queue_link", "tasks_feedback_promote")
 	click(tr("tasks_feedback_promote"))
@@ -268,6 +268,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	b.state.Items = []service.Item{{ID: 107, Title: "Verify the order total", Description: "Apply a coupon and a membership discount together. Confirm that checkout and order history show the same total.", Owner: owner, Project: pid, Node: node, Revision: 1, Status: service.Todo}}
 	b.state.Inbox = append(b.state.Inbox, service.InboxItem{ID: 6, Key: service.SourceStartKey(107), Item: 107, Title: "Verify the order total", SourceID: "repo", Body: "Check how the checkout service rounds membership discounts.", Kind: service.InboxDecision, CreatedAt: now + 1, State: service.InboxOpen, Project: pid, Recipient: owner})
 	b.intake = nil
+	b.invalidate()
 	click(tr("tasks_queue_confirm"))
 	frame()
 	checkActions("tasks_keep", "tasks_dispatch")
@@ -283,6 +284,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 		b.state.TriageItems = append(b.state.TriageItems, service.TriageItem{ID: uint64(i + 6), Project: pid, SourceID: "repo", Title: fmt.Sprintf("Archived request %d", i), Status: service.TriageDismissed, UpdatedAt: now - 86400000 - int64(i)})
 	}
 	b.intake = nil
+	b.invalidate()
 	click(tr("tasks_queue_processed"))
 	frame()
 	checkFilters()
@@ -291,6 +293,7 @@ func testInboxNavigationAndActions(t *testing.T, locale string) {
 	}
 	b.state.TriageItems = b.state.TriageItems[:5]
 	b.intake = nil
+	b.invalidate()
 	frame()
 	click(tr("tasks_sources_title"))
 	frame()

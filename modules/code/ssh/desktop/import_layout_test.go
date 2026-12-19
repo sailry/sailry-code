@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -7,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -33,25 +32,29 @@ func TestSSHImportLongKeyLayout(t *testing.T) {
 		return fmt.Sprintf("%s@%s:%d", e.host.Username, e.host.Host, e.host.Port)
 	}
 	// Measure the same text without the dialog's width or clipping constraints.
-	reference := ui.NewTester(func(c *ui.Context) {
+	reference := ui.NewTester(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
-		ui.Column(c).AlignItems(ui.Start).Children(func() {
+		ui.Column().Style(style.Align(style.Start)).Children(func() {
 			for _, e := range dlg.entries {
-				ui.Text(c, e.host.Alias).FontSize(kit.RowFont).SingleLine()
-				ui.Text(c, target(e)).FontSize(kit.CaptionFont).SingleLine()
+				ui.Text(e.host.Alias).Style(style.FontSize(kit.RowFont), style.SingleLine(true))
+				ui.Text(target(e)).Style(style.FontSize(kit.CaptionFont), style.SingleLine(true))
 			}
 		})
 	}, 800, 720)
+	defer reference.Close()
 	reference.SetLocale("en")
 	reference.Frame()
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderImportDialog(c, dlg)
 	}, 800, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
-	visible := func(role ui.Role, name string) ui.Rect {
+	visible := func(role ui.AccessRole, name string) ui.Rect {
 		t.Helper()
 		n, ok := tester.AccessByRole(role, name)
 		if !ok || n.Offscreen || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
@@ -83,10 +86,10 @@ func TestSSHImportLongKeyLayout(t *testing.T) {
 		}
 	}
 
-	click := func(role ui.Role, name string) {
+	click := func(role ui.AccessRole, name string) {
 		t.Helper()
 		r := visible(role, name)
-		tester.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tester.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tester.Frame()
 	}
 	second := &dlg.entries[1]

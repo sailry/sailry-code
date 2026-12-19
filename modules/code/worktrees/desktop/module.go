@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop
 
 import (
@@ -81,22 +79,18 @@ func projectMenu(host native.ProjectWorkflowHost) native.ProjectMenuAction {
 		Order: 30,
 		Context: func(c *ui.Context, m *ui.Menu, project *native.ProjectMenuProject) {
 			m.Submenu(i18n.T(c, "worktree_manage"), func(m *ui.Menu) {
-				if m.Item(i18n.T(c, "worktree_create")).Chosen() {
-					create(project)
-				}
+				m.Item(i18n.T(c, "worktree_create")).OnClick(func() { create(project) })
 				m.Separator()
 				for _, checkout := range project.Worktrees {
-					if m.Item(checkout.Branch).Checked(checkout.Main).Disabled(project.Offline).Chosen() {
+					m.Item(checkout.Branch).Checked(checkout.Main).Disabled(project.Offline).OnClick(func() {
 						if workspace, open := host.ProjectWorkspace(project); open {
 							selectLocation(workspace, c, checkout.Path)
 						}
-					}
+					})
 				}
 				if len(project.Worktrees) > 1 {
 					m.Separator()
-					if m.Item(i18n.T(c, "worktree_remove")).Chosen() {
-						manage(project)
-					}
+					m.Item(i18n.T(c, "worktree_remove")).OnClick(func() { manage(project) })
 				}
 			})
 		},

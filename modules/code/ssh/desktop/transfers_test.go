@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -187,11 +185,13 @@ func TestSSHEditorPreservesAgentAuthOnFirstFrame(t *testing.T) {
 	defer p.close()
 	p.editor = ed
 	cat := i18n.New(Locales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderEditorDialog(c, ed)
 	}, 800, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	if ed.authentication != sshAuthAgent {
@@ -218,11 +218,13 @@ func TestSSHEditorPreservesAgentAuthOnFirstFrame(t *testing.T) {
 	// New or non-agent profiles must keep the 3-option auth bar without Agent.
 	newEd := newConnectionEditor(nil, "")
 	p.editor = newEd
-	newTester := ui.NewTesterWith(func(c *ui.Context) {
+	newTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderEditorDialog(c, newEd)
 	}, 800, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer newTester.Close()
 	newTester.SetLocale("en")
 	newTester.Frame()
 	if newTester.HasText(cat.In("en", "ssh_agent_short")) {
@@ -241,11 +243,13 @@ func TestSSHWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
 		},
 	}
 	cat := i18n.New(Locales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.render(c)
 	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	if !tester.HasText(cat.In("en", "ssh_inspect")) {

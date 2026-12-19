@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop_test
 
 import (
@@ -102,7 +100,7 @@ func TestForkFromBranchRequiresBothModules(t *testing.T) {
 				submenu, ok = w.Tester.Find(menu)
 				return ok
 			})
-			w.Tester.Move(submenu.X+submenu.W/2, submenu.Y+submenu.H/2)
+			w.Tester.MoveTo(submenu.Center())
 			w.Tester.Advance(200 * time.Millisecond)
 			clickMenuChoice(t, w, base)
 			w.Await("the fork prompt did not identify its source branch", func() bool {

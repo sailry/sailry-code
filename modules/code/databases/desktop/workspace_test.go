@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -230,7 +228,7 @@ func (w *databaseWindow) exercise(compiled bool) {
 	}
 	if compiled {
 		row := w.control(ui.RoleButton, savedName).Bounds
-		w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+		w.Tester.RightClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 		w.Await("database sidebar context menu did not offer Edit", func() bool {
 			return slices.Contains(w.Tester.Menu(), "Edit")
 		})
@@ -267,7 +265,7 @@ func (w *databaseWindow) exercise(compiled bool) {
 	if compiled {
 		w.Await("the connection tab did not appear in the Shell header", func() bool {
 			for _, entry := range w.Tester.AccessAll() {
-				if entry.Role == ui.RoleButton && entry.Name == savedName && entry.Checked && !entry.Offscreen &&
+				if entry.Role == ui.RoleButton && entry.Name == savedName && entry.Selected && !entry.Offscreen &&
 					entry.Bounds.W > 0 && entry.Bounds.Y+entry.Bounds.H <= native.HeaderHeight {
 					return true
 				}
@@ -296,6 +294,7 @@ func (w *databaseWindow) exercise(compiled bool) {
 	const draft = "SELECT 'keep unsent SQL draft'"
 	w.replace("Code editor", draft)
 	w.App.Navigate(native.ConversationPage)
+	w.App.Notify()
 	w.Await("switching away did not hide the SQL editor", func() bool {
 		return w.App.Page == native.ConversationPage && !w.has(ui.RoleTextField, "Code editor")
 	})
@@ -389,7 +388,7 @@ func visible(entry ui.AccessInfo) bool {
 	return !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0
 }
 
-func (w *databaseWindow) has(role ui.Role, name string) bool {
+func (w *databaseWindow) has(role ui.AccessRole, name string) bool {
 	for _, item := range w.Tester.AccessAll() {
 		if item.Role == role && item.Name == name && visible(item) {
 			return true
@@ -398,7 +397,7 @@ func (w *databaseWindow) has(role ui.Role, name string) bool {
 	return false
 }
 
-func (w *databaseWindow) control(role ui.Role, name string) ui.AccessInfo {
+func (w *databaseWindow) control(role ui.AccessRole, name string) ui.AccessInfo {
 	w.T.Helper()
 	var result ui.AccessInfo
 	w.Await("missing enabled control "+name, func() bool {
@@ -437,8 +436,8 @@ func (w *databaseWindow) doubleClickByName(name string) {
 	w.T.Helper()
 	row := w.control(ui.RoleButton, name)
 	x, y := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
-	w.Tester.ClickAt(x, y)
-	w.Tester.ClickAt(x, y)
+	w.Tester.ClickAt(ui.Point{X: x, Y: y})
+	w.Tester.ClickCount(ui.Point{X: x, Y: y}, 2)
 }
 
 func (w *databaseWindow) choose(name string) {
@@ -476,7 +475,7 @@ func (w *databaseWindow) expand(name, child string) {
 	w.T.Helper()
 	row := w.control(ui.RoleTreeItem, name)
 	if !w.has(ui.RoleTreeItem, child) {
-		w.Tester.ClickAt(row.Bounds.X+12, row.Bounds.Y+row.Bounds.H/2)
+		w.Tester.ClickAt(ui.Point{X: row.Bounds.X + 12, Y: row.Bounds.Y + row.Bounds.H/2})
 	}
 	w.Await("catalog did not expand "+name+" to "+child, func() bool { return w.has(ui.RoleTreeItem, child) })
 }

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop_test
 
 import (
@@ -168,7 +166,9 @@ func TestWorktreeManagerChangesAndRemovalGuards(t *testing.T) {
 		t.Helper()
 		for _, row := range rows {
 			if row.Label == label && !row.Disabled && row.Run != nil {
-				ui.NewTester(row.Run, 480, 320).Frame()
+				picker := ui.NewTester(func() { row.Run(ui.Current()) }, 480, 320)
+				t.Cleanup(picker.Close)
+				picker.Frame()
 				return
 			}
 		}
@@ -227,7 +227,9 @@ func TestWorktreeManagerChangesAndRemovalGuards(t *testing.T) {
 		t.Fatalf("stale Git worktree registration remains: %s", worktrees)
 	}
 
-	ui.NewTester(func(c *ui.Context) { worktrees.CreateAt(c, workspace, "main", head) }, 480, 320).Frame()
+	create := ui.NewTester(func() { worktrees.CreateAt(ui.Current(), workspace, "main", head) }, 480, 320)
+	t.Cleanup(create.Close)
+	create.Frame()
 	if form == nil {
 		t.Fatal("the explicit checkout form did not open")
 	}

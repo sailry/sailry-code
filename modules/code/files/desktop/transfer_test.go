@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -44,10 +42,11 @@ func TestFilesWorkspaceTransferController(t *testing.T) {
 	project := w.CreateProject("Native transfers", folder)
 	w.OpenProjectSession(project.ID)
 	w.App.Navigate(native.FilesPage)
+	w.App.Notify()
 	menu := func(name, key string) {
 		t.Helper()
 		b := w.access(ui.RoleTreeItem, name).Bounds
-		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		w.Tester.RightClickAt(b.Center())
 		if err := w.Tester.ChooseMenuItem(support.Label(key)); err != nil {
 			t.Fatal(err)
 		}

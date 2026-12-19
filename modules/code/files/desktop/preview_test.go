@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -45,12 +43,13 @@ func TestFilesWorkspacePreviewsDocumentsAndOpensBinary(t *testing.T) {
 	project := w.CreateProject("Previews", folder)
 	session := w.OpenProjectSession(project.ID)
 	w.App.Navigate(native.FilesPage)
+	w.App.Notify()
 	row := func(name string) { w.Click(w.access(ui.RoleTreeItem, name)) }
 	open := func(name, text string) {
 		t.Helper()
 		row(name)
 		w.Await("preview did not render "+name, func() bool { return w.Tester.HasText(text) })
-		if _, editable := w.Tester.Access("Code editor"); editable || w.App.PanelOpen {
+		if _, editable := w.Tester.AccessNamed("Code editor"); editable || w.App.PanelOpen {
 			t.Fatalf("%s opened as a text editor or left Files: %q", name, w.Tester.Texts())
 		}
 	}
@@ -87,9 +86,10 @@ func TestFilesWorkspacePreviewsDocumentsAndOpensBinary(t *testing.T) {
 
 	workspace := w.App.Hooks.WorkspaceProject()
 	workspace.Actions.OpenManagedFile("report.html", 1)
+	w.App.Notify()
 	w.Await("a target line could not open the HTML source", func() bool { return w.editorContains(page) })
-	editor, _ := w.Tester.Access("Code editor")
-	w.Tester.ClickAt(editor.Bounds.X+60, editor.Bounds.Y+8)
+	editor, _ := w.Tester.AccessNamed("Code editor")
+	w.Tester.ClickAt(ui.Point{X: editor.Bounds.X + 60, Y: editor.Bounds.Y + 8})
 	w.Await("HTML source did not take focus", func() bool { return w.Tester.Focused("Code editor") })
 	w.Tester.Type("X")
 	w.Await("HTML source did not retain its draft", func() bool {
@@ -177,7 +177,7 @@ func TestFilesSidebarDocumentCommands(t *testing.T) {
 	menu := func(action string) {
 		t.Helper()
 		b := w.access(ui.RoleTreeItem, name).Bounds
-		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		w.Tester.RightClickAt(b.Center())
 		if err := w.Tester.ChooseMenuItem(action); err != nil {
 			t.Fatal(err)
 		}

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop_test
 
 import (
@@ -43,6 +41,7 @@ func TestProjectWorktreeContextAndCreate(t *testing.T) {
 	w.CreateProject("Plain folder", plain)
 	project := w.CreateProject("Git folder", repository)
 	w.App.Navigate(native.ConversationPage)
+	w.App.Notify()
 	w.App.Sidebar.NewChat()
 	controls := func() (bar []ui.AccessInfo) {
 		for _, info := range w.Tester.AccessAll() {
@@ -66,7 +65,7 @@ func TestProjectWorktreeContextAndCreate(t *testing.T) {
 		w.Click(controls()[0])
 		var item ui.AccessInfo
 		w.Await("the location menu does not offer "+project, func() bool {
-			for _, role := range []ui.Role{ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio} {
+			for _, role := range []ui.AccessRole{ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio} {
 				if found, ok := w.Tester.AccessByRole(role, project); ok {
 					item = found
 					return true

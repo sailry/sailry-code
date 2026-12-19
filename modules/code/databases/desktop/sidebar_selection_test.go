@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -64,7 +62,9 @@ func clickSidebarFixture(w *databaseWindow, name string, occurrence int, mods ui
 		bounds = rows[occurrence].Bounds
 		return true
 	})
-	w.Tester.ClickAtWith(mods, bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+	w.Tester.HoldModifiers(mods)
+	w.Tester.ClickAt(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
+	w.Tester.HoldModifiers(0)
 }
 
 func assertSidebarSelection(w *databaseWindow, count int, names ...string) {
@@ -191,7 +191,7 @@ func TestCodeDatabaseSidebarRemovesVisibleLocalProfiles(t *testing.T) {
 			t.Fatalf("missing visible sidebar row for %s", last.Name)
 		}
 		b := rows[0].Bounds
-		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		w.Tester.RightClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		if err := w.Tester.ChooseMenuItem("Delete"); err != nil {
 			t.Fatalf("choose Delete: %v", err)
 		}
@@ -271,7 +271,7 @@ func TestCodeDatabaseSidebarRemovalSnapshot(t *testing.T) {
 		t.Fatalf("missing visible sidebar row for %s", names[0])
 	}
 	b := rows[0].Bounds
-	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.RightClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	if err := w.Tester.ChooseMenuItem("Delete"); err != nil {
 		t.Fatalf("choose Delete: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestCodeDatabaseSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 
 	// Right-click a selected row: should keep both selected and offer batch removal.
 	secondRow := sidebarFixtureRows(w, second.Name)[0].Bounds
-	w.Tester.RightClickAt(secondRow.X+secondRow.W/2, secondRow.Y+secondRow.H/2)
+	w.Tester.RightClickAt(ui.Point{X: secondRow.X + secondRow.W/2, Y: secondRow.Y + secondRow.H/2})
 	w.Await("batch context menu did not open for multi-selected databases", func() bool {
 		menu := w.Tester.Menu()
 		return slices.Contains(menu, "Delete") && slices.Contains(menu, "Move to folder") && !slices.Contains(menu, "Test connection")
@@ -326,7 +326,7 @@ func TestCodeDatabaseSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 
 	// Batch move via submenu on multi-selected row.
 	secondRow = sidebarFixtureRows(w, second.Name)[0].Bounds
-	w.Tester.RightClickAt(secondRow.X+secondRow.W/2, secondRow.Y+secondRow.H/2)
+	w.Tester.RightClickAt(ui.Point{X: secondRow.X + secondRow.W/2, Y: secondRow.Y + secondRow.H/2})
 	w.Await("batch context menu did not reopen for move", func() bool {
 		return slices.Contains(w.Tester.Menu(), "Move to folder")
 	})
@@ -344,7 +344,7 @@ func TestCodeDatabaseSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 
 	// Right-click an unselected row: replaces selection with only that row and opens single-item menu.
 	thirdRow := sidebarFixtureRows(w, third.Name)[0].Bounds
-	w.Tester.RightClickAt(thirdRow.X+thirdRow.W/2, thirdRow.Y+thirdRow.H/2)
+	w.Tester.RightClickAt(ui.Point{X: thirdRow.X + thirdRow.W/2, Y: thirdRow.Y + thirdRow.H/2})
 	w.Await("single-item context menu did not open for unselected database", func() bool {
 		menu := w.Tester.Menu()
 		return slices.Contains(menu, "Test connection") && slices.Contains(menu, "Delete")

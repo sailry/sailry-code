@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop
 
 import (
@@ -426,7 +424,10 @@ func TestManagerCleanUnusedWorktrees(t *testing.T) {
 func managerFrame(t *testing.T, run func(*ui.Context)) {
 	t.Helper()
 	catalog := i18n.New(locales)
-	tester := ui.NewTester(func(c *ui.Context) { i18n.Bind(c, catalog); run(c) }, 640, 400)
+	var c *ui.Context
+	tester := ui.NewTester(func() { c = ui.Current(); i18n.Bind(c, catalog) }, 640, 400)
+	defer tester.Close()
 	tester.SetLocale("en")
+	c.Post(func() { run(c) })
 	tester.Frame()
 }

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 // Package connectionselection handles desktop selection in the saved connection sidebars.
 package connectionselection
 
@@ -12,7 +10,7 @@ import (
 // Selection tracks the chosen rows and the starting point of a Shift range.
 // Its zero value is ready to use. Callers supply the current visible row order.
 type Selection[K comparable] struct {
-	selected map[K]bool
+	selected *ui.Set[K]
 	anchor   K
 	anchored bool
 }
@@ -24,9 +22,7 @@ func (s *Selection[K]) Click(key K, order []K, mods ui.Modifiers) bool {
 	if end < 0 || mods&^(ui.Cmd|ui.Shift) != 0 {
 		return false
 	}
-	if s.selected == nil {
-		s.selected = make(map[K]bool)
-	}
+	rows := s.rows()
 	add := mods&ui.Cmd != 0
 	if mods&ui.Shift != 0 {
 		start := -1
@@ -37,37 +33,43 @@ func (s *Selection[K]) Click(key K, order []K, mods ui.Modifiers) bool {
 			start = end
 			s.anchor, s.anchored = key, true
 		}
-		if !add {
-			clear(s.selected)
-		}
-		for _, row := range order[min(start, end) : max(start, end)+1] {
-			s.selected[row] = true
+		span := order[min(start, end) : max(start, end)+1]
+		if add {
+			for _, row := range span {
+				rows.Add(row)
+			}
+		} else {
+			rows.Replace(span...)
 		}
 		return false
 	}
 
 	s.anchor, s.anchored = key, true
-	if !add {
-		clear(s.selected)
-	}
-	if add && s.selected[key] {
-		delete(s.selected, key)
+	if add {
+		rows.Toggle(key)
 	} else {
-		s.selected[key] = true
+		rows.Replace(key)
 	}
 	return !add
 }
 
-// Has reports whether the row is selected.
-func (s *Selection[K]) Has(key K) bool { return s.selected[key] }
+func (s *Selection[K]) rows() *ui.Set[K] {
+	if s.selected == nil {
+		s.selected = ui.NewSet[K]()
+	}
+	return s.selected
+}
+
+// Has follows only this row's membership, even before the first gesture.
+func (s *Selection[K]) Has(key K) bool { return s.rows().Has(key) }
 
 // Visible returns the selected rows in visible order, without duplicates.
 func (s *Selection[K]) Visible(order []K) []K {
-	if len(s.selected) == 0 {
+	if s.rows().Len() == 0 {
 		return nil
 	}
 	var rows []K
-	seen := make(map[K]struct{}, len(s.selected))
+	seen := make(map[K]struct{}, s.rows().Len())
 	for _, key := range order {
 		if _, exists := seen[key]; !exists && s.Has(key) {
 			rows = append(rows, key)
@@ -88,11 +90,11 @@ func (s *Selection[K]) Context(key K, order []K) []K {
 }
 
 // Clear resets the selection and its range anchor.
-func (s *Selection[K]) Clear() { *s = Selection[K]{} }
+func (s *Selection[K]) Clear() { var zero K; s.anchor, s.anchored = zero, false; s.rows().Clear() }
 
 // Remove discards a row that is no longer available.
 func (s *Selection[K]) Remove(key K) {
-	delete(s.selected, key)
+	s.rows().Delete(key)
 	if s.anchored && s.anchor == key {
 		s.anchored = false
 	}

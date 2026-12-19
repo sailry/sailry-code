@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -23,7 +21,8 @@ func TestTerminalFontOptions(t *testing.T) {
 	m := state.Model
 	m.Font = "No Such Mono"
 	var options []string
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, testCatalog)
 		options = nil
 		for _, o := range fontOptions(c, m.Font) {
@@ -31,6 +30,7 @@ func TestTerminalFontOptions(t *testing.T) {
 		}
 		Page().Render(c, state)
 	}, 900, 900, ui.TesterOptions{})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if len(options) < 2 || options[0] != "" || options[len(options)-1] != "No Such Mono" {
@@ -85,11 +85,13 @@ func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 			{Node: "remote", Name: "Remote", Connected: true},
 		}
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, testCatalog)
 		theme.Apply(c, "", theme.Dark)
 		settings.Page(c, state, settings.Look{})
 	}, 940, 700)
+	t.Cleanup(tester.Close)
 	for _, lang := range []string{"en", "zh-CN"} {
 		tester.SetLocale(lang)
 		tester.Frame()
@@ -105,11 +107,13 @@ func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 func TestTerminalVariableDialog(t *testing.T) {
 	state := settings.New()
 	state.Host.Draft.Env, state.Host.Saved.Env = nil, nil
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, testCatalog)
 		theme.Apply(c, "", theme.Dark)
 		Page().Render(c, state)
 	}, 900, 900, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("en")
 	click := func(label string) {
 		t.Helper()
@@ -120,7 +124,7 @@ func TestTerminalVariableDialog(t *testing.T) {
 		if !ok {
 			t.Fatalf("no %q button: %q", label, tester.Texts())
 		}
-		tester.ClickAt(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+		tester.ClickAt(ui.Point{X: button.Bounds.X + button.Bounds.W/2, Y: button.Bounds.Y + button.Bounds.H/2})
 		tester.Frame()
 	}
 	click(i18n.In("en", "settings_add"))

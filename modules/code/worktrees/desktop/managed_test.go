@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop
 
 import (
@@ -26,12 +24,8 @@ func TestManagedForkReusesCreatedCheckoutAfterFailedFork(t *testing.T) {
 	var opened protocol.SessionID
 	var locked, admitted, refreshed, reported bool
 	var completed []bool
-	started := false
-	ui.NewTester(func(c *ui.Context) {
-		if started {
-			return
-		}
-		started = true
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		workspace := native.WorkflowWorkspace{
 			Worktree:          source,
 			Current:           func() bool { return true },
@@ -101,7 +95,9 @@ func TestManagedForkReusesCreatedCheckoutAfterFailedFork(t *testing.T) {
 			t.Fatalf("failed fork: requests %v, locked %t, admitted %t, reported %t, refreshed %t, opened %v", sent, locked, admitted, reported, refreshed, opened)
 		}
 		submitted([]string{"feature"}, done)
-	}, 400, 300).Frame()
+	}, 400, 300)
+	defer tester.Close()
+	tester.Frame()
 	if !slices.Equal(sent, []string{"create_managed_worktree", "fork_conversation_at", "fork_conversation_at"}) ||
 		!slices.Equal(completed, []bool{false, true}) || !refreshed || opened != forked.ID {
 		t.Fatalf("retry: requests %v, completion %v, refreshed %t, opened %v", sent, completed, refreshed, opened)

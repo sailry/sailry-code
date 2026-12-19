@@ -1,95 +1,90 @@
-//go:build !mygo1
-
 package attention
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/form"
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-func icon(c *ui.Context, glyph *ui.SVG, size float32, ink ui.Color) {
-	ui.Icon(c, glyph).Size(size, size).Shrink(0).TextColor(ink)
-}
+type viewColor = s.Color
+type viewTheme = s.Colors
 
-func tile(c *ui.Context, glyph *ui.SVG, size float32, ink ui.Color) {
-	ui.Box(c).Size(size, size).Radius(size * .34).Shrink(0).Center().Background(ink.Alpha(.1)).Children(func() {
-		icon(c, glyph, size*.52, ink)
-	})
-}
+var (
+	centered   = s.Of(s.Align(s.Center), s.Justify(s.Center))
+	fillBody   = s.Of(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0))
+	flexWidth  = s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0))
+	singleLine = s.Of(s.SingleLine(true), s.Ellipsis("…"))
+)
 
-func label(c *ui.Context, text string, color ui.Color) {
+func icon(glyph *ui.SVG, size float32, ink s.Color) {
+	ui.Icon(glyph).Style(s.Size(size), s.Shrink(0), s.TextColor(ink))
+}
+func tile(glyph *ui.SVG, size float32, ink s.Color) {
+	ui.Box().Style(s.Size(size), s.Radius(size*.34), s.Shrink(0), centered, s.Background(ink.Alpha(.1))).Children(func() { icon(glyph, size*.52, ink) })
+}
+func label(text string, color s.Color) {
 	if text != "" {
-		ui.Text(c, text).FontSize(15).LineHeight(1.45).TextColor(color).Selectable()
+		ui.Text(text).Style(s.FontSize(15), s.LineHeight(1.45), s.TextColor(color)).Selectable()
 	}
 }
-
 func panel(c *ui.Context, body func()) {
-	viewport.Card(c).Padding(16).Gap(12).Children(body)
+	viewport.Card(c).Style(s.Padding(16), s.Gap(12)).Children(body)
 }
-
-func divider(c *ui.Context, indent float32) {
-	ui.Box(c).Height(1).MarginLeft(indent).Background(c.Theme().Border)
+func divider(indent float32) {
+	ui.Box().Style(s.Height(1), s.MarginLeft(indent), s.Background(s.Palette.Border))
 }
-
-func badge(c *ui.Context, title string, color ui.Color) {
-	ui.Box(c).Shrink(0).Padding(5, 8).Radius(10).Background(color.Alpha(.10)).Children(func() {
-		ui.Text(c, title).FontSize(14).TextColor(color).SingleLine()
+func badge[V ui.StringValue](title V, color s.Color) {
+	ui.Box().Style(s.Shrink(0), s.Padding(5, 8), s.Radius(10), s.Background(color.Alpha(.1))).Children(func() { ui.Text(title).Style(s.FontSize(14), s.TextColor(color), s.SingleLine(true)) })
+}
+func button(title string, color s.Color, fn func()) {
+	ui.Row().Style(centered, s.MinHeight(44), s.Padding(6, 14), s.Radius(14), s.Background(color.Alpha(.1))).KeepFocus().Role(ui.RoleButton).Label(title).OnClick(fn).Children(func() {
+		ui.Text(title).Style(s.FontSize(15), s.TextColor(color), s.TextAlign(s.Center))
 	})
 }
 
-func button(c *ui.Context, title string, color ui.Color, fn func()) {
-	ui.Row(c).Center().MinHeight(44).Padding(6, 14).Radius(14).Background(color.Alpha(.1)).KeepFocus().Role(ui.RoleButton).Label(title).OnClick(fn).Children(func() {
-		ui.Text(c, title).FontSize(15).TextColor(color).TextAlign(ui.Center)
-	})
-}
-
-func fieldInput(c *ui.Context, inputs *form.Fields, name string, text *string, multi bool) ui.Element {
-	e := inputs.Editor(c, text, multi).FontSize(16).Label(name).Placeholder(name).FillWidth().Radius(13).Height(46).Border(0, c.Theme().Border).Background(c.Theme().SurfaceHover)
+// Only committed edits enter the draft; marked text stays with the mounted editor.
+func fieldInput[V ui.StringValue](inputs *form.Fields, name V, dst *string, multi bool) *ui.Signal[string] {
+	value := ui.NewSignal(*dst)
+	var field ui.Element
 	if multi {
-		e.Height(96)
+		field = inputs.TextArea(value).Placeholder(name).Style(s.Height(96))
+	} else {
+		field = inputs.Input(value).Placeholder(name).Style(s.Height(46))
 	}
-	return e
+	field.Label(name).OnChange(func() { *dst = value.Peek() }).Style(s.FontSize(16), s.Width(s.Fill), s.Radius(13), s.BorderWidth(0), s.Background(s.Palette.SurfaceHover))
+	return value
 }
-
-func actionButton(c *ui.Context, title string, fg, bg ui.Color, fn func()) ui.Element {
-	b := ui.Row(c.Key(title)).Center().Grow(1).Basis(0).MinWidth(0).MinHeight(48).Padding(5, 8).Radius(16).Background(bg).KeepFocus().Role(ui.RoleButton).Label(title).OnClick(fn)
-	b.Children(func() {
-		ui.Text(c, title).FontSize(16).TextAlign(ui.Center).TextColor(fg).MaxLines(2)
-	})
+func actionButton[C s.ColorValue](title string, fg, bg C, fn func()) ui.Element {
+	b := ui.Row().Key(title).Style(centered, flexWidth, s.MinHeight(48), s.Padding(5, 8), s.Radius(16), s.Background(bg)).KeepFocus().Role(ui.RoleButton).Label(title).OnClick(fn)
+	b.Children(func() { ui.Text(title).Style(s.FontSize(16), s.TextAlign(s.Center), s.TextColor(fg), s.MaxLines(2)) })
 	return b
 }
-
-func primary(c *ui.Context, title string, run func()) {
-	fill, ink := viewport.Primary(c.Theme())
-	actionButton(c, title, ink, fill, run)
+func primary(c *ui.Context, title string, run func()) ui.Element {
+	ink := func() s.Color { _, text := viewport.Primary(c.Theme()); return text }
+	fill := func() s.Color { bg, _ := viewport.Primary(c.Theme()); return bg }
+	return actionButton(title, ink, fill, run)
 }
-
-func secondary(c *ui.Context, title string, run func()) {
-	t := c.Theme()
-	actionButton(c, title, t.Text, t.Surface, run)
-}
-
+func secondary(title string, run func()) { actionButton(title, s.Palette.Text, s.Palette.Surface, run) }
 func (v *View) formPage(c *ui.Context, body, footer func()) {
-	viewport.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(10, 16, 22, 16).Gap(14).Disabled(v.blocked()).Children(body)
+	busy := func() bool { return v.signals.state.Get().blocked }
+	viewport.Scroll(c).Style(fillBody).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(10, 16, 22, 16), s.Gap(14)).Disabled(busy).Children(body)
 	})
 	if footer != nil {
-		ui.Row(c).FillWidth().Shrink(0).Padding(6, 16, 10, 16).Gap(10).Disabled(v.blocked()).Children(footer)
+		ui.Row().Style(s.Width(s.Fill), s.Shrink(0), s.Padding(6, 16, 10, 16), s.Gap(10)).Disabled(busy).Children(footer)
 	}
 }
-
-func empty(c *ui.Context, glyph *ui.SVG, title, action string, run func()) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(16).Padding(16).Children(func() {
-		tile(c, glyph, 54, t.Accent)
-		ui.Text(c, title).FontSize(17).TextColor(t.Text).TextAlign(ui.Center)
+func empty(glyph *ui.SVG, title, action string, run func()) {
+	t := &s.Palette
+	ui.Column().Style(fillBody, centered, s.Gap(16), s.Padding(16)).Children(func() {
+		tile(glyph, 54, t.Accent)
+		ui.Text(title).Style(s.FontSize(17), s.TextColor(t.Text), s.TextAlign(s.Center))
 		if run != nil {
-			button(c, action, t.Accent, run)
+			button(action, t.Accent, run)
 		}
 	})
 }
-
-func arrow(c *ui.Context) {
-	ui.Icon(c, backIcon).Size(16, 16).Shrink(0).Rotate(180).TextColor(c.Theme().TextMuted)
+func arrow() {
+	ui.Icon(backIcon).Style(s.Size(16), s.Shrink(0), s.Rotate(180), s.TextColor(s.Palette.TextMuted))
 }

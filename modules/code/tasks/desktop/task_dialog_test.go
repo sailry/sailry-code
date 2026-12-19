@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -35,11 +33,12 @@ func TestTaskDialogProperties(t *testing.T) {
 			b.records[3] = &taskRecordCache{loaded: true}
 			v := &intakeWindow{b: b, modal: 3}
 			cat := i18n.New(Locales)
-			tt := ui.NewTesterWith(func(c *ui.Context) { i18n.Bind(c, cat); theme.Apply(c, "", theme.Dark); v.renderTaskDialog(c) }, width, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			tt := ui.NewTesterWith(func() { c := ui.Current(); i18n.Bind(c, cat); theme.Apply(c, "", theme.Dark); v.renderTaskDialog(c) }, float32(width), float32(820), ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame(); tt.Frame() }
 			frame()
-			bounds := func(role ui.Role, name string) ui.Rect {
+			bounds := func(role ui.AccessRole, name string) ui.Rect {
 				t.Helper()
 				n, ok := tt.AccessByRole(role, name)
 				if !ok || n.Offscreen || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
@@ -70,6 +69,7 @@ func TestTaskDialogProperties(t *testing.T) {
 				return
 			}
 			b.records[3].records = []service.TaskRecord{{ItemID: 3, Kind: service.RecordCreated}}
+			b.changed(boardChange{kind: "history", item: 3})
 			frame()
 			if activity, ok := tt.AccessByRole(ui.RoleButton, "Activity"); !ok || activity.Expanded {
 				t.Fatal("activity should start collapsed")
@@ -89,6 +89,7 @@ func TestTaskDialogProperties(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.state.Items[0] = item
+			b.invalidate()
 			frame()
 			longTitle := bounds(ui.RoleText, item.Title)
 			if longTitle.H <= title.H || longTitle.H > title.H*2+1 {

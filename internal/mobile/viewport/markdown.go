@@ -1,59 +1,59 @@
-//go:build !mygo1
-
 package viewport
 
 import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sailry/sailry-code/internal/reportblock"
 )
 
 func markdownOptions(th *markdown.Theme) *markdown.Options {
-	return &markdown.Options{Theme: th, WrapCode: true, Code: map[string]func(*ui.Context, *markdown.CodeBlockView){
-		"report": func(c *ui.Context, block *markdown.CodeBlockView) {
-			report, ok := reportblock.Parse(block.Code())
-			if !ok {
-				markdown.DefaultCodeBlock(c, block)
-				return
-			}
-			renderLeadReport(c, report)
+	return &markdown.Options{Theme: th, WrapCode: true, Code: map[string]func(*markdown.CodeBlockView){
+		"report": func(block *markdown.CodeBlockView) {
+			// Only this fence changes as the streamed JSON becomes complete.
+			ui.Dynamic(func() {
+				report, ok := reportblock.Parse(block.Code())
+				if !ok {
+					markdown.DefaultCodeBlock(block)
+					return
+				}
+				renderLeadReport(ui.Current(), report)
+			})
 		},
-	}, CodeBlock: func(c *ui.Context, block *markdown.CodeBlockView) {
-		box := ui.Column(c).FillWidth().Direction(ui.LeftToRight).Background(th.CodeBlockBackground).
-			Border(1, th.CodeBlockBorder).Radius(th.CodeBlockRadius).Clip().Role(ui.RoleGroup)
+	}, CodeBlock: func(block *markdown.CodeBlockView) {
+		box := ui.Column().Direction(ui.LeftToRight).Role(ui.RoleGroup).Style(s.Width(s.Fill), s.Background(th.CodeBlockBackground),
+			s.BorderWidth(1), s.BorderColor(th.CodeBlockBorder), s.Radius(th.CodeBlockRadius), s.Overflow(s.Clip))
 		if block.Language != "" {
 			box.Label(block.Language)
 		}
 		box.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 6, 0, th.FontSize*th.CodeBlockPadding).Gap(6).Children(func() {
-				ui.Text(c, block.Language).Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…").FontSize(14).TextColor(th.Muted).Unselectable()
-				block.CopyButton(c).MinHeight(44).MinWidth(44).Shrink(0)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 6, 0, th.FontSize*th.CodeBlockPadding), s.Gap(6)).Children(func() {
+				ui.Text(block.Language).Style(flexColumn, singleLine, s.FontSize(14), s.TextColor(th.Muted)).Unselectable()
+				block.CopyButton().Style(s.MinHeight(44), s.MinWidth(44), s.Shrink(0))
 			})
-			block.Body(c)
+			block.Body()
 		})
 	}}
 }
 
 func renderLeadReport(c *ui.Context, report reportblock.Report) {
-	t := c.Theme()
-	ui.Column(c.Key("lead-report")).FillWidth().Gap(10).Children(func() {
+	ui.Column().Key("lead-report").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		for i, project := range report.Projects {
 			if i > 0 {
-				ui.Box(c.Key(fmt.Sprintf("divider-%d", i))).FillWidth().Height(1).Background(t.Border)
+				ui.Box().Key(fmt.Sprintf("divider-%d", i)).Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
 			}
-			ui.Column(c.Key(fmt.Sprintf("project-%d", i))).FillWidth().Gap(6).Children(func() {
-				ui.Row(c.Key("heading")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c.Key("name"), reportName(project)).FontSize(15).TextColor(t.Text).Grow(1).MinWidth(0)
+			ui.Column().Key(fmt.Sprintf("project-%d", i)).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Key("heading").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(reportName(project)).Key("name").Style(s.FontSize(15), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
 					if health := mobileReportHealth(project.Health); health != "" {
-						ink := reportInk(t, project.Health)
-						ui.Text(c.Key("health"), health).FontSize(14).SingleLine().TextColor(ink).Shrink(0)
+						ui.Text(health).Key("health").Style(s.FontSize(14), s.SingleLine(true), s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0))
 					}
 				})
 				if summary := strings.TrimSpace(project.Summary); summary != "" {
-					ui.Text(c.Key("summary"), summary).FillWidth().FontSize(15).LineHeight(1.45).TextColor(t.Text)
+					ui.Text(summary).Key("summary").Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(s.Palette.Text))
 				}
 				renderReportLists(c, project)
 			})
@@ -61,12 +61,11 @@ func renderLeadReport(c *ui.Context, report reportblock.Report) {
 	})
 }
 
-func renderMobileReportList(c *ui.Context, key, title string, clean []string) {
-	t := c.Theme()
-	ui.Column(c.Key(key)).FillWidth().Gap(3).Children(func() {
-		ui.Text(c.Key("label"), title).FontSize(14).TextColor(t.TextMuted)
+func renderMobileReportList(_ *ui.Context, key, title string, clean []string) {
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.Text(title).Key("label").Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 		for i, item := range clean {
-			ui.Text(c.Key(fmt.Sprintf("item-%d", i)), "• "+item).FillWidth().FontSize(15).LineHeight(1.4).TextColor(t.Text)
+			ui.Text("• "+item).Key(fmt.Sprintf("item-%d", i)).Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.4), s.TextColor(s.Palette.Text))
 		}
 	})
 }

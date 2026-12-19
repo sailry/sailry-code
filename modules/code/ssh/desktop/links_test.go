@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -44,12 +42,14 @@ func TestSSHReferenceFollowsModule(t *testing.T) {
 					}
 				},
 			}}
-			tester := ui.NewTester(func(c *ui.Context) {
+			tester := ui.NewTester(func() {
+				c := ui.Current()
 				handled, err := app.DispatchLink(c, target, actions)
 				if handled != test.registered || (err != nil) != (test.registered && !test.allowed) {
 					t.Fatalf("dispatch returned %v, %v", handled, err)
 				}
 			}, 320, 240)
+			defer tester.Close()
 			tester.SetLocale("en")
 			tester.Frame()
 			if lookedUp != test.registered || shown != (test.registered && test.allowed) {

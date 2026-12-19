@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -8,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
@@ -16,7 +15,7 @@ import (
 
 func TestSSHSidebarSelectionGestures(t *testing.T) {
 	s := newSSHSidebar()
-	*s.folderOpen("Closed") = false
+	s.folderOpen("Closed").Set(false)
 	alpha, beta, hidden, zulu := protocol.SshID{1}, protocol.SshID{2}, protocol.SshID{3}, protocol.SshID{5}
 	var replica protocol.SshProfile
 	err := json.Unmarshal([]byte(`{
@@ -43,15 +42,17 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 		RemoveSelected: func(_ *ui.Context, ids []protocol.SshID) { removed = slices.Clone(ids) },
 	}
 	cat := i18n.New(Locales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		ui.Column(c).Fill().Children(func() { s.render(c, profiles, connected, alpha, false, true, cb) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.render(c, profiles, connected, alpha, false, true, cb) })
 	}, 300, 480, ui.TesterOptions{})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 
-	control := func(role ui.Role, name string, occurrence int) ui.AccessInfo {
+	control := func(role ui.AccessRole, name string, occurrence int) ui.AccessInfo {
 		t.Helper()
 		for _, row := range tester.AccessAll() {
 			if row.Role == role && row.Name == name && !row.Offscreen && row.Bounds.H > 0 {
@@ -69,44 +70,50 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	}
 	click := func(row ui.AccessInfo, mods ui.Modifiers) {
 		b := row.Bounds
-		tester.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+		tester.HoldModifiers(mods)
+		tester.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+		tester.HoldModifiers(0)
 		tester.Frame()
 	}
 
-	// SidebarListRow is a button, so MyGo reports its AccessSelected state as Checked.
+	// Explicit selection is independent of the active connection (Current).
 	if _, exists := tester.AccessByRole(ui.RoleButton, "Remove selected (0)"); exists {
 		t.Fatal("sidebar header should not render a permanent Remove selected button")
 	}
-	if button("Alpha", 0).Checked {
+	if button("Alpha", 0).Selected {
 		t.Fatal("an active connection was treated as explicitly selected")
 	}
 	click(button("Beta", 0), 0)
-	if !button("Beta", 0).Checked || !slices.Equal(focused, []protocol.SshID{beta}) || len(opened) != 0 {
+	if !button("Beta", 0).Selected || !slices.Equal(focused, []protocol.SshID{beta}) || len(opened) != 0 {
 		t.Fatalf("plain Connected click should select and focus without opening: focused=%v opened=%v", focused, opened)
 	}
 	click(button("Alpha", 0), ui.Cmd)
-	if !button("Alpha", 0).Checked || !button("Beta", 0).Checked {
+	if !button("Alpha", 0).Selected || !button("Beta", 0).Selected {
 		t.Fatal("platform modifier should add one row without clearing the selection")
 	}
 	click(button("Alpha", 0), ui.Cmd)
-	if button("Alpha", 0).Checked || !button("Beta", 0).Checked {
+	if button("Alpha", 0).Selected || !button("Beta", 0).Selected {
 		t.Fatal("the second platform-modified click should toggle the same row off")
 	}
 	click(button("Beta", 0), 0)
 	click(button("Beta", 1), ui.Shift)
-	click(button("Beta", 1), ui.Shift)
-	if button("Alpha", 0).Checked || !button("Alpha", 1).Checked || !button("Beta", 1).Checked {
+	tester.HoldModifiers(ui.Shift)
+	b := button("Beta", 1).Bounds.Center()
+	tester.PressButton(b, 0, 2)
+	tester.ReleaseButton(b, 0)
+	tester.HoldModifiers(0)
+	if button("Alpha", 0).Selected || !button("Alpha", 1).Selected || !button("Beta", 1).Selected {
 		t.Fatal("Shift should range between the two actual Beta rows, not their shared profile ID")
 	}
 	if !slices.Equal(focused, []protocol.SshID{beta, beta}) || len(opened) != 0 {
 		t.Fatalf("rapid modified clicks should not focus or open: focused=%v opened=%v", focused, opened)
 	}
 	click(button("Zulu", 0), ui.Shift)
-	if !button("Replica", 0).Checked {
+	if !button("Replica", 0).Selected {
 		t.Fatal("range should include the visible replica row, even though it cannot be removed")
 	}
 	zuluBounds := button("Zulu", 0).Bounds
-	tester.RightClickAt(zuluBounds.X+zuluBounds.W/2, zuluBounds.Y+zuluBounds.H/2)
+	tester.RightClickAt(ui.Point{X: zuluBounds.X + zuluBounds.W/2, Y: zuluBounds.Y + zuluBounds.H/2})
 	if err := tester.ChooseMenuItem("Delete"); err != nil {
 		t.Fatalf("choose Delete: %v", err)
 	}
@@ -120,7 +127,7 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	tester.Type("Zulu")
 	tester.Frame()
 	zuluBounds = button("Zulu", 0).Bounds
-	tester.RightClickAt(zuluBounds.X+zuluBounds.W/2, zuluBounds.Y+zuluBounds.H/2)
+	tester.RightClickAt(ui.Point{X: zuluBounds.X + zuluBounds.W/2, Y: zuluBounds.Y + zuluBounds.H/2})
 	tester.Frame()
 	if slices.Contains(tester.Menu(), "Remove selected (3)") {
 		t.Fatalf("search hid selected profiles, but menu still offered batch removal: %v", tester.Menu())
@@ -140,7 +147,7 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	if got := button("Zulu", 0).Bounds; got != zuluRow.Bounds {
 		t.Fatalf("showing the enabled removal action moved the clicked row: %v -> %v", zuluRow.Bounds, got)
 	}
-	click(zuluRow, 0)
+	tester.ClickCount(zuluRow.Bounds.Center(), 2)
 	if !slices.Equal(opened, []protocol.SshID{zulu}) {
 		t.Fatalf("ordinary double-click opened %v, want only Zulu", opened)
 	}
@@ -177,11 +184,13 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 		},
 	}
 	cat := i18n.New(Locales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		ui.Column(c).Fill().Children(func() { s.render(c, profiles, nil, protocol.SshID{}, false, true, cb) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.render(c, profiles, nil, protocol.SshID{}, false, true, cb) })
 	}, 320, 480, ui.TesterOptions{})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -197,12 +206,14 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	}
 	click := func(name string, mods ui.Modifiers) {
 		b := button(name).Bounds
-		tester.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+		tester.HoldModifiers(mods)
+		tester.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+		tester.HoldModifiers(0)
 		tester.Frame()
 	}
 	rightClick := func(name string) {
 		b := button(name).Bounds
-		tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		tester.RightClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		tester.Frame()
 	}
 
@@ -227,7 +238,7 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	if len(removedSingle) != 0 {
 		t.Fatalf("single remove unexpectedly fired: %v", removedSingle)
 	}
-	if !button("Alpha").Checked || !button("Beta").Checked || !button("Replica").Checked {
+	if !button("Alpha").Selected || !button("Beta").Selected || !button("Replica").Selected {
 		t.Fatal("right-clicking a selected row cleared the multi-selection")
 	}
 
@@ -243,7 +254,7 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 
 	// Right-clicking an unselected row (Gamma) replaces selection with Gamma and shows single-item menu.
 	rightClick("Gamma")
-	if !button("Gamma").Checked || button("Alpha").Checked || button("Beta").Checked {
+	if !button("Gamma").Selected || button("Alpha").Selected || button("Beta").Selected {
 		t.Fatal("right-clicking an unselected row did not replace selection with that row")
 	}
 	menu = tester.Menu()

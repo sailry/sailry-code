@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -131,7 +129,7 @@ func TestCodeSSHNativeWorkspace(t *testing.T) {
 	})
 	w.Await("the connection tab did not appear in the Shell header", func() bool {
 		for _, entry := range w.Tester.AccessAll() {
-			if entry.Role == ui.RoleButton && entry.Name == profile.Name && entry.Checked && !entry.Offscreen &&
+			if entry.Role == ui.RoleButton && entry.Name == profile.Name && entry.Selected && !entry.Offscreen &&
 				entry.Bounds.W > 0 && entry.Bounds.Y+entry.Bounds.H <= native.HeaderHeight {
 				return true
 			}
@@ -152,7 +150,7 @@ func TestCodeSSHNativeEditsSavedConnection(t *testing.T) {
 	}}))
 	w.openSSHPage()
 	row := w.control(ui.RoleButton, profile.Name).Bounds
-	w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+	w.Tester.RightClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	w.Await("SSH sidebar context menu did not offer Edit", func() bool {
 		return slices.Contains(w.Tester.Menu(), codeSSHCatalog().In("en", "ssh_sidebar_edit"))
 	})
@@ -310,12 +308,12 @@ func (w *codeSSHWindow) onlySSHProfile() protocol.SshProfile {
 	return profiles[0]
 }
 
-func (w *codeSSHWindow) hasControl(role ui.Role, name string) bool {
+func (w *codeSSHWindow) hasControl(role ui.AccessRole, name string) bool {
 	entry, ok := w.Tester.AccessByRole(role, name)
 	return ok && !entry.Offscreen && entry.Bounds.W > 0 && entry.Bounds.H > 0
 }
 
-func (w *codeSSHWindow) control(role ui.Role, name string) ui.AccessInfo {
+func (w *codeSSHWindow) control(role ui.AccessRole, name string) ui.AccessInfo {
 	w.T.Helper()
 	var result ui.AccessInfo
 	w.Await("no enabled SSH control named "+name, func() bool {
@@ -341,8 +339,8 @@ func (w *codeSSHWindow) doubleClickNamed(name string) {
 	w.T.Helper()
 	row := w.control(ui.RoleButton, name)
 	x, y := row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2
-	w.Tester.ClickAt(x, y)
-	w.Tester.ClickAt(x, y)
+	w.Tester.ClickAt(ui.Point{X: x, Y: y})
+	w.Tester.ClickCount(ui.Point{X: x, Y: y}, 2)
 }
 
 func (w *codeSSHWindow) replaceText(name, value string) {
@@ -437,7 +435,7 @@ func (w *codeSSHWindow) checkSSHFiles(profile protocol.SshProfile) {
 	if !ok {
 		w.T.Fatalf("could not locate remote file row %q", codeSSHFile)
 	}
-	w.Tester.RightClickAt(fileBounds.X+fileBounds.W/2, fileBounds.Y+fileBounds.H/2)
+	w.Tester.RightClickAt(ui.Point{X: fileBounds.X + fileBounds.W/2, Y: fileBounds.Y + fileBounds.H/2})
 	w.Await("the remote file did not offer Rename", func() bool {
 		return slices.Contains(w.Tester.Menu(), sshText("files_rename"))
 	})
@@ -500,6 +498,6 @@ func (w *codeSSHWindow) editRemotePath(last string) ui.AccessInfo {
 	if refresh.Bounds.X-blank < 8 {
 		w.T.Fatalf("the files header has no blank space between %q and refresh: %v", last, row)
 	}
-	w.Tester.ClickAt((blank+refresh.Bounds.X)/2, center)
+	w.Tester.ClickAt(ui.Point{X: (blank + refresh.Bounds.X) / 2, Y: center})
 	return w.control(ui.RoleTextField, sshText("ssh_remote_path"))
 }

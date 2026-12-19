@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -11,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	files "github.com/sailry/sailry-code/modules/code/files/desktop"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -18,11 +17,11 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// dividers counts the diffs drawn side by side: each has a divider between
-// its two texts, taller than the handle between a list and its document.
+// The editor labels each split diff's divider. The workspace's own handle
+// is unnamed and can be vertical as well as horizontal.
 func dividers(tt *ui.Tester) (n int) {
 	for _, e := range tt.AccessAll() {
-		if e.Role == ui.RoleSplitter && e.Bounds.H > handle {
+		if e.Role == ui.RoleSplitter && e.Name != "" && e.Bounds.H > handle {
 			n++
 		}
 	}
@@ -39,21 +38,35 @@ func toggles(tt *ui.Tester) (out []ui.AccessInfo) {
 	return out
 }
 
+func splitSnapshotDiff(t *testing.T, tt *ui.Tester, split *bool) {
+	t.Helper()
+	if buttons := toggles(tt); *split || dividers(tt) != 0 || len(buttons) != 1 || buttons[0].Disabled || buttons[0].Name != en("git_diff_side_by_side") {
+		t.Fatalf("expected a unified diff before switching layouts: split=%v dividers=%d buttons=%v", *split, dividers(tt), buttons)
+	}
+	clickRole(t, tt, ui.RoleButton, en("git_diff_side_by_side"), 0)
+	tt.MoveTo(ui.Point{X: 8, Y: 400})
+	if buttons := toggles(tt); !*split || dividers(tt) != 1 || len(buttons) != 1 || buttons[0].Name != en("git_diff_inline") {
+		t.Fatalf("split=%v dividers=%d layout buttons=%v", *split, dividers(tt), buttons)
+	}
+}
+
 func testDiffFooter(t *testing.T) {
 	pr, tt := pageTester(t, Changes)
 	clickRole(t, tt, ui.RoleTreeItem, "README.md", 0)
 	split := false
 	const width, height = 1100, 760
-	tt2 := ui.NewTesterWith(func(c *ui.Context) {
+	tt2 := ui.NewTesterWith(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
 		fixtures.BindWorkspaceLayout(c, &split, nil)
 		pageView(c, Changes, pr)
 	}, width, height, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt2.Close)
 	tt2.SetLocale("en")
 	tt2.Frame()
 	tt2.Frame()
 	// The shell owns the tabs. The diff starts at the top of the document.
-	text, ok := tt2.Access("New text")
+	text, ok := tt2.AccessNamed("New text")
 	if !ok || text.Bounds.H <= 0 || text.Bounds.Y != 0 {
 		t.Fatalf("the diff starts at %v (%v), under a toolbar's room", text.Bounds, ok)
 	}
@@ -94,7 +107,7 @@ func testDiffFooter(t *testing.T) {
 	press := func() {
 		t.Helper()
 		b := button().Bounds
-		tt2.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+		tt2.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		tt2.Frame()
 		tt2.Frame()
 	}
@@ -129,6 +142,7 @@ func testDiffFooter(t *testing.T) {
 		func() string { return pr.SetGitDiff("stash", "Stash", file) },
 	} {
 		id := open()
+		pr.GitSelectionChanged()
 		tt2.Frame()
 		tt2.Frame()
 		if b := button(); pr.Git.Change() != id || b.Bounds.X+b.Bounds.W != edge-kit.PanelInset {
@@ -136,6 +150,7 @@ func testDiffFooter(t *testing.T) {
 		}
 	}
 	pr.SetGitText("output", "Output", "done")
+	pr.GitSelectionChanged()
 	tt2.Frame()
 	if all := toggles(tt2); len(all) != 0 {
 		t.Fatalf("command output shows %d diff layout buttons", len(all))
@@ -151,11 +166,13 @@ func viewTester(t *testing.T, width int, split *bool, share *float32) (*native.P
 	t.Helper()
 	pr := viewOf(fixtures.PreviewProject(false))
 	s := native.NewPreview(native.Assemble(Register, files.Register)).Panel
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
 		fixtures.BindWorkspaceLayout(c, split, share)
-		ui.Column(c).Fill().Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
-	}, width, 772, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
+	}, float32(width), 772, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	return s, pr, tt
@@ -163,7 +180,7 @@ func viewTester(t *testing.T, width int, split *bool, share *float32) (*native.P
 
 func testLayout(t *testing.T) {
 	const height = 772
-	access := func(t *testing.T, tt *ui.Tester, role ui.Role, name string) ui.Rect {
+	access := func(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.Rect {
 		t.Helper()
 		e, ok := tt.AccessByRole(role, name)
 		if !ok {
@@ -173,7 +190,7 @@ func testLayout(t *testing.T) {
 	}
 	text := func(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 		t.Helper()
-		e, ok := tt.Access(name)
+		e, ok := tt.AccessNamed(name)
 		if !ok {
 			t.Fatalf("no %q: %q", name, tt.Texts())
 		}
@@ -206,7 +223,7 @@ func testLayout(t *testing.T) {
 			{native.PanelTab{Kind: Changes, ID: "README.md"}, "README.md", "New text"},
 			{native.PanelTab{Kind: Files, ID: "sailry-go/go.mod"}, "go.mod", "Code editor"},
 		} {
-			tt.SetSize(560, height)
+			tt.Resize(560, height)
 			show(tt, s, o.tab)
 			row, doc := access(t, tt, ui.RoleTreeItem, o.row), text(t, tt, o.text)
 			line, ok := grip(tt)
@@ -232,7 +249,7 @@ func testLayout(t *testing.T) {
 			if (o.tab.Kind == Files && at > ListShare*height+1) || (o.tab.Kind == Changes && at != height/2) || at < 3*rowHeight {
 				t.Errorf("%v at 560: the list is %v high of %v", o.tab, at, height)
 			}
-			tt.SetSize(900, height)
+			tt.Resize(900, height)
 			tt.Frame()
 			tt.Frame()
 			row, doc = access(t, tt, ui.RoleTreeItem, o.row), text(t, tt, o.text)
@@ -251,7 +268,8 @@ func testLayout(t *testing.T) {
 		s, pr, tt = viewTester(t, 560, &split, &share)
 		pr.Data.Changes = pr.Data.Changes[:1]
 		pr.view.nav.grouping, pr.view.nav.hierarchical = "none", false
-		tt.SetSize(560, height)
+		pr.changed(gitNavigation | gitChanges)
+		tt.Resize(560, height)
 		show(tt, s, native.PanelTab{Kind: Changes, ID: pr.Data.Changes[0].Path})
 		tt.Advance(time.Second)
 		tt.Frame()
@@ -271,7 +289,7 @@ func testLayout(t *testing.T) {
 			t.Fatalf("expected a collapsed, inset file just above the footer: %v", button.Bounds)
 		}
 		expand := access(t, tt, ui.RoleButton, en("git_expand_commit"))
-		tt.Move(expand.X+expand.W/2, expand.Y+expand.H/2)
+		tt.MoveTo(ui.Point{X: expand.X + expand.W/2, Y: expand.Y + expand.H/2})
 		tt.Frame()
 		shot(t, tt, "git-commit-preview")
 		clickRole(t, tt, ui.RoleButton, file.Path, 0)
@@ -289,7 +307,7 @@ func testLayout(t *testing.T) {
 		if first.Y < height/2 || first.Y > height/2+12 {
 			t.Fatalf("long preview starts at %v", first)
 		}
-		tt.Scroll(100, height-100, 0, 240)
+		tt.Scroll(ui.Point{X: 100, Y: height - 100}, 0, 240)
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
@@ -307,7 +325,7 @@ func testLayout(t *testing.T) {
 		s, _, tt := viewTester(t, stackBelow-1, &split, &share)
 		show(tt, s, native.PanelTab{Kind: Changes, ID: "README.md"})
 		stacked := func(width int) bool {
-			tt.SetSize(width, height)
+			tt.Resize(float32(width), height)
 			tt.Frame()
 			tt.Frame()
 			_, ok := grip(tt)
@@ -336,20 +354,25 @@ func testLayout(t *testing.T) {
 		drag := func(dy float32) ui.Rect {
 			at, _ := grip(tt)
 			x, y := at.X+at.W/2, at.Y+at.H/2
-			tt.Press(x, y)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
 			tt.Frame()
-			tt.Move(x, y+dy/2)
+			tt.MoveTo(ui.Point{X: x, Y: y + dy/2})
 			tt.Frame()
-			tt.Move(x, y+dy)
+			tt.MoveTo(ui.Point{X: x, Y: y + dy})
 			tt.Frame()
-			tt.Release(x, y+dy)
+			tt.Release(ui.Point{X: x, Y: y + dy})
 			tt.Frame()
 			tt.Frame()
 			at, _ = grip(tt)
 			return at
 		}
-		if after := drag(-80); after.Y != before.Y-80 || share >= ListShare {
-			t.Fatalf("dragging up 80 moved the handle from %v to %v, share %v", before.Y, after.Y, share)
+		// Each pointer move starts at the previous laid-out height. Percent
+		// lengths are quantized by the renderer, unlike the stored preference.
+		mid, _ := style.Percent(100 * ((before.Y - 40) / height)).Resolve(height)
+		wantShare := (mid - 40) / height
+		wantY, _ := style.Percent(100 * wantShare).Resolve(height)
+		if after := drag(-80); after.Y != wantY || share != wantShare || share >= ListShare {
+			t.Fatalf("dragging up 80 moved the handle from %v to %v, share %v; want %v, share %v", before.Y, after.Y, share, wantY, wantShare)
 		}
 		if after := drag(-600); after.Y+handle/2 < filesLeast-1 || share < listShareMin {
 			t.Fatalf("dragged to the top the list is %v high, share %v", after.Y+handle/2, share)
@@ -376,12 +399,12 @@ func testLayout(t *testing.T) {
 			t.Fatalf("the narrow panel divides %d diffs, the choice is %v", n, split)
 		}
 		b := all[0].Bounds
-		tt.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+		tt.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		tt.Frame()
 		if !split {
 			t.Fatal("the disabled button changed the window's choice")
 		}
-		tt.SetSize(900, height)
+		tt.Resize(900, height)
 		tt.Frame()
 		tt.Frame()
 		tt.Frame()
@@ -430,8 +453,10 @@ func testEmptyCentred(t *testing.T) {
 		{native.PanelTab{Kind: Files}, "file_empty", float32(sideWidth)},
 	} {
 		closeItems(pr)
-		tt.SetSize(560, height)
+		pr.GitSelectionChanged()
+		tt.Resize(560, height)
 		s.Tabs, s.Active = []native.PanelTab{o.tab}, o.tab
+		s.Refresh()
 		tt.Frame()
 		tt.Frame()
 		if o.tab.Kind == Files {
@@ -447,7 +472,7 @@ func testEmptyCentred(t *testing.T) {
 			top := grip(tt).Y + handle/2
 			fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{Y: top, W: 560, H: height - top})
 		}
-		tt.SetSize(900, height)
+		tt.Resize(900, height)
 		tt.Frame()
 		tt.Frame()
 		fixtures.AssertCentered(t, tt, en(o.key), ui.Rect{W: 900 - o.side - pairGap, H: height})
@@ -459,6 +484,7 @@ func testEmptyCentred(t *testing.T) {
 	}{{Files, "file_empty"}, {Changes, "git_diff_empty"}} {
 		pr, tt := pageTester(t, o.kind)
 		closeItems(pr)
+		pr.GitSelectionChanged()
 		tt.Frame()
 		tt.Frame()
 		side := float32(sideWidth)
@@ -482,11 +508,13 @@ func layoutShots(t *testing.T) {
 		pr := viewOf(fixtures.PreviewProject(true))
 		s := native.NewPreview(native.Assemble(Register, files.Register)).Panel
 		split := false
-		tt := ui.NewTesterWith(func(c *ui.Context) {
+		tt := ui.NewTesterWith(func() {
+			c := ui.Current()
 			theme.Apply(c, "", mode)
 			fixtures.BindWorkspaceLayout(c, &split, nil)
-			ui.Column(c).Fill().Background(theme.Of(c).Background).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
 		}, 560, 772, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
+		t.Cleanup(tt.Close)
 		tt.SetLocale("en")
 		tt.SetScale(2)
 		rest := func() {
@@ -498,32 +526,42 @@ func layoutShots(t *testing.T) {
 		rest()
 		shot(t, tt, "git-stacked-560-"+name)
 		pr.view.view = 1
+		pr.changed(gitNavigation)
 		rest()
 		shot(t, tt, "git-history-stacked-560-"+name)
 		pr.view.view = 0
+		pr.changed(gitNavigation)
 		s.Show(native.PanelTab{Kind: Files, ID: "harbor-api/internal/booking/reserve.go"})
 		rest()
 		shot(t, tt, "files-stacked-560-"+name)
-		split = true
-		tt.SetSize(900, 772)
+		tt.Resize(900, 772)
 		s.Show(native.PanelTab{Kind: Changes, ID: "internal/booking/reserve.go"})
 		rest()
+		splitSnapshotDiff(t, tt, &split)
 		rest()
 		shot(t, tt, "git-side-900-split-"+name)
 		// Nothing chosen: the empty state centred in the document's region.
 		closeItems(pr)
+		pr.GitSelectionChanged()
 		for _, o := range []struct {
-			kind native.PanelKind
-			name string
-		}{{Changes, "git"}, {Files, "files"}} {
+			kind      native.PanelKind
+			name, key string
+		}{{Changes, "git", "git_diff_empty"}, {Files, "files", "file_empty"}} {
 			s.Tabs, s.Active = []native.PanelTab{{Kind: o.kind}}, native.PanelTab{Kind: o.kind}
-			tt.SetSize(900, 772)
+			s.Refresh()
+			tt.Resize(900, 772)
 			rest()
 			rest()
+			if !tt.HasText(en(o.key)) || len(toggles(tt)) != 0 {
+				t.Fatalf("expected empty %s document: %q", o.name, tt.Texts())
+			}
 			shot(t, tt, o.name+"-empty-side-900-"+name)
-			tt.SetSize(560, 772)
+			tt.Resize(560, 772)
 			rest()
 			rest()
+			if tt.HasText(en(o.key)) != (o.kind == Changes) || len(toggles(tt)) != 0 {
+				t.Fatalf("unexpected stacked %s document: %q", o.name, tt.Texts())
+			}
 			shot(t, tt, o.name+"-empty-stacked-560-"+name)
 		}
 	}

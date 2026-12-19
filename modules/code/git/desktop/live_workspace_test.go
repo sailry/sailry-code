@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -71,7 +69,7 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 		}
 	})
 	session := w.OpenProjectSession(project.ID)
-	find := func(role ui.Role, label string) (ui.AccessInfo, bool) {
+	find := func(role ui.AccessRole, label string) (ui.AccessInfo, bool) {
 		for _, entry := range w.Tester.AccessAll() {
 			if entry.Role == role && entry.Name == label && !entry.Offscreen && entry.Bounds.X >= native.RailWidth+w.App.NavWidth && entry.Bounds.W > 0 {
 				return entry, true
@@ -124,7 +122,7 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 		t.Fatal("standalone Git activated Files or Worktrees")
 	}
 	row, _ := window.AccessByRole(ui.RoleTreeItem, fixturePath)
-	window.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	window.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 	if ctx := window.Menu(); slices.Contains(ctx, desktop.Label("git_open_source")) || !slices.Contains(ctx, desktop.Label("git_stage")) {
 		t.Fatalf("unexpected change menu: %v", ctx)
 	}
@@ -139,7 +137,7 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Await("History did not load the fixture commit", func() bool {
-		_, shown := window.AccessByRole(ui.RoleOption, "fixture")
+		_, shown := window.AccessByRole(ui.RoleListItem, "fixture")
 		return logReads.Load() != 0 && shown
 	})
 	if err := window.Click(desktop.Label("settings")); err != nil {

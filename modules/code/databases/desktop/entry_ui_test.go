@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -14,11 +12,13 @@ import (
 
 func TestDatabasePaginationRendersVisibleLabels(t *testing.T) {
 	cat := i18n.New(workspaceLocales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		renderPagination(c, "db-pages", 2, 5, 3, func(int) {})
 	}, 400, 80, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	for _, want := range []string{"‹", "1", "2", "3", "›"} {
@@ -33,11 +33,13 @@ func TestDatabaseWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
 	defer w.close()
 	w.pending = &pendingOp{id: protocol.NewRequestID(), commandKind: "query_database", unknown: true}
 	cat := i18n.New(workspaceLocales)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		w.render(c)
 	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	if !tester.HasText(cat.In("en", "db_check_result")) {

@@ -1,48 +1,53 @@
-//go:build !mygo1
-
 package form
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-// Fields belongs to one form in one view pass. An IME can display a word
-// before it reaches its binding. Never submit the preceding prefix alone.
+// Fields belongs to one mounted form. Its actions may outlive individual
+// editors, for example when a section of the form is replaced.
 type Fields struct {
-	Composing bool
+	marked *ui.Signal[int]
 }
 
-// Input also serves live filters and numeric fields that never submit a form.
-func Input(c *ui.Context, value *string) ui.Element {
-	return editor(c, value, false)
+// Input binds the native editor directly to the committed text. Keep the
+// signal and editor mounted across edits to preserve selection and undo.
+func Input(value *ui.Signal[string]) *ui.TextInputElement {
+	return ui.TextInput(value).Autocorrect(false).Capitalize(ui.CapitalizeNone)
 }
 
-func editor(c *ui.Context, value *string, multiline bool) ui.Element {
-	var input ui.Element
-	if multiline {
-		// Inset the ends around rounded corners, keeping the thumb at
-		// the field edge independently of the text padding.
-		input = ui.TextArea(c, value).ScrollbarInsets(9, 3)
-	} else {
-		input = ui.TextInput(c, value)
-	}
-	// Avoid speculative replacements of names, code and the last word on
-	// Android. Input methods such as Pinyin can still choose candidates.
-	input.Autocorrect(false).Capitalize(ui.CapitalizeNone)
-	// KeepFocus holds the old focus through the click. Request one fresh
-	// layout once the system stops sending input to the removed field.
-	if input.Focused() {
-		input.OnUnmount(c.Services().Invalidate)
-	} else {
-		input.OnUnmount(nil)
-	}
+func (f *Fields) Input(value *ui.Signal[string]) *ui.TextInputElement {
+	input := Input(value)
+	f.track(input.Composing)
 	return input
 }
 
-func (f *Fields) Editor(c *ui.Context, value *string, multiline bool) ui.Element {
-	input := editor(c, value, multiline)
-	if input.Composing() {
-		f.Composing = true
-	}
-	return input
+func (f *Fields) TextArea(value *ui.Signal[string]) *ui.TextAreaElement {
+	area := ui.TextArea(value).Autocorrect(false).Capitalize(ui.CapitalizeNone)
+	area.ScrollbarInsets(s.Pad(9, 3))
+	f.track(area.Composing)
+	return area
 }
 
-func (f *Fields) IsComposing() bool { return f.Composing }
+func (f *Fields) count() *ui.Signal[int] {
+	if f.marked == nil {
+		f.marked = ui.NewSignal(0)
+	}
+	return f.marked
+}
+
+// IsComposing is tracked, including when the action mounts before the fields.
+func (f *Fields) IsComposing() bool { return f.count().Get() != 0 }
+
+func (f *Fields) track(composing func() bool) {
+	count := f.count()
+	ui.Watch(composing, func(marked, _ bool) {
+		if marked {
+			count.Set(count.Peek() + 1)
+			// The watch's previous application is cleaned up both when the
+			// IME finishes and when the field disappears mid-composition.
+			ui.OnCleanup(func() { count.Set(count.Peek() - 1) })
+		}
+	})
+}

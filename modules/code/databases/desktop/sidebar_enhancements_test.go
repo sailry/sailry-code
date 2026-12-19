@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -82,7 +80,7 @@ func TestCodeDatabaseConnectedGroupNotesAndSearch(t *testing.T) {
 		return false
 	})
 	row := sidebarRow.Bounds
-	w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+	w.Tester.RightClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	w.Await("connected database context menu did not offer Disconnect", func() bool {
 		return slices.Contains(w.Tester.Menu(), "Disconnect")
 	})

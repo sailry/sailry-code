@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -8,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -41,10 +40,8 @@ func stackSymbol(fn string) (name, module string) {
 }
 
 type stackView struct {
-	mode       int
-	frames     []service.TriageStackFrame
-	json       string
-	copyResult string
+	frames []service.TriageStackFrame
+	json   string
 }
 
 // Never reuse a previous selection's JSON after a live detail refresh.
@@ -66,80 +63,76 @@ func (v *stackView) encoded(frames []service.TriageStackFrame) string {
 
 func feedbackStack(c *ui.Context, frames []service.TriageStackFrame) {
 	p := theme.Of(c)
-	tools := ui.Row(c.Key("tools")).FillWidth().AlignItems(ui.Center).Gap(8)
-	v := ui.Local(tools, "view", func() stackView { return stackView{} })
-	if v.copyResult != "" {
-		outcome := kit.Done
-		if v.copyResult == "tasks_feedback_stack_copy_failed" {
-			outcome = kit.Failed
-		}
-		kit.Toast(c, outcome, i18n.T(c, v.copyResult))
-		v.copyResult = ""
-	}
+	tools := ui.Row().Key("tools").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8))
+	v := &stackView{}
+	mode := ui.NewSignal(0)
 	tools.Children(func() {
-		kit.Segmented(c, "stack-mode", &v.mode, []string{i18n.T(c, "tasks_feedback_frames"), "JSON"}, kit.SegmentedProps{})
-		ui.Spacer(c)
-		kit.IconButton(c.Key("copy"), icons.Copy, i18n.T(c, "tasks_feedback_stack_copy"), 32, false).OnClick(func() {
+		kit.Segmented(c, "stack-mode", mode, []string{i18n.T(c, "tasks_feedback_frames"), "JSON"}, kit.SegmentedProps{})
+		ui.Spacer()
+		kit.IconButton(c, icons.Copy, i18n.T(c, "tasks_feedback_stack_copy"), 32, false).Key("copy").OnClick(func() {
 			c.WriteClipboardThen(v.encoded(frames), func(err error) {
-				v.copyResult = "tasks_feedback_stack_copied"
 				if err != nil {
-					v.copyResult = "tasks_feedback_stack_copy_failed"
+					kit.Toast(c, kit.Failed, i18n.T(c, "tasks_feedback_stack_copy_failed"))
+				} else {
+					kit.Toast(c, kit.Done, i18n.T(c, "tasks_feedback_stack_copied"))
 				}
 			})
 		})
 	})
-	if v.mode == 1 {
-		box := ui.Column(c.Key("json")).FillWidth().MinWidth(0).Height(320).PaddingY(6).Radius(p.Radius).Background(p.Secondary).Clip()
-		kit.Code(c, box, v.encoded(frames), kit.CodeOptions{Language: editor.LanguageNamed("json"), Wrap: true, Fill: true})
-		return
-	}
-	ui.Column(c.Key("frames")).FillWidth().MinWidth(0).Gap(2).Children(func() {
-		n := 1
-		for i, f := range frames {
-			if f.Header != "" {
-				ui.Text(c.Key(^i), f.Header).FillWidth().FontSize(kit.RowFont).TextColor(p.Foreground).PaddingY(6)
-			}
-			stackRow(c.Key(i), n, f)
-			n += max(1, f.Folded)
+	ui.Dynamic(func() {
+		if mode.Get() == 1 {
+			box := ui.Column().Key("json").Style(style.Width(style.Fill), style.MinWidth(0), style.Height(320), style.PaddingY(6), style.Radius(p.Radius), style.Background(p.Secondary), style.Overflow(style.Clip))
+			kit.Code(c, box, v.encoded(frames), kit.CodeOptions{Language: editor.LanguageNamed("json"), Wrap: true, Fill: true})
+			return
 		}
+		ui.Column().Key("frames").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {
+			n := 1
+			for i, f := range frames {
+				if f.Header != "" {
+					ui.Text(f.Header).Key(^i).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(p.Foreground), style.PaddingY(6))
+				}
+				stackRow(c, n, f)
+				n += max(1, f.Folded)
+			}
+		})
 	})
 }
 
 func stackRow(c *ui.Context, number int, f service.TriageStackFrame) {
 	p := theme.Of(c)
-	row := ui.Row(c).FillWidth().MinWidth(0).Gap(8).Padding(6, 5).AlignItems(ui.Start).Radius(6)
+	row := ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Padding(6, 5), style.Align(style.Start), style.Radius(6))
 	if f.InApp {
-		row.Background(p.Primary.Alpha(.1))
+		row.Style(style.Background(p.Primary.Alpha(.1)))
 	}
 	row.Children(func() {
-		ui.Text(c, fmt.Sprintf("%02d", number)).FontSize(kit.RowFont).FontFeatures("tnum").MinWidth(25).Shrink(0).TextColor(p.SecondaryInk())
+		ui.Text(fmt.Sprintf("%02d", number)).Style(style.FontSize(kit.RowFont), style.FontFeatures("tnum"), style.MinWidth(25), style.Shrink(0), style.TextColor(p.SecondaryInk()))
 		guide, ink := p.Separator(), p.Foreground
 		if f.InApp {
 			guide, ink = p.Primary, p.Primary
 		}
-		ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(1).Background(guide).Shrink(0)
+		ui.Box().Style(style.Width(2), style.AlignSelf(style.Stretch), style.Radius(1), style.Background(guide), style.Shrink(0))
 		if f.Folded > 0 {
 			label := i18n.T(c, "tasks_feedback_skipped", "count", f.Folded)
 			if f.Folded == 1 {
 				label = i18n.T(c, "tasks_feedback_unnamed")
 			}
-			ui.Text(c, label).Grow(1).MinWidth(0).FontSize(kit.RowFont).TextColor(p.MutedForeground)
+			ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(kit.RowFont), style.TextColor(p.MutedForeground))
 			return
 		}
 		name, module := stackSymbol(f.Function)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).PaddingStart(1).Children(func() {
-			label := ui.Text(c, name).FillWidth().Font("monospace").FontSize(kit.RowFont).LineHeight(1.55).TextColor(ink)
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.PaddingStart(1)).Children(func() {
+			label := ui.Text(name).Style(style.Width(style.Fill), style.Font("monospace"), style.FontSize(kit.RowFont), style.LineHeight(1.55), style.TextColor(ink))
 			kit.Tooltip(c, label, f.Function)
 			location := f.Location
 			if location == "" {
 				location = module
 			}
 			if location != "" && location != f.Function {
-				label := ui.Text(c, location).FillWidth().Font("monospace").FontSize(kit.RowFont).LineHeight(1.55).TextColor(p.Description())
+				label := ui.Text(location).Style(style.Width(style.Fill), style.Font("monospace"), style.FontSize(kit.RowFont), style.LineHeight(1.55), style.TextColor(p.Description()))
 				kit.Tooltip(c, label, location)
 			}
 			if f.ContextLine != "" {
-				ui.Text(c, f.ContextLine).FillWidth().FontSize(kit.RowFont).TextColor(p.SecondaryInk()).MaxLines(2).Ellipsis("…")
+				ui.Text(f.ContextLine).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(p.SecondaryInk()), style.MaxLines(2), style.Ellipsis("…"))
 			}
 		})
 	})

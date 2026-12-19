@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -7,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
@@ -18,7 +17,10 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func (b *boardView) decorateSidebarItem(_ *ui.Context, contact bot.ContactView) bot.SidebarBadge {
+func (b *boardView) decorateSidebarItem(c *ui.Context, contact bot.ContactView) bot.SidebarBadge {
+	if c != nil {
+		b.observe(c).data.read()
+	}
 	waitingCount, abnormal, running := b.contactCounts(contact.Node, contact.Key)
 	return bot.SidebarBadge{
 		WaitingCount: waitingCount,
@@ -28,6 +30,9 @@ func (b *boardView) decorateSidebarItem(_ *ui.Context, contact bot.ContactView) 
 }
 
 func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.OverviewMeta {
+	if c != nil {
+		b.observe(c).data.read()
+	}
 	b.bindTaskContact(sctx)
 	waitingCount, abnormal, running := b.contactCounts(sctx.Node, sctx.Contact.Key)
 	attentionCount := waitingCount + abnormal
@@ -49,69 +54,70 @@ func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	// Mount inspector dialogs in the active chat window.
 	renderSourcesDialog(c, b, sctx.CanWrite)
 
-	rows := b.contactTasks(sctx.Contact.Key)
-	var preReviewing []service.Item
-	for _, it := range rows.running {
-		if b.itemIsPreReviewing(it) {
-			preReviewing = append(preReviewing, it)
+	projection := b.observe(c)
+	ui.Dynamic(func() {
+		projection.data.read()
+		rows := b.contactTasks(sctx.Contact.Key)
+		var preReviewing []service.Item
+		for _, it := range rows.running {
+			if b.itemIsPreReviewing(it) {
+				preReviewing = append(preReviewing, it)
+			}
 		}
-	}
-	for _, it := range rows.waiting {
-		if b.itemIsPreReviewing(it) {
-			preReviewing = append(preReviewing, it)
+		for _, it := range rows.waiting {
+			if b.itemIsPreReviewing(it) {
+				preReviewing = append(preReviewing, it)
+			}
 		}
-	}
-	if len(preReviewing) == 0 {
-		return
-	}
-	pal := theme.Of(c)
-	ui.Row(c.Key("pre-review-banner")).FillWidth().Wrap().Padding(8, 12).Margin(8, 12, 0, 12).
-		Radius(pal.RadiusLg).Background(pal.Info.Alpha(0.06)).Border(1, pal.Info.Alpha(0.30)).
-		Gap(8).AlignItems(ui.Center).Children(func() {
-		kit.Loader(c, 12)
-		for _, it := range preReviewing {
-			item := it
-			label := i18n.T(c, "tasks_pre_review_banner", "id", item.ID)
-			title := strings.TrimSpace(item.Title)
-			btn := ui.ButtonBase(c.Key(item.ID)).Label(label).Padding(2, 6).Radius(pal.Radius).
-				Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-				OnClick(func() {
-					if b.router != nil {
-						b.router.openTask(item.ID)
+		if len(preReviewing) == 0 {
+			return
+		}
+		pal := theme.Of(c)
+		ui.Row().Key("pre-review-banner").Style(style.Width(style.Fill), style.Wrap(true), style.Padding(8, 12), style.Margin(8, 12, 0, 12), style.Radius(pal.RadiusLg), style.Background(pal.Info.Alpha(0.06)), style.BorderWidth(1), style.BorderColor(pal.Info.Alpha(0.30)), style.Gap(8), style.Align(style.Center)).Children(func() {
+			kit.Loader(c, 12)
+			for _, it := range preReviewing {
+				item := it
+				label := i18n.T(c, "tasks_pre_review_banner", "id", item.ID)
+				title := strings.TrimSpace(item.Title)
+				btn := ui.ButtonBase().Key(item.ID).Label(label).Style(style.Padding(2, 6), style.Radius(pal.Radius), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+					OnClick(func() {
+						if b.router != nil {
+							b.router.openTask(item.ID)
+						}
+					})
+				btn.Style(style.Hover(style.Background(pal.Hover)))
+				btn.Children(func() {
+					ui.Text(label).Key("tag").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Info), style.SingleLine(true))
+					if title != "" {
+						ui.Text(title).Key("t").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Foreground.Alpha(0.86)), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
-			if btn.Hovered() {
-				btn.Background(pal.Hover)
 			}
-			btn.Children(func() {
-				ui.Text(c.Key("tag"), label).FontSize(kit.CaptionFont).TextColor(pal.Info).SingleLine()
-				if title != "" {
-					ui.Text(c.Key("t"), title).FontSize(kit.CaptionFont).TextColor(pal.Foreground.Alpha(0.86)).SingleLine().Ellipsis("…")
-				}
-			})
-		}
+		})
 	})
 }
 
 func inspectorHint(c *ui.Context, key string) {
 	label := i18n.T(c, key)
-	hint := ui.Text(c.Key("hint"), label).FontSize(kit.RowFont).TextColor(theme.Of(c).SecondaryInk()).SingleLine().Ellipsis("…").MinWidth(0).MaxWidthPercent(45).Shrink(1)
+	hint := ui.Text(label).Key("hint").Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.MaxWidth(style.Percent(45)), style.Shrink(1))
 	kit.Tooltip(c, hint, label)
 }
 
 func inspectorAdd(c *ui.Context, label string, enabled bool, run func()) {
-	button := ui.ButtonBase(c.Key("add")).Label(label).Disabled(!enabled).OnClick(run).Height(34).MarginStart(23).
-		Gap(7).Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).TextColor(theme.Of(c).Primary)
+	button := ui.ButtonBase().Key("add").Label(label).Disabled(!enabled).OnClick(run).Style(style.Height(34), style.MarginStart(23), style.Gap(7), style.Justify(style.Start), style.Align(style.Center), style.Cursor(style.CursorPointer), style.TextColor(theme.Of(c).Primary))
 	if !enabled {
-		button.TextColor(theme.Of(c).SecondaryInk())
+		button.Style(style.TextColor(theme.Of(c).SecondaryInk()))
 	}
 	button.Children(func() {
-		ui.Icon(c, icons.Plus).FontSize(14).Shrink(0)
-		ui.Text(c, label).FontSize(kit.RowFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Icon(icons.Plus).Style(style.FontSize(14), style.Shrink(0))
+		ui.Text(label).Style(style.FontSize(kit.RowFont), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 	})
 }
 
 func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) []bot.InspectorSection {
+	if c != nil {
+		b.observe(c).data.read()
+	}
 	b.bindTaskContact(sctx)
 	key := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
 	rows := b.contactTasks(key)
@@ -127,7 +133,7 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 				if active == 0 {
 					inspectorHint(c, "tasks_empty")
 				}
-				kit.IconButton(c.Key("timeline"), icons.Tasks, i18n.T(c, "tasks_view_timeline"), 30, false).OnClick(func() {
+				kit.IconButton(c, icons.Tasks, i18n.T(c, "tasks_view_timeline"), 30, false).Key("timeline").OnClick(func() {
 					if close != nil {
 						close()
 					}
@@ -136,7 +142,7 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 			},
 			Render: func(c *ui.Context, close func()) {
 				if len(tasks) == 0 {
-					ui.Text(c, i18n.T(c, "tasks_history_empty")).FontSize(kit.RowFont).TextColor(theme.Of(c).MutedForeground).LineHeight(1.7).PaddingStart(23).FillWidth()
+					ui.Text(i18n.T(c, "tasks_history_empty")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground), style.LineHeight(1.7), style.PaddingStart(23), style.Width(style.Fill))
 					return
 				}
 				kit.InspectorList(c, len(tasks), 2, func(c *ui.Context, i int) {
@@ -147,7 +153,7 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 						tone = pal.Warning
 						label = i18n.T(c, "tasks_waiting")
 					}
-					row := kit.InspectorButton(c.Key(item.ID), item.Title)
+					row := kit.InspectorButton(c, item.Title).Key(item.ID)
 					row.OnClick(func() {
 						if close != nil {
 							close()
@@ -157,23 +163,23 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 					bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
 					row.Children(func() {
 						if item.Finished() {
-							ui.Icon(c, icons.Tasks).FontSize(16).Shrink(0).TextColor(pal.MutedForeground)
+							ui.Icon(icons.Tasks).Style(style.FontSize(16), style.Shrink(0), style.TextColor(pal.MutedForeground))
 						} else if b.itemIsBusy(item) {
 							kit.Loader(c, 16)
 						} else {
-							ui.Box(c).Size(7, 7).MarginX(4).Radius(4).Background(tone).Shrink(0)
+							ui.Box().Style(style.Width(7), style.Height(7), style.MarginX(4), style.Radius(4), style.Background(tone), style.Shrink(0))
 						}
 						title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
-						name := ui.Text(c, title).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…").Grow(1).Basis(0).MinWidth(0)
+						name := ui.Text(title).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Basis(0), style.MinWidth(0))
 						kit.Tooltip(c, name, title)
-						status := ui.Text(c, label).FontSize(kit.RowFont).TextColor(pal.SecondaryInk()).SingleLine().MaxWidthPercent(46).Ellipsis("…").Shrink(0)
+						status := ui.Text(label).Style(style.FontSize(kit.RowFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.MaxWidth(style.Percent(46)), style.Ellipsis("…"), style.Shrink(0))
 						kit.Tooltip(c, status, label)
 					})
 				})
 			}},
 		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: len(subscriptions), Empty: len(subscriptions) == 0,
 			Actions: func(c *ui.Context, _ func()) {
-				kit.IconButton(c.Key("add-source"), icons.Plus, i18n.T(c, "tasks_subscription_add"), 30, false).Disabled(!sctx.CanWrite).OnClick(func() { subscribe(c) })
+				kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_subscription_add"), 30, false).Key("add-source").Disabled(!sctx.CanWrite).OnClick(func() { subscribe(c) })
 			},
 			Render: func(c *ui.Context, _ func()) {
 				if len(subscriptions) == 0 {
@@ -184,17 +190,17 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 			}},
 		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: len(issues), Empty: len(issues) == 0,
 			Actions: func(c *ui.Context, _ func()) {
-				kit.IconButton(c.Key("view-feedback"), icons.Maximize, i18n.T(c, "tasks_feedback_all"), 30, false).OnClick(func() { feedback(c) })
+				kit.IconButton(c, icons.Maximize, i18n.T(c, "tasks_feedback_all"), 30, false).Key("view-feedback").OnClick(func() { feedback(c) })
 			},
 			Render: func(c *ui.Context, close func()) {
 				if len(issues) == 0 {
 					pal := theme.Of(c)
 					label := i18n.T(c, "tasks_feedback_view")
-					row := kit.InspectorButton(c.Key("feedback"), label).OnClick(func() { feedback(c) })
+					row := kit.InspectorButton(c, label).Key("feedback").OnClick(func() { feedback(c) })
 					row.Children(func() {
-						ui.Icon(c, icons.Inbox).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
-						ui.Text(c, label).Grow(1).MinWidth(0).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
-						ui.Icon(c, icons.ChevronRight).FontSize(16).TextColor(pal.MutedForeground).Shrink(0)
+						ui.Icon(icons.Inbox).Style(style.FontSize(16), style.TextColor(pal.MutedForeground), style.Shrink(0))
+						ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"))
+						ui.Icon(icons.ChevronRight).Style(style.FontSize(16), style.TextColor(pal.MutedForeground), style.Shrink(0))
 					})
 					return
 				}
@@ -234,91 +240,91 @@ func renderTaskGroups(
 		}
 	}
 
-	renderGroup := func(key, heading string, tone ui.Color, filter timelineFilter, items []service.Item, detail func(service.Item) (string, int64)) {
+	renderGroup := func(key, heading string, tone style.Color, filter timelineFilter, items []service.Item, detail func(service.Item) (string, int64)) {
 		if len(items) == 0 {
 			return
 		}
-		group := ui.Column(c.Key(key)).FillWidth().Padding(0, 0, 6, 0)
-		open := ui.Local(group, "open", func() bool { return true })
+		group := ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(0, 0, 6, 0))
+		open := ui.NewSignal(true)
 		group.Children(func() {
-			var parts ui.CollapsibleParts
-			header := ui.Row(c.Key("head")).FillWidth().Height(30).Padding(0, 4, 0, 0).Radius(pal.Radius).AlignItems(ui.Center).Gap(2)
-			headerHovered := header.Hovered()
+			var parts *ui.CollapsibleParts
+			header := ui.Row().Key("head").Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 4, 0, 0), style.Radius(pal.Radius), style.Align(style.Center), style.Gap(2))
+			header.Group()
 			header.Children(func() {
-				parts = ui.CollapsibleBase(c, open)
-				parts.Trigger.Label(heading).Grow(1).Shrink(1).MinWidth(0).Height(30).Padding(0, 4, 0, 8).Gap(6).Radius(pal.Radius).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Children(func() {
-					ui.Text(c.Key("title"), heading).FontSize(kit.RowFont).TextColor(pal.HeadingInk()).SingleLine().Shrink(1).MinWidth(0)
-					ui.Box(c.Key("gap")).Grow(1)
+				parts = ui.CollapsibleBase(open)
+				parts.Trigger.Label(heading).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(30), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(pal.Radius), style.Align(style.Center), style.Cursor(style.CursorPointer)).Children(func() {
+					ui.Text(heading).Key("title").Style(style.FontSize(kit.RowFont), style.TextColor(pal.HeadingInk()), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					ui.Box().Key("gap").Style(style.Grow(1))
 				})
-				jump := kit.IconButton(c.Key("timeline-jump"), icons.Tasks, i18n.T(c, "tasks_view_timeline"), 24, false).
-					TextColor(pal.HeadingInk()).OnClick(func() { openTimeline(filter) })
-				chevron := ui.ButtonBase(c.Key("chevron-btn")).Label(heading).Size(24, 24).Center().Radius(pal.Radius).Cursor(ui.CursorPointer).
-					OnClick(func() { *open = !*open })
-				if !headerHovered && !parts.Trigger.Hovered() && !jump.Hovered() && !chevron.Hovered() {
-					jump.Opacity(0)
-					if *open {
-						chevron.Opacity(0)
-					} else {
-						chevron.Opacity(0.55)
+				jump := kit.IconButton(c, icons.Tasks, i18n.T(c, "tasks_view_timeline"), 24, false).Key("timeline-jump").
+					Style(style.TextColor(pal.HeadingInk())).OnClick(func() { openTimeline(filter) })
+				chevron := ui.ButtonBase().Key("chevron-btn").Label(heading).Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Radius(pal.Radius), style.Cursor(style.CursorPointer)).
+					OnClick(func() { open.Set(!open.Peek()) })
+				jump.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)))
+				chevron.Style(style.Opacity(func() float32 {
+					if open.Get() {
+						return 0
 					}
-				}
+					return .55
+				}), style.GroupHover(style.Opacity(1)))
 				chevron.Children(func() {
-					ui.Icon(c.Key("chevron"), icons.ChevronDown).FontSize(12).TextColor(pal.HeadingInk()).Rotate(-90 * (1 - parts.Progress()))
+					ui.Icon(icons.ChevronDown).Key("chevron").Style(style.FontSize(12), style.TextColor(pal.HeadingInk())).Style(style.Rotate(func() float32 {
+						if open.Get() {
+							return 0
+						}
+						return -90
+					}))
 				})
 			})
-			parts.Panel(func() {
-				ui.Column(c.Key("rows")).FillWidth().Gap(2).Children(func() {
+			parts.Panel(func(ui.Element) {
+				ui.Column().Key("rows").Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 					for _, it := range items {
 						item := it
-						row := ui.ButtonBase(c.Key(item.ID)).Label(item.Title).FillWidth().MinWidth(0).Padding(7, 8).Radius(pal.Radius).Gap(10).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer).OnClick(func() { openItem(item) })
-						if row.Hovered() {
-							row.Background(pal.Hover)
-						}
+						row := ui.ButtonBase().Key(item.ID).Label(item.Title).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(7, 8), style.Radius(pal.Radius), style.Gap(10), style.Align(style.Center), style.Cursor(style.CursorPointer)).OnClick(func() { openItem(item) })
+						row.Style(style.Hover(style.Background(pal.Hover)))
 						bindTaskContextMenu(c, row, bv, router, item, sctx, closePopover)
 						row.Children(func() {
-							ui.Row(c.Key("status-slot")).Size(14, 14).Center().Shrink(0).Children(func() {
+							ui.Row().Key("status-slot").Style(style.Width(14), style.Height(14), style.Align(style.Center), style.Justify(style.Center), style.Shrink(0)).Children(func() {
 								if filter == timelineFilterRunning && (bv.itemHasRunningSession(item) || item.PreReviewStatus == service.PreReviewPending) {
 									kit.Loader(c, 12)
 								} else if item.Status == service.Cancelled {
-									ui.Icon(c, icons.CircleX).FontSize(14).TextColor(pal.SecondaryInk())
+									ui.Icon(icons.CircleX).Style(style.FontSize(14), style.TextColor(pal.SecondaryInk()))
 								} else {
-									ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(tone).Shrink(0)
+									ui.Box().Key("dot").Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(tone), style.Shrink(0))
 								}
 							})
-							ui.Column(c.Key("lines")).Grow(1).Shrink(1).MinWidth(0).Gap(kit.TitleGap).Children(func() {
-								ui.Row(c.Key("top")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Text(c.Key("t"), item.Title).FontSize(kit.RowFont).TextColor(pal.BodyInk()).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-									ui.Text(c.Key("id"), fmt.Sprintf("#%d", item.ID)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
+							ui.Column().Key("lines").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(kit.TitleGap)).Children(func() {
+								ui.Row().Key("top").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Text(item.Title).Key("t").Style(style.FontSize(kit.RowFont), style.TextColor(pal.BodyInk()), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+									ui.Text(fmt.Sprintf("#%d", item.ID)).Key("id").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
 								})
 								note, at := detail(item)
 								if note != "" {
-									ui.Text(c.Key("note"), note).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…").FillWidth()
+									ui.Text(note).Key("note").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
 								}
 								execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
 								execMeta, hasExec := bv.executorInfo(execKey)
 								projName := bv.projectName(item.Project)
 								if hasExec || projName != "" || at > 0 {
-									ui.Row(c.Key("meta")).FillWidth().MinWidth(0).Gap(10).AlignItems(ui.Center).Children(func() {
-										ui.Row(c.Key("left")).Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Center).Children(func() {
+									ui.Row().Key("meta").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+										ui.Row().Key("left").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
 											if hasExec {
-												ui.Row(c.Key("exec")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+												ui.Row().Key("exec").Style(style.Gap(4), style.Align(style.Center), style.Shrink(0)).Children(func() {
 													renderExecutorAvatar(c, execMeta, 16)
 													if execMeta.Name != "" {
-														ui.Text(c, execMeta.Name).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine()
+														ui.Text(execMeta.Name).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true))
 													}
 												})
 											}
 											if projName != "" {
-												ui.Row(c.Key("proj")).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-													ui.Icon(c, icons.Folder).FontSize(12).TextColor(pal.SecondaryInk()).Shrink(0)
-													ui.Text(c, projName).FontSize(kit.CaptionFont).TextColor(pal.SecondaryInk()).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+												ui.Row().Key("proj").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+													ui.Icon(icons.Folder).Style(style.FontSize(12), style.TextColor(pal.SecondaryInk()), style.Shrink(0))
+													ui.Text(projName).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 												})
 											}
 										})
 										if stamp := kit.FormatTimestampMs(at); stamp != "" {
-											ui.Text(c.Key("at"), stamp).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.SecondaryInk()).SingleLine().Shrink(0)
+											ui.Text(stamp).Key("at").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
 										}
 									})
 								}
@@ -351,7 +357,7 @@ func renderTaskGroups(
 
 	hasAny := len(waiting)+len(abnormal)+len(running)+len(recentDone) > 0
 	if showEmpty && !hasAny {
-		ui.Box(c.Key("empty-wrap")).FillWidth().Padding(4, 8).Children(func() {
+		ui.Box().Key("empty-wrap").Style(style.Width(style.Fill), style.Padding(4, 8)).Children(func() {
 			kit.EmptyBox(c, "empty", i18n.T(c, "tasks_empty"))
 		})
 	}
@@ -368,47 +374,53 @@ func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *t
 			}
 			action()
 		}
-		if m.Item(i18n.T(c, "tasks_menu_open")).Chosen() {
+		m.Item(i18n.T(c, "tasks_menu_open")).OnClick(func() {
 			run(func() {
 				if router != nil {
 					router.openTask(item.ID)
 				}
 			})
-		}
-		if sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_mention")).Chosen() {
-			run(func() { sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID)) })
+		})
+		if sctx != nil && sctx.Mention != nil {
+			m.Item(i18n.T(c, "tasks_menu_mention")).OnClick(func() {
+				run(func() { sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID)) })
+			})
 		}
 		if act != nil {
 			m.Separator()
-			if m.Item(label).Chosen() {
+			m.Item(label).OnClick(func() {
 				if item.RequestedReviewAction() == service.OwnerActionMerge {
 					// Keep the row mounted until the confirmation completes.
 					act()
 				} else {
 					run(act)
 				}
-			}
-			if item.Status == service.InReview && item.NeedsOwnerReview() && item.RequestedReviewAction() != service.OwnerActionReply && sctx != nil && sctx.Mention != nil && m.Item(i18n.T(c, "tasks_menu_rework")).Chosen() {
-				run(func() {
-					sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
+			})
+			if item.Status == service.InReview && item.NeedsOwnerReview() && item.RequestedReviewAction() != service.OwnerActionReply && sctx != nil && sctx.Mention != nil {
+				m.Item(i18n.T(c, "tasks_menu_rework")).OnClick(func() {
+					run(func() {
+						sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID))
+					})
 				})
 			}
 		}
 		m.Separator()
 		node, session := bv.process(item)
-		if session != (protocol.SessionID{}) && m.Item(i18n.T(c, "tasks_menu_view_process")).Chosen() {
-			run(func() {
-				if router != nil {
-					router.openSession(node, session)
-				}
+		if session != (protocol.SessionID{}) {
+			m.Item(i18n.T(c, "tasks_menu_view_process")).OnClick(func() {
+				run(func() {
+					if router != nil {
+						router.openSession(node, session)
+					}
+				})
 			})
 		}
-		if m.Item(i18n.T(c, "tasks_menu_copy_number")).Chosen() {
+		m.Item(i18n.T(c, "tasks_menu_copy_number")).OnClick(func() {
 			c.WriteClipboard(fmt.Sprintf("#T-%d", item.ID))
-		}
+		})
 		if !item.Finished() && canWrite {
 			m.Separator()
-			if m.Item(i18n.T(c, "tasks_menu_cancel")).Danger().Chosen() {
+			m.Item(i18n.T(c, "tasks_menu_cancel")).Danger().OnClick(func() {
 				run(func() {
 					bv.cancelTask(item, func(err error) {
 						if err != nil {
@@ -416,12 +428,15 @@ func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *t
 						}
 					})
 				})
-			}
+			})
 		}
 	})
 }
 
 func (b *boardView) buildProfileStats(c *ui.Context, sctx bot.SlotContext) []bot.ProfileStat {
+	if c != nil {
+		b.observe(c).data.read()
+	}
 	b.bindTaskContact(sctx)
 	waitingCount, _, running := b.contactCounts(sctx.Node, sctx.Contact.Key)
 	return []bot.ProfileStat{
@@ -485,7 +500,7 @@ func statusLabel(c *ui.Context, status service.Status) string {
 // Resolve the target through the active Bot slot. Never place a draft in a
 // different contact's conversation when the requested desk is unavailable.
 func (b *boardView) bindTaskContact(s bot.SlotContext) {
-	b.attachSlotContext(s.Services, s.Invalidate)
+	b.attachSlotContext(s.Services, nil)
 	b.setActiveContact(s.Contact.Key)
 	b.mu.Lock()
 	b.readOnly = !s.CanWrite
@@ -648,32 +663,26 @@ func taskReviewAction(c *ui.Context, anchor ui.Element, bv *boardView, item serv
 		branch, commit string
 	}
 	target := mergeTarget{item.Revision, item.Branch, item.ReviewCommit}
-	pending := ui.Local(anchor, "merge", func() mergeTarget { return mergeTarget{} })
-	if *pending != target {
-		*pending = mergeTarget{}
-	}
-	if pending.revision != 0 {
-		open := true
-		answer := kit.Confirm(c.Key("merge").Key(item.ID).Key(item.Revision), &open, kit.Confirmation{
-			Title:   label,
-			Message: i18n.T(c, "tasks_merge_message", "id", item.ID, "branch", item.Branch, "commit", item.ReviewCommit),
-			Buttons: []string{i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_merge_confirm")},
-			Default: 0, Cancel: 0,
-		})
-		if !open || answer >= 0 {
-			*pending = mergeTarget{}
-			if answer == 1 {
-				bv.acceptTask(item)
-			}
+	open := ui.NewSignal(false)
+	kit.Confirm(c, open, func() kit.Confirmation {
+		return kit.Confirmation{
+			Title: label, Message: i18n.T(c, "tasks_merge_message", "id", item.ID, "branch", item.Branch, "commit", item.ReviewCommit), Buttons: []string{i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_merge_confirm")}, Default: 0, Cancel: 0,
 		}
-	}
+	}, func(answer int) {
+		if answer != 1 {
+			return
+		}
+		current, ok := bv.item(item.ID)
+		if ok && (mergeTarget{current.Revision, current.Branch, current.ReviewCommit}) == target && bv.canWriteTasks() {
+			bv.acceptTask(item)
+		}
+	})
 	unavailable := i18n.T(c, "tasks_merge_unavailable")
 	return label, func() {
 		if strings.TrimSpace(item.Branch) == "" || strings.TrimSpace(item.ReviewCommit) == "" {
 			kit.Toast(c, kit.Failed, unavailable)
 			return
 		}
-		*pending = target
-		c.Invalidate()
+		open.Set(true)
 	}
 }

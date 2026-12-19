@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -10,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -42,8 +41,7 @@ type sftpBrowser struct {
 	generation    int
 	closed        atomic.Bool
 
-	listState   ui.ListState
-	selected    ui.Selection[string]
+	selected    *ui.Set[string]
 	selectedRow int
 	clipboard   *fileClipboard
 }
@@ -53,7 +51,7 @@ func newSFTPBrowser(profile protocol.SshProfile) *sftpBrowser {
 		profile:     profile,
 		path:        ".",
 		pathInput:   ".",
-		selectedRow: -1,
+		selectedRow: -1, selected: ui.NewSet[string](),
 	}
 }
 
@@ -206,183 +204,196 @@ func validRemoteEntryName(name string) bool {
 
 func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 	pal := theme.Of(c)
-	busy := b.pending
-	locked := p.locked()
-	loaded := b.currentRevision() > 0
-	empty := len(b.entries) == 0
-	atRoot := b.path == "" || b.path == "/"
-
-	panel := ui.Column(c.Key("ssh-files-panel")).Fill().MinHeight(0).MinWidth(0)
-	if dropped := panel.DroppedFiles(); len(dropped) > 0 && !locked {
-		p.uploadDroppedFiles(c, b.profile, b.path, dropped)
-	}
+	s := p.bindings()
+	panel := ui.Column().Key("ssh-files-panel").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0))
+	panel.OnFileDrop(func(dropped []string) {
+		if len(dropped) > 0 && !p.locked() {
+			p.uploadDroppedFiles(c, b.profile, b.path, dropped)
+		}
+	})
 	panel.Children(func() {
-		// Clean flush 40px toolbar.
-		ui.Row(c.Key("ssh-files-path")).FillWidth().Height(40).Shrink(0).Padding(0, 8).Gap(4).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(pal.Border).Children(func() {
-			kit.IconButton(c.Key("up"), icons.ArrowUp, i18n.T(c, "ssh_files_parent"), 26, false).
-				Shrink(0).Disabled(busy || atRoot).OnClick(func() {
-				if !b.pending && !atRoot {
-					p.loadBrowser(b, remoteParent(b.path), false)
-				}
-			})
+		ui.Dynamic(func() {
+			s.files.Get()
+			s.locked.Get()
+			busy := b.pending
+			locked := p.locked()
+			loaded := b.currentRevision() > 0
 
-			pathBox := ui.Row(c.Key("path-row")).Grow(1).MinWidth(0).Height(28).Padding(0, 4).Radius(pal.Radius).AlignItems(ui.Center)
-			if b.editing {
-				pathBox.Children(func() {
-					label := i18n.T(c, "ssh_remote_path")
-					in := ui.TextInputBase(c.Key("path-input"), &b.pathInput).
-						Grow(1).FontSize(kit.RowFont).TextColor(pal.Foreground).PlaceholderColor(pal.HeadingInk()).
-						Label(label).Placeholder(label).Disabled(busy)
-					if b.needFocusPath {
-						in.Focus()
-						b.needFocusPath = false
-					}
-					in.OnSubmit(func() {
-						if !b.pending {
-							target := b.pathInput
-							b.editing = false
-							p.loadBrowser(b, target, false)
-						}
-					})
-					in.HandleInput(func(ev ui.InputEvent) bool {
-						if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
-							return b.cancelEditPath()
-						}
-						return false
-					})
-					if in.FocusLeft() && b.editing && !b.pending {
-						b.cancelEditPath()
+			atRoot := b.path == "" || b.path == "/"
+
+			ui.Row().Key("ssh-files-path").Style(style.Width(style.Fill), style.Height(40), style.Shrink(0), style.Padding(0, 8), style.Gap(4), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0), style.BorderColor(pal.Border)).Children(func() {
+				kit.IconButton(c, icons.ArrowUp, i18n.T(c, "ssh_files_parent"), 26, false).Key("up").Style(style.Shrink(0)).Disabled(busy || atRoot).OnClick(func() {
+					if !b.pending && !atRoot {
+						p.loadBrowser(b, remoteParent(b.path), false)
 					}
 				})
-			} else {
-				segs := b.segments()
-				labels := make([]string, len(segs))
-				for i, seg := range segs {
-					labels[i] = seg.label
-				}
-				pathBox.OnClick(func() { b.beginEditPath() }).Children(func() {
-					kit.Breadcrumbs(c, "pathbar", labels, busy, func(idx int) {
-						if !b.pending && idx >= 0 && idx < len(segs) {
-							p.loadBrowser(b, segs[idx].path, false)
+
+				pathBox := ui.Row().Key("path-row").Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(0, 4), style.Radius(pal.Radius), style.Align(style.Center))
+				if b.editing {
+					pathBox.Children(func() {
+						label := i18n.T(c, "ssh_remote_path")
+						draft := draftValue(&b.pathInput)
+						in := ui.TextInputBase(draft).Placeholder(label)
+						in.Key("path-input").Style(style.Grow(1), style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.PlaceholderColor(pal.HeadingInk())).Label(label).Disabled(busy)
+						if b.needFocusPath {
+							in.Focus()
+							b.needFocusPath = false
 						}
+						in.OnSubmit(func() {
+							if !b.pending {
+								target := draft.Peek()
+								b.editing = false
+								p.loadBrowser(b, target, false)
+							}
+						})
+						in.OnKey(func(ev ui.KeyEvent) bool {
+							if ev.Key == ui.KeyEscape {
+								defer p.publish()
+								return b.cancelEditPath()
+							}
+							return false
+						})
+						in.OnFocusLeave(func() {
+							if b.editing && !b.pending && b.cancelEditPath() {
+								p.publish()
+							}
+						})
 					})
+				} else {
+					segs := b.segments()
+					labels := make([]string, len(segs))
+					for i, seg := range segs {
+						labels[i] = seg.label
+					}
+					pathBox.OnClick(func() { b.beginEditPath(); p.publish() }).Children(func() {
+						kit.Breadcrumbs(c, "pathbar", labels, busy, func(idx int) {
+							if !b.pending && idx >= 0 && idx < len(segs) {
+								p.loadBrowser(b, segs[idx].path, false)
+							}
+						})
+					})
+				}
+
+				ui.Box().Style(style.Width(1), style.Height(16), style.Shrink(0), style.Margin(0, 4), style.Background(pal.Border))
+
+				kit.IconButton(c, icons.Pencil, i18n.T(c, "settings_edit"), 26, false).Key("edit-path").Style(style.Shrink(0)).Disabled(busy).OnClick(func() { b.beginEditPath(); p.publish() })
+				kit.IconButton(c, icons.Upload, i18n.T(c, "files_upload"), 26, false).Key("upload").Style(style.Shrink(0)).Disabled(busy || locked).OnClick(func() {
+					p.runFileAction(c, b, "upload", "")
 				})
-			}
+				kit.IconButton(c, icons.FolderPlus, i18n.T(c, "files_new_directory"), 26, false).Key("mkdir").Style(style.Shrink(0)).Disabled(busy || locked).OnClick(func() {
+					p.runFileAction(c, b, "new_directory", "")
+				})
+				kit.IconButton(c, icons.RotateCw, i18n.T(c, "refresh"), 26, false).Key("refresh").Style(style.Shrink(0)).Disabled(busy || (!loaded && b.errorKey == "")).OnClick(func() {
+					if !b.pending {
+						p.loadBrowser(b, b.path, false)
+					}
+				})
+				kit.IconButton(c, icons.Close, i18n.T(c, "close"), 26, false).Key("close").Style(style.Shrink(0)).OnClick(func() {
+					if !p.hasTerminal() {
+						p.releaseBrowser(b.profile.ID)
+						return
+					}
+					p.sftpOpen = false
+					p.publish()
+				})
+			})
 
-			ui.Box(c).Width(1).Height(16).Shrink(0).Margin(0, 4).Background(pal.Border)
-
-			kit.IconButton(c.Key("edit-path"), icons.Pencil, i18n.T(c, "settings_edit"), 26, false).
-				Shrink(0).Disabled(busy).OnClick(func() { b.beginEditPath() })
-			kit.IconButton(c.Key("upload"), icons.Upload, i18n.T(c, "files_upload"), 26, false).
-				Shrink(0).Disabled(busy || locked).OnClick(func() {
-				p.runFileAction(c, b, "upload", "")
-			})
-			kit.IconButton(c.Key("mkdir"), icons.FolderPlus, i18n.T(c, "files_new_directory"), 26, false).
-				Shrink(0).Disabled(busy || locked).OnClick(func() {
-				p.runFileAction(c, b, "new_directory", "")
-			})
-			kit.IconButton(c.Key("refresh"), icons.RotateCw, i18n.T(c, "refresh"), 26, false).
-				Shrink(0).Disabled(busy || (!loaded && b.errorKey == "")).OnClick(func() {
-				if !b.pending {
-					p.loadBrowser(b, b.path, false)
-				}
-			})
-			kit.IconButton(c.Key("close"), icons.Close, i18n.T(c, "close"), 26, false).
-				Shrink(0).OnClick(func() {
-				if !p.hasTerminal() {
-					p.releaseBrowser(b.profile.ID)
-					return
-				}
-				p.sftpOpen = false
-			})
 		})
-
 		// Body with flat table, empty/error states, context menu, and centered Busy overlay.
-		bodyWrap := ui.Box(c.Key("ssh-files-body")).Grow(1).FillWidth().MinHeight(0).MinWidth(0)
+		bodyWrap := ui.Box().Key("ssh-files-body").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0))
 		bodyWrap.ContextMenu(func(m *ui.Menu) {
 			p.buildFileContextMenu(c, m, b, "")
 		})
 		bodyWrap.Children(func() {
-			switch {
-			case empty && !loaded && b.errorKey == "":
-				ui.Box(c).Fill()
-			case empty && b.errorKey != "":
-				ui.Column(c.Key("files-failed")).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-					kit.Result(c, kit.ResultProps{Icon: icons.Folder, Title: i18n.T(c, b.errorKey)})
-					kit.Ghost(c.Key("retry"), i18n.T(c, "refresh"), false).Disabled(busy).OnClick(func() {
-						p.loadBrowser(b, b.path, false)
-					}).Children(func() {
-						ui.Text(c, i18n.T(c, "refresh")).FontSize(kit.RowFont).SingleLine()
+			ui.DynamicOn(func() string {
+				state := s.files.Get()
+				if len(b.entries) > 0 {
+					return "table"
+				}
+				if state.err != "" {
+					return state.err
+				}
+				if state.busy || state.revision == 0 {
+					return "loading"
+				}
+				return "empty"
+			}, func(mode string) {
+				switch mode {
+				case "loading":
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+				case "table":
+					p.renderFilesTable(c, b)
+				case "empty":
+					ui.Column().Key("files-empty").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						kit.Result(c, kit.ResultProps{Icon: icons.Folder, Title: i18n.T(c, "files_directory_empty")})
 					})
-				})
-			case empty && !busy:
-				ui.Column(c.Key("files-empty")).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					kit.Result(c, kit.ResultProps{Icon: icons.Folder, Title: i18n.T(c, "files_directory_empty")})
-				})
-			default:
-				p.renderFilesTable(c, b)
-			}
-
-			if busy {
-				ui.Column(c.Key("ssh-files-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-					Background(pal.Background.Alpha(0.55)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				default:
+					ui.Column().Key("files-failed").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+						kit.Result(c, kit.ResultProps{Icon: icons.Folder, Title: i18n.T(c, b.errorKey)})
+						kit.Ghost(c, i18n.T(c, "refresh"), false).Key("retry").Disabled(func() bool { return s.files.Get().busy }).OnClick(func() {
+							p.loadBrowser(b, b.path, false)
+						}).Children(func() {
+							ui.Text(i18n.T(c, "refresh")).Style(style.FontSize(kit.RowFont), style.SingleLine(true))
+						})
+					})
+				}
+			})
+			ui.Show(func() bool { return s.files.Get().busy }, func() {
+				ui.Column().Key("ssh-files-loading").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Background(pal.Background.Alpha(0.55)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					kit.Loader(c, 24)
 				})
-			}
+			})
 		})
 
 		// Transfer progress jobs for this profile.
-		for _, job := range p.jobs {
-			if job.Profile == b.profile.ID {
-				p.renderTransferJob(c, job)
+		// The job controls stay mounted while only the byte count changes.
+		jobs := ui.NewMemoFunc(func() []transferSnapshot {
+			var shown []transferSnapshot
+			for _, job := range s.jobs.Get() {
+				if job.Profile != b.profile.ID {
+					continue
+				}
+				job.Copied, job.Size = 0, 0
+				shown = append(shown, job)
 			}
-		}
+			return shown
+		}, slices.Equal[[]transferSnapshot])
+		ui.For(jobs, func(job transferSnapshot) protocol.RequestID { return job.ID }, func(job transferSnapshot) { p.renderTransferJob(c, job) })
 	})
 }
 
 func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 	pal := theme.Of(c)
 	cols := []ui.TableColumn{
-		{ID: "name", Title: i18n.T(c, "ssh_col_name"), Width: 0, MinWidth: 240, Align: ui.Start},
-		{ID: "size", Title: i18n.T(c, "ssh_col_size"), Width: 88, Align: ui.End},
-		{ID: "mode", Title: i18n.T(c, "ssh_col_mode"), Width: 112, Align: ui.Start},
-		{ID: "modified", Title: i18n.T(c, "ssh_col_modified"), Width: 148, Align: ui.End},
+		{ID: "name", Title: i18n.T(c, "ssh_col_name"), Width: 0, MinWidth: 240, Align: style.Start},
+		{ID: "size", Title: i18n.T(c, "ssh_col_size"), Width: 88, Align: style.End},
+		{ID: "mode", Title: i18n.T(c, "ssh_col_mode"), Width: 112, Align: style.Start},
+		{ID: "modified", Title: i18n.T(c, "ssh_col_modified"), Width: 148, Align: style.End},
 	}
-	b.listState.Key = func(row int) any {
-		if row >= 0 && row < len(b.entries) {
-			return remoteJoin(b.path, b.entries[row].Name)
+	s := p.bindings()
+	type fileRow struct {
+		entry protocol.FileEntry
+		path  string
+		last  bool
+	}
+	rows := ui.NewMemoFunc(func() []fileRow {
+		state := s.files.Get()
+		items := make([]fileRow, len(b.entries))
+		for i, entry := range b.entries {
+			items[i] = fileRow{entry, remoteJoin(state.path, entry.Name), i+1 == len(b.entries)}
 		}
-		return row
-	}
-	b.listState.Selected = &b.selectedRow
-	b.listState.Selection = &b.selected
-	b.listState.HeaderCell = func(cell ui.Element, _ int) {
-		cell.FontSize(kit.CaptionFont).TextColor(pal.MutedForeground)
-	}
-	b.listState.CellMenu = func(m *ui.Menu, row, _ int) {
-		target := ""
-		if row >= 0 && row < len(b.entries) {
-			target = remoteJoin(b.path, b.entries[row].Name)
-		}
-		p.buildFileContextMenu(c, m, b, target)
-	}
-	b.listState.EndReached = func(_ int) {
-		if b.next != nil && !b.pending {
-			p.loadBrowser(b, b.path, true)
-		}
-	}
-
-	frame := ui.Column(c.Key("ssh-files-table-frame")).Fill().MinWidth(0).MinHeight(0)
+		return items
+	}, sameRecords[fileRow])
+	frame := ui.Column().Key("ssh-files-table-frame").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
 	kit.TableFlush(c, frame)
 	frame.Children(func() {
-		var table ui.Element
-		ui.Themed(c.Key("neutral"), theme.Neutral(c)).Background(ui.Transparent).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			table = ui.Table(c.Key("ssh-files-table"), &b.listState, cols, len(b.entries), func(row, col int) {
-				entry := b.entries[row]
-				cell := kit.TableCell(c, 36, row+1 == len(b.entries))
+
+		ui.Themed(theme.Neutral(c)).Key("neutral").Style(style.Background(style.Transparent), style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			table := ui.Table(rows, func(r fileRow) string { return r.path }, cols, func(row fileRow, col int) {
+				entry := row.entry
+				cell := kit.TableCell(c, 36, row.last)
 				if col == 1 || col == 3 {
-					cell.AlignItems(ui.End)
+					cell.Style(style.Align(style.End))
 				}
 				cell.Children(func() {
 					switch col {
@@ -396,37 +407,44 @@ func (p *sshPage) renderFilesTable(c *ui.Context, b *sftpBrowser) {
 						if dotfile {
 							textColor = pal.MutedForeground
 						}
-						ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, icon).FontSize(15).Shrink(0).TextColor(pal.MutedForeground)
-							ui.Text(c, entry.Name).FontSize(kit.RowFont).TextColor(textColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Icon(icon).Style(style.FontSize(15), style.Shrink(0), style.TextColor(pal.MutedForeground))
+							ui.Text(entry.Name).Style(style.FontSize(kit.RowFont), style.TextColor(textColor), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 						})
 					case 1:
-						ui.Text(c, formatFileSize(entry)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(formatFileSize(entry)).Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.MutedForeground), style.SingleLine(true))
 					case 2:
-						ui.Text(c, formatFileMode(entry.Mode)).FontSize(kit.CaptionFont).Font("monospace").FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(formatFileMode(entry.Mode)).Style(style.FontSize(kit.CaptionFont), style.Font("monospace"), style.FontFeatures("tnum"), style.TextColor(pal.MutedForeground), style.SingleLine(true))
 					case 3:
-						ui.Text(c, formatFileModified(entry.ModifiedMs)).FontSize(kit.CaptionFont).FontFeatures("tnum").TextColor(pal.MutedForeground).SingleLine()
+						ui.Text(formatFileModified(entry.ModifiedMs)).Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.MutedForeground), style.SingleLine(true))
 					}
 				})
-			}).Grow(1).FillWidth()
-		})
-
-		if table.Submitted() && b.selectedRow >= 0 && b.selectedRow < len(b.entries) {
-			entry := b.entries[b.selectedRow]
-			target := remoteJoin(b.path, entry.Name)
-			if entry.Kind == protocol.EntryKindDirectory {
-				p.loadBrowser(b, target, false)
-			} else {
-				p.previewRemoteFile(c, b.profile, target)
-			}
-		}
-		if table.Shortcut(ui.Cmd, ui.KeyC) {
-			if paths := b.selectedPaths(); len(paths) > 0 && p.services.WriteClipboard != nil {
-				if err := p.services.WriteClipboard(strings.Join(paths, "\n")); err != nil {
-					p.toast(c, "clipboard-error", "error", err.Error())
+			}).Style(style.Grow(1), style.Width(style.Fill)).SelectMany(b.selected).RowHeight(36)
+			table.Key("ssh-files-table")
+			table.HeaderCell(func(cell ui.Element, _ int) {
+				cell.Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.MutedForeground))
+			})
+			table.CellMenu(func(m *ui.Menu, row fileRow, _ int) { p.buildFileContextMenu(c, m, b, row.path) })
+			table.Rows.EndReached(func(int) {
+				if b.next != nil && !b.pending {
+					p.loadBrowser(b, b.path, true)
 				}
-			}
-		}
+			})
+			table.OnActivate(func(row fileRow) {
+				if row.entry.Kind == protocol.EntryKindDirectory {
+					p.loadBrowser(b, row.path, false)
+				} else {
+					p.previewRemoteFile(c, b.profile, row.path)
+				}
+			})
+			table.OnShortcut(ui.Cmd, ui.KeyC, func() {
+				if paths := b.selectedPaths(); len(paths) > 0 && p.services.WriteClipboard != nil {
+					if err := p.services.WriteClipboard(strings.Join(paths, "\n")); err != nil {
+						p.toast(c, "clipboard-error", "error", err.Error())
+					}
+				}
+			})
+		})
 	})
 }
 
@@ -440,71 +458,74 @@ func (p *sshPage) buildFileContextMenu(c *ui.Context, m *ui.Menu, b *sftpBrowser
 	canPaste := !locked && b.clipboard != nil && len(b.clipboard.paths) > 0
 	canRename := !locked && len(paths) == 1 && target != ""
 
-	if m.Item(i18n.T(c, "files_new_file")).Disabled(locked).Chosen() {
+	m.Item(i18n.T(c, "files_new_file")).Disabled(locked).OnClick(func() {
 		p.runFileAction(c, b, "new_file", target)
-	}
-	if m.Item(i18n.T(c, "files_new_directory")).Disabled(locked).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_new_directory")).Disabled(locked).OnClick(func() {
 		p.runFileAction(c, b, "new_directory", target)
-	}
-	if m.Item(i18n.T(c, "files_upload")).Disabled(locked).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_upload")).Disabled(locked).OnClick(func() {
 		p.runFileAction(c, b, "upload", target)
-	}
-	if m.Item(i18n.T(c, "files_download")).Disabled(locked || !hasTarget).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_download")).Disabled(locked || !hasTarget).OnClick(func() {
 		p.runFileAction(c, b, "download", target)
-	}
+	})
 	m.Separator()
-	if m.Item(i18n.T(c, "files_copy")).Disabled(locked || !hasTarget).Chosen() {
+	m.Item(i18n.T(c, "files_copy")).Disabled(locked || !hasTarget).OnClick(func() {
 		p.runFileAction(c, b, "copy", target)
-	}
-	if m.Item(i18n.T(c, "files_cut")).Disabled(locked || !hasTarget).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_cut")).Disabled(locked || !hasTarget).OnClick(func() {
 		p.runFileAction(c, b, "cut", target)
-	}
-	if m.Item(i18n.T(c, "files_paste")).Disabled(!canPaste).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_paste")).Disabled(!canPaste).OnClick(func() {
 		p.runFileAction(c, b, "paste", target)
-	}
-	if m.Item(i18n.T(c, "files_rename")).Disabled(!canRename).Chosen() {
+	})
+	m.Item(i18n.T(c, "files_rename")).Disabled(!canRename).OnClick(func() {
 		p.runFileAction(c, b, "rename", target)
-	}
-	if m.Item(i18n.T(c, "settings_delete")).Danger().Disabled(locked || !hasTarget).Chosen() {
+	})
+	m.Item(i18n.T(c, "settings_delete")).Danger().Disabled(locked || !hasTarget).OnClick(func() {
 		p.runFileAction(c, b, "delete", target)
-	}
+	})
 	m.Separator()
-	if m.Item(i18n.T(c, "files_copy_path")).Disabled(!hasTarget).Chosen() {
+	m.Item(i18n.T(c, "files_copy_path")).Disabled(!hasTarget).OnClick(func() {
 		p.runFileAction(c, b, "copy_path", target)
-	}
-	if m.Item(i18n.T(c, "refresh")).Disabled(locked).Chosen() {
+	})
+	m.Item(i18n.T(c, "refresh")).Disabled(locked).OnClick(func() {
 		p.runFileAction(c, b, "refresh", target)
-	}
+	})
 }
 
 func (p *sshPage) renderTransferJob(c *ui.Context, job transferSnapshot) {
 	pal := theme.Of(c)
-	ui.Column(c.Key("ssh-transfer-"+job.ID.String())).FillWidth().Shrink(0).Padding(8, 12).Gap(4).
-		BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-		ui.Text(c, job.Source).FontSize(kit.CaptionFont).TextColor(pal.Foreground).SingleLine()
+	ui.Column().Key("ssh-transfer-"+job.ID.String()).Style(style.Width(style.Fill), style.Shrink(0), style.Padding(8, 12), style.Gap(4), style.BorderWidth(1, 0, 0, 0), style.BorderColor(pal.Border)).Children(func() {
+		ui.Text(job.Source).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Foreground), style.SingleLine(true))
 		if job.HasProgress {
-			frac := 1.0
-			if job.Size > 0 {
-				frac = min(max(float64(job.Copied)/float64(job.Size), 0), 1)
-			}
-			ui.Progress(c.Key("progress"), frac).FillWidth().Height(4).Label(i18n.T(c, "ssh_transfer"))
+			jobs := p.bindings().jobs
+			ui.ProgressBar(func() float64 {
+				for _, current := range jobs.Get() {
+					if current.ID == job.ID && current.Size > 0 {
+						return min(float64(current.Copied)/float64(current.Size), 1)
+					}
+				}
+				return 1
+			}).Key("progress").Style(style.Width(style.Fill), style.Height(4)).Label(i18n.T(c, "ssh_transfer"))
 		}
 		if job.CanReplace {
-			ui.Text(c, i18n.T(c, "ssh_files_exists")).FontSize(kit.CaptionFont).TextColor(pal.MutedForeground)
+			ui.Text(i18n.T(c, "ssh_files_exists")).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.MutedForeground))
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if job.CanReplace {
-				kit.Secondary(c.Key("replace"), i18n.T(c, "ssh_files_replace")).OnClick(func() {
+				kit.Secondary(c, i18n.T(c, "ssh_files_replace")).Key("replace").OnClick(func() {
 					p.handleTransferAction(c, job.ID, "replace")
 				})
 			}
 			if job.CanCheck {
-				kit.Secondary(c.Key("check"), i18n.T(c, "ssh_inspect")).OnClick(func() {
+				kit.Secondary(c, i18n.T(c, "ssh_inspect")).Key("check").OnClick(func() {
 					p.handleTransferAction(c, job.ID, "check")
 				})
 			}
 			if job.CanStart {
-				kit.Secondary(c.Key("retry"), i18n.T(c, "ssh_retry")).OnClick(func() {
+				kit.Secondary(c, i18n.T(c, "ssh_retry")).Key("retry").OnClick(func() {
 					p.handleTransferAction(c, job.ID, "start")
 				})
 			}
@@ -514,10 +535,10 @@ func (p *sshPage) renderTransferJob(c *ui.Context, job transferSnapshot) {
 				closeLabel = i18n.T(c, "settings_cancel")
 				closeAction = "cancel"
 			}
-			kit.Ghost(c.Key("close"), closeLabel, false).OnClick(func() {
+			kit.Ghost(c, closeLabel, false).Key("close").OnClick(func() {
 				p.handleTransferAction(c, job.ID, closeAction)
 			}).Children(func() {
-				ui.Text(c, closeLabel).FontSize(kit.CaptionFont).SingleLine()
+				ui.Text(closeLabel).Style(style.FontSize(kit.CaptionFont), style.SingleLine(true))
 			})
 		})
 	})

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -103,10 +101,13 @@ func TestPerfGitReview(t *testing.T) {
 	var panel native.PanelState
 	panel.BindProject(project)
 	tab := native.PanelTab{Kind: native.Changes}
-	tt := ui.NewTester(func(c *ui.Context) {
+	target := ui.NewSignal(tab)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
-		renderPanel(c, &panel, tab)
+		ui.DynamicOn(target.Get, func(tab native.PanelTab) { renderPanel(c, &panel, tab) })
 	}, 610, 910)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	running := en("activity_running")
@@ -123,6 +124,7 @@ func TestPerfGitReview(t *testing.T) {
 		tab.ID = path
 		project.DiffOpen(path, "all")
 		panel.Show(tab)
+		target.Set(tab)
 		for frame := 1; ; frame++ {
 			tt.Frame()
 			elapsed := time.Since(start)

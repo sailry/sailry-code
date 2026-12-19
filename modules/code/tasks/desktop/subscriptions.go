@@ -1,11 +1,10 @@
-//go:build !mygo1
-
 package desktop
 
 import (
 	"cmp"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -38,8 +37,8 @@ func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, ca
 		} else if src.Cursor.LastError != "" {
 			tone = pal.Warning
 		}
-		ui.Icon(c, icons.Inbox).FontSize(16).TextColor(tone)
-		label := ui.Text(c, name).Grow(1).MinWidth(0).FontSize(kit.RowFont).TextColor(pal.Foreground).SingleLine().Ellipsis("…")
+		ui.Icon(icons.Inbox).Style(style.FontSize(16), style.TextColor(tone))
+		label := ui.Text(name).Style(style.Grow(1), style.MinWidth(0), style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"))
 		kit.Tooltip(c, label, strings.TrimSpace(b.projectName(src.Project)+"  "+target+"  "+src.Cursor.LastError))
 	}, func() {
 		if b.sourcePolling(src.ID) {
@@ -50,7 +49,7 @@ func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, ca
 		if !src.Enabled {
 			status = i18n.T(c, "tasks_paused")
 		}
-		ui.Text(c, status).FontSize(kit.RowFont).TextColor(pal.MutedForeground).SingleLine().Ellipsis("…").MaxWidth(124)
+		ui.Text(status).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(124))
 	}, func(m *kit.Menu) {
 		if m.Item(editLabel).Chosen() {
 			edit()

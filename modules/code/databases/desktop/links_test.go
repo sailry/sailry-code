@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -46,13 +44,19 @@ func TestDatabaseReferenceFollowsModule(t *testing.T) {
 					}
 				},
 			}}
-			tester := ui.NewTester(func(c *ui.Context) {
-				handled, err := app.DispatchLink(c, target, actions)
-				if handled != test.registered || (err != nil) != (test.registered && !test.allowed) {
-					t.Fatalf("dispatch returned %v, %v", handled, err)
-				}
+			ready := ui.NewSignal(false)
+			tester := ui.NewTester(func() {
+				ui.Show(ready, func() {
+					c := ui.Current()
+					handled, err := app.DispatchLink(c, target, actions)
+					if handled != test.registered || (err != nil) != (test.registered && !test.allowed) {
+						t.Fatalf("dispatch returned %v, %v", handled, err)
+					}
+				})
 			}, 320, 240)
+			defer tester.Close()
 			tester.SetLocale("en")
+			ready.Set(true)
 			tester.Frame()
 			if lookedUp != test.registered || shown != (test.registered && test.allowed) {
 				t.Fatalf("profile lookup=%v, details shown=%v", lookedUp, shown)

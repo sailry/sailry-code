@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -29,20 +27,24 @@ func TestFilesDirectoryWatchReleasesWithLastVisibleSurface(t *testing.T) {
 	for range 3 {
 		w.App.Navigate(native.FilesPage)
 		w.App.RevealDetails()
+		w.App.Notify()
 		w.access(ui.RoleTreeItem, entry)
 		if !observing() {
 			t.Fatal("the mounted Files page did not observe its directory")
 		}
 		w.App.Navigate(native.ConversationPage)
+		w.App.Notify()
 		w.Await("leaving the Files page did not release its directory observation", func() bool { return !observing() })
 
 		w.App.RevealConversationPanel()
 		w.App.Panel.Show(native.PanelTab{Kind: native.Files})
+		w.App.Notify()
 		w.access(ui.RoleTreeItem, entry)
 		if !observing() {
 			t.Fatal("the mounted conversation Files panel did not observe its directory")
 		}
 		w.App.PanelOpen = false
+		w.App.Notify()
 		w.Await("closing the Files panel did not release its directory observation", func() bool { return !observing() })
 	}
 }

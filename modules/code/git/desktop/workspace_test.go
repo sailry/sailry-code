@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -133,7 +131,8 @@ func TestGitIndexMutationAndBusyBelongToTheWorkbench(t *testing.T) {
 	if _, fetchAction, _ := codecmd.ActionOf(request); !p.gitBusy() || fetchAction != "run_git_action" {
 		t.Fatal("admitted Git action did not own the busy state")
 	}
-	window := ui.NewTester(func(c *ui.Context) {
+	window := ui.NewTester(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
 		if complete != nil {
 			done := complete
@@ -141,6 +140,7 @@ func TestGitIndexMutationAndBusyBelongToTheWorkbench(t *testing.T) {
 			done(c, protocol.Output{Kind: "git_action"}, nil)
 		}
 	}, 640, 360)
+	defer window.Close()
 	window.Frame()
 	if p.gitBusy() || complete != nil {
 		t.Fatal("settled Git action retained the busy state")

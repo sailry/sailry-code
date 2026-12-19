@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -57,7 +55,8 @@ func TestGitOpenSourceUsesRegisteredFilesPage(t *testing.T) {
 			}
 			app.Navigate(shell.GitPage)
 			app.SetResourceTarget(target)
-			tester := ui.NewTesterWith(app.View, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			tester := ui.NewTesterWith(func() { app.View(ui.Current()) }, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tester.Close)
 			tester.SetLocale("en")
 			tester.Frame()
 			tester.Advance(time.Second)
@@ -66,7 +65,7 @@ func TestGitOpenSourceUsesRegisteredFilesPage(t *testing.T) {
 			if !ok {
 				t.Fatalf("the selected worktree's change is missing: %q", tester.Texts())
 			}
-			tester.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+			tester.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 			items := tester.Menu()
 			openSource := i18n.In("en", "git_open_source")
 			if !slices.Contains(items, i18n.In("en", "git_unstaged")) || slices.Contains(items, openSource) != test.filesPage {
@@ -101,7 +100,8 @@ func TestGitPreviewOpenSource(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			app := shell.NewPreview(test.assembly)
 			app.Navigate(shell.GitPage)
-			tester := ui.NewTesterWith(app.View, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			tester := ui.NewTesterWith(func() { app.View(ui.Current()) }, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tester.Close)
 			tester.SetLocale("en")
 			tester.Frame()
 			tester.Advance(time.Second)
@@ -110,7 +110,7 @@ func TestGitPreviewOpenSource(t *testing.T) {
 			if app.Page != shell.GitPage || !ok {
 				t.Fatalf("the Git page did not render the preview change: %q", tester.Texts())
 			}
-			tester.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+			tester.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 			open := i18n.In("en", "git_open_source")
 			if menu := tester.Menu(); slices.Contains(menu, open) != test.canReveal || !slices.Contains(menu, i18n.In("en", "git_discard_changes")) {
 				t.Fatalf("unexpected change menu: %v", menu)
@@ -133,7 +133,8 @@ func TestGitPreviewOpenSource(t *testing.T) {
 func TestGitPageWithoutProject(t *testing.T) {
 	app := fixtures.NewLive(&fixtures.Data{Workspace: &fixtures.Workspace{}}, shell.Assemble(git.Register))
 	app.Navigate(shell.GitPage)
-	tester := ui.NewTesterWith(app.View, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true, ReduceMotion: true}})
+	tester := ui.NewTesterWith(func() { app.View(ui.Current()) }, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true, ReduceMotion: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("en")
 	tester.Frame()
 	text := func(key string) string { return i18n.In("en", key) }

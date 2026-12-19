@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -13,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	files "github.com/sailry/sailry-code/modules/code/files/desktop"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -25,12 +24,14 @@ import (
 func TestOpenManageBranchesReceivesBranchList(t *testing.T) {
 	pr := viewOf(fixtures.PreviewProject(false))
 	pr.Data.Repo.Branches = nil
-	window := ui.NewTester(func(c *ui.Context) {
+	window := ui.NewTester(func() {
+		c := ui.Current()
 		menus := pr.menus(c)
 		menus.choose("git_manage_branches", menus.management(), "git_manage_branches").run(c)
 		pr.view.picker.query = "topic"
 		pr.projectBranches(c, protocol.GitBranches{Entries: []protocol.GitBranch{{Name: "topic"}}})
 	}, 400, 300)
+	defer window.Close()
 	window.Frame()
 	picker := pr.view.picker
 	if !picker.open || picker.query != "topic" || !slices.ContainsFunc(picker.items, func(a action) bool { return a.label == "topic" }) {
@@ -44,25 +45,32 @@ func pageTester(t *testing.T, k native.PanelKind) (*repository, *ui.Tester) {
 	pr := viewOf(fixtures.PreviewProject(false))
 	// Opaque surfaces: the frost of menus and popovers costs most of a
 	// headless frame and none of the assertions.
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
 		pageView(c, k, pr)
 	}, 1100, 760, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	return pr, tt
 }
 
 // pageView isolates the shared workspace controls from the shell's own layout.
-func pageView(c *ui.Context, k native.PanelKind, pr *repository) {
-	box := ui.Row(c).Fill().MinWidth(0).MinHeight(0).AlignItems(ui.Stretch)
+func pageView(c *ui.Context, k native.PanelKind, pr *repository) func(float32) {
+	initial := pr.view.side
+	if k == Files {
+		initial = sideWidth
+	}
+	width := ui.NewSignal(initial)
+	box := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch))
 	if k == Changes {
 		pr.GitKeys(c, box)
 	}
 	box.Children(func() {
-		ui.Column(c.Key("document")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-			document := ui.Column(c.Key(k)).Grow(1).MinWidth(0).MinHeight(0)
-			width := document.LayoutBounds().W
+		ui.Column().Key("document").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			document := ui.Column().Key(k).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+			size := document.Size()
 			document.Children(func() {
 				if k == Files {
 					pr.Files.Show(pr.Files.File())
@@ -71,27 +79,29 @@ func pageView(c *ui.Context, k native.PanelKind, pr *repository) {
 				}
 				pr.ActionDialog(c)
 				if k == Files {
-					pr.FileEditor(c, pr.Files.File(), true)
+					ui.Dynamic(func() { pr.bindings().selection.Get(); pr.FileEditor(c, pr.Files.File(), true) })
 					return
 				}
-				pr.renderDiff(c, pr.Git.Change(), native.NarrowDiff(width))
+				narrow := ui.NewMemo(func() bool { return native.NarrowDiff(size.Get().Width) })
+				pr.document(c, pr.Git.Change, narrow.Get)
 				pr.GitDialogs(c)
 			})
 		})
-		width := pr.view.side
-		if k == Files {
-			width = sideWidth
-		}
-		ui.Column(c.Key("details")).Width(width).Shrink(0).MinHeight(0).Children(func() {
-			ui.Column(c.Key(k)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		ui.Column().Key("details").Style(style.Width(width.Get), style.Shrink(0), style.MinHeight(0)).Children(func() {
+			ui.Column().Key(k).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 				if k == Files {
-					files.Page().RenderDetails(c, nil, pr.Project)
+					files.Page().RenderDetails(c, native.NewPreview(native.Assemble(files.Register)), pr.Project)
 					return
 				}
 				pr.GitRepository(c, true, false, pr.Git.Show, func(string) {})
 			})
 		})
 	})
+	// Graph labels use the same width as the retained details column.
+	return func(next float32) {
+		pr.view.side = next
+		width.Set(next)
+	}
 }
 
 // shot writes the last frame to $SAILRY_SNAPSHOTS/name.png, when set.
@@ -113,14 +123,15 @@ func shot(t *testing.T, tt *ui.Tester, name string) {
 func en(key string, args ...any) string { return i18n.In("en", key, args...) }
 
 // clickRole clicks the element of role named name.
-func clickRole(t *testing.T, tt *ui.Tester, r ui.Role, name string, mods ui.Modifiers) {
+func clickRole(t *testing.T, tt *ui.Tester, r ui.AccessRole, name string, mods ui.Modifiers) {
 	t.Helper()
 	e, ok := tt.AccessByRole(r, name)
 	if !ok {
 		t.Fatalf("no %v %q: %q", r, name, tt.Texts())
 	}
 	b := e.Bounds
-	tt.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+	tt.Press(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, mods)
+	tt.Release(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
@@ -133,13 +144,13 @@ func rightClickRow(t *testing.T, tt *ui.Tester, name string) {
 	if !ok {
 		t.Fatalf("no row %q: %q", name, tt.Texts())
 	}
-	tt.RightClickAt(e.Bounds.X+e.Bounds.W/2, e.Bounds.Y+e.Bounds.H/2)
+	tt.RightClickAt(ui.Point{X: e.Bounds.X + e.Bounds.W/2, Y: e.Bounds.Y + e.Bounds.H/2})
 }
 
 // clickMenu clicks the menu item named name.
 func clickMenu(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	for _, r := range []ui.Role{ui.RoleMenuItem, ui.RoleMenuItemCheckBox} {
+	for _, r := range []ui.AccessRole{ui.RoleMenuItem, ui.RoleMenuItemCheckBox} {
 		if _, ok := tt.AccessByRole(r, name); ok {
 			clickRole(t, tt, r, name, 0)
 			return
@@ -186,13 +197,16 @@ func TestGitPage(t *testing.T) {
 		var sent GitAction
 		pr.Actions = &Actions{Git: func(_ *ui.Context, action GitAction) { sent = action }}
 		pr.SetGitState(GitState{Known: true, Kind: "directory"})
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Children(func() {
-				ui.Column(c.Key(Changes)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		pr.GitReviewChanged()
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Key(Changes).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 					pr.GitRepository(c, true, false, pr.Git.Show, nil)
 				})
 			})
 		}, 320, 640)
+		t.Cleanup(tt.Close)
 		tt.SetLocale("en")
 		tt.Frame()
 		label, foundLabel := tt.Find(en("git_directory_title"))
@@ -278,6 +292,7 @@ func TestGitPage(t *testing.T) {
 		var sent GitAction
 		pr.Actions = &Actions{Git: func(_ *ui.Context, a GitAction) { sent = a }}
 		pr.SetGitState(GitState{Known: true, Kind: "repository", Head: true})
+		pr.GitReviewChanged()
 		tt.Frame()
 		for _, o := range []struct{ row, path, kind, message string }{
 			{"floating.go", "internal/kit/floating.go", "git_discard_all", "git_discard_all_confirm"},
@@ -305,7 +320,7 @@ func TestGitPage(t *testing.T) {
 		if !ok {
 			t.Fatalf("no Undo: %q", tt.Texts())
 		}
-		tt.ClickAt(undo.X+undo.W/2, undo.Y+undo.H/2)
+		tt.ClickAt(ui.Point{X: undo.X + undo.W/2, Y: undo.Y + undo.H/2})
 		tt.Frame()
 		if cf := pr.view.confirm; !cf.open || cf.message != en("git_discard_all_confirm") {
 			t.Fatalf("Undo's confirmation %+v", cf)
@@ -322,6 +337,7 @@ func TestGitPage(t *testing.T) {
 		var sent GitAction
 		pr.Actions = &Actions{Git: func(_ *ui.Context, a GitAction) { sent = a }}
 		pr.SetGitState(GitState{Known: true, Kind: "repository", Head: true, Conflicts: map[string]bool{"README.md": true}})
+		pr.GitReviewChanged()
 		tt.Frame()
 		if paths := pr.stagePaths(pr.Data.Changes, false); slices.Contains(paths, "README.md") || len(paths) == 0 {
 			t.Fatalf("Stage all sends %q", paths)
@@ -352,7 +368,7 @@ func TestGitPage(t *testing.T) {
 		if !ok {
 			t.Fatalf("no commit menu: %q", tt.Texts())
 		}
-		tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: more.Bounds.X + more.Bounds.W/2, Y: more.Bounds.Y + more.Bounds.H/2})
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
@@ -390,7 +406,7 @@ func TestGitPage(t *testing.T) {
 		}
 		// At the list's first width the author, the age and the names are
 		// left to the tooltip, which also describes the row.
-		if row, _ := tt.AccessByRole(ui.RoleOption, "Port the Git panel's grouped changes"); row.Description != "Port the Git panel's grouped changes\n9f2c41ab · Ada Chen · 40 min ago · main" {
+		if row, _ := tt.AccessByRole(ui.RoleListItem, "Port the Git panel's grouped changes"); row.Description != "Port the Git panel's grouped changes\n9f2c41ab · Ada Chen · 40 min ago · main" {
 			t.Fatalf("the row's tooltip %q", row.Description)
 		}
 		shot(t, tt, "git-history")
@@ -399,13 +415,14 @@ func TestGitPage(t *testing.T) {
 		var sent GitAction
 		pr.Actions = &Actions{ReadCommit: func(id string) { read = id }, Git: func(_ *ui.Context, a GitAction) { sent = a }}
 		pr.SetGitState(GitState{Known: true, Kind: "repository", Head: true})
+		pr.GitReviewChanged()
 		tt.Frame()
 		merge := pr.Data.Repo.Commits[1]
 		mergeRow := func() ui.AccessInfo {
-			row, _ := tt.AccessByRole(ui.RoleOption, "Merge branch 'split-view'")
+			row, _ := tt.AccessByRole(ui.RoleListItem, "Merge branch 'split-view'")
 			return row
 		}
-		clickRole(t, tt, ui.RoleOption, "Merge branch 'split-view'", 0)
+		clickRole(t, tt, ui.RoleListItem, "Merge branch 'split-view'", 0)
 		if row := mergeRow(); pr.view.commitID != merge.ID || read != merge.ID || !row.Selected {
 			t.Fatalf("chosen %q, read %q, selected %v", pr.view.commitID, read, row.Selected)
 		}
@@ -413,7 +430,7 @@ func TestGitPage(t *testing.T) {
 		menu := func(item string) {
 			t.Helper()
 			row := mergeRow()
-			tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+			tt.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 			if err := tt.ChooseMenuItem(en(item)); err != nil {
 				t.Fatalf("%v: %q", err, tt.Menu())
 			}
@@ -451,6 +468,7 @@ func TestGitPage(t *testing.T) {
 		}
 		// A Node that sends no parents has the plain list, with the same rows.
 		pr.Data.Repo.Commits[2].Parents = nil
+		pr.changed(gitLog)
 		tt.Frame()
 		if _, ok := tt.AccessByRole(ui.RoleList, en("git_view_history")); ok || !tt.HasText("Ada Chen") || !tt.HasText("9f2c41ab") {
 			t.Fatalf("no plain list without parents: %q", tt.Texts())
@@ -461,12 +479,13 @@ func TestGitPage(t *testing.T) {
 	t.Run("HistoryClickAtOnce", func(t *testing.T) {
 		pr, tt := pageTester(t, Changes)
 		pr.view.view = 1
+		pr.changed(gitNavigation)
 		tt.Frame()
-		row, ok := tt.AccessByRole(ui.RoleOption, "Merge branch 'split-view'")
+		row, ok := tt.AccessByRole(ui.RoleListItem, "Merge branch 'split-view'")
 		if !ok {
 			t.Fatalf("no row in the first frame: %q", tt.Texts())
 		}
-		tt.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 		tt.Frame()
 		if pr.view.commitID != pr.Data.Repo.Commits[1].ID {
 			t.Fatalf("the click chose %q", pr.view.commitID)
@@ -531,11 +550,14 @@ func TestGitPage(t *testing.T) {
 			name := map[theme.Mode]string{theme.Light: "light", theme.Dark: "dark"}[mode]
 			pr := viewOf(fixtures.PreviewProject(true))
 			split := false
-			tt := ui.NewTesterWith(func(c *ui.Context) {
+			var setSide func(float32)
+			tt := ui.NewTesterWith(func() {
+				c := ui.Current()
 				theme.Apply(c, "", mode)
 				fixtures.BindWorkspaceLayout(c, &split, nil)
-				ui.Column(c).Fill().Background(theme.Of(c).Background).Children(func() { pageView(c, Changes, pr) })
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { setSide = pageView(c, Changes, pr) })
 			}, 1180, 760, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.SetScale(2)
 			rest := func() {
@@ -544,10 +566,23 @@ func TestGitPage(t *testing.T) {
 				tt.Frame()
 			}
 			pr.view.view, pr.view.commitID = 1, pr.Data.Repo.Commits[1].ID
+			pr.changed(gitNavigation | gitCommitSelection)
 			rest()
 			shot(t, tt, "git-history-graph-"+name)
-			pr.view.side = sideMax
+			history := func() ui.Rect {
+				t.Helper()
+				list, ok := tt.AccessByRole(ui.RoleList, en("git_view_history"))
+				if !ok {
+					t.Fatalf("missing history graph: %q", tt.Texts())
+				}
+				return list.Bounds
+			}
+			before := history()
+			setSide(sideMax)
 			rest()
+			if wide := history(); wide.W-before.W != sideMax-sideWidth {
+				t.Fatalf("history did not widen from %v to %v", before, wide)
+			}
 			shot(t, tt, "git-history-graph-wide-"+name)
 			// A history longer than one read of the Node (100 commits): a
 			// branch merged above the hundredth commit and forked below it,
@@ -555,22 +590,31 @@ func TestGitPage(t *testing.T) {
 			demo := pr.Data.Repo.Commits
 			pr.Data.Repo.Commits = longHistory()
 			pr.view.commitID = ""
+			pr.changed(gitCommitSelection | gitLog)
 			rest()
-			list, _ := tt.AccessByRole(ui.RoleListBox, en("git_view_history"))
-			tt.Wheel(list.Bounds.X+40, list.Bounds.Y+200, 0, 92*36)
-			tt.Move(8, 400)
+			list := history()
+			tt.Scroll(ui.Point{X: list.X + 40, Y: list.Y + 200}, 0, 92*36)
+			tt.MoveTo(ui.Point{X: 8, Y: 400})
 			rest()
+			if row, ok := tt.AccessByRole(ui.RoleListItem, "Merge branch 'feature/export'"); !ok || row.Bounds.H <= 0 || row.Bounds.Y < list.Y || row.Bounds.Y >= 760 {
+				t.Fatalf("continued history did not reveal the merge: %v", row.Bounds)
+			}
 			shot(t, tt, "git-history-graph-continued-"+name)
 			pr.Data.Repo.Commits = demo
-			pr.view.side, pr.view.view = sideWidth, 0
+			setSide(sideWidth)
+			pr.view.view = 0
+			pr.changed(gitNavigation | gitLog)
 			pr.showChange("internal/booking/reserve.go", "all")
 			rest()
 			shot(t, tt, "git-diff-unified-"+name)
-			split = true
+			splitSnapshotDiff(t, tt, &split)
 			rest()
 			shot(t, tt, "git-diff-split-"+name)
 			pr.showChange(allChanges, "all")
 			rest()
+			if n := dividers(tt); !split || n < 2 {
+				t.Fatalf("all changes did not retain the split layout: split=%v dividers=%d", split, n)
+			}
 			shot(t, tt, "git-diff-split-all-"+name)
 		}
 	})
@@ -613,6 +657,7 @@ func TestGitPage(t *testing.T) {
 		var dropped GitAction
 		pr.Actions = &Actions{Git: func(_ *ui.Context, a GitAction) { dropped = a }}
 		pr.SetGitState(GitState{Known: true, Kind: "repository", Head: true})
+		pr.GitReviewChanged()
 		pr.setTargetsFixture([]string{"c0ffee"}, nil)
 		tt.Frame()
 		clickRole(t, tt, ui.RoleMenuButton, en("git_actions"), 0)
@@ -686,7 +731,10 @@ type GitAction = native.GitAction
 type GitState = native.GitState
 type Actions = fixtures.Actions
 
-func (pr *repository) setHistoryFixture(state GitHistoryState) { pr.view.log = state }
+func (pr *repository) setHistoryFixture(state GitHistoryState) {
+	pr.view.log = state
+	pr.changed(gitLog)
+}
 func (pr *repository) setTargetsFixture(stashes []string, tags map[string]string) {
 	pr.view.stashIDs, pr.view.tagIDs = stashes, tags
 }
@@ -701,12 +749,15 @@ func TestTurnReviewWithoutRepository(t *testing.T) {
 	pr.Data.Changes = []native.WorkspaceChange{{Path: path, Status: "M", Unstaged: "M", Added: 44, Hunks: native.ParseDiff("@@ -1 +1 @@\n-old\n+new\n")}}
 	pr.Git.Show(path)
 	pr.view.view = 1
-	tt := ui.NewTester(func(c *ui.Context) { pageView(c, Changes, pr) }, 1100, 760)
+	pr.changed(gitNavigation)
+	tt := ui.NewTester(func() { c := ui.Current(); pageView(c, Changes, pr) }, 1100, 760)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	for _, state := range []GitState{{}, {Known: true, Kind: "directory"}} {
 		pr.SetGitState(state)
 		for _, target := range []string{path, allChanges} {
 			pr.Git.Show(target)
+			pr.GitReviewChanged()
 			tt.Frame()
 			tt.Frame()
 			if tt.HasText(en("git_directory_title")) || tt.HasText(en("git_initialize")) || tt.HasText(en("git_stage")) || !tt.HasText("live.gd") || !tt.HasText("+44") {
@@ -722,6 +773,7 @@ func TestTurnReviewWithoutRepository(t *testing.T) {
 	}
 	review = false
 	pr.Git.Show(path)
+	pr.GitReviewChanged()
 	tt.Frame()
 	if !tt.HasText(en("git_directory_title")) {
 		t.Fatal("ordinary repository view lost its initialization state")

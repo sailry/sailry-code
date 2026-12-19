@@ -1,11 +1,10 @@
-//go:build !mygo1
-
 package desktop
 
 import (
 	"cmp"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/reportblock"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -46,7 +45,7 @@ func renderLeadReportBlock(c *ui.Context, raw string, props kit.MarkdownProps) b
 			}
 		}
 	}
-	kit.Markdown(c.Key("lead-report"), strings.Join(paragraphs, "\n\n"), props).FillWidth()
+	kit.Markdown(c, strings.Join(paragraphs, "\n\n"), props).Key("lead-report").Style(style.Width(style.Fill))
 	return true
 }
 

@@ -1,11 +1,10 @@
-//go:build !mygo1
-
 package desktop
 
 import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -59,7 +58,8 @@ func TestTimelineLateSubmissionAfterOwnerDecision(t *testing.T) {
 				t.Fatalf("history: %v, %v", records, err)
 			}
 			cat := i18n.New(Locales)
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
 				pal := theme.Of(c)
@@ -77,6 +77,7 @@ func TestTimelineLateSubmissionAfterOwnerDecision(t *testing.T) {
 				}
 				renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
 			}, 460, 900)
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			texts := tt.Texts()
@@ -130,12 +131,14 @@ func TestTimelineStartIntentAndOwnerLabels(t *testing.T) {
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			var confirmedStart string
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
 				renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
 				confirmedStart = taskRecordTitle(c, service.TaskRecord{Kind: service.RecordExecutionEvent, State: service.ExecutionStarted}, nil)
 			}, 460, 800)
+			t.Cleanup(tt.Close)
 			tt.SetLocale(tc.locale)
 			tt.Frame()
 			if confirmedStart != tc.started {
@@ -163,11 +166,13 @@ func TestTimelineCollapsibleLongNote(t *testing.T) {
 		},
 	}
 	cat := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
 	}, 460, 600)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if !tt.HasText("#T-9 审查 重点") {
@@ -180,7 +185,7 @@ func TestTimelineCollapsibleLongNote(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing collapse toggle button: %v", tt.Texts())
 	}
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	if !tt.HasText("Second line hidden until expanded") {
 		t.Fatalf("clicking toggle should expand note body: %v", tt.Texts())
@@ -238,15 +243,17 @@ func TestTaskDetailCollapsibleMarkdownAndShortStaysExpanded(t *testing.T) {
 	}
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		mdProps := (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{})
-		ui.Column(c.Key("root")).FillWidth().Children(func() {
+		ui.Column().Key("root").Style(style.Width(style.Fill)).Children(func() {
 			renderCollapsibleTaskMarkdown(c, "short", shortText, 220, mdProps)
 			renderCollapsibleTaskMarkdown(c, "long", longText, 260, mdProps)
 		})
 	}, 480, 600)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 
@@ -263,7 +270,7 @@ func TestTaskDetailCollapsibleMarkdownAndShortStaysExpanded(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing collapse toggle button for long markdown: %v", tt.Texts())
 	}
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	if !tt.HasText("Hidden fifth detail line") {
 		t.Fatalf("clicking toggle should expand long markdown body: %v", tt.Texts())
@@ -298,7 +305,7 @@ func TestEmbeddedSessionPanelMountsPureReadOnly(t *testing.T) {
 			gotSpec = spec
 			return view.Conversation{
 				Render: func(c *ui.Context) {
-					ui.Text(c.Key("transcript"), "Read-only transcript body")
+					ui.Text("Read-only transcript body").Key("transcript")
 				},
 			}
 		},
@@ -319,11 +326,13 @@ func TestEmbeddedSessionPanelMountsPureReadOnly(t *testing.T) {
 	}
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		openedTab.Render(c)
 	}, 520, 400)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 

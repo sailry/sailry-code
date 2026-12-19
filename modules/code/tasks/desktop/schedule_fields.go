@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -8,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -47,74 +46,60 @@ var commonTimezones = []string{
 
 func scheduleChip(c *ui.Context, key, label string, selected, disabled bool, toggle func()) ui.Element {
 	p := theme.Of(c)
-	b := ui.ButtonBase(c.Key(key)).Label(label).AccessSelected(selected).Disabled(disabled).
-		Height(30).PaddingX(6).Radius(p.Radius).
-		Center().Cursor(ui.CursorPointer).FocusRingColor(p.Ring).OnClick(toggle)
+	b := ui.ButtonBase().Key(key).Label(label).AccessSelected(selected).Disabled(disabled).
+		Style(style.Height(30), style.PaddingX(6), style.Radius(p.Radius), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).FocusRingColor(p.Ring).OnClick(toggle)
 	ink := p.Foreground
 	if selected {
-		bg := p.ButtonPrimary
-		switch {
-		case b.Pressed() && !disabled:
-			bg = p.ButtonPrimaryActive
-		case b.Hovered() && !disabled:
-			bg = p.ButtonPrimaryHi
-		}
-		b.Background(bg).Border(1, ui.Transparent)
+		b.Style(style.Background(p.ButtonPrimary), style.BorderWidth(1), style.BorderColor(style.Transparent), style.Hover(style.Background(p.ButtonPrimaryHi)), style.Pressed(style.Background(p.ButtonPrimaryActive)))
 		ink = p.OnPrimary
 	} else {
-		bg := p.Surface
-		if b.Hovered() && !disabled {
-			bg = p.Hover
-		}
-		b.Background(bg).Border(1, p.Border)
+		b.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Border), style.Hover(style.Background(p.Hover)))
 	}
-	b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont).TextColor(ink).SingleLine() })
+	b.Children(func() {
+		ui.Text(label).Style(style.FontSize(kit.RowFont), style.TextColor(ink), style.SingleLine(true))
+	})
 	return b
 }
 
 func renderScheduleTime(c *ui.Context, id string, hour, minute *int, locked bool) {
 	label := i18n.T(c, "tasks_schedule_time")
-	row := ui.Row(c.Key(id)).Width(136).Shrink(0).Gap(2).AlignItems(ui.Center)
-	type picker struct {
-		open bool
-		hour int // -1 until an hour is chosen; commit only when a minute is chosen.
-	}
-	p := ui.Local(row, "picker", func() picker { return picker{} })
-	if locked {
-		p.open = false
-	}
+	row := ui.Row().Key(id).Style(style.Width(136), style.Shrink(0), style.Gap(2), style.Align(style.Center))
+	open := ui.NewSignal(false)
+	tm := ui.NewSignal(time.Date(2000, 1, 1, *hour, *minute, 0, 0, time.UTC))
+	ui.Watch(tm.Get, func(next, prev time.Time) {
+		if !locked && !prev.IsZero() {
+			*hour, *minute = next.Hour(), next.Minute()
+		}
+	})
 	row.Children(func() {
-		tm := time.Date(2000, 1, 1, *hour, *minute, 0, 0, time.UTC)
-		if ui.TimeInput(c.Key("input"), &tm).Label(label).Grow(1).Shrink(1).MinWidth(0).Disabled(locked).Changed() && !locked {
-			*hour, *minute = tm.Hour(), tm.Minute()
-		}
-		trigger := kit.IconButton(c.Key("picker"), icons.Clock, label, 24, p.open).Shrink(0).Disabled(locked)
-		if trigger.Clicked() && !locked {
-			p.open, p.hour = !p.open, -1
-		}
-		ui.Popover(c.Key("choices"), trigger, &p.open, func() {
-			if p.hour < 0 {
-				scheduleTimeGrid(c, 24, *hour, func(h int) string { return fmt.Sprintf("%02d:–", h) }, func(h int) { p.hour = h })
-				return
-			}
-			selected := -1
-			if p.hour == *hour {
-				selected = *minute
-			}
-			scheduleTimeGrid(c, 60, selected, func(m int) string { return fmt.Sprintf("%02d:%02d", p.hour, m) }, func(m int) {
-				*hour, *minute, p.open = p.hour, m, false
+		ui.TimeInput(tm).Key("input").Label(label).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Disabled(locked)
+		trigger := kit.IconButton(c, icons.Clock, label, 24, false).Key("picker").Style(style.Shrink(0)).Disabled(locked)
+		trigger.OnClick(func() { open.Set(!open.Peek()) })
+		ui.Popover(trigger, open, func(ui.Element) {
+			chosen := ui.NewSignal(-1)
+			ui.Dynamic(func() {
+				h := chosen.Get()
+				if h < 0 {
+					scheduleTimeGrid(c, 24, *hour, func(h int) string { return fmt.Sprintf("%02d:–", h) }, chosen.Set)
+					return
+				}
+				selected := -1
+				if h == *hour {
+					selected = *minute
+				}
+				scheduleTimeGrid(c, 60, selected, func(m int) string { return fmt.Sprintf("%02d:%02d", h, m) }, func(m int) { tm.Set(time.Date(2000, 1, 1, h, m, 0, 0, time.UTC)); open.Set(false) })
 			})
 		})
 	})
 }
 
 func scheduleTimeGrid(c *ui.Context, count, selected int, label func(int) string, pick func(int)) {
-	ui.Column(c.Key("grid")).Children(func() {
+	ui.Column().Key("grid").Children(func() {
 		for start := 0; start < count; start += 6 {
-			ui.Row(c.Key(fmt.Sprint(start))).Children(func() {
+			ui.Row().Key(fmt.Sprint(start)).Children(func() {
 				for v := start; v < min(start+6, count); v++ {
 					text := label(v)
-					scheduleChip(c, text, text, v == selected, false, func() { pick(v) }).Width(52)
+					scheduleChip(c, text, text, v == selected, false, func() { pick(v) }).Style(style.Width(52))
 				}
 			})
 		}
@@ -135,11 +120,19 @@ func renderScheduleTimezone(c *ui.Context, id string, zone *string, locked bool)
 	if current == local {
 		current = ""
 	}
-	el, changed := kit.SelectField(c.Key(id), "tasks-"+id, &current, kit.SelectProps{
+	value := ui.NewSignal(current)
+	el := kit.SelectField(c, "tasks-"+id, value, kit.SelectProps{
 		Label: i18n.T(c, "tasks_schedule_timezone"), Options: options, Disabled: locked,
 	})
-	el.Grow(1).Shrink(1).MinWidth(0)
-	if changed {
-		*zone = current
-	}
+	el.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
+	ui.Watch(value.Get, func(next, prev string) {
+		if next == current {
+			return
+		}
+		current = next
+		*zone = next
+		if next == "" {
+			*zone = local
+		}
+	})
 }

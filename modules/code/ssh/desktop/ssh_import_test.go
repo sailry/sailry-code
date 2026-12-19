@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -39,11 +37,13 @@ func TestSSHImportHintCardRendersTextAndHandlesActions(t *testing.T) {
 		},
 	}
 
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		sidebar.renderImportHintCard(c, false, cb)
 	}, 360, 140, ui.TesterOptions{})
+	defer tester.Close()
 	tester.SetLocale("zh-CN")
 	tester.Frame()
 
@@ -60,10 +60,7 @@ func TestSSHImportHintCardRendersTextAndHandlesActions(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing import card button with label %q", title)
 	}
-	tester.ClickAt(
-		cardInfo.Bounds.X+cardInfo.Bounds.W/2,
-		cardInfo.Bounds.Y+cardInfo.Bounds.H/2,
-	)
+	tester.ClickAt(ui.Point{X: cardInfo.Bounds.X + cardInfo.Bounds.W/2, Y: cardInfo.Bounds.Y + cardInfo.Bounds.H/2})
 	tester.Frame()
 	if imported != 1 {
 		t.Fatalf("clicking import card invoked Import %d times, want 1", imported)
@@ -77,10 +74,7 @@ func TestSSHImportHintCardRendersTextAndHandlesActions(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing dismiss button with label %q", closeLabel)
 	}
-	tester.ClickAt(
-		dismissInfo.Bounds.X+dismissInfo.Bounds.W/2,
-		dismissInfo.Bounds.Y+dismissInfo.Bounds.H/2,
-	)
+	tester.ClickAt(ui.Point{X: dismissInfo.Bounds.X + dismissInfo.Bounds.W/2, Y: dismissInfo.Bounds.Y + dismissInfo.Bounds.H/2})
 	tester.Frame()
 	if dismissed != 1 {
 		t.Fatalf("clicking dismiss button invoked DismissImportHint %d times, want 1", dismissed)

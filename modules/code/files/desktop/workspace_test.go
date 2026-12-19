@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -107,7 +105,7 @@ func TestFilesWorkspaceManagesEntries(t *testing.T) {
 	})
 	row := w.access(ui.RoleTreeItem, "draft.txt")
 	b := row.Bounds
-	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.RightClickAt(b.Center())
 	if !slices.Contains(w.Tester.Menu(), "Open with default app") || slices.Contains(w.Tester.Menu(), support.Label("content_preview")) {
 		t.Fatalf("unexpected text file commands: %q", w.Tester.Menu())
 	}
@@ -130,7 +128,7 @@ func TestFilesWorkspaceManagesEntries(t *testing.T) {
 	menuAction := func(name, key string) {
 		t.Helper()
 		b := w.access(ui.RoleTreeItem, name).Bounds
-		w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+		w.Tester.RightClickAt(b.Center())
 		if err := w.Tester.ChooseMenuItem(support.Label(key)); err != nil {
 			t.Fatal(err)
 		}
@@ -184,13 +182,15 @@ func TestFilesWorkspaceManagesEntries(t *testing.T) {
 	})
 	row = w.access(ui.RoleTreeItem, "copies")
 	b = row.Bounds
-	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.Press(b.Center(), ui.Cmd)
+	w.Tester.Release(b.Center())
+	w.Tester.HoldModifiers(0)
 	w.Await("modifier click did not preserve both selected entries", func() bool {
 		file, a := w.Tester.AccessByRole(ui.RoleTreeItem, "renamed.txt")
 		folder, b := w.Tester.AccessByRole(ui.RoleTreeItem, "copies")
 		return a && b && file.Selected && folder.Selected
 	})
-	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.RightClickAt(b.Center())
 	if menu := w.Tester.Menu(); slices.Contains(menu, support.Label("files_rename")) || !slices.Contains(menu, support.Label("files_trash")) {
 		t.Fatalf("multi-selection's file menu: %q", menu)
 	}
@@ -208,10 +208,11 @@ func openFiles(t *testing.T) filesWindow {
 	t.Helper()
 	w := support.Open(t, node.HarnessAssembly(), native.Assemble(files.Register))
 	w.App.SetWelcome(true)
+	w.App.Notify()
 	return filesWindow{w}
 }
 
-func (w filesWindow) access(role ui.Role, label string) ui.AccessInfo {
+func (w filesWindow) access(role ui.AccessRole, label string) ui.AccessInfo {
 	w.T.Helper()
 	var entry ui.AccessInfo
 	w.Await("missing "+label, func() bool {
@@ -222,13 +223,13 @@ func (w filesWindow) access(role ui.Role, label string) ui.AccessInfo {
 	return entry
 }
 
-func (w filesWindow) control(role ui.Role, key string) ui.AccessInfo {
+func (w filesWindow) control(role ui.AccessRole, key string) ui.AccessInfo {
 	w.T.Helper()
 	return w.access(role, support.Label(key))
 }
 
 func (w filesWindow) editorContains(text string) bool {
-	editor, ok := w.Tester.Access("Code editor")
+	editor, ok := w.Tester.AccessNamed("Code editor")
 	return ok && strings.Contains(editor.Value, text)
 }
 

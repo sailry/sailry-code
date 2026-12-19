@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -43,12 +41,12 @@ func TestSSHComposerMentionFollowsAssembly(t *testing.T) {
 			})
 			w.Tester.Type("@")
 			w.Await("the @ mention picker did not open", func() bool {
-				_, found := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_context"))
+				_, found := w.Tester.AccessByRole(ui.RoleListItem, support.Label("reference_context"))
 				return found
 			})
 
-			_, hasDatabases := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_databases"))
-			_, hasSSH := w.Tester.AccessByRole(ui.RoleOption, support.Label("reference_ssh"))
+			_, hasDatabases := w.Tester.AccessByRole(ui.RoleListItem, support.Label("reference_databases"))
+			_, hasSSH := w.Tester.AccessByRole(ui.RoleListItem, support.Label("reference_ssh"))
 			hasConnectionsGroup := w.Tester.HasText(support.Label("reference_group_connections"))
 			if hasDatabases != variant.wantDatabases {
 				t.Fatalf("databases option = %v, want %v (texts: %q)", hasDatabases, variant.wantDatabases, w.Tester.Texts())

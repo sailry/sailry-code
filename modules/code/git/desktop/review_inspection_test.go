@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -56,7 +54,8 @@ func TestInspectionFailureEndsBothLoaders(t *testing.T) {
 			p := binding.State.(*repository)
 			project.Git.Show("app/Service/Function/ExampleCatalogFunctionService.php")
 			binding.Inspect()
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				theme.Apply(c, "", theme.Light)
 				if finish != nil {
 					done := finish
@@ -65,6 +64,7 @@ func TestInspectionFailureEndsBothLoaders(t *testing.T) {
 				}
 				pageView(c, Changes, p)
 			}, 1100, 760)
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			tt.Advance(time.Minute) // The toast is transient; the inspection result is not.
@@ -162,10 +162,13 @@ func TestOpenPanelSwitchesToTurnReviewWhileInspecting(t *testing.T) {
 	project.DiffOpen(file, "all")
 	panel.Show(tab)
 	binding.Inspect()
-	tt := ui.NewTester(func(c *ui.Context) {
+	target := ui.NewSignal(tab)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
-		renderPanel(c, &panel, tab)
+		ui.DynamicOn(target.Get, func(tab native.PanelTab) { renderPanel(c, &panel, tab) })
 	}, 610, 910)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if inspect == nil || diff == nil || !tt.HasText(en("activity_running")) {
@@ -177,6 +180,8 @@ func TestOpenPanelSwitchesToTurnReviewWhileInspecting(t *testing.T) {
 		tab.ID = path
 		project.DiffOpen(path, "all")
 		panel.Show(tab)
+		target.Set(tab)
+		binding.State.(*repository).GitReviewChanged()
 		if path == file {
 			diff(nil, reviewResult(t, protocol.GitDiff{Path: file, Scope: protocol.GitDiffScopeAll, Text: "@@ -1 +1 @@\n-old\n+working\n"}), nil)
 		} else {

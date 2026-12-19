@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -26,7 +24,8 @@ func TestSSHRemoveSelectedConfirmationUsesSystemDialog(t *testing.T) {
 	}
 	cat := i18n.New(Locales)
 	initialized := false
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		if !initialized {
@@ -37,6 +36,7 @@ func TestSSHRemoveSelectedConfirmationUsesSystemDialog(t *testing.T) {
 			p.renderConfirmDialog(c, p.confirmation)
 		}
 	}, 640, 390, ui.TesterOptions{})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	allText := strings.Join(tester.Texts(), "\n")
@@ -54,7 +54,7 @@ func TestSSHRemoveSelectedConfirmationUsesSystemDialog(t *testing.T) {
 		}
 	}
 	cancelBtn, _ := tester.AccessByRole(ui.RoleButton, cat.In("en", "settings_cancel"))
-	tester.ClickAt(cancelBtn.Bounds.X+cancelBtn.Bounds.W/2, cancelBtn.Bounds.Y+cancelBtn.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: cancelBtn.Bounds.X + cancelBtn.Bounds.W/2, Y: cancelBtn.Bounds.Y + cancelBtn.Bounds.H/2})
 	tester.Frame()
 	if p.confirmation != nil {
 		t.Fatal("clicking Cancel did not dismiss confirmation")
@@ -68,11 +68,13 @@ func TestSSHEditorDisablesProjectSharingWithoutProjects(t *testing.T) {
 	ed := newConnectionEditor(nil, "")
 	p.editor = ed
 
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderEditorDialog(c, ed)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -105,10 +107,7 @@ func TestSSHEditorDisablesProjectSharingWithoutProjects(t *testing.T) {
 	}
 
 	// Clicking the disabled project-sharing radio must not select it.
-	tester.ClickAt(
-		projectsInfo.Bounds.X+projectsInfo.Bounds.W/2,
-		projectsInfo.Bounds.Y+projectsInfo.Bounds.H/2,
-	)
+	tester.ClickAt(ui.Point{X: projectsInfo.Bounds.X + projectsInfo.Bounds.W/2, Y: projectsInfo.Bounds.Y + projectsInfo.Bounds.H/2})
 	tester.Frame()
 	if ed.sharingScope != "private" {
 		t.Fatalf("clicking disabled project sharing radio changed scope to %q, want private", ed.sharingScope)
@@ -128,11 +127,13 @@ func TestSSHEditorProjectSharingDraftFallbackWithoutProjects(t *testing.T) {
 	ed.sharingScope = "projects"
 	p.editor = ed
 
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderEditorDialog(c, ed)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -161,11 +162,13 @@ func TestSSHEditorEnablesProjectSharingWhenProjectsExist(t *testing.T) {
 	ed := newConnectionEditor(nil, "")
 	p.editor = ed
 
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		p.renderEditorDialog(c, ed)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -178,10 +181,7 @@ func TestSSHEditorEnablesProjectSharingWhenProjectsExist(t *testing.T) {
 		t.Fatal("project sharing radio should be enabled when projects exist")
 	}
 
-	tester.ClickAt(
-		projectsInfo.Bounds.X+projectsInfo.Bounds.W/2,
-		projectsInfo.Bounds.Y+projectsInfo.Bounds.H/2,
-	)
+	tester.ClickAt(ui.Point{X: projectsInfo.Bounds.X + projectsInfo.Bounds.W/2, Y: projectsInfo.Bounds.Y + projectsInfo.Bounds.H/2})
 	tester.Frame()
 	if ed.sharingScope != "projects" {
 		t.Fatalf("sharingScope = %q, want projects", ed.sharingScope)

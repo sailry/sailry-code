@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -50,7 +48,7 @@ func TestFilesWorkspaceTrashRetainsEntryOnFault(t *testing.T) {
 			w.Await("Files did not open the original document", func() bool { return w.editorContains(body) })
 
 			row := w.access(ui.RoleTreeItem, name).Bounds
-			w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+			w.Tester.RightClickAt(row.Center())
 			if err := w.Tester.ChooseMenuItem(support.Label("files_trash")); err != nil {
 				t.Fatal(err)
 			}
@@ -90,6 +88,7 @@ func openFilesWithTrash(t *testing.T, folder, relative string, fault protocol.Er
 	assembly.Modules = append(assembly.Modules, trashFixture{root: root, relative: relative, recovered: recovered, fault: fault})
 	w := support.Open(t, assembly, native.Assemble(files.Register))
 	w.App.SetWelcome(true)
+	w.App.Notify()
 	return filesWindow{w}, recovered
 }
 

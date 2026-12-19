@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -18,7 +16,7 @@ import (
 
 func TestTerminalSourceKeys(t *testing.T) {
 	files := token.NewFileSet()
-	for _, filename := range []string{"page.go", "page_legacy.go"} {
+	for _, filename := range []string{"page.go", "page_view.go"} {
 		source, err := parser.ParseFile(files, filename, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -49,11 +47,13 @@ func TestTerminalTranslations(t *testing.T) {
 			state.Host.Draft.Env = nil
 			state.Shells = []settings.Shell{{}}
 			state.Font = ""
-			tester := ui.NewTesterWith(func(view *ui.Context) {
+			tester := ui.NewTesterWith(func() {
+				view := ui.Current()
 				i18n.Bind(view, testCatalog)
 				theme.Apply(view, "", theme.Dark)
 				Page().Render(view, state)
 			}, 900, 1100, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+			t.Cleanup(tester.Close)
 			tester.SetLocale(language)
 			tester.Frame()
 			for _, key := range []string{"terminal_environment", "terminal_shell_group", "terminal_shell", "terminal_shell_default", "terminal_input", "settings_paste_protection", "settings_paste_description", "settings_terminal_display", "settings_font_size", "settings_font_family", "settings_font_default"} {
@@ -62,8 +62,9 @@ func TestTerminalTranslations(t *testing.T) {
 					t.Errorf("%s did not display %s as %q: %q", language, key, translated, tester.Texts())
 				}
 			}
-			editor := state.TerminalEnvEditor()
-			*editor = settings.TerminalEnvEditor{Open: true, Index: -1}
+			if err := tester.Click(testCatalog.In(language, "settings_add")); err != nil {
+				t.Fatal(err)
+			}
 			tester.Frame()
 			if title := testCatalog.In(language, "terminal_environment_add"); !tester.HasText(title) {
 				t.Fatalf("dialog title is not translated: %q", tester.Texts())

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -44,7 +42,9 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 
 	w.Click(w.control(ui.RoleButton, alpha.Name))
 	b := w.control(ui.RoleButton, beta.Name).Bounds
-	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.HoldModifiers(ui.Cmd)
+	w.Tester.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+	w.Tester.HoldModifiers(0)
 	removeLabel := sshText("ssh_sidebar_delete")
 	confirmText := strings.ReplaceAll(sshText("ssh_remove_selected_confirm"), "%{count}", "2")
 	profileLabel := func(p protocol.SshProfile) string {
@@ -52,7 +52,7 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 	}
 	openRemoveSelected := func() {
 		row := w.control(ui.RoleButton, beta.Name).Bounds
-		w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+		w.Tester.RightClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 		if err := w.Tester.ChooseMenuItem(removeLabel); err != nil {
 			t.Fatalf("choose %s: %v", removeLabel, err)
 		}
@@ -88,7 +88,7 @@ func TestCodeSSHRemoveSelectedLocalProfiles(t *testing.T) {
 	}
 
 	b = w.control(ui.RoleButton, keep.Name).Bounds
-	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.RightClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	if err := w.Tester.ChooseMenuItem(sshText("ssh_sidebar_delete")); err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +107,10 @@ func TestCodeSSHRemoveSelectedHonorsConfirmedRevisions(t *testing.T) {
 	betaRow := w.control(ui.RoleButton, beta.Name)
 	w.Click(alphaRow)
 	b := betaRow.Bounds
-	w.Tester.ClickAtWith(ui.Cmd, b.X+b.W/2, b.Y+b.H/2)
-	w.Tester.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.Tester.HoldModifiers(ui.Cmd)
+	w.Tester.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+	w.Tester.HoldModifiers(0)
+	w.Tester.RightClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	if err := w.Tester.ChooseMenuItem(sshText("ssh_sidebar_delete")); err != nil {
 		t.Fatalf("choose batch remove: %v", err)
 	}

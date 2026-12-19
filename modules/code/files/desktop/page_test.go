@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -46,7 +44,8 @@ func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 	}
 	app.Navigate(native.FilesPage)
 	app.SetResourceTarget(target)
-	tester := ui.NewTesterWith(app.View, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	tester := ui.NewTesterWith(func() { app.View(ui.Current()) }, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	defer tester.Close()
 	tester.SetLocale("en")
 	tester.Frame()
 	tester.Advance(time.Second)
@@ -55,17 +54,17 @@ func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 	if !ok {
 		t.Fatalf("the selected worktree's file is missing: %q", tester.Texts())
 	}
-	tester.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+	tester.ClickAt(row.Bounds.Center())
 	tester.Frame()
 	tester.Frame()
 	if read != path || project.Files.File() != path || !project.FileLoaded(path) {
 		t.Fatalf("opening a file selected %q and read %q", project.Files.File(), read)
 	}
-	editor, ok := tester.Access("Code editor")
+	editor, ok := tester.AccessNamed("Code editor")
 	if !ok {
 		t.Fatalf("the file editor is missing: %q", tester.Texts())
 	}
-	tester.ClickAt(editor.Bounds.X+120, editor.Bounds.Y+8)
+	tester.ClickAt(ui.Point{X: editor.Bounds.X + 120, Y: editor.Bounds.Y + 8})
 	tester.Frame()
 	tester.Frame()
 	tester.Type("X")
@@ -76,8 +75,10 @@ func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 		t.Fatalf("typing left the draft %q, dirty = %v", before, dirty)
 	}
 	app.Navigate(native.ConversationPage)
+	app.Notify()
 	tester.Frame()
 	app.Navigate(native.FilesPage)
+	app.Notify()
 	tester.Frame()
 	if draft, dirty := project.FileDraft(path); !dirty || draft != before || !slices.Equal(project.Unsaved(), []string{path}) {
 		t.Fatalf("draft after reopening Files = %q, dirty = %v, unsaved = %v", draft, dirty, project.Unsaved())

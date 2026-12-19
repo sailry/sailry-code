@@ -69,12 +69,12 @@ just. The build scripts compile the MyGo CLI from the pinned module.
 The scripts patch a private copy of the MyGo version pinned in `go.mod`,
 leaving local checkouts and the module cache unchanged. MyGo v1.0.0-beta.14
 handles styled Markdown link taps and scrolling over selectable text itself.
-The 0.11 patches target the older touch engine. Both sets route image taps
-through the app's link checks, let a message handle a long press, and keep
-selection handles available in read-only fields without opening the keyboard.
+The mobile patches route image taps through the app's link checks, let a
+message handle a long press, and keep selection handles available in read-only
+fields without opening the keyboard.
 On Android the spring starts on the frame a fling reaches the list boundary.
 
-Both versions share the keyboard and safe-area layout fix and the native PDF
+Both platforms use the keyboard and safe-area layout fix and the native PDF
 preview with a share fallback. Run `just mobile-test` to retest the staged
 framework and the mobile app when updating MyGo.
 

@@ -1,69 +1,72 @@
-//go:build !mygo1
-
 package viewport
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
-func ClearSearch(c *ui.Context, disabled bool, clear func()) {
-	ui.Box(c.Key("clear-search")).Size(44, 44).Shrink(0).Center().Role(ui.RoleButton).Label(i18n.T("common_clear_search")).Disabled(disabled).KeepFocus().OnClick(clear).Children(func() {
-		ui.Icon(c, closeMark).Size(18, 18).TextColor(c.Theme().TextMuted)
+// Keep the cache in the mounted search component, outside the query binding.
+type searchOwner = *TextSearch
+
+func searchCache(owner searchOwner) *TextSearch { return owner }
+
+var (
+	centered   = s.Of(s.Align(s.Center), s.Justify(s.Center))
+	singleLine = s.Of(s.SingleLine(true), s.Ellipsis("…"))
+	flexColumn = s.Of(s.MinWidth(0), s.Grow(1), s.Basis(0))
+)
+
+func ClearSearch(_ *ui.Context, disabled bool, clear func()) {
+	ui.Box().Key("clear-search").Style(s.Size(44), s.Shrink(0), centered).Role(ui.RoleButton).
+		Label(i18n.T("common_clear_search")).Disabled(disabled).KeepFocus().OnClick(clear).Children(func() {
+		ui.Icon(closeMark).Style(s.Size(18), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
-type searchOwner = ui.Element
-
-func searchCache(owner searchOwner) *TextSearch {
-	return ui.Local(owner, "search", func() TextSearch { return TextSearch{} })
-}
-
-// PageTitle keeps the navigation controls stationary during recovery.
 func PageTitle(c *ui.Context, title string, recovering func() bool) {
-	ui.Row(c).MinWidth(0).Grow(1).Basis(0).Gap(8).Center().Children(func() {
-		ui.Text(c, title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").FontSize(18).TextColor(c.Theme().Text)
-		if recovering != nil && recovering() {
-			HeaderSpinner(c)
+	ui.Row().Style(flexColumn, s.Gap(8), centered).Children(func() {
+		ui.Text(title).Style(singleLine, s.MinWidth(0), s.Shrink(1), s.FontSize(18), s.TextColor(s.Palette.Text))
+		if recovering != nil {
+			ui.Show(recovering, func() { HeaderSpinner(c) })
 		}
 	})
 }
 
-func HeaderSpinner(c *ui.Context) {
-	ui.Spinner(c).Size(16, 16).Shrink(0).TextColor(c.Theme().TextMuted).Label(i18n.T("common_loading"))
+func HeaderSpinner(*ui.Context) {
+	ui.Spinner().Style(s.Size(16), s.Shrink(0), s.TextColor(s.Palette.TextMuted)).Label(i18n.T("common_loading"))
 }
 
-// Segments keeps the ink inset while the full height responds to touch.
-func Segments(c *ui.Context, labels []string, selected int, disabled bool, choose func(int)) {
-	t := c.Theme()
-	ui.Row(c).Role(ui.RoleTabList).FillWidth().Height(44).Shrink(0).PaddingX(4).Gap(3).Radius(16).Background(t.SurfaceHover).Children(func() {
+// Segments accepts either a fixed index or a signal's Get method so selection
+// and busy state can change without replacing the hit targets.
+func Segments[I int | func() int, D ui.BoolValue](_ *ui.Context, labels []string, selected I, disabled D, choose func(int)) {
+	index, bound := any(selected).(func() int)
+	if !bound {
+		value := any(selected).(int)
+		index = func() int { return value }
+	}
+	ui.Row().Role(ui.RoleTabList).Style(s.Width(s.Fill), s.Height(44), s.Shrink(0), s.PaddingX(4), s.Gap(3), s.Radius(16), s.Background(s.Palette.SurfaceHover)).Children(func() {
 		for i, label := range labels {
-			ui.Box(c.Key(i)).Grow(1).Basis(0).MinWidth(0).FillHeight().Center().Role(ui.RoleTab).
-				Label(label).AccessSelected(i == selected).Disabled(disabled).OnClick(func() { choose(i) }).Children(func() {
-				ink := t.TextMuted
-				pill := ui.Row(c).FillWidth().Height(36).Center().Radius(12).Transition(ui.ElementTransition{Colors: true})
-				if i == selected {
-					ink = t.Text
-					pill.Background(t.Surface).Shadow(0, 2, 4, 0, t.Text.Alpha(.06))
-				}
-				pill.Children(func() {
-					ui.Text(c, label).FontSize(14).TextColor(ink).MinWidth(0).SingleLine().Ellipsis("…")
+			active := func() bool { return index() == i }
+			ui.Box().Key(i).Style(flexColumn, s.Height(s.Fill), centered).Role(ui.RoleTab).Label(label).
+				AccessSelected(active).Disabled(disabled).OnClick(func() { choose(i) }).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(36), centered, s.Radius(12), ui.Animate(&ui.Transition{Colors: true}),
+					s.TextColor(s.Palette.TextMuted), s.When(active, s.Background(s.Palette.Surface), s.TextColor(s.Palette.Text),
+						s.Shadow(s.BoxShadow{Y: 2, Blur: 4, Color: s.Palette.Text.Alpha(.06)}))).Children(func() {
+					ui.Text(label).Style(s.FontSize(14), s.MinWidth(0), singleLine)
 				})
 			})
 		}
 	})
 }
 
-// LabelValue lets the value drop below the label before either is clipped.
-// The parent row owns the leading icon, disclosure arrow and hit target.
-func LabelValue(c *ui.Context, title, value string) {
-	t := c.Theme()
+func LabelValue(_ *ui.Context, title, value string) {
 	if value == "" {
-		ui.Text(c, title).FontSize(16).TextColor(t.Text).MinWidth(0).Grow(1).Basis(0).MaxLines(2)
+		ui.Text(title).Style(s.FontSize(16), s.TextColor(s.Palette.Text), flexColumn, s.MaxLines(2))
 		return
 	}
-	ui.Row(c).Grow(1).Basis(0).MinWidth(0).Wrap().Justify(ui.SpaceBetween).AlignItems(ui.Center).GapX(8).GapY(2).Children(func() {
-		ui.Text(c, title).FontSize(16).TextColor(t.Text).MaxWidthPercent(100).SingleLine().Ellipsis("…")
-		ui.Text(c, value).FontSize(14).TextColor(t.TextMuted).MaxWidthPercent(100).SingleLine().Ellipsis("…")
+	ui.Row().Style(flexColumn, s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center), s.GapX(8), s.GapY(2)).Children(func() {
+		ui.Text(title).Style(s.FontSize(16), s.TextColor(s.Palette.Text), s.MaxWidth(s.Fill), singleLine)
+		ui.Text(value).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.MaxWidth(s.Fill), singleLine)
 	})
 }

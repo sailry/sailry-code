@@ -1,211 +1,156 @@
-//go:build !mygo1
-
 package attention
 
 import (
+	"reflect"
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
+	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-type viewTheme = ui.Theme
-type viewColor = ui.Color
-type viewSignals struct{}
+// Only a navigation change or a new report replaces a page. Live steps,
+// notices, editing and overlays have their own bindings inside that page.
+type route struct {
+	focus, composing string
+	item             bool
+}
+type viewState struct {
+	route                                            route
+	section                                          *taskSection
+	confirm, notice, listErr, turn                   string
+	reading, sending, blocked, uncertain             bool
+	live, watchFailed, canGuide, hasRevision, loaded bool
+	visible, readID                                  int
+}
+type viewSignals struct {
+	state    *ui.Signal[viewState]
+	requests *ui.Signal[[]request]
+	selected *ui.Signal[*request]
+	steps    *ui.Signal[[]inbox.Step]
+}
 
-func (v *View) publish() {}
+func (v *View) state() viewState {
+	return viewState{
+		route: route{v.focus, v.composing, v.item != nil}, section: v.section, confirm: v.confirm,
+		notice: v.notice, listErr: v.listErr, turn: v.live.turn,
+		reading: v.reading, sending: v.sending, blocked: v.blocked(), uncertain: v.uncertain != nil,
+		live: v.live.live, watchFailed: v.watchFailed, canGuide: v.canGuide(), hasRevision: num(v.scope, "revision") > 0,
+		visible: v.visible, readID: v.readID, loaded: v.report != nil,
+	}
+}
+func (v *View) pendingRequests() []request {
+	if !v.live.live {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(v.live.requests), func(r request) bool { return v.resolved[r.id] })
+}
+func (v *View) currentRequest() *request {
+	if r := v.selected(); r != nil && v.live.live {
+		current := *r
+		return &current
+	}
+	return nil
+}
+func equal[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
+func (v *View) publish() {
+	if b := v.signals; b != nil {
+		b.state.Set(v.state())
+		b.requests.Set(v.pendingRequests())
+		b.selected.Set(v.currentRequest())
+		b.steps.Set(v.live.steps)
+	}
+}
 
 func (v *View) Draw(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Height(56).Shrink(0).PaddingX(16).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Box(c).Size(44, 44).Center().Radius(22).Background(t.Surface).Role(ui.RoleButton).Label(i18n.T("common_back")).OnClick(func() {
+	b := &viewSignals{
+		state:    ui.NewSignal(v.state()),
+		requests: ui.NewSignalFunc(v.pendingRequests(), equal[[]request]),
+		selected: ui.NewSignalFunc(v.currentRequest(), equal[*request]),
+		steps:    ui.NewSignalFunc(v.live.steps, slices.Equal[[]inbox.Step]),
+	}
+	v.signals = b
+	// The panel owns Close. A temporarily covered page may mount again.
+	ui.OnCleanup(func() {
+		if v.signals == b {
+			v.signals = nil
+		}
+	})
+	state := b.state.Get
+	t := &s.Palette
+	ui.Row().Style(s.Width(s.Fill), s.Height(56), s.Shrink(0), s.PaddingX(16), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Box().Style(s.Size(44), centered, s.Radius(22), s.Background(t.Surface)).Role(ui.RoleButton).Label(func() string { c.Locale(); return i18n.T("common_back") }).OnClick(func() {
 			if !v.Back() {
 				v.exit()
 			}
-		}).Children(func() { icon(c, backIcon, 21, t.Text) })
-		viewport.PageTitle(c, v.heading(), v.Recovering)
-		if v.client != nil && v.composing == "" {
-			ui.Box(c).Size(44, 44).Center().Radius(22).Background(t.Surface).Role(ui.RoleButton).Label(i18n.T("common_refresh")).Disabled(v.blocked() || v.reading).OnClick(v.refresh).Children(func() { icon(c, refreshIcon, 20, t.Text) })
-		} else {
-			ui.Box(c).Width(44)
-		}
+		}).Children(func() { icon(backIcon, 21, t.Text) })
+		ui.DynamicOn(func() string { c.Locale(); state(); b.selected.Get(); return v.heading() }, func(title string) { viewport.PageTitle(c, title, v.Recovering) })
+		ui.Show(func() bool { return state().route.composing == "" && v.client != nil }, func() {
+			ui.Box().Style(s.Size(44), centered, s.Radius(22), s.Background(t.Surface)).Role(ui.RoleButton).Label(func() string { c.Locale(); return i18n.T("common_refresh") }).Disabled(func() bool { p := state(); return p.blocked || p.reading }).OnClick(v.refresh).Children(func() { icon(refreshIcon, 20, t.Text) })
+		}, func() { ui.Box().Style(s.Width(44)) })
 	})
-	if v.sending {
-		ui.Text(c, i18n.T("task_submitting")).FontSize(14).TextColor(t.TextMuted).Padding(8, 18)
-	} else if v.notice != "" {
-		ui.Text(c, v.notice).FontSize(14).TextColor(t.Text).Padding(8, 18)
-	}
-	if v.uncertain != nil && !v.sending {
-		button(c, i18n.T("common_check_result"), t.Accent, func() {
+	ui.Show(func() bool { p := state(); return p.sending || p.notice != "" }, func() {
+		ui.Text(func() string {
+			p := state()
+			if p.sending {
+				c.Locale()
+				return i18n.T("task_submitting")
+			}
+			return p.notice
+		}).Style(s.FontSize(14), s.TextColor(t.Text), s.When(func() bool { return state().sending }, s.TextColor(t.TextMuted)), s.Padding(8, 18))
+	})
+	ui.Show(func() bool { p := state(); return p.uncertain && !p.sending }, func() {
+		button(i18n.T("common_check_result"), t.Accent, func() {
 			if op := v.uncertain; op != nil {
 				v.send(*op)
 			}
 		})
+	})
+	type page struct {
+		route
+		locale string
 	}
-	switch {
-	case v.focus != "":
-		v.requestPage(c.Key(v.focus))
-	case v.composing != "":
-		v.composePage(c.Key(v.composing))
-	case v.item != nil:
-		if v.reading {
-			empty(c, taskIcon, i18n.T("task_loading_one"), "", nil)
-		} else if v.report != nil {
-			v.detail(c.Key(itemLabel(v.item)))
-		} else if v.listErr != "" {
-			empty(c, errorIcon, v.listErr, i18n.T("common_retry"), v.refresh)
-		}
-	default:
-		v.board(c.Key("list"))
-	}
-	if v.section != nil {
-		v.sectionDrawer(c)
-	} else if v.confirm != "" {
-		v.confirmAction(c)
-	}
-}
-
-func (v *View) board(c *ui.Context) {
-	t := c.Theme()
-	waiting := str(v.scope, "session") != "" && !v.live.live
-	if !v.hasPending() && !v.canGuide() && len(v.rows) == 0 {
+	ui.DynamicOn(func() page { return page{state().route, c.Locale()} }, func(p page) {
 		switch {
-		case waiting && v.watchFailed:
-			empty(c, alertIcon, i18n.T("task_waiting_reconnect"), i18n.T("common_retry"), v.refresh)
-		case v.listErr != "":
-			empty(c, errorIcon, v.listErr, i18n.T("common_retry"), v.refresh)
-		case waiting || v.reading:
-			empty(c, taskIcon, i18n.T("task_loading_list"), "", nil)
-		case str(v.scope, "session") != "":
-			empty(c, taskIcon, i18n.T("task_empty"), i18n.T("task_return_to_chat"), v.exit)
-		default:
-			empty(c, taskIcon, i18n.T("task_empty"), "", nil)
-		}
-		return
-	}
-	ui.Column(c).Fill().Padding(6, 16, 10, 16).Children(func() {
-		viewport.Sections(c).Children(func() {
-			ui.Column(c).FillWidth().Gap(viewport.CardGap).Disabled(v.blocked()).Children(func() {
-				if waiting {
-					if v.watchFailed {
-						label(c, i18n.T("request_unavailable"), t.Warning)
-					} else {
-						label(c, i18n.T("common_connecting"), t.TextMuted)
-					}
-				}
-				v.groups(c)
-				if v.reading {
-					label(c, i18n.T("task_loading_list"), t.TextMuted)
+		case p.focus != "":
+			type decision struct {
+				request      *request
+				live, failed bool
+			}
+			ui.DynamicOn(func() decision { q := state(); return decision{b.selected.Get(), q.live, q.watchFailed} }, func(decision) { v.requestPage(c) })
+		case p.composing == "guide":
+			ui.DynamicOn(func() bool { q := state(); return q.canGuide && v.guideFor == q.turn }, func(bool) { v.composePage(c) })
+		case p.composing != "":
+			v.composePage(c)
+		case p.item:
+			type reportState struct {
+				reading, loaded bool
+				err             string
+				generation      int
+			}
+			ui.DynamicOn(func() reportState { q := state(); return reportState{q.reading, q.loaded, q.listErr, q.readID} }, func(report reportState) {
+				if report.reading {
+					empty(taskIcon, i18n.T("task_loading_one"), "", nil)
+				} else if v.report != nil {
+					v.detail(c)
 				} else if v.listErr != "" {
-					label(c, v.listErr, t.Warning)
+					empty(errorIcon, v.listErr, i18n.T("common_retry"), v.refresh)
 				}
 			})
-		})
-	})
-}
-
-func (v *View) groups(c *ui.Context) {
-	t := c.Theme()
-	rows := v.rows[:min(v.visible, len(v.rows))]
-	for group, title := range []string{i18n.T("task_needs_attention"), i18n.T("common_in_progress"), i18n.T("task_history")} {
-		requests, guide := group == 0 && v.hasPending(), group == 1 && v.canGuide()
-		if !requests && !guide && !slices.ContainsFunc(rows, func(item obj) bool { return priority(item) == group }) {
-			continue
-		}
-		viewport.Card(c.Key(group)).Padding(4, 16, 6, 16).Children(func() {
-			ui.Row(c).FillWidth().Height(40).Sticky().Top(0).Background(t.Surface).AlignItems(ui.Center).Children(func() { ui.Text(c, title).TextColor(t.TextMuted).FontSize(14) })
-			first := true
-			next := func() {
-				if !first {
-					divider(c, 48)
-				}
-				first = false
-			}
-			if requests {
-				for _, r := range v.live.requests {
-					if !v.resolved[r.id] {
-						next()
-						v.requestRow(c.Key(r.id), r)
-					}
-				}
-			}
-			if guide {
-				next()
-				v.actionRow(c, waitIcon, i18n.T("task_guide_running"), v.beginGuide)
-			}
-			for _, item := range rows {
-				if priority(item) == group {
-					next()
-					v.row(c.Key(itemLabel(item)), item)
-				}
-			}
-		})
-	}
-	if v.visible < len(v.rows) {
-		button(c, i18n.T("task_show_more"), t.TextMuted, func() { v.visible += 40 })
-	}
-}
-
-func (v *View) avatar(c *ui.Context, sub subject, glyph *ui.SVG, size float32) {
-	if draw, ok := v.scope["avatar"].(func(*ui.Context, string, bool, float32)); ok && sub.id != "" {
-		draw(c, sub.id, sub.group, size)
-		return
-	}
-	tile(c, glyph, size, c.Theme().Accent)
-}
-
-func (v *View) owner(c *ui.Context, item obj, status string) {
-	t := c.Theme()
-	sub := v.subject(item)
-	if sub.name == "" {
-		return
-	}
-	if title := str(item, "title"); (status != "" || v.composing != "") && title != "" {
-		sub.caption = title
-	}
-	ui.Row(c).FillWidth().MinHeight(52).AlignItems(ui.Center).Gap(12).Children(func() {
-		v.avatar(c, sub, chatIcon, 40)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, sub.name).SingleLine().Ellipsis("…").FontSize(16).TextColor(t.Text)
-			if sub.caption != "" {
-				ui.Text(c, sub.caption).SingleLine().Ellipsis("…").FontSize(14).TextColor(t.TextMuted)
-			}
-		})
-		if status != "" {
-			ink := t.Warning
-			if v.composing == "guide" {
-				ink = t.Accent
-			}
-			badge(c, status, ink)
+		default:
+			v.board(c)
 		}
 	})
-}
-
-func (v *View) row(c *ui.Context, item obj) {
-	t := c.Theme()
-	status, ink := taskState(t, item)
-	glyph := taskIcon
-	if item["status"] == "failed" {
-		glyph = errorIcon
-	} else if item["status"] == "in_progress" && str(item, "needs_input") == "" {
-		glyph = waitIcon
-	}
-	ui.Row(c).FillWidth().MinHeight(58).AlignItems(ui.Center).PaddingY(8).Gap(8).Role(ui.RoleButton).Label(taskTitle(item)).OnClick(func() {
-		if v.blocked() || v.reading {
-			return
+	ui.DynamicOn(func() *taskSection { return state().section }, func(part *taskSection) {
+		if part != nil {
+			v.sectionDrawer(c, part)
 		}
-		v.item = item
-		if v.client == nil {
-			v.report = item
-			v.notice = ""
-		} else {
-			v.refresh()
+	})
+	ui.DynamicOn(func() string { return state().confirm }, func(action string) {
+		if action != "" {
+			v.confirmAction(c)
 		}
-	}).Children(func() {
-		tile(c, glyph, 38, ink)
-		ui.Text(c, str(item, "title")).FontSize(16).TextColor(t.Text).Grow(1).MinWidth(0).Basis(0).MaxLines(2).Ellipsis("…")
-		badge(c, status, ink)
-		arrow(c)
 	})
 }

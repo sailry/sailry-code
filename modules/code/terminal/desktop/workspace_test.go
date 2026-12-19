@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -126,11 +124,11 @@ func TestProjectAndConversationTerminals(t *testing.T) {
 			}
 			return false
 		})
-		w.Tester.RightClickAt(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+		w.Tester.RightClickAt(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
 		if err := w.Tester.ChooseMenuItem(support.Label("close")); err != nil {
 			t.Fatal(err)
 		}
-		w.Tester.Move(1, 1)
+		w.Tester.MoveTo(ui.Point{X: 1, Y: 1})
 		w.Await("closing a live terminal did not ask for confirmation", func() bool {
 			return w.Tester.HasText(support.Label("workspace_close_terminal"))
 		})
@@ -160,7 +158,7 @@ func TestDirectionalSplitStartsWorkspaceTerminal(t *testing.T) {
 	folder := t.TempDir()
 	pr := w.CreateProject("Split fixture", folder)
 	session := w.OpenProjectSession(pr.ID)
-	w.Tester.SetSize(1560, 860)
+	w.Tester.Resize(1560, 860)
 	w.Tester.Frame()
 	if err := w.Tester.Click(support.Label("composer")); err != nil {
 		t.Fatal(err)

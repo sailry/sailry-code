@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package worktreesdesktop_test
 
 import (
@@ -250,7 +248,7 @@ func runGit(t *testing.T, root string, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-func controlCount(w *support.Window, role ui.Role, name string) int {
+func controlCount(w *support.Window, role ui.AccessRole, name string) int {
 	count := 0
 	for _, control := range w.Tester.AccessAll() {
 		if control.Role == role && control.Name == name && !control.Offscreen && control.Bounds.W > 0 && control.Bounds.H > 0 {
@@ -260,7 +258,7 @@ func controlCount(w *support.Window, role ui.Role, name string) int {
 	return count
 }
 
-func clickControl(t *testing.T, w *support.Window, role ui.Role, name string) {
+func clickControl(t *testing.T, w *support.Window, role ui.AccessRole, name string) {
 	t.Helper()
 	var chosen ui.AccessInfo
 	w.Await("no enabled control "+name, func() bool {
@@ -275,7 +273,7 @@ func clickMenuChoice(t *testing.T, w *support.Window, name string) {
 	t.Helper()
 	var chosen ui.AccessInfo
 	w.Await("no enabled menu choice "+name, func() bool {
-		for _, role := range []ui.Role{ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio} {
+		for _, role := range []ui.AccessRole{ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio} {
 			if entry, ok := w.Tester.AccessByRole(role, name); ok && !entry.Disabled && !entry.Offscreen {
 				// The popup can still be moving on the first visible frame.
 				stable := entry.Bounds.W > 0 && entry.Bounds.H > 0 && entry.Bounds == chosen.Bounds

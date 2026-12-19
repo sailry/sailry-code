@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -7,20 +5,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
 func TestFeedbackMetaLayout(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			mode := theme.Light
 			if dark {
 				mode = theme.Dark
 			}
 			theme.Apply(c, "", mode)
-			ui.Row(c).FillWidth().Children(func() { feedbackMetaRow(c, feedbackMeta("project", "", "CODE-1", "3 events"), true) })
+			ui.Row().Style(style.Width(style.Fill)).Children(func() { feedbackMetaRow(c, feedbackMeta("project", "", "CODE-1", "3 events"), true) })
 		}, 380, 90)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 		a, ok1 := tt.Find("project")

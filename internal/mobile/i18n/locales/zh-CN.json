@@ -828,7 +828,6 @@
   "task_updated": "任务已更新",
   "task_waiting_reconnect": "等待电脑重新连接",
   "terminal_claim_progress": "正在接管终端",
-  "terminal_claim_status": "接管中",
   "terminal_clipboard_is_empty": "剪贴板为空",
   "terminal_confirm_paste": "确认粘贴",
   "terminal_connect_first": "连接电脑后可运行命令",

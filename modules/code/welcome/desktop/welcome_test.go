@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -7,26 +5,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
 func TestWordmarkSweep(t *testing.T) {
 	for _, tc := range []struct{ effects, reduced bool }{{true, false}, {true, true}, {false, false}} {
-		tt := ui.NewTester(func(c *ui.Context) {
+		var c *ui.Context
+		tt := ui.NewTester(func() {
+			c = ui.Current()
 			theme.Apply(c, "", theme.Dark)
 			heading(c, 500, tc.effects)
 		}, 500, 48)
+		t.Cleanup(tt.Close)
 		tt.SetPreferences(ui.Preferences{ReduceMotion: tc.reduced})
 		tt.Frame()
-		now := tt.Now()
-		tt.Advance(now.Truncate(sweepPeriod).Add(sweepPeriod + time.Second).Sub(now))
+		now := c.Now()
+		// Advance ends with a frame, which also moves the clock by 16 ms.
+		const frame = 16 * time.Millisecond
+		tt.Advance(now.Truncate(sweepPeriod).Add(sweepPeriod+time.Second).Sub(now) - frame)
 		start := bytes.Clone(tt.Image().Pix)
-		tt.Advance(sweepPeriod / 2)
+		tt.Advance(sweepPeriod/2 - frame)
 		if bytes.Equal(start, tt.Image().Pix) != (tc.reduced || !tc.effects) {
 			t.Fatalf("unexpected sweep motion with %+v", tc)
 		}
-		tt.Advance(sweepPeriod / 2)
+		tt.Advance(sweepPeriod/2 - frame)
 		if !bytes.Equal(start, tt.Image().Pix) {
 			t.Fatal("wordmark did not repeat after one cycle")
 		}
@@ -36,10 +40,12 @@ func TestWordmarkSweep(t *testing.T) {
 func TestWordmarkPixelGrid(t *testing.T) {
 	// An odd window width puts the centered mark at a fractional origin.
 	for _, scale := range []float32{1, 1.5, 2} {
-		window := ui.NewTester(func(c *ui.Context) {
+		window := ui.NewTester(func() {
+			c := ui.Current()
 			theme.Apply(c, "", theme.Dark)
-			ui.Box(c).Fill().Background(theme.Of(c).Background).Children(func() { heading(c, 501, false) })
+			ui.Box().Style(style.Size(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { heading(c, 501, false) })
 		}, 501, 54)
+		t.Cleanup(window.Close)
 		window.SetScale(scale)
 		window.Frame()
 		img := window.Image()

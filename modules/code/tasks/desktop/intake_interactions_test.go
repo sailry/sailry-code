@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -11,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -31,23 +30,27 @@ func TestFeedbackListSelection(t *testing.T) {
 	v := intakeWindow{b: b, tab: pendingTab, folded: map[string]bool{}}
 	cat := i18n.New(Locales)
 	var dialog *promotion
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c.Key("list")).Grow(1).MinWidth(0).FillHeight().Children(func() { v.render(c) })
-			ui.Column(c.Key("details")).Width(320).FillHeight().Children(func() { v.details(c) })
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("list").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() { v.render(c) })
+			ui.Column().Key("details").Style(style.Width(320), style.Height(style.Fill)).Children(func() { v.details(c) })
 		})
 		dialog = promotionOf(c)
 	}, 1240, 750)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
 	frame()
 	pick := func(i int, mods ui.Modifiers, n int) {
 		t.Helper()
-		if err := tt.ClickWith(mods, fmt.Sprintf("Alert %03d", i)); err != nil {
+		tt.HoldModifiers(mods)
+		if err := tt.Click(fmt.Sprintf("Alert %03d", i)); err != nil {
 			t.Fatal(err)
 		}
+		tt.HoldModifiers(0)
 		frame()
 		if got := len(v.selectedFeedback()); got != n {
 			t.Fatalf("row %d mods %d: selected %d, want %d", i, mods, got, n)
@@ -109,6 +112,7 @@ func TestFeedbackListSelection(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	frame()
 	v.query = "Alert 00"
+	v.filters.bump()
 	frame()
 	tt.Key(ui.Ctrl, ui.KeyA)
 	frame()
@@ -132,6 +136,7 @@ func TestFeedbackListSelection(t *testing.T) {
 	}
 	v.folded[dayKey(now)] = true
 	v.groupsDirty = true
+	v.foldChanged.bump()
 	frame()
 	if len(v.selectedFeedback()) != 0 {
 		t.Fatal("collapsed items selected")
@@ -150,16 +155,14 @@ func TestInboxCopyLinkedIDs(t *testing.T) {
 	v := intakeWindow{b: b, tab: confirmTab, folded: map[string]bool{}}
 	cat := i18n.New(Locales)
 	var toast string
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		v.render(c)
-		ui.ToastViewportBase(c, func(_ ui.Element, messages []ui.Toast) {
-			for _, message := range messages {
-				toast = message.Title
-			}
-		})
+		ui.ToastViewportBase(func(ui.Element) {}, func(msg ui.ToastParts) { toast = msg.Title })
 	}, 1024, 750)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	copyRow := func(title, action, want, message string) {
 		t.Helper()
@@ -200,9 +203,9 @@ func TestSourceSyncBusyAndResult(t *testing.T) {
 			b.state.Sources = []service.ProjectSource{src}
 			b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
 			var jobs []func()
-			var posts []func(*ui.Context)
+			var dispatch *ui.Context
 			b.services.Async = func(fn func()) bool { jobs = append(jobs, fn); return true }
-			b.services.Post = func(fn func(*ui.Context)) bool { posts = append(posts, fn); return true }
+			b.services.Post = func(fn func(*ui.Context)) bool { dispatch.Post(func() { fn(dispatch) }); return true }
 			b.services.Execute = func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
 				call := req.Command.Data.(*protocol.NativeModuleCall)
 				if call.Action != "source_poll_now" || !strings.Contains(string(call.Input), `"summary_only":true`) {
@@ -213,28 +216,22 @@ func TestSourceSyncBusyAndResult(t *testing.T) {
 			v := intakeWindow{b: b, tab: sourcesTab}
 			cat := i18n.New(Locales)
 			var toast string
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
-				for len(posts) > 0 {
-					fn := posts[0]
-					posts = posts[1:]
-					fn(c)
-				}
+				dispatch = c
 				v.details(c)
-				ui.ToastViewportBase(c, func(_ ui.Element, toasts []ui.Toast) {
-					for _, msg := range toasts {
-						toast = msg.Title
-					}
-				})
+				ui.ToastViewportBase(func(ui.Element) {}, func(msg ui.ToastParts) { toast = msg.Title })
 			}, 410, 700)
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			sync, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_sources_poll_now"))
 			if !ok {
 				t.Fatal(tt.Texts())
 			}
-			tt.ClickAt(sync.Bounds.X+16, sync.Bounds.Y+16)
+			tt.ClickAt(ui.Point{X: sync.Bounds.X + 16, Y: sync.Bounds.Y + 16})
 			tt.Frame()
 			busy, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_sync_busy"))
 			if !ok || !busy.Disabled || !busy.Busy || busy.Bounds != sync.Bounds {
@@ -266,12 +263,18 @@ func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
 	}
 	var preview []string
-	tt := ui.NewTester(func(c *ui.Context) {
+	selected := ui.NewSignal(item.ID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		preview = feedbackPreview(c, item, "")
-		renderFeedbackBody(c, s, item)
+		ui.Dynamic(func() {
+			selected.Get()
+			preview = feedbackPreview(c, item, "")
+			renderFeedbackBody(c, s, item)
+		})
 	}, 320, 720)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if !slices.Equal(preview, []string{"API-12", "Events 12"}) || tt.HasText("Duplicate stack") || !tt.HasText("flexLayout") || !tt.HasText("runInterface") {
@@ -286,6 +289,7 @@ func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 	}
 	item = service.TriageItem{ID: 2, Summary: strings.Repeat("Timeout\n", 25) + "trace tail"}
 	detail = service.FallbackTriageDetail(item)
+	selected.Set(item.ID)
 	tt.Frame()
 	if tt.HasText("trace tail") || !tt.HasText(cat.In("en", "tasks_feedback_body")) {
 		t.Fatalf("long fallback not folded: %v", tt.Texts())
@@ -325,7 +329,8 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 			}
 			cat := i18n.New(Locales)
 			var d *sourcesDialogState
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
 				if d == nil {
@@ -334,6 +339,7 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 				}
 				renderSourcesDialog(c, b, true)
 			}, 900, 900)
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			tt.Advance(time.Second)
@@ -342,7 +348,7 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 			if !ok {
 				t.Fatal("missing save button")
 			}
-			tt.ClickAt(save.Bounds.X+10, save.Bounds.Y+10)
+			tt.ClickAt(ui.Point{X: save.Bounds.X + 10, Y: save.Bounds.Y + 10})
 			tt.Frame()
 			if d.open || saves != 1 || mode == service.SourceCollect && polls != 1 || mode != service.SourceCollect && polls != 0 {
 				t.Fatalf("mode %q: saved %d, polled %d, problem %q", mode, saves, polls, d.problem)
@@ -356,16 +362,14 @@ func TestStackInspectorModes(t *testing.T) {
 	const fn = "sailry_node_runtime::logging::report::Events::on_event"
 	frames := []service.TriageStackFrame{{Folded: 4, Header: "Startup"}, {Function: fn}, {Folded: 33}, {Function: "rquickjs_core::class::ffi::VTable::call_impl::<T>"}, {Function: "run", Location: "app.go:8", InApp: true, Culprit: true}}
 	var toast string
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		feedbackSection(c, service.TriageDetailSection{ID: "stacktrace", Frames: frames})
-		ui.ToastViewportBase(c, func(_ ui.Element, toasts []ui.Toast) {
-			for _, msg := range toasts {
-				toast = msg.Title
-			}
-		})
+		ui.ToastViewportBase(func(ui.Element) {}, func(msg ui.ToastParts) { toast = msg.Title })
 	}, 320, 750)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
 	frame()

@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -7,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -36,6 +35,7 @@ var engineeringSourceKinds = []service.SourceKind{
 }
 
 type sourcesDialogState struct {
+	fields, routing, options, status     revision
 	advanced                             bool
 	mode, instructions                   string
 	selected                             []protocol.ProjectID
@@ -57,13 +57,7 @@ type sourcesDialogState struct {
 	problem                              string
 }
 
-type sourcesDialogKey struct{}
-
-func sourcesDialogOf(c *ui.Context) *sourcesDialogState {
-	return ui.Local(c.Root(), sourcesDialogKey{}, func() sourcesDialogState {
-		return sourcesDialogState{kind: service.SourceKindGitHubRepo}
-	})
-}
+func sourcesDialogOf(c *ui.Context) *sourcesDialogState { return &windowFor(c).sources }
 
 func (b *boardView) editSource(c *ui.Context, src *service.ProjectSource, contact string) {
 	d := sourcesDialogOf(c)
@@ -79,6 +73,7 @@ func (b *boardView) editSource(c *ui.Context, src *service.ProjectSource, contac
 		d.startEdit(*src)
 	}
 	b.connectorAccounts(true)
+	windowFor(c).sourceEditor.bump()
 }
 
 func (d *sourcesDialogState) changeKind(kind service.SourceKind) {
@@ -92,6 +87,7 @@ func (d *sourcesDialogState) changeKind(kind service.SourceKind) {
 	case service.SourceKindBitbucketRepo:
 		d.includePRs = true
 	}
+	d.fields.bump()
 }
 
 func (d *sourcesDialogState) repository() bool {
@@ -107,17 +103,17 @@ func (d *sourcesDialogState) renderFeeds(c *ui.Context, locked bool) {
 		return
 	}
 	renderStackedField(c, "feeds", i18n.T(c, "tasks_sources_feeds"), true, func() {
-		ui.Row(c.Key("choices")).FillWidth().Gap(14).Wrap().Children(func() {
+		ui.Row().Key("choices").Style(style.Width(style.Fill), style.Gap(14), style.Wrap(true)).Children(func() {
 			if d.kind != service.SourceKindBitbucketRepo || d.includeIssues {
-				ui.Checkbox(c.Key("issues"), &d.includeIssues, "Issues").Disabled(locked)
+				ui.Checkbox(draftField(&d.includeIssues), "Issues").Key("issues").Disabled(locked)
 			}
 			label := "Pull requests"
 			if d.kind == service.SourceKindGitLabProject {
 				label = "Merge requests"
 			}
-			ui.Checkbox(c.Key("prs"), &d.includePRs, label).Disabled(locked)
+			ui.Checkbox(draftField(&d.includePRs), label).Key("prs").Disabled(locked)
 			if d.kind != service.SourceKindGiteaRepo && d.kind != service.SourceKindGiteeRepo {
-				ui.Checkbox(c.Key("ci"), &d.includeCI, i18n.T(c, "tasks_sources_ci")).Disabled(locked)
+				ui.Checkbox(draftField(&d.includeCI), i18n.T(c, "tasks_sources_ci")).Key("ci").Disabled(locked)
 			}
 		})
 	})
@@ -203,307 +199,343 @@ func matchingConnectorAccounts(all []connectorAccountOption, kind service.Source
 }
 
 func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
-	d := sourcesDialogOf(c)
-	if !d.open {
-		return
-	}
-	pal := theme.Of(c)
-	w, h := c.Size()
-	width := min(w-64, float32(520))
-	open := d.open
-	closeDialog := func() {
-		if d.busy {
+	w := mountTaskWindow(c)
+	projection := b.observe(c)
+	ui.Dynamic(func() {
+		w.sourceEditor.read()
+		d := &w.sources
+		if !d.open {
 			return
 		}
-		d.open = false
-		d.problem = ""
-	}
+		pal := theme.Of(c)
+		size := c.Size()
+		open := ui.NewSignal(true)
+		closeDialog := func() {
+			if d.busy {
+				return
+			}
+			d.open = false
+			d.problem = ""
+			w.sourceEditor.bump()
+		}
 
-	targetRequiredMsg := i18n.T(c, "tasks_sources_err_target_required")
-	ownerRepoErrMsg := i18n.T(c, "tasks_sources_err_owner_repo")
-	orgProjErrMsg := i18n.T(c, "tasks_sources_err_org_project")
-	noAccErrMsg := i18n.T(c, "tasks_sources_no_account")
-	savedMsg := i18n.T(c, "tasks_sources_saved")
-	save := func() {
-		if !canWrite || d.busy {
-			return
-		}
-		target := strings.TrimSpace(d.target)
-		if target == "" {
-			d.problem = targetRequiredMsg
-			return
-		}
-		var src service.ProjectSource
-		if d.sourceID != "" {
-			for _, existing := range b.snapshot().Sources {
-				if existing.ID == d.sourceID {
-					src = existing
-					break
+		targetRequiredMsg := i18n.T(c, "tasks_sources_err_target_required")
+		ownerRepoErrMsg := i18n.T(c, "tasks_sources_err_owner_repo")
+		orgProjErrMsg := i18n.T(c, "tasks_sources_err_org_project")
+		noAccErrMsg := i18n.T(c, "tasks_sources_no_account")
+		savedMsg := i18n.T(c, "tasks_sources_saved")
+		save := func() {
+			defer d.status.bump()
+			if !canWrite || d.busy {
+				return
+			}
+			target := strings.TrimSpace(d.target)
+			if target == "" {
+				d.problem = targetRequiredMsg
+				return
+			}
+			var src service.ProjectSource
+			if d.sourceID != "" {
+				for _, existing := range b.snapshot().Sources {
+					if existing.ID == d.sourceID {
+						src = existing
+						break
+					}
 				}
 			}
-		}
-		src.ID = d.sourceID
-		if d.contact == "" {
-			d.problem = i18n.T(c, "tasks_queue_choose_owner")
-			return
-		}
-		if len(d.selected) == 0 || d.sourceID != "" && d.project == (protocol.ProjectID{}) {
-			src.AdditionalProjects = append([]protocol.ProjectID(nil), d.selected...)
-		} else {
-			src.Project = d.selected[0]
-			src.AdditionalProjects = append([]protocol.ProjectID(nil), d.selected[1:]...)
-		}
-		src.Name = d.name
-		src.Mode = d.mode
-		src.Instructions = d.instructions
-		if d.kind == service.SourceKindPlugin {
-			src.PackageID = d.plugin
+			src.ID = d.sourceID
+			if d.contact == "" {
+				d.problem = i18n.T(c, "tasks_queue_choose_owner")
+				return
+			}
+			if len(d.selected) == 0 || d.sourceID != "" && d.project == (protocol.ProjectID{}) {
+				src.AdditionalProjects = append([]protocol.ProjectID(nil), d.selected...)
+			} else {
+				src.Project = d.selected[0]
+				src.AdditionalProjects = append([]protocol.ProjectID(nil), d.selected[1:]...)
+			}
+			src.Name = d.name
+			src.Mode = d.mode
+			src.Instructions = d.instructions
+			if d.kind == service.SourceKindPlugin {
+				src.PackageID = d.plugin
+			}
+
+			src.Kind = d.kind
+			if rawAcc := strings.TrimSpace(d.accountKey); rawAcc != "" {
+				if accID, err := protocol.ParseConnectorAccountID(rawAcc); err == nil {
+					src.Account = accID
+				}
+			} else if d.kind == service.SourceKindRSSFeed {
+				src.Account = protocol.ConnectorAccountID{}
+			}
+			if d.kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
+				d.problem = noAccErrMsg
+				return
+			}
+			if d.sourceID == "" {
+				src.Enabled = true
+			}
+			src.SubscriptionContact = d.contact
+			if d.repository() && !d.includeIssues && !d.includePRs && !d.includeCI {
+				d.problem = i18n.T(c, "tasks_sources_pick_feed")
+				return
+			}
+			src.IncludeIssues, src.IncludePRs, src.IncludeCI = d.includeIssues, d.includePRs, d.includeCI
+			src.Target = target
+			src.Branch = strings.TrimSpace(d.branch)
+			src.TwoWay = service.SourceTwoWay{
+				CommentOnDelivered: d.commentOnDelivered,
+				CommentOnDone:      d.commentOnDone,
+				CloseIssueOnDone:   d.closeIssueOnDone,
+			}
+			switch d.kind {
+			case service.SourceKindGitHubRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo:
+				owner, repo, ok := strings.Cut(target, "/")
+				if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" {
+					d.problem = ownerRepoErrMsg
+					return
+				}
+				src.Owner, src.Repo = strings.TrimSpace(owner), strings.TrimSpace(repo)
+			case service.SourceKindGitLabProject:
+				src.GitLabProjectPath = target
+			case service.SourceKindLinearTeam:
+				src.LinearTeamKey = target
+			case service.SourceKindJiraProject:
+				src.JiraProjectKey = target
+			case service.SourceKindSentryProject:
+				org, proj, ok := strings.Cut(target, "/")
+				if !ok || strings.TrimSpace(org) == "" || strings.TrimSpace(proj) == "" {
+					d.problem = orgProjErrMsg
+					return
+				}
+				src.SentryOrg, src.SentryProject = strings.TrimSpace(org), strings.TrimSpace(proj)
+			case service.SourceKindRSSFeed:
+				src.FeedURL = target
+			case service.SourceKindTencentDocs, service.SourceKindDingTable, service.SourceKindWeComTable, service.SourceKindBitable:
+				src.Table, src.ResultField = target, strings.TrimSpace(d.resultField)
+			}
+			d.busy = true
+			d.problem = ""
+			b.saveEngineeringSource(src, d.expectedRev, func(saved service.ProjectSource, err error) {
+				d.busy = false
+				defer d.status.bump()
+				if err != nil {
+					d.problem = err.Error()
+					return
+				}
+				closeDialog()
+				b.postToast(kit.Done, savedMsg)
+				// Start collection immediately without advancing automatic dispatch.
+				if src.ID == "" && saved.Mode == service.SourceCollect {
+					b.syncSource(saved)
+				}
+			})
 		}
 
-		src.Kind = d.kind
-		if rawAcc := strings.TrimSpace(d.accountKey); rawAcc != "" {
-			if accID, err := protocol.ParseConnectorAccountID(rawAcc); err == nil {
-				src.Account = accID
-			}
-		} else if d.kind == service.SourceKindRSSFeed {
-			src.Account = protocol.ConnectorAccountID{}
+		title := i18n.T(c, "tasks_subscription_add")
+		if d.sourceID != "" {
+			title = i18n.T(c, "tasks_subscription_edit")
 		}
-		if d.kind.ConnectorKind() != "" && src.Account == (protocol.ConnectorAccountID{}) {
-			d.problem = noAccErrMsg
-			return
-		}
-		if d.sourceID == "" {
-			src.Enabled = true
-		}
-		src.SubscriptionContact = d.contact
-		if d.repository() && !d.includeIssues && !d.includePRs && !d.includeCI {
-			d.problem = i18n.T(c, "tasks_sources_pick_feed")
-			return
-		}
-		src.IncludeIssues, src.IncludePRs, src.IncludeCI = d.includeIssues, d.includePRs, d.includeCI
-		src.Target = target
-		src.Branch = strings.TrimSpace(d.branch)
-		src.TwoWay = service.SourceTwoWay{
-			CommentOnDelivered: d.commentOnDelivered,
-			CommentOnDone:      d.commentOnDone,
-			CloseIssueOnDone:   d.closeIssueOnDone,
-		}
-		switch d.kind {
-		case service.SourceKindGitHubRepo, service.SourceKindGiteeRepo, service.SourceKindGiteaRepo, service.SourceKindBitbucketRepo:
-			owner, repo, ok := strings.Cut(target, "/")
-			if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" {
-				d.problem = ownerRepoErrMsg
-				return
-			}
-			src.Owner, src.Repo = strings.TrimSpace(owner), strings.TrimSpace(repo)
-		case service.SourceKindGitLabProject:
-			src.GitLabProjectPath = target
-		case service.SourceKindLinearTeam:
-			src.LinearTeamKey = target
-		case service.SourceKindJiraProject:
-			src.JiraProjectKey = target
-		case service.SourceKindSentryProject:
-			org, proj, ok := strings.Cut(target, "/")
-			if !ok || strings.TrimSpace(org) == "" || strings.TrimSpace(proj) == "" {
-				d.problem = orgProjErrMsg
-				return
-			}
-			src.SentryOrg, src.SentryProject = strings.TrimSpace(org), strings.TrimSpace(proj)
-		case service.SourceKindRSSFeed:
-			src.FeedURL = target
-		case service.SourceKindTencentDocs, service.SourceKindDingTable, service.SourceKindWeComTable, service.SourceKindBitable:
-			src.Table, src.ResultField = target, strings.TrimSpace(d.resultField)
-		}
-		d.busy = true
-		d.problem = ""
-		b.saveEngineeringSource(src, d.expectedRev, func(saved service.ProjectSource, err error) {
-			d.busy = false
-			if err != nil {
-				d.problem = err.Error()
-				return
-			}
-			closeDialog()
-			b.postToast(kit.Done, savedMsg)
-			// Start collection immediately without advancing automatic dispatch.
-			if src.ID == "" && saved.Mode == service.SourceCollect {
-				b.syncSource(saved)
+		ui.Watch(open.Get, func(show, _ bool) {
+			if !show {
+				closeDialog()
 			}
 		})
-	}
+		kit.Dialog(c, open, func(panel ui.Element) {
+			panel.Label(title).Style(style.Width(func() float32 { return min(size.Get().Width-64, 520) }))
+			kit.DialogHeader(c, title)
 
-	title := i18n.T(c, "tasks_subscription_add")
-	if d.sourceID != "" {
-		title = i18n.T(c, "tasks_subscription_edit")
-	}
-	kit.Dialog(c.Key("tasks-sources-dialog"), &open, func() {
-		kit.DialogHeader(c, title)
+			ui.ScrollView().Key("body").Style(style.Width(style.Fill), style.MaxHeight(func() float32 {
+				d.status.read()
+				height := size.Get().Height - 220
+				if d.problem != "" {
+					height -= 50
+				}
+				return min(max(height, 220), 600)
+			})).Children(func() {
+				ui.Column().Key("content").Style(style.Width(style.Fill), style.Gap(kit.FormFieldGap)).Children(func() {
+					ui.Dynamic(func() {
+						d.fields.read()
+						d.status.read()
 
-		bodyHeight := h - 220
-		if d.problem != "" {
-			bodyHeight -= 50
-		}
-		ui.Scroll(c.Key("body")).FillWidth().MaxHeight(min(max(bodyHeight, 220), 600)).Children(func() {
-			ui.Column(c.Key("content")).FillWidth().Gap(kit.FormFieldGap).Children(func() {
-
-				b.mu.Lock()
-				packages := b.sourcePackages
-				b.mu.Unlock()
-				ui.Row(c.Key("provider")).FillWidth().Gap(16).Children(func() {
-					ui.Column(c.Key("type")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-						renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
-							opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
-							for _, k := range engineeringSourceKinds {
-								opts = append(opts, kit.SelectOption{Value: string(k), Label: engineeringSourceLabel(c, k)})
-							}
-							val := string(d.kind)
-							if d.kind == service.SourceKindPlugin {
-								val = "plugin:" + d.plugin
-								if d.plugin != "" && !slices.Contains(packages, d.plugin) {
-									packages = append(slices.Clone(packages), d.plugin)
-								}
-							}
-							for _, pkg := range packages {
-								opts = append(opts, kit.SelectOption{Value: "plugin:" + pkg, Label: pkg + " (" + engineeringSourceLabel(c, service.SourceKindPlugin) + ")"})
-							}
-							_, changed := kit.SelectField(c.Key("sel"), "tasks-source-kind", &val, kit.SelectProps{
-								Options:  opts,
-								Disabled: d.sourceID != "" || d.busy,
-							})
-							if changed {
-								d.changeKind(service.SourceKind(val))
-								d.plugin = ""
-								if pkg, ok := strings.CutPrefix(val, "plugin:"); ok {
-									d.plugin = pkg
-									d.kind = service.SourceKindPlugin
-								}
-								d.commentOnDelivered, d.commentOnDone, d.closeIssueOnDone = false, false, false
-								d.target = ""
-								d.branch = ""
-								d.accountKey = ""
-								d.problem = ""
-								b.connectorAccounts(true)
-							}
-						})
-					})
-					accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
-					if d.kind != service.SourceKindWebhook && d.kind != service.SourceKindPlugin && (d.kind != service.SourceKindRSSFeed || len(accounts) > 0) {
-						ui.Column(c.Key("connection")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-							renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
-								services := b.getServices()
-								inline := services.OpenConnectorAccount != nil && d.kind != service.SourceKindRSSFeed
-								ui.Row(c.Key("account-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-									ui.Column(c.Key("account-field")).Grow(1).Basis(0).MinWidth(0).Children(func() {
-										if len(accounts) == 0 {
-											key := "tasks_sources_no_account"
-											if inline {
-												key = "tasks_queue_no_account"
+						ui.Dynamic(func() {
+							projection.accounts.read()
+							b.mu.Lock()
+							packages := b.sourcePackages
+							b.mu.Unlock()
+							ui.Row().Key("provider").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+								ui.Column().Key("type").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
+										opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
+										for _, k := range engineeringSourceKinds {
+											opts = append(opts, kit.SelectOption{Value: string(k), Label: engineeringSourceLabel(c, k)})
+										}
+										val := string(d.kind)
+										if d.kind == service.SourceKindPlugin {
+											val = "plugin:" + d.plugin
+											if d.plugin != "" && !slices.Contains(packages, d.plugin) {
+												packages = append(slices.Clone(packages), d.plugin)
 											}
-											ui.Text(c.Key("no-acc"), i18n.T(c, key)).FontSize(kit.RowFont).TextColor(pal.MutedForeground)
-											return
 										}
-										accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
-										if d.kind == service.SourceKindRSSFeed {
-											accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
+										for _, pkg := range packages {
+											opts = append(opts, kit.SelectOption{Value: "plugin:" + pkg, Label: pkg + " (" + engineeringSourceLabel(c, service.SourceKindPlugin) + ")"})
 										}
-										for _, acc := range accounts {
-											label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
-											accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
-										}
-										if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
-											d.accountKey = accounts[0].ID.String()
-										}
-										kit.SelectField(c.Key("acc-sel"), "tasks-source-account", &d.accountKey, kit.SelectProps{
-											Options:  accOpts,
-											Disabled: !canWrite || d.busy,
+										chosen := ui.NewSignal(val)
+										kit.SelectField(c, "tasks-source-kind", chosen, kit.SelectProps{
+											Options:  opts,
+											Disabled: d.sourceID != "" || d.busy,
+										})
+										ui.Watch(chosen.Get, func(next, _ string) {
+											if next == val {
+												return
+											}
+											val = next
+											d.changeKind(service.SourceKind(val))
+											d.plugin = ""
+											if pkg, ok := strings.CutPrefix(val, "plugin:"); ok {
+												d.plugin = pkg
+												d.kind = service.SourceKindPlugin
+											}
+											d.commentOnDelivered, d.commentOnDone, d.closeIssueOnDone = false, false, false
+											d.target = ""
+											d.branch = ""
+											d.accountKey = ""
+											d.problem = ""
+											b.connectorAccounts(true)
 										})
 									})
-									if inline {
-										kit.IconButton(c.Key("add-account"), icons.Plus, i18n.T(c, "tasks_queue_add_account"), 32, false).Disabled(!canWrite || d.busy).OnClick(func() {
-											if services.OpenConnectorAccount(services.Node, connectorKindForSource(d.kind), func() { b.connectorAccounts(true) }) {
-												d.problem = ""
-											} else {
-												d.problem = noAccErrMsg
+								})
+								accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
+								if d.kind != service.SourceKindWebhook && d.kind != service.SourceKindPlugin && (d.kind != service.SourceKindRSSFeed || len(accounts) > 0) {
+									ui.Column().Key("connection").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+										renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
+											services := b.getServices()
+											inline := services.OpenConnectorAccount != nil && d.kind != service.SourceKindRSSFeed
+											ui.Row().Key("account-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+												ui.Column().Key("account-field").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+													if len(accounts) == 0 {
+														key := "tasks_sources_no_account"
+														if inline {
+															key = "tasks_queue_no_account"
+														}
+														ui.Text(i18n.T(c, key)).Key("no-acc").Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
+														return
+													}
+													accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
+													if d.kind == service.SourceKindRSSFeed {
+														accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
+													}
+													for _, acc := range accounts {
+														label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
+														accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
+													}
+													if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
+														d.accountKey = accounts[0].ID.String()
+													}
+													kit.SelectField(c, "tasks-source-account", draftField(&d.accountKey), kit.SelectProps{
+														Options:  accOpts,
+														Disabled: !canWrite || d.busy,
+													})
+												})
+												if inline {
+													kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_queue_add_account"), 32, false).Key("add-account").Disabled(!canWrite || d.busy).OnClick(func() {
+														if services.OpenConnectorAccount(services.Node, connectorKindForSource(d.kind), func() { b.connectorAccounts(true) }) {
+															d.problem = ""
+															d.status.bump()
+														} else {
+															d.problem = noAccErrMsg
+															d.status.bump()
+														}
+													})
+												}
+											})
+										})
+									})
+								}
+							})
+						})
+						targetLabel, placeholder := i18n.T(c, "tasks_sources_target"), i18n.T(c, "tasks_sources_target_placeholder")
+						if d.kind == service.SourceKindWebhook {
+							targetLabel, placeholder = i18n.T(c, "tasks_hook_target"), i18n.T(c, "tasks_hook_target_placeholder")
+						} else if d.kind.TableSource() {
+							targetLabel = i18n.T(c, "tasks_table")
+							placeholder = i18n.T(c, "tasks_table_hint_"+d.kind.Provider())
+						}
+						renderStackedField(c, "target", targetLabel, true, func() {
+							ui.TextInput(draftField(&d.target)).Label(targetLabel).Placeholder(placeholder).
+								Style(style.Width(style.Fill)).Disabled(!canWrite || d.busy || (d.kind == service.SourceKindWebhook || d.kind == service.SourceKindPlugin) && d.sourceID != "")
+						})
+						d.renderFeeds(c, !canWrite || d.busy)
+						if d.kind == service.SourceKindGitHubRepo && d.includeCI {
+							renderStackedField(c, "branch", i18n.T(c, "tasks_sources_branch"), false, func() {
+								ui.TextInput(draftField(&d.branch)).Label(i18n.T(c, "tasks_sources_branch")).
+									Placeholder("main").Style(style.Width(style.Fill)).Disabled(!canWrite || d.busy)
+							})
+						}
+
+						fixed := protocol.ProjectID{}
+						if d.sourceID != "" {
+							fixed = d.project
+						}
+						projectPicker(c, i18n.T(c, "tasks_queue_scope"), b.availableProjects(), &d.selected, fixed, d.busy || !canWrite, fixed != (protocol.ProjectID{}), d.routing.bump)
+
+						ui.Dynamic(func() {
+							d.routing.read()
+							ui.Row().Key("routing").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+								ui.Column().Key("team").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() { b.contactPicker(c, &d.contact, d.busy || !canWrite || d.sourceID != "" && d.contact != "") })
+								ui.Column().Key("mode").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() { d.renderHandling(c, !canWrite || d.busy) })
+							})
+							ui.Dynamic(func() {
+								d.options.read()
+								d.renderMore(c)
+								if d.advanced {
+									label := i18n.T(c, "tasks_queue_name")
+									renderStackedField(c, "name", label, false, func() {
+										ui.TextInput(draftField(&d.name)).Label(label).Placeholder(i18n.T(c, "tasks_sources_name_placeholder")).Style(style.Width(style.Fill)).Disabled(!canWrite || d.busy)
+									})
+									label = i18n.T(c, "tasks_instructions")
+									renderStackedField(c, "notes", label, false, func() {
+										ui.TextInput(draftField(&d.instructions)).Label(label).Placeholder(i18n.T(c, "tasks_sources_instructions_placeholder")).Style(style.Width(style.Fill)).Disabled(!canWrite || d.busy)
+									})
+									if d.kind != service.SourceKindWebhook && d.kind != service.SourceKindRSSFeed {
+										ui.Column().Key("twoway").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+											ui.Checkbox(draftField(&d.commentOnDelivered, d.options.bump), i18n.T(c, "tasks_sources_two_way_delivered")).Key("deliv").Disabled(!canWrite || d.busy)
+											ui.Checkbox(draftField(&d.commentOnDone, d.options.bump), i18n.T(c, "tasks_sources_two_way_done")).Key("done").Disabled(!canWrite || d.busy)
+											if d.kind.TableSource() && (d.commentOnDelivered || d.commentOnDone) {
+												label := i18n.T(c, "tasks_table_field")
+												renderStackedField(c, "field", label, true, func() {
+													ui.TextInput(draftField(&d.resultField)).Label(label).Placeholder(i18n.T(c, "tasks_table_field_placeholder")).Style(style.Width(style.Fill)).Disabled(!canWrite || d.busy)
+												})
+											}
+											if !d.kind.TableSource() && d.kind != service.SourceKindPlugin && d.kind != service.SourceKindBitbucketRepo {
+												ui.Checkbox(draftField(&d.closeIssueOnDone), i18n.T(c, "tasks_sources_two_way_close")).Key("close").Disabled(!canWrite || d.busy)
 											}
 										})
 									}
-								})
+								}
 							})
 						})
-					}
-				})
-				targetLabel, placeholder := i18n.T(c, "tasks_sources_target"), i18n.T(c, "tasks_sources_target_placeholder")
-				if d.kind == service.SourceKindWebhook {
-					targetLabel, placeholder = i18n.T(c, "tasks_hook_target"), i18n.T(c, "tasks_hook_target_placeholder")
-				} else if d.kind.TableSource() {
-					targetLabel = i18n.T(c, "tasks_table")
-					placeholder = i18n.T(c, "tasks_table_hint_"+d.kind.Provider())
-				}
-				renderStackedField(c, "target", targetLabel, true, func() {
-					ui.TextInput(c.Key("in"), &d.target).Label(targetLabel).Placeholder(placeholder).
-						FillWidth().Disabled(!canWrite || d.busy || (d.kind == service.SourceKindWebhook || d.kind == service.SourceKindPlugin) && d.sourceID != "")
-				})
-				d.renderFeeds(c, !canWrite || d.busy)
-				if d.kind == service.SourceKindGitHubRepo && d.includeCI {
-					renderStackedField(c, "branch", i18n.T(c, "tasks_sources_branch"), false, func() {
-						ui.TextInput(c.Key("in"), &d.branch).Label(i18n.T(c, "tasks_sources_branch")).
-							Placeholder("main").FillWidth().Disabled(!canWrite || d.busy)
 					})
-				}
-
-				fixed := protocol.ProjectID{}
-				if d.sourceID != "" {
-					fixed = d.project
-				}
-				projectPicker(c, i18n.T(c, "tasks_queue_scope"), b.availableProjects(), &d.selected, fixed, d.busy || !canWrite, fixed != (protocol.ProjectID{}))
-
-				ui.Row(c.Key("routing")).FillWidth().Gap(16).Children(func() {
-					ui.Column(c.Key("team")).Grow(1).Basis(0).MinWidth(0).Children(func() { b.contactPicker(c, &d.contact, d.busy || !canWrite || d.sourceID != "" && d.contact != "") })
-					ui.Column(c.Key("mode")).Grow(1).Basis(0).MinWidth(0).Children(func() { d.renderHandling(c, !canWrite || d.busy) })
 				})
-				d.renderMore(c)
-				if d.advanced {
-					label := i18n.T(c, "tasks_queue_name")
-					renderStackedField(c, "name", label, false, func() {
-						ui.TextInput(c.Key("name"), &d.name).Label(label).Placeholder(i18n.T(c, "tasks_sources_name_placeholder")).FillWidth().Disabled(!canWrite || d.busy)
-					})
-					label = i18n.T(c, "tasks_instructions")
-					renderStackedField(c, "notes", label, false, func() {
-						ui.TextInput(c.Key("notes"), &d.instructions).Label(label).Placeholder(i18n.T(c, "tasks_sources_instructions_placeholder")).FillWidth().Disabled(!canWrite || d.busy)
-					})
-					if d.kind != service.SourceKindWebhook && d.kind != service.SourceKindRSSFeed {
-						ui.Column(c.Key("twoway")).FillWidth().Gap(10).Children(func() {
-							ui.Checkbox(c.Key("deliv"), &d.commentOnDelivered, i18n.T(c, "tasks_sources_two_way_delivered")).Disabled(!canWrite || d.busy)
-							ui.Checkbox(c.Key("done"), &d.commentOnDone, i18n.T(c, "tasks_sources_two_way_done")).Disabled(!canWrite || d.busy)
-							if d.kind.TableSource() && (d.commentOnDelivered || d.commentOnDone) {
-								label := i18n.T(c, "tasks_table_field")
-								renderStackedField(c, "field", label, true, func() {
-									ui.TextInput(c.Key("field"), &d.resultField).Label(label).Placeholder(i18n.T(c, "tasks_table_field_placeholder")).FillWidth().Disabled(!canWrite || d.busy)
-								})
-							}
-							if !d.kind.TableSource() && d.kind != service.SourceKindPlugin && d.kind != service.SourceKindBitbucketRepo {
-								ui.Checkbox(c.Key("close"), &d.closeIssueOnDone, i18n.T(c, "tasks_sources_two_way_close")).Disabled(!canWrite || d.busy)
-							}
-						})
-					}
-				}
 			})
-		})
 
-		if d.problem != "" {
-			ui.Text(c.Key("err"), d.problem).FillWidth().FontSize(kit.RowFont).TextColor(pal.Danger)
-		}
-		kit.DialogFooter(c, func() {
-			kit.Secondary(c.Key("cancel"), i18n.T(c, "tasks_charter_cancel")).Disabled(d.busy).OnClick(closeDialog)
-			saveLabel := i18n.T(c, "tasks_charter_save")
-			if d.sourceID == "" {
-				saveLabel = i18n.T(c, "tasks_sources_add")
-			}
-			kit.PrimaryBusy(c.Key("save"), saveLabel, !canWrite || d.busy, d.busy).OnClick(save)
-		})
-	}, kit.DialogOptions{Close: closeDialog}).Width(width).Label(title)
-	if !open {
-		closeDialog()
-	}
+			ui.Dynamic(func() {
+				d.status.read()
+				if d.problem != "" {
+					ui.Text(d.problem).Key("err").Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(pal.Danger))
+				}
+				kit.DialogFooter(c, func() {
+					kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").Disabled(d.busy).OnClick(closeDialog)
+					saveLabel := i18n.T(c, "tasks_charter_save")
+					if d.sourceID == "" {
+						saveLabel = i18n.T(c, "tasks_sources_add")
+					}
+					kit.PrimaryBusy(c, saveLabel, !canWrite || d.busy, d.busy).Key("save").OnClick(save)
+				})
+			})
+		}, kit.DialogOptions{Close: closeDialog})
+	})
 }
 
 func modeLabel(c *ui.Context, mode string) string {
@@ -526,7 +558,7 @@ func (d *sourcesDialogState) renderHandling(c *ui.Context, locked bool) {
 		for _, m := range []string{service.SourceCollect, service.SourceSmart, service.SourceAuto} {
 			opts = append(opts, kit.SelectOption{Value: m, Label: modeLabel(c, m), Disabled: m == service.SourceAuto && len(d.selected) != 1})
 		}
-		kit.SelectField(c.Key("mode"), "intake-mode", &d.mode, kit.SelectProps{Label: label, Options: opts, Disabled: locked})
+		kit.SelectField(c, "intake-mode", draftField(&d.mode, d.options.bump), kit.SelectProps{Label: label, Options: opts, Disabled: locked})
 	})
 }
 func (d *sourcesDialogState) renderMore(c *ui.Context) {
@@ -542,15 +574,15 @@ func (d *sourcesDialogState) renderMore(c *ui.Context) {
 		}
 	}
 	if hint != "" {
-		ui.Text(c, i18n.T(c, hint)).FontSize(kit.RowFont).TextColor(p.MutedForeground).FillWidth()
+		ui.Text(i18n.T(c, hint)).Style(style.FontSize(kit.RowFont), style.TextColor(p.MutedForeground), style.Width(style.Fill))
 	}
 	more := i18n.T(c, "tasks_more_settings")
 	icon := icons.ChevronRight
 	if d.advanced {
 		icon = icons.ChevronDown
 	}
-	ui.ButtonBase(c.Key("advanced")).Label(more).Expanded(d.advanced).FillWidth().Justify(ui.Start).Height(32).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).OnClick(func() { d.advanced = !d.advanced }).Children(func() {
-		ui.Icon(c, icon).FontSize(14).TextColor(p.MutedForeground)
-		ui.Text(c, more).FontSize(kit.RowFont).TextColor(p.Foreground)
+	ui.ButtonBase().Key("advanced").Label(more).Expanded(d.advanced).Style(style.Width(style.Fill), style.Justify(style.Start), style.Height(32), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).OnClick(func() { d.advanced = !d.advanced; d.options.bump() }).Children(func() {
+		ui.Icon(icon).Style(style.FontSize(14), style.TextColor(p.MutedForeground))
+		ui.Text(more).Style(style.FontSize(kit.RowFont), style.TextColor(p.Foreground))
 	})
 }

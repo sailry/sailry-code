@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -11,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
@@ -49,14 +48,20 @@ func TestDeliveryCheckStatusAndRetry(t *testing.T) {
 	}
 	cat := i18n.New(Locales)
 	var canAccept bool
-	tt := ui.NewTester(func(c *ui.Context) {
+	var checks revision
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		panel := ui.Column(c).FillWidth()
-		_, accept := taskReviewAction(c, panel, b, item, b.canWriteTasks())
-		canAccept = accept != nil
-		panel.Children(func() { renderDeliveryChecks(c, b, item) })
+		ui.Dynamic(func() {
+			checks.read()
+			panel := ui.Column().Style(style.Width(style.Fill))
+			_, accept := taskReviewAction(c, panel, b, item, b.canWriteTasks())
+			canAccept = accept != nil
+			panel.Children(func() { renderDeliveryChecks(c, b, item) })
+		})
 	}, 292, 280)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	for _, tc := range []struct {
 		state, commands, label, action string
@@ -79,6 +84,7 @@ func TestDeliveryCheckStatusAndRetry(t *testing.T) {
 			item.Acceptance.Detail = "Check result"
 		}
 		b.readOnly, b.state.Charters[0].AcceptanceCommands = tc.readOnly, tc.commands
+		checks.bump()
 		tt.Frame()
 		if canAccept != (!tc.readOnly && (tc.commands == "" || tc.label == "Passed")) {
 			t.Fatalf("unexpected acceptance availability for %+v", tc)
@@ -112,16 +118,19 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 	state.SetResources([]native.PanelResource{{Kind: panelKindFeedback, OwnsInset: true}})
 	r.attachApp(&native.App{Panel: state})
 	catalog := i18n.New(Locales)
-	var pick uint64
-	tt := ui.NewTester(func(c *ui.Context) {
+	pick := ui.NewSignal(uint64(0))
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Dark)
-		if pick != 0 {
-			r.openFeedback(c, feedbackSelection{contact: key, item: pick})
-			pick = 0
-		}
+		ui.Watch(pick.Get, func(id, _ uint64) {
+			if id != 0 {
+				r.openFeedback(c, feedbackSelection{contact: key, item: id})
+			}
+		})
 		renderFeedbackPanel(c, b, feedbackFor(c, state.Scope))
 	}, 320, 620)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if tt.HasText("Private") || tt.HasText("Closed") || !tt.HasText("Second summary") || tt.HasText("First summary") || !tt.HasText("Older") {
@@ -149,13 +158,13 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 	if !ok {
 		t.Fatal("missing feedback row")
 	}
-	tt.ClickAt(older.Bounds.X+older.Bounds.W/2, older.Bounds.Y+older.Bounds.H/2)
+	tt.ClickAt(older.Bounds.Center())
 	tt.Frame()
 	if !tt.HasText("First summary") || tt.HasText("Second summary") {
 		t.Fatalf("row did not switch detail: %v", tt.Texts())
 	}
 	for _, id := range []uint64{2, 1} {
-		pick = id
+		pick.Set(id)
 		tt.Frame()
 		if len(state.Tabs) != 1 || state.Active.Kind != panelKindFeedback || !state.ActiveOwnsInset() {
 			t.Fatalf("feedback tabs = %+v", state.Tabs)
@@ -165,6 +174,7 @@ func TestFeedbackSelectionAndGutters(t *testing.T) {
 		t.Fatalf("detail inset or selection %v, %v", rect, tt.Texts())
 	}
 	b.state.TriageItems = nil
+	b.invalidate()
 	tt.Frame()
 	if rect, ok := tt.Find("No pending feedback"); !ok || rect.X < 1 || tt.HasText("Back to context") {
 		t.Fatalf("empty inset %v: %v", rect, tt.Texts())
@@ -189,12 +199,14 @@ func TestFeedbackToolbarActsOnCurrentIssue(t *testing.T) {
 	sel := feedbackSelection{project: pid, item: items[0].ID}
 	cat := i18n.New(Locales)
 	var dialog *promotion
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		dialog = promotionOf(c)
 		renderFeedbackPanel(c, b, &sel)
 	}, 300, 580)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 	click := func(key string) {
@@ -203,7 +215,7 @@ func TestFeedbackToolbarActsOnCurrentIssue(t *testing.T) {
 		if !ok || action.Disabled {
 			t.Fatalf("missing %s action: %v", key, tt.Texts())
 		}
-		tt.ClickAt(action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
+		tt.ClickAt(action.Bounds.Center())
 		tt.Frame()
 	}
 	click("tasks_feedback_dismiss")
@@ -230,19 +242,21 @@ func TestGroupInspectorWithoutProjectSchedules(t *testing.T) {
 	services := view.Services{Node: protocol.NodeID{1}, Snapshot: func(protocol.NodeID) (*sdkproto.Snapshot, bool) {
 		return &sdkproto.Snapshot{Projects: projects}, true
 	}}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Dark)
 		sections := b.buildInspectorSections(c, bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Kind: "group"}})
-		ui.Column(c).Fill().Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			for _, section := range sections {
-				ui.Column(c.Key(section.ID)).FillWidth().Children(func() {
-					ui.Text(c, section.Title)
+				ui.Column().Key(section.ID).Style(style.Width(style.Fill)).Children(func() {
+					ui.Text(section.Title)
 					section.Render(c, nil)
 				})
 			}
 		})
 	}, 280, 420)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 	for _, key := range []string{"tasks_tab_tasks", "tasks_history_empty", "tasks_project_sources", "tasks_subscription_choose", "tasks_project_feedback", "tasks_feedback_view"} {
@@ -275,12 +289,15 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 		return protocol.Output{Kind: "native_module_result", Data: protocol.NativeModuleResult{Output: raw}}, nil
 	}
 	item := service.TriageItem{ID: 1, Project: protocol.ProjectID{1}, Summary: "Short excerpt"}
-	tt := ui.NewTester(func(c *ui.Context) {
+	selected := ui.NewSignal(item.ID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
-		renderFeedbackBody(c, services, item)
+		ui.Dynamic(func() { item.ID = selected.Get(); renderFeedbackBody(c, services, item) })
 	}, 320, 420)
+	t.Cleanup(tt.Close)
 	tt.Frame()
-	item.ID = 2
+	selected.Set(2)
 	tt.Frame()
 	if !tt.HasText("Short excerpt") || len(jobs) != 2 {
 		t.Fatalf("fetches = %d body = %v", len(jobs), tt.Texts())
@@ -302,7 +319,8 @@ func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
 	}}
 	contact := bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot", Name: "Reviewer"}
 	var draft *sourcesDialogState
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Dark)
 		sc := bot.SlotContext{Services: services, CanWrite: true, Contact: contact}
@@ -314,13 +332,14 @@ func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
 		sections[1].Actions(c, nil)
 		draft = sourcesDialogOf(c)
 	}, 800, 820)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	action, ok := tt.AccessByRole(ui.RoleButton, "Add source")
 	if !ok {
 		t.Fatal("missing subscription action")
 	}
-	tt.ClickAt(action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
+	tt.ClickAt(action.Bounds.Center())
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -362,20 +381,26 @@ func TestInspectorClosedTaskHistoryAndEmptyActions(t *testing.T) {
 	sc := bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Name: "Reviewer", Kind: "bot"}}
 	var sections []bot.InspectorSection
 	var source *sourcesDialogState
-	tt := ui.NewTester(func(c *ui.Context) {
+	canWrite := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		sections = b.buildInspectorSections(c, sc)
-		ui.Column(c).Fill().Children(func() {
-			for _, sec := range sections {
-				ui.Column(c.Key(sec.ID)).FillWidth().Children(func() {
-					ui.Row(c).FillWidth().Children(func() { sec.Actions(c, nil) })
-					sec.Render(c, nil)
-				})
-			}
+		ui.Dynamic(func() {
+			sc.CanWrite = canWrite.Get()
+			sections = b.buildInspectorSections(c, sc)
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				for _, sec := range sections {
+					ui.Column().Key(sec.ID).Style(style.Width(style.Fill)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill)).Children(func() { sec.Actions(c, nil) })
+						sec.Render(c, nil)
+					})
+				}
+			})
+			source = sourcesDialogOf(c)
 		})
-		source = sourcesDialogOf(c)
 	}, 268, 540)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if s := sections[0]; !s.Empty || s.Count != 0 || s.Badge != 0 || !tt.HasText("Cancelled") || !tt.HasText("#T-18  Check host") || !tt.HasText("No active tasks") {
@@ -386,12 +411,12 @@ func TestInspectorClosedTaskHistoryAndEmptyActions(t *testing.T) {
 		if !ok || !action.Disabled || action.Bounds.X+action.Bounds.W > 268.5 {
 			t.Fatalf("read-only action %q: %+v", key, action)
 		}
-		tt.ClickAt(action.Bounds.X+8, action.Bounds.Y+action.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: action.Bounds.X + 8, Y: action.Bounds.Y + action.Bounds.H/2})
 	}
 	if source.open {
 		t.Fatal("read-only contact opened an add dialog")
 	}
-	sc.CanWrite = true
+	canWrite.Set(true)
 	tt.Frame()
 	if err := tt.Click(cat.In("en", "tasks_subscription_choose")); err != nil || !source.open || source.contact != key {
 		t.Fatalf("subscription shortcut: contact=%q err=%v", source.contact, err)

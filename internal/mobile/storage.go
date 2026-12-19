@@ -15,8 +15,8 @@ type keychain interface {
 	Delete(string) error
 }
 
-// Both MyGo generations accept the default write policy. Keep the inbox
-// keychain independent of the beta's optional SecretOptions argument.
+// Use MyGo's default write policy without exposing platform SecretOptions
+// through the inbox keychain interface.
 type inboxKeychain struct{ mygo.SecretsModule }
 
 func (k inboxKeychain) Set(name string, value []byte) error {

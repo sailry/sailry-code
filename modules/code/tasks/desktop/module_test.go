@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -14,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
@@ -161,7 +160,8 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	var renderedStats []bot.ProfileStat
 	var renderedMeta *bot.OverviewMeta
 	var renderedPrompts int
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
 		sctx := bot.SlotContext{
@@ -170,12 +170,12 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			Services: services,
 			Contact:  bot.ContactView{Key: contactKey, Kind: "group", SessionID: sess},
 		}
-		ui.Column(c.Key("root")).Fill().Children(func() {
+		ui.Column().Key("root").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			renderedMeta = bv.buildOverviewMeta(c, sctx)
 			bv.renderAboveChatChips(c, sctx)
 			renderedSections = bv.buildInspectorSections(c, sctx)
 			for _, sec := range renderedSections {
-				ui.Column(c.Key(sec.ID)).FillWidth().Children(func() {
+				ui.Column().Key(sec.ID).Style(style.Width(style.Fill)).Children(func() {
 					if sec.ID == "tasks" {
 						sec.Actions(c, func() {})
 					}
@@ -187,6 +187,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 		})
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -208,7 +209,8 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	}
 	// Real project name must render, never raw UUID!
 	// Also verify renderAboveChatChips does not render any floating #T- chips above chat.
-	chipTester := ui.NewTesterWith(func(c *ui.Context) {
+	chipTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
 		bv.renderAboveChatChips(c, bot.SlotContext{
@@ -218,6 +220,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			Contact:  bot.ContactView{Key: contactKey, Kind: "group", SessionID: sess},
 		})
 	}, 900, 200, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(chipTester.Close)
 	chipTester.SetLocale("en")
 	chipTester.Frame()
 	if chipTester.HasText("#T-1") || chipTester.HasText("Implement auth") {
@@ -233,7 +236,7 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 	if btn, ok := tester.AccessByRole(ui.RoleButton, "Refactor parser"); !ok {
 		t.Fatal("missing clickable task row button 'Refactor parser'")
 	} else {
-		tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+		tester.ClickAt(btn.Bounds.Center())
 		tester.Frame()
 	}
 	if len(openedTabs) == 0 || openedTabs[0].Kind != string(panelKindTaskDetail) || !openedTabs[0].OwnsInset {
@@ -252,13 +255,15 @@ func TestEmptyBotTasksSectionReportsEmpty(t *testing.T) {
 	bv, _ := boardViewFor(store)
 	catalog := i18n.New(Locales)
 	var sections []bot.InspectorSection
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
 		sections = bv.buildInspectorSections(c, bot.SlotContext{
 			Contact: bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot"},
 		})
 	}, 400, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -278,7 +283,8 @@ func TestSourceDialogLabels(t *testing.T) {
 	}, nil)
 
 	catalog := i18n.New(Locales, os.DirFS("testdata"))
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
 		if !sourcesDialogOf(c).open {
@@ -286,6 +292,7 @@ func TestSourceDialogLabels(t *testing.T) {
 		}
 		renderSourcesDialog(c, bv, true)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("zh-CN")
 	tester.Frame()
 
@@ -379,7 +386,7 @@ func TestOpenSessionEmbedsInRightPanelWithoutJumping(t *testing.T) {
 			mountedCalls++
 			return view.Conversation{
 				Render: func(c *ui.Context) {
-					ui.Text(c.Key("mounted-session"), "Embedded session transcript")
+					ui.Text("Embedded session transcript").Key("mounted-session")
 				},
 				Close: func() {},
 			}
@@ -395,11 +402,13 @@ func TestOpenSessionEmbedsInRightPanelWithoutJumping(t *testing.T) {
 	}
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		openedTabs[0].Render(c)
 	}, 420, 600)
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if mountedCalls != 1 || !tt.HasText("Embedded session transcript") {
@@ -407,11 +416,13 @@ func TestOpenSessionEmbedsInRightPanelWithoutJumping(t *testing.T) {
 	}
 
 	// Verify Task Detail renders Markdown without raw backticks.
-	ttDetail := ui.NewTester(func(c *ui.Context) {
+	ttDetail := ui.NewTester(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 	}, 460, 640)
+	t.Cleanup(ttDetail.Close)
 	ttDetail.SetLocale("en")
 	ttDetail.Frame()
 	if !ttDetail.HasText("TestReserveSeat") {
@@ -445,11 +456,13 @@ func TestTaskDetailCriteriaAndTimelineHaveNoCountsAndLocalizedRecords(t *testing
 		},
 	}
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 	}, 460, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
@@ -493,11 +506,13 @@ func TestTaskDetailPinnedActionsAndSections(t *testing.T) {
 	}
 	b.records[item.ID] = &taskRecordCache{loaded: true, records: records}
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 	}, 320, 530, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	frame := func() {
 		for range 3 {
@@ -523,11 +538,11 @@ func TestTaskDetailPinnedActionsAndSections(t *testing.T) {
 		if !ok || heading.Expanded != expanded || tt.HasText("Check the transaction") != expanded {
 			t.Fatalf("criteria expanded=%v: %v", expanded, tt.Texts())
 		}
-		tt.ClickAt(heading.Bounds.X+10, heading.Bounds.Y+10)
+		tt.ClickAt(ui.Point{X: heading.Bounds.X + 10, Y: heading.Bounds.Y + 10})
 		frame()
 	}
 	for _, delta := range []float32{2000, -2000} {
-		tt.Scroll(120, 300, 0, delta)
+		tt.Scroll(ui.Point{X: 120, Y: 300}, 0, delta)
 		frame()
 		if after := action(); after != before {
 			t.Fatalf("action moved from %+v to %+v", before, after)
@@ -554,11 +569,13 @@ func TestTaskDialogActions(t *testing.T) {
 				b.records[5] = &taskRecordCache{loaded: true}
 				v := &intakeWindow{b: b, modal: 5}
 				cat := i18n.New(Locales)
-				tt := ui.NewTesterWith(func(c *ui.Context) {
+				tt := ui.NewTesterWith(func() {
+					c := ui.Current()
 					i18n.Bind(c, cat)
 					theme.Apply(c, "", theme.Dark)
 					v.renderTaskDialog(c)
-				}, width, 500, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+				}, float32(width), float32(500), ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+				t.Cleanup(tt.Close)
 				tt.SetLocale(locale)
 				tt.Frame()
 				tt.Advance(time.Second)
@@ -611,7 +628,7 @@ func TestTaskDialogActions(t *testing.T) {
 					}
 					lastVisible := false
 					for _, dy := range []float32{1000, -1000} {
-						tt.Scroll(float32(width/2), 230, 0, dy)
+						tt.Scroll(ui.Point{X: float32(width / 2), Y: 230}, 0, dy)
 						tt.Frame()
 						tt.Advance(time.Second)
 						tt.Frame()
@@ -666,11 +683,13 @@ func TestTaskDetailReportSectionsCollapseAndExpand(t *testing.T) {
 	bv, router := boardViewFor(store)
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 	}, 460, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
@@ -685,13 +704,13 @@ func TestTaskDetailReportSectionsCollapseAndExpand(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing toggle button for report section: %+v", tt.AccessAll())
 	}
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	if !tt.HasText("Full markdown detail body") {
 		t.Fatalf("clicking report section did not expand content: %v", tt.Texts())
 	}
 
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	if tt.HasText("Full markdown detail body") {
 		t.Fatalf("clicking report section again did not collapse content: %v", tt.Texts())
@@ -726,18 +745,15 @@ func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 	})
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 		// Match the shell's top toast placement. MyGo's standalone default covers the footer.
-		ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-			viewport.Justify(ui.Start).AlignItems(ui.Center)
-			for _, toast := range toasts {
-				ui.ToastBase(c, toast).Root.Children(func() { ui.Text(c, toast.Title) })
-			}
-		})
+		ui.ToastViewportBase(func(viewport ui.Element) { viewport.Style(style.Justify(style.Start), style.Align(style.Center)) }, func(toast ui.ToastParts) { toast.Root.Children(func() { ui.Text(toast.Title) }) })
 	}, 460, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
@@ -745,7 +761,7 @@ func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing merge button: %+v", tt.AccessAll())
 	}
-	tt.ClickAt(mergeBtn.Bounds.X+mergeBtn.Bounds.W/2, mergeBtn.Bounds.Y+mergeBtn.Bounds.H/2)
+	tt.ClickAt(mergeBtn.Bounds.Center())
 	tt.Frame()
 
 	if !tt.HasText(cat.In("zh-CN", "tasks_merge_unavailable")) {
@@ -767,7 +783,7 @@ func TestTaskDetailCancelDoesNotAcceptOrFillBotComposer(t *testing.T) {
 	if _, found := tt.AccessByRole(ui.RoleMenuButton, cat.In("zh-CN", "tasks_detail_more")); found {
 		t.Fatal("unexpected task detail overflow menu")
 	}
-	tt.ClickAt(cancelBtn.Bounds.X+cancelBtn.Bounds.W/2, cancelBtn.Bounds.Y+cancelBtn.Bounds.H/2)
+	tt.ClickAt(cancelBtn.Bounds.Center())
 	tt.Frame()
 	latest, found, err = store.Item(item.ID)
 	if err != nil || !found || latest.Status != service.Cancelled {
@@ -885,11 +901,13 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 	}, nil)
 
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskGroups(c, bv, router, "team:group-1", []service.Item{item}, nil, nil, nil, nil, nil, false)
 	}, 320, 420, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
 	tt.Frame()
 
@@ -958,11 +976,13 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 	}
 
 	cat := i18n.New(Locales)
-	detailTester := ui.NewTesterWith(func(c *ui.Context) {
+	detailTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", item.ID)})
 	}, 520, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(detailTester.Close)
 	detailTester.SetLocale("en")
 	detailTester.Frame()
 
@@ -970,7 +990,8 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 		t.Fatalf("expected Wrapping up status pill and alert box in task detail, got texts=%v", detailTester.Texts())
 	}
 
-	aboveTester := ui.NewTesterWith(func(c *ui.Context) {
+	aboveTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		bv.renderAboveChatChips(c, bot.SlotContext{
@@ -980,6 +1001,7 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 			Contact:  bot.ContactView{Key: contactKey, Kind: "group"},
 		})
 	}, 720, 200, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(aboveTester.Close)
 	aboveTester.SetLocale("en")
 	aboveTester.Frame()
 
@@ -993,6 +1015,7 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bv.invalidate()
 	detailTester.Frame()
 	if item.Status != service.InReview || detailTester.HasText("Wrapping up") || !detailTester.HasText("In review") {
 		t.Fatalf("delivery not ready for review: %v", detailTester.Texts())
@@ -1001,7 +1024,7 @@ func TestPreReviewVisibilityInDetailPanelTabAndAboveChatBanner(t *testing.T) {
 	if !ok {
 		t.Fatalf("delivery without owner question has no acceptance action: %v", detailTester.Texts())
 	}
-	detailTester.ClickAt(accept.Bounds.X+accept.Bounds.W/2, accept.Bounds.Y+accept.Bounds.H/2)
+	detailTester.ClickAt(accept.Bounds.Center())
 	detailTester.Frame()
 	latest, found, err := store.Item(item.ID)
 	if err != nil || !found || latest.Status != service.Done || latest.Revision <= item.Revision {
@@ -1063,11 +1086,13 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	bv.attachSlotContext(services, nil)
 
 	cat := i18n.New(Locales)
-	detailTester := ui.NewTesterWith(func(c *ui.Context) {
+	detailTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", item.ID)})
 	}, 640, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(detailTester.Close)
 	detailTester.SetLocale("en")
 	detailTester.Frame()
 
@@ -1084,7 +1109,7 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing structured option row %q in task detail", opts[0])
 	}
-	detailTester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	detailTester.ClickAt(btn.Bounds.Center())
 	detailTester.Frame()
 	if len(answered) != 0 {
 		t.Fatalf("selecting option row should not submit before Confirm: %v", answered)
@@ -1093,7 +1118,7 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Confirm button in task detail: %v", detailTester.Texts())
 	}
-	detailTester.ClickAt(confirmBtn.Bounds.X+confirmBtn.Bounds.W/2, confirmBtn.Bounds.Y+confirmBtn.Bounds.H/2)
+	detailTester.ClickAt(confirmBtn.Bounds.Center())
 	detailTester.Frame()
 	if len(answered) != 1 || answered[0] != opts[0] {
 		t.Fatalf("detail Confirm submitted %v, want [%q]", answered, opts[0])
@@ -1117,13 +1142,15 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	})
 	askJSON := fmt.Sprintf(`{"item":%d,"revision":%d,"title":%q,"question":%q,"options":[%q,%q]}`, item.ID, item.Revision, item.Title, item.NeedsInput, opts[0], opts[1])
 
-	cardTester := ui.NewTesterWith(func(c *ui.Context) {
+	cardTester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
 		if !renderTaskAskBlock(c, bv, router, nodeID, askJSON) {
 			t.Fatal("renderTaskAskBlock returned false")
 		}
 	}, 760, 420, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(cardTester.Close)
 	cardTester.SetLocale("en")
 	cardTester.Frame()
 
@@ -1132,9 +1159,9 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Other option row in sailry-task-ask card: %v", cardTester.Texts())
 	}
-	cardTester.ClickAt(otherBtn.Bounds.X+otherBtn.Bounds.W/2, otherBtn.Bounds.Y+otherBtn.Bounds.H/2)
+	cardTester.ClickAt(otherBtn.Bounds.Center())
 	cardTester.Frame()
-	if _, hasInput := cardTester.Access("Enter your reply"); !hasInput {
+	if _, hasInput := cardTester.AccessByRole(ui.RoleTextField, "Enter your reply"); !hasInput {
 		t.Fatalf("selecting Other should reveal inline reply input: %v", cardTester.Texts())
 	}
 
@@ -1142,13 +1169,13 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing structured option row %q in sailry-task-ask in-message card", opts[1])
 	}
-	cardTester.ClickAt(cardBtn.Bounds.X+cardBtn.Bounds.W/2, cardBtn.Bounds.Y+cardBtn.Bounds.H/2)
+	cardTester.ClickAt(cardBtn.Bounds.Center())
 	cardTester.Frame()
 	cardConfirm, ok := cardTester.AccessByRole(ui.RoleButton, "Confirm")
 	if !ok {
 		t.Fatalf("missing Confirm button in sailry-task-ask card: %v", cardTester.Texts())
 	}
-	cardTester.ClickAt(cardConfirm.Bounds.X+cardConfirm.Bounds.W/2, cardConfirm.Bounds.Y+cardConfirm.Bounds.H/2)
+	cardTester.ClickAt(cardConfirm.Bounds.Center())
 	cardTester.Frame()
 	if len(answered) != 2 || answered[1] != opts[1] {
 		t.Fatalf("in-message card Confirm submitted %v, want second [%q]", answered, opts[1])
@@ -1196,7 +1223,8 @@ func TestProcessCardLinkAndTabsUseTheSameExecutor(t *testing.T) {
 		t.Fatal("wrong node supplied task busy state")
 	}
 	cat := i18n.New(Locales)
-	tt := ui.NewTesterWith(func(c *ui.Context) { i18n.Bind(c, cat); theme.Apply(c, "", theme.Light); specs[0].Render(c) }, 600, 950, ui.TesterOptions{})
+	tt := ui.NewTesterWith(func() { c := ui.Current(); i18n.Bind(c, cat); theme.Apply(c, "", theme.Light); specs[0].Render(c) }, 600, 950, ui.TesterOptions{})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 	if !tt.HasText("Status unavailable") {
@@ -1206,7 +1234,7 @@ func TestProcessCardLinkAndTabsUseTheSameExecutor(t *testing.T) {
 	if !ok {
 		t.Fatal("missing process card")
 	}
-	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.ClickAt(btn.Bounds.Center())
 	tt.Frame()
 	if len(mounts) != 1 || mounts[0].Node != remote || mounts[0].Session != id {
 		t.Fatalf("card mount=%+v", mounts)
@@ -1312,17 +1340,25 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 						return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
 					},
 				}}
+				var itemChanged revision
+				canWrite := ui.NewSignal(false)
 				cat := i18n.New(Locales)
-				tt := ui.NewTesterWith(func(c *ui.Context) {
+				tt := ui.NewTesterWith(func() {
+					c := ui.Current()
 					i18n.Bind(c, cat)
 					theme.Apply(c, "", theme.Light)
-					b.bindTaskContact(slot)
-					if surface == "menu" {
-						renderTaskGroups(c, b, r, owner, []service.Item{item}, nil, nil, nil, &slot, nil, false)
-						return
-					}
-					renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+					ui.Dynamic(func() {
+						itemChanged.read()
+						slot.CanWrite = canWrite.Get()
+						b.bindTaskContact(slot)
+						if surface == "menu" {
+							renderTaskGroups(c, b, r, owner, []service.Item{item}, nil, nil, nil, &slot, nil, false)
+							return
+						}
+						renderTaskDetailPanel(c, b, r, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
+					})
 				}, 600, 950, ui.TesterOptions{})
+				t.Cleanup(tt.Close)
 				tt.SetLocale("en")
 				tt.Frame()
 				label := cat.In("en", "tasks_menu_"+effective)
@@ -1333,14 +1369,14 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 						}
 					} else {
 						row, _ := tt.AccessByRole(ui.RoleButton, item.Title)
-						tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+						tt.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 						if slices.Contains(tt.Menu(), label) {
 							t.Fatal("read-only menu offered acceptance")
 						}
 						tt.Key(0, ui.KeyEscape)
 					}
 				}
-				slot.CanWrite = true
+				canWrite.Set(true)
 				tt.Frame()
 				if surface == "detail" && action == "late" && (!tt.HasText(item.Delivery) || !tt.HasText(item.PendingDelivery)) {
 					t.Fatal("missing original or pending delivery")
@@ -1351,7 +1387,7 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 					if !ok {
 						t.Fatalf("missing %s button, got %v", label, tt.Texts())
 					}
-					tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+					tt.ClickAt(btn.Bounds.Center())
 					tt.Frame()
 				}
 				choose := func() {
@@ -1364,7 +1400,7 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 					if !ok {
 						t.Fatal("missing task row")
 					}
-					tt.RightClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+					tt.RightClickAt(ui.Point{X: row.Bounds.X + row.Bounds.W/2, Y: row.Bounds.Y + row.Bounds.H/2})
 					if action == "late" && (slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_rework")) || slices.Contains(tt.Menu(), cat.In("en", "tasks_menu_merge"))) {
 						t.Fatalf("unsafe late menu %v", tt.Menu())
 					}
@@ -1397,6 +1433,7 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 						choose()
 						change()
 						b.state.Items[0] = item
+						itemChanged.bump()
 						tt.Frame()
 						if _, ok := tt.AccessByRole(ui.RoleButton, "Confirm merge"); ok || accepts != 0 {
 							t.Fatal("stale confirmation survived a delivery change")
@@ -1488,11 +1525,13 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 		t.Fatalf("expected brand-new contact FillContactPrompt fallback, got %q", staged)
 	}
 
-	tt := ui.NewTesterWith(func(c *ui.Context) {
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		renderTaskDetailPanel(c, bv, r, native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", item.ID)})
 	}, 640, 820, ui.TesterOptions{})
+	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
 	tt.Frame()
 
@@ -1500,13 +1539,13 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Option A option row")
 	}
-	tt.ClickAt(optBtn.Bounds.X+optBtn.Bounds.W/2, optBtn.Bounds.Y+optBtn.Bounds.H/2)
+	tt.ClickAt(optBtn.Bounds.Center())
 	tt.Frame()
 	confirmBtn, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_ask_confirm"))
 	if !ok {
 		t.Fatal("missing Confirm button in structured ask-options decision box")
 	}
-	tt.ClickAt(confirmBtn.Bounds.X+confirmBtn.Bounds.W/2, confirmBtn.Bounds.Y+confirmBtn.Bounds.H/2)
+	tt.ClickAt(confirmBtn.Bounds.Center())
 	tt.Frame()
 	if len(answered) != 1 || answered[0] != "Option A" {
 		t.Fatalf("expected Option A submitted via card_answer, got %q", answered)
@@ -1516,7 +1555,7 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Cancel task button in structured ask-options decision box")
 	}
-	tt.ClickAt(cancelBtn.Bounds.X+cancelBtn.Bounds.W/2, cancelBtn.Bounds.Y+cancelBtn.Bounds.H/2)
+	tt.ClickAt(cancelBtn.Bounds.Center())
 	tt.Frame()
 	if !cancelled {
 		t.Fatal("clicking Cancel task in structured ask-options did not invoke card_cancel")
@@ -1525,7 +1564,7 @@ func TestAskOptionsCancelAndBrandNewContactDraftFallback(t *testing.T) {
 
 func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 	bv := newBoardView()
-	reopen := true
+	reopen := ui.NewSignal(true)
 	ghID := protocol.ConnectorAccountID{0x11}
 	sentryID := protocol.ConnectorAccountID{0x22}
 
@@ -1585,15 +1624,19 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 	}
 
 	cat := i18n.New(native.Assemble(Module(boardForTestStore(service.NewStore(t.TempDir())))).Locales...)
-	tester := ui.NewTesterWith(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		if reopen {
-			bv.editSource(c, nil, service.LeadBot)
-			reopen = false
-		}
+		ui.Watch(reopen.Get, func(show, _ bool) {
+			if show {
+				bv.editSource(c, nil, service.LeadBot)
+				reopen.Set(false)
+			}
+		})
 		renderSourcesDialog(c, bv, true)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tester.Close)
 	tester.SetLocale("zh-CN")
 
 	// 1. Open dialog before any connector is configured.
@@ -1607,14 +1650,14 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 	targetLabel := cat.In("zh-CN", "tasks_sources_target")
 	for _, n := range tester.AccessAll() {
 		if n.Name == targetLabel && n.Role != ui.RoleText && n.Bounds.W > 0 {
-			tester.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			tester.ClickAt(n.Bounds.Center())
 			tester.Type("sailry/sailry-harness")
 			tester.Frame()
 			break
 		}
 	}
 	if saveBtn, ok := tester.AccessByRole(ui.RoleButton, cat.In("zh-CN", "tasks_sources_add")); ok {
-		tester.ClickAt(saveBtn.Bounds.X+saveBtn.Bounds.W/2, saveBtn.Bounds.Y+saveBtn.Bounds.H/2)
+		tester.ClickAt(saveBtn.Bounds.Center())
 		tester.Frame()
 	} else {
 		t.Fatal("missing add source button")
@@ -1629,7 +1672,7 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 		{ID: sentryID, Kind: "sentry", Label: "Sentry"},
 	}
 	callsBefore := accountsCalls
-	reopen = true
+	reopen.Set(true)
 	tester.Frame()
 	if accountsCalls <= callsBefore {
 		t.Fatalf("expected editSource to refresh source_accounts (before=%d after=%d)", callsBefore, accountsCalls)

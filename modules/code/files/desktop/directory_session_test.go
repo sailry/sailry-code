@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop_test
 
 import (
@@ -90,6 +88,7 @@ func TestFilesTreeOfSessionWithoutProjectDoesNotReadOnIdleFrames(t *testing.T) {
 	}
 	w.App.Navigate(native.FilesPage)
 	w.App.RevealDetails()
+	w.App.Notify()
 	empty := support.Label("files_directory_empty")
 	w.Await("the real Files page did not show the empty session directory", func() bool {
 		return w.App.Page == native.FilesPage && w.Tester.HasText(empty)
@@ -122,6 +121,7 @@ func TestFilesTreeOfSessionWithoutProjectDoesNotReadOnIdleFrames(t *testing.T) {
 			reads, dispatched.Load(), watching(), before.Revision, after.Revision)
 	}
 	w.App.Navigate(native.ConversationPage)
+	w.App.Notify()
 	w.Await("leaving Files retained its directory observation", func() bool {
 		_, observing := w.Controller.Workspace(session.Worktree, false)
 		return !observing

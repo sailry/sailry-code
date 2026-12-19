@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -39,7 +37,8 @@ func TestSampleGitActions(t *testing.T) {
 		if !pr.HasActionPrompt() {
 			t.Fatal("no form opened")
 		}
-		window := ui.NewTesterWith(func(c *ui.Context) { pr.ActionDialog(c) }, 600, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+		window := ui.NewTesterWith(func() { c := ui.Current(); pr.ActionDialog(c) }, 600, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+		t.Cleanup(window.Close)
 		window.SetLocale("en")
 		window.Frame()
 		window.Frame()
@@ -51,7 +50,7 @@ func TestSampleGitActions(t *testing.T) {
 			if field.Value == text {
 				return
 			}
-			window.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+			window.ClickAt(ui.Point{X: field.Bounds.X + field.Bounds.W/2, Y: field.Bounds.Y + field.Bounds.H/2})
 			window.Frame()
 			window.Key(ui.Cmd, ui.KeyA)
 			window.Type(text)
@@ -234,7 +233,8 @@ func TestSampleGitActions(t *testing.T) {
 		}
 		for _, demo := range []bool{true, false} {
 			shown, branch := map[string]bool{}, map[string]bool{}
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				fixtures.SetDemo(c, demo)
 				pr.host.HasWorkspaceAction = func(string) bool { return !demo }
 				g := pr.menus(c)
@@ -249,6 +249,7 @@ func TestSampleGitActions(t *testing.T) {
 					pr.view.picker = picker{}
 				}
 			}, 400, 300)
+			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
 			for _, key := range []string{"git_clone", "worktree_manage", "git_output", "git_stash_view_open"} {

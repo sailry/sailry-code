@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -38,7 +36,12 @@ func TestFilesTreeSelectionAndKeys(t *testing.T) {
 		t.Run(map[bool]string{false: "selection", true: "keyboard"}[keyboard], func(t *testing.T) {
 			project := fixtures.NewProject("fixture", exampleTree(), nil)
 			tree := treeFor(project)
-			window := ui.NewTesterWith(func(c *ui.Context) { theme.Apply(c, "", theme.Light); renderTree(project, c, true, project.Files.Show) }, 480, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+			window := ui.NewTesterWith(func() {
+				c := ui.Current()
+				theme.Apply(c, "", theme.Light)
+				renderTree(project, c, true, project.Files.Show)
+			}, 480, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+			defer window.Close()
 			window.SetLocale("en")
 			window.Frame()
 			row := func(name string) ui.AccessInfo {
@@ -52,7 +55,9 @@ func TestFilesTreeSelectionAndKeys(t *testing.T) {
 			click := func(name string, mods ui.Modifiers) {
 				t.Helper()
 				b := row(name).Bounds
-				window.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+				window.Press(b.Center(), mods)
+				window.Release(b.Center())
+				window.HoldModifiers(0)
 				window.Frame()
 				window.Advance(300 * time.Millisecond)
 				window.Frame()
@@ -97,7 +102,7 @@ func TestFilesTreeSelectionAndKeys(t *testing.T) {
 				t.Fatalf("Shift+Down selected %q: %q", got, tree.sel.current)
 			}
 			b := row("kit").Bounds
-			window.RightClickAt(b.X+b.W/2, b.Y+b.H/2)
+			window.RightClickAt(b.Center())
 			if menu := window.Menu(); slices.Contains(menu, i18n.In("en", "files_rename")) || !slices.Contains(menu, i18n.In("en", "files_trash")) {
 				t.Fatalf("multi-selection menu: %q", menu)
 			}
@@ -122,7 +127,12 @@ func TestFilesTreeKeyboardIgnoresDeselectedRow(t *testing.T) {
 	var act native.FileAction
 	project := fixtures.NewProject("fixture", exampleTree(), &fixtures.Actions{File: func(_ *ui.Context, a native.FileAction) { act = a }})
 	tree := treeFor(project)
-	window := ui.NewTesterWith(func(c *ui.Context) { theme.Apply(c, "", theme.Light); renderTree(project, c, true, project.Files.Show) }, 480, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	window := ui.NewTesterWith(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		renderTree(project, c, true, project.Files.Show)
+	}, 480, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	defer window.Close()
 	window.SetLocale("en")
 	window.Frame()
 	click := func(name string, mods ui.Modifiers) {
@@ -131,7 +141,9 @@ func TestFilesTreeKeyboardIgnoresDeselectedRow(t *testing.T) {
 			t.Fatal(name)
 		}
 		b := role.Bounds
-		window.ClickAtWith(mods, b.X+b.W/2, b.Y+b.H/2)
+		window.Press(b.Center(), mods)
+		window.Release(b.Center())
+		window.HoldModifiers(0)
 		window.Frame()
 		window.Advance(300 * time.Millisecond)
 		window.Frame()
@@ -183,7 +195,8 @@ func TestFilesSampleActions(t *testing.T) {
 		}
 	}
 	caption := i18n.In("en", "settings_name")
-	window := ui.NewTesterWith(func(c *ui.Context) { theme.Apply(c, "", theme.Light); project.ActionDialog(c) }, 480, 320, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	window := ui.NewTesterWith(func() { c := ui.Current(); theme.Apply(c, "", theme.Light); project.ActionDialog(c) }, 480, 320, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	defer window.Close()
 	window.SetLocale("en")
 	submit := func(value string) {
 		t.Helper()
@@ -302,15 +315,16 @@ func BenchmarkFilesTree(b *testing.B) {
 				reads++
 				done(nil, protocol.Directory{Path: name, Entries: entries}, nil)
 			}}
-			open := true
-			window := ui.NewTesterWith(func(c *ui.Context) {
+			open := ui.NewSignal(false)
+			window := ui.NewTesterWith(func() {
+				c := ui.Current()
 				theme.Apply(c, "", theme.Light)
-				if open {
-					renderTree(project, c, true, project.Files.Show)
-				}
+				ui.Show(open, func() { renderTree(project, c, true, project.Files.Show) })
 			}, 520, 680, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+			defer window.Close()
 			window.SetLocale("en")
 			window.SetScale(0.125)
+			open.Set(true)
 			window.Frame()
 			window.Frame()
 			tree := treeFor(project)
@@ -321,9 +335,9 @@ func BenchmarkFilesTree(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				if cycle {
-					open = false
+					open.Set(false)
 					window.Frame()
-					open = true
+					open.Set(true)
 				}
 				window.Frame()
 			}
@@ -331,7 +345,7 @@ func BenchmarkFilesTree(b *testing.B) {
 			if !cycle && reads != 1 {
 				b.Fatalf("unchanged frames sent %d directory reads", reads)
 			}
-			open = false
+			open.Set(false)
 			window.Frame()
 			if owners != 0 || tree.mounts != 0 || len(tree.pages) != 0 {
 				b.Fatalf("closed tree kept owners: observers=%d mounts=%d pages=%d", owners, tree.mounts, len(tree.pages))

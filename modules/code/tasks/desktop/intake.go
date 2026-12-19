@@ -1,5 +1,3 @@
-//go:build !mygo1
-
 package desktop
 
 import (
@@ -9,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -52,13 +51,15 @@ type intakeFilter struct {
 }
 
 type intakeWindow struct {
-	selection   intakeSelection
-	copyResult  string
-	reports     reportView
-	filter      intakeFilter
-	display     []int
-	list        ui.ListState
-	groupsDirty bool
+	selection                                    intakeSelection
+	tabs, filters, foldChanged, selectionChanged revision
+	modalChanged, dismissChanged, deleteChanged  revision
+	app                                          *native.App
+	reports                                      reportView
+	filter                                       intakeFilter
+	display                                      []int
+	list                                         *ui.ScrollState
+	groupsDirty                                  bool
 
 	b                                               *boardView
 	tab, selected, query, filterOwner, filterSource string
@@ -77,11 +78,12 @@ func intakePage(b *boardView) native.NativePage {
 			if !ok {
 				return native.WindowBinding{}
 			}
-			v := &intakeWindow{b: b, tab: pendingTab, folded: make(map[string]bool)}
+			v := &intakeWindow{b: b, app: w.App, tab: pendingTab, folded: make(map[string]bool)}
 			open := func(tab string) {
 				v.switchTab(tab)
 				v.query, v.filterSource, v.filterOwner = "", "", ""
 				w.App.Navigate(intakePageID)
+				w.App.Notify()
 			}
 			return native.WindowBinding{
 				Render: v.render, Slots: func() native.WorkspaceSlots {
@@ -97,19 +99,23 @@ func intakePage(b *boardView) native.NativePage {
 					return slots
 				},
 				SidebarSections: func(c *ui.Context) []native.SidebarSection {
-					b.attachSlotContext(services, c.Invalidate)
+					b.attachSlotContext(services, nil)
+					projection := b.observe(c)
+					projection.data.read()
+					v.tabs.read()
 					b.router.attachApp(w.App)
-					renderDeliverySettings(c, b, services.Node)
+
 					n, _ := b.intakeData("")
 					label := i18n.T(c, "tasks_project_feedback")
 					selected := v.tab != sourcesTab && !v.reporting()
 					return []native.SidebarSection{{Key: "task-inbox", Top: true,
-						HeaderActions: func(c *ui.Context, muted ui.Color) {
-							kit.IconButton(c.Key("sources"), icons.Plug, i18n.T(c, sourcesTab), 32, w.App.Page == intakePageID && v.tab == sourcesTab).OnClick(func() { open(sourcesTab) })
+						HeaderActions: func(c *ui.Context, muted style.Color) {
+							renderDeliverySettings(c, b, services.Node)
+							kit.IconButton(c, icons.Plug, i18n.T(c, sourcesTab), 32, w.App.Page == intakePageID && v.tab == sourcesTab).Key("sources").OnClick(func() { open(sourcesTab) })
 						},
 						Rows: []native.SidebarSectionRow{{Key: "inbox", Title: label, Selected: selected, Description: fmt.Sprintf("%s %d", label, n),
-							Open: func() { v.openInbox() }, Leading: func(c *ui.Context) {
-								ui.Box(c).Size(24, 24).Center().Children(func() { ui.Icon(c, icons.Inbox).FontSize(19) })
+							Open: func() { v.openInbox(); w.App.Notify() }, Leading: func(c *ui.Context) {
+								ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Icon(icons.Inbox).Style(style.FontSize(19)) })
 							},
 							Trailing: func(c *ui.Context) {
 								if n > 0 {
@@ -118,7 +124,7 @@ func intakePage(b *boardView) native.NativePage {
 							},
 						}, {Key: "project-reports", Title: i18n.T(c, "tasks_project_reports"), Selected: v.reporting(),
 							Open: func() { v.reports.updated = time.Time{}; open(plansTab) }, Leading: func(c *ui.Context) {
-								ui.Box(c).Size(24, 24).Center().Children(func() { ui.Icon(c, icons.Clock).FontSize(19) })
+								ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Icon(icons.Clock).Style(style.FontSize(19)) })
 							}}},
 					}}
 				},
@@ -165,6 +171,7 @@ func (v *intakeWindow) closeTask() {
 	if v.modal != 0 {
 		v.b.releaseTaskDetail(v.modal)
 		v.modal = 0
+		v.modalChanged.bump()
 	}
 }
 
@@ -174,6 +181,7 @@ func (v *intakeWindow) switchTab(tab string) {
 	v.selectOne("")
 	v.groupsDirty = true
 	clear(v.folded)
+	v.tabs.bump()
 }
 
 func noticeVisible(m service.InboxItem) bool {
@@ -351,6 +359,10 @@ func intakeRows(st service.CommandCenterState, tab string) []intakeRow {
 }
 
 func (v *intakeWindow) choose(c *ui.Context) *intakeRow {
+	v.tabs.read()
+	v.filters.read()
+	v.foldChanged.read()
+	v.reports.rowsChanged.read()
 	rows := v.currentRows()
 	filter := intakeFilter{tab: v.tab, query: v.query, source: v.filterSource, owner: v.filterOwner, locale: c.Locale()}
 	if len(rows) > 0 {
@@ -358,7 +370,7 @@ func (v *intakeWindow) choose(c *ui.Context) *intakeRow {
 	}
 	if filter != v.filter {
 		if v.filter.tab != v.tab || v.filter.query != v.query || v.filter.owner != v.filterOwner || v.filter.source != v.filterSource {
-			v.list = ui.ListState{}
+			v.list = ui.NewScrollState()
 			v.selectOne("")
 		}
 		v.rows = rows

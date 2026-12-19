@@ -828,7 +828,6 @@
   "task_updated": "Task updated",
   "task_waiting_reconnect": "Waiting for the computer to reconnect",
   "terminal_claim_progress": "Taking control",
-  "terminal_claim_status": "Taking control",
   "terminal_clipboard_is_empty": "Clipboard is empty",
   "terminal_confirm_paste": "Confirm paste",
   "terminal_connect_first": "Connect a computer to run commands",
