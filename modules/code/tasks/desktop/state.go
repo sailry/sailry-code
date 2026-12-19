@@ -62,6 +62,7 @@ type boardView struct {
 	mu                sync.Mutex
 	services          view.Services
 	invalidateFn      func()
+	updates           map[*ui.Context]func(boardChange)
 	fillContactPrompt func(node protocol.NodeID, contactKey, text string) bool
 	sendContactPrompt func(node protocol.NodeID, contactKey, text string) bool
 	openContact       func(node protocol.NodeID, contactKey string) bool
@@ -235,13 +236,27 @@ func (b *boardView) getServices() view.Services {
 	return b.services
 }
 
-func (b *boardView) invalidate() {
+type boardChange struct {
+	kind string
+	item uint64
+}
+
+func (b *boardView) invalidate() { b.changed(boardChange{}) }
+
+func (b *boardView) changed(change boardChange) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	inv := b.invalidateFn
+	listeners := make([]func(boardChange), 0, len(b.updates))
+	for _, post := range b.updates {
+		listeners = append(listeners, post)
+	}
 	b.mu.Unlock()
+	for _, post := range listeners {
+		post(change)
+	}
 	if b.router != nil {
 		b.router.refreshTabs()
 	}
@@ -683,6 +698,7 @@ func (b *boardView) applyUpdatedItem(updated service.Item) {
 		return
 	}
 	b.mu.Lock()
+	b.state.Items = slices.Clone(b.state.Items)
 	b.contacts = contactTaskIndex{}
 	b.intake = nil
 	replaced := false
@@ -798,7 +814,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 	}
 	b.polling[src.ID] = true
 	b.mu.Unlock()
-	b.invalidate()
+	b.changed(boardChange{kind: "polling"})
 	type syncResult struct {
 		Polled       int               `json:"polled"`
 		NewOrChanged int               `json:"new_or_changed"`
@@ -815,6 +831,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		b.mu.Lock()
 		delete(b.polling, src.ID)
 		b.mu.Unlock()
+		b.changed(boardChange{kind: "polling"})
 		if post := b.getServices().Post; post != nil {
 			post(func(c *ui.Context) {
 				if c == nil {
@@ -904,6 +921,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 	}
 	b.accepting[item.ID] = true
 	b.mu.Unlock()
+	b.changed(boardChange{kind: "review", item: item.ID})
 	b.runAsyncMutation(func(services view.Services) error {
 		updated, err := callTasksModule[service.Item](services, context.Background(), action, taskMutationProject(item), map[string]uint64{
 			"item":     item.ID,
@@ -917,6 +935,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 		b.mu.Lock()
 		delete(b.accepting, item.ID)
 		b.mu.Unlock()
+		b.changed(boardChange{kind: "review", item: item.ID})
 		if err != nil {
 			b.postFailedToast(err.Error())
 		}
@@ -1032,14 +1051,14 @@ func (b *boardView) taskRecords(itemID uint64) ([]service.TaskRecord, bool) {
 		}
 		if !services.Post(func(_ *ui.Context) {
 			if finish(res.Records, err != nil) {
-				b.invalidate()
+				b.changed(boardChange{kind: "history", item: itemID})
 			}
 		}) && finish(nil, true) && services.Wake != nil {
 			// The UI queue rejected the result. Only wake the window from this worker.
 			services.Wake()
 		}
 	}) && finish(nil, true) {
-		b.invalidate()
+		b.changed(boardChange{kind: "history", item: itemID})
 	}
 	return nil, false
 }
@@ -1052,7 +1071,7 @@ func (b *boardView) retryTaskRecords(itemID uint64) {
 	}
 	delete(b.records, itemID)
 	b.mu.Unlock()
-	b.invalidate()
+	b.changed(boardChange{kind: "history", item: itemID})
 }
 
 func (b *boardView) cachedArtifactTitle(sessionID protocol.SessionID, artifactID protocol.ArtifactID) string {
@@ -1169,13 +1188,13 @@ func (b *boardView) taskArtifacts(item service.Item) []protocol.ArtifactSummary 
 		}
 		if !services.Post(func(_ *ui.Context) {
 			if finish(items, err != nil) {
-				b.invalidate()
+				b.changed(boardChange{kind: "artifacts", item: item.ID})
 			}
 		}) && finish(nil, true) && services.Wake != nil {
 			services.Wake()
 		}
 	}) && finish(nil, true) {
-		b.invalidate()
+		b.changed(boardChange{kind: "artifacts", item: item.ID})
 	}
 	return prev
 }
@@ -1233,7 +1252,7 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 		}](services, context.Background(), "source_accounts", protocol.ProjectID{}, map[string]any{})
 		if !services.Post(func(_ *ui.Context) {
 			if finish(res.Accounts, res.Packages, err == nil) {
-				b.invalidate()
+				b.changed(boardChange{kind: "accounts"})
 			}
 		}) {
 			if finish(res.Accounts, res.Packages, err == nil) && services.Wake != nil {
