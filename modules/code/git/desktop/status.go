@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,16 @@ import (
 )
 
 func (p *repository) refreshExplicit() {
+	if p.cancelSnapshot != nil {
+		p.cancelSnapshot()
+		p.cancelSnapshot, p.snapshotContext = nil, nil
+		for key := range p.loading {
+			if snapshotRead(key) {
+				delete(p.loading, key)
+			}
+		}
+		p.view.log.Loading = false
+	}
 	clear(p.readReported)
 	if p.host.PublishInspectionNotice != nil {
 		p.host.PublishInspectionNotice("")
@@ -33,24 +44,28 @@ func (p *repository) readGit() {
 	p.inspectGit()
 }
 func (p *repository) inspectGit() {
-	p.read("git-status", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) {
-		if value, ok := codecmd.Decode[protocol.GitStatus](out); ok {
-			p.status = value
-			p.summary = summarizeChanges(value)
-			p.host.PublishStatus(value, true)
-			p.projectStatus(value)
-			if value.Kind != protocol.RepositoryKindDirectory {
-				p.logDirty = true
-				p.readGitBranches()
-			} else {
-				p.resetGitHistory()
-				p.Data.Repo = native.WorkspaceRepository{}
-			}
+	p.readResult("git-status", codecmd.MustCommand("git", "inspect_git", true, protocol.CommandInspectGitPayload{Worktree: p.host.Worktree}), func(c *ui.Context, out protocol.Output) error {
+		value, ok := codecmd.Decode[protocol.GitStatus](out)
+		if !ok {
+			return errors.New("inspect_git returned an invalid status")
 		}
+		p.status = value
+		p.summary = summarizeChanges(value)
+		p.host.PublishStatus(value, true)
+		p.projectStatus(value)
+		if value.Kind != protocol.RepositoryKindDirectory {
+			p.logDirty = true
+			p.readGitBranches()
+		} else {
+			p.resetGitHistory()
+			p.Data.Repo = native.WorkspaceRepository{}
+		}
+		return nil
 	}, func(*ui.Context, error) {
+		p.status = protocol.GitStatus{}
 		p.summary = nil
 		p.host.PublishStatus(protocol.GitStatus{}, false)
-		p.view.state = native.GitState{}
+		p.SetGitState(native.GitState{})
 	})
 }
 func (p *repository) readGitBranches() {
@@ -61,6 +76,15 @@ func (p *repository) readGitBranches() {
 		}
 	})
 }
+
+// Leaving a review must not turn a pending or failed inspection into a
+// writable repository by projecting a zero status.
+func (p *repository) resetChanges() {
+	if p.status.Kind != "" {
+		p.projectStatus(p.status)
+	}
+}
+
 func (p *repository) projectStatus(value protocol.GitStatus) {
 	conflicts := map[string]bool{}
 	for _, entry := range value.Entries {
@@ -68,7 +92,7 @@ func (p *repository) projectStatus(value protocol.GitStatus) {
 			conflicts[entry.Path] = true
 		}
 	}
-	p.view.state = native.GitState{Known: true, Kind: string(value.Kind), Repositories: append([]string(nil), value.Repositories...), Conflicts: conflicts, Head: value.Head != nil, HeadMessage: workspaceString(p.branches.Sync.HeadMessage)}
+	p.SetGitState(native.GitState{Known: true, Kind: string(value.Kind), Repositories: append([]string(nil), value.Repositories...), Conflicts: conflicts, Head: value.Head != nil, HeadMessage: workspaceString(p.branches.Sync.HeadMessage)})
 	if p.host.TurnReview() {
 		return
 	}
@@ -129,7 +153,7 @@ func workspaceChange(kind *protocol.GitChangeKind) string {
 	return "M"
 }
 func (p *repository) projectBranches(c *ui.Context, value protocol.GitBranches) {
-	p.view.state.HeadMessage = workspaceString(value.Sync.HeadMessage)
+	p.SetGitHeadMessage(workspaceString(value.Sync.HeadMessage))
 	repo := &p.Data.Repo
 	repo.Branches = nil
 	repo.Remotes = nil

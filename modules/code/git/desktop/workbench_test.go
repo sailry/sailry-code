@@ -688,3 +688,40 @@ func (pr *repository) setHistoryFixture(state GitHistoryState) { pr.view.log = s
 func (pr *repository) setTargetsFixture(stashes []string, tags map[string]string) {
 	pr.view.stashIDs, pr.view.tagIDs = stashes, tags
 }
+
+// A conversation can review saved edits even in a folder without a repository.
+func TestTurnReviewWithoutRepository(t *testing.T) {
+	pr := viewOf(fixtures.PreviewProject(false))
+	pr.Actions = &Actions{}
+	review := true
+	pr.host.TurnReview = func() bool { return review }
+	const path = "assets/character_factory/live.gd"
+	pr.Data.Changes = []native.WorkspaceChange{{Path: path, Status: "M", Unstaged: "M", Added: 44, Hunks: native.ParseDiff("@@ -1 +1 @@\n-old\n+new\n")}}
+	pr.Git.Show(path)
+	pr.view.view = 1
+	tt := ui.NewTester(func(c *ui.Context) { pageView(c, Changes, pr) }, 1100, 760)
+	tt.SetLocale("en")
+	for _, state := range []GitState{{}, {Known: true, Kind: "directory"}} {
+		pr.SetGitState(state)
+		for _, target := range []string{path, allChanges} {
+			pr.Git.Show(target)
+			tt.Frame()
+			tt.Frame()
+			if tt.HasText(en("git_directory_title")) || tt.HasText(en("git_initialize")) || tt.HasText(en("git_stage")) || !tt.HasText("live.gd") || !tt.HasText("+44") {
+				t.Fatalf("review %q (%+v) hidden by repository controls: %q", target, state, tt.Texts())
+			}
+			if target == path && !tt.HasText(path) {
+				t.Fatalf("missing single-file diff: %q", tt.Texts())
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, en("turn_changes_undo")); ok {
+				t.Fatal("combined review offered Git discard")
+			}
+		}
+	}
+	review = false
+	pr.Git.Show(path)
+	tt.Frame()
+	if !tt.HasText(en("git_directory_title")) {
+		t.Fatal("ordinary repository view lost its initialization state")
+	}
+}

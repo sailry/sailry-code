@@ -43,12 +43,22 @@ func (pr *repository) gitVacant() bool {
 	return pr.live() && (!pr.liveState().Known || pr.liveState().Kind == "directory")
 }
 
+// Saved turn diffs are independent of the working tree. A plain folder
+// can show and review them before (or without) a Git inspection.
+func (pr *repository) checkpointOnly() bool {
+	return pr.gitVacant() && pr.host.TurnReview != nil && pr.host.TurnReview()
+}
+
 func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 	state := pr.liveState()
 	if !pr.live() {
 		return false
 	}
 	if !state.Known {
+		if label := pr.readReported["git-status"]; label != "" && pr.failedReads["git-status"] {
+			kit.Result(c, kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, label)}).Grow(1).Justify(ui.Center)
+			return true
+		}
 		ui.Column(c).Grow(1).Center().Children(func() { kit.Loader(c, 20) })
 		return true
 	}

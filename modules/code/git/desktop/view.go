@@ -15,7 +15,6 @@ const (
 )
 
 type repositoryView struct {
-	state                      native.GitState
 	sampleStashes              [][]native.WorkspaceChange
 	sampleCommits              int
 	nav                        changeNav
@@ -57,9 +56,6 @@ func viewOf(project *native.Project) *repository {
 
 func (pr *repository) live() bool { return pr.Project.Actions != nil }
 func (pr *repository) liveState() native.GitState {
-	if pr.host.Read != nil {
-		return pr.view.state
-	}
 	return pr.Project.GitStatus()
 }
 func (pr *repository) hasAction(id string) bool {
@@ -116,7 +112,7 @@ func (pr *repository) renderDiff(c *ui.Context, path string, narrow bool) {
 	if path != "" {
 		pr.readVisibleDiff(path, pr.Git.Scope())
 	}
-	if pr.gitEmpty(c, false) {
+	if (pr.host.TurnReview == nil || !pr.host.TurnReview()) && pr.gitEmpty(c, false) {
 		return
 	}
 	pr.RenderChangeDiff(c, path, narrow, func(c *ui.Context, change *native.WorkspaceChange, index int, operation string) {

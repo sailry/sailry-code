@@ -43,6 +43,8 @@ type repository struct {
 	loading, failedReads map[string]bool
 	readContext          context.Context
 	cancel               context.CancelFunc
+	snapshotContext      context.Context
+	cancelSnapshot       context.CancelFunc
 	unwatch              func()
 	gitLastRead          time.Time
 	gitRefreshTimer      *time.Timer
@@ -56,7 +58,7 @@ func mount(project *native.Project, host native.GitWorkspaceHost) native.GitWork
 	p := &repository{Project: project, view: newView(), host: host, loading: map[string]bool{}, failedReads: map[string]bool{}, diffs: map[string]bool{}}
 	return native.GitWorkspaceBinding{
 		State: p, Frame: p.frame, Inspect: p.inspectGit, Refresh: p.refreshExplicit, Release: p.release,
-		Prune: p.prune, ResetChanges: func() { p.projectStatus(p.status) }, ReadDiff: p.readDiff,
+		Prune: p.prune, ResetChanges: p.resetChanges, ReadDiff: p.readDiff,
 		Initialize: p.initialize, HasPending: func() bool { return len(p.mutations) != 0 },
 		Checkout: p.checkoutControl,
 
@@ -72,23 +74,43 @@ func (p *repository) scope() context.Context {
 }
 
 func (p *repository) read(key string, command protocol.Command, done func(*ui.Context, protocol.Output), failed ...func(*ui.Context, error)) {
+	p.readResult(key, command, func(c *ui.Context, out protocol.Output) error {
+		done(c, out)
+		return nil
+	}, failed...)
+}
+
+// Only reads of the current working tree are superseded by an explicit
+// refresh. Keep the watcher and user-initiated document reads alive.
+func snapshotRead(key string) bool {
+	return key == "git-status" || key == "git-branches" || key == "git-log" || strings.HasPrefix(key, "diff/")
+}
+
+func (p *repository) readResult(key string, command protocol.Command, done func(*ui.Context, protocol.Output) error, failed ...func(*ui.Context, error)) {
 	if p.host.Read == nil || p.loading[key] || p.failedReads[key] {
 		return
 	}
 	ctx := p.scope()
+	if snapshotRead(key) {
+		if p.snapshotContext == nil {
+			p.snapshotContext, p.cancelSnapshot = context.WithCancel(ctx)
+		}
+		ctx = p.snapshotContext
+	}
 	p.loading[key] = true
 	p.host.Read(ctx, command, func(c *ui.Context, out protocol.Output, err error) {
 		if ctx.Err() != nil {
 			return
 		}
 		delete(p.loading, key)
+		if err == nil {
+			err = done(c, out)
+		}
 		if err != nil {
 			p.failedReads[key] = true
 			for _, run := range failed {
 				run(c, err)
 			}
-		} else {
-			done(c, out)
 		}
 		_, action, _ := codecmd.ActionOf(command)
 		p.reportRead(c, key, action, err)
@@ -145,6 +167,7 @@ func (p *repository) release() {
 	if p.cancel != nil {
 		p.cancel()
 		p.cancel, p.readContext = nil, nil
+		p.cancelSnapshot, p.snapshotContext = nil, nil
 	}
 	if p.unwatch != nil {
 		p.unwatch()

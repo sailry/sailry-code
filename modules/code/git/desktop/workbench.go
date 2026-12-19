@@ -32,6 +32,11 @@ const (
 // for the rows: Changes | History joins the branch's bar and the commit box
 // is one line beside Commit.
 func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reveal func(path string)) {
+	if pr.checkpointOnly() {
+		columns := pr.changesToolbar(c, open)
+		pr.changeList(c, columns, own, open, reveal)
+		return
+	}
 	p := theme.Of(c)
 	v := &pr.view
 	g := pr.menus(c)
@@ -114,6 +119,9 @@ func (pr *repository) changesToolbar(c *ui.Context, open func(path string)) kit.
 		kit.Tooltip(c, b, i18n.T(c, "git_view_diff"))
 		b.Children(func() { ui.Text(c, label).FontSize(kit.RowFont) }).OnClick(func() { open(allChanges) })
 		columns.Draw(c, add, del)
+		if pr.checkpointOnly() {
+			return
+		}
 		ui.Spacer(c)
 		g := pr.menus(c)
 		kit.SplitButton(c.Key("stage"), "git-stage-"+pr.ID, i18n.T(c, key), i18n.T(c, "more"),
@@ -202,16 +210,21 @@ func (pr *repository) changeList(c *ui.Context, columns kit.ChangeColumns, own b
 	}
 	g := pr.menus(c)
 	list := ui.Scroll(c.Key("files")).TrackScroll(scroll(&v.list, own)).Grow(1).PaddingBottom(8)
-	rows := changeListRows(list, pr.Data.Changes, v.nav)
+	checkpoint := pr.checkpointOnly()
+	nav := v.nav
+	if checkpoint {
+		nav.grouping = "none"
+	}
+	rows := changeListRows(list, pr.Data.Changes, nav)
 	var shown *native.WorkspaceChange
 	for i := range pr.Data.Changes {
 		if pr.Data.Changes[i].Path == pr.Git.Change() {
 			shown = &pr.Data.Changes[i]
 		}
 	}
-	selected := selectedID(shown, v.nav.grouping, pr.Git.Scope())
+	selected := selectedID(shown, nav.grouping, pr.Git.Scope())
 	skip := 1
-	if v.nav.grouping == "none" {
+	if nav.grouping == "none" {
 		skip = 0
 	}
 	list.Children(func() {
@@ -261,13 +274,15 @@ func (pr *repository) changeList(c *ui.Context, columns kit.ChangeColumns, own b
 				} else if row.FocusVisible() && v.current != r.id {
 					pick()
 				}
-				row.ContextMenu(func(m *ui.Menu) {
-					directory := ""
-					if parts := strings.SplitN(r.id, "/", 3); len(parts) == 3 && parts[0] == "dir" {
-						directory = parts[2]
-					}
-					fillNative(c, m, g.files(r.descendants(), r.entry == nil, directory, reveal))
-				})
+				if !checkpoint {
+					row.ContextMenu(func(m *ui.Menu) {
+						directory := ""
+						if parts := strings.SplitN(r.id, "/", 3); len(parts) == 3 && parts[0] == "dir" {
+							directory = parts[2]
+						}
+						fillNative(c, m, g.files(r.descendants(), r.entry == nil, directory, reveal))
+					})
+				}
 				if r.entry != nil {
 					kit.Tooltip(c, row, r.entry.Path)
 				}
@@ -284,7 +299,7 @@ func (pr *repository) changeList(c *ui.Context, columns kit.ChangeColumns, own b
 						if groupCount != "" {
 							kit.Tag(c.Key("count"), groupCount).FontFeatures("tnum").Shrink(0)
 						}
-						if r.entry != nil && !v.nav.hierarchical {
+						if r.entry != nil && !nav.hierarchical {
 							if dir := parentDir(r.entry.Path); dir != "" {
 								ui.Text(c, dir).FontSize(kit.CaptionFont).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).MaxWidthPercent(40).TextColor(p.MutedForeground)
 							}
@@ -299,6 +314,9 @@ func (pr *repository) changeList(c *ui.Context, columns kit.ChangeColumns, own b
 							arrow = icons.ChevronDown
 						}
 						ui.Icon(c, arrow).FontSize(12).Shrink(0)
+					}
+					if checkpoint {
+						return
 					}
 					checked, mixed, enabled := pr.stageState(r)
 					state, label := ui.CheckOff, "git_stage"
@@ -492,6 +510,10 @@ func (pr *repository) commit(c *ui.Context, scope string, amend, signoff bool, a
 // Ctrl+G Shift+Down pulls with rebase and Cmd+Shift+K pushes.
 func (pr *repository) GitKeys(c *ui.Context, e ui.Element) {
 	v := &pr.view
+	if pr.checkpointOnly() {
+		v.chord, v.second = false, false
+		return
+	}
 	// Asking for a key applies the frame's input, the observer below with
 	// it, so the chord's second key is read after one. Down is asked for
 	// only while the chord waits for it: otherwise it is whoever's it was.
@@ -621,6 +643,9 @@ func (pr *repository) combined(c *ui.Context, narrow bool) {
 						}
 					})
 					columns.Draw(c, ch.Added, ch.Removed)
+					if pr.checkpointOnly() {
+						return
+					}
 					kit.IconButton(c.Key("undo"), icons.Undo, i18n.T(c, "turn_changes_undo"), 24, false).OnClick(func() {
 						v.confirm = confirm{open: true, title: i18n.T(c, "turn_changes_undo"), message: i18n.T(c, "git_discard_all_confirm"), target: ch.Path, run: func(c *ui.Context) {
 							pr.dispatch(c, native.GitAction{Kind: "git_discard_all", Paths: []string{ch.Path}})
