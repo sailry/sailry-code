@@ -29,12 +29,14 @@ if (( $# )); then
 else
   packages=(
     ./internal/desktop/connectionselection ./modules/code/terminal/service ./internal/mobile/i18n
-    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter,mathview,rows,markdown,kit/crychic,kit/crychic/mermaid}
+    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter,mathview,rows,markdown,kit/crychic,kit/crychic/mermaid,floating,toast}
+    "$h/internal/hostui" ./cmd/sailry-code-host
     "$h"/sdk/desktop/{theme,shell} "$h/examples/minimal" "$h/cmd/harness"
   )
   go vet "${packages[@]}"
   go test -count=1 "${packages[@]}"
-  mobile_packages=(./internal/mobile/{viewport,form,term,updates,document})
+  go build -o /dev/null ./cmd/sailry-code-host
+  mobile_packages=(./internal/mobile/{viewport,form,term,updates,document,contacts,settings,attention,resources})
   # An explicit -tags overrides GOFLAGS, so keep both the engine and app tags.
   go vet -tags=mygo1,mobileui "${mobile_packages[@]}"
   go test -count=1 -tags=mygo1,mobileui "${mobile_packages[@]}"
