@@ -97,6 +97,111 @@ func TestDrawerRespondsToKeyboardWithoutRemount(t *testing.T) {
 	if r, ok := v.Find("Form"); !ok || r.Y != before.Y {
 		t.Fatalf("blocked dismissal lost drawer: %v", r)
 	}
+	checkDrawerBindings(t, v)
+}
+
+func checkDrawerBindings(t *testing.T, v *ui.Tester) {
+	t.Helper()
+	if len(v.Untracked()) != 0 || len(v.OwnedWrites()) != 0 || len(v.StaticEffects()) != 0 {
+		t.Errorf("untracked reads %v, owned writes %v, static effects %v", v.Untracked(), v.OwnedWrites(), v.StaticEffects())
+	}
+}
+
+func TestDrawerActionReachableOnFirstFrame(t *testing.T) {
+	open := ui.NewSignal(false)
+	v := newTester(t, func(c *ui.Context) {
+		ui.Show(open, func() {
+			Drawer(c, "Remove channel", .4, func() {}, func() {
+				ui.Spacer()
+				ui.Button("Cancel").Style(s.Height(48)).OnClick(func() { open.Set(false) })
+			})
+		})
+	}, 375, 860)
+	open.Set(true)
+	v.Frame()
+	if err := v.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if open.Peek() {
+		t.Fatal("first-frame click did not dismiss the drawer")
+	}
+	checkDrawerBindings(t, v)
+}
+
+func TestDrawerScrimFollowsMotionPreference(t *testing.T) {
+	open := ui.NewSignal(false)
+	v := newTester(t, func(c *ui.Context) {
+		ui.Show(open, func() { Drawer(c, "Form", .6, func() {}, func() {}) })
+	}, 390, 800)
+	background := v.Image().RGBAAt(48, 80)
+	for _, reduced := range []bool{true, false} {
+		v.SetReduceMotion(!reduced)
+		open.Set(true)
+		v.Frame()
+		v.Advance(time.Second)
+		v.SetReduceMotion(reduced)
+		open.Set(false)
+		v.Frame()
+		v.Advance(32 * time.Millisecond)
+		if (v.Image().RGBAAt(48, 80) == background) != reduced {
+			t.Errorf("scrim exit did not follow ReduceMotion=%t", reduced)
+		}
+		v.Advance(time.Second)
+	}
+	checkDrawerBindings(t, v)
+}
+
+func TestActionSheetFollowsMotionAndLiftWithoutRemount(t *testing.T) {
+	// Compare closing after a keyboard change with mounting at the final lift.
+	exit := func(initialBottom float32, initialReduced, reduced bool) []byte {
+		t.Helper()
+		open := ui.NewSignal(false)
+		mounts := 0
+		v := newTester(t, func(c *ui.Context) {
+			ui.Show(open, func() {
+				ActionSheet(c, "Actions", .6, func() { open.Set(false) }, func() {
+					mounts++
+					ui.Box().Style(s.Width(s.Fill), s.Height(60), s.Background(s.Palette.Accent))
+				})
+			})
+		}, 390, 800)
+		v.SetInsets(0, 0, initialBottom, 0)
+		v.SetReduceMotion(initialReduced)
+		empty := v.Image().Pix
+		open.Set(true)
+		v.Frame()
+		v.Advance(time.Second)
+		v.SetInsets(0, 0, 250, 0)
+		v.SetReduceMotion(reduced)
+		v.Frame()
+		dialog, ok := v.AccessByRole(ui.RoleDialog, "Actions")
+		if !ok || dialog.Bounds.Y+dialog.Bounds.H != 540 || mounts != 1 {
+			t.Fatalf("sheet did not follow the keyboard in place: %v, mounts %d", dialog.Bounds, mounts)
+		}
+		open.Set(false)
+		v.Frame()
+		v.Advance(32 * time.Millisecond)
+		frame := v.Image().Pix
+		if bytes.Equal(frame, empty) != reduced {
+			t.Errorf("exit did not follow ReduceMotion=%t after mounting with %t", reduced, initialReduced)
+		}
+		v.Advance(time.Second)
+		if !bytes.Equal(v.Image().Pix, empty) {
+			t.Error("sheet remained visible after exit")
+		}
+		checkDrawerBindings(t, v)
+		return frame
+	}
+	exit(0, false, true)
+	want := exit(250, false, false)
+	if !bytes.Equal(exit(0, true, false), want) {
+		t.Error("re-enabled exit did not use the current keyboard lift")
+	}
+	// A tall keyboard forces the sheet to its minimum height, so the total
+	// distance to the bottom also changes when the keyboard shrinks.
+	if !bytes.Equal(exit(400, false, false), want) {
+		t.Error("exit retained the keyboard lift from mount")
+	}
 }
 
 func TestNativeCardListRetainsScrollOnRemount(t *testing.T) {

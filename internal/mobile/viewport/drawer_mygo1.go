@@ -32,14 +32,30 @@ func drawer(c *ui.Context, title string, fraction float32, flat bool, back func(
 			surface, shade, opacity := drawerColors(c.Theme(), flat)
 			return palette{surface, shade, opacity}
 		})
-		backdrop := ui.Box().Style(s.Position(s.Absolute), s.Insets(0), s.Background(func() s.Color {
+		motion := func() bool { return !c.Preferences().ReduceMotion }
+		// An overlay animates its direct children on exit. Keep the fading
+		// scrim separate from the modal so the sheet can slide independently.
+		cover := s.Of(s.Position(s.Absolute), s.Insets(0))
+		ui.Box().PassThrough(true).Style(cover, s.Background(func() s.Color {
 			p := colors.Get()
 			return p.shade.Alpha(p.opacity * layout.Get().exposure(shown.Get().Y))
+		}), s.When(motion, ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond}, Opacity: true}),
+			s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0))))
+		slide := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.CubicBezier(.24, .72, .26, 1)}, Pose: true, Opacity: true})
+		modal := ui.Box().Style(cover, s.Dynamic(func() s.Attr {
+			if !motion() {
+				return s.Attr{}
+			}
+			g := layout.Get()
+			offscreen := s.Y(g.height + g.lift)
+			// A full drawer's action row must be reachable on its first frame.
+			enter := s.Opacity(0)
+			if flat {
+				enter = offscreen
+			}
+			return s.Of(slide, s.Enter(enter), s.Exit(offscreen))
 		})).Modal().OnClick(back).OverlayShortcut(0, ui.KeyEscape, back)
-		if !c.Preferences().ReduceMotion {
-			backdrop.Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond}, Opacity: true}), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)))
-		}
-		backdrop.Children(func() {
+		modal.Children(func() {
 			margin := func() float32 { return layout.Get().margin }
 			sheet := ui.Column().Style(s.Position(s.Absolute), s.Left(margin), s.Right(margin),
 				s.Bottom(func() float32 { return layout.Get().lift }), s.Height(func() float32 { return layout.Get().height }),
@@ -51,10 +67,6 @@ func drawer(c *ui.Context, title string, fraction float32, flat bool, back func(
 				sheet.Style(s.Radius(26, 26, 0, 0), s.Shadow(func() s.BoxShadow {
 					return s.BoxShadow{Y: -4, Blur: 20, Color: colors.Get().shade.Alpha(.13)}
 				}))
-			}
-			if !c.Preferences().ReduceMotion {
-				slide := s.Pose(s.Transform{YPercent: 100, Y: layout.Peek().lift})
-				sheet.Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.CubicBezier(.24, .72, .26, 1)}, Pose: true}), s.Enter(slide), s.Exit(slide))
 			}
 			sheet.Draggable(position, ui.DraggableOptions{
 				Axis: s.Vertical, Bounds: bounds, Rigid: true, Shown: shown,
