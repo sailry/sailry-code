@@ -31,6 +31,7 @@ func (w *Window) OpenProjectSession(project protocol.ProjectID) protocol.Session
 	session := Result[protocol.Session](w.T, w.Do(protocol.Command{Kind: "create_session", Data: protocol.CommandCreateSessionPayload{Project: &project, Config: &config}}))
 	id := session.ID.String()
 	w.OpenSession(id)
+	w.Notify()
 	w.Await("the requested session did not reach the conversation page with its composer", func() bool {
 		if w.App.Page != native.ConversationPage || w.App.Sidebar.Selected != id || w.App.FocusedConversation() != id || w.App.ActiveTerminal() != "" || !w.App.Panel.Session {
 			return false
@@ -61,7 +62,7 @@ func (w *Window) ProjectMenu(name string) []string {
 		}
 		return false
 	})
-	w.Tester.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+	w.RightClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	w.Tester.Frame()
 	return slices.Clone(w.Tester.Menu())
 }

@@ -70,12 +70,7 @@ func (n *Node) Connect(desktop native.Assembly) *Window {
 	n.T.Cleanup(func() { _ = window.Close() })
 	window.App.NavOpen = true
 	w := &Window{Window: window, T: n.T, Ctx: n.Ctx, Owner: n.Owner}
-	w.Tester = ui.NewTesterWith(func(c *ui.Context) {
-		width, height := c.Size()
-		zoom := c.Zoom()
-		w.bounds = ui.Rect{W: width * zoom, H: height * zoom}
-		window.App.View(c)
-	}, Width, Height, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
+	w.mount()
 	w.Tester.SetLocale("en")
 	w.Tester.SetScale(0.125)
 	return w
@@ -117,12 +112,6 @@ func (w *Window) Do(command protocol.Command) protocol.Output {
 		w.T.Fatalf("%s: %v", command.Kind, err)
 	}
 	return output
-}
-
-// Click presses the center of an accessible element.
-func (w *Window) Click(entry ui.AccessInfo) {
-	b := entry.Bounds
-	w.Tester.ClickAt(b.X+b.W/2, b.Y+b.H/2)
 }
 
 // Result reads an output's payload as T.
