@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ELY-Open-Source/CrychicUI/code"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -18,7 +17,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-// history is the commits, newest first, as a graph: CrychicUI's CommitGraph
+// history is the commits, newest first, as a graph: the SDK's CommitGraph
 // draws the lanes, the merges and each commit's line, and a row of ours
 // over each takes the click, the selection and the right-click menu, which
 // the graph's own rows do not. A history the graph cannot draw (a Node that
@@ -100,7 +99,7 @@ type gitHistoryCache struct {
 	text         float32
 	locale       string
 	minute       int64
-	commits      []code.GraphCommit
+	commits      []graphCommit
 	commitsValid bool
 }
 
@@ -190,14 +189,14 @@ func (pr *repository) historyGraph(c *ui.Context) bool {
 		most = math.MaxInt
 	}
 	minute := now.Unix() / 60
-	var commits []code.GraphCommit
+	var commits []graphCommit
 	if hc.commitsValid && hc.live == live && hc.branch == repo.Branch && hc.wide == wide && hc.text == text && hc.minute == minute && hc.locale == c.Locale() && len(hc.commits) == count {
 		commits = hc.commits
 	} else {
-		commits = make([]code.GraphCommit, count)
+		commits = make([]graphCommit, count)
 		for i, cm := range repo.Commits {
 			subject, _, _ := strings.Cut(cm.Message, "\n")
-			k := code.GraphCommit{Hash: cm.ID, Message: strings.TrimSpace(subject), Lane: lanes[i], Parents: cm.Parents}
+			k := graphCommit{Hash: cm.ID, Message: strings.TrimSpace(subject), Lane: lanes[i], Parents: cm.Parents}
 			labels := refLabels(cm.Refs, repo.Branch)
 			if wide {
 				k.Author = cm.Author
