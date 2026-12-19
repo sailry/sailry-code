@@ -16,6 +16,7 @@ func registerLinks(assembly *native.Assembly) {
 	assembly.RegisterLinkHandler(native.LinkRoute{Kind: native.LinkDirectory}, func(_ *ui.Context, _ native.LinkTarget, actions native.LinkActions) error {
 		return actions.ShowWorkspaceDirectory(native.FilesPage, func(project *native.Project, directory string) {
 			project.RevealFileDirectory(directory)
+			treeFor(project).publish()
 		})
 	})
 }

@@ -66,6 +66,7 @@ func (t *fileTree) sampleFile(a native.FileAction) bool {
 		dir.Children = slices.Delete(dir.Children, i, i+1)
 		t.forget(path)
 		t.dirty = true
+		t.publish()
 		return f
 	}
 	// place puts a node in a folder under a name no sibling has.
@@ -88,6 +89,7 @@ func (t *fileTree) sampleFile(a native.FileAction) bool {
 			return strings.Compare(x.Name, y.Name)
 		})
 		t.dirty = true
+		t.publish()
 	}
 	folder := func() *native.FileNode {
 		if f := findSample(root, a.Directory); f != nil && f.Children != nil {
@@ -140,6 +142,7 @@ func (t *fileTree) sampleFile(a native.FileAction) bool {
 		for _, path := range a.Paths {
 			remove(path)
 			pr.Files.Close(path)
+			t.publish()
 		}
 	case "files_move":
 		dir := folder()

@@ -32,6 +32,8 @@ type fileTree struct {
 	ctx           context.Context
 	detach        func()
 	mounts        int
+	listeners     map[uint64]func()
+	nextListener  uint64
 	revision      uint64
 	pages         map[string]*directoryPage
 	folders       map[string]*bool
@@ -43,6 +45,7 @@ type fileTree struct {
 	drafts        map[string][]treeEntry
 	reported      string
 	dirty         bool
+	layout        uint64
 	search        fileSearch
 	searchOpen    bool
 	clip          []string
@@ -55,9 +58,21 @@ func treeFor(project *native.Project) *fileTree {
 	}).(*fileTree)
 }
 
+func (t *fileTree) publish() {
+	for _, notify := range t.listeners {
+		notify()
+	}
+}
+
 func (t *fileTree) mount() {
 	t.mounts++
-	if t.mounts != 1 || t.host.Read == nil {
+	if t.mounts != 1 {
+		return
+	}
+	// The page editor can acquire the shared browser before the first tree.
+	// Bind the current workspace host only when the observer is mounted.
+	t.host = t.project.FileDirectory
+	if t.host.Read == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(t.host.Context)
@@ -65,7 +80,6 @@ func (t *fileTree) mount() {
 	t.ctx = ctx
 	t.detach = func() { cancel(); release() }
 	t.pages = map[string]*directoryPage{}
-	t.revision = t.host.Revision()
 	t.dirty = true
 }
 
@@ -184,11 +198,13 @@ type directoryRead struct {
 func (t *fileTree) request(name string, state *directoryPage, after *protocol.DirectoryCursor, read directoryRead) {
 	ctx, cancel := context.WithCancel(t.ctx)
 	state.read, state.failed = cancel, false
+	t.publish()
 	t.host.Read(ctx, name, after, func(c *ui.Context, page protocol.Directory, err error) {
 		if ctx.Err() != nil || t.pages[name] != state {
 			return
 		}
 		cancel()
+		defer t.publish()
 		state.read = nil
 		if state.refreshPending {
 			state.refreshPending = false
