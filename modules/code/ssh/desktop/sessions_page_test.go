@@ -107,6 +107,15 @@ func TestCodeSSHResourceHistoryKeepsLegacySession(t *testing.T) {
 	// The other connection lists only its own session.
 	w.openSSHTerminal(other)
 	w.checkSSHResourceEntry()
+	// The terminal can be running before the other session's empty transcript has loaded.
+	w.Await("the other SSH connection did not load its session", func() bool {
+		for _, entry := range w.Tester.AccessAll() {
+			if entry.Role == ui.RoleButton && entry.Name == other.Name && entry.Current == ui.CurrentItem {
+				return w.Tester.HasText(support.Label("chat_sidebar_empty"))
+			}
+		}
+		return false
+	})
 	if titles := w.sessionHistory(); !slices.Equal(titles, []string{otherTitle}) {
 		t.Fatalf("SSH session history for the other connection = %q, want %q", titles, otherTitle)
 	}

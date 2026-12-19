@@ -312,6 +312,8 @@ func (w *codeSSHPreferenceWindow) inheritVerifiedSSHPackage() {
 	w.App.InheritPackagePreferences(w.Owner.ID().String(), "ssh")
 	w.App.SetFeaturePreferences(w.saved.order, w.saved.pins)
 	w.applyLayouts()
+	// Unlike startup, this replay changes an already mounted rail.
+	w.App.Notify()
 }
 
 func (w *codeSSHPreferenceWindow) sshLayouts() map[string]sshLayout {

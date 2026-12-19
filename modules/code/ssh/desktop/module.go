@@ -5,8 +5,6 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
-	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
-	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
@@ -39,11 +37,12 @@ func Page() native.NativePage {
 // terminal, SFTP state, transfers, and sidebar folders) persists across hiding
 // and reopening; Node observations and mounted views are released while hidden.
 type window struct {
-	ctx       context.Context
-	visible   func() bool
-	services  view.Services
-	transfers *transferStore
-	sidebar   *sshSidebar
+	notifySlots func()
+	ctx         context.Context
+	visible     func() bool
+	services    view.Services
+	transfers   *transferStore
+	sidebar     *sshSidebar
 
 	mu   sync.Mutex
 	page *sshPage
@@ -61,6 +60,7 @@ func bindWindow(binding native.WindowContext) native.WindowBinding {
 		transfers: newTransferStore(),
 		sidebar:   newSSHSidebar(),
 	}
+	p.bindSlotChanges(binding)
 	return native.WindowBinding{Render: p.render, Slots: p.slots, Sync: p.sync, Close: p.close}
 }
 
@@ -72,6 +72,7 @@ func (p *window) current() *sshPage {
 	}
 	if p.page == nil {
 		p.page = newSSHPage(p.ctx, p.services, p.transfers, p.sidebar)
+		p.page.notifySlots = p.notifySlots
 	} else {
 		p.page.setVisible(true)
 	}
@@ -126,8 +127,4 @@ func (p *window) release() {
 		p.page.close()
 		p.page = nil
 	}
-}
-
-func unavailable(c *ui.Context) {
-	kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "unavailable")}).Grow(1).Justify(ui.Center)
 }

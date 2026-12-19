@@ -15,9 +15,6 @@ import (
 	"github.com/sailry/sailry-code/internal/codecmd"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
-	"github.com/sailry/sailry-harness/sdk/desktop/icons"
-	"github.com/sailry/sailry-harness/sdk/desktop/native"
-	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -50,15 +47,17 @@ type fileScope struct {
 // All fields are read and written on the window's UI thread; background I/O
 // dispatches state updates via post().
 type sshPage struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	services  view.Services
-	drafts    *requestDrafts
-	views     *resourceViews
-	transfers transferClient
-	sidebar   *sshSidebar
-	vis       *view.Visibility
-	shown     bool
+	notifySlots func()
+	signals     *workspaceSignals
+	ctx         context.Context
+	cancel      context.CancelFunc
+	services    view.Services
+	drafts      *requestDrafts
+	views       *resourceViews
+	transfers   transferClient
+	sidebar     *sshSidebar
+	vis         *view.Visibility
+	shown       bool
 
 	connected     bool
 	loaded        bool
@@ -152,6 +151,7 @@ func (p *sshPage) close() {
 	p.shown = false
 	p.vis.Set(p.ctx, false)
 	p.cancel()
+	p.importDlg.clearSecrets()
 	if p.editor != nil {
 		p.editor.clearSecrets()
 		p.editor = nil
@@ -170,6 +170,7 @@ func (p *sshPage) post(fn func(c *ui.Context)) {
 	p.services.Post(func(c *ui.Context) {
 		if p.ctx.Err() == nil {
 			fn(c)
+			p.publish()
 		}
 	})
 }
@@ -701,6 +702,7 @@ func (p *sshPage) executeTask(
 	settled func(c *ui.Context),
 	after func(c *ui.Context, output protocol.Output),
 ) {
+	defer p.publish()
 	if p.locked() {
 		task.release()
 		return
@@ -810,6 +812,7 @@ func (p *sshPage) finishPending(c *ui.Context) {
 }
 
 func (p *sshPage) inspectPending(c *ui.Context) {
+	defer p.publish()
 	op := p.pending
 	if op == nil {
 		return
@@ -832,6 +835,7 @@ func (p *sshPage) inspectPending(c *ui.Context) {
 }
 
 func (p *sshPage) cancelPending() {
+	defer p.publish()
 	op := p.pending
 	if op == nil {
 		return
@@ -858,6 +862,7 @@ func (p *sshPage) cancelPending() {
 }
 
 func (p *sshPage) dismissPending(c *ui.Context) {
+	defer p.publish()
 	op := p.pending
 	if op == nil || !op.task.isUnknown() || op.task.isRunning() {
 		return
@@ -868,6 +873,7 @@ func (p *sshPage) dismissPending(c *ui.Context) {
 }
 
 func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
+	defer p.publish()
 	profile, ok := p.findProfile(id)
 	if !ok {
 		return
@@ -970,6 +976,7 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 }
 
 func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
+	defer p.publish()
 	idx := slices.IndexFunc(p.terminals, func(info protocol.TerminalInfo) bool { return info.ID == id })
 	if idx < 0 {
 		return
@@ -1009,6 +1016,7 @@ func (p *sshPage) ensureBrowser(prof protocol.SshProfile) {
 }
 
 func (p *sshPage) releaseBrowser(id protocol.SshID) {
+	defer p.publish()
 	if b := p.browsers[id]; b != nil {
 		b.close()
 		delete(p.browsers, id)
@@ -1038,6 +1046,7 @@ func (p *sshPage) focusSuccessor() {
 }
 
 func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
+	defer p.publish()
 	if id == (protocol.TerminalID{}) || p.closingTerminals[id] {
 		return
 	}
@@ -1147,6 +1156,7 @@ func (p *sshPage) trustHostKey(c *ui.Context, key protocol.SshHostKey) {
 }
 
 func (p *sshPage) openEditor(profile *protocol.SshProfile, defaultFolder string) {
+	defer p.publish()
 	if p.locked() {
 		return
 	}
@@ -1155,6 +1165,7 @@ func (p *sshPage) openEditor(profile *protocol.SshProfile, defaultFolder string)
 }
 
 func (p *sshPage) chooseEditorKeyFile(c *ui.Context, ed *connectionEditor) {
+	defer p.publish()
 	if p.editor != ed || p.locked() || ed.pickingKey || p.services.PickSecret == nil {
 		return
 	}
@@ -1289,6 +1300,7 @@ func (p *sshPage) moveProfilesSequentially(c *ui.Context, ids []protocol.SshID, 
 }
 
 func (p *sshPage) promptRemoveProfile(c *ui.Context, id protocol.SshID) {
+	defer p.publish()
 	if p.locked() {
 		return
 	}
@@ -1307,6 +1319,7 @@ func (p *sshPage) promptRemoveProfile(c *ui.Context, id protocol.SshID) {
 }
 
 func (p *sshPage) promptRemoveSelected(c *ui.Context, ids []protocol.SshID) {
+	defer p.publish()
 	if p.locked() {
 		return
 	}
@@ -1346,6 +1359,7 @@ func (p *sshPage) removeProfilesSequentially(c *ui.Context, refs []profileRef) {
 }
 
 func (p *sshPage) openCommandDialog(id protocol.SshID) {
+	defer p.publish()
 	if p.locked() {
 		return
 	}
@@ -1371,6 +1385,7 @@ func (p *sshPage) runSSHCommand(c *ui.Context) {
 }
 
 func (p *sshPage) openTransferDialog(id protocol.SshID) {
+	defer p.publish()
 	if p.locked() {
 		return
 	}
@@ -1392,6 +1407,7 @@ func (p *sshPage) openTransferDialog(id protocol.SshID) {
 }
 
 func (p *sshPage) submitTransferFile(c *ui.Context, direction protocol.SshDirection) {
+	defer p.publish()
 	dlg := p.transfer
 	if dlg == nil || dlg.worktree == (protocol.WorktreeID{}) || p.locked() {
 		return
@@ -1424,6 +1440,7 @@ func (p *sshPage) submitTransferFile(c *ui.Context, direction protocol.SshDirect
 }
 
 func (p *sshPage) confirmDialog(c *ui.Context) {
+	defer p.publish()
 	dlg := p.confirmation
 	if dlg == nil || p.locked() {
 		return
@@ -1435,6 +1452,7 @@ func (p *sshPage) confirmDialog(c *ui.Context) {
 }
 
 func (p *sshPage) closeDialog() {
+	defer p.publish()
 	if p.editor != nil {
 		p.editor.clearSecrets()
 		p.editor = nil
@@ -1456,6 +1474,7 @@ func (p *sshPage) closeDialog() {
 // SFTP browser operations.
 
 func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool) {
+	defer p.publish()
 	if b == nil || b.isClosed() || b.pending || strings.TrimSpace(targetPath) == "" {
 		return
 	}
@@ -1543,6 +1562,7 @@ func (p *sshPage) fileCurrent(scope fileScope) bool {
 }
 
 func (p *sshPage) runFileAction(c *ui.Context, b *sftpBrowser, action, target string) {
+	defer p.publish()
 	if b == nil || p.locked() {
 		return
 	}
@@ -1764,6 +1784,7 @@ func (p *sshPage) handleTransferAction(c *ui.Context, id protocol.RequestID, act
 // Sidebar callbacks and Shell workspace slots.
 
 func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
+	defer p.publish()
 	if !p.hasTerminal() {
 		if p.browsers[id] != nil {
 			p.fileProfile, p.selected = id, id
@@ -1779,6 +1800,7 @@ func (p *sshPage) focusConnectedProfile(id protocol.SshID) {
 }
 
 func (p *sshPage) disconnectProfile(c *ui.Context, id protocol.SshID) {
+	defer p.publish()
 	if !p.hasTerminal() {
 		p.releaseBrowser(id)
 		return
@@ -1805,6 +1827,7 @@ func (p *sshPage) importHintDismissed() bool {
 }
 
 func (p *sshPage) dismissImportHint() {
+	defer p.publish()
 	p.importHintDismissedLocal = true
 	if p.services.DismissHint != nil {
 		p.services.DismissHint(sshImportHintKey)
@@ -1840,217 +1863,4 @@ func (p *sshPage) sidebarCallbacks() sshSidebarCallbacks {
 		Import:            func(_ *ui.Context) { p.openImportDialog() },
 		DismissImportHint: func() { p.dismissImportHint() },
 	}
-}
-
-func (p *sshPage) slots() native.WorkspaceSlots {
-	slots := native.WorkspaceSlots{
-		PreferenceKey:      preferenceKey,
-		MinNavigationWidth: 220,
-		MinDetailsWidth:    320,
-		DetailsLabel:       "ssh_assistant",
-		Navigation: func(c *ui.Context) {
-			activeID := protocol.SshID{}
-			if prof, ok := p.activeProfile(); ok {
-				activeID = prof.ID
-			}
-			p.sidebar.render(c, p.profiles, p.connectedProfileSet(), activeID, p.locked(), p.importHintDismissed(), p.sidebarCallbacks())
-		},
-		Title: func(c *ui.Context) {
-			ui.Text(c.Key("title"), i18n.T(c, "ssh")).FontSize(kit.RowFont).SingleLine().Shrink(1).TextColor(theme.Of(c).Foreground)
-		},
-		Header: p.renderHeader,
-		Close: func(c *ui.Context) {
-			if !p.home && p.activeTerminal != (protocol.TerminalID{}) {
-				p.closeTerminal(c, p.activeTerminal)
-			}
-		},
-	}
-	if !p.hasTerminal() {
-		slots.Header = nil
-		slots.Close = func(c *ui.Context) { p.disconnectProfile(c, p.fileProfile) }
-	} else if len(p.terminals) > 0 {
-		slots.Tabs = p.renderTabs
-	}
-	if prof, ok := p.activeProfile(); ok {
-		profileID := prof.ID
-		slots.Details = func(c *ui.Context) {
-			if mounted, ok := p.views.conversationView(profileID); ok {
-				ui.Column(c.Key("ssh-assistant-panel")).Fill().MinWidth(0).MinHeight(0).Children(func() {
-					mounted.Render(c)
-				})
-			}
-		}
-		slots.DetailsHeader = func(c *ui.Context) {
-			if mounted, ok := p.views.conversationView(profileID); ok && mounted.Header != nil {
-				mounted.Header(c, i18n.T(c, "ssh_assistant"))
-			}
-		}
-	}
-	return slots
-}
-
-func (p *sshPage) renderTabs(c *ui.Context) {
-	tabs := make([]kit.NavigationTab, 0, len(p.terminals))
-	for _, info := range p.terminals {
-		label := i18n.T(c, "ssh")
-		if info.Ssh != nil {
-			if prof, ok := p.findProfile(*info.Ssh); ok && prof.Name != "" {
-				label = prof.Name
-			}
-		}
-		tabs = append(tabs, kit.NavigationTab{
-			ID:       info.ID.String(),
-			Label:    label,
-			Icon:     icons.Terminal,
-			Closable: true,
-		})
-	}
-	selected := ""
-	if !p.home && p.activeTerminal != (protocol.TerminalID{}) {
-		selected = p.activeTerminal.String()
-	}
-	kit.NavigationTabs(c.Key("ssh-tabs"), tabs, kit.NavigationTabsProps{
-		Selected:   selected,
-		CloseLabel: i18n.T(c, "close"),
-		MaxWidth:   180,
-		Select: func(idStr string) {
-			for _, info := range p.terminals {
-				if info.ID.String() == idStr {
-					p.selectTerminal(info.ID, true)
-					return
-				}
-			}
-		},
-		Close: func(idStr string) {
-			for _, info := range p.terminals {
-				if info.ID.String() == idStr {
-					p.closeTerminal(c, info.ID)
-					return
-				}
-			}
-		},
-	})
-}
-
-func (p *sshPage) renderHeader(c *ui.Context) {
-	_, hasActive := p.activeTerminalInfo()
-	ui.Row(c.Key("header")).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
-		kit.IconButton(c.Key("ssh-sftp-toggle"), icons.Folder, i18n.T(c, "ssh_sftp"), 28, p.sftpOpen).
-			Shrink(0).Disabled(p.locked() || !hasActive).OnClick(func() {
-			if _, ok := p.activeTerminalInfo(); ok && !p.locked() {
-				p.sftpOpen = !p.sftpOpen
-			}
-		})
-	})
-}
-
-// Main content rendering.
-
-func (p *sshPage) render(c *ui.Context) {
-	if p.hasTerminal() && p.services.TerminalLaunch != nil {
-		p.lastLaunch = p.services.TerminalLaunch(c)
-	}
-	pal := theme.Of(c)
-	active, hasActive := p.activeTerminalInfo()
-	browser := p.activeBrowser()
-	opened := p.hasDialogOpen()
-	connecting := !opened && p.pending != nil && !p.pending.task.isUnknown() &&
-		(p.pending.task.commandKind() == "check_ssh" || p.pending.task.commandKind() == "open_ssh_terminal")
-
-	root := ui.Box(c.Key("ssh-workspace-body")).Fill().MinWidth(0).MinHeight(0)
-	root.Children(func() {
-		ui.Column(c.Key("ssh-body")).Fill().MinWidth(0).MinHeight(0).Children(func() {
-			if p.pending != nil && p.pending.task.isUnknown() && !p.hasModalRecovery() {
-				p.renderUnknownRecoveryBar(c)
-			}
-			ui.Box(c.Key("ssh-content")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() {
-				switch {
-				case !p.loaded || connecting:
-					ui.Box(c).Fill()
-				case !p.hasTerminal() && browser != nil:
-					ui.Column(c.Key("ssh-sftp-drawer")).Fill().MinHeight(0).MinWidth(0).Children(func() { p.renderFilesPanel(c, browser) })
-				case hasActive && p.sftpOpen && browser != nil:
-					p.renderTerminalWithSFTP(c, active, browser, pal)
-				case hasActive:
-					p.renderTerminalArea(c, active)
-				default:
-					p.renderLanding(c)
-				}
-			})
-		})
-
-		if connecting {
-			ui.Column(c.Key("ssh-connecting")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Background(pal.Background.Alpha(0.55)).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				kit.Loader(c, 28)
-			})
-		}
-	})
-
-	p.renderDialogs(c)
-}
-
-func (p *sshPage) renderTerminalArea(c *ui.Context, active protocol.TerminalInfo) {
-	if p.closingTerminals[active.ID] {
-		ui.Box(c).Fill()
-		return
-	}
-	p.views.renderTerminal(c, active.ID)
-}
-
-func (p *sshPage) renderTerminalWithSFTP(c *ui.Context, active protocol.TerminalInfo, browser *sftpBrowser, pal *theme.Palette) {
-	container := ui.Box(c.Key("ssh-term-sftp-wrap")).Fill().MinWidth(0).MinHeight(0)
-	availH := container.Bounds().H
-	if availH <= 0 {
-		_, winH := c.Size()
-		if winH > 100 {
-			availH = winH - 52
-		}
-	}
-	if availH > 0 {
-		if p.splitTop <= 0 {
-			p.splitTop = max(availH-240, 120)
-		} else if p.lastSplitH > 0 && availH != p.lastSplitH {
-			p.splitTop += availH - p.lastSplitH
-		}
-		maxTop := max(availH-140, 120)
-		minTop := max(availH-520, 120)
-		if minTop > maxTop {
-			minTop = maxTop
-		}
-		p.splitTop = min(max(p.splitTop, minTop), maxTop)
-		p.lastSplitH = availH
-	}
-	container.Children(func() {
-		ui.SplitVertical(c.Key("ssh-term-sftp"), &p.splitTop, func() {
-			p.renderTerminalArea(c, active)
-		}, func() {
-			ui.Column(c.Key("ssh-sftp-drawer")).Fill().MinHeight(0).MinWidth(0).
-				BorderWidth(1, 0, 0, 0).BorderColor(pal.Border).Children(func() {
-				p.renderFilesPanel(c, browser)
-			})
-		}).Fill()
-	})
-}
-
-func (p *sshPage) renderLanding(c *ui.Context) {
-	ui.Column(c.Key("ssh-landing")).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Children(func() {
-		if p.moduleMissing {
-			kit.Result(c, kit.ResultProps{Icon: icons.Terminal, Title: i18n.T(c, "ssh_unavailable")})
-			return
-		}
-		kit.Result(c, kit.ResultProps{
-			Icon:  icons.Terminal,
-			Title: i18n.T(c, "ssh_workspace_empty"),
-			Extra: func() {
-				label := i18n.T(c, "ssh_new")
-				kit.Primary(c.Key("ssh-new"), label, p.locked()).Children(func() {
-					ui.Icon(c, icons.Plus).FontSize(15).Shrink(0)
-					ui.Text(c, label).FontSize(kit.RowFont).SingleLine()
-				}).OnClick(func() {
-					p.openEditor(nil, "")
-				})
-			},
-		})
-	})
 }

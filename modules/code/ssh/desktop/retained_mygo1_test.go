@@ -1,0 +1,89 @@
+//go:build mygo1
+
+package desktop
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+	"github.com/sailry/sailry-harness/sdk/desktop/view"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
+)
+
+func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
+	var mounts, renders, releases int
+	var window *ui.Context
+	services := view.Services{
+		Post: func(f func(*ui.Context)) bool { f(window); return true },
+		MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal {
+			mounts++
+			return view.Terminal{
+				Render: func(*ui.Context) { renders++; ui.Text("embedded terminal") },
+				Close:  func() { releases++ },
+			}
+		},
+	}
+	p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+	defer p.close()
+	var slotChanges int
+	p.notifySlots = func() { slotChanges++ }
+	profile := protocol.SshProfile{ID: protocol.SshID{1}, Name: "Fixture"}
+	p.profiles = []protocol.SshProfile{profile}
+	p.activeTerminal = protocol.TerminalID{2}
+	p.terminals = []protocol.TerminalInfo{{ID: p.activeTerminal, Ssh: &profile.ID}}
+	p.loaded, p.sftpOpen = true, true
+	b := newSFTPBrowser(profile)
+	b.entries = []protocol.FileEntry{{Name: "first.txt"}}
+	b.path = "/home"
+	b.advanceRevision()
+	p.browsers[profile.ID] = b
+	cat := i18n.New(Locales)
+	tester := ui.NewTester(func() {
+		window = ui.Current()
+		i18n.Bind(window, cat)
+		theme.Apply(window, "", theme.Light)
+		p.render(window)
+	}, 900, 720)
+	defer tester.Close()
+	tester.Frame()
+	if !tester.HasText("first.txt") || !tester.HasText("embedded terminal") {
+		t.Fatalf("missing terminal or file: %q", tester.Texts())
+	}
+	if err := tester.Click(i18n.T(window, "settings_edit")); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(ui.Cmd, ui.KeyA)
+	tester.Type("/draft")
+	job := transferSnapshot{ID: protocol.RequestID{1}, Profile: profile.ID, Source: "progress.dat", HasProgress: true, Size: 100}
+	for _, copied := range []uint64{5, 44, 90} {
+		job.Copied = copied
+		p.post(func(c *ui.Context) { p.onTransfersChanged(c, []transferSnapshot{job}) })
+		tester.Frame()
+		input, ok := tester.AccessByRole(ui.RoleTextField, i18n.T(window, "ssh_remote_path"))
+		if !ok || !input.Focused || input.Value != "/draft" || !tester.HasText(job.Source) {
+			t.Fatalf("lost draft or progress: %+v, %q", input, tester.Texts())
+		}
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if b.editing || !tester.HasText("home") {
+		t.Fatalf("Escape did not restore path: %q", tester.Texts())
+	}
+	p.post(func(*ui.Context) { b.entries = []protocol.FileEntry{{Name: "next.txt"}}; b.advanceRevision() })
+	tester.Frame()
+	if !tester.HasText("next.txt") || tester.HasText("first.txt") {
+		t.Fatalf("stale directory: %q", tester.Texts())
+	}
+	if mounts != 1 || renders != 1 || releases != 0 {
+		t.Fatalf("terminal mounts=%d renders=%d closes=%d", mounts, renders, releases)
+	}
+	if slotChanges != 1 {
+		t.Fatalf("progress or directory changed shell slots: notifications=%d, want 1", slotChanges)
+	}
+	p.setVisible(false)
+	if releases != 1 {
+		t.Fatalf("terminal releases on hide=%d, want 1", releases)
+	}
+}
