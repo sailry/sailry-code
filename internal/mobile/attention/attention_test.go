@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -226,7 +225,7 @@ func TestDemo(t *testing.T) {
 	scope := obj{"demo": obj{}, "session": "0"}
 	v := New(t.Context(), nil, scope, nil, func() {})
 	defer v.Close()
-	tester := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 390, 840)
+	tester := newTester(t, v, 390, 840, false)
 	if err := tester.Click("Run tests"); err != nil {
 		t.Fatalf("%v: %v", err, tester.Texts())
 	}
@@ -255,10 +254,7 @@ func TestDemo(t *testing.T) {
 func TestQuestionDetailAndReviewInDarkMode(t *testing.T) {
 	v := New(t.Context(), nil, obj{}, nil, func() {})
 	defer v.Close()
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(ui.DarkTheme())
-		ui.Column(c).Fill().Children(func() { v.Draw(c) })
-	}, 360, 720)
+	tt := newTester(t, v, 360, 720, true)
 	for _, label := range []string{"Preview the new home screen", "Accept delivery", "Confirm: Accept delivery", "Prepare release notes", "English", "Reply"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%v: %v", err, tt.Texts())
@@ -277,7 +273,7 @@ func TestFormControlsUseIndependentInputs(t *testing.T) {
 		{"name": "beta", "title": "Beta", "input": obj{"kind": "boolean"}},
 	}}}
 	v.live.requests = []request{{id: "q", session: "demo", spec: spec}}
-	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 390, 760)
+	tt := newTester(t, v, 390, 760, false)
 	if err := tt.Click("Select options"); err != nil {
 		t.Fatalf("%v: %v", err, tt.Texts())
 	}

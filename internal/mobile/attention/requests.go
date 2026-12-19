@@ -1,7 +1,8 @@
+//go:build !mygo1
+
 package attention
 
 import (
-	"cmp"
 	"slices"
 	"time"
 
@@ -12,20 +13,6 @@ import (
 
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
-
-func (r request) toolName() string {
-	return cmp.Or(i18n.Label(r.toolLabel), r.tool, r.title())
-}
-
-func (r request) title() string {
-	if r.approval {
-		return i18n.T("request_permission_requested")
-	}
-	if at(r.spec, "input")["kind"] == "plan" {
-		return i18n.T("request_confirm_plan")
-	}
-	return i18n.T("request_reply_title")
-}
 
 func (r request) countdown(c *ui.Context, fallback string) string {
 	left := r.autoAtMs - c.Now().UnixMilli()

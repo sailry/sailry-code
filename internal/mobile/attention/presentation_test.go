@@ -13,9 +13,7 @@ import (
 
 func taskScreen(t *testing.T, v *View) (*ui.Tester, func(string)) {
 	t.Helper()
-	screen := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { v.Draw(c) })
-	}, 320, 650)
+	screen := newTester(t, v, 320, 650, false)
 	screen.SetInsets(48, 0, 34, 0)
 	return screen, func(title string) {
 		t.Helper()
@@ -59,9 +57,9 @@ func TestApprovalUsesDeviceLanguageWithoutChangingTheRequest(t *testing.T) {
 		}
 	}
 	check("Write file", "Save notes", "Replaces a file")
-	i18n.Set("zh-CN")
+	setLocale(s, "zh-CN")
 	check("Alternate title", "Alternate description", "Alternate notice")
-	i18n.Set("en")
+	setLocale(s, "en")
 	check("Write file", "Save notes", "Replaces a file")
 	data := at(v.selected().build("approve", nil, 1), "data")
 	if data["session"] != sessionID || data["approval"] != requestID || data["decision"] != "approve" || wire.Encode(view) != original {
@@ -99,7 +97,7 @@ func TestMatchingToolLabelsKeepSeparateApprovalTargets(t *testing.T) {
 	defer v.Close()
 	v.live, _ = inspect(view, sessionID)
 	screen, _ := taskScreen(t, v)
-	i18n.Set("zh-CN")
+	setLocale(screen, "zh-CN")
 	screen.Frame()
 	var rows []ui.Rect
 	for _, c := range screen.AccessAll() {
@@ -111,8 +109,8 @@ func TestMatchingToolLabelsKeepSeparateApprovalTargets(t *testing.T) {
 		t.Fatalf("lost a tool with the same display label: %v", screen.Texts())
 	}
 	r := rows[1]
-	screen.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	i18n.Set("en")
+	clickAt(screen, r.X+r.W/2, r.Y+r.H/2)
+	setLocale(screen, "en")
 	screen.Frame()
 	selected := v.selected()
 	if selected == nil || selected.tool != "vendor_save" || !screen.HasText("Save notes") {
@@ -139,16 +137,19 @@ func TestPendingRequestMustStillBeLive(t *testing.T) {
 		t.Fatal(s.Texts())
 	}
 	v.live.requests[0].ready = false
+	v.publish()
 	s.Frame()
 	if slices.Contains(s.Texts(), "Allow once") {
 		t.Fatal("missing details still approvable")
 	}
 	v.watchFailed, v.live.live = true, false
+	v.publish()
 	s.Frame()
 	if !slices.Contains(s.Texts(), "Retry") || slices.Contains(s.Texts(), "Deny") {
 		t.Fatal(s.Texts())
 	}
 	v.live = pending{live: true}
+	v.publish()
 	s.Frame()
 	if slices.Contains(s.Texts(), "Allow once") {
 		t.Fatal("stale request still approvable")
@@ -282,6 +283,7 @@ func TestAutomaticReviewShowsOnlyTheVisibleAnswer(t *testing.T) {
 		t.Fatal(s.Texts())
 	}
 	delete(v.scope, "revision")
+	v.publish()
 	s.Frame()
 	if slices.Contains(s.Texts(), "Start coding") {
 		t.Fatal("can submit without a current revision")
@@ -382,7 +384,7 @@ func TestSwitchingTasksSeparatesProgress(t *testing.T) {
 		"steps":        []inbox.Step{{Description: "Read", State: "completed"}, {Description: "Write", State: "skipped"}, {Description: "Test", State: "in_progress"}},
 		"checklist": func(c *ui.Context, m inbox.Message) bool {
 			active = m
-			ui.Text(c, "Live checklist")
+			checklistText(c, "Live checklist")
 			return true
 		},
 	}, nil, func() {})

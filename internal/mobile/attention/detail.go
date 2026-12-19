@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 package attention
 
 import (
@@ -7,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/form"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
-	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -52,7 +53,7 @@ func (v *View) detail(c *ui.Context) {
 	}
 	v.formPage(c, func() {
 		panel(c, func() {
-			name, ink := taskState(c, r)
+			name, ink := taskState(t, r)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				badge(c, name, ink)
 				ui.Box(c).Grow(1)
@@ -113,30 +114,6 @@ func (v *View) detail(c *ui.Context) {
 			button(c, i18n.T("task_reply_to_assistant"), t.Accent, func() { open(str(r, "owner")) })
 		}
 	}, footer)
-}
-
-func (v *View) progress(c *ui.Context) {
-	render, ok := v.scope["checklist"].(func(*ui.Context, inbox.Message) bool)
-	session := str(v.report, "session")
-	if !ok || v.report["status"] != "in_progress" || session == "" {
-		return
-	}
-	var steps []inbox.Step
-	if v.client == nil && v.scope["stepsSession"] == session {
-		steps, _ = v.scope["steps"].([]inbox.Step)
-	} else if v.live.live && v.live.turn != "" && v.scope["session"] == session {
-		steps = v.live.steps
-	}
-	if len(steps) == 0 {
-		return
-	}
-	message := inbox.Message{ID: itemLabel(v.report) + "/" + v.live.turn, Turn: v.live.turn, Running: true, Steps: steps}
-	for _, step := range steps {
-		if step.State == "completed" || step.State == "skipped" {
-			message.Completed++
-		}
-	}
-	render(c, message)
 }
 
 func (v *View) conversation(c *ui.Context) {

@@ -14,6 +14,7 @@ import (
 )
 
 type View struct {
+	signals                               *viewSignals
 	Recovering                            func() bool
 	reader                                document.Reader
 	Links                                 func(context.Context, string, string) document.Links
@@ -70,6 +71,7 @@ func (v *View) Close() {
 }
 
 func (v *View) Back() bool {
+	defer v.publish()
 	if v.section != nil {
 		v.section = nil
 		return true
@@ -110,6 +112,7 @@ func (v *View) Back() bool {
 }
 
 func (v *View) refresh() {
+	defer v.publish()
 	if v.sending || v.reading || v.client == nil {
 		return
 	}
@@ -150,6 +153,7 @@ func (v *View) refresh() {
 			if v.ctx.Err() != nil || v.readID != generation {
 				return
 			}
+			defer v.publish()
 			v.reading = false
 			if err != nil {
 				v.listErr = reason(err)
@@ -204,12 +208,14 @@ func (v *View) watch(id string) {
 					}
 				}
 				v.live = p
+				v.publish()
 			})
 		})
 		v.post(func() {
 			if ctx.Err() == nil && v.watchID == generation {
 				v.watchFailed = true
 				v.live = pending{}
+				v.publish()
 			}
 		})
 	}()
@@ -235,6 +241,7 @@ func reason(err error) string {
 func (v *View) blocked() bool { return v.sending || v.uncertain != nil || v.ctx.Err() != nil }
 
 func (v *View) respond(r request, action string, d *draft) {
+	defer v.publish()
 	if v.blocked() || !v.live.live || v.resolved[r.id] {
 		return
 	}
@@ -260,6 +267,7 @@ func (v *View) beginGuide() {
 		v.guide = ""
 	}
 	v.guideFor, v.composing, v.notice = v.live.turn, "guide", ""
+	v.publish()
 }
 
 func (v *View) guideTurn() {
@@ -274,6 +282,7 @@ func (v *View) guideTurn() {
 }
 
 func (v *View) act(action string) {
+	defer v.publish()
 	if v.blocked() || v.reading {
 		return
 	}
@@ -302,6 +311,7 @@ type resolver interface {
 }
 
 func (v *View) send(op operation) {
+	defer v.publish()
 	if v.sending || v.ctx.Err() != nil {
 		return
 	}
@@ -325,6 +335,7 @@ func (v *View) send(op operation) {
 			if v.ctx.Err() != nil {
 				return
 			}
+			defer v.publish()
 			v.sending = false
 			v.uncertain = nil
 			if err != nil {
