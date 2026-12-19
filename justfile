@@ -72,7 +72,8 @@ stress-memory mib="640":
     export SAILRY_CHILD_TABS=32 SAILRY_CHILD_ROUNDS=20 SAILRY_CHILD_PASSES=3
     output=$(mktemp)
     trap 'rm -f "$output"' EXIT
-    bash dev.sh test -p 1 -count=1 -v -timeout=10m -tags="$(cat cmd/code.tags)" \
+    # The tester otherwise keeps a per-frame inspector timeline for the entire run.
+    bash dev.sh test -p 1 -count=1 -v -timeout=10m -tags="$(cat cmd/code.tags),mygo_noinspector" \
       -run '^Test(IdlePageStress|IdlePageRealTime|IdlePagesRequireSustainedExcessAndCooldown|AgentHistoryMemoryStress|ResponsesMemoryStress|ChildPanelStress|OverviewPreviewChurn|CrossArtifactReopen|DocumentImageMemoryStress|TranscriptBindingsBoundedAcrossSessions)$' \
       github.com/sailry/sailry-harness/internal/{memory,node/store,node/agent/model,desktop/conversation,desktop/live} | tee "$output"
     for name in IdlePageStress AgentHistoryMemoryStress ChildPanelStress DocumentImageMemoryStress TranscriptBindingsBoundedAcrossSessions; do
