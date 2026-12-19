@@ -1,10 +1,6 @@
 package mobile
 
-import (
-	"testing"
-
-	"github.com/egoist/mygo/ui"
-)
+import "testing"
 
 func TestChatProfileRestoresThreadAndOrigin(t *testing.T) {
 	a := newApp()
@@ -16,7 +12,7 @@ func TestChatProfileRestoresThreadAndOrigin(t *testing.T) {
 	a.openThread(a.overview.Chats[0])
 	th := a.thread
 	th.draft = "unfinished"
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	v.Frame()
 	for _, jump := range []bool{false, true} {
@@ -30,6 +26,7 @@ func TestChatProfileRestoresThreadAndOrigin(t *testing.T) {
 		}
 		if jump {
 			a.jumpChat(th.chat.ID)
+			a.changed()
 		} else {
 			a.back()
 			if a.page != contact || !a.bot.Group {

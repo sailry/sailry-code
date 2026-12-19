@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
@@ -25,7 +24,7 @@ func TestAttachmentDemoFlow(t *testing.T) {
 	ch := a.overview.Chats[4]
 	a.openThread(ch)
 	th := a.thread
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	tap(t, v, "More actions")
 	tap(t, v, "File")
@@ -87,7 +86,7 @@ func TestAttachmentOfflineAndCache(t *testing.T) {
 	a.demo = nil
 	f := inbox.Attachment{Item: wire.Object{"id": "a", "spec": wire.Object{"name": "design.png", "size": 12288, "media_type": "image/png"}}}
 	th.items = []inbox.Message{{ID: "m", Files: []inbox.Attachment{f}}}
-	v := ui.NewTester(a.view, 320, 640)
+	v := newTester(t, a.view, 320, 640)
 	tap(t, v, "Preview design.png")
 	if !v.HasText("Not available offline") || !v.HasText("12 KB") || th.media.loading != 0 {
 		t.Fatal(v.Texts())
@@ -97,6 +96,7 @@ func TestAttachmentOfflineAndCache(t *testing.T) {
 	th.ready = true
 	asset := &mediaAsset{id: "a", revision: "r", bitmap: signInPreview().bitmap}
 	th.media.recent = []*mediaAsset{asset}
+	a.changed()
 	v.Frame()
 	if v.HasText("Not available offline") || attachmentRevision(*a.reader.attachment) != "r" || a.mediaAsset(time.Now(), live, true) != asset {
 		t.Fatal("live data did not replace the public placeholder")
@@ -236,7 +236,7 @@ func TestAttachmentAutomaticDownloadLimit(t *testing.T) {
 			th.ready = true
 			f := inbox.Attachment{Item: wire.Object{"id": "img", "spec": wire.Object{"name": "photo.png", "media_type": "image/png", "size": tc.size, "revision": "r"}}}
 			th.items = []inbox.Message{{ID: "m", Files: []inbox.Attachment{f}}}
-			v := ui.NewTester(a.view, 390, 844)
+			v := newTester(t, a.view, 390, 844)
 			for range 4 {
 				v.Frame()
 			}
@@ -246,6 +246,7 @@ func TestAttachmentAutomaticDownloadLimit(t *testing.T) {
 			if !tc.passive {
 				// An earlier disk miss must not suppress a deliberate tap.
 				th.media.recent = []*mediaAsset{{id: "img", revision: "r", localOnly: true, failed: true}}
+				a.changed()
 				v.Frame()
 				if th.media.loading != 0 {
 					t.Fatal("passive disk miss reached host")
@@ -277,8 +278,9 @@ func TestAttachmentViewOriginalAfterThumbnailFailure(t *testing.T) {
 	p := a.reader
 	// A retained zoom level must not turn a thumbnail miss into a download.
 	p.box.zoom = 1.5
+	a.changed()
 	title := i18n.T("attachment_view_original")
-	v.SetSize(320, 640)
+	testResize(v, 320, 640)
 	v.Frame()
 	v.Advance(time.Second)
 	if !v.HasText(title) || !v.HasText("Retry preview") || !v.HasText("Save attachment") || p.loading || a.thread.media.loading != 0 {
@@ -286,12 +288,14 @@ func TestAttachmentViewOriginalAfterThumbnailFailure(t *testing.T) {
 	}
 	a.overview.Connected = false
 	a.viewOriginal(p)
+	a.changed()
 	v.Frame()
 	if p.loading || v.HasText(title) || !v.HasText("Not available offline") {
 		t.Fatal("stale action survived disconnect", v.Texts())
 	}
 	a.overview.Connected = true
 	p.issue = io.ErrUnexpectedEOF
+	a.changed()
 	v.Frame()
 	tap(t, v, title)
 	a.viewOriginal(p)
@@ -326,7 +330,7 @@ func TestAttachmentRetryUsesOnlyThumbnail(t *testing.T) {
 	f := inbox.Attachment{Item: wire.Object{"id": "selected", "spec": wire.Object{"name": "large.png", "media_type": "image/png", "size": 40 << 20, "revision": "r"}}}
 	th.items = []inbox.Message{{ID: "m", Files: []inbox.Attachment{f}}}
 	th.media = mediaState{recent: []*mediaAsset{{id: "selected", revision: "r", failed: true}}}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	tap(t, v, "Preview large.png")
 	if th.media.loading != 0 || !v.HasText("Retry preview") {
 		t.Fatal("failed preview retried without an explicit tap", v.Texts())

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -51,8 +50,9 @@ func TestReaderSurvivesChangingTailAndCanJumpToReply(t *testing.T) {
 			last.ID, last.User, last.Text = "turn/queued", true, "queued"
 		}
 		th.items = append(base, last)
+		a.changed()
 		v.Frame()
-		th.scroll.ScrollTo(50, ui.Start)
+		th.scroll.ScrollTo(50, testStart)
 		v.Frame()
 		v.Frame()
 		before, ok := v.Find("row-050")
@@ -60,6 +60,7 @@ func TestReaderSurvivesChangingTailAndCanJumpToReply(t *testing.T) {
 			t.Fatal("no return control while reading", v.Texts())
 		}
 		th.applyTimeline(inbox.Timeline{Items: append(base[:len(base):len(base)], inbox.Message{ID: "turn/row/0/0", Text: "new reply", Turn: "turn"}), Connected: true})
+		a.changed()
 		v.Frame()
 		v.Advance(300 * time.Millisecond)
 		after, ok := v.Find("row-050")
@@ -71,6 +72,33 @@ func TestReaderSurvivesChangingTailAndCanJumpToReply(t *testing.T) {
 		if !th.scroll.AtEnd() || !v.HasText("new reply") || v.HasText("New messages") {
 			t.Fatal("jump failed", v.Texts())
 		}
+	}
+}
+
+func TestReaderKeepsAnchorAcrossChatSettings(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	history := readingHistory()
+	th.applyTimeline(inbox.Timeline{Items: history[20:], Connected: true})
+	a.changed()
+	v.Frame()
+	th.scroll.ScrollTo(50, testStart)
+	v.Frame()
+	testScroll(v, 150, 400, 0, 23)
+	v.Advance(400 * time.Millisecond)
+	before, ok := v.Find("row-071")
+	if !ok || th.scroll.AtEnd() {
+		t.Fatal("reader did not reach the middle of the transcript", v.Texts())
+	}
+	tap(t, v, "Chat settings")
+	// History can arrive while the native list is not mounted. Both the key
+	// and the partial offset inside its row must survive the return.
+	th.applyTimeline(inbox.Timeline{Items: history, Connected: true})
+	a.changed()
+	tap(t, v, "Back")
+	after, ok := v.Find("row-071")
+	if !ok || before.Y != after.Y || th.scroll.AtEnd() {
+		t.Fatalf("return shifted the reading position: %v -> %v", before, after)
 	}
 }
 
@@ -91,19 +119,25 @@ func TestReadWaitsForMatchingReplyAtBottom(t *testing.T) {
 	}
 	a.client = spy
 	th.applyTimeline(inbox.Timeline{Items: readingHistory(), Connected: true})
+	a.changed()
 	v.Frame()
 	v.Frame()
 	a.applyOverview(directory)
+	a.changed()
 	v.Frame()
 	v.Advance(300 * time.Millisecond)
 	if th.reading || th.position.seen != 0 {
 		t.Fatal("directory alone marked old text read")
 	}
-	th.scroll.ScrollTo(50, ui.Start)
+	th.scroll.ScrollTo(50, testStart)
 	v.Frame()
 	v.Frame()
 	spy.frame = wire.Object{"connected": true, "timeline": []any{"latest"}, "snapshot": wire.Object{"page": wire.Object{"session": id, "runs": []wire.Object{{"turn": "latest", "status": "completed"}}}}, "segments": wire.Object{"latest": []wire.Object{{"rows": []wire.Object{{"part": wire.Object{"kind": "text", "data": "New reply"}}}}}}}
-	if err := inbox.Follow(t.Context(), spy, th.chat, func(tl inbox.Timeline) { tl.Items = append(readingHistory(), tl.Items...); th.applyTimeline(tl) }); err != nil {
+	if err := inbox.Follow(t.Context(), spy, th.chat, func(tl inbox.Timeline) {
+		tl.Items = append(readingHistory(), tl.Items...)
+		th.applyTimeline(tl)
+		a.changed()
+	}); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()

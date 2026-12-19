@@ -62,6 +62,9 @@ func Set(tag string) {
 	current.Store(l)
 }
 
+// Language returns the matched catalog, which can differ from the OS locale.
+func Language() string { return current.Load().tag }
+
 // Key defers translation of a static option until it is shown.
 type Key string
 

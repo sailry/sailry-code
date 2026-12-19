@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -63,7 +62,7 @@ func TestNoUnpairForIndirectConnection(t *testing.T) {
 	a.peers = []wire.Object{
 		{"id": "a", "relationship": wire.Object{"name": "Desktop"}}, childRoute("a", "b"),
 	}
-	v := ui.NewTester(a.view, 350, 740)
+	v := newTester(t, a.view, 350, 740)
 	for _, name := range v.Texts() {
 		if name == "Unpair Computer b" {
 			t.Fatal("child has own trust control")
@@ -172,7 +171,7 @@ func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
 	a.preferred = "saved"
 	a.startDemo()
 	a.showDevices()
-	v := ui.NewTester(a.view, 320, 650)
+	v := newTester(t, a.view, 320, 650)
 	v.SetInsets(34, 0, 34, 0)
 	tap(t, v, "Studio Mac")
 	tap(t, v, "Disconnect")
@@ -190,6 +189,7 @@ func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
 		t.Fatal("wrong sample switch")
 	}
 	a.showDevices()
+	a.changed()
 	v.Frame()
 	tap(t, v, "Studio Mac")
 	tap(t, v, "Unpair")

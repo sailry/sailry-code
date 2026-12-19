@@ -54,6 +54,7 @@ func TestOutboxEditSurvivesEmptyDraftAndReconnect(t *testing.T) {
 	if !a.outbox.Enqueue(ch, "original", false) {
 		t.Fatal("cannot queue original")
 	}
+	a.changed()
 	v.Frame()
 	tap(t, v, "Edit")
 	a.thread.draft = ""
@@ -131,6 +132,7 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 				a.outbox.Sync(a.overview)
 				wait(inbox.Unconfirmed)
 				a.thread.items = append(a.thread.items, inbox.Message{User: true, Queued: true, Turn: "admitted", Text: "original text", QueueItem: wire.Object{"request": "existing"}})
+				a.changed()
 				v.Frame()
 				if rows := queueWithoutDuplicates(a.thread.items[a.thread.transcriptCount(a.currentChat()):], a.pendingMessages(a.currentChat())); len(rows) != 0 {
 					t.Fatal("uncertain queue message rendered twice", rows)
@@ -154,14 +156,16 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 					title = "Edit and retry"
 				}
 				a.thread.draft = "other draft"
+				a.changed()
 				v.Frame()
 				if r, ok := v.Find(title); ok {
-					v.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+					testClickAt(v, r.X+r.W/2, r.Y+r.H/2)
 				}
 				if a.thread.draft != "other draft" || len(a.outbox.Messages(id)) != 1 {
 					t.Fatal("editing overwrote another draft")
 				}
 				a.thread.draft = ""
+				a.changed()
 				v.Frame()
 				tap(t, v, title)
 				wait(inbox.Editing)
@@ -170,6 +174,7 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 				}
 				if state == inbox.NotSent {
 					a.thread.draft = ""
+					a.changed()
 					v.Frame()
 					tap(t, v, "Remove")
 					if len(a.outbox.Messages(id)) != 0 || a.thread.editing != 0 {

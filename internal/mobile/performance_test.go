@@ -13,19 +13,18 @@ import (
 
 // Exercise a mounted view after layout has settled, excluding setup and
 // network time. A large directory should not allocate a view for every row.
-func benchmarkScreen(a *app) *ui.Tester {
-	v := ui.NewTester(a.view, 390, 844)
+func benchmarkScreen(b *testing.B, a *app) *ui.Tester {
+	v := newTester(b, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	v.Frame()
 	return v
 }
 
 func benchmarkFrames(b *testing.B, v *ui.Tester, first string) {
-	// Frame keeps the test clock frozen. Let navigation and sheet springs
-	// finish first or a single operation can rebuild the view 20 times.
+	// Let navigation and sheet animations settle before timing idle frames.
 	v.Advance(3 * time.Second)
 	v.Frame()
-	if v.FramePending() {
+	if testFramePending(v) {
 		b.Fatal("layout still requested another frame after settling")
 	}
 	if !v.HasText(first) {
@@ -56,7 +55,7 @@ func BenchmarkMobilePickers(b *testing.B) {
 					a.tab = 1
 					a.push("contacts", wire.Object{"kind": "role"})
 				}
-				v := benchmarkScreen(a)
+				v := benchmarkScreen(b, a)
 				if entry == "contacts" {
 					if err := v.Click("Choose model"); err != nil {
 						b.Fatal(err)
@@ -86,7 +85,7 @@ func BenchmarkDirectorySearch(b *testing.B) {
 	}
 	a.query = "End"
 	a.searching = true
-	v := benchmarkScreen(a)
+	v := benchmarkScreen(b, a)
 	v.Frame()
 	b.Run("repeat", func(b *testing.B) {
 		b.ReportAllocs()
@@ -102,6 +101,7 @@ func BenchmarkDirectorySearch(b *testing.B) {
 			} else {
 				a.query = "End"
 			}
+			a.changed()
 			v.Frame()
 		}
 	})
@@ -133,7 +133,7 @@ func BenchmarkMobileDirectories(b *testing.B) {
 						a.overview.Chats = append(a.overview.Chats, inbox.Chat{ID: id, Title: id, BotID: a.bot.ID})
 					}
 				}
-				benchmarkFrames(b, benchmarkScreen(a), "dir-0")
+				benchmarkFrames(b, benchmarkScreen(b, a), "dir-0")
 			})
 		}
 	}

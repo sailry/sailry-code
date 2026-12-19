@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
@@ -56,7 +55,7 @@ func TestPDFOpenOnRequest(t *testing.T) {
 	a.client = &previewProbe{}
 	a.overview.Connected = true
 	a.openDocument(document.Source{Path: "folder/report.PDF", Worktree: "tree"}, "")
-	screen := ui.NewTester(a.view, 320, 620)
+	screen := newTester(t, a.view, 320, 620)
 	check := func() {
 		t.Helper()
 		screen.Frame()
@@ -71,5 +70,6 @@ func TestPDFOpenOnRequest(t *testing.T) {
 	check()
 	f := inbox.Attachment{Item: wire.Object{"id": "report", "spec": wire.Object{"name": "report", "media_type": "application/pdf", "size": 20}}}
 	a.openMedia(f, "turn", "tree")
+	a.changed()
 	check()
 }

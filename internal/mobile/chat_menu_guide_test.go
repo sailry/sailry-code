@@ -51,6 +51,7 @@ func tapQueuedGuide(t *testing.T, connected bool) (*app, *ui.Tester, guideClient
 	th.items = append(th.items, inbox.Message{ID: "queued", User: true, Turn: "later", Text: "More context", Queued: true, QueueItem: wire.Object{"revision": 7}})
 	th.menu, th.queueTurn = "queue", "later"
 	active := th.active()
+	a.changed()
 	v.Frame()
 	tap(t, v, "Guide current task")
 	if th.menu != "" || th.queueTurn != "" || th.confirmSend || th.sending != connected || th.active() != active || th.draft != "untouched" {
@@ -79,6 +80,7 @@ func TestQueuedGuideBackgroundSuccess(t *testing.T) {
 		t.Fatal("in-flight guidance must block duplicate mutations without a prompt")
 	}
 	a.finishChatAction(th, "guide_queued_turn", nil, wire.Object{}, nil)
+	a.changed()
 	v.Frame()
 	checkGuideNoDrawer(t, v)
 	if th.locked() || th.pending != nil || th.issue != "" || th.menu != "" || a.alerts.toast != "" || th.draft != "untouched" {
@@ -101,6 +103,7 @@ func TestQueuedGuideFailureInChat(t *testing.T) {
 			a, v, _ := tapQueuedGuide(t, tc.err != nil)
 			if tc.err != nil {
 				a.finishChatAction(a.thread, "guide_queued_turn", nil, nil, tc.err)
+				a.changed()
 			}
 			v.Frame()
 			checkGuideNoDrawer(t, v)
@@ -116,6 +119,7 @@ func TestQueuedGuideUnknownOnlyChecksOriginalRequest(t *testing.T) {
 	th := a.thread
 	unknown := &wire.CommandError{Fault: protocol.Fault{Code: "outcome_unknown"}, Request: "original"}
 	a.finishChatAction(th, "guide_queued_turn", nil, nil, unknown)
+	a.changed()
 	v.Frame()
 	if !v.HasText("Result pending. Check status first") || th.pending == nil || th.pending.done != nil {
 		t.Fatal("unknown guide must provide status lookup without a stale drawer callback")
@@ -130,6 +134,7 @@ func TestQueuedGuideUnknownOnlyChecksOriginalRequest(t *testing.T) {
 	checkGuideNoDrawer(t, v)
 	unknown.Released = true
 	a.finishChatAction(th, "", nil, nil, unknown)
+	a.changed()
 	v.Frame()
 	if !v.HasText("Result unknown. Check on the computer") || th.pending == nil || th.pending.request != "" {
 		t.Fatal("released request must require manual verification")

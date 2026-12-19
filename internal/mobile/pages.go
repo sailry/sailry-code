@@ -52,6 +52,7 @@ func (a *app) projectResources(scope wire.Object) wire.Object {
 }
 
 func (a *app) push(section string, scope wire.Object) {
+	defer a.changed()
 	if a.host == nil {
 		return
 	}
@@ -76,6 +77,7 @@ func (a *app) push(section string, scope wire.Object) {
 	exit := func() {
 		if a.panel == owner {
 			a.pop()
+			a.changed()
 		}
 	}
 	switch section {
@@ -158,6 +160,7 @@ func (a *app) push(section string, scope wire.Object) {
 			if a.panel != owner {
 				return
 			}
+			defer a.changed()
 			a.closePanels()
 			a.jumpChat(id)
 		}
@@ -165,6 +168,7 @@ func (a *app) push(section string, scope wire.Object) {
 			if a.panel != owner {
 				return
 			}
+			defer a.changed()
 			a.closePanels()
 			for _, b := range a.overview.Bots {
 				if b.ID == id {

@@ -15,10 +15,10 @@ import (
 )
 
 func holdMessageText(v *ui.Tester, x, y float32) {
-	v.FingerDown(x, y)
+	testFingerDown(v, x, y)
 	v.Advance(650 * time.Millisecond)
 	v.Frame()
-	v.FingerUp(x, y)
+	testFingerUp(v, x, y)
 	v.Advance(400 * time.Millisecond)
 	v.Frame()
 }
@@ -40,6 +40,7 @@ func TestMessageLongPressCopy(t *testing.T) {
 			th.draft = "do not replace"
 			th.chat.ReadOnly, a.overview.Chats[2].ReadOnly = tc.archived, tc.archived
 			th.items = []inbox.Message{{ID: "msg", Turn: "t", User: tc.user, Running: tc.running, Text: tc.text}}
+			a.changed()
 			v.Frame()
 			v.Advance(time.Second)
 			r, ok := v.Find(tc.visible)
@@ -52,6 +53,7 @@ func TestMessageLongPressCopy(t *testing.T) {
 			}
 			if tc.running {
 				th.items[0].Text += " arrived later"
+				a.changed()
 				v.Frame()
 			}
 			tap(t, v, i18n.T("chat_copy_message"))
@@ -69,10 +71,11 @@ func TestMessageLongPressSelection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, v := threadTester(t, 2)
-			v.SetSize(320, 690)
+			testResize(v, 320, 690)
 			// Non-BMP prefix distinguishes rune, byte and UTF-16 offsets.
 			const text = "Hi🌐 selection here\nnext line"
 			a.thread.items = []inbox.Message{{ID: "msg", Turn: "t", User: true, Text: text}}
+			a.changed()
 			v.Frame()
 			v.Advance(time.Second)
 			r, ok := v.Find(text)
@@ -88,9 +91,9 @@ func TestMessageLongPressSelection(t *testing.T) {
 			holdMessageText(v, r.X+70, r.Y+25)
 			if tc.name == "drag" {
 				// Drag the end handle from the first word to the end of line two.
-				v.FingerDown(r.X+115, r.Y+38)
-				v.FingerMove(r.X+160, r.Y+62)
-				v.FingerUp(r.X+160, r.Y+62)
+				testFingerDown(v, r.X+115, r.Y+38)
+				testFingerMove(v, r.X+160, r.Y+62)
+				testFingerUp(v, r.X+160, r.Y+62)
 				v.Frame()
 			}
 			v.SetClipboard("unchanged")
@@ -107,7 +110,7 @@ func TestMessageLongPressSelection(t *testing.T) {
 			}
 			v.FailClipboard(nil)
 			if tc.name == "word" {
-				v.SetSize(690, 320)
+				testResize(v, 690, 320)
 				v.SetInsets(0, 44, 21, 44)
 				v.Frame()
 				v.Advance(time.Second)
@@ -117,9 +120,9 @@ func TestMessageLongPressSelection(t *testing.T) {
 				t.Fatal("selection button missing")
 			}
 			r = copyButton.Bounds
-			v.FingerDown(r.X+r.W/2, r.Y+r.H/2)
+			testFingerDown(v, r.X+r.W/2, r.Y+r.H/2)
 			v.Advance(50 * time.Millisecond)
-			v.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+			testFingerUp(v, r.X+r.W/2, r.Y+r.H/2)
 			v.Advance(400 * time.Millisecond)
 			if got := v.Clipboard(); got != tc.want {
 				t.Fatalf("copied %q, want %q", got, tc.want)
@@ -134,6 +137,7 @@ func TestMessageLongPressCancelAndScroll(t *testing.T) {
 	th.draft = "keep the draft"
 	text := strings.Repeat("earlier line\n\n", 80) + "Visible end"
 	th.items = []inbox.Message{{ID: "msg", Turn: "t", Text: text}}
+	a.changed()
 	v.SetClipboard("unchanged")
 	v.Frame()
 	v.Advance(time.Second)
@@ -142,7 +146,7 @@ func TestMessageLongPressCancelAndScroll(t *testing.T) {
 		t.Fatal("missing last line")
 	}
 	x, y := r.X+22, r.Y+r.H/2
-	v.FingerDown(x, y)
+	testFingerDown(v, x, y)
 	v.FingerCancel()
 	v.Advance(time.Second)
 	if th.menu != "" {
@@ -156,10 +160,10 @@ func TestMessageLongPressCancelAndScroll(t *testing.T) {
 	if a.thread != th || a.page != chat || th.menu != "" || th.messageText != nil || th.draft != "keep the draft" || v.Clipboard() != "unchanged" {
 		t.Fatal("closing the selector changed the chat, draft or clipboard")
 	}
-	v.FingerDown(x, y)
-	v.FingerMove(x, y+65)
+	testFingerDown(v, x, y)
+	testFingerMove(v, x, y+65)
 	v.Advance(time.Second)
-	v.FingerUp(x, y+65)
+	testFingerUp(v, x, y+65)
 	v.Advance(time.Second)
 	if th.menu != "" {
 		t.Fatal("scroll opened a drawer")
@@ -173,6 +177,7 @@ func TestMessageLongPressMarkdownActions(t *testing.T) {
 	const url = "https://example.org/guide"
 	const text = "Selectable sentence\n\n[Guide](" + url + ")\n\n```go\npackage sample\n```\n\n![Chart](sailry-image:render/0)"
 	a.thread.items = []inbox.Message{{ID: "msg", Turn: "t", Text: text, Files: []inbox.Attachment{photo}}}
+	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
 	find := func(name string) ui.Rect {
@@ -186,9 +191,9 @@ func TestMessageLongPressMarkdownActions(t *testing.T) {
 	press := func(name string) {
 		r := find(name)
 		x, y := r.X+min(18, r.W/2), r.Y+r.H/2
-		v.FingerDown(x, y)
+		testFingerDown(v, x, y)
 		v.Advance(50 * time.Millisecond)
-		v.FingerUp(x, y)
+		testFingerUp(v, x, y)
 		v.Advance(400 * time.Millisecond)
 		v.Frame()
 		if a.thread.menu == "message" {
@@ -196,9 +201,9 @@ func TestMessageLongPressMarkdownActions(t *testing.T) {
 		}
 	}
 	r := find("Selectable sentence")
-	v.Press(r.X+1, r.Y+r.H/2)
-	v.Move(r.X+r.W-1, r.Y+r.H/2)
-	v.Release(r.X+r.W-1, r.Y+r.H/2)
+	testPress(v, r.X+1, r.Y+r.H/2)
+	testMove(v, r.X+r.W-1, r.Y+r.H/2)
+	testRelease(v, r.X+r.W-1, r.Y+r.H/2)
 	v.Command("copy")
 	v.Frame()
 	if !strings.Contains(v.Clipboard(), "Selectable") {
@@ -223,6 +228,7 @@ func TestMessageLongPressError(t *testing.T) {
 	result := &inbox.TurnResult{Status: "failed", Kind: "model_request", Code: "unavailable"}
 	const text = "The model is temporarily unavailable"
 	a.thread.items = []inbox.Message{{ID: "msg", Turn: "t", Text: text, Result: result}}
+	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
 	r, ok := v.Find(text)

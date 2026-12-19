@@ -16,58 +16,34 @@ import (
 var markData []byte
 var mark = ui.MustParseSVG(markData)
 
-var dockShadow = ui.RGBA(0, 0, 0, .13)
-var composerShadow = ui.RGBA(26, 48, 82, .07)
-var sky, lavender = ui.Hex("#d6edff"), ui.Hex("#ded9ff")
-var outgoingText = ui.Hex("#ffffff")
-var boxShade = ui.Hex("#101115")
+var dockShadow = rgbaColor(0, 0, 0, .13)
+var composerShadow = rgbaColor(26, 48, 82, .07)
+var sky, lavender = hexColor("#d6edff"), hexColor("#ded9ff")
+var skyTint, lavenderTint = hexColor("#eaf9ff"), hexColor("#fff2fb")
+var portraitTones = [...]viewColor{hexColor("#ef85c9"), hexColor("#efb837"), hexColor("#4daeff"), hexColor("#47ce9c"), hexColor("#ab83ff")}
+var outgoingText = hexColor("#ffffff")
+var boxShade = hexColor("#101115")
 
-// The two ellipses are anchored to the window, independent of the keyboard,
-// safe area and scroll position. A pinned header clips the same background.
-func pageWash(c *ui.Context, x, y float32) {
-	if c.Theme().Dark {
-		return
-	}
-	w, h := c.Size()
-	if w <= 0 || h <= 0 {
-		return
-	}
-	ellipse := func(cx, cy, rx, ry float32, color ui.Color) {
-		scale := h * ry / (w * rx)
-		ui.Box(c).Absolute().Left(-x).Top(-y).Size(w, h/scale).IgnoreInput(true).ZIndex(-1).
-			TransformOrigin(0, 0).Scale(1, scale).
-			RadialGradient(ui.RadialGradient{Center: ui.Point{X: cx, Y: cy}, Radius: w * rx,
-				Stops: []ui.GradientStop{{Color: color}, {Color: color.Alpha(0), At: 1}}})
-	}
-	left, right := sky, lavender
-	if hue := c.Theme().Accent; hue != brands[0].day.Accent {
-		left = ui.Hex("#eaf9ff").Mix(hue, .13)
-		right = ui.Hex("#fff2fb").Mix(hue, .17)
-	}
-	ellipse(0, .02, .4101, .4019, left)
-	ellipse(.94, -.07, .4121, .4691, right)
-}
-
-func palette(dark bool, accent ui.Color) *ui.Theme {
+func palette(dark bool, accent viewColor) *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = ui.Hex("#f5f7fb")
-	t.Surface = ui.Hex("#ffffff")
-	t.Text = ui.Hex("#1c2230")
-	t.TextMuted = ui.Hex("#626c7e")
-	t.SurfaceHover = ui.Hex("#f0f2f8")
-	t.Success = ui.Hex("#168263")
-	t.Warning = ui.Hex("#a85a09")
-	t.Border = ui.Hex("#e9ecf3")
+	t.Background = hexColor("#f5f7fb")
+	t.Surface = hexColor("#ffffff")
+	t.Text = hexColor("#1c2230")
+	t.TextMuted = hexColor("#626c7e")
+	t.SurfaceHover = hexColor("#f0f2f8")
+	t.Success = hexColor("#168263")
+	t.Warning = hexColor("#a85a09")
+	t.Border = hexColor("#e9ecf3")
 	if dark {
 		t = ui.DarkTheme()
-		t.Background = ui.Hex("#111111")
-		t.Surface = ui.Hex("#202020")
-		t.SurfaceHover = ui.Hex("#2a2a2a")
-		t.Text = ui.Hex("#f1f1f1")
-		t.Success = ui.Hex("#64d3a4")
-		t.TextMuted = ui.Hex("#acacac")
-		t.Warning = ui.Hex("#ffbd60")
-		t.Border = ui.Hex("#2c2c2c")
+		t.Background = hexColor("#111111")
+		t.Surface = hexColor("#202020")
+		t.SurfaceHover = hexColor("#2a2a2a")
+		t.Text = hexColor("#f1f1f1")
+		t.Success = hexColor("#64d3a4")
+		t.TextMuted = hexColor("#acacac")
+		t.Warning = hexColor("#ffbd60")
+		t.Border = hexColor("#2c2c2c")
 	}
 	t.Accent = accent
 	t.AccentHover = accent.Mix(t.Text, .065)
@@ -81,11 +57,11 @@ type brandColor struct {
 	key        string
 	name       i18n.Key
 	day, night *ui.Theme
-	nightFill  ui.Color
+	nightFill  viewColor
 }
 
 func brand(key string, name i18n.Key, day, night, fill string) brandColor {
-	b := brandColor{key, name, palette(false, ui.Hex(day)), palette(true, ui.Hex(night)), ui.Hex(fill)}
+	b := brandColor{key, name, palette(false, hexColor(day)), palette(true, hexColor(night)), hexColor(fill)}
 	viewport.RegisterPrimary(b.night, b.nightFill, outgoingText)
 	return b
 }
@@ -109,7 +85,7 @@ func (a *app) color() brandColor {
 }
 
 // Dark themes need a brighter text tint and a deeper fill behind white text.
-func accentFill(t *ui.Theme) ui.Color {
+func accentFill(t *ui.Theme) viewColor {
 	fill, _ := viewport.Primary(t)
 	return fill
 }
@@ -152,43 +128,6 @@ var (
 	closeIcon   = glyph("<path d='M6 6l12 12M6 18L18 6'/>")
 )
 
-func icon(c *ui.Context, svg *ui.SVG, size float32, color ui.Color) ui.Element {
-	return ui.Icon(c, svg).Size(size, size).TextColor(color).Shrink(0)
-}
-
-func label(c *ui.Context, s string, size float32, color ui.Color) ui.Element {
-	return ui.Text(c, s).FontSize(size).TextColor(color).MinWidth(0).SingleLine()
-}
-
-func button(e ui.Element, title string, tap func()) ui.Element {
-	// Keep the keyboard geometry stable between touch-down and touch-up.
-	// Otherwise iOS can move the target before the tap is dispatched.
-	return e.KeepFocus().Role(ui.RoleButton).Label(title).OnClick(tap)
-}
-
-func circle(c *ui.Context, title string, s *ui.SVG, action func()) {
-	t := c.Theme()
-	button(ui.Box(c.Key(title)).Size(44, 44).Radius(22).Center().Background(t.Surface.Alpha(.82)).Border(1, t.Text.Alpha(.055)), title, action).Children(func() {
-		i := icon(c, s, 21, t.Text)
-		if s == arrow {
-			i.Rotate(180)
-		}
-	})
-}
-
-func line(c *ui.Context, inset float32) {
-	ui.Box(c).Height(1).Margin(0, min(inset, 16), 0, inset).Background(c.Theme().Border)
-}
-
-func hint(c *ui.Context, msg string) {
-	ui.Text(c, msg).FontSize(14).TextColor(c.Theme().TextMuted).TextAlign(ui.Center).Padding(12, 16)
-}
-
-func primary(c *ui.Context, title string, action func()) {
-	fill, ink := viewport.Primary(c.Theme())
-	button(ui.Row(c.Key(title)).Height(52).Radius(16).FillWidth().Background(fill).Center(), title, action).Children(func() { label(c, title, 16, ink) })
-}
-
 // Portraits are drawn at the target scale, with room for group members.
 var faces = []*ui.SVG{
 	face("M4 14C4 10 7 3 11 3S20 10 20 15C20 23 4 23 4 14Z", "#ec89c7"),
@@ -230,80 +169,4 @@ func faceIndex(id string) int {
 		}
 	}
 	return index
-}
-
-func (a *app) chatAvatar(c *ui.Context, ch inbox.Chat, size float32) {
-	if ch.BotID == "" && !ch.Group && ch.ProjectID == "" {
-		ui.Box(c).Size(size, size).Radius(size * .34).Shrink(0).Background(c.Theme().Accent.Alpha(.1)).Center().Children(func() {
-			ui.Image(c, mark).Size(size*.75, size*.75)
-		})
-		return
-	}
-	a.avatar(c, ch.BotID, ch.Group, size)
-}
-
-func (a *app) avatar(c *ui.Context, id string, group bool, size float32) {
-	a.drawAvatar(c, id, group, size, false)
-}
-
-func (a *app) drawAvatar(c *ui.Context, id string, group bool, size float32, shortcut bool) {
-	t := c.Theme()
-	index := faceIndex(a.botIcon(id))
-	tone := []ui.Color{ui.Hex("#ef85c9"), ui.Hex("#efb837"), ui.Hex("#4daeff"), ui.Hex("#47ce9c"), ui.Hex("#ab83ff")}[index]
-	if group || id == "" {
-		tone = t.Accent
-	}
-	box := ui.Box(c).Size(size, size).Shrink(0).Radius(size * .34).Background(tone.Alpha(.15)).Center()
-	if shortcut {
-		box.Radius(size/2).Background(t.Surface.Mix(tone, .17)).Shadow(0, 0, 0, 2, t.Surface.Alpha(.86))
-	}
-	box.Children(func() {
-		switch {
-		case group:
-			members := a.overview.Members(inbox.Chat{BotID: id, Group: true})
-			indexes := [3]int{0, 2, 1}
-			for i, b := range members[:min(len(members), 3)] {
-				indexes[i] = faceIndex(portrait(b))
-			}
-			if len(members) == 2 {
-				for i, n := range indexes[:2] {
-					at := size * []float32{.06, .39}[i]
-					ui.Box(c.Key(i)).Absolute().Left(at).Top(at).Children(func() { ui.Image(c, faces[n]).Size(size*.55, size*.55) })
-				}
-				return
-			}
-			for i, n := range indexes {
-				ui.Box(c.Key(i)).Absolute().Left(size * []float32{.04, .46, .25}[i]).Top(size * []float32{.09, .09, .45}[i]).Children(func() { ui.Image(c, faces[n]).Size(size*.5, size*.5) })
-			}
-		case id == "":
-			icon(c, folder, size*.53, t.Accent)
-		default:
-			ui.Image(c, faces[index]).Size(size*.78, size*.78)
-		}
-	})
-}
-
-// The containing card decides the available height. Empty content
-// never competes with a header action or claims the scroll gesture.
-func (a *app) emptyContent(c *ui.Context, symbol *ui.SVG, title string) {
-	if a.recovering() {
-		return
-	}
-	ink := c.Theme().TextMuted
-	ui.Column(c).FillWidth().Center().Gap(12).PaddingX(16).Children(func() {
-		icon(c, symbol, 40, ink)
-		ui.Text(c, title).FontSize(16).TextColor(ink).TextAlign(ui.Center).MaxLines(2).Ellipsis("…")
-	})
-}
-
-func emptyState(c *ui.Context, g *ui.SVG, title, detail, action string, fn func()) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Grow(1).Basis(0).Center().PaddingX(20).Gap(15).Children(func() {
-		ui.Box(c).Size(56, 56).Radius(19).Center().Background(t.Accent.Alpha(.09)).Children(func() { icon(c, g, 25, t.Accent) })
-		ui.Text(c, title).TextColor(t.Text).FontSize(17).TextAlign(ui.Center).MaxLines(2).Ellipsis("…")
-		if detail != "" {
-			ui.Text(c, detail).FontSize(14).TextAlign(ui.Center).TextColor(t.TextMuted)
-		}
-		button(ui.Row(c).Height(44).PaddingX(22).Center().Radius(13).Background(t.Accent.Alpha(.1)), action, fn).Children(func() { label(c, action, 15, t.Accent) })
-	})
 }

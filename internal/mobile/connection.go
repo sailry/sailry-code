@@ -269,15 +269,14 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 			return
 		}
 		done()
-		repo := openInbox(a.path, wire.RouteKey(selected), mygo.Secrets)
+		repo := openInbox(a.path, wire.RouteKey(selected), inboxKeychain{mygo.Secrets})
 		defer repo.Close()
 		repo.BindMedia(conn)
 		cached := repo.Restore(ctx, conn)
-		outbox := repo.StartOutbox(ctx, conn, func() {
-			if ctx.Err() == nil {
-				a.win.Invalidate()
-			}
-		})
+		// Outbox callbacks can burst on a worker. Publish one UI update for
+		// the latest queue state, never a repaint from the worker.
+		wake := latest(a, ctx, func(struct{}) {})
+		outbox := repo.StartOutbox(ctx, conn, func() { wake(struct{}{}) })
 		defer outbox.Close()
 		a.post(ctx, func() {
 			a.repo, a.overview, a.outbox = repo, cached, outbox

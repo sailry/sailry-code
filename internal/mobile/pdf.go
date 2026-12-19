@@ -10,10 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
-	"github.com/sailry/sailry-code/internal/mobile/i18n"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
@@ -24,50 +21,16 @@ func isPDF(name, mediaType string) bool {
 
 // PDF readers consume a complete file, not a WebView URL. Download only on
 // explicit request, through the same authenticated transfer as Save a copy.
-func (a *app) pdfSheet(c *ui.Context, p *linkedDocument, close func()) bool {
+func (a *app) pdfInfo(p *linkedDocument) (name string, available, pdf bool) {
 	d := p.source
 	name, mime, size := publicationName(d), d.MediaType, d.Size
-	available := a.client != nil && a.overview.Connected && d.Path != ""
+	available = a.client != nil && a.overview.Connected && d.Path != ""
 	if f := p.attachment; f != nil {
 		name, mime, size = attachmentName(*f), f.MediaType(), wire.AttachmentSize(f.Item)
 		available = a.canTransfer(*f)
 	}
-	if d.ArtifactID != "" || !isPDF(name, mime) && !isPDF(d.Path, "") {
-		return false
-	}
-	available = available && size >= 0 && size <= wire.MaxAttachmentBytes
-	viewport.Drawer(c, name, .48, close, func() {
-		viewport.DrawerHeader(c, name, "PDF", close)
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Center().Gap(8).Children(func() {
-			if p.loading {
-				ui.Spinner(c).Size(24, 24).Label(i18n.T("common_loading"))
-				return
-			}
-			if p.issue != nil {
-				hint(c, i18n.T("attachment_pdf_failed"))
-			} else if !available {
-				hint(c, i18n.T("attachment_unavailable"))
-			} else {
-				icon(c, fileIcon, 36, c.Theme().Accent)
-			}
-		})
-		busy := p.loading || p.saving || !available
-		ui.Box(c).FillWidth().Shrink(0).Disabled(busy).Children(func() {
-			primary(c, i18n.T("attachment_open_pdf"), func() {
-				if !busy {
-					a.openPDF(p, name)
-				}
-			})
-		})
-		p.saveState.button(c, busy, func() {
-			if p.attachment != nil {
-				a.saveMedia(p, nil)
-			} else {
-				a.saveDocument(p)
-			}
-		})
-	})
-	return true
+	pdf = d.ArtifactID == "" && (isPDF(name, mime) || isPDF(d.Path, ""))
+	return name, available && size >= 0 && size <= wire.MaxAttachmentBytes, pdf
 }
 
 func (a *app) openPDF(p *linkedDocument, name string) {

@@ -4,8 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
@@ -18,7 +16,7 @@ type readingPosition struct {
 	newReply              bool
 }
 
-// ListState preserves the pixel offset of a keyed row. Only reset a reader
+// The list preserves the pixel offset of a keyed row. Only reset a reader
 // on the initial handoff if none of the visible rows survived the refresh.
 func (th *thread) updatePosition(v inbox.Timeline) {
 	old := th.transcriptCount(th.chat)
@@ -62,28 +60,23 @@ func visibleOverlap(visible, items []inbox.Message) bool {
 	return false
 }
 
-func (a *app) readingControls(c *ui.Context, ch inbox.Chat, list ui.Element, rows int) {
+func (a *app) readFrame(ch inbox.Chat, rows int, height float32, now time.Time) (show, fresh bool, delay time.Duration) {
 	th := a.thread
 	p := &th.position
 	first, last := th.scroll.Visible()
 	atEnd := th.scroll.AtEnd()
 	unread := ch.Unread && ch.ReadRevision() > th.read
-	height := list.Bounds().H
 	// Visible and AtEnd describe the preceding layout. Give a newly
 	// matched reply a frame to render before acknowledging its revision.
 	if !unread || ch.ReadOnly || !th.ready || !a.overview.Connected || a.inactive || !a.transcriptVisible() || !p.reply.Matches(ch) || height <= 0 || !atEnd || last < first || last != rows-1 {
 		p.candidate, p.seen = 0, 0
 	} else if !th.reading {
-		now := c.Now()
 		if p.candidate != ch.ReadRevision() {
 			p.candidate = ch.ReadRevision()
 			p.confirmAt = now.Add(100 * time.Millisecond)
 		}
-		if delay := p.confirmAt.Sub(now); delay > 0 {
-			c.After(delay)
-		} else if delay := time.Until(p.retryAfter); delay > 0 {
-			c.After(delay)
-		} else {
+		delay = max(p.confirmAt.Sub(now), time.Until(p.retryAfter))
+		if delay <= 0 {
 			p.seen = p.candidate
 			a.acknowledgeRead()
 		}
@@ -91,21 +84,6 @@ func (a *app) readingControls(c *ui.Context, ch inbox.Chat, list ui.Element, row
 	if atEnd {
 		p.newReply = false
 	}
-	if atEnd || last < first || rows == 0 || height < 76 || !a.transcriptVisible() {
-		return
-	}
-	name := i18n.T("chat_jump_latest")
-	fresh := p.newReply || unread && p.reply.Matches(ch)
-	if fresh {
-		name = i18n.T("chat_new_messages")
-	}
-	t := c.Theme()
-	button(ui.Box(c.Key("jump-latest")).Absolute().Right(12).Bottom(6).Height(44).MinWidth(44).Center(), name, th.scroll.ScrollToEnd).Children(func() {
-		ui.Row(c).Height(36).PaddingX(10).Radius(18).Border(1, t.Border).Background(t.Surface).Gap(5).Center().Children(func() {
-			icon(c, jumpLatestIcon, 16, t.Accent)
-			if fresh {
-				label(c, name, 14, t.Accent)
-			}
-		})
-	})
+	show = !atEnd && last >= first && rows > 0 && height >= 76 && a.transcriptVisible()
+	return show, p.newReply || unread && p.reply.Matches(ch), delay
 }

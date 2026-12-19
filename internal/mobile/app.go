@@ -12,12 +12,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/camera"
 	"github.com/egoist/mygo/plugins/preferences"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/identity"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/term"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
@@ -39,19 +37,18 @@ const (
 )
 
 type app struct {
-	reader                *linkedDocument
-	long, savedLong       bool
-	win                   *mygo.Window
-	path                  string
-	mode                  mygo.ThemeSource
-	bars                  mygo.BarStyle
-	brand                 string
-	page                  route
-	tab, filter           int
-	recipient             string
-	groupParent           inbox.Bot
-	scroll                [4]ui.ScrollState
-	directories           [2]ui.ListState
+	reader          *linkedDocument
+	long, savedLong bool
+	win             *mygo.Window
+	path            string
+	mode            mygo.ThemeSource
+	bars            mygo.BarStyle
+	brand           string
+	page            route
+	tab, filter     int
+	recipient       string
+	groupParent     inbox.Bot
+	appUI
 	query, notice, pin    string
 	searching, code, busy bool
 	cameraFailed          bool
@@ -91,13 +88,12 @@ type app struct {
 	panel                 *pageOwner
 	sample                wire.Object
 	parent                route
-	list                  ui.ListState
 }
 
 func Start() {
 	i18n.Set(mygo.App.Locale())
-	off := mygo.App.OnLocaleChanged(i18n.Set)
 	a := newApp()
+	off := mygo.App.OnLocaleChanged(func(tag string) { i18n.Set(tag); a.localeChanged() })
 	preferences.Get("appearance", &a.mode)
 	preferences.Get("brandColor", &a.brand)
 	preferences.Get("longTask", &a.long)
@@ -112,20 +108,20 @@ func Start() {
 	if err == nil {
 		a.path = filepath.Join(dir, "controller")
 	}
-	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry", Width: 402, Height: 874, Content: ui.View(a.view)})
+	a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Sailry", Width: 402, Height: 874, Content: a.content()})
 	configured := preferences.Get("notifications", &a.alerts.enabled)
 	a.alerts.askOnConnect = runtime.GOOS == "android" && !configured
 	a.background.enabled = runtime.GOOS == "android"
 	preferences.Get("backgroundMessaging", &a.background.enabled)
 	offClick := mygo.App.OnNotificationClick(a.openNotification)
-	offActive := mygo.App.OnDidBecomeActive(a.resume)
-	offNetwork := mygo.Network.OnChanged(a.networkChanged)
+	offActive := mygo.App.OnDidBecomeActive(a.action(a.resume))
+	offNetwork := mygo.Network.OnChanged(func(n mygo.NetworkStatus) { a.networkChanged(n); a.changed() })
 	offInactive := mygo.App.OnDidResignActive(func() {
+		defer a.changed()
 		a.inactive = true
 		a.repo.Flush()
 		if a.cam != nil {
 			a.back()
-			a.win.Invalidate()
 		}
 	})
 	a.win.OnClosed(func() {
@@ -138,11 +134,12 @@ func Start() {
 	})
 	if a.path != "" && wire.HasSavedPeers(a.path) {
 		a.connect("", "", nil)
+		a.changed()
 	}
 }
 
 func newApp() *app {
-	return &app{page: pairing, mode: mygo.ThemeSystem, drafts: map[string]*composer{}}
+	return &app{page: pairing, mode: mygo.ThemeSystem, drafts: map[string]*composer{}, appUI: newAppUI()}
 }
 
 func (a *app) reset() {
@@ -180,11 +177,9 @@ func (a *app) reset() {
 	a.modeCache = nil
 	a.repo, a.outbox = nil, nil
 	a.drafts = map[string]*composer{}
-	a.scroll = [4]ui.ScrollState{}
-	a.directories = [2]ui.ListState{}
+	a.resetScroll()
 	a.project, a.bot = nil, inbox.Bot{}
 	a.sample = nil
-	a.list = ui.ListState{}
 	a.parent = home
 	a.recipient = ""
 	a.groupParent = inbox.Bot{}
@@ -198,6 +193,7 @@ func (a *app) post(ctx context.Context, update func()) {
 		a.win.Update(func() {
 			if ctx.Err() == nil {
 				update()
+				a.changed()
 			}
 		})
 	}
@@ -228,6 +224,7 @@ func latest[T any](a *app, ctx context.Context, apply func(T)) func(T) {
 }
 
 func (a *app) back() {
+	defer a.changed()
 	if a.reader != nil {
 		a.dismissDocument()
 		a.acknowledgeRead()
@@ -338,124 +335,6 @@ func (a *app) handlesBack() bool {
 	}
 }
 
-func (a *app) view(c *ui.Context) {
-	if left := a.retryUntil.Sub(c.Now()); left > 0 {
-		c.After(left)
-	} else {
-		a.retryUntil = time.Time{}
-	}
-	colors := a.color()
-	dark := a.mode == mygo.ThemeDark || a.mode == mygo.ThemeSystem && c.Theme().Dark || a.page == scanning && !a.cameraFailed
-	theme, bars := colors.day, mygo.BarStyleDark
-	if dark {
-		theme, bars = colors.night, mygo.BarStyleLight
-	}
-	c.SetTheme(theme)
-	// The OS appearance may differ from the app override or camera surface.
-	if a.bars != bars {
-		a.bars = bars
-		if a.win != nil {
-			mygo.SystemBars.SetStyle(bars)
-		}
-	}
-	if a.alerts.toast != "" {
-		c.Toast(a.alerts.toast)
-		a.alerts.toast = ""
-	}
-	if a.handlesBack() {
-		c.OnShortcut(0, ui.KeyBack, a.back)
-		if a.page != terminal {
-			c.OnShortcut(0, ui.KeyEscape, a.back)
-		}
-	}
-	a.navigation(c)
-	if p := a.reader; p != nil {
-		if p.ctx.Err() != nil {
-			a.closeDocuments()
-		} else {
-			a.documentSheet(c, p)
-		}
-	}
-}
-
-func (a *app) pageContent(c *ui.Context) {
-	if a.deviceSheet != "" {
-		a.devicePanel(c)
-	}
-	a.pageHeader(c)
-	if a.notice != "" {
-		hint(c, a.notice)
-	}
-	if a.page == home && a.homePlaceholder() {
-		a.emptyHome(c)
-		return
-	}
-	if a.page == archived && len(a.overview.Archived) == 0 {
-		emptyState(c, archiveIcon, i18n.T("archive_empty"), "", i18n.T("archive_back_to_messages"), func() {
-			a.page, a.tab = home, 0
-		})
-		return
-	}
-	if a.page == home && a.tab == 0 {
-		if a.searching {
-			a.searchResults(c)
-		} else {
-			a.messagesView(c)
-		}
-		return
-	}
-	if a.page == composeChat || a.page == contact || a.page == project {
-		a.directoryView(c)
-		return
-	}
-	if a.page == home || a.page == archived || a.page == devices {
-		ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(4, 16, 2, 16).Gap(viewport.CardGap).Children(func() {
-			if a.page == home {
-				a.homeSummary(c)
-				switch a.tab {
-				case 1:
-					a.contacts(c)
-					return
-				case 2:
-					a.projects(c)
-					return
-				}
-			}
-			if a.page == archived {
-				a.archivedView(c)
-				return
-			}
-			a.pageScroll(c, 0)
-		})
-		return
-	}
-	a.pageScroll(c, 16)
-}
-
-func (a *app) pageScroll(c *ui.Context, pad float32) {
-	body := ui.Scroll(c.Key(a.tab)).FillWidth().Grow(1).Basis(0).MinHeight(0)
-	bottom := float32(32)
-	top, gap := float32(8), float32(16)
-	switch {
-	case a.page == home:
-		viewport.Fade(c, body, &a.scroll[a.tab], dockClearance).ClipInset(0, 0, 0, 0, 22)
-		top, bottom, gap = 0, dockClearance-6, viewport.CardGap
-	case a.page == devices:
-		viewport.Fade(c, body, nil, 0).ClipInset(0, 0, 0, 0, 22)
-		top, bottom, gap = 0, 10, viewport.CardGap
-	default:
-		viewport.Fade(c, body, nil, 0)
-	}
-	body.Children(func() {
-		ui.Column(c).FillWidth().Padding(top, pad, bottom, pad).Gap(gap).Children(func() {
-			switch a.page {
-			case devices:
-				a.deviceView(c)
-			case themes:
-				a.appearanceView(c)
-			case home:
-				a.preferencesView(c)
-			}
-		})
-	})
+func (a *app) action(fn func()) func() {
+	return func() { fn(); a.changed() }
 }

@@ -3,9 +3,25 @@ package mobile
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
+
+// The sheet handles pointer presses on behalf of its draggable Close handle.
+// Click the actual target and check dismissal rather than invoking its action.
+func closeActionSheet(t *testing.T, v *ui.Tester, th *thread) {
+	t.Helper()
+	close, ok := v.Find("Close")
+	if !ok || close.W < 44 || close.H < 44 {
+		t.Fatal("missing close handle", close, v.Texts())
+	}
+	testClickAt(v, close.X+close.W/2, close.Y+close.H/2)
+	v.Frame()
+	if th.statusPanel != "" || th.menu != "" {
+		t.Fatal("tap on sheet handle did not dismiss it", v.Texts())
+	}
+}
 
 func TestTasksKeepTheirPlaceWhenReplyArrives(t *testing.T) {
 	a, v := threadTester(t, 1)
@@ -15,24 +31,26 @@ func TestTasksKeepTheirPlaceWhenReplyArrives(t *testing.T) {
 		{ID: "t/tasks", Turn: "t", Steps: []inbox.Step{{Description: "Verify", State: "in_progress"}}},
 		{ID: "t/row/0/3", Turn: "t", Text: "Final", Running: true},
 	}
+	a.changed()
 	v.Frame()
-	if !v.HasText("Tasks 0/1") || v.HasText("Verify") {
+	if _, ok := v.Find("Tasks 0/1"); !ok || v.HasText("Verify") {
 		t.Fatal(v.Texts())
 	}
 	tap(t, v, "Tasks 0/1")
-	if _, ok := v.Access("In progress"); !ok || !v.HasText("Verify") || th.items[1].Running {
+	if _, ok := testAccess(v, "In progress"); !ok || !v.HasText("Verify") || th.items[1].Running {
 		t.Fatal("the panel must show live progress without changing the transcript row", v.Texts())
 	}
-	tap(t, v, "Close")
+	closeActionSheet(t, v, th)
 	th.items[1].Steps[0].State = "completed"
 	th.items[1].Completed = 1
 	th.items[2].Running = false
+	a.changed()
 	v.Frame()
 	v.Frame()
 	before, b := v.Find("Intro")
 	step, s := v.Find("Verify")
 	final, f := v.Find("Final")
-	if !b || !s || !f || before.Y >= step.Y || step.Y >= final.Y || v.HasText("Tasks 0/1") {
+	if _, ok := v.Find("Tasks 0/1"); !b || !s || !f || before.Y >= step.Y || step.Y >= final.Y || ok {
 		t.Fatal(before, step, final, v.Texts())
 	}
 }
@@ -49,18 +67,21 @@ func TestTaskCapsuleRequiresMatchingCachedTurn(t *testing.T) {
 	th.applyTimeline(inbox.Timeline{Items: []inbox.Message{
 		{ID: "prior/tasks", Turn: "prior", Steps: []inbox.Step{{Description: "Previous plan", State: "in_progress"}}},
 	}})
+	a.changed()
 	v.Frame()
-	if v.HasText("Tasks 0/1") || !v.HasText("Previous plan") {
+	if _, ok := v.Find("Tasks 0/1"); ok || !v.HasText("Previous plan") {
 		t.Fatal("a new run promoted a historical checklist", v.Texts())
 	}
 	th.items[0].Turn, th.items[0].ID = "current", "current/tasks"
+	a.changed()
 	v.Frame()
-	if !v.HasText("Tasks 0/1") || v.HasText("Previous plan") {
+	if _, ok := v.Find("Tasks 0/1"); !ok || v.HasText("Previous plan") {
 		t.Fatal("matching cached tasks should stay collapsed", v.Texts())
 	}
 	th.applyTimeline(inbox.Timeline{Items: th.items, Connected: true})
+	a.changed()
 	v.Frame()
-	if v.HasText("Tasks 0/1") || !v.HasText("Previous plan") {
+	if _, ok := v.Find("Tasks 0/1"); ok || !v.HasText("Previous plan") {
 		t.Fatal("a live terminal page must override a lagging directory", v.Texts())
 	}
 }
@@ -69,7 +90,8 @@ func TestTaskActionSheetFloatsAboveSafeArea(t *testing.T) {
 	a, v := threadTester(t, 1)
 	th := a.thread
 	th.items = []inbox.Message{{ID: "t/tasks", Turn: "t", Running: true, Steps: []inbox.Step{{Description: "Check", State: "in_progress"}, {Description: "Finish"}}}}
-	v.SetSize(390, 844)
+	a.changed()
+	testResize(v, 390, 844)
 	v.SetInsets(44, 0, 34, 0)
 	v.Frame()
 	tap(t, v, "Tasks 0/2")
@@ -80,17 +102,17 @@ func TestTaskActionSheetFloatsAboveSafeArea(t *testing.T) {
 	if !g || !f || !l || grab.X+grab.W/2 != 195 || grab.W <= 44 || first.X < 48 || first.X+first.W > 361 || last.Y+last.H > 800 {
 		t.Fatal("expected a centered drag handle and inset list", grab, first, last, v.Texts())
 	}
-	v.ClickAt(6, first.Y+4)
+	testClickAt(v, 6, first.Y+4)
 	v.Frame()
 	if th.statusPanel != "" {
 		t.Fatal("tap in the outer gutter should dismiss")
 	}
 	tap(t, v, "Tasks 0/2")
 	v.Frame()
-	v.FingerDown(195, grab.Y+12)
-	v.FingerMove(195, grab.Y+40)
-	v.FingerMove(195, grab.Y+115)
-	v.FingerUp(195, grab.Y+115)
+	testFingerDown(v, 195, grab.Y+12)
+	testFingerMove(v, 195, grab.Y+40)
+	testFingerMove(v, 195, grab.Y+115)
+	testFingerUp(v, 195, grab.Y+115)
 	v.Frame()
 	v.Frame()
 	if th.statusPanel != "" {
@@ -106,21 +128,38 @@ func TestCapsulesShareOnePanelAndKeepInputStable(t *testing.T) {
 		{ID: "next/queued", Turn: "next", User: true, Queued: true, Text: "Next", QueueItem: wire.Object{"revision": 1}},
 	}
 	th.agents = []inbox.Agent{{ID: "child", Name: "QA helper", Status: "running"}}
-	v.SetSize(320, 720)
+	a.changed()
+	testResize(v, 320, 720)
 	v.SetInsets(48, 0, 280, 0)
 	v.Frame()
+	// The modal and the button share a title. Its progress text is unique
+	// to the capsule, and must not move while the dialog is above it.
+	progress, found := v.Find("1/2")
+	capsule, present := v.Find("Tasks 1/2")
+	if !found || !present {
+		t.Fatal("missing task progress", v.Texts())
+	}
 	var inputY float32
 	check := func() {
 		t.Helper()
 		r, ok := v.Find("Queue a message")
 		ag, hasAgent := v.Find("Agents 1")
 		todo, hasTodo := v.Find("Tasks 1/2")
+		shown, found := v.Find("1/2")
+		if !found || shown != progress {
+			t.Fatal("task progress moved", progress, shown, v.Texts())
+		}
+		// Find resolves the topmost layer. Check the whole touch target
+		// whenever exposed, and keep its entire space free in every frame.
+		if !hasTodo || th.statusPanel != "steps:turn" && todo != capsule {
+			t.Fatal("task capsule moved or disappeared", capsule, todo, v.Texts())
+		}
 		queue, hasQueue := v.Find("Expand")
 		if !hasQueue {
 			queue, hasQueue = v.Find("Collapse")
 		}
-		if !ok || !hasAgent || !hasTodo || !hasQueue || ag.X+ag.W > todo.X || todo.X+todo.W > queue.X || queue.X+queue.W > 320 || ag.Y != todo.Y || todo.Y != queue.Y || queue.Y+queue.H > r.Y || r.Y+r.H > 440 || inputY != 0 && inputY != r.Y {
-			t.Fatal("capsule geometry", ag, todo, queue, r, v.Texts())
+		if !ok || !hasAgent || !hasQueue || ag.X+ag.W > capsule.X || capsule.X+capsule.W > queue.X || queue.X+queue.W > 320 || ag.Y != capsule.Y || capsule.Y != queue.Y || queue.Y+queue.H > r.Y || r.Y+r.H > 440 || inputY != 0 && inputY != r.Y {
+			t.Fatal("capsule geometry", ag, capsule, queue, r, v.Texts())
 		}
 		inputY = r.Y
 	}
@@ -133,24 +172,26 @@ func TestCapsulesShareOnePanelAndKeepInputStable(t *testing.T) {
 	if a.transcriptVisible() || !v.HasText("Verify") || !v.HasText("Inspect") {
 		t.Fatal(v.Texts())
 	}
-	tap(t, v, "Close")
+	closeActionSheet(t, v, th)
+	check()
 	tap(t, v, "Agents 1")
 	check()
 	if v.HasText("Verify") || !v.HasText("QA helper") {
 		t.Fatal(v.Texts())
 	}
-	tap(t, v, "Close")
+	closeActionSheet(t, v, th)
 	tap(t, v, "Expand")
 	check()
 	if v.HasText("QA helper") || !v.HasText("Manage queued message") {
 		t.Fatal(v.Texts())
 	}
-	tap(t, v, "Close")
+	closeActionSheet(t, v, th)
 	check()
 	th.items[0].Running = false
 	th.items[0].Completed = 2
 	th.items = th.items[:1]
 	th.agents = nil
+	a.changed()
 	v.Frame()
 	if v.HasText("Agents 1") || v.HasText("Expand") || !v.HasText("Verify") {
 		t.Fatal(v.Texts())

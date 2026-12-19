@@ -27,10 +27,10 @@ func TestChatKeepsPageGradientAcrossScrolledEdge(t *testing.T) {
 			id := fmt.Sprintf("Message %d", i)
 			th.items = append(th.items, inbox.Message{ID: id, Text: id, User: i%2 == 0})
 		}
-		v := ui.NewTester(a.view, 390, 844)
+		v := newTester(t, a.view, 390, 844)
 		v.SetInsets(48, 0, 34, 0)
 		v.Advance(time.Second)
-		v.Scroll(150, 415, 0, -230)
+		testScroll(v, 150, 415, 0, -230)
 		v.Advance(time.Second)
 		if r, ok := v.Find("Message 0"); ok && r.Y >= 100 {
 			t.Fatal("expected an exposed upper scroll edge")
@@ -55,12 +55,12 @@ func TestPreferencesKeepSeparateCardsAndClearTheDock(t *testing.T) {
 		defer a.reset()
 		a.startDemo()
 		a.tab, a.mode = 3, mode
-		v := ui.NewTester(a.view, 390, 844)
+		v := newTester(t, a.view, 390, 844)
 		v.SetInsets(48, 0, 34, 0)
 		v.Advance(time.Second)
 		rect := func(name string) ui.Rect {
 			t.Helper()
-			box, ok := v.Access(name)
+			box, ok := testAccess(v, name)
 			if !ok || box.Offscreen {
 				t.Fatalf("unreachable %q: %v", name, v.Texts())
 			}
@@ -74,10 +74,10 @@ func TestPreferencesKeepSeparateCardsAndClearTheDock(t *testing.T) {
 				t.Errorf("expected a clear gutter between %q and %q: %v %v", pair[0], pair[1], first, next)
 			}
 		}
-		v.SetSize(320, 650)
+		testResize(v, 320, 650)
 		v.Frame()
 		before := rect("Sailry")
-		v.Scroll(153, 420, 0, 800)
+		testScroll(v, 153, 420, 0, 800)
 		v.Advance(time.Second)
 		disconnect := rect("Disconnect")
 		if disconnect.H < 44 || disconnect.Y+disconnect.H > rect("Projects").Y-8 || before != rect("Sailry") {
@@ -92,7 +92,7 @@ func TestAppearanceSamplesRepresentTheirOwnModes(t *testing.T) {
 	defer a.reset()
 	a.page = themes
 	a.mode = mygo.ThemeLight
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	before := v.Image()
 	tap(t, v, "Dark")
@@ -117,19 +117,19 @@ func TestSearchAcrossFiltersRestoresInbox(t *testing.T) {
 	a := newApp()
 	a.startDemo()
 	defer a.reset()
-	v := ui.NewTester(a.view, 375, 730)
+	v := newTester(t, a.view, 375, 730)
 	v.SetInsets(45, 0, 28, 0)
-	v.Scroll(170, 420, 0, 200)
+	testScroll(v, 170, 420, 0, 200)
 	tap(t, v, "Unread")
-	pos := a.scroll[0].Y
+	pos := inboxOffset(a)
 	tap(t, v, "Search")
 	v.Type("sailry-go")
 	if v.HasText("Unread") || !v.HasText("Check network changes") {
 		t.Fatalf("search retained a filter: %v", v.Texts())
 	}
 	tap(t, v, "Cancel")
-	if a.filter != 1 || a.query != "" || a.searching || a.scroll[0].Y != pos || v.HasText("Check network changes") {
-		t.Fatalf("search changed inbox: offset %.1f -> %.1f, filter %d", pos, a.scroll[0].Y, a.filter)
+	if a.filter != 1 || a.query != "" || a.searching || inboxOffset(a) != pos || v.HasText("Check network changes") {
+		t.Fatalf("search changed inbox: offset %.1f -> %.1f, filter %d", pos, inboxOffset(a), a.filter)
 	}
 }
 
@@ -141,13 +141,14 @@ func TestEmptyHomesOfferRelevantActions(t *testing.T) {
 	a.overview.Bots = nil
 	a.overview.Projects = nil
 	a.overview.Archived = nil
-	v := ui.NewTester(a.view, 320, 650)
+	v := newTester(t, a.view, 320, 650)
 	tap(t, v, "New chat")
 	if a.page != composeChat {
 		t.Fatal("missing new conversation route")
 	}
 	a.back()
 	a.tab = 1
+	a.changed()
 	v.Frame()
 	tap(t, v, "New assistant")
 	if a.panel == nil {
@@ -155,6 +156,7 @@ func TestEmptyHomesOfferRelevantActions(t *testing.T) {
 	}
 	a.pop()
 	a.tab = 2
+	a.changed()
 	v.Frame()
 	tap(t, v, "My devices")
 	if a.page != devices {
@@ -162,6 +164,7 @@ func TestEmptyHomesOfferRelevantActions(t *testing.T) {
 	}
 	a.back()
 	a.tab, a.alerts.denied = 3, true
+	a.changed()
 	v.Frame()
 	if !a.handlesBack() {
 		t.Fatal("permission state must support back")
@@ -170,7 +173,7 @@ func TestEmptyHomesOfferRelevantActions(t *testing.T) {
 	if a.alerts.denied || !v.HasText("Appearance") {
 		t.Fatal("could not leave notification settings")
 	}
-	v.Scroll(180, 430, 0, 900)
+	testScroll(v, 180, 430, 0, 900)
 	tap(t, v, "Archived chats")
 	tap(t, v, "Back to messages")
 	if a.page != home || a.tab != 0 {
@@ -182,7 +185,7 @@ func TestPINFieldRejectsAnOverlongPaste(t *testing.T) {
 	a := newApp()
 	defer a.reset()
 	a.enterCode()
-	v := ui.NewTester(a.view, 375, 745)
+	v := newTester(t, a.view, 375, 745)
 	v.Frame()
 	for _, bad := range []string{wire.DemoPIN + "7", "8a88888", wire.DemoPIN + "x"} {
 		v.Type(bad)
@@ -228,7 +231,7 @@ func TestGroupProfileClosesEachCardAtItsContent(t *testing.T) {
 		defer a.reset()
 		a.mode = mode
 		a.showBot(a.overview.Bots[5])
-		v := ui.NewTester(a.view, 390, 844)
+		v := newTester(t, a.view, 390, 844)
 		v.SetInsets(48, 0, 34, 0)
 		v.Advance(time.Second)
 		button := func(name string) ui.Rect {
@@ -291,14 +294,14 @@ func TestLongDirectoriesKeepTheirHeadingsAndClearTheDock(t *testing.T) {
 				a.overview.Archived = append(a.overview.Archived, inbox.Chat{ID: id, Title: id})
 			}
 		}
-		v := ui.NewTester(a.view, 320, 650)
+		v := newTester(t, a.view, 320, 650)
 		v.SetInsets(48, 0, 34, 0)
 		v.Frame()
 		if v.HasText("item-599") {
 			t.Fatalf("tab %d built the entire directory", tab)
 		}
 		for range 4 {
-			v.Scroll(155, 355, 0, 75000)
+			testScroll(v, 155, 355, 0, 75000)
 			v.Advance(350 * time.Millisecond)
 			v.Frame()
 		}
@@ -326,7 +329,7 @@ func TestEmptyMessageFiltersCenterAboveDock(t *testing.T) {
 		a.demo = nil
 		a.overview.Connected = online
 		a.overview.Chats = []inbox.Chat{{ID: "read", Title: "Read chat"}}
-		v := ui.NewTester(a.view, 390, 844)
+		v := newTester(t, a.view, 390, 844)
 		v.SetInsets(48, 0, 34, 0)
 		for i, title := range []string{"No conversations", "No unread messages", "No group chats", "Nothing pending"} {
 			a.filter = i
@@ -338,6 +341,7 @@ func TestEmptyMessageFiltersCenterAboveDock(t *testing.T) {
 			} else {
 				a.overview.Chats = []inbox.Chat{{ID: "read", Title: "Read chat"}}
 			}
+			a.changed()
 			v.Frame()
 			v.Advance(time.Second)
 			r, ok := v.Find(title)
@@ -368,7 +372,7 @@ func TestEmptyDirectoryContentCentersAndKeepsActions(t *testing.T) {
 			if page == project {
 				title = "Project chats"
 			}
-			v := ui.NewTester(a.view, 390, 844)
+			v := newTester(t, a.view, 390, 844)
 			v.SetInsets(48, 0, 34, 0)
 			v.Advance(time.Second)
 			head, ok := v.Find(title)
@@ -379,13 +383,15 @@ func TestEmptyDirectoryContentCentersAndKeepsActions(t *testing.T) {
 			}
 			a.demo = nil
 			a.beginRecovery()
+			a.changed()
 			v.Frame()
-			if _, ok := v.Access("Loading"); !ok || v.HasText("No conversations") {
+			if _, ok := testAccess(v, "Loading"); !ok || v.HasText("No conversations") {
 				t.Fatal("empty content flashed during recovery")
 			}
 			a.applyOverview(inbox.Overview{Connected: true, Bots: a.overview.Bots, Projects: a.overview.Projects})
-			v.SetSize(760, 360)
-			v.Scroll(170, 230, 0, 900)
+			a.changed()
+			testResize(v, 760, 360)
+			testScroll(v, 170, 230, 0, 900)
 			v.Advance(time.Second)
 			if r, ok := v.Find("No conversations"); !ok || r.Y+r.H > 360 || r.Y < 0 {
 				t.Fatalf("landscape content unreachable: %v %v", r, v.Texts())

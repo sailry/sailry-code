@@ -15,6 +15,14 @@ type keychain interface {
 	Delete(string) error
 }
 
+// Both MyGo generations accept the default write policy. Keep the inbox
+// keychain independent of the beta's optional SecretOptions argument.
+type inboxKeychain struct{ mygo.SecretsModule }
+
+func (k inboxKeychain) Set(name string, value []byte) error {
+	return k.SecretsModule.Set(name, value)
+}
+
 // The profile owner serializes key creation and unpair. If platform secrets
 // are locked or storage is unavailable, keep the live view in memory only.
 func openInbox(root, route string, keys keychain) *inbox.Repository {

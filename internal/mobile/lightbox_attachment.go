@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
@@ -17,16 +16,14 @@ import (
 
 // The thumbnail stays available while a bounded, higher resolution copy
 // is decoded. Full previews belong to this reader, not the thread cache.
-func (a *app) attachmentLightbox(c *ui.Context, p *linkedDocument, f inbox.Attachment, format document.Format, back func()) {
+func (a *app) attachmentVisual(now time.Time, p *linkedDocument, f inbox.Attachment, format document.Format) (body document.Content, loading bool, issue error, thumb *mediaAsset, original []byte, noSave bool) {
 	online := a.canTransfer(f)
 	n := wire.AttachmentSize(f.Item)
-	var thumb *mediaAsset
 	useThumbnail := strings.HasPrefix(f.MediaType(), "image/") && format != document.Vector
 	if useThumbnail {
-		thumb = a.mediaAsset(c.Now(), f, true)
+		thumb = a.mediaAsset(now, f, true)
 	}
-	var original []byte
-	body, issue, loading := p.content, p.issue, p.loading
+	body, issue, loading = p.content, p.issue, p.loading
 	if thumb != nil {
 		original = thumb.data
 		if body.Bitmap == nil && thumb.bitmap != nil {
@@ -56,14 +53,15 @@ func (a *app) attachmentLightbox(c *ui.Context, p *linkedDocument, f inbox.Attac
 	if thumb != nil && thumb.loading || thumb == nil && !wantOriginal && online {
 		loading = true
 	}
-	retry := func() {
-		p.issue = nil
-		if thumb != nil && thumb.failed {
-			m := &a.thread.media
-			m.recent = slices.DeleteFunc(m.recent, func(old *mediaAsset) bool { return old == thumb })
-		}
+	return body, loading, issue, thumb, original, original == nil && !online
+}
+
+func (a *app) retryThumbnail(p *linkedDocument, thumb *mediaAsset) {
+	p.issue = nil
+	if thumb != nil && thumb.failed {
+		m := &a.thread.media
+		m.recent = slices.DeleteFunc(m.recent, func(old *mediaAsset) bool { return old == thumb })
 	}
-	a.lightboxView(c, p, attachmentName(f), body, loading, issue, back, retry, original == nil && !online, func() { a.saveMedia(p, original) })
 }
 
 func (a *app) canRetryThumbnail(p *linkedDocument) bool {

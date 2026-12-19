@@ -19,7 +19,7 @@ func TestDirectoryNavigation(t *testing.T) {
 			} else {
 				a.mode = mygo.ThemeLight
 			}
-			tt := ui.NewTester(a.view, 390, 900)
+			tt := newTester(t, a.view, 390, 900)
 			click := func(label string) { tap(t, tt, label) }
 			click("Assistants")
 			click("New assistant")
@@ -76,7 +76,7 @@ func TestQuestionActionsStayAboveKeyboard(t *testing.T) {
 	a.startDemo()
 	defer a.reset()
 	a.openThread(a.overview.Chats[0])
-	tt := ui.NewTester(a.view, 320, 650)
+	tt := newTester(t, a.view, 320, 650)
 	tt.SetInsets(48, 0, 34, 0)
 	tap(t, tt, "View question")
 	check := func(bottom float32) ui.Rect {
@@ -96,7 +96,7 @@ func TestQuestionActionsStayAboveKeyboard(t *testing.T) {
 	tt.SetInsets(48, 0, 280, 0)
 	tt.Frame()
 	before := check(280)
-	tt.Scroll(156, 196, 0, 300)
+	testScroll(tt, 156, 196, 0, 300)
 	tt.Frame()
 	if check(280) != before {
 		t.Fatal("question actions scrolled with the form")
@@ -112,7 +112,7 @@ func TestDemoPendingClearsOnce(t *testing.T) {
 	a.startDemo()
 	defer a.reset()
 	a.openThread(a.overview.Chats[0])
-	tt := ui.NewTester(a.view, 380, 840)
+	tt := newTester(t, a.view, 380, 840)
 	tap(t, tt, "View question")
 	tap(t, tt, "Back")
 	if a.page != chat || !a.currentChat().Pending {

@@ -34,18 +34,21 @@ func TestAttachmentUploadFailureFollowsDraft(t *testing.T) {
 			issue := i18n.T("attachment_upload_failed")
 			if tc.reopened {
 				a.openThread(old.chat)
+				a.changed()
 				v.Frame()
 				if !v.HasText(i18n.T("composer_preparing_attachment")) {
 					t.Fatal("missing upload progress on return")
 				}
 			}
 			a.finishAttachment(old, nil, nil, tc.err)
+			a.changed()
 			if !tc.reopened {
 				v.Frame()
 				if v.HasText(issue) {
 					t.Fatal("upload failure shown in another chat")
 				}
 				a.openThread(old.chat)
+				a.changed()
 			}
 			if a.thread == old || a.thread.composer != d {
 				t.Fatal("reopening should restore the in-flight draft on a new thread")

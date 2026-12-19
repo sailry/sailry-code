@@ -3,7 +3,6 @@ package mobile
 import (
 	"slices"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
@@ -67,53 +66,42 @@ func (th *thread) rememberSubmission(ch inbox.Chat, draft inbox.Draft) {
 	}
 }
 
-func (a *app) deliveryControl(c *ui.Context, p inbox.Outgoing, compact bool) {
-	t, th := c.Theme(), a.thread
-	ui.Row(c).AlignItems(ui.Center).Gap(6).MinHeight(44).Children(func() {
-		color := t.TextMuted
-		if p.State == inbox.NotSent || p.State == inbox.VerifyOnHost {
-			color = t.Danger
-			icon(c, infoIcon, 15, color)
-		} else if p.State == inbox.Waiting {
-			icon(c, clockIcon, 15, color)
+func (a *app) deliveryActions(p inbox.Outgoing, compact bool, action func(title string, danger bool, disabled func() bool, tap func())) {
+	th := a.thread
+
+	switch p.State {
+	case inbox.Waiting, inbox.NotSent:
+		title := i18n.T("message_edit")
+		if p.State == inbox.NotSent {
+			// A definite failure may be a revision conflict. Review the
+			// current settings and draft before creating a new request.
+			title = i18n.T("message_edit_and_retry")
 		}
-		if !compact || p.State == inbox.Sending || p.State == inbox.Checking || p.State == inbox.Sent {
-			label(c, deliveryLabel(p.State), 14, color)
-		}
-		switch p.State {
-		case inbox.Waiting, inbox.NotSent:
-			title := i18n.T("message_edit")
-			if p.State == inbox.NotSent {
-				// A definite failure may be a revision conflict. Review the
-				// current settings and draft before creating a new request.
-				title = i18n.T("message_edit_and_retry")
+		canEdit := func() bool { return th.editing == 0 && th.empty() && !th.locked() && th.pending == nil }
+		action(title, false, func() bool { return !canEdit() }, func() {
+			if canEdit() && a.outbox.Edit(p.ID) {
+				th.inputSeq++
+				th.statusPanel = ""
+				th.editing, th.draft, th.issue, th.menu, th.mentions = p.ID, p.Text, "", "", nil
 			}
-			canEdit := func() bool { return th.editing == 0 && th.empty() && !th.locked() && th.pending == nil }
-			button(ui.Box(c).Height(44).MinWidth(44).Center().Disabled(!canEdit()), title, func() {
-				if canEdit() && a.outbox.Edit(p.ID) {
-					th.inputSeq++
-					th.statusPanel = ""
-					th.editing, th.draft, th.issue, th.menu, th.mentions = p.ID, p.Text, "", "", nil
-				}
-			}).Children(func() { label(c, title, 14, t.Accent) })
-			if p.State != inbox.NotSent || compact {
-				return
-			}
-			fallthrough
-		case inbox.Editing:
-			title := i18n.T("contact_remove")
-			button(ui.Box(c).Height(44).MinWidth(44).Center(), title, func() {
-				if a.outbox.Discard(p.ID) && th.editing == p.ID {
-					th.inputSeq++
-					th.editing, th.draft, th.issue = 0, "", ""
-				}
-			}).Children(func() { label(c, title, 14, t.Danger) })
-		case inbox.Unconfirmed:
-			title := i18n.T("chat_check_status")
-			button(ui.Box(c).Height(44).Center().Disabled(!a.overview.Connected), title, func() { a.outbox.Check(p.ID) }).Children(func() { label(c, title, 14, t.Accent) })
-		case inbox.VerifyOnHost:
-			title := i18n.T("message_dismiss")
-			button(ui.Box(c).Height(44).Center(), title, func() { a.outbox.Discard(p.ID) }).Children(func() { label(c, title, 14, t.Accent) })
+		})
+		if p.State != inbox.NotSent || compact {
+			return
 		}
-	})
+		fallthrough
+	case inbox.Editing:
+		title := i18n.T("contact_remove")
+		action(title, true, nil, func() {
+			if a.outbox.Discard(p.ID) && th.editing == p.ID {
+				th.inputSeq++
+				th.editing, th.draft, th.issue = 0, "", ""
+			}
+		})
+	case inbox.Unconfirmed:
+		title := i18n.T("chat_check_status")
+		action(title, false, func() bool { return !a.overview.Connected }, func() { a.outbox.Check(p.ID) })
+	case inbox.VerifyOnHost:
+		title := i18n.T("message_dismiss")
+		action(title, false, nil, func() { a.outbox.Discard(p.ID) })
+	}
 }

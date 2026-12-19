@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
@@ -15,25 +14,13 @@ type backgroundMessaging struct {
 	enabled, running, changing bool
 }
 
-func (a *app) backgroundSwitch(c *ui.Context) {
-	if runtime.GOOS != "android" || a.demo != nil {
+func (a *app) setBackground(on bool) {
+	if err := preferences.Set("backgroundMessaging", on); err != nil {
+		a.notice = i18n.T("notifications_save_failed")
 		return
 	}
-	line(c, 48)
-	title := i18n.T("profile_background")
-	on := a.background.enabled
-	ui.SwitchBase(c, &on).Label(title).Disabled(a.background.changing).Height(52).AlignItems(ui.Center).PaddingX(16).Gap(12).OnChange(func() {
-		if err := preferences.Set("backgroundMessaging", on); err != nil {
-			a.notice = i18n.T("notifications_save_failed")
-			return
-		}
-		a.background.enabled = on
-		a.syncBackground()
-	}).Children(func() {
-		icon(c, screen, 21, c.Theme().Text)
-		label(c, title, 16, c.Theme().Text).Grow(1).Basis(0)
-		ui.Switch(c, &on).Size(44, 26).Radius(13).IgnoreInput(true).AccessHidden(true)
-	})
+	a.background.enabled = on
+	a.syncBackground()
 }
 
 // Start only while the user is in the app. A transient transport outage
@@ -58,7 +45,7 @@ func (a *app) syncBackground() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := mygo.Native("sailryMessaging").Call(ctx, method, args, nil)
-		a.win.Update(func() {
+		a.post(context.Background(), func() {
 			b.changing = false
 			if err == nil {
 				b.running = want

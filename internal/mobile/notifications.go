@@ -120,9 +120,7 @@ func (a *app) routeNotification() {
 	} else {
 		a.jumpChat(ch.ID)
 	}
-	if a.win != nil {
-		a.win.Invalidate()
-	}
+	a.changed()
 }
 
 func notificationChat(v inbox.Overview, peer, id string) (inbox.Chat, bool) {

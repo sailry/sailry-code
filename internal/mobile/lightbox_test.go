@@ -18,7 +18,8 @@ func TestLightboxFromMessageAndPublication(t *testing.T) {
 	th.draft = "Unsent notes"
 	f := sampleAttachment("photos")
 	th.items = []inbox.Message{{ID: "attachment", User: true, Files: []inbox.Attachment{f}}}
-	v.SetSize(320, 620)
+	a.changed()
+	testResize(v, 320, 620)
 	v.SetInsets(44, 0, 30, 0)
 	v.Frame()
 	tap(t, v, "Preview "+f.Name())
@@ -52,11 +53,12 @@ func TestLightboxFromMessageAndPublication(t *testing.T) {
 	parent.view.Anchor = "keep"
 	child := a.pushReader(th.ctx, document.Source{Path: "output.png"})
 	child.content = document.Content{Format: document.Image, Bitmap: signInPreview().bitmap}
+	a.changed()
 	v.Frame()
 	v.Frame()
 	tap(t, v, "Rotate clockwise")
 	tap(t, v, "Zoom in")
-	v.SetSize(700, 350)
+	testResize(v, 700, 350)
 	v.SetInsets(0, 34, 16, 34)
 	v.Frame()
 	v.Advance(time.Second)
@@ -81,6 +83,7 @@ func TestLightboxOriginalRetryGuards(t *testing.T) {
 	title := i18n.T("attachment_view_original")
 	for _, size := range []int64{-1, 0, document.Image.Limit() + 1} {
 		spec["size"] = size
+		a.changed()
 		v.Frame()
 		if v.HasText(title) || p.loading {
 			t.Fatal("original offered for invalid size", size)
@@ -88,24 +91,28 @@ func TestLightboxOriginalRetryGuards(t *testing.T) {
 	}
 	spec["size"] = 128
 	delete(spec, "revision")
+	a.changed()
 	v.Frame()
 	if v.HasText(title) || p.loading {
 		t.Fatal("unsigned attachment offered a download")
 	}
 	spec["revision"] = "r"
 	p.issue = wire.ErrFileChanged
+	a.changed()
 	v.Frame()
 	if v.HasText(title) || v.HasText("Retry preview") {
 		t.Fatal("changed attachment offered a retry")
 	}
 	p.issue = document.ErrUnavailable
 	p.original = []byte("undecodable original")
+	a.changed()
 	v.Frame()
 	if v.HasText(title) || !v.HasText("Retry preview") || !v.HasText("Save attachment") {
 		t.Fatal("an undecodable original must not block thumbnail retry or save", v.Texts())
 	}
 	p.issue, p.original = io.ErrUnexpectedEOF, nil
 	thumb.bitmap, thumb.failed = signInPreview().bitmap, false
+	a.changed()
 	v.Frame()
 	tap(t, v, "Zoom in")
 	tap(t, v, "Rotate clockwise")
@@ -117,6 +124,7 @@ func TestLightboxOriginalRetryGuards(t *testing.T) {
 	p.original = sampleAttachment("photos").Item["sample"].(*mediaAsset).data
 	p.content, p.issue = document.Visual(document.Image, p.original)
 	a.overview.Connected = false
+	a.changed()
 	v.Frame()
 	if p.issue != nil || v.HasText(title) || !v.HasText("Save attachment") || p.box.zoom != 1.5 || p.box.angle != 90 {
 		t.Fatal("lost the original or the active transform", p.issue, v.Texts())
@@ -127,33 +135,36 @@ func TestLightboxContinuousTouch(t *testing.T) {
 	a, v := threadTester(t, 2)
 	p := a.pushReader(a.thread.ctx, document.Source{Path: "photo.png"})
 	p.content = document.Content{Format: document.Image, Bitmap: signInPreview().bitmap}
-	v.SetSize(390, 760)
+	a.changed()
+	testResize(v, 390, 760)
 	v.Frame()
 	v.Frame()
 	p.box.scale(4, 0, 0)
+	a.changed()
 	v.Frame()
-	v.FingerDown(155, 320)
+	testFingerDown(v, 155, 320)
 	v.Frame()
 	for i := 1; i <= 12; i++ {
 		x, y := float32(i*6), float32(i*4)
 		if i == 6 {
 			// Replacing the preview must not release the current press.
 			p.content.Bitmap = signInPreview().bitmap
+			a.changed()
 			v.Frame()
 		}
-		v.FingerMove(155+x, 320+y)
+		testFingerMove(v, 155+x, 320+y)
 		v.Advance(16 * time.Millisecond)
 		if p.box.pan.X != x || p.box.pan.Y != y {
 			t.Fatalf("move %d: want %.0f,%.0f, got %+v", i, x, y, p.box)
 		}
 	}
-	v.FingerUp(227, 368)
+	testFingerUp(v, 227, 368)
 	v.Frame()
 	if p.box.dragging {
 		t.Fatal("gesture still active after release")
 	}
-	v.FingerDown(180, 350)
-	v.FingerMove(180, 280)
+	testFingerDown(v, 180, 350)
+	testFingerMove(v, 180, 280)
 	v.Frame()
 	if p.box.pan != (ui.Point{X: 72, Y: -22}) {
 		t.Fatalf("second vertical drag: %+v", p.box)
@@ -168,12 +179,12 @@ func TestLightboxContinuousTouch(t *testing.T) {
 func TestLightboxTouchAndPanBounds(t *testing.T) {
 	var b lightbox
 	b.fit(320, 480, 640, 480)
-	b.input(ui.InputEvent{Kind: ui.InputZoom, Scale: 2, X: 220, Y: 240})
+	testZoom(&b, 2, 220, 240)
 	if b.pan.X != -60 || b.pan.Y != 0 || b.zoom != 2 {
 		t.Fatal(b)
 	}
 	b.input(ui.InputEvent{Kind: ui.InputPointerDown, X: 50, Y: 25})
-	b.input(ui.InputEvent{Kind: ui.InputPointerMove, X: 900, Y: 900})
+	testPan(&b, 900, 900)
 	b.input(ui.InputEvent{Kind: ui.InputPointerUp})
 	if b.pan.X != 160 || b.pan.Y != 0 || b.dragging {
 		t.Fatal(b)
@@ -195,6 +206,7 @@ func TestLightboxMovieFallback(t *testing.T) {
 	a, v := threadTester(t, 2)
 	p := a.pushReader(a.thread.ctx, document.Source{Path: "result.mov"})
 	p.content = document.Content{Format: document.Movie, Video: []byte("unreadable")}
+	a.changed()
 	v.Frame()
 	v.Frame()
 	if !v.HasText("Close") || !v.HasText("Save attachment") || v.HasText("Rotate clockwise") {
@@ -205,6 +217,7 @@ func TestLightboxMovieFallback(t *testing.T) {
 	client := &attachmentClient{}
 	a.client, a.demo, a.overview.Connected = client, nil, true
 	a.openMedia(large, "turn", "tree")
+	a.changed()
 	v.Frame()
 	v.Frame()
 	if client.calls != 0 || !v.HasText("Save attachment") || v.HasText("Zoom in") {

@@ -4,11 +4,30 @@ import (
 	"context"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestComposerKeepsMarkedTextAcrossQueueAndKeyboardChanges(t *testing.T) {
+	a, v := threadTester(t, 1)
+	th := a.thread
+	tap(t, v, "Queue a message")
+	v.Compose("hello", 5)
+	th.items = append(th.items, inbox.Message{ID: "next/queued", Turn: "next", Text: "Next", User: true, Queued: true})
+	a.changed()
+	testResize(v, 844, 390)
+	v.SetInsets(0, 48, 188, 48)
+	v.Frame()
+	if !v.Focused("Queue a message") || !v.HasText("Next") || v.HasText("Stop") || th.draft != "" {
+		t.Fatal("a layout change interrupted composition", th.draft, v.Texts())
+	}
+	v.Type("hello")
+	v.Frame()
+	if th.draft != "hello" || !v.Focused("Queue a message") {
+		t.Fatal("the focused editor must commit exactly once", th.draft, v.Texts())
+	}
+}
 
 func TestComposerUncertainAdmissionRequiresVerification(t *testing.T) {
 	a := newApp()
@@ -33,7 +52,7 @@ func TestComposerUncertainAdmissionRequiresVerification(t *testing.T) {
 	if th.pending == nil || th.pending.request != "" || th.request != "" || len(th.items) != before {
 		t.Fatal("an unknown released outcome allowed a second send")
 	}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	tap(t, v, "I’ve checked")
 	if th.pending != nil || th.issue != "" || th.draft != "keep this message" || len(th.items) != before {
 		t.Fatal("verification must only unlock the draft")
@@ -53,6 +72,7 @@ func TestQueueConflictClosesStaleConfirmation(t *testing.T) {
 		th.menu, th.queueTurn, th.queueActive, th.queueRevision = "queue", "later", th.active(), "1"
 		th.confirmSend = true
 		th.commandFailed(&wire.CommandError{Fault: protocol.Fault{Code: code}}, false, nil)
+		a.changed()
 		v.Frame()
 		if th.menu != "" || th.confirmSend || th.queueTurn != "" || th.queueActive != "" || th.queueRevision != "" || !v.HasText("Queue changed. Check the latest messages") {
 			t.Fatalf("stale queue controls after %s: %v", code, v.Texts())

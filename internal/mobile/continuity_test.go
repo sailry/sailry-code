@@ -1,15 +1,17 @@
 package mobile
 
 import (
+	"testing"
+
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
-	"testing"
 )
 
 func TestCapsuleBackAndKeyboardDismissal(t *testing.T) {
 	a, v := threadTester(t, 1)
 	th := a.thread
 	th.items = []inbox.Message{{ID: "q/queued", Turn: "q", User: true, Queued: true, Text: "next", QueueItem: wire.Object{"revision": 1}}}
+	a.changed()
 	v.Frame()
 	tap(t, v, "Expand")
 	a.back()
@@ -18,7 +20,7 @@ func TestCapsuleBackAndKeyboardDismissal(t *testing.T) {
 		t.Fatal("back left conversation", v.Texts())
 	}
 	tap(t, v, "Expand")
-	v.SetSize(320, 568)
+	testResize(v, 320, 568)
 	v.SetInsets(48, 0, 335, 0)
 	v.Frame()
 	if th.statusPanel != "" {
@@ -57,12 +59,14 @@ func TestDirectQueueBeforeReceiptOnlyShowsOnePreview(t *testing.T) {
 		t.Fatal("duplicate text confused distinct sends")
 	}
 	th.direct.prepared("one")
+	a.changed()
 	v.Frame()
 	if len(a.pendingMessages(th.chat)) != 0 || !v.HasText("same") {
 		t.Fatal("queue duplicated local message", v.Texts())
 	}
 	m.ID, m.Queued, m.QueueItem = "next/input/0/0", false, nil
 	th.applyTimeline(inbox.Timeline{Connected: true, Items: []inbox.Message{m}})
+	a.changed()
 	v.Frame()
 	if len(a.pendingMessages(th.chat)) != 0 || v.HasText("Expand") || !v.HasText("same") {
 		t.Fatal("claimed queue duplicated local message", v.Texts())

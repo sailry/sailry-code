@@ -22,7 +22,7 @@ func threadTester(t *testing.T, index int) (*app, *ui.Tester) {
 	} else {
 		a.openThread(a.overview.Chats[index])
 	}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	v.Frame()
 	return a, v
@@ -60,6 +60,7 @@ func TestChatHeaderUsesScopeBeforeSessionTitle(t *testing.T) {
 		{"", "missing", ch.Title},
 	} {
 		ch.ProjectID, ch.BotID, ch.Group = tc.project, tc.bot, tc.bot == "team:dev"
+		a.changed()
 		v.Frame()
 		if r, ok := v.Find(tc.want); !ok || r.Y < 48 || r.Y+r.H > 48+56 {
 			t.Fatalf("project=%q bot=%q: expected header %q, got %v", tc.project, tc.bot, tc.want, v.Texts())
@@ -76,7 +77,8 @@ func TestChatReplyAlignsWithSenderAcrossAgents(t *testing.T) {
 		{ID: "second", Turn: "t", Author: "Zhou", Text: "Second"},
 		{ID: "third", Turn: "t", Author: "Tang", Text: "Third"},
 	}
-	v.SetSize(320, 680)
+	a.changed()
+	testResize(v, 320, 680)
 	v.Frame()
 	find := func(text string) ui.Rect {
 		t.Helper()
@@ -126,6 +128,7 @@ func TestRequestCardFollowsSender(t *testing.T) {
 	tap(t, v, "Cancel request")
 	tap(t, v, "Back")
 	a.thread.items[len(a.thread.items)-1].Text = ""
+	a.changed()
 	v.Frame()
 	check("Needs your input")
 }
@@ -134,6 +137,7 @@ func TestDirectoryQuickAccessNeedsExplicitConfirmation(t *testing.T) {
 	for _, index := range []int{0, 1} {
 		a, v := threadTester(t, index)
 		a.overview.Defaults["permission"] = "full"
+		a.changed()
 		tap(t, v, "More actions")
 		tap(t, v, "Permissions, Ask first")
 		if v.HasText("Project access") || !v.HasText("Smart approval") {
@@ -183,6 +187,7 @@ func TestProjectConfigurationChoosesOnlyItsOwnWorktree(t *testing.T) {
 		{"id": "secret", "project": "lumen", "branch": "other/project"},
 	}
 	a.overview.Projects[0]["worktree"] = "main"
+	a.changed()
 	tap(t, v, "Chat settings")
 	tap(t, v, "Model and permissions")
 	tap(t, v, "Worktree")
@@ -209,6 +214,7 @@ func TestProjectConfigurationChoosesOnlyItsOwnWorktree(t *testing.T) {
 	}
 	a.openThread(a.overview.Chats[2])
 	a.configure()
+	a.changed()
 	v.Frame()
 	if v.HasText("Worktree") || len(a.thread.cfg.worktrees(a.overview)) != 0 {
 		t.Fatal("existing conversation offered a worktree change")
@@ -225,6 +231,7 @@ func TestHostModelPreservesUnrelatedSettings(t *testing.T) {
 		wire.Object{"id": "off", "enabled": false, "models": []wire.Object{{"id": "hidden-provider"}}},
 		wire.Object{"id": "on", "enabled": true, "models": []wire.Object{{"id": "hidden-model", "enabled": false}}})
 	a.openConfiguration("model")
+	a.changed()
 	v.Frame()
 	if v.HasText("hidden-provider") || v.HasText("hidden-model") {
 		t.Fatal("disabled models in quick picker")
@@ -241,6 +248,7 @@ func TestQueuedMessageRequiresInterruptConfirmation(t *testing.T) {
 	th := a.thread
 	active := th.active()
 	th.items = append(th.items, inbox.Message{ID: "queued", User: true, Turn: "later", Text: "One more detail", Queued: true, QueueItem: wire.Object{"revision": 2}})
+	a.changed()
 	v.Frame()
 	tap(t, v, "Manage queued message")
 	if !v.HasText("Guide current task") || !v.HasText("Withdraw") {
@@ -256,12 +264,14 @@ func TestQueuedMessageRequiresInterruptConfirmation(t *testing.T) {
 	}
 	tap(t, v, "Send now")
 	th.items[len(th.items)-1].QueueItem = wire.Object{"revision": 3}
+	a.changed()
 	v.Frame()
 	if th.confirmSend {
 		t.Fatal("new queue revision reused the previous confirmation")
 	}
 	tap(t, v, "Send now")
 	th.stopSampleTurn(active)
+	a.changed()
 	v.Frame()
 	if th.confirmSend || v.HasText("Guide current task") {
 		t.Fatal("an idle chat reused the active task confirmation")
@@ -274,12 +284,21 @@ func TestQueuedMessageRequiresInterruptConfirmation(t *testing.T) {
 	th.items[len(th.items)-2].Running = true
 	th.stopped = ""
 	th.items = th.items[:len(th.items)-1]
+	a.changed()
 	v.Frame()
 	v.Advance(320 * time.Millisecond)
 	if !v.HasText("No longer queued") || v.HasText("Send now") {
 		t.Fatal("stale queue command", v.Texts())
 	}
-	tap(t, v, "Close")
+	// The drag handle is an accessible button whose sheet receives the press.
+	close, ok := v.AccessByRole(ui.RoleButton, "Close")
+	if !ok || close.Offscreen || close.Bounds.W <= 0 || close.Bounds.H <= 0 {
+		t.Fatal("missing queue close handle", v.Texts())
+	}
+	testClickAt(v, close.Bounds.X+close.Bounds.W/2, close.Bounds.Y+close.Bounds.H/2)
+	if th.menu != "" {
+		t.Fatal("queue close handle did not dismiss the sheet")
+	}
 	tap(t, v, "Stop")
 	if th.stopped != active || th.active() != "" || !v.HasText("Stopped, progress kept") {
 		t.Fatal("missing stop state", v.Texts())
@@ -292,7 +311,7 @@ func TestChatKeyboardKeepsActionsAboveSmallIME(t *testing.T) {
 	a.thread.config = maps.Clone(a.overview.Defaults)
 	a.thread.config["permission"] = "full"
 	a.toggleLong()
-	v := ui.NewTester(a.view, 320, 620)
+	v := newTester(t, a.view, 320, 620)
 	v.SetInsets(48, 0, 34, 0)
 	tap(t, v, "Queue a message")
 	v.SetInsets(48, 0, 276, 0)
@@ -319,7 +338,7 @@ func TestChatKeyboardKeepsActionsAboveSmallIME(t *testing.T) {
 func TestMentionPickerFitsThreeContactsAndPreservesDraft(t *testing.T) {
 	a, _ := threadTester(t, 0)
 	a.thread.draft = "Hi @"
-	v := ui.NewTester(a.view, 320, 620)
+	v := newTester(t, a.view, 320, 620)
 	v.SetInsets(48, 0, 34, 0)
 	v.Frame()
 	r, ok := v.Find("Zhou")
@@ -341,6 +360,7 @@ func TestChatMenuSearchRenameAndArchive(t *testing.T) {
 		id := fmt.Sprintf("item-%03d", i)
 		th.items = append(th.items, inbox.Message{ID: id, Text: id, Turn: id, User: true})
 	}
+	a.changed()
 	v.Frame()
 	tap(t, v, "Chat settings")
 	tap(t, v, "Search this chat")
@@ -353,6 +373,7 @@ func TestChatMenuSearchRenameAndArchive(t *testing.T) {
 	tap(t, v, "Chat settings")
 	tap(t, v, "Rename chat")
 	th.edit = "  Login checks  "
+	a.changed()
 	v.Frame()
 	tap(t, v, "Save")
 	if a.currentChat().Title != "Login checks" || th.menu != "options" {
@@ -370,6 +391,33 @@ func TestChatMenuSearchRenameAndArchive(t *testing.T) {
 	}
 }
 
+func TestChatMenuRenameKeepsComposition(t *testing.T) {
+	a, v := threadTester(t, 2)
+	a.overview.Chats[2].Title = ""
+	a.changed()
+	tap(t, v, "Chat settings")
+	tap(t, v, "Rename chat")
+	field, ok := v.AccessByRole(ui.RoleTextField, "Chat name")
+	if !ok || field.Offscreen {
+		t.Fatal("missing rename editor", v.Texts())
+	}
+	testClickAt(v, field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+	v.Type("Login ")
+	if a.thread.edit != "Login " {
+		t.Fatal("rename editor did not accept the initial text", v.Texts())
+	}
+	v.Compose("jiancha", 7)
+	tap(t, v, "Save")
+	if a.thread.menu != "rename" || a.thread.issue != "" || a.currentChat().Title != "" {
+		t.Fatal("rename submitted before composition finished")
+	}
+	v.Type("checks")
+	tap(t, v, "Save")
+	if a.thread.menu != "options" || a.currentChat().Title != "Login checks" {
+		t.Fatal("rename lost the committed text or keyboard focus", v.Texts())
+	}
+}
+
 func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 	a, v := threadTester(t, 1)
 	th := a.thread
@@ -379,6 +427,7 @@ func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 		t.Helper()
 		th.draft = text
 		a.submit("")
+		a.changed()
 		v.Frame()
 		tap(t, v, "Manage queued message")
 	}
@@ -394,6 +443,7 @@ func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 	}
 	enqueue("interrupt")
 	th.draft = "next draft"
+	a.changed()
 	tap(t, v, "Send now")
 	if th.active() != active || !th.confirmSend {
 		t.Fatal("queued input interrupted before confirmation")
@@ -402,7 +452,7 @@ func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 	if !ok || action.Offscreen {
 		t.Fatal("confirmation button unavailable", v.Texts())
 	}
-	v.ClickAt(action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
+	testClickAt(v, action.Bounds.X+action.Bounds.W/2, action.Bounds.Y+action.Bounds.H/2)
 	v.Advance(320 * time.Millisecond)
 	if th.active() != "" || th.stopped != active || th.draft != "next draft" || a.currentChat().Running || th.menu != "" {
 		t.Fatalf("unexpected interruption state: active %q, stopped %q, draft %q, running %t, menu %q", th.active(), th.stopped, th.draft, a.currentChat().Running, th.menu)
@@ -415,6 +465,7 @@ func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 func TestModelSheetFollowsHostAndKeepsBudgetValues(t *testing.T) {
 	a, v := threadTester(t, -1)
 	a.openConfiguration("model")
+	a.changed()
 	v.Frame()
 	if !v.HasText("Host default") {
 		t.Fatal(v.Texts())
@@ -427,12 +478,14 @@ func TestModelSheetFollowsHostAndKeepsBudgetValues(t *testing.T) {
 	}
 	snapshot.Providers = []wire.Object{{"id": "studio", "enabled": true, "models": models}}
 	a.applyOverview(snapshot)
+	a.changed()
 	v.Frame()
 	if v.HasText("Host default") || v.HasText("offscreen-599") || !v.HasText("studio-model") {
 		t.Fatal("picker was stale or eagerly rendered the entire catalog", v.Texts())
 	}
 	tap(t, v, "studio-model")
 	a.configure()
+	a.changed()
 	v.Frame()
 	tap(t, v, "Reasoning")
 	count := 0
@@ -451,6 +504,7 @@ func TestModelSheetFollowsHostAndKeepsBudgetValues(t *testing.T) {
 		t.Fatal("invalid effort payload", cfg)
 	}
 	a.configure()
+	a.changed()
 	v.Frame()
 	if !v.HasText("4096") {
 		t.Fatal("budget not shown", v.Texts())
@@ -470,10 +524,10 @@ func TestLandscapeInputAndSheetStayInsideTheSafeArea(t *testing.T) {
 	a := newApp()
 	defer a.reset()
 	a.enterCode()
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 300, 0)
 	v.Frame()
-	v.SetSize(844, 390)
+	testResize(v, 844, 390)
 	v.SetInsets(0, 48, 188, 48)
 	v.Frame()
 	v.Advance(time.Second)
@@ -485,17 +539,17 @@ func TestLandscapeInputAndSheetStayInsideTheSafeArea(t *testing.T) {
 	if a.demo == nil {
 		t.Fatal("pairing lost focus on rotation")
 	}
-	v.SetSize(390, 844)
+	testResize(v, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	a.openThread(a.overview.Chats[1])
 	a.openConfiguration("model")
+	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
-	v.SetSize(844, 390)
+	testResize(v, 844, 390)
 	v.SetInsets(0, 48, 21, 48)
-	for range 6 {
-		v.Advance(100 * time.Millisecond)
-	}
+	// Check the minimum hit targets after the drawer settles at its new stop.
+	v.Advance(time.Second)
 	for _, name := range []string{"Close", "Host default", "Model and permissions"} {
 		button, ok := v.AccessByRole(ui.RoleButton, name)
 		r := button.Bounds
@@ -513,9 +567,10 @@ func TestDraftActionsSurviveLandscapeKeyboardAndAttachments(t *testing.T) {
 		a, v := threadTester(t, 0)
 		th := a.thread
 		th.files = []inbox.Attachment{sampleAttachment("files"), sampleAttachment("photos")}
+		a.changed()
 		tap(t, v, "Message")
 		v.Type("Review @")
-		v.SetSize(test.width, test.height)
+		testResize(v, test.width, test.height)
 		v.SetInsets(test.top, test.side, test.bottom, test.side)
 		check := func(names ...string) {
 			t.Helper()
@@ -540,8 +595,10 @@ func TestDraftActionsSurviveLandscapeKeyboardAndAttachments(t *testing.T) {
 		check("Photos")
 		tap(t, v, "More actions")
 		th.issue = "The computer may have already received this message. Check the latest conversation before trying again"
+		a.changed()
 		check()
 		th.issue = ""
+		a.changed()
 		tap(t, v, "Remove Release checklist.md")
 		if len(th.files) != 1 || th.draft != "Review @Tang " {
 			t.Fatal("attachment removal changed the draft")
@@ -561,6 +618,7 @@ func TestConversationShowsOutcomeRetryAndPublication(t *testing.T) {
 		{ID: "d", Turn: "t", Text: "The model is temporarily unavailable (HTTP 409)", Result: &inbox.TurnResult{Status: "failed", Kind: "model_request", Code: "unavailable", ElapsedMS: 4055}},
 		{ID: "e", Turn: "u", Result: &inbox.TurnResult{Status: "cancelled", ElapsedMS: 254000}},
 	}
+	a.changed()
 	v.Frame()
 	for _, text := range []string{"guide.md", "Retry request 1/1", "Failed 4s", "Model request failed", "unavailable", th.items[3].Text, "Stopped 4m14s"} {
 		if !v.HasText(text) {
@@ -585,9 +643,10 @@ func TestConversationShowsOutcomeRetryAndPublication(t *testing.T) {
 
 func TestLongActivityHasOneTextColumn(t *testing.T) {
 	a, v := threadTester(t, 2)
-	v.SetSize(320, 680)
+	testResize(v, 320, 680)
 	m := inbox.Message{ID: "a", Turn: "t", Activity: []inbox.Activity{{Kind: "search", Count: 7}, {Kind: "read", Count: 5}, {Kind: "command", Count: 2}, {Kind: "other", Count: 5}}}
 	a.thread.items = []inbox.Message{m}
+	a.changed()
 	v.Frame()
 	title, _, _ := toolActivity(m)
 	if r, ok := v.Find(title); !ok || r.H > 41 || r.H < 30 || r.X+r.W > 320 {
@@ -598,7 +657,7 @@ func TestLongActivityHasOneTextColumn(t *testing.T) {
 func TestResizableWindowKeepsDraftAndCentersContent(t *testing.T) {
 	a := newApp()
 	defer a.reset()
-	v := ui.NewTester(a.view, 1194, 834)
+	v := newTester(t, a.view, 1194, 834)
 	v.SetInsets(28, 0, 24, 0)
 	v.Advance(time.Second)
 	button, ok := v.AccessByRole(ui.RoleButton, "Enter pairing code")
@@ -607,12 +666,13 @@ func TestResizableWindowKeepsDraftAndCentersContent(t *testing.T) {
 	}
 	a.startDemo()
 	a.openThread(inbox.Chat{ProjectID: "atlas", Title: "Harbor API"})
+	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
 	tap(t, v, "Message")
 	v.Type("Draft")
 	for _, size := range [][2]int{{1280, 800}, {736, 810}, {344, 684}, {834, 1194}} {
-		v.SetSize(size[0], size[1])
+		testResize(v, size[0], size[1])
 		v.SetInsets(28, 0, 280, 0)
 		v.Advance(time.Second)
 		more, left := v.AccessByRole(ui.RoleButton, "More actions")
@@ -628,13 +688,14 @@ func TestResizableWindowKeepsDraftAndCentersContent(t *testing.T) {
 		t.Fatalf("lost the focused draft during resize: %q", a.thread.draft)
 	}
 	a.openConfiguration("model")
+	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
 	sheet, ok := v.AccessByRole(ui.RoleDialog, "Switch model")
 	if !ok || sheet.Bounds.W != 760 || sheet.Bounds.X != 37 {
 		t.Fatalf("model sheet did not follow the tablet window: %v", sheet.Bounds)
 	}
-	v.ClickAt(10, 90)
+	testClickAt(v, 10, 90)
 	v.Advance(time.Second)
 	if v.HasText("Host default") || a.thread.draft != "Draft!!!!" {
 		t.Fatal("the side scrim did not dismiss only the sheet")
@@ -646,8 +707,10 @@ func TestModelPickerFitsWideKeyboardAndPreservesFilter(t *testing.T) {
 		a, v := threadTester(t, -1)
 		if quick {
 			a.openConfiguration("model")
+			a.changed()
 		} else {
 			a.configure()
+			a.changed()
 			v.Frame()
 			tap(t, v, "Model")
 		}
@@ -655,7 +718,7 @@ func TestModelPickerFitsWideKeyboardAndPreservesFilter(t *testing.T) {
 		v.Advance(time.Second)
 		tap(t, v, "Search models")
 		v.Type("mi")
-		v.SetSize(914, 411)
+		testResize(v, 914, 411)
 		v.SetInsets(30, 48, 222, 48)
 		v.Advance(time.Second)
 		v.Type("ni")
@@ -695,6 +758,7 @@ func TestRemoteLongTaskModeAfterStop(t *testing.T) {
 	mode := inbox.TaskMode{Turn: "desktop", Sequence: 12, Long: true}
 	timeline := inbox.Timeline{Connected: true, LastTask: mode, Items: []inbox.Message{{ID: "run", Turn: "desktop", Running: true, LongTask: true}}}
 	th.applyTimeline(timeline)
+	a.changed()
 	v.Frame()
 	if !v.HasText("Thinking") || v.HasText("Disable long tasks") || v.HasText("Long task running") {
 		t.Fatal(v.Texts())
@@ -702,6 +766,7 @@ func TestRemoteLongTaskModeAfterStop(t *testing.T) {
 	th.stopped = "desktop"
 	timeline.Items = []inbox.Message{{ID: "last", Turn: "desktop", Text: "Partial reply"}}
 	th.applyTimeline(timeline)
+	a.changed()
 	v.Frame()
 	if v.HasText("Disable long tasks") || v.HasText("Long tasks on") || v.HasText("Thinking") || a.long || !a.longEnabled(a.currentChat()) {
 		t.Fatalf("lost mode or changed the profile on stop: %v", v.Texts())
@@ -747,10 +812,12 @@ func TestChatOpensAtNewestThenKeepsHistoryPosition(t *testing.T) {
 		}
 	}
 	th.applyTimeline(inbox.Timeline{Items: history(0, 100)})
+	a.changed()
 	assertBottom("row-99")
 	th.applyTimeline(inbox.Timeline{Connected: true, Items: history(1000, 1050)})
+	a.changed()
 	assertBottom("row-1049")
-	v.Scroll(150, 400, 0, -410)
+	testScroll(v, 150, 400, 0, -410)
 	v.Advance(400 * time.Millisecond)
 	first, _ := th.scroll.Visible()
 	if th.scroll.AtEnd() || first <= 0 {
@@ -759,6 +826,7 @@ func TestChatOpensAtNewestThenKeepsHistoryPosition(t *testing.T) {
 	anchor := th.items[first+1].Text
 	before, ok := v.Find(anchor)
 	th.applyTimeline(inbox.Timeline{Connected: true, Items: history(980, 1051)})
+	a.changed()
 	v.Frame()
 	v.Advance(400 * time.Millisecond)
 	after, found := v.Find(anchor)
@@ -774,6 +842,7 @@ func TestThinkingFollowsReplyPhase(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		th.items = []inbox.Message{m}
+		a.changed()
 		v.Frame()
 		if v.HasText("Thinking") != want {
 			t.Fatalf("want thinking=%t: %v", want, v.Texts())
@@ -803,11 +872,12 @@ func TestChatRotatedOnAnotherClientBecomesReadOnly(t *testing.T) {
 	next.Chats = next.Chats[1:]
 	a.thread.menu = "options"
 	a.applyOverview(next)
+	a.changed()
 	v.Frame()
 	if !v.HasText(i18n.T("chat_read_only")) || a.thread.menu != "" || !a.currentChat().ReadOnly {
 		t.Fatalf("expected read-only transcript: %v", v.Texts())
 	}
-	if _, ok := v.Access(i18n.T("chat_settings")); ok {
+	if _, ok := testAccess(v, i18n.T("chat_settings")); ok {
 		t.Fatal("history offers editable chat settings")
 	}
 	before := len(a.thread.items)
@@ -828,7 +898,7 @@ func TestCompactComposerControlsAndAlignment(t *testing.T) {
 		i18n.Set(lang)
 		for _, index := range []int{1, 2} {
 			a, v := threadTester(t, index)
-			v.SetSize(320, 620)
+			testResize(v, 320, 620)
 			v.Advance(time.Second)
 			hint, action := i18n.T("common_message"), i18n.T("composer_send")
 			if index == 1 {

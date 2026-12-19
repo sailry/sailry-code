@@ -9,16 +9,16 @@ import (
 
 func phoneDrag(v *ui.Tester, x, y, dx, dy float32, cancel bool) {
 	v.Advance(300 * time.Millisecond)
-	v.FingerDown(x, y)
+	testFingerDown(v, x, y)
 	for i := 1; i <= 6; i++ {
 		v.Advance(20 * time.Millisecond)
-		v.FingerMove(x+dx*float32(i)/6, y+dy*float32(i)/6)
+		testFingerMove(v, x+dx*float32(i)/6, y+dy*float32(i)/6)
 	}
 	v.Advance(30 * time.Millisecond)
 	if cancel {
 		v.FingerCancel()
 	} else {
-		v.FingerUp(x+dx, y+dy)
+		testFingerUp(v, x+dx, y+dy)
 	}
 	v.Frame()
 	v.Advance(300 * time.Millisecond)
@@ -31,7 +31,7 @@ func TestSwipeBackNavigation(t *testing.T) {
 	a.openThread(a.overview.Chats[2])
 	th := a.thread
 	th.draft = "keep this draft"
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(44, 0, 32, 0)
 	v.Frame()
 	tap(t, v, "Chat settings")
@@ -62,16 +62,7 @@ func TestSwipeBackNavigation(t *testing.T) {
 
 func TestSwipeBackRespectsHorizontalContent(t *testing.T) {
 	var backs int
-	v := ui.NewTester(func(c *ui.Context) {
-		page := ui.Column(c).Fill()
-		if swipeBack(page, 390) {
-			backs++
-		}
-		page.Children(func() {
-			ui.ScrollHorizontal(c).FillWidth().Height(150).Children(func() { ui.Box(c).Width(1000).Height(100) })
-			ui.Box(c).FillWidth().Grow(1)
-		})
-	}, 390, 844)
+	v := swipeTester(t, func() { backs++ })
 	v.Frame()
 	phoneDrag(v, 20, 76, 196, 3, false)
 	if backs != 0 {
@@ -88,7 +79,7 @@ func TestMobileBackKey(t *testing.T) {
 	defer a.reset()
 	a.startDemo()
 	a.page = themes
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.Frame()
 	v.Key(0, ui.KeyBack)
 	v.Frame()

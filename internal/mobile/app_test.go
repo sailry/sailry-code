@@ -22,7 +22,7 @@ func tap(t *testing.T, v *ui.Tester, title string) {
 func TestDemoFlow(t *testing.T) {
 	a := newApp()
 	defer a.reset()
-	v := ui.NewTester(a.view, 402, 874)
+	v := newTester(t, a.view, 402, 874)
 	v.SetInsets(59, 0, 34, 0)
 	if v.HasText("Demo") || v.HasText(wire.DemoPIN) {
 		t.Fatal("pairing must not advertise the local PIN")
@@ -100,9 +100,10 @@ func TestDemoStopAndDraftIsolation(t *testing.T) {
 	a := newApp()
 	defer a.reset()
 	a.startDemo()
-	v := ui.NewTester(a.view, 375, 760)
+	v := newTester(t, a.view, 375, 760)
 	v.SetInsets(48, 0, 34, 0)
 	a.openThread(a.overview.Chats[1])
+	a.changed()
 	v.Frame()
 	tap(t, v, "Read 2 files, ran 1 command")
 	if _, ok := v.Find("LoginForm.tsx"); ok || a.thread.menu != "" {
@@ -135,7 +136,7 @@ func TestChatOnlyBuildsVisibleMessages(t *testing.T) {
 		key := fmt.Sprintf("message-%d", i)
 		a.thread.items = append(a.thread.items, inbox.Message{ID: key, Text: key, User: true})
 	}
-	v := ui.NewTester(a.view, 375, 740)
+	v := newTester(t, a.view, 375, 740)
 	v.SetInsets(40, 0, 315, 0)
 	if _, ok := v.Find("message-1499"); !ok {
 		t.Fatal("latest message not visible above keyboard")
@@ -150,7 +151,7 @@ func TestComposerWaitsForIMEAndNeverStopsFromPreedit(t *testing.T) {
 	defer a.reset()
 	a.startDemo()
 	a.openThread(a.overview.Chats[1])
-	view := ui.NewTester(a.view, 390, 840)
+	view := newTester(t, a.view, 390, 840)
 	view.SetInsets(48, 0, 315, 0)
 	turn := a.thread.active()
 	if turn == "" {
@@ -165,7 +166,7 @@ func TestComposerWaitsForIMEAndNeverStopsFromPreedit(t *testing.T) {
 	view.Type("Hello ")
 	view.Compose("world", 5)
 	if r, ok := view.Find("Send"); ok {
-		view.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		testClickAt(view, r.X+r.W/2, r.Y+r.H/2)
 	}
 	if a.thread.active() != turn || len(a.thread.items) != before {
 		t.Fatalf("preedit stopped the turn or sent a partial message: %v", view.Texts())
@@ -203,7 +204,7 @@ func TestProjectToolsReturnToTheirChat(t *testing.T) {
 	if a.projectResources(p)["worktree"] != "topic" || p["worktree"] != nil || a.projectResources(a.overview.Projects[1])["worktree"] != nil {
 		t.Fatal("worktree must only follow its own chat")
 	}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	for _, section := range []string{"Terminal", "Files", "Git", "Ports"} {
 		tap(t, v, "Chat settings")
 		tap(t, v, section)
@@ -232,7 +233,7 @@ func TestDisconnectedComposerKeepsOneStatusAndTheDraft(t *testing.T) {
 	a.openThread(a.overview.Chats[2])
 	a.demo = nil
 	a.thread.draft = "unsent"
-	v := ui.NewTester(a.view, 375, 760)
+	v := newTester(t, a.view, 375, 760)
 	if _, ok := v.Find("Reconnect"); !ok {
 		t.Fatal("missing connection state")
 	}
@@ -253,7 +254,7 @@ func TestPendingRequestsRequireExplicitActions(t *testing.T) {
 	if !a.currentChat().Pending {
 		t.Fatal("ordinary chat acknowledged a pending request")
 	}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	tap(t, v, "Review pending requests")
 	tap(t, v, "Run tests")
 	tap(t, v, "Allow once")
@@ -299,7 +300,7 @@ func TestNavigationStaysAboveScrollableContent(t *testing.T) {
 			if tc.tab == 0 && tc.page == home {
 				h = 620
 			}
-			v := ui.NewTester(a.view, 390, int(h))
+			v := newTester(t, a.view, 390, int(h))
 			v.SetInsets(28, 0, 12, 0)
 			find := func(title string) ui.Rect {
 				t.Helper()
@@ -313,7 +314,7 @@ func TestNavigationStaysAboveScrollableContent(t *testing.T) {
 			if top.Y > 250 {
 				t.Fatalf("expected header, got %v", top)
 			}
-			v.Scroll(190, h-135, 0, 35)
+			testScroll(v, 190, h-135, 0, 35)
 			if after := find(tc.fixed); after != top {
 				t.Errorf("navigation moved from %v to %v", top, after)
 			}
@@ -328,21 +329,21 @@ func TestMessageSearchAndFiltersStayReachable(t *testing.T) {
 	a := newApp()
 	a.startDemo()
 	defer a.reset()
-	v := ui.NewTester(a.view, 375, 740)
+	v := newTester(t, a.view, 375, 740)
 	v.SetInsets(45, 0, 28, 0)
 	before, ok := v.Find("Search")
 	if !ok {
 		t.Fatal("missing search action")
 	}
-	v.Scroll(170, 430, 0, 800)
-	if first, _ := a.list.Visible(); first == 0 {
+	testScroll(v, 170, 430, 0, 800)
+	if first, _ := a.inboxVisible(); first == 0 {
 		t.Fatal("inbox did not scroll")
 	}
 	if after, ok := v.Find("Search"); !ok || after != before {
 		t.Fatal("search moved off screen")
 	}
 	tap(t, v, "Unread")
-	if first, _ := a.list.Visible(); first != 1 {
+	if first, _ := a.inboxVisible(); first != 1 {
 		t.Fatal("filter did not reset inbox")
 	}
 	tap(t, v, "Recent")
@@ -362,7 +363,7 @@ func TestInboxFiltersPinAfterShortcutsAndReturn(t *testing.T) {
 	a := newApp()
 	a.startDemo()
 	defer a.reset()
-	v := ui.NewTester(a.view, 375, 690)
+	v := newTester(t, a.view, 375, 690)
 	v.SetInsets(45, 0, 28, 0)
 	y := func() float32 {
 		t.Helper()
@@ -373,21 +374,21 @@ func TestInboxFiltersPinAfterShortcutsAndReturn(t *testing.T) {
 		return r.Y
 	}
 	start := y()
-	v.Scroll(170, 450, 0, 42)
+	testScroll(v, 170, 450, 0, 42)
 	if got := y(); got >= start || got <= start-shortcutHeight {
 		t.Fatalf("filter did not follow the shortcuts: %v -> %v", start, got)
 	}
-	v.Scroll(170, 450, 0, 130)
+	testScroll(v, 170, 450, 0, 130)
 	pinned := y()
 	if pinned != start-shortcutHeight {
 		t.Fatalf("unexpected filter position: %v -> %v", start, pinned)
 	}
-	v.Scroll(170, 450, 0, 160)
+	testScroll(v, 170, 450, 0, 160)
 	if y() != pinned {
 		t.Fatal("filter moved with chats")
 	}
 	// The unread badge on a chat also has the accessible label "Unread".
-	v.ClickAt(145, pinned+20)
+	testClickAt(v, 145, pinned+20)
 	v.Advance(260 * time.Millisecond)
 	if y() != pinned || a.filter != 1 {
 		t.Fatal("switch to short results lost the pinned filter")
@@ -397,7 +398,7 @@ func TestInboxFiltersPinAfterShortcutsAndReturn(t *testing.T) {
 	if y() != pinned {
 		t.Fatalf("return lost the pinned filter: %v -> %v", pinned, y())
 	}
-	v.Scroll(170, 450, 0, -200)
+	testScroll(v, 170, 450, 0, -200)
 	if y() != start {
 		t.Fatal("pulling down did not reveal shortcuts")
 	}
@@ -407,7 +408,7 @@ func TestPageTransitions(t *testing.T) {
 	a := newApp()
 	a.startDemo()
 	defer a.reset()
-	v := ui.NewTester(a.view, 375, 740)
+	v := newTester(t, a.view, 375, 740)
 	x := func(title string) float32 {
 		t.Helper()
 		r, ok := v.Find(title)
@@ -455,10 +456,10 @@ func TestQuickSettingsRequireExplicitEscalation(t *testing.T) {
 	defer a.reset()
 	a.startDemo()
 	a.openThread(a.overview.Chats[2])
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.SetInsets(48, 0, 34, 0)
 	v.Frame()
-	open := func(name string) { a.openConfiguration(name); v.Frame() }
+	open := func(name string) { a.openConfiguration(name); a.changed(); v.Frame() }
 	open("permission")
 	tap(t, v, "Full access")
 	if a.configFor(a.currentChat())["permission"] == "full" || !v.HasText("Confirm") {
@@ -491,20 +492,20 @@ func TestInboxPinsOnlyAfterShortcutsAndClipsRows(t *testing.T) {
 	a := newApp()
 	a.startDemo()
 	defer a.reset()
-	v := ui.NewTester(a.view, 390, 730)
+	v := newTester(t, a.view, 390, 730)
 	v.SetInsets(48, 0, 28, 0)
 	filter := func() ui.Rect {
 		t.Helper()
 		r, ok := v.Find("Recent")
 		if !ok {
-			t.Fatalf("missing filter for offset %.1f", a.scroll[0].Y)
+			t.Fatalf("missing filter for offset %.1f", inboxOffset(a))
 		}
 		return r
 	}
 	full := filter()
 	scroll := func(y float32) {
 		t.Helper()
-		v.Scroll(190, 442, 0, y-a.scroll[0].Y)
+		testScroll(v, 190, 442, 0, y-inboxOffset(a))
 	}
 	scroll(40)
 	if offset := full.Y - filter().Y; offset != 40 {
@@ -522,13 +523,13 @@ func TestInboxPinsOnlyAfterShortcutsAndClipsRows(t *testing.T) {
 	for _, delta := range []float32{1, 12, 44, 80, 90, 113, 147, 220, 900, 87, 1} {
 		scroll(shortcutHeight + delta)
 		if got := filter(); got != pinned {
-			t.Fatalf("pinned filter moved at %.1f: %v -> %v", a.scroll[0].Y, pinned, got)
+			t.Fatalf("pinned filter moved at %.1f: %v -> %v", inboxOffset(a), pinned, got)
 		}
 		moved := v.Image()
 		for _, x := range []int{11, 14, 375, 378} {
 			for y := top - 5; y <= top+4; y++ {
 				if frame.RGBAAt(x, y) != moved.RGBAAt(x, y) {
-					t.Fatalf("row leaked at (%d,%d), scroll %.1f", x, y, a.scroll[0].Y)
+					t.Fatalf("row leaked at (%d,%d), scroll %.1f", x, y, inboxOffset(a))
 				}
 			}
 		}
@@ -553,16 +554,16 @@ func TestInboxFourAcrossScrollsThroughEveryBot(t *testing.T) {
 			name := fmt.Sprintf("Bot %d", i)
 			a.overview.Bots = append(a.overview.Bots, inbox.Bot{ID: fmt.Sprintf("role:%d", i), Name: name})
 		}
-		v := ui.NewTester(a.view, int(width), 780)
+		v := newTester(t, a.view, int(width), 780)
 		v.Advance(time.Second)
-		b, ok := v.Access("Bot 0")
-		fourth, yes := v.Access("Bot 3")
+		b, ok := testAccess(v, "Bot 0")
+		fourth, yes := testAccess(v, "Bot 3")
 		if !ok || !yes || b.Bounds.X != 16 || fourth.Bounds.X+fourth.Bounds.W != width-16 || b.Bounds.W != (width-32)/4 {
 			t.Fatalf("expected four equal shortcuts at %v: %+v %+v", width, b, fourth)
 		}
 		y := b.Bounds.Y + 24
 		phoneDrag(v, width-38, y, -width*.62, 1, false)
-		last, ok := v.Access("Bot 5")
+		last, ok := testAccess(v, "Bot 5")
 		if !ok || last.Offscreen || last.Bounds.X+last.Bounds.W > width || a.page != home {
 			t.Fatalf("last shortcut unreachable at %v: %+v", width, last)
 		}
@@ -582,28 +583,33 @@ func TestHeaderRecoveryAndHistoryBusy(t *testing.T) {
 	a.demo = nil
 	a.overview.Connected = true
 	a.thread.opening = true
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	busy := func(want bool) {
 		t.Helper()
 		v.Frame()
-		if _, ok := v.Access("Loading"); ok != want {
+		if _, ok := testAccess(v, "Loading"); ok != want {
 			t.Fatalf("expected busy=%t, got %v", want, v.Texts())
 		}
 	}
 	busy(true)
 	a.thread.opening = false
+	a.changed()
 	busy(false)
 	a.thread.loading = true
+	a.changed()
 	busy(true)
 	a.thread.loading = false
 	a.applyOverview(inbox.Overview{})
+	a.changed()
 	busy(true)
 	if v.HasText("Reconnect") {
 		t.Fatal("flashed offline warning")
 	}
 	a.applyOverview(inbox.Overview{Connected: true})
+	a.changed()
 	busy(false)
 	a.applyOverview(inbox.Overview{})
+	a.changed()
 	v.Advance(11 * time.Second)
 	busy(false)
 	if !v.HasText("Reconnect") {
@@ -612,7 +618,7 @@ func TestHeaderRecoveryAndHistoryBusy(t *testing.T) {
 	a.closeThread()
 	a.page = home
 	a.beginRecovery()
-	v = ui.NewTester(a.view, 390, 844)
+	v = newTester(t, a.view, 390, 844)
 	busy(true)
 	if v.HasText("Reconnect") {
 		t.Fatal("home flashed offline warning")
@@ -627,19 +633,19 @@ func TestLargeShortcutStripBuildsOnlyNearbyBots(t *testing.T) {
 		id := fmt.Sprintf("extra-%d", i)
 		a.overview.Bots = append(a.overview.Bots, inbox.Bot{ID: id, Name: id})
 	}
-	v := ui.NewTester(a.view, 390, 844)
+	v := newTester(t, a.view, 390, 844)
 	v.Advance(time.Second)
-	if _, ok := v.Access("extra-599"); ok {
+	if _, ok := testAccess(v, "extra-599"); ok {
 		t.Fatal("built every assistant")
 	}
-	r, ok := v.Access("Chen")
+	r, ok := testAccess(v, "Chen")
 	if !ok {
 		t.Fatal("missing first shortcuts")
 	}
-	v.Scroll(190, r.Bounds.Y+22, 90000, 0)
+	testScroll(v, 190, r.Bounds.Y+22, 90000, 0)
 	v.Frame()
 	v.Advance(time.Second)
-	last, ok := v.Access("extra-599")
+	last, ok := testAccess(v, "extra-599")
 	if !ok || last.Offscreen || last.Bounds.X+last.Bounds.W > 390 {
 		t.Fatalf("last assistant unreachable: %+v", last)
 	}

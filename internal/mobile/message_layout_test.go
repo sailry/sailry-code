@@ -18,8 +18,9 @@ func TestChatReplyRightGutter(t *testing.T) {
 		{ID: "reply", Turn: "t", Text: "**Summary**\n\n" + body, Files: []inbox.Attachment{file},
 			Deliveries: []inbox.Publication{{Name: "guide.md", Path: "guide.md"}}},
 	}
+	a.changed()
 	for _, width := range []int{320, 390} {
-		v.SetSize(width, 844)
+		testResize(v, width, 844)
 		v.Frame()
 		right := float32(width) - 17
 		if r, ok := v.Find("Question"); !ok || r.X+r.W != right {

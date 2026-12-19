@@ -15,7 +15,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/form"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	sdk "github.com/sailry/sailry-harness/sdk/mobile"
 )
@@ -382,40 +381,6 @@ var (
 	effortIcon    = glyph("<path d='M2 12h5l3-9 4 18 3-9h5'/>")
 )
 
-func permissionIcon(t *ui.Theme, value string) (*ui.SVG, ui.Color) {
-	switch value {
-	case "full":
-		return shieldWarning, t.Warning
-	case "ask":
-		return askIcon, t.TextMuted
-	default:
-		return shieldIcon, t.TextMuted
-	}
-}
-
-func choice(c *ui.Context, key, title, subtitle string, checked bool, selectItem func(), symbol ...*ui.SVG) {
-	t := c.Theme()
-	button(ui.Row(c.Key(key)).FillWidth().MinHeight(55).AlignItems(ui.Center).Padding(11, 15).Gap(11), title, selectItem).AccessSelected(checked).Children(func() {
-		if len(symbol) > 0 {
-			if symbol[0] == modelsIcon {
-				squareIcon(c, modelsIcon, t.Accent, 36)
-			} else {
-				_, ink := permissionIcon(t, key)
-				icon(c, symbol[0], 20, ink)
-			}
-		}
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-			label(c, title, 16, t.Text)
-			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(14).TextColor(t.TextMuted)
-			}
-		})
-		if checked {
-			icon(c, check, 20, t.Accent)
-		}
-	})
-}
-
 func (s *configuration) worktrees(o inbox.Overview) []wire.Object {
 	if s.original.ProjectID == "" || s.original.ID != "" {
 		return nil
@@ -446,106 +411,71 @@ func treeTitle(tree wire.Object) (string, string) {
 	return branch, name
 }
 
-func (a *app) configView(c *ui.Context) {
-	s := a.thread.cfg
-	if s == nil {
-		return
+func (a *app) configModelRows(c *ui.Context, s *configuration) {
+	cfg := s.value
+	name := wire.String(cfg, "model")
+	if name == "" {
+		name = i18n.T("config_host_default")
 	}
-	cfg, t := s.value, c.Theme()
-	if s.field != "" {
-		a.valueSheet(c, s)
+	row(c, i18n.T("common_model"), name, modelsIcon, a.action(func() { s.field = "model" }))
+	if len(wire.Efforts(s.model)) > 0 {
+		value := wire.EffortLabel(cfg["effort"])
+		if value == "default" || value == "" {
+			value = i18n.T("common_default")
+		}
+		line(c, 16)
+		row(c, i18n.T("config_reasoning_level"), value, effortIcon, a.action(func() { s.field = "effort" }))
 	}
-	viewport.Sections(c).Children(func() {
-		ui.Column(c).FillWidth().Gap(viewport.CardGap).Children(func() {
-			viewport.Card(c).Padding(16, 0, 4, 0).Children(func() {
-				label(c, i18n.T("config_this_chat"), 14, t.TextMuted).PaddingX(16).MarginBottom(4)
-				name := wire.String(cfg, "model")
-				if name == "" {
-					name = i18n.T("config_host_default")
-				}
-				row(c, i18n.T("common_model"), name, modelsIcon, func() { s.field = "model" })
-				if len(wire.Efforts(s.model)) > 0 {
-					value := wire.EffortLabel(cfg["effort"])
-					if value == "default" || value == "" {
-						value = i18n.T("common_default")
-					}
-					line(c, 16)
-					row(c, i18n.T("config_reasoning_level"), value, effortIcon, func() { s.field = "effort" })
-				}
-				for i, f := range wire.Objects(sdk.ObjectAt(s.model, "capabilities"), "features") {
-					id := wire.String(f, "id")
-					options := wire.Objects(f, "options")
-					if id == "" || len(options) == 0 {
-						continue
-					}
-					title := wire.String(f, "name")
-					if title == "" {
-						title = id
-					}
-					value := wire.String(sdk.ObjectAt(cfg, "features"), id)
-					if value == "" {
-						value = i18n.T("common_default")
-					}
-					line(c, 16)
-					ui.Box(c.Key(i)).Children(func() {
-						row(c, title, value, appearance, func() { s.field = "feature"; s.feature = id; s.options = options })
-					})
-				}
-				if s.scope != inbox.PermissionWorkspace {
-					if s.scope == inbox.PermissionDirectory {
-						line(c, 16)
-						row(c, i18n.T("common_permissions"), permissionName(wire.String(cfg, "permission")), shieldIcon, func() { s.field = "permission" })
-					}
-					return
-				}
-				value := s.label(s.mode)
-				if s.loading && s.unavailable {
-					value = i18n.T("common_loading")
-				} else if s.unavailable {
-					value = i18n.T("config_unavailable")
-				}
-				line(c, 16)
-				row(c, i18n.T("config_mode"), value, modeIcon, func() {
-					if a.demo == nil {
-						a.loadModes(s, true)
-					}
-					if !s.unavailable {
-						s.field = "mode"
-					}
-				})
-			})
-			if s.scope != inbox.PermissionWorkspace {
-				return
-			}
-			viewport.Card(c).Padding(16, 0, 4, 0).Children(func() {
-				label(c, i18n.T("config_workspace"), 14, t.TextMuted).PaddingX(16).MarginBottom(4)
-				row(c, i18n.T("common_permissions"), permissionName(wire.String(cfg, "permission")), shieldIcon, func() { s.field = "permission" })
-				if trees := s.worktrees(a.overview); len(trees) > 0 {
-					current := i18n.T("common_choose")
-					for _, tree := range trees {
-						if tree["id"] == s.tree {
-							current, _ = treeTitle(tree)
-							break
-						}
-					}
-					line(c, 16)
-					row(c, i18n.T("common_worktree"), current, branchIcon, func() { s.field = "worktree" })
-				}
-			})
-		})
-	})
-	if cfg["permission"] == "full" {
-		accessNotice(c)
+	for i, f := range wire.Objects(sdk.ObjectAt(s.model, "capabilities"), "features") {
+		id := wire.String(f, "id")
+		options := wire.Objects(f, "options")
+		if id == "" || len(options) == 0 {
+			continue
+		}
+		title := wire.String(f, "name")
+		if title == "" {
+			title = id
+		}
+		value := wire.String(sdk.ObjectAt(cfg, "features"), id)
+		if value == "" {
+			value = i18n.T("common_default")
+		}
+		line(c, 16)
+		featureRow(c, i, title, value, a.action(func() { s.field = "feature"; s.feature = id; s.options = options }))
 	}
-	primary(c, i18n.T("common_save"), func() { a.saveConfiguration(s) })
 }
 
-func accessNotice(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().MinHeight(54).AlignItems(ui.Center).Radius(17).Padding(12, 15).Gap(9).Background(t.Warning.Alpha(.11)).Children(func() {
-		icon(c, shieldWarning, 20, t.Warning)
-		ui.Text(c, i18n.T("config_full_access_warning")).FontSize(14).TextColor(t.Warning).Grow(1).Basis(0)
-	})
+func (s *configuration) modeDisplay() string {
+	value := s.label(s.mode)
+	if s.loading && s.unavailable {
+		value = i18n.T("common_loading")
+	} else if s.unavailable {
+		value = i18n.T("config_unavailable")
+	}
+	return value
+}
+
+func (a *app) browseModes(s *configuration) {
+	if a.demo == nil {
+		a.loadModes(s, true)
+	}
+	if !s.unavailable {
+		s.field = "mode"
+	}
+}
+
+func (s *configuration) treeDisplay(o inbox.Overview) string {
+	if trees := s.worktrees(o); len(trees) > 0 {
+		current := i18n.T("common_choose")
+		for _, tree := range trees {
+			if tree["id"] == s.tree {
+				current, _ = treeTitle(tree)
+				break
+			}
+		}
+		return current
+	}
+	return ""
 }
 
 func (a *app) pickModel(s *configuration, p, m wire.Object) {
@@ -599,6 +529,10 @@ func (s *configuration) loadModels(o inbox.Overview) {
 	}
 }
 
+func (a *app) configChoice(c *ui.Context, key, title, subtitle string, checked bool, selectItem func(), symbol ...*ui.SVG) {
+	choice(c, key, title, subtitle, checked, a.action(selectItem), symbol...)
+}
+
 func (a *app) modelChoices(c *ui.Context, s *configuration) {
 	if len(s.models) == 0 {
 		hint(c, i18n.T("config_add_channel_hint"))
@@ -609,13 +543,13 @@ func (a *app) modelChoices(c *ui.Context, s *configuration) {
 		m := *s.host
 		initial = func(c *ui.Context) {
 			card(c, func() {
-				choice(c, "host-default", i18n.T("config_host_default"), "", s.value["model"] == "", func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
+				a.configChoice(c, "host-default", i18n.T("config_host_default"), "", s.value["model"] == "", func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
 			})
 		}
 	}
-	form.ModelList(c.Key("model"), s.models, initial, func(c *ui.Context, m inbox.ModelOption) {
+	form.ModelList(menuContext(c, "model"), s.models, initial, func(c *ui.Context, m inbox.ModelOption) {
 		id := wire.String(m.Model, "id")
-		choice(c, wire.String(m.Provider, "id")+"/"+id, id, "", m.Matches(s.value), func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
+		a.configChoice(c, wire.String(m.Provider, "id")+"/"+id, id, "", m.Matches(s.value), func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
 	})
 }
 
@@ -637,7 +571,7 @@ func (a *app) chooseValue(c *ui.Context, s *configuration) {
 				case "flagship":
 					description = i18n.T("config_flagship_hint")
 				}
-				choice(c, key, s.label(key), description, s.mode == key, func() {
+				a.configChoice(c, key, s.label(key), description, s.mode == key, func() {
 					if a.demo != nil {
 						cfg["mode"] = key
 					} else {
@@ -669,10 +603,10 @@ func (a *app) chooseValue(c *ui.Context, s *configuration) {
 				}
 				var symbols []*ui.SVG
 				if s.shortcut != "" {
-					symbol, _ := permissionIcon(c.Theme(), key)
+					symbol, _ := permissionIcon(c, key)
 					symbols = append(symbols, symbol)
 				}
-				choice(c, key, permissionName(key), description[key], cfg["permission"] == key, func() {
+				a.configChoice(c, key, permissionName(key), description[key], cfg["permission"] == key, func() {
 					unchanged := cfg["permission"] == key
 					if !unchanged && key == "full" {
 						s.field = "confirm"
@@ -683,11 +617,11 @@ func (a *app) chooseValue(c *ui.Context, s *configuration) {
 				}, symbols...)
 			}
 		case "effort":
-			choice(c, "default", i18n.T("common_default"), i18n.T("config_model_default_hint"), cfg["effort"] == "default", func() { cfg["effort"] = "default"; s.field = "" })
+			a.configChoice(c, "default", i18n.T("common_default"), i18n.T("config_model_default_hint"), cfg["effort"] == "default", func() { cfg["effort"] = "default"; s.field = "" })
 			level := wire.EffortLabel(cfg["effort"])
 			for _, e := range wire.Efforts(s.model) {
 				line(c, 16)
-				choice(c, e.Label, e.Label, "", level == e.Label, func() { cfg["effort"] = e.Value; s.field = "" })
+				a.configChoice(c, e.Label, e.Label, "", level == e.Label, func() { cfg["effort"] = e.Value; s.field = "" })
 			}
 		case "worktree":
 			for i, tree := range s.worktrees(a.overview) {
@@ -696,7 +630,7 @@ func (a *app) chooseValue(c *ui.Context, s *configuration) {
 				}
 				id := wire.String(tree, "id")
 				name, sub := treeTitle(tree)
-				choice(c, id, name, sub, s.tree == id, func() { s.tree = id; s.field = "" })
+				a.configChoice(c, id, name, sub, s.tree == id, func() { s.tree = id; s.field = "" })
 			}
 		case "feature":
 			for _, option := range append([]wire.Object{{"id": "", "name": i18n.T("common_default")}}, s.options...) {
@@ -704,7 +638,7 @@ func (a *app) chooseValue(c *ui.Context, s *configuration) {
 				if name == "" {
 					name = value
 				}
-				choice(c, "feature:"+value, name, "", wire.String(sdk.ObjectAt(cfg, "features"), s.feature) == value, func() {
+				a.configChoice(c, "feature:"+value, name, "", wire.String(sdk.ObjectAt(cfg, "features"), s.feature) == value, func() {
 					features := maps.Clone(sdk.ObjectAt(cfg, "features"))
 					if features == nil {
 						features = wire.Object{}
@@ -765,21 +699,24 @@ func (a *app) saveConfiguration(s *configuration) {
 	})
 }
 
-func (a *app) valueSheet(c *ui.Context, s *configuration) {
-	th, t := a.thread, c.Theme()
-	if s.field == "confirm" {
-		a.chatDrawer(c.Key("confirm"), i18n.T("config_enable_full_access"), 126, func() {
-			accessNotice(c)
-			drawerActions(c, i18n.T("config_enable_confirm"), true, a.back, func() {
-				if th.cfg != s || th.locked() || s.field != "confirm" {
-					return
-				}
-				s.value["permission"] = "full"
-				a.pickedConfiguration(s, false)
-			})
-		})
+func (a *app) confirmFull(s *configuration) {
+	th := a.thread
+	if th.cfg != s || th.locked() || s.field != "confirm" {
 		return
 	}
+	s.value["permission"] = "full"
+	a.pickedConfiguration(s, false)
+}
+
+func (a *app) showFullConfiguration(s *configuration) {
+	th := a.thread
+	s.field, s.shortcut, th.menu = "", "", "config"
+	if a.demo == nil && s.scope == inbox.PermissionWorkspace {
+		a.loadModes(s, false)
+	}
+}
+
+func (a *app) valueSheetInfo(s *configuration) (string, string, int) {
 	field := s.field
 	if field == "" {
 		field = s.shortcut
@@ -813,30 +750,5 @@ func (a *app) valueSheet(c *ui.Context, s *configuration) {
 	if s.field == "" {
 		height = 134
 	}
-	split := s.field == "model" && len(s.models) > 0 && form.SplitModelSearch(c)
-	a.chatDrawerLayout(c.Key(field), title, float32(height), split, func() {
-		if s.field == "" && s.shortcut != "" {
-			if field == "permission" && s.value["permission"] == "full" {
-				accessNotice(c)
-			}
-			primary(c, i18n.T("common_confirm"), func() { a.saveConfiguration(s) })
-			return
-		}
-		if field == "model" {
-			a.modelChoices(c, s)
-		} else {
-			viewport.Frame(c).Children(func() {
-				viewport.Surface(c, ui.Scroll(c.Key(field)), nil, 0).Fill().Scrollbars(true).ScrollbarInsets(14, 3).Children(func() { a.chooseValue(c, s) })
-			})
-		}
-		if s.shortcut != "" && !split {
-			link := i18n.T("chat_model_and_permissions")
-			button(ui.Row(c.Key("settings")).Height(44).FillWidth().Center().Gap(6).Shrink(0), link, func() {
-				s.field, s.shortcut, th.menu = "", "", "config"
-				if a.demo == nil && s.scope == inbox.PermissionWorkspace {
-					a.loadModes(s, false)
-				}
-			}).Children(func() { label(c, link, 15, t.Accent); icon(c, arrow, 16, t.Accent) })
-		}
-	})
+	return field, title, height
 }

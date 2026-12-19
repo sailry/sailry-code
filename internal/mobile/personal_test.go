@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestPreviewNotificationsAndRestore(t *testing.T) {
@@ -16,7 +15,7 @@ func TestPreviewNotificationsAndRestore(t *testing.T) {
 		t.Fatal("missing archived conversations")
 	}
 	a.tab = 3
-	view := ui.NewTester(a.view, 390, 980)
+	view := newTester(t, a.view, 390, 980)
 	tap(t, view, "Session notifications")
 	if a.sample["settings.muted"] != true || a.alerts.enabled != initial || a.alerts.requesting {
 		t.Fatal("preview notification toggle changed real preferences or requested permission")
@@ -44,7 +43,7 @@ func TestPreviewNotificationsAndRestore(t *testing.T) {
 func TestSystemBarIconsMatchVisibleSurface(t *testing.T) {
 	a := newApp()
 	defer a.reset()
-	view := ui.NewTester(a.view, 390, 844)
+	view := newTester(t, a.view, 390, 844)
 	for _, tc := range []struct {
 		mode   mygo.ThemeSource
 		page   route
@@ -58,6 +57,7 @@ func TestSystemBarIconsMatchVisibleSurface(t *testing.T) {
 		{mygo.ThemeSystem, pairing, false, mygo.BarStyleDark},
 	} {
 		a.mode, a.page, a.cameraFailed = tc.mode, tc.page, tc.failed
+		a.changed()
 		view.Frame()
 		if a.bars != tc.icons {
 			t.Fatalf("mode %v, route %d, failed %v: bar icons %v", tc.mode, tc.page, tc.failed, a.bars)
