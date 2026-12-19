@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -80,7 +78,7 @@ func TestManualCheck(t *testing.T) {
 	})
 	var link string
 	v.open = func(url string) error { link = url; return errors.New("no browser") }
-	screen := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 375, 800)
+	screen := newScreen(t, v, 375, 800)
 	if requests.Load() != 0 || v.checking || v.Back() {
 		t.Fatal("manual check started on open")
 	}
@@ -101,6 +99,9 @@ func TestManualCheck(t *testing.T) {
 		}
 	}
 	click("Check for updates")
+	if !screen.HasText("Checking") {
+		t.Fatal(screen.Texts())
+	}
 	v.check()
 	apply()
 	if requests.Load() != 1 || !v.failed || v.checking {
@@ -112,7 +113,7 @@ func TestManualCheck(t *testing.T) {
 		t.Fatal(screen.Texts())
 	}
 	click("View releases on GitHub")
-	if link != releaseList+"/tag/v0.6.1" || !v.browserError || requests.Load() != 2 {
+	if link != releaseList+"/tag/v0.6.1" || !v.browserError || !screen.HasText("Could not open the browser") || requests.Load() != 2 {
 		t.Fatal("wrong external target or extra network requests", link)
 	}
 }
@@ -127,7 +128,7 @@ func TestDemoIsOffline(t *testing.T) {
 	})
 	v.visit()
 	v.check()
-	screen := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 320, 640)
+	screen := newScreen(t, v, 320, 640)
 	if v.checking || !slices.Contains(screen.Texts(), "Connect to check for updates") || slices.Contains(screen.Texts(), "Check for updates") {
 		t.Fatal(screen.Texts())
 	}
@@ -228,14 +229,18 @@ func TestRejectUntrustedAssets(t *testing.T) {
 func TestCurrentVersionDoesNotRepeatReleaseCard(t *testing.T) {
 	v := New(t.Context(), false, nil, func() {})
 	defer v.Close()
-	v.state, v.tag = current, "v"+v.app.version
-	s := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 390, 844)
+	v.app = installed{os: "ios", arch: "arm64", version: "0.6.1", build: 66}
+	ipa := asset{Name: "Sailry-ios.ipa", Label: "iOS build 66", State: "uploaded", Size: 1000, URL: releaseList + "/download/v0.6.1/Sailry-ios.ipa"}
+	r := release{Tag: "v0.6.1", Assets: []asset{ipa}}
+	v.checked(r, nil)
+	s := newScreen(t, v, 390, 844)
 	if !slices.Contains(s.Texts(), "Up to date") || slices.Contains(s.Texts(), "Latest stable release") {
 		t.Fatal(s.Texts())
 	}
-	v.state = available
+	r.Assets[0].Label = "iOS build 67"
+	v.checked(r, nil)
 	s.Frame()
-	if !slices.Contains(s.Texts(), "View releases on GitHub") {
+	if !slices.Contains(s.Texts(), "View releases on GitHub") || !s.HasText("Update available") || !s.HasText("v0.6.1 (67)") {
 		t.Fatal(s.Texts())
 	}
 }

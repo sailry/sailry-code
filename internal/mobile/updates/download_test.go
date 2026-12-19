@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/product"
 )
 
@@ -134,7 +133,7 @@ func TestAndroidUpdateControls(t *testing.T) {
 		}
 		return response(200, body), nil
 	})
-	screen := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 375, 820)
+	screen := newScreen(t, v, 375, 820)
 	click := func(name string) {
 		t.Helper()
 		if err := screen.Click(name); err != nil {
@@ -169,13 +168,16 @@ func TestAndroidUpdateControls(t *testing.T) {
 		t.Fatal(screen.Texts())
 	}
 	click("Install update")
+	if !screen.HasText("Opening installer") || screen.HasText("Check for updates") {
+		t.Fatal(screen.Texts())
+	}
 	apply()
-	if v.message != "update_permission" || !v.ready {
+	if v.message != "update_permission" || !v.ready || !screen.HasText("Allow installs from Sailry in Settings, then tap Install update again") {
 		t.Fatal(screen.Texts())
 	}
 	click("Install update")
 	apply()
-	if f.calls != 2 || v.message != "" {
+	if f.calls != 2 || v.message != "" || screen.HasText("Allow installs from Sailry in Settings, then tap Install update again") {
 		t.Fatal(screen.Texts())
 	}
 	v.app.preview = true
