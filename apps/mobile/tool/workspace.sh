@@ -18,7 +18,7 @@ pinned=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Dir}}{{end}}' githu
 if [[ -n "$pinned" ]]; then
   cp -R "$pinned" "$stage/mygo"
   chmod -R u+w "$stage/mygo"
-  patches=("$mobile/tool/mygo-markdown-touch.patch" "$mobile/tool/mygo-mobile-insets.patch")
+  patches=("$mobile/tool/mygo-markdown-touch.patch" "$mobile/tool/mygo-readonly-selection.patch" "$mobile/tool/mygo-mobile-insets.patch" "$mobile/tool/mygo-pdf-reader.patch")
   if [[ "$1" == android ]]; then
     patches+=("$mobile/tool/mygo-android-fling.patch")
   fi

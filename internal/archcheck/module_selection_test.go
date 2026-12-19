@@ -31,7 +31,8 @@ func TestCodeDistributionModules(t *testing.T) {
 		if !ok || rel == "internal/node/knowledge/contract" {
 			continue
 		}
-		if strings.HasPrefix(rel, "modules/decision/") || strings.HasPrefix(rel, "modules/knowledge/") ||
+		if strings.HasPrefix(rel+"/", "modules/creative-space/") || rel == "sdk/desktop/creativespace" || rel == "sdk/native/creativespace" ||
+			strings.HasPrefix(rel, "modules/decision/") || strings.HasPrefix(rel, "modules/knowledge/") ||
 			strings.HasPrefix(rel+"/", "internal/node/knowledge/") || rel == "internal/localmodels/decision" || rel == "internal/localmodels/embedding" {
 			t.Errorf("Code distribution retained %s", rel)
 		}
@@ -49,9 +50,9 @@ func TestProductModuleSelection(t *testing.T) {
 	}{
 		{"tasks", []string{code + "tasks/"}, []string{harness + "bot/desktop", harness + "bot/node"}},
 		{"bot", []string{harness + "bot/", code + "tasks/"}, []string{harness + "projects/desktop"}},
-		{"projects", []string{harness + "projects/", code + "tasks/"}, []string{harness + "bot/desktop"}},
+		{"projects", []string{harness + "projects/", harness + "creative-space/", code + "tasks/"}, []string{harness + "bot/desktop"}},
 		{"databases", []string{code + "databases/"}, []string{code + "ssh/desktop"}},
-		{"files", []string{code + "files/", harness + "files/"}, []string{code + "git/desktop"}},
+		{"files", []string{code + "files/", harness + "files/", harness + "creative-space/"}, []string{code + "git/desktop", harness + "projects/desktop", harness + "projects/node"}},
 		{"git", []string{code + "git/", code + "worktrees/"}, []string{code + "files/desktop"}},
 		{"worktrees", []string{code + "worktrees/"}, []string{code + "git/node"}},
 		{"welcome", []string{code + "welcome/"}, []string{harness + "projects/desktop"}},

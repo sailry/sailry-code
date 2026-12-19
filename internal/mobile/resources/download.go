@@ -103,7 +103,12 @@ func (v *View) exportCopy(name, rev, content string, share bool) error {
 }
 
 func (v *View) openBinary(name string) bool {
-	if document.Type(name, "") != document.Image {
+	format := document.Type(name, "")
+	if v.OpenPreview != nil && (format == document.Image || format == document.Vector || strings.EqualFold(path.Ext(name), ".pdf")) {
+		v.OpenPreview(document.Source{Worktree: v.tree, Path: name, Name: path.Base(name)})
+		return true
+	}
+	if format != document.Image {
 		switch strings.ToLower(path.Ext(name)) {
 		case ".pdf", ".zip", ".mp4", ".webm", ".mp3", ".wav", ".gz", ".7z", ".heic", ".mov", ".docx", ".xlsx", ".pptx":
 			v.preview, v.vector = nil, nil
@@ -117,7 +122,7 @@ func (v *View) openBinary(name string) bool {
 	v.issue = ""
 	source := document.Source{Worktree: v.tree, Path: name}
 	go func() {
-		body, _ := document.Read(v.ctx, v.client, source)
+		body, err := document.Read(v.ctx, v.client, source)
 		if v.ctx.Err() != nil {
 			return
 		}
@@ -128,6 +133,9 @@ func (v *View) openBinary(name string) bool {
 			v.busy = false
 			v.file, v.path, v.draft = object{"binary": true}, name, ""
 			v.preview, v.vector = body.Bitmap, nil
+			if err != nil {
+				v.issue = i18n.T("attachment_preview_failed")
+			}
 			if body.FileRevision != "" {
 				v.file["revision"], v.file["size"] = body.FileRevision, body.FileSize
 				if body.FileStamp != "" {

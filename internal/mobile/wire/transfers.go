@@ -17,6 +17,8 @@ import (
 )
 
 const (
+	// AutoMediaBytes limits passive loads by original size, even for thumbnails.
+	AutoMediaBytes     = 5 << 20
 	MaxAttachmentBytes = 64 << 20
 	chunkBytes         = 64 << 10
 	draftTree          = "00000000-0000-0000-0000-000000000000"
@@ -213,6 +215,10 @@ func (c *Connection) Download(ctx context.Context, desc Object, dst io.Writer) e
 // Attachment validates that the returned stream belongs to the selected
 // attachment. Generated images require their original session and row.
 func (c *Connection) Attachment(ctx context.Context, session string, item, image Object, thumbnail bool, dst io.Writer) error {
+	return c.cachedAttachment(ctx, session, item, image, thumbnail, dst)
+}
+
+func (c *Connection) attachment(ctx context.Context, session string, item, image Object, thumbnail bool, dst io.Writer) error {
 	spec := mobile.ObjectAt(item, "spec")
 	kind, data := "download_attachment", Object{"worktree": spec["worktree"], "attachment": item["id"]}
 	if image != nil {

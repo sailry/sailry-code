@@ -254,6 +254,7 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 		done()
 		repo := openInbox(a.path, wire.RouteKey(selected), mygo.Secrets)
 		defer repo.Close()
+		repo.BindMedia(conn)
 		cached := repo.Restore(ctx, conn)
 		outbox := repo.StartOutbox(ctx, conn, func() {
 			if ctx.Err() == nil {

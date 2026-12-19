@@ -42,6 +42,7 @@ type thread struct {
 	read                       int64
 	ready, reading, opening    bool
 	menu, edit                 string
+	messageText                *string
 	stopped, queueTurn         string
 	queueRevision, queueActive string
 	confirmSend                bool
@@ -200,7 +201,7 @@ func (a *app) applyOverview(v inbox.Overview) {
 	if th := a.thread; th != nil && !th.chat.ReadOnly && th.chat.ID != "" {
 		for _, old := range v.Archived {
 			if old.ReadOnly && old.ID == th.chat.ID {
-				th.chat, th.menu = old, ""
+				th.chat, th.menu, th.messageText = old, "", nil
 				break
 			}
 		}
@@ -324,7 +325,7 @@ func (th *thread) leaveMenu() bool {
 		th.queueTurn, th.queueRevision, th.queueActive = "", "", ""
 	}
 	tray := th.menu == "quick" && th.cfg != nil && th.cfg.tray && th.pending == nil
-	th.menu, th.edit, th.query = "", "", ""
+	th.menu, th.edit, th.query, th.messageText = "", "", "", nil
 	if tray {
 		th.menu = "attach"
 	}
@@ -351,7 +352,7 @@ func (a *app) chatView(c *ui.Context) {
 	th := a.thread
 	t := c.Theme()
 	ch := a.currentChat()
-	if th.menu != "" && th.menu != "attach" && th.menu != "members" && th.menu != "quick" && th.menu != "queue" {
+	if th.menu != "" && th.menu != "attach" && th.menu != "members" && th.menu != "quick" && th.menu != "queue" && th.menu != "message" {
 		a.chatMenu(c, ch)
 		return
 	}
@@ -448,6 +449,9 @@ func (a *app) chatView(c *ui.Context) {
 		}
 		a.message(row.Context, ch, row.Index)
 	})
+	if th.menu == "message" {
+		a.messageSheet(c)
+	}
 	if ch.ReadOnly {
 		return
 	}
@@ -544,7 +548,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 		}
 		ui.Column(c).FillWidth().AlignItems(ui.End).Gap(6).Children(func() {
 			if m.Text != "" {
-				outgoingBubble(c, m.Text)
+				th.messagePress(outgoingBubble(c, m.Text), m.Text)
 			}
 			for i, f := range m.Files {
 				a.attachmentView(c.Key(i), f, &m)
@@ -556,9 +560,9 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 	})
 }
 
-func outgoingBubble(c *ui.Context, text string) {
+func outgoingBubble(c *ui.Context, text string) ui.Element {
 	color := accentFill(c.Theme())
-	ui.Text(c, text).MaxWidthPercent(81).FontSize(16).LineHeight(1.5).Padding(10, 14).
+	return ui.Text(c, text).MaxWidthPercent(81).FontSize(16).LineHeight(1.5).Padding(10, 14).
 		Background(color).TextColor(outgoingText).Radius(18, 18, 5, 18).Selectable()
 }
 
@@ -626,11 +630,13 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			bubble := ui.Box(c).MaxWidthPercent(100).MinWidth(0).Padding(10, 14).Background(t.Surface).Radius(corner, 17, 17, 17)
 			origin := a.origin(ch.ID, m.Turn, cmp.Or(m.Worktree, ch.Worktree), "")
 			md := a.links(th.ctx, origin).Markdown(c, bubble)
+			th.messagePress(bubble, m.Text)
 			bubble.Children(func() {
+				// Keep the Markdown selection owner for mouse and keyboard copy.
 				if m.Running {
-					markdown.Stream(c, m.Text, md).Selectable()
+					th.messagePress(markdown.Stream(c, m.Text, md), m.Text)
 				} else {
-					markdown.View(c, m.Text, md).Selectable()
+					th.messagePress(markdown.View(c, m.Text, md), m.Text)
 				}
 			})
 		}

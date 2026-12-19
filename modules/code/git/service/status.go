@@ -32,10 +32,42 @@ func StatusArgs(drivers []string) []string {
 	// every worktree refresh, especially on large tracking branches.
 	return append(args, "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=all", "--no-renames")
 }
-func filterDrivers(r *gogit.Repository) ([]string, error) {
-	config, err := readFilterConfig(r)
+
+// nativeFilterDrivers uses the same read scope as status when go-git cannot
+// resolve global settings (for example, a service without HOME). Read only
+// keys, never filter commands, and keep config output out of the journal.
+func (s *Service) nativeFilterDrivers(ctx context.Context, root string) ([]string, error) {
+	limited, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	args := []string{"--git-dir=.git", "config", "--includes", "--null", "--name-only", "--get-regexp", `^filter\..+\.(clean|process|required)$`}
+	result, err := s.run(context.WithValue(limited, gitReadKey{}, true), root, args, nil)
 	if err != nil {
 		return nil, mapError(err)
+	}
+	if result.ExitCode == 1 && len(result.Stdout) == 0 && len(result.Stderr) == 0 && !result.Truncated {
+		return nil, nil // No matching keys.
+	}
+	raw, terminated := strings.CutSuffix(string(result.Stdout), "\x00")
+	if result.ExitCode != 0 || result.Truncated || result.InvalidUTF8 || !terminated {
+		return nil, fault(protocol.ErrorCodeUnavailable, "could not read Git filter names")
+	}
+	var drivers []string
+	for key := range strings.SplitSeq(raw, "\x00") {
+		rest, ok := strings.CutPrefix(key, "filter.")
+		end := strings.LastIndexByte(rest, '.')
+		if !ok || end <= 0 {
+			return nil, fault(protocol.ErrorCodeUnavailable, "invalid Git filter name")
+		}
+		drivers = append(drivers, rest[:end])
+	}
+	sort.Strings(drivers)
+	return slices.Compact(drivers), nil
+}
+
+func (s *Service) filterDrivers(ctx context.Context, root string, r *gogit.Repository) ([]string, error) {
+	config, err := readFilterConfig(r)
+	if err != nil {
+		return s.nativeFilterDrivers(ctx, root)
 	}
 	seen := map[string]bool{}
 	if config.Raw != nil {
@@ -203,7 +235,7 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 	if err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionIndexReadFailed)
 	}
-	drivers, err := filterDrivers(r)
+	drivers, err := s.filterDrivers(ctx, root, r)
 	if err != nil {
 		return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionFilterConfigReadFailed)
 	}

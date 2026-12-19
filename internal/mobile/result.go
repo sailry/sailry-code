@@ -84,29 +84,39 @@ func (a *app) turnResultView(c *ui.Context, m inbox.Message) {
 		return
 	}
 	title := failureTitle(r)
-	ui.Column(c).FillWidth().Padding(1, 13, 13, 13).Gap(5).Radius(16).Background(tone.Alpha(.085)).Border(1, tone.Alpha(.28)).Children(func() {
+	text := func() string {
+		parts := []string{title}
+		if r.Code != "" {
+			parts = append(parts, r.Code)
+		}
+		if m.Text != "" {
+			parts = append(parts, m.Text)
+		}
+		return strings.Join(parts, "\n")
+	}
+	card := ui.Column(c).FillWidth().Padding(1, 13, 13, 13).Gap(5).Radius(16).Background(tone.Alpha(.085)).Border(1, tone.Alpha(.28))
+	selectText := func(body ui.Element) {
+		if body.LongPressed() {
+			a.thread.selectMessage(text())
+		}
+	}
+	selectText(card)
+	card.Children(func() {
 		ui.Row(c).FillWidth().MinHeight(44).AlignItems(ui.Center).Gap(7).Children(func() {
 			icon(c, alertIcon, 17, tone)
 			ui.Text(c, title).FontSize(15).TextColor(tone).MinWidth(0).Grow(1).Basis(0)
 			button(ui.Box(c).Size(44, 44).MarginRight(-9).Center().Shrink(0), i18n.T("common_copy"), func() {
-				parts := []string{title}
-				if r.Code != "" {
-					parts = append(parts, r.Code)
-				}
-				if m.Text != "" {
-					parts = append(parts, m.Text)
-				}
-				viewport.CopyText(c, a.thread.ctx, strings.Join(parts, "\n"), func(notice string) { a.alerts.toast = notice })
+				viewport.CopyText(c, a.thread.ctx, text(), func(notice string) { a.alerts.toast = notice })
 			}).Children(func() { icon(c, viewport.CopyIcon, 18, t.Text) })
 		})
 		if r.Code != "" {
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				label(c, i18n.T("chat_turn_error_code"), 14, t.TextMuted).Shrink(0)
-				ui.Text(c, r.Code).Font("monospace").FontSize(14).TextColor(t.Text).MinWidth(0).Grow(1).Basis(0).Selectable()
+				selectText(ui.Text(c, r.Code).Font("monospace").FontSize(14).TextColor(t.Text).MinWidth(0).Grow(1).Basis(0).Selectable())
 			})
 		}
 		if m.Text != "" {
-			ui.Text(c, m.Text).FillWidth().FontSize(15).LineHeight(1.45).TextColor(t.Text).Selectable()
+			selectText(ui.Text(c, m.Text).FillWidth().FontSize(15).LineHeight(1.45).TextColor(t.Text).Selectable())
 		}
 	})
 }

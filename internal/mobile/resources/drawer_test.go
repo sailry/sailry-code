@@ -39,7 +39,8 @@ func TestDocumentDrawer(t *testing.T) {
 		settle()
 	}
 	settle()
-	click("README.md")
+	// Markup opens a full page; plain source files still use the drawer.
+	click("go.mod")
 	if !v.canEdit() || v.NavigationDepth() != 0 {
 		t.Fatal("opened as a separate page")
 	}
@@ -71,7 +72,7 @@ func TestDocumentDrawer(t *testing.T) {
 	if v.dirty() || v.editing || !v.Back() {
 		t.Fatal("save did not return to the preview")
 	}
-	v.openExample("README.md")
+	v.openExample("go.mod")
 	if !strings.HasSuffix(v.draft, "Updates") {
 		t.Fatal("lost local edits")
 	}

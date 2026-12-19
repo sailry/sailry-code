@@ -42,6 +42,9 @@ func TestAssemblySelectsCodeAndBasePages(t *testing.T) {
 		t.Fatal("Code assembly must embed Bots into the shared sidebar (HideRail == true)")
 	}
 	base := harness.Assembly()
+	if slices.Contains(pages, "page:creative-space") {
+		t.Fatal("Code must not register the canvas page")
+	}
 	for _, wantPage := range []native.Page{bot.PageID, databases.PageID, ssh.PageID, native.FilesPage, native.GitPage} {
 		if !slices.Contains(pages, wantPage) {
 			t.Fatalf("workspace pages %v missing %q", pages, wantPage)

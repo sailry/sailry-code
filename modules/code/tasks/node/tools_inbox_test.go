@@ -2,6 +2,7 @@ package tasksnode
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,18 @@ func TestInboxToolsInProjectConversation(t *testing.T) {
 		byName[tool.Definition.Name] = tool
 	}
 	list, read := byName["list_inbox_items"], byName["read_inbox_detail"]
+	// Pasted desktop IDs work without first listing the inbox. A feedback
+	// item and a notice can share a numeric ID but must never alias.
+	for key, title := range map[string]string{
+		fmt.Sprintf("triage/%d", feedback[0].ID): "An issue",
+		fmt.Sprintf("notice/%d", first.ID):       "Decision",
+		fmt.Sprintf("notice/%d", closed.ID):      "Old",
+	} {
+		got := decodeToolValue[inboxDetail](t, runTool(t, read, fmt.Sprintf(`{"key":%q}`, key)))
+		if got.Key != key || got.Title != title {
+			t.Fatalf("pasted key %q: %+v", key, got)
+		}
+	}
 	page := decodeToolValue[inboxPage](t, runTool(t, list, "{}"))
 	if page.Total != 2 || len(page.Items) != 2 || page.Items[0].Tab != "confirm" || page.Items[1].Tab != "pending" {
 		t.Fatalf("wrong open page: %+v", page)
@@ -96,6 +109,236 @@ func TestInboxToolsInProjectConversation(t *testing.T) {
 	inv.Run.TurnOrigin = &protocol.TurnOrigin{Module: assistantModuleID, Label: "automation"}
 	if got, err := (module{}).ToolsForTurn(t.Context(), host, inv); err != nil || len(got) != 0 {
 		t.Fatal("automatic turn received tools")
+	}
+}
+
+func TestProjectInboxDeletedPrivateSource(t *testing.T) {
+	h, _, contact := privateBotFixture(t)
+	store := h.svc.store
+	p := protocol.ProjectID{1}
+	team := "team:" + protocol.NewTeamID().String()
+	inv := &native.AgentInvocation{}
+	inv.Session.Project = &p
+	tools, err := projectInboxTools(h, inv)
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("project readers: %v, %d", err, len(tools))
+	}
+	readers := map[string]native.Tool{}
+	for _, tool := range tools {
+		readers[tool.Definition.Name] = tool
+	}
+	const now = 1700000000000
+	plain, err := store.UpsertTriageItems(h.nodeID, p, "", []assistant.TriageItem{{Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "repo#9"}, Title: "No source"}}, now)
+	if err != nil || len(plain) != 1 {
+		t.Fatal(plain, err)
+	}
+	visible := []string{fmt.Sprintf("triage/%d", plain[0].ID)}
+	var hidden []string
+	var sources []assistant.ProjectSource
+	var privateTask uint64
+	for _, draft := range []assistant.ProjectSource{
+		{Kind: assistant.SourceKindChannel, Driver: "weixin", TargetRecipient: team, Config: map[string]string{"bot_token": "fixture", "bot_id": "bot@im.bot"}},
+		{Kind: assistant.SourceKindPlugin, PackageID: "acme.chat", Target: "group", TargetRecipient: team},
+		{Kind: assistant.SourceKindPlugin, PackageID: "acme.tickets", Target: "support", SubscriptionContact: contact},
+		{Kind: assistant.SourceKindPlugin, PackageID: "acme.tickets", Target: "public"},
+	} {
+		draft.Project, draft.Enabled = p, true
+		src, err := store.SaveProjectSource(draft, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, src)
+		receipt, err := store.IngestSourceReport(h.nodeID, src, assistant.SourceReport{SourceID: src.ID, EventID: "event", ExternalID: "request", Title: "Message", Body: "History"}, false, now)
+		if err != nil || receipt.Triage == 0 {
+			t.Fatalf("%s: %+v %v", src.Kind, receipt, err)
+		}
+		key := fmt.Sprintf("triage/%d", receipt.Triage)
+		if src.TargetRecipient == "" {
+			visible = append(visible, key)
+			continue
+		}
+		hidden = append(hidden, key)
+		if src.Kind == assistant.SourceKindPlugin {
+			_, cards, err := store.PromoteToProjects(p, receipt.Triage, h.nodeID, []protocol.ProjectID{p}, team, "user", "", 0)
+			if err != nil || len(cards) != 1 {
+				t.Fatal(cards, err)
+			}
+			privateTask = cards[0].ID
+			// The generated start notice also carries the original summary.
+			notices, err := store.ListInbox(p, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range notices {
+				if m.SourceStart() && m.Item == privateTask {
+					hidden = append(hidden, fmt.Sprintf("notice/%d", m.ID))
+				}
+			}
+		}
+	}
+	if len(hidden) != 3 {
+		t.Fatalf("missing private fixture: %v", hidden)
+	}
+	check := func(phase string) {
+		t.Helper()
+		list := readers["list_inbox_items"]
+		page := decodeToolValue[inboxPage](t, runTool(t, list, `{"tab":"all"}`))
+		if page.Total != len(visible) {
+			t.Errorf("%s: got %d items, want %d", phase, page.Total, len(visible))
+		}
+		if page := decodeToolValue[inboxPage](t, runTool(t, list, fmt.Sprintf(`{"task":%d}`, privateTask))); page.Total != 0 {
+			t.Errorf("%s: private feedback visible by task", phase)
+		}
+		for _, key := range append(slices.Clone(visible), hidden...) {
+			res := runTool(t, readers["read_inbox_detail"], fmt.Sprintf(`{"key":%q}`, key))
+			if slices.Contains(visible, key) {
+				if got := decodeToolValue[inboxDetail](t, res); got.Key != key {
+					t.Errorf("%s: lost %s", phase, key)
+				}
+			} else if res.Failure == nil || res.Failure.Code != protocol.ErrorCodeNotFound {
+				t.Errorf("%s: exposed %s", phase, key)
+			}
+		}
+	}
+	check("bound")
+	for _, src := range sources {
+		if err := store.DeleteProjectSource(p, src.ID, src.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("deleted")
+	delete(h.projects, p)
+	hidden = append(hidden, visible...)
+	visible = nil
+	check("revoked")
+}
+
+func TestInboxByTaskNumberInProjectChat(t *testing.T) {
+	p, other := protocol.ProjectID{2}, protocol.ProjectID{3}
+	host := &p2FakeHost{fakeCommandCenterHost: fakeCommandCenterHost{nodeID: protocol.NodeID{1}, projects: map[protocol.ProjectID]string{p: "Atlas", other: "Other"}}}
+	store := assistant.NewStore(t.TempDir())
+	host.svc = &BoardService{host: host, store: store}
+	feedback, err := store.UpsertTriageItems(host.nodeID, p, "", []assistant.TriageItem{{Ref: protocol.ExternalRef{Provider: "github", Kind: "issue", ID: "org/repo#9", Key: "#9", Revision: "r1"}, Title: "Linked issue"}}, 1700000000000)
+	if err != nil || len(feedback) != 1 {
+		t.Fatal("seed feedback", err)
+	}
+	_, card, err := store.PromoteTriageItem(p, feedback[0].ID, host.nodeID, "self", "user", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint64{card.ID, 0} {
+		if _, _, err := store.UpsertInboxItem(assistant.InboxItem{Project: p, Kind: assistant.InboxDecision, Title: fmt.Sprintf("Decision %d", id), Item: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []protocol.ProjectID{p, other} {
+		inv := &native.AgentInvocation{}
+		inv.Session.Project = &project
+		inv.Turn.Config.Mode = protocol.WorkModeCode
+		tools, err := (module{}).ToolsForTurn(t.Context(), host, inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list, read native.Tool
+		for _, tool := range tools {
+			switch tool.Definition.Name {
+			case "list_inbox_items":
+				list = tool
+			case "read_inbox_detail":
+				read = tool
+			}
+		}
+		if list.Execute == nil || read.Execute == nil || !list.ReadOnly || runTool(t, list, `{"task":0}`).Failure == nil {
+			t.Fatal("missing read-only filter or accepted invalid task")
+		}
+		detail := runTool(t, read, fmt.Sprintf(`{"key":"triage/%d"}`, feedback[0].ID))
+		if project == p {
+			if got := decodeToolValue[inboxDetail](t, detail); got.Item != card.ID {
+				t.Fatalf("same-project detail lost task %d: %+v", card.ID, got)
+			}
+		} else if detail.Failure == nil || detail.Failure.Code != protocol.ErrorCodeNotFound {
+			t.Fatal("foreign feedback accessible by key")
+		}
+		for args, want := range map[string]int{
+			`{"tab":"processed"}`:                                 1,
+			fmt.Sprintf(`{"task":%d}`, card.ID):                   2,
+			fmt.Sprintf(`{"task":%d,"tab":"processed"}`, card.ID): 1,
+			fmt.Sprintf(`{"task":%d,"tab":"open"}`, card.ID):      1,
+			`{"task":99999}`:                                      0,
+			`{}`:                                                  2,
+		} {
+			if project == other {
+				want = 0
+			}
+			page := decodeToolValue[inboxPage](t, runTool(t, list, args))
+			if page.Total != want {
+				t.Errorf("project %s %s: %+v, want %d", project, args, page, want)
+			}
+			for _, row := range page.Items {
+				if args != "{}" && row.Item != card.ID {
+					t.Errorf("%s returned item %d, want %d", args, row.Item, card.ID)
+				}
+			}
+		}
+	}
+}
+
+func TestInboxSplitFeedbackByTask(t *testing.T) {
+	h, inv, contact := privateBotFixture(t)
+	store := h.svc.store
+	p, other := protocol.ProjectID{1}, protocol.ProjectID{2}
+	src, err := store.SaveProjectSource(assistant.ProjectSource{Project: p, AdditionalProjects: []protocol.ProjectID{other}, Kind: assistant.SourceKindPlugin, PackageID: "acme.tickets", Target: "support", SubscriptionContact: contact, Enabled: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.IngestSourceReport(h.nodeID, src, assistant.SourceReport{SourceID: src.ID, EventID: "push-1", ExternalID: "ticket-8", Title: "Checkout", Body: "Payment failed"}, false, 1700000000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Select the other project first, making its task the stored primary.
+	before, cards, err := store.PromoteToProjects(p, receipt.Triage, h.nodeID, []protocol.ProjectID{other, p}, "self", "user", "", 0)
+	if err != nil || len(cards) != 2 || before.CardID != cards[0].ID || cards[1].Project != p {
+		t.Fatalf("split feedback: %+v %+v %v", before, cards, err)
+	}
+	key := fmt.Sprintf("triage/%d", before.ID)
+	byTask := func(id uint64) string { return fmt.Sprintf(`{"task":%d}`, id) }
+	project := &native.AgentInvocation{}
+	project.Session.Project = &p
+	project.Turn.Config.Mode = protocol.WorkModePlan
+	tools, err := (module{}).ToolsForTurn(t.Context(), h, project)
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("project readers: %v, %d", err, len(tools))
+	}
+	readers := map[string]native.Tool{}
+	for _, tool := range tools {
+		if !tool.ReadOnly || tool.Approval {
+			t.Fatalf("unexpected reader permissions: %s", tool.Definition.Name)
+		}
+		readers[tool.Definition.Name] = tool
+	}
+	check := func(tools map[string]native.Tool, args string, total int, item uint64) {
+		t.Helper()
+		page := decodeToolValue[inboxPage](t, runTool(t, tools["list_inbox_items"], args))
+		if page.Total != total || len(page.Items) != total || total == 1 && (page.Items[0].Key != key || page.Items[0].Item != item) {
+			t.Fatalf("%s: %+v, want %d rows and item %d", args, page, total, item)
+		}
+	}
+	check(readers, byTask(cards[1].ID), 1, cards[1].ID)
+	check(readers, byTask(cards[0].ID), 0, 0)
+	check(readers, `{"tab":"all"}`, 1, 0)
+	detail := decodeToolValue[inboxDetail](t, runTool(t, readers["read_inbox_detail"], fmt.Sprintf(`{"key":%q}`, key)))
+	if detail.Item != 0 || !strings.Contains(detail.Detail, "Payment failed") || strings.Contains(detail.Detail, "#T-") {
+		t.Fatalf("unexpected split detail: %+v", detail)
+	}
+	// The subscribed Bot can see the feedback but owns neither task.
+	bot := privateBotTools(t, h, inv)
+	check(bot, `{"tab":"all"}`, 1, 0)
+	check(bot, byTask(cards[1].ID), 0, 0)
+	delete(h.projects, p)
+	check(readers, byTask(cards[1].ID), 0, 0)
+	after, ok, err := store.ReadTriageItem(before.ID)
+	if err != nil || !ok || after.CardID != before.CardID || !slices.Equal(after.CardIDs, before.CardIDs) || after.Status != before.Status || after.UpdatedAt != before.UpdatedAt {
+		t.Fatalf("reading changed the split: %+v %v", after, err)
 	}
 }
 

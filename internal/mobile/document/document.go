@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -38,6 +39,7 @@ const (
 	HTML
 	Image
 	Vector
+	Movie
 )
 
 func Type(name, mediaType string) Format {
@@ -47,6 +49,8 @@ func Type(name, mediaType string) Format {
 		return HTML
 	case "text/markdown", "text/x-markdown":
 		return Markdown
+	case "video/mp4", "video/webm", "video/quicktime":
+		return Movie
 	case "image/svg+xml":
 		return Vector
 	case "image/jpeg", "image/png", "image/gif", "image/webp":
@@ -59,6 +63,8 @@ func Type(name, mediaType string) Format {
 		return Markdown
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
 		return Image
+	case ".mp4", ".m4v", ".webm", ".mov":
+		return Movie
 	case ".svg":
 		return Vector
 	case ".txt", ".json", ".log", ".yaml", ".yml", ".go", ".ts", ".rs", ".py", ".js", ".tsx", ".css", ".xml", ".csv", ".toml", ".sh", ".java", ".kt", ".swift", ".sql", ".c", ".h", ".cpp", ".dart", ".vue", ".ini":
@@ -70,10 +76,14 @@ func Type(name, mediaType string) Format {
 	return Unknown
 }
 
+func (f Format) IsMarkup() bool { return f == HTML || f == Markdown }
+
 func (f Format) Limit() int64 {
 	switch f {
 	case HTML, Vector:
 		return MaxHTML
+	case Movie:
+		return 12 << 20
 	case Image:
 		return maxImage
 	case Markdown, Text:
@@ -87,6 +97,7 @@ type Content struct {
 	FileRevision, FileStamp string
 	FileSize                int64
 	Text                    string
+	Video                   []byte
 	Bitmap                  *ui.Bitmap
 	Vector                  *ui.SVG
 }
@@ -109,6 +120,7 @@ func bitmap(data []byte, side int, thumbnail bool) *ui.Bitmap {
 func ValidText(data []byte) bool { return utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 }
 
 var ErrUnavailable = errors.New("document unavailable")
+var ErrPreviewTooLarge = fmt.Errorf("%w: preview too large", ErrUnavailable)
 
 func Read(ctx context.Context, c wire.Client, s Source) (Content, error) {
 	if err := ctx.Err(); err != nil {
@@ -121,6 +133,9 @@ func Read(ctx context.Context, c wire.Client, s Source) (Content, error) {
 		return readArtifact(ctx, c, s)
 	}
 	f := Type(s.Path, s.MediaType)
+	if f.IsMarkup() && s.Size > f.Limit() {
+		return Content{}, ErrPreviewTooLarge
+	}
 	if s.Path == "" || s.Size < 0 || s.Size > f.Limit() || f == Unknown {
 		return Content{}, ErrUnavailable
 	}
@@ -129,8 +144,11 @@ func Read(ctx context.Context, c wire.Client, s Source) (Content, error) {
 
 func readFile(ctx context.Context, c wire.Client, s Source, f Format, side int, limit int64) (Content, error) {
 	var buf bytes.Buffer
-	desc, err := wire.DownloadFile(ctx, c, s.Worktree, s.Path, s.FileRevision, limit, &buf)
+	desc, err := wire.DownloadPublished(ctx, c, s.Session, s.Worktree, s.Path, s.FileRevision, limit, &buf)
 	if errors.Is(err, wire.ErrFileTooLarge) {
+		if f.IsMarkup() {
+			return Content{}, ErrPreviewTooLarge
+		}
 		return Content{}, ErrUnavailable
 	}
 	if err != nil {
@@ -142,27 +160,67 @@ func readFile(ctx context.Context, c wire.Client, s Source, f Format, side int, 
 	}
 	body := Content{Format: f, FileRevision: wire.String(desc, "revision"), FileStamp: wire.String(desc, "stamp"), FileSize: size}
 	switch {
-	case f == Image:
-		body.Bitmap = bitmap(buf.Bytes(), side, false)
-		if body.Bitmap == nil {
+	case f == Image || f == Movie || f == Vector:
+		if !decodeVisual(&body, buf.Bytes(), side) {
 			return Content{}, ErrUnavailable
 		}
 	case !ValidText(buf.Bytes()):
 		return Content{}, ErrUnavailable
-	case f == Vector:
-		if body.Vector, err = ui.ParseSVG(buf.Bytes()); err != nil {
-			return Content{}, ErrUnavailable
-		}
 	default:
 		body.Text = buf.String()
 	}
 	return body, nil
 }
 
-func readArtifact(ctx context.Context, c wire.Client, s Source) (Content, error) {
-	if s.Session == "" || s.Turn == "" || s.Revision == 0 || s.ArtifactID == "" || s.Size < 0 || s.Size > MaxHTML {
+// Visual decodes an authenticated attachment only while its viewer is open.
+func Visual(f Format, data []byte) (Content, error) {
+	body := Content{Format: f, FileSize: int64(len(data))}
+	if !decodeVisual(&body, data, 1600) {
 		return Content{}, ErrUnavailable
 	}
+	return body, nil
+}
+
+func decodeVisual(body *Content, data []byte, side int) bool {
+	if len(data) == 0 || int64(len(data)) > body.Format.Limit() {
+		return false
+	}
+	switch body.Format {
+	case Image:
+		body.Bitmap = bitmap(data, side, false)
+		return body.Bitmap != nil
+	case Vector:
+		if !ValidText(data) {
+			return false
+		}
+		v, err := ui.ParseSVG(data)
+		body.Vector = v
+		return err == nil && v != nil
+	case Movie:
+		body.Video = data
+		return true
+	}
+	return false
+}
+
+func readArtifact(ctx context.Context, c wire.Client, s Source) (Content, error) {
+	if s.Size > MaxHTML {
+		return Content{}, ErrPreviewTooLarge
+	}
+	if s.Session == "" || s.Turn == "" || s.Revision == 0 || s.ArtifactID == "" || s.Size < 0 {
+		return Content{}, ErrUnavailable
+	}
+	body, err := wire.CachedPublication(ctx, c, s.Session, s.Turn, s.ArtifactID, s.Revision, func(ctx context.Context) ([]byte, error) {
+		content, err := fetchArtifact(ctx, c, s)
+		return []byte(content.Text), err
+	})
+	if err != nil {
+		return Content{}, err
+	}
+	return Content{Format: HTML, Text: string(body)}, nil
+}
+
+func fetchArtifact(ctx context.Context, c wire.Client, s Source) (Content, error) {
 	result, err := c.Command(ctx, wire.Object{"kind": "read_artifact", "data": wire.Object{"id": s.ArtifactID, "session": s.Session, "revision": s.Revision}})
 	if err != nil {
 		return Content{}, err
@@ -173,8 +231,13 @@ func readArtifact(ctx context.Context, c wire.Client, s Source) (Content, error)
 	data := mobile.ObjectAt(result, "data")
 	actual, ok := mobile.Artifact(mobile.ObjectAt(data, "artifact"), s.Session)
 	body := wire.String(data, "html")
-	if result["kind"] != "artifact" || !ok || actual.ArtifactID != s.ArtifactID || actual.Revision != s.Revision || actual.Turn != s.Turn ||
-		!validHTML(body) {
+	if result["kind"] != "artifact" || !ok || actual.ArtifactID != s.ArtifactID || actual.Revision != s.Revision || actual.Turn != s.Turn {
+		return Content{}, ErrUnavailable
+	}
+	if len(body) > MaxHTML {
+		return Content{}, ErrPreviewTooLarge
+	}
+	if !validHTML(body) {
 		return Content{}, ErrUnavailable
 	}
 	return Content{Format: HTML, Text: body}, nil

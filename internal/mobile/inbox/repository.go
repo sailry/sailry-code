@@ -15,6 +15,7 @@ import (
 // the UI, the next subscriber and the checkpoint writer may share it.
 type Repository struct {
 	db              *local.Store
+	media           *wire.Connection
 	mu              sync.Mutex
 	writing         sync.Mutex
 	directory       savedOverview
@@ -33,6 +34,15 @@ type Repository struct {
 type reader struct {
 	session string
 	stop    context.CancelCauseFunc
+}
+
+func (r *Repository) BindMedia(conn *wire.Connection) {
+	r.media = conn
+	if r.db != nil {
+		conn.UseMediaCache(r.db)
+	} else {
+		conn.UseMediaCache(nil)
+	}
 }
 
 func (r *Repository) subscribe(parent context.Context, session string) (context.Context, func()) {
@@ -232,6 +242,9 @@ func (r *Repository) Close() error {
 		return nil
 	}
 	r.closed = true
+	if r.media != nil {
+		r.media.ForgetMedia("")
+	}
 	q := r.outbox
 	for f := range r.readers {
 		f.stop(context.Canceled)
@@ -253,6 +266,9 @@ func (r *Repository) Close() error {
 func (r *Repository) revoke() {
 	r.mu.Lock()
 	r.revoked = true
+	if r.media != nil {
+		r.media.ForgetMedia("")
+	}
 	if r.outbox != nil {
 		r.outbox.cancel()
 	}
@@ -267,9 +283,13 @@ func (r *Repository) revoke() {
 }
 
 func (r *Repository) remove(id string) {
+	// Serialize with Close and Clear, but never hold the UI-facing lock
+	// while removing cached files from the route directory.
+	r.writing.Lock()
+	defer r.writing.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed || r.revoked {
+	if r.closed || r.revoked || id == "" {
+		r.mu.Unlock()
 		return
 	}
 	for f := range r.readers {
@@ -279,6 +299,10 @@ func (r *Repository) remove(id string) {
 	}
 	r.recent = slices.DeleteFunc(r.recent, func(p savedTimeline) bool { return p.Session == id })
 	r.stage("chat/"+id, nil)
+	r.mu.Unlock()
+	if r.media != nil {
+		r.media.ForgetMedia(id)
+	}
 }
 
 func (r *Repository) cached(ctx context.Context, id string) (savedTimeline, bool) {
@@ -393,7 +417,11 @@ func offlinePage(id string, t Timeline) savedTimeline {
 			if size := wire.AttachmentSize(f.Item); size >= 0 {
 				spec["size"] = size
 			}
-			m.Files[i] = Attachment{Item: wire.Object{"id": wire.String(f.Item, "id"), "spec": spec}}
+			item := wire.Object{"id": wire.String(f.Item, "id"), "spec": spec}
+			if id := wire.AttachmentFingerprint(f.Item, f.Image); id != "" {
+				item["local_fingerprint"] = id
+			}
+			m.Files[i] = Attachment{Item: item}
 		}
 		if m.Text != "" || m.Result != nil || m.Retry != nil || len(m.Activity)+len(m.Steps)+len(m.Files)+len(m.Deliveries) > 0 {
 			p.Items = append(p.Items, m)

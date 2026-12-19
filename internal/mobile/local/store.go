@@ -1,4 +1,4 @@
-// Package local stores the phone's private inbox and outgoing messages.
+// Package local stores the phone's private inbox, outgoing messages and media.
 // The caller opens one store for a trusted route, outside the UI thread.
 package local
 
@@ -38,6 +38,10 @@ type Store struct {
 	db     *sql.DB
 	cipher cipher.AEAD
 	scope  string
+
+	// Media files share the pairing directory, not the inbox connection.
+	mediaMu  sync.Mutex
+	mediaDir string
 
 	// Keep at most one compression workspace for this trusted route.
 	// Large streaming updates otherwise allocate a new dictionary per row.
@@ -107,13 +111,16 @@ func Open(root, route string, key []byte) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, cipher: aead, scope: scope}, nil
+	return &Store{db: db, cipher: aead, scope: scope, mediaDir: filepath.Join(dir, scope+".media")}, nil
 }
 
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.mediaMu.Lock()
+	s.mediaDir = ""
+	s.mediaMu.Unlock()
 	s.releaseEncoder()
 	return s.db.Close()
 }
@@ -261,7 +268,15 @@ func (s *Store) Clear(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.mediaDir == "" {
+		return ErrUnavailable
+	}
 	s.releaseEncoder()
 	_, err := s.db.ExecContext(ctx, "DELETE FROM inbox")
-	return err
+	return errors.Join(err, os.RemoveAll(s.mediaDir))
 }

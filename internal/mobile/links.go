@@ -28,7 +28,10 @@ type linkedDocument struct {
 	view       document.Reader
 	content    document.Content
 	loading    bool
+	localMiss  bool
+	original   []byte // Verified attachment bytes, never a thumbnail.
 	issue      error
+	box        lightbox
 	saveState
 }
 
@@ -140,6 +143,9 @@ func (a *app) resumeDocument(d document.Source, anchor string) bool {
 			a.dismissDocument()
 		}
 		p.view.Anchor = anchor
+		if anchor != "" {
+			p.view.ShowSource = false
+		}
 		return true
 	}
 	return false
@@ -174,7 +180,9 @@ func (a *app) openDocument(d document.Source, anchor string) {
 	}
 	if p := a.pushReader(ctx, d); p != nil {
 		p.view.Anchor = anchor
-		a.loadDocument(p)
+		if d.ArtifactID != "" || !isPDF(d.Path, d.MediaType) && !isPDF(d.Name, "") {
+			a.loadDocument(p)
+		}
 	}
 }
 
@@ -244,6 +252,34 @@ func publicationInfo(d document.Source) string {
 	return strings.Join(parts, "  ")
 }
 
+// Markup gets a full reading page, including while the document is loading.
+// Other attachments keep their existing drawers and actions.
+func (p *linkedDocument) readingPage(c *ui.Context, format document.Format, title, info string, ready bool, fraction float32, back, body func()) {
+	if !format.IsMarkup() {
+		viewport.Drawer(c, title, fraction, back, func() {
+			viewport.DrawerHeader(c, title, info, back)
+			body()
+		})
+		return
+	}
+	document.Page(c, title, back, func() {
+		t := c.Theme()
+		ui.Row(c).FillWidth().Height(46).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+			viewport.DrawerClose(c, i18n.T("common_close"), false, back)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+				label(c, title, 17, t.Text).Ellipsis("…")
+				if info != "" {
+					label(c, info, 14, t.TextMuted).Ellipsis("…")
+				}
+			})
+			if ready {
+				p.view.Toggle(c)
+			}
+		})
+		body()
+	})
+}
+
 func (a *app) documentSheet(c *ui.Context, p *linkedDocument) {
 	close := func() {
 		if a.reader == p {
@@ -254,9 +290,19 @@ func (a *app) documentSheet(c *ui.Context, p *linkedDocument) {
 		a.mediaSheet(c.Key(p), p, close)
 		return
 	}
+	if a.pdfSheet(c.Key(p), p, close) {
+		return
+	}
 	title := publicationName(p.source)
-	viewport.Drawer(c.Key(p), title, .87, close, func() {
-		viewport.DrawerHeader(c, title, publicationInfo(p.source), close)
+	if p.source.ArtifactID == "" && isVisual(document.Type(p.source.Path, p.source.MediaType)) {
+		a.lightboxView(c.Key(p), p, title, p.content, p.loading, p.issue, close, func() { a.loadDocument(p) }, !a.overview.Connected || p.loading || errors.Is(p.issue, wire.ErrFileChanged) || p.source.Size > wire.MaxAttachmentBytes, func() { a.saveDocument(p) })
+		return
+	}
+	format := document.Type(p.source.Path, p.source.MediaType)
+	if p.source.ArtifactID != "" {
+		format = document.HTML
+	}
+	p.readingPage(c.Key(p), format, title, publicationInfo(p.source), p.content.Text != "", .87, close, func() {
 		switch {
 		case p.loading:
 			ui.Box(c).FillWidth().Grow(1).Center().Children(func() { ui.Spinner(c).Size(24, 24).Label(i18n.T("common_loading")) })
@@ -268,6 +314,8 @@ func (a *app) documentSheet(c *ui.Context, p *linkedDocument) {
 				switch {
 				case errors.Is(p.issue, wire.ErrFileChanged):
 					message = i18n.T("file_changed_remotely")
+				case errors.Is(p.issue, document.ErrPreviewTooLarge):
+					message = format.LimitMessage()
 				case errors.Is(p.issue, document.ErrUnavailable):
 					message = i18n.T("attachment_preview_unavailable")
 				}
@@ -308,7 +356,7 @@ func (a *app) saveDocument(p *linkedDocument) {
 				_, err := io.WriteString(w, source)
 				return err
 			}
-			_, err := wire.DownloadFile(ctx, client, d.Worktree, d.Path, d.FileRevision, wire.MaxAttachmentBytes, w)
+			_, err := wire.DownloadPublished(ctx, client, d.Session, d.Worktree, d.Path, d.FileRevision, wire.MaxAttachmentBytes, w)
 			return err
 		}, mygo.Dialog.SaveCopy)
 	})

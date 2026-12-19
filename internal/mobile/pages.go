@@ -90,6 +90,11 @@ func (a *app) push(section string, scope wire.Object) {
 		v := resources.New(ctx, a.client, project, section, post, exit)
 		v.Recovering = a.recovering
 		v.Window = a.win
+		v.OpenPreview = func(d document.Source) {
+			if a.panel == owner && ctx.Err() == nil {
+				a.openDocument(d, "")
+			}
+		}
 		v.Links = func(ctx context.Context, tree, name string) document.Links {
 			return a.links(ctx, a.origin("", "", tree, name))
 		}

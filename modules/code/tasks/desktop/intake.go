@@ -37,6 +37,13 @@ type intakeRow struct {
 	linked                                            []*service.Item
 }
 
+func (r intakeRow) linkedTasks() []*service.Item {
+	if len(r.linked) == 0 && r.task != nil {
+		return []*service.Item{r.task}
+	}
+	return r.linked
+}
+
 type intakeFilter struct {
 	first                             *intakeRow
 	tab, query, source, owner, locale string
@@ -44,6 +51,7 @@ type intakeFilter struct {
 
 type intakeWindow struct {
 	selection   intakeSelection
+	copyResult  string
 	reports     reportView
 	filter      intakeFilter
 	display     []int

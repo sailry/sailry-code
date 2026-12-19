@@ -28,6 +28,18 @@ func TestAttachmentAfterOfflineRestart(t *testing.T) {
 	}
 }
 
+func TestAttachmentOfflineFingerprint(t *testing.T) {
+	f := Attachment{Item: record{"id": "a", "spec": record{"size": 3, "revision": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", "worktree": "private"}}, Image: record{"id": "private source"}}
+	want := wire.AttachmentFingerprint(f.Item, f.Image)
+	for range 2 {
+		p := offlinePage("s", Timeline{Items: []Message{{Files: []Attachment{f}}}})
+		f = p.Items[0].Files[0]
+		if len(want) != 64 || f.Image != nil || wire.AttachmentFingerprint(f.Item, nil) != want || f.Item["spec"].(record)["revision"] != nil {
+			t.Fatal("public attachment lost its opaque cache key or exposed a source descriptor")
+		}
+	}
+}
+
 func TestAttachmentOfflineMetadata(t *testing.T) {
 	for _, size := range []any{nil, -1, 0, 128, "256", float64(1.25), wire.MaxAttachmentBytes, wire.MaxAttachmentBytes + 1, record{"private": "content"}} {
 		file := Attachment{Item: record{"id": "item", "spec": record{"name": "chat.png", "media_type": "image/png", "size": size, "worktree": "private", "revision": "private"}}, Image: record{"secret": "private"}}

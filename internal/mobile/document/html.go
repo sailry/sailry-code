@@ -1,6 +1,7 @@
 package document
 
 import (
+	_ "embed"
 	"fmt"
 	"html"
 	"strings"
@@ -33,6 +34,9 @@ func validHTML(source string) bool {
 	return len(source) <= MaxHTML && strings.TrimSpace(source) != "" && strings.IndexByte(source, 0) < 0 && utf8.ValidString(source)
 }
 
+//go:embed media_overlay.js
+var mediaOverlay string
+
 func htmlPage(body string, t *ui.Theme) string {
 	color := func(c ui.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
 	scheme := "light"
@@ -41,6 +45,13 @@ func htmlPage(body string, t *ui.Theme) string {
 	}
 	theme := "<style>:where(:root){color-scheme:" + scheme + ";--sailry-background:" + color(t.Surface) + ";--sailry-foreground:" + color(t.Text) + ";--sailry-primary:" + color(t.Accent) + ";--sailry-border:" + color(t.Border) + ";--sailry-muted-foreground:" + color(t.TextMuted) + "}:where(body){font-family:system-ui,sans-serif;color:var(--sailry-foreground);background:var(--sailry-background);overflow-wrap:anywhere}" + readerStyle + "</style>"
 	const head = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=referrer content=no-referrer><meta http-equiv=\"Content-Security-Policy\" content=\"" + restrictions
+	// Keep the controls inside the same sandbox as the original report.
+	if strings.Contains(strings.ToLower(body), "<img") || strings.Contains(strings.ToLower(body), "<video") {
+		controls := fmt.Sprintf(`<script data-less="%s" data-more="%s" data-rotate="%s" data-reset="%s" data-close="%s">%s</script>`,
+			html.EscapeString(i18n.T("viewer_less")), html.EscapeString(i18n.T("viewer_more")), html.EscapeString(i18n.T("viewer_rotate")),
+			html.EscapeString(i18n.T("viewer_reset")), html.EscapeString(i18n.T("common_close")), mediaOverlay)
+		body += controls
+	}
 	frame := head + "frame-src 'none'\">" + theme + body
 	return head + "frame-src about:\">" + theme + "<style>html,body,iframe{margin:0;height:100%;width:100%;border:0;overflow:hidden}</style><iframe sandbox=\"allow-scripts\" allow=\"camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'\" referrerpolicy=\"no-referrer\" srcdoc=\"" + html.EscapeString(frame) + "\"></iframe>"
 }

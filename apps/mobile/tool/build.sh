@@ -22,6 +22,8 @@ fi
 
 source "$(dirname "$0")/prepare.sh"
 source "$root/apps/mobile/tool/workspace.sh" "$platform"
+# The packager embeds the native hosts. Build it after applying their patches.
+go build -o "$stage/mygo-cli" github.com/egoist/mygo/cmd/mygo
 out=$mobile/build
 metadata=$(bash .github/scripts/mobile-version.sh)
 version=${metadata%%$'\t'*}
@@ -69,11 +71,11 @@ fi
 cd "$stage"
 case "$platform" in
   android)
-    "$root/.runtime/mygo" build -platform android/arm64 -o "$stage/out"
+    "$stage/mygo-cli" build -platform android/arm64 -o "$stage/out"
     mv "$stage/out/android/sailry-code-mobile-$version.apk" "$out/Sailry-android-arm64.apk" ;;
   ios-simulator)
-    "$root/.runtime/mygo" build -platform ios/simulator -o "$out" ;;
+    "$stage/mygo-cli" build -platform ios/simulator -o "$out" ;;
   ios)
-    "$root/.runtime/mygo" build -platform ios -o "$stage/out"
+    "$stage/mygo-cli" build -platform ios -o "$stage/out"
     mv "$stage/out/ios-arm64/sailry-code-mobile-$version.ipa" "$out/Sailry-ios.ipa" ;;
 esac

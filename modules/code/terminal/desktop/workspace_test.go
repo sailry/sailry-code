@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
@@ -149,6 +150,47 @@ func TestProjectAndConversationTerminals(t *testing.T) {
 			}
 		}
 		return !app.HasPanelTab(tab) && !app.PanelOpen
+	})
+}
+
+func TestDirectionalSplitStartsWorkspaceTerminal(t *testing.T) {
+	w := support.Open(t, node.Assembly{Modules: []node.Module{terminalnode.Module()}}, native.Assemble(terminal.Register))
+	folder := t.TempDir()
+	pr := w.CreateProject("Split fixture", folder)
+	session := w.OpenProjectSession(pr.ID)
+	w.Tester.SetSize(1560, 860)
+	w.Tester.Frame()
+	if err := w.Tester.Click(support.Label("composer")); err != nil {
+		t.Fatal(err)
+	}
+	w.Tester.Frame()
+	w.Tester.Key(ui.Cmd|ui.Shift, ui.KeyRight)
+	name := support.Label("workspace_new_terminal")
+	w.Await("missing terminal split choice", func() bool {
+		return w.Tester.HasText(name) && w.Tester.HasText(support.Label("workspace_new_session"))
+	})
+	if len(w.Controller.Snapshot().Terminals) != 0 {
+		t.Fatal("opening the picker created a terminal")
+	}
+	w.Tester.Advance(500 * time.Millisecond)
+	w.Tester.Frame()
+	if err := w.Tester.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	var id terminalprotocol.TerminalID
+	w.Await("split did not start one terminal", func() bool {
+		terms := w.Controller.Snapshot().Terminals
+		if len(terms) != 1 || terms[0].Status.Kind != "running" {
+			return false
+		}
+		id = terms[0].ID
+		return w.App.ActiveTerminal() == id.String() && len(w.App.Panel.Tabs) == 0
+	})
+	checkTerminalDirectory(w, id, session.Worktree, folder)
+	runPTY(w, id, "directional-split")
+	w.App.Sidebar.Actions.CloseTerminal(id.String())
+	w.Await("closing the split did not restore the session", func() bool {
+		return !w.App.HasWorkspaceTerminal(id.String()) && w.App.FocusedConversation() == session.ID.String()
 	})
 }
 

@@ -55,6 +55,20 @@ func TestFeedbackListSelection(t *testing.T) {
 	pick(4, ui.Shift, 4)
 	pick(2, ui.Super, 3)
 	pick(2, ui.Ctrl, 4)
+	copyIDs := func(title, want string) {
+		t.Helper()
+		if err := tt.RightClick(title); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem(cat.In("en", "tasks_inbox_copy_id")); err != nil {
+			t.Fatal(err)
+		}
+		frame()
+		if got := tt.Clipboard(); got != want {
+			t.Fatalf("copied %q, want %q", got, want)
+		}
+	}
+	copyIDs("Alert 002", "triage/2\ntriage/3\ntriage/4\ntriage/5")
 	if err := tt.RightClick("Alert 002"); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +93,7 @@ func TestFeedbackListSelection(t *testing.T) {
 	}
 	pick(1, 0, 1)
 	pick(3, ui.Shift, 3)
+	copyIDs("Alert 005", "triage/6")
 	if err := tt.RightClick("Alert 005"); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +134,55 @@ func TestFeedbackListSelection(t *testing.T) {
 	if len(v.selectedFeedback()) != 0 {
 		t.Fatal("collapsed items selected")
 	}
+}
+
+func TestInboxCopyLinkedIDs(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	b.fetching = true
+	b.services.Async = nil
+	now := time.Now().UnixMilli()
+	b.state.Items = []service.Item{{ID: 51}, {ID: 29}}
+	b.state.Inbox = []service.InboxItem{{ID: 7, Title: "Review request", Item: 51, Kind: service.InboxReview, State: service.InboxOpen, CreatedAt: now}}
+	b.state.TriageItems = []service.TriageItem{{ID: 7, Title: "Linked issue", Status: service.TriagePromoted, CardID: 29, CardIDs: []uint64{29, 51}, UpdatedAt: now}}
+	v := intakeWindow{b: b, tab: confirmTab, folded: map[string]bool{}}
+	cat := i18n.New(Locales)
+	var toast string
+	tt := ui.NewTester(func(c *ui.Context) {
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		v.render(c)
+		ui.ToastViewportBase(c, func(_ ui.Element, messages []ui.Toast) {
+			for _, message := range messages {
+				toast = message.Title
+			}
+		})
+	}, 1024, 750)
+	tt.SetLocale("en")
+	copyRow := func(title, action, want, message string) {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if err := tt.RightClick(title); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem(cat.In("en", action)); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if tt.Clipboard() != want || toast != cat.In("en", message) {
+			t.Fatalf("%s: clipboard %q, toast %q", title, tt.Clipboard(), toast)
+		}
+	}
+	copyRow("Review request", "tasks_inbox_copy_id", "notice/7", "tasks_inbox_ids_copied")
+	copyRow("Review request", "tasks_menu_copy_number", "#T-51", "tasks_inbox_ids_copied")
+	v.switchTab(processedTab)
+	copyRow("Linked issue", "tasks_inbox_copy_id", "triage/7", "tasks_inbox_ids_copied")
+	copyRow("Linked issue", "tasks_menu_copy_number", "#T-29\n#T-51", "tasks_inbox_ids_copied")
+	tt.FailClipboard(fmt.Errorf("unavailable"))
+	copyRow("Linked issue", "tasks_inbox_copy_id", "#T-29\n#T-51", "tasks_inbox_copy_failed")
 }
 
 func TestSourceSyncBusyAndResult(t *testing.T) {

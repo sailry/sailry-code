@@ -11,14 +11,19 @@ var CopyIcon = ui.MustParseSVG([]byte("<svg xmlns='http://www.w3.org/2000/svg' v
 
 // CopyText reports the platform's result only while the originating view exists.
 func CopyText(c *ui.Context, ctx context.Context, value string, notify func(string)) {
+	CopyTextThen(c, ctx, value, func(notice string, _ bool) { notify(notice) })
+}
+
+// CopyTextThen lets a selection stay open for retry if the platform refuses the write.
+func CopyTextThen(c *ui.Context, ctx context.Context, value string, notify func(string, bool)) {
 	c.WriteClipboardThen(value, func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			notify(i18n.T("common_copy_failed"))
+			notify(i18n.T("common_copy_failed"), false)
 			return
 		}
-		notify(i18n.T("common_copied"))
+		notify(i18n.T("common_copied"), true)
 	})
 }

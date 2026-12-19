@@ -8,16 +8,32 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-// Reader belongs to a single open sheet. Returning from a nested link
+// Reader belongs to a single document. Returning from a nested link
 // restores the reading position without reapplying the initial anchor.
 type Reader struct {
-	Anchor string
-	scroll ui.ScrollState
+	Anchor     string
+	ShowSource bool
+	scroll     ui.ScrollState
+	source     ui.ListState
 }
 
 // View keeps the scroll region between the fixed title and any action bar.
 func (r *Reader) View(c *ui.Context, window *mygo.Window, body Content, links Links) {
-	viewport.Frame(c).Children(func() {
+	r.ViewWithSource(c, window, body, links, func() { r.sourceView(c, body.Text) })
+}
+
+// ViewWithSource lets the file browser keep its numbered, highlighted search
+// results. An already opened HTML page stays mounted while viewing its source;
+// opening a search hit directly in source mode must not execute the page.
+func (r *Reader) ViewWithSource(c *ui.Context, window *mygo.Window, body Content, links Links, source func()) {
+	if r.ShowSource {
+		source()
+		if body.Format != HTML {
+			return
+		}
+	}
+	frame := viewport.Frame(c.Key("preview")).Hidden(r.ShowSource)
+	frame.Children(func() {
 		switch {
 		case body.Bitmap != nil:
 			ui.Image(c, body.Bitmap).Fill().Fit(ui.Contain)
@@ -26,7 +42,11 @@ func (r *Reader) View(c *ui.Context, window *mygo.Window, body Content, links Li
 		case body.Text == "":
 			ui.Box(c).Fill().Center().Children(func() { ui.Text(c, i18n.T("attachment_empty_file")).TextColor(c.Theme().TextMuted) })
 		case body.Format == HTML:
-			HTMLView(c, window, body.Text)
+			opened := ui.Local(frame, "opened", func() bool { return false })
+			if !r.ShowSource || *opened {
+				*opened = true
+				HTMLView(c, window, body.Text)
+			}
 		default:
 			viewport.Surface(c, ui.Scroll(c), &r.scroll, 0).Fill().Scrollbars(true).ScrollbarInsets(14, 3).Children(func() {
 				col := ui.Column(c).FillWidth().Padding(16)

@@ -116,6 +116,7 @@ func (c *Controller) Connect(ctx context.Context, address Object) (*Connection, 
 type Connection struct {
 	bridge runtime
 	handle
+	media *mediaCache
 }
 
 func (c *Connection) Close() error {

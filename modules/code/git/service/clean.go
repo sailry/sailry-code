@@ -67,7 +67,7 @@ func (s *Service) storedIDs(ctx context.Context, root string, paths []string, li
 // driver, such as Git LFS. Git answers from the attributes alone, so no filter
 // program runs, and a repository without filter drivers is not asked.
 func (s *Service) filtered(ctx context.Context, root string, r *gogit.Repository, paths []string) map[string]bool {
-	drivers, err := filterDrivers(r)
+	drivers, err := s.filterDrivers(ctx, root, r)
 	if err != nil || len(drivers) == 0 {
 		return nil
 	}

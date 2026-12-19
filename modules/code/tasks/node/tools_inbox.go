@@ -16,6 +16,7 @@ type inboxScope struct {
 	lead    bool
 	write   bool
 	project protocol.ProjectID
+	task    uint64
 	contact string
 	inv     *native.AgentInvocation
 }
@@ -84,10 +85,12 @@ func buildInboxTool(spec native.ToolSpec, host native.Host, svc *BoardService, s
 			return toolFaultResult(permissionDenied("inbox is unavailable"))
 		}
 		var key string
+		query := scope
 		var req struct {
-			Tab    string `json:"tab"`
-			Offset int    `json:"offset"`
-			Limit  int    `json:"limit"`
+			Tab    string  `json:"tab"`
+			Task   *uint64 `json:"task"`
+			Offset int     `json:"offset"`
+			Limit  int     `json:"limit"`
 		}
 		if spec.Name == "read_inbox_detail" {
 			var input struct {
@@ -104,6 +107,13 @@ func buildInboxTool(spec native.ToolSpec, host native.Host, svc *BoardService, s
 			if err := decodeStrictArgs(call.Arguments, &req); err != nil {
 				return toolFaultResult(err)
 			}
+			if req.Task != nil {
+				if *req.Task == 0 {
+					return toolFaultResult(invalidCall("task must be a positive task number"))
+				}
+				query.task = *req.Task
+				req.Tab = cmp.Or(req.Tab, "all")
+			}
 			req.Tab = cmp.Or(req.Tab, "open")
 			switch req.Tab {
 			case "open", "pending", "confirm", "processed", "all":
@@ -115,7 +125,7 @@ func buildInboxTool(spec native.ToolSpec, host native.Host, svc *BoardService, s
 				return toolFaultResult(invalidCall("invalid inbox offset or limit"))
 			}
 		}
-		rows, err := scope.rows(ctx, host, svc)
+		rows, err := query.rows(ctx, host, svc)
 		if err != nil {
 			return toolFaultResult(err)
 		}
@@ -215,17 +225,21 @@ func (scope inboxScope) visibleRows(bc boardCallCtx, st assistant.CommandCenterS
 		leads[charter.Project] = assistant.NormalizeContactKey(charter.Lead)
 	}
 	checked := map[protocol.ProjectID]bool{}
-	visible := func(project protocol.ProjectID, source, recipient string, linkedTask bool) bool {
+	canReadProject := func(project protocol.ProjectID) bool {
 		if !bc.projectVisible(project) {
 			return false
 		}
-		if project != (protocol.ProjectID{}) {
-			if _, ok := checked[project]; !ok {
-				checked[project] = bc.host.CheckProjectAccess(bc.ctx, project, false) == nil
-			}
-			if !checked[project] {
-				return false
-			}
+		if project == (protocol.ProjectID{}) {
+			return true
+		}
+		if _, ok := checked[project]; !ok {
+			checked[project] = bc.host.CheckProjectAccess(bc.ctx, project, false) == nil
+		}
+		return checked[project]
+	}
+	visible := func(project protocol.ProjectID, source, recipient string, linkedTask bool) bool {
+		if !canReadProject(project) {
+			return false
 		}
 		src := sources[sourceKey{project, source}]
 		if src != nil {
@@ -250,19 +264,72 @@ func (scope inboxScope) visibleRows(bc boardCallCtx, st assistant.CommandCenterS
 		return linkedTask || leads[project] == scope.contact
 	}
 	rows := make([]inboxRow, 0)
+	// A split feedback item can link to tasks in several projects. Match
+	// only a visible task, then apply the usual inbox checks to each row.
+	canReadTask := func(it assistant.Item) bool {
+		return it.ID != 0 && it.Node == bc.nodeID && contact.ownsTask(it) && canReadProject(it.Project) && bc.requireItemProject(it, false) == nil
+	}
+	if scope.task != 0 && !canReadTask(tasks[scope.task]) {
+		return rows
+	}
+	// Only ordinary project chats need to reconstruct deleted channel bindings.
+	// Plugin reports can also be public subscriptions. DeleteProjectSource
+	// preserves their SubscriptionContact, unlike a channel's TargetRecipient.
+	projectChat := pinned && !scope.lead && scope.contact == ""
+	directed := map[uint64]string{}
+	type startKey struct {
+		source string
+		task   uint64
+	}
+	privateStarts := map[startKey]bool{}
+	if projectChat {
+		for _, m := range st.Inbox {
+			if m.Project == bc.pinnedProject && m.TriageID != 0 && m.Recipient != "" && strings.HasPrefix(m.Key, "source:") {
+				directed[m.TriageID] = m.SourceID
+			}
+		}
+	}
 	for i := range st.TriageItems {
 		t := &st.TriageItems[i]
+		if scope.task != 0 && t.CardID != scope.task && !slices.Contains(t.CardIDs, scope.task) {
+			continue
+		}
 		if !visible(t.Project, t.SourceID, t.SubscriptionContact, false) {
 			continue
+		}
+		if projectChat && t.SourceID != "" && t.Ref.Kind == "request" && sources[sourceKey{t.Project, t.SourceID}] == nil {
+			kind := assistant.SourceKind(t.Ref.Provider)
+			privatePlugin := kind == assistant.SourceKindPlugin && t.SubscriptionContact == "" && directed[t.ID] == t.SourceID
+			if kind == assistant.SourceKindChannel || privatePlugin {
+				// Start notices copy the private summary. Match both source and task.
+				if t.CardID != 0 {
+					privateStarts[startKey{t.SourceID, t.CardID}] = true
+				}
+				for _, id := range t.CardIDs {
+					privateStarts[startKey{t.SourceID, id}] = true
+				}
+				continue
+			}
 		}
 		tab := "processed"
 		if t.Status == assistant.TriageOpen {
 			tab = "pending"
 		}
-		rows = append(rows, inboxRow{Key: fmt.Sprintf("triage/%d", t.ID), Tab: tab, Kind: t.Ref.Provider, State: t.Status, Project: t.Project, Title: escapeUntrustedExternal(t.Title), At: t.UpdatedAt, Item: t.CardID, feedback: t})
+		// A task filter names the authorized match, not necessarily the first
+		// split. Otherwise only report a readable primary in the row's project.
+		item := scope.task
+		if item == 0 && t.CardID != 0 {
+			if primary := tasks[t.CardID]; primary.Project == t.Project && canReadTask(primary) {
+				item = primary.ID
+			}
+		}
+		rows = append(rows, inboxRow{Key: fmt.Sprintf("triage/%d", t.ID), Tab: tab, Kind: t.Ref.Provider, State: t.Status, Project: t.Project, Title: escapeUntrustedExternal(t.Title), At: t.UpdatedAt, Item: item, feedback: t})
 	}
 	for i := range st.Inbox {
 		m := &st.Inbox[i]
+		if scope.task != 0 && m.Item != scope.task {
+			continue
+		}
 		if m.TriageID != 0 || m.Kind == assistant.InboxBrief || scope.lead && sourceDecision(*m) {
 			continue
 		}
@@ -273,7 +340,7 @@ func (scope inboxScope) visibleRows(bc boardCallCtx, st assistant.CommandCenterS
 		if !visible(m.Project, m.SourceID, m.Recipient, m.Item != 0) || !bc.inboxVisible(*m, tasks) {
 			continue
 		}
-		if m.SourceStart() && (m.State != assistant.InboxOpen || it.Status != assistant.Todo || it.Owner != m.Recipient) {
+		if m.SourceStart() && (m.State != assistant.InboxOpen || it.Status != assistant.Todo || it.Owner != m.Recipient || privateStarts[startKey{m.SourceID, m.Item}]) {
 			continue
 		}
 		tab := "processed"

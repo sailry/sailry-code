@@ -5,7 +5,7 @@ source "$root/apps/mobile/tool/workspace.sh" android
 go test -run '^TestMobileKeyboardInsetsRebuildLayout$' github.com/egoist/mygo/internal/mobile
 if [[ "${1:-}" == --touch ]]; then
   # Mixed changes already run all untagged tests in the regular Go shards.
-  go test -tags=mobileui -run '^TestMarkdownNavigationInDrawer' ./internal/mobile/document
+  go test -tags=mobileui -run '^Test(MarkdownNavigationInDrawer|MessageLongPress)' ./internal/mobile/document ./internal/mobile
 else
   go vet -tags=mobileui ./internal/mobile/... ./apps/mobile
   go test -tags=mobileui ./internal/mobile/... ./apps/mobile

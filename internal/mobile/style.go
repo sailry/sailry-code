@@ -20,6 +20,7 @@ var dockShadow = ui.RGBA(0, 0, 0, .13)
 var composerShadow = ui.RGBA(26, 48, 82, .07)
 var sky, lavender = ui.Hex("#d6edff"), ui.Hex("#ded9ff")
 var outgoingText = ui.Hex("#ffffff")
+var boxShade = ui.Hex("#101115")
 
 // The two ellipses are anchored to the window, independent of the keyboard,
 // safe area and scroll position. A pinned header clips the same background.

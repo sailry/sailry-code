@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
@@ -138,10 +139,45 @@ func (v *intakeWindow) selectedFeedback() []service.TriageItem {
 	return items
 }
 
-func (v *intakeWindow) feedbackMenu(c *ui.Context, m *ui.Menu, key string) {
-	if !v.picked(key) {
-		v.selectOne(key)
+func (v *intakeWindow) copyIDs(c *ui.Context, ids []string) {
+	c.WriteClipboardThen(strings.Join(ids, "\n"), func(err error) {
+		v.copyResult = "tasks_inbox_ids_copied"
+		if err != nil {
+			v.copyResult = "tasks_inbox_copy_failed"
+		}
+	})
+}
+
+func (v *intakeWindow) inboxMenu(c *ui.Context, m *ui.Menu, row intakeRow) {
+	if !v.picked(row.key) {
+		v.selectOne(row.key)
 	}
+	// Inbox keys are directly readable by read_inbox_detail, even for
+	// external feedback that hasn't been converted to a task yet.
+	if m.Item(i18n.T(c, "tasks_inbox_copy_id")).Chosen() {
+		ids := []string{row.key}
+		if row.tab == pendingTab && len(v.selection.keys) > 1 {
+			ids = ids[:0]
+			for _, i := range v.display {
+				if i >= 0 && v.picked(v.rows[i].key) {
+					ids = append(ids, v.rows[i].key)
+				}
+			}
+		}
+		v.copyIDs(c, ids)
+	}
+	if row.tab != pendingTab {
+		tasks := row.linkedTasks()
+		if len(tasks) > 0 && m.Item(i18n.T(c, "tasks_menu_copy_number")).Chosen() {
+			ids := make([]string, 0, len(tasks))
+			for _, task := range tasks {
+				ids = append(ids, fmt.Sprintf("#T-%d", task.ID))
+			}
+			v.copyIDs(c, ids)
+		}
+		return
+	}
+	m.Separator()
 	items := v.selectedFeedback()
 	if len(items) == 0 {
 		return

@@ -1,0 +1,40 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -564 +564,11 @@
+-        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++        if (f.parentFile?.name?.startsWith("sailry-pdf-") == true && f.extension.equals("pdf", true)) {
++            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
++                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            try {
++                a.startActivity(view)
++                return
++            } catch (_: android.content.ActivityNotFoundException) {
++                // No PDF reader installed. Keep the system share/export path.
++            }
++        }
++        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+--- a/internal/mobile/ios/Sources/MyGoHost/Host.swift
++++ b/internal/mobile/ios/Sources/MyGoHost/Host.swift
+@@ -10 +10,2 @@
+-final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate {
++final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate {
++    private var pdfPreview: UIDocumentInteractionController?
+@@ -296 +297,17 @@
+-    func shareFile(_ c: ShareFileCall) {
++    func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
++        presenter
++    }
++
++    func documentInteractionControllerDidEndPreview(_ controller: UIDocumentInteractionController) {
++        if pdfPreview === controller { pdfPreview = nil }
++    }
++
++    func shareFile(_ c: ShareFileCall) {
++        let url = URL(fileURLWithPath: c.path)
++        if url.deletingLastPathComponent().lastPathComponent.hasPrefix("sailry-pdf-"), url.pathExtension.lowercased() == "pdf" {
++            let preview = UIDocumentInteractionController(url: url)
++            preview.delegate = self
++            pdfPreview = preview
++            if preview.presentPreview(animated: true) { return }
++            pdfPreview = nil
++        }

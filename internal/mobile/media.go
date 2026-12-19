@@ -274,6 +274,8 @@ func (a *app) attachmentView(c *ui.Context, f inbox.Attachment, message *inbox.M
 
 type mediaAsset struct {
 	id, revision    string
+	fingerprint     string
+	localOnly       bool
 	shown           time.Time
 	loading, failed bool
 	bitmap          *ui.Bitmap
@@ -349,23 +351,40 @@ func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *medi
 	}
 	th := a.thread
 	m := &th.media
+	// Scrolling past a large file can reuse an existing local thumbnail,
+	// but must not request even a thumbnail from the host until tapped.
+	online := a.canTransfer(f) && (selected || wire.AttachmentSize(f.Item) <= wire.AutoMediaBytes)
 	id, revision := wire.String(f.Item, "id"), attachmentRevision(f)
+	fingerprint := wire.String(f.Item, "local_fingerprint")
 	for i, v := range m.recent {
-		if v.id == id && (revision == "" || revision == v.revision) {
-			copy(m.recent[1:i+1], m.recent[:i])
-			m.recent[0], v.shown = v, now
-			return v
+		if v.id != id {
+			continue
 		}
+		if revision == "" {
+			if fingerprint != "" && fingerprint != v.fingerprint {
+				continue
+			}
+		} else if revision != v.revision && (!v.localOnly || v.fingerprint != wire.AttachmentFingerprint(f.Item, f.Image)) {
+			continue
+		}
+		if v.localOnly && v.failed && online {
+			continue
+		}
+		copy(m.recent[1:i+1], m.recent[:i])
+		m.recent[0], v.shown = v, now
+		return v
 	}
 	// Don't let newly visible rows under a modal consume the next slot
 	// while the selected document or image is waiting for it.
 	if a.reader != nil && !selected {
 		return nil
 	}
-	if !a.canTransfer(f) || !m.reserve(now, selected) {
+	local, _ := a.client.(*wire.Connection)
+	fingerprint = wire.AttachmentFingerprint(f.Item, f.Image)
+	if (!online && (local == nil || fingerprint == "" || th.chat.ID == "")) || !m.reserve(now, selected) {
 		return nil
 	}
-	v := &mediaAsset{id: id, revision: revision, loading: true, shown: now}
+	v := &mediaAsset{id: id, revision: revision, fingerprint: fingerprint, localOnly: !online, loading: true, shown: now}
 	m.recent = append([]*mediaAsset{v}, m.recent...)
 	m.loading++
 	client, session := a.client.(mediaClient), th.chat.ID
@@ -375,12 +394,20 @@ func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *medi
 		var tmp bytes.Buffer
 		var bitmap *ui.Bitmap
 		var data []byte
-		err := client.Attachment(ctx, session, f.Item, f.Image, photo, &tmp)
+		var err error
+		if online {
+			err = client.Attachment(ctx, session, f.Item, f.Image, photo, &tmp)
+		} else {
+			err = local.LocalAttachment(ctx, session, f.Item, f.Image, photo, &tmp)
+		}
 		if err == nil && ctx.Err() == nil {
 			if photo {
 				bitmap = document.Thumbnail(tmp.Bytes())
 			} else if int64(tmp.Len()) == wire.AttachmentSize(f.Item) && document.ValidText(tmp.Bytes()) {
-				data = append([]byte{}, tmp.Bytes()...)
+				data = tmp.Bytes()
+				if data == nil {
+					data = []byte{}
+				}
 			}
 		}
 		failed := err != nil || ctx.Err() != nil || photo && bitmap == nil
@@ -400,6 +427,9 @@ func (th *thread) liveAttachment(f inbox.Attachment) inbox.Attachment {
 		for _, item := range th.items {
 			for _, live := range item.Files {
 				if wire.String(live.Item, "id") == id && attachmentRevision(live) != "" {
+					if key := wire.String(f.Item, "local_fingerprint"); key != "" && key != wire.AttachmentFingerprint(live.Item, live.Image) {
+						continue
+					}
 					return live
 				}
 			}
@@ -412,28 +442,24 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 	t, th := c.Theme(), a.thread
 	f := th.liveAttachment(*p.attachment)
 	*p.attachment = f
+	if a.pdfSheet(c, p, back) {
+		return
+	}
 	name, size := attachmentName(f), attachmentSize(f)
+	format := document.Type(name, f.MediaType())
+	if isVisual(format) || strings.HasPrefix(f.MediaType(), "image/") {
+		a.attachmentLightbox(c, p, f, format, back)
+		return
+	}
 	v := a.mediaAsset(c.Now(), f, true)
 	online := a.canTransfer(f)
-	photo := strings.HasPrefix(f.MediaType(), "image/")
-	waiting := v != nil && v.loading || v == nil && (photo || textPreview(f))
-	height := float32(.76)
-	if photo {
-		height = 1
+	waiting := v != nil && v.loading || v == nil && textPreview(f)
+	var data []byte
+	if v != nil {
+		data = v.data
 	}
-	viewport.Drawer(c, name, height, back, func() {
-		viewport.DrawerHeader(c, name, size, back)
-
-		var data []byte
-		if v != nil {
-			data = v.data
-		}
+	p.readingPage(c, format, name, size, len(data) > 0, .76, back, func() {
 		switch {
-		case v != nil && v.bitmap != nil:
-			w, h := v.bitmap.Size()
-			ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Center().Children(func() {
-				ui.Image(c, v.bitmap).FillWidth().AspectRatio(float32(w) / float32(h)).MaxHeightPercent(100).Fit(ui.Contain).Radius(18)
-			})
 		case len(data) > 0:
 			if p.content.Text == "" {
 				p.content = document.Content{Format: document.Type(name, f.MediaType()), Text: string(data)}
@@ -443,7 +469,10 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 		default:
 			ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Center().Gap(10).Children(func() {
 				switch {
-				case !online && data == nil:
+				case format.IsMarkup() && wire.AttachmentSize(f.Item) > format.Limit():
+					fileBadge(c, f)
+					ui.Text(c, format.LimitMessage()).FontSize(15).TextColor(t.TextMuted)
+				case !online && data == nil && (v == nil || !v.loading):
 					fileBadge(c, f)
 					info := i18n.T("attachment_not_available_offline")
 					if a.overview.Connected {
@@ -469,7 +498,7 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 				}
 			})
 		}
-		p.saveState.button(c, data == nil && !online || !photo && waiting, func() { a.saveMedia(p, data) })
+		p.saveState.button(c, data == nil && !online || waiting, func() { a.saveMedia(p, data) })
 	})
 }
 

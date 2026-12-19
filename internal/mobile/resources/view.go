@@ -47,6 +47,7 @@ type View struct {
 	Recovering                         func() bool
 	Window                             *mygo.Window
 	Links                              func(context.Context, string, string) document.Links
+	OpenPreview                        func(document.Source)
 	projectName, computer, toast, menu string
 	sample                             object
 	art                                []byte
@@ -133,6 +134,9 @@ func (v *View) Back() bool {
 	case v.file != nil:
 		if v.dirty() {
 			v.confirmRemoval(i18n.T("resource_discard_unsaved_edits"), v.path, i18n.T("git_discard"), v.leaveFile)
+		} else if v.editing && v.markupFile() {
+			// The original source and reading positions are still valid.
+			v.editing = false
 		} else if v.editing {
 			v.readMode()
 		} else {
@@ -356,7 +360,12 @@ func (v *View) Draw(c *ui.Context) {
 		} else if v.section == "git" && v.file == nil {
 			fraction = v.gitFraction(c)
 		}
-		viewport.Drawer(c, v.detailTitle(), fraction, func() { v.Back() }, func() { v.drawDetail(c) })
+		back, body := func() { v.Back() }, func() { v.drawDetail(c) }
+		if v.pending == nil && v.markupFile() {
+			document.Page(c.Key(v.path), v.detailTitle(), back, body)
+		} else {
+			viewport.Drawer(c, v.detailTitle(), fraction, back, body)
+		}
 		if v.menu == "file" && v.ask == nil && v.pending == nil && v.file != nil {
 			_, h := c.Size()
 			_, _, bottom, _ := c.SafeArea()

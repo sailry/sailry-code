@@ -81,6 +81,7 @@ func mountRuntime(host native.TerminalRuntimeHost) native.TerminalRuntimeBinding
 		Search: rt.searchLiveTerminal,
 		Folder: rt.terminalFolder,
 		Split:  rt.splitLiveTerminal,
+		Beside: rt.terminalBeside,
 	}
 	actions := host.App.Sidebar.Actions
 	actions.NewTerminal = func(project *native.TerminalProject) { rt.newProjectTerminal(project, "") }
@@ -489,6 +490,22 @@ func (rt *terminalRuntime) createLiveTerminal(owner *native.TerminalNodeHost, wo
 func (rt *terminalRuntime) terminalUnavailable() {
 	if local := rt.host.Local(); local != nil {
 		local.Enqueue(func(c *ui.Context) { kit.Toast(c, kit.Failed, i18n.T(c, "terminal_unavailable")) })
+	}
+}
+
+func (rt *terminalRuntime) terminalBeside(session string) func() (string, bool) {
+	app := rt.host.App
+	if session == "" || app.FocusedConversation() != session || app.Sidebar.Selected != session {
+		return nil
+	}
+	owner, worktree, ok := rt.host.SelectedWorktree()
+	if !ok || owner == nil || !owner.Connected() || worktree == (protocol.WorktreeID{}) {
+		return nil
+	}
+	return func() (string, bool) {
+		// This is the user-facing New terminal action, just like the project
+		// menu. Only the destination differs; it is not an agent shell.
+		return rt.createLiveTerminal(owner, worktree, protocol.ProcessAccessUnrestricted, terminalWorkspace)
 	}
 }
 

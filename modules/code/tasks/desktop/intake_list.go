@@ -42,6 +42,14 @@ func (v *intakeWindow) intakeFilters(c *ui.Context) {
 
 func (v *intakeWindow) render(c *ui.Context) {
 	pal := theme.Of(c)
+	if v.copyResult != "" {
+		outcome := kit.Done
+		if v.copyResult == "tasks_inbox_copy_failed" {
+			outcome = kit.Failed
+		}
+		kit.Toast(c, outcome, i18n.T(c, v.copyResult))
+		v.copyResult = ""
+	}
 	if v.reporting() {
 		v.loadReports(c)
 	}
@@ -284,8 +292,8 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 			app.RevealDetails()
 		}
 	}
-	if r.tab == pendingTab {
-		line.ContextMenu(func(m *ui.Menu) { v.feedbackMenu(c, m, r.key) })
+	if r.feedback != nil || r.notice != nil {
+		line.ContextMenu(func(m *ui.Menu) { v.inboxMenu(c, m, r) })
 	}
 	line.AccessSelected(v.picked(r.key))
 	if v.picked(r.key) {

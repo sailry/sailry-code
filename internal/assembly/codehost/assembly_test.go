@@ -27,6 +27,9 @@ func TestAssemblyOwnsDevelopmentModules(t *testing.T) {
 		delete(development, "terminal")
 	}
 	assembly := codehost.Assembly()
+	if assembly.HasModule("creative-space") {
+		t.Fatal("Code must not register the canvas service")
+	}
 	if assembly.BundledDefaults == nil || len(assembly.BundledDefaults) != 0 {
 		t.Fatalf("Code must explicitly select no default plugins: %#v", assembly.BundledDefaults)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -165,6 +166,13 @@ func TestAttachmentExplicitSave(t *testing.T) {
 }
 
 func TestAttachmentLimits(t *testing.T) {
+	original := visualBuffer{limit: 4}
+	if _, err := original.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := original.Write([]byte("extra")); !errors.Is(err, document.ErrUnavailable) || n != 0 || original.data.Len() != 4 {
+		t.Fatal("accepted bytes beyond the declared original size", n, err)
+	}
 	for _, n := range []int{480, 481} {
 		var b bytes.Buffer
 		if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, n, 10))); err != nil {
@@ -205,6 +213,105 @@ func (c *previewProbe) Attachment(ctx context.Context, _ string, _, _ wire.Objec
 	<-ctx.Done()
 	close(c.done)
 	return ctx.Err()
+}
+
+func TestAttachmentAutomaticDownloadLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		size    int
+		passive bool
+	}{
+		{"at limit", 5 << 20, true},
+		{"one byte over", (5 << 20) + 1, false},
+		{"large", 40 << 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newApp()
+			defer a.reset()
+			a.startDemo()
+			a.openThread(a.overview.Chats[4])
+			probe := &previewProbe{thumb: make(chan bool, 2), done: make(chan struct{})}
+			a.client, a.demo, a.overview.Connected = probe, nil, true
+			th := a.thread
+			th.ready = true
+			f := inbox.Attachment{Item: wire.Object{"id": "img", "spec": wire.Object{"name": "photo.png", "media_type": "image/png", "size": tc.size, "revision": "r"}}}
+			th.items = []inbox.Message{{ID: "m", Files: []inbox.Attachment{f}}}
+			v := ui.NewTester(a.view, 390, 844)
+			for range 4 {
+				v.Frame()
+			}
+			if (th.media.loading != 0) != tc.passive {
+				t.Fatalf("passive transfers: %d", th.media.loading)
+			}
+			if !tc.passive {
+				// An earlier disk miss must not suppress a deliberate tap.
+				th.media.recent = []*mediaAsset{{id: "img", revision: "r", localOnly: true, failed: true}}
+				v.Frame()
+				if th.media.loading != 0 {
+					t.Fatal("passive disk miss reached host")
+				}
+			}
+			tap(t, v, "Preview photo.png")
+			select {
+			case thumb := <-probe.thumb:
+				if !thumb || th.media.loading != 1 {
+					t.Fatal("expected exactly one thumbnail request")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no request on tap")
+			}
+			a.reset()
+			<-probe.done
+		})
+	}
+}
+
+func TestAttachmentViewOriginalAfterThumbnailFailure(t *testing.T) {
+	a, v := threadTester(t, 4)
+	probe := &previewProbe{thumb: make(chan bool, 2), done: make(chan struct{})}
+	a.client, a.demo, a.overview.Connected = probe, nil, true
+	f := inbox.Attachment{Item: wire.Object{"id": "img", "spec": wire.Object{"name": "photo.png", "media_type": "image/png", "size": document.Image.Limit(), "revision": "r"}}}
+	thumb := &mediaAsset{id: "img", revision: "r", failed: true}
+	a.thread.media.recent = []*mediaAsset{thumb}
+	a.openMedia(f, "turn", "tree")
+	p := a.reader
+	// A retained zoom level must not turn a thumbnail miss into a download.
+	p.box.zoom = 1.5
+	title := i18n.T("attachment_view_original")
+	v.SetSize(320, 640)
+	v.Frame()
+	v.Advance(time.Second)
+	if !v.HasText(title) || !v.HasText("Retry preview") || !v.HasText("Save attachment") || p.loading || a.thread.media.loading != 0 {
+		t.Fatal("expected two explicit preview actions without any transfer", v.Texts())
+	}
+	a.overview.Connected = false
+	a.viewOriginal(p)
+	v.Frame()
+	if p.loading || v.HasText(title) || !v.HasText("Not available offline") {
+		t.Fatal("stale action survived disconnect", v.Texts())
+	}
+	a.overview.Connected = true
+	p.issue = io.ErrUnexpectedEOF
+	v.Frame()
+	tap(t, v, title)
+	a.viewOriginal(p)
+	if !p.loading || p.issue != nil || p.saving || v.HasText(title) || a.thread.media.recent[0] != thumb || a.thread.media.loading != 0 {
+		t.Fatal("original retry changed the thumbnail cache or save state", v.Texts())
+	}
+	select {
+	case thumbnail := <-probe.thumb:
+		if thumbnail {
+			t.Fatal("original action requested a thumbnail")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing original request")
+	}
+	tap(t, v, "Close")
+	select {
+	case <-probe.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the reader did not cancel the original request")
+	}
 }
 
 func TestAttachmentRetryUsesOnlyThumbnail(t *testing.T) {

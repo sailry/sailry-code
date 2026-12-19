@@ -2,8 +2,6 @@ package resources
 
 import (
 	"path"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
@@ -16,34 +14,21 @@ import (
 // Keep long lines such as minified JSON within the virtual list's visible
 // work. The original text is kept intact for editing and saving.
 func displayLines(s string) []string {
-	chunks, _ := splitSource(s)
+	chunks, _ := document.SplitSource(s)
 	return chunks
 }
 
-func splitSource(s string) ([]string, []int) {
-	var lines []string
-	var numbers []int
-	n := 0
-	for line := range strings.SplitSeq(s, "\n") {
-		n++
-		label := n
-		for len(line) > 1024 {
-			i := 1024
-			for i > 0 && !utf8.RuneStart(line[i]) {
-				i--
-			}
-			if i == 0 {
-				i = 1024
-			}
-			lines = append(lines, line[:i])
-			numbers = append(numbers, label)
-			label = 0
-			line = line[i:]
-		}
-		lines = append(lines, line)
-		numbers = append(numbers, label)
-	}
-	return lines, numbers
+func (v *View) markupFile() bool {
+	return v.file != nil && v.file["binary"] != true && document.Type(v.path, "").IsMarkup()
+}
+
+func (v *View) markupPreview() bool {
+	return v.markupFile() && v.file["truncated"] != true && int64(len(v.draft)) <= document.Type(v.path, "").Limit()
+}
+
+func (v *View) prepareSource() {
+	v.chunks, v.source.number = document.SplitSource(v.draft)
+	v.source.prepare(v.path, v.chunks)
 }
 
 func (v *View) readMode() {
@@ -63,9 +48,8 @@ func (v *View) readMode() {
 			return
 		}
 	}
-	if v.file["truncated"] == true || (format != document.HTML && format != document.Markdown) || int64(len(v.draft)) > format.Limit() {
-		v.chunks, v.source.number = splitSource(v.draft)
-		v.source.prepare(v.path, v.chunks)
+	if !v.markupPreview() {
+		v.prepareSource()
 	}
 }
 
@@ -86,6 +70,9 @@ func (v *View) documentTitle(c *ui.Context) {
 }
 
 func (v *View) documentAction(c *ui.Context, inputs *form.Fields) {
+	if !v.editing && !v.dirty() && v.markupPreview() && v.draft != "" {
+		v.reader.Toggle(c)
+	}
 	switch {
 	case v.editing:
 		link(c, i18n.T("common_save"), c.Theme().Accent, !v.dirty() || !v.canEdit() || v.busy, inputs.Guard(c, v.save))
@@ -99,22 +86,38 @@ func (v *View) documentAction(c *ui.Context, inputs *form.Fields) {
 }
 
 func (v *View) document(c *ui.Context, inputs *form.Fields) {
-	t := c.Theme()
 	// Keep the scroll view flush with the card. Only its content is
 	// inset, so the indicator never sits between the text and the gutter.
 	if v.file["binary"] == true && v.preview == nil && v.vector == nil {
 		v.unsupportedFile(c)
 		return
 	}
-	if !v.editing && !v.dirty() && v.chunks == nil {
+	if !v.editing && !v.dirty() && (v.chunks == nil || v.markupPreview()) {
 		var links document.Links
 		if v.Links != nil {
 			links = v.Links(v.ctx, v.tree, v.path)
 		}
 		content := document.Content{Format: document.Type(v.path, ""), Text: v.draft, Bitmap: v.preview, Vector: v.vector}
-		v.reader.View(c.Key(v.path), v.Window, content, links)
+		v.reader.ViewWithSource(c.Key(v.path), v.Window, content, links, func() {
+			if v.chunks == nil {
+				v.prepareSource()
+			}
+			v.sourceOrEditor(c, inputs)
+		})
 		return
 	}
+	if v.markupFile() && !v.editing && !v.dirty() {
+		if v.file["truncated"] == true {
+			note(c, i18n.T("file_preview_partial"))
+		} else {
+			note(c, document.Type(v.path, "").LimitMessage())
+		}
+	}
+	v.sourceOrEditor(c, inputs)
+}
+
+func (v *View) sourceOrEditor(c *ui.Context, inputs *form.Fields) {
+	t := c.Theme()
 	viewport.Frame(c).Children(func() {
 		switch {
 		case v.editing || v.dirty():

@@ -429,3 +429,37 @@ func TestReadGitDiffConcurrentDeletionAndErrorMapping(t *testing.T) {
 		requireFault(t, err, protocol.ErrorCodeNotFound)
 	})
 }
+
+func TestInspectGitWithoutHome(t *testing.T) {
+	root, _, commit := fixture(t)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	var result CommandResult
+	service := New(Options{Run: func(ctx context.Context, dir string, args []string, _ []byte) (CommandResult, error) {
+		if dir != root || ctx.Value(gitReadKey{}) != true {
+			t.Fatalf("unexpected Git scope: %q", dir)
+		}
+		if slices.Contains(args, "config") {
+			if !slices.Contains(args, "--name-only") {
+				t.Fatalf("read config values: %q", args)
+			}
+			return result, nil
+		}
+		if !slices.Equal(args, StatusArgs(nil)) {
+			t.Fatalf("unexpected command: %q", args)
+		}
+		return CommandResult{Stdout: []byte("# branch.oid " + commit + "\x00# branch.head main\x00")}, nil
+	}})
+	result = CommandResult{ExitCode: 1}
+	if _, err := service.FreshStatus(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	result = CommandResult{Stdout: []byte("filter.my.lfs.clean\x00filter.my.lfs.required\x00")}
+	if drivers, err := service.nativeFilterDrivers(t.Context(), root); err != nil || !slices.Equal(drivers, []string{"my.lfs"}) {
+		t.Fatalf("drivers %v: %v", drivers, err)
+	}
+	result.Truncated = true
+	if _, err := service.nativeFilterDrivers(t.Context(), root); err == nil {
+		t.Fatal("accepted truncated filter config")
+	}
+}

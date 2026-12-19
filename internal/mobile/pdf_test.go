@@ -1,0 +1,75 @@
+package mobile
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/document"
+	"github.com/sailry/sailry-code/internal/mobile/inbox"
+	"github.com/sailry/sailry-code/internal/mobile/wire"
+)
+
+func TestPDFStaging(t *testing.T) {
+	root := t.TempDir()
+	for _, data := range []string{"<html>untrusted", "%PD", ""} {
+		file, err := stagePDF(t.Context(), root, "bad.pdf", func(_ context.Context, w io.Writer) error {
+			_, err := io.WriteString(w, data)
+			return err
+		})
+		if file != "" || err == nil {
+			t.Fatal("invalid PDF was handed off")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if _, err := stagePDF(ctx, root, "report.pdf", func(_ context.Context, w io.Writer) error {
+		cancel()
+		_, err := io.WriteString(w, "%PDF-1.7")
+		return err
+	}); err == nil {
+		t.Fatal("accepted cancelled transfer")
+	}
+	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+		t.Fatal("leaked a failed transfer", files, err)
+	}
+	file, err := stagePDF(t.Context(), root, `../..\report`, func(_ context.Context, w io.Writer) error {
+		_, err := io.WriteString(w, "%PDF-1.7\n")
+		return err
+	})
+	if err != nil || filepath.Dir(filepath.Dir(file)) != root || !strings.HasPrefix(filepath.Base(filepath.Dir(file)), "sailry-pdf-") || filepath.Base(file) != "report.pdf" {
+		t.Fatal(file, err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Size() != 9 {
+		t.Fatal(info, err)
+	}
+}
+
+func TestPDFOpenOnRequest(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[4])
+	a.client = &previewProbe{}
+	a.overview.Connected = true
+	a.openDocument(document.Source{Path: "folder/report.PDF", Worktree: "tree"}, "")
+	screen := ui.NewTester(a.view, 320, 620)
+	check := func() {
+		t.Helper()
+		screen.Frame()
+		if a.reader == nil || a.reader.loading || a.reader.issue != nil || !screen.HasText("Open PDF") || !screen.HasText("Save attachment") {
+			t.Fatal("PDF must wait for an explicit action", screen.Texts())
+		}
+		tap(t, screen, "Close")
+		if a.reader != nil || a.thread == nil {
+			t.Fatal("back did not restore the chat")
+		}
+	}
+	check()
+	f := inbox.Attachment{Item: wire.Object{"id": "report", "spec": wire.Object{"name": "report", "media_type": "application/pdf", "size": 20}}}
+	a.openMedia(f, "turn", "tree")
+	check()
+}
