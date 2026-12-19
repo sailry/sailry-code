@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 // Package connectionselection handles desktop selection in the saved connection sidebars.
 package connectionselection
 
