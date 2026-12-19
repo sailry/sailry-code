@@ -29,7 +29,8 @@ if (( $# )); then
 else
   packages=(
     ./internal/desktop/connectionselection ./modules/code/terminal/service ./internal/mobile/i18n
-    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter} "$h/sdk/desktop/theme"
+    "$h"/internal/desktop/{style,icons,theme,i18n,uitest,reader,exporter,mathview,rows,kit/crychic}
+    "$h"/sdk/desktop/{theme,shell} "$h/examples/minimal" "$h/cmd/harness"
   )
   go vet "${packages[@]}"
   go test -count=1 "${packages[@]}"
