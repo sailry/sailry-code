@@ -32,6 +32,7 @@ type thread struct {
 	ctx                        context.Context
 	cancel                     context.CancelFunc
 	items                      []inbox.Message
+	admitted                   []inbox.Outgoing
 	byTurn                     map[string][]inbox.Publication
 	question                   inbox.QuestionPreview
 	started                    map[string]int64
@@ -40,12 +41,15 @@ type thread struct {
 	older, loading, olderError bool
 	observer                   *wire.Observation
 	read                       int64
+	position                   readingPosition
 	ready, reading, opening    bool
 	menu, edit                 string
 	messageText                *string
 	stopped, queueTurn         string
 	queueRevision, queueActive string
 	confirmSend                bool
+	statusPanel                string
+	agents                     []inbox.Agent
 	cfg                        *configuration
 	media                      mediaState
 	profile                    *profileOrigin
@@ -94,7 +98,7 @@ func (a *app) closeThread() {
 		if th.pending != nil {
 			th.pending.done = nil
 		}
-		if th.empty() && !th.locked() && th.config == nil && th.pending == nil && th.worktree == "" {
+		if th.editing == 0 && th.empty() && !th.locked() && th.config == nil && th.pending == nil && th.worktree == "" {
 			delete(a.drafts, draftKey(th.chat))
 		}
 		a.thread = nil
@@ -120,6 +124,8 @@ func (a *app) watchThread() {
 	client, repo := a.client, a.repo
 	if repo == nil {
 		repo = inbox.NewRepository(nil)
+	} else if cached, ok := repo.Recent(ch.ID); ok {
+		th.applyTimeline(cached)
 	}
 	go func() {
 		publish := latest(a, th.ctx, func(v inbox.Timeline) {
@@ -130,7 +136,6 @@ func (a *app) watchThread() {
 			if v.Connected {
 				a.outbox.Observe(ch.ID, v.Items)
 			}
-			a.acknowledgeRead()
 		})
 		err := repo.Follow(th.ctx, client, ch, publish)
 		if err != nil {
@@ -147,20 +152,19 @@ func (a *app) watchThread() {
 	}()
 }
 
-// The cache and the first live snapshot can have disjoint row keys.
-// Anchor each initial page explicitly. After that, ListState owns the
-// reading position, including when an earlier page is prepended.
 func (th *thread) applyTimeline(v inbox.Timeline) {
-	if th.opening && (len(th.items) == 0 || v.Connected) {
-		th.scroll.ScrollToEnd()
-	}
+	th.updatePosition(v)
 	if v.Connected {
 		th.opening = false
 		th.lastTask = v.LastTask
+		th.admitted = slices.DeleteFunc(th.admitted, func(p inbox.Outgoing) bool {
+			return slices.ContainsFunc(v.Items, p.Matches)
+		})
 	}
 	th.byTurn = nil
 	th.items, th.older, th.loading, th.olderError, th.observer = v.Items, v.Older, v.Loading, v.Failed, v.Observer
 	th.thinkingTurn = v.ThinkingTurn
+	th.agents = v.Agents
 	th.started, th.question, th.ready = v.Started, v.Question, v.Connected
 }
 
@@ -216,11 +220,10 @@ func (a *app) applyOverview(v inbox.Overview) {
 		th.cfg.models, th.cfg.host = nil, nil
 	}
 	a.onNotices(v)
-	a.acknowledgeRead()
 }
 
 func (a *app) transcriptVisible() bool {
-	return a.page == chat && a.thread != nil && a.thread.menu == "" && a.reader == nil && a.deviceSheet == ""
+	return a.page == chat && a.thread != nil && a.thread.menu == "" && a.thread.statusPanel == "" && a.reader == nil && a.deviceSheet == ""
 }
 
 func (a *app) acknowledgeRead() {
@@ -229,7 +232,7 @@ func (a *app) acknowledgeRead() {
 		return
 	}
 	current := a.currentChat()
-	if current.ReadOnly || !current.Unread || current.ReadRevision() <= th.read {
+	if current.ReadOnly || !current.Unread || current.ReadRevision() <= th.read || current.ReadRevision() != th.position.seen || !th.scroll.AtEnd() || !th.position.reply.Matches(current) {
 		return
 	}
 	th.reading = true
@@ -240,7 +243,8 @@ func (a *app) acknowledgeRead() {
 			th.reading = false
 			if err == nil {
 				th.read = current.ReadRevision()
-				a.acknowledgeRead()
+			} else {
+				th.position.retryAfter = time.Now().Add(3 * time.Second)
 			}
 		})
 	}()
@@ -408,7 +412,7 @@ func (a *app) chatView(c *ui.Context) {
 			}).Children(func() { label(c, retry, 14, t.Warning) })
 		})
 	}
-	if ch.ID == "" && len(th.items) == 0 && height-top-bottom >= 425 {
+	if ch.ID == "" && th.submitting == nil && len(th.items) == 0 && height-top-bottom >= 425 {
 		room -= 130
 		ui.Column(c.Key("start")).AlignItems(ui.Center).Gap(10).MarginTop(42).Children(func() {
 			squareIcon(c, messages, t.Accent, 54)
@@ -416,38 +420,31 @@ func (a *app) chatView(c *ui.Context) {
 		})
 	}
 	th.scroll.FollowEnd = true
-	pending := a.pendingMessages(ch)
-	count := len(th.items)
+	count := th.transcriptCount(ch)
 	prefix := 0
 	if th.older && th.observer != nil {
 		prefix = 1
 	}
-	list := viewport.ChatFade(c, ui.List(c.Key(th), &th.scroll, prefix+count+len(pending))).Grow(1).Basis(0).MinHeight(0)
-	a.pullHistory(list)
-	list.ItemKey(func(i int) any {
-		if i < prefix {
-			return "history:before"
-		}
-		i -= prefix
-		if i >= count {
-			return pending[i-count].ID
-		}
-		return th.items[i].ID
-	}).Rows(func(row ui.ListRow) {
-		if row.Index < prefix {
-			ui.Row(row.Context).Height(44).Center().Children(func() {
-				if !th.loading {
-					inlineAction(row.Context, i18n.T("chat_history_more"), nil, a.loadHistory)
-				}
-			})
-			return
-		}
-		row.Index -= prefix
-		if row.Index >= count {
-			a.pendingBubble(row.Context, pending[row.Index-count])
-			return
-		}
-		a.message(row.Context, ch, row.Index)
+	ui.Column(c.Key(th)).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
+		list := viewport.ChatFade(c, ui.List(c.Key("transcript"), &th.scroll, prefix+count)).Grow(1).Basis(0).MinHeight(0)
+		a.pullHistory(list)
+		list.ItemKey(func(i int) any {
+			if i < prefix {
+				return "history:before"
+			}
+			return th.items[i-prefix].ID
+		}).Rows(func(row ui.ListRow) {
+			if row.Index < prefix {
+				ui.Row(row.Context).Height(44).Center().Children(func() {
+					if !th.loading {
+						inlineAction(row.Context, i18n.T("chat_history_more"), nil, a.loadHistory)
+					}
+				})
+				return
+			}
+			a.message(row.Context, ch, row.Index-prefix, count)
+		})
+		a.readingControls(c, ch, list, prefix+count)
 	})
 	if th.menu == "message" {
 		a.messageSheet(c)
@@ -455,7 +452,7 @@ func (a *app) chatView(c *ui.Context) {
 	if ch.ReadOnly {
 		return
 	}
-	if room >= 220 && ch.Pending && (len(th.items) == 0 || th.items[len(th.items)-1].User) {
+	if room >= 220 && ch.Pending && (count == 0 || th.items[count-1].User) {
 		room -= 46
 		title := i18n.T("chat_review_pending_requests")
 		button(ui.Row(c).Shrink(0).Height(46).MarginX(12).PaddingX(15).Gap(10).Background(t.Warning.Alpha(.11)).Radius(16).AlignItems(ui.Center), title, a.tasksForChat).Children(func() {
@@ -464,6 +461,7 @@ func (a *app) chatView(c *ui.Context) {
 			icon(c, arrow, 16, t.TextMuted)
 		})
 	}
+	room -= a.statusBar(c, ch, count, room)
 	a.composerView(c, ch, room)
 	if th.menu == "quick" && th.cfg != nil {
 		a.valueSheet(c, th.cfg)
@@ -502,12 +500,31 @@ func (th *thread) timeBreak(i int) string {
 	return at.Format("01-02 15:04")
 }
 
-func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
+const replyWidthPercent = 87
+
+func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int) {
 	th, t := a.thread, c.Theme()
 	m := th.items[index]
+	// A live plan is available through the capsule. Its reserved timeline
+	// position must not create an empty bubble or consume the sender header.
+	hidden := -1
+	if !m.User && (len(m.Steps) > 0 || index > 0 && len(th.items[index-1].Steps) > 0) {
+		if tasks := th.liveTasks(ch, count); tasks != nil && tasks.ID == tasks.Turn+"/tasks" && !tasks.Running {
+			if tasks.ID == m.ID {
+				return
+			}
+			if index > 0 && th.items[index-1].ID == tasks.ID {
+				hidden = index - 1
+			}
+		}
+	}
 	joined := false
-	if index > 0 && !m.User {
-		prev := th.items[index-1]
+	previous := index - 1
+	if previous == hidden {
+		previous--
+	}
+	if previous >= 0 && !m.User {
+		prev := th.items[previous]
 		joined = !prev.User && prev.Author == m.Author && prev.Turn == m.Turn
 	}
 	gap := float32(15)
@@ -515,7 +532,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 		gap = 5
 	}
 	bottom := float32(0)
-	if index == len(th.items)-1 {
+	if index == count-1 {
 		bottom = 16
 	}
 	ui.Column(c).FillWidth().Padding(gap, 17, bottom, 17).Children(func() {
@@ -524,7 +541,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 		}
 		if !m.User {
 			var pending *inbox.QuestionPreview
-			if !ch.ReadOnly && ch.Pending && index == len(th.items)-1 {
+			if !ch.ReadOnly && ch.Pending && index == count-1 {
 				q := inbox.QuestionPreview{}
 				if a.demo != nil {
 					q = attention.SampleQuestion(a.sample, ch.ID)
@@ -541,8 +558,15 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 				pending = &q
 			}
 			a.reply(c, ch, m, joined, pending)
-			if m.Result == nil && th.stopped != "" && th.stopped == m.Turn && !m.Running && (index+1 == len(th.items) || th.items[index+1].Turn != m.Turn) {
+			if m.Result == nil && th.stopped != "" && th.stopped == m.Turn && !m.Running && (index+1 == count || th.items[index+1].Turn != m.Turn) {
 				label(c, i18n.T("chat_stopped_keep_progress"), 14, t.TextMuted).AlignSelf(ui.Center).MarginTop(16)
+			}
+			if !m.Running && len(m.Deliveries) > 0 {
+				ui.Column(c.Key("deliveries")).WidthPercent(replyWidthPercent).AlignSelf(ui.Start).MarginTop(5).Gap(5).Children(func() {
+					for i, d := range m.Deliveries {
+						a.publicationCard(c.Key(i), d)
+					}
+				})
 			}
 			return
 		}
@@ -552,9 +576,6 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index int) {
 			}
 			for i, f := range m.Files {
 				a.attachmentView(c.Key(i), f, &m)
-			}
-			if m.Queued && !ch.ReadOnly {
-				a.queuedView(c, m)
 			}
 		})
 	})
@@ -604,7 +625,7 @@ func (a *app) requestCard(c *ui.Context, q inbox.QuestionPreview) {
 
 func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, pending *inbox.QuestionPreview) {
 	th, t := a.thread, c.Theme()
-	ui.Column(c).FillWidth().Gap(5).AlignItems(ui.Start).Children(func() {
+	ui.Column(c).WidthPercent(replyWidthPercent).AlignSelf(ui.Start).Gap(5).AlignItems(ui.Start).Children(func() {
 		if !joined {
 			name := strings.TrimSpace(m.Author)
 			if name == "" {
@@ -643,15 +664,16 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		for i, f := range m.Files {
 			a.attachmentView(c.Key(i), f, &m)
 		}
-		for i, d := range m.Deliveries {
-			a.publicationCard(c.Key(i), d)
-		}
 		working := false
 		if len(m.Activity) > 0 {
-			working = activityRow(c, m)
+			working = th.activityRow(c, m)
 		}
 		if len(m.Steps) > 0 {
-			working = th.checklist(c, m) || working
+			if tasks := th.liveTasks(ch, th.transcriptCount(ch)); tasks != nil && tasks.ID == m.ID {
+				working = true
+			} else {
+				working = th.checklist(c, m) || working
+			}
 		}
 		if pending != nil {
 			a.requestCard(c, *pending)

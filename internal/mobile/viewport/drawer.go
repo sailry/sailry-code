@@ -17,6 +17,16 @@ type drawerState struct {
 // at both stops. The parent owns dismissal so a swipe obeys the same guards
 // as the back button (unsaved edits, pending writes and nested details).
 func Drawer(c *ui.Context, title string, fraction float32, back func(), body func()) {
+	drawer(c, title, fraction, false, back, body)
+}
+
+// ActionSheet floats above the safe area. Unlike a full drawer, it keeps
+// all four corners visible and uses its grab handle instead of a close icon.
+func ActionSheet(c *ui.Context, title string, fraction float32, back func(), body func()) {
+	drawer(c, title, fraction, true, back, body)
+}
+
+func drawer(c *ui.Context, title string, fraction float32, flat bool, back func(), body func()) {
 	w, h := c.Size()
 	top, right, bottom, left := c.SafeArea()
 	margin := max(0, (w-PageWidth)/2)
@@ -33,6 +43,16 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 	if t.Dark {
 		surface, shade, opacity = t.Background.Mix(t.Surface, .42), t.Background, .44
 	}
+	var lift float32
+	if flat {
+		opacity, surface = 0, t.Surface
+		margin += 12
+		lift = bottom + 10
+		// Size the panel itself instead of sliding a full-height surface
+		// offscreen. This keeps its bottom radius and side gutters visible.
+		height = min(max(0, height-lift), max(154, h*fraction-lift))
+		gap, bottom = 0, 0
+	}
 	ui.Overlay(c, func() {
 		backdrop := ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Modal()
 		dismiss := backdrop.Clicked() || backdrop.OverlayShortcut(0, ui.KeyEscape)
@@ -40,11 +60,16 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 			backdrop.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
 		}
 		backdrop.Children(func() {
-			sheet := ui.Column(c).Absolute().Left(margin).Right(margin).Bottom(0).Height(height).
+			sheet := ui.Column(c).Absolute().Left(margin).Right(margin).Bottom(lift).Height(height).
 				Radius(26, 26, 0, 0).Background(surface).Border(1, t.Text.Alpha(.08)).
-				Shadow(0, -4, 20, 0, shade.Alpha(.13)).Role(ui.RoleDialog).Label(title)
+				Role(ui.RoleDialog).Label(title)
+			if flat {
+				sheet.Radius(22)
+			} else {
+				sheet.Shadow(0, -4, 20, 0, shade.Alpha(.13))
+			}
 			if !c.Preferences().ReduceMotion {
-				slide := ui.Motion{YPercent: 100, Opacity: 1}
+				slide := ui.Motion{YPercent: 100 + 100*lift/max(1, height), Opacity: 1}
 				sheet.Transition(ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: ui.CubicBezier(.24, .72, .26, 1), Enter: &slide, Exit: &slide})
 			}
 			sheet.Clicked()
@@ -56,10 +81,10 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 				s.rest = gap
 			}
 			sheet.Draggable(&s.offset, ui.DraggableOptions{
-				Axis: ui.Vertical, Bounds: &ui.Rect{H: height}, Rigid: true,
+				Axis: ui.Vertical, Bounds: &ui.Rect{H: height + lift}, Rigid: true,
 				Snap: func(p ui.Point) ui.Point {
 					if p.Y > gap+min(130, height*.22) {
-						return ui.Point{Y: height}
+						return ui.Point{Y: height + lift}
 					}
 					return ui.Nearest(ui.Point{}, ui.Point{Y: gap})(p)
 				},
@@ -79,7 +104,11 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 				// Extend the handle hit target into the noninteractive title area
 				// without moving the title or the Close button.
 				grab := ui.Box(c).AlignSelf(ui.Center).Width(min(120, w)).Height(44).MarginBottom(-20).PaddingBottom(20).Shrink(0).Center().KeepFocus()
-				if gap > 0 {
+				if flat {
+					if grab.Role(ui.RoleButton).Label(i18n.T("common_close")).Clicked() {
+						dismiss = true
+					}
+				} else if gap > 0 {
 					label := i18n.T("common_expand")
 					if s.expanded {
 						label = i18n.T("common_collapse")
@@ -93,7 +122,14 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 					}
 				}
 				grab.Children(func() { ui.Box(c).Size(38, 5).Radius(3).Background(t.TextMuted.Alpha(.36)) })
-				ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(0, right+14, bottom+10+min(gap, displayed), left+14).Gap(10).Children(body)
+				if flat {
+					ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(0, right+18, 12, left+18).Gap(8).Children(func() {
+						ui.Text(c, title).FontSize(16).TextColor(t.Text).SingleLine().Ellipsis("…").AlignSelf(ui.Center).Shrink(0)
+						body()
+					})
+				} else {
+					ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(0, right+14, bottom+10+min(gap, displayed), left+14).Gap(10).Children(body)
+				}
 			})
 		})
 		if dismiss {
@@ -104,8 +140,7 @@ func Drawer(c *ui.Context, title string, fraction float32, back func(), body fun
 
 var closeMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M6 18L18 6"/></svg>`))
 
-// DrawerHeader keeps the title and dismissal target in the same place
-// across action sheets and read-only previews.
+// DrawerHeader pairs the full drawer title with an explicit close button.
 func DrawerHeader(c *ui.Context, title, subtitle string, dismiss func()) {
 	t := c.Theme()
 	ui.Row(c.Key("drawer-header")).Height(44).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {

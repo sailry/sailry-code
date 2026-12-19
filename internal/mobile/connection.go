@@ -91,6 +91,23 @@ func (a *app) restoreDrafts(key string) {
 	if pending := a.suspended[key]; pending != nil {
 		a.drafts = pending
 		delete(a.suspended, key)
+		// StartOutbox treats a saved edit as a cold start. Only a surviving
+		// draft on this route can reclaim its original unsent slot.
+		for name, d := range pending {
+			if d.editing == 0 {
+				continue
+			}
+			session, ok := strings.CutPrefix(name, "chat:")
+			if !ok {
+				continue
+			}
+			for _, p := range a.outbox.Messages(session) {
+				if p.ID == d.editing && p.State == inbox.NotSent {
+					a.outbox.Edit(p.ID)
+					break
+				}
+			}
+		}
 	}
 }
 

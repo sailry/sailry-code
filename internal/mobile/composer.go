@@ -17,7 +17,10 @@ import (
 // Outgoing drafts belong to the host, not to the currently visible screen.
 // Keep the original request until admission is definitive.
 type composer struct {
+	editing                         uint64 // reserved text outbox slot
 	pending                         *pendingAction
+	submitting                      *inbox.Draft
+	direct                          *directEcho
 	draft, issue, request, worktree string
 	sending, attaching              bool
 	files                           []inbox.Attachment
@@ -38,14 +41,25 @@ func (a *app) submit(turn string) {
 	if ch.ReadOnly {
 		return
 	}
-	if a.canQueueText(ch, turn) {
-		if !a.outbox.Enqueue(ch, strings.TrimSpace(d.draft), a.longEnabled(ch) && a.canRunLong(ch)) {
+	if a.canQueueText(ch, turn) || turn == "" && d.editing != 0 {
+		text, long := strings.TrimSpace(d.draft), a.longEnabled(ch) && a.canRunLong(ch)
+		var queued bool
+		if d.editing != 0 {
+			// An edit must never bypass its reserved slot as a direct send.
+			queued = a.canQueueText(ch, turn) && a.outbox.Retry(d.editing, ch, text, long)
+		} else {
+			queued = a.outbox.Enqueue(ch, text, long)
+		}
+		if !queued {
 			d.issue = i18n.T("chat_queue_failed")
 			return
 		}
+		d.editing = 0
 		d.draft, d.issue, th.menu, d.mentions = "", "", "", nil
 		th.inputSeq++
-		th.scroll.ScrollToEnd()
+		if th.active() == "" {
+			th.scroll.ScrollToEnd()
+		}
 		return
 	}
 	if a.demo == nil && !a.overview.Connected {
@@ -71,9 +85,19 @@ func (a *app) submit(turn string) {
 			draft.Mentions = append(draft.Mentions, b)
 		}
 	}
+	if turn == "" {
+		// Direct sends (new sessions, attachments and mentions) bypass the
+		// text outbox. Move the draft into the same bar until admission.
+		if d.request == "" {
+			d.direct = &directEcho{}
+		}
+		d.submitting = &inbox.Draft{Text: d.draft, Files: d.files}
+		d.draft, d.files = "", nil
+	}
 	d.sending, d.issue = true, ""
 	th.menu = ""
 	client, overview, host, request := a.client, a.overview, a.host, d.request
+	echo := d.direct
 	go func() {
 		ctx, cancel := context.WithTimeout(host, 45*time.Second)
 		defer cancel()
@@ -87,12 +111,16 @@ func (a *app) submit(turn string) {
 		case ch.ID == "":
 			admitted, err = inbox.Start(ctx, client, overview, ch, draft)
 		default:
-			err = inbox.Submit(ctx, client, ch, draft)
+			admitted, err = inbox.SubmitTurnWithID(ctx, client, ch, draft, echo.prepared)
 		}
 		a.post(host, func() {
 			defer a.finishFailure()
 			d.sending = false
 			if err != nil {
+				if d.submitting != nil {
+					d.draft, d.files = d.submitting.Text, d.submitting.Files
+					d.submitting = nil
+				}
 				th.commandFailed(err, turn == "", nil)
 				return
 			}
@@ -109,7 +137,10 @@ func (a *app) submit(turn string) {
 			if active == nil || active.composer != d {
 				return
 			}
-			active.scroll.ScrollToEnd()
+			active.rememberSubmission(admitted, draft)
+			if active.active() == "" {
+				active.scroll.ScrollToEnd()
+			}
 			if ch.ID == "" && admitted.ID != "" {
 				if admitted.Title == "" {
 					admitted.Title = ch.Title
@@ -146,7 +177,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 	// A tall IME can leave less than 250 DIP for the entire conversation.
 	// Reserve the send action and staged files first.
 	tray := th.menu == "attach" || th.menu == "quick" && th.cfg != nil && th.cfg.tray
-	mentions := !tray && (th.menu == "members" || ch.Group && th.mentionTrigger() != "")
+	mentions := th.editing == 0 && !tray && (th.menu == "members" || ch.Group && th.mentionTrigger() != "")
 	available := room
 	if issue != "" {
 		room -= 84
@@ -225,7 +256,7 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room float32) {
 		panel.Border(1, border).Radius(27 - 4*amount)
 		input.ZIndex(1).MarginLeft(48*(1-amount)).MarginRight(48*(1-amount)).Padding((44-lineHeight)/2, 11*amount)
 		ui.Row(c.Key("controls")).FillWidth().Height(44).MarginTop(-44 * (1 - amount)).AlignItems(ui.Center).Gap(4).Children(func() {
-			button(ui.Box(c).Size(44, 44).Shrink(0).Radius(22).Center().Disabled(th.locked() || inputs.Composing), i18n.T("common_more_actions"), func() {
+			button(ui.Box(c).Size(44, 44).Shrink(0).Radius(22).Center().Disabled(th.editing != 0 || th.locked() || inputs.Composing), i18n.T("common_more_actions"), func() {
 				th.inputSeq++
 				th.issue = ""
 				if th.menu == "" {

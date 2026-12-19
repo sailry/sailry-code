@@ -303,6 +303,10 @@ func (a *app) back() {
 			a.acknowledgeRead()
 			return
 		}
+		if a.thread.statusPanel != "" {
+			a.thread.statusPanel = ""
+			return
+		}
 		a.page = a.thread.from
 		a.closeThread()
 	case home:

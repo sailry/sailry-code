@@ -145,9 +145,15 @@ func (a *app) chatDrawerLayout(c *ui.Context, title string, height float32, inli
 	_, h := c.Size()
 	_, _, bottom, _ := c.SafeArea()
 	fraction := min(float32(.82), (height+bottom+98)/max(h, 1))
-	viewport.Drawer(c, title, fraction, close, func() {
+	draw := viewport.Drawer
+	action := th.menu == "queue"
+	if action {
+		fraction = (bottom + min(.9*(h-bottom), height+80)) / max(h, 1)
+		draw = viewport.ActionSheet
+	}
+	draw(c, title, fraction, close, func() {
 		inlineClose = inlineClose && !th.sending && th.pending == nil
-		if !inlineClose {
+		if !inlineClose && !action {
 			viewport.DrawerHeader(c, title, "", close)
 		}
 		if th.sending {
@@ -251,12 +257,13 @@ func (a *app) findMessages(c *ui.Context) {
 		icon(c, search, 18, t.TextMuted)
 		form.Input(c, &th.query).Grow(1).Basis(0).MinWidth(0).Height(44).PaddingX(0).Placeholder(title).Label(title).Border(0, t.Border).Background(t.Surface).FocusRing(false).AutoFocus().OnChange(func() { scroll.ScrollTo(0, ui.Start) })
 	})
-	index := viewport.SearchFor(bar, th.query, len(th.items))
+	count := th.transcriptCount(ch)
+	index := viewport.SearchFor(bar, th.query, count)
 	if index.Query() == "" {
 		return
 	}
 	var hits []int
-	for i := len(th.items) - 1; i >= 0; i-- {
+	for i := count - 1; i >= 0; i-- {
 		if index.Matches(i, "", th.items[i].Text) {
 			hits = append(hits, i)
 		}
@@ -403,22 +410,30 @@ func (a *app) chatAction(kind string, data wire.Object, done func(wire.Object)) 
 		} else {
 			reply, err = client.Command(ctx, wire.Object{"kind": kind, "data": data})
 		}
-		a.post(host, func() {
-			defer a.finishFailure()
-			th.sending = false
-			if a.thread != th || a.page != chat {
-				done = nil
-			}
-			if err != nil {
-				th.commandFailed(err, false, done)
-				return
-			}
-			th.pending = nil
-			if done != nil {
-				done(reply)
-			}
-		})
+		a.post(host, func() { a.finishChatAction(th, kind, done, reply, err) })
 	}()
+}
+
+func (a *app) finishChatAction(th *thread, kind string, done func(wire.Object), reply wire.Object, err error) {
+	defer a.finishFailure()
+	th.sending = false
+	if a.thread != th || a.page != chat {
+		done = nil
+	}
+	if err != nil {
+		th.commandFailed(err, false, done)
+		// Guidance has already left the queue, so the menu cannot identify a stale item.
+		var fault *wire.CommandError
+		if kind == "guide_queued_turn" && th.pending == nil && errors.As(err, &fault) &&
+			(fault.Fault.Code == "conflict" || fault.Fault.Code == "revision_conflict") {
+			th.issue = i18n.T("chat_queue_changed")
+		}
+		return
+	}
+	th.pending = nil
+	if done != nil {
+		done(reply)
+	}
 }
 
 var (
@@ -426,17 +441,22 @@ var (
 	withdrawIcon = glyph("<path d='M8 5 3 10l5 5M3 10h11a5 5 0 1 1 0 10h-3'/>")
 )
 
-func (a *app) queuedView(c *ui.Context, m inbox.Message) {
+func (a *app) queueAction(c *ui.Context, m inbox.Message, compact bool) {
 	t, th := c.Theme(), a.thread
 	text := i18n.T("task_queued")
 	if m.QueueItem == nil || m.Turn == "" {
 		label(c, text, 14, t.TextMuted)
 		return
 	}
-	button(ui.Row(c).Gap(4).Height(44).AlignItems(ui.Center).Disabled(th.locked() || th.pending != nil), i18n.T("chat_manage_queued_message"), func() {
+	button(ui.Row(c).Gap(4).MinWidth(44).Height(44).Center().Disabled(th.locked() || th.pending != nil), i18n.T("chat_manage_queued_message"), func() {
 		th.inputSeq++
+		th.statusPanel = ""
 		th.menu, th.queueTurn, th.confirmSend = "queue", m.Turn, false
 	}).Children(func() {
+		if compact {
+			icon(c, moreIcon, 19, t.TextMuted)
+			return
+		}
 		label(c, text, 14, t.TextMuted)
 		icon(c, arrow, 15, t.TextMuted)
 	})
@@ -460,7 +480,7 @@ func (a *app) queueSheet(c *ui.Context) {
 		current := th.items[i]
 		if !current.Queued || current.Turn != m.Turn || current.QueueItem == nil || wire.Encode(current.QueueItem["revision"]) != revision ||
 			kind == "send_queued_turn" && (!th.confirmSend || th.queueActive != th.active() || th.queueRevision != revision) ||
-			kind == "guide_queued_turn" && recipient != th.active() {
+			kind == "guide_queued_turn" && (recipient != th.active() || current.QueueItem["guidance"] != nil) {
 			th.confirmSend = false
 			return
 		}
@@ -471,8 +491,13 @@ func (a *app) queueSheet(c *ui.Context) {
 			return
 		}
 		data := wire.Object{"turn": m.Turn, "expected_revision": m.QueueItem["revision"]}
-		if recipient != "" {
+		if kind == "guide_queued_turn" {
 			data["recipient"] = recipient
+			// Keep the mutation lock and recovery controls in the chat, not the drawer.
+			th.confirmSend = false
+			th.leaveMenu()
+			a.chatAction(kind, data, nil)
+			return
 		}
 		a.chatAction(kind, data, func(wire.Object) {
 			if th.menu == "queue" && th.queueTurn == m.Turn {
@@ -503,11 +528,7 @@ func (a *app) queueSheet(c *ui.Context) {
 		height += 56
 	}
 	a.chatDrawer(c.Key("queue"), i18n.T("chat_queued_message"), height, func() {
-		summary := m.Text
-		if summary == "" && len(m.Files) > 0 {
-			summary = attachmentName(m.Files[0])
-		}
-		ui.Text(c, summary).FillWidth().MaxLines(2).FontSize(16).Padding(16).Background(t.Surface).TextColor(t.Text).Radius(18)
+		ui.Text(c, queuePreview(m)).FillWidth().MaxLines(2).FontSize(16).Padding(16).Background(t.Surface).TextColor(t.Text).Radius(18)
 		card(c, func() {
 			if guide {
 				row(c, i18n.T("chat_guide_current_task"), "", guideIcon, func() { perform("guide_queued_turn", active) })

@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,57 +38,44 @@ func (th *thread) checklist(c *ui.Context, m inbox.Message) bool {
 			break
 		}
 	}
-	shown, explicit := th.expanded[key]
-	if !explicit {
-		_, h := c.Size()
-		top, _, bottom, _ := c.SafeArea()
-		shown = (m.Running || th.stopped != "" && th.stopped == m.Turn) && h-top-bottom > 445
-	}
-	if !shown {
-		if active != "" {
-			title = active
-		} else if m.Completed == len(m.Steps) {
-			title = i18n.T("activity_all_done")
-		}
+	if m.Completed == len(m.Steps) {
+		title = i18n.T("activity_all_done")
 	}
 	count := fmt.Sprintf("%d/%d", m.Completed, len(m.Steps))
 	ui.Column(c.Key(key)).FillWidth().Background(t.Surface).Radius(17).PaddingX(14).Children(func() {
-		button(ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center), title+" "+count, th.toggle(key, shown)).Children(func() {
-			if active != "" && !shown {
-				ui.Spinner(c).Size(16, 16).TextColor(t.Accent)
-			} else {
-				icon(c, listIcon, 17, t.TextMuted)
-			}
+		ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
+			icon(c, listIcon, 17, t.TextMuted)
 			label(c, title, 15, t.Text).Grow(1).Basis(0)
 			label(c, count, 14, t.TextMuted)
-			chevron(c, shown)
 		})
-		if !shown {
-			return
-		}
-		ui.Column(c.Key("items")).Transition(reveal).PaddingBottom(9).Children(func() {
-			line(c, 0)
-			ui.Box(c).Height(5)
-			for i, step := range m.Steps {
-				ui.Row(c.Key(i)).Gap(9).AlignItems(ui.Center).MinHeight(32).PaddingY(5).Children(func() {
-					color := t.TextMuted
-					switch {
-					case step.State == "completed":
-						icon(c, checkCircle, 16, t.Success)
-					case step.State == "skipped":
-						icon(c, arrow, 16, t.TextMuted)
-					case step.State == "in_progress" && m.Running:
-						color = t.Text
-						ui.Spinner(c).Size(16, 16).TextColor(t.Accent).Label(i18n.T("common_in_progress"))
-					default:
-						ui.Box(c).Size(13, 13).Radius(7).MarginX(1.5).Border(1, t.TextMuted)
-					}
-					ui.Text(c, step.Description).FontSize(14).TextColor(color).Grow(1).Basis(0)
-				})
-			}
-		})
+		taskRows(c, m)
 	})
 	return active != ""
+}
+
+func taskRows(c *ui.Context, m inbox.Message) {
+	t := c.Theme()
+	ui.Column(c.Key("items")).FillWidth().PaddingBottom(9).Children(func() {
+		line(c, 0)
+		ui.Box(c).Height(5)
+		for i, step := range m.Steps {
+			ui.Row(c.Key(i)).Gap(9).AlignItems(ui.Center).MinHeight(32).PaddingY(5).Children(func() {
+				color := t.TextMuted
+				switch {
+				case step.State == "completed":
+					icon(c, checkCircle, 16, t.Success)
+				case step.State == "skipped":
+					icon(c, arrow, 16, t.TextMuted)
+				case step.State == "in_progress" && m.Running:
+					color = t.Text
+					ui.Spinner(c).Size(16, 16).TextColor(t.Accent).Label(i18n.T("common_in_progress"))
+				default:
+					ui.Box(c).Size(13, 13).Radius(7).MarginX(1.5).Border(1, t.TextMuted)
+				}
+				ui.Text(c, step.Description).FontSize(14).TextColor(color).Grow(1).Basis(0)
+			})
+		}
+	})
 }
 
 var activityNames = map[string]i18n.Key{
@@ -148,17 +136,36 @@ func toolActivity(m inbox.Message) (summary string, working, failed bool) {
 	return strings.Join(parts, i18n.T("common_clause_separator")), working && m.Running, failed
 }
 
-// A summary has no detail action. Approvals use a separate, scoped observer.
-func activityRow(c *ui.Context, m inbox.Message) bool {
+// Keep settled summaries compact, but never put a spinner in front of a
+// completed tool just because an adjacent tool is running.
+func (th *thread) activityRow(c *ui.Context, m inbox.Message) bool {
+	c = c.Key("work:" + m.ID)
+	working := m.Turn != th.stopped && slices.ContainsFunc(m.Activity, func(a inbox.Activity) bool {
+		return a.Count > 0 && a.Running
+	}) && (m.Running || th.active() == m.Turn)
+	m.Running = working
+	if !working || len(m.Activity) == 1 {
+		toolRow(c, m)
+	} else {
+		for i, a := range m.Activity {
+			if a.Count > 0 {
+				toolRow(c.Key(i), inbox.Message{Running: true, Activity: m.Activity[i : i+1]})
+			}
+		}
+	}
+	return working
+}
+
+func toolRow(c *ui.Context, m inbox.Message) {
 	t := c.Theme()
 	title, working, failed := toolActivity(m)
 	// Anchor the indicator to the first line and give every line the
 	// full text column, including on narrow screens.
-	ui.Row(c.Key("work:"+m.ID)).FillWidth().AlignItems(ui.Start).Gap(7).Padding(7, 3).Children(func() {
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(7).Padding(7, 3).Children(func() {
 		ui.Box(c).Size(16, 20).Shrink(0).Center().Children(func() {
 			switch {
 			case working:
-				ui.Spinner(c).Size(15, 15).TextColor(t.Accent)
+				ui.Spinner(c).Size(15, 15).TextColor(t.Accent).Label(i18n.T("common_in_progress"))
 			case failed:
 				icon(c, infoIcon, 16, t.Warning)
 			case len(m.Activity) == 1 && m.Activity[0].Kind == "load_skill":
@@ -170,5 +177,4 @@ func activityRow(c *ui.Context, m inbox.Message) bool {
 		ui.Text(c, title).FontSize(14).LineHeight(1.4).TextColor(t.TextMuted).
 			MinWidth(0).Grow(1).Basis(0).MaxLines(2).Ellipsis("…")
 	})
-	return working
 }

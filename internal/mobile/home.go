@@ -448,6 +448,7 @@ func (a *app) searchResults(c *ui.Context) {
 }
 
 func (a *app) messagesView(c *ui.Context) {
+	const previewFontSize = 12
 	list := a.filteredChats(a.filter, nil)
 	count := list.count()
 	// One list owns the scroll gesture. The shortcuts scroll away before
@@ -533,7 +534,7 @@ func (a *app) messagesView(c *ui.Context) {
 				if i > 0 {
 					line(c, 76)
 				}
-				a.chatRow(c, list.at(i))
+				a.chatRowWithPreview(c, list.at(i), previewFontSize, c.Theme().TextMuted.Alpha(.88))
 			})
 		})
 	})
@@ -571,6 +572,10 @@ func previewLine(text string) string {
 }
 
 func (a *app) chatRow(c *ui.Context, ch inbox.Chat) {
+	a.chatRowWithPreview(c, ch, 14, c.Theme().TextMuted)
+}
+
+func (a *app) chatRowWithPreview(c *ui.Context, ch inbox.Chat, previewSize float32, previewColor ui.Color) {
 	t := c.Theme()
 	var delivery string
 	if pending := a.outbox.Messages(ch.ID); len(pending) > 0 {
@@ -600,7 +605,7 @@ func (a *app) chatRow(c *ui.Context, ch inbox.Chat) {
 				} else if ch.Running {
 					label(c, i18n.T("home_running"), 14, t.Accent).Shrink(0)
 				}
-				label(c, previewLine(ch.Preview), 14, t.TextMuted).Basis(0).Grow(1)
+				label(c, previewLine(ch.Preview), previewSize, previewColor).Basis(0).Grow(1)
 				switch {
 				case ch.Pending:
 					ui.Box(c).Size(8, 8).Shrink(0).Radius(4).Background(t.Warning)

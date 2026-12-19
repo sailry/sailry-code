@@ -15,7 +15,7 @@ func (th *thread) messagePress(body ui.Element, text string) {
 }
 
 func (th *thread) selectMessage(text string) {
-	if th.menu == "" {
+	if th.menu == "" && th.statusPanel == "" {
 		th.messageText, th.menu = &text, "message"
 	}
 }
