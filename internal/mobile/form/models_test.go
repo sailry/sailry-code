@@ -18,13 +18,11 @@ func TestModelSearchAcrossChannels(t *testing.T) {
 		}
 		models = append(models, inbox.ModelOption{Provider: provider, Model: wire.Object{"id": fmt.Sprintf("m-%03d", i), "display_name": fmt.Sprintf("Friendly %03d", i)}})
 	}
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ModelList(c, models, func(c *ui.Context) { ui.Text(c, "Use default").Height(58) }, func(c *ui.Context, m inbox.ModelOption) {
-				ui.Text(c, wire.String(m.Model, "id")).Height(58)
-			})
+	v := modelTester(t, func(c *ui.Context) {
+		ModelList(c, models, func(c *ui.Context) { modelLabel(c, "Use default") }, func(c *ui.Context, m inbox.ModelOption) {
+			modelLabel(c, wire.String(m.Model, "id"))
 		})
-	}, 320, 440)
+	})
 	tap := func(name string) {
 		t.Helper()
 		if err := v.Click(name); err != nil {
@@ -50,5 +48,33 @@ func TestModelSearchAcrossChannels(t *testing.T) {
 	v.Type("missing")
 	if !v.HasText("No matching models") {
 		t.Error("missing empty state")
+	}
+}
+
+func TestModelChoiceAfterFiltering(t *testing.T) {
+	models := []inbox.ModelOption{
+		{Provider: wire.Object{"id": "first"}, Model: wire.Object{"id": "shared"}},
+		{Provider: wire.Object{"id": "second"}, Model: wire.Object{"id": "shared"}},
+	}
+	var selected string
+	v := modelTester(t, func(c *ui.Context) {
+		ModelList(c, models, func(c *ui.Context) {
+			modelLabel(c, "Use default").OnClick(func() { selected = "default" })
+		}, func(c *ui.Context, m inbox.ModelOption) {
+			modelLabel(c, wire.String(m.Model, "id")).OnClick(func() { selected = wire.String(m.Provider, "id") })
+		})
+	})
+	if err := v.Click("Search models"); err != nil {
+		t.Fatal(err)
+	}
+	v.Type("second")
+	if err := v.Click("shared"); err != nil || selected != "second" {
+		t.Fatalf("filtered choice = %q, err = %v", selected, err)
+	}
+	if err := v.Click("Clear search"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Click("Use default"); err != nil || selected != "default" {
+		t.Fatalf("default choice = %q, err = %v", selected, err)
 	}
 }

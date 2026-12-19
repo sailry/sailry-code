@@ -7,17 +7,8 @@ import (
 )
 
 func TestSubmitUsesCommittedMultilineText(t *testing.T) {
-	var name, body string
 	var saved []string
-	view := ui.NewTester(func(c *ui.Context) {
-		var fields Fields
-		ui.Column(c).Fill().Children(func() {
-			// Header is built first in the contact editor.
-			ui.Button(c, "Save").KeepFocus().OnClick(fields.Guard(c, func() { saved = append(saved, name+":"+body) }))
-			fields.Editor(c, &name, false).Label("Name").FillWidth().Height(44)
-			fields.Editor(c, &body, true).Label("Instructions").FillWidth().Height(98)
-		})
-	}, 386, 780)
+	view := submitTester(t, func(name, body string) { saved = append(saved, name+":"+body) })
 	tap := func(title string) {
 		t.Helper()
 		if err := view.Click(title); err != nil {

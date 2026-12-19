@@ -1,10 +1,8 @@
-// Package form coordinates text input with native mobile keyboards.
+//go:build !mygo1
+
 package form
 
-import (
-	"github.com/egoist/mygo/ui"
-	"github.com/sailry/sailry-code/internal/mobile/i18n"
-)
+import "github.com/egoist/mygo/ui"
 
 // Fields belongs to one form in one view pass. An IME can display a word
 // before it reaches its binding. Never submit the preceding prefix alone.
@@ -47,14 +45,4 @@ func (f *Fields) Editor(c *ui.Context, value *string, multiline bool) ui.Element
 	return input
 }
 
-// Guard also works for a header action built before its fields. OnClick runs
-// after the view has been constructed and its bound inputs applied.
-func (f *Fields) Guard(c *ui.Context, submit func()) func() {
-	return func() {
-		if f.Composing {
-			c.Toast(i18n.T("form_finish_composing"))
-			return
-		}
-		submit()
-	}
-}
+func (f *Fields) IsComposing() bool { return f.Composing }
