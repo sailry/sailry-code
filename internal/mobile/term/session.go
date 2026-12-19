@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -45,15 +44,14 @@ type View struct {
 	due, disconnected                   time.Time
 
 	composing string
-	// UI thread only.
-	scroll ui.ScrollState
+	viewUI
 }
 
 func running(info object) bool { return wire.String(nested(info, "status"), "kind") == "running" }
 
 func New(parent context.Context, client wire.Client, project wire.Object, refresh func()) *View {
 	ctx, cancel := context.WithCancel(parent)
-	v := &View{ctx: ctx, cancel: cancel, client: client, refresh: refresh, queue: make(chan operation, 64), worktree: wire.String(project, "worktree")}
+	v := &View{viewUI: newViewUI(), ctx: ctx, cancel: cancel, client: client, refresh: refresh, queue: make(chan operation, 64), worktree: wire.String(project, "worktree")}
 	v.project, v.computer = wire.String(project, "name"), wire.String(project, "computer")
 	if client == nil {
 		v.screen.reset(size{39, 24})
@@ -142,6 +140,7 @@ func (v *View) start(view size, appearance object) {
 	}
 	if err != nil || id == "" || (v.terminal != "" && v.terminal != id) || wire.String(info, "worktree") != v.worktree || info["access"] != "unrestricted" || info["tool"] != nil || info["ssh"] != nil || !running(info) {
 		v.issue = i18n.T("terminal_open_failed")
+		v.changed()
 		v.mu.Unlock()
 		v.refresh()
 		return
@@ -211,6 +210,7 @@ func (v *View) watch() {
 }
 
 func (v *View) invalidate() {
+	v.changed()
 	v.generation++
 	v.paste = ""
 	v.command = ""
@@ -227,6 +227,7 @@ func (v *View) invalidate() {
 func (v *View) observe(batch object) (err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	defer v.changed()
 	defer func() {
 		if err != nil {
 			v.invalidate()
@@ -285,6 +286,7 @@ func (v *View) enqueue(action string, input object) {
 		}
 		input["expected_revision"] = v.revision
 		v.claiming = true
+		v.changed()
 	} else {
 		if !v.controls() {
 			return
@@ -329,6 +331,7 @@ func (v *View) send() {
 			valid := v.connected && op.generation == v.generation && op.revision == v.revision
 			if !valid && op.action == "claim_terminal" && op.generation == v.generation {
 				v.claiming = false
+				v.changed()
 			}
 			v.mu.Unlock()
 			if !valid || v.ctx.Err() != nil {
@@ -347,6 +350,7 @@ func (v *View) send() {
 				v.invalidate()
 				v.issue = i18n.T("terminal_control_lost")
 			} else if op.action == "claim_terminal" {
+				v.changed()
 				v.claiming = false
 				rev := number(info["revision"])
 				if wire.String(info, "id") == v.terminal && running(info) && info["owner"] != nil && rev > op.revision && rev >= v.revision {

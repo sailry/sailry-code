@@ -10,7 +10,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
 type tools struct {
@@ -23,6 +22,7 @@ type tools struct {
 func (v *View) message(s string) {
 	v.notice = s
 	v.until = time.Time{}
+	v.changed()
 }
 
 // Capture what the user can see, excluding hidden input, offscreen history,
@@ -33,8 +33,7 @@ func (v *View) visible(b ui.Rect) string {
 		return ""
 	}
 	history := v.screen.history()
-	top := min(v.scroll.Y, v.scroll.MaxY)
-	left := min(v.scroll.X, v.scroll.MaxX)
+	left, top := v.offsets()
 	end := min(history+v.screen.rows, int(math.Ceil(float64(top+b.H)/cellHeight)))
 	right := min(v.screen.cols, int(math.Ceil(float64(left+b.W)/cellWidth)))
 	var lines []string
@@ -84,7 +83,7 @@ func (v *View) pasteClipboard(c *ui.Context) {
 	// receiving snapshots and discard the result if control changed.
 	generation := v.generation
 	v.mu.Unlock()
-	text := c.ReadClipboard()
+	text := readClipboard(c)
 	v.mu.Lock()
 	if generation == v.generation {
 		v.enter(text, true)
@@ -107,6 +106,7 @@ func (v *View) enter(text string, clipboard bool) {
 	}
 	if strings.ContainsAny(text, "\r\n") {
 		v.paste = text
+		v.changed()
 		return
 	}
 	kind := "text"
@@ -117,143 +117,12 @@ func (v *View) enter(text string, clipboard bool) {
 }
 
 func (v *View) submitText(kind, text string) {
-	v.scroll.Y = math.MaxFloat32
+	v.scrollY(math.MaxFloat32)
 	if v.sample != nil {
 		v.sample.insert(v, text)
 		return
 	}
 	v.enqueue("input_terminal", object{"inputs": []object{{kind: object{"text": text}}}})
-}
-
-func (v *View) toolbar(c *ui.Context, grid ui.Element) {
-	if v.issue != "" && !v.retry {
-		ui.Text(c, v.issue).FontSize(14).TextColor(c.Theme().Danger)
-	}
-	if v.controls() {
-		v.keyboard(c, grid)
-		if v.paste != "" {
-			v.confirmPaste(c, grid)
-		}
-		return
-	}
-
-	ui.Row(c).Height(48).Shrink(0).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		if !v.ended && !v.retry && !v.connected && v.client != nil && v.issue == "" {
-			ui.Text(c, i18n.T("common_connecting")).Grow(1).Basis(0).FontSize(14).TextColor(c.Theme().TextMuted)
-		}
-		if v.screen.vt != nil && terminalButton(c, copyIcon, i18n.T("terminal_copy_screen"), false) {
-			v.copyVisible(c, grid.Bounds())
-		}
-		if v.retry {
-			if terminalButton(c, nil, i18n.T("terminal_reconnect"), true) {
-				v.retry = false
-				v.issue = ""
-				go v.watch()
-			}
-		} else if v.connected && !v.ended && terminalButton(c, promptIcon, i18n.T("terminal_take_control"), true) {
-			if v.sample != nil {
-				v.lease = 1
-				v.focus = true
-			} else {
-				v.enqueue("claim_terminal", object{})
-			}
-		}
-	})
-}
-
-func terminalButton(c *ui.Context, icon *ui.SVG, label string, primary bool) bool {
-	t := c.Theme()
-	bg, ink := t.Surface, t.Text
-	if primary {
-		bg, ink = viewport.Primary(t)
-	}
-	b := ui.Row(c.Key(label)).Grow(1).Basis(0).MinWidth(0).FillHeight().Center().Gap(6).Radius(16).Background(bg).
-		Role(ui.RoleButton).Label(label).Focusable().KeepFocus()
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(18, 18).TextColor(ink).Shrink(0)
-		}
-		ui.Text(c, label).FontSize(15).TextColor(ink).Shrink(1).SingleLine().Ellipsis("…")
-	})
-	return b.Clicked()
-}
-
-func (v *View) keyboard(c *ui.Context, grid ui.Element) {
-	t := c.Theme()
-	viewport.Strip(c.Key("keys")).Height(44).Shrink(0).FillWidth().Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			for _, k := range keys {
-				button := ui.Button(c.Key(k.label), k.label).KeepFocus().Height(44).MinWidth(44).PaddingX(10).Radius(12).
-					Background(t.Surface).Border(0, t.Surface).Disabled(v.paste != "")
-				if k.label == "Ctrl+C" {
-					button.TextColor(t.Danger).Background(t.Danger.Alpha(.1))
-				}
-				if button.Clicked() && v.composing == "" && v.controls() && v.paste == "" {
-					v.key(k.code)
-					if v.controls() {
-						grid.Focus()
-					}
-				}
-			}
-			key := func(s string) bool {
-				return ui.Button(c.Key(s), s).KeepFocus().Height(44).Radius(12).Background(t.Surface).Border(0, t.Surface).
-					Disabled(v.paste != "" || !v.controls()).Clicked()
-			}
-			if key(i18n.T("terminal_copy_screen")) {
-				v.copyVisible(c, grid.Bounds())
-			}
-			if key(i18n.T("terminal_paste")) {
-				v.pasteClipboard(c)
-				if v.paste == "" {
-					grid.Focus()
-				}
-			}
-		})
-	})
-}
-
-// A paste can contain several commands. Keep the complete, scrollable
-// preview and the confirmation buttons separate from terminal input.
-func (v *View) confirmPaste(c *ui.Context, grid ui.Element) {
-	title := i18n.T("terminal_paste_into_terminal")
-	cancel := func() { v.paste = "" }
-	t := c.Theme()
-	_, h := c.Size()
-	_, _, bottom, _ := c.SafeArea()
-	preview := strings.ReplaceAll(strings.ReplaceAll(v.paste, "\r\n", "\n"), "\r", "\n")
-	height := float32(194+22*min(11, strings.Count(preview, "\n")+1)) + bottom
-	viewport.Drawer(c.Key("terminal-paste"), title, height/max(1, h), cancel, func() {
-		viewport.DrawerHeader(c, title, "", cancel)
-		ui.Text(c, i18n.T("terminal_paste_warning")).FontSize(14).TextColor(t.TextMuted)
-		viewport.Frame(c).Children(func() {
-			viewport.Surface(c, ui.Scroll(c), nil, 0).Fill().Children(func() {
-				ui.Text(c, preview).Font("monospace").FontSize(14).LineHeight(1.5).TextColor(t.Text).FillWidth().Padding(12)
-			})
-		})
-		ui.Row(c).FillWidth().Height(48).Shrink(0).Gap(12).Children(func() {
-			if terminalButton(c, nil, i18n.T("common_cancel"), false) {
-				cancel()
-			}
-			if terminalButton(c, nil, i18n.T("terminal_confirm_paste"), true) && v.controls() && v.paste != "" {
-				v.submitText("paste", v.paste)
-				v.paste = ""
-				grid.Focus()
-			}
-		})
-	})
-}
-
-func (v *View) claimScreen(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(14).PaddingBottom(90).Children(func() {
-		ui.Box(c).Size(54, 54).Radius(18).Background(t.Accent.Alpha(.09)).Center().Children(func() {
-			ui.Icon(c, consoleIcon).Size(26, 26).TextColor(t.Accent)
-		})
-		ui.Text(c, i18n.T("terminal_claim_progress")).FontSize(16).TextColor(t.Text)
-		if ui.Button(c, i18n.T("common_cancel")).Height(44).Radius(14).TextColor(t.Accent).Background(t.Accent.Alpha(.09)).Border(0, t.Surface).Clicked() {
-			v.invalidate()
-		}
-	})
 }
 
 // Back dismisses a transient operation before the app closes the terminal.
@@ -269,6 +138,7 @@ func (v *View) Back() bool {
 	default:
 		return false
 	}
+	v.changed()
 	return true
 }
 

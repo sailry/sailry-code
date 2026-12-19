@@ -117,7 +117,7 @@ func TestInputOwnershipAndClose(t *testing.T) {
 	changes := make(chan struct{}, 8)
 	v := New(t.Context(), f, object{"worktree": tree}, func() { changes <- struct{}{} })
 	defer v.Close()
-	tt := ui.NewTester(v.Draw, 390, 700)
+	tt := newTermTester(v, 390, 700, 0)
 	tt.Frame()
 	first := receive(t, f.calls)
 	var launch protocol.TerminalLaunch

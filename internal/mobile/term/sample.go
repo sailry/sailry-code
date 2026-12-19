@@ -95,7 +95,7 @@ func (s *sampleTerminal) key(v *View, key string) {
 		s.transcript = nil
 		s.append(v, "\x1b[2J\x1b[H"+s.prompt())
 	case "\x1b[5~":
-		v.scroll.Y = 0
+		v.scrollY(0)
 		return
 	case "\x1b[6~":
 		return

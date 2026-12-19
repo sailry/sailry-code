@@ -14,7 +14,7 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func ownedView(t *testing.T) (*View, *ui.Tester) {
+func ownedView(t *testing.T) (*View, *termTester) {
 	t.Helper()
 	tree := protocol.NewWorktreeID().String()
 	info := object{"worktree": tree, "id": protocol.NewTerminalID().String(), "status": object{"kind": "running"}, "owner": "device", "revision": 1, "access": "unrestricted"}
@@ -25,7 +25,7 @@ func ownedView(t *testing.T) (*View, *ui.Tester) {
 	if err := v.observe(object{"connected": true, "updates": []object{delivery(info, 0, v.viewport, []byte("hello 🌐🌍\x1b[8msecret\x1b[0m\r\n$ "))}}); err != nil {
 		t.Fatal(err)
 	}
-	tt := ui.NewTester(v.Draw, 390, 700)
+	tt := newTermTester(v, 390, 700, 0)
 	tt.Frame()
 	return v, tt
 }
@@ -51,6 +51,10 @@ func TestCopyAndPaste(t *testing.T) {
 	if !tt.HasText("Copy failed") {
 		t.Fatal(tt.Texts())
 	}
+	if got := tt.Clipboard(); got != "hello 🌐🌍\n$" {
+		t.Fatalf("failed write changed clipboard to %q", got)
+	}
+	tt.FailClipboard(nil)
 	tt.SetClipboard("pwd\n")
 	tt.Scroll(190, 670, 2000, 0)
 	tt.Frame()
@@ -232,12 +236,7 @@ func TestLongOutputAtPhoneWidth(t *testing.T) {
 func TestAuxiliaryKeysAndSampleEnd(t *testing.T) {
 	v := New(t.Context(), nil, object{"sample": true}, func() {})
 	t.Cleanup(v.Close)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).Height(48).Children(func() { v.HeaderAction(c) })
-			v.Draw(c)
-		})
-	}, 390, 700)
+	tt := newTermTester(v, 390, 700, 48)
 	frame := func() { tt.Frame(); tt.Advance(350 * time.Millisecond); tt.Frame() }
 	click := func(label string) {
 		t.Helper()
@@ -298,12 +297,7 @@ func TestDismissPendingTerminalInput(t *testing.T) {
 func TestLandscapeKeyboardKeepsFocusedTerminalVisible(t *testing.T) {
 	v := New(t.Context(), nil, object{"sample": true}, func() {})
 	t.Cleanup(v.Close)
-	screen := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).Height(56).Shrink(0).Children(func() { v.HeaderAction(c) })
-			v.Draw(c)
-		})
-	}, 390, 844)
+	screen := newTermTester(v, 390, 844, 56)
 	screen.SetInsets(48, 0, 34, 0)
 	screen.Frame()
 	if err := screen.Click("Take control"); err != nil {
