@@ -1,7 +1,9 @@
 # Sailry Code
 
 - Go commands: `unset GOROOT && export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 GOFLAGS=-mod=readonly` (or use `just vet` / `just build` / `just test`). Automated Harness boundary, import DAG, version parity, UI token, clipboard error, and locale rules live in `internal/archcheck/rules_test.go`.
-- Stay strictly within the requested scope; do not add unrequested UI, features, or refactor unrelated files. Preserve unrelated edits; commit or push only when asked.
+- Stay strictly within the requested scope; do not add unrequested UI, features, or refactor unrelated files. Preserve unrelated edits and staged work.
+- In a Git repository, verify each completed task and make a separate local commit for it by default, unless the user explicitly asks not to commit. Include only that task's changes and tests. Report the branch, commit ID, checks, and any remaining changes or blockers. A working-tree edit is not a commit, and a local commit is not a release.
+- Use the current checkout by default. If a worktree or isolated branch is used, record the original branch first. At handoff, explicitly ask whether to merge the verified commits back into that original branch and wait for approval before merging. Do not push, package, or publish unless explicitly requested.
 - Preserve accepted shell layout and copy style: do not use middot (`·`) dividers in new UI rows or item counts in tab labels; keep copy short and actionable.
 - Source, comments, logs, and public docs are English (except `README.zh-CN.md`); user reports are Chinese.
 
