@@ -1,9 +1,23 @@
+//go:build !mygo1
+
 package viewport
 
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
+
+func ClearSearch(c *ui.Context, disabled bool, clear func()) {
+	ui.Box(c.Key("clear-search")).Size(44, 44).Shrink(0).Center().Role(ui.RoleButton).Label(i18n.T("common_clear_search")).Disabled(disabled).KeepFocus().OnClick(clear).Children(func() {
+		ui.Icon(c, closeMark).Size(18, 18).TextColor(c.Theme().TextMuted)
+	})
+}
+
+type searchOwner = ui.Element
+
+func searchCache(owner searchOwner) *TextSearch {
+	return ui.Local(owner, "search", func() TextSearch { return TextSearch{} })
+}
 
 // PageTitle keeps the navigation controls stationary during recovery.
 func PageTitle(c *ui.Context, title string, recovering func() bool) {

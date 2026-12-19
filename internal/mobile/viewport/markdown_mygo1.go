@@ -1,0 +1,73 @@
+//go:build mygo1
+
+package viewport
+
+import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/sailry/sailry-code/internal/reportblock"
+)
+
+func markdownOptions(th *markdown.Theme) *markdown.Options {
+	return &markdown.Options{Theme: th, WrapCode: true, Code: map[string]func(*markdown.CodeBlockView){
+		"report": func(block *markdown.CodeBlockView) {
+			// Only this fence changes as the streamed JSON becomes complete.
+			ui.Dynamic(func() {
+				report, ok := reportblock.Parse(block.Code())
+				if !ok {
+					markdown.DefaultCodeBlock(block)
+					return
+				}
+				renderLeadReport(ui.Current(), report)
+			})
+		},
+	}, CodeBlock: func(block *markdown.CodeBlockView) {
+		box := ui.Column().Direction(ui.LeftToRight).Role(ui.RoleGroup).Style(s.Width(s.Fill), s.Background(th.CodeBlockBackground),
+			s.BorderWidth(1), s.BorderColor(th.CodeBlockBorder), s.Radius(th.CodeBlockRadius), s.Overflow(s.Clip))
+		if block.Language != "" {
+			box.Label(block.Language)
+		}
+		box.Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 6, 0, th.FontSize*th.CodeBlockPadding), s.Gap(6)).Children(func() {
+				ui.Text(block.Language).Style(flexColumn, singleLine, s.FontSize(14), s.TextColor(th.Muted)).Unselectable()
+				block.CopyButton().Style(s.MinHeight(44), s.MinWidth(44), s.Shrink(0))
+			})
+			block.Body()
+		})
+	}}
+}
+
+func renderLeadReport(c *ui.Context, report reportblock.Report) {
+	ui.Column().Key("lead-report").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		for i, project := range report.Projects {
+			if i > 0 {
+				ui.Box().Key(fmt.Sprintf("divider-%d", i)).Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
+			}
+			ui.Column().Key(fmt.Sprintf("project-%d", i)).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Key("heading").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(reportName(project)).Key("name").Style(s.FontSize(15), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+					if health := mobileReportHealth(project.Health); health != "" {
+						ui.Text(health).Key("health").Style(s.FontSize(14), s.SingleLine(true), s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0))
+					}
+				})
+				if summary := strings.TrimSpace(project.Summary); summary != "" {
+					ui.Text(summary).Key("summary").Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(s.Palette.Text))
+				}
+				renderReportLists(c, project)
+			})
+		}
+	})
+}
+
+func renderMobileReportList(_ *ui.Context, key, title string, clean []string) {
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.Text(title).Key("label").Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+		for i, item := range clean {
+			ui.Text("• "+item).Key(fmt.Sprintf("item-%d", i)).Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.4), s.TextColor(s.Palette.Text))
+		}
+	})
+}

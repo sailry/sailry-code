@@ -5,23 +5,17 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
 var SearchIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>`))
 
-func ClearSearch(c *ui.Context, disabled bool, clear func()) {
-	ui.Box(c.Key("clear-search")).Size(44, 44).Shrink(0).Center().Role(ui.RoleButton).Label(i18n.T("common_clear_search")).Disabled(disabled).KeepFocus().OnClick(clear).Children(func() {
-		ui.Icon(c, closeMark).Size(18, 18).TextColor(c.Theme().TextMuted)
-	})
-}
-
 // TextSearch retains normalized text for the lifetime of the open search. Reuse
 // unchanged rows across keystrokes and frames, including while a reply grows.
 type TextSearch struct {
-	query string
-	rows  []searchRow
-	bytes int
+	query    string
+	rows     []searchRow
+	bytes    int
+	filtered any
 }
 
 type searchRow struct {
@@ -29,8 +23,10 @@ type searchRow struct {
 	hit                        bool
 }
 
-func SearchFor(owner ui.Element, query string, count int) *TextSearch {
-	cache := ui.Local(owner, "search", func() TextSearch { return TextSearch{} })
+// SearchFor prepares the open search's cache. With MyGo 1, pass the same
+// *TextSearch for the lifetime of the search, not a new one per query.
+func SearchFor(owner searchOwner, query string, count int) *TextSearch {
+	cache := searchCache(owner)
 	cache.Prepare(query, count)
 	return cache
 }
@@ -89,11 +85,16 @@ type filteredSnapshot[T any] struct {
 // FilterSnapshot avoids walking the catalog on scroll and animation frames.
 // Use only with immutable snapshots replaced as a whole on refresh. Live
 // messages and editable rows must keep using TextSearch.Matches directly.
-func FilterSnapshot[T any](owner ui.Element, filter *TextSearch, all []T, matches func(int, T) bool) []T {
-	result := ui.Local(owner, "filtered", func() filteredSnapshot[T] { return filteredSnapshot[T]{} })
+func FilterSnapshot[T any](owner searchOwner, filter *TextSearch, all []T, matches func(int, T) bool) []T {
+	cache := searchCache(owner)
 	if len(all) == 0 || filter.Query() == "" {
-		*result = filteredSnapshot[T]{}
+		cache.filtered = nil
 		return all
+	}
+	result, ok := cache.filtered.(*filteredSnapshot[T])
+	if !ok {
+		result = &filteredSnapshot[T]{}
+		cache.filtered = result
 	}
 	if result.first != &all[0] || result.size != len(all) || result.query != filter.Query() {
 		result.first, result.size, result.query = &all[0], len(all), filter.Query()
