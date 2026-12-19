@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
@@ -102,7 +101,7 @@ func TestDemoContact(t *testing.T) {
 	v := New(t.Context(), nil, scope, nil, func() {})
 	defer v.Close()
 	v.name = "Default"
-	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 380, 820)
+	tt := newTester(t, v, 380, 820)
 	for _, label := range []string{"One", "Two", "Set lead", "Save"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%v: %v", err, tt.Texts())

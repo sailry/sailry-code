@@ -38,7 +38,8 @@ type View struct {
 	exit                                                  func()
 	bots                                                  []inbox.Bot
 	models                                                []inbox.ModelOption
-	scroll                                                ui.ScrollState
+	scroll                                                *ui.ScrollState
+	signals                                               *viewSignals
 	kind, id, name, description, instructions, icon, lead string
 	revision                                              int64
 	original, model, overrides                            obj
@@ -122,11 +123,13 @@ func (v *View) Back() bool {
 	}
 	if v.picking != "" {
 		v.picking = ""
+		v.publish()
 		return true
 	}
 	if v.confirm && v.request == "" {
 		v.confirm = false
 		v.notice = ""
+		v.publish()
 		return true
 	}
 	return false
@@ -256,6 +259,7 @@ func (v *View) save() {
 	}
 	cmd := v.command()
 	if cmd == nil {
+		v.publish()
 		return
 	}
 	if v.client == nil {
@@ -274,6 +278,7 @@ func (v *View) save() {
 	prepared := v.request
 	v.working = true
 	v.notice = ""
+	v.publish()
 	go func() {
 		ctx, cancel := context.WithTimeout(v.ctx, 30*time.Second)
 		defer cancel()
@@ -291,12 +296,14 @@ func (v *View) save() {
 			v.working = false
 			if err != nil {
 				v.fail(err)
+				v.publish()
 				return
 			}
 			v.request = ""
 			if !v.valid(result) {
 				v.notice = i18n.T("contact_check_directory")
 				v.unavailable = true
+				v.publish()
 				return
 			}
 			v.done()
@@ -371,7 +378,7 @@ func (v *View) done() {
 
 // NavigationDepth keeps model selection separate from editing the profile.
 func (v *View) NavigationDepth() int {
-	if v.picking != "" {
+	if v.choosingModel() {
 		return 1
 	}
 	return 0

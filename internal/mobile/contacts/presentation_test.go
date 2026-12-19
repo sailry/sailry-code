@@ -26,7 +26,7 @@ func TestMemberModelPickerAndRemovalDrawer(t *testing.T) {
 	}
 	v := New(t.Context(), nil, obj{"bot": "team:group", "bots": bots, "providers": providers}, nil, func() { t.Fatal("unexpected dismissal") })
 	defer v.Close()
-	tt := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 320, 580)
+	tt := newTester(t, v, 320, 580)
 	tap := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -34,9 +34,9 @@ func TestMemberModelPickerAndRemovalDrawer(t *testing.T) {
 		}
 		tt.Advance(350 * time.Millisecond)
 	}
-	tt.Scroll(155, 435, 0, 460)
+	scrollForm(tt)
 	tt.Advance(350 * time.Millisecond)
-	before := v.scroll.Y
+	before := scrollY(v)
 	if before <= 0 || v.lead != first {
 		t.Fatal("missing scroll range or initial coordinator")
 	}
@@ -50,12 +50,12 @@ func TestMemberModelPickerAndRemovalDrawer(t *testing.T) {
 	}
 	tap("4096")
 	model := child(v.overrides, third)
-	if model["provider"] != "active" || model["model"] != "m" || child(model, "effort")["budget"] != 4096 || v.scroll.Y != before || v.NavigationDepth() != 0 {
-		t.Fatalf("selection or scroll position lost: %v, %v -> %v", model, before, v.scroll.Y)
+	if model["provider"] != "active" || model["model"] != "m" || child(model, "effort")["budget"] != 4096 || scrollY(v) != before || v.NavigationDepth() != 0 {
+		t.Fatalf("selection or scroll position lost: %v, %v -> %v", model, before, scrollY(v))
 	}
 	tap("Choose model, Three, Studio, 4096")
 	tap("Back")
-	if child(v.overrides, third)["model"] != "m" || v.scroll.Y != before {
+	if child(v.overrides, third)["model"] != "m" || scrollY(v) != before {
 		t.Fatal("back reset the member model or the form position")
 	}
 	tap("Remove")
@@ -63,7 +63,7 @@ func TestMemberModelPickerAndRemovalDrawer(t *testing.T) {
 		t.Fatal("no confirmation drawer")
 	}
 	tap("Cancel")
-	if v.confirm || v.scroll.Y != before {
+	if v.confirm || scrollY(v) != before {
 		t.Fatal("cancel did not return to the same member")
 	}
 	tap("Choose model, Three, Studio, 4096")
@@ -114,7 +114,7 @@ func TestModelGroupsUseChannelIdentityAndKeepTheSelection(t *testing.T) {
 	v := New(t.Context(), nil, obj{"kind": "role", "providers": providers}, nil, nil)
 	defer v.Close()
 	v.picking = "role"
-	s := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { v.Draw(c) }) }, 320, 650)
+	s := newTester(t, v, 320, 650)
 	s.SetInsets(48, 0, 34, 0)
 	s.Frame()
 	count := 0
@@ -140,7 +140,7 @@ func TestModelGroupsUseChannelIdentityAndKeepTheSelection(t *testing.T) {
 	tap("Choose model")
 	for _, name := range []string{"high", "one", "Other channel", "Follow default"} {
 		a, ok := s.AccessByRole(ui.RoleButton, name)
-		if !ok || a.Offscreen || a.Bounds.H < 44 || a.Checked != (name == "high" || name == "one") {
+		if !ok || a.Offscreen || a.Bounds.H < 44 || buttonSelected(a) != (name == "high" || name == "one") {
 			t.Fatalf("selection or hit target lost: %s %+v", name, a)
 		}
 	}
