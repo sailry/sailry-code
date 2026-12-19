@@ -1,3 +1,5 @@
+//go:build !mygo1
+
 package worktreesdesktop_test
 
 import (
