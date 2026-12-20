@@ -850,6 +850,37 @@ func TestBotDispatchEndToEndRealNodeAndModelInheritance(t *testing.T) {
 		t.Fatalf("Scenario 5 rebound project_task_work lost SourceGroup: %+v", reboundWork.SourceGroup)
 	}
 
+	// Done is committed before the review tool posts its signed reply. Verify
+	// the receipt in the group history before cleanup stops the real Node.
+	e2eAwait(t, 10*time.Second, "Scenario 5 signed group delivery", func() bool {
+		var history protocol.ConversationHistory
+		if err := sdktest.Inspect(node).Store().Node.Read(t.Context(), func(db *sql.Conn) error {
+			var err error
+			history, err = sdktest.ReadConversation(t.Context(), db, groupSess, nil, 100)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		link := fmt.Sprintf("sailry-task://%d)", continuedItem.ID)
+		count := 0
+		for _, entry := range history.Page.Entries {
+			for _, part := range entry.Parts {
+				text, _ := part.Data.(string)
+				if part.Kind != "text" || !strings.Contains(text, link) || !strings.Contains(text, "Continued flagship task done.") {
+					continue
+				}
+				if entry.SpeakerRole == nil || *entry.SpeakerRole != lead.ID || entry.Speaker != lead.Name {
+					t.Fatalf("continued task reported by %q, want group lead %q", entry.Speaker, lead.Name)
+				}
+				count++
+			}
+		}
+		if count > 1 {
+			t.Fatalf("continued task delivered %d times", count)
+		}
+		return count == 1
+	})
+
 	// Log concise sanitized summary of all recorded real model bindings.
 	for i, c := range router.Calls() {
 		t.Logf("call[%02d] sess=%s disc=%v prov=%s model=%s mode=%s cred=%v",
