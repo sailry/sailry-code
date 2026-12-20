@@ -113,6 +113,7 @@ func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
 	window := (&support.Node{T: t, Ctx: t.Context(), Profile: profile, Owner: owner}).Connect(native.Assemble(databases.Register))
 	w := &databaseWindow{Window: window}
+	defer databases.CheckDatabaseSignals(t, w.Tester)
 	installDatabasePackage(w, source)
 	w.clickRail("Databases")
 	w.Await("the official package shadows the registered native database page", func() bool {
@@ -130,7 +131,7 @@ func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
 	provider.ID, provider.Name, provider.Enabled = protocol.NewProviderID(), "Scripted database assistant", true
 	provider.Api, provider.Authentication, provider.Endpoint, provider.DefaultModel = protocol.ConversationModelApiChatCompletions, protocol.AuthenticationApiKey, "http://fixture.invalid/v1", "fixture"
 	model := protocol.DefaultConversationModel()
-	model.ID, model.Context, model.Output, model.Tools = "fixture", 32000, 8000, true
+	model.ID, model.Context, model.Output, model.Tools, model.CustomCapabilities = "fixture", 32000, 8000, true, true
 	provider.Models = []protocol.ConversationModel{model}
 	secret := protocol.NewSecret("fixture-key")
 	w.Do(protocol.Command{Kind: "save_provider", Data: protocol.CommandSaveProviderPayload{Provider: provider, Secret: &secret}})
@@ -148,7 +149,7 @@ func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
 	w.Await("native database assistant did not mount the saved resource session", func() bool {
 		return w.Tester.HasText("Database assistant") && w.has(ui.RoleButton, support.Label("chat_connection_history"))
 	})
-	const query = "SELECT label || '-from-assistant' AS proof FROM fixture_rows"
+	const query = "SELECT id, label || '-from-assistant' AS proof FROM fixture_rows"
 	input := `{"connection":"` + connection.ID.String() + `","sql":"` + query + `"}`
 	script.plans <- databaseModelCall{"database_query", input}
 	submit := func() protocol.Command {
@@ -163,8 +164,9 @@ func TestCodeDatabasePreservesLegacyAssistantAdmission(t *testing.T) {
 		return protocol.Command{}
 	}
 	w.Do(submit())
+	w.Click(w.control(ui.RoleButton, "History"))
 	w.Await("assistant query did not reach the native SQL log and data grid", func() bool {
-		return w.Tester.HasText("sqlite-actual-row-from-assistant") && w.Tester.HasText(query)
+		return w.Tester.HasText("sqlite-actual-row-from-assistant") && w.Tester.HasText("9223372036854775807") && w.Tester.HasText(query)
 	})
 	legacy := script.observation(t, "database_query")
 	for _, required := range []string{"database_catalog", "database_query", "database_execute", "database_connections", "database_save_connection"} {
