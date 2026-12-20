@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -13,7 +14,16 @@ import (
 func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	var mounts, renders, releases int
 	var window *ui.Context
+	var refresh func()
 	services := view.Services{
+		Async: func(f func()) bool { refresh = f; return true },
+		Prepare: func(cmd protocol.Command) protocol.Request {
+			return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+		},
+		Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+			dir := protocol.SshDirectory{Path: "/home", Entries: []protocol.FileEntry{{Name: "progress.dat"}}}
+			return protocol.Output{Kind: "ssh_outcome", Data: protocol.SshOutcome{Kind: "directory", Data: dir}}, nil
+		},
 		Post: func(f func(*ui.Context)) bool { f(window); return true },
 		MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal {
 			mounts++
@@ -63,6 +73,21 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 		if !ok || !input.Focused || input.Value != "/draft" || !tester.HasText(job.Source) {
 			t.Fatalf("lost draft or progress: %+v, %q", input, tester.Texts())
 		}
+	}
+	job.Stage = sshTransferDone
+	p.post(func(c *ui.Context) { p.onTransfersChanged(c, []transferSnapshot{job}) })
+	tester.Frame()
+	if refresh == nil || !b.pending {
+		t.Fatal("completed transfer did not request a directory refresh")
+	}
+	tester.Type("-during")
+	refresh()
+	tester.Frame()
+	tester.Type("-after")
+	tester.Frame()
+	input, ok := tester.AccessByRole(ui.RoleTextField, i18n.T(window, "ssh_remote_path"))
+	if !ok || !input.Focused || input.Value != "/draft-during-after" || !b.editing || b.pending || len(b.entries) != 1 || b.entries[0].Name != "progress.dat" {
+		t.Fatalf("directory refresh replaced the editor or missed the new file: input=%+v entries=%v", input, b.entries)
 	}
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()

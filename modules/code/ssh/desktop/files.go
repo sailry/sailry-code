@@ -155,7 +155,7 @@ func (b *sftpBrowser) beginEditPath() {
 }
 
 func (b *sftpBrowser) cancelEditPath() bool {
-	if !b.editing || b.pending {
+	if !b.editing {
 		return false
 	}
 	b.editing = false
@@ -211,29 +211,27 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 		}
 	})
 	panel.Children(func() {
-		ui.Dynamic(func() {
-			s.files.Get()
-			s.locked.Get()
-			busy := b.pending
-			locked := p.locked()
-			loaded := b.currentRevision() > 0
-
-			atRoot := b.path == "" || b.path == "/"
+		// Transfer completion can refresh this directory during editing.
+		// Keep the native field mounted; only the toolbar actions become busy.
+		ui.DynamicOn(func() bool { return s.files.Get().editing }, func(editing bool) {
+			busy := func() bool { return s.files.Get().busy }
+			locked := func() bool { return busy() || s.locked.Get() }
+			atRoot := func() bool { return b.path == "" || b.path == "/" }
 
 			ui.Row().Key("ssh-files-path").Style(style.Width(style.Fill), style.Height(40), style.Shrink(0), style.Padding(0, 8), style.Gap(4), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0), style.BorderColor(func() style.Color { return theme.Of(c).Border })).Children(func() {
-				kit.IconButton(c, icons.ArrowUp, i18n.T(c, "ssh_files_parent"), 26, false).Key("up").Style(style.Shrink(0)).Disabled(busy || atRoot).OnClick(func() {
-					if !b.pending && !atRoot {
+				kit.IconButton(c, icons.ArrowUp, i18n.T(c, "ssh_files_parent"), 26, false).Key("up").Style(style.Shrink(0)).Disabled(func() bool { return busy() || atRoot() }).OnClick(func() {
+					if !b.pending && !atRoot() {
 						p.loadBrowser(b, remoteParent(b.path), false)
 					}
 				})
 
 				pathBox := ui.Row().Key("path-row").Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(0, 4), style.Radius(func() float32 { return theme.Of(c).Radius }), style.Align(style.Center))
-				if b.editing {
+				if editing {
 					pathBox.Children(func() {
 						label := i18n.T(c, "ssh_remote_path")
 						draft := draftValue(&b.pathInput)
 						in := ui.TextInputBase(draft).Placeholder(label)
-						in.Key("path-input").Style(style.Grow(1), style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }), style.PlaceholderColor(func() style.Color { return theme.Of(c).HeadingInk() })).Label(label).Disabled(busy)
+						in.Key("path-input").Style(style.Grow(1), style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }), style.PlaceholderColor(func() style.Color { return theme.Of(c).HeadingInk() })).Label(label)
 						if b.needFocusPath {
 							in.Focus()
 							b.needFocusPath = false
@@ -253,22 +251,25 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 							return false
 						})
 						in.OnFocusLeave(func() {
-							if b.editing && !b.pending && b.cancelEditPath() {
+							if b.cancelEditPath() {
 								p.publish()
 							}
 						})
 					})
 				} else {
-					segs := b.segments()
-					labels := make([]string, len(segs))
-					for i, seg := range segs {
-						labels[i] = seg.label
-					}
 					pathBox.OnClick(func() { b.beginEditPath(); p.publish() }).Children(func() {
-						kit.Breadcrumbs(c, "pathbar", labels, busy, func(idx int) {
-							if !b.pending && idx >= 0 && idx < len(segs) {
-								p.loadBrowser(b, segs[idx].path, false)
+						ui.Dynamic(func() {
+							state := s.files.Get()
+							segs := b.segments()
+							labels := make([]string, len(segs))
+							for i, seg := range segs {
+								labels[i] = seg.label
 							}
+							kit.Breadcrumbs(c, "pathbar", labels, state.busy, func(idx int) {
+								if !b.pending && idx >= 0 && idx < len(segs) {
+									p.loadBrowser(b, segs[idx].path, false)
+								}
+							})
 						})
 					})
 				}
@@ -276,13 +277,16 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				ui.Box().Style(style.Width(1), style.Height(16), style.Shrink(0), style.Margin(0, 4), style.Background(func() style.Color { return theme.Of(c).Border }))
 
 				kit.IconButton(c, icons.Pencil, i18n.T(c, "settings_edit"), 26, false).Key("edit-path").Style(style.Shrink(0)).Disabled(busy).OnClick(func() { b.beginEditPath(); p.publish() })
-				kit.IconButton(c, icons.Upload, i18n.T(c, "files_upload"), 26, false).Key("upload").Style(style.Shrink(0)).Disabled(busy || locked).OnClick(func() {
+				kit.IconButton(c, icons.Upload, i18n.T(c, "files_upload"), 26, false).Key("upload").Style(style.Shrink(0)).Disabled(locked).OnClick(func() {
 					p.runFileAction(c, b, "upload", "")
 				})
-				kit.IconButton(c, icons.FolderPlus, i18n.T(c, "files_new_directory"), 26, false).Key("mkdir").Style(style.Shrink(0)).Disabled(busy || locked).OnClick(func() {
+				kit.IconButton(c, icons.FolderPlus, i18n.T(c, "files_new_directory"), 26, false).Key("mkdir").Style(style.Shrink(0)).Disabled(locked).OnClick(func() {
 					p.runFileAction(c, b, "new_directory", "")
 				})
-				kit.IconButton(c, icons.RotateCw, i18n.T(c, "refresh"), 26, false).Key("refresh").Style(style.Shrink(0)).Disabled(busy || (!loaded && b.errorKey == "")).OnClick(func() {
+				kit.IconButton(c, icons.RotateCw, i18n.T(c, "refresh"), 26, false).Key("refresh").Style(style.Shrink(0)).Disabled(func() bool {
+					state := s.files.Get()
+					return state.busy || (state.revision == 0 && state.err == "")
+				}).OnClick(func() {
 					if !b.pending {
 						p.loadBrowser(b, b.path, false)
 					}
