@@ -60,20 +60,6 @@ func TestSwipeBackNavigation(t *testing.T) {
 	}
 }
 
-func TestSwipeBackRespectsHorizontalContent(t *testing.T) {
-	var backs int
-	v := swipeTester(t, func() { backs++ })
-	v.Frame()
-	phoneDrag(v, 20, 76, 196, 3, false)
-	if backs != 0 {
-		t.Fatal("horizontal scroll triggered back")
-	}
-	phoneDrag(v, 20, 416, 196, 3, false)
-	if backs != 1 {
-		t.Fatalf("got %d back events", backs)
-	}
-}
-
 func TestMobileBackKey(t *testing.T) {
 	a := newApp()
 	defer a.reset()

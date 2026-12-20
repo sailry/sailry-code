@@ -9,16 +9,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
-func TestDelayedPressInHorizontalStrip(t *testing.T) {
-	v := swipeTester(t, func() { t.Error("delayed press in horizontal content triggered back") })
-	// Pause first so the scroll container has already delivered the press.
-	testFingerDown(v, 20, 76)
-	v.Advance(180 * time.Millisecond)
-	testFingerMove(v, 112, 77)
-	testFingerUp(v, 216, 79)
-	v.Advance(300 * time.Millisecond)
-}
-
 func checkAppBindings(t *testing.T, v *ui.Tester) {
 	t.Helper()
 	if len(v.Untracked())+len(v.OwnedWrites())+len(v.StaticEffects())+len(v.StoreWrites()) > 0 {

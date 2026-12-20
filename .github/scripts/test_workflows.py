@@ -391,6 +391,9 @@ class WorkflowConfigurationTests(unittest.TestCase):
         runner = (ROOT / "apps/mobile/tool/test.sh").read_text()
         self.assertIn("go vet -tags=mobileui ./internal/mobile/... ./apps/mobile", runner)
         self.assertIn("go test -tags=mobileui ./internal/mobile/... ./apps/mobile", runner)
+        touch = runner.split('== --touch', 1)[1].split('else', 1)[0]
+        for name in ("DelayedPressInHorizontalStrip", "SwipeBackRespectsHorizontalContent"):
+            self.assertIn(name, touch)
         for forbidden in ("secrets.", "mobile.yml", "upload-artifact", "tool/build.sh"):
             self.assertNotIn(forbidden, checks)
         mobile = (ROOT / ".github/workflows/mobile.yml").read_text()
