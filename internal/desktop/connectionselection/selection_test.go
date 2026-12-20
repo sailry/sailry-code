@@ -85,6 +85,9 @@ func TestSelectionContextMenuPreservesMultiSelection(t *testing.T) {
 	var selection Selection[string]
 	selection.Click("a", order, 0)
 	selection.Click("c", order, ui.Shift)
+	if got := selection.MenuTargets("d", order); !slices.Equal(got, []string{"d"}) || selection.Has("d") {
+		t.Fatalf("keyboard menu changed selection or targeted %v", got)
+	}
 	if got := selection.Context("b", order); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Fatalf("context on selected row = %v, want [a b c]", got)
 	}

@@ -89,6 +89,18 @@ func (s *Selection[K]) Context(key K, order []K) []K {
 	return s.Visible(order)
 }
 
+// MenuTargets resolves menu actions without changing selection while MyGo
+// builds the menu. A keyboard menu can target a focused, unselected row.
+func (s *Selection[K]) MenuTargets(key K, order []K) []K {
+	if s.Has(key) {
+		return s.Visible(order)
+	}
+	if slices.Contains(order, key) {
+		return []K{key}
+	}
+	return nil
+}
+
 // Clear resets the selection and its range anchor.
 func (s *Selection[K]) Clear() { var zero K; s.anchor, s.anchored = zero, false; s.rows().Clear() }
 
