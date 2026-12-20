@@ -2,6 +2,7 @@ package codehost_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -127,7 +128,23 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 				t.Fatalf("board.Item: found=%v err=%v", ok, err)
 			}
 			card = cur
-			return card.PreReviewStatus == assistant.PreReviewPassed
+			if card.PreReviewStatus != assistant.PreReviewPassed || !card.NeedsOwnerReview() {
+				return false
+			}
+			// The same task and reply are reused. Only this revision's signed
+			// group message proves that the current review has been delivered.
+			link := fmt.Sprintf("(sailry-session://%s) r%d\n", card.Assignment, card.Revision)
+			for _, entry := range readP1bConversation(t, owner, startTurn.Session).Page.Entries {
+				if entry.SpeakerRole == nil || *entry.SpeakerRole != lead.ID {
+					continue
+				}
+				for _, part := range entry.Parts {
+					if text, ok := part.Data.(string); ok && part.Kind == "text" && strings.Contains(text, link) && strings.Contains(text, "Execution resumed and completed.") {
+						return true
+					}
+				}
+			}
+			return false
 		})
 		return card
 	}
@@ -194,6 +211,7 @@ func TestAnswerTaskQuestionFromGroupChatAndCardAnswerRPC(t *testing.T) {
 		t.Fatalf("card_answer RPC did not clear NeedsInput: %+v", res)
 	}
 	waitWorker(3)
+	waitPreReview()
 }
 
 // TestDispatchWithOrchestrationAndContinueDoneTask exercises the real Harness
