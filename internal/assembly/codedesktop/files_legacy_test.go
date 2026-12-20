@@ -45,6 +45,7 @@ func TestLegacyFilesReleaseRoutingAndPreferences(t *testing.T) {
 	old := "plugin:" + n.Owner.ID().String() + "/files"
 	page := string(native.FilesPage)
 	harness := n.Connect(fixtures.HarnessAssembly())
+	defer checkWindowSignals(t, harness.Tester)
 	harness.App.SetWelcome(true)
 	harness.Notify()
 	if harness.App.NativePageEnabled(native.FilesPage) {
@@ -66,6 +67,7 @@ func TestLegacyFilesReleaseRoutingAndPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := n.Connect(codedesktop.Assembly())
+	defer checkWindowSignals(t, code.Tester)
 	var order []string
 	var pins map[string]bool
 	code.Await("the legacy rail choice was not copied to the native page", func() bool {
@@ -116,6 +118,7 @@ func testLegacyAndNativeFiles(t *testing.T, assembly node.Assembly) {
 		t.Fatal(err)
 	}
 	harness := n.Connect(fixtures.HarnessAssembly())
+	defer checkWindowSignals(t, harness.Tester)
 	harnessRequests := observeFilesFixtureRequests(harness)
 	harness.App.SetWelcome(true)
 	if harness.App.NativePageEnabled(native.FilesPage) {
@@ -131,6 +134,7 @@ func testLegacyAndNativeFiles(t *testing.T, assembly node.Assembly) {
 	harness.App.RevealDetails()
 	harness.Notify()
 	code := n.Connect(codedesktop.Assembly())
+	defer checkWindowSignals(t, code.Tester)
 	codeRequests := observeFilesFixtureRequests(code)
 	code.App.SetWelcome(true)
 	code.OpenSession(session)

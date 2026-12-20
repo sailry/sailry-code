@@ -47,6 +47,7 @@ func TestLegacyFilesInstalledDesktopWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := n.Connect(fixtures.HarnessAssembly())
+	defer checkWindowSignals(t, w.Tester)
 	requests := observeFilesFixtureRequests(w)
 	w.App.SetWelcome(true)
 	w.Notify()
