@@ -312,6 +312,21 @@ func TestRoutedBotUsesSourceTurnModelWithoutDefaults(t *testing.T) {
 		page := nodetest.Do[nativeprotocol.ProjectTaskWorkPage](t, desk, nodetest.DecodeCommand(t, "list_project_task_work", map[string]any{"task": receipt.Work.ID}))
 		return len(page.Tasks) == 1 && page.Tasks[0].Detail == report
 	})
+	// Without defaults there is no model for a separate pre-review. The
+	// executor result must reach the original chat via the direct fallback.
+	waitP1b(t, 10*time.Second, "signed fallback report in source Bot conversation", func() bool {
+		for _, entry := range readP1bConversation(t, desk, turn.Session).Page.Entries {
+			if entry.SpeakerRole == nil || *entry.SpeakerRole != role.ID || entry.Speaker != role.Name {
+				continue
+			}
+			for _, part := range entry.Parts {
+				if text, ok := part.Data.(string); ok && part.Kind == "text" && strings.Contains(text, report) {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	direct := protocol.NewRequest(desk.ID(), protocol.Command{Kind: "start_project_task", Data: &nativeprotocol.StartProjectTaskInput{
 		Project: project.ID, ExecutionNode: &id, Role: &nativeprotocol.RoleReference{ID: role.ID, Revision: role.Revision},
 		Message: "An independent board request",
