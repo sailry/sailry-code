@@ -298,7 +298,7 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 }
 
 func renderImportBadge(c *ui.Context, key, label string, fg, bg style.Color) ui.Element {
-	return ui.Row().Key(key).Style(style.Padding(2, 6), style.Radius(theme.Of(c).Radius/2), style.Background(bg), style.Shrink(0)).Children(func() {
+	return ui.Row().Key(key).Style(style.Padding(2, 6), style.Radius(func() float32 { return theme.Of(c).Radius / 2 }), style.Background(bg), style.Shrink(0)).Children(func() {
 		ui.Text(label).Style(style.FontSize(kit.CaptionFont), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 	})
 }
