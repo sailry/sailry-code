@@ -91,10 +91,15 @@ func (pr *repository) drawGraph(c *ui.Context, commits []graphCommit, gutter flo
 			for i, cm := range pr.Data.Repo.Commits {
 				row := pr.commitRow(c, cm, commits[i].Message, selected).Style(s.Height(height), s.Shrink(0))
 				kit.Tooltip(c, row, pr.commitTip(c, cm, now))
+				var chosen bool
+				ui.Watch(func() bool { return selected.Is(cm.ID) }, func(on, _ bool) {
+					chosen = on
+					row.Repaint()
+				})
 				row.Draw(func(pt *ui.Painter, r ui.Rect) {
 					p := theme.Of(c)
 					fill := p.Hover
-					if selected.Is(cm.ID) {
+					if chosen {
 						fill = p.Selected()
 					} else if !pt.Hovered() {
 						return

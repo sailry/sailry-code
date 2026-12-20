@@ -1,0 +1,59 @@
+package desktop
+
+import (
+	"image/color"
+	"testing"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-harness/sdk/desktop/native"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
+)
+
+func TestGitGraphRepaintsBothRowsOnSelectionChange(t *testing.T) {
+	commits := []native.WorkspaceCommit{
+		{ID: "0123456789", Message: "first", Parents: []string{"abcdef0123"}},
+		{ID: "abcdef0123", Message: "second", Parents: []string{}},
+	}
+	pr := viewOf(&native.Project{ID: "test", Data: &native.WorkspaceData{Repo: native.WorkspaceRepository{Commits: commits}}})
+	pr.view.side = 420
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		ui.Column().Style(s.Size(s.Fill)).Children(func() { pr.history(c, true) })
+	}, 420, 320)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	var rows [2]ui.Rect
+	for i, commit := range commits {
+		n, ok := tt.AccessByRole(ui.RoleListItem, commit.Message)
+		if !ok || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+			t.Fatalf("missing row %q: %+v", commit.Message, n)
+		}
+		rows[i] = n.Bounds
+	}
+	// Sample empty space between the short subjects and their hashes. Move
+	// away before sampling: neither row should be drawing its hover fill.
+	pixels := func() [2]color.RGBA {
+		tt.MoveTo(ui.Point{X: 200, Y: 300})
+		tt.Frame()
+		img := tt.Image()
+		var colors [2]color.RGBA
+		for i, r := range rows {
+			colors[i] = img.RGBAAt(int(r.X+r.W/2), int(r.Y+r.H/2))
+		}
+		return colors
+	}
+	before := pixels()
+	click := func(r ui.Rect) {
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+	click(rows[0])
+	first := pixels()
+	click(rows[1])
+	second := pixels()
+	if first[0] == before[0] || first[1] != before[1] || second[0] != before[0] || second[1] == before[1] {
+		t.Fatalf("selection fill did not move: before=%v first=%v second=%v", before, first, second)
+	}
+}
