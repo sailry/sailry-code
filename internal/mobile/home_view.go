@@ -705,7 +705,7 @@ func (a *app) appearanceView(c *ui.Context) {
 				active := func() bool { return mode.Get() == option }
 				button(ui.Column().Selected(active).Style(homeFlex, s.Gap(10), s.Align(s.Center)), name, a.action(func() { a.chooseMode(option) })).Children(func() {
 					ui.Box().Style(s.Width(s.Fill), s.Height(143), s.BorderWidth(1.5), s.BorderColor(t.Border), s.When(active, s.BorderColor(t.Accent)), s.Radius(17), s.Padding(3)).Children(func() {
-						preview := ui.Box().Style(s.Size(s.Fill)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) { current.Get().preview(pt, r, option) })
+						preview := ui.Box().Style(s.Size(s.Fill)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) { current.Peek().preview(pt, r, option) })
 						ui.Effect(func() { current.Get(); preview.Repaint() })
 					})
 					label(c, name, 14, t.Text).Style(s.When(active, s.TextColor(t.Accent)))

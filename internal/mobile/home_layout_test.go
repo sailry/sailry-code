@@ -97,6 +97,7 @@ func TestAppearanceSamplesRepresentTheirOwnModes(t *testing.T) {
 	before := v.Image()
 	tap(t, v, "Dark")
 	after := v.Image()
+	checkAppBindings(t, v)
 	for _, name := range []string{"Light", "Dark", "System"} {
 		button, ok := v.AccessByRole(ui.RoleButton, name)
 		if !ok || button.Checked != (name == "Dark") {
