@@ -90,7 +90,7 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *args]).returncode)
     @classmethod
     def tool(cls, name, source):
         path = cls.tools / name
-        path.write_text(f"#!{sys.executable}\n" + source)
+        path.write_text(f"#!{sys.executable} -B\n" + source)
         path.chmod(0o755)
 
     def resolve(self, version="v0.1.0", origin=None, replace=False, dependency_version=None, crlf=False, module_dir=None):
@@ -263,7 +263,7 @@ class MobileReleaseTests(unittest.TestCase):
             root = Path(temporary)
             build, sleep = root / "apps/mobile/tool/build.sh", root / "sleep"
             build.parent.mkdir(parents=True)
-            build.write_text(f'exec "{sys.executable}" - "$@" <<\'PYTHON\'\n' + '''import os, sys
+            build.write_text(f'exec "{sys.executable}" -B - "$@" <<\'PYTHON\'\n' + '''import os, sys
 from pathlib import Path
 expected = ["android", "--distribution"] if os.environ["DISTRIBUTION"] == "true" else ["android"]
 assert sys.argv[1:] == expected
@@ -476,7 +476,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="code-integration-entry-") as temporary:
             root = Path(temporary)
             tool = root / "go"
-            tool.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+            tool.write_text(f"#!{sys.executable} -B\n" + '''import json, os, sys
 from pathlib import Path
 Path(os.environ["FIXTURE_OUTPUT"]).write_text(json.dumps(sys.argv[1:]))
 raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
@@ -559,7 +559,7 @@ raise SystemExit(int(os.environ["FIXTURE_STATUS"]))
         linux = [engine, node, "./modules/code/worktrees/node", "./modules/code/terminal/service", "./internal/assembly/codehost"]
         with tempfile.TemporaryDirectory(prefix="code-repository-integration-") as temporary:
             tool = Path(temporary) / "go"
-            tool.write_text(f"#!{sys.executable}\n" + 'import json, os, sys\nprint(json.dumps([os.environ["GOPROXY"], *sys.argv[1:]]))\n')
+            tool.write_text(f"#!{sys.executable} -B\n" + 'import json, os, sys\nprint(json.dumps([os.environ["GOPROXY"], *sys.argv[1:]]))\n')
             tool.chmod(0o755)
             zsh = Path(temporary) / "zsh"
             zsh.write_text("#!/bin/sh\nexit 0\n")

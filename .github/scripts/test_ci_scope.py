@@ -29,7 +29,7 @@ class ScopeTests(unittest.TestCase):
         self.output, self.event = root / "output", root / "event.json"
         self.response, self.requests = root / "response.json", root / "requests"
         curl = tools / "curl"
-        curl.write_text(f"#!{sys.executable}\n" + r'''import os, sys
+        curl.write_text(f"#!{sys.executable} -B\n" + r'''import os, sys
 from pathlib import Path
 Path(os.environ["FIXTURE_REQUESTS"]).write_text("\n".join(sys.argv[1:]))
 response = Path(os.environ["FIXTURE_RESPONSE"])

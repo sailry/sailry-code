@@ -182,7 +182,7 @@ raise SystemExit(subprocess.run([os.environ["FIXTURE_GIT"], *options, *args], en
 
     @staticmethod
     def tool(path, source):
-        path.write_text(f"#!{sys.executable}\n" + source)
+        path.write_text(f"#!{sys.executable} -B\n" + source)
         path.chmod(0o755)
 
     def bootstrap(self, *arguments, **environment):
