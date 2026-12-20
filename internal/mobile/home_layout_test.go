@@ -114,6 +114,50 @@ func TestAppearanceSamplesRepresentTheirOwnModes(t *testing.T) {
 	}
 }
 
+func TestBrandChangeRepaintsAllAppearanceSamples(t *testing.T) {
+	a := newApp()
+	a.startDemo()
+	defer a.reset()
+	initial, next := brands[0], brands[1]
+	a.page, a.mode, a.brand = themes, mygo.ThemeLight, initial.key
+	v := newTester(t, a.view, 390, 844)
+	v.SetInsets(48, 0, 34, 0)
+	check := func(brand brandColor) {
+		t.Helper()
+		v.Frame()
+		frame := v.Image()
+		// Sample the solid outgoing bubble, away from the selection border
+		// and on both sides of the system preview's day/night split.
+		for _, sample := range []struct {
+			name string
+			x    float32
+			fill viewColor
+		}{
+			{"Light", .42, brand.day.Accent},
+			{"Dark", .68, brand.nightFill},
+			{"System", .42, brand.day.Accent},
+			{"System", .68, brand.nightFill},
+		} {
+			button, ok := v.AccessByRole(ui.RoleButton, sample.name)
+			if !ok || button.Offscreen {
+				t.Fatalf("missing %s preview", sample.name)
+			}
+			r := button.Bounds
+			x, y := int(r.X+sample.x*r.W), int(r.Y+34)
+			got, want := frame.RGBAAt(x, y), sample.fill
+			if got.R != want.R || got.G != want.G || got.B != want.B {
+				t.Fatalf("%s preview for %s at (%d,%d): got %v, want %v", sample.name, brand.key, x, y, got, want)
+			}
+		}
+		checkAppBindings(t, v)
+	}
+	check(initial)
+	if err := v.Click(next.name.Text()); err != nil {
+		t.Fatal(err)
+	}
+	check(next)
+}
+
 func TestSearchAcrossFiltersRestoresInbox(t *testing.T) {
 	a := newApp()
 	a.startDemo()
