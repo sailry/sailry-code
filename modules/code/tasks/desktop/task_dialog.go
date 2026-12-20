@@ -19,20 +19,18 @@ const (
 	taskDialogSplitWidth = 670
 )
 
-func wideTaskDialog(c *ui.Context) bool {
-	w := c.Size().Get().Width
+func wideTaskDialog(w float32) bool {
 	return w-48 >= taskDialogSplitWidth
 }
 
 // The document and properties share the available height. Only the body
 // scrolls, leaving the task identity and decision controls in place.
-func renderTaskDialogBody(c *ui.Context, bv *boardView, item service.Item, project string, inset float32, body func()) {
+func renderTaskDialogBody(c *ui.Context, bv *boardView, item service.Item, project string, inset, w float32, body func()) {
 	p := theme.Of(c)
-	w := c.Size().Get().Width
 	meta, known := bv.executorInfo(cmp.Or(item.ContactExecutor(), item.SourceGroup))
 	hasOwner := known && meta.Name != ""
 	hasProperties := hasOwner || project != "" || item.UpdatedAt > 0 || item.Branch != "" || item.ExternalRefs.Len() > 0
-	split := wideTaskDialog(c)
+	split := wideTaskDialog(w)
 	properties := func() {
 		attrs := ui.Column().Key("properties").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Padding(18, 20))
 		if !split {

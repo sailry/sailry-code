@@ -960,17 +960,17 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 			selectedRevision = item.Revision
 		}
 		inset := float32(kit.PanelInset)
+		size := c.Size().Get()
 		if dialog {
-			h := c.Size().Get().Height
-			panel.Style(style.MaxHeight(min(h-52, 680)))
-			if wideTaskDialog(c) {
+			panel.Style(style.MaxHeight(min(size.Height-52, 680)))
+			if wideTaskDialog(size.Width) {
 				inset = 24
 			} else {
 				inset = 16
 			}
 		} else {
 			panel.Style(style.Height(style.Fill))
-			if c.Size().Get().Width >= 360 {
+			if size.Width >= 360 {
 				inset = 18
 			}
 		}
@@ -1225,7 +1225,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 				})
 			}
 			if dialog {
-				renderTaskDialogBody(c, bv, item, projName, inset, body)
+				renderTaskDialogBody(c, bv, item, projName, inset, size.Width, body)
 			} else {
 				kit.InspectorScroll(c).TrackScroll(scroll).Key("task-detail-scroll").Style(style.Padding(4, inset, 20, inset)).Children(body)
 			}
@@ -1236,7 +1236,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 				}
 				ui.Dynamic(func() {
 					detail.review.read()
-					renderTaskDecisionFooter(c, panel, bv, item, ask, mdProps, inset, dialog)
+					renderTaskDecisionFooter(c, panel, bv, item, ask, mdProps, inset, dialog, size.Width)
 				})
 			} else if options {
 				taskDecisionBar(c, "ask-footer", inset, dialog).Children(func() {
@@ -1255,14 +1255,14 @@ func taskDecisionBar(c *ui.Context, key string, inset float32, dialog bool) ui.E
 	return footer
 }
 
-func renderTaskDecisionFooter(c *ui.Context, panel ui.Element, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool) {
+func renderTaskDecisionFooter(c *ui.Context, panel ui.Element, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool, width float32) {
 	label, act := taskReviewAction(c, panel, bv, item, bv.canWriteTasks())
 	canCancel := !item.Finished() && bv.canWriteTasks()
 	if act == nil && ask == "" && !canCancel {
 		return
 	}
 	pal := theme.Of(c)
-	inline := dialog && wideTaskDialog(c)
+	inline := dialog && wideTaskDialog(width)
 	footer := taskDecisionBar(c, "footer", inset, dialog)
 	if inline {
 		footer.Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.End))

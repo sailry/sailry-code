@@ -65,6 +65,20 @@ func TestTaskDialogProperties(t *testing.T) {
 			} else if owner.Y < criteria.Y+criteria.H || dialog.X < 23 {
 				t.Fatalf("expected stacked layout: %v %v %v", dialog, owner, criteria)
 			}
+			if width == 640 {
+				// Resize the same mounted dialog across both property layouts.
+				tt.Resize(960, 820)
+				frame()
+				wideTitle := bounds(ui.RoleText, item.Title)
+				if wideOwner := bounds(ui.RoleText, "Owner"); wideOwner.X < wideTitle.X+wideTitle.W || wideOwner.Y != wideTitle.Y {
+					t.Fatalf("resize did not split the properties: %v %v", wideTitle, wideOwner)
+				}
+				tt.Resize(320, 820)
+				frame()
+				if bounds(ui.RoleText, "Project").Y <= bounds(ui.RoleText, "Owner").Y {
+					t.Fatal("narrow resize did not stack property fields")
+				}
+			}
 			if width != 960 {
 				return
 			}

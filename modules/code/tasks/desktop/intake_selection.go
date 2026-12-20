@@ -62,8 +62,6 @@ func (v *intakeWindow) selectAll() {
 }
 
 func (v *intakeWindow) pick(key string, mods ui.Modifiers) {
-
-	defer v.selectionChanged.bump()
 	v.selection.cached = nil
 	add := mods&(ui.Super|ui.Ctrl) != 0
 	shift := mods&ui.Shift != 0
@@ -153,14 +151,17 @@ func (v *intakeWindow) copyIDs(c *ui.Context, ids []string) {
 }
 
 func (v *intakeWindow) inboxMenu(c *ui.Context, m *ui.Menu, row intakeRow) {
+	// MyGo builds the menu in a read-only scope. Compute its target now,
+	// then notify the list and inspector outside the menu builder.
 	// macOS routes Ctrl-click through the context action instead of OnClick.
 	if row.tab == pendingTab && c.Modifiers()&ui.Ctrl != 0 {
 		v.pick(row.key, c.Modifiers())
+		c.Post(v.selectionChanged.bump)
 		return
 	}
 	if !v.picked(row.key) {
 		v.selectOne(row.key)
-		v.selectionChanged.bump()
+		c.Post(v.selectionChanged.bump)
 	}
 	// Inbox keys are directly readable by read_inbox_detail, even for
 	// external feedback that hasn't been converted to a task yet.

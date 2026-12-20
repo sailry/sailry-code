@@ -92,7 +92,8 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 	answerFailed := i18n.T(c, "tasks_ask_answer_failed")
 
 	ui.Dynamic(func() {
-		busy := st.submitting.Get() || st.cancelling.Get()
+		submitting := st.submitting.Get()
+		busy := submitting || st.cancelling.Get()
 		selected := st.selected.Get()
 
 		if !footer {
@@ -132,7 +133,6 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 					})
 				})
 			}
-			submitting := st.submitting.Get()
 			kit.PrimaryBusy(c, confirmLabel, busy || finalAnswer == "" || bv == nil, submitting).Key("confirm").OnClick(func() {
 				if bv == nil || finalAnswer == "" {
 					return

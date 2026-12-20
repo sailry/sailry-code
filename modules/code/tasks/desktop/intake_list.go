@@ -348,6 +348,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 	line := ui.ButtonBase().Key(r.key).Label(strings.Join([]string{r.title, label, name, meta.Name}, " ")).Style(style.Width(style.Fill), style.MinWidth(0), style.Height(70), style.PaddingX(9), style.Gap(12), style.Radius(8), style.Align(style.Center), style.Cursor(style.CursorPointer))
 	line.OnClick(func() {
 		v.pick(r.key, c.Modifiers())
+		v.selectionChanged.bump()
 		if app := v.b.router.activeApp(); app != nil {
 			app.RevealDetails()
 			app.Notify()

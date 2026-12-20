@@ -98,7 +98,14 @@ func TestFeedbackListSelection(t *testing.T) {
 	}
 	pick(1, 0, 1)
 	pick(3, ui.Shift, 3)
+	before := len(tt.OwnedWrites())
 	copyIDs("Alert 005", "triage/6")
+	if writes := tt.OwnedWrites()[before:]; len(writes) != 0 {
+		t.Fatalf("context-menu selection wrote signals during render: %v", writes)
+	}
+	if v.selected != "triage/6" || len(v.selectedFeedback()) != 1 {
+		t.Fatal("context menu did not select the single target")
+	}
 	if err := tt.RightClick("Alert 005"); err != nil {
 		t.Fatal(err)
 	}
