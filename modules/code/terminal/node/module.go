@@ -74,11 +74,25 @@ func (module) OpenModuleService(ctx context.Context, _ string) (node.ModuleServi
 		return nil, err
 	}
 	svc := terminalservice.New(ctx, host.LocalNodeID(), func(c context.Context, info protocol.TerminalInfo) {
-		if err := host.SaveTerminal(c, info, true); err != nil && c.Err() == nil {
+		if err := publishInventory(ctx, c, info, host.SaveTerminal); err != nil {
 			logging.Warn("terminal", "inventory_update_failed", logging.ErrorDetail(err))
 		}
 	})
 	return &serviceHandle{svc: svc}, nil
+}
+
+// A terminal outlives its launch request, but inventory notifications must
+// stop with the module. The Node no longer admits writes during shutdown.
+func publishInventory(lifetime, launch context.Context, info protocol.TerminalInfo, save func(context.Context, protocol.TerminalInfo, bool) error) error {
+	if lifetime.Err() != nil {
+		return nil
+	}
+	err := save(launch, info, true)
+	var fault *protocol.Fault
+	if lifetime.Err() != nil && errors.As(err, &fault) && fault.Code == protocol.ErrorCodeUnavailable {
+		return nil
+	}
+	return err
 }
 
 func (*serviceHandle) AllowProfileScope() bool { return true }
