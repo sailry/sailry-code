@@ -39,6 +39,7 @@ func TestRailFilesAndGitProjection(t *testing.T) {
 	write("first line\n" + change + "\n")
 
 	w := support.Open(t, codehost.Assembly(), codedesktop.Assembly())
+	defer checkWindowSignals(t, w.Tester)
 	project := w.CreateProject("Rail workspace", folder)
 	session := w.OpenProjectSession(project.ID)
 	app := w.App
