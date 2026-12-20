@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -127,6 +128,56 @@ func TestIntakeWorkspace(t *testing.T) {
 		if !d.open || provider != kind.Provider() || len(d.selected) != 1 {
 			t.Fatal("wrong table account or lost draft", provider)
 		}
+	}
+}
+
+// Mount only the details pane so the list poll cannot deliver a fresh copy
+// between clicks. The scheduler returns its new revision with each save.
+func TestReportActionsBeforeListRefresh(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.fetching = true
+	plan := service.ReportPlan{ID: "daily", Revision: 1, Name: "Daily brief", Frequency: "daily", Timezone: "UTC"}
+	v := intakeWindow{b: b, tab: plansTab}
+	v.reports.data.Plans = []service.ReportPlan{plan}
+	b.services = view.Services{
+		Prepare: func(cmd protocol.Command) protocol.Request { return protocol.NewRequest(protocol.NodeID{1}, cmd) },
+		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+			call := req.Command.Data.(*protocol.NativeModuleCall)
+			var next service.ReportPlan
+			if err := json.Unmarshal(call.Input, &next); err != nil {
+				t.Fatal(err)
+			}
+			if call.Action != "project_report_save" || next.ID != plan.ID || next.Revision != plan.Revision || next.Paused == plan.Paused {
+				t.Fatalf("%s sent %+v after %+v", call.Action, next, plan)
+			}
+			plan = next
+			plan.Revision++
+			raw, err := json.Marshal(plan)
+			return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
+		},
+	}
+	catalog := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Dark)
+		ui.Dynamic(func() {
+			v.indexReports(c)
+			v.details(c)
+		})
+	}, 400, 740)
+	defer tt.Close()
+	tt.SetLocale("en")
+	for _, key := range []string{"tasks_plan_pause", "tasks_plan_resume"} {
+		btn, ok := tt.AccessByRole(ui.RoleButton, catalog.In("en", key))
+		if !ok || btn.Disabled || btn.Offscreen {
+			t.Fatalf("missing enabled %s before list refresh: %v", key, tt.Texts())
+		}
+		tt.ClickAt(btn.Bounds.Center())
+		tt.Frame()
+	}
+	if plan.Revision != 3 || plan.Paused || *v.reports.plans[0].plan != plan {
+		t.Fatalf("scheduler and displayed plan disagree: %+v, %+v", plan, v.reports.plans[0].plan)
 	}
 }
 

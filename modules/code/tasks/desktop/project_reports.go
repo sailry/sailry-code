@@ -269,7 +269,7 @@ func (d *reportEditor) syncFrequency() {
 	}
 }
 
-func (v *intakeWindow) saveReport(p service.ReportPlan, deleting bool) {
+func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting bool) {
 	r := &v.reports
 	if r.busy {
 		return
@@ -283,11 +283,7 @@ func (v *intakeWindow) saveReport(p service.ReportPlan, deleting bool) {
 		action = "project_report_delete"
 	}
 	var saved service.ReportPlan
-	v.b.runAsyncMutation(func(s view.Services) error {
-		var err error
-		saved, err = callTasksModule[service.ReportPlan](s, context.Background(), action, protocol.ProjectID{}, p)
-		return err
-	}, func(err error) {
+	apply := func(err error) {
 		r.busy = false
 		defer r.busyChanged.bump()
 		defer r.editorChanged.bump()
@@ -301,6 +297,21 @@ func (v *intakeWindow) saveReport(p service.ReportPlan, deleting bool) {
 			}
 			return
 		}
+		// Publish the scheduler's revision before the next action is enabled.
+		// The list refresh can finish after a second click (or fail entirely).
+		i := slices.IndexFunc(r.data.Plans, func(plan service.ReportPlan) bool { return plan.ID == p.ID })
+		switch {
+		case deleting:
+			if i >= 0 {
+				r.data.Plans = slices.Delete(r.data.Plans, i, i+1)
+			}
+		case i >= 0:
+			r.data.Plans[i] = saved
+		default:
+			r.data.Plans = append(r.data.Plans, saved)
+		}
+		v.indexReports(c)
+		defer r.rowsChanged.bump()
 		if v.tab == plansTab && !deleting {
 			v.selected = saved.ID
 			if r.editor != nil {
@@ -309,6 +320,14 @@ func (v *intakeWindow) saveReport(p service.ReportPlan, deleting bool) {
 			}
 		}
 		r.editor = nil
+	}
+	v.b.runAsyncMutation(func(s view.Services) error {
+		var err error
+		saved, err = callTasksModule[service.ReportPlan](s, context.Background(), action, protocol.ProjectID{}, p)
+		return err
+	}, func(err error) {
+		// The mutation callback can run on a worker if the host is closing.
+		c.Post(func() { apply(err) })
 	})
 }
 
@@ -364,7 +383,7 @@ func (v *intakeWindow) reportDialog(c *ui.Context) {
 				ui.Dynamic(func() {
 					d.validity.read()
 					valid := d.deleting || v.validReport(d)
-					kit.PrimaryBusy(c, i18n.T(c, action), locked || !valid, r.busy).Key("save").OnClick(func() { v.saveReport(*p, d.deleting) })
+					kit.PrimaryBusy(c, i18n.T(c, action), locked || !valid, r.busy).Key("save").OnClick(func() { v.saveReport(c, *p, d.deleting) })
 				})
 			})
 		}, kit.DialogOptions{Close: closeDialog})
@@ -606,7 +625,7 @@ func (v *intakeWindow) reportDetails(c *ui.Context, row *intakeRow) {
 				kit.IconButton(c, icons.Trash, i18n.T(c, "tasks_plan_delete"), 32, false).Key("delete").Disabled(locked).OnClick(func() { v.openReport(*p, true) })
 				ui.Spacer()
 				kit.IconButton(c, icons.Pencil, i18n.T(c, "tasks_plan_edit"), 32, false).Key("edit").Disabled(locked).OnClick(func() { v.openReport(*p, false) })
-				kit.IconButton(c, icon, i18n.T(c, label), 32, false).Key("pause").Disabled(locked).OnClick(func() { next := *p; next.Paused = !next.Paused; v.saveReport(next, false) })
+				kit.IconButton(c, icon, i18n.T(c, label), 32, false).Key("pause").Disabled(locked).OnClick(func() { next := *p; next.Paused = !next.Paused; v.saveReport(c, next, false) })
 			})
 		}
 	})
