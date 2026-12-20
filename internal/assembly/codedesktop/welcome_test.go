@@ -13,6 +13,26 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestWelcomeProviderCatalog(t *testing.T) {
+	w := support.Open(t, codehost.Assembly(), codedesktop.Assembly())
+	defer checkWindowSignals(t, w.Tester)
+	w.App.SetWelcome(false)
+	w.Notify()
+	button := func(label string, guide bool) ui.AccessInfo {
+		t.Helper()
+		var entry ui.AccessInfo
+		w.Await("missing welcome flow button "+label, func() bool {
+			var ok bool
+			entry, ok = w.Tester.AccessByRole(ui.RoleButton, label)
+			return w.App.Welcome.Open == guide && ok && !entry.Disabled && !entry.Offscreen && entry.Bounds.H > 0
+		})
+		return entry
+	}
+	w.Click(button("DeepSeek", true))
+	w.Click(button(support.Label("provider_step_back"), false))
+	button("DeepSeek", true)
+}
+
 func TestWelcomeDestinationSwitch(t *testing.T) {
 	w := support.Open(t, codehost.Assembly(), codedesktop.Assembly())
 	defer checkWindowSignals(t, w.Tester)

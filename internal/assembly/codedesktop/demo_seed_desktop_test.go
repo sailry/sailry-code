@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
@@ -23,7 +24,7 @@ import (
 
 // Check the workspace and private reports against a live demo node in both locales.
 func TestDemoSeedDesktopChecklist(t *testing.T) {
-	catalog := i18n.New(assistant.Locales)
+	catalog := i18n.New(codedesktop.Assembly().Locales...)
 	for _, locale := range []string{"zh-CN", "en"} {
 		t.Run(locale, func(t *testing.T) {
 			demo, err := demoi18n.Load(locale)
@@ -64,11 +65,8 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 
 			n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 			w := n.Connect(codedesktop.ForProfile(profile))
+			defer checkWindowSignals(t, w.Tester)
 			w.Tester.SetLocale(locale)
-			w.Resize(1600, 920)
-			w.App.Navigate(assistant.PageID)
-			w.Notify()
-
 			labelIn := func(key string) string { return catalog.In(locale, key) }
 			mainBounds := func() ui.Rect {
 				main, _ := assistantColumnsWithLabels(w, labelIn)
@@ -77,6 +75,47 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			sidebarBounds := func() ui.Rect {
 				return assistantSidebar(mainBounds())
 			}
+
+			// Enter from the normal 1280x820 conversation view. A direct page
+			// navigation skips the contact's inspector and its task status rows.
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, labelIn("conversation")))
+			model := labelIn("composer_model_settings")
+			chip := model + ": DeepSeek V4 Pro"
+			awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, chip)
+			w.Tester.Advance(time.Second)
+			w.Click(awaitAssistantTaskControl(w, mainBounds, ui.RoleButton, chip))
+			w.Tester.Frame()
+			w.Tester.Advance(time.Second)
+			checkDemoRefresh(t, w)
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, "DeepSeek V4 Pro"))
+			w.Await("model picker has no demo models", func() bool {
+				_, ok := w.Tester.AccessByRole(ui.RoleList, model)
+				return ok && w.Tester.HasText("DeepSeek V4 Flash")
+			})
+			checkDemoRefresh(t, w)
+			if _, ok := w.Tester.AccessByRole(ui.RoleList, model); !ok || !w.Tester.HasText("DeepSeek V4 Flash") {
+				t.Fatal("refresh dismissed the model list")
+			}
+			w.Tester.Key(0, ui.KeyEscape)
+			w.Await("model picker stayed open", func() bool {
+				_, ok := w.Tester.AccessByRole(ui.RoleList, model)
+				return !ok
+			})
+			w.Tester.Advance(time.Second)
+			w.Click(awaitAssistantTaskControl(w, sidebarBounds, ui.RoleButton, demo.LiamName))
+			w.Await("Liam's task inspector did not open", func() bool {
+				_, details := assistantColumnsWithLabels(w, labelIn)
+				_, visible := assistantColumnControl(w, details, ui.RoleButton, demo.T3Title)
+				return visible && w.App.Page == assistant.PageID
+			})
+			checkDemoRefresh(t, w)
+			w.Click(awaitAssistantTaskControl(w, sidebarBounds, ui.RoleButton, demo.T5Title))
+			w.Await("project session did not load", func() bool {
+				return w.Tester.HasText(demo.T5ExecTurn2User)
+			})
+			checkDemoRefresh(t, w)
+			w.Click(awaitAssistantTaskControl(w, sidebarBounds, ui.RoleButton, demo.LiamName))
+			w.Resize(1600, 920)
 
 			// Harness modules/bot renders the flat Bot & Group sidebar, clickable
 			// task links, and Sailry Code's Tasks/Projects inspector slots.
@@ -151,7 +190,61 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			})
 			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleLink, "#T-2"))
 			w.Await("chat task details", func() bool { return w.Tester.HasText(demo.T2Title) })
+			checkDemoRefresh(t, w)
+			// Close the exact task tab through its menu, not a neighboring tab.
+			tab := awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, "#2 "+demo.T2Title)
+			w.RightClickAt(tab.Bounds.Center())
+			if err := w.Tester.ChooseMenuItem(labelIn("close")); err != nil {
+				t.Fatal(err)
+			}
+			w.Await("task tab did not close", func() bool {
+				_, visible := w.Tester.AccessByRole(ui.RoleButton, tab.Name)
+				return !visible
+			})
 
+			// Select the seeded profiles without dialing the demo SSH host.
+			for _, profile := range []struct{ page, name string }{
+				{"code_databases", demo.DatabaseName}, {"ssh", demo.SshName},
+			} {
+				click(labelIn(profile.page))
+				click(profile.name)
+				w.Await("profile selection "+profile.name, func() bool {
+					row, ok := w.Tester.AccessByRole(ui.RoleButton, profile.name)
+					return ok && (row.Selected || row.Checked)
+				})
+				checkDemoRefresh(t, w)
+			}
+			click(labelIn("usage"))
+			w.Await("usage totals", func() bool { return w.Tester.HasText(labelIn("usage_total_tokens")) })
+			checkDemoRefresh(t, w)
+			click(labelIn("settings"))
+			w.Await("general settings", func() bool { return w.Tester.HasText(labelIn("settings_general_description")) })
+			click(labelIn("settings_providers"))
+			w.Await("model settings", func() bool { return w.Tester.HasText(labelIn("settings_providers_description")) })
+			checkDemoRefresh(t, w)
 		})
+	}
+}
+
+// Drive successive unchanged shell publications, not just the first layout.
+// MyGo reports equivalent pointer keys separately from large repeated remounts.
+func checkDemoRefresh(t *testing.T, w *support.Window) {
+	t.Helper()
+	before := len(w.Tester.Remakes())
+	for range 8 {
+		w.Notify()
+		w.Tester.Frame()
+	}
+	large := make(map[string]int)
+	for _, r := range w.Tester.Remakes()[before:] {
+		if r.Cause == ui.RemakeSameKey {
+			t.Errorf("equivalent key rebuilt %s on frame %d", r.At, r.Frame)
+		}
+		if r.Remade() && r.Inside == "" && r.Made > 100 {
+			large[r.At]++
+			if large[r.At] == 3 {
+				t.Errorf("unchanged refresh repeatedly rebuilt %s (%d nodes)", r.At, r.Made)
+			}
+		}
 	}
 }
