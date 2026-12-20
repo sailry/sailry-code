@@ -120,11 +120,14 @@ func (p *assistantResourceProbe) awaitLinkBounds(label string) ui.Rect {
 		main, _ := assistantColumns(p.w)
 		transcript, ok := assistantColumnControl(p.w, main, ui.RoleLog, "")
 		if !ok {
+			found = false
 			return false
 		}
-		next, ok := assistantTextBounds(p.w, transcript.Bounds, label)
-		stable := ok && found && next == bounds
-		bounds, found = next, ok
+		// A streaming Markdown label can be stable plain text before its URL arrives.
+		link, ok := assistantColumnControl(p.w, transcript.Bounds, ui.RoleLink, label)
+		ready := ok && !link.Disabled
+		stable := ready && found && link.Bounds == bounds
+		bounds, found = link.Bounds, ready
 		return stable
 	})
 	return bounds

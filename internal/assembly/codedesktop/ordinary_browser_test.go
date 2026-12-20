@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -32,6 +31,7 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
+	defer checkWindowSignals(t, w.Tester)
 	w.SetWebViewWindow(new(mygo.Window))
 	w.Resize(1640, 960)
 
@@ -42,37 +42,8 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 		Session: ordinary.ID, ExpectedRevision: ordinary.Revision, Message: protocol.ConversationInput{Text: "Share the guide."},
 	}})
 
-	awaitLinkBounds := func() ui.Rect {
-		t.Helper()
-		var bounds ui.Rect
-		var found bool
-		w.Await("ordinary conversation markdown link did not render", func() bool {
-			main, _ := assistantColumns(w)
-			transcript, ok := assistantColumnControl(w, main, ui.RoleLog, "")
-			if !ok {
-				return false
-			}
-			var next ui.Rect
-			var hit bool
-			for _, entry := range w.Tester.AccessAll() {
-				if !entry.Offscreen && inAssistantColumn(transcript.Bounds, entry.Bounds) &&
-					(entry.Role == ui.RoleLink || entry.Role == ui.RoleButton) &&
-					(entry.Name == linkLabel || strings.Contains(entry.Name, linkLabel)) {
-					next, hit = entry.Bounds, true
-					break
-				}
-			}
-			if !hit {
-				next, hit = assistantTextBounds(w, transcript.Bounds, linkLabel)
-			}
-			stable := hit && found && next == bounds
-			bounds, found = next, hit
-			return stable
-		})
-		return bounds
-	}
-
-	clickCenter(w.Tester, awaitLinkBounds(), 0)
+	probe := assistantResourceProbe{t: t, w: w}
+	probe.clickTranscriptLink(linkLabel, 0)
 	sid := ordinary.ID.String()
 	browserTabs := func() int {
 		count := 0
@@ -114,7 +85,7 @@ func TestOrdinaryConversationDefaultHTTPSClickOpensBrowserPanel(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		mod = ui.Cmd
 	}
-	clickCenter(w.Tester, awaitLinkBounds(), mod)
+	probe.clickTranscriptLink(linkLabel, mod)
 	w.Await("modifier HTTPS click did not open externally", func() bool {
 		return slices.Equal(w.Tester.OpenedURLs(), []string{linkURL})
 	})
