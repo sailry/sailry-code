@@ -15,6 +15,7 @@ import (
 
 func TestWelcomeDestinationSwitch(t *testing.T) {
 	w := support.Open(t, codehost.Assembly(), codedesktop.Assembly())
+	defer checkWindowSignals(t, w.Tester)
 	w.App.SetWelcome(true)
 	w.Notify()
 	w.Await("first-launch guide did not close", func() bool {
@@ -58,8 +59,8 @@ func TestWelcomeDestinationSwitch(t *testing.T) {
 		t.Fatal("missing draft editor")
 		return ui.AccessInfo{}
 	}
-	// The Node publishes contacts incrementally. The centered strip grows
-	// until all four slots are occupied, moving Project before any scrolling.
+	// The Node publishes contacts incrementally. Four visible slots alone
+	// do not mean the last offscreen contact has reached the scroll strip.
 	var projectTile ui.AccessInfo
 	w.Await("welcome destinations did not settle", func() bool {
 		next, ok := find("Project")
@@ -75,7 +76,7 @@ func TestWelcomeDestinationSwitch(t *testing.T) {
 				visible++
 			}
 		}
-		if visible != 4 {
+		if visible != 4 || !w.Tester.HasExactText("foxtrot") {
 			return false
 		}
 		stable := pinned == projectTile.Bounds
@@ -126,8 +127,22 @@ func TestWelcomeDestinationSwitch(t *testing.T) {
 		t.Fatalf("destination row moved: %v to %v", projectTile.Bounds, back.Bounds)
 	}
 	w.Click(back)
-	w.Await("project did not reopen", func() bool { return w.App.Page == native.ConversationPage })
-	button("Project")
+	// The centered page is hidden until the scroll viewport reports its size.
+	// Wait for stable layout, not for the editor to match the expected value.
+	var previous ui.Rect
+	w.Await("project did not reopen", func() bool {
+		project, ok := find("Project")
+		if !ok || !project.Selected || w.App.Page != native.ConversationPage || w.App.FocusedConversation() != session.ID.String() {
+			previous = ui.Rect{}
+			return false
+		}
+		stable := project.Bounds == previous
+		previous = project.Bounds
+		return stable
+	})
+	if previous != projectTile.Bounds {
+		t.Fatalf("project tile moved after returning: %v to %v", projectTile.Bounds, previous)
+	}
 	if got := field(); got.Bounds != input || got.Value != draft {
 		t.Fatalf("project draft changed: %q at %v, want %q at %v", got.Value, got.Bounds, draft, input)
 	}
