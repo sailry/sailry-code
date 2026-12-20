@@ -95,4 +95,7 @@ func TestFilesWorkspaceTransferController(t *testing.T) {
 		data, err := os.ReadFile(download)
 		return err == nil && string(data) == sent
 	})
+	if writes := w.Tester.OwnedWrites(); len(writes) != 0 {
+		t.Fatalf("transfer wrote signals while rendering: %v", writes)
+	}
 }
