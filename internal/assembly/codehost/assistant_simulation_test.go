@@ -921,6 +921,25 @@ func TestBotWorkflowSimulationPreReviewReworkAcceptAndFailureIsolation(t *testin
 		t.Fatalf("failing task card was not created: %+v", listTasks())
 	}
 	simWaitSessionIdle(t, owner, failedCard.Assignment)
+	// An idle execution session does not imply the completion handler has
+	// posted its signed alert. Observe the delivery before stopping the Node.
+	taskLink := fmt.Sprintf("(sailry-task://%d)", failedCard.ID)
+	sessionLink := "(sailry-session://" + failedCard.Assignment.String() + ")"
+	waitP1b(t, 10*time.Second, "signed execution failure in the dispatching Bot conversation", func() bool {
+		for _, entry := range readP1bConversation(t, owner, deskSess).Page.Entries {
+			if entry.SpeakerRole == nil || *entry.SpeakerRole != dev.ID || entry.Speaker != dev.Name {
+				continue
+			}
+			for _, part := range entry.Parts {
+				if text, ok := part.Data.(string); ok && part.Kind == "text" &&
+					strings.Contains(text, taskLink) && strings.Contains(text, sessionLink) &&
+					strings.Contains(text, "Execution failed") && strings.Contains(text, "simulated stream failure") {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	for _, it := range listTasks() {
 		if it.ID == failedCard.ID && it.Status == assistant.Done {
 			t.Fatalf("failed execution turn falsely marked task #%d Done: %+v", it.ID, it)
