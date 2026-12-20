@@ -13,6 +13,7 @@ import (
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop"
 	"github.com/sailry/sailry-code/internal/assembly/codedesktop/internal/demoi18n"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
+	"github.com/sailry/sailry-code/internal/product"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
 	nodetest "github.com/sailry/sailry-code/internal/testsupport/node"
 	assistant "github.com/sailry/sailry-code/modules/code/tasks/desktop"
@@ -65,6 +66,7 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 
 			n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 			w := n.Connect(codedesktop.ForProfile(profile))
+			w.SetBuild(product.Version)
 			defer checkWindowSignals(t, w.Tester)
 			w.Tester.SetLocale(locale)
 			labelIn := func(key string) string { return catalog.In(locale, key) }
@@ -212,6 +214,8 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return !visible
 			})
 
+			checkDemoWorkspaces(w, labelIn, demo)
+
 			// Select the seeded profiles without dialing the demo SSH host.
 			for _, profile := range []struct{ page, name string }{
 				{"code_databases", demo.DatabaseName}, {"ssh", demo.SshName},
@@ -227,14 +231,27 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 			click(labelIn("market_title"))
 			w.Await("market search shortcut", func() bool { return w.Tester.HasText("/") })
 			checkDemoRefresh(t, w)
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleRadio, labelIn("market_skills")))
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, labelIn("market_search_skills")))
+			w.Tester.Type("Python")
+			w.Await("market skill search", func() bool {
+				field, ok := w.Tester.AccessByRole(ui.RoleTextField, labelIn("market_search_skills"))
+				return ok && field.Focused && field.Value == "Python"
+			})
+			checkDemoRefresh(t, w)
+			if field, ok := w.Tester.AccessByRole(ui.RoleTextField, labelIn("market_search_skills")); !ok || !field.Focused || field.Value != "Python" {
+				t.Fatal("refresh disrupted the market query")
+			}
 			click(labelIn("usage"))
 			w.Await("usage totals", func() bool { return w.Tester.HasText(labelIn("usage_total_tokens")) })
 			checkDemoRefresh(t, w)
+			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleRadio, labelIn("usage_requests")))
+			w.Await("usage request list", func() bool {
+				return !w.Tester.HasText(labelIn("usage_total_tokens")) && w.Tester.HasText(labelIn("usage_empty"))
+			})
 			click(labelIn("settings"))
 			w.Await("general settings", func() bool { return w.Tester.HasText(labelIn("settings_general_description")) })
-			click(labelIn("settings_providers"))
-			w.Await("model settings", func() bool { return w.Tester.HasText(labelIn("settings_providers_description")) })
-			checkDemoRefresh(t, w)
+			checkDemoSettings(w, labelIn, demo)
 		})
 	}
 }
