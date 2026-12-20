@@ -203,7 +203,6 @@ func validRemoteEntryName(name string) bool {
 }
 
 func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
-	pal := theme.Of(c)
 	s := p.bindings()
 	panel := ui.Column().Key("ssh-files-panel").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0))
 	panel.OnFileDrop(func(dropped []string) {
@@ -221,20 +220,20 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 
 			atRoot := b.path == "" || b.path == "/"
 
-			ui.Row().Key("ssh-files-path").Style(style.Width(style.Fill), style.Height(40), style.Shrink(0), style.Padding(0, 8), style.Gap(4), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0), style.BorderColor(pal.Border)).Children(func() {
+			ui.Row().Key("ssh-files-path").Style(style.Width(style.Fill), style.Height(40), style.Shrink(0), style.Padding(0, 8), style.Gap(4), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0), style.BorderColor(func() style.Color { return theme.Of(c).Border })).Children(func() {
 				kit.IconButton(c, icons.ArrowUp, i18n.T(c, "ssh_files_parent"), 26, false).Key("up").Style(style.Shrink(0)).Disabled(busy || atRoot).OnClick(func() {
 					if !b.pending && !atRoot {
 						p.loadBrowser(b, remoteParent(b.path), false)
 					}
 				})
 
-				pathBox := ui.Row().Key("path-row").Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(0, 4), style.Radius(pal.Radius), style.Align(style.Center))
+				pathBox := ui.Row().Key("path-row").Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(0, 4), style.Radius(func() float32 { return theme.Of(c).Radius }), style.Align(style.Center))
 				if b.editing {
 					pathBox.Children(func() {
 						label := i18n.T(c, "ssh_remote_path")
 						draft := draftValue(&b.pathInput)
 						in := ui.TextInputBase(draft).Placeholder(label)
-						in.Key("path-input").Style(style.Grow(1), style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.PlaceholderColor(pal.HeadingInk())).Label(label).Disabled(busy)
+						in.Key("path-input").Style(style.Grow(1), style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }), style.PlaceholderColor(func() style.Color { return theme.Of(c).HeadingInk() })).Label(label).Disabled(busy)
 						if b.needFocusPath {
 							in.Focus()
 							b.needFocusPath = false
@@ -274,7 +273,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 					})
 				}
 
-				ui.Box().Style(style.Width(1), style.Height(16), style.Shrink(0), style.Margin(0, 4), style.Background(pal.Border))
+				ui.Box().Style(style.Width(1), style.Height(16), style.Shrink(0), style.Margin(0, 4), style.Background(func() style.Color { return theme.Of(c).Border }))
 
 				kit.IconButton(c, icons.Pencil, i18n.T(c, "settings_edit"), 26, false).Key("edit-path").Style(style.Shrink(0)).Disabled(busy).OnClick(func() { b.beginEditPath(); p.publish() })
 				kit.IconButton(c, icons.Upload, i18n.T(c, "files_upload"), 26, false).Key("upload").Style(style.Shrink(0)).Disabled(busy || locked).OnClick(func() {
@@ -322,7 +321,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				case "loading":
 					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 				case "table":
-					p.renderFilesTable(c, b)
+					ui.Dynamic(func() { p.renderFilesTable(c, b) })
 				case "empty":
 					ui.Column().Key("files-empty").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						kit.Result(c, kit.ResultProps{Icon: icons.Folder, Title: i18n.T(c, "files_directory_empty")})
@@ -339,7 +338,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 				}
 			})
 			ui.Show(func() bool { return s.files.Get().busy }, func() {
-				ui.Column().Key("ssh-files-loading").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Background(pal.Background.Alpha(0.55)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Column().Key("ssh-files-loading").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Background(func() style.Color { return theme.Of(c).Background.Alpha(0.55) }), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					kit.Loader(c, 24)
 				})
 			})
@@ -358,7 +357,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 			}
 			return shown
 		}, slices.Equal[[]transferSnapshot])
-		ui.For(jobs, func(job transferSnapshot) protocol.RequestID { return job.ID }, func(job transferSnapshot) { p.renderTransferJob(c, job) })
+		ui.For(jobs, func(job transferSnapshot) protocol.RequestID { return job.ID }, func(job transferSnapshot) { ui.Dynamic(func() { p.renderTransferJob(c, job) }) })
 	})
 }
 

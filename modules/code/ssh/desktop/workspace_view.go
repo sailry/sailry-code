@@ -69,7 +69,7 @@ func (p *sshPage) renderHeader(c *ui.Context) {
 
 func (p *sshPage) render(c *ui.Context) {
 	if p.hasTerminal() && p.services.TerminalLaunch != nil {
-		p.lastLaunch = p.services.TerminalLaunch(c)
+		ui.Effect(func() { p.lastLaunch = p.services.TerminalLaunch(c) })
 	}
 	s := p.bindings()
 	root := ui.Box().Key("ssh-workspace-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
@@ -90,7 +90,7 @@ func (p *sshPage) render(c *ui.Context) {
 					case !p.hasTerminal() && browser != nil:
 						ui.Column().Key("ssh-sftp-drawer").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0)).Children(func() { p.renderFilesPanel(c, browser) })
 					case hasActive && state.drawer && browser != nil:
-						p.renderTerminalWithSFTP(c, active, browser, theme.Of(c))
+						p.renderTerminalWithSFTP(c, active, browser)
 					case hasActive:
 						p.renderTerminalArea(c, active)
 					default:
@@ -118,7 +118,7 @@ func (p *sshPage) renderTerminalArea(c *ui.Context, active protocol.TerminalInfo
 	p.views.renderTerminal(c, active.ID)
 }
 
-func (p *sshPage) renderTerminalWithSFTP(c *ui.Context, active protocol.TerminalInfo, browser *sftpBrowser, pal *theme.Palette) {
+func (p *sshPage) renderTerminalWithSFTP(c *ui.Context, active protocol.TerminalInfo, browser *sftpBrowser) {
 	container := ui.Box().Key("ssh-term-sftp-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
 	size := container.Size()
 	split := ui.NewSignal(p.splitTop)
@@ -144,7 +144,7 @@ func (p *sshPage) renderTerminalWithSFTP(c *ui.Context, active protocol.Terminal
 		ui.SplitVertical(split, func() {
 			p.renderTerminalArea(c, active)
 		}, func() {
-			ui.Column().Key("ssh-sftp-drawer").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(pal.Border)).Children(func() {
+			ui.Column().Key("ssh-sftp-drawer").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.MinWidth(0), style.BorderWidth(1, 0, 0, 0), style.BorderColor(func() style.Color { return theme.Of(c).Border })).Children(func() {
 				p.renderFilesPanel(c, browser)
 			})
 		}).Key("ssh-term-sftp").Style(style.Width(style.Fill), style.Height(style.Fill))

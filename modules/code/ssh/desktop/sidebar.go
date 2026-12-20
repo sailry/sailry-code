@@ -186,16 +186,17 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 	kit.SidebarPane{
 		Key: "ssh-sidebar",
 		Header: func() {
-			kit.NewSessionButton(c, "ssh-connect-server", i18n.T(c, "ssh_sidebar_connect")).Disabled(locked).OnClick(func() {
-				if cb.NewConnection != nil {
-					cb.NewConnection(c, "")
-				}
+			ui.Dynamic(func() {
+				kit.NewSessionButton(c, "ssh-connect-server", i18n.T(c, "ssh_sidebar_connect")).Disabled(locked).OnClick(func() {
+					if cb.NewConnection != nil {
+						cb.NewConnection(c, "")
+					}
+				})
 			})
 		},
 	}.Draw(c, func() {
-		pal := theme.Of(c)
 		if !importHintDismissed {
-			s.renderImportHintCard(c, locked, cb)
+			ui.Dynamic(func() { s.renderImportHintCard(c, locked, cb) })
 		}
 
 		type matches struct {
@@ -266,7 +267,8 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 
 			return &matches{connectedProfiles, ungrouped, folders, visibleFolders, byID, byFolder, order, showUngrouped, searching, matchedTotal}
 		})
-		ui.DynamicOn(results.Get, func(m *matches) {
+		ui.Dynamic(func() {
+			m := results.Get()
 			connectedProfiles, searching, order, byID, folders := m.connected, m.searching, m.order, m.byID, m.folders
 			if len(connectedProfiles) > 0 || len(profiles) > 0 && !searching {
 				kit.SidebarGroup{
@@ -276,7 +278,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				}.Draw(c, func() {
 					kit.SidebarTree(c, func() {
 						if len(connectedProfiles) == 0 {
-							kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_connected_empty"))
+							ui.Dynamic(func() { kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_connected_empty")) })
 						} else {
 							for _, item := range connectedProfiles {
 								s.renderRow(c, item, true, true, activeID, order, byID, folders, locked, cb)
@@ -287,108 +289,115 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 			}
 
 		})
-		kit.SidebarGroup{
-			Key:   "ssh-servers",
-			Title: i18n.T(c, "ssh_sidebar_servers"),
-			Open:  s.openServers,
-			Actions: func(muted style.Color) {
-				searchColor := func() style.Color {
-					if s.searchOpen.Get() || s.searchQuery.Get() != "" {
-						return pal.Foreground
-					}
-					return muted
-				}
-				kit.IconButton(c, icons.Search, i18n.T(c, "ssh_sidebar_search"), 20, false).Key("search").Style(style.TextColor(searchColor)).OnClick(func() {
-					s.searchOpen.Set(!s.searchOpen.Peek())
-					if !s.searchOpen.Peek() {
-						s.searchQuery.Set("")
-					}
-				})
-				kit.MenuButton(c, "ssh-servers-more", func(b ui.Element) {
-					kit.IconLook(c, b.Disabled(locked), icons.EllipsisVertical, i18n.T(c, "ssh_sidebar_more"), "", 20, false)
-					b.Style(style.TextColor(muted))
-				}, func(m *kit.Menu) {
-					if m.Item(i18n.T(c, "ssh_sidebar_new_folder")).Disabled(locked).Chosen() {
-						s.openCreateFolder()
-					}
-					if m.Item(i18n.T(c, "ssh_import_action")).Disabled(locked).Chosen() && cb.Import != nil {
-						cb.Import(c)
-					}
-				}, kit.MenuOptions{At: style.AnchorBottomEnd, Self: style.AnchorTopEnd})
-			},
-		}.Draw(c, func() {
-			kit.SidebarTree(c, func() {
-				ui.Show(s.searchOpen, func() {
-					kit.SidebarSearch(c, s.searchQuery, s.searchOpen,
-						i18n.T(c, "ssh_sidebar_search"), i18n.T(c, "ssh_sidebar_search_placeholder"), i18n.T(c, "close"))
-				})
-				ui.DynamicOn(results.Get, func(m *matches) {
-					searching, matchedTotal, folders, visibleFolders, byFolder, ungrouped, showUngrouped, order, byID := m.searching, m.total, m.folders, m.visibleFolders, m.byFolder, m.ungrouped, m.showUngrouped, m.order, m.byID
-					if searching && matchedTotal == 0 {
-						kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_search_empty"))
-						return
-					}
-					if len(profiles) == 0 && len(folders) == 0 {
-						kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_empty"))
-						return
-					}
-					for _, folderName := range visibleFolders {
-						items := byFolder[folderName]
-						open := s.folderOpen(folderName)
-						if searching {
-							open = ui.NewSignal(true)
+		ui.Dynamic(func() {
+			searchLabel := i18n.T(c, "ssh_sidebar_search")
+			moreLabel := i18n.T(c, "ssh_sidebar_more")
+			kit.SidebarGroup{
+				Key:   "ssh-servers",
+				Title: i18n.T(c, "ssh_sidebar_servers"),
+				Open:  s.openServers,
+				Actions: func(muted style.Color) {
+					searchColor := func() style.Color {
+						if s.searchOpen.Get() || s.searchQuery.Get() != "" {
+							return theme.Of(c).Foreground
 						}
-						kit.SidebarFolderRow{
-							Key:   "folder/" + folderName,
-							Title: folderName,
-							Open:  open,
-							Badge: func() string {
-								if len(items) == 0 {
-									return ""
-								}
-								count := fmt.Sprint(len(items))
-								kit.Tag(c, count)
-								return count
-							},
-							Trailing: func(hovered bool) {
-								if !hovered || locked {
-									return
-								}
-								kit.IconButton(c, icons.Plus, i18n.T(c, "ssh_sidebar_new_in_folder"), 20, false).Key("add-in-folder").Style(style.TextColor(theme.Of(c).MutedForeground)).OnClick(func() {
-									if cb.NewConnection != nil {
-										cb.NewConnection(c, folderName)
+						return muted
+					}
+					kit.IconButton(c, icons.Search, searchLabel, 20, false).Key("search").Style(style.TextColor(searchColor)).OnClick(func() {
+						s.searchOpen.Set(!s.searchOpen.Peek())
+						if !s.searchOpen.Peek() {
+							s.searchQuery.Set("")
+						}
+					})
+					kit.MenuButton(c, "ssh-servers-more", func(b ui.Element) {
+						kit.IconLook(c, b.Disabled(locked), icons.EllipsisVertical, moreLabel, "", 20, false)
+						b.Style(style.TextColor(muted))
+					}, func(m *kit.Menu) {
+						if m.Item(i18n.T(c, "ssh_sidebar_new_folder")).Disabled(locked).Chosen() {
+							s.openCreateFolder()
+						}
+						if m.Item(i18n.T(c, "ssh_import_action")).Disabled(locked).Chosen() && cb.Import != nil {
+							cb.Import(c)
+						}
+					}, kit.MenuOptions{At: style.AnchorBottomEnd, Self: style.AnchorTopEnd})
+				},
+			}.Draw(c, func() {
+				kit.SidebarTree(c, func() {
+					ui.Dynamic(func() {
+						if s.searchOpen.Get() {
+							kit.SidebarSearch(c, s.searchQuery, s.searchOpen, searchLabel, i18n.T(c, "ssh_sidebar_search_placeholder"), i18n.T(c, "close"))
+						}
+					})
+					ui.Dynamic(func() {
+						m := results.Get()
+						searching, matchedTotal, folders, visibleFolders, byFolder, ungrouped, showUngrouped, order, byID := m.searching, m.total, m.folders, m.visibleFolders, m.byFolder, m.ungrouped, m.showUngrouped, m.order, m.byID
+						if searching && matchedTotal == 0 {
+							kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_search_empty"))
+							return
+						}
+						if len(profiles) == 0 && len(folders) == 0 {
+							kit.SidebarEmptyRow(c, i18n.T(c, "ssh_sidebar_empty"))
+							return
+						}
+						for _, folderName := range visibleFolders {
+							items := byFolder[folderName]
+							open := s.folderOpen(folderName)
+							if searching {
+								open = ui.NewSignal(true)
+							}
+							kit.SidebarFolderRow{
+								Key:   "folder/" + folderName,
+								Title: folderName,
+								Open:  open,
+								Badge: func() string {
+									if len(items) == 0 {
+										return ""
 									}
-								})
-							},
-							Menu: func(m *ui.Menu) {
-								m.Item(i18n.T(c, "ssh_sidebar_new_in_folder")).Disabled(locked).OnClick(func() {
-									if cb.NewConnection != nil {
-										cb.NewConnection(c, folderName)
+									count := fmt.Sprint(len(items))
+									kit.Tag(c, count)
+									return count
+								},
+								Trailing: func(hovered bool) {
+									if !hovered || locked {
+										return
 									}
-								})
-								m.Item(i18n.T(c, "ssh_sidebar_rename_folder")).Disabled(locked).OnClick(func() {
-									s.openRenameFolder(folderName)
-								})
-								m.Separator()
-								m.Item(i18n.T(c, "ssh_sidebar_delete_folder")).Danger().Disabled(locked).OnClick(func() {
-									s.deleteFolder(c, folderName, cb)
-								})
-							},
-						}.Draw(c, func() {
-							for _, item := range items {
+									kit.IconButton(c, icons.Plus, i18n.T(c, "ssh_sidebar_new_in_folder"), 20, false).Key("add-in-folder").Style(style.TextColor(theme.Of(c).MutedForeground)).OnClick(func() {
+										if cb.NewConnection != nil {
+											cb.NewConnection(c, folderName)
+										}
+									})
+								},
+								Menu: func(m *ui.Menu) {
+									m.Item(i18n.T(c, "ssh_sidebar_new_in_folder")).Disabled(locked).OnClick(func() {
+										if cb.NewConnection != nil {
+											cb.NewConnection(c, folderName)
+										}
+									})
+									m.Item(i18n.T(c, "ssh_sidebar_rename_folder")).Disabled(locked).OnClick(func() {
+										s.openRenameFolder(folderName)
+									})
+									m.Separator()
+									m.Item(i18n.T(c, "ssh_sidebar_delete_folder")).Danger().Disabled(locked).OnClick(func() {
+										s.deleteFolder(c, folderName, cb)
+									})
+								},
+							}.Draw(c, func() {
+								for _, item := range items {
+									s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, cb)
+								}
+							})
+						}
+						if !showUngrouped {
+							for _, item := range ungrouped {
 								s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, cb)
 							}
-						})
-					}
-					if !showUngrouped {
-						for _, item := range ungrouped {
-							s.renderRow(c, item, connected[item.ID], false, activeID, order, byID, folders, locked, cb)
 						}
-					}
+					})
 				})
 			})
 		})
-		ui.DynamicOn(results.Get, func(m *matches) {
+		ui.Dynamic(func() {
+			m := results.Get()
 			showUngrouped, ungrouped, order, byID, folders := m.showUngrouped, m.ungrouped, m.order, m.byID, m.folders
 			if showUngrouped {
 				kit.SidebarGroup{
@@ -535,7 +544,6 @@ func (s *sshSidebar) renderImportHintCard(c *ui.Context, locked bool, cb sshSide
 }
 
 func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isConnected, inConnectedGroup bool, activeID protocol.SshID, order func() []sshSidebarRowKey, byID map[protocol.SshID]protocol.SshProfile, folders []string, locked bool, cb sshSidebarCallbacks) {
-	p := theme.Of(c)
 	key := sshSidebarRowKey{id: profile.ID, connected: inConnectedGroup}
 	selected := func() bool { return s.selection.Has(key) }
 	keyPrefix := "ssh/"
@@ -550,6 +558,7 @@ func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isCon
 		Active: isConnected,
 		Trailing: func(hovered bool) {
 			if hovered && !locked {
+				p := theme.Of(c)
 				ui.Row().Style(style.Gap(2), style.Align(style.Center), style.Shrink(0)).Children(func() {
 					if inConnectedGroup && cb.Disconnect != nil {
 						kit.IconButton(c, icons.Close, i18n.T(c, "ssh_sidebar_disconnect"), 20, false).Key("disconnect").Style(style.TextColor(p.MutedForeground)).OnClick(func() {
@@ -565,7 +574,7 @@ func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isCon
 			}
 		},
 		Menu: func(m *ui.Menu) {
-			ctxKeys := s.selection.Context(key, order())
+			ctxKeys := s.selection.MenuTargets(key, order())
 			var uniqueIDs, localIDs []protocol.SshID
 			seenIDs := make(map[protocol.SshID]bool, len(ctxKeys))
 			anyHasFolder := false
@@ -661,6 +670,7 @@ func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isCon
 	if profile.ID == activeID {
 		row.Current(ui.CurrentItem)
 	}
+	row.OnMenuPress(func(ui.Point) { s.selection.Context(key, order()) })
 	row.AccessSelected(selected).Style(style.Dynamic(func() style.Attr {
 		if !selected() {
 			return style.Of()
@@ -688,9 +698,11 @@ func (s *sshSidebar) renderDialogs(c *ui.Context, cb sshSidebarCallbacks) {
 		}
 		kit.FormDialog(c, s.dialogOpen, title, func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				ui.Text(i18n.T(c, "ssh_sidebar_folder_name")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).Foreground))
+				ui.Text(func() string { return i18n.T(c, "ssh_sidebar_folder_name") }).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }))
 				ui.TextInput(s.dialogDraft).Placeholder(i18n.T(c, "ssh_sidebar_folder_placeholder")).OnSubmit(func() { s.submitFolderDialog(c, cb) }).Key("ssh-folder-name").Label(i18n.T(c, "ssh_sidebar_folder_name")).Style(style.Width(style.Fill))
-				ui.Show(func() bool { return s.dialogError.Get() != "" }, func() { ui.Text(s.dialogError).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).Danger)) })
+				ui.Show(func() bool { return s.dialogError.Get() != "" }, func() {
+					ui.Text(s.dialogError).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }))
+				})
 			})
 		}, func() {
 			kit.Secondary(c, i18n.T(c, "ssh_sidebar_cancel")).Key("cancel").OnClick(func() { s.dialogOpen.Set(false) })

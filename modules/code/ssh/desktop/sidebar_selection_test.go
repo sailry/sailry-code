@@ -217,6 +217,11 @@ func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 		tester.Frame()
 	}
 
+	defer func() {
+		if len(tester.Untracked())+len(tester.OwnedWrites())+len(tester.StoreWrites())+len(tester.StaticEffects()) != 0 {
+			t.Errorf("untracked=%v owned=%v store=%v static=%v", tester.Untracked(), tester.OwnedWrites(), tester.StoreWrites(), tester.StaticEffects())
+		}
+	}()
 	// Select Alpha, Beta, and Replica, then right-click Beta.
 	click("Alpha", 0)
 	click("Replica", ui.Shift)

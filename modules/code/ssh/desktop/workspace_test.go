@@ -263,7 +263,18 @@ func sshText(key string) string {
 
 func newCodeSSHWindow(t *testing.T) *codeSSHWindow {
 	t.Helper()
-	return &codeSSHWindow{support.Open(t, sshHost(), sshDesktop())}
+	w := &codeSSHWindow{support.Open(t, sshHost(), sshDesktop())}
+	t.Cleanup(func() {
+		for kind, sites := range map[string][]string{
+			"untracked read": w.Tester.Untracked(), "owned write": w.Tester.OwnedWrites(),
+			"store write": w.Tester.StoreWrites(), "static effect": w.Tester.StaticEffects(),
+		} {
+			if len(sites) != 0 {
+				t.Errorf("%s (%d), first at %s", kind, len(sites), sites[0])
+			}
+		}
+	})
+	return w
 }
 
 func (w *codeSSHWindow) openSSHPage() {
