@@ -12,6 +12,56 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func CheckDatabaseSignals(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for kind, sites := range map[string][]string{
+		"untracked read": tt.Untracked(), "owned write": tt.OwnedWrites(),
+		"store write": tt.StoreWrites(), "static effect": tt.StaticEffects(),
+	} {
+		if len(sites) > 0 {
+			t.Errorf("%s (%d), first at %s", kind, len(sites), sites[0])
+		}
+	}
+}
+
+func TestDatabaseWorkspaceEntryDoesNotRepublish(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	// Even an equal-value Set is a write. Count comparisons so an initial
+	// publish cannot go unnoticed just because the landing page stays empty.
+	writes := 0
+	w.operation = ui.NewSignalFunc(operationState{}, func(a, b operationState) bool {
+		writes++
+		return a == b
+	})
+	cat := i18n.New(workspaceLocales)
+	visible := ui.NewSignal(false)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Show(visible, func() { w.render(c) })
+	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.SetLocale("en")
+	visible.Set(true)
+	tt.Frame()
+	if !tt.HasText("Open a database connection") || writes != 0 {
+		t.Fatalf("expected a read-only landing page, writes=%d, texts=%q", writes, tt.Texts())
+	}
+	visible.Set(false)
+	tt.Frame()
+	w.pending = &pendingOp{commandKind: "query_database", unknown: true}
+	w.changed(changePending)
+	published := writes
+	visible.Set(true)
+	tt.Frame()
+	if !tt.HasText(cat.In("en", "db_check_result")) || published == 0 || writes != published {
+		t.Fatalf("unexpected pending writes: before re-entry=%d, after=%d, texts=%q", published, writes, tt.Texts())
+	}
+}
+
 func TestDatabaseRetainedWorkspace(t *testing.T) {
 	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
 	defer w.close()
@@ -26,12 +76,13 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 	cat := i18n.New(workspaceLocales)
 	mounts := 0
 	ready := ui.NewSignal(false)
+	var c *ui.Context
 	tt := ui.NewTesterWith(func() {
+		c = ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
 		ui.Show(ready, func() {
-			c := ui.Current()
 			mounts++
-			i18n.Bind(c, cat)
-			theme.Apply(c, "", theme.Light)
 			ui.Row().Style(s.Size(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(300), s.Height(s.Fill)).Children(func() { w.sidebar.render(c) })
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() { w.render(c) })
@@ -39,6 +90,7 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 		})
 	}, 1200, 900, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
 	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
 	tt.SetLocale("en")
 	ready.Set(true)
 	tt.Frame()
@@ -68,13 +120,25 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 	tt.ClickAt(ui.Point{X: input.Bounds.X + 12, Y: input.Bounds.Y + input.Bounds.H/2})
 	tt.Type("Test")
 	tt.Type(" missing")
-	if !tt.Focused("Search databases") || !tt.HasText("No matching databases") {
+	p.Name = "Testing refreshed"
+	w.profiles = []protocol.DatabaseProfile{p}
+	w.changed(changeProfiles | changeConnection)
+	tt.Frame()
+	if !tt.Focused("Search databases") || !tt.HasText("No matching databases") || w.tabName.Peek() != p.Name {
 		t.Fatalf("filter replaced its own field: %q", tt.Texts())
 	}
 	click("Search databases")
 	click("New query")
 	click("Code editor")
-	tt.Type("SELECT 1")
+	tt.Type("SELECT")
+	for _, mode := range []theme.Mode{theme.Dark, theme.Light} {
+		theme.Apply(c, "", mode)
+		tt.Frame()
+		if !tt.Focused("Code editor") || w.sqlDraft != "SELECT" {
+			t.Fatalf("theme %v replaced SQL input: %q", mode, w.sqlDraft)
+		}
+	}
+	tt.Type(" 1")
 	if w.sqlDraft != "SELECT 1" {
 		t.Fatalf("SQL draft = %q", w.sqlDraft)
 	}
@@ -98,6 +162,24 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 	if !tt.HasText("1.25s") {
 		t.Fatal("completion did not update the retained history cell")
 	}
+	w.resultsTable.selected.Set("1:0")
+	w.resultsTable.selection.Replace("1:0")
+	w.historyTable.selected.Set("1")
+	w.historyTable.selection.Replace("1")
+	ready.Set(false)
+	tt.Frame()
+	w.result = &protocol.DatabaseResultSet{Columns: []string{"col"}, Rows: [][]protocol.DatabaseValue{{{Kind: "text", Data: "background row"}}}}
+	w.epoch++
+	w.logs = append(w.logs, &queryLogEntry{id: "2", sql: "SELECT 2"})
+	w.changed(changeResults | changeHistory)
+	if w.resultsTable.selected.Peek() != "" || len(w.resultsTable.selection.PeekKeys()) != 0 {
+		t.Fatal("new result inherited the previous query selection")
+	}
+	ready.Set(true)
+	tt.Frame()
+	if !tt.HasText("background row") || !tt.HasText("SELECT 2") || !tt.HasText("1.25s") || w.historyTable.selected.Peek() != "1" || !w.historyTable.selection.PeekHas("1") {
+		t.Fatalf("re-entry lost a background update or history selection: %q", tt.Texts())
+	}
 	click("Connect database")
 	click("Name")
 	tt.Type("new draft")
@@ -113,10 +195,10 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 	click("Cancel")
 	w.closeOpenedTab()
 	tt.Frame()
-	if !tt.HasText("Open a database connection") || tt.HasText("updated row") || w.slots().Details != nil {
+	if !tt.HasText("Open a database connection") || tt.HasText("background row") || w.slots().Details != nil {
 		t.Fatal("closing the tab left a stale connection mounted")
 	}
-	if mounts != 1 || w.editor != nil {
+	if mounts != 2 || w.editor != nil {
 		t.Fatalf("mounts=%d, editor still open=%v", mounts, w.editor != nil)
 	}
 }

@@ -299,6 +299,7 @@ func TestCodeDatabaseSidebarRemovalSnapshot(t *testing.T) {
 func TestCodeDatabaseSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	_, path := sqliteFixture(t)
 	w := openRecordedWorkspace(t, native.Assemble(databases.Register))
+	defer databases.CheckDatabaseSignals(t, w.Tester)
 	first := saveSidebarFixture(w, "Alpha ctx", "A folder", path)
 	second := saveSidebarFixture(w, "Beta ctx", "B folder", path)
 	third := saveSidebarFixture(w, "Gamma ctx", "", path)

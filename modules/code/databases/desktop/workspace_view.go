@@ -80,11 +80,15 @@ func (w *dbWorkspace) publish(parts dbChange) {
 		}
 	}
 	if parts&changeResults != 0 {
+		// Result IDs never overlap across epochs or pages.
+		if w.resultEpoch.Peek() != w.epoch || w.resultPage.Peek() != w.page {
+			w.resultsTable.retain(nil)
+		}
 		w.resultEpoch.Set(w.epoch)
 		w.resultPage.Set(w.page)
 	}
 	if parts&changeHistory != 0 {
-		w.logPage.Set(w.historyPage)
+		w.publishHistoryPage()
 		w.historyVersion.Set(w.historyVersion.Peek() + 1)
 	}
 	if parts&changePending != 0 {
@@ -107,11 +111,11 @@ func (w *dbWorkspace) publish(parts dbChange) {
 	}
 }
 
+// The projection stays current while hidden. Mounts only subscribe to it.
 func (w *dbWorkspace) render(c *ui.Context) {
 	if w.ctx.Err() != nil {
 		return
 	}
-	w.publish(changeProfiles | changeConnection | changeResults | changePending | changeDialogs)
 	ui.Box().Key("db-root").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0)).Children(func() {
 		ui.Column().Key("db-body").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0)).Children(func() {
 			ui.Dynamic(func() {
@@ -123,13 +127,15 @@ func (w *dbWorkspace) render(c *ui.Context) {
 				ui.DynamicOn(w.active.Get, func(id protocol.DatabaseID) {
 					if id == (protocol.DatabaseID{}) {
 						ui.Column().Key("db-landing").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-							kit.Result(c, kit.ResultProps{Icon: icons.Database, Title: i18n.T(c, "db_workspace_empty"), Extra: func() {
+							ui.Dynamic(func() {
 								label := i18n.T(c, "db_new")
-								kit.Primary(c, label, false).Key("db-new").Disabled(w.lockedUI).Children(func() {
-									ui.Icon(icons.Plus).Style(s.FontSize(15), s.Shrink(0))
-									ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true))
-								}).OnClick(func() { w.openEditor(nil, "") })
-							}})
+								kit.Result(c, kit.ResultProps{Icon: icons.Database, Title: i18n.T(c, "db_workspace_empty"), Extra: func() {
+									kit.Primary(c, label, false).Key("db-new").Disabled(w.lockedUI).Children(func() {
+										ui.Icon(icons.Plus).Style(s.FontSize(15), s.Shrink(0))
+										ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true))
+									}).OnClick(func() { w.openEditor(nil, "") })
+								}})
+							})
 						})
 						return
 					}

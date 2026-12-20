@@ -42,14 +42,17 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 		if ed == nil {
 			return
 		}
-		title := i18n.T(c, "db_new")
-		if ed.original.Revision > 0 {
-			title = i18n.T(c, "db_edit")
-		}
-		panel.Label(title)
 		size := c.Size()
 		ui.Column().Key("db-editor-root").Style(s.Width(dialogWidth(c, 560)), s.Gap(12)).Children(func() {
-			kit.DialogHeader(c, title)
+			ui.Dynamic(func() {
+				key := "db_new"
+				if ed.original.Revision > 0 {
+					key = "db_edit"
+				}
+				title := i18n.T(c, key)
+				panel.Label(title)
+				kit.DialogHeader(c, title)
+			})
 			ui.ScrollView().Key("body").Style(s.Width(s.Fill), s.MaxHeight(func() float32 {
 				if h := size.Get().Height; h > 260 {
 					return h - 220
@@ -66,10 +69,12 @@ func (w *dbWorkspace) renderEditorDialog(c *ui.Context) {
 				})
 			})
 			ui.Row().Key("footer").Style(s.Width(s.Fill), s.Shrink(0), s.Gap(8), s.Align(s.Center), s.Justify(s.End), s.PaddingTop(12)).Children(func() {
-				kit.Secondary(c, i18n.T(c, "db_cancel")).Key("db-cancel-edit").OnClick(w.closeDialogs)
-				kit.Secondary(c, i18n.T(c, "db_check")).Key("db-test-edit").Disabled(w.lockedUI).OnClick(func() { w.saveEditor(true) })
-				label := i18n.T(c, "db_save")
-				kit.Primary(c, label, false).Key("db-save").Disabled(w.lockedUI).Children(func() { ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) }).OnClick(func() { w.saveEditor(false) })
+				ui.Dynamic(func() {
+					kit.Secondary(c, i18n.T(c, "db_cancel")).Key("db-cancel-edit").OnClick(w.closeDialogs)
+					kit.Secondary(c, i18n.T(c, "db_check")).Key("db-test-edit").Disabled(w.lockedUI).OnClick(func() { w.saveEditor(true) })
+					label := i18n.T(c, "db_save")
+					kit.Primary(c, label, false).Key("db-save").Disabled(w.lockedUI).Children(func() { ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) }).OnClick(func() { w.saveEditor(false) })
+				})
 			})
 		})
 	}, kit.DialogOptions{Close: w.closeDialogs})
@@ -84,17 +89,22 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 	ui.Watch(engine.Get, func(i, _ int) { ed.switchEngine(engines[i]); port.Set(ed.port) })
 	ui.Watch(method.Get, func(i, _ int) { ed.method = methods[i] })
 	network := func() bool { return engines[engine.Get()] != "sqlite" }
-	ui.DynamicOn(w.lockedUI.Get, func(locked bool) {
-		props := kit.SegmentedProps{Block: true, Disabled: locked}
+	ui.Dynamic(func() {
+		props := kit.SegmentedProps{Block: true, Disabled: w.lockedUI.Get()}
 		kit.Segmented(c, "db-engine", engine, []string{i18n.T(c, "db_mysql"), i18n.T(c, "db_postgres"), i18n.T(c, "db_sqlite")}, props)
-		ui.Show(network, func() {
+	})
+	ui.Show(network, func() {
+		ui.Dynamic(func() {
+			props := kit.SegmentedProps{Block: true, Disabled: w.lockedUI.Get()}
 			kit.Segmented(c, "db-transport", method, []string{i18n.T(c, "db_transport_tcp"), i18n.T(c, "db_transport_socket"), i18n.T(c, "db_transport_ssh")}, props)
 		})
 	})
 	input := func(key, labelKey, hintKey string, value *ui.Signal[string]) {
-		label := i18n.T(c, labelKey)
-		kit.Field(c, key, label, "", func() {
-			ui.TextInput(value).Placeholder(i18n.T(c, hintKey)).Element.Key("input").Label(label).Disabled(w.lockedUI).Style(s.Width(s.Fill))
+		ui.Dynamic(func() {
+			label, hint := i18n.T(c, labelKey), i18n.T(c, hintKey)
+			kit.Field(c, key, label, "", func() {
+				ui.TextInput(value).Placeholder(hint).Element.Key("input").Label(label).Disabled(w.lockedUI).Style(s.Width(s.Fill))
+			})
 		})
 	}
 	input("name", "db_field_name", "db_form_name_hint", draftField(&ed.name))
@@ -110,15 +120,18 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 		}
 		ed.folder = f
 	})
-	kit.Field(c, "folder", i18n.T(c, "db_folder"), "", func() {
-		ui.Dynamic(func() {
-			w.profileRows.Get()
-			w.sidebar.folderVersion.Get()
-			opts := []kit.SelectOption{{Value: "__none__", Label: i18n.T(c, "db_folder_none")}}
-			for _, f := range w.sidebar.allFolders(ed.folder) {
-				opts = append(opts, kit.SelectOption{Value: f, Label: f})
-			}
-			kit.SelectField(c, "db-folder", folder, kit.SelectProps{Label: i18n.T(c, "db_folder"), Placeholder: i18n.T(c, "db_folder_none"), Options: opts, Disabled: w.lockedUI.Get()})
+	ui.Dynamic(func() {
+		label, none := i18n.T(c, "db_folder"), i18n.T(c, "db_folder_none")
+		kit.Field(c, "folder", label, "", func() {
+			ui.Dynamic(func() {
+				w.profileRows.Get()
+				w.sidebar.folderVersion.Get()
+				opts := []kit.SelectOption{{Value: "__none__", Label: none}}
+				for _, f := range w.sidebar.allFolders(ed.folder) {
+					opts = append(opts, kit.SelectOption{Value: f, Label: f})
+				}
+				kit.SelectField(c, "db-folder", folder, kit.SelectProps{Label: label, Placeholder: none, Options: opts, Disabled: w.lockedUI.Get()})
+			})
 		})
 	})
 	path, host := draftField(&ed.path), draftField(&ed.host)
@@ -142,14 +155,19 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 		input("database", "db_name", "db_form_database_hint", draftField(&ed.database))
 		input("username", "db_username", "db_form_username_hint", draftField(&ed.username))
 		password, shown := draftField(&ed.password), draftField(&ed.passwordShown)
-		pwLabel := i18n.T(c, "db_password")
-		kit.Field(c, "password", pwLabel, "", func() {
-			ui.DynamicOn(w.lockedUI.Get, func(locked bool) {
-				kit.SecretInput(c, password, shown, kit.SecretInputProps{Label: pwLabel, Placeholder: i18n.T(c, "db_form_password_hint"), Disabled: locked})
+		ui.Dynamic(func() {
+			pwLabel, hint := i18n.T(c, "db_password"), i18n.T(c, "db_form_password_hint")
+			kit.Field(c, "password", pwLabel, "", func() {
+				ui.DynamicOn(w.lockedUI.Get, func(locked bool) {
+					kit.SecretInput(c, password, shown, kit.SecretInputProps{Label: pwLabel, Placeholder: hint, Disabled: locked})
+				})
 			})
 		})
 		tls, ssh := draftField(&ed.tls), draftField(&ed.sshID)
-		ui.Show(func() bool { return methods[method.Get()] != "socket" }, func() {
+		ui.Dynamic(func() {
+			if methods[method.Get()] == "socket" {
+				return
+			}
 			label := i18n.T(c, "db_tls")
 			opts := []kit.SelectOption{{Value: string(protocol.DatabaseTlsRequire), Label: i18n.T(c, "db_tls_require")}, {Value: string(protocol.DatabaseTlsPrefer), Label: i18n.T(c, "db_tls_prefer")}, {Value: string(protocol.DatabaseTlsDisable), Label: i18n.T(c, "db_tls_disable")}}
 			kit.Field(c, "tls", label, "", func() {
@@ -158,7 +176,10 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 				})
 			})
 		})
-		ui.Show(func() bool { return methods[method.Get()] == "ssh" }, func() {
+		ui.Dynamic(func() {
+			if methods[method.Get()] != "ssh" {
+				return
+			}
 			label := i18n.T(c, "db_ssh_connection")
 			kit.Field(c, "ssh", label, "", func() {
 				ui.Dynamic(func() {
@@ -172,12 +193,19 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 		})
 	})
 	scope := draftField(&ed.sharingScope)
+	ui.Dynamic(func() { w.renderSharingField(c, ed, scope) })
+	readOnly := draftField(&ed.readOnly)
+	ui.Dynamic(func() { kit.FormSwitch(c, "read-only", i18n.T(c, "db_read_only"), "", readOnly, w.lockedUI.Get()) })
+}
+
+func (w *dbWorkspace) renderSharingField(c *ui.Context, ed *editorDraft, scope *ui.Signal[string]) {
+	private, global, projectsLabel := i18n.T(c, "db_sharing_private"), i18n.T(c, "db_sharing_global"), i18n.T(c, "db_sharing_projects")
 	kit.Field(c, "sharing", i18n.T(c, "db_sharing_title"), "", func() {
 		ui.Column().Key("sharing-body").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.RadioGroup(func() {
-				ui.Radio(scope, "private", i18n.T(c, "db_sharing_private")).Key("private").Disabled(w.lockedUI)
-				ui.Radio(scope, "global", i18n.T(c, "db_sharing_global")).Key("global").Disabled(w.lockedUI)
-				ui.Radio(scope, "projects", i18n.T(c, "db_sharing_projects")).Key("projects").Disabled(w.lockedUI)
+				ui.Radio(scope, "private", private).Key("private").Disabled(w.lockedUI)
+				ui.Radio(scope, "global", global).Key("global").Disabled(w.lockedUI)
+				ui.Radio(scope, "projects", projectsLabel).Key("projects").Disabled(w.lockedUI)
 			}).Key("db-sharing").Style(s.Direction(s.Horizontal), s.Gap(16))
 			ui.Show(func() bool { return scope.Get() == "projects" }, func() {
 				ui.ScrollView().Key("db-sharing-projects").Style(s.Width(s.Fill), s.MaxHeight(160)).Children(func() {
@@ -208,8 +236,6 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 			})
 		})
 	})
-	readOnly := draftField(&ed.readOnly)
-	ui.DynamicOn(w.lockedUI.Get, func(locked bool) { kit.FormSwitch(c, "read-only", i18n.T(c, "db_read_only"), "", readOnly, locked) })
 }
 
 func (w *dbWorkspace) renderSQLDialog(c *ui.Context) {
@@ -220,16 +246,23 @@ func (w *dbWorkspace) renderSQLDialog(c *ui.Context) {
 		}
 	})
 	kit.Dialog(c, w.querying, func(panel ui.Element) {
-		title := i18n.T(c, "db_new_query")
-		panel.Label(title)
 		ui.Column().Key("db-sql-root").Style(s.Width(dialogWidth(c, 720)), s.Gap(12)).Children(func() {
-			kit.DialogHeader(c, title)
+			ui.Dynamic(func() {
+				title := i18n.T(c, "db_new_query")
+				panel.Label(title)
+				kit.DialogHeader(c, title)
+			})
 			box := ui.Column().Key("db-sql").Style(s.Width(s.Fill), s.MinWidth(0), s.Height(256), s.PaddingY(8), s.BorderWidth(1), s.BorderColor(func() s.Color { return theme.Of(c).Input }), s.Radius(func() float32 { return theme.Of(c).Radius }), s.Overflow(s.Clip))
 			kit.Code(c, box, w.sqlText, kit.CodeOptions{Language: editor.LanguageNamed("sql"), Numbers: true, Editable: true, Wrap: true, Fill: true,
 				Changed: func(text string) { w.sqlDraft = text; w.sqlText.Set(text) },
 				Bind: func(st *editor.State) {
 					st.ReadOnly = w.locked()
-					st.Placeholder = i18n.T(c, "db_sql")
+					ui.Watch(func() string { return i18n.T(c, "db_sql") }, func(hint, previous string) {
+						st.Placeholder = hint
+						if previous != "" {
+							st.Refresh()
+						}
+					})
 					st.Label = "Code editor"
 					ui.Watch(w.lockedUI.Get, func(locked, _ bool) {
 						if st.ReadOnly != locked {
@@ -251,9 +284,9 @@ func (w *dbWorkspace) renderSQLDialog(c *ui.Context) {
 					ui.Icon(icons.Database).Style(s.FontSize(15), s.Shrink(0))
 					ui.Text(func() string { w.tabName.Get(); return w.targetDatabaseName() }).Style(s.FontSize(kit.RowFont), s.SingleLine(true), s.MinWidth(0))
 				})
-				kit.Secondary(c, i18n.T(c, "db_cancel")).Key("db-sql-cancel").OnClick(closeSQL)
-				ui.DynamicOn(w.operation.Get, func(op operationState) {
-					if op.unknown {
+				ui.Dynamic(func() { kit.Secondary(c, i18n.T(c, "db_cancel")).Key("db-sql-cancel").OnClick(closeSQL) })
+				ui.Dynamic(func() {
+					if w.operation.Get().unknown {
 						w.renderPendingRecoveryControls(c)
 					} else {
 						w.renderQueryActionButton(c, "sql-modal-action", false)

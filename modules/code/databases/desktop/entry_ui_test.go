@@ -19,6 +19,7 @@ func TestDatabasePaginationRendersVisibleLabels(t *testing.T) {
 		renderPagination(c, "db-pages", 2, 5, 3, func(int) {})
 	}, 400, 80, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer CheckDatabaseSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 	for _, want := range []string{"‹", "1", "2", "3", "›"} {
@@ -32,6 +33,7 @@ func TestDatabaseWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
 	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{Node: protocol.NodeID{1}})
 	defer w.close()
 	w.pending = &pendingOp{id: protocol.NewRequestID(), commandKind: "query_database", unknown: true}
+	w.changed(changePending)
 	cat := i18n.New(workspaceLocales)
 	tester := ui.NewTesterWith(func() {
 		c := ui.Current()
@@ -40,6 +42,7 @@ func TestDatabaseWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
 		w.render(c)
 	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer CheckDatabaseSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 	if !tester.HasText(cat.In("en", "db_check_result")) {

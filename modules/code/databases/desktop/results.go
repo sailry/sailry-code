@@ -71,7 +71,6 @@ func (t *dbTableState) indices(ids []string, first, fallback int) []int {
 }
 
 func (t *dbTableState) render(c *ui.Context, key string, ids []string, columns []ui.TableColumn, cell func(int, int), menu func(*ui.Menu, int, int), activate func(int), copyRows func()) {
-	t.retain(ids)
 	tableBox := ui.Column().Key(key+"-wrap").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.MinWidth(0))
 	if len(columns) > 0 {
 		kit.TableFlush(c, tableBox)
@@ -106,7 +105,9 @@ func (t *dbTableState) render(c *ui.Context, key string, ids []string, columns [
 			if key == "database-history-table" {
 				icon, title = icons.Clock, "db_history_empty"
 			}
-			ui.Column().Key("empty").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center)).Children(func() { kit.Result(c, kit.ResultProps{Icon: icon, Title: i18n.T(c, title)}) })
+			ui.Column().Key("empty").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Dynamic(func() { kit.Result(c, kit.ResultProps{Icon: icon, Title: i18n.T(c, title)}) })
+			})
 		}
 	})
 }
@@ -152,19 +153,21 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 			ui.Box().Key("db-results-footer-sep").Style(s.Width(s.Fill), s.Height(1), s.Shrink(0), s.Background(func() s.Color { return theme.Of(c).Border }))
 			ui.Row().Key("db-results-footer").Style(s.Height(40), s.Width(s.Fill), s.Shrink(0), s.PaddingX(12), s.Gap(8), s.Align(s.Center)).Children(func() {
 				if len(columns) > 0 {
-					ui.Text(i18n.T(c, "db_rows", "count", len(rows))).Style(s.FontSize(kit.CaptionFont), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.SingleLine(true), s.Shrink(0))
+					ui.Text(func() string { return i18n.T(c, "db_rows", "count", len(rows)) }).Style(s.FontSize(kit.CaptionFont), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.SingleLine(true), s.Shrink(0))
 					if result.Truncated {
-						ui.Text(i18n.T(c, "db_truncated")).Style(s.FontSize(kit.CaptionFont), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.Padding(2, 8), s.Radius(func() float32 { return theme.Of(c).Radius }), s.Background(func() s.Color { return theme.Of(c).Muted }), s.SingleLine(true), s.Shrink(0))
+						ui.Text(func() string { return i18n.T(c, "db_truncated") }).Style(s.FontSize(kit.CaptionFont), s.TextColor(func() s.Color { return theme.Of(c).MutedForeground }), s.Padding(2, 8), s.Radius(func() float32 { return theme.Of(c).Radius }), s.Background(func() s.Color { return theme.Of(c).Muted }), s.SingleLine(true), s.Shrink(0))
 					}
 				}
-				ui.Show(func() bool {
+				ui.Dynamic(func() {
 					op := w.operation.Get()
-					return op.kind == "query_database" && !op.unknown && !w.querying.Get()
-				}, func() { w.renderQueryActionButton(c, "footer-query-action", true) })
+					if op.kind == "query_database" && !op.unknown && !w.querying.Get() {
+						w.renderQueryActionButton(c, "footer-query-action", true)
+					}
+				})
 				ui.Box().Style(s.Grow(1), s.MinWidth(0))
 				if len(columns) > 0 && pages > 1 {
 					ui.DynamicOn(w.resultPage.Get, func(page int) {
-						renderPagination(c, "db-pages", page+1, pages, 3, func(next int) { w.page = next - 1; w.resultPage.Set(w.page) })
+						renderPagination(c, "db-pages", page+1, pages, 3, func(next int) { w.page = next - 1; w.changed(changeResults) })
 					})
 				}
 				action := func(key, label string, icon *ui.SVG, selected bool) ui.Element {
@@ -173,11 +176,13 @@ func (w *dbWorkspace) renderResults(c *ui.Context) {
 						ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true))
 					})
 				}
-				action("db-history-toggle", i18n.T(c, "db_history"), icons.Clock, w.historyOpen.Peek()).OnClick(func() { w.historyOpen.Set(!w.historyOpen.Peek()) })
-				action("db-new-query", i18n.T(c, "db_new_query"), icons.Plus, false).Disabled(w.lockedUI).OnClick(func() {
-					if w.catalog != nil {
-						w.openSQLDialog(nil, w.catalog.database)
-					}
+				ui.Dynamic(func() {
+					action("db-history-toggle", i18n.T(c, "db_history"), icons.Clock, w.historyOpen.Peek()).OnClick(func() { w.historyOpen.Set(!w.historyOpen.Peek()) })
+					action("db-new-query", i18n.T(c, "db_new_query"), icons.Plus, false).Disabled(w.lockedUI).OnClick(func() {
+						if w.catalog != nil {
+							w.openSQLDialog(nil, w.catalog.database)
+						}
+					})
 				})
 			})
 		})
@@ -222,27 +227,41 @@ func (w *dbWorkspace) buildResultRowMenu(c *ui.Context, m *ui.Menu, absRow, col 
 	})
 }
 
+func (w *dbWorkspace) historyPageRows(page int) ([]*queryLogEntry, []string, int) {
+	all := w.historyEntries()
+	pages := max(1, (len(all)+dbPageSize-1)/dbPageSize)
+	first := min(page, pages-1) * dbPageSize
+	entries := all[first:min(first+dbPageSize, len(all))]
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.id
+	}
+	return entries, ids, pages
+}
+
+func (w *dbWorkspace) publishHistoryPage() {
+	if w.historyTable.selected.Peek() != "" || len(w.historyTable.selection.PeekKeys()) > 0 {
+		_, ids, _ := w.historyPageRows(w.historyPage)
+		w.historyTable.retain(ids)
+	}
+	w.logPage.Set(w.historyPage)
+}
+
 func (w *dbWorkspace) renderHistory(c *ui.Context) {
 	ui.Column().Key("database-history-panel").Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0)).Children(func() {
 		// Completion updates change cells, not the scrollable table or its focus.
 		type historyKey struct {
-			revision string
-			page     int
+			revision              string
+			page                  int
+			sql, result, duration string
 		}
 		ui.DynamicOn(func() historyKey {
 			w.historyVersion.Get()
-			return historyKey{w.historyRevision(), w.logPage.Get()}
+			return historyKey{w.historyRevision(), w.logPage.Get(), i18n.T(c, "db_sql_tab"), i18n.T(c, "db_log_result"), i18n.T(c, "db_log_duration")}
 		}, func(k historyKey) {
-			all := w.historyEntries()
-			pages := max(1, (len(all)+dbPageSize-1)/dbPageSize)
+			entries, ids, pages := w.historyPageRows(k.page)
 			page := min(k.page, pages-1)
-			first := page * dbPageSize
-			entries := all[first:min(first+dbPageSize, len(all))]
-			ids := make([]string, len(entries))
-			for i, e := range entries {
-				ids[i] = e.id
-			}
-			columns := []ui.TableColumn{{Title: i18n.T(c, "db_sql_tab"), ID: "sql", MinWidth: 200, MaxWidth: 4096}, {Title: i18n.T(c, "db_log_result"), ID: "result", Width: 140, MinWidth: 80, MaxWidth: 400}, {Title: i18n.T(c, "db_log_duration"), ID: "duration", Width: 84, MinWidth: 64, MaxWidth: 200, Align: s.End}}
+			columns := []ui.TableColumn{{Title: k.sql, ID: "sql", MinWidth: 200, MaxWidth: 4096}, {Title: k.result, ID: "result", Width: 140, MinWidth: 80, MaxWidth: 400}, {Title: k.duration, ID: "duration", Width: 84, MinWidth: 64, MaxWidth: 200, Align: s.End}}
 			activate := func(row int) { e := entries[row]; w.openSQLDialog(&e.sql, e.database) }
 			w.historyTable.render(c, "database-history-table", ids, columns, func(row, col int) {
 				entry := entries[row]
@@ -301,7 +320,7 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 			if pages > 1 {
 				ui.Box().Key("db-history-footer-sep").Style(s.Width(s.Fill), s.Height(1), s.Shrink(0), s.Background(func() s.Color { return theme.Of(c).Border }))
 				ui.Row().Key("db-history-footer").Style(s.Height(32), s.Width(s.Fill), s.Shrink(0), s.Align(s.Center), s.Justify(s.End), s.PaddingX(8)).Children(func() {
-					renderPagination(c, "db-history-pages", page+1, pages, 2, func(next int) { w.historyPage = next - 1; w.logPage.Set(w.historyPage) })
+					renderPagination(c, "db-history-pages", page+1, pages, 2, func(next int) { w.historyPage = next - 1; w.publishHistoryPage() })
 				})
 			}
 		})
@@ -336,12 +355,14 @@ func renderPagination(c *ui.Context, key string, current, total, visible int, on
 			}
 			kit.Ghost(c, label, active).Key(id).Style(s.Height(26), s.PaddingX(pad)).Disabled(disabled).Children(func() { ui.Text(text).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) }).OnClick(func() { onChange(page) })
 		}
-		button("prev", "‹", i18n.T(c, "db_prev_page"), false, current <= 1, max(1, current-1))
+		ui.Dynamic(func() { button("prev", "‹", i18n.T(c, "db_prev_page"), false, current <= 1, max(1, current-1)) })
 		start := max(1, min(current-visible/2, total-visible+1))
 		for page := start; page <= total && page < start+visible; page++ {
 			label := strconv.Itoa(page)
 			button(page, label, label, page == current, false, page)
 		}
-		button("next", "›", i18n.T(c, "db_next_page"), false, current >= total, min(total, current+1))
+		ui.Dynamic(func() {
+			button("next", "›", i18n.T(c, "db_next_page"), false, current >= total, min(total, current+1))
+		})
 	})
 }

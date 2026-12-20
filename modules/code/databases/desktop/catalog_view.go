@@ -117,7 +117,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 			row.Disabled(true)
 		}
 		if icon != nil {
-			ui.Icon(icon).Style(s.FontSize(15), s.Shrink(0), s.TextColor(theme.MutedForeground(c)))
+			ui.Icon(icon).Style(s.FontSize(15), s.Shrink(0), s.TextColor(func() s.Color { return theme.MutedForeground(c) }))
 		}
 		ui.Text(item.label).Style(s.FontSize(kit.RowFont), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(func() s.Color {
 			p := theme.Of(c)

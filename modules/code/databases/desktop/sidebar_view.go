@@ -186,12 +186,19 @@ func (s *dbSidebar) syncSelection() {
 func (s *dbSidebar) render(c *ui.Context) {
 	list := ui.NewMemo(s.filtered)
 	kit.SidebarPane{Key: "db-sidebar", Header: func() {
-		kit.NewSessionButton(c, "db-connect-database", i18n.T(c, "db_sidebar_connect")).Disabled(s.owner.lockedUI).OnClick(func() { s.owner.openEditor(nil, "") })
+		ui.Dynamic(func() {
+			kit.NewSessionButton(c, "db-connect-database", i18n.T(c, "db_sidebar_connect")).Disabled(s.owner.lockedUI).OnClick(func() { s.owner.openEditor(nil, "") })
+		})
 	}}.Draw(c, func() {
-		ui.Show(func() bool { v := list.Get(); return len(v.connected) > 0 || len(v.byID) > 0 && !v.searching }, func() {
+		showConnected := ui.NewMemo(func() bool { v := list.Get(); return len(v.connected) > 0 || len(v.byID) > 0 && !v.searching })
+		ui.Dynamic(func() {
+			if !showConnected.Get() {
+				return
+			}
 			kit.SidebarGroup{Key: "db-connected", Title: i18n.T(c, "db_sidebar_connected"), Open: s.openConnected}.Draw(c, func() {
 				kit.SidebarTree(c, func() {
-					ui.DynamicOn(list.Get, func(v *sidebarList) {
+					ui.Dynamic(func() {
+						v := list.Get()
 						if len(v.connected) == 0 {
 							kit.SidebarEmptyRow(c, i18n.T(c, "db_sidebar_connected_empty"))
 						}
@@ -202,46 +209,9 @@ func (s *dbSidebar) render(c *ui.Context) {
 				})
 			})
 		})
-		kit.SidebarGroup{Key: "db-databases", Title: i18n.T(c, "db_sidebar_databases"), Open: s.openDatabases, Actions: func(muted st.Color) {
-			kit.IconButton(c, icons.Search, i18n.T(c, "db_sidebar_search"), 20, false).Key("search").Style(st.TextColor(func() st.Color {
-				if s.searchOpen.Get() {
-					return theme.Of(c).Foreground
-				}
-				return muted
-			})).OnClick(func() {
-				s.searchOpen.Set(!s.searchOpen.Peek())
-				if !s.searchOpen.Peek() {
-					s.searchQuery.Set("")
-				}
-			})
-			kit.IconButton(c, icons.FolderPlus, i18n.T(c, "db_sidebar_new_folder"), 20, false).Key("new-folder").Style(st.TextColor(muted)).Disabled(s.owner.lockedUI).OnClick(func() { s.editFolder("") })
-			kit.IconButton(c, icons.Plus, i18n.T(c, "db_sidebar_new_connection"), 20, false).Key("new-conn").Style(st.TextColor(muted)).Disabled(s.owner.lockedUI).OnClick(func() { s.owner.openEditor(nil, "") })
-		}}.Draw(c, func() {
-			kit.SidebarTree(c, func() {
-				ui.Show(s.searchOpen, func() {
-					kit.SidebarSearch(c, s.searchQuery, s.searchOpen, i18n.T(c, "db_sidebar_search"), i18n.T(c, "db_sidebar_search_placeholder"), i18n.T(c, "db_close"))
-				})
-				ui.DynamicOn(list.Get, func(v *sidebarList) {
-					if v.searching && len(v.byID) == 0 {
-						kit.SidebarEmptyRow(c, i18n.T(c, "db_sidebar_search_empty"))
-						return
-					}
-					if len(v.byID) == 0 && len(v.folders) == 0 {
-						kit.SidebarEmptyRow(c, i18n.T(c, "db_sidebar_empty"))
-						return
-					}
-					for _, f := range v.visibleFolders {
-						s.renderFolder(c, v, f)
-					}
-					if len(v.visibleFolders) == 0 {
-						for _, p := range v.ungrouped {
-							s.renderRow(c, v, p, false)
-						}
-					}
-				})
-			})
-		})
-		ui.DynamicOn(list.Get, func(v *sidebarList) {
+		ui.Dynamic(func() { s.renderDatabaseGroup(c, list.Get) })
+		ui.Dynamic(func() {
+			v := list.Get()
 			if len(v.visibleFolders) > 0 && len(v.ungrouped) > 0 {
 				kit.SidebarGroup{Key: "db-ungrouped", Title: i18n.T(c, "db_sidebar_ungrouped"), Open: s.openUngrouped}.Draw(c, func() {
 					kit.SidebarTree(c, func() {
@@ -251,6 +221,54 @@ func (s *dbSidebar) render(c *ui.Context) {
 					})
 				})
 			}
+		})
+	})
+}
+
+func (s *dbSidebar) renderDatabaseGroup(c *ui.Context, list func() *sidebarList) {
+	search := i18n.T(c, "db_sidebar_search")
+	newFolder := i18n.T(c, "db_sidebar_new_folder")
+	newConnection := i18n.T(c, "db_sidebar_new_connection")
+	kit.SidebarGroup{Key: "db-databases", Title: i18n.T(c, "db_sidebar_databases"), Open: s.openDatabases, Actions: func(muted st.Color) {
+		kit.IconButton(c, icons.Search, search, 20, false).Key("search").Style(st.TextColor(func() st.Color {
+			if s.searchOpen.Get() {
+				return theme.Of(c).Foreground
+			}
+			return muted
+		})).OnClick(func() {
+			s.searchOpen.Set(!s.searchOpen.Peek())
+			if !s.searchOpen.Peek() {
+				s.searchQuery.Set("")
+			}
+		})
+		kit.IconButton(c, icons.FolderPlus, newFolder, 20, false).Key("new-folder").Style(st.TextColor(muted)).Disabled(s.owner.lockedUI).OnClick(func() { s.editFolder("") })
+		kit.IconButton(c, icons.Plus, newConnection, 20, false).Key("new-conn").Style(st.TextColor(muted)).Disabled(s.owner.lockedUI).OnClick(func() { s.owner.openEditor(nil, "") })
+	}}.Draw(c, func() {
+		kit.SidebarTree(c, func() {
+			ui.Dynamic(func() {
+				if s.searchOpen.Get() {
+					kit.SidebarSearch(c, s.searchQuery, s.searchOpen, search, i18n.T(c, "db_sidebar_search_placeholder"), i18n.T(c, "db_close"))
+				}
+			})
+			ui.Dynamic(func() {
+				v := list()
+				if v.searching && len(v.byID) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "db_sidebar_search_empty"))
+					return
+				}
+				if len(v.byID) == 0 && len(v.folders) == 0 {
+					kit.SidebarEmptyRow(c, i18n.T(c, "db_sidebar_empty"))
+					return
+				}
+				for _, f := range v.visibleFolders {
+					s.renderFolder(c, v, f)
+				}
+				if len(v.visibleFolders) == 0 {
+					for _, p := range v.ungrouped {
+						s.renderRow(c, v, p, false)
+					}
+				}
+			})
 		})
 	})
 }
@@ -335,6 +353,10 @@ func (s *dbSidebar) renderRow(c *ui.Context, v *sidebarList, profile protocol.Da
 				}
 			})
 		}}.DrawConnection(c)
+	row.OnMenuPress(func(ui.Point) {
+		s.selection.Context(key, s.order(v))
+		s.syncSelection()
+	})
 	row.AccessSelected(selected).Style(st.Dynamic(func() st.Attr {
 		p := theme.Of(c)
 		ink := st.TextColor(p.SidebarAccentForeground)
@@ -344,8 +366,7 @@ func (s *dbSidebar) renderRow(c *ui.Context, v *sidebarList, profile protocol.Da
 
 func (s *dbSidebar) rowMenu(c *ui.Context, m *ui.Menu, v *sidebarList, key dbSidebarRowKey, profile protocol.DatabaseProfile) {
 	locked := s.owner.locked()
-	keys := s.selection.Context(key, s.order(v))
-	s.syncSelection()
+	keys := s.selection.MenuTargets(key, s.order(v))
 	seen := map[protocol.DatabaseID]bool{}
 	var ids []protocol.DatabaseID
 	var profiles []protocol.DatabaseProfile
