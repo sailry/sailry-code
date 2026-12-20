@@ -19,7 +19,7 @@ type terminalPage struct {
 	env                         *ui.Signal[[]settings.EnvVar]
 	locked, busy, editor, paste *ui.Signal[bool]
 	shell                       *ui.Signal[int]
-	titles                      *ui.Signal[[]string]
+	shells                      *ui.Signal[[]settings.Shell]
 	size                        *ui.Signal[float64]
 	font                        *ui.Signal[string]
 	preferencesChanged          func()
@@ -31,23 +31,35 @@ func (p *terminalPage) notifyPreferences() {
 	}
 }
 
+func sameShells(a, b []settings.Shell) bool {
+	return slices.EqualFunc(a, b, func(x, y settings.Shell) bool {
+		return x.Path == y.Path && slices.Equal(x.Args, y.Args)
+	})
+}
+
 func terminalPageState(s *settings.State) *terminalPage {
 	return s.NativePageState(settings.Terminal, func() any {
+		m := s.Model
 		return &terminalPage{
-			env:    ui.NewSignalFunc(nil, slices.Equal[[]settings.EnvVar]),
-			locked: ui.NewSignal(false), busy: ui.NewSignal(false), editor: ui.NewSignal(false),
-			shell: ui.NewSignal(-1), titles: ui.NewSignalFunc(nil, slices.Equal[[]string]),
-			paste: ui.NewSignal(false), size: ui.NewSignal(0.0), font: ui.NewSignal(""),
+			env:    ui.NewSignalFunc(m.Host.Draft.Env, slices.Equal[[]settings.EnvVar]),
+			locked: ui.NewSignal(m.Host.Pending || m.Live && m.SaveTerminal == nil),
+			busy:   ui.NewSignal(m.Live && m.Host.Pending),
+			editor: ui.NewSignal(m.TerminalEnvEditor().Open),
+			shell:  ui.NewSignal(m.Host.Draft.Shell),
+			shells: ui.NewSignalFunc(m.Shells, sameShells),
+			paste:  ui.NewSignal(m.PasteProtection),
+			size:   ui.NewSignal(float64(int(m.FontSize + 0.5))),
+			font:   ui.NewSignal(m.Font),
 		}
 	}).(*terminalPage)
 }
 
-func (p *terminalPage) publish(c *ui.Context, m *settings.Model) {
+func (p *terminalPage) publish(m *settings.Model) {
 	p.locked.Set(m.Host.Pending || m.Live && m.SaveTerminal == nil)
 	p.busy.Set(m.Live && m.Host.Pending)
 	p.env.Set(m.Host.Draft.Env)
 	p.shell.Set(m.Host.Draft.Shell)
-	p.titles.Set(shellTitles(c, m.Shells))
+	p.shells.Set(m.Shells)
 	p.editor.Set(m.TerminalEnvEditor().Open)
 	p.paste.Set(m.PasteProtection)
 	p.size.Set(float64(int(m.FontSize + 0.5)))
@@ -57,7 +69,6 @@ func (p *terminalPage) publish(c *ui.Context, m *settings.Model) {
 func render(c *ui.Context, s *settings.State) {
 	p := terminalPageState(s)
 	m := s.Model
-	p.publish(c, m)
 	p.hostSettings(c, m)
 	kit.Group(c, "input", i18n.T(c, "terminal_input"), "", nil, func() {
 		kit.Card(c, func() {
@@ -101,7 +112,7 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 	h, e := &m.Host, m.TerminalEnvEditor()
 	save := func() {
 		saveTerminal(c, m)
-		p.publish(c, m)
+		p.publish(m)
 	}
 	edit := func(index int, key, value string) {
 		*e = settings.TerminalEnvEditor{Open: true, Index: index, Key: key, Value: value}
@@ -137,7 +148,7 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 			kit.WideRow(c, "shell", title, "", func() {
 				ui.Dynamic(func() {
 					p.shell.Get()
-					settings.Pick(c, "select", title, &h.Draft.Shell, p.titles.Get(), p.locked.Get()).OnChange(save)
+					settings.Pick(c, "select", title, &h.Draft.Shell, shellTitles(c, p.shells.Get()), p.locked.Get()).OnChange(save)
 				})
 			})
 		})

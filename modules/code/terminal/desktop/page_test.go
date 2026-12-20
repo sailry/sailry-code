@@ -76,6 +76,7 @@ func TestTerminalVariableDraft(t *testing.T) {
 
 func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 	state := settings.NewLive()
+	state.Shells = []settings.Shell{{}}
 	page := Page()
 	state.SetNativePages([]settings.NativePage{page})
 	state.Open(page.Section)
@@ -95,6 +96,16 @@ func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 	for _, lang := range []string{"en", "zh-CN"} {
 		tester.SetLocale(lang)
 		tester.Frame()
+		if sites := tester.OwnedWrites(); len(sites) > 0 {
+			t.Fatalf("terminal settings wrote signals while mounting: %v", sites)
+		}
+		if !tester.HasText(testCatalog.In(lang, "terminal_shell_default")) {
+			t.Fatalf("default shell did not follow %s: %q", lang, tester.Texts())
+		}
+		paste, ok := tester.AccessByRole(ui.RoleSwitch, testCatalog.In(lang, "settings_paste_protection"))
+		if !ok || paste.Checked != state.PasteProtection {
+			t.Fatalf("%s paste protection did not reflect the initial preference: %+v", lang, paste)
+		}
 		_, titled := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)))
 		_, described := tester.AccessByRole(ui.RoleText, testCatalog.In(lang, string(page.Section)+"_description"))
 		_, selectable := tester.AccessByRole(ui.RoleMenuButton, testCatalog.In(lang, "project_host"))

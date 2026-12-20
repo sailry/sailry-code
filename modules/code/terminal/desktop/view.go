@@ -49,7 +49,7 @@ func (rt *terminalRuntime) frame(c *ui.Context) {
 		s := rt.host.App.Settings
 		page := terminalPageState(s)
 		page.preferencesChanged = rt.host.App.Notify
-		page.publish(c, s.Model)
+		page.publish(s.Model)
 	}
 	if rt.views.display != nil {
 		rt.views.display.Set(rt.display)
