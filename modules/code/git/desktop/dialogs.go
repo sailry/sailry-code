@@ -11,6 +11,13 @@ import (
 
 func (pr *repository) GitKeys(c *ui.Context, scope ui.Element) {
 	v := &pr.view
+	// ObserveInput cannot see keys outside this scope, including in overlays.
+	// Drop the prefix both on focus exit and when the focused scope unmounts.
+	ui.Watch(scope.FocusWithin, func(inside, _ bool) {
+		if inside {
+			ui.OnCleanup(func() { v.chord, v.second = false, false })
+		}
+	})
 	// Capture the second key even when the tree or editor consumes it. Dispatch
 	// only in the bubble phase, and never carry it into a later key event.
 	scope.ObserveInput(func(ev ui.InputEvent) {
