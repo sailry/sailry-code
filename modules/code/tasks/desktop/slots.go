@@ -147,33 +147,35 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 				}
 				kit.InspectorList(c, len(tasks), 2, func(c *ui.Context, i int) {
 					item := tasks[i]
-					pal := theme.Of(c)
-					label, tone, _ := taskStatus(c, b, item)
-					if i < len(rows.waiting) && !item.NeedsOwnerAction() {
-						tone = pal.Warning
-						label = i18n.T(c, "tasks_waiting")
-					}
-					row := kit.InspectorButton(c, item.Title).Key(item.ID)
-					row.OnClick(func() {
-						if close != nil {
-							close()
+					ui.Dynamic(func() {
+						pal := theme.Of(c)
+						label, tone, _ := taskStatus(c, b, item)
+						if i < len(rows.waiting) && !item.NeedsOwnerAction() {
+							tone = pal.Warning
+							label = i18n.T(c, "tasks_waiting")
 						}
-						b.router.openTask(item.ID)
-					})
-					bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
-					row.Children(func() {
-						if item.Finished() {
-							ui.Icon(icons.Tasks).Style(style.FontSize(16), style.Shrink(0), style.TextColor(pal.MutedForeground))
-						} else if b.itemIsBusy(item) {
-							kit.Loader(c, 16)
-						} else {
-							ui.Box().Style(style.Width(7), style.Height(7), style.MarginX(4), style.Radius(4), style.Background(tone), style.Shrink(0))
-						}
-						title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
-						name := ui.Text(title).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Basis(0), style.MinWidth(0))
-						kit.Tooltip(c, name, title)
-						status := ui.Text(label).Style(style.FontSize(kit.RowFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.MaxWidth(style.Percent(46)), style.Ellipsis("…"), style.Shrink(0))
-						kit.Tooltip(c, status, label)
+						row := kit.InspectorButton(c, item.Title).Key(item.ID)
+						row.OnClick(func() {
+							if close != nil {
+								close()
+							}
+							b.router.openTask(item.ID)
+						})
+						bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
+						row.Children(func() {
+							if item.Finished() {
+								ui.Icon(icons.Tasks).Style(style.FontSize(16), style.Shrink(0), style.TextColor(pal.MutedForeground))
+							} else if b.itemIsBusy(item) {
+								kit.Loader(c, 16)
+							} else {
+								ui.Box().Style(style.Width(7), style.Height(7), style.MarginX(4), style.Radius(4), style.Background(tone), style.Shrink(0))
+							}
+							title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
+							name := ui.Text(title).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Basis(0), style.MinWidth(0))
+							kit.Tooltip(c, name, title)
+							status := ui.Text(label).Style(style.FontSize(kit.RowFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.MaxWidth(style.Percent(46)), style.Ellipsis("…"), style.Shrink(0))
+							kit.Tooltip(c, status, label)
+						})
 					})
 				})
 			}},

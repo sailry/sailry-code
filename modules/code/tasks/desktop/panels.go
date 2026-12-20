@@ -720,7 +720,11 @@ func renderTaskDetailSection(c *ui.Context, key, heading string, summaryReady bo
 				ui.Text(i18n.T(c, "tasks_detail_summary_ready")).Style(style.FontSize(kit.BadgeFont), style.SingleLine(true), style.TextColor(pal.Success), style.Shrink(0))
 			}
 		})
-		ui.Show(open, body)
+		ui.Dynamic(func() {
+			if open.Get() {
+				body()
+			}
+		})
 	})
 }
 

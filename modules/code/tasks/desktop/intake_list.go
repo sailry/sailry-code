@@ -43,7 +43,6 @@ func (v *intakeWindow) intakeFilters(c *ui.Context) {
 }
 
 func (v *intakeWindow) render(c *ui.Context) {
-	pal := theme.Of(c)
 	projection := v.b.observe(c)
 	// The shell caches workspace slots. Notify only when the header label or
 	// availability of the details pane changes, never on every row selection.
@@ -74,6 +73,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 		toolbar.Children(func() {
 			ui.Dynamic(func() {
 				v.tabs.read()
+				pal := theme.Of(c)
 				width := toolbar.Size().Get().Width
 				if v.tab == sourcesTab {
 					ui.Text(i18n.T(c, sourcesTab)).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground))
@@ -131,14 +131,14 @@ func (v *intakeWindow) render(c *ui.Context) {
 				ui.Row().Key("report-filters").Style(style.Width(style.Fill), style.Padding(8, kit.PanelInset, 10, kit.PanelInset), style.Gap(6), style.Align(style.Center)).Children(func() { v.reportFilters(c) })
 			}
 		})
-		ui.Box().Style(style.Height(1), style.MarginX(kit.PanelInset), style.Background(pal.Separator()))
+		ui.Box().Style(style.Height(1), style.MarginX(kit.PanelInset), style.Background(func() style.Color { return theme.Of(c).Separator() }))
 		ui.Dynamic(func() {
 			projection.data.read()
 			v.reports.busyChanged.read()
 			v.resolveOpening()
 			v.choose(c)
 			if v.reporting() && v.reports.problem != "" {
-				ui.Text(v.reports.problem).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Danger), style.Padding(kit.PanelInset), style.Width(style.Fill))
+				ui.Text(v.reports.problem).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }), style.Padding(kit.PanelInset), style.Width(style.Fill))
 			}
 			if v.reporting() && v.reports.loading && len(v.rows) == 0 {
 				ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { kit.Loader(c, 22) })
@@ -202,7 +202,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 								if idx >= 0 {
 									v.row(c, rows[idx], parent)
 									if divider {
-										ui.Box().Key("divider").Style(style.Height(1), style.Margin(0, 8, 0, 54), style.Background(pal.Separator()))
+										ui.Box().Key("divider").Style(style.Height(1), style.Margin(0, 8, 0, 54), style.Background(func() style.Color { return theme.Of(c).Separator() }))
 									}
 									return
 								}
@@ -218,8 +218,8 @@ func (v *intakeWindow) render(c *ui.Context) {
 									chev = icons.ChevronRight
 								}
 								ui.ButtonBase().Key(day).Style(style.Width(style.Fill), style.Height(40), style.Gap(6), style.PaddingX(12)).Label(name).Expanded(!v.folded[day]).Style(style.Justify(style.Start), style.Align(style.Center), style.Cursor(style.CursorPointer)).OnClick(func() { v.folded[day] = !v.folded[day]; v.groupsDirty = true; v.foldChanged.bump() }).Children(func() {
-									ui.Icon(chev).Style(style.FontSize(14), style.TextColor(pal.MutedForeground))
-									ui.Text(name).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
+									ui.Icon(chev).Style(style.FontSize(14), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
+									ui.Text(name).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
 								})
 							})
 						})
@@ -267,7 +267,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 				panel.Label(title).Style(style.Width(420))
 				kit.DialogHeader(c, title)
 				ui.Text(feedLabel(src)).Style(style.FontSize(kit.RowFont), style.Width(style.Fill))
-				ui.Text(i18n.T(c, "tasks_remove_hint")).Style(style.FontSize(kit.RowFont), style.Width(style.Fill), style.TextColor(pal.MutedForeground))
+				ui.Text(i18n.T(c, "tasks_remove_hint")).Style(style.FontSize(kit.RowFont), style.Width(style.Fill), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
 				kit.DialogFooter(c, func() {
 					kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").OnClick(closeDialog)
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_sources_delete"), !v.b.canWriteTasks(), false).Key("confirm").OnClick(func() {
