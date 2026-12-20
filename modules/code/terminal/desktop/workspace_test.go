@@ -151,6 +151,16 @@ func TestProjectAndConversationTerminals(t *testing.T) {
 		}
 		return !app.HasPanelTab(tab) && !app.PanelOpen
 	})
+	// Close the parked project PTY while the Node can still persist its exit.
+	app.Sidebar.Actions.CloseTerminal(workspaceTerminal.String())
+	w.Await("the project terminal remained running after close", func() bool {
+		for _, info := range w.Controller.Snapshot().Terminals {
+			if info.ID == workspaceTerminal && info.Status.Kind != "closed" {
+				return false
+			}
+		}
+		return !app.HasWorkspaceTerminal(workspaceTerminal.String())
+	})
 }
 
 func TestDirectionalSplitStartsWorkspaceTerminal(t *testing.T) {
