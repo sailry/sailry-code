@@ -82,7 +82,15 @@ func TestMobileGit(t *testing.T) {
 	updates := make(chan func(), 4)
 	v := resources.New(ctx, conn, scope, "git", func(fn func()) { updates <- fn }, func() {})
 	defer v.Close()
-	screen := ui.NewTester(v.Draw, 390, 844)
+	screen := ui.NewTester(func() { v.Draw(ui.Current()) }, 390, 844)
+	defer screen.Close()
+	defer func() {
+		for _, sites := range [][]string{screen.Untracked(), screen.OwnedWrites(), screen.StoreWrites(), screen.StaticEffects()} {
+			if len(sites) != 0 {
+				t.Errorf("unexpected mobile Git signal diagnostics: %v", sites)
+			}
+		}
+	}()
 	screen.SetInsets(48, 0, 34, 0)
 	frame := func() { screen.Frame(); screen.Advance(320 * time.Millisecond); screen.Frame() }
 	wait := func(label string) {
@@ -97,14 +105,13 @@ func TestMobileGit(t *testing.T) {
 			}
 		}
 	}
-	tap := func(role ui.Role, label string) {
+	tap := func(role ui.AccessRole, label string) {
 		t.Helper()
 		item, ok := screen.AccessByRole(role, label)
 		if !ok || item.Disabled {
 			t.Fatalf("no enabled %q in %v", label, screen.Texts())
 		}
-		r := item.Bounds
-		screen.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		screen.ClickAt(item.Bounds.Center())
 		frame()
 	}
 	frame()
