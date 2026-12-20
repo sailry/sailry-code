@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/sailry/sailry-code/internal/assembly/codehost"
@@ -130,6 +131,38 @@ func TestSailryDispatchesMentionedExecutorsUnderProjectAutonomy(t *testing.T) {
 	}
 	if authorized != 2 {
 		t.Fatalf("direct dispatch recorded %d approvals", authorized)
+	}
+	// Both executions finish before their independent owner reviews. Do not
+	// stop the Node with either contact's delivery still in flight.
+	for _, card := range cards {
+		kind, id, _ := strings.Cut(card.Owner, ":")
+		association := assistant.BotDeskAssociation
+		if kind == "team" {
+			association = assistant.SquadDeskAssociation
+		}
+		waitP1b(t, 10*time.Second, "review delivery to "+card.Owner, func() bool {
+			current, ok, err := board.Item(card.ID)
+			if err != nil || !ok {
+				t.Fatalf("dispatched card %d: found=%v err=%v", card.ID, ok, err)
+			}
+			if current.PreReviewStatus != assistant.PreReviewPassed || !current.NeedsOwnerReview() {
+				return false
+			}
+			page := nodetest.Do[struct{ Sessions []protocol.Session }](t, owner, nodetest.DecodeCommand(t, "list_associated_sessions", map[string]any{
+				"association": map[string]string{"namespace": "sailry-code", "kind": association, "id": id}, "limit": 1,
+			}))
+			if len(page.Sessions) == 0 {
+				return false
+			}
+			for _, entry := range readP1bConversation(t, owner, page.Sessions[0].ID).Page.Entries {
+				for _, part := range entry.Parts {
+					if text, ok := part.Data.(string); ok && part.Kind == "text" && strings.Contains(text, "(sailry-session://"+card.Assignment.String()+")") && current.OwnerAsk != "" && strings.Contains(text, current.OwnerAsk) {
+						return true
+					}
+				}
+			}
+			return false
+		})
 	}
 }
 
