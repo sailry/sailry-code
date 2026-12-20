@@ -114,6 +114,16 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return w.Tester.HasText(demo.T5ExecTurn2User)
 			})
 			checkDemoRefresh(t, w)
+			// Group members are mounted under their own disclosure, unlike
+			// the direct contact's task rows. The sidebar can have two groups
+			// with the default name, so use the uniquely named design team.
+			w.Click(awaitAssistantTaskControl(w, sidebarBounds, ui.RoleButton, demo.DesignTeamName))
+			w.Await("design team member did not appear in the inspector", func() bool {
+				_, details := assistantColumnsWithLabels(w, labelIn)
+				_, visible := assistantColumnControl(w, details, ui.RoleButton, demo.MayaName)
+				return visible
+			})
+			checkDemoRefresh(t, w)
 			w.Click(awaitAssistantTaskControl(w, sidebarBounds, ui.RoleButton, demo.LiamName))
 			w.Resize(1600, 920)
 
@@ -214,6 +224,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				})
 				checkDemoRefresh(t, w)
 			}
+			click(labelIn("market_title"))
+			w.Await("market search shortcut", func() bool { return w.Tester.HasText("/") })
+			checkDemoRefresh(t, w)
 			click(labelIn("usage"))
 			w.Await("usage totals", func() bool { return w.Tester.HasText(labelIn("usage_total_tokens")) })
 			checkDemoRefresh(t, w)
