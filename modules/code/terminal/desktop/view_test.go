@@ -46,6 +46,9 @@ func TestRetainedTerminalAttachmentAndOverlays(t *testing.T) {
 	if rt.focus != id {
 		t.Fatal("loader consumed pending focus")
 	}
+	if writes := tt.OwnedWrites(); len(writes) != 0 {
+		t.Fatalf("terminal mount wrote signals during render: %v", writes)
+	}
 	self, other := protocol.NodeID{1}, protocol.NodeID{2}
 	state.conn = &terminalConn{self: self, info: protocol.TerminalInfo{Owner: &self, Status: protocol.TerminalStatus{Kind: "running"}}}
 	state.terminal, state.reading = terminal, false
@@ -53,6 +56,9 @@ func TestRetainedTerminalAttachmentAndOverlays(t *testing.T) {
 	tt.Frame()
 	if !tt.Focused("Terminal") || rt.focus != "" {
 		t.Fatal("attached terminal did not receive focus")
+	}
+	if writes := tt.OwnedWrites(); len(writes) != 0 {
+		t.Fatalf("terminal focus wrote signals in an effect: %v", writes)
 	}
 	state.conn.info.Owner = &other
 	rt.publishTerminal(id)
@@ -78,6 +84,45 @@ func TestRetainedTerminalAttachmentAndOverlays(t *testing.T) {
 	tt.Frame()
 	if rt.paste != nil {
 		t.Fatal("cancel kept the held clipboard snapshot")
+	}
+}
+
+func TestTerminalPlacementTransfersGrid(t *testing.T) {
+	const id = "moving"
+	pipe, peer := net.Pipe()
+	defer peer.Close()
+	term, err := myterminal.New(terminalOptions(pipe, native.TerminalDisplay{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	rt := &terminalRuntime{live: map[string]*liveTerminal{id: {terminal: term}}, focus: id}
+	pane := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, testCatalog)
+		theme.Apply(c, "", theme.Dark)
+		rt.terminalView(c, id)
+		ui.Show(pane.Get, func() { rt.terminalPane(c, id) })
+	}, 720, 480)
+	defer tt.Close()
+	tt.Frame()
+	v := rt.views.byID[id]
+	if v == nil || !tt.Focused("Terminal") {
+		t.Fatal("initial workspace grid did not acquire focus")
+	}
+	for _, count := range []int{1, 0, 1, 0} {
+		pane.Set(count == 1)
+		tt.Frame()
+		rt.focus = id
+		rt.publishTerminal(id)
+		tt.Frame()
+		if rt.views.byID[id] != v || v.refs != 1+count || v.panes.Peek() != count || !tt.Focused("Terminal") || rt.focus != "" {
+			t.Fatalf("grid transfer failed: panes=%d refs=%d focus=%q", v.panes.Peek(), v.refs, rt.focus)
+		}
+		if writes := tt.OwnedWrites(); len(writes) != 0 {
+			t.Fatalf("grid transfer wrote runtime state during render: %v", writes)
+		}
 	}
 }
 

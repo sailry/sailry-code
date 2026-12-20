@@ -63,11 +63,7 @@ func (rt *terminalRuntime) frame(c *ui.Context) {
 	}
 }
 
-func (rt *terminalRuntime) publishTerminal(id string) {
-	v := rt.views.byID[id]
-	if v == nil {
-		return
-	}
+func (rt *terminalRuntime) terminalProjection(id string) (terminalScreen, terminalControl, *terminalPaste) {
 	state := rt.live[id]
 	screen := terminalScreen{state: state}
 	var control terminalControl
@@ -89,6 +85,15 @@ func (rt *terminalRuntime) publishTerminal(id string) {
 	if rt.paste != nil && rt.paste.terminal == id {
 		paste = rt.paste
 	}
+	return screen, control, paste
+}
+
+func (rt *terminalRuntime) publishTerminal(id string) {
+	v := rt.views.byID[id]
+	if v == nil {
+		return
+	}
+	screen, control, paste := rt.terminalProjection(id)
 	v.screen.Set(screen)
 	v.control.Set(control)
 	v.paste.Set(paste)
@@ -109,16 +114,23 @@ func (rt *terminalRuntime) mountScreen(c *ui.Context, id string, pane bool) {
 	}
 	v := rt.views.byID[id]
 	if v == nil {
+		rt.ensureTerminal(id)
+		screen, control, paste := rt.terminalProjection(id)
+		panes := 0
+		if pane {
+			panes = 1
+		}
 		v = &terminalViewState{
-			panes: ui.NewSignal(0), screen: ui.NewSignal(terminalScreen{}),
-			control: ui.NewSignal(terminalControl{}), paste: ui.NewSignal((*terminalPaste)(nil)), focus: ui.NewSignal(false),
+			// Only this count belongs to the mount/cleanup graph, not the runtime.
+			panes:  ui.NewSignal(panes).OwnedWrite(),
+			screen: ui.NewSignal(screen), control: ui.NewSignal(control),
+			paste: ui.NewSignal(paste), focus: ui.NewSignal(rt.focus == id),
 		}
 		rt.views.byID[id] = v
-	}
-	v.refs++
-	if pane {
+	} else if pane {
 		v.panes.Set(v.panes.Peek() + 1)
 	}
+	v.refs++
 	ui.OnCleanup(func() {
 		if pane {
 			v.panes.Set(v.panes.Peek() - 1)
@@ -128,8 +140,6 @@ func (rt *terminalRuntime) mountScreen(c *ui.Context, id string, pane bool) {
 			delete(rt.views.byID, id)
 		}
 	})
-	rt.ensureTerminal(id)
-	rt.publishTerminal(id)
 	ui.Dynamic(func() {
 		if !pane && v.panes.Get() > 0 {
 			return
@@ -150,19 +160,20 @@ func (rt *terminalRuntime) mountScreen(c *ui.Context, id string, pane bool) {
 			return
 		}
 		grid := myterminal.View(screen.terminal).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
-		ui.Effect(func() {
-			if v.focus.Get() && rt.focus == id {
+		ui.Watch(v.focus.Get, func(requested, _ bool) {
+			if requested && rt.focus == id {
 				grid.Focus()
 				rt.focus = ""
 				v.focus.Set(false)
 			}
 		})
-		ui.Dynamic(func() {
-			control := v.control.Get()
-			if control.claim {
+		ui.Watch(v.control.Get, func(control, _ terminalControl) {
+			if control.claim && rt.live[id] == screen.state {
 				rt.claimLiveTerminal(id, screen.state)
 			}
-			if control.blocked {
+		})
+		ui.Dynamic(func() {
+			if control := v.control.Get(); control.blocked {
 				rt.terminalControl(c, id, screen.state, control.claiming)
 			}
 		})
