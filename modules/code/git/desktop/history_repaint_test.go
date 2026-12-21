@@ -43,7 +43,7 @@ func TestGitGraphRepaintsBothRowsOnSelectionChange(t *testing.T) {
 	pr.view.side = 420
 	tt := ui.NewTester(func() {
 		c := ui.Current()
-		theme.Apply(c, "", theme.Light)
+		theme.Apply(c, "", theme.System)
 		ui.Column().Style(s.Size(s.Fill)).Children(func() { pr.history(c, true) })
 	}, 420, 320)
 	t.Cleanup(tt.Close)
@@ -79,5 +79,12 @@ func TestGitGraphRepaintsBothRowsOnSelectionChange(t *testing.T) {
 	second := pixels()
 	if first[0] == before[0] || first[1] != before[1] || second[0] != before[0] || second[1] == before[1] {
 		t.Fatalf("selection fill did not move: before=%v first=%v second=%v", before, first, second)
+	}
+	tt.SetDark(true)
+	dark := pixels()
+	tt.SetDark(false)
+	light := pixels()
+	if dark[1] == second[1] || dark[1] == dark[0] || light != second {
+		t.Fatalf("selection did not track theme: light=%v dark=%v restored=%v", second, dark, light)
 	}
 }
