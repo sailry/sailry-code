@@ -114,11 +114,33 @@ func checkDemoWorkspaces(w *support.Window, label func(string) string, demo demo
 		if field, ok := w.Tester.AccessByRole(ui.RoleTextField, label(form.title)); !ok || field.Value != "Demo draft" {
 			w.T.Fatalf("refresh lost the %s draft", form.page)
 		}
-		click(ui.RoleButton, label(form.cancel))
-		w.Await("dismiss "+form.page, func() bool {
-			_, open := w.Tester.AccessByRole(ui.RoleTextField, label(form.title))
-			return !open && w.Tester.HasText(label(form.empty))
-		})
+		if form.page == "scheduled_tasks_title" {
+			weekly, ok := w.Tester.AccessByRole(ui.RoleRadio, label("scheduled_tasks_weekly"))
+			monday, mon := w.Tester.AccessByRole(ui.RoleButton, label("scheduled_tasks_weekday_1"))
+			tuesday, tue := w.Tester.AccessByRole(ui.RoleButton, label("scheduled_tasks_weekday_2"))
+			if !ok || !weekly.Checked || !mon || monday.Selected || !tue || !tuesday.Selected {
+				w.T.Fatal("refresh did not retain the edited weekly schedule")
+			}
+		}
+		dismiss := func() {
+			click(ui.RoleButton, label(form.cancel))
+			w.Await("dismiss "+form.page, func() bool {
+				_, open := w.Tester.AccessByRole(ui.RoleTextField, label(form.title))
+				return !open && w.Tester.HasText(label(form.empty))
+			})
+		}
+		dismiss()
+		click(ui.RoleButton, label(form.add))
+		if field := awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, label(form.title)); field.Value != "" {
+			w.T.Fatalf("cancelled %s draft survived reopening: %q", form.page, field.Value)
+		}
+		if form.page == "scheduled_tasks_title" {
+			once, ok := w.Tester.AccessByRole(ui.RoleRadio, label("scheduled_tasks_once"))
+			if !ok || !once.Checked {
+				w.T.Fatal("cancelled schedule survived reopening")
+			}
+		}
+		dismiss()
 	}
 	rail("features_all")
 	w.Await("feature menu", func() bool { return w.Tester.HasText(label("feature_unpin")) })
@@ -169,6 +191,9 @@ func checkDemoWorkspaces(w *support.Window, label func(string) string, demo demo
 	checkDemoRefresh(w.T, w)
 	click(ui.RoleButton, label("db_tables_panel"))
 	profileMenu(demo.DatabaseName, "db_sidebar_disconnect")
+	w.Await("database disconnected", func() bool {
+		return w.Tester.HasText(label("db_workspace_empty")) && !w.Tester.HasText("POST /bookings") && !w.Tester.HasText("endpoint_latency")
+	})
 
 	// Edit opens the saved profile locally. Never activate the SSH connection.
 	rail("ssh")
@@ -182,9 +207,24 @@ func checkDemoWorkspaces(w *support.Window, label func(string) string, demo demo
 			w.T.Fatalf("SSH profile %s = %q, want %q", field.key, input.Value, field.value)
 		}
 	}
-	w.Click(cancel)
-	w.Await("dismiss SSH editor", func() bool {
-		_, open := w.Tester.AccessByRole(ui.RoleTextField, label("ssh_host"))
-		return !open
+	click(ui.RoleTextField, label("ssh_host"))
+	w.Tester.Key(ui.Cmd, ui.KeyA)
+	w.Tester.Type("draft.example.invalid")
+	w.Await("edited SSH host", func() bool {
+		field, ok := w.Tester.AccessByRole(ui.RoleTextField, label("ssh_host"))
+		return ok && field.Value == "draft.example.invalid"
 	})
+	dismissSSH := func(button ui.AccessInfo) {
+		w.Click(button)
+		w.Await("dismiss SSH editor", func() bool {
+			_, open := w.Tester.AccessByRole(ui.RoleTextField, label("ssh_host"))
+			return !open
+		})
+	}
+	dismissSSH(cancel)
+	profileMenu(demo.SshName, "ssh_sidebar_edit")
+	if host := awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, label("ssh_host")); host.Value != "staging-bastion.example.invalid" {
+		w.T.Fatalf("cancelled SSH host survived reopening: %q", host.Value)
+	}
+	dismissSSH(awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, label("settings_cancel")))
 }

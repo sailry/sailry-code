@@ -72,6 +72,9 @@ func checkDemoSettings(w *support.Window, label func(string) string, demo demoi1
 	form := func(button ui.AccessInfo, field, value string) {
 		t.Helper()
 		w.Click(button)
+		if input := awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, label(field)); input.Value == value {
+			t.Fatalf("cancelled %s draft survived reopening", field)
+		}
 		typeDraft(field, value)
 		cancel(field)
 	}
@@ -217,6 +220,9 @@ func checkDemoSettings(w *support.Window, label func(string) string, demo demoi1
 				text("connector_empty")
 				w.Click(entry)
 				text("mcp_transport")
+				if input := awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, label("settings_name")); input.Value == "demo-server" {
+					t.Fatal("cancelled connector draft survived reopening")
+				}
 				typeDraft("settings_name", "demo-server")
 				w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleRadio, label("plugins_http")))
 				typeDraft("mcp_url", "https://demo.example.invalid/mcp")
