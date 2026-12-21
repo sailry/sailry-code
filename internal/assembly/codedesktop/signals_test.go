@@ -16,6 +16,7 @@ func checkWindowSignals(t *testing.T, tt *ui.Tester) {
 		"owned write":    tt.OwnedWrites(),
 		"store write":    tt.StoreWrites(),
 		"static effect":  tt.StaticEffects(),
+		"disposed memo":  tt.DisposedMemos(),
 	} {
 		if len(sites) > 0 {
 			locations := slices.Clone(sites)
