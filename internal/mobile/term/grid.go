@@ -2,6 +2,7 @@ package term
 
 import (
 	"math"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -74,11 +75,29 @@ func (v *View) grid(c *ui.Context, state ui.Reader[panelState], active bool) ui.
 		if v.paste == "" {
 			v.copyVisible(c, grid.Bounds())
 		}
-	}).Draw(func(p *ui.Painter, r ui.Rect) {
+	}).Draw(v.paint)
+	// Only measured size, appearance and input ownership drive host updates.
+	// A paint or a burst of terminal output must not start an RPC.
+	type viewportKey struct {
+		size                      ui.Size
+		theme                     *ui.Theme
+		pasting, connected, ready bool
+		generation                uint64
+	}
+	bounds := grid.Size()
+	ui.Watch(func() viewportKey {
+		snapshot := state.Get()
+		return viewportKey{bounds.Get(), c.Theme(), snapshot.paste != "", snapshot.connected, snapshot.ready, snapshot.generation}
+	}, func(key, _ viewportKey) {
 		v.mu.Lock()
-		v.resize(c, r, p.AnimationFrame, p.RepaintAfter)
-		v.mu.Unlock()
-		v.paint(p, r)
+		defer v.mu.Unlock()
+		v.resize(c, key.size, key.theme, func(delay time.Duration) {
+			ui.OnCleanup(c.After(delay, func() {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				v.resize(c, bounds.Peek(), key.theme, nil)
+			}))
+		})
 	})
 	if active {
 		grid.TextClient(terminalInput{v, c, grid}).FocusRing(false).OnKey(func(ev ui.KeyEvent) bool {

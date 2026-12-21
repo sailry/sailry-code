@@ -3,7 +3,6 @@ package term
 import (
 	"math"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -13,15 +12,13 @@ import (
 )
 
 type tools struct {
-	command string
-	paste   string
-	notice  string
-	until   time.Time
+	paste, notice string
+	noticeSeq     uint64
 }
 
 func (v *View) message(s string) {
 	v.notice = s
-	v.until = time.Time{}
+	v.noticeSeq++
 	v.changed()
 }
 

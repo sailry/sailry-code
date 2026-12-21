@@ -3,6 +3,7 @@ package term
 import (
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -33,6 +34,26 @@ func (t *termTester) Scroll(x, y, dx, dy float32) {
 func (t *termTester) ClickAt(x, y float32)    { t.Tester.ClickAt(ui.Point{X: x, Y: y}) }
 func (t *termTester) FingerDown(x, y float32) { t.Tester.FingerDown(ui.Point{X: x, Y: y}) }
 func (t *termTester) FingerUp(x, y float32)   { t.Tester.FingerUp(ui.Point{X: x, Y: y}) }
+
+func TestRepeatedNoticeRenewsTimeout(t *testing.T) {
+	v, tt := ownedView(t)
+	defer tt.Close()
+	for range 2 {
+		v.mu.Lock()
+		v.message("Copied again")
+		v.mu.Unlock()
+		tt.Frame()
+		tt.Advance(1200 * time.Millisecond)
+		if !tt.HasText("Copied again") {
+			t.Fatal("notice expired before the last action's deadline")
+		}
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if tt.HasText("Copied again") {
+		t.Fatal("notice did not expire")
+	}
+}
 
 func TestNativeGridFollowsUpdatesWithoutTakingScrollback(t *testing.T) {
 	v, tt := ownedView(t)
@@ -69,7 +90,7 @@ func TestNativeGridFollowsUpdatesWithoutTakingScrollback(t *testing.T) {
 	if !tt.Command("copy") || strings.Contains(tt.Clipboard(), "last line") || !strings.Contains(tt.Clipboard(), "output") {
 		t.Fatalf("copy did not respect the visible rows: %q", tt.Clipboard())
 	}
-	if len(tt.OwnedWrites()) != 0 || len(tt.Untracked()) != 0 {
-		t.Fatalf("unexpected reactive diagnostics: %v / %v", tt.OwnedWrites(), tt.Untracked())
+	if len(tt.OwnedWrites())+len(tt.Untracked())+len(tt.StaticEffects())+len(tt.DisposedMemos())+len(tt.StoreWrites()) != 0 {
+		t.Fatalf("unexpected reactive diagnostics: %v / %v / %v / %v / %v", tt.OwnedWrites(), tt.Untracked(), tt.StaticEffects(), tt.DisposedMemos(), tt.StoreWrites())
 	}
 }

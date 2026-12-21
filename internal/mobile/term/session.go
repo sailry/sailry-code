@@ -213,7 +213,6 @@ func (v *View) invalidate() {
 	v.changed()
 	v.generation++
 	v.paste = ""
-	v.command = ""
 	v.tail = nil
 	v.focus = false
 	v.appearanceSet = false

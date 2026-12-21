@@ -23,7 +23,6 @@ func horizontalScroll(*ui.Context) ui.Element {
 }
 func verticalOffset(st *ui.ScrollState) (float32, float32)   { return st.Y(), st.MaxY() }
 func horizontalOffset(st *ui.ScrollState) (float32, float32) { return st.X(), st.MaxX() }
-func edgeState(ui.Element, string) *ui.ScrollState           { return ui.NewScrollState() }
 
 func trackEdges(c *ui.Context, e ui.Element, state *ui.ScrollState) ui.Element {
 	// MyGo publishes a container's offsets after presenting its frame. Draw

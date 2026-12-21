@@ -65,12 +65,12 @@ func edges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, surfac
 
 func scrollEdges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, surface bool, drawTop func(*ui.Painter, ui.Rect, viewColor)) ui.Element {
 	if s == nil {
-		s = edgeState(e, "edge")
+		s = ui.NewScrollState()
 	}
 	return trackEdges(c, e, s).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		// The final scroll region may extend under the system bar.
-		_, height := windowSize(c)
-		_, _, bottom, _ := safeArea(c)
+		height := c.Size().Peek().Height
+		bottom := c.SafeArea().Peek().Bottom
 		r.H = min(r.H, height-bottom-r.Y)
 		if r.H <= 0 {
 			return
@@ -165,7 +165,7 @@ func SurfaceStrip(c *ui.Context) ui.Element {
 
 func strip(c *ui.Context, surface bool) ui.Element {
 	e := horizontalScroll(c)
-	s := edgeState(e, "strip")
+	s := ui.NewScrollState()
 	return trackEdges(c, e, s).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		color := edgeColor(p, surface)
 		x, maxX := horizontalOffset(s)

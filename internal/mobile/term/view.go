@@ -40,10 +40,10 @@ func appearance(t *ui.Theme) object {
 	return object{"foreground": rgb(t.Text), "background": rgb(t.Surface), "palette": palette, "color_scheme": scheme}
 }
 
-func (v *View) resize(c *ui.Context, b ui.Rect, next func(), after func(time.Duration)) {
+func (v *View) resize(c *ui.Context, bounds ui.Size, t *ui.Theme, after func(time.Duration)) {
+	b := ui.Rect{W: bounds.Width, H: bounds.Height}
 	if v.sample != nil && v.screen.vt != nil {
 		if b.W < cellWidth || b.H < cellHeight {
-			next()
 			return
 		}
 		view := size{min(500, int(b.W/cellWidth)), min(200, int(b.H/cellHeight))}
@@ -60,25 +60,22 @@ func (v *View) resize(c *ui.Context, b ui.Rect, next func(), after func(time.Dur
 		return
 	}
 	if b.W < cellWidth || b.H < cellHeight {
-		if !v.started {
-			next()
-		}
 		return
 	}
 	view := size{min(int(b.W/cellWidth), 500), min(int(b.H/cellHeight), 200)}
 	if !v.started {
 		v.viewport = view
-		v.appearanceSet, v.dark = true, c.Theme().Dark
+		v.appearanceSet, v.dark = true, t.Dark
 		v.started = true
-		go v.start(view, appearance(c.Theme()))
+		go v.start(view, appearance(t))
 		return
 	}
 	if !v.controls() {
 		return
 	}
-	if !v.appearanceSet || v.dark != c.Theme().Dark {
-		v.appearanceSet, v.dark = true, c.Theme().Dark
-		v.enqueue("set_terminal_appearance", object{"appearance": appearance(c.Theme())})
+	if !v.appearanceSet || v.dark != t.Dark {
+		v.appearanceSet, v.dark = true, t.Dark
+		v.enqueue("set_terminal_appearance", object{"appearance": appearance(t)})
 	}
 	if v.paste != "" || view == v.viewport {
 		v.pending = size{}
@@ -89,7 +86,9 @@ func (v *View) resize(c *ui.Context, b ui.Rect, next func(), after func(time.Dur
 		v.due = c.Now().Add(160 * time.Millisecond)
 	}
 	if delay := v.due.Sub(c.Now()); delay > 0 {
-		after(delay)
+		if after != nil {
+			after(delay)
+		}
 		return
 	}
 	v.viewport = view
@@ -219,12 +218,6 @@ func (v *View) input(ev ui.InputEvent) bool {
 		return ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputCommand
 	}
 	switch ev.Kind {
-	case ui.InputCommand:
-		if ev.Text == "copy" || ev.Text == "paste" {
-			v.command = ev.Text
-			return true
-		}
-		return false
 	case ui.InputCompose:
 		v.composing = ev.Text
 		return true

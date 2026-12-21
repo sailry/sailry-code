@@ -32,8 +32,9 @@ type panelState struct {
 	active, waiting, connected, ended, retry, ready, focus bool
 	issue, paste, notice                                   string
 	size
-	history      int
-	disconnected time.Time
+	noticeSeq, generation uint64
+	history               int
+	disconnected          time.Time
 }
 
 func (v *View) panelState() panelState {
@@ -43,7 +44,7 @@ func (v *View) panelState() panelState {
 	return panelState{
 		active: v.controls(), waiting: v.awaitingClaim(), connected: v.connected,
 		ended: v.ended, retry: v.retry, ready: v.screen.vt != nil, focus: v.focus,
-		issue: v.issue, paste: v.paste, notice: v.notice, size: v.screen.size,
+		issue: v.issue, paste: v.paste, notice: v.notice, noticeSeq: v.noticeSeq, generation: v.generation, size: v.screen.size,
 		history: v.screen.history(), disconnected: v.disconnected,
 	}
 }
@@ -101,9 +102,7 @@ func (v *View) panel(c *ui.Context, state ui.Reader[panelState], active bool) {
 			ui.Text(func() string { return state.Get().issue }).Style(s.FontSize(14), s.TextColor(s.Palette.Danger))
 		})
 		if active {
-			// Strip captures its fade color when mounted. Only the key strip
-			// needs to follow that theme read, never the focused grid.
-			ui.Dynamic(func() { v.keyboard(c, grid, state) })
+			v.keyboard(c, grid, state)
 			ui.Show(func() bool { return state.Get().paste != "" }, func() { v.confirmPaste(c, grid, state.Peek().paste) })
 		} else {
 			v.toolbar(c, grid, state)
@@ -111,14 +110,14 @@ func (v *View) panel(c *ui.Context, state ui.Reader[panelState], active bool) {
 		ui.Show(func() bool { return state.Get().notice != "" }, func() {
 			ui.Text(func() string { return state.Get().notice }).Style(s.FontSize(14), s.TextColor(s.Palette.Text), s.Background(s.Palette.Surface), s.Radius(10), s.Padding(8, 12), s.Position(s.Absolute), s.Top(10), s.Left(12), s.Right(12), s.TextAlign(s.Center)).IgnoreInput(true)
 		})
-		ui.Watch(func() string { return state.Get().notice }, func(message, _ string) {
-			if message == "" {
+		ui.Watch(func() uint64 { return state.Get().noticeSeq }, func(seq, _ uint64) {
+			if state.Peek().notice == "" {
 				return
 			}
 			ui.OnCleanup(c.After(2*time.Second, func() {
 				v.mu.Lock()
 				defer v.mu.Unlock()
-				if v.notice == message {
+				if v.noticeSeq == seq {
 					v.notice = ""
 					v.changed()
 				}
