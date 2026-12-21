@@ -204,6 +204,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 			folders, visibleFolders  []string
 			byID                     map[protocol.SshID]protocol.SshProfile
 			byFolder                 map[string][]protocol.SshProfile
+			open                     map[string]*ui.Signal[bool]
 			order                    func() []sshSidebarRowKey
 			showUngrouped, searching bool
 			total                    int
@@ -238,6 +239,16 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				visibleFolders = slices.DeleteFunc(slices.Clone(folders), func(folder string) bool { return len(byFolder[folder]) == 0 })
 			}
 			showUngrouped := len(visibleFolders) > 0 && len(ungrouped) > 0
+			// A search temporarily expands folders. Selection must follow the
+			// same expansion state as the rows, including subsequent collapses.
+			open := make(map[string]*ui.Signal[bool], len(visibleFolders))
+			for _, folder := range visibleFolders {
+				if searching {
+					open[folder] = ui.NewSignal(true)
+				} else {
+					open[folder] = s.folderOpen(folder)
+				}
+			}
 			order := func() []sshSidebarRowKey {
 				var order []sshSidebarRowKey
 				appendRows := func(items []protocol.SshProfile, inConnectedGroup bool) {
@@ -250,7 +261,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				}
 				if s.openServers.Peek() {
 					for _, folder := range visibleFolders {
-						if searching || s.folderOpen(folder).Peek() {
+						if open[folder].Peek() {
 							appendRows(byFolder[folder], false)
 						}
 					}
@@ -265,7 +276,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 				return order
 			}
 
-			return &matches{connectedProfiles, ungrouped, folders, visibleFolders, byID, byFolder, order, showUngrouped, searching, matchedTotal}
+			return &matches{connectedProfiles, ungrouped, folders, visibleFolders, byID, byFolder, open, order, showUngrouped, searching, matchedTotal}
 		})
 		ui.Dynamic(func() {
 			m := results.Get()
@@ -341,10 +352,7 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 						}
 						for _, folderName := range visibleFolders {
 							items := byFolder[folderName]
-							open := s.folderOpen(folderName)
-							if searching {
-								open = ui.NewSignal(true)
-							}
+							open := m.open[folderName]
 							kit.SidebarFolderRow{
 								Key:   "folder/" + folderName,
 								Title: folderName,

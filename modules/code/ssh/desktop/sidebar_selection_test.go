@@ -153,6 +153,57 @@ func TestSSHSidebarSelectionGestures(t *testing.T) {
 	}
 }
 
+func TestSSHSearchRangeOmitsCollapsedFolders(t *testing.T) {
+	s := newSSHSidebar()
+	s.searchQuery.Set("match")
+	profiles := []protocol.SshProfile{
+		{ID: protocol.SshID{1}, Name: "match1", Folder: "First"},
+		{ID: protocol.SshID{2}, Name: "match2", Folder: "Middle"},
+		{ID: protocol.SshID{5}, Name: "match5"},
+	}
+	var targets []protocol.SshID
+	cb := sshSidebarCallbacks{RemoveSelected: func(_ *ui.Context, ids []protocol.SshID) { targets = ids }}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, i18n.New(Locales))
+		theme.Apply(c, "", theme.Light)
+		s.render(c, profiles, nil, protocol.SshID{}, false, true, cb)
+	}, 320, 620)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	row := func(label string) ui.Point {
+		t.Helper()
+		for _, a := range tt.AccessAll() {
+			if a.Name == label && !a.Offscreen {
+				return a.Bounds.Center()
+			}
+		}
+		t.Fatalf("missing %s: %v", label, tt.Texts())
+		return ui.Point{}
+	}
+	tt.ClickAt(row("Middle"))
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if tt.HasText("match2") {
+		t.Fatal("middle folder did not collapse")
+	}
+	tt.ClickAt(row("match1"))
+	tt.Frame()
+	tt.HoldModifiers(ui.Shift)
+	tt.ClickAt(row("match5"))
+	tt.HoldModifiers(0)
+	tt.Frame()
+	tt.RightClickAt(row("match5"))
+	if err := tt.ChooseMenuItem("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(targets, []protocol.SshID{{1}, {5}}) {
+		t.Fatalf("unexpected deletion targets: %v", targets)
+	}
+}
+
 func TestSSHSidebarContextMenuFollowsMultiSelection(t *testing.T) {
 	s := newSSHSidebar()
 	alpha, beta, gamma := protocol.SshID{1}, protocol.SshID{2}, protocol.SshID{3}
