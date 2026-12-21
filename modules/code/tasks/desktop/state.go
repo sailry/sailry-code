@@ -729,29 +729,33 @@ func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done
 		}
 		return
 	}
-	b.dispatchMutation(fn, done, nil)
+	b.dispatchMutation(nil, fn, done, nil)
 }
 
 // A closing window may reject delivery after the mutation already ran. Only
 // locked bookkeeping may run in that case, never editor callbacks or tab sync.
-func (b *boardView) dispatchMutation(fn func(view.Services) error, done func(error), rejected func() boardChange) {
+func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) error, done func(error), rejected func() boardChange) {
 	services := b.getServices()
-	if services.Async == nil || services.Post == nil {
-		err := fn(services)
-		b.forceReload()
+	finish := func(err error) {
+		// Window-owned schedules refresh their own list, not board history or tabs.
+		if owner == nil {
+			b.forceReload()
+		}
 		if done != nil {
 			done(err)
 		}
+	}
+	if services.Async == nil || owner == nil && services.Post == nil {
+		finish(fn(services))
 		return
 	}
 	if !services.Async(func() {
 		err := fn(services)
-		if !services.Post(func(_ *ui.Context) {
-			b.forceReload()
-			if done != nil {
-				done(err)
-			}
-		}) {
+		if owner != nil {
+			owner.Post(func() { finish(err) })
+			return
+		}
+		if !services.Post(func(*ui.Context) { finish(err) }) {
 			b.mu.Lock()
 			b.reloadNeeded = true
 			b.clearTaskRecordsLocked()
@@ -854,7 +858,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		Errors       map[string]string `json:"errors,omitempty"`
 	}
 	var result syncResult
-	b.dispatchMutation(func(services view.Services) error {
+	b.dispatchMutation(nil, func(services view.Services) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		var err error
@@ -958,7 +962,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 	b.accepting[item.ID] = true
 	b.mu.Unlock()
 	b.changed(boardChange{kind: "review", item: item.ID})
-	b.dispatchMutation(func(services view.Services) error {
+	b.dispatchMutation(nil, func(services view.Services) error {
 		updated, err := callTasksModule[service.Item](services, context.Background(), action, taskMutationProject(item), map[string]uint64{
 			"item":     item.ID,
 			"revision": item.Revision,

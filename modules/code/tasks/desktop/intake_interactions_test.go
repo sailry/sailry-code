@@ -238,6 +238,51 @@ func TestReportsDeliveredToOwningWindow(t *testing.T) {
 	}
 }
 
+func TestReportReadRetiresWithPane(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	var jobs []func()
+	var reads int
+	b.services.Async = func(f func()) bool { jobs = append(jobs, f); return true }
+	b.services.Execute = func(ctx context.Context, req protocol.Request) (protocol.Output, error) {
+		reads++
+		raw, err := json.Marshal(service.ProjectReports{Plans: []service.ReportPlan{{ID: "daily", Name: fmt.Sprintf("Report %d", reads)}}})
+		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
+	}
+	v := intakeWindow{b: b, tab: plansTab}
+	visible := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		ui.Show(visible, func() { v.watchReports(c) })
+		ui.Text(func() string {
+			v.reports.rowsChanged.read()
+			if len(v.reports.plans) == 0 {
+				return "Empty"
+			}
+			return v.reports.plans[0].title
+		})
+	}, 400, 300)
+	defer tt.Close()
+	jobs[0]()
+	visible.Set(false)
+	visible.Set(true)
+	tt.Frame()
+	if !tt.HasText("Empty") || len(jobs) != 2 || !v.reports.loading {
+		t.Fatal("stale queued result", tt.Texts(), len(jobs))
+	}
+	visible.Set(false)
+	visible.Set(true)
+	if len(jobs) != 3 {
+		t.Fatal(len(jobs))
+	}
+	jobs[2]()
+	jobs[1]()
+	tt.Frame()
+	if reads != 2 || !tt.HasText("Report 2") || v.reports.loading {
+		t.Fatal("retired request ran", reads, tt.Texts())
+	}
+}
+
 func TestInboxCopyLinkedIDs(t *testing.T) {
 	b, _ := boardViewFor(nil)
 	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))

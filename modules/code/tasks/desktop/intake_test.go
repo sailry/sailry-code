@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -156,6 +157,9 @@ func TestReportActionsBeforeListRefresh(t *testing.T) {
 			return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
 		},
 	}
+	var jobs []func()
+	b.services.Async = func(fn func()) bool { jobs = append(jobs, fn); return true }
+	b.services.Post = func(func(*ui.Context)) bool { return false }
 	catalog := i18n.New(Locales)
 	tt := ui.NewTester(func() {
 		c := ui.Current()
@@ -175,9 +179,97 @@ func TestReportActionsBeforeListRefresh(t *testing.T) {
 		}
 		tt.ClickAt(btn.Bounds.Center())
 		tt.Frame()
+		if !v.reports.busy || len(jobs) != 1 {
+			t.Fatalf("busy=%v jobs=%d", v.reports.busy, len(jobs))
+		}
+		jobs[0]()
+		jobs = nil
+		if !v.reports.busy {
+			t.Fatal("worker applied report outside its window")
+		}
+		tt.Frame()
+		if v.reports.busy {
+			t.Fatal("shared dispatcher stranded the report")
+		}
 	}
 	if plan.Revision != 3 || plan.Paused || *v.reports.plans[0].plan != plan {
 		t.Fatalf("scheduler and displayed plan disagree: %+v, %+v", plan, v.reports.plans[0].plan)
+	}
+}
+
+func TestReportDeleteRetryAndLateCompletion(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	b.pollInterval = 0 // This fixture mounts only the scheduler dialog.
+	b.invalidateFn = func() { t.Fatal("schedule completion touched board tabs") }
+	plan := service.ReportPlan{ID: "daily", Revision: 2, Name: "Daily brief", Frequency: "daily"}
+	v := intakeWindow{b: b, tab: plansTab}
+	r := &v.reports
+	r.data.Plans = []service.ReportPlan{plan}
+	v.openReport(plan, true)
+	var calls int
+	b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+		call := req.Command.Data.(*protocol.NativeModuleCall)
+		var sent service.ReportPlan
+		if call.Action != "project_report_delete" || json.Unmarshal(call.Input, &sent) != nil || sent != plan {
+			t.Fatal(call)
+		}
+		calls++
+		if calls == 1 {
+			return protocol.Output{}, errors.New("scheduler offline")
+		}
+		return protocol.Output{Data: protocol.NativeModuleResult{Output: json.RawMessage(`{}`)}}, nil
+	}
+	catalog := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, catalog)
+		theme.Apply(c, "", theme.Dark)
+		v.reportDialog(c)
+	}, 680, 540)
+	defer tt.Close()
+	tt.SetLocale("en")
+	click := func() {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		btn, ok := tt.AccessByRole(ui.RoleButton, catalog.In("en", "tasks_sources_delete"))
+		if !ok || btn.Disabled || btn.Offscreen {
+			t.Fatal(tt.Texts())
+		}
+		tt.ClickAt(btn.Bounds.Center())
+		tt.Frame()
+	}
+	b.services.Async = func(func()) bool { return false }
+	click()
+	if calls != 0 || r.busy || !tt.HasText("tasks service unavailable") {
+		t.Fatal(tt.Texts(), calls)
+	}
+	b.services.Async = nil
+	click()
+	if calls != 1 || r.busy || !tt.HasText("scheduler offline") || !tt.HasText(plan.Name) {
+		t.Fatal(tt.Texts(), calls)
+	}
+	var job func()
+	b.services.Async = func(f func()) bool { job = f; return true }
+	click()
+	if !r.busy || job == nil {
+		t.Fatal("delete not queued")
+	}
+	r.close()
+	v.openReport(plan, true)
+	fresh := r.editor
+	job()
+	tt.Frame()
+	if calls != 2 || r.editor != fresh || r.busy || len(r.data.Plans) != 1 || !tt.HasText(plan.Name) {
+		t.Fatal("late delete replaced editor", tt.Texts(), calls)
+	}
+	click()
+	job()
+	tt.Frame()
+	if calls != 3 || r.editor != nil || r.busy || len(r.data.Plans) != 0 {
+		t.Fatal("delete did not retire plan", tt.Texts(), calls)
 	}
 }
 

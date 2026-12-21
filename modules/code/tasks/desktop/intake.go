@@ -127,7 +127,10 @@ func intakePage(b *boardView) native.NativePage {
 							}}},
 					}}
 				},
-				Close: func() { v.closeTask() },
+				Close: func() {
+					v.reports.close()
+					v.closeTask()
+				},
 			}
 		}}
 }

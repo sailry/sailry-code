@@ -50,7 +50,7 @@ func TestRejectedMutationPostOnlyReleasesBoardState(t *testing.T) {
 	if !other.HasText("Review pending") || !other.HasText("Waiting") {
 		t.Fatal(other.Texts())
 	}
-	b.dispatchMutation(func(view.Services) error {
+	b.dispatchMutation(nil, func(view.Services) error {
 		b.applyUpdatedItem(service.Item{ID: 1, Title: "Review accepted"})
 		return nil
 	}, func(error) { callbacks++ }, func() boardChange {

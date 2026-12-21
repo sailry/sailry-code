@@ -31,6 +31,7 @@ type reportView struct {
 	plans, history                                   []intakeRow
 	updated                                          time.Time
 	loading, busy                                    bool
+	cancelRead                                       context.CancelFunc
 	generation                                       uint64
 	problem, locale                                  string
 	editor                                           *reportEditor
@@ -111,11 +112,26 @@ func (v *intakeWindow) indexReports(c *ui.Context) {
 	}
 }
 
+func (r *reportView) stopRead() {
+	if r.cancelRead != nil {
+		r.cancelRead()
+		r.cancelRead = nil
+	}
+	r.loading = false
+}
+
+func (r *reportView) close() {
+	r.stopRead()
+	r.generation++
+	r.busy, r.editor = false, nil
+}
+
 func (v *intakeWindow) watchReports(c *ui.Context) {
 	var cancel func()
 	var poll func()
 	poll = func() { v.loadReports(c); cancel = c.After(15*time.Second, poll) }
 	ui.OnCleanup(func() {
+		v.reports.stopRead()
 		if cancel != nil {
 			cancel()
 		}
@@ -140,13 +156,16 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		return
 	}
 	s := v.b.getServices()
-	gen := r.generation
-	r.loading = true
+	ctx, cancel := context.WithCancel(context.Background())
+	r.cancelRead, r.loading = cancel, true
 	apply := func(c *ui.Context, data service.ProjectReports, err error) {
-		if gen != r.generation {
+		if ctx.Err() != nil {
 			return
 		}
-		r.loading = false
+		r.stopRead()
+		if s.Node != v.b.getServices().Node {
+			return
+		}
 		defer r.rowsChanged.bump()
 		r.updated = time.Now()
 		r.problem = ""
@@ -158,7 +177,10 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		v.indexReports(c)
 	}
 	fetch := func() (service.ProjectReports, error) {
-		return callTasksModule[service.ProjectReports](s, context.Background(), "project_reports", protocol.ProjectID{}, nil)
+		if err := ctx.Err(); err != nil {
+			return service.ProjectReports{}, err
+		}
+		return callTasksModule[service.ProjectReports](s, ctx, "project_reports", protocol.ProjectID{}, nil)
 	}
 	if s.Async == nil {
 		data, err := fetch()
@@ -169,7 +191,7 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		// Deliver only to the pane that owns this report and its locale.
 		c.Post(func() { apply(c, data, err) })
 	}) {
-		r.loading = false
+		r.stopRead()
 		defer r.rowsChanged.bump()
 		r.updated = time.Now()
 		r.problem = i18n.T(c, "tasks_plan_unavailable")
@@ -278,24 +300,31 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 	}
 	r.busy = true
 	r.busyChanged.bump()
+	r.stopRead()
 	r.generation++
-	r.loading = false
+	gen, editor, node := r.generation, r.editor, v.b.getServices().Node
 	action := "project_report_save"
 	if deleting {
 		action = "project_report_delete"
 	}
 	var saved service.ReportPlan
 	apply := func(err error) {
+		if gen != r.generation {
+			return
+		}
 		r.busy = false
 		defer r.busyChanged.bump()
 		defer r.editorChanged.bump()
 		defer r.refresh.bump()
 		r.updated = time.Time{}
+		if r.editor != editor || node != v.b.getServices().Node {
+			return
+		}
 		if err != nil {
 			if r.editor != nil {
 				r.editor.problem = err.Error()
 			} else {
-				v.b.postFailedToast(err.Error())
+				kit.Toast(c, kit.Failed, err.Error())
 			}
 			return
 		}
@@ -323,11 +352,11 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 		}
 		r.editor = nil
 	}
-	v.b.runAsyncMutation(func(s view.Services) error {
+	v.b.dispatchMutation(c, func(s view.Services) error {
 		var err error
 		saved, err = callTasksModule[service.ReportPlan](s, context.Background(), action, protocol.ProjectID{}, p)
 		return err
-	}, apply)
+	}, apply, nil)
 }
 
 func (v *intakeWindow) reportDialog(c *ui.Context) {
