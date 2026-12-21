@@ -13,7 +13,12 @@ import (
 type viewUI struct {
 	scroll  *ui.ScrollState
 	updates *ui.Signal[struct{}]
-	post    func()
+	mount   *terminalMount
+}
+
+type terminalMount struct {
+	c      *ui.Context
+	queued bool
 }
 
 func newViewUI() viewUI {
@@ -23,9 +28,20 @@ func newViewUI() viewUI {
 // Called under mu, including from the observer. Only the posted handler
 // notifies the UI, and a burst of VT deltas needs just one repaint.
 func (v *View) changed() {
-	if v.post != nil {
-		v.post()
+	m := v.mount
+	if m == nil || m.queued {
+		return
 	}
+	m.queued = true
+	m.c.Post(func() {
+		v.mu.Lock()
+		m.queued = false
+		current := v.mount == m
+		v.mu.Unlock()
+		if current {
+			v.updates.Notify()
+		}
+	})
 }
 
 type panelState struct {
@@ -52,30 +68,18 @@ func (v *View) panelState() panelState {
 var centered = s.Of(s.Align(s.Center), s.Justify(s.Center))
 var singleLine = s.Of(s.SingleLine(true), s.Ellipsis("…"))
 
-// Draw mounts once for the lifetime of this terminal page. The grid stays
-// mounted across incoming frames, theme changes and keyboard transitions.
+// A locale change can mount the same terminal before retiring the old page.
+// Each grid owns only its own queued notifications and cleanup.
 func (v *View) Draw(c *ui.Context) {
-	queued, live := false, true
+	m := &terminalMount{c: c}
 	v.mu.Lock()
-	v.post = func() {
-		if queued {
-			return
-		}
-		queued = true
-		c.Post(func() {
-			v.mu.Lock()
-			queued = false
-			v.mu.Unlock()
-			if live {
-				v.updates.Notify()
-			}
-		})
-	}
+	v.mount = m
 	v.mu.Unlock()
 	ui.OnCleanup(func() {
-		live = false
 		v.mu.Lock()
-		v.post = nil
+		if v.mount == m {
+			v.mount = nil
+		}
 		v.mu.Unlock()
 	})
 	state := ui.NewMemo(v.panelState)

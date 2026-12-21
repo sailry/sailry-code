@@ -16,6 +16,14 @@ import (
 
 func ownedView(t *testing.T) (*View, *termTester) {
 	t.Helper()
+	v := controlledTerminal(t)
+	tt := newTermTester(v, 390, 700, 0)
+	tt.Frame()
+	return v, tt
+}
+
+func controlledTerminal(t *testing.T) *View {
+	t.Helper()
 	tree := protocol.NewWorktreeID().String()
 	info := object{"worktree": tree, "id": protocol.NewTerminalID().String(), "status": object{"kind": "running"}, "owner": "device", "revision": 1, "access": "unrestricted"}
 	v := New(t.Context(), &terminalClient{}, object{"worktree": tree, "terminals": []object{info}}, func() {})
@@ -25,10 +33,9 @@ func ownedView(t *testing.T) (*View, *termTester) {
 	if err := v.observe(object{"connected": true, "updates": []object{delivery(info, 0, v.viewport, []byte("hello 🌐🌍\x1b[8msecret\x1b[0m\r\n$ "))}}); err != nil {
 		t.Fatal(err)
 	}
-	tt := newTermTester(v, 390, 700, 0)
-	tt.Frame()
-	return v, tt
+	return v
 }
+
 func TestCopyAndPaste(t *testing.T) {
 	v, tt := ownedView(t)
 	click := func(label string) {

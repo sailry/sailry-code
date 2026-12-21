@@ -55,6 +55,43 @@ func TestRepeatedNoticeRenewsTimeout(t *testing.T) {
 	}
 }
 
+func TestTerminalUpdatesAfterPageReplacement(t *testing.T) {
+	v := controlledTerminal(t)
+	locale := ui.NewSignal("en")
+	tt := ui.NewTester(func() {
+		ui.DynamicOn(locale.Get, func(string) { v.Draw(ui.Current()) })
+	}, 390, 700)
+	defer tt.Close()
+	tt.Frame()
+	// Replace the page before the previous mount's queued update arrives.
+	v.mu.Lock()
+	v.message("before replacement")
+	v.mu.Unlock()
+	locale.Set("zh")
+	tt.Frame()
+	v.mu.Lock()
+	v.enter("pwd\n", true)
+	v.mu.Unlock()
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("missing paste confirmation after page replacement: %v, %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if v.paste != "" || len(v.queue) != 0 {
+		t.Fatal("the remounted confirmation did not cancel the paste")
+	}
+	info := object{"id": v.terminal, "worktree": v.worktree, "owner": "device", "revision": 1, "status": object{"kind": "running"}}
+	if err := v.observe(object{"connected": true, "updates": []object{delivery(info, 1, v.viewport, []byte(strings.Repeat("\r\noutput", 70)))}}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if v.scroll.Y() == 0 || v.scroll.Y() != v.scroll.MaxY() {
+		t.Fatal("the new grid did not follow subsequent output")
+	}
+}
+
 func TestNativeGridFollowsUpdatesWithoutTakingScrollback(t *testing.T) {
 	v, tt := ownedView(t)
 	defer tt.Close()
