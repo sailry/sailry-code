@@ -67,6 +67,54 @@ func TestRejectedMutationPostOnlyReleasesBoardState(t *testing.T) {
 	}
 }
 
+func TestRejectedPollReleasesSurvivingWindow(t *testing.T) {
+	b := newBoardView()
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	src := service.ProjectSource{ID: "feed", Kind: service.SourceKindSentryProject, Enabled: true}
+	var jobs []func()
+	var wakes, calls int
+	b.services.Async = func(fn func()) bool { jobs = append(jobs, fn); return true }
+	b.services.Post = func(func(*ui.Context)) bool { return false }
+	b.services.Wake = func() { wakes++ }
+	b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+		if req.Command.Data.(*protocol.NativeModuleCall).Action != "source_poll_now" {
+			t.Fatal(req.Command)
+		}
+		calls++
+		return protocol.Output{Data: protocol.NativeModuleResult{Output: json.RawMessage(`{"polled":1}`)}}, nil
+	}
+	other := ui.NewTester(func() {
+		p := b.observe(ui.Current())
+		ui.Text(func() string {
+			p.polling.read()
+			if b.sourcePolling(src.ID) {
+				return "Syncing"
+			}
+			return "Ready"
+		})
+	}, 320, 180)
+	defer other.Close()
+	for i := range 2 {
+		b.syncSource(src)
+		b.syncSource(src)
+		other.Frame()
+		if !other.HasText("Syncing") || len(jobs) != i+1 {
+			t.Fatal(other.Texts(), len(jobs))
+		}
+		jobs[i]()
+		other.Frame()
+		if !other.HasText("Ready") || wakes != i+1 || calls != i+1 {
+			t.Fatal(other.Texts(), wakes, calls)
+		}
+	}
+	b.services.Async = func(func()) bool { return false }
+	b.syncSource(src)
+	other.Frame()
+	if b.sourcePolling(src.ID) || !other.HasText("Ready") || calls != 2 {
+		t.Fatal("rejected submission left polling busy")
+	}
+}
+
 func TestDeliverySettingsPreserveAutonomy(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
