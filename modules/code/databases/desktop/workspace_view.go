@@ -61,7 +61,7 @@ func (w *dbWorkspace) publish(parts dbChange) {
 	if parts&changeConnection != 0 {
 		var id protocol.DatabaseID
 		name := ""
-		if p := w.openedProfile(); p != nil && !w.home {
+		if p := w.openedProfile(); p != nil {
 			id, name = p.ID, p.Name
 		}
 		previous := w.active.Peek()

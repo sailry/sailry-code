@@ -41,12 +41,6 @@ func (w *dbWorkspace) slots() native.WorkspaceSlots {
 			label := i18n.T(c, "db_close")
 			kit.NavigationTabs(c, []kit.NavigationTab{{ID: id.String(), Label: w.tabName.Get(), Icon: icons.HardDrive, Closable: true, CloseDisabled: w.operation.Get().kind != "", CloseLabel: label}}, kit.NavigationTabsProps{
 				Selected: id.String(), CloseLabel: label, MaxWidth: 180,
-				Select: func(key string) {
-					if key == w.opened.String() && w.pending == nil {
-						w.home = false
-						w.changed(changeConnection)
-					}
-				},
 				Close: func(key string) {
 					if key == w.opened.String() {
 						w.closeOpenedTab()

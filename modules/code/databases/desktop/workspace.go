@@ -72,7 +72,6 @@ type removeTarget struct {
 
 type dbWorkspace struct {
 	app       *native.App
-	parentCtx context.Context
 	ctx       context.Context
 	cancel    context.CancelFunc
 	visible   func() bool
@@ -88,7 +87,6 @@ type dbWorkspace struct {
 	projects  []protocol.Project
 
 	opened  protocol.DatabaseID
-	home    bool
 	catalog *dbCatalog
 	result  *protocol.DatabaseResultSet
 	origin  *resultOrigin
@@ -125,7 +123,6 @@ type dbWorkspace struct {
 func newWorkspace(parent context.Context, visible func() bool, services view.Services) *dbWorkspace {
 	ctx, cancel := context.WithCancel(parent)
 	w := &dbWorkspace{
-		parentCtx:       parent,
 		ctx:             ctx,
 		cancel:          cancel,
 		visible:         visible,
@@ -441,7 +438,6 @@ func (w *dbWorkspace) openProfile(profile protocol.DatabaseProfile) {
 	if w.locked() {
 		return
 	}
-	w.home = false
 	if w.opened != profile.ID {
 		if w.opened != (protocol.DatabaseID{}) {
 			w.assistant.releaseIf(w.opened)

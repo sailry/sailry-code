@@ -326,12 +326,7 @@ func (s *dbSidebar) renderRow(c *ui.Context, v *sidebarList, profile protocol.Da
 	// Keep the pointer target mounted between the first click and the double press.
 	selected := func() bool { return s.selected.Has(key) }
 	row := kit.SidebarListRow{Key: prefix + profile.ID.String(), Title: profile.Name, Detail: strings.TrimSpace(profile.Notes), Active: connected,
-		OnClick: func() {
-			if selectRow(c.Modifiers()) && mirror && !s.owner.locked() {
-				s.owner.home = false
-				s.owner.changed(changeConnection)
-			}
-		},
+		OnClick: func() { selectRow(c.Modifiers()) },
 		OnDoubleClick: func() {
 			if c.Modifiers() == 0 && !s.owner.locked() && selectRow(0) {
 				s.owner.openProfile(profile)
