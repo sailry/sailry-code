@@ -325,10 +325,7 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 		var err error
 		saved, err = callTasksModule[service.ReportPlan](s, context.Background(), action, protocol.ProjectID{}, p)
 		return err
-	}, func(err error) {
-		// The mutation callback can run on a worker if the host is closing.
-		c.Post(func() { apply(err) })
-	})
+	}, apply)
 }
 
 func (v *intakeWindow) reportDialog(c *ui.Context) {

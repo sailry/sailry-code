@@ -17,6 +17,27 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestRejectedMutationPostOnlyReleasesBoardState(t *testing.T) {
+	b := newBoardView()
+	var work func()
+	var wakes, callbacks int
+	b.services = view.Services{
+		Async: func(fn func()) bool { work = fn; return true },
+		Post:  func(func(*ui.Context)) bool { return false },
+		Wake:  func() { wakes++ },
+	}
+	b.invalidateFn = func() { callbacks++ }
+	b.accepting = map[uint64]bool{1: true}
+	b.dispatchMutation(func(view.Services) error {
+		b.applyUpdatedItem(service.Item{ID: 1})
+		return nil
+	}, func(error) { callbacks++ }, func() { delete(b.accepting, 1) })
+	work()
+	if callbacks != 0 || wakes != 1 || b.reviewActionPending(1) || !b.reloadNeeded {
+		t.Fatalf("callbacks=%d wakes=%d pending=%v reload=%v", callbacks, wakes, b.accepting, b.reloadNeeded)
+	}
+}
+
 func TestDeliverySettingsPreserveAutonomy(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

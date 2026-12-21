@@ -714,10 +714,16 @@ func (b *boardView) applyUpdatedItem(updated service.Item) {
 	}
 	b.rpcVersion = ""
 	b.mu.Unlock()
-	b.invalidate()
+	// The mutation dispatcher publishes once, on the UI thread.
 }
 
 func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done func(error)) {
+	b.dispatchMutation(fn, done, nil)
+}
+
+// A closing window may reject delivery after the mutation already ran. Only
+// locked bookkeeping may run in that case, never editor callbacks or tab sync.
+func (b *boardView) dispatchMutation(fn func(view.Services) error, done func(error), rejected func()) {
 	services := b.getServices()
 	if services.Async == nil || services.Post == nil {
 		err := fn(services)
@@ -735,9 +741,15 @@ func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done
 				done(err)
 			}
 		}) {
-			b.forceReload()
-			if done != nil {
-				done(err)
+			b.mu.Lock()
+			b.reloadNeeded = true
+			b.clearTaskRecordsLocked()
+			if rejected != nil {
+				rejected()
+			}
+			b.mu.Unlock()
+			if services.Wake != nil {
+				services.Wake()
 			}
 		}
 	}) {
@@ -821,7 +833,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		Errors       map[string]string `json:"errors,omitempty"`
 	}
 	var result syncResult
-	b.runAsyncMutation(func(services view.Services) error {
+	b.dispatchMutation(func(services view.Services) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		var err error
@@ -855,7 +867,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 				}
 			})
 		}
-	})
+	}, func() { delete(b.polling, src.ID) })
 }
 
 func taskMutationProject(item service.Item) protocol.ProjectID {
@@ -922,7 +934,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 	b.accepting[item.ID] = true
 	b.mu.Unlock()
 	b.changed(boardChange{kind: "review", item: item.ID})
-	b.runAsyncMutation(func(services view.Services) error {
+	b.dispatchMutation(func(services view.Services) error {
 		updated, err := callTasksModule[service.Item](services, context.Background(), action, taskMutationProject(item), map[string]uint64{
 			"item":     item.ID,
 			"revision": item.Revision,
@@ -939,7 +951,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 		if err != nil {
 			b.postFailedToast(err.Error())
 		}
-	})
+	}, func() { delete(b.accepting, item.ID) })
 }
 
 func (b *boardView) cancelTask(item service.Item, done func(error)) {
