@@ -125,8 +125,8 @@ func TestDrawerRespondsToKeyboardWithoutRemount(t *testing.T) {
 
 func checkViewportBindings(t *testing.T, v *ui.Tester) {
 	t.Helper()
-	if len(v.Untracked()) != 0 || len(v.OwnedWrites()) != 0 || len(v.StaticEffects()) != 0 {
-		t.Errorf("untracked reads %v, owned writes %v, static effects %v", v.Untracked(), v.OwnedWrites(), v.StaticEffects())
+	if len(v.Untracked())+len(v.OwnedWrites())+len(v.StaticEffects())+len(v.StoreWrites())+len(v.DisposedMemos()) != 0 {
+		t.Errorf("untracked reads %v, owned writes %v, static effects %v, store writes %v, disposed memos %v", v.Untracked(), v.OwnedWrites(), v.StaticEffects(), v.StoreWrites(), v.DisposedMemos())
 	}
 }
 

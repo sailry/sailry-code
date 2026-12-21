@@ -174,6 +174,22 @@ func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
 	v := newTester(t, a.view, 320, 650)
 	v.SetInsets(34, 0, 34, 0)
 	tap(t, v, "Studio Mac")
+	// The sheet receives pointer events for its pass-through handle.
+	handle, ok := v.Find("Expand")
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	testClickAt(v, handle.X+handle.W/2, handle.Y+10)
+	v.Frame()
+	if _, ok := v.Find("Collapse"); !ok {
+		t.Fatal("handle did not expand the sheet", v.Texts())
+	}
+	testResize(v, 390, 740)
+	v.SetInsets(44, 0, 24, 0)
+	v.Frame()
+	if _, ok := v.Find("Collapse"); !ok {
+		t.Fatal("resizing collapsed the device drawer", v.Texts())
+	}
 	tap(t, v, "Disconnect")
 	if a.deviceSheet != "disconnect" || a.demo == nil {
 		t.Fatal("disconnect without confirmation")
