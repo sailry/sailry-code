@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -59,6 +60,47 @@ func TestDatabaseWorkspaceEntryDoesNotRepublish(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(cat.In("en", "db_check_result")) || published == 0 || writes != published {
 		t.Fatalf("unexpected pending writes: before re-entry=%d, after=%d, texts=%q", published, writes, tt.Texts())
+	}
+}
+
+func TestCatalogScrollToLastDatabase(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	w.catalog = newDBCatalog(protocol.DatabaseProfile{})
+	for i := range 30 {
+		w.catalog.names = append(w.catalog.names, fmt.Sprintf("schema%d", i))
+	}
+	w.catalog.tables["schema29"] = []protocol.DatabaseTable{{Name: "tail"}}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, i18n.New(workspaceLocales))
+		theme.Apply(c, "", theme.Light)
+		ui.Column().Style(s.Width(300), s.Height(200)).Children(func() { w.renderCatalog(c) })
+	}, 300, 260)
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.Frame()
+	img := tt.Image()
+	for y := 205; y < 250; y++ {
+		for x := 10; x < 150; x++ {
+			if img.RGBAAt(x, y) != img.RGBAAt(0, y) {
+				t.Fatalf("catalog painted outside the viewport at %d,%d", x, y)
+			}
+		}
+	}
+	tt.Scroll(ui.Point{X: 120, Y: 100}, 0, 1000)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	last, ok := tt.AccessByRole(ui.RoleTreeItem, "schema29")
+	b := last.Bounds
+	if !ok || b.Y < 0 || b.H != 28 || b.Y+b.H > 200 {
+		t.Fatalf("last database is not visible: %v", b)
+	}
+	tt.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+	tt.Frame()
+	if !w.catalog.isExpanded("schema29") {
+		t.Fatal("click did not expand the last database")
 	}
 }
 

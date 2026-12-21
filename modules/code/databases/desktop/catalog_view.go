@@ -127,7 +127,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 			return p.SecondaryInk()
 		}))
 	})
-	tree.Expanded(expanded).Select(selected).RowLabel(func(item catalogItem) string { return item.label }).OnActivate(activate).RowHeight(28).Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0), s.Padding(4))
+	tree.Expanded(expanded).Select(selected).RowLabel(func(item catalogItem) string { return item.label }).OnActivate(activate).RowHeight(28).Style(s.Size(s.Fill), s.MinHeight(0), s.MinWidth(0), s.Overflow(s.Scroll), s.Padding(4))
 	tree.Key("db-catalog")
 }
 
