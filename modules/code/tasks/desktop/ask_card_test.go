@@ -10,7 +10,7 @@ import (
 )
 
 func TestAskFooterTracksSubmissionAndCancellation(t *testing.T) {
-	board, _ := boardViewFor(nil)
+	board, _ := boardViewFor(service.NewStore(t.TempDir()))
 	state := newAskSelection()
 	cat := i18n.New(Locales)
 	tt := ui.NewTester(func() {
@@ -32,6 +32,15 @@ func TestAskFooterTracksSubmissionAndCancellation(t *testing.T) {
 	check(true, false)
 	state.selected.Set(0)
 	check(false, false)
+	for _, readOnly := range []bool{true, false} {
+		board.readOnly = readOnly
+		board.notifyProjections(boardChange{kind: "access"})
+		check(readOnly, false)
+		cancel, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_menu_cancel"))
+		if !ok || cancel.Disabled != readOnly {
+			t.Fatalf("cancel ignored read-only=%t: %+v", readOnly, cancel)
+		}
+	}
 	state.submitting.Set(true)
 	check(true, true)
 	state.cancelling.Set(true)

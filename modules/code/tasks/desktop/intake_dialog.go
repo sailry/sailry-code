@@ -175,12 +175,14 @@ func (b *boardView) promoteSelection(c *ui.Context, items []service.TriageItem, 
 
 func renderPromotion(c *ui.Context, b *boardView) {
 	win := mountTaskWindow(c)
+	projection := b.observe(c)
 	ui.Dynamic(func() {
 		win.promoteEditor.read()
 		d := &win.promotion
 		if !d.open {
 			return
 		}
+		projection.access.read()
 		locked := d.busy || !b.canWriteTasks()
 		closeDialog := func() {
 			if !d.busy {
@@ -272,7 +274,7 @@ func renderPromotion(c *ui.Context, b *boardView) {
 					}
 					disabled := locked || d.link && linked == nil || !d.link && (len(d.items) == 1 && strings.TrimSpace(d.title) == "" || d.owner == "" || len(d.selected) == 0)
 					kit.PrimaryBusy(c, submit, disabled, d.busy).Key("submit").OnClick(func() {
-						if disabled {
+						if disabled || d.busy || !b.canWriteTasks() {
 							return
 						}
 						d.busy = true
@@ -362,7 +364,7 @@ func (v *intakeWindow) noticeAction(c *ui.Context, m service.InboxItem, can bool
 
 func (b *boardView) copyWebhook(id, unavailable string) {
 	s := b.getServices()
-	if s.Post == nil || s.Async == nil {
+	if s.Post == nil || s.Async == nil || !b.canWriteTasks() {
 		return
 	}
 	if !s.Async(func() {
@@ -372,7 +374,7 @@ func (b *boardView) copyWebhook(id, unavailable string) {
 			return
 		}
 		s.Post(func(c *ui.Context) {
-			if c != nil && url != "" {
+			if c != nil && url != "" && b.getServices().Node == s.Node && b.canWriteTasks() {
 				c.WriteClipboard(url)
 				kit.Toast(c, kit.Done, i18n.T(c, "tasks_hook_copied"))
 			}

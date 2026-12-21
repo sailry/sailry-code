@@ -52,7 +52,7 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.bindTaskContact(sctx)
 	// Mount inspector dialogs in the active chat window.
-	renderSourcesDialog(c, b, true)
+	renderSourcesDialog(c, b)
 
 	projection := b.observe(c)
 	ui.Dynamic(func() {
@@ -367,9 +367,12 @@ func renderTaskGroups(
 }
 
 func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *taskLinkRouter, item service.Item, sctx *bot.SlotContext, closePopover func()) {
-	canWrite := (sctx == nil || sctx.CanWrite) && bv.canWriteTasks()
-	label, act := taskReviewAction(c, row, bv, item, canWrite)
+	allowed := func() bool { return (sctx == nil || sctx.CanWrite) && bv.canWriteTasks() }
+	// Build the merge confirmation under the row's owner, not the menu.
+	label, act := taskReviewAction(c, row, bv, item, true)
+	reply := !item.NeedsOwnerReview() || item.RequestedReviewAction() == service.OwnerActionReply
 	row.ContextMenu(func(m *ui.Menu) {
+		canWrite := allowed()
 		run := func(action func()) {
 			if closePopover != nil {
 				closePopover()
@@ -388,9 +391,12 @@ func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *t
 				run(func() { sctx.Mention("entity", fmt.Sprintf("task:%d", item.ID)) })
 			})
 		}
-		if act != nil {
+		if act != nil && (reply || canWrite) {
 			m.Separator()
 			m.Item(label).OnClick(func() {
+				if !reply && !allowed() {
+					return
+				}
 				if item.RequestedReviewAction() == service.OwnerActionMerge {
 					// Keep the row mounted until the confirmation completes.
 					act()
@@ -423,6 +429,9 @@ func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *t
 		if !item.Finished() && canWrite {
 			m.Separator()
 			m.Item(i18n.T(c, "tasks_menu_cancel")).Danger().OnClick(func() {
+				if !allowed() {
+					return
+				}
 				run(func() {
 					bv.cancelTask(item, func(err error) {
 						if err != nil {

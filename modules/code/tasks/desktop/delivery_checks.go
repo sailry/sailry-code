@@ -66,6 +66,7 @@ func (b *boardView) deliveryCheckMenu(host native.ProjectWorkflowHost) {
 
 func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 	w := mountTaskWindow(c)
+	projection := b.observe(c)
 	ui.Dynamic(func() {
 		w.deliveryEditor.read()
 		d := &w.checks
@@ -81,6 +82,7 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 		}
 		title := i18n.T(c, "tasks_checks_title")
 		label := i18n.T(c, "tasks_charter_checks")
+		projection.access.read()
 		locked := d.busy || !b.canWriteTasks() || b.getServices().Node != node
 		pal := theme.Of(c)
 		ui.Watch(open.Get, func(show, _ bool) {
@@ -103,6 +105,9 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 				ui.Dynamic(func() {
 					d.validity.read()
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_charter_save"), locked || d.commands == d.project.AcceptanceCommands, d.busy).Key("save").OnClick(func() {
+						if d.busy || !b.canWriteTasks() || b.getServices().Node != node {
+							return
+						}
 						ch := d.project
 						ch.AcceptanceCommands = d.commands
 						d.busy = true

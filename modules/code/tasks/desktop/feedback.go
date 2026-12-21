@@ -215,7 +215,8 @@ func (d *feedbackDocument) detail(c *ui.Context, b *boardView, item service.Tria
 func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem) {
 	actions := ui.Row().Key("actions").Style(style.Gap(2), style.Shrink(0), style.Align(style.Center))
 	busy := ui.NewSignal(false)
-	locked := func() bool { return busy.Get() || !b.canWriteTasks() }
+	projection := b.observe(c)
+	locked := func() bool { projection.access.read(); return busy.Get() || !b.canWriteTasks() }
 	actions.Children(func() {
 		kit.IconButton(c, icons.Tasks, i18n.T(c, "tasks_feedback_promote"), 32, false).Key("promote").Disabled(locked).OnClick(func() { b.beginPromotion(c, item, false) })
 		kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(locked).OnClick(func() {

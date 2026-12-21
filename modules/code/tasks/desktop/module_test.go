@@ -290,7 +290,7 @@ func TestSourceDialogLabels(t *testing.T) {
 		if !sourcesDialogOf(c).open {
 			bv.editSource(c, nil, service.LeadBot)
 		}
-		renderSourcesDialog(c, bv, true)
+		renderSourcesDialog(c, bv)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tester.Close)
 	tester.SetLocale("zh-CN")
@@ -1104,6 +1104,31 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !detailTester.HasText("Waiting for reply") {
 		t.Fatalf("expected Waiting for reply status in task detail, got %v", detailTester.Texts())
 	}
+	checkReply := func(tt *ui.Tester) {
+		t.Helper()
+		other, ok := tt.AccessByRole(ui.RoleButton, "Other")
+		if !ok {
+			t.Fatalf("missing Other: %v", tt.Texts())
+		}
+		tt.ClickAt(other.Bounds.Center())
+		tt.Frame()
+		input, ok := tt.AccessByRole(ui.RoleTextField, "Enter your reply")
+		if !ok {
+			t.Fatalf("missing reply input: %v", tt.Texts())
+		}
+		tt.ClickAt(input.Bounds.Center())
+		tt.Type("first")
+		tt.Frame()
+		bv.invalidate()
+		tt.Frame()
+		tt.Type(" second")
+		tt.Frame()
+		input, ok = tt.AccessByRole(ui.RoleTextField, "Enter your reply")
+		if !ok || !input.Focused || input.Value != "first second" {
+			t.Fatalf("board refresh interrupted typing: focused=%v value=%q", input.Focused, input.Value)
+		}
+	}
+	checkReply(detailTester)
 	// Selecting an option row does not submit until Confirm is clicked.
 	btn, ok := detailTester.AccessByRole(ui.RoleButton, opts[0])
 	if !ok {
@@ -1155,15 +1180,7 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	cardTester.Frame()
 
 	// Selecting Other reveals inline input; switching to option 1 and clicking Confirm submits directly.
-	otherBtn, ok := cardTester.AccessByRole(ui.RoleButton, "Other")
-	if !ok {
-		t.Fatalf("missing Other option row in sailry-task-ask card: %v", cardTester.Texts())
-	}
-	cardTester.ClickAt(otherBtn.Bounds.Center())
-	cardTester.Frame()
-	if _, hasInput := cardTester.AccessByRole(ui.RoleTextField, "Enter your reply"); !hasInput {
-		t.Fatalf("selecting Other should reveal inline reply input: %v", cardTester.Texts())
-	}
+	checkReply(cardTester)
 
 	cardBtn, ok := cardTester.AccessByRole(ui.RoleButton, opts[1])
 	if !ok {
@@ -1175,6 +1192,14 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Confirm button in sailry-task-ask card: %v", cardTester.Texts())
 	}
+	// Access can change after the last frame, before the next click.
+	bv.readOnly = true
+	cardTester.ClickAt(cardConfirm.Bounds.Center())
+	cardTester.Frame()
+	if len(answered) != 1 {
+		t.Fatal("stale confirmation submitted after access was revoked")
+	}
+	bv.readOnly = false
 	cardTester.ClickAt(cardConfirm.Bounds.Center())
 	cardTester.Frame()
 	if len(answered) != 2 || answered[1] != opts[1] {
@@ -1634,7 +1659,7 @@ func TestSourcesDialogRefreshesConnectorAccountsAfterAdding(t *testing.T) {
 				reopen.Set(false)
 			}
 		})
-		renderSourcesDialog(c, bv, true)
+		renderSourcesDialog(c, bv)
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tester.Close)
 	tester.SetLocale("zh-CN")

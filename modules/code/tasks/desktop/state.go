@@ -393,11 +393,10 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 			b.fetching = false
 		}
 		b.mu.Unlock()
-		if changed {
-			if services.Post != nil {
-				services.Post(func(_ *ui.Context) { b.invalidate() })
-			} else {
-				b.invalidate()
+		if changed && (services.Post == nil || !services.Post(func(*ui.Context) { b.invalidate() })) {
+			b.notifyProjections(boardChange{})
+			if services.Wake != nil {
+				services.Wake()
 			}
 		}
 		if needRefetch {
@@ -724,12 +723,18 @@ func (b *boardView) applyUpdatedItem(updated service.Item) {
 }
 
 func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done func(error)) {
+	if !b.canWriteTasks() {
+		if done != nil {
+			done(errors.New("tasks service unavailable"))
+		}
+		return
+	}
 	b.dispatchMutation(fn, done, nil)
 }
 
 // A closing window may reject delivery after the mutation already ran. Only
 // locked bookkeeping may run in that case, never editor callbacks or tab sync.
-func (b *boardView) dispatchMutation(fn func(view.Services) error, done func(error), rejected func()) {
+func (b *boardView) dispatchMutation(fn func(view.Services) error, done func(error), rejected func() boardChange) {
 	services := b.getServices()
 	if services.Async == nil || services.Post == nil {
 		err := fn(services)
@@ -750,10 +755,17 @@ func (b *boardView) dispatchMutation(fn func(view.Services) error, done func(err
 			b.mu.Lock()
 			b.reloadNeeded = true
 			b.clearTaskRecordsLocked()
+			var released boardChange
 			if rejected != nil {
-				rejected()
+				released = rejected()
 			}
 			b.mu.Unlock()
+			// Other mounted windows have their own dispatchers. Never run the
+			// rejected window's editor callback or tab synchronization here.
+			if released.kind != "" {
+				b.notifyProjections(released)
+			}
+			b.notifyProjections(boardChange{})
 			if services.Wake != nil {
 				services.Wake()
 			}
@@ -822,6 +834,9 @@ func (b *boardView) sourcePolling(id string) bool {
 }
 
 func (b *boardView) syncSource(src service.ProjectSource) {
+	if !b.canWriteTasks() {
+		return
+	}
 	b.mu.Lock()
 	if !src.Enabled || !src.Kind.Polled() || src.ID == "" || b.polling[src.ID] {
 		b.mu.Unlock()
@@ -873,7 +888,10 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 				}
 			})
 		}
-	}, func() { delete(b.polling, src.ID) })
+	}, func() boardChange {
+		delete(b.polling, src.ID)
+		return boardChange{kind: "polling"}
+	})
 }
 
 func taskMutationProject(item service.Item) protocol.ProjectID {
@@ -957,7 +975,10 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 		if err != nil {
 			b.postFailedToast(err.Error())
 		}
-	}, func() { delete(b.accepting, item.ID) })
+	}, func() boardChange {
+		delete(b.accepting, item.ID)
+		return boardChange{kind: "review", item: item.ID}
+	})
 }
 
 func (b *boardView) cancelTask(item service.Item, done func(error)) {

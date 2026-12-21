@@ -55,6 +55,7 @@ func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, ca
 			ui.Text(status).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(124))
 		})
 	}, func(m *kit.Menu) {
+		canWrite := canWrite && b.canWriteTasks()
 		if m.Item(editLabel).Chosen() {
 			edit()
 		}

@@ -91,9 +91,16 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 	cancelLabel := i18n.T(c, "tasks_menu_cancel")
 	answerFailed := i18n.T(c, "tasks_ask_answer_failed")
 
+	var projection *boardProjection
+	if bv != nil {
+		projection = bv.observe(c)
+	}
 	ui.Dynamic(func() {
+		if projection != nil {
+			projection.access.read()
+		}
 		submitting := st.submitting.Get()
-		busy := submitting || st.cancelling.Get()
+		busy := submitting || st.cancelling.Get() || bv == nil || !bv.canWriteTasks()
 		selected := st.selected.Get()
 
 		if !footer {
@@ -120,8 +127,8 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 
 		taskActions(c).Children(func() {
 			if !item.Finished() {
-				kit.Secondary(c, cancelLabel).Key("cancel").Disabled(busy || bv == nil).OnClick(func() {
-					if bv == nil {
+				kit.Secondary(c, cancelLabel).Key("cancel").Disabled(busy).OnClick(func() {
+					if busy || !bv.canWriteTasks() {
 						return
 					}
 					st.cancelling.Set(true)
@@ -133,8 +140,8 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 					})
 				})
 			}
-			kit.PrimaryBusy(c, confirmLabel, busy || finalAnswer == "" || bv == nil, submitting).Key("confirm").OnClick(func() {
-				if bv == nil || finalAnswer == "" {
+			kit.PrimaryBusy(c, confirmLabel, busy || finalAnswer == "", submitting).Key("confirm").OnClick(func() {
+				if busy || finalAnswer == "" || !bv.canWriteTasks() {
 					return
 				}
 				answer := finalAnswer
@@ -174,17 +181,20 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 	if bv != nil {
 		projection = bv.observe(c)
 	}
+	// A board poll can update unrelated cards. Keep this question's editor
+	// mounted unless the source item itself changes.
+	current := ui.NewMemo(func() service.Item {
+		if projection == nil {
+			return service.Item{}
+		}
+		projection.data.read()
+		item, _ := bv.item(spec.Item)
+		return item
+	})
 	ui.Dynamic(func() {
-		if projection != nil {
-			projection.data.read()
-		}
 		pal := theme.Of(c)
-
-		var liveItem service.Item
-		var found bool
-		if bv != nil {
-			liveItem, found = bv.item(spec.Item)
-		}
+		liveItem := current.Get()
+		found := liveItem.ID != 0
 		active := found && !liveItem.Finished() && strings.TrimSpace(liveItem.NeedsInput) != "" &&
 			(spec.Revision == 0 || liveItem.Revision == spec.Revision || strings.TrimSpace(liveItem.NeedsInput) == spec.Question)
 

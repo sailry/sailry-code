@@ -91,7 +91,6 @@ func intakePage(b *boardView) native.NativePage {
 					if v.tab == sourcesTab {
 						label = "tasks_queue_settings"
 					}
-					v.resolveOpening()
 					slots := native.WorkspaceSlots{PreferenceKey: string(intakePageID), HideHeader: true, MinDetailsWidth: 320, DefaultDetailsWidth: 410, DetailsLabel: label}
 					if v.hasSelection() {
 						slots.Details = v.details

@@ -1107,6 +1107,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress, 0)
 
 					ui.Dynamic(func() {
+						projection.access.read()
 						detail.review.read()
 						renderDeliveryChecks(c, bv, item)
 					})
@@ -1238,6 +1239,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					ask = ""
 				}
 				ui.Dynamic(func() {
+					projection.access.read()
 					detail.review.read()
 					renderTaskDecisionFooter(c, panel, bv, item, ask, mdProps, inset, dialog, size.Width)
 				})

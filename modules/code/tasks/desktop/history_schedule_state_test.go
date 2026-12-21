@@ -28,11 +28,40 @@ func TestRejectedMutationPostOnlyReleasesBoardState(t *testing.T) {
 	}
 	b.invalidateFn = func() { callbacks++ }
 	b.accepting = map[uint64]bool{1: true}
+	other := ui.NewTester(func() {
+		p := b.observe(ui.Current())
+		d := p.detail(1)
+		ui.Text(func() string {
+			d.review.read()
+			if b.reviewActionPending(1) {
+				return "Review pending"
+			}
+			return "Ready"
+		})
+		ui.Text(func() string {
+			p.data.read()
+			if item, ok := b.item(1); ok {
+				return item.Title
+			}
+			return "Waiting"
+		})
+	}, 420, 220)
+	defer other.Close()
+	if !other.HasText("Review pending") || !other.HasText("Waiting") {
+		t.Fatal(other.Texts())
+	}
 	b.dispatchMutation(func(view.Services) error {
-		b.applyUpdatedItem(service.Item{ID: 1})
+		b.applyUpdatedItem(service.Item{ID: 1, Title: "Review accepted"})
 		return nil
-	}, func(error) { callbacks++ }, func() { delete(b.accepting, 1) })
+	}, func(error) { callbacks++ }, func() boardChange {
+		delete(b.accepting, 1)
+		return boardChange{kind: "review", item: 1}
+	})
 	work()
+	other.Frame()
+	if !other.HasText("Ready") || !other.HasText("Review accepted") {
+		t.Fatal(other.Texts())
+	}
 	if callbacks != 0 || wakes != 1 || b.reviewActionPending(1) || !b.reloadNeeded {
 		t.Fatalf("callbacks=%d wakes=%d pending=%v reload=%v", callbacks, wakes, b.accepting, b.reloadNeeded)
 	}

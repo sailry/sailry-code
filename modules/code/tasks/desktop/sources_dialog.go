@@ -198,7 +198,7 @@ func matchingConnectorAccounts(all []connectorAccountOption, kind service.Source
 	return out
 }
 
-func renderSourcesDialog(c *ui.Context, b *boardView, allowed bool) {
+func renderSourcesDialog(c *ui.Context, b *boardView) {
 	w := mountTaskWindow(c)
 	projection := b.observe(c)
 	ui.Dynamic(func() {
@@ -208,7 +208,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, allowed bool) {
 			return
 		}
 		projection.access.read()
-		canWrite := allowed && b.canWriteTasks()
+		canWrite := b.canWriteTasks()
 		pal := theme.Of(c)
 		size := c.Size()
 		open := ui.NewSignal(true)
@@ -228,7 +228,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, allowed bool) {
 		savedMsg := i18n.T(c, "tasks_sources_saved")
 		save := func() {
 			defer d.status.bump()
-			if !allowed || !b.canWriteTasks() || d.busy {
+			if !b.canWriteTasks() || d.busy {
 				return
 			}
 			target := strings.TrimSpace(d.target)

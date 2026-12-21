@@ -44,6 +44,9 @@ func (v *intakeWindow) intakeFilters(c *ui.Context) {
 
 func (v *intakeWindow) render(c *ui.Context) {
 	projection := v.b.observe(c)
+	// Selecting the initial tab writes selection and tab signals. Do it in
+	// the watch callback, not while building rows or resolving shell slots.
+	ui.Watch(projection.data.read, func(_, _ uint64) { v.resolveOpening() })
 	// The shell caches workspace slots. Notify only when the header label or
 	// availability of the details pane changes, never on every row selection.
 	if v.app != nil {
@@ -136,8 +139,10 @@ func (v *intakeWindow) render(c *ui.Context) {
 		ui.Box().Style(style.Height(1), style.MarginX(kit.PanelInset), style.Background(func() style.Color { return theme.Of(c).Separator() }))
 		ui.Dynamic(func() {
 			projection.data.read()
-			v.reports.busyChanged.read()
-			v.resolveOpening()
+			if v.reporting() {
+				v.reports.busyChanged.read()
+				projection.access.read()
+			}
 			v.choose(c)
 			if v.reporting() && v.reports.problem != "" {
 				ui.Text(v.reports.problem).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }), style.Padding(kit.PanelInset), style.Width(style.Fill))
@@ -252,11 +257,12 @@ func (v *intakeWindow) render(c *ui.Context) {
 
 	v.renderTaskDialog(c)
 	v.reportDialog(c)
-	renderSourcesDialog(c, v.b, true)
+	renderSourcesDialog(c, v.b)
 	renderPromotion(c, v.b)
 	ui.Dynamic(func() {
 		v.deleteChanged.read()
 		if src := v.deleting; src != nil {
+			projection.access.read()
 			open := ui.NewSignal(true)
 			closeDialog := func() { v.deleting = nil; v.deleteChanged.bump() }
 			ui.Watch(open.Get, func(show, _ bool) {
@@ -273,6 +279,9 @@ func (v *intakeWindow) render(c *ui.Context) {
 				kit.DialogFooter(c, func() {
 					kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").OnClick(closeDialog)
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_sources_delete"), !v.b.canWriteTasks(), false).Key("confirm").OnClick(func() {
+						if !v.b.canWriteTasks() {
+							return
+						}
 						closeDialog()
 						v.b.deleteEngineeringSource(src.Project, src.ID, src.Revision, v.b.intakeResult)
 					})
@@ -447,6 +456,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 	doc := newFeedbackDocument()
 	ui.Dynamic(func() {
 		projection.data.read()
+		projection.access.read()
 		v.selectionChanged.read()
 		p := theme.Of(c)
 		r := v.choose(c)

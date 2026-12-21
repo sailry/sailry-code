@@ -150,6 +150,94 @@ func TestFeedbackListSelection(t *testing.T) {
 	}
 }
 
+func TestInboxOpeningAfterDelayedReadAndRejectedPost(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
+			b, _ := boardViewFor(nil)
+			b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+			var work func()
+			b.services.Async = func(f func()) bool { work = f; return true }
+			b.services.Post = func(func(*ui.Context)) bool { return false }
+			b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+				if req.Command.Data.(*protocol.NativeModuleCall).Action != "command_center_list" {
+					t.Fatal(req.Command)
+				}
+				raw, err := json.Marshal(commandCenterRPCResponse{Version: "first", Inbox: []service.InboxItem{
+					{ID: 7, Title: "Delayed review", Kind: service.InboxReview, State: service.InboxOpen, CreatedAt: time.Now().UnixMilli()},
+				}})
+				return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
+			}
+			v := intakeWindow{b: b, tab: pendingTab, opening: true, folded: map[string]bool{}}
+			cat := i18n.New(Locales)
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				i18n.Bind(c, cat)
+				theme.Apply(c, "", theme.Light)
+				v.render(c)
+			}, 900, 620)
+			defer tt.Close()
+			tt.SetLocale("en")
+			if work == nil || !v.opening {
+				t.Fatal("initial request not pending")
+			}
+			if explicit {
+				if err := tt.Click(cat.In("en", processedTab)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work()
+			tt.Frame()
+			if explicit && (v.tab != processedTab || tt.HasText("Delayed review")) {
+				t.Fatal("late read replaced explicit tab")
+			}
+			if explicit {
+				if err := tt.Click(cat.In("en", confirmTab)); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			if v.tab != confirmTab || v.opening || !tt.HasText("Delayed review") {
+				t.Fatalf("tab=%s rows=%v", v.tab, tt.Texts())
+			}
+			if writes := tt.OwnedWrites(); len(writes) != 0 {
+				t.Fatalf("opening wrote during render: %v", writes)
+			}
+		})
+	}
+}
+
+func TestReportsDeliveredToOwningWindow(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.fetching = true
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	var jobs []func()
+	b.services.Async = func(f func()) bool { jobs = append(jobs, f); return true }
+	b.services.Post = func(func(*ui.Context)) bool { return false }
+	b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+		if req.Command.Data.(*protocol.NativeModuleCall).Action != "project_reports" {
+			t.Fatal(req.Command)
+		}
+		raw, err := json.Marshal(service.ProjectReports{Plans: []service.ReportPlan{{ID: "daily", Name: "Daily report"}}})
+		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
+	}
+	v := intakeWindow{b: b, tab: plansTab, folded: map[string]bool{}}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, i18n.New(Locales))
+		theme.Apply(c, "", theme.Light)
+		v.render(c)
+	}, 900, 620)
+	defer tt.Close()
+	if len(jobs) != 1 || !v.reports.loading {
+		t.Fatalf("requests=%d", len(jobs))
+	}
+	jobs[0]()
+	tt.Frame()
+	if v.reports.loading || !tt.HasText("Daily report") {
+		t.Fatal(tt.Texts())
+	}
+}
+
 func TestInboxCopyLinkedIDs(t *testing.T) {
 	b, _ := boardViewFor(nil)
 	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
@@ -345,7 +433,7 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 					d = sourcesDialogOf(c)
 					*d = sourcesDialogState{open: true, kind: service.SourceKindSentryProject, contact: "role:test", target: "org/app", mode: mode, selected: []protocol.ProjectID{{1}}}
 				}
-				renderSourcesDialog(c, b, true)
+				renderSourcesDialog(c, b)
 			}, 900, 900)
 			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
@@ -375,7 +463,7 @@ func TestGitHubSourceRespondsToCIAndAccess(t *testing.T) {
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
 		*sourcesDialogOf(c) = sourcesDialogState{open: true, kind: service.SourceKindGitHubRepo, target: "org/repo"}
-		renderSourcesDialog(c, b, true)
+		renderSourcesDialog(c, b)
 	}, 960, 920)
 	defer tt.Close()
 	tt.SetLocale("en")

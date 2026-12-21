@@ -160,17 +160,14 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 	fetch := func() (service.ProjectReports, error) {
 		return callTasksModule[service.ProjectReports](s, context.Background(), "project_reports", protocol.ProjectID{}, nil)
 	}
-	if s.Async == nil || s.Post == nil {
+	if s.Async == nil {
 		data, err := fetch()
 		apply(c, data, err)
 	} else if !s.Async(func() {
 		data, err := fetch()
-		s.Post(func(ctx *ui.Context) {
-			if ctx == nil {
-				ctx = c
-			}
-			apply(ctx, data, err)
-		})
+		// The service dispatcher can belong to another, closing window.
+		// Deliver only to the pane that owns this report and its locale.
+		c.Post(func() { apply(c, data, err) })
 	}) {
 		r.loading = false
 		defer r.rowsChanged.bump()
@@ -201,7 +198,12 @@ func (v *intakeWindow) reportControls(c *ui.Context, stackFilters bool) {
 		v.reportFilters(c)
 	}
 	if v.tab == plansTab {
-		kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_plan_new"), 32, false).Key("new-report").Disabled(v.reports.busy || !v.b.canWriteTasks()).OnClick(func() { v.newReport(c) })
+		projection := v.b.observe(c)
+		kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_plan_new"), 32, false).Key("new-report").Disabled(func() bool {
+			projection.access.read()
+			v.reports.busyChanged.read()
+			return v.reports.busy || !v.b.canWriteTasks()
+		}).OnClick(func() { v.newReport(c) })
 	}
 }
 
@@ -271,7 +273,7 @@ func (d *reportEditor) syncFrequency() {
 
 func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting bool) {
 	r := &v.reports
-	if r.busy {
+	if r.busy || !v.b.canWriteTasks() {
 		return
 	}
 	r.busy = true
@@ -329,6 +331,7 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 }
 
 func (v *intakeWindow) reportDialog(c *ui.Context) {
+	projection := v.b.observe(c)
 	r := &v.reports
 	ui.Dynamic(func() {
 		r.editorChanged.read()
@@ -345,6 +348,7 @@ func (v *intakeWindow) reportDialog(c *ui.Context) {
 		if d.deleting {
 			title, action = "tasks_plan_delete", "tasks_sources_delete"
 		}
+		projection.access.read()
 		locked := r.busy || !v.b.canWriteTasks()
 		open := ui.NewSignal(true)
 		closeDialog := func() {
@@ -483,7 +487,13 @@ func (v *intakeWindow) reportFields(c *ui.Context, d *reportEditor, locked bool)
 			ui.Row().Key("time").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if p.Frequency == "interval" {
 					interval := draftField(&d.interval)
-					ui.Watch(interval.Get, func(hours, _ string) { p.Hours, _ = strconv.Atoi(hours); d.validity.bump() })
+					ui.Watch(interval.Get, func(hours, _ string) {
+						n, _ := strconv.Atoi(hours)
+						if p.Hours != n {
+							p.Hours = n
+							d.validity.bump()
+						}
+					})
 					ui.TextInput(interval).Placeholder("1–168").Label(label).Style(style.Width(110)).Disabled(locked)
 					ui.Text(i18n.T(c, "tasks_plan_hours")).Style(style.FontSize(kit.RowFont))
 					return
