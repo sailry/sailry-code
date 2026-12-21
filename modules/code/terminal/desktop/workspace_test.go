@@ -235,7 +235,12 @@ func runPTY(w *support.Window, id terminalprotocol.TerminalID, marker string) {
 	if err := json.Unmarshal(body, &inspect); err != nil {
 		w.T.Fatalf("decode inspect_terminal: %v", err)
 	}
-	w.Await("the terminal did not take keyboard focus", func() bool { return w.Tester.Focused(support.Label("terminal")) })
+	w.Await("the terminal did not take keyboard focus", func() bool {
+		// The split container can hold focus through its Terminal heading
+		// before the grid attaches. Only the grid accepts typed input.
+		active, _ := w.Tester.TextInputActive()
+		return active && w.Tester.Focused(support.Label("terminal"))
+	})
 	w.Tester.Type("[ -t 0 ] && [ -t 1 ] && echo " + marker + "-$((6*7))")
 	w.Tester.Key(0, ui.KeyEnter)
 	w.Await("the Node PTY did not execute the command typed in "+id.String(), func() bool {
