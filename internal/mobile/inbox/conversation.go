@@ -177,6 +177,7 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 			Observer: obs, Connected: live,
 		}, offline)
 		if live {
+			last.Items = bridgeClaimedInputs(last.Items, offline.Items, view)
 			last.Reply = liveReply(page, last.Items)
 			last.Agents = activeAgents(page)
 			if obs != nil && primer.advance(last, page, missing) {
@@ -189,6 +190,9 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 				}
 			}
 			offline = r.saveMessages(watch, chat.ID, last)
+			// The UI coalesces snapshots. Record request identities here even
+			// if the frame that contained the queue row is never rendered.
+			r.observeSubmissions(chat.ID, last.Items, false)
 		} else {
 			offline = offlinePage(chat.ID, last)
 			last = Timeline{Items: offline.Items, Started: offline.Started}

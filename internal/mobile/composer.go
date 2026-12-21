@@ -134,7 +134,9 @@ func (a *app) submit(turn string) {
 			if active == nil || active.composer != d {
 				return
 			}
-			active.rememberSubmission(admitted, draft)
+			if !echo.observed(admitted.ReceiptTurn()) {
+				active.rememberSubmission(admitted, draft)
+			}
 			if active.active() == "" {
 				active.scroll.ScrollToEnd()
 			}

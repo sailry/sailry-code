@@ -128,9 +128,11 @@ func (r *Repository) warmPage(parent context.Context, src recentSource, id strin
 			t.Started[wire.String(run, "turn")] = ms
 		}
 	}
-	if t.Older {
-		old, _ := r.cached(ctx, id)
-		t = withEarlier(t, old)
+	old, _ := r.cached(ctx, id)
+	t = withEarlier(t, old)
+	t.Items = bridgeClaimedInputs(t.Items, old.Items, view)
+	if saved := r.saveMessages(ctx, id, t); saved.Session == id {
+		// A warm read can be the only page that contains the submitted input.
+		r.observeSubmissions(id, t.Items, true)
 	}
-	r.saveMessages(ctx, id, t)
 }

@@ -155,6 +155,10 @@ func (th *thread) applyTimeline(v inbox.Timeline) {
 	if v.Connected {
 		th.opening = false
 		th.lastTask = v.LastTask
+		if th.composer != nil && th.direct != nil && th.submitting != nil {
+			th.direct.seen.Observe(v.Items)
+			th.direct.visible(v.Items)
+		}
 		th.admitted = slices.DeleteFunc(th.admitted, func(p inbox.Outgoing) bool {
 			return slices.ContainsFunc(v.Items, p.Matches)
 		})

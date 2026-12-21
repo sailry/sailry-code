@@ -41,6 +41,7 @@ type Outgoing struct {
 	LongTask            bool
 	State               Delivery
 	requestID           string
+	queuedTurn          string
 }
 
 // Matches recognizes a queue update that overtook its command receipt.
@@ -50,7 +51,10 @@ func (p Outgoing) Matches(m Message) bool {
 		return false
 	}
 	if p.Turn != "" {
-		return m.Turn == p.Turn
+		return m.Submission() == p.Turn
+	}
+	if p.queuedTurn != "" {
+		return m.Submission() == p.queuedTurn
 	}
 	return p.requestID != "" && m.Queued && wire.String(m.QueueItem, "request") == p.requestID
 }
@@ -73,7 +77,7 @@ type envelope struct {
 	Request    string
 	BaseTurn   string `json:",omitempty"`
 	BaseStatus string `json:",omitempty"`
-	observed   map[string]bool
+	observed   SubmissionHistory
 	queueSeen  bool
 	link       uint64
 }
@@ -363,41 +367,66 @@ func (q *Outbox) Check(id uint64) {
 
 // Only a server timeline can replace an acknowledged local bubble.
 func (q *Outbox) Observe(id string, messages []Message) {
+	q.observe(id, messages, true)
+}
+
+func (r *Repository) observeSubmissions(id string, messages []Message, settle bool) {
+	r.mu.Lock()
+	q := r.outbox
+	r.mu.Unlock()
+	q.observe(id, messages, settle)
+}
+
+func (q *Outbox) observe(id string, messages []Message, settle bool) {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !slices.ContainsFunc(q.items, func(e envelope) bool {
-		return e.Session == id && (e.State == Sent || e.State == Sending || e.Request != "")
+		return e.Session == id && (settle && e.State == Sent || e.State == Sending || e.Request != "")
 	}) {
 		return
 	}
-	// The host timeline can beat the command reply back to the phone.
-	// Remember only recent turn IDs, never a second copy of the text.
-	seen := map[string]bool{}
-	for _, m := range messages[max(0, len(messages)-pageLimit):] {
-		if m.User && m.Turn != "" {
-			seen[m.Turn] = true
+	// Receipt identity is independent of the cache's row limit. Even a
+	// single run can have hundreds of tool rows following the input.
+	seen := make(map[string]bool)
+	queued := make(map[string]string)
+	for i := range messages {
+		m := &messages[i]
+		if turn := m.Submission(); turn != "" {
+			seen[turn] = true
+			if m.Queued {
+				if request := wire.String(m.QueueItem, "request"); request != "" {
+					queued[request] = turn
+				}
+			}
 		}
 	}
-	for i, e := range q.items {
+	for i := range q.items {
+		e := &q.items[i]
 		if e.Session == id && (e.State == Sending || e.Request != "") {
-			q.items[i].observed = seen
+			// A short reconnect page must not erase evidence seen while
+			// waiting for the original receipt. Keep IDs only, never text.
+			e.observed.Observe(messages)
 			// A matching host queue row warrants one receipt lookup, not
 			// a replay or an inferred success. Repeated frames must not poll.
-			if !e.queueSeen && e.requestID != "" && slices.ContainsFunc(messages, e.Matches) {
-				q.items[i].queueSeen = true
+			if turn := queued[e.requestID]; !e.queueSeen && turn != "" {
+				e.queueSeen, e.queuedTurn = true, turn
 				if e.State == Unconfirmed && q.online {
-					q.items[i].State = Checking
+					e.State = Checking
 					signal(q.work)
 				}
 			}
 		}
 	}
-	q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
-		return e.Session == id && e.State == Sent && seen[e.Turn]
-	})
+	// Do not remove a sent echo on the observer goroutine ahead of the
+	// corresponding foreground frame. Warm reads have no foreground owner.
+	if settle {
+		q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
+			return e.Session == id && e.State == Sent && seen[e.Turn]
+		})
+	}
 }
 
 func (q *Outbox) persist() error {
@@ -598,10 +627,10 @@ func (q *Outbox) finish(e envelope, state Delivery, turn string, revision int64)
 	if state == Unconfirmed || state == Checking {
 		return
 	}
-	observed := item.observed[turn]
+	observed := item.observed[turn] || turn != "" && item.queuedTurn == turn
 	sameRun := item.BaseTurn == current.turn && item.BaseStatus == current.status && item.Revision == current.revision
 	item.Request, item.BaseTurn, item.BaseStatus = "", "", ""
-	item.requestID = ""
+	item.requestID, item.queuedTurn = "", ""
 	item.observed, item.queueSeen = nil, false
 	if state != Sent {
 		return
