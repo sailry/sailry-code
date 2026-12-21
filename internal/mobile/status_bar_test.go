@@ -208,17 +208,14 @@ func TestCapsulesShareOnePanelAndKeepInputStable(t *testing.T) {
 		if !hasTodo || th.statusPanel != "steps:turn" && todo != capsule {
 			t.Fatal("task capsule moved or disappeared", capsule, todo, v.Texts())
 		}
-		queue, hasQueue := v.Find("Expand")
-		if !hasQueue {
-			queue, hasQueue = v.Find("Collapse")
-		}
+		queue, hasQueue := v.Find("Queue 1")
 		if !ok || !hasAgent || !hasQueue || ag.X+ag.W > capsule.X || capsule.X+capsule.W > queue.X || queue.X+queue.W > 320 || ag.Y != capsule.Y || capsule.Y != queue.Y || queue.Y+queue.H > r.Y || r.Y+r.H > 440 || inputY != 0 && inputY != r.Y {
 			t.Fatal("capsule geometry", ag, capsule, queue, r, v.Texts())
 		}
 		inputY = r.Y
 	}
 	check()
-	if v.HasText("Verify") || !v.HasText("Next") {
+	if v.HasText("Verify") || v.HasText("Next") || v.HasText("Manage queued message") {
 		t.Fatal(v.Texts())
 	}
 	tap(t, v, "Tasks 1/2")
@@ -234,9 +231,9 @@ func TestCapsulesShareOnePanelAndKeepInputStable(t *testing.T) {
 		t.Fatal(v.Texts())
 	}
 	closeActionSheet(t, v, th)
-	tap(t, v, "Expand")
+	tap(t, v, "Queue 1")
 	check()
-	if v.HasText("QA helper") || !v.HasText("Manage queued message") {
+	if v.HasText("QA helper") || !v.HasText("Next") || !v.HasText("Manage queued message") {
 		t.Fatal(v.Texts())
 	}
 	closeActionSheet(t, v, th)
@@ -247,7 +244,7 @@ func TestCapsulesShareOnePanelAndKeepInputStable(t *testing.T) {
 	th.agents = nil
 	a.changed()
 	v.Frame()
-	if v.HasText("Agents 1") || v.HasText("Expand") || !v.HasText("Verify") {
+	if v.HasText("Agents 1") || v.HasText("Queue 1") || v.HasText("Queue 0") || !v.HasText("Verify") {
 		t.Fatal(v.Texts())
 	}
 }

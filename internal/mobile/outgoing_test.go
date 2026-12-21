@@ -56,6 +56,7 @@ func TestOutboxEditSurvivesEmptyDraftAndReconnect(t *testing.T) {
 	}
 	a.changed()
 	v.Frame()
+	tap(t, v, "Queue 1")
 	tap(t, v, "Edit")
 	a.thread.draft = ""
 	a.closeThread()
@@ -137,7 +138,11 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 				if rows := queueWithoutDuplicates(a.thread.items[a.thread.transcriptCount(a.currentChat()):], a.pendingMessages(a.currentChat())); len(rows) != 0 {
 					t.Fatal("uncertain queue message rendered twice", rows)
 				}
-				if v.HasText("Edit and retry") || v.HasText("Edit") {
+				if v.HasText("original text") || v.HasText("Check status") || v.HasText("Unconfirmed") {
+					t.Fatal("collapsed queue leaked an uncertain send", v.Texts())
+				}
+				tap(t, v, "Queue 1")
+				if !v.HasText("original text") || !v.HasText("Unconfirmed") || v.HasText("Edit and retry") || v.HasText("Edit") {
 					t.Fatal("replay offered without a receipt")
 				}
 				tap(t, v, "Check status")
@@ -158,6 +163,13 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 				a.thread.draft = "other draft"
 				a.changed()
 				v.Frame()
+				if v.HasText("original text") || v.HasText(title) || v.HasText(deliveryLabel(state)) || v.HasText("Remove") {
+					t.Fatal("collapsed queue leaked delivery controls", v.Texts())
+				}
+				tap(t, v, "Queue 1")
+				if !v.HasText("original text") || v.HasText("Waiting to send") || !v.HasText(title) || state == inbox.NotSent && (!v.HasText("Send failed") || !v.HasText("Remove")) {
+					t.Fatal("missing queue item or recovery controls", v.Texts())
+				}
 				if r, ok := v.Find(title); ok {
 					testClickAt(v, r.X+r.W/2, r.Y+r.H/2)
 				}
@@ -176,6 +188,7 @@ func TestDeliveryControlsNeverReplayAnUncertainSend(t *testing.T) {
 					a.thread.draft = ""
 					a.changed()
 					v.Frame()
+					tap(t, v, "Queue 1")
 					tap(t, v, "Remove")
 					if len(a.outbox.Messages(id)) != 0 || a.thread.editing != 0 {
 						t.Fatal("could not explicitly release the reserved slot")

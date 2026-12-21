@@ -1,21 +1,11 @@
 package mobile
 
 import (
-	"time"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
-
-func chevron(c *ui.Context, shown bool) {
-	var angle float32
-	if shown {
-		angle = 90
-	}
-	icon(c, arrow, 15, s.Palette.TextMuted).Style(s.Rotate(angle), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 165 * time.Millisecond}, Pose: true}))
-}
 
 func (th *thread) checklist(c *ui.Context, m inbox.Message) bool {
 	t := &s.Palette

@@ -19,7 +19,7 @@ func TestComposerKeepsMarkedTextAcrossQueueAndKeyboardChanges(t *testing.T) {
 	testResize(v, 844, 390)
 	v.SetInsets(0, 48, 188, 48)
 	v.Frame()
-	if !v.Focused("Queue a message") || !v.HasText("Next") || v.HasText("Stop") || th.draft != "" {
+	if !v.Focused("Queue a message") || !v.HasText("Queue 1") || v.HasText("Next") || v.HasText("Stop") || th.draft != "" {
 		t.Fatal("a layout change interrupted composition", th.draft, v.Texts())
 	}
 	v.Type("hello")

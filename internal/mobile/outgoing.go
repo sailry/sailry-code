@@ -66,7 +66,7 @@ func (th *thread) rememberSubmission(ch inbox.Chat, draft inbox.Draft) {
 	}
 }
 
-func (a *app) deliveryActions(p inbox.Outgoing, compact bool, action func(title string, danger bool, disabled func() bool, tap func())) {
+func (a *app) deliveryActions(p inbox.Outgoing, action func(title string, danger bool, disabled func() bool, tap func())) {
 	th := a.thread
 
 	switch p.State {
@@ -85,7 +85,7 @@ func (a *app) deliveryActions(p inbox.Outgoing, compact bool, action func(title 
 				th.editing, th.draft, th.issue, th.menu, th.mentions = p.ID, p.Text, "", "", nil
 			}
 		})
-		if p.State != inbox.NotSent || compact {
+		if p.State != inbox.NotSent {
 			return
 		}
 		fallthrough

@@ -6,28 +6,27 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
-func (a *app) deliveryControl(c *ui.Context, p inbox.Outgoing, compact bool) {
+func (a *app) deliveryControl(c *ui.Context, p inbox.Outgoing) {
+	if p.State == inbox.Sent {
+		return
+	}
 	t := &s.Palette
-	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinHeight(44)).Children(func() {
-		color := t.TextMuted
-		if p.State == inbox.NotSent || p.State == inbox.VerifyOnHost {
-			color = t.Danger
-			icon(c, infoIcon, 15, color)
-		} else if p.State == inbox.Waiting {
-			icon(c, clockIcon, 15, color)
+	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Height(44), s.Shrink(0)).Children(func() {
+		switch p.State {
+		case inbox.NotSent:
+			// Keep both recovery actions and the message visible on narrow screens.
+			icon(c, infoIcon, 15, t.Danger).Role(ui.RoleStatus).Label(deliveryLabel(p.State))
+		case inbox.VerifyOnHost:
+			label(c, deliveryLabel(p.State), 14, t.Danger)
+		case inbox.Sending, inbox.Checking, inbox.Unconfirmed, inbox.Editing:
+			label(c, deliveryLabel(p.State), 14, t.TextMuted)
 		}
-		if !compact || p.State == inbox.Sending || p.State == inbox.Checking || p.State == inbox.Sent {
-			label(c, deliveryLabel(p.State), 14, color)
-		}
-		a.deliveryActions(p, compact, func(title string, danger bool, disabled func() bool, tap func()) {
+		a.deliveryActions(p, func(title string, danger bool, disabled func() bool, tap func()) {
 			ink := t.Accent
 			if danger {
 				ink = t.Danger
 			}
-			target := ui.Box().Style(s.Height(44), centerContent)
-			if p.State != inbox.Unconfirmed && p.State != inbox.VerifyOnHost {
-				target.Style(s.MinWidth(44))
-			}
+			target := ui.Box().Style(s.Height(44), s.MinWidth(44), centerContent)
 			if disabled != nil {
 				target.Disabled(func() bool { a.observe(); return disabled() })
 			}

@@ -38,18 +38,6 @@ func (th *thread) liveTasks(ch inbox.Chat, count int) *inbox.Message {
 	return nil
 }
 
-// An earlier failed send can block newer messages. Keep its recovery
-// action beside the same preview, never beside another message.
-func queueProblem(pending []inbox.Outgoing) *inbox.Outgoing {
-	for i := range pending {
-		switch pending[i].State {
-		case inbox.Editing, inbox.NotSent, inbox.VerifyOnHost, inbox.Unconfirmed:
-			return &pending[i]
-		}
-	}
-	return nil
-}
-
 type statusView struct {
 	queued                     []inbox.Message
 	pending                    []inbox.Outgoing
@@ -76,11 +64,8 @@ func (a *app) statusFor(ch inbox.Chat, count int, room float32) statusView {
 	var title string
 	switch {
 	case th.statusPanel == "queue" && n > 0:
-		title = i18n.T("chat_queued_message")
-		details = float32(n)*64 + 2
-		for _, m := range queued {
-			details += float32(len(m.Files)) * 88
-		}
+		title = i18n.T("chat_queue")
+		details = float32(n)*queueRowHeight + 2
 	case th.statusPanel == "agents" && agents > 0:
 		title = i18n.T("activity_subagents")
 		details = float32(agents)*44 + 2
@@ -106,14 +91,13 @@ func (v statusView) fraction(height, bottom float32) float32 {
 	return (bottom + min(.68*(height-bottom), v.details+80)) / max(height, 1)
 }
 
-func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger s.Color, capsule func(*ui.Context, string, string, bool, bool, func(s.Color))) {
-	queued, pending := v.queued, v.pending
-	n, agents := len(queued)+len(pending), len(v.agents)
+func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool) {
+	n, agents := len(v.queued)+len(v.pending), len(v.agents)
 	tasks, taskID, disabled, compact := v.tasks, v.taskID, v.disabled, v.compact
 	if agents > 0 {
 		name := i18n.T("activity_subagents")
 		num := strconv.Itoa(agents)
-		capsule(c, "agents", name+" "+num, disabled, false, func(ink s.Color) {
+		a.statusTarget("agents", name+" "+num, disabled, func(ink s.Color) {
 			icon(c, portsIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -124,7 +108,7 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger s.Co
 	if tasks != nil {
 		progress := fmt.Sprintf("%d/%d", tasks.Completed, len(tasks.Steps))
 		name := i18n.T("activity_tasks")
-		capsule(c, taskID, name+" "+progress, disabled, false, func(ink s.Color) {
+		a.statusTarget(taskID, name+" "+progress, disabled, func(ink s.Color) {
 			icon(c, listIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -132,46 +116,11 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger s.Co
 			label(c, progress, 14, ink)
 		})
 	}
-	if n == 0 {
-		return
-	}
-	open := v.panel == "queue"
-	problem := queueProblem(pending)
-	action := i18n.T("common_expand")
-	if open {
-		action = i18n.T("common_collapse")
-	}
-	capsule(c, "queue", action, disabled, true, func(ink s.Color) {
-		if problem != nil && problem.State != inbox.Editing {
-			icon(c, infoIcon, 14, danger)
-		} else {
-			icon(c, clockIcon, 14, ink)
-		}
-		text := i18n.T("chat_queued_message")
-		if !open {
-			if problem != nil {
-				text = previewLine(problem.Text)
-			} else if len(pending) > 0 {
-				text = previewLine(pending[len(pending)-1].Text)
-			} else {
-				text = queuePreview(queued[len(queued)-1])
-			}
-		}
-		queueSummary(c, strconv.Itoa(n), text, ink)
-		if !compact {
-			chevron(c, open)
-		}
-	})
-	if !open {
-		if len(pending) == 0 {
-			a.queueAction(c, queued[len(queued)-1], compact)
-		} else if problem != nil {
-			if !compact || disabled {
-				a.deliveryControl(c, *problem, true)
-			}
-		} else if !compact {
-			a.deliveryControl(c, pending[len(pending)-1], true)
-		}
+	if n > 0 {
+		title := i18n.T("chat_queue") + " " + strconv.Itoa(n)
+		a.statusTarget("queue", title, disabled, func(ink s.Color) {
+			label(c, title, 14, ink)
+		})
 	}
 }
 

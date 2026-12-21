@@ -135,6 +135,7 @@
   "chat_pending": "待处理",
   "chat_ports": "端口",
   "chat_project_files": "项目文件",
+  "chat_queue": "队列",
   "chat_queue_changed": "队列已更新，请查看最新消息",
   "chat_queue_failed": "无法加入待发队列，内容已保留",
   "chat_queued_message": "排队中的消息",

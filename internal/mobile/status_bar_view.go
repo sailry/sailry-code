@@ -12,31 +12,25 @@ import (
 
 // Keep a full touch target around the smaller visual capsule. Only a tap
 // opens a panel: refreshing the host snapshot never chooses a new one.
-func (a *app) statusTarget(c *ui.Context, id, title string, disabled, grow bool, body func(s.Color)) {
+func (a *app) statusTarget(id, title string, disabled bool, body func(s.Color)) {
 	th := a.thread
 	target := ui.Box().Key(id).Style(s.Height(44), s.MinWidth(44), centerContent, s.Shrink(0)).Disabled(disabled)
-	if grow {
-		target.Style(s.Grow(1), s.Basis(0), s.Shrink(1))
-	}
 	button(target, title, a.action(func() {
 		if th.statusPanel == id {
 			th.statusPanel = ""
 		} else {
 			th.statusPanel = id
 		}
-	})).Children(func() { th.capsule(c, id, title, disabled, grow, body) })
+	})).Children(func() { th.capsule(id, body) })
 }
 
-func (th *thread) capsule(c *ui.Context, id, title string, disabled, grow bool, body func(s.Color)) {
+func (th *thread) capsule(id string, body func(s.Color)) {
 	t := &s.Palette
 	bg, stroke, ink := t.Surface, t.Border, t.TextMuted
 	if th.statusPanel == id {
 		bg, stroke, ink = t.Accent.Alpha(.09), t.Accent.Alpha(.32), t.Accent
 	}
 	pill := ui.Row().Style(s.Height(34), s.Radius(17), s.BorderWidth(1), s.BorderColor(stroke), s.Background(bg), s.Align(s.Center), s.Gap(5), s.PaddingX(10))
-	if grow {
-		pill.Style(s.Width(s.Fill))
-	}
 	pill.Children(func() { body(ink) })
 }
 
@@ -118,7 +112,7 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 			return
 		}
 		ui.Row().Key("status").Style(s.Height(44), s.Shrink(0), s.MarginX(13), s.Align(s.Center), s.Gap(6)).Children(func() {
-			a.statusCapsules(c, *row.view, row.wide, s.Palette.Danger, a.statusTarget)
+			a.statusCapsules(c, *row.view, row.wide)
 		})
 	})
 	return ui.NewMemo(func() float32 {
@@ -139,9 +133,4 @@ func agentDetails(c *ui.Context, agents []inbox.Agent) {
 			label(c, status, 14, t.TextMuted).Style(s.Shrink(0))
 		})
 	}
-}
-
-func queueSummary(c *ui.Context, count, text string, ink s.Color) {
-	label(c, count, 14, ink).Style(s.Shrink(0))
-	label(c, text, 14, s.Palette.Text).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
 }

@@ -357,24 +357,15 @@ func (a *app) pendingControl(c *ui.Context) {
 	})
 }
 
-func (a *app) queueAction(c *ui.Context, m inbox.Message, compact bool) {
-	t, th := &s.Palette, a.thread
-	text := i18n.T("task_queued")
+func (a *app) queueAction(c *ui.Context, m inbox.Message) {
 	if m.QueueItem == nil || m.Turn == "" {
-		label(c, text, 14, t.TextMuted)
 		return
 	}
-	target := ui.Row().Style(s.Gap(4), s.MinWidth(44), s.Height(44), s.Align(s.Center), s.Justify(s.Center)).Disabled(func() bool { a.observe(); return th.locked() || th.pending != nil })
+	th := a.thread
+	target := ui.Box().Style(s.Size(44), s.Shrink(0), centerContent).Disabled(func() bool { a.observe(); return th.locked() || th.pending != nil })
 	button(target, i18n.T("chat_manage_queued_message"), a.action(func() {
 		th.manageQueue(m.Turn)
-	})).Children(func() {
-		if compact {
-			icon(c, moreIcon, 19, t.TextMuted)
-			return
-		}
-		label(c, text, 14, t.TextMuted)
-		icon(c, arrow, 15, t.TextMuted)
-	})
+	})).Children(func() { icon(c, arrow, 15, s.Palette.TextMuted) })
 }
 
 func (a *app) queueSheet(c *ui.Context) {

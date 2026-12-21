@@ -135,6 +135,7 @@
   "chat_pending": "Pending",
   "chat_ports": "Ports",
   "chat_project_files": "Files",
+  "chat_queue": "Queue",
   "chat_queue_changed": "Queue changed. Check the latest messages",
   "chat_queue_failed": "Could not queue this message. Your draft is saved here",
   "chat_queued_message": "Queued message",

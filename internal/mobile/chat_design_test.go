@@ -276,6 +276,7 @@ func TestQueuedMessageRequiresInterruptConfirmation(t *testing.T) {
 	th.items = append(th.items, inbox.Message{ID: "queued", User: true, Turn: "later", Text: "One more detail", Queued: true, QueueItem: wire.Object{"revision": 2}})
 	a.changed()
 	v.Frame()
+	tap(t, v, "Queue 1")
 	tap(t, v, "Manage queued message")
 	if !v.HasText("Guide current task") || !v.HasText("Withdraw") {
 		t.Fatal("incomplete queue actions", v.Texts())
@@ -455,6 +456,7 @@ func TestDemoQueuePreservesTheActiveTurnUntilConfirmed(t *testing.T) {
 		a.submit("")
 		a.changed()
 		v.Frame()
+		tap(t, v, "Queue 1")
 		tap(t, v, "Manage queued message")
 	}
 	enqueue("withdraw")
