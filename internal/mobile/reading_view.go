@@ -42,12 +42,6 @@ func (p *transcriptScroll) ScrollTo(i int, align s.Alignment) {
 	p.jump, p.index, p.align = true, i, align
 }
 
-func (p *transcriptScroll) HoldPlace() {
-	if p.list != nil {
-		p.list.HoldPlace()
-	}
-}
-
 func (p *transcriptScroll) AtEnd() bool {
 	if p.list != nil {
 		return p.list.AtEnd()

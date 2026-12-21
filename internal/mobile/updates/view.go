@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/identity"
@@ -114,7 +115,7 @@ var (
 	checkIcon = outline("<path d='M20 11a8 8 0 0 0-13.5-5L4 9m0-5v5h5M4 13a8 8 0 0 0 13.5 5l2.5-3m0 5v-5h-5'/>")
 )
 
-func (v checkResult) result(t *viewTheme) (string, viewColor) {
+func (v checkResult) result(t *s.Colors) (string, s.Color) {
 	switch {
 	case v.checking:
 		return i18n.T("update_checking"), t.TextMuted

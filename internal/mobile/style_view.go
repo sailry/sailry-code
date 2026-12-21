@@ -7,8 +7,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-type viewColor = s.Color
-
 var hexColor = s.Hex
 var rgbaColor = s.RGBA
 var centerContent = s.Of(s.Align(s.Center), s.Justify(s.Center))

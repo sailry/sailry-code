@@ -61,7 +61,6 @@ type View struct {
 	model              modelForm
 	catalog            []obj
 	chosen             map[string]bool
-	filter             string
 	usage              usage
 }
 

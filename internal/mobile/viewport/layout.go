@@ -5,8 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type viewColor = s.Color
-
 func windowSize(c *ui.Context) (float32, float32) {
 	size := c.Size().Get()
 	return size.Width, size.Height

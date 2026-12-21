@@ -3,6 +3,7 @@ package attention
 import (
 	"cmp"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
@@ -99,7 +100,7 @@ func (v *View) subject(item obj) subject {
 	return sub
 }
 
-func taskState(t *viewTheme, item obj) (string, viewColor) {
+func taskState(t *s.Colors, item obj) (string, s.Color) {
 	ink := t.TextMuted
 	var name string
 	switch item["status"] {

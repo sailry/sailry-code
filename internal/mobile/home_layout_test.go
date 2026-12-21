@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
@@ -131,7 +132,7 @@ func TestBrandChangeRepaintsAllAppearanceSamples(t *testing.T) {
 		for _, sample := range []struct {
 			name string
 			x    float32
-			fill viewColor
+			fill s.Color
 		}{
 			{"Light", .42, brand.day.Accent},
 			{"Dark", .68, brand.nightFill},

@@ -7,8 +7,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
-type viewColor = s.Color
-
 const centerLine = s.Center
 
 var centered = s.Of(s.Align(s.Center), s.Justify(s.Center))

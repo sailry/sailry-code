@@ -482,7 +482,7 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			}
 			bubble := ui.Box().Style(s.MaxWidth(s.Fill), s.MinWidth(0), s.Padding(10, 14), s.Background(t.Surface), s.Radius(corner, 17, 17, 17))
 			origin := a.origin(ch.ID, m.Turn, cmp.Or(m.Worktree, ch.Worktree), "")
-			md := a.links(th.ctx, origin).Markdown(c, bubble)
+			md := a.links(th.ctx, origin).Markdown(c)
 			bubble.Children(func() {
 				if m.Running {
 					text := ui.NewMemo(func() string {

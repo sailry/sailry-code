@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"cmp"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/form"
@@ -125,7 +127,7 @@ func (v *View) channel(c *ui.Context) {
 			}
 			m := models[i-1]
 			id := str(m, "id")
-			name := first(str(m, "display_name"), id)
+			name := cmp.Or(str(m, "display_name"), id)
 			editable := !managed && m["locked"] != true
 			r := ui.Row().Style(s.Width(s.Fill), s.Height(70), s.Gap(10), s.Align(s.Center))
 			if editable {
@@ -174,7 +176,7 @@ func (v *View) connectionForm(c *ui.Context, inputs *form.Fields) {
 			if mode.editable {
 				field(c, inputs, i18n.T("channel_endpoint"), &e.endpoint).Placeholder("https://")
 			} else {
-				row(c, nil, i18n.T("channel_endpoint"), first(mode.fixed, e.endpoint), nil)
+				row(c, nil, i18n.T("channel_endpoint"), cmp.Or(mode.fixed, e.endpoint), nil)
 			}
 		})
 		ui.Show(func() bool { return b.protocol.Get() == "azure_open_ai" }, func() { field(c, inputs, i18n.T("channel_api_version"), &e.version) })
@@ -222,7 +224,7 @@ func (v *View) confirmRemove(c *ui.Context) {
 	t := &s.Palette
 	name := str(v.provider, "name")
 	if v.page == "model" {
-		name = first(str(v.model.base, "display_name"), str(v.model.base, "id"))
+		name = cmp.Or(str(v.model.base, "display_name"), str(v.model.base, "id"))
 	}
 	viewport.Scroll(c).Style(fillBody).Children(func() {
 		card(c, func() {

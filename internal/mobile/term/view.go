@@ -8,6 +8,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -17,7 +18,7 @@ const (
 	cellHeight = 20
 )
 
-type palette [16]termColor
+type palette [16]s.Color
 
 func colors(t *ui.Theme) palette {
 	result := palette{t.Surface, t.Danger, t.Success, t.Warning, t.Accent, t.Accent.Mix(t.Danger, .5), t.Accent.Mix(t.Success, .5), t.Text}
@@ -28,7 +29,7 @@ func colors(t *ui.Theme) palette {
 	return result
 }
 func appearance(t *ui.Theme) object {
-	rgb := func(c termColor) protocol.TerminalRgb { return protocol.TerminalRgb{Red: c.R, Green: c.G, Blue: c.B} }
+	rgb := func(c s.Color) protocol.TerminalRgb { return protocol.TerminalRgb{Red: c.R, Green: c.G, Blue: c.B} }
 	scheme := "light"
 	if t.Dark {
 		scheme = "dark"
@@ -95,7 +96,7 @@ func (v *View) resize(c *ui.Context, bounds ui.Size, t *ui.Theme, after func(tim
 	v.enqueue("resize_terminal", object{"viewport": view.viewport()})
 }
 
-func (p palette) ink(c color.Color, fallback termColor) termColor {
+func (p palette) ink(c color.Color, fallback s.Color) s.Color {
 	switch index := c.(type) {
 	case ansi.BasicColor:
 		if index < 16 {

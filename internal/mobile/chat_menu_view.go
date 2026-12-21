@@ -393,8 +393,6 @@ func (a *app) queueSheet(c *ui.Context) {
 	})
 }
 
-func menuContext(c *ui.Context, _ string) *ui.Context { return c }
-
 func queueWarning(_ *ui.Context) {
 	ui.Text(i18n.T("chat_send_now_warning")).Style(s.Width(s.Fill), s.FontSize(15), s.Padding(16), s.Background(s.Palette.Warning.Alpha(.1)), s.TextColor(s.Palette.Warning), s.Radius(16))
 }

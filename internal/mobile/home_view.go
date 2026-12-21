@@ -581,7 +581,7 @@ func (a *app) directoryList(c *ui.Context, first, second directorySection) {
 			})
 		})
 	}).Header(func(item directoryItem) bool { return item.header }).KeepOffset(true)
-	viewport.Fade(c, list.Element, a.directories[a.tab-1], dockClearance).Style(homeBody, s.ClipInset(s.Inset{Radius: 22}))
+	viewport.Fade(c, list.Element, a.scroll[a.tab], dockClearance).Style(homeBody, s.ClipInset(s.Inset{Radius: 22}))
 }
 
 func categoryHeader(title string) func(*ui.Context) {

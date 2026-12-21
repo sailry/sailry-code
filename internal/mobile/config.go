@@ -552,7 +552,7 @@ func (a *app) modelChoices(c *ui.Context, s *configuration) {
 			})
 		}
 	}
-	form.ModelList(menuContext(c, "model"), s.models, initial, func(c *ui.Context, m inbox.ModelOption) {
+	form.ModelList(c, s.models, initial, func(c *ui.Context, m inbox.ModelOption) {
 		id := wire.String(m.Model, "id")
 		a.configChoice(c, wire.String(m.Provider, "id")+"/"+id, id, "", m.Matches(s.value), func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
 	})

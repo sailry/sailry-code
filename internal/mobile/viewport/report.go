@@ -3,6 +3,7 @@ package viewport
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
@@ -59,7 +60,7 @@ func mobileReportHealth(raw string) string {
 	}
 }
 
-func reportInk(t *ui.Theme, health string) viewColor {
+func reportInk(t *ui.Theme, health string) s.Color {
 	switch health {
 	case "on_track":
 		return t.Success

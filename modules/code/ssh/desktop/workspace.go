@@ -1549,7 +1549,6 @@ func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool
 			}
 			if b.path != dir.Path {
 				b.selected.Clear()
-				b.selectedRow = -1
 			}
 			// Transfer completion refreshes the directory without submitting
 			// the path field. Only navigation should replace an active draft.

@@ -99,7 +99,7 @@ func (v *View) discovery(c *ui.Context) {
 	}
 	if len(models) == 0 {
 		// Keep the search field even when every discovered model is already present.
-		form.ModelSearch(c, ui.NewSignal(v.filter))
+		form.ModelSearch(c, ui.NewSignal(""))
 		viewport.Frame(c).Children(func() {
 			text(c, i18n.T("model_no_new_models"), 15, s.Palette.TextMuted).Style(s.TextAlign(s.Center), s.PaddingY(16))
 		})

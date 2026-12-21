@@ -251,7 +251,7 @@ func (a *app) queueDrawer(c *ui.Context, q queueSelection) {
 		})
 	}
 	if q.confirm {
-		a.chatDrawer(menuContext(c, "interrupt"), i18n.T("chat_send_now"), 140, func() {
+		a.chatDrawer(c, i18n.T("chat_send_now"), 140, func() {
 			if th.queueActive == "" {
 				hint(c, i18n.T("chat_send_now_prompt"))
 			} else {
@@ -267,7 +267,7 @@ func (a *app) queueDrawer(c *ui.Context, q queueSelection) {
 	if guide {
 		height += 56
 	}
-	a.chatDrawer(menuContext(c, "queue"), i18n.T("chat_queued_message"), height, func() {
+	a.chatDrawer(c, i18n.T("chat_queued_message"), height, func() {
 		queueText(c, q.preview)
 		card(c, func() {
 			if guide {

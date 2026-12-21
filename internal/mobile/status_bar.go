@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
@@ -105,14 +106,14 @@ func (v statusView) fraction(height, bottom float32) float32 {
 	return (bottom + min(.68*(height-bottom), v.details+80)) / max(height, 1)
 }
 
-func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger viewColor, capsule func(*ui.Context, string, string, bool, bool, func(viewColor))) {
+func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger s.Color, capsule func(*ui.Context, string, string, bool, bool, func(s.Color))) {
 	queued, pending := v.queued, v.pending
 	n, agents := len(queued)+len(pending), len(v.agents)
 	tasks, taskID, disabled, compact := v.tasks, v.taskID, v.disabled, v.compact
 	if agents > 0 {
 		name := i18n.T("activity_subagents")
 		num := strconv.Itoa(agents)
-		capsule(c, "agents", name+" "+num, disabled, false, func(ink viewColor) {
+		capsule(c, "agents", name+" "+num, disabled, false, func(ink s.Color) {
 			icon(c, portsIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -123,7 +124,7 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger view
 	if tasks != nil {
 		progress := fmt.Sprintf("%d/%d", tasks.Completed, len(tasks.Steps))
 		name := i18n.T("activity_tasks")
-		capsule(c, taskID, name+" "+progress, disabled, false, func(ink viewColor) {
+		capsule(c, taskID, name+" "+progress, disabled, false, func(ink s.Color) {
 			icon(c, listIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -140,7 +141,7 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool, danger view
 	if open {
 		action = i18n.T("common_collapse")
 	}
-	capsule(c, "queue", action, disabled, true, func(ink viewColor) {
+	capsule(c, "queue", action, disabled, true, func(ink s.Color) {
 		if problem != nil && problem.State != inbox.Editing {
 			icon(c, infoIcon, 14, danger)
 		} else {

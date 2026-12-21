@@ -110,7 +110,7 @@ func (r *Reader) textView(c *ui.Context, body Content, links Links) {
 				return
 			}
 			// Rebuild the styled text, not the document's loader and image cache.
-			opts := links.markdown(c, col, readerTheme)
+			opts := links.markdown(c, readerTheme)
 			ui.DynamicOn(c.Theme, func(*ui.Theme) {
 				md := markdown.View(body.Text, opts)
 				if r.Anchor != "" {

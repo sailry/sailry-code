@@ -46,14 +46,12 @@ func (w *dbWorkspace) initUI() {
 		catalogVersion: ui.NewSignal(uint64(0)), resultEpoch: ui.NewSignal(uint64(0)), historyVersion: ui.NewSignal(uint64(0)), resultPage: ui.NewSignal(0), logPage: ui.NewSignal(0),
 		editing: ui.NewSignal(false), confirming: ui.NewSignal(false), querying: ui.NewSignal(false), sqlText: ui.NewSignal(""),
 	}
-	w.onChange = w.publish
 }
 
 // Publish only from a UI action or the window's Post queue. The projection
 // owns no subscriptions: mounted controls and effects own their observations.
 func (w *dbWorkspace) publish(parts dbChange) {
 	if parts&changeProfiles != 0 {
-		w.sidebar.syncSelection()
 		w.profileRows.Set(w.profiles)
 		w.sshChoices.Set(w.ssh)
 		w.projectChoices.Set(w.projects)

@@ -3,7 +3,6 @@ package desktop
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -39,38 +38,27 @@ func stackSymbol(fn string) (name, module string) {
 	return fn, ""
 }
 
-type stackView struct {
-	frames []service.TriageStackFrame
-	json   string
-}
-
-// Never reuse a previous selection's JSON after a live detail refresh.
-func (v *stackView) encoded(frames []service.TriageStackFrame) string {
-	if !slices.Equal(v.frames, frames) {
-		var buf strings.Builder
-		e := json.NewEncoder(&buf)
-		e.SetEscapeHTML(false)
-		e.SetIndent("", "  ")
-		// Stack fields are only strings, integers and booleans.
-		if err := e.Encode(frames); err != nil {
-			return ""
-		}
-		v.json = strings.TrimSuffix(buf.String(), "\n")
-		v.frames = slices.Clone(frames)
+func encodeStack(frames []service.TriageStackFrame) string {
+	var buf strings.Builder
+	e := json.NewEncoder(&buf)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	// Stack fields are only strings, integers and booleans.
+	if err := e.Encode(frames); err != nil {
+		return ""
 	}
-	return v.json
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func feedbackStack(c *ui.Context, frames []service.TriageStackFrame) {
 	p := theme.Of(c)
 	tools := ui.Row().Key("tools").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8))
-	v := &stackView{}
 	mode := ui.NewSignal(0)
 	tools.Children(func() {
 		kit.Segmented(c, "stack-mode", mode, []string{i18n.T(c, "tasks_feedback_frames"), "JSON"}, kit.SegmentedProps{})
 		ui.Spacer()
 		kit.IconButton(c, icons.Copy, i18n.T(c, "tasks_feedback_stack_copy"), 32, false).Key("copy").OnClick(func() {
-			c.WriteClipboardThen(v.encoded(frames), func(err error) {
+			c.WriteClipboardThen(encodeStack(frames), func(err error) {
 				if err != nil {
 					kit.Toast(c, kit.Failed, i18n.T(c, "tasks_feedback_stack_copy_failed"))
 				} else {
@@ -82,7 +70,7 @@ func feedbackStack(c *ui.Context, frames []service.TriageStackFrame) {
 	ui.Dynamic(func() {
 		if mode.Get() == 1 {
 			box := ui.Column().Key("json").Style(style.Width(style.Fill), style.MinWidth(0), style.Height(320), style.PaddingY(6), style.Radius(p.Radius), style.Background(p.Secondary), style.Overflow(style.Clip))
-			kit.Code(c, box, v.encoded(frames), kit.CodeOptions{Language: editor.LanguageNamed("json"), Wrap: true, Fill: true})
+			kit.Code(c, box, encodeStack(frames), kit.CodeOptions{Language: editor.LanguageNamed("json"), Wrap: true, Fill: true})
 			return
 		}
 		ui.Column().Key("frames").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {

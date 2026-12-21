@@ -41,17 +41,16 @@ type sftpBrowser struct {
 	generation    int
 	closed        atomic.Bool
 
-	selected    *ui.Set[string]
-	selectedRow int
-	clipboard   *fileClipboard
+	selected  *ui.Set[string]
+	clipboard *fileClipboard
 }
 
 func newSFTPBrowser(profile protocol.SshProfile) *sftpBrowser {
 	return &sftpBrowser{
-		profile:     profile,
-		path:        ".",
-		pathInput:   ".",
-		selectedRow: -1, selected: ui.NewSet[string](),
+		profile:   profile,
+		path:      ".",
+		pathInput: ".",
+		selected:  ui.NewSet[string](),
 	}
 }
 
@@ -138,9 +137,6 @@ func (b *sftpBrowser) selectedPaths() []string {
 		if b.selected.Has(full) {
 			paths = append(paths, full)
 		}
-	}
-	if len(paths) == 0 && b.selectedRow >= 0 && b.selectedRow < len(b.entries) {
-		paths = append(paths, remoteJoin(b.path, b.entries[b.selectedRow].Name))
 	}
 	return paths
 }

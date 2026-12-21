@@ -10,15 +10,13 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-type termColor = s.Color
-
 var rgb = s.RGB
 
-func (v *View) scrollY(y float32)                        { v.scroll.ScrollTo(v.scroll.X(), y) }
-func (v *View) offsets() (float32, float32)              { return v.scroll.X(), v.scroll.Y() }
-func readClipboard(c *ui.Context) string                 { return c.Clipboard().Text() }
-func drawCursor(p *ui.Painter, b ui.Rect, ink termColor) { p.Border(b, ink, 1, 1) }
-func glyph(text, font string, ink termColor, underline, italic, strike bool) ui.Span {
+func (v *View) scrollY(y float32)                      { v.scroll.ScrollTo(v.scroll.X(), y) }
+func (v *View) offsets() (float32, float32)            { return v.scroll.X(), v.scroll.Y() }
+func readClipboard(c *ui.Context) string               { return c.Clipboard().Text() }
+func drawCursor(p *ui.Painter, b ui.Rect, ink s.Color) { p.Border(b, ink, 1, 1) }
+func glyph(text, font string, ink s.Color, underline, italic, strike bool) ui.Span {
 	return ui.Span{Text: text, Style: s.Of(s.Font(font), s.FontSize(14), s.TextColor(ink), s.Underline(underline), s.Italic(italic), s.Strikethrough(strike))}
 }
 

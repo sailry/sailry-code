@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -109,7 +110,7 @@ func (v *View) preparePatch(data object) {
 
 // Highlight substitutions in adjacent replacement lines. Bound the number
 // of spans for minified code and preserve the source's whitespace exactly.
-func changedWords(line, other string, color viewColor) []ui.Span {
+func changedWords(line, other string, color s.Color) []ui.Span {
 	if len(line) == 0 || strings.Count(line, " ") > 64 {
 		return nil
 	}

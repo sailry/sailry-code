@@ -19,7 +19,6 @@ type repositoryView struct {
 	sampleCommits              int
 	nav                        changeNav
 	expanded                   map[string]*bool
-	current                    string
 	view                       int
 	commitID                   string
 	diffOpen                   map[string]bool

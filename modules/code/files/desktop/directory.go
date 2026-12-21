@@ -38,7 +38,7 @@ type fileTree struct {
 	pages         map[string]*directoryPage
 	folders       map[string]*bool
 	expansions    map[string]bool
-	reveal, focus *string
+	reveal *string
 	sel           selection
 	visible       []string
 	entries       map[string]treeEntry

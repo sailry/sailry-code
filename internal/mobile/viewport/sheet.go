@@ -1,6 +1,9 @@
 package viewport
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 var closeMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M6 18L18 6"/></svg>`))
 
@@ -65,7 +68,7 @@ func (g drawerGeometry) exposure(displayed float32) float32 {
 	return min(1, max(0, (g.height-displayed)/max(1, g.height-g.gap)))
 }
 
-func drawerColors(t *ui.Theme, flat bool) (surface, shade viewColor, opacity float32) {
+func drawerColors(t *ui.Theme, flat bool) (surface, shade s.Color, opacity float32) {
 	// The sheet stays distinct from the dimmed page even when both
 	// start with the same background in dark mode.
 	surface, shade, opacity = t.Background, t.Text, .26

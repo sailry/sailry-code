@@ -24,7 +24,7 @@ type dbCatalog struct {
 	profile  protocol.DatabaseProfile
 	names    []string
 	tables   map[string][]protocol.DatabaseTable
-	expanded map[string]*bool
+	expanded map[string]bool
 	loading  map[string]bool
 	failed   map[string]bool
 	database *string
@@ -35,7 +35,7 @@ func newDBCatalog(profile protocol.DatabaseProfile) *dbCatalog {
 	return &dbCatalog{
 		profile:  profile,
 		tables:   map[string][]protocol.DatabaseTable{},
-		expanded: map[string]*bool{},
+		expanded: map[string]bool{},
 		loading:  map[string]bool{},
 		failed:   map[string]bool{},
 	}
@@ -45,23 +45,12 @@ func (cat *dbCatalog) isLoading() bool {
 	return len(cat.loading) > 0
 }
 
-func (cat *dbCatalog) expandState(name string) *bool {
-	if b, ok := cat.expanded[name]; ok {
-		return b
-	}
-	v := false
-	cat.expanded[name] = &v
-	return &v
-}
-
 func (cat *dbCatalog) isExpanded(name string) bool {
-	b, ok := cat.expanded[name]
-	return ok && *b
+	return cat.expanded[name]
 }
 
 func (cat *dbCatalog) setExpanded(name string, open bool) {
-	b := cat.expandState(name)
-	*b = open
+	cat.expanded[name] = open
 }
 
 func (cat *dbCatalog) expandedNames() []string {
@@ -71,8 +60,8 @@ func (cat *dbCatalog) expandedNames() []string {
 			out = append(out, name)
 		}
 	}
-	for name, b := range cat.expanded {
-		if b != nil && *b && !slices.Contains(out, name) {
+	for name, open := range cat.expanded {
+		if open && !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}
@@ -83,7 +72,7 @@ func (cat *dbCatalog) applyCatalog(data protocol.DatabaseCatalog, reset bool) {
 	if reset {
 		cat.tables = map[string][]protocol.DatabaseTable{}
 		cat.names = nil
-		cat.expanded = map[string]*bool{}
+		cat.expanded = map[string]bool{}
 		cat.current = catalogKey{}
 	}
 	if data.Kind == "databases" {

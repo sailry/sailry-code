@@ -35,7 +35,6 @@ type thread struct {
 	question                   inbox.QuestionPreview
 	started                    map[string]int64
 	scroll                     transcriptScroll
-	expanded                   map[string]bool
 	older, loading, olderError bool
 	observer                   *wire.Observation
 	read                       int64
@@ -76,7 +75,7 @@ func (a *app) openThread(ch inbox.Chat) {
 		d = &composer{}
 		a.drafts[key] = d
 	}
-	a.thread = &thread{composer: d, from: a.page, chat: ch, ctx: ctx, cancel: cancel, expanded: map[string]bool{}}
+	a.thread = &thread{composer: d, from: a.page, chat: ch, ctx: ctx, cancel: cancel}
 	a.page = chat
 	if !ch.ReadOnly && ch.ID != "" && a.win != nil && a.demo == nil {
 		a.restoreLongChoice()

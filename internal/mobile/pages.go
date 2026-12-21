@@ -155,7 +155,7 @@ func (a *app) push(section string, scope wire.Object) {
 			scope = wire.Object{}
 		}
 		scope["overview"], scope["avatar"] = a.overview, a.avatar
-		scope["checklist"] = (&thread{expanded: map[string]bool{}}).checklist
+		scope["checklist"] = (&thread{}).checklist
 		scope["open"] = func(id string) {
 			if a.panel != owner {
 				return

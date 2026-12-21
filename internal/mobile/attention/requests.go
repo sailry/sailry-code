@@ -198,7 +198,7 @@ func (v *View) question(c *ui.Context, r request, d *draft) {
 			if prompt != "" {
 				panel(c, func() {
 					box := ui.Column().Style(s.Width(s.Fill))
-					box.Children(func() { markdown.View(prompt, v.documentLinks().Markdown(c, box)) })
+					box.Children(func() { markdown.View(prompt, v.documentLinks().Markdown(c)) })
 				})
 			} else {
 				button(i18n.T("task_return_to_chat"), t.Accent, v.exit)

@@ -232,7 +232,7 @@ func (u usage) groupValue(i int) (string, string, float32) {
 			label = strings.TrimSpace(id + "  " + label)
 		}
 	}
-	label = first(label, i18n.T("usage_unassigned"))
+	label = cmp.Or(label, i18n.T("usage_unassigned"))
 	total := tokenTotal(child(u.report, "totals"))
 	m := child(g, "metrics")
 	value := "—"

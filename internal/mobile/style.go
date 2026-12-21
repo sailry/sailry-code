@@ -3,6 +3,7 @@ package mobile
 import (
 	_ "embed"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/contacts"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
@@ -20,11 +21,11 @@ var dockShadow = rgbaColor(0, 0, 0, .13)
 var composerShadow = rgbaColor(26, 48, 82, .07)
 var sky, lavender = hexColor("#d6edff"), hexColor("#ded9ff")
 var skyTint, lavenderTint = hexColor("#eaf9ff"), hexColor("#fff2fb")
-var portraitTones = [...]viewColor{hexColor("#ef85c9"), hexColor("#efb837"), hexColor("#4daeff"), hexColor("#47ce9c"), hexColor("#ab83ff")}
+var portraitTones = [...]s.Color{hexColor("#ef85c9"), hexColor("#efb837"), hexColor("#4daeff"), hexColor("#47ce9c"), hexColor("#ab83ff")}
 var outgoingText = hexColor("#ffffff")
 var boxShade = hexColor("#101115")
 
-func palette(dark bool, accent viewColor) *ui.Theme {
+func palette(dark bool, accent s.Color) *ui.Theme {
 	t := ui.LightTheme()
 	t.Background = hexColor("#f5f7fb")
 	t.Surface = hexColor("#ffffff")
@@ -57,7 +58,7 @@ type brandColor struct {
 	key        string
 	name       i18n.Key
 	day, night *ui.Theme
-	nightFill  viewColor
+	nightFill  s.Color
 }
 
 func brand(key string, name i18n.Key, day, night, fill string) brandColor {
@@ -85,7 +86,7 @@ func (a *app) color() brandColor {
 }
 
 // Dark themes need a brighter text tint and a deeper fill behind white text.
-func accentFill(t *ui.Theme) viewColor {
+func accentFill(t *ui.Theme) s.Color {
 	fill, _ := viewport.Primary(t)
 	return fill
 }

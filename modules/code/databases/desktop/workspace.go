@@ -98,7 +98,6 @@ type dbWorkspace struct {
 	histories   map[protocol.DatabaseID]view.ConversationToolHistory
 
 	workspaceUI
-	onChange func(dbChange)
 
 	sqlOpen      bool
 	sqlDraft     string
@@ -1350,9 +1349,7 @@ const (
 )
 
 func (w *dbWorkspace) changed(parts dbChange) {
-	if w.onChange != nil {
-		w.onChange(parts)
-	}
+	w.publish(parts)
 }
 
 func (w *dbWorkspace) formatLogStatus(c *ui.Context, entry *queryLogEntry) (string, bool) {

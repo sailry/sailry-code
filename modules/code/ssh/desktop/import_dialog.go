@@ -53,16 +53,6 @@ func (d *sshImportDialog) clearSecrets() {
 	}
 }
 
-func (d *sshImportDialog) selectedCount() int {
-	n := 0
-	for i := range d.entries {
-		if d.entries[i].selected && d.entries[i].status != "imported" {
-			n++
-		}
-	}
-	return n
-}
-
 func (p *sshPage) openImportDialog() {
 	defer p.publish()
 	if p.locked() {

@@ -68,7 +68,6 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 	shown := ui.NewSelector[string](selected)
 	cursor := ui.NewSignal(selected.Peek())
 	pick := func(r *changeRow) {
-		v.current = r.id
 		if r.entry != nil {
 			open(r.entry.Path)
 			pr.Git.SetScope(r.scope())

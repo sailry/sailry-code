@@ -7,9 +7,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-type viewTheme = s.Colors
-type viewColor = s.Color
-
 // Signals belong to the page, not to individual release cards. A check may
 // finish before the first mount, or while another page covers this one.
 type viewSignals struct {

@@ -458,12 +458,4 @@ func (v *intakeWindow) choose(c *ui.Context) *intakeRow {
 	return nil
 }
 
-func (v *intakeWindow) listKey(i int) any {
-	j := v.display[i]
-	if j < 0 {
-		return "date/" + v.rows[^j].day
-	}
-	return v.rows[j].key
-}
-
 func dayKey(ms int64) string { return time.UnixMilli(ms).Format("2006-01-02") }

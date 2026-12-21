@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -177,13 +178,6 @@ func customRoute(provider obj, entries []obj) bool {
 	return false
 }
 
-func first(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
 func (v *View) saveConnection() {
 	e := v.edit
 	name := strings.TrimSpace(e.name)
@@ -201,7 +195,7 @@ func (v *View) saveConnection() {
 	p["name"], p["enabled"] = name, e.enabled
 	if e.customEndpoint {
 		_, fixed := api(e.api)
-		addr := first(fixed, strings.TrimSpace(e.endpoint))
+		addr := cmp.Or(fixed, strings.TrimSpace(e.endpoint))
 		if addr != str(v.provider, "endpoint") || integer(p["revision"]) == 0 {
 			u, err := url.Parse(addr)
 			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {

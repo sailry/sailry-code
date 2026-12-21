@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -156,7 +157,7 @@ func (v *View) discover() {
 			}
 		}
 		v.chosen = map[string]bool{}
-		v.page, v.filter = "discover", ""
+		v.page = "discover"
 	}
 	if v.client == nil {
 		models := []obj{
@@ -355,7 +356,7 @@ func modelDetails(m obj) string {
 		if cap["reasoning"] == true {
 			tags = append(tags, i18n.T("model_reasoning"))
 		}
-		details = first(strings.Join(tags, i18n.T("common_list_separator")), details)
+		details = cmp.Or(strings.Join(tags, i18n.T("common_list_separator")), details)
 	}
 	return details
 }

@@ -26,11 +26,11 @@ type Links struct {
 // Markdown scopes MyGo's URL-keyed image cache to the mounted file or
 // message. Sharing options across chats could resolve the same relative
 // URL to the previous computer's image.
-func (l Links) Markdown(c *ui.Context, el ui.Element) *markdown.Options {
-	return l.markdown(c, el, nil)
+func (l Links) Markdown(c *ui.Context) *markdown.Options {
+	return l.markdown(c, nil)
 }
 
-func (l Links) markdown(c *ui.Context, _ ui.Element, adjust func(*ui.Theme, *markdown.Theme)) *markdown.Options {
+func (l Links) markdown(c *ui.Context, adjust func(*ui.Theme, *markdown.Theme)) *markdown.Options {
 	var o *markdown.Options
 	watchTheme(c, func(theme *ui.Theme) {
 		fresh := viewport.Markdown(theme)

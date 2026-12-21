@@ -14,8 +14,6 @@ type appUI struct {
 	changes     *ui.Signal[struct{}]
 	language    *ui.Signal[string]
 	scroll      [4]*ui.ScrollState
-	directories [2]*ui.ScrollState
-	list        *ui.ScrollState
 	inboxList   interface {
 		Visible() (int, int)
 		ScrollTo(int, s.Alignment)
@@ -31,10 +29,6 @@ func (state *appUI) resetScroll() {
 	for i := range state.scroll {
 		state.scroll[i] = ui.NewScrollState()
 	}
-	for i := range state.directories {
-		state.directories[i] = state.scroll[i+1]
-	}
-	state.list = state.scroll[0]
 	state.inboxList = nil
 }
 

@@ -9,8 +9,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
-type viewColor = s.Color
-
 func watchTheme(c *ui.Context, apply func(*ui.Theme)) {
 	ui.Watch(c.Theme, func(theme, _ *ui.Theme) { apply(theme) })
 }

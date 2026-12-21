@@ -9,13 +9,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
-func (th *thread) toggle(key string, shown bool) func() {
-	return func() {
-		th.scroll.HoldPlace()
-		th.expanded[key] = !shown
-	}
-}
-
 var activityNames = map[string]i18n.Key{
 	"load_skill":          i18n.Key("activity_load_skill"),
 	"read_skill_resource": i18n.Key("activity_read_skill_resource"),

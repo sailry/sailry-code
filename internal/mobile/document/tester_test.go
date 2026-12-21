@@ -46,8 +46,8 @@ func columnTester(t *testing.T, body func(*ui.Context, ui.Element), w, h float32
 }
 func markdownTester(t *testing.T, text string, links Links) (*ui.Tester, func() bool) {
 	var md *markdown.ViewElement
-	v := columnTester(t, func(c *ui.Context, col ui.Element) {
-		md = markdown.View(text, links.Markdown(c, col))
+	v := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		md = markdown.View(text, links.Markdown(c))
 	}, 390, 844)
 	return v, func() bool { return len(md.SelectedTexts()) != 0 }
 }

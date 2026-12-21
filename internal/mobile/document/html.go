@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
@@ -38,7 +39,7 @@ func validHTML(source string) bool {
 var mediaOverlay string
 
 func htmlPage(body string, t *ui.Theme) string {
-	color := func(c viewColor) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+	color := func(c s.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
 	scheme := "light"
 	if t.Dark {
 		scheme = "dark"

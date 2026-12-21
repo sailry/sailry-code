@@ -19,7 +19,6 @@ import (
 type dbSidebar struct {
 	owner                                       *dbWorkspace
 	selection                                   connectionselection.Selection[dbSidebarRowKey]
-	selected                                    *ui.Set[dbSidebarRowKey]
 	customFolders                               []string
 	folderVersion                               *ui.Signal[int]
 	openConnected, openDatabases, openUngrouped *ui.Signal[bool]
@@ -30,7 +29,7 @@ type dbSidebar struct {
 }
 
 func newDBSidebar(owner *dbWorkspace) *dbSidebar {
-	return &dbSidebar{owner: owner, selected: ui.NewSet[dbSidebarRowKey](), folderVersion: ui.NewSignal(0),
+	return &dbSidebar{owner: owner, folderVersion: ui.NewSignal(0),
 		openConnected: ui.NewSignal(true), openDatabases: ui.NewSignal(true), openUngrouped: ui.NewSignal(true), openFolders: map[string]*ui.Signal[bool]{},
 		searchOpen: ui.NewSignal(false), dialogOpen: ui.NewSignal(false), searchQuery: ui.NewSignal(""), dialogDraft: ui.NewSignal(""), dialogError: ui.NewSignal("")}
 }
@@ -170,19 +169,6 @@ func (s *dbSidebar) order(v *sidebarList) []dbSidebarRowKey {
 	return rows
 }
 
-func (s *dbSidebar) syncSelection() {
-	var keys []dbSidebarRowKey
-	for _, p := range s.owner.profiles {
-		for _, mirror := range []bool{false, true} {
-			k := dbSidebarRowKey{p.ID, mirror}
-			if s.selection.Has(k) {
-				keys = append(keys, k)
-			}
-		}
-	}
-	s.selected.Replace(keys...)
-}
-
 func (s *dbSidebar) render(c *ui.Context) {
 	list := ui.NewMemo(s.filtered)
 	kit.SidebarPane{Key: "db-sidebar", Header: func() {
@@ -319,12 +305,10 @@ func (s *dbSidebar) renderRow(c *ui.Context, v *sidebarList, profile protocol.Da
 		prefix = "connected/"
 	}
 	selectRow := func(mods ui.Modifiers) bool {
-		plain := s.selection.Click(key, s.order(v), mods)
-		s.syncSelection()
-		return plain
+		return s.selection.Click(key, s.order(v), mods)
 	}
 	// Keep the pointer target mounted between the first click and the double press.
-	selected := func() bool { return s.selected.Has(key) }
+	selected := func() bool { return s.selection.Has(key) }
 	row := kit.SidebarListRow{Key: prefix + profile.ID.String(), Title: profile.Name, Detail: strings.TrimSpace(profile.Notes), Active: connected,
 		OnClick: func() { selectRow(c.Modifiers()) },
 		OnDoubleClick: func() {
@@ -350,7 +334,6 @@ func (s *dbSidebar) renderRow(c *ui.Context, v *sidebarList, profile protocol.Da
 		}}.DrawConnection(c)
 	row.OnMenuPress(func(ui.Point) {
 		s.selection.Context(key, s.order(v))
-		s.syncSelection()
 	})
 	row.AccessSelected(selected).Style(st.Dynamic(func() st.Attr {
 		p := theme.Of(c)
@@ -379,7 +362,7 @@ func (s *dbSidebar) rowMenu(c *ui.Context, m *ui.Menu, v *sidebarList, key dbSid
 	}
 	multi := len(seen) > 1
 	if !multi {
-		m.Item(i18n.T(c, "db_sidebar_open")).Disabled(locked).OnClick(func() { s.selection.Click(key, s.order(v), 0); s.syncSelection(); s.owner.openProfile(profile) })
+		m.Item(i18n.T(c, "db_sidebar_open")).Disabled(locked).OnClick(func() { s.selection.Click(key, s.order(v), 0); s.owner.openProfile(profile) })
 		if profile.ID == s.owner.opened {
 			m.Item(i18n.T(c, "db_sidebar_disconnect")).Disabled(locked).OnClick(s.owner.closeOpenedTab)
 		}

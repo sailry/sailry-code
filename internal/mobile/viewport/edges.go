@@ -1,7 +1,10 @@
 // Package viewport keeps scrolling content separate from the fixed chrome.
 package viewport
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // PageWidth bounds the reading column, independently of orientation and
 // device type. The window background and modal scrim still cover the screen.
@@ -32,7 +35,7 @@ func Surface(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32) ui.E
 
 // ChatFade tracks the list's pixel offset independently of its row anchor.
 func ChatFade(c *ui.Context, e ui.Element) ui.Element {
-	return scrollEdges(c, e, nil, 0, false, func(p *ui.Painter, r ui.Rect, color viewColor) {
+	return scrollEdges(c, e, nil, 0, false, func(p *ui.Painter, r ui.Rect, color s.Color) {
 		// Keep the exposed side gutters and their page wash untouched.
 		if r.W <= 24 {
 			return
@@ -48,26 +51,26 @@ func ChatFade(c *ui.Context, e ui.Element) ui.Element {
 	})
 }
 
-func edgeColor(p *ui.Painter, surface bool) viewColor {
+func edgeColor(p *ui.Painter, surface bool) s.Color {
 	if surface {
 		return p.Theme().Surface
 	}
 	return p.Theme().Background
 }
 
-func edges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, surface bool) ui.Element {
-	return scrollEdges(c, e, s, cover, surface, func(p *ui.Painter, r ui.Rect, color viewColor) {
+func edges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32, surface bool) ui.Element {
+	return scrollEdges(c, e, st, cover, surface, func(p *ui.Painter, r ui.Rect, color s.Color) {
 		if surface || p.Theme().Dark {
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, From: color, To: color.Alpha(0)}, 0)
 		}
 	})
 }
 
-func scrollEdges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, surface bool, drawTop func(*ui.Painter, ui.Rect, viewColor)) ui.Element {
-	if s == nil {
-		s = ui.NewScrollState()
+func scrollEdges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32, surface bool, drawTop func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
+	if st == nil {
+		st = ui.NewScrollState()
 	}
-	return trackEdges(c, e, s).DrawOver(func(p *ui.Painter, r ui.Rect) {
+	return trackEdges(c, e, st).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		// The final scroll region may extend under the system bar.
 		height := c.Size().Peek().Height
 		bottom := c.SafeArea().Peek().Bottom
@@ -76,7 +79,7 @@ func scrollEdges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, 
 			return
 		}
 		color := edgeColor(p, surface)
-		y, maxY := verticalOffset(s)
+		y, maxY := verticalOffset(st)
 		if top := min(max(0, y), 16, r.H*.15); top > 0 {
 			drawTop(p, ui.Rect{X: r.X, Y: r.Y, W: r.W, H: top}, color)
 		}
@@ -84,7 +87,7 @@ func scrollEdges(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32, 
 	})
 }
 
-func drawBottom(p *ui.Painter, r ui.Rect, remaining, cover float32, color viewColor) {
+func drawBottom(p *ui.Painter, r ui.Rect, remaining, cover float32, color s.Color) {
 	fade := min(max(0, remaining), 18, r.H*.15)
 	if cover > 0 {
 		fade = min(cover, r.H*.4)

@@ -71,7 +71,7 @@ func TestStandaloneMarkdownThemeLifetime(t *testing.T) {
 	v := columnTester(t, func(c *ui.Context, col ui.Element) {
 		c.SetThemes(light, dark)
 		ui.Show(mounted, func() {
-			opts = Links{}.Markdown(c, col)
+			opts = Links{}.Markdown(c)
 			markdown.View("Paragraph", opts)
 		})
 	}, 320, 480)

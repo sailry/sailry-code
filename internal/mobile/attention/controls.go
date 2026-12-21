@@ -7,9 +7,6 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-type viewColor = s.Color
-type viewTheme = s.Colors
-
 var (
 	centered   = s.Of(s.Align(s.Center), s.Justify(s.Center))
 	fillBody   = s.Of(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0))
