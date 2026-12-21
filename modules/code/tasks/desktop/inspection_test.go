@@ -246,14 +246,16 @@ func TestGroupInspectorWithoutProjectSchedules(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Dark)
-		sections := b.buildInspectorSections(c, bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Kind: "group"}})
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			for _, section := range sections {
-				ui.Column().Key(section.ID).Style(style.Width(style.Fill)).Children(func() {
-					ui.Text(section.Title)
-					section.Render(c, nil)
-				})
-			}
+		ui.Dynamic(func() {
+			sections := b.buildInspectorSections(c, bot.SlotContext{Services: services, Contact: bot.ContactView{Key: key, Kind: "group"}})
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				for _, section := range sections {
+					ui.Column().Key(section.ID).Style(style.Width(style.Fill)).Children(func() {
+						ui.Text(section.Title)
+						section.Render(c, nil)
+					})
+				}
+			})
 		})
 	}, 280, 420)
 	t.Cleanup(tt.Close)
@@ -355,11 +357,13 @@ func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
 		theme.Apply(c, "", theme.Dark)
 		sc := bot.SlotContext{Services: services, CanWrite: true, Contact: contact}
 		b.renderAboveChatChips(c, sc)
-		sections := b.buildInspectorSections(c, sc)
-		if len(sections) != 3 || sections[1].ID != "subscriptions" || sections[2].ID != "feedback" {
-			t.Fatal("missing independent feedback sections")
-		}
-		sections[1].Actions(c, nil)
+		ui.Dynamic(func() {
+			sections := b.buildInspectorSections(c, sc)
+			if len(sections) != 3 || sections[1].ID != "subscriptions" || sections[2].ID != "feedback" {
+				t.Fatal("missing independent feedback sections")
+			}
+			sections[1].Actions(c, nil)
+		})
 		draft = sourcesDialogOf(c)
 	}, 800, 820)
 	t.Cleanup(tt.Close)

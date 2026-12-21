@@ -82,6 +82,8 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 		}
 		title := i18n.T(c, "tasks_checks_title")
 		label := i18n.T(c, "tasks_charter_checks")
+		hint := i18n.T(c, "tasks_charter_checks_hint")
+		cancel, msg := i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_checks_saved")
 		projection.access.read()
 		locked := d.busy || !b.canWriteTasks() || b.getServices().Node != node
 		pal := theme.Of(c)
@@ -94,14 +96,13 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 			panel.Label(title).Style(style.Width(func() float32 { return min(520, c.Size().Get().Width-32) }))
 			kit.DialogHeader(c, title)
 			ui.Text(d.name).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(i18n.T(c, "tasks_charter_checks_hint")).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(pal.Description()))
+			ui.Text(hint).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(pal.Description()))
 			ui.TextArea(draftField(&d.commands, d.validity.bump)).Placeholder("go test ./...").Label(label).Style(style.Width(style.Fill), style.Height(128)).Disabled(locked)
 			if d.problem != "" {
 				ui.Text(d.problem).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(pal.Danger))
 			}
 			kit.DialogFooter(c, func() {
-				kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").Disabled(d.busy).OnClick(closeDialog)
-				msg := i18n.T(c, "tasks_checks_saved")
+				kit.Secondary(c, cancel).Key("cancel").Disabled(d.busy).OnClick(closeDialog)
 				ui.Dynamic(func() {
 					d.validity.read()
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_charter_save"), locked || d.commands == d.project.AcceptanceCommands, d.busy).Key("save").OnClick(func() {

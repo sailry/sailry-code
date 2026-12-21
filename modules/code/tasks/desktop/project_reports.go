@@ -363,12 +363,14 @@ func (v *intakeWindow) reportDialog(c *ui.Context) {
 			}
 		})
 		size := c.Size()
+		heading, cancel := i18n.T(c, title), i18n.T(c, "tasks_charter_cancel")
+		deleteHint := i18n.T(c, "tasks_plan_delete_hint")
 		kit.Dialog(c, open, func(panel ui.Element) {
-			panel.Label(i18n.T(c, title)).Style(style.Width(func() float32 { return min(520, size.Get().Width-32) }))
-			kit.DialogHeader(c, i18n.T(c, title))
+			panel.Label(heading).Style(style.Width(func() float32 { return min(520, size.Get().Width-32) }))
+			kit.DialogHeader(c, heading)
 			if d.deleting {
 				ui.Text(p.Name).Style(style.Width(style.Fill), style.FontSize(kit.RowFont))
-				ui.Text(i18n.T(c, "tasks_plan_delete_hint")).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground))
+				ui.Text(deleteHint).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
 			} else {
 				ui.ScrollView().Key("body").Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return max(180, size.Get().Height-190) })).Children(func() {
 					ui.Column().Key("fields").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
@@ -377,10 +379,10 @@ func (v *intakeWindow) reportDialog(c *ui.Context) {
 				})
 			}
 			if d.problem != "" {
-				ui.Text(d.problem).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).Danger))
+				ui.Text(d.problem).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }))
 			}
 			kit.DialogFooter(c, func() {
-				kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").Disabled(r.busy).OnClick(closeDialog)
+				kit.Secondary(c, cancel).Key("cancel").Disabled(r.busy).OnClick(closeDialog)
 				ui.Dynamic(func() {
 					d.validity.read()
 					valid := d.deleting || v.validReport(d)
@@ -406,20 +408,21 @@ func (v *intakeWindow) reportFields(c *ui.Context, d *reportEditor, locked bool)
 				ui.Text(tr(d.template)).Style(style.FontSize(kit.RowFont), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Icon(icons.ChevronDown).Style(style.FontSize(14), style.TextColor(theme.Of(c).MutedForeground), style.When(open, style.Rotate(180)))
 			})
+			pal := theme.Of(c)
 			menu.Popup(func(panel ui.Element) {
 				// Keep the right edge of each wide option clickable next to the scroll thumb.
 				kit.Floating(c, panel).Style(style.Padding(4), style.Gap(2), style.Overflow(style.Scroll), style.MaxHeight(320)).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: 10})
 				for _, t := range reportTemplates {
 					if t.key == "tasks_template_custom" {
-						menu.Separator().Style(style.Height(1), style.MarginY(4), style.Background(theme.Of(c).Separator()))
+						menu.Separator().Style(style.Height(1), style.MarginY(4), style.Background(pal.Separator()))
 					}
 					var row ui.Element
 					if d.template == t.key {
-						row = menu.CheckItem(ui.NewSignal(true)).Style(style.Background(theme.Of(c).SelectionAccent()))
+						row = menu.CheckItem(ui.NewSignal(true)).Style(style.Background(pal.SelectionAccent()))
 					} else {
-						row = menu.Item().Style(style.Focused(style.Background(theme.Of(c).Hover)))
+						row = menu.Item().Style(style.Focused(style.Background(pal.Hover)))
 					}
-					row.Label(tr(t.key)).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(10), style.Align(style.Center), style.Shrink(0), style.Radius(theme.Of(c).Radius)).OnClick(func() {
+					row.Label(tr(t.key)).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(10), style.Align(style.Center), style.Shrink(0), style.Radius(pal.Radius)).OnClick(func() {
 						if !locked && d.template != t.key {
 							d.applyTemplate(t, tr)
 							d.fields.bump()
@@ -428,10 +431,10 @@ func (v *intakeWindow) reportFields(c *ui.Context, d *reportEditor, locked bool)
 					}).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Text(tr(t.key)).Style(style.FontSize(kit.RowFont), style.SingleLine(true))
-							ui.Text(tr(t.key+"_hint")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground))
+							ui.Text(tr(t.key+"_hint")).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
 						})
 						if d.template == t.key {
-							ui.Icon(icons.Check).Style(style.FontSize(16), style.TextColor(theme.Of(c).Primary))
+							ui.Icon(icons.Check).Style(style.FontSize(16), style.TextColor(pal.Primary))
 						}
 					})
 				}

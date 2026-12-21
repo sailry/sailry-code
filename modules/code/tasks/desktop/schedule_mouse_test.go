@@ -53,7 +53,7 @@ func TestScheduleKeyboardEdit(t *testing.T) {
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		i18n.Bind(c, catalog)
-		renderScheduleTime(c, "time", &hour, &minute, false)
+		ui.Dynamic(func() { renderScheduleTime(c, "time", &hour, &minute, false) })
 	}, 400, 300)
 	t.Cleanup(tt.Close)
 	tt.SetLocale("en")

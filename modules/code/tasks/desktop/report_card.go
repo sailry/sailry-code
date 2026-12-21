@@ -16,36 +16,38 @@ func renderLeadReportBlock(c *ui.Context, raw string, props kit.MarkdownProps) b
 	if !ok {
 		return false
 	}
-	var paragraphs []string
-	for _, project := range report.Projects {
-		name := cmp.Or(strings.TrimSpace(project.Name), project.Project)
-		if project.Health != "" {
-			name = strings.TrimSpace(name + "  " + i18n.T(c, healthLocaleKey(project.Health)))
-		}
-		if name != "" {
-			paragraphs = append(paragraphs, name)
-		}
-		if summary := strings.TrimSpace(project.Summary); summary != "" {
-			paragraphs = append(paragraphs, summary)
-		}
-		for _, section := range []struct {
-			key   string
-			items []string
-		}{
-			{"tasks_report_done", project.Done}, {"tasks_report_doing", project.Doing}, {"tasks_report_risks", project.Risks}, {"tasks_report_next", project.Next},
-		} {
-			var lines []string
-			for _, line := range section.items {
-				if line = strings.TrimSpace(line); line != "" {
-					lines = append(lines, "- "+line)
+	ui.Dynamic(func() {
+		var paragraphs []string
+		for _, project := range report.Projects {
+			name := cmp.Or(strings.TrimSpace(project.Name), project.Project)
+			if project.Health != "" {
+				name = strings.TrimSpace(name + "  " + i18n.T(c, healthLocaleKey(project.Health)))
+			}
+			if name != "" {
+				paragraphs = append(paragraphs, name)
+			}
+			if summary := strings.TrimSpace(project.Summary); summary != "" {
+				paragraphs = append(paragraphs, summary)
+			}
+			for _, section := range []struct {
+				key   string
+				items []string
+			}{
+				{"tasks_report_done", project.Done}, {"tasks_report_doing", project.Doing}, {"tasks_report_risks", project.Risks}, {"tasks_report_next", project.Next},
+			} {
+				var lines []string
+				for _, line := range section.items {
+					if line = strings.TrimSpace(line); line != "" {
+						lines = append(lines, "- "+line)
+					}
+				}
+				if len(lines) > 0 {
+					paragraphs = append(paragraphs, i18n.T(c, section.key)+"\n\n"+strings.Join(lines, "\n"))
 				}
 			}
-			if len(lines) > 0 {
-				paragraphs = append(paragraphs, i18n.T(c, section.key)+"\n\n"+strings.Join(lines, "\n"))
-			}
 		}
-	}
-	kit.Markdown(c, strings.Join(paragraphs, "\n\n"), props).Key("lead-report").Style(style.Width(style.Fill))
+		kit.Markdown(c, strings.Join(paragraphs, "\n\n"), props).Key("lead-report").Style(style.Width(style.Fill))
+	})
 	return true
 }
 

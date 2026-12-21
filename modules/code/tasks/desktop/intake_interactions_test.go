@@ -498,7 +498,7 @@ func TestStackInspectorModes(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		feedbackSection(c, service.TriageDetailSection{ID: "stacktrace", Frames: frames})
+		ui.Dynamic(func() { feedbackSection(c, service.TriageDetailSection{ID: "stacktrace", Frames: frames}) })
 		ui.ToastViewportBase(func(ui.Element) {}, func(msg ui.ToastParts) { toast = msg.Title })
 	}, 320, 750)
 	t.Cleanup(tt.Close)

@@ -171,19 +171,21 @@ func TestBotSlotsRealProjectNamesClickableTasksAndDialogs(t *testing.T) {
 			Contact:  bot.ContactView{Key: contactKey, Kind: "group", SessionID: sess},
 		}
 		ui.Column().Key("root").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			renderedMeta = bv.buildOverviewMeta(c, sctx)
-			bv.renderAboveChatChips(c, sctx)
-			renderedSections = bv.buildInspectorSections(c, sctx)
-			for _, sec := range renderedSections {
-				ui.Column().Key(sec.ID).Style(style.Width(style.Fill)).Children(func() {
-					if sec.ID == "tasks" {
-						sec.Actions(c, func() {})
-					}
-					sec.Render(c, func() {})
-				})
-			}
-			renderedStats = bv.buildProfileStats(c, sctx)
-			renderedPrompts = len(bv.buildPromptStarters(c, sctx.Contact))
+			ui.Dynamic(func() {
+				renderedMeta = bv.buildOverviewMeta(c, sctx)
+				bv.renderAboveChatChips(c, sctx)
+				renderedSections = bv.buildInspectorSections(c, sctx)
+				for _, sec := range renderedSections {
+					ui.Column().Key(sec.ID).Style(style.Width(style.Fill)).Children(func() {
+						if sec.ID == "tasks" {
+							sec.Actions(c, func() {})
+						}
+						sec.Render(c, func() {})
+					})
+				}
+				renderedStats = bv.buildProfileStats(c, sctx)
+				renderedPrompts = len(bv.buildPromptStarters(c, sctx.Contact))
+			})
 			renderTaskDetailPanel(c, bv, router, native.PanelTab{Kind: panelKindTaskDetail, ID: "task:1"})
 		})
 	}, 900, 700, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
@@ -259,9 +261,8 @@ func TestEmptyBotTasksSectionReportsEmpty(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, catalog)
 		theme.Apply(c, "", theme.Light)
-		sections = bv.buildInspectorSections(c, bot.SlotContext{
-			Contact: bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot"},
-		})
+		contact := bot.ContactView{Key: "role:" + protocol.NewRoleID().String(), Kind: "bot"}
+		ui.Dynamic(func() { sections = bv.buildInspectorSections(c, bot.SlotContext{Contact: contact}) })
 	}, 400, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tester.Close)
 	tester.SetLocale("en")
@@ -905,7 +906,9 @@ func TestWaitingTaskRowPlacesNoteOnOwnLineAboveMeta(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		renderTaskGroups(c, bv, router, "team:group-1", []service.Item{item}, nil, nil, nil, nil, nil, false)
+		ui.Dynamic(func() {
+			renderTaskGroups(c, bv, router, "team:group-1", []service.Item{item}, nil, nil, nil, nil, nil, false)
+		})
 	}, 320, 420, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tt.Close)
 	tt.SetLocale("zh-CN")
@@ -1400,9 +1403,9 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 						}
 						tt.Key(0, ui.KeyEscape)
 					}
+					canWrite.Set(true)
+					tt.Frame()
 				}
-				canWrite.Set(true)
-				tt.Frame()
 				if surface == "detail" && action == "late" && (!tt.HasText(item.Delivery) || !tt.HasText(item.PendingDelivery)) {
 					t.Fatal("missing original or pending delivery")
 				}
@@ -1439,6 +1442,12 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 				case service.OwnerActionReply:
 					want := cat.In("en", "tasks_prompt_reply", "id", item.ID)
 					if !slices.Equal(drafts, []string{want}) || accepts != 0 {
+						t.Fatalf("read-only reply drafts=%q accepts=%d", drafts, accepts)
+					}
+					canWrite.Set(true)
+					tt.Frame()
+					choose()
+					if !slices.Equal(drafts, []string{want, want}) || accepts != 0 {
 						t.Fatalf("reply drafts=%q accepts=%d", drafts, accepts)
 					}
 					return

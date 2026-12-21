@@ -82,14 +82,7 @@ func renderAskOptionRow(c *ui.Context, key, label string, selected, disabled boo
 }
 
 func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardView, item service.Item, options []string, onAnswered func(string), footer bool) {
-	pal := theme.Of(c)
-
 	otherIdx := len(options)
-	otherLabel := i18n.T(c, "tasks_ask_other")
-	otherPlaceholder := i18n.T(c, "tasks_ask_other_placeholder")
-	confirmLabel := i18n.T(c, "tasks_ask_confirm")
-	cancelLabel := i18n.T(c, "tasks_menu_cancel")
-	answerFailed := i18n.T(c, "tasks_ask_answer_failed")
 
 	var projection *boardProjection
 	if bv != nil {
@@ -104,6 +97,9 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 		selected := st.selected.Get()
 
 		if !footer {
+			pal := theme.Of(c)
+			otherLabel := i18n.T(c, "tasks_ask_other")
+			otherPlaceholder := i18n.T(c, "tasks_ask_other_placeholder")
 			ui.Column().Key("opts").Style(style.Width(style.Fill), style.Gap(6), style.Margin(4, 0, 0, 0)).Children(func() {
 				for i, opt := range options {
 					renderAskOptionRow(c, fmt.Sprintf("opt-%d", i), opt, selected == i, busy, func() { st.selected.Set(i) })
@@ -117,6 +113,9 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 			return
 		}
 
+		confirmLabel := i18n.T(c, "tasks_ask_confirm")
+		cancelLabel := i18n.T(c, "tasks_menu_cancel")
+		answerFailed := i18n.T(c, "tasks_ask_answer_failed")
 		finalAnswer := ""
 		switch {
 		case selected >= 0 && selected < len(options):

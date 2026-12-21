@@ -209,56 +209,59 @@ func renderPromotion(c *ui.Context, b *boardView) {
 			}
 		})
 
+		cancel := i18n.T(c, "tasks_charter_cancel")
 		kit.Dialog(c, open, func(panel ui.Element) {
 			panel.Label(title).Style(style.Width(func() float32 { return min(526, size.Get().Width-40) }))
 			kit.DialogHeader(c, title)
 			ui.ScrollView().Key("choices").Style(style.MaxHeight(func() float32 { return max(200, size.Get().Height-218) }), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(kit.FormFieldGap)).Children(func() {
-					if d.link {
-						search := i18n.T(c, "tasks_queue_link_search")
-						queryText := draftField(&d.query, d.validity.bump)
-						ui.SearchField(queryText).Placeholder(search).Label(search).Style(style.Width(style.Fill))
-						ui.Dynamic(func() {
-							var opts []kit.SelectOption
-							items := b.snapshot().Items
-							query := strings.ToLower(strings.TrimSpace(queryText.Get()))
-							for i := range items {
-								it := &items[i]
-								label := fmt.Sprintf("#T-%d  %s", it.ID, it.Title)
-								if !slices.Contains(d.scope, it.Project) || it.Status == service.Cancelled || query != "" && !strings.Contains(strings.ToLower(label), query) {
-									continue
+					ui.Dynamic(func() {
+						if d.link {
+							search := i18n.T(c, "tasks_queue_link_search")
+							queryText := draftField(&d.query, d.validity.bump)
+							ui.SearchField(queryText).Placeholder(search).Label(search).Style(style.Width(style.Fill))
+							ui.Dynamic(func() {
+								var opts []kit.SelectOption
+								items := b.snapshot().Items
+								query := strings.ToLower(strings.TrimSpace(queryText.Get()))
+								for i := range items {
+									it := &items[i]
+									label := fmt.Sprintf("#T-%d  %s", it.ID, it.Title)
+									if !slices.Contains(d.scope, it.Project) || it.Status == service.Cancelled || query != "" && !strings.Contains(strings.ToLower(label), query) {
+										continue
+									}
+									key := fmt.Sprint(it.ID)
+									opts = append(opts, kit.SelectOption{Value: key, Label: label})
 								}
-								key := fmt.Sprint(it.ID)
-								opts = append(opts, kit.SelectOption{Value: key, Label: label})
-							}
 
-							if len(opts) == 0 {
-								kit.EmptyBox(c, "empty", i18n.T(c, "tasks_empty"))
-							} else {
-								kit.SelectField(c, "link-task", draftField(&d.existing, d.validity.bump), kit.SelectProps{Label: title, Placeholder: i18n.T(c, "tasks_queue_link_choose"), Options: opts, Disabled: locked})
-							}
-						})
-					} else {
-						if len(d.items) == 1 {
-							label := i18n.T(c, "tasks_queue_title")
-							renderStackedField(c, "title", label, true, func() {
-								ui.TextInput(draftField(&d.title, d.validity.bump)).Label(label).Style(style.Width(style.Fill)).Disabled(locked)
+								if len(opts) == 0 {
+									kit.EmptyBox(c, "empty", i18n.T(c, "tasks_empty"))
+								} else {
+									kit.SelectField(c, "link-task", draftField(&d.existing, d.validity.bump), kit.SelectProps{Label: title, Placeholder: i18n.T(c, "tasks_queue_link_choose"), Options: opts, Disabled: locked})
+								}
 							})
 						} else {
-							ui.Text(i18n.T(c, "tasks_feedback_multi_create")).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground))
+							if len(d.items) == 1 {
+								label := i18n.T(c, "tasks_queue_title")
+								renderStackedField(c, "title", label, true, func() {
+									ui.TextInput(draftField(&d.title, d.validity.bump)).Label(label).Style(style.Width(style.Fill)).Disabled(locked)
+								})
+							} else {
+								ui.Text(i18n.T(c, "tasks_feedback_multi_create")).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground))
+							}
+							b.contactPicker(c, &d.owner, locked, d.validity.bump)
+							rows := slices.DeleteFunc(b.availableProjects(), func(row projectNavRow) bool { return !slices.Contains(d.scope, row.ProjectID) })
+							projectPicker(c, i18n.T(c, "tasks_queue_execute"), rows, &d.selected, protocol.ProjectID{}, locked, true, d.validity.bump)
+							ui.Text(i18n.T(c, "tasks_queue_hint")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground), style.Width(style.Fill))
 						}
-						b.contactPicker(c, &d.owner, locked, d.validity.bump)
-						rows := slices.DeleteFunc(b.availableProjects(), func(row projectNavRow) bool { return !slices.Contains(d.scope, row.ProjectID) })
-						projectPicker(c, i18n.T(c, "tasks_queue_execute"), rows, &d.selected, protocol.ProjectID{}, locked, true, d.validity.bump)
-						ui.Text(i18n.T(c, "tasks_queue_hint")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground), style.Width(style.Fill))
-					}
-					if d.problem != "" {
-						ui.Text(d.problem).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).Danger), style.Width(style.Fill))
-					}
+						if d.problem != "" {
+							ui.Text(d.problem).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).Danger), style.Width(style.Fill))
+						}
+					})
 				})
 			})
 			kit.DialogFooter(c, func() {
-				kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").Disabled(d.busy).OnClick(closeDialog)
+				kit.Secondary(c, cancel).Key("cancel").Disabled(d.busy).OnClick(closeDialog)
 				ui.Dynamic(func() {
 					d.validity.read()
 					var linked *service.Item

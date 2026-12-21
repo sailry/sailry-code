@@ -523,7 +523,10 @@ func feedbackSection(c *ui.Context, s service.TriageDetailSection) {
 				kit.Tag(c, fmt.Sprint(count)).Style(style.Shrink(0))
 			}
 		})
-		ui.Show(open, func() {
+		ui.Dynamic(func() {
+			if !open.Get() {
+				return
+			}
 			text := func(value string) {
 				if value != "" {
 					ui.Text(value).Style(style.Width(style.Fill), style.FontSize(kit.RowFont), style.LineHeight(1.45), style.TextColor(p.MutedForeground))

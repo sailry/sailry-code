@@ -302,7 +302,7 @@ func (v *intakeWindow) renderTaskDialog(c *ui.Context) {
 				}
 			})
 			kit.Dialog(c, open, func(panel ui.Element) {
-				panel.Style(style.Width(func() float32 { return min(c.Size().Get().Width-48, taskDialogWidth) })).Label(i18n.T(c, "tasks_detail_dialog"))
+				panel.Style(style.Width(func() float32 { return min(c.Size().Get().Width-48, taskDialogWidth) })).Label(func() string { return i18n.T(c, "tasks_detail_dialog") })
 				renderTaskDetail(c, v.b, v.b.router, native.PanelTab{Kind: panelKindTaskDetail, ID: fmt.Sprintf("task:%d", v.modal)}, true)
 			}, kit.DialogOptions{Bleed: true, Close: v.closeTask})
 		}

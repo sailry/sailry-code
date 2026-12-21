@@ -279,60 +279,62 @@ func renderTaskGroups(
 				})
 			})
 			parts.Panel(func(ui.Element) {
-				ui.Column().Key("rows").Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-					for _, it := range items {
-						item := it
-						row := ui.ButtonBase().Key(item.ID).Label(item.Title).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(7, 8), style.Radius(pal.Radius), style.Gap(10), style.Align(style.Center), style.Cursor(style.CursorPointer)).OnClick(func() { openItem(item) })
-						row.Style(style.Hover(style.Background(pal.Hover)))
-						bindTaskContextMenu(c, row, bv, router, item, sctx, closePopover)
-						row.Children(func() {
-							ui.Row().Key("status-slot").Style(style.Width(14), style.Height(14), style.Align(style.Center), style.Justify(style.Center), style.Shrink(0)).Children(func() {
-								if filter == timelineFilterRunning && (bv.itemHasRunningSession(item) || item.PreReviewStatus == service.PreReviewPending) {
-									kit.Loader(c, 12)
-								} else if item.Status == service.Cancelled {
-									ui.Icon(icons.CircleX).Style(style.FontSize(14), style.TextColor(pal.SecondaryInk()))
-								} else {
-									ui.Box().Key("dot").Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(tone), style.Shrink(0))
-								}
-							})
-							ui.Column().Key("lines").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(kit.TitleGap)).Children(func() {
-								ui.Row().Key("top").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Text(item.Title).Key("t").Style(style.FontSize(kit.RowFont), style.TextColor(pal.BodyInk()), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-									ui.Text(fmt.Sprintf("#%d", item.ID)).Key("id").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
+				ui.Dynamic(func() {
+					ui.Column().Key("rows").Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+						for _, it := range items {
+							item := it
+							row := ui.ButtonBase().Key(item.ID).Label(item.Title).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(7, 8), style.Radius(pal.Radius), style.Gap(10), style.Align(style.Center), style.Cursor(style.CursorPointer)).OnClick(func() { openItem(item) })
+							row.Style(style.Hover(style.Background(pal.Hover)))
+							bindTaskContextMenu(c, row, bv, router, item, sctx, closePopover)
+							row.Children(func() {
+								ui.Row().Key("status-slot").Style(style.Width(14), style.Height(14), style.Align(style.Center), style.Justify(style.Center), style.Shrink(0)).Children(func() {
+									if filter == timelineFilterRunning && (bv.itemHasRunningSession(item) || item.PreReviewStatus == service.PreReviewPending) {
+										kit.Loader(c, 12)
+									} else if item.Status == service.Cancelled {
+										ui.Icon(icons.CircleX).Style(style.FontSize(14), style.TextColor(pal.SecondaryInk()))
+									} else {
+										ui.Box().Key("dot").Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(tone), style.Shrink(0))
+									}
 								})
-								note, at := detail(item)
-								if note != "" {
-									ui.Text(note).Key("note").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
-								}
-								execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
-								execMeta, hasExec := bv.executorInfo(execKey)
-								projName := bv.projectName(item.Project)
-								if hasExec || projName != "" || at > 0 {
-									ui.Row().Key("meta").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
-										ui.Row().Key("left").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
-											if hasExec {
-												ui.Row().Key("exec").Style(style.Gap(4), style.Align(style.Center), style.Shrink(0)).Children(func() {
-													renderExecutorAvatar(c, execMeta, 16)
-													if execMeta.Name != "" {
-														ui.Text(execMeta.Name).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true))
-													}
-												})
-											}
-											if projName != "" {
-												ui.Row().Key("proj").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
-													ui.Icon(icons.Folder).Style(style.FontSize(12), style.TextColor(pal.SecondaryInk()), style.Shrink(0))
-													ui.Text(projName).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-												})
+								ui.Column().Key("lines").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(kit.TitleGap)).Children(func() {
+									ui.Row().Key("top").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+										ui.Text(item.Title).Key("t").Style(style.FontSize(kit.RowFont), style.TextColor(pal.BodyInk()), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+										ui.Text(fmt.Sprintf("#%d", item.ID)).Key("id").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
+									})
+									note, at := detail(item)
+									if note != "" {
+										ui.Text(note).Key("note").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
+									}
+									execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
+									execMeta, hasExec := bv.executorInfo(execKey)
+									projName := bv.projectName(item.Project)
+									if hasExec || projName != "" || at > 0 {
+										ui.Row().Key("meta").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+											ui.Row().Key("left").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Children(func() {
+												if hasExec {
+													ui.Row().Key("exec").Style(style.Gap(4), style.Align(style.Center), style.Shrink(0)).Children(func() {
+														renderExecutorAvatar(c, execMeta, 16)
+														if execMeta.Name != "" {
+															ui.Text(execMeta.Name).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true))
+														}
+													})
+												}
+												if projName != "" {
+													ui.Row().Key("proj").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+														ui.Icon(icons.Folder).Style(style.FontSize(12), style.TextColor(pal.SecondaryInk()), style.Shrink(0))
+														ui.Text(projName).Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+													})
+												}
+											})
+											if stamp := kit.FormatTimestampMs(at); stamp != "" {
+												ui.Text(stamp).Key("at").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
 											}
 										})
-										if stamp := kit.FormatTimestampMs(at); stamp != "" {
-											ui.Text(stamp).Key("at").Style(style.FontSize(kit.CaptionFont), style.FontFeatures("tnum"), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.Shrink(0))
-										}
-									})
-								}
+									}
+								})
 							})
-						})
-					}
+						}
+					})
 				})
 			})
 		})

@@ -19,7 +19,9 @@ func TestFeedbackMetaLayout(t *testing.T) {
 				mode = theme.Dark
 			}
 			theme.Apply(c, "", mode)
-			ui.Row().Style(style.Width(style.Fill)).Children(func() { feedbackMetaRow(c, feedbackMeta("project", "", "CODE-1", "3 events"), true) })
+			ui.Dynamic(func() {
+				ui.Row().Style(style.Width(style.Fill)).Children(func() { feedbackMetaRow(c, feedbackMeta("project", "", "CODE-1", "3 events"), true) })
+			})
 		}, 380, 90)
 		t.Cleanup(tt.Close)
 		tt.Frame()

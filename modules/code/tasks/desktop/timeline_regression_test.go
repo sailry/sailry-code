@@ -62,20 +62,22 @@ func TestTimelineLateSubmissionAfterOwnerDecision(t *testing.T) {
 				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
-				pal := theme.Of(c)
-				for _, rec := range records {
-					if rec.WorkState != protocol.ProjectTaskWorkSubmitted {
-						continue
+				ui.Dynamic(func() {
+					pal := theme.Of(c)
+					for _, rec := range records {
+						if rec.WorkState != protocol.ProjectTaskWorkSubmitted {
+							continue
+						}
+						icon, tone := taskRecordVisual(pal, rec)
+						if rec.Text == work.Detail && (icon != icons.Terminal || tone != pal.MutedForeground) {
+							t.Error("late report must have a neutral execution marker")
+						}
+						if rec.Text == "Initial delivery" && (icon != icons.Check || tone != pal.Success) {
+							t.Error("applied delivery lost its success marker")
+						}
 					}
-					icon, tone := taskRecordVisual(pal, rec)
-					if rec.Text == work.Detail && (icon != icons.Terminal || tone != pal.MutedForeground) {
-						t.Error("late report must have a neutral execution marker")
-					}
-					if rec.Text == "Initial delivery" && (icon != icons.Check || tone != pal.Success) {
-						t.Error("applied delivery lost its success marker")
-					}
-				}
-				renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
+					renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
+				})
 			}, 460, 900)
 			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
@@ -135,8 +137,12 @@ func TestTimelineStartIntentAndOwnerLabels(t *testing.T) {
 				c := ui.Current()
 				i18n.Bind(c, cat)
 				theme.Apply(c, "", theme.Dark)
-				renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
-				confirmedStart = taskRecordTitle(c, service.TaskRecord{Kind: service.RecordExecutionEvent, State: service.ExecutionStarted}, nil)
+				ui.Dynamic(func() {
+					renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
+				})
+				ui.Dynamic(func() {
+					confirmedStart = taskRecordTitle(c, service.TaskRecord{Kind: service.RecordExecutionEvent, State: service.ExecutionStarted}, nil)
+				})
 			}, 460, 800)
 			t.Cleanup(tt.Close)
 			tt.SetLocale(tc.locale)
@@ -170,7 +176,9 @@ func TestTimelineCollapsibleLongNote(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
+		ui.Dynamic(func() {
+			renderTaskActivity(c, nil, records, (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{}))
+		})
 	}, 460, 600)
 	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
@@ -249,8 +257,10 @@ func TestTaskDetailCollapsibleMarkdownAndShortStaysExpanded(t *testing.T) {
 		theme.Apply(c, "", theme.Dark)
 		mdProps := (*taskLinkRouter)(nil).markdownProps(c, protocol.NodeID{})
 		ui.Column().Key("root").Style(style.Width(style.Fill)).Children(func() {
-			renderCollapsibleTaskMarkdown(c, "short", shortText, 220, mdProps)
-			renderCollapsibleTaskMarkdown(c, "long", longText, 260, mdProps)
+			ui.Dynamic(func() {
+				renderCollapsibleTaskMarkdown(c, "short", shortText, 220, mdProps)
+				renderCollapsibleTaskMarkdown(c, "long", longText, 260, mdProps)
+			})
 		})
 	}, 480, 600)
 	t.Cleanup(tt.Close)

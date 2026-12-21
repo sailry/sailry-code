@@ -261,9 +261,7 @@ func (r *taskLinkRouter) openArtifact(node protocol.NodeID, sessionID protocol.S
 }
 
 func renderEmbeddedSessionPanel(c *ui.Context, bv *boardView, node protocol.NodeID, sessionID protocol.SessionID, mounted view.Conversation) {
-	pal := theme.Of(c)
 	services := bv.getServices()
-	openFull := i18n.T(c, "tasks_session_open_page")
 	body := ui.Column().Key("session-panel-"+sessionID.String()).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip))
 	body.Children(func() {
 		live := ui.Column().Key("live").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
@@ -277,15 +275,15 @@ func renderEmbeddedSessionPanel(c *ui.Context, bv *boardView, node protocol.Node
 			if current != (protocol.SessionID{}) && services.OpenSession != nil {
 				ui.Row().Key("bar").Style(style.Width(style.Fill), style.Shrink(0), style.Padding(6, 8, 0, 8), style.Align(style.Center)).Children(func() {
 					ui.Box().Key("gap").Style(style.Grow(1))
-					kit.IconButton(c, icons.Maximize, openFull, 28, false).Key("open-page").
-						Style(style.TextColor(pal.Foreground)).OnClick(func() {
-						services.OpenSession(node, current)
+					ui.Dynamic(func() {
+						kit.IconButton(c, icons.Maximize, i18n.T(c, "tasks_session_open_page"), 28, false).Key("open-page").
+							Style(style.TextColor(theme.Of(c).Foreground)).OnClick(func() { services.OpenSession(node, current) })
 					})
 				})
 			}
 			if mounted.Render == nil {
 				ui.Box().Key("unavailable").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() {
-					kit.EmptyBox(c, "empty", i18n.T(c, "tasks_detail_not_found"))
+					ui.Dynamic(func() { kit.EmptyBox(c, "empty", i18n.T(c, "tasks_detail_not_found")) })
 				})
 				return
 			}
