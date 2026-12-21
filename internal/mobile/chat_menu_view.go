@@ -14,7 +14,7 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
-func (a *app) chatMenu(c *ui.Context, ch inbox.Chat) {
+func (a *app) chatMenu(c *ui.Context) {
 	th := a.thread
 	sheet := ui.NewMemo(func() string {
 		a.observe()
@@ -56,7 +56,12 @@ func (a *app) chatMenu(c *ui.Context, ch inbox.Chat) {
 			case "find":
 				a.findMessages(c)
 			case "options":
-				a.chatOptions(c, ch)
+				// The first send can assign an ID while options stay mounted.
+				ui.DynamicOn(func() string { a.observe(); return th.chat.ID }, func(string) {
+					if a.thread == th {
+						a.chatOptions(c, a.currentChat())
+					}
+				})
 			}
 		})
 	})

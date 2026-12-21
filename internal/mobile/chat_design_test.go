@@ -28,6 +28,31 @@ func threadTester(t *testing.T, index int) (*app, *ui.Tester) {
 	return a, v
 }
 
+func TestChatSettingsFollowFirstReceipt(t *testing.T) {
+	a, v := threadTester(t, -1)
+	th := a.thread
+	th.sending = true
+	a.changed()
+	v.Frame()
+	tap(t, v, "Chat settings")
+	requests := i18n.T("chat_tasks_and_requests")
+	if _, ok := testAccess(v, requests); ok || th.menu != "options" {
+		t.Fatal("unexpected options for an unsent chat", v.Texts())
+	}
+	// The first receipt assigns an ID without replacing the thread.
+	th.chat.ID, th.chat.Title, th.sending = "admitted", "New session", false
+	a.overview.Chats = append(a.overview.Chats, th.chat)
+	a.changed()
+	v.Frame()
+	if _, ok := testAccess(v, requests); !ok || !v.HasText(th.chat.Title) {
+		t.Fatal("open settings did not gain session actions", v.Texts())
+	}
+	tap(t, v, requests)
+	if a.page != details || a.thread != th {
+		t.Fatal("session requests did not open for the admitted thread")
+	}
+}
+
 func TestToolSummaryUsesTheDeviceLanguage(t *testing.T) {
 	defer i18n.Set("en")
 	m := inbox.Message{Running: true, Activity: []inbox.Activity{

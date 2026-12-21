@@ -34,7 +34,7 @@ func (a *app) chatView(c *ui.Context) {
 	switch th.menu {
 	case "", "attach", "members", "quick", "media", "queue", "message":
 	default:
-		a.chatMenu(c, a.currentChat())
+		a.chatMenu(c)
 		return
 	}
 	t := &s.Palette
