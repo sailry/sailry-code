@@ -97,7 +97,6 @@ type dbWorkspace struct {
 	page    int
 
 	logs        []*queryLogEntry
-	selectedLog string
 	historyPage int
 	histories   map[protocol.DatabaseID]view.ConversationToolHistory
 
@@ -424,7 +423,6 @@ func (w *dbWorkspace) clearOpenedState() {
 	w.origin = nil
 	w.sqlOpen = false
 	w.logs = nil
-	w.selectedLog = ""
 	w.historyPage = 0
 	clear(w.histories)
 	w.epoch++
@@ -453,7 +451,6 @@ func (w *dbWorkspace) openProfile(profile protocol.DatabaseProfile) {
 		w.opened = profile.ID
 		w.sqlOpen = false
 		w.logs = nil
-		w.selectedLog = ""
 		w.historyPage = 0
 		w.result = nil
 		w.origin = nil

@@ -106,7 +106,8 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	cat := newDBCatalog(profile)
 	cat.names = []string{"main"}
 	cat.setExpanded("main", true)
-	cat.current = "table:0:0"
+	selected := tableKey("main", protocol.DatabaseTable{Schema: "main", Name: "items"})
+	cat.current = selected
 
 	retainedResult := &protocol.DatabaseResultSet{
 		Columns: []string{"col"},
@@ -120,7 +121,9 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	w.result = retainedResult
 	w.editor = retainedEditor
 	w.sqlDraft = "SELECT 'keep unsent SQL draft'"
-	w.selectedLog = "selected"
+	w.logs = []*queryLogEntry{{id: "selected", sql: "SELECT 1"}}
+	w.historyTable.selected.Set("selected")
+	w.historyTable.selection.Replace("selected")
 	w.page = 3
 
 	// Re-entry refreshes root + expanded catalog without losing state or running SQL.
@@ -133,14 +136,14 @@ func TestDatabaseEntryRefreshPreservesStateWithoutSQLExecution(t *testing.T) {
 	if !slices.Contains(gotBrowsed, "<root>") || !slices.Contains(gotBrowsed, "main") || len(gotBrowsed) != 2 {
 		t.Fatalf("expected root + main catalog refresh, got %v", gotBrowsed)
 	}
-	if w.catalog != cat || cat.current != "table:0:0" || !cat.isExpanded("main") {
-		t.Fatalf("catalog state was lost: current=%q expanded=%v", cat.current, cat.isExpanded("main"))
+	if w.catalog != cat || cat.current != selected || !cat.isExpanded("main") {
+		t.Fatalf("catalog state was lost: current=%+v expanded=%v", cat.current, cat.isExpanded("main"))
 	}
 	if w.result != retainedResult || w.editor != retainedEditor || w.sqlDraft != "SELECT 'keep unsent SQL draft'" {
 		t.Fatalf("results or drafts were lost on reentry")
 	}
-	if w.selectedLog != "selected" || w.page != 3 {
-		t.Fatalf("selection or page was lost: selectedLog=%q page=%d", w.selectedLog, w.page)
+	if w.historyTable.selected.Peek() != "selected" || !w.historyTable.selection.PeekHas("selected") || w.page != 3 {
+		t.Fatalf("selection or page was lost: selected=%q page=%d", w.historyTable.selected.Peek(), w.page)
 	}
 
 	// Re-entry while an unknown pending request exists must NOT browse or clear pending.

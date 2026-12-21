@@ -316,7 +316,6 @@ func (w *dbWorkspace) renderHistory(c *ui.Context) {
 					w.writeClipboard(entries[i].sql)
 				}
 			})
-			ui.Watch(w.historyTable.selected.Get, func(id, _ string) { w.selectedLog = id })
 			if pages > 1 {
 				ui.Box().Key("db-history-footer-sep").Style(s.Width(s.Fill), s.Height(1), s.Shrink(0), s.Background(func() s.Color { return theme.Of(c).Border }))
 				ui.Row().Key("db-history-footer").Style(s.Height(32), s.Width(s.Fill), s.Shrink(0), s.Align(s.Center), s.Justify(s.End), s.PaddingX(8)).Children(func() {

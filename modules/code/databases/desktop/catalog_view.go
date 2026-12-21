@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"fmt"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -14,8 +13,9 @@ import (
 )
 
 type catalogItem struct {
-	id, database, label, kind string
-	table                     protocol.DatabaseTable
+	id    catalogKey
+	label string
+	table protocol.DatabaseTable
 }
 
 func (w *dbWorkspace) renderCatalog(c *ui.Context) {
@@ -24,20 +24,20 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 		return
 	}
 	selected := ui.NewSignal(cat.current)
-	expanded := ui.NewSet[string]()
+	expanded := ui.NewSet[catalogKey]()
 	roots := func() []catalogItem {
 		w.catalogVersion.Get()
 		rows := make([]catalogItem, len(cat.names))
 		for i, name := range cat.names {
-			rows[i] = catalogItem{id: fmt.Sprintf("db:%d", i), database: name, label: name, kind: "database"}
+			rows[i] = catalogItem{id: databaseKey(name), label: name}
 		}
 		return rows
 	}
 	children := func(parent catalogItem) []catalogItem {
-		if parent.kind != "database" {
+		if parent.id.kind != "database" {
 			return nil
 		}
-		db := parent.database
+		db := parent.id.database
 		tables, loaded := cat.tables[db]
 		if len(tables) == 0 {
 			key := "db_catalog_loading"
@@ -46,28 +46,28 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 			} else if cat.failed[db] {
 				key = "db_refresh"
 			}
-			return []catalogItem{{id: parent.id + key, database: db, label: i18n.T(c, key), kind: key}}
+			return []catalogItem{{id: catalogKey{kind: key, database: db}, label: i18n.T(c, key)}}
 		}
 		items := make([]catalogItem, len(tables))
 		for i, t := range tables {
-			items[i] = catalogItem{id: fmt.Sprintf("table:%s:%d", parent.id[3:], i), database: db, label: tableDisplayLabel(db, t), kind: "table", table: t}
+			items[i] = catalogItem{id: tableKey(db, t), label: tableDisplayLabel(db, t), table: t}
 		}
 		return items
 	}
 	// Restore expansion without replaying a browse when a retained pane mounts.
 	ui.Watch(w.catalogVersion.Get, func(_, _ uint64) {
-		var ids []string
-		for i, name := range cat.names {
+		var ids []catalogKey
+		for _, name := range cat.names {
 			if cat.isExpanded(name) {
-				ids = append(ids, fmt.Sprintf("db:%d", i))
+				ids = append(ids, databaseKey(name))
 			}
 		}
 		expanded.Replace(ids...)
 		selected.Set(cat.current)
 	})
-	ui.WatchFunc(expanded.Keys, func(ids, _ []string) {
-		for i, name := range cat.names {
-			open := slices.Contains(ids, fmt.Sprintf("db:%d", i))
+	ui.WatchFunc(expanded.Keys, func(ids, _ []catalogKey) {
+		for _, name := range cat.names {
+			open := slices.Contains(ids, databaseKey(name))
 			if open != cat.isExpanded(name) {
 				cat.setExpanded(name, open)
 				if open {
@@ -75,11 +75,11 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 				}
 			}
 		}
-	}, slices.Equal[[]string])
-	ui.Watch(selected.Get, func(id, _ string) { cat.current = id })
+	}, slices.Equal[[]catalogKey])
+	ui.Watch(selected.Get, func(id, _ catalogKey) { cat.current = id })
 	activate := func(item catalogItem) {
-		db := item.database
-		switch item.kind {
+		db := item.id.database
+		switch item.id.kind {
 		case "database":
 			selected.Set(item.id)
 			expanded.Toggle(item.id)
@@ -91,7 +91,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 			w.openTableData(db, item.table)
 		}
 	}
-	tree := ui.TreeBase(roots, func(item catalogItem) string { return item.id }, children, func(item catalogItem, r ui.TreeRow) {
+	tree := ui.TreeBase(roots, func(item catalogItem) catalogKey { return item.id }, children, func(item catalogItem, r ui.TreeRow) {
 		row := r.Element().Label(item.label).Tooltip(item.label).Style(s.Height(28), s.Gap(8), s.Align(s.Center), s.MinWidth(0), s.PaddingEnd(8), s.PaddingStart(8+float32(r.Depth())*16), s.Dynamic(func() s.Attr {
 			p := theme.Of(c)
 			active := r.Selected()
@@ -102,7 +102,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 		}
 		row.OnClick(func() { activate(item) })
 		var icon *ui.SVG
-		switch item.kind {
+		switch item.id.kind {
 		case "database":
 			icon = icons.Database
 		case "table":
@@ -121,7 +121,7 @@ func (w *dbWorkspace) renderCatalog(c *ui.Context) {
 		}
 		ui.Text(item.label).Style(s.FontSize(kit.RowFont), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(func() s.Color {
 			p := theme.Of(c)
-			if item.kind == "database" || item.kind == "table" {
+			if item.id.kind == "database" || item.id.kind == "table" {
 				return p.Foreground
 			}
 			return p.SecondaryInk()
@@ -136,7 +136,7 @@ func (w *dbWorkspace) tableMenu(c *ui.Context, m *ui.Menu, cat *dbCatalog, item 
 	if p == nil || w.catalog != cat {
 		return
 	}
-	db, t := item.database, item.table
+	db, t := item.id.database, item.table
 	engine := profileEngine(*p)
 	action := func(key string, fn func(string, protocol.DatabaseTable)) {
 		m.Item(i18n.T(c, key)).Disabled(w.locked()).OnClick(func() { cat.database = &db; fn(db, t) })

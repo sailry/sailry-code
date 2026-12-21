@@ -18,6 +18,7 @@ func CheckDatabaseSignals(t *testing.T, tt *ui.Tester) {
 	for kind, sites := range map[string][]string{
 		"untracked read": tt.Untracked(), "owned write": tt.OwnedWrites(),
 		"store write": tt.StoreWrites(), "static effect": tt.StaticEffects(),
+		"disposed memo": tt.DisposedMemos(),
 	} {
 		if len(sites) > 0 {
 			t.Errorf("%s (%d), first at %s", kind, len(sites), sites[0])
@@ -102,6 +103,55 @@ func TestCatalogScrollToLastDatabase(t *testing.T) {
 	if !w.catalog.isExpanded("schema29") {
 		t.Fatal("click did not expand the last database")
 	}
+}
+
+func TestCatalogRefreshKeepsSelectedObject(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	cat := newDBCatalog(protocol.DatabaseProfile{})
+	w.catalog = cat
+	cat.names = []string{"shop"}
+	cat.setExpanded("shop", true)
+	users := protocol.DatabaseTable{Schema: "public", Name: "users"}
+	orders := protocol.DatabaseTable{Schema: "public", Name: "orders"}
+	cat.tables["shop"] = []protocol.DatabaseTable{orders, users}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, i18n.New(workspaceLocales))
+		theme.Apply(c, "", theme.Light)
+		w.renderCatalog(c)
+	}, 360, 380)
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.Frame()
+	row, ok := tt.AccessByRole(ui.RoleTreeItem, "public.users")
+	if !ok {
+		t.Fatalf("missing table: %v", tt.Texts())
+	}
+	tt.ClickAt(row.Bounds.Center())
+	tt.Frame()
+	check := func(name string, selected bool) {
+		t.Helper()
+		row, ok := tt.AccessByRole(ui.RoleTreeItem, name)
+		if !ok || row.Selected != selected {
+			t.Fatalf("%s: selected=%t, want %t; %v", name, row.Selected, selected, tt.Texts())
+		}
+	}
+	check("public.users", true)
+	cat.applyCatalog(protocol.DatabaseCatalog{Kind: "databases", Data: []string{"new", "shop"}}, false)
+	refresh := func(tables ...protocol.DatabaseTable) {
+		cat.applyCatalog(protocol.DatabaseCatalog{Kind: "tables", Data: protocol.DatabaseCatalogTablesPayload{Database: "shop", Tables: tables}}, false)
+		w.changed(changeCatalog)
+		tt.Frame()
+	}
+	refresh(protocol.DatabaseTable{Schema: "other", Name: "users"}, orders, users)
+	check("public.users", true)
+	check("public.orders", false)
+	check("other.users", false)
+	refresh(orders)
+	refresh(orders, users)
+	check("public.users", false)
+	check("public.orders", false)
 }
 
 func TestDatabaseRetainedWorkspace(t *testing.T) {
