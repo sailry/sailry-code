@@ -210,7 +210,7 @@ func (v *intakeWindow) inboxMenu(c *ui.Context, m *ui.Menu, row intakeRow) {
 	})
 	m.Separator()
 	m.Item(dismiss).Danger().Disabled(locked).OnClick(func() {
-		v.dismissSelection(items)
+		v.dismissSelection(c, items)
 	})
 	m.Separator()
 	m.Item(i18n.T(c, "tasks_feedback_all_rows")).OnClick(func() {
@@ -218,9 +218,9 @@ func (v *intakeWindow) inboxMenu(c *ui.Context, m *ui.Menu, row intakeRow) {
 	})
 }
 
-func (v *intakeWindow) dismissSelection(items []service.TriageItem) {
+func (v *intakeWindow) dismissSelection(c *ui.Context, items []service.TriageItem) {
 	if len(items) == 1 {
-		v.b.dismissTriage(items[0].Project, items[0].ID, v.b.intakeResult)
+		v.b.dismissTriage(c, items[0].Project, items[0].ID, intakeCompletion(c))
 		return
 	}
 	v.selection.dismiss = items
@@ -249,7 +249,7 @@ func (v *intakeWindow) confirmDismiss(c *ui.Context) {
 		v.selection.busy = true
 		v.selectionChanged.bump()
 		n := 0
-		v.b.runAsyncMutation(func(s view.Services) error {
+		v.b.runAsyncMutation(c, func(s view.Services) error {
 			for project, ids := range feedbackGroups(items) {
 				for chunk := range slices.Chunk(ids, service.MaxFeedbackBatch) {
 					res, err := callTasksModule[struct {
@@ -265,21 +265,13 @@ func (v *intakeWindow) confirmDismiss(c *ui.Context) {
 		}, func(err error) {
 			v.selection.busy = false
 			v.selectionChanged.bump()
-			if err != nil && n == 0 {
-				v.b.intakeResult(err)
-				return
-			}
-			if post := v.b.getServices().Post; post != nil {
-				post(func(c *ui.Context) {
-					if c == nil {
-						return
-					}
-					if err != nil {
-						kit.Toast(c, kit.Failed, i18n.T(c, "tasks_feedback_ignore_partial", "count", n, "reason", err.Error()))
-					} else {
-						kit.Toast(c, kit.Done, i18n.T(c, "tasks_feedback_ignored", "count", n))
-					}
-				})
+			switch {
+			case err != nil && n == 0:
+				kit.Toast(c, kit.Failed, err.Error())
+			case err != nil:
+				kit.Toast(c, kit.Failed, i18n.T(c, "tasks_feedback_ignore_partial", "count", n, "reason", err.Error()))
+			default:
+				kit.Toast(c, kit.Done, i18n.T(c, "tasks_feedback_ignored", "count", n))
 			}
 		})
 	})
@@ -309,7 +301,7 @@ func (v *intakeWindow) selectionDetails(c *ui.Context) {
 		}).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 		ui.Divider().Style(style.Width(style.Fill), style.Background(p.Separator()))
 		taskActions(c).Children(func() {
-			kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(locked).OnClick(func() { v.dismissSelection(items) })
+			kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(locked).OnClick(func() { v.dismissSelection(c, items) })
 			kit.IconButton(c, icons.ListChecks, i18n.T(c, "tasks_queue_link"), 32, false).Key("link").Disabled(locked).OnClick(func() { v.b.promoteSelection(c, items, true) })
 			kit.PrimaryBusy(c, i18n.T(c, "tasks_feedback_promote"), locked, false).Key("convert").OnClick(func() { v.b.promoteSelection(c, items, false) })
 		})

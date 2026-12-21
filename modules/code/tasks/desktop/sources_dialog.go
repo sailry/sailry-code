@@ -332,7 +332,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 			}
 			d.busy = true
 			d.problem = ""
-			b.saveEngineeringSource(src, d.expectedRev, func(saved service.ProjectSource, err error) {
+			b.saveEngineeringSource(c, src, d.expectedRev, func(saved service.ProjectSource, err error) {
 				d.busy = false
 				defer d.status.bump()
 				if err != nil {
@@ -340,7 +340,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 					return
 				}
 				closeDialog()
-				b.postToast(kit.Done, savedMsg)
+				kit.Toast(c, kit.Done, savedMsg)
 				// Start collection immediately without advancing automatic dispatch.
 				if src.ID == "" && saved.Mode == service.SourceCollect {
 					b.syncSource(saved)

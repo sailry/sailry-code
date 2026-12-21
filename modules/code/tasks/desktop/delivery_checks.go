@@ -67,6 +67,16 @@ func (b *boardView) deliveryCheckMenu(host native.ProjectWorkflowHost) {
 func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 	w := mountTaskWindow(c)
 	projection := b.observe(c)
+	lastBinding := b.bindingID()
+	ui.Watch(projection.binding.read, func(_, _ uint64) {
+		if next := b.bindingID(); next != lastBinding {
+			lastBinding = next
+			if w.checks.project.Project != (protocol.ProjectID{}) {
+				w.checks = deliveryChecks{}
+				w.deliveryEditor.bump()
+			}
+		}
+	})
 	ui.Dynamic(func() {
 		w.deliveryEditor.read()
 		d := &w.checks
@@ -113,7 +123,7 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 						ch.AcceptanceCommands = d.commands
 						d.busy = true
 						w.deliveryEditor.bump()
-						b.saveDeliveryChecks(ch, func(err error) {
+						b.saveDeliveryChecks(c, ch, func(err error) {
 							d.busy = false
 							if err != nil {
 								d.problem = err.Error()
@@ -121,7 +131,7 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 								return
 							}
 							closeDialog()
-							b.postToast(kit.Done, msg)
+							kit.Toast(c, kit.Done, msg)
 						})
 					})
 				})

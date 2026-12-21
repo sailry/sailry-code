@@ -133,10 +133,10 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 						return
 					}
 					st.cancelling.Set(true)
-					bv.cancelTask(item, func(err error) {
+					bv.cancelTask(c, item, func(err error) {
 						st.cancelling.Set(false)
 						if err != nil {
-							bv.postFailedToast(err.Error())
+							kit.Toast(c, kit.Failed, err.Error())
 						}
 					})
 				})
@@ -147,14 +147,14 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 				}
 				answer := finalAnswer
 				st.submitting.Set(true)
-				bv.answerTaskQuestion(item, answer, func(err error) {
+				bv.answerTaskQuestion(c, item, answer, func(err error) {
 					st.submitting.Set(false)
 					if err != nil {
 						msg := strings.TrimSpace(err.Error())
 						if msg == "" {
 							msg = answerFailed
 						}
-						bv.postFailedToast(msg)
+						kit.Toast(c, kit.Failed, msg)
 						return
 					}
 					if onAnswered != nil {

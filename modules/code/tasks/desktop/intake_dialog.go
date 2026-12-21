@@ -317,7 +317,7 @@ func renderPromotion(c *ui.Context, b *boardView) {
 						}
 						failed := i18n.T(c, "tasks_queue_dispatch_failed")
 						var dispatchFailed bool
-						b.runAsyncMutation(func(s view.Services) error {
+						b.runAsyncMutation(c, func(s view.Services) error {
 							out, err := callTasksModule[struct {
 								Failed *int `json:"dispatch_failed"`
 							}](s, context.Background(), "triage_promote", protocol.ProjectID{}, req)
@@ -333,7 +333,7 @@ func renderPromotion(c *ui.Context, b *boardView) {
 							}
 							closeDialog()
 							if dispatchFailed {
-								b.postFailedToast(failed)
+								kit.Toast(c, kit.Failed, failed)
 							}
 						})
 					})
@@ -346,6 +346,7 @@ func renderPromotion(c *ui.Context, b *boardView) {
 func (v *intakeWindow) noticeAction(c *ui.Context, m service.InboxItem, can bool) {
 	if m.SourceStart() && m.State == service.InboxOpen {
 		busy := ui.NewSignal(false)
+		finish := intakeCompletion(c)
 		run := func(action string) {
 			if busy.Peek() {
 				return
@@ -355,10 +356,10 @@ func (v *intakeWindow) noticeAction(c *ui.Context, m service.InboxItem, can bool
 			if action == "source_start" {
 				req["locale"] = c.Locale()
 			}
-			v.b.runAsyncMutation(func(s view.Services) error {
+			v.b.runAsyncMutation(c, func(s view.Services) error {
 				_, err := callTasksModule[json.RawMessage](s, context.Background(), action, m.Project, req)
 				return err
-			}, func(err error) { busy.Set(false); v.b.intakeResult(err) })
+			}, func(err error) { busy.Set(false); finish(err) })
 		}
 		ui.Dynamic(func() {
 			kit.Secondary(c, i18n.T(c, "tasks_keep")).Key("keep").Disabled(!can || busy.Get()).OnClick(func() { run("inbox_resolve") })
@@ -371,10 +372,10 @@ func (v *intakeWindow) noticeAction(c *ui.Context, m service.InboxItem, can bool
 		action, key = "inbox_reopen", "tasks_queue_reopen"
 	}
 	kit.Secondary(c, i18n.T(c, key)).Key(action).Disabled(!can).OnClick(func() {
-		v.b.runAsyncMutation(func(s view.Services) error {
+		v.b.runAsyncMutation(c, func(s view.Services) error {
 			_, err := callTasksModule[json.RawMessage](s, context.Background(), action, m.Project, map[string]any{"id": m.ID})
 			return err
-		}, v.b.intakeResult)
+		}, intakeCompletion(c))
 	})
 }
 
@@ -386,7 +387,7 @@ func (b *boardView) copyWebhook(id, unavailable string) {
 	if !s.Async(func() {
 		url, err := callTasksModule[string](s, context.Background(), "source_webhook_url", protocol.ProjectID{}, map[string]string{"id": id})
 		if err != nil {
-			b.intakeResult(err)
+			b.postFailedToast(err.Error())
 			return
 		}
 		s.Post(func(c *ui.Context) {

@@ -68,17 +68,17 @@ func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, ca
 		}
 		finish := func(err error) {
 			if err != nil {
-				b.postFailedToast(err.Error())
+				kit.Toast(c, kit.Failed, err.Error())
 			}
 		}
 		if m.Item(toggle).Disabled(!canWrite).Chosen() {
 			next := src
 			next.Enabled = !src.Enabled
-			b.saveEngineeringSource(next, src.Revision, func(_ service.ProjectSource, err error) { finish(err) })
+			b.saveEngineeringSource(c, next, src.Revision, func(_ service.ProjectSource, err error) { finish(err) })
 		}
 		m.Separator()
 		if m.Item(i18n.T(c, "tasks_subscription_remove")).Danger().Disabled(!canWrite).Chosen() {
-			b.deleteEngineeringSource(src.Project, src.ID, src.Revision, finish)
+			b.deleteEngineeringSource(c, src.Project, src.ID, src.Revision, finish)
 		}
 	})
 }

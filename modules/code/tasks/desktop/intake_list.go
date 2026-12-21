@@ -264,6 +264,10 @@ func (v *intakeWindow) render(c *ui.Context) {
 			v.deleting = nil
 			v.deleteChanged.bump()
 		}
+		if v.selection.busy {
+			v.selection.busy = false
+			v.selectionChanged.bump()
+		}
 		if len(v.selection.dismiss) > 0 {
 			v.selection.dismiss = nil
 			v.dismissChanged.bump()
@@ -304,7 +308,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 							return
 						}
 						closeDialog()
-						v.b.deleteEngineeringSource(src.Project, src.ID, src.Revision, v.b.intakeResult)
+						v.b.deleteEngineeringSource(c, src.Project, src.ID, src.Revision, intakeCompletion(c))
 					})
 				})
 			}, kit.DialogOptions{Close: closeDialog})
@@ -654,7 +658,8 @@ func (v *intakeWindow) details(c *ui.Context) {
 						}
 						kit.IconButton(c, ico, i18n.T(c, name), 32, false).Key("toggle").Disabled(!can).OnClick(func() {
 							src.Enabled = !src.Enabled
-							b.saveEngineeringSource(src, src.Revision, func(_ service.ProjectSource, err error) { b.intakeResult(err) })
+							finish := intakeCompletion(c)
+							b.saveEngineeringSource(c, src, src.Revision, func(_ service.ProjectSource, err error) { finish(err) })
 						})
 						kit.IconButton(c, icons.Inbox, i18n.T(c, "tasks_feedback_view"), 32, false).Key("view").OnClick(func() {
 							v.filterSource = r.source
@@ -670,7 +675,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						})
 					case r.tab == pendingTab:
 						t := *r.feedback
-						kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(!can).OnClick(func() { b.dismissTriage(t.Project, t.ID, b.intakeResult) })
+						kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(!can).OnClick(func() { b.dismissTriage(c, t.Project, t.ID, intakeCompletion(c)) })
 						kit.IconButton(c, icons.ListChecks, i18n.T(c, "tasks_queue_link"), 32, false).Key("link").Disabled(!can).OnClick(func() { b.beginPromotion(c, t, true) })
 						kit.PrimaryBusy(c, i18n.T(c, "tasks_feedback_promote"), !can, false).Key("convert").OnClick(func() { b.beginPromotion(c, t, false) })
 					case r.notice != nil && r.notice.SourceStart():
@@ -693,8 +698,10 @@ func (v *intakeWindow) details(c *ui.Context) {
 	})
 }
 
-func (b *boardView) intakeResult(err error) {
-	if err != nil {
-		b.postFailedToast(err.Error())
+func intakeCompletion(c *ui.Context) func(error) {
+	return func(err error) {
+		if err != nil {
+			kit.Toast(c, kit.Failed, err.Error())
+		}
 	}
 }

@@ -1307,9 +1307,9 @@ func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, a
 					if binding != bv.bindingID() {
 						return
 					}
-					bv.cancelTask(item, func(err error) {
+					bv.cancelTask(c, item, func(err error) {
 						if err != nil {
-							bv.postFailedToast(err.Error())
+							kit.Toast(c, kit.Failed, err.Error())
 						}
 					})
 				})

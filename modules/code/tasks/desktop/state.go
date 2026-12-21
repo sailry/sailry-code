@@ -296,6 +296,10 @@ func (b *boardView) changed(change boardChange) {
 		return
 	}
 	b.notifyProjections(change)
+	b.refreshUI()
+}
+
+func (b *boardView) refreshUI() {
 	b.mu.Lock()
 	inv := b.invalidateFn
 	b.mu.Unlock()
@@ -311,11 +315,31 @@ func (b *boardView) forceReload() {
 	if b == nil {
 		return
 	}
+	if b.publishReload(b.bindingID(), nil) {
+		b.refreshUI()
+	}
+}
+
+// Publish shared state independently of the initiating window's lifetime.
+// Only locked bookkeeping and per-window posts can run on a worker.
+func (b *boardView) publishReload(binding uint64, rejected func() boardChange) bool {
 	b.mu.Lock()
+	if binding != b.binding {
+		b.mu.Unlock()
+		return false
+	}
 	b.reloadNeeded = true
 	b.clearTaskRecordsLocked()
+	var released boardChange
+	if rejected != nil {
+		released = rejected()
+	}
 	b.mu.Unlock()
-	b.invalidate()
+	if released.kind != "" {
+		b.notifyProjections(released)
+	}
+	b.notifyProjections(boardChange{})
+	return true
 }
 
 type commandCenterRPCResponse struct {
@@ -775,73 +799,67 @@ func (b *boardView) applyUpdatedItem(binding uint64, updated service.Item) {
 	}
 	b.rpcVersion = ""
 	b.mu.Unlock()
-	// The mutation dispatcher publishes once, on the UI thread.
+	// The mutation dispatcher publishes to all mounted windows.
 }
 
-func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done func(error)) {
+func (b *boardView) runAsyncMutation(owner *ui.Context, fn func(services view.Services) error, done func(error)) {
 	if !b.canWriteTasks() {
 		if done != nil {
 			done(errors.New("tasks service unavailable"))
 		}
 		return
 	}
-	b.dispatchMutation(nil, fn, done, nil)
+	b.dispatch(owner, true, fn, done, nil)
 }
 
 // A closing window may reject delivery after the mutation already ran. Only
 // locked bookkeeping may run in that case, never editor callbacks or tab sync.
 func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) error, done func(error), rejected func() boardChange) {
+	// Window-owned schedules refresh their own list, not board history or tabs.
+	b.dispatch(owner, owner == nil, fn, done, rejected)
+}
+
+func (b *boardView) dispatch(owner *ui.Context, refreshBoard bool, fn func(view.Services) error, done func(error), rejected func() boardChange) {
 	services, binding := b.boundServices()
 	finish := func(err error) {
 		if binding != b.bindingID() {
 			return
 		}
-		// Window-owned schedules refresh their own list, not board history or tabs.
 		if owner == nil {
 			b.forceReload()
+		} else if refreshBoard {
+			b.refreshUI()
 		}
-		if done != nil {
+		if done != nil && binding == b.bindingID() {
 			done(err)
 		}
 	}
+	run := func() error {
+		err := fn(services)
+		if owner != nil && refreshBoard {
+			b.publishReload(binding, nil)
+		}
+		return err
+	}
 	if services.Async == nil || owner == nil && services.Post == nil {
-		finish(fn(services))
+		finish(run())
 		return
 	}
 	if !services.Async(func() {
 		if binding != b.bindingID() {
 			return
 		}
-		err := fn(services)
+		err := run()
 		if binding != b.bindingID() {
 			return
 		}
 		if owner != nil {
+			// A closed editor needs no callback. The board was already published.
 			owner.Post(func() { finish(err) })
 			return
 		}
-		if !services.Post(func(*ui.Context) { finish(err) }) {
-			b.mu.Lock()
-			if binding != b.binding {
-				b.mu.Unlock()
-				return
-			}
-			b.reloadNeeded = true
-			b.clearTaskRecordsLocked()
-			var released boardChange
-			if rejected != nil {
-				released = rejected()
-			}
-			b.mu.Unlock()
-			// Other mounted windows have their own dispatchers. Never run the
-			// rejected window's editor callback or tab synchronization here.
-			if released.kind != "" {
-				b.notifyProjections(released)
-			}
-			b.notifyProjections(boardChange{})
-			if services.Wake != nil {
-				services.Wake()
-			}
+		if !services.Post(func(*ui.Context) { finish(err) }) && b.publishReload(binding, rejected) && services.Wake != nil {
+			services.Wake()
 		}
 	}) {
 		if done != nil && binding == b.bindingID() {
@@ -850,8 +868,8 @@ func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) e
 	}
 }
 
-func (b *boardView) saveDeliveryChecks(ch service.Charter, done func(error)) {
-	b.runAsyncMutation(func(services view.Services) error {
+func (b *boardView) saveDeliveryChecks(c *ui.Context, ch service.Charter, done func(error)) {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		_, err := callTasksModule[service.Charter](services, context.Background(), "delivery_checks_save", ch.Project, struct {
 			Project          protocol.ProjectID `json:"project"`
 			ExpectedRevision uint64             `json:"expected_revision"`
@@ -861,9 +879,9 @@ func (b *boardView) saveDeliveryChecks(ch service.Charter, done func(error)) {
 	}, done)
 }
 
-func (b *boardView) saveEngineeringSource(src service.ProjectSource, expectedRev uint64, done func(service.ProjectSource, error)) {
+func (b *boardView) saveEngineeringSource(c *ui.Context, src service.ProjectSource, expectedRev uint64, done func(service.ProjectSource, error)) {
 	var saved service.ProjectSource
-	b.runAsyncMutation(func(services view.Services) error {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		if !src.TaskSource() {
 			return fmt.Errorf("unsupported engineering source kind %q", src.Kind)
 		}
@@ -887,8 +905,8 @@ func sourceInput(project protocol.ProjectID, fields map[string]any) map[string]a
 	return fields
 }
 
-func (b *boardView) deleteEngineeringSource(project protocol.ProjectID, id string, expectedRev uint64, done func(error)) {
-	b.runAsyncMutation(func(services view.Services) error {
+func (b *boardView) deleteEngineeringSource(c *ui.Context, project protocol.ProjectID, id string, expectedRev uint64, done func(error)) {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			_, err := callTasksModule[json.RawMessage](services, context.Background(), "source_delete", protocol.ProjectID{}, sourceInput(project, map[string]any{
 				"id":                id,
@@ -978,9 +996,9 @@ func taskMutationProject(item service.Item) protocol.ProjectID {
 	return item.Project
 }
 
-func (b *boardView) answerTaskQuestion(item service.Item, answer string, done func(error)) {
+func (b *boardView) answerTaskQuestion(c *ui.Context, item service.Item, answer string, done func(error)) {
 	binding := b.bindingID()
-	b.runAsyncMutation(func(services view.Services) error {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			updated, err := callTasksModule[service.Item](services, context.Background(), "card_answer", taskMutationProject(item), map[string]any{
 				"item":     item.ID,
@@ -1063,9 +1081,9 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 	})
 }
 
-func (b *boardView) cancelTask(item service.Item, done func(error)) {
+func (b *boardView) cancelTask(c *ui.Context, item service.Item, done func(error)) {
 	binding := b.bindingID()
-	b.runAsyncMutation(func(services view.Services) error {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			updated, err := callTasksModule[service.Item](services, context.Background(), "card_cancel", taskMutationProject(item), map[string]any{
 				"item":     item.ID,
@@ -1080,8 +1098,8 @@ func (b *boardView) cancelTask(item service.Item, done func(error)) {
 	}, done)
 }
 
-func (b *boardView) dismissTriage(project protocol.ProjectID, triageID uint64, done func(error)) {
-	b.runAsyncMutation(func(services view.Services) error {
+func (b *boardView) dismissTriage(c *ui.Context, project protocol.ProjectID, triageID uint64, done func(error)) {
+	b.runAsyncMutation(c, func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			_, err := callTasksModule[json.RawMessage](services, context.Background(), "triage_dismiss", project, sourceInput(project, map[string]any{"id": triageID}))
 			return err

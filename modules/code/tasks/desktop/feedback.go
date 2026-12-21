@@ -221,10 +221,10 @@ func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem)
 		kit.IconButton(c, icons.Tasks, i18n.T(c, "tasks_feedback_promote"), 32, false).Key("promote").Disabled(locked).OnClick(func() { b.beginPromotion(c, item, false) })
 		kit.IconButton(c, icons.CircleX, i18n.T(c, "tasks_feedback_dismiss"), 32, false).Key("dismiss").Disabled(locked).OnClick(func() {
 			busy.Set(true)
-			b.dismissTriage(item.Project, item.ID, func(err error) {
+			b.dismissTriage(c, item.Project, item.ID, func(err error) {
 				busy.Set(false)
 				if err != nil {
-					b.postFailedToast(err.Error())
+					kit.Toast(c, kit.Failed, err.Error())
 				}
 			})
 		})
