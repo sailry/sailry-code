@@ -18,7 +18,7 @@ import (
 // source that is only visible while the fence is incomplete.
 func messageBlocks(md *markdown.Options) func() []messagePart {
 	anchors := make(map[int]ui.Element)
-	reports := make(map[int][]messagePart)
+	reports := make(map[int]*[]messagePart)
 	var doc *parser.Document
 	previous := md.Block
 	md.Block = func(d *parser.Document, i int) bool {
@@ -32,8 +32,13 @@ func messageBlocks(md *markdown.Options) func() []messagePart {
 			if viewport.RenderReport(d.Lines(i), func(el ui.Element, text string, style s.Attr) {
 				labels = append(labels, messagePart{bounds: el.Bounds, text: text, style: s.Of(s.Font(md.Theme.Font), s.LineHeight(md.Theme.LineHeight), style)})
 			}) {
-				reports[i] = labels
-				ui.OnCleanup(func() { delete(reports, i) })
+				reports[i] = &labels
+				ui.OnCleanup(func() {
+					// A streamed replacement can mount before its predecessor leaves.
+					if reports[i] == &labels {
+						delete(reports, i)
+					}
+				})
 				return true
 			}
 		}
@@ -66,8 +71,8 @@ func messageBlocks(md *markdown.Options) func() []messagePart {
 			}
 		}
 		for i := 1; i < doc.Len(); i++ {
-			if labels, ok := reports[i]; ok {
-				parts = append(parts, labels...)
+			if labels := reports[i]; labels != nil {
+				parts = append(parts, (*labels)...)
 				continue
 			}
 			if !anchors[i].Valid() {

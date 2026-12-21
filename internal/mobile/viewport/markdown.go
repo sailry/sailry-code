@@ -70,13 +70,14 @@ func RenderReport(code string, onText func(ui.Element, string, s.Attr)) bool {
 			}
 			ui.Column().Key(fmt.Sprintf("project-%d", i)).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Key("heading").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					observe.label("name", reportName(project), s.Of(s.FontSize(15), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0)))
+					observe.label("name", reportName(project), s.FontSize(15), s.Of(s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0)))
 					if health := mobileReportHealth(project.Health); health != "" {
-						observe.label("health", health, s.Of(s.FontSize(14), s.SingleLine(true), s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0)))
+						observe.label("health", health, s.Of(s.FontSize(14), s.SingleLine(true)),
+							s.Of(s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0)))
 					}
 				})
 				if summary := strings.TrimSpace(project.Summary); summary != "" {
-					observe.label("summary", summary, s.Of(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(s.Palette.Text)))
+					observe.label("summary", summary, s.Of(s.FontSize(15), s.LineHeight(1.45)), s.Of(s.Width(s.Fill), s.TextColor(s.Palette.Text)))
 				}
 				renderReportLists(observe, project)
 			})
@@ -87,18 +88,20 @@ func RenderReport(code string, onText func(ui.Element, string, s.Attr)) bool {
 
 type reportText func(ui.Element, string, s.Attr)
 
-func (observe reportText) label(key, text string, style s.Attr) {
-	el := ui.Text(text).Key(key).Style(style)
+// ShapeText requires constant typography. Only the mounted label binds
+// reactive theme colors and participates in the surrounding layout.
+func (observe reportText) label(key, text string, typography, view s.Attr) {
+	el := ui.Text(text).Key(key).Style(typography, view)
 	if observe != nil && text != "" {
-		observe(el, text, style)
+		observe(el, text, typography)
 	}
 }
 
 func renderMobileReportList(observe reportText, key, title string, clean []string) {
 	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-		observe.label("label", title, s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted)))
+		observe.label("label", title, s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 		for i, item := range clean {
-			observe.label(fmt.Sprintf("item-%d", i), "• "+item, s.Of(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.4), s.TextColor(s.Palette.Text)))
+			observe.label(fmt.Sprintf("item-%d", i), "• "+item, s.Of(s.FontSize(15), s.LineHeight(1.4)), s.Of(s.Width(s.Fill), s.TextColor(s.Palette.Text)))
 		}
 	})
 }

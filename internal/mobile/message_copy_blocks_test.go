@@ -108,7 +108,33 @@ func TestMessageSelectionUnmountedBlocks(t *testing.T) {
 }
 
 func TestMessageLongPressReport(t *testing.T) {
-	const source = "Intro\n\n```report\n" + `{"projects":[{"project":"hidden-id","name":"Atlas","summary":"Ready now","done":["Checked"]}]}` + "\n```\n\nAfter"
+	defer i18n.Set(i18n.Language())
+	i18n.Set("en")
+	for _, tc := range []struct{ health, label, word string }{
+		{"", "", ""},
+		{"on_track", i18n.T("report_health_on_track"), "On"},
+		{"at_risk", i18n.T("report_health_at_risk"), "At"},
+		{"off_track", i18n.T("report_health_off_track"), "Off"},
+	} {
+		name, field, heading := "no_health", "", "Atlas"
+		if tc.health != "" {
+			name, field = tc.health, `,"health":"`+tc.health+`"`
+			heading += "\n\n" + tc.label
+		}
+		source := "Intro\n\n```report\n" + `{"projects":[{"project":"hidden-id","name":"Atlas"` + field + `,"summary":"Ready now","done":["Checked"]}]}` + "\n```\n\nAfter"
+		t.Run(name, func(t *testing.T) {
+			if tc.health != "" {
+				t.Run("label", func(t *testing.T) {
+					selectReplyWord(t, source, tc.label, tc.word)
+				})
+			}
+			checkReportSelection(t, source, heading)
+		})
+	}
+}
+
+func checkReportSelection(t *testing.T, source, heading string) {
+	t.Helper()
 	for _, mode := range []string{"word", "cross", "all"} {
 		t.Run(mode, func(t *testing.T) {
 			line, word, want := "Ready now", "Ready", "Ready"
@@ -123,7 +149,7 @@ func TestMessageLongPressReport(t *testing.T) {
 					t.Fatal(v.Texts())
 				}
 				dragMessageHandle(v, m, false, ui.Point{X: last.X + last.W - 1, Y: last.Center().Y})
-				want = "Intro\n\nAtlas\n\nReady now\n\n" + i18n.T("report_done") + "\n\n• Checked\n\nAfter"
+				want = "Intro\n\n" + heading + "\n\nReady now\n\n" + i18n.T("report_done") + "\n\n• Checked\n\nAfter"
 			case "all":
 				touchSelectionAction(t, v, i18n.T("chat_select_all"))
 				want = source
