@@ -109,8 +109,9 @@ func (r *Reader) textView(c *ui.Context, body Content, links Links) {
 				ui.Text(body.Text).Style(s.Font("monospace"), s.FontSize(15), s.LineHeight(1.5), s.TextColor(s.Palette.Text)).Selectable()
 				return
 			}
+			// Rebuild the styled text, not the document's loader and image cache.
+			opts := links.Markdown(c, col)
 			ui.DynamicOn(c.Theme, func(theme *ui.Theme) {
-				opts := links.Markdown(c, col)
 				readerTheme(theme, opts.Theme)
 				md := markdown.View(body.Text, opts)
 				if r.Anchor != "" {

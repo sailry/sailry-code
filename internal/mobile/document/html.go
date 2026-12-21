@@ -74,8 +74,8 @@ func (b *browser) close() {
 // Callers keep the source available for export even on unsupported platforms.
 func HTMLView(c *ui.Context, window *mygo.Window, source string) {
 	slot := webSlot(c)
-	state := mountState[browser](slot, "html")
-	onUnmount(slot, state.close)
+	state := new(browser)
+	ui.OnCleanup(state.close)
 	// Keep one native view for this mount. Only reload its page when the
 	// source or the colors embedded in the HTML change.
 	watchTheme(c, func(theme *ui.Theme) {

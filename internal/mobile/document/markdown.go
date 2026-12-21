@@ -2,7 +2,6 @@ package document
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,55 +23,27 @@ type Links struct {
 	Open      func(*ui.Context, Origin, string)
 }
 
-type markupState struct {
-	origin    Origin
-	published []Source
-	ctx       context.Context
-	cancel    context.CancelFunc
-	theme     *ui.Theme
-	options   *markdown.Options
-	images    *markdown.Options
-}
-
-func (s *markupState) close() {
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-}
-
 // Markdown scopes MyGo's URL-keyed image cache to the mounted file or
 // message. Sharing options across chats could resolve the same relative
 // URL to the previous computer's image.
-func (l Links) Markdown(c *ui.Context, container ui.Element) *markdown.Options {
-	state := mountState[markupState](container, "markdown")
-	onUnmount(container, state.close)
+func (l Links) Markdown(c *ui.Context, _ ui.Element) *markdown.Options {
+	var o *markdown.Options
 	watchTheme(c, func(theme *ui.Theme) {
-		if state.options != nil && state.origin == l.Origin && state.ctx == l.Context && slices.Equal(state.published, l.Published) {
-			if state.theme != theme {
-				// Standalone views keep the same options and image cache. Both
-				// image blocks and code fences share this theme pointer.
-				state.theme = theme
-				*state.options.Theme = *viewport.Markdown(theme).Theme
-			}
-			return
+		if o == nil {
+			o = viewport.Markdown(theme)
+		} else {
+			// Code fences and image rows share the mounted theme pointer.
+			*o.Theme = *viewport.Markdown(theme).Theme
 		}
-		state.close()
-		state.published = l.Published
-		state.ctx, state.origin, state.theme = l.Context, l.Origin, theme
-		state.options = viewport.Markdown(state.theme)
-		if l.Context != nil && l.Client != nil && l.Origin.Worktree != "" {
-			ctx, cancel := context.WithCancel(l.Context)
-			state.cancel = cancel
-			state.options.LoadImage = l.loader(ctx)
-		}
-		// One MyGo cache for every image in this document. No Block recursion,
-		// selection owner or mobile OnLink handler inside an image view.
-		state.images = &markdown.Options{Theme: state.options.Theme, LoadImage: state.options.LoadImage, ShareSelection: true}
 	})
-	o := state.options
-	l.bindImages(c, o, state.images)
-	o.OnLink = nil
+	if l.Context != nil && l.Client != nil && l.Origin.Worktree != "" {
+		ctx, cancel := context.WithCancel(l.Context)
+		ui.OnCleanup(cancel)
+		o.LoadImage = l.loader(ctx)
+	}
+	// Do not recurse into Block or inherit the parent link handler.
+	images := &markdown.Options{Theme: o.Theme, LoadImage: o.LoadImage, ShareSelection: true}
+	l.bindImages(c, o, images)
 	if l.Open != nil {
 		scroll := anchorLink(o)
 		o.OnLink = func(dest string) {

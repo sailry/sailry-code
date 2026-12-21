@@ -15,10 +15,7 @@ func watchTheme(c *ui.Context, apply func(*ui.Theme)) {
 	ui.Watch(c.Theme, func(theme, _ *ui.Theme) { apply(theme) })
 }
 
-// Components run once per mount. The current branch owns cleanup, not a frame key.
-func mountState[T any](ui.Element, string) *T { return new(T) }
-func onUnmount(_ ui.Element, close func())    { ui.OnCleanup(close) }
-func webSlot(*ui.Context) ui.Element          { return ui.Box().Style(s.Size(s.Fill), s.Overflow(s.Clip)) }
+func webSlot(*ui.Context) ui.Element { return ui.Box().Style(s.Size(s.Fill), s.Overflow(s.Clip)) }
 func showWebView(_ *ui.Context, view *mygo.WebView) {
 	if view != nil {
 		ui.WebView(view).Style(s.Size(s.Fill))

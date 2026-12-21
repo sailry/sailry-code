@@ -177,4 +177,26 @@ func TestMarkdownImageCacheAndNetworkBoundary(t *testing.T) {
 	if requests.Load() != 1 || !slices.Equal(opened, []string{"img/mark.png", "img/mark.png", "guide.md"}) {
 		t.Fatalf("requests: %d; opened: %q", requests.Load(), opened)
 	}
+
+	reader := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		c.SetThemes(ui.LightTheme(), ui.DarkTheme())
+		new(Reader).View(c, nil, Content{Format: Markdown, Text: "![Mark](img/mark.png)"}, links)
+	}, 390, 844)
+	for _, dark := range []bool{false, true, false} {
+		reader.SetDark(dark)
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			reader.Frame()
+			bounds, found := reader.Find("Mark")
+			if found && reader.Image().RGBAAt(int(bounds.X+66), int(bounds.Y+38)) == pixel {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("reader image missing, dark=%v: %v", dark, reader.Texts())
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("expected one download per document across themes, got %d", requests.Load())
+		}
+	}
 }
