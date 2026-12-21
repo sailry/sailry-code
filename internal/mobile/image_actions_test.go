@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -131,6 +132,97 @@ func TestShareImageLifetime(t *testing.T) {
 	}
 }
 
+func TestImageShareTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := t.TempDir()
+		newShare := func() string {
+			t.Helper()
+			path := filepath.Join(base, "export")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := shareImage(path, "image.png", func(mygo.ShareOptions) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}
+		first := newShare()
+		// Both mtimes lie past the cutoff: simulate a rounded directory
+		// timestamp and a wall-clock rollback after the marker was written.
+		start := time.Now()
+		for path, stamp := range map[string]time.Time{
+			first:               start,
+			filepath.Dir(first): start.Add(time.Second),
+			filepath.Join(filepath.Dir(first), imageShareMarker): start.Add(2 * imageShareLifetime),
+		} {
+			if err := os.Chtimes(path, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(imageShareLifetime / 2)
+		second := newShare()
+		if _, err := os.Stat(first); err != nil {
+			t.Fatal("timer removed an active handoff", err)
+		}
+		time.Sleep(imageShareLifetime / 2)
+		synctest.Wait()
+		if _, err := os.Stat(filepath.Dir(first)); !os.IsNotExist(err) {
+			t.Fatal("wall clock prevented timer cleanup", err)
+		}
+		if _, err := os.Stat(second); err != nil {
+			t.Fatal("first timer reclaimed a different handoff", err)
+		}
+	})
+}
+
+func TestImageShareLinkedBase(t *testing.T) {
+	private := t.TempDir()
+	base := filepath.Join(t.TempDir(), "tmp")
+	if err := os.Symlink(private, base); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, mode := range []string{"timer", "startup"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(base, "export")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := shareImage(path, "image.png", func(mygo.ShareOptions) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(file)
+			if mode == "timer" {
+				expireImageShares(base, filepath.Base(dir), time.Time{})
+			} else {
+				now := time.Now()
+				for _, recent := range []string{dir, filepath.Join(dir, imageShareMarker)} {
+					original, err := os.Stat(recent)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fresh := now.Add(2 * imageShareLifetime)
+					if err := os.Chtimes(recent, fresh, fresh); err != nil {
+						t.Fatal(err)
+					}
+					expireImageShares(base, "", fresh)
+					if _, err := os.Stat(file); err != nil {
+						t.Fatal("startup ignored a recent timestamp", recent, err)
+					}
+					if err := os.Chtimes(recent, original.ModTime(), original.ModTime()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				expireImageShares(base, "", now.Add(2*imageShareLifetime))
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("expired share retained under linked base", err)
+			}
+		})
+	}
+}
+
 func TestImageShareCleanupBoundaries(t *testing.T) {
 	root := t.TempDir()
 	must := func(err error) {
@@ -159,6 +251,9 @@ func TestImageShareCleanupBoundaries(t *testing.T) {
 	must(os.Chtimes(changed, later, later))
 	wrongMarker := newShare()
 	must(os.WriteFile(filepath.Join(filepath.Dir(wrongMarker), imageShareMarker), []byte("someone-else/picture.png"), 0600))
+	for _, file := range []string{unmarked, extra, changed, wrongMarker} {
+		expireImageShares(root, filepath.Base(filepath.Dir(file)), time.Time{})
+	}
 	expired := newShare()
 	expireImageShares(root, "", time.Now().Add(2*imageShareLifetime))
 	if _, err := os.Stat(expired); !os.IsNotExist(err) {
@@ -199,6 +294,7 @@ func TestImageShareCleanupSkipsLinks(t *testing.T) {
 			if err := os.Symlink(target, link); err != nil {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
+			expireImageShares(root, filepath.Base(filepath.Dir(file)), time.Time{})
 			expireImageShares(root, "", time.Now().Add(2*imageShareLifetime))
 			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 				t.Fatal("cleanup removed a link", err)

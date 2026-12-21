@@ -88,7 +88,7 @@ func shareImage(path, name string, share func(mygo.ShareOptions) error) (string,
 	// Start the full grace period after the sheet opens, not on download.
 	now := time.Now()
 	dir.Chtimes(".", now, now)
-	time.AfterFunc(imageShareLifetime, func() { expireImageShares(base, id, time.Now()) })
+	time.AfterFunc(imageShareLifetime, func() { expireImageShares(base, id, time.Time{}) })
 	return file, nil
 }
 
@@ -102,9 +102,8 @@ func cleanupImageShares() {
 }
 
 func expireImageShares(base, only string, now time.Time) {
-	if info, err := os.Lstat(base); err != nil || !info.IsDir() {
-		return
-	}
+	// The platform temp path itself may be a link. Pin it just as shareImage
+	// does, and continue to reject links for every component below it.
 	tmp, err := os.OpenRoot(base)
 	if err != nil {
 		return
@@ -115,23 +114,25 @@ func expireImageShares(base, only string, now time.Time) {
 		return
 	}
 	defer cache.Close()
-	cutoff := now.Add(-imageShareLifetime)
 	if only != "" {
-		expireImageShare(cache, only, cutoff)
+		// AfterFunc already waited the full monotonic lifetime for this ID.
+		// Wall-clock rollback or rounded mtimes must not veto that timer.
+		expireImageShare(cache, only, nil)
 		return
 	}
+	cutoff := now.Add(-imageShareLifetime)
 	entries, err := fs.ReadDir(cache.FS(), ".")
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			expireImageShare(cache, entry.Name(), cutoff)
+			expireImageShare(cache, entry.Name(), &cutoff)
 		}
 	}
 }
 
-func expireImageShare(cache *os.Root, id string, cutoff time.Time) {
+func expireImageShare(cache *os.Root, id string, cutoff *time.Time) {
 	token, ok := strings.CutPrefix(id, "share-")
 	if !ok || len(token) < 26 || strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
 		return
@@ -141,13 +142,15 @@ func expireImageShare(cache *os.Root, id string, cutoff time.Time) {
 		return
 	}
 	defer dir.Close()
-	info, err := dir.Stat(".")
-	if err != nil || info.ModTime().After(cutoff) {
+	marker, err := dir.Lstat(imageShareMarker)
+	if err != nil || !marker.Mode().IsRegular() || marker.Size() > 1024 {
 		return
 	}
-	marker, err := dir.Lstat(imageShareMarker)
-	if err != nil || !marker.Mode().IsRegular() || marker.Size() > 1024 || marker.ModTime().After(cutoff) {
-		return
+	if cutoff != nil {
+		info, err := dir.Stat(".")
+		if err != nil || info.ModTime().After(*cutoff) || marker.ModTime().After(*cutoff) {
+			return
+		}
 	}
 	data, err := dir.ReadFile(imageShareMarker)
 	if err != nil {
