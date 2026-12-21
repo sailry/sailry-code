@@ -6,6 +6,53 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
+// SkippedInputs holds only public identities until the next UI dispatch.
+// A full transcript must not displace a short-lived queue request.
+type SkippedInputs struct {
+	turns    SubmissionHistory
+	requests map[string]string
+	order    []string
+}
+
+func (h *SkippedInputs) Observe(items []Message) {
+	h.turns.Observe(items)
+	for i := range items {
+		m := &items[i]
+		if !m.Queued {
+			continue
+		}
+		id, request := m.Submission(), wire.String(m.QueueItem, "request")
+		if id == "" || request == "" || h.requests[id] != "" {
+			continue
+		}
+		if h.requests == nil {
+			h.requests = make(map[string]string)
+		}
+		if len(h.order) == pageLimit {
+			delete(h.requests, h.order[0])
+			h.order = h.order[1:]
+		}
+		h.order = append(h.order, id)
+		h.requests[id] = request
+	}
+}
+
+func (h SkippedInputs) Messages() []Message {
+	if len(h.turns)+len(h.order) == 0 {
+		return nil
+	}
+	items := make([]Message, 0, len(h.turns)+len(h.order))
+	for id := range h.turns {
+		if h.requests[id] == "" {
+			items = append(items, Message{User: true, Turn: id})
+		}
+	}
+	for _, id := range h.order {
+		items = append(items, Message{User: true, Turn: id, Queued: true, QueueItem: wire.Object{"request": h.requests[id]}})
+	}
+	return items
+}
+
 // SubmissionHistory keeps a bounded set of public input IDs while the
 // receipt is in flight. Replacing a page must not undo an earlier match.
 type SubmissionHistory map[string]bool

@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"strconv"
 	"testing"
 )
 
@@ -60,6 +61,59 @@ func TestQueueHandoffKeepsReceiptEvidence(t *testing.T) {
 				t.Fatalf("old echo reappeared or repeated message lost: %+v", got)
 			}
 		})
+	}
+}
+
+func TestSkippedInputsFullPage(t *testing.T) {
+	var skipped SkippedInputs
+	page := make([]Message, pageLimit)
+	for i := range page {
+		page[i] = Message{User: true, Turn: strconv.Itoa(i)}
+	}
+	skipped.Observe(page)
+	queued := Message{User: true, Queued: true, Turn: "new", Text: "private", QueueItem: record{"request": "req", "preview": "private"}}
+	skipped.Observe(append(page, queued))
+	skipped.Observe(append(page, Message{User: true, Turn: "run", InputTurn: "new"}))
+	skipped.Observe(page)
+	var matches int
+	for _, m := range skipped.Messages() {
+		if m.Text != "" || m.Turn == "run" || len(m.QueueItem) > 1 {
+			t.Fatal("retained payload or execution identity")
+		}
+		if m.Submission() == "new" && m.Queued && m.QueueItem["request"] == "req" {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatal("a full transcript displaced the skipped queue request", matches)
+	}
+}
+
+func TestOutboxWaitsForDispatchedTimeline(t *testing.T) {
+	for _, queued := range []bool{true, false} {
+		p := Outgoing{ID: 1, Session: "one", State: Sending, Text: "same", requestID: "req"}
+		q := &Outbox{items: []envelope{{Outgoing: p, Request: `{"id":"req"}`}}}
+		r := NewRepository(nil)
+		r.outbox = q
+		first := recentPage("one", "b")
+		if queued {
+			first = recentPage("one", "a")
+			object(object(first, "snapshot"), "page")["queue"] = record{"items": []record{{"kind": "task", "turn": "b", "request": "req", "preview": "same"}}}
+		}
+		var skipped SkippedInputs
+		if err := r.Stream(t.Context(), &script{views: []record{first}}, Chat{ID: "one"}, func(v Timeline) {
+			skipped.Observe(v.Items)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		q.finish(envelope{Outgoing: p}, Sent, "b", 1)
+		if got := q.Messages("one"); len(got) != 1 || got[0].State != Sent {
+			t.Fatal("receipt removed a local echo before the UI dispatch", got)
+		}
+		q.Observe("one", skipped.Messages())
+		if got := q.Messages("one"); len(got) != 0 {
+			t.Fatal("dispatched evidence did not settle the receipt", got)
+		}
 	}
 }
 

@@ -116,6 +116,17 @@ func Follow(ctx context.Context, client wire.Client, chat Chat, update func(Time
 // Follow publishes an offline snapshot first. A live page becomes the source
 // of truth for the entire overlapping suffix, including retracted content.
 func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, update func(Timeline)) error {
+	return r.Stream(ctx, client, chat, func(v Timeline) {
+		update(v)
+		if v.Connected {
+			r.observeSubmissions(chat.ID, v.Items)
+		}
+	})
+}
+
+// Stream leaves receipt settlement to the consumer. An asynchronous UI must
+// observe the delivered frame, not remove echoes while it is still queued.
+func (r *Repository) Stream(ctx context.Context, client wire.Client, chat Chat, update func(Timeline)) error {
 	if chat.ID == "" {
 		return errors.New("missing session")
 	}
@@ -190,9 +201,6 @@ func (r *Repository) Follow(ctx context.Context, client wire.Client, chat Chat, 
 				}
 			}
 			offline = r.saveMessages(watch, chat.ID, last)
-			// The UI coalesces snapshots. Record request identities here even
-			// if the frame that contained the queue row is never rendered.
-			r.observeSubmissions(chat.ID, last.Items, false)
 		} else {
 			offline = offlinePage(chat.ID, last)
 			last = Timeline{Items: offline.Items, Started: offline.Started}

@@ -118,23 +118,17 @@ func (a *app) watchThread() {
 		return
 	}
 	th.opening = true
-	client, repo := a.client, a.repo
+	client, repo, host := a.client, a.repo, a.host
 	if repo == nil {
 		repo = inbox.NewRepository(nil)
 	} else if cached, ok := repo.Recent(ch.ID); ok {
 		th.applyTimeline(cached)
 	}
 	go func() {
-		publish := latest(a, th.ctx, func(v inbox.Timeline) {
-			if v.Failed && !th.olderError {
-				a.alerts.toast = i18n.T("chat_history_failed")
-			}
-			th.applyTimeline(v)
-			if v.Connected {
-				a.outbox.Observe(ch.ID, v.Items)
-			}
+		publish := latestTimeline(func(fn func()) { a.post(host, fn) }, func(v inbox.Timeline, skipped []inbox.Message) {
+			a.deliverTimeline(th, ch.ID, v, skipped)
 		})
-		err := repo.Follow(th.ctx, client, ch, publish)
+		err := repo.Stream(th.ctx, client, ch, publish)
 		if err != nil {
 			a.post(th.ctx, func() {
 				th.ready, th.opening = false, false
@@ -155,13 +149,7 @@ func (th *thread) applyTimeline(v inbox.Timeline) {
 	if v.Connected {
 		th.opening = false
 		th.lastTask = v.LastTask
-		if th.composer != nil && th.direct != nil && th.submitting != nil {
-			th.direct.seen.Observe(v.Items)
-			th.direct.visible(v.Items)
-		}
-		th.admitted = slices.DeleteFunc(th.admitted, func(p inbox.Outgoing) bool {
-			return slices.ContainsFunc(v.Items, p.Matches)
-		})
+		th.observeInputs(v.Items)
 	}
 	th.byTurn = nil
 	th.items, th.older, th.loading, th.olderError, th.observer = v.Items, v.Older, v.Loading, v.Failed, v.Observer

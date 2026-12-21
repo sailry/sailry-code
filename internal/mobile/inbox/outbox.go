@@ -365,26 +365,22 @@ func (q *Outbox) Check(id uint64) {
 	}
 }
 
-// Only a server timeline can replace an acknowledged local bubble.
-func (q *Outbox) Observe(id string, messages []Message) {
-	q.observe(id, messages, true)
-}
-
-func (r *Repository) observeSubmissions(id string, messages []Message, settle bool) {
+func (r *Repository) observeSubmissions(id string, messages []Message) {
 	r.mu.Lock()
 	q := r.outbox
 	r.mu.Unlock()
-	q.observe(id, messages, settle)
+	q.Observe(id, messages)
 }
 
-func (q *Outbox) observe(id string, messages []Message, settle bool) {
+// Only a delivered server timeline can replace an acknowledged local bubble.
+func (q *Outbox) Observe(id string, messages []Message) {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !slices.ContainsFunc(q.items, func(e envelope) bool {
-		return e.Session == id && (settle && e.State == Sent || e.State == Sending || e.Request != "")
+		return e.Session == id && (e.State == Sent || e.State == Sending || e.Request != "")
 	}) {
 		return
 	}
@@ -420,13 +416,9 @@ func (q *Outbox) observe(id string, messages []Message, settle bool) {
 			}
 		}
 	}
-	// Do not remove a sent echo on the observer goroutine ahead of the
-	// corresponding foreground frame. Warm reads have no foreground owner.
-	if settle {
-		q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
-			return e.Session == id && e.State == Sent && seen[e.Turn]
-		})
-	}
+	q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
+		return e.Session == id && e.State == Sent && seen[e.Turn]
+	})
 }
 
 func (q *Outbox) persist() error {
