@@ -1239,7 +1239,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 				ui.Dynamic(func() {
 					projection.access.read()
 					detail.review.read()
-					renderTaskDecisionFooter(c, panel, bv, item, ask, mdProps, inset, dialog, size.Width)
+					renderTaskDecisionFooter(c, bv, item, ask, mdProps, inset, dialog, size.Width)
 				})
 			} else if options {
 				taskDecisionBar(c, "ask-footer", inset, dialog).Children(func() {
@@ -1258,8 +1258,8 @@ func taskDecisionBar(c *ui.Context, key string, inset float32, dialog bool) ui.E
 	return footer
 }
 
-func renderTaskDecisionFooter(c *ui.Context, panel ui.Element, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool, width float32) {
-	label, act := taskReviewAction(c, panel, bv, item, bv.canWriteTasks())
+func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool, width float32) {
+	label, act := taskReviewAction(c, bv, item, bv.canWriteTasks())
 	canCancel := !item.Finished() && bv.canWriteTasks()
 	if act == nil && ask == "" && !canCancel {
 		return
@@ -1342,10 +1342,6 @@ func shouldCollapseTaskMarkdown(raw string, maxRunes int) bool {
 	return false
 }
 
-func taskMarkdownPreview(raw string) string {
-	return taskRecordPreviewLine(raw)
-}
-
 func renderCollapsibleTaskMarkdown(c *ui.Context, key, raw string, maxRunes int, mdProps kit.MarkdownProps) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -1358,7 +1354,7 @@ func renderCollapsibleTaskMarkdown(c *ui.Context, key, raw string, maxRunes int,
 	pal := theme.Of(c)
 	card := ui.Column().Key(key).Style(style.Width(style.Fill), style.MinWidth(0), style.Radius(pal.RadiusLg), style.Background(pal.Foreground.Alpha(0.03)), style.BorderWidth(1), style.BorderColor(pal.Border), style.Overflow(style.Clip))
 	expanded := ui.NewSignal(false)
-	preview := taskMarkdownPreview(trimmed)
+	preview := taskRecordPreviewLine(trimmed)
 	card.Children(func() {
 		btn := ui.ButtonBase().Key("toggle").Label(preview).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(10, 12), style.Cursor(style.CursorPointer))
 		btn.Style(style.Hover(style.Background(pal.Hover)))

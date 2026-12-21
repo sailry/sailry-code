@@ -307,7 +307,7 @@ func (d *feedbackDocument) render(c *ui.Context, services view.Services, item se
 			var longBody string
 			if body := strings.TrimSpace(detail.BodyMarkdown); body != "" && body != strings.TrimSpace(item.Title) {
 				if strings.Count(body, "\n") >= 6 || utf8.RuneCountInString(body) > 350 || strings.Contains(body, "```") {
-					preview := taskMarkdownPreview(body)
+					preview := taskRecordPreviewLine(body)
 					if preview != "" && preview != item.Title {
 						ui.Text(preview).Style(style.Width(style.Fill), style.MaxLines(2), style.Ellipsis("…"), style.FontSize(kit.RowFont))
 					}
@@ -404,7 +404,7 @@ func feedbackPreview(c *ui.Context, item service.TriageItem, source string) []st
 			return feedbackMeta(source, ref, i18n.T(c, "tasks_feedback_events", "count", fact.Value))
 		}
 	}
-	line := taskMarkdownPreview(summary.BodyMarkdown)
+	line := taskRecordPreviewLine(summary.BodyMarkdown)
 	if line == item.Title || strings.HasPrefix(line, "{") || strings.HasPrefix(line, "Location:") {
 		line = ""
 	}

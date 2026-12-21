@@ -423,7 +423,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 				if r.body != "" {
 					body := strings.ReplaceAll(r.body, "\n", " ")
 					if r.delivery != nil && r.delivery.State == "sent" {
-						body = taskMarkdownPreview(r.body)
+						body = taskRecordPreviewLine(r.body)
 					}
 					ui.Text(body).Style(style.FontSize(kit.RowFont), style.TextColor(p.SecondaryInk()), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 				}
@@ -656,7 +656,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						v.noticeAction(c, *r.notice, can)
 					case r.task != nil:
 						if r.tab == confirmTab && r.task.NeedsOwnerReview() {
-							if label, act := taskReviewAction(c, footer, b, *r.task, can); act != nil {
+							if label, act := taskReviewAction(c, b, *r.task, can); act != nil {
 								kit.IconButton(c, icons.ListChecks, i18n.T(c, "tasks_menu_open"), 32, false).Key("task").OnClick(func() { v.modal = r.task.ID; v.modalChanged.bump() })
 								kit.PrimaryBusy(c, label, !can, b.reviewActionPending(r.task.ID)).Key("review").OnClick(act)
 								return

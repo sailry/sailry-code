@@ -64,7 +64,6 @@ type boardView struct {
 	invalidateFn      func()
 	updates           map[*ui.Context]func(boardChange)
 	fillContactPrompt func(node protocol.NodeID, contactKey, text string) bool
-	sendContactPrompt func(node protocol.NodeID, contactKey, text string) bool
 	openContact       func(node protocol.NodeID, contactKey string) bool
 	activeContactKey  string
 	readOnly          bool
@@ -153,15 +152,6 @@ func (b *boardView) setFillContactPrompt(fn func(node protocol.NodeID, contactKe
 	}
 	b.mu.Lock()
 	b.fillContactPrompt = fn
-	b.mu.Unlock()
-}
-
-func (b *boardView) setSendContactPrompt(fn func(node protocol.NodeID, contactKey, text string) bool) {
-	if b == nil || fn == nil {
-		return
-	}
-	b.mu.Lock()
-	b.sendContactPrompt = fn
 	b.mu.Unlock()
 }
 

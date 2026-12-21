@@ -371,7 +371,7 @@ func renderTaskGroups(
 func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *taskLinkRouter, item service.Item, sctx *bot.SlotContext, closePopover func()) {
 	allowed := func() bool { return (sctx == nil || sctx.CanWrite) && bv.canWriteTasks() }
 	// Build the merge confirmation under the row's owner, not the menu.
-	label, act := taskReviewAction(c, row, bv, item, true)
+	label, act := taskReviewAction(c, bv, item, true)
 	reply := !item.NeedsOwnerReview() || item.RequestedReviewAction() == service.OwnerActionReply
 	row.ContextMenu(func(m *ui.Menu) {
 		canWrite := allowed()
@@ -590,68 +590,9 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 		}
 		return s.Services.FillSessionDraft(node, target, draft)
 	})
-	b.setSendContactPrompt(func(node protocol.NodeID, key, text string) bool {
-		key = strings.TrimSpace(key)
-		text = strings.TrimSpace(text)
-		if node != s.Node || key == "" || text == "" {
-			return false
-		}
-		if s.Contact.Key == key && s.Contact.SessionID != (protocol.SessionID{}) && s.Services.SendMessage != nil {
-			if s.Services.SendMessage(node, s.Contact.SessionID, view.SendMessageRequest{Text: text}) {
-				return true
-			}
-		}
-		if s.SendContactPrompt != nil {
-			return s.SendContactPrompt(node, key, text)
-		}
-		if s.Services.SendMessage == nil || s.Services.Snapshot == nil {
-			return false
-		}
-		snap, ok := s.Services.Snapshot(node)
-		if !ok || snap == nil || (snap.Node != (protocol.NodeID{}) && snap.Node != node) {
-			return false
-		}
-		if key == service.LeadBot {
-			if chat := b.snapshot().SailryChat; chat != nil && chat.Session != (protocol.SessionID{}) {
-				for _, sess := range snap.Sessions {
-					if sess.ID == chat.Session && !sess.Archived {
-						return s.Services.SendMessage(node, sess.ID, view.SendMessageRequest{Text: text})
-					}
-				}
-			}
-			return false
-		}
-		kind, id, ok := strings.Cut(key, ":")
-		if !ok || kind != "role" && kind != "team" {
-			return false
-		}
-		desk := map[string]string{"role": "bot_desk", "team": "squad_desk"}[kind]
-		var target protocol.SessionID
-		var targetOrder uint64
-		for _, sess := range snap.Sessions {
-			a := sess.Association
-			if sess.Archived || a == nil || a.Namespace != "sailry-code" || a.Kind != desk || a.ID != id || a.Members != nil || sess.Project != nil || sess.Delegation != nil || sess.Config.Resource != nil || sess.Config.Assistant != nil {
-				continue
-			}
-			if kind == "role" && (len(sess.Roles.Profiles) != 1 || sess.Roles.Team != nil || sess.Roles.Profiles[0].ID.String() != id) || kind == "team" && (sess.Roles.Team == nil || sess.Roles.Team.ID.String() != id) {
-				continue
-			}
-			if target == (protocol.SessionID{}) || sess.CreationOrder >= targetOrder {
-				target = sess.ID
-				targetOrder = sess.CreationOrder
-			}
-		}
-		if target == (protocol.SessionID{}) {
-			return false
-		}
-		if s.SelectContact != nil {
-			s.SelectContact(node, key)
-		}
-		return s.Services.SendMessage(node, target, view.SendMessageRequest{Text: text})
-	})
 }
 
-func taskReviewAction(c *ui.Context, anchor ui.Element, bv *boardView, item service.Item, canWrite bool) (string, func()) {
+func taskReviewAction(c *ui.Context, bv *boardView, item service.Item, canWrite bool) (string, func()) {
 	if !item.NeedsOwnerAction() {
 		return "", nil
 	}

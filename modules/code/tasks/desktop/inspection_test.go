@@ -56,7 +56,7 @@ func TestDeliveryCheckStatusAndRetry(t *testing.T) {
 		ui.Dynamic(func() {
 			checks.read()
 			panel := ui.Column().Style(style.Width(style.Fill))
-			_, accept := taskReviewAction(c, panel, b, item, b.canWriteTasks())
+			_, accept := taskReviewAction(c, b, item, b.canWriteTasks())
 			canAccept = accept != nil
 			panel.Children(func() { renderDeliveryChecks(c, b, item) })
 		})
