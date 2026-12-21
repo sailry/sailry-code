@@ -26,6 +26,44 @@ func CheckDatabaseSignals(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+func TestDatabaseConfirmationUsesCurrentLocaleAndOriginalTarget(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	cat := i18n.New(workspaceLocales)
+	visible := ui.NewSignal(true)
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Show(visible, func() { w.renderConfirmDialog(c) })
+	}, 800, 600, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}})
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.SetLocale("en")
+	target := protocol.DatabaseProfile{ID: protocol.DatabaseID{1}, Name: "Fixture"}
+	w.confirmRemoveProfile(target)
+	tt.Frame()
+	if !tt.HasText(cat.In("en", "db_remove_confirm", "name", target.Name)) {
+		t.Fatal(tt.Texts())
+	}
+	visible.Set(false)
+	tt.Frame()
+	target.Name = "Later selection"
+	tt.SetLocale("zh-CN")
+	visible.Set(true)
+	tt.Frame()
+	if !tt.HasText(cat.In("zh-CN", "db_remove_confirm", "name", "Fixture")) || !tt.HasText(cat.In("zh-CN", "db_delete")) {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click(cat.In("zh-CN", "db_cancel")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if w.confirmation != nil || w.confirmOpen {
+		t.Fatal("cancel did not dismiss confirmation")
+	}
+}
+
 func TestDatabaseWorkspaceEntryDoesNotRepublish(t *testing.T) {
 	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
 	defer w.close()

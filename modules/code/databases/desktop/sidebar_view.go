@@ -421,9 +421,9 @@ func (s *dbSidebar) rowMenu(c *ui.Context, m *ui.Menu, v *sidebarList, key dbSid
 	}
 	m.Item(i18n.T(c, "db_sidebar_delete")).Danger().Disabled(locked || multi && len(profiles) == 0).OnClick(func() {
 		if multi {
-			s.owner.confirmRemoveProfiles(c, profiles)
+			s.owner.confirmRemoveProfiles(profiles)
 		} else {
-			s.owner.confirmRemoveProfile(c, profile)
+			s.owner.confirmRemoveProfile(profile)
 		}
 	})
 }

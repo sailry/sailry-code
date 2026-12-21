@@ -59,12 +59,11 @@ type pendingOp struct {
 }
 
 type confirmAction struct {
-	title       string
-	actionLabel string
-	message     string
-	targets     []removeTarget
-	origin      *resultOrigin
-	run         func()
+	titleKey, messageKey string
+	args                 []any
+	targets              []removeTarget
+	origin               *resultOrigin
+	run                  func()
 }
 
 type removeTarget struct {
@@ -908,7 +907,7 @@ func (w *dbWorkspace) copyTableDefinition(dbName string, table protocol.Database
 	})
 }
 
-func (w *dbWorkspace) confirmTableMutation(c *ui.Context, action, dbName string, table protocol.DatabaseTable) {
+func (w *dbWorkspace) confirmTableMutation(action, dbName string, table protocol.DatabaseTable) {
 	profile := w.openedProfile()
 	if profile == nil || profile.ReadOnly || w.locked() {
 		return
@@ -918,8 +917,6 @@ func (w *dbWorkspace) confirmTableMutation(c *ui.Context, action, dbName string,
 	origin := w.makeTableOrigin(dbName, table)
 	labelKey := "db_table_" + action
 	confirmKey := "db_table_" + action + "_confirm"
-	title := i18n.T(c, labelKey)
-	msg := i18n.T(c, confirmKey, "table", name)
 	dbCopy := dbName
 	sqlPrefix := "DELETE FROM "
 	if action == "drop" {
@@ -927,10 +924,8 @@ func (w *dbWorkspace) confirmTableMutation(c *ui.Context, action, dbName string,
 	}
 	sqlText := sqlPrefix + name
 	w.confirmation = &confirmAction{
-		title:       title,
-		actionLabel: title,
-		message:     msg,
-		origin:      origin,
+		titleKey: labelKey, messageKey: confirmKey, args: []any{"table", name},
+		origin: origin,
 		run: func() {
 			cmd, err := queryCommand(origin.profile, &dbCopy, sqlText, false)
 			if err != nil {
@@ -990,7 +985,7 @@ func (w *dbWorkspace) editResultRowSQL(indices []int) {
 	}
 }
 
-func (w *dbWorkspace) confirmDeleteResultRows(c *ui.Context, indices []int) {
+func (w *dbWorkspace) confirmDeleteResultRows(indices []int) {
 	if w.origin == nil || w.origin.table == nil || w.result == nil || w.locked() || w.origin.profile.ReadOnly {
 		return
 	}
@@ -1001,17 +996,10 @@ func (w *dbWorkspace) confirmDeleteResultRows(c *ui.Context, indices []int) {
 		return
 	}
 	origin := w.origin
-	title := i18n.T(c, "db_delete_row")
-	msg := i18n.T(c, "db_delete_row_confirm",
-		"table", sqlTableName(engine, *origin.table),
-		"count", len(rows),
-		"sql", text,
-	)
 	w.confirmation = &confirmAction{
-		title:       title,
-		actionLabel: title,
-		message:     msg,
-		origin:      origin,
+		titleKey: "db_delete_row", messageKey: "db_delete_row_confirm",
+		args:   []any{"table", sqlTableName(engine, *origin.table), "count", len(rows), "sql", text},
+		origin: origin,
 		run: func() {
 			cmd, err := queryCommand(origin.profile, origin.database, text, false)
 			if err != nil {
@@ -1165,16 +1153,13 @@ func (w *dbWorkspace) moveProfiles(ids []protocol.DatabaseID, nextFolder string)
 	moveNext(0, false)
 }
 
-func (w *dbWorkspace) confirmRemoveProfile(c *ui.Context, profile protocol.DatabaseProfile) {
+func (w *dbWorkspace) confirmRemoveProfile(profile protocol.DatabaseProfile) {
 	if w.locked() {
 		return
 	}
 	target := cloneProfile(profile)
-	title := i18n.T(c, "db_delete")
 	w.confirmation = &confirmAction{
-		title:       title,
-		actionLabel: title,
-		message:     i18n.T(c, "db_remove_confirm", "name", target.Name),
+		titleKey: "db_delete", messageKey: "db_remove_confirm", args: []any{"name", target.Name},
 		run: func() {
 			cmd, err := removeCommand(target)
 			if err != nil {
@@ -1212,7 +1197,7 @@ func removeTargetDetail(profile protocol.DatabaseProfile) string {
 	return profile.Folder
 }
 
-func (w *dbWorkspace) confirmRemoveProfiles(c *ui.Context, profiles []protocol.DatabaseProfile) {
+func (w *dbWorkspace) confirmRemoveProfiles(profiles []protocol.DatabaseProfile) {
 	if len(profiles) == 0 || w.locked() {
 		return
 	}
@@ -1233,12 +1218,9 @@ func (w *dbWorkspace) confirmRemoveProfiles(c *ui.Context, profiles []protocol.D
 		targets = append(targets, removeTarget{name: profile.Name, detail: removeTargetDetail(profile)})
 		ids[profile.ID] = struct{}{}
 	}
-	title := i18n.T(c, "db_remove_connections")
 	w.confirmation = &confirmAction{
-		title:       title,
-		actionLabel: title,
-		message:     i18n.T(c, "db_remove_connections_confirm", "count", fmt.Sprint(len(targets))),
-		targets:     targets,
+		titleKey: "db_remove_connections", messageKey: "db_remove_connections_confirm", args: []any{"count", fmt.Sprint(len(targets))},
+		targets: targets,
 		run: func() {
 			for _, profile := range w.profiles {
 				if _, target := ids[profile.ID]; target && profile.Source != nil {

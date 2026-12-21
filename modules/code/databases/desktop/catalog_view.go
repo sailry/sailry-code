@@ -151,6 +151,6 @@ func (w *dbWorkspace) tableMenu(c *ui.Context, m *ui.Menu, cat *dbCatalog, item 
 	}
 	m.Separator()
 	for _, kind := range []string{"clear", "drop"} {
-		m.Item(i18n.T(c, "db_table_"+kind)).Danger().Disabled(w.locked() || p.ReadOnly).OnClick(func() { cat.database = &db; w.confirmTableMutation(c, kind, db, t) })
+		m.Item(i18n.T(c, "db_table_"+kind)).Danger().Disabled(w.locked() || p.ReadOnly).OnClick(func() { cat.database = &db; w.confirmTableMutation(kind, db, t) })
 	}
 }

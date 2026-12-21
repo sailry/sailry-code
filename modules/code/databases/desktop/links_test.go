@@ -55,6 +55,7 @@ func TestDatabaseReferenceFollowsModule(t *testing.T) {
 				})
 			}, 320, 240)
 			defer tester.Close()
+			defer CheckDatabaseSignals(t, tester)
 			tester.SetLocale("en")
 			ready.Set(true)
 			tester.Frame()

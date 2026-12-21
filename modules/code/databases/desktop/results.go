@@ -222,7 +222,7 @@ func (w *dbWorkspace) buildResultRowMenu(c *ui.Context, m *ui.Menu, absRow, col 
 	})
 	m.Item(i18n.T(c, "db_delete_row")).Danger().Disabled(!hasTable || origin.profile.ReadOnly || w.locked()).OnClick(func() {
 		if w.result == result {
-			w.confirmDeleteResultRows(c, indices)
+			w.confirmDeleteResultRows(indices)
 		}
 	})
 }

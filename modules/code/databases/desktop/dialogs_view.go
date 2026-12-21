@@ -318,7 +318,8 @@ func (w *dbWorkspace) renderConfirmDialog(c *ui.Context) {
 		if conf == nil {
 			return kit.Confirmation{}
 		}
-		msg := conf.message
+		title := i18n.T(c, conf.titleKey)
+		msg := i18n.T(c, conf.messageKey, conf.args...)
 		if len(conf.targets) > 0 {
 			var lines []string
 			for _, target := range conf.targets {
@@ -330,7 +331,7 @@ func (w *dbWorkspace) renderConfirmDialog(c *ui.Context) {
 			}
 			msg += "\n\n" + strings.Join(lines, "\n")
 		}
-		return kit.Confirmation{Title: conf.title, Message: msg, Buttons: []string{i18n.T(c, "db_cancel"), conf.actionLabel}, Default: 0, Cancel: 0, Destructive: []int{1}}
+		return kit.Confirmation{Title: title, Message: msg, Buttons: []string{i18n.T(c, "db_cancel"), title}, Default: 0, Cancel: 0, Destructive: []int{1}}
 	}, func(button int) {
 		if button == 1 {
 			w.executeConfirmation()
