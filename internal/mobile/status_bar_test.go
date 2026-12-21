@@ -104,6 +104,7 @@ func TestNotificationReturnsToTranscriptFromTaskSheet(t *testing.T) {
 	if a.alerts.tapped != "" || a.thread != th || !a.transcriptVisible() || v.HasText("Review") {
 		t.Fatalf("same-chat notification left the transcript covered: %q %v", th.statusPanel, v.Texts())
 	}
+	checkAppBindings(t, v)
 }
 
 func TestTaskActionSheetFloatsAboveSafeArea(t *testing.T) {

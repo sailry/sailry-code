@@ -51,6 +51,7 @@ func TestChatSettingsFollowFirstReceipt(t *testing.T) {
 	if a.page != details || a.thread != th {
 		t.Fatal("session requests did not open for the admitted thread")
 	}
+	checkAppBindings(t, v)
 }
 
 func TestToolSummaryUsesTheDeviceLanguage(t *testing.T) {

@@ -11,6 +11,9 @@ import (
 
 func checkAppBindings(t *testing.T, v *ui.Tester) {
 	t.Helper()
+	if disposed := v.DisposedMemos(); len(disposed) > 0 {
+		t.Errorf("disposed memos: %v", disposed)
+	}
 	if len(v.Untracked())+len(v.OwnedWrites())+len(v.StaticEffects())+len(v.StoreWrites()) > 0 {
 		t.Fatalf("untracked reads %v, owned writes %v, static effects %v, store writes %v", v.Untracked(), v.OwnedWrites(), v.StaticEffects(), v.StoreWrites())
 	}

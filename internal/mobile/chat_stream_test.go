@@ -174,8 +174,5 @@ func TestChatStreamRetainsRowsAndReleasesList(t *testing.T) {
 	if th.ctx.Err() == nil || list.Valid() || th.scroll.list != nil || th.scroll.owner != nil || a.thread.scroll.list == nil {
 		t.Fatal("old transcript retained after switching sessions")
 	}
-	if disposed := v.DisposedMemos(); len(disposed) > 0 {
-		t.Fatal(disposed)
-	}
 	checkAppBindings(t, v)
 }
