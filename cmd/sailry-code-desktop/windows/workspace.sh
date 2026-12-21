@@ -11,14 +11,20 @@ cleanup_windows_workspace() {
 }
 trap cleanup_windows_workspace EXIT
 version=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Version}}{{end}}' github.com/egoist/mygo)
-if [[ -n "$version" ]]; then
+if [[ -z "$version" ]]; then
+  echo 'Windows builds require pinned MyGo; remove any MyGo workspace use or replace directive.' >&2
+  exit 1
+elif [[ "$version" != v1.0.0-beta.14 ]]; then
+  echo "Review Windows patches for MyGo $version" >&2
+  exit 1
+else
   # Module metadata can be present before the source has been downloaded.
   go mod download github.com/egoist/mygo
   pinned=$(go list -m -f '{{.Dir}}' github.com/egoist/mygo)
   test -n "$pinned"
   cp -R "$pinned" "$stage/mygo"
   chmod -R u+w "$stage/mygo"
-  GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/mygo" apply --no-index --unidiff-zero "$PWD/cmd/sailry-code-desktop/windows/mygo-device-release.patch"
+  GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/mygo" apply --no-index "$PWD/cmd/sailry-code-desktop/windows/mygo-device-release.patch"
   grep -Fq 'go deviceCall(dev, release)' "$stage/mygo/internal/gpu/d3d11/device/shared.go"
   base=$(go env GOWORK)
   if [[ -f "$base" ]]; then
