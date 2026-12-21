@@ -194,10 +194,11 @@ func (e *connectionEditor) buildSavePayload() (protocol.CommandSaveSshPayload, e
 }
 
 type confirmationDialog struct {
-	titleKey string
-	text     string
-	items    []string
-	run      func(c *ui.Context)
+	titleKey   string
+	messageKey string
+	args       []any
+	items      []string
+	run        func(c *ui.Context)
 }
 
 type fileEditDialog struct {

@@ -82,9 +82,11 @@ func (p *sshPage) renderDialogFrame(c *ui.Context, key string, title string, wid
 			return 640
 		}), style.MinHeight(0), style.Gap(0)).Children(func() {
 			kit.DialogHeader(c, title)
-			body()
+			// Dialog content mounts outside the page's tracked scope. Draft values
+			// stay in their own bindings and do not rebuild the form while typing.
+			ui.Dynamic(body)
 			if footer != nil {
-				kit.DialogFooter(c, footer)
+				kit.DialogFooter(c, func() { ui.Dynamic(footer) })
 			}
 		})
 	})
@@ -158,13 +160,13 @@ func (p *sshPage) renderHostKeyDialog(c *ui.Context, hk protocol.SshOutcomeHostK
 }
 
 func (p *sshPage) renderConfirmDialog(c *ui.Context, dlg *confirmationDialog) {
-	title := i18n.T(c, dlg.titleKey)
-	msg := dlg.text
-	if len(dlg.items) > 0 {
-		msg += "\n\n" + strings.Join(dlg.items, "\n")
-	}
 	open := ui.NewSignal(true)
 	kit.Confirm(c, open, func() kit.Confirmation {
+		title := i18n.T(c, dlg.titleKey)
+		msg := i18n.T(c, dlg.messageKey, dlg.args...)
+		if len(dlg.items) > 0 {
+			msg += "\n\n" + strings.Join(dlg.items, "\n")
+		}
 		return kit.Confirmation{
 			Title:       title,
 			Message:     msg,
@@ -199,7 +201,6 @@ func draftValue[T comparable](field *T) *ui.Signal[T] {
 }
 
 func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
-	pal := theme.Of(c)
 	locked := p.locked()
 	picking := ed.pickingKey
 	titleKey := "ssh_new"
@@ -281,7 +282,8 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 					ui.TextInput(draftValue(&ed.username)).Placeholder(i18n.T(c, "ssh_form_username_hint")).Key("in").Label(i18n.T(c, "ssh_username")).Disabled(locked).Style(style.Width(style.Fill))
 				})
 
-				ui.DynamicOn(auth.Get, func(idx int) {
+				ui.Dynamic(func() {
+					idx := auth.Get()
 					if idx < 0 || idx >= len(authOrder) {
 						return
 					}
@@ -365,7 +367,7 @@ func (p *sshPage) renderEditorDialog(c *ui.Context, ed *connectionEditor) {
 				})
 
 				if ed.original.Revision > 0 {
-					ui.Text(i18n.T(c, "ssh_keep_credential")).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
+					ui.Text(i18n.T(c, "ssh_keep_credential")).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
 				}
 				p.renderUncertainFeedback(c)
 			})

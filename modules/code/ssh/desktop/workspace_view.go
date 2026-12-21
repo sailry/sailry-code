@@ -75,8 +75,8 @@ func (p *sshPage) render(c *ui.Context) {
 	root := ui.Box().Key("ssh-workspace-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
 	root.Children(func() {
 		ui.Column().Key("ssh-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() {
-			ui.DynamicOn(s.recovery.Get, func(r recoveryState) {
-				if r.visible {
+			ui.Dynamic(func() {
+				if s.recovery.Get().visible {
 					p.renderUnknownRecoveryBar(c)
 				}
 			})
@@ -94,7 +94,7 @@ func (p *sshPage) render(c *ui.Context) {
 					case hasActive:
 						p.renderTerminalArea(c, active)
 					default:
-						ui.DynamicOn(s.locked.Get, func(bool) { p.renderLanding(c) })
+						ui.Dynamic(func() { s.locked.Get(); p.renderLanding(c) })
 					}
 				})
 			})

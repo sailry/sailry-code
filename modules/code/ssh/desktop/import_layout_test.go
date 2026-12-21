@@ -49,9 +49,10 @@ func TestSSHImportLongKeyLayout(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		p.renderImportDialog(c, dlg)
+		p.renderDialogs(c)
 	}, 800, 720, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 	visible := func(role ui.AccessRole, name string) ui.Rect {

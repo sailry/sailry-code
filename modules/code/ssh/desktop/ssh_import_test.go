@@ -41,7 +41,7 @@ func TestSSHImportHintCardRendersTextAndHandlesActions(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Dark)
-		sidebar.renderImportHintCard(c, false, cb)
+		ui.Dynamic(func() { sidebar.renderImportHintCard(c, false, cb) })
 	}, 360, 140, ui.TesterOptions{})
 	defer tester.Close()
 	tester.SetLocale("zh-CN")

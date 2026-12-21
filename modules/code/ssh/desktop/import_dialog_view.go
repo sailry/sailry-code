@@ -88,7 +88,8 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 			}
 
 			ui.Row().Key("controls").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.DynamicOn(count.Get, func(n int) {
+				ui.Dynamic(func() {
+					n := count.Get()
 					selectable := 0
 					for i := range dlg.entries {
 						if dlg.entries[i].status != "imported" {
@@ -151,7 +152,8 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 							key := ui.NewSignal(entry.keyPath)
 							item.Style(style.When(checked, style.Background(pal.Foreground.Alpha(0.02))))
 							item.Children(func() {
-								ui.DynamicOn(status[idx].Get, func(string) {
+								ui.Dynamic(func() {
+									status[idx].Get()
 									ui.Row().Key("header").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 										ui.Checkbox(checked, "").Key("sel").Label(entry.host.Alias).Disabled(locked || entry.status == "imported").Style(style.Shrink(0))
 										target := fmt.Sprintf("%s@%s:%d", entry.host.Username, entry.host.Host, entry.host.Port)
@@ -175,7 +177,8 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 									})
 
 									ui.Row().Key("badges").Style(style.Width(style.Fill), style.Padding(4, 0, 0, 26), style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
-										ui.DynamicOn(key.Get, func(string) {
+										ui.Dynamic(func() {
+											key.Get()
 											if entry.keyName != "" {
 												renderImportBadge(c, "key", entry.keyName, pal.MutedForeground, pal.Foreground.Alpha(0.06)).Style(style.MaxWidth(180))
 											} else {
@@ -195,7 +198,10 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 										}
 									})
 
-									ui.Show(expanded, func() {
+									ui.Dynamic(func() {
+										if !expanded.Get() {
+											return
+										}
 										rowLocked := locked || entry.status == "imported"
 										rowKeyOpts := slices.Clone(keyOpts)
 										if entry.host.KeyPath != "" && !slices.ContainsFunc(rowKeyOpts, func(opt kit.SelectOption) bool { return opt.Value == entry.host.KeyPath }) {
@@ -236,7 +242,8 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 												}
 												key.Set(entry.keyPath)
 											})
-											ui.DynamicOn(key.Get, func(string) {
+											ui.Dynamic(func() {
+												key.Get()
 												if entry.keyPath != "" && entry.encrypted {
 													kit.SecretInput(c, draftValue(&entry.passphrase), draftValue(&entry.showPass), kit.SecretInputProps{
 														Label:       i18n.T(c, "ssh_passphrase"),
@@ -283,7 +290,8 @@ func (p *sshPage) renderImportDialog(c *ui.Context, dlg *sshImportDialog) {
 			})
 			return
 		}
-		ui.DynamicOn(count.Get, func(count int) {
+		ui.Dynamic(func() {
+			count := count.Get()
 			confirmLabel := i18n.T(c, "ssh_import_confirm", "count", count)
 			if dlg.importing {
 				confirmLabel = i18n.T(c, "ssh_import_importing")

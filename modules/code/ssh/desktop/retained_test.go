@@ -77,6 +77,38 @@ func TestSSHFolderDialogRetainsDraftAcrossLocaleAndTheme(t *testing.T) {
 	}
 }
 
+func TestSSHEditorKeepsInputAcrossThemeAndPublish(t *testing.T) {
+	p := newSSHPage(t.Context(), view.Services{}, newTransferStore(), newSSHSidebar())
+	defer p.close()
+	p.connected = true
+	p.openEditor(nil, "")
+	cat := i18n.New(Locales)
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.renderDialogs(c)
+	}, 800, 960)
+	defer tt.Close()
+	defer checkSSHSignals(t, tt)
+	tt.SetLocale("en")
+	tt.Frame()
+	label := cat.In("en", "settings_name")
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Build")
+	p.publish()
+	theme.Apply(c, "", theme.Dark)
+	tt.Frame()
+	tt.Type(" host")
+	tt.Frame()
+	if input, ok := tt.AccessByRole(ui.RoleTextField, label); !ok || input.Value != "Build host" || p.editor.name != input.Value {
+		t.Fatalf("draft lost focus or edits: %+v", input)
+	}
+}
+
 func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	var mounts, renders, releases, conversations, headers, bodies, closes int
 	visible := ui.NewSignal(false)

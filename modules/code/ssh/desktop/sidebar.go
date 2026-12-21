@@ -369,10 +369,12 @@ func (s *sshSidebar) render(c *ui.Context, profiles []protocol.SshProfile, conne
 									if !hovered || locked {
 										return
 									}
-									kit.IconButton(c, icons.Plus, i18n.T(c, "ssh_sidebar_new_in_folder"), 20, false).Key("add-in-folder").Style(style.TextColor(theme.Of(c).MutedForeground)).OnClick(func() {
-										if cb.NewConnection != nil {
-											cb.NewConnection(c, folderName)
-										}
+									ui.Dynamic(func() {
+										kit.IconButton(c, icons.Plus, i18n.T(c, "ssh_sidebar_new_in_folder"), 20, false).Key("add-in-folder").Style(style.TextColor(theme.Of(c).MutedForeground)).OnClick(func() {
+											if cb.NewConnection != nil {
+												cb.NewConnection(c, folderName)
+											}
+										})
 									})
 								},
 								Menu: func(m *ui.Menu) {

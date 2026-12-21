@@ -37,8 +37,16 @@ func TestSSHRemoveSelectedConfirmationUsesSystemDialog(t *testing.T) {
 		}
 	}, 640, 390, ui.TesterOptions{})
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
+	for _, lang := range []string{"zh-CN", "en"} {
+		tester.SetLocale(lang)
+		tester.Frame()
+		if !strings.Contains(strings.Join(tester.Texts(), "\n"), cat.In(lang, "ssh_remove_selected_confirm", "count", len(ids))) {
+			t.Fatal(tester.Texts())
+		}
+	}
 	allText := strings.Join(tester.Texts(), "\n")
 	for _, want := range []string{
 		"Saved fixture 01 (fixture@example.invalid:22)",
@@ -72,9 +80,10 @@ func TestSSHEditorDisablesProjectSharingWithoutProjects(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		p.renderEditorDialog(c, ed)
+		p.renderDialogs(c)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -131,9 +140,10 @@ func TestSSHEditorProjectSharingDraftFallbackWithoutProjects(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		p.renderEditorDialog(c, ed)
+		p.renderDialogs(c)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 
@@ -166,9 +176,10 @@ func TestSSHEditorEnablesProjectSharingWhenProjectsExist(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
-		p.renderEditorDialog(c, ed)
+		p.renderDialogs(c)
 	}, 800, 1000, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
 	tester.SetLocale("en")
 	tester.Frame()
 

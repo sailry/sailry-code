@@ -1330,8 +1330,8 @@ func (p *sshPage) promptRemoveProfile(c *ui.Context, id protocol.SshID) {
 	}
 	p.selected = profile.ID
 	p.confirmation = &confirmationDialog{
-		titleKey: "settings_delete",
-		text:     i18n.T(c, "ssh_remove_confirm", "name", profile.Name),
+		titleKey:   "settings_delete",
+		messageKey: "ssh_remove_confirm", args: []any{"name", profile.Name},
 		run: func(c *ui.Context) {
 			p.removeProfilesSequentially(c, []profileRef{{id: profile.ID, revision: profile.Revision}})
 		},
@@ -1357,10 +1357,10 @@ func (p *sshPage) promptRemoveSelected(c *ui.Context, ids []protocol.SshID) {
 		return
 	}
 	p.confirmation = &confirmationDialog{
-		titleKey: "settings_delete",
-		text:     i18n.T(c, "ssh_remove_selected_confirm", "count", len(refs)),
-		items:    labels,
-		run:      func(c *ui.Context) { p.removeProfilesSequentially(c, refs) },
+		titleKey:   "settings_delete",
+		messageKey: "ssh_remove_selected_confirm", args: []any{"count", len(refs)},
+		items: labels,
+		run:   func(c *ui.Context) { p.removeProfilesSequentially(c, refs) },
 	}
 }
 
@@ -1450,9 +1450,9 @@ func (p *sshPage) submitTransferFile(c *ui.Context, direction protocol.SshDirect
 	}
 	if direction == protocol.SshDirectionUpload {
 		p.confirmation = &confirmationDialog{
-			titleKey: "ssh_upload",
-			text:     i18n.T(c, "ssh_upload_confirm", "path", dlg.remotePath),
-			run:      run,
+			titleKey:   "ssh_upload",
+			messageKey: "ssh_upload_confirm", args: []any{"path", dlg.remotePath},
+			run: run,
 		}
 		return
 	}
@@ -1709,8 +1709,8 @@ func (p *sshPage) runFileAction(c *ui.Context, b *sftpBrowser, action, target st
 			return
 		}
 		p.confirmation = &confirmationDialog{
-			titleKey: "settings_delete",
-			text:     i18n.T(c, "ssh_files_delete_confirm") + "\n" + strings.Join(paths, "\n"),
+			titleKey:   "settings_delete",
+			messageKey: "ssh_files_delete_confirm", items: paths,
 			run: func(c *ui.Context) {
 				cmds := make([]protocol.Command, 0, len(paths))
 				for _, item := range paths {
