@@ -79,7 +79,7 @@ func (a *app) canRetryThumbnail(p *linkedDocument) bool {
 // A failed thumbnail never opts the reader into an original download. Check
 // the live descriptor again on tap, since the connection can change mid-view.
 func (a *app) canViewOriginal(p *linkedDocument) bool {
-	if !a.canRetryThumbnail(p) || p.ctx.Err() != nil || p.loading || p.original != nil ||
+	if a.reader != p || !a.canRetryThumbnail(p) || p.ctx.Err() != nil || p.loading || p.original != nil ||
 		errors.Is(p.issue, wire.ErrFileChanged) || errors.Is(p.issue, document.ErrUnavailable) {
 		return false
 	}

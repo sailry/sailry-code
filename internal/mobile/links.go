@@ -19,21 +19,22 @@ import (
 )
 
 type linkedDocument struct {
-	owner      *app
-	textReady  func() bool
-	ctx        context.Context
-	cancel     context.CancelFunc
-	from       *linkedDocument
-	source     document.Source
-	attachment *inbox.Attachment
-	view       document.Reader
-	navigation uint64
-	content    document.Content
-	loading    bool
-	localMiss  bool
-	original   []byte // Verified attachment bytes, never a thumbnail.
-	issue      error
-	box        lightbox
+	owner             *app
+	textReady         func() bool
+	ctx               context.Context
+	cancel            context.CancelFunc
+	from              *linkedDocument
+	source            document.Source
+	attachment        *inbox.Attachment
+	attachmentVersion uint64 // Last timeline checked for an authenticated descriptor.
+	view              document.Reader
+	navigation        uint64
+	content           document.Content
+	loading           bool
+	localMiss         bool
+	original          []byte // Verified attachment bytes, never a thumbnail.
+	issue             error
+	box               lightbox
 	saveState
 }
 
@@ -211,7 +212,7 @@ func (a *app) pushReader(ctx context.Context, d document.Source) *linkedDocument
 }
 
 func (a *app) loadDocument(p *linkedDocument) {
-	if p.loading || p.ctx.Err() != nil {
+	if a.reader != p || p.loading || p.ctx.Err() != nil {
 		return
 	}
 	p.loading, p.issue = true, nil
@@ -283,6 +284,9 @@ func previewFailure(issue error, format document.Format) (string, bool) {
 // Save an authenticated original. A rendered bitmap or truncated preview
 // must never be written as the source file.
 func (a *app) saveDocument(p *linkedDocument) {
+	if a.reader != p || p.ctx.Err() != nil {
+		return
+	}
 	d, client, source := p.source, a.client, p.content.Text
 	name := publicationName(d)
 	if d.ArtifactID != "" {

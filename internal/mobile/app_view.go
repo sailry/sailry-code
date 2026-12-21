@@ -48,8 +48,12 @@ func (a *app) observe() {
 func (a *app) changed() {
 	// Publish the authenticated descriptor with the model, before any reader
 	// (including a PDF sheet) evaluates availability or save actions.
-	if p := a.reader; p != nil && p.attachment != nil && a.thread != nil && p.ctx.Err() == nil && attachmentRevision(*p.attachment) == "" {
-		*p.attachment = a.thread.liveAttachment(*p.attachment)
+	if p, th := a.reader, a.thread; p != nil && p.attachment != nil && th != nil && p.attachmentVersion != th.timelineVersion && p.source.Session == th.chat.ID && p.ctx.Err() == nil {
+		// Cache misses too: a suspended reader catches up once on return.
+		p.attachmentVersion = th.timelineVersion
+		if attachmentRevision(*p.attachment) == "" {
+			*p.attachment = th.liveAttachment(*p.attachment)
+		}
 	}
 	if a.changes != nil {
 		a.changes.Notify()

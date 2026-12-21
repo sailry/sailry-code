@@ -64,6 +64,12 @@ func TestGeneratedImageLinkPreservesReaderAndTurn(t *testing.T) {
 	if nested == guide || nested.from != guide || nested.attachment == nil || nested.attachment.Name() != photo.Name() || nested.source.Turn != o.Turn || nested.source.Worktree != o.Worktree || guide.ctx.Err() != nil {
 		t.Fatal("the image link did not keep the source document or resolve its turn")
 	}
+	guide.issue = wire.ErrFileChanged
+	a.loadDocument(guide)
+	a.saveDocument(guide)
+	if guide.loading || guide.saving || guide.issue != wire.ErrFileChanged || a.reader != nested {
+		t.Fatal("covered reader accepted stale retry or save")
+	}
 	a.back()
 	if nested.ctx.Err() == nil || a.reader != guide || guide.ctx.Err() != nil || guide.view.Anchor != "screenshots" || th.menu != "artifacts" || th.draft != "Preserve this text" || a.transcriptVisible() {
 		t.Fatal("back from a generated image must preserve its document, menu and draft")

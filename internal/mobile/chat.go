@@ -29,6 +29,7 @@ type thread struct {
 	ctx                        context.Context
 	cancel                     context.CancelFunc
 	items                      []inbox.Message
+	timelineVersion            uint64
 	admitted                   []inbox.Outgoing
 	byTurn                     map[string][]inbox.Publication
 	question                   inbox.QuestionPreview
@@ -150,6 +151,7 @@ func (a *app) watchThread() {
 }
 
 func (th *thread) applyTimeline(v inbox.Timeline) {
+	th.timelineVersion++
 	th.updatePosition(v)
 	if v.Connected {
 		th.opening = false

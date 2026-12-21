@@ -55,7 +55,10 @@ func TestPDFReconnectEnablesOpenWithoutDownloading(t *testing.T) {
 	file := func(revision string) inbox.Attachment {
 		return inbox.Attachment{Item: wire.Object{"id": "report", "spec": wire.Object{"name": "report.pdf", "media_type": "application/pdf", "size": 20, "revision": revision}}}
 	}
-	a.openMedia(file(""), "turn", "tree")
+	live := file(strings.Repeat("a", 64))
+	placeholder := file("")
+	placeholder.Item["local_fingerprint"] = wire.AttachmentFingerprint(live.Item, nil)
+	a.openMedia(placeholder, "turn", "tree")
 	a.changed()
 	v.Frame()
 	check := func(disabled bool) {
@@ -66,8 +69,25 @@ func TestPDFReconnectEnablesOpenWithoutDownloading(t *testing.T) {
 		}
 	}
 	check(true)
-	a.thread.items = []inbox.Message{{ID: "msg", Files: []inbox.Attachment{file("live")}}}
-	a.thread.ready, a.overview.Connected = true, true
+	a.overview.Connected = true
+	items := []inbox.Message{{ID: "msg", Files: []inbox.Attachment{file(strings.Repeat("b", 64))}}}
+	a.thread.applyTimeline(inbox.Timeline{Connected: true, Items: items})
+	a.changed()
+	// A pending item cannot be rebound by incidental UI notifications.
+	items[0].Files[0] = live
+	for range 8 {
+		a.changed()
+	}
+	v.Frame()
+	check(true)
+	parent := a.reader
+	a.pushReader(parent.ctx, document.Source{Path: "child.md"})
+	a.thread.applyTimeline(inbox.Timeline{Connected: true, Items: items})
+	a.changed()
+	if attachmentRevision(*parent.attachment) != "" {
+		t.Fatal("covered reader was rebound")
+	}
+	a.dismissDocument()
 	a.changed()
 	v.Frame()
 	check(false)

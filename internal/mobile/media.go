@@ -189,7 +189,7 @@ func (a *app) openMedia(f inbox.Attachment, turn, tree string) {
 	d := document.Source{Session: th.chat.ID, Turn: turn, Worktree: cmp.Or(tree, th.chat.Worktree)}
 	if p := a.pushReader(th.ctx, d); p != nil {
 		f = th.liveAttachment(f)
-		p.attachment = &f
+		p.attachment, p.attachmentVersion = &f, th.timelineVersion
 		th.inputSeq++
 	}
 }
@@ -362,7 +362,7 @@ func (a *app) runSave(parent context.Context, state *saveState, save func(contex
 }
 
 func (a *app) saveMedia(p *linkedDocument, data []byte) {
-	if p.saving || p.saved || p.ctx.Err() != nil || data == nil && !a.canTransfer(*p.attachment) {
+	if a.reader != p || p.saving || p.saved || p.ctx.Err() != nil || data == nil && !a.canTransfer(*p.attachment) {
 		return
 	}
 	client, _ := a.client.(mediaClient)

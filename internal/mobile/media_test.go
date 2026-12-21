@@ -93,8 +93,7 @@ func TestAttachmentOfflineAndCache(t *testing.T) {
 		t.Fatal(v.Texts())
 	}
 	live := inbox.Attachment{Item: wire.Object{"id": "a", "spec": wire.Object{"name": "design.png", "media_type": "image/png", "size": 12288, "revision": "r"}}}
-	th.items[0].Files[0] = live
-	th.ready = true
+	th.applyTimeline(inbox.Timeline{Connected: true, Items: []inbox.Message{{ID: "m", Files: []inbox.Attachment{live}}}})
 	asset := &mediaAsset{id: "a", revision: "r", bitmap: signInPreview().bitmap}
 	th.media.recent = []*mediaAsset{asset}
 	a.changed()
@@ -398,6 +397,13 @@ func TestAttachmentViewOriginalAfterThumbnailFailure(t *testing.T) {
 	}
 	a.overview.Connected = true
 	p.issue = io.ErrUnexpectedEOF
+	child := a.pushReader(p.ctx, document.Source{Path: "child.md"})
+	a.viewOriginal(p)
+	a.saveMedia(p, nil)
+	if p.loading || p.saving || p.issue != io.ErrUnexpectedEOF || len(probe.thumb) != 0 || a.reader != child {
+		t.Fatal("a covered attachment started a transfer")
+	}
+	a.dismissDocument()
 	a.changed()
 	v.Frame()
 	tap(t, v, title)
