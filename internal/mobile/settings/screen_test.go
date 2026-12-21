@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -124,6 +125,33 @@ func TestModelEditorsAndDiscovery(t *testing.T) {
 	tap(t, v, "gpt-5.4", "Add selected")
 	if page.page != "channel" || !v.HasText("gpt-4.1") || !v.HasText("gpt-5.4") {
 		t.Fatalf("selection lost across filtering: %v", v.Texts())
+	}
+}
+
+func TestUsageReportRefreshPreservesScroll(t *testing.T) {
+	page := New(t.Context(), nil, "usage", nil, func() {})
+	defer page.Close()
+	v := newScreen(t, page, 390, 740, true)
+	publish := func(n int) {
+		page.usage.groups = make([]obj, 50)
+		for i := range page.usage.groups {
+			page.usage.groups[i] = obj{"name": fmt.Sprintf("Group %02d (%d)", i, n), "metrics": obj{"tokens": obj{"input": n}}}
+		}
+		page.publishUsage()
+		v.Frame()
+		v.Advance(time.Second)
+	}
+	publish(1)
+	scroll(v, 190, 540, 720)
+	v.Advance(time.Second)
+	before, ok := v.Find("Group 12 (1)")
+	if !ok || before.Y < 100 || before.Y > 700 {
+		t.Fatalf("did not reach ranking: %v %v", before, v.Texts())
+	}
+	publish(2)
+	after, ok := v.Find("Group 12 (2)")
+	if !ok || before.Y != after.Y {
+		t.Fatalf("report update moved group: %v -> %v", before, after)
 	}
 }
 
