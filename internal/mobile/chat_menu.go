@@ -157,6 +157,9 @@ func (a *app) chatAction(kind string, data wire.Object, done func(wire.Object)) 
 func (a *app) finishChatAction(th *thread, kind string, done func(wire.Object), reply wire.Object, err error) {
 	defer a.finishFailure()
 	th.sending = false
+	if th.retired {
+		return
+	}
 	if a.thread != th || a.page != chat {
 		done = nil
 	}

@@ -14,6 +14,8 @@ import (
 // Outgoing drafts belong to the host, not to the currently visible screen.
 // Keep the original request until admission is definitive.
 type composer struct {
+	retired                         bool
+	cancelSend                      context.CancelFunc
 	quote                           *messageQuote
 	editing                         uint64 // reserved text outbox slot
 	pending                         *pendingAction
@@ -29,12 +31,12 @@ type composer struct {
 func (d *composer) empty() bool {
 	return d.quote == nil && strings.TrimSpace(d.draft) == "" && len(d.files) == 0
 }
-func (d *composer) locked() bool { return d.sending || d.request != "" || d.attaching }
+func (d *composer) locked() bool { return d.retired || d.sending || d.request != "" || d.attaching }
 
 func (a *app) submit(turn string) {
 	th := a.thread
 	d := th.composer
-	if d.sending || d.attaching || d.pending != nil || d.request != "" && turn != "" || turn == "" && d.empty() && d.request == "" {
+	if d.retired || d.sending || d.attaching || d.pending != nil || d.request != "" && turn != "" || turn == "" && d.empty() && d.request == "" {
 		return
 	}
 	ch := a.currentChat()
@@ -101,81 +103,116 @@ func (a *app) submit(turn string) {
 	d.sending, d.issue = true, ""
 	th.menu = ""
 	client, overview, host, request := a.client, a.overview, a.host, d.request
-	echo, quote := d.direct, d.quote
+	send := directSend{chat: ch, draft: draft, turn: turn, request: request, echo: d.direct, quote: d.quote}
+	live, cancel := context.WithCancel(host)
+	d.cancelSend = cancel
 	go func() {
-		var staged *inbox.Attachment
-		if turn == "" && request == "" && quote != nil && quote.image != nil {
-			file, err := quote.stage(host, client, ch)
-			if err != nil {
-				a.post(host, func() {
-					d.restoreSubmission()
-					d.sending, d.issue = false, i18n.T("attachment_upload_failed")
-					a.finishFailure()
-				})
-				return
-			}
-			staged = &file
-			draft.Files = append(draft.Files, file)
-		}
-		ctx, cancel := context.WithTimeout(host, 45*time.Second)
 		defer cancel()
-		var err error
-		var admitted inbox.Chat
-		switch {
-		case request != "":
-			// Keep the original image in the local queue preview, but only
-			// resolve the retained request. Never stage or submit it again.
-			if quote != nil && quote.staged != nil {
-				draft.Files = append(draft.Files, *quote.staged)
-			}
-			admitted, err = inbox.Check(ctx, client, ch, request)
-		case turn != "":
-			err = inbox.Stop(ctx, client, ch, turn)
-		case ch.ID == "":
-			admitted, err = inbox.Start(ctx, client, overview, ch, draft)
-		default:
-			admitted, err = inbox.SubmitTurnWithID(ctx, client, ch, draft, echo.prepared)
-		}
-		a.post(host, func() {
-			defer a.finishFailure()
-			d.sending = false
-			if err != nil {
-				if staged != nil {
-					quote.staged = staged
-				}
-				d.restoreSubmission()
-				th.commandFailed(err, turn == "", nil)
-				return
-			}
-			if turn != "" {
-				th.stopped = turn
-				return
-			}
-			// A late receipt may follow a revocation and a new draft for this chat.
-			if key := draftKey(ch); a.drafts[key] == d {
-				delete(a.drafts, key)
-			}
-			*d = composer{}
-			active := a.thread
-			if active == nil || active.composer != d {
-				return
-			}
-			if !echo.observed(admitted.ReceiptTurn()) {
-				active.rememberSubmission(admitted, draft)
-			}
-			if active.active() == "" {
-				active.scroll.ScrollToEnd()
-			}
-			if ch.ID == "" && admitted.ID != "" {
-				if admitted.Title == "" {
-					admitted.Title = ch.Title
-				}
-				active.chat = admitted
-				a.watchThread()
-			}
-			a.drafts[draftKey(active.chat)] = d
-		})
+		admitted, err := send.run(host, live, client, overview)
+		a.post(host, func() { a.finishSend(th, send, admitted, err) })
 	}()
+}
+
+// Only the worker mutates this snapshot, then hands it back to the UI.
+type directSend struct {
+	chat          inbox.Chat
+	draft         inbox.Draft
+	turn, request string
+	echo          *directEcho
+	quote         *messageQuote
+	staged        *inbox.Attachment
+	uploadFailed  bool
+}
+
+func (s *directSend) run(host, live context.Context, client wire.Client, overview inbox.Overview) (inbox.Chat, error) {
+	if err := live.Err(); err != nil {
+		return inbox.Chat{}, err
+	}
+	if s.turn == "" && s.request == "" && s.quote != nil && s.quote.image != nil {
+		// Let an in-flight upload return its ID even if access ends. Never
+		// start a submission for an invalidated draft after the transfer.
+		file, err := s.quote.stage(host, client, s.chat)
+		if err != nil {
+			s.uploadFailed = true
+			return inbox.Chat{}, err
+		}
+		s.staged = &file
+		s.draft.Files = append(s.draft.Files, file)
+	}
+	if err := live.Err(); err != nil {
+		return inbox.Chat{}, err
+	}
+	ctx, cancel := context.WithTimeout(host, 45*time.Second)
+	defer cancel()
+	switch {
+	case s.request != "":
+		// Only resolve the retained request. Never stage or submit it again.
+		if s.quote != nil && s.quote.staged != nil {
+			s.draft.Files = append(s.draft.Files, *s.quote.staged)
+		}
+		return inbox.Check(ctx, client, s.chat, s.request)
+	case s.turn != "":
+		return inbox.Chat{}, inbox.Stop(ctx, client, s.chat, s.turn)
+	case s.chat.ID == "":
+		return inbox.Start(ctx, client, overview, s.chat, s.draft)
+	default:
+		return inbox.SubmitTurnWithID(ctx, client, s.chat, s.draft, s.echo.prepared)
+	}
+}
+
+func (a *app) finishSend(th *thread, send directSend, admitted inbox.Chat, err error) {
+	defer a.finishFailure()
+	d := th.composer
+	d.sending, d.cancelSend = false, nil
+	if d.retired {
+		if d.submitting != nil {
+			a.retiringDrafts--
+			if err != nil {
+				a.releaseDraftFiles(d, send.staged)
+			}
+			d.submitting, d.quote = nil, nil
+		}
+		return
+	}
+	if err != nil {
+		if send.staged != nil {
+			send.quote.staged = send.staged
+		}
+		d.restoreSubmission()
+		if send.uploadFailed {
+			d.issue = i18n.T("attachment_upload_failed")
+		} else {
+			th.commandFailed(err, send.turn == "", nil)
+		}
+		return
+	}
+	if send.turn != "" {
+		th.stopped = send.turn
+		return
+	}
+	ch := send.chat
+	if key := draftKey(ch); a.drafts[key] == d {
+		delete(a.drafts, key)
+	}
+	*d = composer{}
+	active := a.thread
+	if active == nil || active.composer != d {
+		return
+	}
+	if !send.echo.observed(admitted.ReceiptTurn()) {
+		active.rememberSubmission(admitted, send.draft)
+	}
+	if active.active() == "" {
+		active.scroll.ScrollToEnd()
+	}
+	if ch.ID == "" && admitted.ID != "" {
+		if admitted.Title == "" {
+			admitted.Title = ch.Title
+		}
+		active.chat = admitted
+		a.watchThread()
+	}
+	a.drafts[draftKey(active.chat)] = d
 }
 
 func (th *thread) mentionTrigger() string {

@@ -56,7 +56,7 @@ func pickFile(ctx context.Context, source string) (string, error) {
 
 func (a *app) pick(source string) {
 	th := a.thread
-	if th.locked() || th.pending != nil {
+	if th.locked() || th.pending != nil || a.currentChat().ReadOnly {
 		return
 	}
 	th.menu, th.issue = "", ""
@@ -102,7 +102,17 @@ func (a *app) pick(source string) {
 func (a *app) finishAttachment(th *thread, item wire.Object, pickErr, uploadErr error) {
 	defer a.finishFailure()
 	d := th.composer
+	if d.retired && !d.attaching {
+		return
+	}
 	d.attaching = false
+	if d.retired {
+		a.retiringDrafts--
+		if item != nil {
+			a.discardStaged(d, inbox.Attachment{Item: item})
+		}
+		return
+	}
 	// Closing the thread cancels only the picker. A host upload can finish
 	// after the same draft has been reopened on a new thread.
 	if uploadErr != nil || pickErr != nil && th.ctx.Err() == nil {
@@ -127,13 +137,20 @@ func (a *app) discardStaged(d *composer, file inbox.Attachment) {
 	if a.demo != nil || a.client == nil {
 		return
 	}
-	client, host := a.client, a.host
+	client, host, retiring := a.client, a.host, d.retired
+	if retiring {
+		a.retiringDrafts++
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(host, 15*time.Second)
 		defer cancel()
-		if err := wire.Discard(ctx, client, file.Item); err != nil {
+		err := wire.Discard(ctx, client, file.Item)
+		if retiring || err != nil {
 			a.post(host, func() {
-				if d.issue == "" {
+				if retiring {
+					a.retiringDrafts--
+					a.finishFailure()
+				} else if !d.retired && d.issue == "" {
 					d.issue = i18n.T("attachment_cleanup_unconfirmed")
 				}
 			})

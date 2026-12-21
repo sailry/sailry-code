@@ -46,6 +46,9 @@ func (a *app) rememberRoute(key string) {
 }
 
 func (a *app) draftsBusy() bool {
+	if a.retiringDrafts != 0 {
+		return true
+	}
 	for _, d := range a.drafts {
 		if d.sending || d.attaching {
 			return true

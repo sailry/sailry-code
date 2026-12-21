@@ -71,7 +71,12 @@ func (a *app) openThread(ch inbox.Chat) {
 	ctx, cancel := context.WithCancel(a.host)
 	key := draftKey(ch)
 	d := a.drafts[key]
-	if d == nil {
+	if ch.ReadOnly {
+		if a.overview.Connected {
+			a.retireDraft(key, d)
+		}
+		d = &composer{}
+	} else if d == nil {
 		d = &composer{}
 		a.drafts[key] = d
 	}
@@ -95,8 +100,8 @@ func (a *app) closeThread() {
 		if th.pending != nil {
 			th.pending.done = nil
 		}
-		if th.editing == 0 && th.empty() && !th.locked() && th.config == nil && th.pending == nil && th.worktree == "" {
-			delete(a.drafts, draftKey(th.chat))
+		if key := draftKey(th.chat); a.drafts[key] == th.composer && th.editing == 0 && th.empty() && !th.locked() && th.config == nil && th.pending == nil && th.worktree == "" {
+			delete(a.drafts, key)
 		}
 		a.thread = nil
 	}
@@ -129,14 +134,18 @@ func (a *app) watchThread() {
 			a.deliverTimeline(th, ch.ID, v, skipped)
 		})
 		err := repo.Stream(th.ctx, client, ch, publish)
-		if err != nil {
+		if errors.Is(err, inbox.ErrAccessEnded) {
+			a.post(host, func() {
+				if a.thread == th {
+					a.expireThread(th)
+				} else if a.thread == nil || a.thread.composer != th.composer {
+					a.retireDraft(draftKey(ch), th.composer)
+				}
+			})
+		} else if err != nil {
 			a.post(th.ctx, func() {
 				th.ready, th.opening = false, false
 				th.observer, th.older, th.loading = nil, false, false
-				if errors.Is(err, inbox.ErrAccessEnded) {
-					a.expireThread(th)
-					return
-				}
 				th.issue = i18n.T("chat_reopen_unavailable")
 			})
 		}
@@ -167,8 +176,8 @@ func (a *app) expireThread(th *thread) {
 	id := th.chat.ID
 	a.overview.Chats = slices.DeleteFunc(slices.Clone(a.overview.Chats), func(ch inbox.Chat) bool { return ch.ID == id })
 	th.items, th.started = nil, nil
+	a.retireDraft(draftKey(th.chat), th.composer)
 	a.closeThread()
-	delete(a.drafts, draftKey(th.chat))
 	switch a.page {
 	case chat:
 		a.page = th.from
@@ -191,6 +200,9 @@ func (a *app) expireThread(th *thread) {
 
 func (a *app) applyOverview(v inbox.Overview) {
 	wasLive := a.overview.Connected
+	if v.Connected {
+		a.retireUnavailableDrafts(v)
+	}
 	a.overview = v
 	if th := a.thread; th != nil && !th.chat.ReadOnly && th.chat.ID != "" {
 		for _, old := range v.Archived {

@@ -84,6 +84,7 @@ type app struct {
 	project               wire.Object
 	thread                *thread
 	drafts                map[string]*composer
+	retiringDrafts        int
 	terminal              *term.View
 	panel                 *pageOwner
 	sample                wire.Object
@@ -178,6 +179,7 @@ func (a *app) reset() {
 	a.modeCache = nil
 	a.repo, a.outbox = nil, nil
 	a.drafts = map[string]*composer{}
+	a.retiringDrafts = 0
 	a.resetScroll()
 	a.project, a.bot = nil, inbox.Bot{}
 	a.sample = nil
