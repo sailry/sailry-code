@@ -140,6 +140,129 @@ func TestSSHCloseLastTerminalFailureCannotOverrideNewerOpen(t *testing.T) {
 	}
 }
 
+func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
+	if !features.Terminal {
+		t.Skip("requires terminal support")
+	}
+	for _, tc := range []struct {
+		name    string
+		steps   []string
+		selectC bool
+	}{
+		{"close first", []string{"close", "lookup", "open", "check", "refresh"}, false},
+		{"open first", []string{"lookup", "open", "close", "check", "refresh"}, false},
+		{"refresh before lookup", []string{"close", "refresh", "lookup", "open"}, false},
+		{"refresh during open", []string{"lookup", "close", "refresh", "open"}, false},
+		{"select another before open failure", []string{"close", "refresh", "lookup", "select", "open"}, true},
+		{"select another before rollback", []string{"lookup", "open", "select", "close", "check", "refresh"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var window *ui.Context
+			tester := ui.NewTester(func() {
+				window = ui.Current()
+				i18n.Bind(window, i18n.New(Locales))
+				theme.Apply(window, "", theme.Light)
+			}, 800, 600)
+			defer tester.Close()
+			tester.Frame()
+
+			a, b, c := protocol.SshID{1}, protocol.SshID{2}, protocol.SshID{3}
+			profiles := []protocol.SshProfile{{ID: a}, {ID: b}, {ID: c}}
+			termA := protocol.TerminalInfo{ID: protocol.TerminalID{1}, Ssh: &a, Status: protocol.TerminalStatus{Kind: "running"}}
+			termC := protocol.TerminalInfo{ID: protocol.TerminalID{3}, Ssh: &c, Status: protocol.TerminalStatus{Kind: "running"}}
+			var jobs []func()
+			take := func() func() {
+				t.Helper()
+				if len(jobs) != 1 {
+					t.Fatalf("expected one scheduled job, got %d", len(jobs))
+				}
+				job := jobs[0]
+				jobs = jobs[1:]
+				return job
+			}
+			services := view.Services{
+				Async: func(fn func()) bool { jobs = append(jobs, fn); return true },
+				Post:  func(fn func(*ui.Context)) bool { fn(window); return true },
+				Prepare: func(cmd protocol.Command) protocol.Request {
+					return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+				},
+				Settle: func(context.Context, protocol.Request) (protocol.Output, error) {
+					return protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unavailable"}
+				},
+				Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+					switch req.Command.Kind {
+					case "list_ssh":
+						return protocol.Output{Kind: "ssh_profiles", Data: profiles}, nil
+					case "list_ssh_terminals":
+						return protocol.Output{Kind: "terminals", Data: []protocol.TerminalInfo{}}, nil
+					case "inspect_terminal":
+						// Keep known running terminals on an incomplete listing.
+						return protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeUnavailable}
+					case "read_project_catalog":
+						return protocol.Output{}, nil
+					default:
+						t.Fatalf("unexpected read: %s", req.Command.Kind)
+						return protocol.Output{}, nil
+					}
+				},
+				MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} },
+			}
+			p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+			defer p.close()
+			p.profiles, p.terminals, p.loaded = profiles, []protocol.TerminalInfo{termA}, true
+			p.browsers[a] = newSFTPBrowser(profiles[0])
+			p.selectTerminal(termA.ID, true)
+			p.sftpOpen = true
+			p.closeTerminal(window, termA.ID)
+			closeA := take()
+			p.openProfile(window, b)
+			lookupB := take()
+			want, profile, drawer := termA.ID, a, true
+			if tc.selectC {
+				want, profile, drawer = termC.ID, c, false
+			}
+			check := func() {
+				t.Helper()
+				active, ok := p.activeTerminalInfo()
+				content := p.bindings().content.Peek()
+				if !ok || active.ID != want || p.selected != profile || content.terminal != want || content.drawer != drawer || content.connecting {
+					t.Fatalf("wrong content: active=%v home=%v selected=%v content=%+v", p.activeTerminal, p.home, p.selected, content)
+				}
+			}
+			var refresh, openB func()
+			for _, step := range tc.steps {
+				switch step {
+				case "close":
+					closeA()
+					refresh = take()
+				case "refresh":
+					refresh()
+				case "lookup":
+					lookupB()
+					if p.pending == nil || p.pending.target == nil || p.pending.target.id != b || p.pending.task.commandKind() != "open_ssh_terminal" {
+						t.Fatal("rollback interrupted the newer open")
+					}
+					openB = take()
+				case "open":
+					openB()
+				case "select":
+					p.browsers[c] = newSFTPBrowser(profiles[2])
+					p.terminals = append(p.terminals, termC)
+					p.selectTerminal(termC.ID, true)
+				case "check":
+					check()
+				default:
+					t.Fatalf("unknown step %q", step)
+				}
+			}
+			check()
+			if p.pending != nil || p.refreshing || p.opening || p.lastClose != nil || len(p.closingTerminals) != 0 || len(p.drafts.requests) != 0 || len(jobs) != 0 {
+				t.Fatal("terminal requests did not settle")
+			}
+		})
+	}
+}
+
 func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 	reqID := protocol.NewRequestID()
 	services := view.Services{

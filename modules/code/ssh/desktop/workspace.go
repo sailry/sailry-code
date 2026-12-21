@@ -37,6 +37,15 @@ type pendingTerminalClose struct {
 	selection int
 }
 
+// If an open overlaps closing the last tab, wait for both failures before
+// restoring it. Inventory refreshes may change activeTerminal in the meantime.
+type lastTerminalClose struct {
+	id         protocol.TerminalID
+	openGen    uint64
+	drawer     bool
+	openFailed bool
+}
+
 type fileScope struct {
 	browser  *sftpBrowser
 	profile  protocol.SshProfile
@@ -75,6 +84,7 @@ type sshPage struct {
 	home              bool
 	terminalSelection int
 	terminalClose     *pendingTerminalClose
+	lastClose         *lastTerminalClose
 	// Only close completion settles a removal. A partial inventory can
 	// omit the profile of a tab already removed from the local list.
 	closingTerminals map[protocol.TerminalID]bool
@@ -899,6 +909,17 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 	p.openGen++
 	p.opening = true
 	gen := p.openGen
+	last := p.lastClose
+	if last != nil && last.openGen != gen {
+		p.lastClose = nil
+		last = nil
+	}
+	failOpen := func() {
+		if last != nil && p.lastClose == last {
+			last.openFailed = true
+			p.restoreLastTerminal(last)
+		}
+	}
 	p.resume = true
 	launchVal := p.lastLaunch
 	if p.services.TerminalLaunch != nil && c != nil {
@@ -926,6 +947,7 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 				return
 			}
 			if err != nil {
+				failOpen()
 				p.reportError(c, err, "")
 				return
 			}
@@ -944,28 +966,37 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 					}
 				}
 			}
-			prevHome, prevTerm := p.home, p.activeTerminal
-			p.home = true
-			p.terminalSelection++
-			p.terminalClose = nil
-
 			cmd, cmdErr := sshModuleCommand("open_ssh_terminal", false, map[string]any{
 				"profile":           profile.ID,
 				"expected_revision": profile.Revision,
 				"launch":            launchVal,
 			})
 			if cmdErr != nil {
+				failOpen()
 				p.reportError(c, cmdErr, "")
 				return
 			}
 			ref := &profileRef{id: profile.ID, revision: profile.Revision}
 			req, reqErr := newSSHRequest(p.drafts, cmd)
 			if reqErr != nil {
+				failOpen()
 				p.reportError(c, reqErr, "")
 				return
 			}
+			prevHome, prevTerm := p.home, p.activeTerminal
+			p.home = true
+			p.terminalSelection++
+			p.terminalClose = nil
+			selection := p.terminalSelection
 			p.executeTask(c, req, ref, false, func(c *ui.Context) {
-				if req.resultOutput() == nil && prevTerm != (protocol.TerminalID{}) &&
+				if req.resultOutput() != nil || gen != p.openGen || selection != p.terminalSelection {
+					return
+				}
+				if last != nil && p.lastClose == last {
+					failOpen()
+					return
+				}
+				if prevTerm != (protocol.TerminalID{}) &&
 					slices.ContainsFunc(p.terminals, func(t protocol.TerminalInfo) bool { return t.ID == prevTerm }) {
 					p.home = prevHome
 					p.activeTerminal = prevTerm
@@ -983,6 +1014,7 @@ func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
 	}
 	info := p.terminals[idx]
 	if focus {
+		p.lastClose = nil
 		p.home = false
 	}
 	p.activeTerminal = id
@@ -1045,6 +1077,17 @@ func (p *sshPage) focusSuccessor() {
 	}
 }
 
+func (p *sshPage) restoreLastTerminal(last *lastTerminalClose) {
+	if !last.openFailed || p.closingTerminals[last.id] {
+		return
+	}
+	p.lastClose = nil
+	if slices.ContainsFunc(p.terminals, func(t protocol.TerminalInfo) bool { return t.ID == last.id }) {
+		p.sftpOpen = last.drawer
+		p.selectTerminal(last.id, true)
+	}
+}
+
 func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 	defer p.publish()
 	if id == (protocol.TerminalID{}) || p.closingTerminals[id] {
@@ -1063,6 +1106,9 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 	p.terminals = slices.Delete(p.terminals, index, index+1)
 	if wasSelected {
 		if len(p.terminals) == 0 {
+			if active {
+				p.lastClose = &lastTerminalClose{id: id, openGen: p.openGen + 1, drawer: wasOpen}
+			}
 			p.activeTerminal = protocol.TerminalID{}
 			p.sftpOpen = false
 			p.terminalSelection++
@@ -1086,6 +1132,8 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 				p.sftpOpen = wasOpen
 			}
 			p.selectTerminal(id, restore && active)
+		} else if last := p.lastClose; last != nil && last.id == id {
+			p.restoreLastTerminal(last)
 		}
 	}
 
@@ -1124,6 +1172,9 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 				}
 			}
 			delete(p.closingTerminals, id)
+			if p.lastClose != nil && p.lastClose.id == id {
+				p.lastClose = nil
+			}
 			if active && selection == p.terminalSelection && openGen == p.openGen {
 				p.terminalClose = &pendingTerminalClose{id: id, selection: selection}
 				p.focusSuccessor()
