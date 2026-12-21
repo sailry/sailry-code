@@ -31,7 +31,9 @@ func (a *app) attachMenu(c *ui.Context, ch inbox.Chat) {
 
 func (a *app) attachmentActions(c *ui.Context, ch inbox.Chat, shortcut func(*ui.Context, string, *ui.SVG, s.Color, func())) {
 	t := &s.Palette
-	shortcut(c, i18n.T("attachment_photos"), photoIcon, t.Accent.Mix(t.Danger, .36), a.action(func() { a.pick("photos") }))
+	ui.DynamicOn(c.Theme, func(p *ui.Theme) {
+		shortcut(c, i18n.T("attachment_photos"), photoIcon, p.Accent.Mix(p.Danger, .36), a.action(func() { a.pick("photos") }))
+	})
 	shortcut(c, i18n.T("attachment_camera"), cameraIcon, t.Accent, a.action(func() { a.pick("camera") }))
 	shortcut(c, i18n.T("attachment_file"), fileIcon, t.Warning, a.action(func() { a.pick("files") }))
 	ui.Show(func() bool { a.observe(); return len(a.overview.Members(ch)) > 0 }, func() {

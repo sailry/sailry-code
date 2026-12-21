@@ -140,7 +140,9 @@ func (a *app) chatOptions(c *ui.Context, ch inbox.Chat) {
 				card(c, func() {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(12, 6)).Children(func() {
 						threadShortcut(c, i18n.T("chat_project_files"), folder, t.Accent, a.action(func() { th.leaveMenu(); a.push("files", a.overview.Project(ch.ProjectID)) }))
-						threadShortcut(c, "Git", branchIcon, t.Accent.Mix(t.Danger, .32), a.action(func() { th.leaveMenu(); a.push("git", a.overview.Project(ch.ProjectID)) }))
+						ui.DynamicOn(c.Theme, func(p *ui.Theme) {
+							threadShortcut(c, "Git", branchIcon, p.Accent.Mix(p.Danger, .32), a.action(func() { th.leaveMenu(); a.push("git", a.overview.Project(ch.ProjectID)) }))
+						})
 						threadShortcut(c, i18n.T("chat_terminal"), prompt, t.TextMuted, a.action(func() { th.leaveMenu(); a.openTerminal(ch.ProjectID) }))
 						threadShortcut(c, i18n.T("chat_ports"), portsIcon, t.Success, a.action(func() { th.leaveMenu(); a.push("ports", a.overview.Project(ch.ProjectID)) }))
 					})
