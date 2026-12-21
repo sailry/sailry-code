@@ -3,6 +3,7 @@ package mobile
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
@@ -43,6 +44,35 @@ func TestMarkupAttachmentAndPublicationStack(t *testing.T) {
 	if a.reader != nil || a.thread.draft != "Keep draft" {
 		t.Fatal("reader changed the parent conversation")
 	}
+}
+
+func TestCachedMarkupReadyAtMount(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[4])
+	client := &attachmentClient{}
+	a.client, a.demo, a.overview.Connected = client, nil, true
+	asset := &mediaAsset{id: "note", revision: "one", data: []byte("# Cached heading")}
+	m := &a.thread.media
+	m.recent = []*mediaAsset{{id: "other"}, asset}
+	a.openMedia(inbox.Attachment{Item: wire.Object{"id": "note", "spec": wire.Object{"name": "note.md", "media_type": "text/markdown", "size": len(asset.data), "revision": "one"}}}, "turn", "tree")
+	p := a.reader
+	screen := newTester(t, func(c *ui.Context) {
+		a.documentSheet(c, p)
+		if !ui.Untrack(p.textReady) || m.recent[0] == asset || m.loading != 0 {
+			t.Fatal("mount missed cached text or changed cache order")
+		}
+	}, 390, 844)
+	screen.Frame()
+	if !screen.HasText("Source") || !screen.HasText("Cached heading") || m.recent[0] != asset || client.calls != 0 {
+		t.Fatal(screen.Texts())
+	}
+	tap(t, screen, "Source")
+	if !screen.HasText(string(asset.data)) {
+		t.Fatal(screen.Texts())
+	}
+	checkAppBindings(t, screen)
 }
 
 func TestMarkupOversizePages(t *testing.T) {

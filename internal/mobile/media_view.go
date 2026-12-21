@@ -226,28 +226,41 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 		asset                                            *mediaAsset
 		ready, waiting, online, failed, empty, connected bool
 	}
-	state := ui.NewSignal(preview{waiting: true})
+	project := func(file inbox.Attachment, v *mediaAsset) preview {
+		st := preview{asset: v, online: a.canTransfer(file), connected: a.overview.Connected, waiting: v == nil && textPreview(file)}
+		if v != nil {
+			st.ready, st.waiting, st.failed, st.empty = len(v.data) > 0, v.loading, v.failed, v.data != nil && len(v.data) == 0
+		}
+		return st
+	}
+	var cached *mediaAsset
+	if textPreview(f) {
+		cached, _ = a.cachedMedia(f, a.canTransfer(f))
+	}
+	state := ui.NewSignal(project(f, cached))
 	a.watchMedia(c, p, func() {
 		if p.ctx.Err() != nil || a.reader != p || a.thread == nil {
 			return
 		}
 		file := *p.attachment
-		v := a.mediaAsset(c.Now(), file, true)
-		st := preview{asset: v, online: a.canTransfer(file), connected: a.overview.Connected, waiting: v == nil && textPreview(file)}
-		if v != nil {
-			st.ready, st.waiting, st.failed, st.empty = len(v.data) > 0, v.loading, v.failed, v.data != nil && len(v.data) == 0
-			if st.ready && p.content.Text == "" {
-				p.content = document.Content{Format: format, Text: string(v.data)}
-			}
-		}
-		state.Set(st)
+		state.Set(project(file, a.mediaAsset(c.Now(), file, true)))
 	})
 	p.textReady = func() bool { return state.Get().ready }
 	p.readingPage(c, format, name, attachmentSize(f), state.Peek().ready, .76, back, func() {
-		ui.Show(p.textReady, func() {
+		ui.DynamicOn(func() *mediaAsset {
+			if st := state.Get(); st.ready {
+				return st.asset
+			}
+			return nil
+		}, func(asset *mediaAsset) {
+			if asset == nil {
+				return
+			}
 			origin := a.origin(p.source.Session, p.source.Turn, p.source.Worktree, "")
-			p.view.View(c, a.win, p.content, a.links(p.ctx, origin))
-		}, func() {
+			content := document.Content{Format: format, Text: string(asset.data)}
+			p.view.View(c, a.win, content, a.links(p.ctx, origin))
+		})
+		ui.Show(func() bool { return !state.Get().ready }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), mediaCenter, s.Gap(10)).Children(func() {
 				ui.DynamicOn(state.Get, func(st preview) {
 					t := &s.Palette
