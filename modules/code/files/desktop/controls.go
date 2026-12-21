@@ -26,11 +26,16 @@ func (t *fileTree) createMenu(c *ui.Context, m *controls.Menu) {
 	if m.Item(i18n.T(c, "files_upload")).Disabled(project.Actions.Upload == nil).Chosen() {
 		project.Actions.Upload(directory)
 	}
-	if m.Item(i18n.T(c, "files_paste")).Disabled(!t.pasteReady(c)).Chosen() {
-		t.action(c, native.FileAction{Kind: "files_paste", Directory: directory})
-	}
+	// The menu replays choices by index. Bind the displayed rows to their
+	// original operations even if another transfer finishes before the click.
+	var pending []native.WorkspaceOperation
 	if project.Actions.Pending != nil {
-		pending := project.Actions.Pending()
+		pending = slices.Clone(project.Actions.Pending())
+	}
+	m.DynamicTail(func(m *controls.Menu) {
+		if m.Item(i18n.T(c, "files_paste")).Disabled(!t.pasteReady(c)).Chosen() {
+			t.action(c, native.FileAction{Kind: "files_paste", Directory: directory})
+		}
 		if len(pending) > 0 {
 			m.Separator()
 		}
@@ -39,7 +44,7 @@ func (t *fileTree) createMenu(c *ui.Context, m *controls.Menu) {
 				entry.Run(c)
 			}
 		}
-	}
+	})
 }
 
 // Offer separate source and rendered views only for files that have both.

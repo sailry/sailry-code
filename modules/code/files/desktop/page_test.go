@@ -11,6 +11,48 @@ import (
 	fixtures "github.com/sailry/sailry-harness/sdk/desktop/testing"
 )
 
+func TestPendingMenuKeepsDisplayedOperation(t *testing.T) {
+	target := fixtures.ResourceTarget{Node: "remote", Project: "project", Worktree: "linked-worktree"}
+	data := &fixtures.Data{Projects: []*fixtures.Project{{ID: target.Project, Host: target.Node, Name: "Scoped project"}}, Workspace: &fixtures.Workspace{}}
+	project := fixtures.NewProject(target.Worktree, &fixtures.Workspace{Files: &fixtures.FileNode{Name: "Worktree"}}, nil)
+	var called string
+	pending := []native.WorkspaceOperation{
+		{Label: "First.txt", Run: func(*ui.Context) { called = "A" }},
+		{Label: "Second.txt", Run: func(*ui.Context) { called = "B" }},
+	}
+	project.Actions = &fixtures.Actions{Pending: func() []native.WorkspaceOperation { return pending }}
+	app := fixtures.NewLive(data, native.Assemble(files.Register))
+	app.Hooks.ResourceWorkspace = func(fixtures.ResourceTarget) *native.Project { return project }
+	app.Navigate(native.FilesPage)
+	app.SetResourceTarget(target)
+	tt := ui.NewTester(func() { app.View(ui.Current()) }, 1280, 820)
+	defer tt.Close()
+	tt.SetLocale("en")
+	click := func(label string) {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		row, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("no %q: %v", label, tt.Texts())
+		}
+		tt.ClickAt(row.Bounds.Center())
+		tt.Frame()
+	}
+	click("Create")
+	pending = slices.Delete(pending, 0, 1)
+	click("Check result · First.txt")
+	if called != "A" {
+		t.Fatalf("menu invoked %q instead of the operation it displayed", called)
+	}
+	click("Create")
+	click("Check result · Second.txt")
+	if called != "B" {
+		t.Fatal("reopened menu retained an obsolete snapshot")
+	}
+}
+
 func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 	const path = "scoped-note.txt"
 	target := fixtures.ResourceTarget{Node: "remote", Project: "project", Worktree: "linked-worktree"}
