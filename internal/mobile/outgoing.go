@@ -27,8 +27,6 @@ func deliveryLabel(state inbox.Delivery) string {
 		return i18n.T("message_edit")
 	case inbox.VerifyOnHost:
 		return i18n.T("message_check_on_computer")
-	case inbox.Sent:
-		return i18n.T("message_sent")
 	default:
 		return i18n.T("message_waiting_to_send")
 	}

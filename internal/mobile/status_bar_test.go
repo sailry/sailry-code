@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,6 +172,61 @@ func TestTaskActionSheetFloatsAboveSafeArea(t *testing.T) {
 	v.Frame()
 	if th.statusPanel != "" {
 		t.Fatal("swiping down should dismiss the sheet")
+	}
+}
+
+func TestStatusCapsulesTrackProgressAndTurnNotDetailText(t *testing.T) {
+	a, v := threadTester(t, 1)
+	th := a.thread
+	th.items = []inbox.Message{{ID: "first/tasks", Turn: "first", Running: true, Steps: []inbox.Step{{Description: "Draft"}}}}
+	th.agents = []inbox.Agent{{ID: "one", Name: "Initial agent"}}
+	a.changed()
+	v.Frame()
+	// Wide capsules render name and count separately. The full label belongs
+	// to the button; also check the progress that is actually drawn.
+	hasButton := func(name string) bool {
+		_, ok := v.AccessByRole(ui.RoleButton, name)
+		return ok
+	}
+	if !hasButton("Tasks 0/1") || !hasButton("Agents 1") || !v.HasExactText("0/1") {
+		t.Fatal(v.Texts())
+	}
+	current := &th.items[0]
+	current.ID, current.Turn = "second/tasks", "second"
+	a.changed()
+	v.Frame()
+	before := len(v.Remakes())
+	current.Steps[0].Description = "Revised step"
+	th.agents[0].Name = "Updated agent"
+	a.changed()
+	v.Frame()
+	for _, run := range v.Remakes()[before:] {
+		if run.Remade() && strings.Contains(run.At, "status_bar_view.go:") {
+			t.Fatalf("detail text rebuilt collapsed capsules: %+v", run)
+		}
+	}
+	tap(t, v, "Tasks 0/1")
+	if th.statusPanel != "steps:second" || !v.HasText("Revised step") || v.HasText("Draft") {
+		t.Fatal("stale task capsule or details", th.statusPanel, v.Texts())
+	}
+	closeActionSheet(t, v, th)
+	tap(t, v, "Agents 1")
+	if !v.HasText("Updated agent") || v.HasText("Initial agent") {
+		t.Fatal("stale agent details", v.Texts())
+	}
+	closeActionSheet(t, v, th)
+	current.Steps = append(current.Steps, inbox.Step{Description: "Finish"})
+	th.agents = append(th.agents, inbox.Agent{ID: "two"})
+	a.changed()
+	v.Frame()
+	if !hasButton("Tasks 0/2") || !hasButton("Agents 2") || !v.HasExactText("0/2") {
+		t.Fatal("totals did not refresh", v.Texts())
+	}
+	current.Completed, current.Steps[0].State = 1, "completed"
+	a.changed()
+	v.Frame()
+	if !hasButton("Tasks 1/2") || hasButton("Tasks 0/2") || !v.HasExactText("1/2") || v.HasExactText("0/2") {
+		t.Fatal("task progress did not refresh", v.Texts())
 	}
 }
 

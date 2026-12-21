@@ -90,6 +90,49 @@ func TestQueueBarKeepsPreviewUntilTranscript(t *testing.T) {
 	}
 }
 
+func TestQueueCapsuleKeepsMountWhileDetailsRefresh(t *testing.T) {
+	a, v := threadTester(t, 1)
+	th := a.thread
+	th.admitted = []inbox.Outgoing{{ID: 1, Text: "Local preview", State: inbox.Sending}}
+	a.changed()
+	v.Advance(time.Second)
+	if !v.HasText("Queue 1") {
+		t.Fatal(v.Texts())
+	}
+	before := len(v.Remakes())
+	th.admitted[0].State = inbox.Sent
+	a.changed()
+	v.Frame()
+	th.admitted = nil
+	th.items = append(th.items, inbox.Message{ID: "next/queued", User: true, Queued: true, Turn: "next", Text: "Host preview", QueueItem: wire.Object{"revision": 1}})
+	a.changed()
+	v.Frame()
+	for _, run := range v.Remakes()[before:] {
+		if run.Remade() && strings.Contains(run.At, "status_bar_view.go:") {
+			t.Fatalf("same-count handoff rebuilt collapsed queue: %+v", run)
+		}
+	}
+	tap(t, v, "Queue 1")
+	if !v.HasText("Host preview") || !v.HasText("Manage queued message") || v.HasText("Local preview") || v.HasText("Sent") {
+		t.Fatal("opened stale queue details", v.Texts())
+	}
+	last := &th.items[len(th.items)-1]
+	last.Text, last.QueueItem = "Updated preview", nil
+	a.changed()
+	v.Frame()
+	if !v.HasText("Updated preview") || v.HasText("Host preview") || v.HasText("Manage queued message") {
+		t.Fatal("open queue retained stale details or permissions", v.Texts())
+	}
+	closeActionSheet(t, v, th)
+	th.admitted = []inbox.Outgoing{{ID: 2, Text: "Another message", State: inbox.Waiting}}
+	a.changed()
+	v.Frame()
+	if !v.HasText("Queue 2") || v.HasText("Queue 1") || v.HasText("Updated preview") {
+		t.Fatal("count change did not update the collapsed queue", v.Texts())
+	}
+	checkAppBindings(t, v)
+}
+
 func TestFirstLivePageKeepsReaderOnSharedTranscript(t *testing.T) {
 	a, v := threadTester(t, 2)
 	th := a.thread

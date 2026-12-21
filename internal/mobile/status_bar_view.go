@@ -97,22 +97,34 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 			})
 		})
 	})
+	// Details can change without changing the controls, e.g. when a local
+	// send becomes a host queue item. Keep only capsule inputs in the key.
 	type capsules struct {
-		view *statusView
-		wide bool
+		queue, agents, completed, steps  int
+		taskID, panel                    string
+		visible, compact, disabled, wide bool
 	}
 	ui.DynamicOn(func() capsules {
 		v := view.Get()
 		if !v.visible {
 			return capsules{}
 		}
-		return capsules{v, c.Size().Get().Width >= 340}
+		row := capsules{
+			queue: len(v.queued) + len(v.pending), agents: len(v.agents),
+			taskID: v.taskID, panel: v.panel,
+			visible: true, compact: v.compact, disabled: v.disabled,
+		}
+		if v.tasks != nil {
+			row.completed, row.steps = v.tasks.Completed, len(v.tasks.Steps)
+		}
+		row.wide = !v.compact && (row.agents > 0 || v.tasks != nil) && c.Size().Get().Width >= 340
+		return row
 	}, func(row capsules) {
-		if row.view == nil {
+		if !row.visible {
 			return
 		}
 		ui.Row().Key("status").Style(s.Height(44), s.Shrink(0), s.MarginX(13), s.Align(s.Center), s.Gap(6)).Children(func() {
-			a.statusCapsules(c, *row.view, row.wide)
+			a.statusCapsules(c, *view.Peek(), row.wide)
 		})
 	})
 	return ui.NewMemo(func() float32 {

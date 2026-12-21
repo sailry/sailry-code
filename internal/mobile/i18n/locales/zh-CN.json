@@ -617,7 +617,6 @@
   "message_remove_quote": "取消引用",
   "message_send_failed": "发送失败",
   "message_sending": "发送中",
-  "message_sent": "已发送",
   "message_unconfirmed": "结果未确认",
   "message_waiting_to_send": "待发送",
   "model_add_level": "添加强度",
