@@ -61,6 +61,7 @@ type connectorAccountOption struct {
 type boardView struct {
 	mu                sync.Mutex
 	services          view.Services
+	binding           uint64 // Changes only when switching between known profile nodes.
 	invalidateFn      func()
 	updates           map[*ui.Context]func(boardChange)
 	fillContactPrompt func(node protocol.NodeID, contactKey, text string) bool
@@ -108,7 +109,28 @@ func (b *boardView) attachSlotContext(services view.Services, inv func()) {
 		return
 	}
 	b.mu.Lock()
-	if services.Snapshot != nil || services.OpenPanelTab != nil || services.Execute != nil {
+	old := b.services
+	services.Node = cmp.Or(services.Node, old.Node)
+	switched := old.Node != (protocol.NodeID{}) && old.Node != services.Node
+	if switched {
+		b.binding++
+		b.clearTaskRecordsLocked()
+		for _, a := range b.artifacts {
+			if a.cancel != nil {
+				a.cancel()
+			}
+		}
+		clear(b.artifacts)
+		clear(b.artifactSessions)
+		clear(b.accepting)
+		clear(b.polling)
+		b.state, b.contacts, b.intake = service.CommandCenterState{}, contactTaskIndex{}, nil
+		b.rpcVersion, b.fetchedAt, b.fetching, b.reloadNeeded = "", time.Time{}, false, false
+		b.sourceAccounts, b.sourcePackages = nil, nil
+		b.sourceAccountsLoaded, b.sourceAccountsBusy, b.sourceAccountsReload = false, false, false
+		b.activeContactKey, b.fillContactPrompt, b.openContact, b.invalidateFn = "", nil, nil, nil
+		b.services = services
+	} else if services.Snapshot != nil || services.OpenPanelTab != nil || services.Execute != nil || services.Prepare != nil {
 		if services.Execute == nil && b.services.Execute != nil {
 			services.Execute = b.services.Execute
 		}
@@ -121,21 +143,39 @@ func (b *boardView) attachSlotContext(services view.Services, inv func()) {
 		if services.Post == nil && b.services.Post != nil {
 			services.Post = b.services.Post
 		}
+		if services.Connected == nil {
+			services.Connected = old.Connected
+		}
 		b.services = services
+	} else if old.Node != services.Node {
+		b.services.Node = services.Node
 	}
 	if inv != nil {
 		b.invalidateFn = inv
 	}
+	accessChanged := old.Node != b.services.Node || (old.Execute == nil) != (b.services.Execute == nil) || (old.Prepare == nil) != (b.services.Prepare == nil)
 	b.mu.Unlock()
+	if switched {
+		b.notifyProjections(boardChange{kind: "binding"})
+	} else if accessChanged {
+		b.notifyProjections(boardChange{kind: "access"})
+	}
+}
+
+func (b *boardView) bindingID() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.binding
 }
 
 func (b *boardView) postToast(outcome kit.Outcome, msg string) {
 	if b == nil || strings.TrimSpace(msg) == "" {
 		return
 	}
-	if post := b.getServices().Post; post != nil {
+	s, binding := b.boundServices()
+	if post := s.Post; post != nil {
 		post(func(c *ui.Context) {
-			if c != nil {
+			if c != nil && binding == b.bindingID() {
 				kit.Toast(c, outcome, msg)
 			}
 		})
@@ -218,12 +258,17 @@ func (b *boardView) taskContact(item service.Item) (protocol.NodeID, string) {
 }
 
 func (b *boardView) getServices() view.Services {
+	s, _ := b.boundServices()
+	return s
+}
+
+func (b *boardView) boundServices() (view.Services, uint64) {
 	if b == nil {
-		return view.Services{}
+		return view.Services{}, 0
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.services
+	return b.services, b.binding
 }
 
 type boardChange struct {
@@ -296,7 +341,7 @@ func (b *boardView) snapshot() service.CommandCenterState {
 	}
 	b.mu.Lock()
 	st := b.state
-	services := b.services
+	services, binding := b.services, b.binding
 	shouldFetch := !b.fetching && services.Execute != nil && services.Prepare != nil &&
 		(b.fetchedAt.IsZero() || b.reloadNeeded || time.Since(b.fetchedAt) >= b.pollInterval)
 	var sinceVersion string
@@ -307,7 +352,7 @@ func (b *boardView) snapshot() service.CommandCenterState {
 	}
 	b.mu.Unlock()
 	if shouldFetch {
-		b.fetchCommandCenterStateAsync(services, sinceVersion)
+		b.fetchCommandCenterStateAsync(services, sinceVersion, binding)
 		b.mu.Lock()
 		st = b.state
 		b.mu.Unlock()
@@ -315,11 +360,15 @@ func (b *boardView) snapshot() service.CommandCenterState {
 	return st
 }
 
-func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVersion string) {
+func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVersion string, binding uint64) {
 	// Failed first reads and rejected jobs must respect the poll interval too.
 	// Leave a concurrent explicit reload pending for the next frame.
 	failed := func() {
 		b.mu.Lock()
+		if binding != b.binding {
+			b.mu.Unlock()
+			return
+		}
 		b.fetching = false
 		b.fetchedAt = time.Now()
 		b.mu.Unlock()
@@ -335,6 +384,9 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 			if cursor.Offset == 0 {
 				req.SinceVersion = sinceVersion
 			}
+			if binding != b.bindingID() {
+				return nil, context.Canceled
+			}
 			return callTasksModule[json.RawMessage](services, context.Background(), "command_center_list", protocol.ProjectID{}, req)
 		})
 		var resp commandCenterRPCResponse
@@ -345,6 +397,10 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 		changed := false
 		needRefetch := false
 		b.mu.Lock()
+		if binding != b.binding {
+			b.mu.Unlock()
+			return
+		}
 		b.fetchedAt = time.Now()
 		if resp.Unchanged {
 			if resp.Version != "" {
@@ -383,14 +439,19 @@ func (b *boardView) fetchCommandCenterStateAsync(services view.Services, sinceVe
 			b.fetching = false
 		}
 		b.mu.Unlock()
-		if changed && (services.Post == nil || !services.Post(func(*ui.Context) { b.invalidate() })) {
+		publish := func(*ui.Context) {
+			if binding == b.bindingID() {
+				b.invalidate()
+			}
+		}
+		if changed && (services.Post == nil || !services.Post(publish)) && binding == b.bindingID() {
 			b.notifyProjections(boardChange{})
 			if services.Wake != nil {
 				services.Wake()
 			}
 		}
 		if needRefetch {
-			b.fetchCommandCenterStateAsync(services, "")
+			b.fetchCommandCenterStateAsync(services, "", binding)
 			return
 		}
 	}
@@ -688,11 +749,15 @@ func callTasksModule[T any](services view.Services, ctx context.Context, action 
 	return value, nil
 }
 
-func (b *boardView) applyUpdatedItem(updated service.Item) {
+func (b *boardView) applyUpdatedItem(binding uint64, updated service.Item) {
 	if b == nil || updated.ID == 0 {
 		return
 	}
 	b.mu.Lock()
+	if binding != b.binding {
+		b.mu.Unlock()
+		return
+	}
 	b.state.Items = slices.Clone(b.state.Items)
 	b.contacts = contactTaskIndex{}
 	b.intake = nil
@@ -725,8 +790,11 @@ func (b *boardView) runAsyncMutation(fn func(services view.Services) error, done
 // A closing window may reject delivery after the mutation already ran. Only
 // locked bookkeeping may run in that case, never editor callbacks or tab sync.
 func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) error, done func(error), rejected func() boardChange) {
-	services := b.getServices()
+	services, binding := b.boundServices()
 	finish := func(err error) {
+		if binding != b.bindingID() {
+			return
+		}
 		// Window-owned schedules refresh their own list, not board history or tabs.
 		if owner == nil {
 			b.forceReload()
@@ -740,13 +808,23 @@ func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) e
 		return
 	}
 	if !services.Async(func() {
+		if binding != b.bindingID() {
+			return
+		}
 		err := fn(services)
+		if binding != b.bindingID() {
+			return
+		}
 		if owner != nil {
 			owner.Post(func() { finish(err) })
 			return
 		}
 		if !services.Post(func(*ui.Context) { finish(err) }) {
 			b.mu.Lock()
+			if binding != b.binding {
+				b.mu.Unlock()
+				return
+			}
 			b.reloadNeeded = true
 			b.clearTaskRecordsLocked()
 			var released boardChange
@@ -765,7 +843,7 @@ func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) e
 			}
 		}
 	}) {
-		if done != nil {
+		if done != nil && binding == b.bindingID() {
 			done(errors.New("tasks service unavailable"))
 		}
 	}
@@ -840,8 +918,12 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		b.polling = make(map[string]bool)
 	}
 	b.polling[src.ID] = true
+	binding := b.binding
 	b.mu.Unlock()
 	b.changed(boardChange{kind: "polling"})
+	if binding != b.bindingID() {
+		return
+	}
 	type syncResult struct {
 		Polled       int               `json:"polled"`
 		NewOrChanged int               `json:"new_or_changed"`
@@ -861,7 +943,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		b.changed(boardChange{kind: "polling"})
 		if post := b.getServices().Post; post != nil {
 			post(func(c *ui.Context) {
-				if c == nil {
+				if c == nil || binding != b.bindingID() {
 					return
 				}
 				name := feedLabel(&src)
@@ -896,6 +978,7 @@ func taskMutationProject(item service.Item) protocol.ProjectID {
 }
 
 func (b *boardView) answerTaskQuestion(item service.Item, answer string, done func(error)) {
+	binding := b.bindingID()
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			updated, err := callTasksModule[service.Item](services, context.Background(), "card_answer", taskMutationProject(item), map[string]any{
@@ -904,7 +987,7 @@ func (b *boardView) answerTaskQuestion(item service.Item, answer string, done fu
 				"answer":   answer,
 			})
 			if err == nil && updated.ID != 0 {
-				b.applyUpdatedItem(updated)
+				b.applyUpdatedItem(binding, updated)
 			}
 			return err
 		}
@@ -950,15 +1033,19 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 		b.accepting = make(map[uint64]bool)
 	}
 	b.accepting[item.ID] = true
+	binding := b.binding
 	b.mu.Unlock()
 	b.changed(boardChange{kind: "review", item: item.ID})
+	if binding != b.bindingID() {
+		return
+	}
 	b.dispatchMutation(nil, func(services view.Services) error {
 		updated, err := callTasksModule[service.Item](services, context.Background(), action, taskMutationProject(item), map[string]uint64{
 			"item":     item.ID,
 			"revision": item.Revision,
 		})
 		if err == nil {
-			b.applyUpdatedItem(updated)
+			b.applyUpdatedItem(binding, updated)
 		}
 		return err
 	}, func(err error) {
@@ -976,6 +1063,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 }
 
 func (b *boardView) cancelTask(item service.Item, done func(error)) {
+	binding := b.bindingID()
 	b.runAsyncMutation(func(services view.Services) error {
 		if services.Execute != nil && services.Prepare != nil {
 			updated, err := callTasksModule[service.Item](services, context.Background(), "card_cancel", taskMutationProject(item), map[string]any{
@@ -983,7 +1071,7 @@ func (b *boardView) cancelTask(item service.Item, done func(error)) {
 				"revision": item.Revision,
 			})
 			if err == nil && updated.ID != 0 {
-				b.applyUpdatedItem(updated)
+				b.applyUpdatedItem(binding, updated)
 			}
 			return err
 		}
@@ -1250,7 +1338,7 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 		b.mu.Unlock()
 		return out
 	}
-	services := b.services
+	services, binding := b.services, b.binding
 	if services.Execute == nil || services.Prepare == nil || services.Async == nil || services.Post == nil {
 		out := slices.Clone(b.sourceAccounts)
 		b.mu.Unlock()
@@ -1263,6 +1351,10 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 
 	finish := func(accounts []connectorAccountOption, packages []string, ok bool) bool {
 		b.mu.Lock()
+		if binding != b.binding {
+			b.mu.Unlock()
+			return false
+		}
 		b.sourceAccountsBusy = false
 		if ok {
 			b.sourceAccounts = accounts
@@ -1279,6 +1371,9 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 	}
 
 	if !services.Async(func() {
+		if binding != b.bindingID() {
+			return
+		}
 		res, err := callTasksModule[struct {
 			Accounts []connectorAccountOption `json:"accounts"`
 			Packages []string                 `json:"packages"`
@@ -1288,8 +1383,11 @@ func (b *boardView) connectorAccounts(refresh bool) []connectorAccountOption {
 				b.changed(boardChange{kind: "accounts"})
 			}
 		}) {
-			if finish(res.Accounts, res.Packages, err == nil) && services.Wake != nil {
-				services.Wake()
+			if finish(res.Accounts, res.Packages, err == nil) {
+				b.notifyProjections(boardChange{kind: "accounts"})
+				if services.Wake != nil {
+					services.Wake()
+				}
 			}
 		}
 	}) {

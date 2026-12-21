@@ -369,13 +369,17 @@ func renderTaskGroups(
 }
 
 func bindTaskContextMenu(c *ui.Context, row ui.Element, bv *boardView, router *taskLinkRouter, item service.Item, sctx *bot.SlotContext, closePopover func()) {
-	allowed := func() bool { return (sctx == nil || sctx.CanWrite) && bv.canWriteTasks() }
+	binding := bv.bindingID()
+	allowed := func() bool { return binding == bv.bindingID() && (sctx == nil || sctx.CanWrite) && bv.canWriteTasks() }
 	// Build the merge confirmation under the row's owner, not the menu.
 	label, act := taskReviewAction(c, bv, item, true)
 	reply := !item.NeedsOwnerReview() || item.RequestedReviewAction() == service.OwnerActionReply
 	row.ContextMenu(func(m *ui.Menu) {
 		canWrite := allowed()
 		run := func(action func()) {
+			if binding != bv.bindingID() {
+				return
+			}
 			if closePopover != nil {
 				closePopover()
 			}
@@ -596,11 +600,15 @@ func taskReviewAction(c *ui.Context, bv *boardView, item service.Item, canWrite 
 	if !item.NeedsOwnerAction() {
 		return "", nil
 	}
+	binding := bv.bindingID()
 	action := item.RequestedReviewAction()
 	if !item.NeedsOwnerReview() || action == service.OwnerActionReply {
 		prompt := i18n.T(c, "tasks_prompt_reply", "id", item.ID)
 		unavailable := i18n.T(c, "tasks_prompt_unavailable")
 		return i18n.T(c, "tasks_menu_reply"), func() {
+			if binding != bv.bindingID() {
+				return
+			}
 			if !bv.fillTaskPrompt(item, prompt) && !bv.openTaskContact(item) {
 				kit.Toast(c, kit.Failed, unavailable)
 			}
@@ -610,7 +618,11 @@ func taskReviewAction(c *ui.Context, bv *boardView, item service.Item, canWrite 
 		return "", nil
 	}
 	if item.Status == service.Done || action == service.OwnerActionConfirm {
-		return i18n.T(c, "tasks_menu_confirm"), func() { bv.acceptTask(item) }
+		return i18n.T(c, "tasks_menu_confirm"), func() {
+			if binding == bv.bindingID() {
+				bv.acceptTask(item)
+			}
+		}
 	}
 	if action != service.OwnerActionMerge {
 		return "", nil
@@ -627,7 +639,7 @@ func taskReviewAction(c *ui.Context, bv *boardView, item service.Item, canWrite 
 			Title: label, Message: i18n.T(c, "tasks_merge_message", "id", item.ID, "branch", item.Branch, "commit", item.ReviewCommit), Buttons: []string{i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_merge_confirm")}, Default: 0, Cancel: 0,
 		}
 	}, func(answer int) {
-		if answer != 1 {
+		if answer != 1 || binding != bv.bindingID() {
 			return
 		}
 		current, ok := bv.item(item.ID)

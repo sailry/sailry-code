@@ -32,7 +32,7 @@ type reportView struct {
 	updated                                          time.Time
 	loading, busy                                    bool
 	cancelRead                                       context.CancelFunc
-	generation                                       uint64
+	generation, binding                              uint64
 	problem, locale                                  string
 	editor                                           *reportEditor
 }
@@ -126,6 +126,19 @@ func (r *reportView) close() {
 	r.busy, r.editor = false, nil
 }
 
+func (v *intakeWindow) bindReports(binding uint64) {
+	r := &v.reports
+	if binding == r.binding {
+		return
+	}
+	r.close()
+	r.binding, r.updated, r.problem = binding, time.Time{}, ""
+	r.data, r.plans, r.history = service.ProjectReports{}, nil, nil
+	r.rowsChanged.bump()
+	r.editorChanged.bump()
+	r.busyChanged.bump()
+}
+
 func (v *intakeWindow) watchReports(c *ui.Context) {
 	var cancel func()
 	var poll func()
@@ -136,7 +149,9 @@ func (v *intakeWindow) watchReports(c *ui.Context) {
 			cancel()
 		}
 	})
-	ui.Watch(v.reports.refresh.read, func(_, _ uint64) {
+	projection := v.b.observe(c)
+	ui.Watch(func() [2]uint64 { return [2]uint64{projection.binding.read(), v.reports.refresh.read()} }, func(_, _ [2]uint64) {
+		v.bindReports(v.b.bindingID())
 		if cancel != nil {
 			cancel()
 		}
@@ -155,7 +170,7 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 	if r.loading || r.busy || time.Since(r.updated) < expiry {
 		return
 	}
-	s := v.b.getServices()
+	s, binding := v.b.boundServices()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancelRead, r.loading = cancel, true
 	apply := func(c *ui.Context, data service.ProjectReports, err error) {
@@ -163,7 +178,7 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 			return
 		}
 		r.stopRead()
-		if s.Node != v.b.getServices().Node {
+		if binding != v.b.bindingID() {
 			return
 		}
 		defer r.rowsChanged.bump()
@@ -295,14 +310,14 @@ func (d *reportEditor) syncFrequency() {
 
 func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting bool) {
 	r := &v.reports
-	if r.busy || !v.b.canWriteTasks() {
+	if r.busy || r.binding != v.b.bindingID() || !v.b.canWriteTasks() {
 		return
 	}
 	r.busy = true
 	r.busyChanged.bump()
 	r.stopRead()
 	r.generation++
-	gen, editor, node := r.generation, r.editor, v.b.getServices().Node
+	gen, editor := r.generation, r.editor
 	action := "project_report_save"
 	if deleting {
 		action = "project_report_delete"
@@ -317,7 +332,7 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 		defer r.editorChanged.bump()
 		defer r.refresh.bump()
 		r.updated = time.Time{}
-		if r.editor != editor || node != v.b.getServices().Node {
+		if r.editor != editor {
 			return
 		}
 		if err != nil {
@@ -361,6 +376,7 @@ func (v *intakeWindow) saveReport(c *ui.Context, p service.ReportPlan, deleting 
 
 func (v *intakeWindow) reportDialog(c *ui.Context) {
 	projection := v.b.observe(c)
+	ui.Watch(projection.binding.read, func(_, _ uint64) { v.bindReports(v.b.bindingID()) })
 	r := &v.reports
 	ui.Dynamic(func() {
 		r.editorChanged.read()

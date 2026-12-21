@@ -34,7 +34,7 @@ func BenchmarkSidebarTaskBadges(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if refresh {
-					board.applyUpdatedItem(board.state.Items[0])
+					board.applyUpdatedItem(board.binding, board.state.Items[0])
 				}
 				for _, ct := range contacts {
 					board.decorateSidebarItem(nil, ct)
@@ -82,8 +82,8 @@ func TestContactTaskRowsRefreshAndOrder(t *testing.T) {
 	}
 	updated := item(2)
 	updated.SourceGroup = "team:new"
-	board.applyUpdatedItem(updated)
-	board.applyUpdatedItem(item(11))
+	board.applyUpdatedItem(board.binding, updated)
+	board.applyUpdatedItem(board.binding, item(11))
 	current := board.contactTasks(key)
 	if len(current.abnormal) != 0 || len(current.running) != 3 || len(board.contactTasks("team:new").running) != 1 || rows.abnormal[0].Status != service.Failed {
 		t.Fatal("local updates did not replace the cached groups or changed the previous rows")

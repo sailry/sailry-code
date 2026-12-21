@@ -1437,6 +1437,19 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 					}
 					tt.Frame()
 				}
+				if surface == "menu" && effective == service.OwnerActionConfirm {
+					row, _ := tt.AccessByRole(ui.RoleButton, item.Title)
+					tt.RightClickAt(row.Bounds.Center())
+					b.readOnly = true
+					if err := tt.ChooseMenuItem(label); err != nil {
+						t.Fatal(err)
+					}
+					tt.Frame()
+					if accepts != 0 {
+						t.Fatal("open menu accepted after access was revoked")
+					}
+					b.readOnly = false
+				}
 				choose()
 				switch effective {
 				case service.OwnerActionReply:
@@ -1460,6 +1473,13 @@ func TestOwnerDecisionDetailAndContextMenu(t *testing.T) {
 					if accepts != 0 {
 						t.Fatal("cancelled merge accepted task")
 					}
+					choose()
+					b.readOnly = true
+					click("Confirm merge")
+					if accepts != 0 {
+						t.Fatal("merge accepted after access was revoked")
+					}
+					b.readOnly = false
 					for _, change := range []func(){
 						func() { item.Revision++ },
 						func() { item.ReviewCommit = strings.Repeat("b", 40) },

@@ -51,7 +51,7 @@ func TestRejectedMutationPostOnlyReleasesBoardState(t *testing.T) {
 		t.Fatal(other.Texts())
 	}
 	b.dispatchMutation(nil, func(view.Services) error {
-		b.applyUpdatedItem(service.Item{ID: 1, Title: "Review accepted"})
+		b.applyUpdatedItem(b.binding, service.Item{ID: 1, Title: "Review accepted"})
 		return nil
 	}, func(error) { callbacks++ }, func() boardChange {
 		delete(b.accepting, 1)
@@ -290,7 +290,7 @@ func TestTaskRecordsRetryCacheAndRefresh(t *testing.T) {
 	}
 	syncBoard := func() {
 		before := invalidations
-		b.fetchCommandCenterStateAsync(storeBackedTestServices(store), b.rpcVersion)
+		b.fetchCommandCenterStateAsync(storeBackedTestServices(store), b.rpcVersion, b.binding)
 		invalidations = before
 	}
 	item, err = store.Move(item.ID, item.Revision, service.InProgress)

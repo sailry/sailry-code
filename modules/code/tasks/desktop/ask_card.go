@@ -85,8 +85,10 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 	otherIdx := len(options)
 
 	var projection *boardProjection
+	var binding uint64
 	if bv != nil {
 		projection = bv.observe(c)
+		binding = bv.bindingID()
 	}
 	ui.Dynamic(func() {
 		if projection != nil {
@@ -127,7 +129,7 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 		taskActions(c).Children(func() {
 			if !item.Finished() {
 				kit.Secondary(c, cancelLabel).Key("cancel").Disabled(busy).OnClick(func() {
-					if busy || !bv.canWriteTasks() {
+					if busy || binding != bv.bindingID() || !bv.canWriteTasks() {
 						return
 					}
 					st.cancelling.Set(true)
@@ -140,7 +142,7 @@ func renderTaskAskOptions(c *ui.Context, st *taskAskSelectionState, bv *boardVie
 				})
 			}
 			kit.PrimaryBusy(c, confirmLabel, busy || finalAnswer == "", submitting).Key("confirm").OnClick(func() {
-				if busy || finalAnswer == "" || !bv.canWriteTasks() {
+				if busy || finalAnswer == "" || binding != bv.bindingID() || !bv.canWriteTasks() {
 					return
 				}
 				answer := finalAnswer
@@ -177,8 +179,10 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 	var selection *taskAskSelectionState
 	var selectedRevision uint64
 	var projection *boardProjection
+	var binding uint64
 	if bv != nil {
 		projection = bv.observe(c)
+		binding = bv.bindingID()
 	}
 	// A board poll can update unrelated cards. Keep this question's editor
 	// mounted unless the source item itself changes.
@@ -187,7 +191,17 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 			return service.Item{}
 		}
 		projection.data.read()
+		projection.access.read()
+		if binding != bv.bindingID() {
+			return service.Item{}
+		}
 		item, _ := bv.item(spec.Item)
+		// A question may arrive at the profile desk, its originating contact,
+		// or the assigned executor. An unrelated node can reuse the same ID.
+		profile := bv.getServices().Node
+		if node != (protocol.NodeID{}) && node != profile && node != item.Node && node != item.ExecutionNode && (profile != (protocol.NodeID{}) || item.Node != (protocol.NodeID{})) {
+			return service.Item{}
+		}
 		return item
 	})
 	ui.Dynamic(func() {
@@ -238,9 +252,9 @@ func renderTaskAskBlock(c *ui.Context, bv *boardView, router *taskLinkRouter, no
 					ui.Text(resolvedLabel).Key("status").Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground), style.SingleLine(true), style.Ellipsis("…"))
 				}
 				idLabel := fmt.Sprintf("#T-%d", spec.Item)
-				openBtn := ui.ButtonBase().Key("open-task").Label(idLabel).Style(style.Padding(2, 6), style.Radius(pal.Radius), style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
+				openBtn := ui.ButtonBase().Key("open-task").Label(idLabel).Disabled(!found || router == nil).Style(style.Padding(2, 6), style.Radius(pal.Radius), style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
 					OnClick(func() {
-						if router != nil {
+						if router != nil && found && binding == bv.bindingID() {
 							router.openTask(spec.Item)
 						}
 					})

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
 // Revisions are UI-thread only. A read subscribes just the binding or branch
@@ -74,6 +75,8 @@ type boardProjection struct {
 	refs                            int
 	data, accounts, polling, access revision
 	writable                        bool
+	node                            protocol.NodeID
+	binding                         revision
 	details                         map[uint64]*detailProjection
 }
 type detailProjection struct {
@@ -98,6 +101,16 @@ func (p *boardProjection) detail(id uint64) *detailProjection {
 }
 func (p *boardProjection) apply(change boardChange) {
 	switch change.kind {
+	case "binding":
+		p.binding.bump()
+		p.data.bump()
+		p.accounts.bump()
+		p.polling.bump()
+		for _, d := range p.details {
+			d.history.bump()
+			d.artifacts.bump()
+			d.review.bump()
+		}
 	case "accounts":
 		p.accounts.bump()
 	case "polling":
@@ -124,10 +137,10 @@ func (b *boardView) observe(c *ui.Context) *boardProjection {
 	w := mountTaskWindow(c)
 	p := w.boards[b]
 	if p == nil {
-		p = &boardProjection{details: map[uint64]*detailProjection{}, writable: b.canWriteTasks()}
+		p = &boardProjection{details: map[uint64]*detailProjection{}, writable: b.canWriteTasks(), node: b.getServices().Node}
 		syncAccess := func() {
-			if writable := b.canWriteTasks(); writable != p.writable {
-				p.writable = writable
+			if writable, node := b.canWriteTasks(), b.getServices().Node; writable != p.writable || node != p.node {
+				p.writable, p.node = writable, node
 				p.access.bump()
 			}
 		}

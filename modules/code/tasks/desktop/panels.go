@@ -922,7 +922,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 	projection := bv.observe(c)
 	scroll := ui.NewScrollState()
 	var selection *taskAskSelectionState
-	var selectedRevision uint64
+	var selectedRevision, selectedBinding uint64
 	ui.Dynamic(func() {
 		projection.data.read()
 		pal := theme.Of(c)
@@ -953,9 +953,9 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 		longAsk := strings.Contains(ask, "\n") || shouldCollapseTaskMarkdown(ask, 48)
 		panel := ui.Column().Key(tab.ID).Style(style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0))
 		var titleRef ui.Element
-		if selection == nil || selectedRevision != item.Revision {
+		if binding := bv.bindingID(); selection == nil || selectedRevision != item.Revision || selectedBinding != binding {
 			selection = newAskSelection()
-			selectedRevision = item.Revision
+			selectedRevision, selectedBinding = item.Revision, binding
 		}
 		inset := float32(kit.PanelInset)
 		size := c.Size().Get()
@@ -1260,6 +1260,7 @@ func taskDecisionBar(c *ui.Context, key string, inset float32, dialog bool) ui.E
 
 func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool, width float32) {
 	label, act := taskReviewAction(c, bv, item, bv.canWriteTasks())
+	binding := bv.bindingID()
 	canCancel := !item.Finished() && bv.canWriteTasks()
 	if act == nil && ask == "" && !canCancel {
 		return
@@ -1298,6 +1299,9 @@ func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, a
 		actions.Children(func() {
 			if canCancel {
 				kit.Secondary(c, i18n.T(c, "tasks_menu_cancel")).Key("cancel").Disabled(busy).OnClick(func() {
+					if binding != bv.bindingID() {
+						return
+					}
 					bv.cancelTask(item, func(err error) {
 						if err != nil {
 							bv.postFailedToast(err.Error())
