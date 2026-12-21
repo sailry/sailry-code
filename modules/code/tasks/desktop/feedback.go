@@ -258,7 +258,7 @@ func (d *feedbackDocument) reset() {
 	*d = feedbackDocument{}
 }
 
-func (d *feedbackDocument) load(services view.Services, item service.TriageItem) *ui.Signal[*feedbackResult] {
+func (d *feedbackDocument) load(c *ui.Context, services view.Services, item service.TriageItem) *ui.Signal[*feedbackResult] {
 	old := d.item
 	if d.data != nil && d.node == services.Node && old.Project == item.Project && old.SourceID == item.SourceID &&
 		old.ID == item.ID && old.UpdatedSeq == item.UpdatedSeq && old.UpdatedAt == item.UpdatedAt {
@@ -267,7 +267,7 @@ func (d *feedbackDocument) load(services view.Services, item service.TriageItem)
 	d.reset()
 	data := ui.NewSignal(&feedbackResult{Detail: service.FallbackTriageDetail(item)})
 	d.node, d.item, d.data = services.Node, item, data
-	if services.Async != nil && services.Post != nil && services.Execute != nil && services.Prepare != nil {
+	if services.Async != nil && services.Execute != nil && services.Prepare != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		d.cancel = cancel
 		if !services.Async(func() {
@@ -275,7 +275,8 @@ func (d *feedbackDocument) load(services view.Services, item service.TriageItem)
 				return
 			}
 			full, err := callTasksModule[feedbackResult](services, ctx, "triage_detail", item.Project, sourceInput(item.Project, map[string]any{"id": item.ID}))
-			if !services.Post(func(*ui.Context) {
+			// The document belongs to this pane, not the service's current window.
+			c.Post(func() {
 				defer cancel()
 				if ctx.Err() != nil || d.data != data {
 					return
@@ -287,9 +288,7 @@ func (d *feedbackDocument) load(services view.Services, item service.TriageItem)
 				} else if full.Detail.ItemID == item.ID {
 					data.Set(&full)
 				}
-			}) {
-				cancel()
-			}
+			})
 		}) {
 			cancel()
 		}
@@ -298,7 +297,7 @@ func (d *feedbackDocument) load(services view.Services, item service.TriageItem)
 }
 
 func (d *feedbackDocument) render(c *ui.Context, services view.Services, item service.TriageItem, metadata func()) {
-	data := d.load(services, item)
+	data := d.load(c, services, item)
 	block := ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
 	pal := theme.Of(c)
 	block.Children(func() {

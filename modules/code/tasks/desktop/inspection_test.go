@@ -273,6 +273,7 @@ func TestGroupInspectorWithoutProjectSchedules(t *testing.T) {
 func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 	services := storeBackedTestServices(service.NewStore(t.TempDir()))
 	var jobs []func()
+	services.Post = func(func(*ui.Context)) bool { t.Fatal("routed pane detail via shared services"); return false }
 	services.Async = func(job func()) bool { jobs = append(jobs, job); return true }
 	services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
 		call := req.Command.Data.(*protocol.NativeModuleCall)
@@ -329,6 +330,14 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 	if len(jobs) != 3 || !tt.HasText("Short excerpt") || tt.HasText("Full report 2") {
 		t.Fatalf("new revision reused stale detail: %d, %v", len(jobs), tt.Texts())
 	}
+	jobs[2]()
+	selected.Set(3)
+	tt.Frame()
+	if !tt.HasText("Short excerpt") || tt.HasText("Full report 2") || len(jobs) != 4 {
+		t.Fatalf("queued response changed new selection: %v", tt.Texts())
+	}
+	jobs[3]()
+	tt.Close() // A queued result must not outlive the pane.
 }
 
 func TestInspectorSubscriptionWithoutInspection(t *testing.T) {
