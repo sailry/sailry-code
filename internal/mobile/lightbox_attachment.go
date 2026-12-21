@@ -57,11 +57,15 @@ func (a *app) attachmentVisual(now time.Time, p *linkedDocument, f inbox.Attachm
 }
 
 func (a *app) retryThumbnail(p *linkedDocument, thumb *mediaAsset) {
+	if a.reader != p || p.ctx.Err() != nil || a.thread == nil || p.loading || errors.Is(p.issue, wire.ErrFileChanged) {
+		return
+	}
 	p.issue = nil
+	m := &a.thread.media
 	if thumb != nil && thumb.failed {
-		m := &a.thread.media
 		m.recent = slices.DeleteFunc(m.recent, func(old *mediaAsset) bool { return old == thumb })
 	}
+	m.version++
 }
 
 func (a *app) canRetryThumbnail(p *linkedDocument) bool {
@@ -132,6 +136,9 @@ func (a *app) loadAttachmentVisual(p *linkedDocument, f inbox.Attachment, kind d
 		a.post(p.ctx, func() {
 			p.content, p.loading, p.issue, p.localMiss = body, false, err, !online && original == nil
 			p.original = original
+			// An upgrade can complete between notifications, including a retry
+			// whose loading and failure flags end up unchanged.
+			a.thread.media.version++
 		})
 	}()
 }

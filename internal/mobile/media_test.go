@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
@@ -213,6 +214,108 @@ func (c *previewProbe) Attachment(ctx context.Context, _ string, _, _ wire.Objec
 	<-ctx.Done()
 	close(c.done)
 	return ctx.Err()
+}
+
+func TestThumbnailMountDoesNotMutateCache(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[4])
+	a.client, a.demo, a.overview.Connected = &attachmentClient{}, nil, true
+	m := &a.thread.media
+	f := inbox.Attachment{Item: wire.Object{"id": "one", "spec": wire.Object{"name": "a.png", "media_type": "image/png", "size": 1024, "revision": "r"}}}
+	cached := &mediaAsset{id: "one", revision: "r", bitmap: signInPreview().bitmap}
+	m.recent = []*mediaAsset{{id: "other"}, cached}
+	visible := ui.NewSignal(true)
+	var first *ui.Bitmap
+	var draws int
+	v := newTester(t, func(c *ui.Context) {
+		ui.Show(visible, func() {
+			a.thumbnail(c, f, func(b *ui.Bitmap) {
+				if draws == 0 {
+					first = b
+				}
+				draws++
+			})
+			if m.recent[0] == cached || m.loading != 0 {
+				t.Fatal("cache promotion or transfer during mount")
+			}
+		})
+	}, 320, 480)
+	v.Frame()
+	if first != cached.bitmap || m.recent[0] != cached {
+		t.Fatal("cached image missing on first frame or not promoted after mount")
+	}
+	shown := cached.shown
+	for range 8 {
+		v.Advance(time.Second)
+		a.changed()
+		v.Frame()
+	}
+	if cached.shown != shown || draws != 1 {
+		t.Fatal("unrelated changes churned the thumbnail cache")
+	}
+	visible.Set(false)
+	v.Frame()
+	m.recent = m.recent[1:]
+	visible.Set(true)
+	visible.Set(false)
+	v.Frame()
+	if m.loading != 0 || len(m.recent) != 1 || draws != 2 {
+		t.Fatalf("retired mount started a transfer: draws=%d loading=%d", draws, m.loading)
+	}
+	checkAppBindings(t, v)
+}
+
+func TestThumbnailOnlyStartsForMountedRowsWithCapacity(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.openThread(a.overview.Chats[4])
+	th := a.thread
+	probe := &previewProbe{thumb: make(chan bool, 2), done: make(chan struct{})}
+	a.client, a.demo, a.overview.Connected = probe, nil, true
+	f := inbox.Attachment{Item: wire.Object{"id": "one", "spec": wire.Object{"name": "a.png", "media_type": "image/png", "size": 1024, "revision": "r"}}}
+	th.media.loading = 2
+	visible := ui.NewSignal(true)
+	v := newTester(t, func(c *ui.Context) {
+		ui.Show(visible, func() {
+			a.thumbnail(c, f, func(*ui.Bitmap) { ui.Text("Thumbnail") })
+			if len(th.media.recent) != 0 {
+				t.Fatal("mount modified the cache")
+			}
+		})
+	}, 320, 480)
+	v.Frame()
+	if !v.HasText("Thumbnail") || th.media.loading != 2 || len(th.media.recent) != 0 {
+		t.Fatal("full transfer budget was ignored")
+	}
+	// A completed transfer frees capacity without remounting the row.
+	th.media.loading = 0
+	for range 4 {
+		a.changed()
+		v.Frame()
+	}
+	if th.media.loading != 1 || len(th.media.recent) != 1 {
+		t.Fatal("repeated notifications duplicated the request")
+	}
+	select {
+	case thumb := <-probe.thumb:
+		if !thumb {
+			t.Fatal("requested an original")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing thumbnail")
+	}
+	visible.Set(false)
+	v.Frame()
+	a.reset()
+	select {
+	case <-probe.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("transfer survived thread close")
+	}
+	checkAppBindings(t, v)
 }
 
 func TestAttachmentAutomaticDownloadLimit(t *testing.T) {

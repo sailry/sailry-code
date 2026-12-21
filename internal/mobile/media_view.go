@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"path/filepath"
-	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -104,15 +103,22 @@ func (a *app) thumbnail(c *ui.Context, f inbox.Attachment, show func(*ui.Bitmap)
 		return
 	}
 	th := a.thread
-	ui.DynamicOn(func() *ui.Bitmap {
-		a.observe()
-		if th != nil && a.thread == th && th.ctx.Err() == nil {
-			if v := a.mediaAsset(c.Now(), f, false); v != nil {
-				return v.bitmap
-			}
+	var initial *ui.Bitmap
+	if v, _ := a.cachedMedia(f, a.canTransfer(f) && wire.AttachmentSize(f.Item) <= wire.AutoMediaBytes); v != nil {
+		initial = v.bitmap
+	}
+	bitmap := ui.NewSignal(initial)
+	a.watchMedia(c, nil, func() {
+		if th == nil || a.thread != th || th.ctx.Err() != nil {
+			return
 		}
-		return nil
-	}, show)
+		var next *ui.Bitmap
+		if v := a.mediaAsset(c.Now(), f, false); v != nil {
+			next = v.bitmap
+		}
+		bitmap.Set(next)
+	})
+	ui.DynamicOn(bitmap.Get, show)
 }
 
 func (a *app) fileCard(c *ui.Context, f inbox.Attachment, draftIndex int, height float32, open func()) {
@@ -167,14 +173,45 @@ func (a *app) attachmentView(c *ui.Context, f inbox.Attachment, message *inbox.M
 	})
 }
 
-func (a *app) refreshAttachment(p *linkedDocument) {
-	if p.attachment != nil && a.thread != nil && a.reader == p && p.ctx.Err() == nil {
-		*p.attachment = a.thread.liveAttachment(*p.attachment)
+// Cache promotion and transfers are actions, never memo or layout reads.
+// Watch runs immediately on mount, so coalesce requests in the window queue
+// and ignore work for rows that disappeared before the queue drained.
+func (a *app) watchMedia(c *ui.Context, p *linkedDocument, update func()) {
+	type request struct {
+		version                                                 uint64
+		loading                                                 int
+		connected, modal, zoomed, downloading, failed, original bool
+		revision                                                string
+		size                                                    int64
 	}
+	live, queued := true, false
+	ui.OnCleanup(func() { live = false })
+	ui.Watch(func() request {
+		a.observe()
+		r := request{connected: a.overview.Connected, modal: a.reader != nil}
+		if th := a.thread; th != nil {
+			r.version, r.loading = th.media.version, th.media.loading
+		}
+		if p != nil {
+			r.zoomed, r.downloading, r.failed, r.original = p.box.zoom > 1, p.loading, p.issue != nil, p.original != nil
+			r.revision, r.size = attachmentRevision(*p.attachment), wire.AttachmentSize(p.attachment.Item)
+		}
+		return r
+	}, func(_, _ request) {
+		if queued {
+			return
+		}
+		queued = true
+		c.Post(func() {
+			queued = false
+			if live {
+				update()
+			}
+		})
+	})
 }
 
 func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
-	a.refreshAttachment(p)
 	if a.pdfSheet(c, p, back) {
 		return
 	}
@@ -189,12 +226,11 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 		asset                                            *mediaAsset
 		ready, waiting, online, failed, empty, connected bool
 	}
-	state := ui.NewMemo(func() preview {
-		a.observe()
+	state := ui.NewSignal(preview{waiting: true})
+	a.watchMedia(c, p, func() {
 		if p.ctx.Err() != nil || a.reader != p || a.thread == nil {
-			return preview{}
+			return
 		}
-		a.refreshAttachment(p)
 		file := *p.attachment
 		v := a.mediaAsset(c.Now(), file, true)
 		st := preview{asset: v, online: a.canTransfer(file), connected: a.overview.Connected, waiting: v == nil && textPreview(file)}
@@ -204,7 +240,7 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 				p.content = document.Content{Format: format, Text: string(v.data)}
 			}
 		}
-		return st
+		state.Set(st)
 	})
 	p.textReady = func() bool { return state.Get().ready }
 	p.readingPage(c, format, name, attachmentSize(f), state.Peek().ready, .76, back, func() {
@@ -231,8 +267,7 @@ func (a *app) mediaSheet(c *ui.Context, p *linkedDocument, back func()) {
 						label(c, i18n.T("attachment_preview_failed"), 15, t.TextMuted)
 						title := i18n.T("attachment_retry_preview")
 						button(ui.Box().Style(s.Height(44), s.PaddingX(16), s.Radius(16), s.Background(t.Accent.Alpha(.1)), mediaCenter), title, a.action(func() {
-							m := &a.thread.media
-							m.recent = slices.DeleteFunc(m.recent, func(old *mediaAsset) bool { return old == st.asset })
+							a.retryThumbnail(p, st.asset)
 						})).Children(func() { label(c, title, 15, t.Accent) })
 					case st.waiting:
 						ui.Spinner().Style(s.Size(22), s.TextColor(t.Accent)).Label(i18n.T("attachment_loading_preview"))

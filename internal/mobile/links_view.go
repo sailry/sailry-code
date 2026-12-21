@@ -81,7 +81,10 @@ func (a *app) documentSheet(c *ui.Context, p *linkedDocument) {
 		format = document.HTML
 	}
 	if isVisual(format) {
-		a.lightboxView(c, p, title, p.content, p.loading, p.issue, close, func() { a.loadDocument(p) }, a.documentSaveDisabled(p), func() { a.saveDocument(p) })
+		a.lightboxView(c, p, title, func() visualPreview {
+			a.observe()
+			return visualPreview{p.content, p.loading, p.issue, a.documentSaveDisabled(p)}
+		}, close, func() { a.loadDocument(p) }, func() { a.saveDocument(p) })
 		return
 	}
 	p.readingPage(c, format, title, publicationInfo(p.source), p.content.Text != "", .87, close, func() {

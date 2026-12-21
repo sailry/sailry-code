@@ -16,7 +16,6 @@ func (a *app) pdfSheet(c *ui.Context, p *linkedDocument, close func()) bool {
 		viewport.DrawerHeader(c, name, "PDF", close)
 		available := ui.NewMemo(func() bool {
 			a.observe()
-			a.refreshAttachment(p)
 			_, ok, _ := a.pdfInfo(p)
 			return ok
 		})

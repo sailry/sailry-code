@@ -46,6 +46,11 @@ func (a *app) observe() {
 	}
 }
 func (a *app) changed() {
+	// Publish the authenticated descriptor with the model, before any reader
+	// (including a PDF sheet) evaluates availability or save actions.
+	if p := a.reader; p != nil && p.attachment != nil && a.thread != nil && p.ctx.Err() == nil && attachmentRevision(*p.attachment) == "" {
+		*p.attachment = a.thread.liveAttachment(*p.attachment)
+	}
 	if a.changes != nil {
 		a.changes.Notify()
 	}

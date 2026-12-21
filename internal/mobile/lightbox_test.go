@@ -98,6 +98,10 @@ func TestLightboxOriginalRetryGuards(t *testing.T) {
 	}
 	spec["revision"] = "r"
 	p.issue = wire.ErrFileChanged
+	a.retryThumbnail(p, thumb)
+	if p.issue != wire.ErrFileChanged || len(a.thread.media.recent) != 1 {
+		t.Fatal("stale retry discarded a newer error")
+	}
 	a.changed()
 	v.Frame()
 	if v.HasText(title) || v.HasText("Retry preview") {

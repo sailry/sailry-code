@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/document"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
@@ -45,6 +46,33 @@ func TestPDFStaging(t *testing.T) {
 	if info, err := os.Stat(file); err != nil || info.Size() != 9 {
 		t.Fatal(info, err)
 	}
+}
+
+func TestPDFReconnectEnablesOpenWithoutDownloading(t *testing.T) {
+	a, v := threadTester(t, 4)
+	client := &attachmentClient{}
+	a.client, a.demo, a.overview.Connected = client, nil, false
+	file := func(revision string) inbox.Attachment {
+		return inbox.Attachment{Item: wire.Object{"id": "report", "spec": wire.Object{"name": "report.pdf", "media_type": "application/pdf", "size": 20, "revision": revision}}}
+	}
+	a.openMedia(file(""), "turn", "tree")
+	a.changed()
+	v.Frame()
+	check := func(disabled bool) {
+		t.Helper()
+		button, ok := v.AccessByRole(ui.RoleButton, "Open PDF")
+		if !ok || button.Disabled != disabled || a.reader.loading || client.calls != 0 {
+			t.Fatalf("open=%+v calls=%d texts=%v", button, client.calls, v.Texts())
+		}
+	}
+	check(true)
+	a.thread.items = []inbox.Message{{ID: "msg", Files: []inbox.Attachment{file("live")}}}
+	a.thread.ready, a.overview.Connected = true, true
+	a.changed()
+	v.Frame()
+	check(false)
+	tap(t, v, "Close")
+	checkAppBindings(t, v)
 }
 
 func TestPDFOpenOnRequest(t *testing.T) {

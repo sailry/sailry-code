@@ -178,6 +178,7 @@ type saveState struct{ saving, failed, saved bool }
 type mediaState struct {
 	recent  []*mediaAsset
 	loading int
+	version uint64 // Completed transfers and explicit retries, independent of slot count.
 }
 
 func (a *app) openMedia(f inbox.Attachment, turn, tree string) {
@@ -187,6 +188,7 @@ func (a *app) openMedia(f inbox.Attachment, turn, tree string) {
 	}
 	d := document.Source{Session: th.chat.ID, Turn: turn, Worktree: cmp.Or(tree, th.chat.Worktree)}
 	if p := a.pushReader(th.ctx, d); p != nil {
+		f = th.liveAttachment(f)
 		p.attachment = &f
 		th.inputSeq++
 	}
@@ -229,20 +231,16 @@ func (m *mediaState) reserve(now time.Time, selected bool) bool {
 	return false
 }
 
-func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *mediaAsset {
+// Read-only lookup for the initial frame. Only the posted action promotes a hit.
+func (a *app) cachedMedia(f inbox.Attachment, online bool) (*mediaAsset, int) {
 	if a.demo != nil {
 		v, _ := f.Item["sample"].(*mediaAsset)
-		return v
+		return v, -1
 	}
-	photo := strings.HasPrefix(f.MediaType(), "image/")
-	if !photo && (!selected || !textPreview(f)) {
-		return nil
+	if a.thread == nil {
+		return nil, -1
 	}
-	th := a.thread
-	m := &th.media
-	// Scrolling past a large file can reuse an existing local thumbnail,
-	// but must not request even a thumbnail from the host until tapped.
-	online := a.canTransfer(f) && (selected || wire.AttachmentSize(f.Item) <= wire.AutoMediaBytes)
+	m := &a.thread.media
 	id, revision := wire.String(f.Item, "id"), attachmentRevision(f)
 	fingerprint := wire.String(f.Item, "local_fingerprint")
 	for i, v := range m.recent {
@@ -259,17 +257,37 @@ func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *medi
 		if v.localOnly && v.failed && online {
 			continue
 		}
-		copy(m.recent[1:i+1], m.recent[:i])
-		m.recent[0], v.shown = v, now
+		return v, i
+	}
+	return nil, -1
+}
+
+func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *mediaAsset {
+	photo := strings.HasPrefix(f.MediaType(), "image/")
+	if a.demo == nil && !photo && (!selected || !textPreview(f)) {
+		return nil
+	}
+	// Scrolling past a large file can reuse an existing local thumbnail,
+	// but must not request even a thumbnail from the host until tapped.
+	online := a.canTransfer(f) && (selected || wire.AttachmentSize(f.Item) <= wire.AutoMediaBytes)
+	th := a.thread
+	if v, i := a.cachedMedia(f, online); v != nil || a.demo != nil {
+		if i >= 0 {
+			m := &th.media
+			copy(m.recent[1:i+1], m.recent[:i])
+			m.recent[0], v.shown = v, now
+		}
 		return v
 	}
+	m := &th.media
 	// Don't let newly visible rows under a modal consume the next slot
 	// while the selected document or image is waiting for it.
 	if a.reader != nil && !selected {
 		return nil
 	}
 	local, _ := a.client.(*wire.Connection)
-	fingerprint = wire.AttachmentFingerprint(f.Item, f.Image)
+	id, revision := wire.String(f.Item, "id"), attachmentRevision(f)
+	fingerprint := wire.AttachmentFingerprint(f.Item, f.Image)
 	if (!online && (local == nil || fingerprint == "" || th.chat.ID == "")) || !m.reserve(now, selected) {
 		return nil
 	}
@@ -303,6 +321,7 @@ func (a *app) mediaAsset(now time.Time, f inbox.Attachment, selected bool) *medi
 		a.post(th.ctx, func() {
 			v.bitmap, v.data, v.failed, v.loading = bitmap, data, failed, false
 			m.loading--
+			m.version++
 		})
 	}()
 	return v

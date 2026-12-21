@@ -19,9 +19,8 @@ type visualPreview struct {
 }
 
 type lightboxBindings struct {
-	app     *app
-	preview func() visualPreview
-	image   *ui.Memo[ui.ImageSource]
+	app   *app
+	image *ui.Memo[ui.ImageSource]
 }
 
 func boxButton(c *ui.Context, name string, mark *ui.SVG, disabled bool, action func()) {
@@ -83,7 +82,7 @@ func (b *lightbox) pinch(ev ui.Pinch) {
 
 // The canvas, rather than a particular bitmap, owns the press. Replacing a
 // thumbnail therefore keeps a drag and its original coordinate system alive.
-func (b *lightbox) picture(_ *ui.Context, area ui.Element, _ document.Content) {
+func (b *lightbox) picture(area ui.Element) {
 	a, source := b.app, b.image
 	// beta.14 clears the last touch coordinate before canceling a press.
 	// Undo the resulting move to the window origin only on cancellation;
@@ -126,22 +125,35 @@ func (b *lightbox) picture(_ *ui.Context, area ui.Element, _ document.Content) {
 	})
 	size := area.Size()
 	ui.Show(func() bool { return source.Get() != nil }, func() {
-		ui.Image(source).Fit(ui.Contain).PassThrough(true).Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+		type geometry struct {
+			width, height, iw, ih float32
+			angle                 int
+		}
+		fitted := ui.NewSignal(ui.Point{})
+		ui.Watch(func() geometry {
 			a.observe()
 			r := size.Get()
-			var iw, ih float32
+			g := geometry{width: r.Width, height: r.Height, angle: b.angle}
 			switch src := source.Get().(type) {
 			case *ui.Bitmap:
 				w, h := src.Size()
-				iw, ih = float32(w), float32(h)
+				g.iw, g.ih = float32(w), float32(h)
 			case *ui.SVG:
-				iw, ih = src.Size()
+				g.iw, g.ih = src.Size()
 			}
-			if r.Width <= 0 || r.Height <= 0 || iw <= 0 || ih <= 0 {
-				return s.Size(0)
+			return g
+		}, func(g, _ geometry) {
+			if g.width <= 0 || g.height <= 0 || g.iw <= 0 || g.ih <= 0 {
+				fitted.Set(ui.Point{})
+				return
 			}
-			b.fit(r.Width, r.Height, iw, ih)
-			w, h := b.fitted.X*b.zoom, b.fitted.Y*b.zoom
+			b.fit(g.width, g.height, g.iw, g.ih)
+			fitted.Set(b.fitted)
+		})
+		ui.Image(source).Fit(ui.Contain).PassThrough(true).Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+			a.observe()
+			r, fit := size.Get(), fitted.Get()
+			w, h := fit.X*b.zoom, fit.Y*b.zoom
 			if b.angle%180 != 0 {
 				w, h = h, w
 			}
@@ -150,7 +162,7 @@ func (b *lightbox) picture(_ *ui.Context, area ui.Element, _ document.Content) {
 	})
 }
 
-func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, body document.Content, loading bool, issue error, close, retry func(), noSave bool, save func()) {
+func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, preview func() visualPreview, close, retry, save func()) {
 	b := &p.box
 	if b.zoom == 0 {
 		b.zoom = 1
@@ -159,13 +171,7 @@ func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, body d
 	ui.OnCleanup(func() { b.lightboxBindings = lightboxBindings{}; b.dragging = false })
 	// Selectors below read a shared snapshot; the canvas itself is never keyed
 	// by a frame, transform, save result, thumbnail, or download progress.
-	state := ui.NewMemoFunc(func() visualPreview {
-		a.observe()
-		if b.preview != nil {
-			return b.preview()
-		}
-		return visualPreview{p.content, p.loading, p.issue, a.documentSaveDisabled(p)}
-	}, nil)
+	state := ui.NewMemoFunc(preview, nil)
 	b.image = ui.NewMemo(func() ui.ImageSource {
 		content := state.Get().body
 		if content.Bitmap != nil {
@@ -208,7 +214,7 @@ func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, body d
 					saveState
 					disabled bool
 				}
-				ui.DynamicOn(func() status { return status{p.saveState, state.Get().noSave} }, func(st status) {
+				ui.DynamicOn(func() status { a.observe(); return status{p.saveState, state.Get().noSave} }, func(st status) {
 					switch {
 					case st.saving:
 						ui.Spinner().Style(s.Size(20), s.MarginX(12), s.TextColor(outgoingText)).Label(i18n.T("common_saving"))
@@ -226,7 +232,7 @@ func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, body d
 			stage := ui.Column().Key("canvas").Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Overflow(s.Clip), mediaCenter, s.Gap(12))
 			movie := ui.NewSignal(false)
 			stage.Children(func() {
-				b.picture(c, stage, body)
+				b.picture(stage)
 				ui.Show(func() bool { return len(state.Get().body.Video) > 0 }, func() {
 					mime := p.source.MediaType
 					if p.attachment != nil {
