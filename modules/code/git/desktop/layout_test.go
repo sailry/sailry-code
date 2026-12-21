@@ -156,6 +156,9 @@ func testDiffFooter(t *testing.T) {
 		t.Fatalf("command output shows %d diff layout buttons", len(all))
 	}
 	_, files := pageTester(t, Files)
+	if sites := files.StaticEffects(); len(sites) != 0 {
+		t.Errorf("static effects in standalone Files preview: %v", sites)
+	}
 	if all := toggles(files); len(all) != 0 {
 		t.Fatalf("the file viewer shows %d diff layout buttons", len(all))
 	}

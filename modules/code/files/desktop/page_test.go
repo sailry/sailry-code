@@ -83,4 +83,10 @@ func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 	if draft, dirty := project.FileDraft(path); !dirty || draft != before || !slices.Equal(project.Unsaved(), []string{path}) {
 		t.Fatalf("draft after reopening Files = %q, dirty = %v, unsaved = %v", draft, dirty, project.Unsaved())
 	}
+	if reads := tester.Untracked(); len(reads) != 0 {
+		t.Errorf("untracked reads while editing and reopening Files: %v", reads)
+	}
+	if sites := tester.StaticEffects(); len(sites) != 0 {
+		t.Errorf("static effects while editing and reopening Files: %v", sites)
+	}
 }
