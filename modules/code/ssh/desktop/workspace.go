@@ -75,9 +75,11 @@ type sshPage struct {
 	home              bool
 	terminalSelection int
 	terminalClose     *pendingTerminalClose
-	closingTerminals  map[protocol.TerminalID]bool
-	ended             map[protocol.TerminalID]bool
-	dismissed         map[protocol.TerminalID]bool
+	// Only close completion settles a removal. A partial inventory can
+	// omit the profile of a tab already removed from the local list.
+	closingTerminals map[protocol.TerminalID]bool
+	ended            map[protocol.TerminalID]bool
+	dismissed        map[protocol.TerminalID]bool
 
 	browsers   map[protocol.SshID]*sftpBrowser
 	sftpOpen   bool
@@ -175,15 +177,15 @@ func (p *sshPage) post(fn func(c *ui.Context)) {
 	})
 }
 
-func (p *sshPage) goAsync(fn func()) {
+func (p *sshPage) goAsync(fn func()) bool {
 	if p.ctx.Err() != nil {
-		return
+		return false
 	}
 	if p.services.Async != nil {
-		p.services.Async(fn)
-		return
+		return p.services.Async(fn)
 	}
 	go fn()
+	return true
 }
 
 func (p *sshPage) startWatchers() {
@@ -423,7 +425,7 @@ func (p *sshPage) runNextRefresh() {
 	activeTerm := p.activeTerminal
 	termIdx := slices.IndexFunc(known, func(info protocol.TerminalInfo) bool { return info.ID == activeTerm })
 
-	p.goAsync(func() {
+	if !p.goAsync(func() {
 		out, err := p.readCommand(p.ctx, protocol.Command{Kind: "list_ssh"})
 		if err != nil {
 			code := sshTransferFault(err).Code
@@ -504,7 +506,9 @@ func (p *sshPage) runNextRefresh() {
 			}
 			p.finishRefreshCycle()
 		})
-	})
+	}) {
+		p.refreshing = false
+	}
 }
 
 func (p *sshPage) finishRefreshCycle() {
@@ -636,11 +640,6 @@ func (p *sshPage) applyInventory(
 	for id := range p.dismissed {
 		if _, exists := termMap[id]; !exists {
 			delete(p.dismissed, id)
-		}
-	}
-	for id := range p.closingTerminals {
-		if _, exists := termMap[id]; !exists {
-			delete(p.closingTerminals, id)
 		}
 	}
 
@@ -1050,26 +1049,44 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 	if id == (protocol.TerminalID{}) || p.closingTerminals[id] {
 		return
 	}
-	prevTerminals := slices.Clone(p.terminals)
-	prevActive, prevHome := p.activeTerminal, p.home
-	active := !p.home && p.activeTerminal == id
-	selection := p.terminalSelection
 	index := slices.IndexFunc(p.terminals, func(info protocol.TerminalInfo) bool { return info.ID == id })
+	if index < 0 {
+		return
+	}
+	closed := p.terminals[index]
+	wasSelected, wasOpen := p.activeTerminal == id, p.sftpOpen
+	active := !p.home && wasSelected
 
 	// Optimistically remove the tab so a closed or already-ended terminal never lingers.
 	p.closingTerminals[id] = true
-	p.terminals = slices.DeleteFunc(p.terminals, func(info protocol.TerminalInfo) bool { return info.ID == id })
-	if p.activeTerminal == id {
+	p.terminals = slices.Delete(p.terminals, index, index+1)
+	if wasSelected {
 		if len(p.terminals) == 0 {
 			p.activeTerminal = protocol.TerminalID{}
 			p.sftpOpen = false
+			p.terminalSelection++
 		} else {
-			nextIdx := min(max(index, 0), len(p.terminals)-1)
+			nextIdx := min(index, len(p.terminals)-1)
 			p.activeTerminal = p.terminals[nextIdx].ID
 			p.selectTerminal(p.activeTerminal, active)
 		}
 	}
 	p.views.releaseTerminal(id)
+	// The optimistic successor is part of this close, not a later user choice.
+	selection := p.terminalSelection
+	rollback := func() {
+		delete(p.closingTerminals, id)
+		if !slices.ContainsFunc(p.terminals, func(info protocol.TerminalInfo) bool { return info.ID == id }) {
+			p.terminals = slices.Insert(p.terminals, min(index, len(p.terminals)), closed)
+		}
+		restore := wasSelected && selection == p.terminalSelection
+		if restore || p.activeTerminal == (protocol.TerminalID{}) {
+			if restore && len(p.terminals) == 1 {
+				p.sftpOpen = wasOpen
+			}
+			p.selectTerminal(id, restore && active)
+		}
+	}
 
 	cmd, err := dataCommand("close_ssh_terminal", map[string]any{"terminal": id})
 	var req *sshRequest
@@ -1077,20 +1094,16 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 		req, err = newSSHRequest(p.drafts, cmd)
 	}
 	if err != nil {
-		delete(p.closingTerminals, id)
-		p.terminals = prevTerminals
-		p.activeTerminal = prevActive
-		p.home = prevHome
+		rollback()
 		p.reportError(c, err, "")
 		return
 	}
 	// Run close_ssh_terminal independently of p.pending so closing a tab is never
 	// blocked by an unrelated pending or unconfirmed SSH operation.
-	p.goAsync(func() {
+	if !p.goAsync(func() {
 		defer p.drafts.forgetNative(req.id)
 		_, fault, callErr := p.drafts.completeNative(p.ctx, req.id)
 		p.post(func(c *ui.Context) {
-			delete(p.closingTerminals, id)
 			if callErr != nil {
 				fault = &protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: callErr.Error()}
 			}
@@ -1101,13 +1114,15 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 					strings.Contains(msg, "not found") ||
 					strings.Contains(msg, "closed")
 				if !alreadyGone {
-					p.terminals = prevTerminals
-					p.activeTerminal = prevActive
-					p.home = prevHome
+					rollback()
+					if p.connected {
+						p.refresh(c)
+					}
 					p.reportFault(c, fault, "")
 					return
 				}
 			}
+			delete(p.closingTerminals, id)
 			if active && selection == p.terminalSelection {
 				p.terminalClose = &pendingTerminalClose{id: id, selection: selection}
 				p.focusSuccessor()
@@ -1116,7 +1131,11 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 				p.refresh(c)
 			}
 		})
-	})
+	}) {
+		p.drafts.forgetNative(req.id)
+		rollback()
+		p.reportFault(c, nil, "ssh_failed")
+	}
 }
 
 func (p *sshPage) trustHostKey(c *ui.Context, key protocol.SshHostKey) {
@@ -1489,7 +1508,7 @@ func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool
 		after = b.next
 	}
 	profile := b.profile
-	p.goAsync(func() {
+	if !p.goAsync(func() {
 		out, err := p.readCommand(p.ctx, codecmd.MustCommand("ssh", "browse_ssh_directory", true, protocol.CommandBrowseSshDirectoryPayload{
 			Profile:          profile.ID,
 			ExpectedRevision: profile.Revision,
@@ -1546,7 +1565,10 @@ func (p *sshPage) loadBrowser(b *sftpBrowser, targetPath string, appendPage bool
 			b.next = dir.Next
 			b.advanceRevision()
 		})
-	})
+	}) {
+		b.pending = false
+		b.errorKey = "ssh_files_failed"
+	}
 }
 
 func (p *sshPage) currentFileScope(b *sftpBrowser) fileScope {

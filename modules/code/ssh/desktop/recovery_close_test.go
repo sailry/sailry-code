@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/features"
+	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
+	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -95,6 +97,125 @@ func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 	}
 	if !req.isDone() || req.resultError() == nil || req.resultError().Message != "SSH terminal request was interrupted" {
 		t.Fatalf("expected settled fault, got done=%v err=%+v", req.isDone(), req.resultError())
+	}
+}
+
+func TestSSHCloseFailurePreservesLaterActions(t *testing.T) {
+	for _, action := range []string{"unchanged", "switch", "close another", "partial inventory", "rejected"} {
+		t.Run(action, func(t *testing.T) {
+			var jobs []func()
+			var window *ui.Context
+			tester := ui.NewTester(func() {
+				window = ui.Current()
+				i18n.Bind(window, i18n.New(Locales))
+				theme.Apply(window, "", theme.Light)
+			}, 800, 600)
+			defer tester.Close()
+			tester.Frame()
+			fail := false
+			p := newSSHPage(t.Context(), view.Services{
+				Async: func(fn func()) bool {
+					if action == "rejected" {
+						return false
+					}
+					jobs = append(jobs, fn)
+					return true
+				},
+				Post: func(fn func(*ui.Context)) bool { fn(window); return true },
+				Prepare: func(cmd protocol.Command) protocol.Request {
+					return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+				},
+				Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+					if fail {
+						return protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unavailable"}
+					}
+					return protocol.Output{Kind: "ok"}, nil
+				},
+			}, nil, newSSHSidebar())
+			defer p.close()
+			a, b, c := protocol.TerminalID{1}, protocol.TerminalID{2}, protocol.TerminalID{3}
+			p.terminals = []protocol.TerminalInfo{{ID: a}, {ID: b}, {ID: c}}
+			p.selectTerminal(a, true)
+			p.closeTerminal(window, a)
+			want, count := a, 3
+			switch action {
+			case "switch":
+				p.selectTerminal(c, true)
+				want = c
+			case "close another":
+				p.closeTerminal(window, b)
+				jobs[1]()
+				want, count = c, 2
+			case "partial inventory":
+				p.services.MountTerminal = func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} }
+				inventory := map[protocol.TerminalID]protocol.TerminalInfo{b: {ID: b}, c: {ID: c}}
+				p.applyInventory(window, p.terminals, 0, nil, protocol.SshID{}, inventory, nil, nil)
+			}
+			if action != "rejected" {
+				fail = true
+				jobs[0]()
+			}
+			if p.activeTerminal != want || len(p.terminals) != count || p.terminals[0].ID != a || p.terminals[count-1].ID != c ||
+				(count == 3 && p.terminals[1].ID != b) || len(p.closingTerminals) != 0 || len(p.drafts.requests) != 0 {
+				t.Fatalf("close rollback: active %v, tabs %+v, pending %v", p.activeTerminal, p.terminals, p.closingTerminals)
+			}
+		})
+	}
+}
+
+func TestSSHRejectedRefreshCanRetry(t *testing.T) {
+	accept := false
+	p := newSSHPage(t.Context(), view.Services{Async: func(func()) bool { return accept }}, nil, newSSHSidebar())
+	defer p.close()
+	p.refresh(nil)
+	if p.refreshing {
+		t.Fatal("rejected inventory still in progress")
+	}
+	accept = true
+	p.refresh(nil)
+	if !p.refreshing || p.refreshAgain {
+		t.Fatal("new inventory request did not start")
+	}
+}
+
+func TestSFTPRejectedReadCanRetry(t *testing.T) {
+	var retry func()
+	attempts := 0
+	p := newSSHPage(t.Context(), view.Services{
+		Async: func(fn func()) bool {
+			attempts++
+			if attempts == 1 {
+				return false
+			}
+			retry = fn
+			return true
+		},
+		Post: func(fn func(*ui.Context)) bool { fn(nil); return true },
+		Prepare: func(cmd protocol.Command) protocol.Request {
+			return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+		},
+		Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+			dir := protocol.SshDirectory{Path: "/next"}
+			return protocol.Output{Kind: "ssh_outcome", Data: protocol.SshOutcome{Kind: "directory", Data: dir}}, nil
+		},
+	}, nil, newSSHSidebar())
+	defer p.close()
+	b := newSFTPBrowser(protocol.SshProfile{ID: protocol.SshID{1}})
+	p.profiles = []protocol.SshProfile{b.profile}
+	p.fileProfile, p.browsers[b.profile.ID] = b.profile.ID, b
+	b.path = "/previous"
+	bindings := p.bindings()
+	p.loadBrowser(b, "/next", false)
+	if files := bindings.files.Get(); files.busy || files.err != "ssh_files_failed" || files.path != "/previous" {
+		t.Fatalf("rejected read: pending %v, error %q, path %q", b.pending, b.errorKey, b.path)
+	}
+	p.loadBrowser(b, "/next", false)
+	if !b.pending || b.errorKey != "" || attempts != 2 || retry == nil {
+		t.Fatal("could not retry the directory read")
+	}
+	retry()
+	if files := bindings.files.Get(); files.busy || files.path != "/next" || files.err != "" {
+		t.Fatal("retried directory did not load")
 	}
 }
 
