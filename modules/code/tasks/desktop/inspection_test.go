@@ -291,6 +291,8 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"detail": service.TriageDetail{ItemID: target.ID, BodyMarkdown: fmt.Sprintf("Full report %d", target.ID)}})
 		return protocol.Output{Kind: "native_module_result", Data: protocol.NativeModuleResult{Output: raw}}, nil
 	}
+	b := newBoardView()
+	b.services = services
 	item := service.TriageItem{ID: 1, Project: protocol.ProjectID{1}, Summary: "Short excerpt"}
 	selected := ui.NewSignal(item.ID)
 	refresh := ui.NewSignal(0)
@@ -301,7 +303,7 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 		ui.Dynamic(func() {
 			refresh.Get()
 			item.ID = selected.Get()
-			doc.render(c, services, item, nil)
+			doc.render(c, b, item, nil)
 		})
 	}, 320, 420)
 	t.Cleanup(tt.Close)

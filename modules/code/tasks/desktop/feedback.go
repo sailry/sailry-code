@@ -209,7 +209,7 @@ func (d *feedbackDocument) detail(c *ui.Context, b *boardView, item service.Tria
 			}
 		})
 	})
-	d.render(c, b.getServices(), item, nil)
+	d.render(c, b, item, nil)
 }
 
 func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem) {
@@ -234,10 +234,13 @@ func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem)
 // The panel owns one request across unrelated board updates. A selection
 // change or unmount retires it, including any result waiting on the UI queue.
 type feedbackDocument struct {
-	node   protocol.NodeID
-	item   service.TriageItem
-	data   *ui.Signal[*feedbackResult]
-	cancel context.CancelFunc
+	node       protocol.NodeID
+	binding    uint64
+	item       service.TriageItem
+	data       *ui.Signal[*feedbackResult]
+	cancel     context.CancelFunc
+	stopRetry  func()
+	retryAfter time.Time
 }
 
 type feedbackResult struct {
@@ -255,49 +258,85 @@ func (d *feedbackDocument) reset() {
 	if d.cancel != nil {
 		d.cancel()
 	}
+	if d.stopRetry != nil {
+		d.stopRetry()
+	}
 	*d = feedbackDocument{}
 }
 
-func (d *feedbackDocument) load(c *ui.Context, services view.Services, item service.TriageItem) *ui.Signal[*feedbackResult] {
+func (d *feedbackDocument) load(c *ui.Context, b *boardView, item service.TriageItem) *ui.Signal[*feedbackResult] {
+	services, binding := b.boundServices()
 	old := d.item
-	if d.data != nil && d.node == services.Node && old.Project == item.Project && old.SourceID == item.SourceID &&
-		old.ID == item.ID && old.UpdatedSeq == item.UpdatedSeq && old.UpdatedAt == item.UpdatedAt {
-		return d.data
-	}
-	d.reset()
-	data := ui.NewSignal(&feedbackResult{Detail: service.FallbackTriageDetail(item)})
-	d.node, d.item, d.data = services.Node, item, data
-	if services.Async != nil && services.Execute != nil && services.Prepare != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		d.cancel = cancel
-		if !services.Async(func() {
-			if ctx.Err() != nil {
-				return
-			}
-			full, err := callTasksModule[feedbackResult](services, ctx, "triage_detail", item.Project, sourceInput(item.Project, map[string]any{"id": item.ID}))
-			// The document belongs to this pane, not the service's current window.
-			c.Post(func() {
-				defer cancel()
-				if ctx.Err() != nil || d.data != data {
-					return
-				}
-				if err != nil {
-					fallback := *data.Peek()
-					fallback.Warning = err.Error()
-					data.Set(&fallback)
-				} else if full.Detail.ItemID == item.ID {
-					data.Set(&full)
-				}
-			})
-		}) {
-			cancel()
+	same := d.data != nil && d.binding == binding && d.node == services.Node && old.Project == item.Project && old.SourceID == item.SourceID &&
+		old.ID == item.ID && old.UpdatedSeq == item.UpdatedSeq && old.UpdatedAt == item.UpdatedAt
+	if same {
+		if d.retryAfter.IsZero() || c.Now().Before(d.retryAfter) {
+			return d.data
 		}
+		d.retryAfter = time.Time{}
+	} else {
+		d.reset()
+		d.node, d.binding, d.item = services.Node, binding, item
+		d.data = ui.NewSignal(&feedbackResult{Detail: service.FallbackTriageDetail(item)})
 	}
-	return data
+	d.request(c, b, services, !same)
+	return d.data
 }
 
-func (d *feedbackDocument) render(c *ui.Context, services view.Services, item service.TriageItem, metadata func()) {
-	data := d.load(c, services, item)
+func (d *feedbackDocument) request(c *ui.Context, b *boardView, services view.Services, retry bool) {
+	data, item, binding := d.data, d.item, d.binding
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	d.cancel = cancel
+	complete := func(full feedbackResult, err error) {
+		c.Post(func() {
+			defer cancel()
+			if d.data != data || binding != b.bindingID() || ctx.Err() == context.Canceled {
+				return
+			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			if err == nil && full.Detail.ItemID == item.ID {
+				data.Set(&full)
+				return
+			}
+			// Retry once even if the board stays unchanged. Further attempts
+			// require a later refresh and are rate-limited for this selection.
+			if retry {
+				d.stopRetry = c.After(time.Second, func() {
+					if d.data == data && binding == b.bindingID() {
+						d.stopRetry = nil
+						d.request(c, b, b.getServices(), false)
+					}
+				})
+			} else {
+				d.retryAfter = c.Now().Add(3 * time.Second)
+			}
+			fallback := *data.Peek()
+			if err != nil {
+				fallback.Warning = err.Error()
+			}
+			data.Set(&fallback)
+		})
+	}
+	if services.Async == nil || services.Execute == nil || services.Prepare == nil || !services.Async(func() {
+		if ctx.Err() == context.Canceled || binding != b.bindingID() {
+			cancel()
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			complete(feedbackResult{}, err)
+			return
+		}
+		full, err := callTasksModule[feedbackResult](services, ctx, "triage_detail", item.Project, sourceInput(item.Project, map[string]any{"id": item.ID}))
+		complete(full, err)
+	}) {
+		complete(feedbackResult{}, fmt.Errorf("tasks service unavailable"))
+	}
+}
+
+func (d *feedbackDocument) render(c *ui.Context, b *boardView, item service.TriageItem, metadata func()) {
+	data := d.load(c, b, item)
 	block := ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
 	pal := theme.Of(c)
 	block.Children(func() {

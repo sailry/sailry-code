@@ -402,6 +402,8 @@ func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"detail": detail})
 		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, nil
 	}
+	b := newBoardView()
+	b.services = s
 	var preview []string
 	selected := ui.NewSignal(item.ID)
 	tt := ui.NewTester(func() {
@@ -412,7 +414,7 @@ func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 		ui.Dynamic(func() {
 			selected.Get()
 			preview = feedbackPreview(c, item, "")
-			doc.render(c, s, item, nil)
+			doc.render(c, b, item, nil)
 		})
 	}, 320, 720)
 	t.Cleanup(tt.Close)

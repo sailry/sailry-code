@@ -564,7 +564,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						}
 					}
 					if r.feedback != nil {
-						doc.render(c, b.getServices(), *r.feedback, metadata)
+						doc.render(c, b, *r.feedback, metadata)
 					} else {
 						metadata()
 					}

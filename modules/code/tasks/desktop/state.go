@@ -1157,7 +1157,7 @@ func (b *boardView) taskRecords(itemID uint64) ([]service.TaskRecord, bool) {
 		return out, failed
 	}
 	services := b.services
-	if services.Execute == nil || services.Prepare == nil || services.Async == nil || services.Post == nil {
+	if services.Execute == nil || services.Prepare == nil || services.Async == nil {
 		b.mu.Unlock()
 		return nil, false
 	}
@@ -1186,15 +1186,21 @@ func (b *boardView) taskRecords(itemID uint64) ([]service.TaskRecord, bool) {
 		}](services, ctx, "board_history", protocol.ProjectID{}, map[string]any{
 			"item": itemID,
 		})
-		if ctx.Err() != nil {
+		if !finish(res.Records, err != nil) {
 			return
 		}
-		if !services.Post(func(_ *ui.Context) {
-			if finish(res.Records, err != nil) {
-				b.changed(boardChange{kind: "history", item: itemID})
+		// A service window can discard an accepted post on close. Publish to
+		// each mounted pane first; only tab refresh depends on that queue.
+		b.notifyProjections(boardChange{kind: "history", item: itemID})
+		refresh := func(*ui.Context) {
+			b.mu.Lock()
+			current := b.records[itemID] == entry
+			b.mu.Unlock()
+			if current {
+				b.refreshUI()
 			}
-		}) && finish(nil, true) && services.Wake != nil {
-			// The UI queue rejected the result. Only wake the window from this worker.
+		}
+		if (services.Post == nil || !services.Post(refresh)) && services.Wake != nil {
 			services.Wake()
 		}
 	}) && finish(nil, true) {
