@@ -274,7 +274,10 @@ func TestNativeCardListRetainsScrollOnRemount(t *testing.T) {
 
 func TestStreamingReportReplacesIncompleteCode(t *testing.T) {
 	source := ui.NewSignal("```report\n{\"projects\": [")
-	v := newTester(t, func(c *ui.Context) { markdown.View(source, Markdown(c.Theme())) }, 390, 740)
+	v := newTester(t, func(c *ui.Context) {
+		ui.DynamicOn(c.Theme, func(theme *ui.Theme) { markdown.View(source, Markdown(theme)) })
+	}, 390, 740)
+	defer checkViewportBindings(t, v)
 	if _, ok := v.Find("report"); !ok {
 		t.Fatal("missing fallback for incomplete report")
 	}

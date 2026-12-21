@@ -29,8 +29,10 @@ func testRow(*ui.Context) ui.Element     { return ui.Row().Style(s.Width(s.Fill)
 func testPage(*ui.Context) ui.Element {
 	return ui.Column().Style(s.Size(s.Fill), s.Background(s.Palette.Background))
 }
-func testMarkdown(c *ui.Context, source string) { markdown.View(source, Markdown(c.Theme())) }
-func fillTest(e ui.Element) ui.Element          { return e.Style(s.Size(s.Fill)) }
+func testMarkdown(c *ui.Context, source string) {
+	ui.DynamicOn(c.Theme, func(theme *ui.Theme) { markdown.View(source, Markdown(theme)) })
+}
+func fillTest(e ui.Element) ui.Element { return e.Style(s.Size(s.Fill)) }
 func tallBox(*ui.Context) {
 	ui.Box().Style(s.Height(420), s.Width(s.Fill), s.Background(s.Hex("#6d74d9")))
 }
