@@ -32,7 +32,7 @@ func (a *app) chatView(c *ui.Context) {
 	// Navigation owns changes of depth. Inline sheets and the media reader
 	// (mounted by documentSheet) leave this conversation in place.
 	switch th.menu {
-	case "", "attach", "members", "quick", "media", "queue", "message":
+	case "", "attach", "members", "quick", "media", "queue":
 	default:
 		a.chatMenu(c)
 		return
@@ -92,17 +92,7 @@ func (a *app) chatView(c *ui.Context) {
 		})
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() { a.transcript(c) })
-	ui.DynamicOn(func() *string {
-		a.observe()
-		if a.thread == th && th.menu == "message" {
-			return th.messageText
-		}
-		return nil
-	}, func(text *string) {
-		if text != nil {
-			a.messageSheet(c)
-		}
-	})
+	a.messageSelectionView(c)
 	ui.Show(func() bool { a.observe(); return a.thread == th && !a.currentChat().ReadOnly }, func() {
 		ui.Show(func() bool { return layout.Get().pending }, func() {
 			title := i18n.T("chat_review_pending_requests")
@@ -431,7 +421,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int) {
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(6)).Children(func() {
 			if m.Text != "" {
-				th.messagePress(outgoingBubble(c, m.Text), m.Text)
+				th.outgoingPress(outgoingBubble(c, m.Text), m.Text)
 			}
 			for _, f := range m.Files {
 				a.attachmentView(c, f, &m)
@@ -441,7 +431,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int) {
 }
 
 func outgoingBubble(c *ui.Context, text string) ui.Element {
-	return ui.Text(text).Style(s.MaxWidth(s.Percent(81)), s.FontSize(16), s.LineHeight(1.5), s.Padding(10, 14), s.Background(func() s.Color { return accentFill(c.Theme()) }), s.TextColor(outgoingText), s.Radius(18, 18, 5, 18)).Selectable()
+	return ui.Text(text).Style(s.MaxWidth(s.Percent(81)), messageTextStyle(), s.Padding(10, 14), s.Background(func() s.Color { return accentFill(c.Theme()) }), s.TextColor(outgoingText), s.Radius(18, 18, 5, 18)).Selectable()
 }
 
 func (a *app) requestCard(c *ui.Context, q inbox.QuestionPreview) {
@@ -483,6 +473,7 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			bubble := ui.Box().Style(s.MaxWidth(s.Fill), s.MinWidth(0), s.Padding(10, 14), s.Background(t.Surface), s.Radius(corner, 17, 17, 17))
 			origin := a.origin(ch.ID, m.Turn, cmp.Or(m.Worktree, ch.Worktree), "")
 			md := a.links(th.ctx, origin).Markdown(c)
+			blocks := messageBlocks(md)
 			bubble.Children(func() {
 				if m.Running {
 					text := ui.NewMemo(func() string {
@@ -496,11 +487,9 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 						}
 						return m.Text
 					})
-					th.pressSnapshot(bubble, text.Peek)
-					th.pressSnapshot(markdown.Stream(text, false, md).Element, text.Peek)
+					th.replyPress(bubble, markdown.Stream(text, false, md).Element, text.Peek, blocks)
 				} else {
-					th.messagePress(bubble, m.Text)
-					th.messagePress(markdown.View(m.Text, md).Element, m.Text)
+					th.replyPress(bubble, markdown.View(m.Text, md).Element, func() string { return m.Text }, blocks)
 				}
 			})
 		}

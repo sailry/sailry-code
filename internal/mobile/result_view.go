@@ -52,11 +52,11 @@ func (a *app) turnResultView(c *ui.Context, m inbox.Message) {
 		if r.Code != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 				label(c, i18n.T("chat_turn_error_code"), 14, t.TextMuted).Style(s.Shrink(0))
-				th.messagePress(ui.Text(r.Code).Style(s.Font("monospace"), s.FontSize(14), s.TextColor(t.Text), s.MinWidth(0), s.Grow(1), s.Basis(0)).Selectable(), text)
+				th.resultPress(ui.Text(r.Code).Style(s.Font("monospace"), s.FontSize(14), s.TextColor(t.Text), s.MinWidth(0), s.Grow(1), s.Basis(0)).Selectable(), r.Code, text, true)
 			})
 		}
 		if m.Text != "" {
-			th.messagePress(ui.Text(m.Text).Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(t.Text)).Selectable(), text)
+			th.resultPress(ui.Text(m.Text).Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(t.Text)).Selectable(), m.Text, text, false)
 		}
 	})
 }

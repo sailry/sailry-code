@@ -41,7 +41,7 @@ type thread struct {
 	position                   readingPosition
 	ready, reading, opening    bool
 	menu, edit                 string
-	messageText                *string
+	selection                  *messageSelection
 	stopped, queueTurn         string
 	queueRevision, queueActive string
 	confirmSend                bool
@@ -207,7 +207,8 @@ func (a *app) applyOverview(v inbox.Overview) {
 	if th := a.thread; th != nil && !th.chat.ReadOnly && th.chat.ID != "" {
 		for _, old := range v.Archived {
 			if old.ReadOnly && old.ID == th.chat.ID {
-				th.chat, th.menu, th.messageText = old, "", nil
+				th.clearMessageSelection()
+				th.chat, th.menu = old, ""
 				break
 			}
 		}
@@ -299,6 +300,9 @@ func (th *thread) active() string {
 }
 
 func (th *thread) leaveMenu() bool {
+	if th.clearMessageSelection() {
+		return true
+	}
 	if th.menu == "" {
 		return false
 	}
@@ -324,7 +328,7 @@ func (th *thread) leaveMenu() bool {
 		th.queueTurn, th.queueRevision, th.queueActive = "", "", ""
 	}
 	tray := th.menu == "quick" && th.cfg != nil && th.cfg.tray && th.pending == nil
-	th.menu, th.edit, th.query, th.messageText = "", "", "", nil
+	th.menu, th.edit, th.query = "", "", ""
 	if tray {
 		th.menu = "attach"
 	}

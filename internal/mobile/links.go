@@ -55,8 +55,36 @@ func (a *app) links(ctx context.Context, o document.Origin) document.Links {
 	links := document.Links{Context: ctx, Client: a.client, Origin: o, Open: a.openLink}
 	if th := a.thread; th != nil && o.Session == th.chat.ID && o.Turn != "" {
 		links.Published = th.turnPublications(o.Turn)
+		if th.ctx != nil && ctx == th.ctx {
+			links.ImageMenu = func(ref string) func(*ui.Menu) {
+				return func(menu *ui.Menu) {
+					if a.thread == th && a.transcriptVisible() && th.ctx.Err() == nil {
+						if file, ok := th.referencedImage(o, ref); ok {
+							a.imageActions(file)(menu)
+						}
+					}
+				}
+			}
+		}
 	}
 	return links
+}
+
+func (th *thread) referencedImage(o document.Origin, ref string) (inbox.Attachment, bool) {
+	if th == nil || o.Session != th.chat.ID || o.Turn == "" || ref == "" {
+		return inbox.Attachment{}, false
+	}
+	for _, m := range th.items {
+		if m.Turn != o.Turn {
+			continue
+		}
+		for _, f := range m.Files {
+			if f.Reference == ref {
+				return f, true
+			}
+		}
+	}
+	return inbox.Attachment{}, false
 }
 
 func (a *app) openLink(c *ui.Context, o document.Origin, raw string) {
@@ -98,18 +126,9 @@ func (a *app) openLink(c *ui.Context, o document.Origin, raw string) {
 		a.openDocument(links.Artifact(target.Artifact), "")
 		return
 	case target.Image != "":
-		if th := a.thread; th != nil && o.Session == th.chat.ID {
-			for _, m := range th.items {
-				if o.Turn == "" || o.Turn != m.Turn {
-					continue
-				}
-				for _, f := range m.Files {
-					if f.Reference == target.Image {
-						a.openMedia(f, o.Turn, o.Worktree)
-						return
-					}
-				}
-			}
+		if file, ok := a.thread.referencedImage(o, target.Image); ok {
+			a.openMedia(file, o.Turn, o.Worktree)
+			return
 		}
 	}
 	a.alerts.toast = i18n.T("common_link_failed")

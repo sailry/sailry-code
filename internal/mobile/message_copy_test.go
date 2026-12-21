@@ -23,6 +23,20 @@ func holdMessageText(v *ui.Tester, x, y float32) {
 	v.Frame()
 }
 
+func touchSelectionAction(t *testing.T, v *ui.Tester, name string) {
+	t.Helper()
+	r, ok := v.Find(name)
+	if !ok {
+		t.Fatalf("missing %q: %v", name, v.Texts())
+	}
+	p := r.Center()
+	testFingerDown(v, p.X, p.Y)
+	v.Advance(50 * time.Millisecond)
+	testFingerUp(v, p.X, p.Y)
+	v.Advance(400 * time.Millisecond)
+	v.Frame()
+}
+
 func TestMessageLongPressCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, visible     string
@@ -48,17 +62,28 @@ func TestMessageLongPressCopy(t *testing.T) {
 				t.Fatal(v.Texts())
 			}
 			holdMessageText(v, r.X+22, r.Y+r.H/2)
-			if th.menu != "message" || th.messageText == nil || *th.messageText != tc.text {
-				t.Fatalf("missing text sheet: %q %v", th.menu, v.Texts())
+			if th.menu != "" || th.selection == nil || th.selection.text != tc.text {
+				t.Fatalf("missing in-place selection: %q %v", th.menu, v.Texts())
+			}
+			if after, ok := v.Find(tc.visible); !ok || after != r {
+				t.Fatalf("long press moved the text: %+v -> %+v", r, after)
+			}
+			if actions, _ := v.EditMenu(); len(actions) > 0 {
+				t.Fatalf("duplicate native menu: %v", actions)
 			}
 			if tc.running {
 				th.items[0].Text += " arrived later"
 				a.changed()
 				v.Frame()
+				v.Advance(time.Second)
+				if !v.HasText(th.items[0].Text) {
+					t.Fatalf("selection stopped the stream: %v", v.Texts())
+				}
 			}
-			tap(t, v, i18n.T("chat_copy_message"))
-			if v.Clipboard() != tc.text || th.messageText != nil || th.menu != "" || th.draft != "do not replace" {
-				t.Fatalf("clipboard=%q menu=%q snapshot=%v draft=%q", v.Clipboard(), th.menu, th.messageText, th.draft)
+			touchSelectionAction(t, v, i18n.T("chat_select_all"))
+			touchSelectionAction(t, v, i18n.T("common_copy"))
+			if v.Clipboard() != tc.text || th.selection != nil || th.menu != "" || th.draft != "do not replace" {
+				t.Fatalf("clipboard=%q menu=%q snapshot=%v draft=%q", v.Clipboard(), th.menu, th.selection, th.draft)
 			}
 		})
 	}
@@ -82,30 +107,29 @@ func TestMessageLongPressSelection(t *testing.T) {
 			if !ok {
 				t.Fatal(v.Texts())
 			}
-			holdMessageText(v, r.X+28, r.Y+18)
-			field, ok := v.AccessByRole(ui.RoleTextField, i18n.T("chat_select_message"))
-			if !ok || !field.ReadOnly {
-				t.Fatalf("not a read-only selector: %+v %v", field, v.Texts())
+			holdMessageText(v, r.X+70, r.Y+21)
+			m := a.thread.selection
+			if m == nil || m.selected() != "selection" {
+				t.Fatalf("one hold did not select the word: %+v %v", m, v.Texts())
 			}
-			r = field.Bounds
-			holdMessageText(v, r.X+70, r.Y+25)
 			if tc.name == "drag" {
 				// Drag the end handle from the first word to the end of line two.
-				testFingerDown(v, r.X+115, r.Y+38)
-				testFingerMove(v, r.X+160, r.Y+62)
-				testFingerUp(v, r.X+160, r.Y+62)
+				knob := m.caret(m.end, true)
+				testFingerDown(v, knob.X, knob.Y+knob.H+5)
+				testFingerMove(v, r.X+r.W, r.Y+r.H-10)
+				testFingerUp(v, r.X+r.W, r.Y+r.H-10)
 				v.Frame()
 			}
 			v.SetClipboard("unchanged")
 			v.Type("ignored")
 			v.Command("paste")
 			v.Frame()
-			if *a.thread.messageText != text {
+			if a.thread.items[0].Text != text || a.thread.selection != m {
 				t.Fatal("read-only message was edited")
 			}
 			v.FailClipboard(errors.New("clipboard busy"))
-			tap(t, v, i18n.T("chat_copy_selection"))
-			if v.Clipboard() != "unchanged" || a.thread.menu != "message" || !v.HasText(i18n.T("chat_copy_selection")) {
+			touchSelectionAction(t, v, i18n.T("common_copy"))
+			if v.Clipboard() != "unchanged" || a.thread.selection != m || !v.HasText(i18n.T("common_copy")) {
 				t.Fatal("failed write lost the selection or clipboard")
 			}
 			v.FailClipboard(nil)
@@ -115,7 +139,7 @@ func TestMessageLongPressSelection(t *testing.T) {
 				v.Frame()
 				v.Advance(time.Second)
 			}
-			copyButton, ok := v.AccessByRole(ui.RoleButton, i18n.T("chat_copy_selection"))
+			copyButton, ok := v.AccessByRole(ui.RoleButton, i18n.T("common_copy"))
 			if !ok {
 				t.Fatal("selection button missing")
 			}
@@ -131,7 +155,94 @@ func TestMessageLongPressSelection(t *testing.T) {
 	}
 }
 
+func TestMessageLongPressChinese(t *testing.T) {
+	defer i18n.Set(i18n.Language())
+	i18n.Set("zh-CN")
+	a, v := threadTester(t, 2)
+	testResize(v, 320, 640)
+	text := i18n.T("image_save_original")
+	th := a.thread
+	th.items = []inbox.Message{{ID: "msg", User: true, Text: text}}
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	r, ok := v.Find(text)
+	if !ok || i18n.Language() != "zh-CN" || len([]rune(text)) < 2 {
+		t.Fatal("missing localized bubble", v.Texts())
+	}
+	holdMessageText(v, r.X+18, r.Y+r.H/2)
+	if m := th.selection; m == nil || m.selected() != string([]rune(text)[0]) {
+		t.Fatal("long press did not isolate the first ideograph")
+	}
+	touchSelectionAction(t, v, i18n.T("message_quote"))
+	if th.selection != nil || th.quote == nil || th.quote.text != string([]rune(text)[0]) {
+		t.Fatal("quoted more than the selection")
+	}
+	tap(t, v, i18n.T("message_remove_quote"))
+	if th.quote != nil {
+		t.Fatal("could not cancel localized quote")
+	}
+}
+
+func TestMessageLongPressQuote(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	th.draft = "unfinished"
+	th.items = []inbox.Message{{ID: "reply", Turn: "t", Text: "**First** word\n\nLast line"}}
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	r, ok := v.Find("Last line")
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	holdMessageText(v, r.X+13, r.Y+r.H/2)
+	m := th.selection
+	if m == nil || m.selected() != "Last" {
+		t.Fatalf("did not select rendered word: %+v", m)
+	}
+	knob := m.caret(m.start, false)
+	first := m.parts[0].r
+	testFingerDown(v, knob.X, knob.Y-5)
+	testFingerMove(v, first.X, first.Y)
+	testFingerUp(v, first.X, first.Y)
+	v.Frame()
+	touchSelectionAction(t, v, i18n.T("message_quote"))
+	if th.quote == nil || th.quote.text != "First word\n\nLast" || th.selection != nil || th.draft != "unfinished" {
+		t.Fatalf("quote=%+v selection=%+v draft=%q", th.quote, th.selection, th.draft)
+	}
+}
+
 func TestMessageLongPressCancelAndScroll(t *testing.T) {
+	t.Run("long reply", func(t *testing.T) {
+		a, v := threadTester(t, 2)
+		testResize(v, 320, 630)
+		text := strings.Repeat("## Section\n\n1. First\n2. Second\n\n```go\nvar n int\n```\n\n", 15) + "Final paragraph"
+		a.thread.items = []inbox.Message{{ID: "long", Turn: "turn", Text: text}}
+		a.changed()
+		v.Frame()
+		v.Advance(time.Second)
+		r, ok := v.Find("Final paragraph")
+		if !ok {
+			t.Fatal("tail not rendered")
+		}
+		holdMessageText(v, r.X+12, r.Y+r.H/2)
+		m := a.thread.selection
+		if m == nil || m.selected() != "Final" {
+			t.Fatal("wrong word in long reply")
+		}
+		if end := m.caret(m.end, true); end.Intersect(r).Empty() {
+			t.Fatalf("handle missed tail: %+v %+v", end, r)
+		}
+		if actions, _ := v.EditMenu(); len(actions) != 0 {
+			t.Fatalf("native and app menus both visible: %v", actions)
+		}
+		touchSelectionAction(t, v, i18n.T("chat_select_all"))
+		touchSelectionAction(t, v, i18n.T("common_copy"))
+		if v.Clipboard() != text {
+			t.Fatal("full Markdown copy truncated")
+		}
+	})
 	a, v := threadTester(t, 2)
 	th := a.thread
 	th.draft = "keep the draft"
@@ -149,24 +260,36 @@ func TestMessageLongPressCancelAndScroll(t *testing.T) {
 	testFingerDown(v, x, y)
 	v.FingerCancel()
 	v.Advance(time.Second)
-	if th.menu != "" {
-		t.Fatal("cancelled press opened a drawer")
+	if th.menu != "" || th.selection != nil {
+		t.Fatal("cancelled press selected text")
 	}
 	holdMessageText(v, x, y)
-	if th.messageText == nil || *th.messageText != text {
-		t.Fatal("long message truncated")
+	if th.selection == nil || th.selection.text != text || th.selection.selected() != "Visible" {
+		t.Fatal("long message truncated or wrong paragraph selected")
 	}
-	tap(t, v, i18n.T("common_close"))
-	if a.thread != th || a.page != chat || th.menu != "" || th.messageText != nil || th.draft != "keep the draft" || v.Clipboard() != "unchanged" {
+	testFingerDown(v, 4, y)
+	testFingerUp(v, 4, y)
+	v.Frame()
+	if a.thread != th || a.page != chat || th.menu != "" || th.selection != nil || th.draft != "keep the draft" || v.Clipboard() != "unchanged" {
 		t.Fatal("closing the selector changed the chat, draft or clipboard")
 	}
+	holdMessageText(v, x, y)
+	if th.selection == nil {
+		t.Fatal("could not select again")
+	}
+	a.back()
+	v.Frame()
+	if a.page != chat || a.thread != th || th.selection != nil || v.HasText(i18n.T("chat_select_all")) {
+		t.Fatal("back must clear selection before leaving chat")
+	}
 	testFingerDown(v, x, y)
+	testFingerMove(v, x, y+24)
 	testFingerMove(v, x, y+65)
 	v.Advance(time.Second)
 	testFingerUp(v, x, y+65)
 	v.Advance(time.Second)
-	if th.menu != "" {
-		t.Fatal("scroll opened a drawer")
+	if th.menu != "" || th.selection != nil || th.scroll.AtEnd() {
+		t.Fatal("drag did not scroll or opened the selector")
 	}
 }
 
@@ -196,7 +319,7 @@ func TestMessageLongPressMarkdownActions(t *testing.T) {
 		testFingerUp(v, x, y)
 		v.Advance(400 * time.Millisecond)
 		v.Frame()
-		if a.thread.menu == "message" {
+		if a.thread.selection != nil {
 			t.Fatalf("short tap on %s opened the selector", name)
 		}
 	}
@@ -235,8 +358,12 @@ func TestMessageLongPressError(t *testing.T) {
 	if !ok {
 		t.Fatal(v.Texts())
 	}
-	holdMessageText(v, r.X+32, r.Y+r.H/2)
-	tap(t, v, i18n.T("chat_copy_message"))
+	holdMessageText(v, r.X+40, r.Y+r.H/2)
+	if m := a.thread.selection; m == nil || m.selected() != "model" {
+		t.Fatal("error selection did not match the displayed word")
+	}
+	touchSelectionAction(t, v, i18n.T("chat_select_all"))
+	touchSelectionAction(t, v, i18n.T("common_copy"))
 	if got := v.Clipboard(); got != failureTitle(result)+"\n"+result.Code+"\n"+text {
 		t.Fatalf("error card: %q", got)
 	}

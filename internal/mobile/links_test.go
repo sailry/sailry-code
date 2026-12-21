@@ -3,8 +3,10 @@ package mobile
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sailry/sailry-code/internal/mobile/document"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
@@ -37,6 +39,42 @@ func TestSessionLinkReturnsToTranscript(t *testing.T) {
 		if a.thread != th || th.ctx.Err() != nil || th.draft != "Keep this draft" || a.page != chat {
 			t.Fatal("session navigation replaced the active conversation")
 		}
+	}
+}
+
+func TestMessageInlineImageMenu(t *testing.T) {
+	a, v := threadTester(t, 2)
+	photo := sampleAttachment("photos")
+	photo.Reference = "render/0"
+	th := a.thread
+	th.items = []inbox.Message{{ID: "inline", Turn: "t", Text: "Picture\n\n![Chart](sailry-image:render/0)", Files: []inbox.Attachment{photo}}}
+	th.draft = "keep me"
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	r, ok := v.Find("Chart")
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	p := r.Center()
+	testFingerDown(v, p.X, p.Y)
+	v.Advance(time.Second)
+	testFingerUp(v, p.X, p.Y)
+	v.Advance(300 * time.Millisecond)
+	if a.reader != nil || th.menu != "" || th.selection != nil || v.HasExactText(i18n.T("common_copy")) || !v.HasExactText(i18n.T("image_copy")) {
+		t.Fatal("image press became a text hold or preview", th.menu, th.selection, v.Texts())
+	}
+	tap(t, v, i18n.T("message_quote"))
+	if th.quote == nil || th.quote.image == nil || th.quote.image.Reference != photo.Reference || th.draft != "keep me" {
+		t.Fatal("wrong image or lost draft")
+	}
+	o := document.Origin{Session: th.chat.ID, Turn: "other"}
+	if _, ok := th.referencedImage(o, photo.Reference); ok {
+		t.Fatal("matched image from another turn")
+	}
+	o.Session, o.Turn = "other", "t"
+	if _, ok := th.referencedImage(o, photo.Reference); ok {
+		t.Fatal("matched image from another session")
 	}
 }
 

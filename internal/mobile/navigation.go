@@ -32,7 +32,7 @@ func (a *app) navigationKey() pageKey {
 	case chat:
 		depth = 4
 		switch a.thread.menu {
-		case "", "attach", "members", "quick", "media", "queue", "message":
+		case "", "attach", "members", "quick", "media", "queue":
 		case "options", "rename", "archive":
 			depth++
 		default:

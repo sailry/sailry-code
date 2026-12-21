@@ -21,6 +21,8 @@ type Links struct {
 	Origin    Origin
 	Published []Source
 	Open      func(*ui.Context, Origin, string)
+	// ImageMenu is available only for an authenticated chat image reference.
+	ImageMenu func(string) func(*ui.Menu)
 }
 
 // Markdown scopes MyGo's URL-keyed image cache to the mounted file or
@@ -115,6 +117,11 @@ func (l Links) imageBlock(c *ui.Context, o *markdown.Options, d *parser.Document
 			img := imageView(c, imageSource(d, n, alt), o)
 			if !clickable {
 				continue
+			}
+			if l.ImageMenu != nil {
+				if target, ok := l.Resolve(n.Dest); ok && target.Image != "" {
+					img.PopoverMenu(l.ImageMenu(target.Image))
+				}
 			}
 			img.Role(ui.RoleButton).Label(alt).Focusable().OnClick(func() {
 				if (l.Context == nil || l.Context.Err() == nil) && l.localImage(n.Dest) {

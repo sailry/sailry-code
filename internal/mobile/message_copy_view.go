@@ -7,75 +7,269 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
-func (th *thread) messagePress(body ui.Element, text string) {
-	th.pressSnapshot(body, func() string { return text })
-}
-
-func (th *thread) pressSnapshot(body ui.Element, text func() string) {
-	body.OnLongPress(func() {
-		a := th.scroll.owner
-		if a != nil && a.thread == th && a.transcriptVisible() && body.Valid() && (th.ctx == nil || th.ctx.Err() == nil) {
-			th.selectMessage(text())
-			a.changed()
-		}
+func (th *thread) outgoingPress(body ui.Element, text string) {
+	th.bindMessagePress(body, body, func() *messageSelection {
+		part := messagePart{text: text, style: messageTextStyle(), bounds: func() ui.Rect {
+			r := body.Bounds()
+			r.X, r.Y, r.W = r.X+14, r.Y+10, r.W-28
+			return r
+		}}
+		return &messageSelection{text: text, parts: []messagePart{part}, outgoing: true}
 	})
 }
 
-func (a *app) messageSheet(c *ui.Context) {
-	th, t := a.thread, &s.Palette
-	snapshot := th.messageText
-	if snapshot == nil {
-		return
+func messageTextStyle() s.Attr {
+	return s.Of(s.FontSize(16), s.LineHeight(1.5))
+}
+
+func (th *thread) messagePress(body ui.Element, text string) {
+	th.resultPress(body, text, text, false)
+}
+
+func (th *thread) resultPress(body ui.Element, visible, text string, code bool) {
+	th.bindMessagePress(body, body, func() *messageSelection {
+		style := s.Of(s.FontSize(15), s.LineHeight(1.45))
+		if code {
+			style = s.Of(s.Font("monospace"), s.FontSize(14))
+		}
+		return &messageSelection{text: text, parts: []messagePart{{text: visible, style: style, bounds: body.Bounds}}}
+	})
+}
+
+func (th *thread) replyPress(body, view ui.Element, text func() string, parts func() []messagePart) {
+	th.bindMessagePress(body, view, func() *messageSelection {
+		return &messageSelection{text: text(), parts: parts()}
+	})
+}
+
+// ObserveInput records the hit without taking over pointer capture from
+// Markdown links, mouse selection or the list's pan gesture. MyGo cancels
+// OnLongPress when the finger scrolls, releases early or is interrupted.
+func (th *thread) bindMessagePress(body, view ui.Element, snapshot func() *messageSelection) {
+	c := ui.Current()
+	var at ui.Point
+	var down bool
+	body.ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			down = true
+			at.X, at.Y = body.LocalToWindow(ev.X, ev.Y)
+		case ui.InputPointerUp:
+			down = false
+		}
+	})
+	hold := func(native *ui.SelectedText) {
+		a := th.scroll.owner
+		if a == nil || a.thread != th || !a.transcriptVisible() || !body.Valid() || th.ctx != nil && th.ctx.Err() != nil {
+			return
+		}
+		m := snapshot()
+		if m.text == "" || len(m.parts) == 0 && native == nil {
+			return
+		}
+		m.body = body
+		m.layout(c)
+		if native != nil {
+			m.nativeWord(c, *native)
+		} else {
+			m.word(at)
+		}
+		if m.start >= m.end {
+			return
+		}
+		down = false
+		body.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+		th.selection = m
+		a.changed()
 	}
-	current := func() bool { return a.thread == th && th.menu == "message" && th.messageText == snapshot }
-	back := func() {
+	press := func() { hold(nil) }
+	body.OnLongPress(press)
+	if view != body {
+		view.OnLongPress(press)
+		// A Markdown paragraph is itself selectable, so MyGo chooses its
+		// word before looking for a parent's long press. It completes this
+		// selection while the finger is still down. A mouse drag ends only
+		// after InputPointerUp, and retains the native selection instead.
+		ui.Effect(func() {
+			if !view.Selecting() && down {
+				if parts := view.SelectedTexts(); len(parts) == 1 && parts[0].Start < parts[0].End {
+					hold(&parts[0])
+				}
+			}
+		})
+	}
+}
+
+func (a *app) messageSelectionView(c *ui.Context) {
+	th := a.thread
+	ui.DynamicOn(func() *messageSelection {
+		a.observe()
+		if a.thread != th || !a.transcriptVisible() {
+			return nil
+		}
+		return th.selection
+	}, func(m *messageSelection) {
+		if m == nil {
+			return
+		}
+		ui.OnCleanup(func() {
+			if th.selection == m {
+				th.clearMessageSelection()
+			}
+		})
+		ui.Overlay(func() { a.selectionOverlay(c, th, m) })
+	})
+}
+
+// MyGo's system edit handles are input-only. Keep the original bubble in
+// the list and draw only the highlight and the two draggable endpoints.
+func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
+	t := &s.Palette
+	current := func() bool { return a.thread == th && th.selection == m && a.transcriptVisible() }
+	dismiss := func() {
 		if current() {
-			a.back()
+			th.clearMessageSelection()
+			a.changed()
 		}
 	}
-	title := i18n.T("chat_select_message")
-	viewport.Drawer(c, title, .7, back, func() {
-		viewport.DrawerHeader(c, title, "", back)
-		// The read-only editor owns touch selection independently of the draft.
-		body := ui.TextArea(ui.NewSignal(*snapshot)).ReadOnly(true).SetTextSelection(0, 0)
-		body.Label(title).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(14), s.Radius(16), s.FontSize(16), s.LineHeight(1.5), s.Background(t.Surface), s.TextColor(t.Text), s.BorderWidth(0)).FocusRing(false).ScrollbarInsets(s.Pad(9, 3))
-		selected := ui.NewSignal(false)
-		ui.AfterFrame(func() {
-			if current() && body.Valid() {
-				start, end := body.TextSelection()
-				selected.Set(start != end)
+	type position struct{ start, end, clip, menu ui.Rect }
+	locate := func() position {
+		v := position{start: m.caret(m.start, false), end: m.caret(m.end, true)}
+		if th.scroll.list != nil {
+			v.clip = th.scroll.list.Bounds()
+		}
+		in, size := c.SafeArea().Peek(), c.Size().Peek()
+		left, right := in.Left+6, size.Width-in.Right-6
+		w := min(232, max(0, right-left))
+		x := max(left, min((v.start.X+v.end.X-w)/2, right-w))
+		y := v.start.Y - 66
+		if y < in.Top+4 {
+			y = v.end.Y + v.end.H + 20
+			if y > size.Height-in.Bottom-50 {
+				y = v.clip.Y
 			}
-		})
-		ui.Show(func() bool { return !selected.Get() }, func() {
-			ui.Text(i18n.T("chat_select_hint")).Style(s.FontSize(14), s.TextColor(t.TextMuted), s.AlignSelf(s.Center))
-		})
-		copyText := func(text string) {
-			if !current() {
-				return
+		}
+		v.menu = ui.Rect{X: x, Y: max(in.Top+4, min(y, size.Height-in.Bottom-50)), W: w, H: 46}
+		return v
+	}
+	pos := ui.NewSignal(locate())
+	dragging := ui.NewSignal(false)
+	layer := ui.Box().Style(s.Position(s.Absolute), s.Insets(0)).PassThrough(true).OnPressOutside(dismiss)
+	layer.Draw(func(p *ui.Painter, _ ui.Rect) {
+		v := pos.Peek()
+		ink := t.Accent.Alpha(.25)
+		if m.outgoing {
+			ink = outgoingText.Alpha(.3)
+		}
+		for _, part := range m.parts {
+			lo, hi := max(0, m.start-part.at), min(len(part.layout.Runes), m.end-part.at)
+			if lo >= hi || part.r.Intersect(v.clip).Empty() {
+				continue
 			}
-			viewport.CopyTextThen(c, th.ctx, text, func(notice string, copied bool) {
+			for _, r := range part.layout.SelectionVisual(lo, hi, false) {
+				box := ui.Rect{X: part.r.X + r.X, Y: part.r.Y + r.Y, W: r.W, H: r.H}
+				if visible := box.Intersect(v.clip); !visible.Empty() {
+					p.Fill(visible, ink, 2)
+				}
+			}
+		}
+		bar := t.Accent
+		if m.outgoing {
+			bar = outgoingText
+		}
+		for _, r := range []ui.Rect{v.start, v.end} {
+			if visible := r.Intersect(v.clip); !visible.Empty() {
+				p.Fill(visible, bar, 1)
+			}
+		}
+	})
+	update := func() { pos.Set(locate()); layer.Repaint() }
+	ui.AfterFrame(func() {
+		if !current() {
+			return
+		}
+		if !m.body.Valid() || th.scroll.list == nil || m.body.Bounds().Intersect(th.scroll.list.Bounds()).Empty() {
+			dismiss()
+			return
+		}
+		if m.layout(c) || locate() != pos.Peek() {
+			update()
+		}
+	})
+	layer.Children(func() {
+		for _, start := range []bool{true, false} {
+			knob := func() ui.Point {
+				v := pos.Get()
+				r, y := v.end, v.end.Y+v.end.H+5
+				if start {
+					r, y = v.start, v.start.Y-5
+				}
+				if r.Intersect(v.clip).Empty() {
+					return ui.Point{X: -40, Y: -40}
+				}
+				// Keep the knob grabbable when the line is partly clipped.
+				return ui.Point{X: max(v.clip.X+7, min(r.X+1, v.clip.X+v.clip.W-7)), Y: max(v.clip.Y+7, min(y, v.clip.Y+v.clip.H-7))}
+			}
+			ui.Box().KeepFocus().Style(s.Position(s.Absolute), s.Size(40), centerContent,
+				s.Left(func() float32 { return knob().X - 20 }), s.Top(func() float32 { return knob().Y - 20 })).
+				Hidden(func() bool { return !pos.Get().clip.Contains(knob()) }).OnPointer(func(ev ui.PointerEvent) {
 				if !current() {
 					return
 				}
-				a.alerts.toast = notice
-				if copied {
-					th.leaveMenu()
+				switch ev.Kind {
+				case ui.PointerPress:
+					dragging.Set(true)
+				case ui.PointerMove:
+					point := ev.Window
+					if start {
+						point.Y += 12
+					} else {
+						point.Y -= 12
+					}
+					clip := pos.Peek().clip
+					point.Y = max(clip.Y+5, min(point.Y, clip.Y+clip.H-5))
+					m.drag(point, start)
+					update()
+				case ui.PointerRelease, ui.PointerCancel:
+					dragging.Set(false)
 				}
-				a.changed()
+			}).Children(func() {
+				ui.Box().Style(s.Size(14), s.Radius(7), s.Background(t.Accent), s.BorderWidth(1), s.BorderColor(t.Surface))
 			})
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Shrink(0)).Children(func() {
-			ui.Show(selected, func() {
-				name := i18n.T("chat_copy_selection")
-				button(ui.Box().Key("selection").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(52), s.Radius(16), s.Background(t.Surface), centerContent), name, func() {
-					start, end := body.TextSelection()
-					if start != end {
-						runes := []rune(*snapshot)
-						copyText(string(runes[min(start, end):max(start, end)]))
+		ui.Row().Hidden(dragging).Style(s.Position(s.Absolute), s.Left(func() float32 { return pos.Get().menu.X }),
+			s.Top(func() float32 { return pos.Get().menu.Y }), s.Width(func() float32 { return pos.Get().menu.W }),
+			s.Height(46), s.PaddingX(3), s.Background(t.Surface), s.BorderWidth(1), s.BorderColor(t.Border), s.Radius(14),
+			s.Shadow(s.BoxShadow{Y: 3, Blur: 14, Color: dockShadow})).Children(func() {
+			action := func(title string, run func()) ui.Element {
+				return button(ui.Box().Style(s.Height(44), s.Grow(1), s.Basis(0), s.MinWidth(0), centerContent), title, func() {
+					if current() {
+						run()
 					}
-				}).Children(func() { label(c, name, 16, t.Accent) })
+				}).Children(func() { label(c, title, 15, t.Text) })
+			}
+			action(i18n.T("common_copy"), func() {
+				viewport.CopyTextThen(c, th.ctx, m.selected(), func(notice string, copied bool) {
+					if !current() {
+						return
+					}
+					a.alerts.toast = notice
+					if copied {
+						th.clearMessageSelection()
+					}
+					a.changed()
+				})
 			})
-			ui.Box().Key("entire").Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() { primary(c, i18n.T("chat_copy_message"), func() { copyText(*snapshot) }) })
+			action(i18n.T("chat_select_all"), func() {
+				m.start, m.end, m.all = 0, m.length(), true
+				update()
+			})
+			action(i18n.T("message_quote"), func() {
+				if a.canQuote() {
+					a.quoteText(m.selected())
+					dismiss()
+				}
+			}).Disabled(func() bool { a.observe(); return !current() || !a.canQuote() })
 		})
 	})
 }
