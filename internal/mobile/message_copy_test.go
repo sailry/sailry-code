@@ -354,6 +354,26 @@ func TestMessageLongPressError(t *testing.T) {
 	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
+	title := failureTitle(result)
+	heading, ok := v.Find(title)
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	// The alert icon is inside the card but isn't selectable text.
+	holdMessageText(v, heading.X-16, heading.Center().Y)
+	if a.thread.selection != nil {
+		t.Fatal("error card background selected hidden text")
+	}
+	holdMessageText(v, heading.X+9, heading.Center().Y)
+	if m := a.thread.selection; m == nil || m.selected() != "Model" || m.body.Bounds() != heading {
+		t.Fatalf("error title did not select the displayed word: %+v", m)
+	}
+	touchSelectionAction(t, v, i18n.T("chat_select_all"))
+	touchSelectionAction(t, v, i18n.T("common_copy"))
+	if v.Clipboard() != title+"\n"+result.Code+"\n"+text {
+		t.Fatalf("title full copy: %q", v.Clipboard())
+	}
+	v.SetClipboard("unchanged")
 	r, ok := v.Find(text)
 	if !ok {
 		t.Fatal(v.Texts())

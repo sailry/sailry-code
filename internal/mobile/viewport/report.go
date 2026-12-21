@@ -29,7 +29,7 @@ func reportName(project reportblock.Project) string {
 	return strings.TrimSpace(project.Project)
 }
 
-func renderReportLists(c *ui.Context, project reportblock.Project) {
+func renderReportLists(observe reportText, project reportblock.Project) {
 	list := func(key, title string, items []string) {
 		clean := make([]string, 0, len(items))
 		for _, item := range items {
@@ -38,7 +38,7 @@ func renderReportLists(c *ui.Context, project reportblock.Project) {
 			}
 		}
 		if len(clean) > 0 {
-			renderMobileReportList(c, key, title, clean)
+			renderMobileReportList(observe, key, title, clean)
 		}
 	}
 	list("done", i18n.T("report_done"), project.Done)

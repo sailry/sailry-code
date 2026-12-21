@@ -16,12 +16,9 @@ func markdownOptions(base *ui.Theme, th *markdown.Theme) *markdown.Options {
 		"report": func(block *markdown.CodeBlockView) {
 			// Only this fence changes as the streamed JSON becomes complete.
 			ui.Dynamic(func() {
-				report, ok := reportblock.Parse(block.Code())
-				if !ok {
+				if !RenderReport(block.Code(), nil) {
 					markdown.DefaultCodeBlock(block)
-					return
 				}
-				renderLeadReport(ui.Current(), report)
 			})
 		},
 	}, CodeBlock: func(block *markdown.CodeBlockView) {
@@ -56,7 +53,16 @@ func markdownOptions(base *ui.Theme, th *markdown.Theme) *markdown.Options {
 	}}
 }
 
-func renderLeadReport(c *ui.Context, report reportblock.Report) {
+// RenderReport renders complete report fences and optionally exposes the
+// mounted labels to the chat's text selector. Invalid or unfinished fences
+// remain ordinary code until their JSON becomes a report.
+func RenderReport(code string, onText func(ui.Element, string, s.Attr)) bool {
+	report, ok := reportblock.Parse(code)
+	if !ok {
+		return false
+	}
+	c := ui.Current()
+	observe := reportText(onText)
 	ui.Column().Key("lead-report").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		for i, project := range report.Projects {
 			if i > 0 {
@@ -64,25 +70,35 @@ func renderLeadReport(c *ui.Context, report reportblock.Report) {
 			}
 			ui.Column().Key(fmt.Sprintf("project-%d", i)).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				ui.Row().Key("heading").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(reportName(project)).Key("name").Style(s.FontSize(15), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+					observe.label("name", reportName(project), s.Of(s.FontSize(15), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0)))
 					if health := mobileReportHealth(project.Health); health != "" {
-						ui.Text(health).Key("health").Style(s.FontSize(14), s.SingleLine(true), s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0))
+						observe.label("health", health, s.Of(s.FontSize(14), s.SingleLine(true), s.TextColor(func() s.Color { return reportInk(c.Theme(), project.Health) }), s.Shrink(0)))
 					}
 				})
 				if summary := strings.TrimSpace(project.Summary); summary != "" {
-					ui.Text(summary).Key("summary").Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(s.Palette.Text))
+					observe.label("summary", summary, s.Of(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.45), s.TextColor(s.Palette.Text)))
 				}
-				renderReportLists(c, project)
+				renderReportLists(observe, project)
 			})
 		}
 	})
+	return true
 }
 
-func renderMobileReportList(_ *ui.Context, key, title string, clean []string) {
+type reportText func(ui.Element, string, s.Attr)
+
+func (observe reportText) label(key, text string, style s.Attr) {
+	el := ui.Text(text).Key(key).Style(style)
+	if observe != nil && text != "" {
+		observe(el, text, style)
+	}
+}
+
+func renderMobileReportList(observe reportText, key, title string, clean []string) {
 	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-		ui.Text(title).Key("label").Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+		observe.label("label", title, s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted)))
 		for i, item := range clean {
-			ui.Text("• "+item).Key(fmt.Sprintf("item-%d", i)).Style(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.4), s.TextColor(s.Palette.Text))
+			observe.label(fmt.Sprintf("item-%d", i), "• "+item, s.Of(s.Width(s.Fill), s.FontSize(15), s.LineHeight(1.4), s.TextColor(s.Palette.Text)))
 		}
 	})
 }

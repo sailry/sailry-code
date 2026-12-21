@@ -32,11 +32,10 @@ func (a *app) turnResultView(c *ui.Context, m inbox.Message) {
 	title := failureTitle(r)
 	text := resultText(title, m)
 	card := ui.Column().Style(s.Width(s.Fill), s.Padding(1, 13, 13, 13), s.Gap(5), s.Radius(16), s.Background(tone.Alpha(.085)), s.BorderWidth(1), s.BorderColor(tone.Alpha(.28)))
-	th.messagePress(card, text)
 	card.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.MinHeight(44), s.Align(s.Center), s.Gap(7)).Children(func() {
 			icon(c, alertIcon, 17, tone)
-			ui.Text(title).Style(s.FontSize(15), s.TextColor(tone), s.MinWidth(0), s.Grow(1), s.Basis(0))
+			th.resultPress(ui.Text(title).Style(s.FontSize(15), s.LineHeight(1.45), s.TextColor(tone), s.MinWidth(0), s.Grow(1), s.Basis(0)).Selectable(), title, text, false)
 			button(ui.Box().Style(s.Size(44), s.MarginRight(-9), centerContent, s.Shrink(0)), i18n.T("common_copy"), func() {
 				if a.thread != th {
 					return

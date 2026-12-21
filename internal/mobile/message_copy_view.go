@@ -22,10 +22,6 @@ func messageTextStyle() s.Attr {
 	return s.Of(s.FontSize(16), s.LineHeight(1.5))
 }
 
-func (th *thread) messagePress(body ui.Element, text string) {
-	th.resultPress(body, text, text, false)
-}
-
 func (th *thread) resultPress(body ui.Element, visible, text string, code bool) {
 	th.bindMessagePress(body, body, func() *messageSelection {
 		style := s.Of(s.FontSize(15), s.LineHeight(1.45))
@@ -141,10 +137,17 @@ func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
 		in, size := c.SafeArea().Peek(), c.Size().Peek()
 		left, right := in.Left+6, size.Width-in.Right-6
 		w := min(232, max(0, right-left))
-		x := max(left, min((v.start.X+v.end.X-w)/2, right-w))
-		y := v.start.Y - 66
+		start, end := v.start, v.end
+		if start.Empty() {
+			start = end
+		}
+		if end.Empty() {
+			end = start
+		}
+		x := max(left, min((start.X+end.X-w)/2, right-w))
+		y := start.Y - 66
 		if y < in.Top+4 {
-			y = v.end.Y + v.end.H + 20
+			y = end.Y + end.H + 20
 			if y > size.Height-in.Bottom-50 {
 				y = v.clip.Y
 			}
@@ -162,8 +165,11 @@ func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
 			ink = outgoingText.Alpha(.3)
 		}
 		for _, part := range m.parts {
+			if part.r.Intersect(v.clip).Empty() || part.layout == nil {
+				continue
+			}
 			lo, hi := max(0, m.start-part.at), min(len(part.layout.Runes), m.end-part.at)
-			if lo >= hi || part.r.Intersect(v.clip).Empty() {
+			if lo >= hi {
 				continue
 			}
 			for _, r := range part.layout.SelectionVisual(lo, hi, false) {
@@ -192,8 +198,17 @@ func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
 			dismiss()
 			return
 		}
-		if m.layout(c) || locate() != pos.Peek() {
-			update()
+		changed := m.layout(c)
+		v := locate()
+		if v.start.Empty() && v.end.Empty() {
+			// The selection's anchors were unmounted (for example, a
+			// streaming code fence turned into a structured report).
+			dismiss()
+			return
+		}
+		if changed || v != pos.Peek() {
+			pos.Set(v)
+			layer.Repaint()
 		}
 	})
 	layer.Children(func() {
@@ -249,7 +264,11 @@ func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
 				}).Children(func() { label(c, title, 15, t.Text) })
 			}
 			action(i18n.T("common_copy"), func() {
-				viewport.CopyTextThen(c, th.ctx, m.selected(), func(notice string, copied bool) {
+				text := m.selected()
+				if text == "" {
+					return
+				}
+				viewport.CopyTextThen(c, th.ctx, text, func(notice string, copied bool) {
 					if !current() {
 						return
 					}
@@ -265,8 +284,8 @@ func (a *app) selectionOverlay(c *ui.Context, th *thread, m *messageSelection) {
 				update()
 			})
 			action(i18n.T("message_quote"), func() {
-				if a.canQuote() {
-					a.quoteText(m.selected())
+				if text := m.selected(); text != "" && a.canQuote() {
+					a.quoteText(text)
 					dismiss()
 				}
 			}).Disabled(func() bool { a.observe(); return !current() || !a.canQuote() })
