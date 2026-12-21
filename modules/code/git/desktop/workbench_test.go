@@ -21,13 +21,23 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
-func TestOpenManageBranchesReceivesBranchList(t *testing.T) {
+func TestOpenBranchPickerReceivesBranchList(t *testing.T) {
+	for _, key := range []string{"git_manage_branches", "git_checkout"} {
+		t.Run(key, func(t *testing.T) { testBranchPickerRefresh(t, key) })
+	}
+}
+
+func testBranchPickerRefresh(t *testing.T, key string) {
 	pr := viewOf(fixtures.PreviewProject(false))
 	pr.Data.Repo.Branches = nil
 	window := ui.NewTester(func() {
 		c := ui.Current()
 		menus := pr.menus(c)
-		menus.choose("git_manage_branches", menus.management(), "git_manage_branches").run(c)
+		items := menus.management()
+		if key == "git_checkout" {
+			items = menus.checkout()
+		}
+		menus.choose(key, items, key).run(c)
 		pr.view.picker.query = "topic"
 		pr.projectBranches(c, protocol.GitBranches{Entries: []protocol.GitBranch{{Name: "topic"}}})
 	}, 400, 300)

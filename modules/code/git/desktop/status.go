@@ -199,8 +199,13 @@ func (p *repository) projectBranches(c *ui.Context, value protocol.GitBranches) 
 	}
 	p.view.stashIDs, p.view.tagIDs = stashes, tags
 	p.view.operation = value.Sync.Operation != nil
-	if pk := &p.view.picker; pk.open && pk.key == "git_manage_branches" {
-		pk.items = p.menus(c).management()
+	if pk := &p.view.picker; pk.open {
+		switch pk.key {
+		case "git_manage_branches":
+			pk.items = p.menus(c).management()
+		case "git_checkout":
+			pk.items = p.menus(c).checkout()
+		}
 	}
 	p.changed(gitRefs)
 }
