@@ -172,7 +172,7 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 			pr.stageBox(c, r)
 		}
 	})
-	tree.Expanded(expanded).Select(cursor).RowLabel(label).RowHeight(rowHeight).Style(s.Grow(1), s.MinHeight(0), s.PaddingBottom(8))
+	tree.Expanded(expanded).Select(cursor).RowLabel(label).RowHeight(rowHeight).Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll), s.PaddingBottom(8))
 	tree.Key("files").TrackScroll(scroll(&v.list, own))
 }
 

@@ -495,6 +495,108 @@ func testEmptyCentred(t *testing.T) {
 	}
 }
 
+func demoPanel(t *testing.T, mode theme.Mode, split *bool) (*native.PanelState, *repository, *ui.Tester) {
+	t.Helper()
+	pr := viewOf(fixtures.PreviewProject(true))
+	s := native.NewPreview(native.Assemble(Register, files.Register)).Panel
+	tt := ui.NewTesterWith(func() {
+		c := ui.Current()
+		theme.Apply(c, "", mode)
+		fixtures.BindWorkspaceLayout(c, split, nil)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
+	}, 560, 772, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	tt.SetScale(2)
+	return s, pr, tt
+}
+
+func TestChangeTreeViewport(t *testing.T) {
+	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
+		t.Run(map[theme.Mode]string{theme.Light: "light", theme.Dark: "dark"}[mode], func(t *testing.T) {
+			split := false
+			s, pr, tt := demoPanel(t, mode, &split)
+			var sent []GitAction
+			pr.Actions = &Actions{Git: func(_ *ui.Context, a GitAction) { sent = append(sent, a) }}
+			pr.SetGitState(GitState{Known: true, Kind: "repository", Head: true})
+			s.Show(native.PanelTab{Kind: Changes, ID: "internal/booking/reserve.go"})
+			tt.Frame()
+			tt.Frame()
+			label := en("git_commit_message")
+			msg, ok := tt.AccessNamed(label)
+			if !ok {
+				t.Fatal("missing commit editor")
+			}
+			var more ui.Rect
+			for _, e := range tt.AccessAll() {
+				if e.Role == ui.RoleMenuButton && e.Name == en("more") && e.Bounds.Y >= msg.Bounds.Y {
+					more = e.Bounds
+				}
+			}
+			if more.W == 0 {
+				t.Fatal("missing commit menu button")
+			}
+			// The last folder's checkbox used to paint through this corner.
+			at := ui.Point{X: more.X + more.W - 8, Y: more.Y + more.H - 8}
+			// The inset above the button must stay clear across its width.
+			img := tt.Image()
+			y := int(2 * (more.Y - 3))
+			for x := int(2 * more.X); x < int(2*(more.X+more.W)); x++ {
+				if img.RGBAAt(x, y) != img.RGBAAt(int(2*more.X), y) {
+					t.Errorf("tree painted into the commit inset at pixel (%d,%d)", x, y)
+					break
+				}
+			}
+			tt.ClickAt(at)
+			tt.Frame()
+			if !tt.HasText(en("git_commit_amend")) || len(sent) != 0 {
+				t.Errorf("commit dropdown did not receive click: actions=%v", sent)
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			tt.ClickAt(ui.Point{X: msg.Bounds.X + 50, Y: msg.Bounds.Y + 16})
+			tt.Type("draft")
+			tt.Frame()
+			if !tt.Focused(label) || pr.view.commit != "draft" {
+				t.Fatal("click did not focus the commit editor")
+			}
+			scroll := func() {
+				t.Helper()
+				tree, ok := tt.AccessByRole(ui.RoleTree, "")
+				if !ok || tree.Bounds.H <= 0 {
+					t.Fatal("missing changes tree")
+				}
+				b := tree.Bounds
+				tt.Scroll(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, 0, 1000)
+				tt.Frame()
+				tt.Advance(300 * time.Millisecond)
+				tt.Frame()
+				last, ok := tt.AccessByRole(ui.RoleTreeItem, "ratelimit.go")
+				r := last.Bounds
+				if !ok || r.H < rowHeight || r.Y < b.Y || r.Y+r.H > b.Y+b.H {
+					t.Errorf("last change %v not fully visible in %v", r, b)
+				}
+			}
+			scroll()
+			tt.Type(" preserved")
+			if !tt.Focused(label) || pr.view.commit != "draft preserved" {
+				t.Fatal("scrolling stole the commit draft or focus")
+			}
+			for _, tall := range []bool{true, false} {
+				clickRole(t, tt, ui.RoleButton, en("git_expand_commit"), 0)
+				if pr.view.tall != tall || pr.view.commit != "draft preserved" {
+					t.Fatal("commit resize lost its state")
+				}
+				scroll()
+			}
+			clickRole(t, tt, ui.RoleTreeItem, "ratelimit.go", 0)
+			if s.Active.ID != "internal/middleware/ratelimit.go" || len(sent) != 0 {
+				t.Fatalf("last change click: active %v, actions %v", s.Active, sent)
+			}
+		})
+	}
+}
+
 // layoutShots writes the review's frames of the panel's two layouts, only
 // when $SAILRY_SNAPSHOTS names a folder: Git stacked at the panel's first
 // width with a diff, Git side by side at 900 with the diff split, and Files
@@ -505,18 +607,8 @@ func layoutShots(t *testing.T) {
 	}
 	for _, mode := range []theme.Mode{theme.Light, theme.Dark} {
 		name := map[theme.Mode]string{theme.Light: "light", theme.Dark: "dark"}[mode]
-		pr := viewOf(fixtures.PreviewProject(true))
-		s := native.NewPreview(native.Assemble(Register, files.Register)).Panel
 		split := false
-		tt := ui.NewTesterWith(func() {
-			c := ui.Current()
-			theme.Apply(c, "", mode)
-			fixtures.BindWorkspaceLayout(c, &split, nil)
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
-		}, 560, 772, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
-		t.Cleanup(tt.Close)
-		tt.SetLocale("en")
-		tt.SetScale(2)
+		s, pr, tt := demoPanel(t, mode, &split)
 		rest := func() {
 			tt.Frame()
 			tt.Advance(2 * time.Second)
