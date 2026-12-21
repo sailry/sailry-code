@@ -1,7 +1,9 @@
 --- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
 +++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
-@@ -564 +564,11 @@
--        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+@@ -770,6 +770,16 @@
+         val f = File(c.path)
+         val uri = FileProvider.getUriForFile(app, app.packageName + ".mygo.files", f)
+         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
 +        if (f.parentFile?.name?.startsWith("sailry-pdf-") == true && f.extension.equals("pdf", true)) {
 +            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
 +                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -12,15 +14,25 @@
 +                // No PDF reader installed. Keep the system share/export path.
 +            }
 +        }
-+        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+         val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+         a.startActivity(Intent.createChooser(send, null))
+     }
 --- a/internal/mobile/ios/Sources/MyGoHost/Host.swift
 +++ b/internal/mobile/ios/Sources/MyGoHost/Host.swift
-@@ -10 +10,2 @@
+@@ -8,7 +8,8 @@
+ import LocalAuthentication
+ import Network
+
 -final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate {
 +final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate {
 +    private var pdfPreview: UIDocumentInteractionController?
-@@ -296 +297,17 @@
--    func shareFile(_ c: ShareFileCall) {
+     static let shared = Host()
+
+     let root = RootViewController()
+@@ -313,7 +314,23 @@
+         Go.send(Event.filesResult(req: req, paths: [], error: ""))
+     }
+
 +    func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
 +        presenter
 +    }
@@ -29,7 +41,7 @@
 +        if pdfPreview === controller { pdfPreview = nil }
 +    }
 +
-+    func shareFile(_ c: ShareFileCall) {
+     func shareFile(_ c: ShareFileCall) {
 +        let url = URL(fileURLWithPath: c.path)
 +        if url.deletingLastPathComponent().lastPathComponent.hasPrefix("sailry-pdf-"), url.pathExtension.lowercased() == "pdf" {
 +            let preview = UIDocumentInteractionController(url: url)
@@ -38,3 +50,6 @@
 +            if preview.presentPreview(animated: true) { return }
 +            pdfPreview = nil
 +        }
+         let vc = UIActivityViewController(activityItems: [URL(fileURLWithPath: c.path)], applicationActivities: nil)
+         vc.popoverPresentationController?.sourceView = root.view
+         vc.popoverPresentationController?.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)

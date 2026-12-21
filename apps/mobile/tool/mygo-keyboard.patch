@@ -1,0 +1,81 @@
+--- a/ui/hooks.go
++++ b/ui/hooks.go
+@@ -115,8 +115,12 @@
+ }
+ func (c textClient) inputState() platform.TextInputState {
+ 	s := c.tc.TextInputState()
++	traits := platform.TextTraits{Multiline: s.Multiline}
++	if input, ok := c.tc.(interface{ LiteralInput() bool }); ok && input.LiteralInput() {
++		traits.Capitalize, traits.Autocorrect = platform.CapitalizeNone, platform.AutocorrectOff
++	}
+ 	return platform.TextInputState{Active: true, Caret: rectF(s.Caret), Text: s.Text, Start: s.Start, End: s.End,
+-		Traits: platform.TextTraits{Multiline: s.Multiline}}
++		Traits: traits}
+ }
+
+ // TextClient makes the element an editor that input methods type into,
+--- /dev/null
++++ b/ui/sailry_mobile_test.go
+@@ -0,0 +1,62 @@
++package ui
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++	"github.com/egoist/mygo/style"
++)
++
++type phoneTestSurface struct {
++	*resizableSurface
++	bottom float64
++}
++
++func (s *phoneTestSurface) Insets() platform.Insets { return platform.Insets{Bottom: s.bottom} }
++
++// The keyboard can change the safe area without changing the surface size.
++func TestMobileFrameInsets(t *testing.T) {
++	mounts := 0
++	var bar Element
++	h, s, _ := resizeHost(t, func() {
++		mounts++
++		Column().Style(style.Size(style.Fill)).Children(func() {
++			Spacer()
++			bar = Box().Style(style.Width(style.Fill), style.Height(44))
++		})
++	})
++	s.h = 800
++	phone := &phoneTestSurface{resizableSurface: s}
++	h.conn.Surface = phone
++	h.e.enableTouch()
++	for _, bottom := range []float64{34, 310, 34} {
++		phone.bottom = bottom
++		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
++		if r := bar.Bounds(); mounts != 1 || r.H != 44 || r.Y+r.H != float32(s.h-bottom) {
++			t.Fatalf("bottom %v: bar %+v, mounts %d", bottom, r, mounts)
++		}
++	}
++}
++
++type phoneTextClient struct{ TextClient }
++
++func (phoneTextClient) TextInputState() TextInputState {
++	return TextInputState{Text: "hello", Start: 2, End: 3, Multiline: true}
++}
++
++type literalTextClient struct{ phoneTextClient }
++
++func (literalTextClient) LiteralInput() bool { return true }
++
++func TestMobileLiteralInput(t *testing.T) {
++	for _, client := range []TextClient{phoneTextClient{}, literalTextClient{}} {
++		want := platform.TextTraits{Multiline: true}
++		if _, literal := client.(literalTextClient); literal {
++			want.Capitalize, want.Autocorrect = platform.CapitalizeNone, platform.AutocorrectOff
++		}
++		state := textClient{tc: client}.inputState()
++		if !state.Active || state.NoInputMethod || state.Text != "hello" || state.Start != 2 || state.End != 3 || state.Traits != want {
++			t.Fatalf("%T: %+v, want traits %+v", client, state, want)
++		}
++	}
++}

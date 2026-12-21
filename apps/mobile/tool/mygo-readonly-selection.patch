@@ -1,29 +1,38 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -1574 +1574,2 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
+@@ -1571,9 +1571,17 @@
+ 			continue
+ 		}
+ 		xe := e.ext[id]
 -		if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
 +		explicit := xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil)
 +		if explicit || n.flags&flagTextInput != 0 || e.selectsWord(id) {
-@@ -1578 +1579,8 @@ func (f *fingers) longPressTarget(x, y float32) nodeID {
--			return id
+ 			if e.disabledIn(id, 0) {
+ 				return 0
++			}
 +			// Prefer the selection owner's explicit hold over inherited word
 +			// selection, without taking over a child's menu, hold or drag.
 +			if scope := e.scopeOfText(id); scope != nil && !explicit && (e.gesture == nil || !e.gesture.lifts(id)) {
-+				if owner := e.ext[scope.id]; owner.touch != nil && owner.touch.onLongPress != nil {
++				if owner := e.ext[scope.id]; owner != nil && owner.touch != nil && owner.touch.onLongPress != nil {
 +					return scope.id
 +				}
-+			}
-+			return id
+ 			}
+ 			return id
+ 		}
 --- a/ui/touch_text.go
 +++ b/ui/touch_text.go
-@@ -83 +83,6 @@ func (f *fingers) textClient() platform.TextInputClient {
--	if a, ok := ed.inputState().Client.(*clientEditor); ok {
+@@ -80,6 +80,11 @@
+ 	if ed == nil {
+ 		return nil
+ 	}
 +	// Read-only fields expose no IME session. Use their selection and
 +	// geometry only inside the touch handler; never expose passwords.
 +	if field, ok := ed.(*textEdit); ok && field.readOnly && !field.password {
 +		return contentClient{field.client()}
 +	}
-+	if a, ok := ed.inputState().Client.(*clientEditor); ok {
+ 	if a, ok := ed.inputState().Client.(*clientEditor); ok {
+ 		return contentClient{a}
+ 	}
 --- /dev/null
 +++ b/ui/sailry_touch_test.go
 @@ -0,0 +1,47 @@

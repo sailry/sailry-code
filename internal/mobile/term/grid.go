@@ -30,6 +30,9 @@ type terminalInput struct {
 	grid ui.Element
 }
 
+// Request literal shell input from the staged mobile keyboard adapter.
+func (terminalInput) LiteralInput() bool { return true }
+
 func (t terminalInput) InsertText(text string, _ bool, _, _ int) {
 	t.v.input(ui.InputEvent{Kind: ui.InputText, Text: text})
 }

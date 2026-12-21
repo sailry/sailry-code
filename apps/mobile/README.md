@@ -74,9 +74,16 @@ message handle a long press, and keep selection handles available in read-only
 fields without opening the keyboard.
 On Android the spring starts on the frame a fling reaches the list boundary.
 
-Both platforms use the keyboard and safe-area layout fix and the native PDF
-preview with a share fallback. Run `just mobile-test` to retest the staged
-framework and the mobile app when updating MyGo.
+Both platforms keep horizontal drags inside scrollable strips, turn off
+capitalization and autocorrect for terminal input, and use native PDF
+preview with a share fallback. MyGo handles keyboard insets on each surface
+frame. A layout test checks the bottom bar when the keyboard opens and
+closes without resizing the surface or remounting the view.
+
+Run `just mobile-test` to retest the staged framework and the mobile app
+when updating MyGo. `bash apps/mobile/tool/test.sh --touch` runs the focused
+gesture and keyboard checks. The staging script rejects a workspace `use`
+or `replace` for MyGo rather than silently skipping patches.
 
 Use the Harness revision pinned in `go.mod`. It includes `sdk/mobile` and
 the thumbnail transfer fix. To develop both repositories together, include

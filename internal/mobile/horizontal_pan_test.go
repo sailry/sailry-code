@@ -9,7 +9,7 @@ import (
 )
 
 func TestDelayedPressInHorizontalStrip(t *testing.T) {
-	v, offset := swipeTester(t, func() { t.Error("delayed press in horizontal content triggered back") })
+	v, offset := swipeTester(t, 1000, func() { t.Error("delayed press in horizontal content triggered back") })
 	v.Frame()
 	for _, start := range []float32{0, 300} {
 		offset.ScrollTo(start, 0)
@@ -29,9 +29,34 @@ func TestDelayedPressInHorizontalStrip(t *testing.T) {
 	}
 }
 
+func TestHorizontalStripLeftDrag(t *testing.T) {
+	for _, delay := range []time.Duration{0, 180 * time.Millisecond} {
+		v, offset := swipeTester(t, 1000, func() { t.Error("left drag triggered back") })
+		v.Frame()
+		testFingerDown(v, 260, 76)
+		v.Advance(delay)
+		testFingerMove(v, 148, 76)
+		testFingerUp(v, 64, 76)
+		v.Advance(300 * time.Millisecond)
+		if offset.X() < 20 {
+			t.Fatalf("left drag after %v did not move strip: %v", delay, offset.X())
+		}
+	}
+}
+
+func TestHorizontalStripWithoutOverflowAllowsBack(t *testing.T) {
+	var backs int
+	v, offset := swipeTester(t, 200, func() { backs++ })
+	v.Frame()
+	phoneDrag(v, 20, 76, 196, 3, false)
+	if backs != 1 || offset.MaxX() != 0 {
+		t.Fatalf("non-scrolling strip: backs=%d max=%v", backs, offset.MaxX())
+	}
+}
+
 func TestSwipeBackRespectsHorizontalContent(t *testing.T) {
 	var backs int
-	v, offset := swipeTester(t, func() { backs++ })
+	v, offset := swipeTester(t, 1000, func() { backs++ })
 	v.Frame()
 	phoneDrag(v, 20, 76, 196, 3, false)
 	if backs != 0 {

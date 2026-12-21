@@ -15,7 +15,10 @@ trap cleanup_mobile_build EXIT
 # Work in a private copy. Local MyGo checkouts and the module cache stay
 # untouched. Recheck the patches before accepting a new engine.
 pinned=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Version}} {{.Dir}}{{end}}' github.com/egoist/mygo)
-if [[ -n "$pinned" ]]; then
+if [[ -z "$pinned" ]]; then
+  echo 'Mobile builds require pinned MyGo; remove any MyGo workspace use or replace directive.' >&2
+  exit 1
+else
   read -r mygo_version mygo_dir <<< "$pinned"
   if [[ "$mygo_version" != v1.0.0-beta.14 ]]; then
     echo "Review mobile patches for MyGo $mygo_version" >&2
@@ -26,14 +29,14 @@ if [[ -n "$pinned" ]]; then
   patches=(
     "$mobile/tool/mygo-markdown-touch.patch"
     "$mobile/tool/mygo-readonly-selection.patch"
-    "$mobile/tool/mygo-mobile-insets.patch"
+    "$mobile/tool/mygo-keyboard.patch"
     "$mobile/tool/mygo-pdf-reader.patch"
     "$mobile/tool/mygo-horizontal-pan.patch"
   )
-  if [[ "$1" == android ]]; then
+  if [[ "${1:-}" == android ]]; then
     patches+=("$mobile/tool/mygo-android-fling.patch")
   fi
-  git apply --unidiff-zero --directory="${stage#"$root"/}/mygo" "${patches[@]}"
+  GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/mygo" apply --no-index "${patches[@]}"
   if [[ -f "$GOWORK" ]]; then
     # Keep the base directory of relative use and replace directives.
     mobile_work=$(mktemp "$GOWORK.mobile.XXXXXXXX")

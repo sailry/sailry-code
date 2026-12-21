@@ -1,10 +1,17 @@
 --- a/ui/markdown/image.go
 +++ b/ui/markdown/image.go
-@@ -196 +196,2 @@
--				if ref.title != "" {
+@@ -193,6 +193,7 @@
+ 					}
+ 					return style.Of()
+ 				})).Label(ref.alt)
 +				st.imageLink(img.Element, ref, label)
-+				if ref.title != "" {
-@@ -204,3 +205,5 @@
+ 				if ref.title != "" {
+ 					img.Tooltip(ref.title)
+ 				}
+@@ -201,13 +202,25 @@
+ 				if text == "" {
+ 					text = label
+ 				}
 -				ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
 -					Role(ui.RoleImage).Label(ref.alt).Children(func() {
 -					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875)))
@@ -13,8 +20,12 @@
 +				st.imageLink(ph, ref, label)
 +				ph.Children(func() {
 +					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875))).PassThrough(true)
-@@ -213 +216,11 @@
--// imageSize returns the size of an image's picture, 0 when not known.
+ 				})
+ 			})
+ 		})
+ 	})
++}
++
 +// Route complete image destinations through the caller's existing resolver.
 +func (st *viewState) imageLink(el ui.Element, ref imageRef, label string) {
 +	if open := st.o.OnLink; open != nil && ref.dest != "" && !ref.pending {
@@ -23,9 +34,9 @@
 +		}
 +		el.Role(ui.RoleLink).Label(label).Focusable().OnClick(func() { open(ref.dest) })
 +	}
-+}
-+
-+// imageSize returns the size of an image's picture, 0 when not known.
+ }
+
+ // imageSize returns the size of an image's picture, 0 when not known.
 --- /dev/null
 +++ b/ui/markdown/sailry_touch_test.go
 @@ -0,0 +1,68 @@
