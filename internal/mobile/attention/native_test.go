@@ -9,6 +9,19 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
+func TestClosedRequestDoesNotRecreateDraft(t *testing.T) {
+	v := New(t.Context(), nil, obj{"session": "1"}, nil, func() {})
+	v.focus = "question"
+	v.Close()
+	if v.focus != "" {
+		t.Fatal("closed view retained the selected request")
+	}
+	v.requestPage(nil)
+	if v.drafts != nil {
+		t.Fatal("closed view recreated a draft")
+	}
+}
+
 func TestPendingEditorSurvivesLiveUpdates(t *testing.T) {
 	v := New(t.Context(), nil, obj{"session": "1", "overview": inbox.Overview{Chats: []inbox.Chat{{ID: "1", Title: "Assistant"}}}}, nil, func() {})
 	defer v.Close()

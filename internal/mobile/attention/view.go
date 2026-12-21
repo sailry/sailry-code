@@ -34,7 +34,6 @@ type View struct {
 	drafts                                map[string]*draft
 	resolved                              map[string]bool
 	uncertain                             *operation
-	link                                  *request
 	focus, composing, guideFor, option    string
 }
 
@@ -66,6 +65,7 @@ func (v *View) Close() {
 	v.cancel()
 	v.section = nil
 	v.uncertain = nil
+	v.focus, v.composing, v.guideFor = "", "", ""
 	v.drafts = nil
 	v.note, v.guide, v.option = "", "", ""
 }
@@ -88,7 +88,6 @@ func (v *View) Back() bool {
 	}
 	if v.focus != "" || v.composing != "" {
 		v.focus, v.composing = "", ""
-		v.link = nil
 		if v.uncertain == nil {
 			v.notice = ""
 		}

@@ -15,7 +15,13 @@ import (
 )
 
 func (v *View) drawGit(c *ui.Context) {
-	viewport.Segments(c, []string{i18n.T("git_changes"), i18n.T("git_history"), i18n.T("git_branches"), i18n.T("git_trees")}, v.signals.tab.Get, v.signals.busy, func(i int) { v.event(func() { v.selectTab(i) })() })
+	owner := v.signals
+	viewport.Segments(c, []string{i18n.T("git_changes"), i18n.T("git_history"), i18n.T("git_branches"), i18n.T("git_trees")}, owner.tab.Get, owner.busy, func(i int) {
+		if v.signals == owner && v.ctx.Err() == nil {
+			v.selectTab(i)
+			v.publish()
+		}
+	})
 	ui.DynamicOn(v.signals.rows.Get, func(uint64) { v.gitRows(c) })
 }
 func (v *View) gitRows(c *ui.Context) {

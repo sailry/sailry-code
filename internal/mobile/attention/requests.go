@@ -67,6 +67,9 @@ func (v *View) requestRow(c *ui.Context, r request) {
 }
 
 func (v *View) requestPage(c *ui.Context) {
+	if v.ctx.Err() != nil {
+		return
+	}
 	if !v.live.live {
 		if v.watchFailed {
 			empty(alertIcon, i18n.T("task_waiting_reconnect"), i18n.T("common_retry"), v.refresh)
