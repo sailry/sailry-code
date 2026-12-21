@@ -97,6 +97,49 @@ func TestSSHCloseCannotCancelNewerOpen(t *testing.T) {
 	}
 }
 
+func TestSSHCloseLastTerminalFailureCannotOverrideNewerOpen(t *testing.T) {
+	if !features.Terminal {
+		t.Skip("requires terminal support")
+	}
+	var window *ui.Context
+	tester := ui.NewTester(func() {
+		window = ui.Current()
+		i18n.Bind(window, i18n.New(Locales))
+		theme.Apply(window, "", theme.Light)
+	}, 800, 600)
+	defer tester.Close()
+	tester.Frame()
+	var jobs []func()
+	services := view.Services{
+		Async: func(fn func()) bool { jobs = append(jobs, fn); return true },
+		Post:  func(fn func(*ui.Context)) bool { fn(window); return true },
+		Prepare: func(cmd protocol.Command) protocol.Request {
+			return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+		},
+		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+			if req.Command.Kind == "close_ssh_terminal" {
+				return protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unavailable"}
+			}
+			return protocol.Output{Kind: "terminals", Data: []protocol.TerminalInfo{}}, nil
+		},
+		MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} },
+	}
+	p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+	defer p.close()
+	a, b := protocol.SshID{1}, protocol.SshID{2}
+	termA := protocol.TerminalID{1}
+	p.profiles = []protocol.SshProfile{{ID: a}, {ID: b}}
+	p.terminals = []protocol.TerminalInfo{{ID: termA, Ssh: &a}}
+	p.activeTerminal, p.selected, p.loaded = termA, a, true
+	p.closeTerminal(window, termA)
+	closeA := jobs[len(jobs)-1]
+	p.openProfile(window, b)
+	closeA()
+	if p.activeTerminal != (protocol.TerminalID{}) || p.selected != b {
+		t.Fatalf("old close rollback overrode newer open: active=%v selected=%v", p.activeTerminal, p.selected)
+	}
+}
+
 func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 	reqID := protocol.NewRequestID()
 	services := view.Services{

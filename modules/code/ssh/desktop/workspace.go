@@ -1081,7 +1081,7 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 			p.terminals = slices.Insert(p.terminals, min(index, len(p.terminals)), closed)
 		}
 		restore := wasSelected && selection == p.terminalSelection && openGen == p.openGen
-		if restore || p.activeTerminal == (protocol.TerminalID{}) {
+		if restore || (openGen == p.openGen && p.activeTerminal == (protocol.TerminalID{})) {
 			if restore && len(p.terminals) == 1 {
 				p.sftpOpen = wasOpen
 			}

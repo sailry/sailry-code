@@ -18,7 +18,7 @@ func Markdown(t *ui.Theme) *markdown.Options {
 	for i := range th.Headings {
 		th.Headings[i].Weight = 400
 	}
-	return markdownOptions(th)
+	return markdownOptions(t, th)
 }
 
 func reportName(project reportblock.Project) string {

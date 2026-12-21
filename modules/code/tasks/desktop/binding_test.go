@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	"github.com/sailry/sailry-harness/sdk/desktop/bot"
@@ -254,5 +255,134 @@ func TestAskCardMessageNode(t *testing.T) {
 				t.Fatal("answer not applied", calls, tt.Texts())
 			}
 		})
+	}
+}
+
+func TestSwitchFromReadOnlyResetsAccess(t *testing.T) {
+	b := newBoardView()
+	b.pollInterval = 0
+	s := storeBackedTestServices(service.NewStore(t.TempDir()))
+	s.Node = protocol.NodeID{1}
+	b.bindTaskContact(bot.SlotContext{Node: s.Node, Services: s, CanWrite: false})
+	if b.canWriteTasks() {
+		t.Fatal("expected read-only binding")
+	}
+	s.Node = protocol.NodeID{2}
+	b.attachSlotContext(s, nil)
+	if !b.canWriteTasks() {
+		t.Fatal("expected writable binding after switching profiles")
+	}
+}
+
+func TestIntakeDialogsCloseOnBindingSwitch(t *testing.T) {
+	b := newBoardView()
+	b.pollInterval = 0
+	s := storeBackedTestServices(service.NewStore(t.TempDir()))
+	s.Node = protocol.NodeID{1}
+	b.attachSlotContext(s, nil)
+	v := intakeWindow{b: b, tab: pendingTab, folded: map[string]bool{}}
+	src := service.ProjectSource{ID: "src-1", Name: "Feed"}
+	cat := i18n.New(Locales)
+	var win *taskWindow
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		win = mountTaskWindow(c)
+		v.render(c)
+	}, 960, 720)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	win.sources = sourcesDialogState{open: true, busy: true, kind: service.SourceKindGitHubRepo, target: "org/repo"}
+	win.sourceEditor.bump()
+	win.promotion = promotion{open: true, busy: true, title: "Issue"}
+	win.promoteEditor.bump()
+	v.deleting = &src
+	v.deleteChanged.bump()
+	v.selection.dismiss = []service.TriageItem{{ID: 1}}
+	v.dismissChanged.bump()
+	v.modal = 42
+	v.modalChanged.bump()
+	tt.Frame()
+	s.Node = protocol.NodeID{2}
+	b.attachSlotContext(s, nil)
+	tt.Frame()
+	if win.sources.open || win.sources.busy || win.promotion.open || win.promotion.busy || v.deleting != nil || len(v.selection.dismiss) != 0 || v.modal != 0 {
+		t.Fatalf("stale intake modal survived profile switch: src=%+v promo=%+v del=%v dismiss=%d modal=%d", win.sources, win.promotion, v.deleting, len(v.selection.dismiss), v.modal)
+	}
+}
+
+func TestReportSwitchDailyToIntervalNoRenderWrite(t *testing.T) {
+	b := newBoardView()
+	b.pollInterval = 0
+	s := storeBackedTestServices(service.NewStore(t.TempDir()))
+	s.Node = protocol.NodeID{1}
+	b.attachSlotContext(s, nil)
+	v := intakeWindow{b: b, tab: plansTab, folded: map[string]bool{}}
+	v.openReport(service.ReportPlan{ID: "daily", Name: "Daily", Frequency: "daily", Hours: 0}, false)
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		v.reportDialog(c)
+	}, 720, 720)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	btn, ok := tt.AccessByRole(ui.RoleRadio, cat.In("en", "tasks_plan_interval"))
+	if !ok {
+		btn, ok = tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_plan_interval"))
+	}
+	if !ok {
+		t.Fatalf("missing interval toggle in %v", tt.Texts())
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	if v.reports.editor.draft.Frequency != "interval" || v.reports.editor.draft.Hours != 1 {
+		t.Fatalf("unexpected draft after switching to interval: %+v", v.reports.editor.draft)
+	}
+	if len(tt.OwnedWrites())+len(tt.Untracked())+len(tt.StaticEffects())+len(tt.DisposedMemos()) != 0 {
+		t.Fatalf("unexpected diagnostics: owned=%v untracked=%v static=%v disposed=%v", tt.OwnedWrites(), tt.Untracked(), tt.StaticEffects(), tt.DisposedMemos())
+	}
+}
+
+func TestIntakeConfirmReadOnlyReplyEnabled(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.pollInterval = 0
+	b.fetching = true
+	b.readOnly = true
+	filled := ""
+	b.fillContactPrompt = func(_ protocol.NodeID, _, draft string) bool { filled = draft; return true }
+	b.activeContactKey = "role:lead"
+	now := time.Now().UnixMilli()
+	item := service.Item{ID: 7, Revision: 1, Title: "Needs reply", Status: service.InReview, OwnerAction: service.OwnerActionReply, UpdatedAt: now}
+	b.state.Items = []service.Item{item}
+	b.state.Inbox = []service.InboxItem{{ID: 1, Title: "Needs reply", Item: 7, Kind: service.InboxReview, State: service.InboxOpen, CreatedAt: now}}
+	v := intakeWindow{b: b, tab: confirmTab, folded: map[string]bool{}}
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("main").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() { v.render(c) })
+			ui.Column().Key("details").Style(style.Width(400), style.Height(style.Fill)).Children(func() { v.details(c) })
+		})
+	}, 1280, 900)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	btn, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_menu_reply"))
+	if !ok || btn.Disabled {
+		t.Fatalf("expected enabled Reply button for read-only intake review, got ok=%v disabled=%v texts=%v", ok, btn.Disabled, tt.Texts())
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	if filled == "" {
+		t.Fatal("clicking Reply did not trigger contact prompt")
 	}
 }

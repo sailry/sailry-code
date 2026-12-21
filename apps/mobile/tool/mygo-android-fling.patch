@@ -1,6 +1,6 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -1421,14 +1421,15 @@
+@@ -1411,14 +1411,15 @@
  	if f.t.down && (f.t.edge || f.t.panning || f.tx.held != handleNone) {
  		moving = true
  	}

@@ -137,17 +137,10 @@ func (a *app) valueSheet(c *ui.Context, cfg *configuration) {
 		p := picker{field: cfg.field, shortcut: cfg.shortcut}
 		switch cfg.field {
 		case "model":
-			if cfg.models == nil || last == nil {
-				// An equal catalog keeps the mounted sheet, so its builder won't
-				// run valueSheetInfo to consume this invalidation.
-				if cfg.models == nil {
-					cfg.loadModels(a.overview)
-				}
-				d := a.overview.Defaults
-				next := &catalog{a.overview.Providers, wire.String(d, "provider"), wire.String(d, "model")}
-				if !reflect.DeepEqual(last, next) {
-					last = next
-				}
+			d := a.overview.Defaults
+			next := &catalog{a.overview.Providers, wire.String(d, "provider"), wire.String(d, "model")}
+			if last == nil || !reflect.DeepEqual(last, next) {
+				last = next
 			}
 			p.models = last
 		case "mode":

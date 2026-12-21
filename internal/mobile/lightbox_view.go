@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -16,6 +17,20 @@ type visualPreview struct {
 	loading bool
 	issue   error
 	noSave  bool
+}
+
+func visualPreviewEqual(a, b visualPreview) bool {
+	return a.body.Format == b.body.Format &&
+		a.body.FileRevision == b.body.FileRevision &&
+		a.body.FileStamp == b.body.FileStamp &&
+		a.body.FileSize == b.body.FileSize &&
+		a.body.Text == b.body.Text &&
+		bytes.Equal(a.body.Video, b.body.Video) &&
+		a.body.Bitmap == b.body.Bitmap &&
+		a.body.Vector == b.body.Vector &&
+		a.loading == b.loading &&
+		a.issue == b.issue &&
+		a.noSave == b.noSave
 }
 
 type lightboxBindings struct {
@@ -171,7 +186,7 @@ func (a *app) lightboxView(c *ui.Context, p *linkedDocument, name string, previe
 	ui.OnCleanup(func() { b.lightboxBindings = lightboxBindings{}; b.dragging = false })
 	// Selectors below read a shared snapshot; the canvas itself is never keyed
 	// by a frame, transform, save result, thumbnail, or download progress.
-	state := ui.NewMemoFunc(preview, nil)
+	state := ui.NewMemoFunc(preview, visualPreviewEqual)
 	b.image = ui.NewMemo(func() ui.ImageSource {
 		content := state.Get().body
 		if content.Bitmap != nil {

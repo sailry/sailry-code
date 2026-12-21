@@ -216,7 +216,11 @@ func (a *app) applyOverview(v inbox.Overview) {
 	}
 	// Invalidate the picker only when a new host snapshot arrives.
 	if th := a.thread; th != nil && th.cfg != nil {
-		th.cfg.models, th.cfg.host = nil, nil
+		if th.cfg.field == "model" {
+			th.cfg.loadModels(v)
+		} else {
+			th.cfg.models, th.cfg.host = nil, nil
+		}
 	}
 	a.onNotices(v)
 }

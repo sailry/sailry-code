@@ -94,3 +94,43 @@ func TestNativeGridFollowsUpdatesWithoutTakingScrollback(t *testing.T) {
 		t.Fatalf("unexpected reactive diagnostics: %v / %v / %v / %v / %v", tt.OwnedWrites(), tt.Untracked(), tt.StaticEffects(), tt.DisposedMemos(), tt.StoreWrites())
 	}
 }
+
+func TestResizeDebounceReschedulesOnEarlyTick(t *testing.T) {
+	v, tt := ownedView(t)
+	defer tt.Close()
+	v.mu.Lock()
+	initial := v.viewport.cols
+	v.mu.Unlock()
+	tt.SetSize(460, 700)
+	tt.Frame()
+	tt.Advance(100 * time.Millisecond)
+	tt.SetSize(520, 700)
+	tt.Frame()
+	// Advance past the first deadline only; the rescheduled timer must still fire resize_terminal.
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	tt.Advance(120 * time.Millisecond)
+	tt.Frame()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.viewport.cols <= initial {
+		t.Fatalf("expected resized viewport cols > %d, got %+v", initial, v.viewport)
+	}
+	// Also confirm an early callback while due is still in the future reschedules instead of dropping.
+	var ctx *ui.Context
+	clockTester := ui.NewTester(func() { ctx = ui.Current() }, 600, 700)
+	defer clockTester.Close()
+	clockTester.Frame()
+	var delays []time.Duration
+	var sched func(time.Duration)
+	sched = func(d time.Duration) { delays = append(delays, d) }
+	target := ui.Size{Width: 600, Height: 700}
+	v.resize(ctx, target, ui.LightTheme(), sched)
+	if len(delays) != 1 {
+		t.Fatalf("expected initial debounce delay, got %v", delays)
+	}
+	v.resize(ctx, target, ui.LightTheme(), sched)
+	if len(delays) != 2 {
+		t.Fatalf("expected early wakeup to reschedule debounce, got %v", delays)
+	}
+}

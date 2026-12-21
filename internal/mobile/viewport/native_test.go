@@ -287,3 +287,30 @@ func TestStreamingReportReplacesIncompleteCode(t *testing.T) {
 		t.Fatal("completed report remained a code block")
 	}
 }
+
+func TestCodeBlockFollowsThemeWithoutRemount(t *testing.T) {
+	light, dark := ui.LightTheme(), ui.DarkTheme()
+	mounts := 0
+	const src = "```go\nx := 1\n```"
+	v := newTester(t, func(c *ui.Context) {
+		c.SetThemes(light, dark)
+		mounts++
+		markdown.View(src, Markdown(light))
+	}, 320, 240)
+	defer checkViewportBindings(t, v)
+	v.SetDark(false)
+	v.Frame()
+	v.SetDark(true)
+	v.Frame()
+	fresh := newTester(t, func(c *ui.Context) {
+		c.SetTheme(dark)
+		markdown.View(src, Markdown(dark))
+	}, 320, 240)
+	fresh.Frame()
+	if mounts != 1 {
+		t.Fatalf("expected single mount, got %d", mounts)
+	}
+	if !bytes.Equal(v.Image().Pix, fresh.Image().Pix) {
+		t.Fatal("code block kept stale light colors after switching to dark")
+	}
+}

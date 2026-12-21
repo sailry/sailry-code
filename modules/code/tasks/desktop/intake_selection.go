@@ -232,11 +232,15 @@ func (v *intakeWindow) confirmDismiss(c *ui.Context) {
 	if len(items) == 0 {
 		return
 	}
+	binding := v.b.bindingID()
 	open := ui.NewSignal(true)
 	title := i18n.T(c, "tasks_feedback_ignore_many", "count", len(items))
 	kit.Confirm(c, open, func() kit.Confirmation {
 		return kit.Confirmation{Title: title, Message: i18n.T(c, "tasks_feedback_multi_hint"), Buttons: []string{i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_feedback_dismiss")}, Default: 0, Cancel: 0}
 	}, func(answer int) {
+		if binding != v.b.bindingID() {
+			return
+		}
 		v.selection.dismiss = nil
 		v.dismissChanged.bump()
 		if answer != 1 || v.selection.busy || !v.b.canWriteTasks() {

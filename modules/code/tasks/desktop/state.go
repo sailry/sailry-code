@@ -129,6 +129,7 @@ func (b *boardView) attachSlotContext(services view.Services, inv func()) {
 		b.sourceAccounts, b.sourcePackages = nil, nil
 		b.sourceAccountsLoaded, b.sourceAccountsBusy, b.sourceAccountsReload = false, false, false
 		b.activeContactKey, b.fillContactPrompt, b.openContact, b.invalidateFn = "", nil, nil, nil
+		b.readOnly = false
 		b.services = services
 	} else if services.Snapshot != nil || services.OpenPanelTab != nil || services.Execute != nil || services.Prepare != nil {
 		if services.Execute == nil && b.services.Execute != nil {

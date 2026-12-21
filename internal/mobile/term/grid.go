@@ -92,15 +92,38 @@ func (v *View) grid(c *ui.Context, state ui.Reader[panelState], active bool) ui.
 		snapshot := state.Get()
 		return viewportKey{bounds.Get(), c.Theme(), snapshot.paste != "", snapshot.connected, snapshot.ready, snapshot.generation}
 	}, func(key, _ viewportKey) {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		v.resize(c, key.size, key.theme, func(delay time.Duration) {
-			ui.OnCleanup(c.After(delay, func() {
+		cancelled := false
+		var stop func()
+		var schedule func(time.Duration)
+		schedule = func(delay time.Duration) {
+			if cancelled {
+				return
+			}
+			if stop != nil {
+				stop()
+			}
+			stop = c.After(delay, func() {
 				v.mu.Lock()
 				defer v.mu.Unlock()
-				v.resize(c, bounds.Peek(), key.theme, nil)
-			}))
+				if cancelled {
+					return
+				}
+				stop = nil
+				v.resize(c, bounds.Peek(), key.theme, schedule)
+			})
+		}
+		ui.OnCleanup(func() {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			cancelled = true
+			if stop != nil {
+				stop()
+				stop = nil
+			}
 		})
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		v.resize(c, key.size, key.theme, schedule)
 	})
 	if active {
 		grid.TextClient(terminalInput{v, c, grid}).FocusRing(false).OnKey(func(ev ui.KeyEvent) bool {

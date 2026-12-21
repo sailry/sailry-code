@@ -201,12 +201,25 @@ func matchingConnectorAccounts(all []connectorAccountOption, kind service.Source
 func renderSourcesDialog(c *ui.Context, b *boardView) {
 	w := mountTaskWindow(c)
 	projection := b.observe(c)
+	lastBinding := b.bindingID()
+	ui.Watch(projection.binding.read, func(_, _ uint64) {
+		next := b.bindingID()
+		if next == lastBinding {
+			return
+		}
+		lastBinding = next
+		if w.sources.open || w.sources.busy {
+			w.sources.open, w.sources.busy, w.sources.problem = false, false, ""
+			w.sourceEditor.bump()
+		}
+	})
 	ui.Dynamic(func() {
 		w.sourceEditor.read()
 		d := &w.sources
 		if !d.open {
 			return
 		}
+		binding := b.bindingID()
 		projection.access.read()
 		canWrite := b.canWriteTasks()
 		pal := theme.Of(c)
@@ -228,7 +241,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 		savedMsg := i18n.T(c, "tasks_sources_saved")
 		save := func() {
 			defer d.status.bump()
-			if !b.canWriteTasks() || d.busy {
+			if binding != b.bindingID() || !b.canWriteTasks() || d.busy {
 				return
 			}
 			target := strings.TrimSpace(d.target)

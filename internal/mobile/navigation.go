@@ -42,8 +42,10 @@ func (a *app) navigationKey() pageKey {
 		depth = 7
 		if a.panel != nil {
 			depth += 3 * a.panel.depth
-			if nested, ok := a.panel.subpage.(interface{ NavigationDepth() int }); ok {
-				depth += nested.NavigationDepth()
+			if a.page == terminal {
+				if nested, ok := a.panel.subpage.(interface{ NavigationDepth() int }); ok {
+					depth += nested.NavigationDepth()
+				}
 			}
 		}
 	}

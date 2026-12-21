@@ -10,7 +10,8 @@ import (
 	"github.com/sailry/sailry-code/internal/reportblock"
 )
 
-func markdownOptions(th *markdown.Theme) *markdown.Options {
+func markdownOptions(base *ui.Theme, th *markdown.Theme) *markdown.Options {
+	origBG, origBorder, origMuted := th.CodeBlockBackground, th.CodeBlockBorder, th.Muted
 	return &markdown.Options{Theme: th, WrapCode: true, Code: map[string]func(*markdown.CodeBlockView){
 		"report": func(block *markdown.CodeBlockView) {
 			// Only this fence changes as the streamed JSON becomes complete.
@@ -24,14 +25,30 @@ func markdownOptions(th *markdown.Theme) *markdown.Options {
 			})
 		},
 	}, CodeBlock: func(block *markdown.CodeBlockView) {
-		box := ui.Column().Direction(ui.LeftToRight).Role(ui.RoleGroup).Style(s.Width(s.Fill), s.Background(th.CodeBlockBackground),
-			s.BorderWidth(1), s.BorderColor(th.CodeBlockBorder), s.Radius(th.CodeBlockRadius), s.Overflow(s.Clip))
+		c := ui.Current()
+		color := func(get func(*markdown.Theme) s.Color) func() s.Color {
+			if c == nil {
+				return func() s.Color { return get(th) }
+			}
+			return func() s.Color {
+				cur := c.Theme()
+				if th.CodeBlockBackground == origBG && th.CodeBlockBorder == origBorder && th.Muted == origMuted && cur != base {
+					return get(Markdown(cur).Theme)
+				}
+				return get(th)
+			}
+		}
+		box := ui.Column().Direction(ui.LeftToRight).Role(ui.RoleGroup).Style(s.Width(s.Fill),
+			s.Background(color(func(t *markdown.Theme) s.Color { return t.CodeBlockBackground })),
+			s.BorderWidth(1),
+			s.BorderColor(color(func(t *markdown.Theme) s.Color { return t.CodeBlockBorder })),
+			s.Radius(th.CodeBlockRadius), s.Overflow(s.Clip))
 		if block.Language != "" {
 			box.Label(block.Language)
 		}
 		box.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 6, 0, th.FontSize*th.CodeBlockPadding), s.Gap(6)).Children(func() {
-				ui.Text(block.Language).Style(flexColumn, singleLine, s.FontSize(14), s.TextColor(th.Muted)).Unselectable()
+				ui.Text(block.Language).Style(flexColumn, singleLine, s.FontSize(14), s.TextColor(color(func(t *markdown.Theme) s.Color { return t.Muted }))).Unselectable()
 				block.CopyButton().Style(s.MinHeight(44), s.MinWidth(44), s.Shrink(0))
 			})
 			block.Body()

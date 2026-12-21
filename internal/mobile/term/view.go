@@ -215,7 +215,7 @@ func (v *View) input(ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
 			v.paste = ""
 		}
-		return ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputCommand
+		return ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText || ev.Kind == ui.InputCompose
 	}
 	switch ev.Kind {
 	case ui.InputCompose:

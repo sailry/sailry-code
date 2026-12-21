@@ -26,14 +26,22 @@ type Links struct {
 // Markdown scopes MyGo's URL-keyed image cache to the mounted file or
 // message. Sharing options across chats could resolve the same relative
 // URL to the previous computer's image.
-func (l Links) Markdown(c *ui.Context, _ ui.Element) *markdown.Options {
+func (l Links) Markdown(c *ui.Context, el ui.Element) *markdown.Options {
+	return l.markdown(c, el, nil)
+}
+
+func (l Links) markdown(c *ui.Context, _ ui.Element, adjust func(*ui.Theme, *markdown.Theme)) *markdown.Options {
 	var o *markdown.Options
 	watchTheme(c, func(theme *ui.Theme) {
+		fresh := viewport.Markdown(theme)
+		if adjust != nil {
+			adjust(theme, fresh.Theme)
+		}
 		if o == nil {
-			o = viewport.Markdown(theme)
+			o = fresh
 		} else {
 			// Code fences and image rows share the mounted theme pointer.
-			*o.Theme = *viewport.Markdown(theme).Theme
+			*o.Theme = *fresh.Theme
 		}
 	})
 	if l.Context != nil && l.Client != nil && l.Origin.Worktree != "" {

@@ -253,6 +253,26 @@ func (v *intakeWindow) render(c *ui.Context) {
 			v.selectionChanged.bump()
 		}
 	})
+	lastBinding := v.b.bindingID()
+	ui.Watch(projection.binding.read, func(_, _ uint64) {
+		next := v.b.bindingID()
+		if next == lastBinding {
+			return
+		}
+		lastBinding = next
+		if v.deleting != nil {
+			v.deleting = nil
+			v.deleteChanged.bump()
+		}
+		if len(v.selection.dismiss) > 0 {
+			v.selection.dismiss = nil
+			v.dismissChanged.bump()
+		}
+		if v.modal != 0 {
+			v.modal = 0
+			v.modalChanged.bump()
+		}
+	})
 	ui.Dynamic(func() { v.dismissChanged.read(); v.confirmDismiss(c) })
 
 	v.renderTaskDialog(c)
@@ -262,6 +282,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 	ui.Dynamic(func() {
 		v.deleteChanged.read()
 		if src := v.deleting; src != nil {
+			binding := v.b.bindingID()
 			projection.access.read()
 			open := ui.NewSignal(true)
 			closeDialog := func() { v.deleting = nil; v.deleteChanged.bump() }
@@ -279,7 +300,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 				kit.DialogFooter(c, func() {
 					kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").OnClick(closeDialog)
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_sources_delete"), !v.b.canWriteTasks(), false).Key("confirm").OnClick(func() {
-						if !v.b.canWriteTasks() {
+						if binding != v.b.bindingID() || !v.b.canWriteTasks() {
 							return
 						}
 						closeDialog()
@@ -658,7 +679,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						if r.tab == confirmTab && r.task.NeedsOwnerReview() {
 							if label, act := taskReviewAction(c, b, *r.task, can); act != nil {
 								kit.IconButton(c, icons.ListChecks, i18n.T(c, "tasks_menu_open"), 32, false).Key("task").OnClick(func() { v.modal = r.task.ID; v.modalChanged.bump() })
-								kit.PrimaryBusy(c, label, !can, b.reviewActionPending(r.task.ID)).Key("review").OnClick(act)
+								kit.PrimaryBusy(c, label, false, b.reviewActionPending(r.task.ID)).Key("review").OnClick(act)
 								return
 							}
 						}

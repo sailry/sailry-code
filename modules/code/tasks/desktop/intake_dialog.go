@@ -176,12 +176,25 @@ func (b *boardView) promoteSelection(c *ui.Context, items []service.TriageItem, 
 func renderPromotion(c *ui.Context, b *boardView) {
 	win := mountTaskWindow(c)
 	projection := b.observe(c)
+	lastBinding := b.bindingID()
+	ui.Watch(projection.binding.read, func(_, _ uint64) {
+		next := b.bindingID()
+		if next == lastBinding {
+			return
+		}
+		lastBinding = next
+		if win.promotion.open || win.promotion.busy {
+			win.promotion.open, win.promotion.busy, win.promotion.problem = false, false, ""
+			win.promoteEditor.bump()
+		}
+	})
 	ui.Dynamic(func() {
 		win.promoteEditor.read()
 		d := &win.promotion
 		if !d.open {
 			return
 		}
+		binding := b.bindingID()
 		projection.access.read()
 		locked := d.busy || !b.canWriteTasks()
 		closeDialog := func() {
@@ -277,7 +290,7 @@ func renderPromotion(c *ui.Context, b *boardView) {
 					}
 					disabled := locked || d.link && linked == nil || !d.link && (len(d.items) == 1 && strings.TrimSpace(d.title) == "" || d.owner == "" || len(d.selected) == 0)
 					kit.PrimaryBusy(c, submit, disabled, d.busy).Key("submit").OnClick(func() {
-						if disabled || d.busy || !b.canWriteTasks() {
+						if disabled || d.busy || binding != b.bindingID() || !b.canWriteTasks() {
 							return
 						}
 						d.busy = true

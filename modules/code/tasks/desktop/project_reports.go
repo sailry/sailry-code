@@ -298,6 +298,9 @@ func (v *intakeWindow) openReport(p service.ReportPlan, deleting bool) {
 }
 
 func (d *reportEditor) syncFrequency() {
+	if d.draft.Frequency == "interval" && d.draft.Hours <= 0 {
+		d.draft.Hours = 1
+	}
 	d.interval = strconv.Itoa(max(1, d.draft.Hours))
 	d.frequency = 0
 	switch d.draft.Frequency {
@@ -528,15 +531,20 @@ func (v *intakeWindow) reportFields(c *ui.Context, d *reportEditor, locked bool)
 		ui.TextArea(draftField(&p.Instructions, d.validity.bump)).Placeholder(i18n.T(c, "tasks_plan_instruction_hint")).Label(label).Style(style.Width(style.Fill), style.Height(88)).Disabled(locked)
 	})
 	field("tasks_plan_frequency", func(label string) {
-		frequency := draftField(&d.frequency, d.validity.bump)
+		frequency := draftField(&d.frequency, func() {
+			p.Frequency = []string{"daily", "weekly", "interval"}[d.frequency]
+			if p.Frequency == "interval" {
+				p.Hours, _ = strconv.Atoi(d.interval)
+			}
+			d.validity.bump()
+		})
 		kit.Segmented(c, "frequency", frequency, []string{i18n.T(c, "tasks_plan_daily"), i18n.T(c, "tasks_plan_weekly"), i18n.T(c, "tasks_plan_interval")}, kit.SegmentedProps{Block: true, Disabled: locked})
 		ui.Dynamic(func() {
-			p.Frequency = []string{"daily", "weekly", "interval"}[frequency.Get()]
+			kind := []string{"daily", "weekly", "interval"}[frequency.Get()]
 			ui.Row().Key("time").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-				if p.Frequency == "interval" {
-					interval := draftField(&d.interval)
-					ui.Watch(interval.Get, func(hours, _ string) {
-						n, _ := strconv.Atoi(hours)
+				if kind == "interval" {
+					interval := draftField(&d.interval, func() {
+						n, _ := strconv.Atoi(d.interval)
 						if p.Hours != n {
 							p.Hours = n
 							d.validity.bump()
@@ -546,7 +554,7 @@ func (v *intakeWindow) reportFields(c *ui.Context, d *reportEditor, locked bool)
 					ui.Text(i18n.T(c, "tasks_plan_hours")).Style(style.FontSize(kit.RowFont))
 					return
 				}
-				if p.Frequency == "weekly" {
+				if kind == "weekly" {
 					var options []kit.SelectOption
 					for i := 1; i <= 7; i++ {
 						options = append(options, kit.SelectOption{Value: strconv.Itoa(i), Label: weekdayShortLabel(c, i)})

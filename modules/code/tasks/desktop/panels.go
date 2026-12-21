@@ -898,8 +898,13 @@ func renderDeliveryChecks(c *ui.Context, bv *boardView, item service.Item) {
 				if changed || check.State == "" || check.State == "pending" {
 					label = i18n.T(c, "tasks_checks_run")
 				}
+				binding := bv.bindingID()
 				kit.Secondary(c, label).Key("recheck").Disabled(bv.reviewActionPending(item.ID)).
-					OnClick(func() { bv.submitReviewAction(item, "card_recheck") })
+					OnClick(func() {
+						if binding == bv.bindingID() {
+							bv.submitReviewAction(item, "card_recheck")
+						}
+					})
 			}
 		})
 		if detail := strings.TrimSpace(check.Detail); !changed && detail != "" && (!item.NeedsOwnerAction() || detail != strings.TrimSpace(item.OwnerAsk)) {

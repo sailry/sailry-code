@@ -417,7 +417,12 @@ func (a *app) configModelRows(c *ui.Context, s *configuration) {
 	if name == "" {
 		name = i18n.T("config_host_default")
 	}
-	row(c, i18n.T("common_model"), name, modelsIcon, a.action(func() { s.field = "model" }))
+	row(c, i18n.T("common_model"), name, modelsIcon, a.action(func() {
+		s.field = "model"
+		if s.models == nil {
+			s.loadModels(a.overview)
+		}
+	}))
 	if len(wire.Efforts(s.model)) > 0 {
 		value := wire.EffortLabel(cfg["effort"])
 		if value == "default" || value == "" {

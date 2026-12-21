@@ -131,7 +131,7 @@ func (b *boardView) issueRow(c *ui.Context, item service.TriageItem, open func()
 func renderFeedbackPanel(c *ui.Context, b *boardView, sel *feedbackSelection) {
 	renderPromotion(c, b)
 	projection := b.observe(c)
-	w := windowFor(c)
+	w := mountTaskWindow(c)
 	doc := newFeedbackDocument()
 	ui.Dynamic(func() {
 		projection.data.read()
