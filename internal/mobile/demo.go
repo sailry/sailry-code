@@ -27,7 +27,11 @@ func (a *app) startDemo() {
 	a.page = home
 	a.savedLong, a.long = a.long, false
 	a.demo = map[string][]inbox.Message{}
-	a.sample = wire.Object{}
+	a.sample = wire.Object{"current": "studio", "devices": []wire.Object{
+		{"id": "studio", "relationship": wire.Object{"name": i18n.T("demo_studio_mac")}},
+		{"id": "notebook", "relationship": wire.Object{"name": "MacBook Pro"}},
+		{"id": "build", "entry_address": wire.Object{"id": "studio"}, "relationship": wire.Object{"name": i18n.T("demo_build_server")}},
+	}}
 	channel := settings.SampleChannel()
 	a.overview = inbox.Overview{
 		Defaults:  wire.Object{"provider": channel["id"], "model": channel["default_model"], "mode": "code", "permission": "ask", "effort": "medium", "options": wire.Object{}},

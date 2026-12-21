@@ -8,9 +8,9 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
-func drawer(c *ui.Context, title string, fraction float32, flat bool, back func(), body func()) {
+func drawer(c *ui.Context, title func() string, fraction func() float32, flat bool, back func(), body func()) {
 	ui.Overlay(func() {
-		layout := ui.NewMemo(func() drawerGeometry { return measureDrawer(c, fraction, flat) })
+		layout := ui.NewMemo(func() drawerGeometry { return measureDrawer(c, fraction(), flat) })
 		position := ui.NewSignal(ui.Point{Y: layout.Peek().gap})
 		shown := ui.NewSignal(position.Peek())
 		expanded := ui.NewSignal(false)

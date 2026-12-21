@@ -8,12 +8,22 @@ var closeMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 // at both stops. The parent owns dismissal so a swipe obeys the same guards
 // as the back button (unsaved edits, pending writes and nested details).
 func Drawer(c *ui.Context, title string, fraction float32, back func(), body func()) {
-	drawer(c, title, fraction, false, back, body)
+	DrawerSize(c, title, func() float32 { return fraction }, back, body)
+}
+
+// DrawerSize follows a changing resting height without replacing the form.
+func DrawerSize(c *ui.Context, title string, fraction func() float32, back, body func()) {
+	drawer(c, func() string { return title }, fraction, false, back, body)
 }
 
 // ActionSheet floats above the safe area. Unlike a full drawer, it keeps
 // all four corners visible and uses its grab handle instead of a close icon.
 func ActionSheet(c *ui.Context, title string, fraction float32, back func(), body func()) {
+	LiveActionSheet(c, func() string { return title }, func() float32 { return fraction }, back, body)
+}
+
+// LiveActionSheet keeps the overlay mounted as its title and size change.
+func LiveActionSheet(c *ui.Context, title func() string, fraction func() float32, back, body func()) {
 	drawer(c, title, fraction, true, back, body)
 }
 

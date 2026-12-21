@@ -41,6 +41,31 @@ func TestMountedControlsFollowTheme(t *testing.T) {
 	}
 }
 
+func TestLiveSheetUpdatesTitleAndHeightWithoutRemount(t *testing.T) {
+	mounts := 0
+	title, fraction := ui.NewSignal("First"), ui.NewSignal(float32(.4))
+	v := newTester(t, func(c *ui.Context) {
+		LiveActionSheet(c, title.Get, fraction.Get, func() {}, func() {
+			mounts++
+			ui.Text("Content")
+		})
+	}, 390, 800)
+	v.Advance(time.Second)
+	before, ok := v.Find("Content")
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	title.Set("Second")
+	fraction.Set(.7)
+	v.Advance(time.Second)
+	after, ok := v.Find("Content")
+	dialog, found := v.AccessByRole(ui.RoleDialog, "Second")
+	if !ok || !found || !v.HasText("Second") || after.Y >= before.Y || mounts != 1 {
+		t.Fatalf("dialog=%+v content=%v -> %v mounts=%d", dialog, before, after, mounts)
+	}
+	checkViewportBindings(t, v)
+}
+
 func TestDrawerRespondsToKeyboardWithoutRemount(t *testing.T) {
 	mounted, dismissed := 0, 0
 	back := func() { dismissed++ }

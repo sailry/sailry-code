@@ -69,38 +69,37 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 			a.changed()
 		}
 	})
-	type sheet struct {
-		id, title string
-		fraction  float32
-	}
-	ui.DynamicOn(func() sheet {
-		v := view.Get()
-		if v.panel == "" {
-			return sheet{}
-		}
-		return sheet{v.panel, v.title, v.fraction(c.Size().Get().Height, c.SafeArea().Get().Bottom)}
-	}, func(panel sheet) {
-		if panel.id == "" {
+	// Only switching panels or turns resets the list's scroll position.
+	ui.DynamicOn(func() string { return view.Get().panel }, func(panel string) {
+		if panel == "" {
 			return
 		}
 		close := a.action(func() {
-			if th.statusPanel == panel.id {
+			if th.statusPanel == panel {
 				th.statusPanel = ""
 			}
 		})
-		viewport.ActionSheet(c, panel.title, panel.fraction, close, func() {
-			ui.DynamicOn(view.Get, func(v *statusView) {
-				if panel.id != v.panel {
-					return
-				}
-				switch panel.id {
-				case "queue":
-					a.queueDetails(c, v.queued, v.pending)
-				case "agents":
-					agentDetails(c, v.agents)
-				default:
-					viewport.Scroll(c).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() { taskRows(c, *v.tasks) })
-				}
+		viewport.LiveActionSheet(c, func() string { return view.Get().title }, func() float32 {
+			return view.Get().fraction(c.Size().Get().Height, c.SafeArea().Get().Bottom)
+		}, close, func() {
+			list := viewport.Scroll(c).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0))
+			if panel == "queue" {
+				list.Key("messages").Style(s.PaddingX(12))
+			}
+			list.Children(func() {
+				ui.DynamicOn(view.Get, func(v *statusView) {
+					if panel != v.panel {
+						return
+					}
+					switch panel {
+					case "queue":
+						a.queueDetails(c, v.queued, v.pending)
+					case "agents":
+						agentDetails(c, v.agents)
+					default:
+						taskRows(c, *v.tasks)
+					}
+				})
 			})
 		})
 	})
@@ -132,16 +131,14 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 
 func agentDetails(c *ui.Context, agents []inbox.Agent) {
 	t := &s.Palette
-	viewport.Scroll(c).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-		for i, agent := range agents {
-			ui.Row().Key(agent.ID).Style(s.Width(s.Fill), s.Height(44), s.PaddingX(14), s.Align(s.Center), s.Gap(9)).Children(func() {
-				name, status := agentLabels(i, agent)
-				icon(c, person, 15, t.TextMuted)
-				label(c, name, 15, t.Text).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
-				label(c, status, 14, t.TextMuted).Style(s.Shrink(0))
-			})
-		}
-	})
+	for i, agent := range agents {
+		ui.Row().Key(agent.ID).Style(s.Width(s.Fill), s.Height(44), s.PaddingX(14), s.Align(s.Center), s.Gap(9)).Children(func() {
+			name, status := agentLabels(i, agent)
+			icon(c, person, 15, t.TextMuted)
+			label(c, name, 15, t.Text).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
+			label(c, status, 14, t.TextMuted).Style(s.Shrink(0))
+		})
+	}
 }
 
 func queueSummary(c *ui.Context, count, text string, ink s.Color) {

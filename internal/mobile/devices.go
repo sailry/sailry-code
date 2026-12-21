@@ -42,15 +42,7 @@ func (a *app) computers() (wire.Object, []wire.Object) {
 	if a.demo == nil {
 		return a.address, a.peers
 	}
-	peers, ok := a.sample["devices"].([]wire.Object)
-	if !ok {
-		peers = []wire.Object{
-			{"id": "studio", "relationship": wire.Object{"name": i18n.T("demo_studio_mac")}},
-			{"id": "notebook", "relationship": wire.Object{"name": "MacBook Pro"}},
-			{"id": "build", "entry_address": wire.Object{"id": "studio"}, "relationship": wire.Object{"name": i18n.T("demo_build_server")}},
-		}
-		a.sample["devices"], a.sample["current"] = peers, "studio"
-	}
+	peers, _ := a.sample["devices"].([]wire.Object)
 	return selectPeer(peers, wire.String(a.sample, "current")), peers
 }
 

@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
@@ -104,6 +106,37 @@ func TestNotificationReturnsToTranscriptFromTaskSheet(t *testing.T) {
 	if a.alerts.tapped != "" || a.thread != th || !a.transcriptVisible() || v.HasText("Review") {
 		t.Fatalf("same-chat notification left the transcript covered: %q %v", th.statusPanel, v.Texts())
 	}
+	checkAppBindings(t, v)
+}
+
+func TestTaskSheetKeepsScrollWhileProgressChanges(t *testing.T) {
+	a, v := threadTester(t, 1)
+	steps := make([]inbox.Step, 45)
+	for i := range steps {
+		steps[i].Description = fmt.Sprintf("Check %02d", i)
+	}
+	a.thread.items = []inbox.Message{{ID: "t/tasks", Turn: "t", Running: true, Steps: steps}}
+	a.changed()
+	testResize(v, 390, 844)
+	v.Frame()
+	tap(t, v, "Tasks 0/45")
+	v.Advance(time.Second)
+	testScroll(v, 190, 590, 0, 520)
+	v.Advance(time.Second)
+	before, ok := v.Find("Check 20")
+	if !ok || before.Y < 300 || before.Y > 810 {
+		t.Fatalf("did not reach middle: %v", before)
+	}
+	steps[0].State = "completed"
+	a.thread.items[0].Completed = 1
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	after, ok := v.Find("Check 20")
+	if !ok || before.Y != after.Y || !v.HasText("Tasks 1/45") {
+		t.Fatalf("progress moved the list: %v -> %v, %v", before, after, v.Texts())
+	}
+	closeActionSheet(t, v, a.thread)
 	checkAppBindings(t, v)
 }
 

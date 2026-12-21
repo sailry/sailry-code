@@ -118,7 +118,7 @@ func (a *app) devicePanel(c *ui.Context) {
 	type panel struct {
 		stage, key, title string
 		active            bool
-		fraction          float32
+		height            float32
 	}
 	ui.DynamicOn(func() panel {
 		a.observe()
@@ -129,14 +129,15 @@ func (a *app) devicePanel(c *ui.Context) {
 		key := wire.RouteKey(a.device)
 		active := a.device != nil && key == wire.RouteKey(current)
 		title, height := a.devicePanelInfo(a.device, active)
-		fraction := (height + c.SafeArea().Get().Bottom) / max(c.Size().Get().Height, 1)
-		return panel{a.deviceSheet, key, title, active, fraction}
+		return panel{a.deviceSheet, key, title, active, height}
 	}, func(p panel) {
 		if p.stage == "" {
 			return
 		}
 		dismiss := a.action(a.closeDeviceSheet)
-		viewport.Drawer(c, p.title, p.fraction, dismiss, func() {
+		viewport.DrawerSize(c, p.title, func() float32 {
+			return (p.height + c.SafeArea().Get().Bottom) / max(c.Size().Get().Height, 1)
+		}, dismiss, func() {
 			viewport.DrawerHeader(c, p.title, "", dismiss)
 			viewport.Scroll(c).Key(p.stage).Style(homeBody).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
