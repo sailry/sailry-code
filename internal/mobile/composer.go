@@ -14,6 +14,7 @@ import (
 // Outgoing drafts belong to the host, not to the currently visible screen.
 // Keep the original request until admission is definitive.
 type composer struct {
+	quote                           *messageQuote
 	editing                         uint64 // reserved text outbox slot
 	pending                         *pendingAction
 	submitting                      *inbox.Draft
@@ -25,7 +26,9 @@ type composer struct {
 	mentions                        []inbox.Bot
 }
 
-func (d *composer) empty() bool  { return strings.TrimSpace(d.draft) == "" && len(d.files) == 0 }
+func (d *composer) empty() bool {
+	return d.quote == nil && strings.TrimSpace(d.draft) == "" && len(d.files) == 0
+}
 func (d *composer) locked() bool { return d.sending || d.request != "" || d.attaching }
 
 func (a *app) submit(turn string) {
@@ -39,7 +42,7 @@ func (a *app) submit(turn string) {
 		return
 	}
 	if a.canQueueText(ch, turn) || turn == "" && d.editing != 0 {
-		text, long := strings.TrimSpace(d.draft), a.longEnabled(ch) && a.canRunLong(ch)
+		text, long := d.messageText(), a.longEnabled(ch) && a.canRunLong(ch)
 		var queued bool
 		if d.editing != 0 {
 			// An edit must never bypass its reserved slot as a direct send.
@@ -52,7 +55,7 @@ func (a *app) submit(turn string) {
 			return
 		}
 		d.editing = 0
-		d.draft, d.issue, th.menu, d.mentions = "", "", "", nil
+		d.draft, d.issue, th.menu, d.mentions, d.quote = "", "", "", nil, nil
 		th.inputSeq++
 		if th.active() == "" {
 			th.scroll.ScrollToEnd()
@@ -66,15 +69,15 @@ func (a *app) submit(turn string) {
 	// native selection menu with the old field, even if the host replies late.
 	th.inputSeq++
 	if a.demo != nil {
-		a.simulate(ch, strings.TrimSpace(d.draft), turn)
+		a.simulate(ch, d.messageText(), turn)
 		return
 	}
-	draft := inbox.Draft{LongTask: a.longEnabled(ch) && a.canRunLong(ch), Text: strings.TrimSpace(d.draft), Files: slices.Clone(d.files), Config: d.config, Worktree: d.worktree}
+	draft := inbox.Draft{LongTask: a.longEnabled(ch) && a.canRunLong(ch), Text: d.messageText(), Files: slices.Clone(d.files), Config: d.config, Worktree: d.worktree}
 	for _, b := range d.mentions {
 		if d.request != "" || turn != "" {
 			break
 		}
-		if b.Mentioned(draft.Text) {
+		if b.Mentioned(d.draft) {
 			if !slices.ContainsFunc(a.overview.Members(ch), b.SameMember) {
 				d.issue = i18n.T("chat_member_changed")
 				return
@@ -88,20 +91,43 @@ func (a *app) submit(turn string) {
 		if d.request == "" {
 			d.direct = &directEcho{}
 		}
+		if q := d.quote; q != nil && q.image != nil && q.staged == nil {
+			live := th.liveAttachment(*q.image)
+			q.image = &live
+		}
 		d.submitting = &inbox.Draft{Text: d.draft, Files: d.files}
 		d.draft, d.files = "", nil
 	}
 	d.sending, d.issue = true, ""
 	th.menu = ""
 	client, overview, host, request := a.client, a.overview, a.host, d.request
-	echo := d.direct
+	echo, quote := d.direct, d.quote
 	go func() {
+		var staged *inbox.Attachment
+		if turn == "" && request == "" && quote != nil && quote.image != nil {
+			file, err := quote.stage(host, client, ch)
+			if err != nil {
+				a.post(host, func() {
+					d.restoreSubmission()
+					d.sending, d.issue = false, i18n.T("attachment_upload_failed")
+					a.finishFailure()
+				})
+				return
+			}
+			staged = &file
+			draft.Files = append(draft.Files, file)
+		}
 		ctx, cancel := context.WithTimeout(host, 45*time.Second)
 		defer cancel()
 		var err error
 		var admitted inbox.Chat
 		switch {
 		case request != "":
+			// Keep the original image in the local queue preview, but only
+			// resolve the retained request. Never stage or submit it again.
+			if quote != nil && quote.staged != nil {
+				draft.Files = append(draft.Files, *quote.staged)
+			}
 			admitted, err = inbox.Check(ctx, client, ch, request)
 		case turn != "":
 			err = inbox.Stop(ctx, client, ch, turn)
@@ -114,10 +140,10 @@ func (a *app) submit(turn string) {
 			defer a.finishFailure()
 			d.sending = false
 			if err != nil {
-				if d.submitting != nil {
-					d.draft, d.files = d.submitting.Text, d.submitting.Files
-					d.submitting = nil
+				if staged != nil {
+					quote.staged = staged
 				}
+				d.restoreSubmission()
 				th.commandFailed(err, turn == "", nil)
 				return
 			}
@@ -198,6 +224,9 @@ func (th *thread) measureComposer(ch inbox.Chat, room float32, issue string) com
 	}
 	if len(th.files) > 0 {
 		room -= 62
+	}
+	if th.quote != nil && th.submitting == nil {
+		room -= 48
 	}
 	if th.attaching {
 		room -= 48

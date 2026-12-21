@@ -128,7 +128,11 @@ func (a *app) fileCard(c *ui.Context, f inbox.Attachment, draftIndex int, height
 		row.Style(s.PaddingRight(14))
 	}
 	row.Children(func() {
-		button(ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(height), s.Align(s.Center), s.Gap(10), s.PaddingLeft(12)), i18n.With("attachment_preview_name", "file", name), a.action(open)).Children(func() {
+		preview := button(ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(height), s.Align(s.Center), s.Gap(10), s.PaddingLeft(12)), i18n.With("attachment_preview_name", "file", name), a.action(open))
+		if draftIndex < 0 && strings.HasPrefix(f.MediaType(), "image/") {
+			preview.PopoverMenu(a.imageActions(f))
+		}
+		preview.Children(func() {
 			if draftIndex < 0 {
 				fileBadge(c, f)
 			} else {
@@ -160,7 +164,7 @@ func (a *app) attachmentView(c *ui.Context, f inbox.Attachment, message *inbox.M
 		if bitmap != nil {
 			w, h := bitmap.Size()
 			scale := min(216/float32(w), 240/float32(h))
-			button(ui.Box().Style(s.Width(max(48, float32(w)*scale)), s.Height(max(48, float32(h)*scale)), s.MaxWidth(s.Fill), s.Radius(16), s.Overflow(s.Clip)), i18n.With("attachment_preview_name", "file", attachmentName(f)), a.action(open)).Children(func() {
+			button(ui.Box().Style(s.Width(max(48, float32(w)*scale)), s.Height(max(48, float32(h)*scale)), s.MaxWidth(s.Fill), s.Radius(16), s.Overflow(s.Clip)), i18n.With("attachment_preview_name", "file", attachmentName(f)), a.action(open)).PopoverMenu(a.imageActions(f)).Children(func() {
 				ui.Image(bitmap).Fit(ui.Contain).Style(s.Size(s.Fill), s.Radius(16))
 			})
 			return

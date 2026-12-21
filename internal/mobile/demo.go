@@ -197,13 +197,16 @@ func (a *app) simulate(ch inbox.Chat, text, turn string) {
 	// Withdrawing a queued message must not allow a later one to reuse its ID.
 	id := fmt.Sprintf("input-%d", time.Now().UnixNano())
 	input := inbox.Message{ID: id, Turn: id, User: true, Text: text, Files: th.files}
+	if q := th.quote; q != nil && q.image != nil {
+		input.Files = append(input.Files, *q.image)
+	}
 	if th.active() != "" || len(th.items) > 0 && th.items[len(th.items)-1].Queued {
 		input.Queued, input.QueueItem = true, wire.Object{"revision": 1}
 		th.items = append(th.items, input)
 	} else {
 		th.sampleReply(ch, input)
 	}
-	th.draft, th.mentions, th.files, th.menu = "", nil, nil, ""
+	th.draft, th.mentions, th.files, th.menu, th.quote = "", nil, nil, "", nil
 	a.saveSampleChat(ch)
 }
 

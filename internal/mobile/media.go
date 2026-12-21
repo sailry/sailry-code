@@ -60,7 +60,7 @@ func (a *app) pick(source string) {
 		return
 	}
 	th.menu, th.issue = "", ""
-	if len(th.files) >= inbox.MaxAttachments {
+	if th.attachmentCount() >= inbox.MaxAttachments {
 		th.issue = i18n.With("attachment_limit", "limit", inbox.MaxAttachments)
 		return
 	}
@@ -120,6 +120,10 @@ func (a *app) removeFile(index int, file inbox.Attachment) {
 		return
 	}
 	d.files = slices.Delete(d.files, index, index+1)
+	a.discardStaged(d, file)
+}
+
+func (a *app) discardStaged(d *composer, file inbox.Attachment) {
 	if a.demo != nil || a.client == nil {
 		return
 	}
@@ -129,7 +133,9 @@ func (a *app) removeFile(index int, file inbox.Attachment) {
 		defer cancel()
 		if err := wire.Discard(ctx, client, file.Item); err != nil {
 			a.post(host, func() {
-				d.issue = i18n.T("attachment_cleanup_unconfirmed")
+				if d.issue == "" {
+					d.issue = i18n.T("attachment_cleanup_unconfirmed")
+				}
 			})
 		}
 	}()
@@ -176,9 +182,10 @@ type mediaAsset struct {
 type saveState struct{ saving, failed, saved bool }
 
 type mediaState struct {
-	recent  []*mediaAsset
-	loading int
-	version uint64 // Completed transfers and explicit retries, independent of slot count.
+	recent    []*mediaAsset
+	loading   int
+	exporting bool
+	version   uint64 // Completed transfers and explicit retries, independent of slot count.
 }
 
 func (a *app) openMedia(f inbox.Attachment, turn, tree string) {

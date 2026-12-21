@@ -54,12 +54,13 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room func() float32) {
 				issue                              string
 				height                             float32
 				attaching, tray, mentions, session bool
+				quote                              *messageQuote
 				count                              int
 				ids, revisions                     [inbox.MaxAttachments]string
 			}
 			ui.DynamicOn(func() strip {
 				chat, g := current(), geometry.Get()
-				v := strip{issue: th.composerIssue(), height: g.strip, attaching: th.attaching, tray: g.tray, mentions: g.mentions, session: chat.ID != "", count: len(th.files)}
+				v := strip{issue: th.composerIssue(), height: g.strip, attaching: th.attaching, tray: g.tray, mentions: g.mentions, session: chat.ID != "", count: len(th.files), quote: th.visibleQuote()}
 				for i, f := range th.files {
 					v.ids[i], v.revisions[i] = wire.String(f.Item, "id"), attachmentRevision(f)
 				}
@@ -77,6 +78,11 @@ func (a *app) composerView(c *ui.Context, ch inbox.Chat, room func() float32) {
 			})
 			ui.Show(func() bool { a.observe(); return th.attaching }, func() { hint(c, i18n.T("composer_preparing_attachment")) })
 			a.filesBar(c)
+			ui.DynamicOn(func() *messageQuote { a.observe(); return th.visibleQuote() }, func(q *messageQuote) {
+				if q != nil && a.thread == th {
+					ui.Column().Style(s.MarginX(13), s.Shrink(0)).Children(func() { a.quoteBar(c, q, 48) })
+				}
+			})
 			ui.Show(func() bool { return geometry.Get().mentions }, func() { a.mentionBar(c, a.currentChat()) })
 		})
 		a.draftEditor(c, current, geometry)
@@ -152,6 +158,9 @@ func (a *app) compactDraft(c *ui.Context, ch inbox.Chat, h float32, issue string
 				})
 			} else if mentions {
 				a.memberChoices(func(members []inbox.Bot) { a.mentionButtons(c, members, 94, min(54, h)) })
+			}
+			if q := th.visibleQuote(); q != nil {
+				ui.Column().Style(s.Width(func() float32 { return min(276, width()) })).Children(func() { a.quoteBar(c, q, min(h, 48)) })
 			}
 			for i, f := range th.files {
 				ui.Column().Key(i).Style(s.Width(func() float32 { return min(276, width()) })).Children(func() { a.draftFileCard(c, f, i, h) })

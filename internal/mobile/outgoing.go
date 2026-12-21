@@ -9,7 +9,7 @@ import (
 
 func (a *app) canQueueText(ch inbox.Chat, turn string) bool {
 	d := a.thread.composer
-	return !ch.ReadOnly && a.outbox != nil && a.demo == nil && ch.ID != "" && ch.Revision() > 0 && turn == "" && d.request == "" && len(d.files) == 0 && d.pending == nil &&
+	return !ch.ReadOnly && a.outbox != nil && a.demo == nil && ch.ID != "" && ch.Revision() > 0 && turn == "" && d.request == "" && d.attachmentCount() == 0 && d.pending == nil &&
 		!slices.ContainsFunc(d.mentions, func(b inbox.Bot) bool { return b.Mentioned(d.draft) })
 }
 
@@ -46,7 +46,14 @@ func (a *app) pendingMessages(ch inbox.Chat) []inbox.Outgoing {
 		return p.State != inbox.Unconfirmed && slices.ContainsFunc(th.items, p.Matches)
 	})
 	if d := th.submitting; d != nil && !th.direct.visible(th.items) {
-		pending = append(pending, inbox.Outgoing{Text: draftPreview(*d), State: inbox.Sending})
+		preview := draftPreview(*d)
+		if q := th.quote; q != nil && preview == "" {
+			preview = previewLine(q.text)
+			if q.image != nil {
+				preview = attachmentName(*q.image)
+			}
+		}
+		pending = append(pending, inbox.Outgoing{Text: preview, State: inbox.Sending})
 	}
 	return pending
 }
