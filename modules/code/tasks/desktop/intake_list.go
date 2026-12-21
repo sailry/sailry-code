@@ -444,15 +444,20 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 
 func (v *intakeWindow) details(c *ui.Context) {
 	projection := v.b.observe(c)
+	doc := newFeedbackDocument()
 	ui.Dynamic(func() {
 		projection.data.read()
 		v.selectionChanged.read()
 		p := theme.Of(c)
 		r := v.choose(c)
+		multiple := v.tab == pendingTab && len(v.selection.keys) > 1
+		if r == nil || r.feedback == nil || multiple || v.reporting() {
+			doc.reset()
+		}
 		if r == nil {
 			return
 		}
-		if v.tab == pendingTab && len(v.selection.keys) > 1 {
+		if multiple {
 			v.selectionDetails(c)
 			return
 		}
@@ -524,7 +529,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 						}
 					}
 					if r.feedback != nil {
-						renderFeedbackDocument(c, b.getServices(), *r.feedback, metadata)
+						doc.render(c, b.getServices(), *r.feedback, metadata)
 					} else {
 						metadata()
 					}

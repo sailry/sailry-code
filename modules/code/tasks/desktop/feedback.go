@@ -132,6 +132,7 @@ func renderFeedbackPanel(c *ui.Context, b *boardView, sel *feedbackSelection) {
 	renderPromotion(c, b)
 	projection := b.observe(c)
 	w := windowFor(c)
+	doc := newFeedbackDocument()
 	ui.Dynamic(func() {
 		projection.data.read()
 		w.feedbackChanged.read()
@@ -139,6 +140,7 @@ func renderFeedbackPanel(c *ui.Context, b *boardView, sel *feedbackSelection) {
 		items := b.openIssues(sel.contact, sel.project)
 		if len(items) == 0 {
 			sel.item = 0
+			doc.reset()
 			ui.Column().Key("empty").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
 				ui.Box().Key("mark").Style(style.Width(48), style.Height(48), style.Radius(pal.RadiusLg), style.Background(pal.Secondary), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					ui.Icon(icons.Inbox).Style(style.FontSize(24), style.TextColor(pal.MutedForeground))
@@ -171,7 +173,7 @@ func renderFeedbackPanel(c *ui.Context, b *boardView, sel *feedbackSelection) {
 			})
 			ui.ScrollView().Key(*sel).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Key("body").Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(4, kit.PanelInset, 16, kit.PanelInset), style.Gap(12)).Children(func() {
-					renderFeedbackDetail(c, b, current)
+					doc.detail(c, b, current)
 					if len(items) == 1 {
 						return
 					}
@@ -190,7 +192,7 @@ func renderFeedbackPanel(c *ui.Context, b *boardView, sel *feedbackSelection) {
 	})
 }
 
-func renderFeedbackDetail(c *ui.Context, b *boardView, item service.TriageItem) {
+func (d *feedbackDocument) detail(c *ui.Context, b *boardView, item service.TriageItem) {
 	pal := theme.Of(c)
 	ui.Column().Key("heading").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
 		ui.Text(item.Title).Style(style.Width(style.Fill), style.FontSize(kit.DialogTitleFont), style.TextColor(pal.Foreground), style.LineHeight(1.45))
@@ -207,7 +209,7 @@ func renderFeedbackDetail(c *ui.Context, b *boardView, item service.TriageItem) 
 			}
 		})
 	})
-	renderFeedbackBody(c, b.getServices(), item)
+	d.render(c, b.getServices(), item, nil)
 }
 
 func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem) {
@@ -228,27 +230,53 @@ func renderFeedbackActions(c *ui.Context, b *boardView, item service.TriageItem)
 	})
 }
 
-// The command center only returns a short excerpt. Keep the detailed fetch
-// local to this item and revision, including when selection changes in flight.
-func renderFeedbackBody(c *ui.Context, services view.Services, item service.TriageItem) {
-	renderFeedbackDocument(c, services, item, nil)
+// The panel owns one request across unrelated board updates. A selection
+// change or unmount retires it, including any result waiting on the UI queue.
+type feedbackDocument struct {
+	node   protocol.NodeID
+	item   service.TriageItem
+	data   *ui.Signal[*feedbackResult]
+	cancel context.CancelFunc
 }
 
-func renderFeedbackDocument(c *ui.Context, services view.Services, item service.TriageItem, metadata func()) {
-	type result struct {
-		Detail  service.TriageDetail `json:"detail"`
-		Warning string               `json:"warning"`
+type feedbackResult struct {
+	Detail  service.TriageDetail `json:"detail"`
+	Warning string               `json:"warning"`
+}
+
+func newFeedbackDocument() *feedbackDocument {
+	d := &feedbackDocument{}
+	ui.OnCleanup(d.reset)
+	return d
+}
+
+func (d *feedbackDocument) reset() {
+	if d.cancel != nil {
+		d.cancel()
 	}
-	block := ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
-	data := ui.NewSignal(&result{Detail: service.FallbackTriageDetail(item)})
+	*d = feedbackDocument{}
+}
+
+func (d *feedbackDocument) load(services view.Services, item service.TriageItem) *ui.Signal[*feedbackResult] {
+	old := d.item
+	if d.data != nil && d.node == services.Node && old.Project == item.Project && old.SourceID == item.SourceID &&
+		old.ID == item.ID && old.UpdatedSeq == item.UpdatedSeq && old.UpdatedAt == item.UpdatedAt {
+		return d.data
+	}
+	d.reset()
+	data := ui.NewSignal(&feedbackResult{Detail: service.FallbackTriageDetail(item)})
+	d.node, d.item, d.data = services.Node, item, data
 	if services.Async != nil && services.Post != nil && services.Execute != nil && services.Prepare != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		ui.OnCleanup(cancel)
+		d.cancel = cancel
 		if !services.Async(func() {
-			full, err := callTasksModule[result](services, ctx, "triage_detail", item.Project, sourceInput(item.Project, map[string]any{"id": item.ID}))
+			if ctx.Err() != nil {
+				return
+			}
+			full, err := callTasksModule[feedbackResult](services, ctx, "triage_detail", item.Project, sourceInput(item.Project, map[string]any{"id": item.ID}))
 			if !services.Post(func(*ui.Context) {
 				defer cancel()
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || d.data != data {
 					return
 				}
 				if err != nil {
@@ -265,7 +293,12 @@ func renderFeedbackDocument(c *ui.Context, services view.Services, item service.
 			cancel()
 		}
 	}
+	return data
+}
 
+func (d *feedbackDocument) render(c *ui.Context, services view.Services, item service.TriageItem, metadata func()) {
+	data := d.load(services, item)
+	block := ui.Column().Key(item.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
 	pal := theme.Of(c)
 	block.Children(func() {
 		ui.Dynamic(func() {

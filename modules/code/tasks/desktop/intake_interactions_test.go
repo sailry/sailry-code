@@ -275,10 +275,11 @@ func TestFeedbackDocumentOpensStackAndFoldsLongBody(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, cat)
 		theme.Apply(c, "", theme.Light)
+		doc := newFeedbackDocument()
 		ui.Dynamic(func() {
 			selected.Get()
 			preview = feedbackPreview(c, item, "")
-			renderFeedbackBody(c, s, item)
+			doc.render(c, s, item, nil)
 		})
 	}, 320, 720)
 	t.Cleanup(tt.Close)

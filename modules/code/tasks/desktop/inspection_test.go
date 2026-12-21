@@ -290,14 +290,24 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 	}
 	item := service.TriageItem{ID: 1, Project: protocol.ProjectID{1}, Summary: "Short excerpt"}
 	selected := ui.NewSignal(item.ID)
+	refresh := ui.NewSignal(0)
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.Apply(c, "", theme.Light)
-		ui.Dynamic(func() { item.ID = selected.Get(); renderFeedbackBody(c, services, item) })
+		doc := newFeedbackDocument()
+		ui.Dynamic(func() {
+			refresh.Get()
+			item.ID = selected.Get()
+			doc.render(c, services, item, nil)
+		})
 	}, 320, 420)
 	t.Cleanup(tt.Close)
 	tt.Frame()
+	refresh.Set(1)
+	tt.Frame()
 	selected.Set(2)
+	tt.Frame()
+	refresh.Set(2)
 	tt.Frame()
 	if !tt.HasText("Short excerpt") || len(jobs) != 2 {
 		t.Fatalf("fetches = %d body = %v", len(jobs), tt.Texts())
@@ -307,6 +317,17 @@ func TestFeedbackDetailsAreScopedToCurrentIssue(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Full report 2") || tt.HasText("Full report 1") || len(jobs) != 2 {
 		t.Fatalf("stale response changed the selection: %v", tt.Texts())
+	}
+	refresh.Set(3)
+	tt.Frame()
+	if len(jobs) != 2 || !tt.HasText("Full report 2") {
+		t.Fatalf("lost loaded detail on refresh: %d, %v", len(jobs), tt.Texts())
+	}
+	item.UpdatedSeq++
+	refresh.Set(4)
+	tt.Frame()
+	if len(jobs) != 3 || !tt.HasText("Short excerpt") || tt.HasText("Full report 2") {
+		t.Fatalf("new revision reused stale detail: %d, %v", len(jobs), tt.Texts())
 	}
 }
 
