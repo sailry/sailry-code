@@ -163,29 +163,34 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 		})
 	})
 	ui.Watch(p.editor.Get, func(open, _ bool) { e.Open = open })
+	// Resolve labels in the settings page's tracked scope, before the modal mounts.
+	addTitle, editTitle := i18n.T(c, "terminal_environment_add"), i18n.T(c, "settings_edit")
+	cancelLabel, saveLabel := i18n.T(c, "settings_cancel"), i18n.T(c, "settings_save")
+	fields := []struct {
+		key, label, hint string
+		value            *string
+	}{
+		{"terminal_variable", i18n.T(c, "terminal_variable"), i18n.T(c, "form_variable_hint"), &e.Key},
+		{"terminal_value", i18n.T(c, "terminal_value"), i18n.T(c, "form_value_hint"), &e.Value},
+	}
 	kit.Dialog(c, p.editor, func(panel ui.Element) {
-		titleKey := "terminal_environment_add"
+		title := addTitle
 		if e.Index >= 0 {
-			titleKey = "settings_edit"
+			title = editTitle
 		}
-		title := i18n.T(c, titleKey)
 		panel.Key("env").Style(style.Width(func() float32 { return min(560, c.Size().Get().Width-48) })).Label(title)
 		kit.DialogHeader(c, title)
 		ui.ScrollView().Key("body").Style(style.Margin(-4), style.Padding(4), style.Grow(1), style.Shrink(1), style.Gap(16)).Children(func() {
-			for _, f := range []settings.DraftField{
-				{Label: "terminal_variable", Hint: "form_variable_hint", Value: &e.Key},
-				{Label: "terminal_value", Hint: "form_value_hint", Value: &e.Value},
-			} {
-				label := i18n.T(c, f.Label)
-				kit.Field(c, f.Label, label, "", func() {
-					v := ui.NewSignal(*f.Value)
-					ui.TextInput(v).Key("input").Label(label).Placeholder(i18n.T(c, f.Hint)).Style(style.Width(style.Fill)).OnChange(func() { *f.Value = v.Peek() })
+			for _, f := range fields {
+				kit.Field(c, f.key, f.label, "", func() {
+					v := ui.NewSignal(*f.value)
+					ui.TextInput(v).Key("input").Label(f.label).Placeholder(f.hint).Style(style.Width(style.Fill)).OnChange(func() { *f.value = v.Peek() })
 				})
 			}
 		})
 		kit.DialogFooter(c, func() {
-			kit.Secondary(c, i18n.T(c, "settings_cancel")).Key("cancel").OnClick(func() { p.editor.Set(false) })
-			kit.PrimaryBusy(c, i18n.T(c, "settings_save"), false, false).Key("ok").OnClick(func() {
+			kit.Secondary(c, cancelLabel).Key("cancel").OnClick(func() { p.editor.Set(false) })
+			kit.PrimaryBusy(c, saveLabel, false, false).Key("ok").OnClick(func() {
 				draft := h.Draft
 				draft.Env = slices.Clone(draft.Env)
 				index := e.Index

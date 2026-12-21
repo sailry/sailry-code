@@ -13,6 +13,13 @@ import (
 
 var testCatalog = i18n.New(Locales)
 
+func checkTerminalBindings(t *testing.T, v *ui.Tester) {
+	t.Helper()
+	if len(v.Untracked())+len(v.OwnedWrites())+len(v.StaticEffects())+len(v.StoreWrites())+len(v.DisposedMemos()) != 0 {
+		t.Errorf("untracked=%v owned=%v static=%v stores=%v disposed=%v", v.Untracked(), v.OwnedWrites(), v.StaticEffects(), v.StoreWrites(), v.DisposedMemos())
+	}
+}
+
 // The terminal's font is chosen among the default and the system's
 // monospaced families; a saved family the system does not list stays the
 // choice shown.
@@ -24,11 +31,13 @@ func TestTerminalFontOptions(t *testing.T) {
 	tt := ui.NewTesterWith(func() {
 		c := ui.Current()
 		i18n.Bind(c, testCatalog)
-		options = nil
-		for _, o := range fontOptions(c, m.Font) {
-			options = append(options, o.Value)
-		}
-		Page().Render(c, state)
+		ui.Dynamic(func() {
+			options = nil
+			for _, o := range fontOptions(c, m.Font) {
+				options = append(options, o.Value)
+			}
+			Page().Render(c, state)
+		})
 	}, 900, 900, ui.TesterOptions{})
 	t.Cleanup(tt.Close)
 	tt.SetLocale("en")
@@ -99,6 +108,7 @@ func TestTerminalSettingsStayOnDesktopWhenExecutorIsConnected(t *testing.T) {
 		settings.Page(c, state, settings.Look{})
 	}, 940, 700)
 	t.Cleanup(tester.Close)
+	defer checkTerminalBindings(t, tester)
 	for _, lang := range []string{"en", "zh-CN"} {
 		tester.SetLocale(lang)
 		tester.Frame()
@@ -128,9 +138,10 @@ func TestTerminalVariableDialog(t *testing.T) {
 		c := ui.Current()
 		i18n.Bind(c, testCatalog)
 		theme.Apply(c, "", theme.Dark)
-		Page().Render(c, state)
+		ui.Dynamic(func() { Page().Render(c, state) })
 	}, 900, 900, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tester.Close)
+	defer checkTerminalBindings(t, tester)
 	tester.SetLocale("en")
 	click := func(label string) {
 		t.Helper()
@@ -149,7 +160,16 @@ func TestTerminalVariableDialog(t *testing.T) {
 	if !editor.Open || editor.Index != -1 {
 		t.Fatalf("Add did not open a new variable draft: %+v", editor)
 	}
-	editor.Key, editor.Value = "SAILRY_TEST", "blocked"
+	for _, field := range []struct{ key, value string }{{"terminal_variable", "SAILRY_TEST"}, {"terminal_value", "blocked"}} {
+		if err := tester.Click(testCatalog.In("en", field.key)); err != nil {
+			t.Fatal(err)
+		}
+		tester.Type(field.value)
+		tester.Frame()
+	}
+	if editor.Key != "SAILRY_TEST" || editor.Value != "blocked" {
+		t.Fatalf("typed draft: %+v", editor)
+	}
 	click(i18n.In("en", "settings_save"))
 	if !editor.Open || len(state.Host.Draft.Env) != 0 {
 		t.Fatal("a reserved variable was saved or its invalid draft was discarded")

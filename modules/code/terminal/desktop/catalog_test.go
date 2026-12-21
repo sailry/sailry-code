@@ -51,9 +51,10 @@ func TestTerminalTranslations(t *testing.T) {
 				view := ui.Current()
 				i18n.Bind(view, testCatalog)
 				theme.Apply(view, "", theme.Dark)
-				Page().Render(view, state)
+				ui.Dynamic(func() { Page().Render(view, state) })
 			}, 900, 1100, ui.TesterOptions{Preferences: ui.Preferences{ReduceTransparency: true}})
 			t.Cleanup(tester.Close)
+			defer checkTerminalBindings(t, tester)
 			tester.SetLocale(language)
 			tester.Frame()
 			for _, key := range []string{"terminal_environment", "terminal_shell_group", "terminal_shell", "terminal_shell_default", "terminal_input", "settings_paste_protection", "settings_paste_description", "settings_terminal_display", "settings_font_size", "settings_font_family", "settings_font_default"} {
