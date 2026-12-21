@@ -31,15 +31,17 @@ func inboxOffset(a *app) float32                                 { return a.scro
 
 const testStart = s.Start
 
-func swipeTester(t testing.TB, back func()) *ui.Tester {
-	return newTester(t, func(*ui.Context) {
+func swipeTester(t testing.TB, back func()) (*ui.Tester, *ui.ScrollState) {
+	offset := ui.NewScrollState()
+	v := newTester(t, func(*ui.Context) {
 		page := ui.Column().Style(s.Size(s.Fill))
 		swipeBack(page, back)
 		page.Children(func() {
-			ui.Row().Style(s.Overflow(s.ScrollX), s.Width(s.Fill), s.Height(150)).Children(func() { ui.Box().Style(s.Size(1000, 100), s.Shrink(0)) })
+			ui.Row().TrackScroll(offset).Style(s.Overflow(s.ScrollX), s.Width(s.Fill), s.Height(150)).Children(func() { ui.Box().Style(s.Size(1000, 100), s.Shrink(0)) })
 			ui.Box().Style(s.Width(s.Fill), s.Grow(1))
 		})
 	}, 390, 844)
+	return v, offset
 }
 func checklistTester(t testing.TB, th *thread, m *inbox.Message) (*ui.Tester, func()) {
 	snapshot := ui.NewSignal(struct{}{})
