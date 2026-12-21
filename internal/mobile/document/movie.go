@@ -1,21 +1,19 @@
 package document
 
 import (
-	"context"
 	"encoding/base64"
 	"fmt"
 	"html"
 	"math"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
-// MovieView fills its parent with a local, user-controlled video. Keep data
-// immutable and reuse the slice while playing. Zoom 1 fits; degrees turn
+// MovieView mounts a local video with an initial transform. The lightbox
+// handles subsequent gestures on its container. Zoom 1 fits; degrees turn
 // clockwise and x/y are viewport DIPs. False means no player is available;
 // actual codec support depends on the system web view.
 func MovieView(c *ui.Context, window *mygo.Window, data []byte, mime string, zoom float32, degrees int, x, y float32) bool {
@@ -23,21 +21,14 @@ func MovieView(c *ui.Context, window *mygo.Window, data []byte, mime string, zoo
 		return false
 	}
 	slot := webSlot(c)
-	state := mountState[moviePlayer](slot, "movie")
-	onUnmount(slot, state.close)
+	state := new(moviePlayer)
+	ui.OnCleanup(state.close)
 	transform := movieTransform{zoom, degrees, x, y}.normalized()
-	if !state.matches(window, data, mime) {
-		state.close()
-		state.open(window, data, mime, transform, movieFailure(c, window, slot, state))
-	}
+	state.open(window, data, mime, transform, movieFailure(c, slot, state))
 	if state.web == nil || state.web.IsDestroyed() || state.failed.Load() {
 		state.close()
 		slot.Hidden(true)
 		return false
-	}
-	if state.transform != transform {
-		state.transform = transform
-		state.update(transform)
 	}
 	slot.Children(func() { showWebView(c, state.web) })
 	return true
@@ -45,31 +36,10 @@ func MovieView(c *ui.Context, window *mygo.Window, data []byte, mime string, zoo
 
 type moviePlayer struct {
 	browser
-	window    *mygo.Window
-	data      []byte
-	mime      string
-	transform movieTransform
-	changes   chan movieTransform
-	cancel    context.CancelFunc
-	failed    *atomic.Bool
-}
-
-func (p *moviePlayer) matches(window *mygo.Window, data []byte, mime string) bool {
-	return p.window == window && p.mime == mime && len(data) > 0 && len(data) == len(p.data) && &data[0] == &p.data[0]
-}
-
-func (p *moviePlayer) close() {
-	if p.cancel != nil {
-		p.cancel()
-		p.cancel = nil
-	}
-	p.browser.close()
+	failed atomic.Bool
 }
 
 func (p *moviePlayer) open(window *mygo.Window, data []byte, mime string, transform movieTransform, notify func()) {
-	// Remember failures too: do not retry validation or native view creation
-	// on every frame while the parent shows its fallback.
-	*p = moviePlayer{window: window, data: data, mime: mime, transform: transform}
 	if !validMovie(data, mime) {
 		return
 	}
@@ -84,54 +54,19 @@ func (p *moviePlayer) open(window *mygo.Window, data []byte, mime string, transf
 	page := view.Page()
 	page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	page.OnWillNavigate(movieNavigation)
-	failed := new(atomic.Bool)
-	p.failed = failed
 	fail := func() {
-		if !failed.Swap(true) {
+		if !p.failed.Swap(true) {
 			notify()
 		}
 	}
 	page.OnDidFailLoad(func(*mygo.LoadError) { fail() })
 	page.OnRenderProcessGone(func(string) { fail() })
-	ctx, cancel := context.WithCancel(context.Background())
-	changes := make(chan movieTransform, 1)
-	p.cancel, p.changes = cancel, changes
-	page.OnDidFinishLoad(sync.OnceFunc(func() { go movieUpdates(ctx, page, changes, fail) }))
 	page.LoadHTML(moviePage(data, mime, transform), "about:blank")
 }
 
 func movieNavigation(e *mygo.NavigateEvent) {
 	if e.URL != "about:blank" && e.URL != "about:srcdoc" {
 		e.PreventDefault()
-	}
-}
-
-// Keep only the latest drag position while the web process is busy. The UI
-// is the sole sender. Never reload the media or wait for Eval on a UI frame.
-func (p *moviePlayer) update(t movieTransform) {
-	select {
-	case <-p.changes:
-	default:
-	}
-	p.changes <- t
-}
-
-func movieUpdates(ctx context.Context, page *mygo.Page, changes <-chan movieTransform, fail func()) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case t := <-changes:
-			// Only fixed CSS and numeric values reach the outer frame. No
-			// script runs in the opaque media document.
-			code := fmt.Sprintf(`document.querySelector('iframe').style.cssText=%q`, t.style())
-			if _, err := page.EvalContext(ctx, code); err != nil {
-				if ctx.Err() == nil {
-					fail()
-				}
-				return
-			}
-		}
 	}
 }
 

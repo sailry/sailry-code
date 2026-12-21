@@ -1,8 +1,6 @@
 package document
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"html"
@@ -113,16 +111,8 @@ func TestMovieTransform(t *testing.T) {
 	if got := (movieTransform{float32(math.NaN()), 360, float32(math.Inf(1)), float32(math.NaN())}).normalized().style(); got != initial.style() {
 		t.Fatalf("invalid CSS: %q", got)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	p := moviePlayer{changes: make(chan movieTransform, 1), cancel: cancel}
-	p.update(initial)
-	p.update(rotated)
-	if len(p.changes) != 1 || <-p.changes != rotated {
-		t.Fatal("expected just the most recent transform")
-	}
-	p.close()
-	if ctx.Err() == nil {
-		t.Fatal("did not stop updates on unmount")
+	if page := moviePage([]byte("content"), "video/mp4", rotated); !strings.Contains(page, `style="`+rotated.style()+`"`) {
+		t.Fatal("initial transform was not applied to the video frame")
 	}
 }
 
@@ -130,10 +120,5 @@ func TestMovieNoWindow(t *testing.T) {
 	data := []byte(movieBox("ftyp", "mp42abcd") + movieBox("mdat", "content") + movieBox("moov", movieBox("mvhd", "")))
 	if MovieView(nil, nil, data, "video/mp4", 1, 0, 0, 0) || MovieView(&ui.Context{}, nil, data, "video/mp4", 1, 0, 0, 0) {
 		t.Fatal("player reported available without a window")
-	}
-	window := new(mygo.Window)
-	player := moviePlayer{window: window, data: data, mime: "video/mp4"}
-	if !player.matches(window, data, "video/mp4") || player.matches(window, bytes.Clone(data), "video/mp4") || player.matches(window, data[:5], "video/mp4") || player.matches(window, data, "video/webm") {
-		t.Fatal("incorrect source identity")
 	}
 }

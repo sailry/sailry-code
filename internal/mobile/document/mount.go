@@ -30,8 +30,8 @@ func showWebView(_ *ui.Context, view *mygo.WebView) {
 }
 
 // A failed native player must release its resources and show a fallback even
-// when nothing in its parent changes. Callbacks may arrive from movieUpdates.
-func movieFailure(c *ui.Context, _ *mygo.Window, slot ui.Element, state *moviePlayer) func() {
+// when nothing in its parent changes. Native callbacks can outlive the mount.
+func movieFailure(c *ui.Context, slot ui.Element, state *moviePlayer) func() {
 	failed := ui.NewSignal(false)
 	slot.Hidden(failed)
 	ui.Show(failed, func() {

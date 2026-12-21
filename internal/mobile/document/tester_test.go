@@ -11,19 +11,18 @@ import (
 
 func TestMovieFailureUpdatesMountedSlot(t *testing.T) {
 	var fail func()
-	var closed bool
+	state := &moviePlayer{browser: browser{source: "mounted"}}
 	v := columnTester(t, func(c *ui.Context, _ ui.Element) {
-		state := &moviePlayer{cancel: func() { closed = true }}
 		slot := webSlot(c)
 		slot.Children(func() { ui.Text("Playing") })
-		fail = movieFailure(c, nil, slot, state)
+		fail = movieFailure(c, slot, state)
 	}, 320, 580)
-	if !v.HasText("Playing") || closed {
+	if !v.HasText("Playing") || state.source == "" {
 		t.Fatal("missing player")
 	}
 	fail()
 	v.Frame()
-	if !closed || v.HasText("Playing") || !v.HasText("Couldn't load preview") {
+	if state.source != "" || v.HasText("Playing") || !v.HasText("Couldn't load preview") {
 		t.Fatal("failed player was not released", v.Texts())
 	}
 }
