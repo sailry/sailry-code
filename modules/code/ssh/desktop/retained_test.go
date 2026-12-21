@@ -11,6 +11,19 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func checkSSHSignals(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for kind, sites := range map[string][]string{
+		"untracked read": tt.Untracked(), "owned write": tt.OwnedWrites(),
+		"store write": tt.StoreWrites(), "static effect": tt.StaticEffects(),
+		"disposed memo": tt.DisposedMemos(),
+	} {
+		if len(sites) > 0 {
+			t.Errorf("%s (%d), first at %s", kind, len(sites), sites[0])
+		}
+	}
+}
+
 func TestSSHInitialProjectionBeforeMount(t *testing.T) {
 	p := newSSHPage(t.Context(), view.Services{Connected: func() bool { return false }}, nil, newSSHSidebar())
 	defer p.close()
@@ -25,13 +38,48 @@ func TestSSHInitialProjectionBeforeMount(t *testing.T) {
 	}, 800, 600)
 	defer tt.Close()
 	tt.Frame()
-	if len(tt.OwnedWrites()) != 0 || len(tt.StoreWrites()) != 0 {
-		t.Fatalf("mount writes: %v %v", tt.OwnedWrites(), tt.StoreWrites())
+	checkSSHSignals(t, tt)
+}
+
+func TestSSHFolderDialogRetainsDraftAcrossLocaleAndTheme(t *testing.T) {
+	s := newSSHSidebar()
+	cat := i18n.New(Locales)
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		s.renderDialogs(c, sshSidebarCallbacks{})
+	}, 800, 620)
+	defer tt.Close()
+	defer checkSSHSignals(t, tt)
+	tt.SetLocale("en")
+	s.openCreateFolder()
+	tt.Frame()
+	if err := tt.Click(cat.In("en", "ssh_sidebar_folder_name")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Build")
+	theme.Apply(c, "", theme.Dark)
+	tt.Frame()
+	tt.Type(" hosts")
+	tt.SetLocale("zh-CN")
+	input, ok := tt.AccessByRole(ui.RoleTextField, cat.In("zh-CN", "ssh_sidebar_folder_name"))
+	if !ok || input.Value != "Build hosts" || !tt.HasText(cat.In("zh-CN", "ssh_sidebar_new_folder")) {
+		t.Fatalf("input=%+v texts=%v", input, tt.Texts())
+	}
+	if err := tt.Click(cat.In("zh-CN", "ssh_sidebar_cancel")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.dialogOpen.Peek() || len(s.customFolders) != 0 {
+		t.Fatal("cancel did not discard the draft")
 	}
 }
 
 func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
-	var mounts, renders, releases int
+	var mounts, renders, releases, conversations, headers, bodies, closes int
+	visible := ui.NewSignal(false)
 	var window *ui.Context
 	var refresh func()
 	services := view.Services{
@@ -44,7 +92,17 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 			return protocol.Output{Kind: "ssh_outcome", Data: protocol.SshOutcome{Kind: "directory", Data: dir}}, nil
 		},
 		Post: func(f func(*ui.Context)) bool { f(window); return true },
-		MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal {
+		MountConversation: func(spec view.ConversationSpec) view.Conversation {
+			if cfg := spec.Config(view.SessionConfig{}); cfg.Resource == nil || cfg.Resource.Data != (protocol.SshID{1}) {
+				t.Fatal("wrong SSH profile")
+			}
+			conversations++
+			return view.Conversation{Render: func(*ui.Context) { bodies++ }, Header: func(*ui.Context, string) { headers++ }, Close: func() { closes++ }}
+		},
+		MountTerminal: func(id protocol.TerminalID, _ func(view.TerminalInfo) bool) view.Terminal {
+			if id != (protocol.TerminalID{2}) {
+				t.Fatal("wrong terminal")
+			}
 			mounts++
 			return view.Terminal{
 				Render: func(*ui.Context) { renders++; ui.Text("embedded terminal") },
@@ -72,14 +130,22 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 		window = ui.Current()
 		i18n.Bind(window, cat)
 		theme.Apply(window, "", theme.Light)
-		p.render(window)
+		ui.Show(visible, func() {
+			p.render(window)
+			slots := p.slots()
+			slots.DetailsHeader(window)
+			slots.Details(window)
+		})
 	}, 900, 720)
 	defer tester.Close()
+	defer checkSSHSignals(t, tester)
+	tester.SetLocale("en")
+	visible.Set(true)
 	tester.Frame()
 	if !tester.HasText("first.txt") || !tester.HasText("embedded terminal") {
 		t.Fatalf("missing terminal or file: %q", tester.Texts())
 	}
-	if err := tester.Click(i18n.T(window, "settings_edit")); err != nil {
+	if err := tester.Click(cat.In("en", "settings_edit")); err != nil {
 		t.Fatal(err)
 	}
 	tester.Key(ui.Cmd, ui.KeyA)
@@ -89,7 +155,7 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 		job.Copied = copied
 		p.post(func(c *ui.Context) { p.onTransfersChanged(c, []transferSnapshot{job}) })
 		tester.Frame()
-		input, ok := tester.AccessByRole(ui.RoleTextField, i18n.T(window, "ssh_remote_path"))
+		input, ok := tester.AccessByRole(ui.RoleTextField, cat.In("en", "ssh_remote_path"))
 		if !ok || !input.Focused || input.Value != "/draft" || !tester.HasText(job.Source) {
 			t.Fatalf("lost draft or progress: %+v, %q", input, tester.Texts())
 		}
@@ -105,7 +171,7 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	tester.Frame()
 	tester.Type("-after")
 	tester.Frame()
-	input, ok := tester.AccessByRole(ui.RoleTextField, i18n.T(window, "ssh_remote_path"))
+	input, ok := tester.AccessByRole(ui.RoleTextField, cat.In("en", "ssh_remote_path"))
 	if !ok || !input.Focused || input.Value != "/draft-during-after" || !b.editing || b.pending || len(b.entries) != 1 || b.entries[0].Name != "progress.dat" {
 		t.Fatalf("directory refresh replaced the editor or missed the new file: input=%+v entries=%v", input, b.entries)
 	}
@@ -125,8 +191,30 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	if slotChanges != 1 {
 		t.Fatalf("progress or directory changed shell slots: notifications=%d, want 1", slotChanges)
 	}
-	p.setVisible(false)
-	if releases != 1 {
-		t.Fatalf("terminal releases on hide=%d, want 1", releases)
+	hide := func() {
+		p.setVisible(false)
+		visible.Set(false)
+		tester.Frame()
+	}
+	hide()
+	p.post(func(*ui.Context) { b.entries = []protocol.FileEntry{{Name: "background.txt"}}; b.advanceRevision() })
+	tester.Frame()
+	if releases != 1 || closes != 1 || mounts != 1 || conversations != 1 || tester.HasText("embedded terminal") {
+		t.Fatalf("hidden views: mounts=%d/%d releases=%d/%d", mounts, conversations, releases, closes)
+	}
+	tester.SetLocale("zh-CN")
+	p.setVisible(true)
+	visible.Set(true)
+	tester.Frame()
+	if _, ok := tester.AccessNamed(cat.In("zh-CN", "ssh_files_parent")); !ok {
+		t.Fatalf("missing translated toolbar: %v", tester.Texts())
+	}
+	if mounts != 2 || renders != 2 || conversations != 2 || headers != 2 || bodies != 2 || !tester.HasText("embedded terminal") || !tester.HasText("background.txt") {
+		t.Fatalf("remounted terminal=%d conversations=%d header=%d body=%d: %v", mounts, conversations, headers, bodies, tester.Texts())
+	}
+	hide()
+	p.close()
+	if releases != 2 || closes != 2 {
+		t.Fatalf("releases=%d/%d", releases, closes)
 	}
 }

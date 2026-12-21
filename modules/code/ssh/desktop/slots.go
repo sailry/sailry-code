@@ -55,7 +55,8 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 			})
 		}
 		slots.DetailsHeader = func(c *ui.Context) {
-			ui.DynamicOn(s.profile.Get, func(profileID protocol.SshID) {
+			ui.Dynamic(func() {
+				profileID := s.profile.Get()
 				if profileID == (protocol.SshID{}) {
 					return
 				}

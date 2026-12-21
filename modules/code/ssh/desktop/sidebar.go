@@ -699,22 +699,28 @@ func (s *sshSidebar) renderRow(c *ui.Context, profile protocol.SshProfile, isCon
 }
 
 func (s *sshSidebar) renderDialogs(c *ui.Context, cb sshSidebarCallbacks) {
-	ui.Show(s.dialogOpen, func() {
+	ui.Dynamic(func() {
+		if !s.dialogOpen.Get() {
+			return
+		}
 		title := i18n.T(c, "ssh_sidebar_new_folder")
 		if s.dialogKind == "rename" {
 			title = i18n.T(c, "ssh_sidebar_rename_folder")
 		}
+		name := i18n.T(c, "ssh_sidebar_folder_name")
+		placeholder := i18n.T(c, "ssh_sidebar_folder_placeholder")
+		cancel := i18n.T(c, "ssh_sidebar_cancel")
+		saveLabel := i18n.T(c, "ssh_sidebar_save")
 		kit.FormDialog(c, s.dialogOpen, title, func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				ui.Text(func() string { return i18n.T(c, "ssh_sidebar_folder_name") }).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }))
-				ui.TextInput(s.dialogDraft).Placeholder(i18n.T(c, "ssh_sidebar_folder_placeholder")).OnSubmit(func() { s.submitFolderDialog(c, cb) }).Key("ssh-folder-name").Label(i18n.T(c, "ssh_sidebar_folder_name")).Style(style.Width(style.Fill))
+				ui.Text(name).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Foreground }))
+				ui.TextInput(s.dialogDraft).Placeholder(placeholder).OnSubmit(func() { s.submitFolderDialog(c, cb) }).Key("ssh-folder-name").Label(name).Style(style.Width(style.Fill))
 				ui.Show(func() bool { return s.dialogError.Get() != "" }, func() {
 					ui.Text(s.dialogError).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }))
 				})
 			})
 		}, func() {
-			kit.Secondary(c, i18n.T(c, "ssh_sidebar_cancel")).Key("cancel").OnClick(func() { s.dialogOpen.Set(false) })
-			saveLabel := i18n.T(c, "ssh_sidebar_save")
+			kit.Secondary(c, cancel).Key("cancel").OnClick(func() { s.dialogOpen.Set(false) })
 			kit.Primary(c, saveLabel, false).Key("save").Disabled(func() bool { return strings.TrimSpace(s.dialogDraft.Get()) == "" }).Children(func() { ui.Text(saveLabel).Style(style.FontSize(kit.RowFont), style.SingleLine(true)) }).OnClick(func() { s.submitFolderDialog(c, cb) })
 		})
 	})

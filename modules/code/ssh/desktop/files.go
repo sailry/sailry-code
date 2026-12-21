@@ -213,7 +213,9 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 	panel.Children(func() {
 		// Transfer completion can refresh this directory during editing.
 		// Keep the native field mounted; only the toolbar actions become busy.
-		ui.DynamicOn(func() bool { return s.files.Get().editing }, func(editing bool) {
+		editingPath := ui.NewMemo(func() bool { return s.files.Get().editing })
+		ui.Dynamic(func() {
+			editing := editingPath.Get()
 			busy := func() bool { return s.files.Get().busy }
 			locked := func() bool { return busy() || s.locked.Get() }
 			atRoot := func() bool { return b.path == "" || b.path == "/" }
@@ -308,7 +310,7 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 			p.buildFileContextMenu(c, m, b, "")
 		})
 		bodyWrap.Children(func() {
-			ui.DynamicOn(func() string {
+			display := ui.NewMemo(func() string {
 				state := s.files.Get()
 				if len(b.entries) > 0 {
 					return "table"
@@ -320,8 +322,9 @@ func (p *sshPage) renderFilesPanel(c *ui.Context, b *sftpBrowser) {
 					return "loading"
 				}
 				return "empty"
-			}, func(mode string) {
-				switch mode {
+			})
+			ui.Dynamic(func() {
+				switch display.Get() {
 				case "loading":
 					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 				case "table":
