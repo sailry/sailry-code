@@ -86,6 +86,26 @@ func TestTaskCapsuleRequiresMatchingCachedTurn(t *testing.T) {
 	}
 }
 
+func TestNotificationReturnsToTranscriptFromTaskSheet(t *testing.T) {
+	a, v := threadTester(t, 1)
+	th := a.thread
+	th.items = []inbox.Message{{ID: "t/tasks", Turn: "t", Running: true, Steps: []inbox.Step{{Description: "Review", State: "in_progress"}}}}
+	a.changed()
+	v.Frame()
+	tap(t, v, "Tasks 0/1")
+	if th.statusPanel == "" || a.transcriptVisible() {
+		t.Fatal("task sheet did not cover the transcript")
+	}
+	a.address = childRoute("entry", "computer")
+	a.overview.Connected = true
+	a.alerts.tapped = alertID(wire.RouteKey(a.address), th.chat.ID)
+	a.routeNotification()
+	v.Frame()
+	if a.alerts.tapped != "" || a.thread != th || !a.transcriptVisible() || v.HasText("Review") {
+		t.Fatalf("same-chat notification left the transcript covered: %q %v", th.statusPanel, v.Texts())
+	}
+}
+
 func TestTaskActionSheetFloatsAboveSafeArea(t *testing.T) {
 	a, v := threadTester(t, 1)
 	th := a.thread

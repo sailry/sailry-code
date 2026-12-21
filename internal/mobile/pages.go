@@ -237,6 +237,7 @@ func (a *app) jumpChat(id string) {
 		// An explicit jump targets the transcript, not the enclosing
 		// attachment or the options page behind the artifact list.
 		th := a.thread
+		th.statusPanel = ""
 		if th.menu == "artifacts" {
 			th.leaveMenu()
 			if th.menu == "options" {
