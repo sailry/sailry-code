@@ -83,7 +83,7 @@ func commitsFingerprint(commits []native.WorkspaceCommit) uint64 {
 }
 
 // historyGraph draws the history as a graph and reports whether it could.
-func (pr *repository) historyGraph(c *ui.Context) bool {
+func (pr *repository) historyGraph(c *ui.Context, width float32) bool {
 	v := &pr.view
 	repo := &pr.Data.Repo
 	count := len(repo.Commits)
@@ -118,7 +118,7 @@ func (pr *repository) historyGraph(c *ui.Context) bool {
 	// author and the commit's age after the subject. The tooltip says all
 	// of it at any width.
 	gutter := kit.CommitGraphPad(c) + kit.CommitGraphLanes(c, slices.Max(lanes)+1)
-	text := v.side - 2*graphInset - gutter - kit.CommitGraphPad(c) - 56
+	text := width - 2*graphInset - gutter - kit.CommitGraphPad(c) - 56
 	wide := text >= graphWide
 	most := 1
 	if text >= graphNames {

@@ -10,6 +10,30 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
+func TestHistoryGraphUsesItsOwnViewport(t *testing.T) {
+	pr := viewOf(&native.Project{ID: "test", Data: &native.WorkspaceData{Repo: native.WorkspaceRepository{
+		Commits: []native.WorkspaceCommit{{ID: "0123456789", Message: "first", Parents: []string{}}},
+	}}})
+	pr.view.side = 230
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		ui.Column().Style(s.Size(s.Fill)).Children(func() { pr.history(c, true) })
+	}, 260, 320)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	if pr.view.historyCache.wide {
+		t.Fatal("narrow history shows wide metadata")
+	}
+	tt.Resize(960, 320)
+	tt.Frame()
+	tt.Frame()
+	if !pr.view.historyCache.wide || pr.view.side != 230 {
+		t.Fatal("independent history did not respond to its viewport")
+	}
+}
+
 func TestGitGraphRepaintsBothRowsOnSelectionChange(t *testing.T) {
 	commits := []native.WorkspaceCommit{
 		{ID: "0123456789", Message: "first", Parents: []string{"abcdef0123"}},

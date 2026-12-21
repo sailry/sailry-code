@@ -25,16 +25,20 @@ func (pr *repository) history(c *ui.Context, own bool) {
 		size := list.Size()
 		// The first layout publishes a size even when the graph's available
 		// width is unchanged. Keep the original hit targets in that case.
-		width := ui.NewMemo(func() float32 { size.Get(); return v.side })
+		width := ui.NewMemo(func() float32 {
+			if measured := size.Get().Width; measured > 0 {
+				return measured
+			}
+			return v.side
+		})
 		list.Children(func() {
 			ui.Dynamic(func() {
 				b.log.Get()
 				b.refs.Get()
-				width.Get()
 				if pr.live() {
 					ui.OnCleanup(c.After(time.Minute, func() { b.log.Notify() }))
 				}
-				if !pr.historyGraph(c) {
+				if !pr.historyGraph(c, width.Get()) {
 					pr.historyList(c)
 				}
 			})
