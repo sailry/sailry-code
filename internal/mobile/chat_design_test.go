@@ -744,6 +744,12 @@ func TestModelPickerFitsWideKeyboardAndPreservesFilter(t *testing.T) {
 		v.Advance(time.Second)
 		tap(t, v, "Search models")
 		v.Type("mi")
+		a.applyOverview(a.overview)
+		a.changed()
+		v.Frame()
+		if a.thread.cfg.models == nil {
+			t.Fatal("equal overview left the catalog invalidated")
+		}
 		testResize(v, 914, 411)
 		v.SetInsets(30, 48, 222, 48)
 		v.Advance(time.Second)
