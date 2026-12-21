@@ -48,6 +48,12 @@ func TestTerminalFontOptions(t *testing.T) {
 	if !tt.HasText("No Such Mono") {
 		t.Errorf("the select does not show the saved font: %q", tt.Texts())
 	}
+	m.Font = "Another Custom Mono"
+	terminalPageState(state).publish(m)
+	tt.Frame()
+	if !tt.HasText(m.Font) {
+		t.Fatalf("updated custom font missing: %v", tt.Texts())
+	}
 	if _, ok := tt.AccessByRole(ui.RoleTextField, "Font"); ok {
 		t.Error("the font is still typed in a text field")
 	}
@@ -153,6 +159,24 @@ func TestTerminalVariableDialog(t *testing.T) {
 	if editor.Open || len(state.Host.Saved.Env) != 1 || state.Host.Saved.Env[0].Value != "fixture-editor" {
 		t.Fatalf("valid variable was not saved: editor %+v, host %+v", editor, state.Host)
 	}
+	click(i18n.In("en", "settings_edit"))
+	editor.Value = "replacement"
+	original := state.Host.Draft.Env[0]
+	state.Host.Draft.Env = nil
+	terminalPageState(state).publish(state.Model)
+	click(i18n.In("en", "settings_save"))
+	if !editor.Open || len(state.Host.Draft.Env) != 0 || editor.Value != "replacement" {
+		t.Fatal("a stale editor resurrected a deleted variable or lost its draft")
+	}
+	other := settings.EnvVar{Key: "OTHER", Value: "keep"}
+	state.Host.Draft.Env = []settings.EnvVar{other, original}
+	terminalPageState(state).publish(state.Model)
+	click(i18n.In("en", "settings_save"))
+	if editor.Open || state.Host.Saved.Env[0] != other || state.Host.Saved.Env[1].Value != "replacement" {
+		t.Fatalf("reordered draft edited the wrong row: %+v", state.Host)
+	}
+	state.Host.Draft.Env = state.Host.Draft.Env[1:]
+	terminalPageState(state).publish(state.Model)
 	click(i18n.In("en", "settings_delete"))
 	if len(state.Host.Draft.Env) != 0 || len(state.Host.Saved.Env) != 0 {
 		t.Fatalf("Delete did not save the removal: %+v", state.Host)

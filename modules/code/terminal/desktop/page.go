@@ -56,7 +56,7 @@ func sameVariableKey(left, right string) bool {
 // i18n key of the problem, or "" once saved.
 func setVariable(h *settings.TerminalHost, index int, key, value string) string {
 	key = strings.TrimSpace(key)
-	if !variable.MatchString(key) || reservedVariable(key) || strings.ContainsRune(value, 0) {
+	if index < -1 || index >= len(h.Env) || !variable.MatchString(key) || reservedVariable(key) || strings.ContainsRune(value, 0) {
 		return "terminal_variable_invalid"
 	}
 	total := len(key) + 1 + len(value)

@@ -23,6 +23,7 @@ type terminalPage struct {
 	size                        *ui.Signal[float64]
 	font                        *ui.Signal[string]
 	preferencesChanged          func()
+	original                    settings.EnvVar
 }
 
 func (p *terminalPage) notifyPreferences() {
@@ -96,7 +97,9 @@ func render(c *ui.Context, s *settings.State) {
 			})
 			fontTitle := i18n.T(c, "settings_font_family")
 			kit.WideRow(c, "font", fontTitle, "", func() {
-				kit.SelectField(c, "terminal-font", p.font, kit.SelectProps{Label: fontTitle, Options: fontOptions(c, m.Font)}).Style(style.Width(style.Fill), style.MinWidth(0))
+				ui.Dynamic(func() {
+					kit.SelectField(c, "terminal-font", p.font, kit.SelectProps{Label: fontTitle, Options: fontOptions(c, p.font.Get())}).Style(style.Width(style.Fill), style.MinWidth(0))
+				})
 				ui.Watch(p.font.Get, func(v, _ string) {
 					if m.Font != v {
 						m.Font = v
@@ -115,6 +118,7 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 		p.publish(m)
 	}
 	edit := func(index int, key, value string) {
+		p.original = settings.EnvVar{Key: key, Value: value}
 		*e = settings.TerminalEnvEditor{Open: true, Index: index, Key: key, Value: value}
 		p.editor.Set(true)
 	}
@@ -134,7 +138,12 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 					kit.Entry(c, v.Key, func() { kit.Record(c, v.Key, v.Value) }, nil, func() {
 						kit.Action(c, icons.Settings2, i18n.T(c, "settings_edit"), false).Key("edit").Disabled(p.locked.Get).OnClick(func() { edit(i, v.Key, v.Value) })
 						kit.Action(c, icons.CircleX, i18n.T(c, "settings_delete"), false).Key("delete").Disabled(p.locked.Get).OnClick(func() {
-							h.Draft.Env = slices.Delete(slices.Clone(h.Draft.Env), i, i+1)
+							index := slices.Index(h.Draft.Env, v)
+							if index < 0 || p.locked.Peek() {
+								kit.Toast(c, kit.Conflict, i18n.T(c, "workspace_changed"))
+								return
+							}
+							h.Draft.Env = slices.Delete(slices.Clone(h.Draft.Env), index, index+1)
 							save()
 						})
 					})
@@ -179,7 +188,16 @@ func (p *terminalPage) hostSettings(c *ui.Context, m *settings.Model) {
 			kit.PrimaryBusy(c, i18n.T(c, "settings_save"), false, false).Key("ok").OnClick(func() {
 				draft := h.Draft
 				draft.Env = slices.Clone(draft.Env)
-				if problem := setVariable(&draft, e.Index, e.Key, e.Value); problem != "" {
+				index := e.Index
+				if index >= 0 {
+					// The node may have reordered or replaced the rows while editing.
+					index = slices.Index(draft.Env, p.original)
+				}
+				if p.locked.Peek() || (e.Index >= 0 && index < 0) {
+					kit.Toast(c, kit.Conflict, i18n.T(c, "workspace_changed"))
+					return
+				}
+				if problem := setVariable(&draft, index, e.Key, e.Value); problem != "" {
 					kit.Toast(c, kit.Failed, i18n.T(c, problem))
 					return
 				}
