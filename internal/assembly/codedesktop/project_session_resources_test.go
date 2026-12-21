@@ -44,6 +44,7 @@ func newProjectSessionResourceFixture(t *testing.T, script *nodetest.Script, wit
 
 	n := support.Node{T: t, Ctx: t.Context(), Owner: owner, Profile: profile}
 	w := n.Connect(codedesktop.ForProfile(profile))
+	t.Cleanup(func() { checkWindowSignals(t, w.Tester) })
 	if withWebView {
 		w.SetWebViewWindow(new(mygo.Window))
 	}
