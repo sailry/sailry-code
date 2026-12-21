@@ -155,6 +155,19 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 		{"refresh during open", []string{"lookup", "close", "refresh", "open"}, false},
 		{"select another before open failure", []string{"close", "refresh", "lookup", "select", "open"}, true},
 		{"select another before rollback", []string{"lookup", "open", "select", "close", "check", "refresh"}, true},
+		{"latest open fails first", []string{"replace", "stale", "lookup", "open", "close", "check", "refresh"}, false},
+		{"rollback before latest open fails", []string{"replace", "close", "refresh", "lookup", "stale", "open"}, false},
+		{"replace after rollback", []string{"close", "replace", "lookup", "open", "refresh", "stale"}, false},
+		{"replace failed open before rollback", []string{"lookup", "open", "retry", "close", "lookup", "open", "refresh"}, false},
+		{"rejected replacement lookup", []string{"reject lookup", "stale", "close", "check", "refresh"}, false},
+		{"rejected open task", []string{"close", "reject task", "refresh"}, false},
+		{"late success preserves selection", []string{"close", "refresh", "lookup", "select", "succeed"}, true},
+		{"locked after rollback", []string{"close", "lock", "check", "refresh"}, false},
+		{"locked before rollback", []string{"lock", "close", "check", "refresh"}, false},
+		{"target removed after rollback", []string{"close", "remove", "check", "refresh"}, false},
+		{"target removed before rollback", []string{"remove", "close", "check", "refresh"}, false},
+		{"manual selection after cancellation", []string{"lock", "select", "close", "check", "refresh"}, true},
+		{"manual selection before cancellation", []string{"close", "refresh", "select", "lock"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var window *ui.Context
@@ -171,6 +184,8 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 			termA := protocol.TerminalInfo{ID: protocol.TerminalID{1}, Ssh: &a, Status: protocol.TerminalStatus{Kind: "running"}}
 			termC := protocol.TerminalInfo{ID: protocol.TerminalID{3}, Ssh: &c, Status: protocol.TerminalStatus{Kind: "running"}}
 			var jobs []func()
+			var focused protocol.TerminalID
+			var success bool
 			take := func() func() {
 				t.Helper()
 				if len(jobs) != 1 {
@@ -187,6 +202,10 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 					return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
 				},
 				Settle: func(context.Context, protocol.Request) (protocol.Output, error) {
+					if success {
+						termB := protocol.TerminalInfo{ID: protocol.TerminalID{2}, Ssh: &b, Status: protocol.TerminalStatus{Kind: "running"}}
+						return protocol.Output{Kind: "ssh_outcome", Data: protocol.SshOutcome{Kind: "terminal", Data: termB}}, nil
+					}
 					return protocol.Output{}, protocol.Fault{Code: protocol.ErrorCodeUnavailable, Message: "unavailable"}
 				},
 				Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
@@ -205,7 +224,9 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 						return protocol.Output{}, nil
 					}
 				},
-				MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} },
+				MountTerminal: func(id protocol.TerminalID, _ func(view.TerminalInfo) bool) view.Terminal {
+					return view.Terminal{Render: func(*ui.Context) {}, Focus: func() { focused = id }}
+				},
 			}
 			p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
 			defer p.close()
@@ -216,7 +237,8 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 			p.closeTerminal(window, termA.ID)
 			closeA := take()
 			p.openProfile(window, b)
-			lookupB := take()
+			focused = protocol.TerminalID{}
+			lookup, target := take(), b
 			want, profile, drawer := termA.ID, a, true
 			if tc.selectC {
 				want, profile, drawer = termC.ID, c, false
@@ -225,11 +247,11 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 				t.Helper()
 				active, ok := p.activeTerminalInfo()
 				content := p.bindings().content.Peek()
-				if !ok || active.ID != want || p.selected != profile || content.terminal != want || content.drawer != drawer || content.connecting {
-					t.Fatalf("wrong content: active=%v home=%v selected=%v content=%+v", p.activeTerminal, p.home, p.selected, content)
+				if !ok || active.ID != want || focused != want || p.selected != profile || content.terminal != want || content.drawer != drawer || content.connecting {
+					t.Fatalf("wrong content: active=%v focus=%v home=%v selected=%v content=%+v", p.activeTerminal, focused, p.home, p.selected, content)
 				}
 			}
-			var refresh, openB func()
+			var refresh, open, stale func()
 			for _, step := range tc.steps {
 				switch step {
 				case "close":
@@ -237,14 +259,58 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 					refresh = take()
 				case "refresh":
 					refresh()
+				case "replace", "retry":
+					if step == "replace" {
+						stale = lookup
+					}
+					p.openProfile(window, c)
+					lookup, target = take(), c
+				case "stale":
+					opening, last, pending, selected := p.opening, p.lastClose, p.pending, p.selected
+					stale()
+					if opening != p.opening || last != p.lastClose || pending != p.pending || selected != p.selected || len(jobs) != 0 {
+						t.Fatal("stale lookup changed a newer attempt")
+					}
 				case "lookup":
-					lookupB()
-					if p.pending == nil || p.pending.target == nil || p.pending.target.id != b || p.pending.task.commandKind() != "open_ssh_terminal" {
+					lookup()
+					if p.pending == nil || p.pending.target == nil || p.pending.target.id != target || p.pending.task.commandKind() != "open_ssh_terminal" {
 						t.Fatal("rollback interrupted the newer open")
 					}
-					openB = take()
+					open = take()
+				case "lock", "remove":
+					if step == "lock" {
+						p.moduleMissing = true
+					} else {
+						profiles = []protocol.SshProfile{{ID: a}, {ID: c}}
+						p.applyInventory(window, p.terminals, 0, profiles, a, map[protocol.TerminalID]protocol.TerminalInfo{termA.ID: termA}, nil, nil)
+					}
+					lookup()
+					if p.opening || p.pending != nil || len(jobs) != 0 {
+						t.Fatal("cancelled lookup dispatched an open or stayed in progress")
+					}
+				case "reject lookup", "reject task":
+					async := p.services.Async
+					p.services.Async = func(func()) bool { return false }
+					if step == "reject lookup" {
+						stale = lookup
+						p.openProfile(window, c)
+					} else {
+						lookup()
+					}
+					p.services.Async = async
+					if p.opening || p.pending != nil || p.locked() {
+						t.Fatal("rejected job left the open in progress")
+					}
 				case "open":
-					openB()
+					open()
+				case "succeed":
+					success = true
+					open()
+					check()
+					take()() // Refresh triggered by the successful open.
+					if len(p.terminals) != 3 {
+						t.Fatal("late success did not retain all three tabs")
+					}
 				case "select":
 					p.browsers[c] = newSFTPBrowser(profiles[2])
 					p.terminals = append(p.terminals, termC)
@@ -258,6 +324,72 @@ func TestSSHLastTerminalCloseAndOpenFailure(t *testing.T) {
 			check()
 			if p.pending != nil || p.refreshing || p.opening || p.lastClose != nil || len(p.closingTerminals) != 0 || len(p.drafts.requests) != 0 || len(jobs) != 0 {
 				t.Fatal("terminal requests did not settle")
+			}
+		})
+	}
+}
+
+func TestSSHOpenLookupCancellation(t *testing.T) {
+	if !features.Terminal {
+		t.Skip("requires terminal support")
+	}
+	for _, reason := range []string{"rejected", "selection changed", "locked", "removed", "focused same profile"} {
+		t.Run(reason, func(t *testing.T) {
+			var job func()
+			p := newSSHPage(t.Context(), view.Services{
+				Async: func(fn func()) bool {
+					if reason == "rejected" {
+						return false
+					}
+					job = fn
+					return true
+				},
+				Post: func(fn func(*ui.Context)) bool { fn(nil); return true },
+				Prepare: func(cmd protocol.Command) protocol.Request {
+					return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+				},
+				Execute: func(context.Context, protocol.Request) (protocol.Output, error) {
+					return protocol.Output{Kind: "terminals", Data: []protocol.TerminalInfo{}}, nil
+				},
+				MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} },
+			}, nil, newSSHSidebar())
+			defer p.close()
+			a, b, c := protocol.SshID{1}, protocol.SshID{2}, protocol.SshID{3}
+			p.profiles = []protocol.SshProfile{{ID: a}, {ID: b}, {ID: c}}
+			// A already rolled back while an earlier lookup was in flight.
+			termA := protocol.TerminalID{1}
+			p.terminals = []protocol.TerminalInfo{{ID: termA, Ssh: &a}}
+			p.browsers[a] = newSFTPBrowser(p.profiles[0])
+			p.lastClose = &lastTerminalClose{id: termA, drawer: true}
+			p.openProfile(nil, b)
+			want := b
+			switch reason {
+			case "rejected":
+				want = a
+				if p.activeTerminal != termA || !p.sftpOpen {
+					t.Fatal("rejected lookup did not restore the rolled-back terminal")
+				}
+			case "selection changed":
+				p.selected, want = c, c
+			case "locked":
+				p.moduleMissing = true
+				want = a
+			case "removed":
+				p.profiles = p.profiles[:1]
+				want = a
+			case "focused same profile":
+				p.browsers[b] = newSFTPBrowser(p.profiles[1])
+				p.terminals = append(p.terminals, protocol.TerminalInfo{ID: protocol.TerminalID{2}, Ssh: &b})
+				p.selectTerminal(protocol.TerminalID{2}, true)
+			}
+			if reason != "rejected" {
+				if job == nil {
+					t.Fatal("missing lookup")
+				}
+				job()
+			}
+			if p.opening || p.lastClose != nil || p.pending != nil || p.selected != want || len(p.drafts.requests) != 0 {
+				t.Fatalf("cancelled lookup left state: opening=%v last=%v pending=%v selected=%v", p.opening, p.lastClose, p.pending, p.selected)
 			}
 		})
 	}

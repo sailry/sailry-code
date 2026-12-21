@@ -26,6 +26,7 @@ type profileRef struct {
 
 type pendingOp struct {
 	task        pendingTask
+	selection   int
 	target      *profileRef
 	silentError bool
 	settled     func(c *ui.Context)
@@ -41,7 +42,6 @@ type pendingTerminalClose struct {
 // restoring it. Inventory refreshes may change activeTerminal in the meantime.
 type lastTerminalClose struct {
 	id         protocol.TerminalID
-	openGen    uint64
 	drawer     bool
 	openFailed bool
 }
@@ -606,8 +606,9 @@ func (p *sshPage) applyInventory(
 	}
 	p.profiles = profiles
 	// A refresh can finish while a double-click is looking up terminals.
-	// Keep the newer selection unless that profile is no longer available.
-	if !profIDs[p.selected] {
+	// Let the lookup handle a missing target. An inventory fallback must
+	// not look like a manual selection that cancels last-tab recovery.
+	if !p.opening && !profIDs[p.selected] {
 		p.selected = selected
 	}
 
@@ -717,12 +718,12 @@ func (p *sshPage) executeTask(
 		task.release()
 		return
 	}
-	p.pending = &pendingOp{task: task, target: target, silentError: silentError, settled: settled, after: after}
+	p.pending = &pendingOp{task: task, selection: p.terminalSelection, target: target, silentError: silentError, settled: settled, after: after}
 	if !(p.commandOpen && p.outcome != nil && p.outcome.Kind == "completed") {
 		p.outcome = nil
 	}
 	p.target = target
-	p.goAsync(func() {
+	if !p.goAsync(func() {
 		task.start(p.ctx, func() {
 			p.post(func(*ui.Context) {})
 		})
@@ -736,7 +737,14 @@ func (p *sshPage) executeTask(
 			}
 			p.finishPending(c)
 		})
-	})
+	}) {
+		// A rejected terminal open never reached the Node. Settle it as a
+		// known failure without running unrelated file-batch callbacks.
+		if req, ok := task.(*sshRequest); ok && req.commandKind() == "open_ssh_terminal" {
+			req.accept(nil, &protocol.Fault{Code: protocol.ErrorCodeUnavailable})
+			p.finishPending(c)
+		}
+	}
 }
 
 func (p *sshPage) executeCommand(
@@ -770,7 +778,7 @@ func (p *sshPage) finishPending(c *ui.Context) {
 		op.settled(c)
 	}
 	if fault := op.task.resultError(); fault != nil {
-		if !op.silentError {
+		if !op.silentError && c != nil {
 			p.reportFault(c, fault, "")
 		}
 		return
@@ -797,7 +805,10 @@ func (p *sshPage) finishPending(c *ui.Context) {
 				if !slices.ContainsFunc(p.terminals, func(t protocol.TerminalInfo) bool { return t.ID == info.ID }) {
 					p.terminals = append(p.terminals, info)
 				}
-				p.selectTerminal(info.ID, true)
+				// A late success still adds its tab, but cannot take focus back.
+				if op.selection == p.terminalSelection {
+					p.selectTerminal(info.ID, true)
+				}
 				p.refresh(c)
 			}
 		case "host_key_required":
@@ -910,9 +921,10 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 	p.opening = true
 	gen := p.openGen
 	last := p.lastClose
-	if last != nil && last.openGen != gen {
-		p.lastClose = nil
-		last = nil
+	if last != nil {
+		// The latest lookup owns the fallback, even if the previous open
+		// already failed while the last tab was still closing.
+		last.openFailed = false
 	}
 	failOpen := func() {
 		if last != nil && p.lastClose == last {
@@ -926,7 +938,7 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 		launchVal = p.services.TerminalLaunch(c)
 		p.lastLaunch = launchVal
 	}
-	p.goAsync(func() {
+	accepted := p.goAsync(func() {
 		listCmd, cErr := dataCommand("list_ssh_terminals", map[string]any{"profile": profile.ID})
 		var out protocol.Output
 		var err error
@@ -936,14 +948,21 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 			out, err = p.readCommand(p.ctx, listCmd)
 		}
 		p.post(func(c *ui.Context) {
-			if gen != p.openGen {
+			if gen != p.openGen || !p.opening {
 				return
 			}
 			p.opening = false
-			if p.selected != profile.ID || p.locked() {
+			if p.selected != profile.ID {
+				if p.lastClose == last {
+					p.lastClose = nil
+				}
 				return
 			}
-			if _, exists := p.findProfile(profile.ID); !exists {
+			if _, exists := p.findProfile(profile.ID); !exists || p.locked() {
+				if !exists {
+					p.selected = protocol.SshID{}
+				}
+				failOpen()
 				return
 			}
 			if err != nil {
@@ -989,7 +1008,13 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 			p.terminalClose = nil
 			selection := p.terminalSelection
 			p.executeTask(c, req, ref, false, func(c *ui.Context) {
-				if req.resultOutput() != nil || gen != p.openGen || selection != p.terminalSelection {
+				if gen != p.openGen || selection != p.terminalSelection {
+					return
+				}
+				if req.resultOutput() != nil {
+					if p.lastClose == last {
+						p.lastClose = nil
+					}
 					return
 				}
 				if last != nil && p.lastClose == last {
@@ -1004,6 +1029,13 @@ func (p *sshPage) openProfile(c *ui.Context, id protocol.SshID) {
 			}, nil)
 		})
 	})
+	if !accepted && gen == p.openGen && p.opening {
+		p.opening = false
+		failOpen()
+		if c != nil {
+			p.reportFault(c, nil, "ssh_failed")
+		}
+	}
 }
 
 func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
@@ -1014,6 +1046,7 @@ func (p *sshPage) selectTerminal(id protocol.TerminalID, focus bool) {
 	}
 	info := p.terminals[idx]
 	if focus {
+		p.opening = false
 		p.lastClose = nil
 		p.home = false
 	}
@@ -1107,7 +1140,7 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 	if wasSelected {
 		if len(p.terminals) == 0 {
 			if active {
-				p.lastClose = &lastTerminalClose{id: id, openGen: p.openGen + 1, drawer: wasOpen}
+				p.lastClose = &lastTerminalClose{id: id, drawer: wasOpen}
 			}
 			p.activeTerminal = protocol.TerminalID{}
 			p.sftpOpen = false
