@@ -102,6 +102,12 @@ func TestFilesWorkspacePreviewsDocumentsAndOpensBinary(t *testing.T) {
 		draft, dirty := workspace.FileDraft("report.html")
 		return dirty && w.editorContains(draft)
 	})
+	if reads := w.Tester.Untracked(); len(reads) != 0 {
+		t.Errorf("untracked document preview reads: %v", reads)
+	}
+	if writes := w.Tester.OwnedWrites(); len(writes) != 0 {
+		t.Errorf("document preview wrote during construction: %v", writes)
+	}
 }
 
 func zipDocument(t *testing.T, parts map[string]string) []byte {
