@@ -54,19 +54,21 @@ func TestInspectionFailureEndsBothLoaders(t *testing.T) {
 			p := binding.State.(*repository)
 			project.Git.Show("app/Service/Function/ExampleCatalogFunctionService.php")
 			binding.Inspect()
+			var c *ui.Context
 			tt := ui.NewTester(func() {
-				c := ui.Current()
+				c = ui.Current()
 				theme.Apply(c, "", theme.Light)
-				if finish != nil {
-					done := finish
-					finish = nil
-					done(c, protocol.Output{}, tc.err)
-				}
 				pageView(c, Changes, p)
 			}, 1100, 760)
 			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
+			if finish == nil {
+				t.Fatal("inspection did not start")
+			}
+			done := finish
+			finish = nil
+			done(c, protocol.Output{}, tc.err)
 			tt.Advance(time.Minute) // The toast is transient; the inspection result is not.
 			tt.Frame()
 			tt.Frame()
@@ -92,6 +94,9 @@ func TestInspectionFailureEndsBothLoaders(t *testing.T) {
 			tt.Frame()
 			if !known || !tt.HasText(en("git_directory_title")) || tt.HasText(en(tc.label)) {
 				t.Fatalf("successful retry did not replace the failure: %q", tt.Texts())
+			}
+			if writes := tt.OwnedWrites(); len(writes) != 0 {
+				t.Errorf("inspection wrote during construction: %v", writes)
 			}
 		})
 	}

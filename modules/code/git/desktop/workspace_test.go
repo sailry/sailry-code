@@ -131,17 +131,22 @@ func TestGitIndexMutationAndBusyBelongToTheWorkbench(t *testing.T) {
 	if _, fetchAction, _ := codecmd.ActionOf(request); !p.gitBusy() || fetchAction != "run_git_action" {
 		t.Fatal("admitted Git action did not own the busy state")
 	}
+	var c *ui.Context
 	window := ui.NewTester(func() {
-		c := ui.Current()
+		c = ui.Current()
 		theme.Apply(c, "", theme.Light)
-		if complete != nil {
-			done := complete
-			complete = nil
-			done(c, protocol.Output{Kind: "git_action"}, nil)
-		}
 	}, 640, 360)
 	defer window.Close()
+	if complete == nil {
+		t.Fatal("fetch did not provide a completion callback")
+	}
+	done := complete
+	complete = nil
+	done(c, protocol.Output{Kind: "git_action"}, nil)
 	window.Frame()
+	if writes := window.OwnedWrites(); len(writes) != 0 {
+		t.Errorf("Git completion wrote during construction: %v", writes)
+	}
 	if p.gitBusy() || complete != nil {
 		t.Fatal("settled Git action retained the busy state")
 	}

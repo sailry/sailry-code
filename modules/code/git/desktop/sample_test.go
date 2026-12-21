@@ -67,6 +67,9 @@ func TestSampleGitActions(t *testing.T) {
 		if pr.HasActionPrompt() == want {
 			t.Fatalf("the form for %q stayed open: %v", value, pr.HasActionPrompt())
 		}
+		if reads := window.Untracked(); len(reads) != 0 {
+			t.Errorf("untracked Git form reads: %v", reads)
+		}
 	}
 
 	t.Run("Index", func(t *testing.T) {
@@ -233,25 +236,33 @@ func TestSampleGitActions(t *testing.T) {
 		}
 		for _, demo := range []bool{true, false} {
 			shown, branch := map[string]bool{}, map[string]bool{}
+			pr.host.HasWorkspaceAction = func(string) bool { return !demo }
 			tt := ui.NewTester(func() {
 				c := ui.Current()
 				fixtures.SetDemo(c, demo)
-				pr.host.HasWorkspaceAction = func(string) bool { return !demo }
-				g := pr.menus(c)
-				labels(g.root(), shown)
-				// A branch's own actions are the picker Manage branches opens.
-				for _, b := range g.management() {
-					if b.run == nil || b.group == g.t("git_branch_actions") {
-						continue
+				ui.Button("Open menu").OnClick(func() {
+					g := pr.menus(c)
+					labels(g.root(), shown)
+					// A branch's own actions are the picker Manage branches opens.
+					for _, b := range g.management() {
+						if b.run == nil || b.group == g.t("git_branch_actions") {
+							continue
+						}
+						b.run(c)
+						labels(pr.view.picker.items, branch)
+						pr.view.picker = picker{}
 					}
-					b.run(c)
-					labels(pr.view.picker.items, branch)
-					pr.view.picker = picker{}
-				}
+				})
 			}, 400, 300)
 			t.Cleanup(tt.Close)
 			tt.SetLocale("en")
 			tt.Frame()
+			if err := tt.Click("Open menu"); err != nil {
+				t.Fatal(err)
+			}
+			if reads := tt.Untracked(); len(reads) != 0 {
+				t.Errorf("untracked menu reads: %v", reads)
+			}
 			for _, key := range []string{"git_clone", "worktree_manage", "git_output", "git_stash_view_open"} {
 				if shown[i18n.In("en", key)] == demo {
 					t.Errorf("demo %v: the Git menu has %s: %v", demo, key, !demo)
