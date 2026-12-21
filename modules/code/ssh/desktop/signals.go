@@ -61,17 +61,16 @@ func (p *sshPage) bindings() *workspaceSignals {
 			profiles:      ui.NewSignalFunc(nil, sameRecords[protocol.SshProfile]),
 			connected:     ui.NewSignalFunc(nil, maps.Equal[map[protocol.SshID]bool, map[protocol.SshID]bool]),
 			tabs:          ui.NewSignalFunc(nil, slices.Equal[[]protocol.TerminalID]),
-			locked:        ui.NewSignal(false),
-			hintDismissed: ui.NewSignal(false),
+			locked:        ui.NewSignal(p.locked()),
+			hintDismissed: ui.NewSignal(p.importHintDismissed()),
 			content:       ui.NewSignal(contentState{}),
 			recovery:      ui.NewSignal(recoveryState{}),
-			dialog:        ui.NewSignal(dialogState{}),
+			dialog:        ui.NewSignal(dialogState{locked: p.locked()}),
 			projects:      ui.NewSignalFunc(nil, sameRecords[protocol.Project]),
 			worktrees:     ui.NewSignalFunc(nil, sameRecords[protocol.Worktree]),
 			files:         ui.NewSignal(fileState{}),
 			jobs:          ui.NewSignalFunc(nil, slices.Equal[[]transferSnapshot]),
 		}
-		p.publish()
 	}
 	return p.signals
 }

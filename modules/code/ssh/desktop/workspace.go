@@ -133,6 +133,7 @@ func newSSHPage(parent context.Context, services view.Services, store *transferS
 		browsers:         map[protocol.SshID]*sftpBrowser{},
 	}
 	p.vis.Set(ctx, true)
+	p.bindings()
 	p.startWatchers()
 	return p
 }

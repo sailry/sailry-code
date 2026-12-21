@@ -242,6 +242,7 @@ func TestSSHWorkspaceShowsRecoveryBarWithoutModal(t *testing.T) {
 			unknown: true,
 		},
 	}
+	p.publish()
 	cat := i18n.New(Locales)
 	tester := ui.NewTesterWith(func() {
 		c := ui.Current()

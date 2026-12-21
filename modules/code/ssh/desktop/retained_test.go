@@ -11,6 +11,25 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestSSHInitialProjectionBeforeMount(t *testing.T) {
+	p := newSSHPage(t.Context(), view.Services{Connected: func() bool { return false }}, nil, newSSHSidebar())
+	defer p.close()
+	if p.signals == nil || !p.signals.locked.Peek() || !p.signals.dialog.Peek().locked {
+		t.Fatal("disconnected page was not initialized before mount")
+	}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, i18n.New(Locales))
+		theme.Apply(c, "", theme.Light)
+		p.render(c)
+	}, 800, 600)
+	defer tt.Close()
+	tt.Frame()
+	if len(tt.OwnedWrites()) != 0 || len(tt.StoreWrites()) != 0 {
+		t.Fatalf("mount writes: %v %v", tt.OwnedWrites(), tt.StoreWrites())
+	}
+}
+
 func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	var mounts, renders, releases int
 	var window *ui.Context
@@ -47,6 +66,7 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 	b.path = "/home"
 	b.advanceRevision()
 	p.browsers[profile.ID] = b
+	p.publish()
 	cat := i18n.New(Locales)
 	tester := ui.NewTester(func() {
 		window = ui.Current()
