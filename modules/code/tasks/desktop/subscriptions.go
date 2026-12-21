@@ -25,6 +25,7 @@ func (b *boardView) subscriptions(contact string) []service.ProjectSource {
 }
 
 func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, canWrite bool) {
+	projection := b.observe(c)
 	pal := theme.Of(c)
 	target := engineeringSourceTarget(src)
 	name := cmp.Or(src.Name, target, b.projectName(src.Project), src.Kind.Provider())
@@ -41,15 +42,18 @@ func (b *boardView) subscriptionRow(c *ui.Context, src service.ProjectSource, ca
 		label := ui.Text(name).Style(style.Grow(1), style.MinWidth(0), style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"))
 		kit.Tooltip(c, label, strings.TrimSpace(b.projectName(src.Project)+"  "+target+"  "+src.Cursor.LastError))
 	}, func() {
-		if b.sourcePolling(src.ID) {
-			kit.Loader(c, 16)
-			return
-		}
-		status := engineeringSourceLabel(c, src.Kind)
-		if !src.Enabled {
-			status = i18n.T(c, "tasks_paused")
-		}
-		ui.Text(status).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(124))
+		ui.Dynamic(func() {
+			projection.polling.read()
+			if b.sourcePolling(src.ID) {
+				kit.Loader(c, 16)
+				return
+			}
+			status := engineeringSourceLabel(c, src.Kind)
+			if !src.Enabled {
+				status = i18n.T(c, "tasks_paused")
+			}
+			ui.Text(status).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(124))
+		})
 	}, func(m *kit.Menu) {
 		if m.Item(editLabel).Chosen() {
 			edit()

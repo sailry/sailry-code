@@ -70,12 +70,14 @@ func (v *intakeWindow) render(c *ui.Context) {
 
 	ui.Column().Key("intake").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0)).Children(func() {
 		toolbar := ui.Row().Key("toolbar").Style(style.Width(style.Fill), style.PaddingX(kit.PanelInset), style.Height(52), style.Gap(6), style.Align(style.Center))
+		compact := ui.NewMemo(func() bool { return toolbar.Size().Get().Width < 700 })
+		stackFilters := ui.NewMemo(func() bool { return toolbar.Size().Get().Width < 540 })
 		toolbar.Children(func() {
 			ui.Dynamic(func() {
 				v.tabs.read()
 				pal := theme.Of(c)
-				width := toolbar.Size().Get().Width
 				if v.tab == sourcesTab {
+					projection.access.read()
 					ui.Text(i18n.T(c, sourcesTab)).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground))
 					ui.Spacer()
 					v.intakeFilters(c)
@@ -89,7 +91,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 					for _, key := range tabs {
 						label := i18n.T(c, key)
 						visible := label
-						if width < 700 {
+						if compact.Get() {
 							switch key {
 							case pendingTab:
 								visible = i18n.T(c, "tasks_tab_triage")
@@ -119,7 +121,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 				}
 				ui.Spacer()
 				if v.reporting() {
-					v.reportControls(c, width)
+					v.reportControls(c, stackFilters.Get())
 				} else {
 					v.intakeFilters(c)
 				}
@@ -127,7 +129,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 		})
 		ui.Dynamic(func() {
 			v.tabs.read()
-			if v.reporting() && toolbar.Size().Get().Width < 540 {
+			if v.reporting() && stackFilters.Get() {
 				ui.Row().Key("report-filters").Style(style.Width(style.Fill), style.Padding(8, kit.PanelInset, 10, kit.PanelInset), style.Gap(6), style.Align(style.Center)).Children(func() { v.reportFilters(c) })
 			}
 		})
@@ -250,7 +252,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 
 	v.renderTaskDialog(c)
 	v.reportDialog(c)
-	renderSourcesDialog(c, v.b, v.b.canWriteTasks())
+	renderSourcesDialog(c, v.b, true)
 	renderPromotion(c, v.b)
 	ui.Dynamic(func() {
 		v.deleteChanged.read()
@@ -445,7 +447,6 @@ func (v *intakeWindow) details(c *ui.Context) {
 	ui.Dynamic(func() {
 		projection.data.read()
 		v.selectionChanged.read()
-		v.reports.busyChanged.read()
 		p := theme.Of(c)
 		r := v.choose(c)
 		if r == nil {
@@ -456,6 +457,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 			return
 		}
 		if v.reporting() {
+			v.reports.busyChanged.read()
 			v.reportDetails(c, r)
 			return
 		}
@@ -532,12 +534,15 @@ func (v *intakeWindow) details(c *ui.Context) {
 						field("tasks_handling", modeLabel(c, src.Mode))
 						field("tasks_instructions", src.Instructions)
 						if src.Account != (protocol.ConnectorAccountID{}) {
-							for _, acc := range b.connectorAccounts(false) {
-								if src.Account == acc.ID {
-									field("tasks_sources_account", cmp.Or(acc.Label, acc.Account))
-									break
+							ui.Dynamic(func() {
+								projection.accounts.read()
+								for _, acc := range b.connectorAccounts(false) {
+									if src.Account == acc.ID {
+										field("tasks_sources_account", cmp.Or(acc.Label, acc.Account))
+										break
+									}
 								}
-							}
+							})
 						}
 						var feeds, actions []string
 						if src.IncludeIssues {

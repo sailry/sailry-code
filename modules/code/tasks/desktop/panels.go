@@ -1106,7 +1106,10 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					mdSection("failure", i18n.T(c, "tasks_detail_failure"), item.FailureReason, 0)
 					mdSection("progress", i18n.T(c, "tasks_detail_progress"), item.Progress, 0)
 
-					renderDeliveryChecks(c, bv, item)
+					ui.Dynamic(func() {
+						detail.review.read()
+						renderDeliveryChecks(c, bv, item)
+					})
 					mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery, 260)
 					mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery, 260)
 					if node, session := bv.process(item); session != (protocol.SessionID{}) && router != nil {

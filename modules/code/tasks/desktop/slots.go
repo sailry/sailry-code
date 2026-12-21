@@ -52,7 +52,7 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.bindTaskContact(sctx)
 	// Mount inspector dialogs in the active chat window.
-	renderSourcesDialog(c, b, sctx.CanWrite)
+	renderSourcesDialog(c, b, true)
 
 	projection := b.observe(c)
 	ui.Dynamic(func() {
@@ -505,6 +505,7 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 	b.attachSlotContext(s.Services, nil)
 	b.setActiveContact(s.Contact.Key)
 	b.mu.Lock()
+	accessChanged := b.readOnly != !s.CanWrite
 	b.readOnly = !s.CanWrite
 	b.openContact = func(node protocol.NodeID, key string) bool {
 		if node != s.Node || key == "" || s.SelectContact == nil {
@@ -514,6 +515,9 @@ func (b *boardView) bindTaskContact(s bot.SlotContext) {
 		return true
 	}
 	b.mu.Unlock()
+	if accessChanged {
+		b.notifyProjections(boardChange{kind: "access"})
+	}
 	b.setFillContactPrompt(func(node protocol.NodeID, key, draft string) bool {
 		key = strings.TrimSpace(key)
 		if node != s.Node || key == "" {

@@ -243,12 +243,8 @@ type boardChange struct {
 
 func (b *boardView) invalidate() { b.changed(boardChange{}) }
 
-func (b *boardView) changed(change boardChange) {
-	if b == nil {
-		return
-	}
+func (b *boardView) notifyProjections(change boardChange) {
 	b.mu.Lock()
-	inv := b.invalidateFn
 	listeners := make([]func(boardChange), 0, len(b.updates))
 	for _, post := range b.updates {
 		listeners = append(listeners, post)
@@ -257,6 +253,16 @@ func (b *boardView) changed(change boardChange) {
 	for _, post := range listeners {
 		post(change)
 	}
+}
+
+func (b *boardView) changed(change boardChange) {
+	if b == nil {
+		return
+	}
+	b.notifyProjections(change)
+	b.mu.Lock()
+	inv := b.invalidateFn
+	b.mu.Unlock()
 	if b.router != nil {
 		b.router.refreshTabs()
 	}

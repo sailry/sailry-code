@@ -364,6 +364,42 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 	}
 }
 
+func TestGitHubSourceRespondsToCIAndAccess(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	b.fetching, b.sourceAccountsLoaded = true, true
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		*sourcesDialogOf(c) = sourcesDialogState{open: true, kind: service.SourceKindGitHubRepo, target: "org/repo"}
+		renderSourcesDialog(c, b, true)
+	}, 960, 920)
+	defer tt.Close()
+	tt.SetLocale("en")
+	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
+	frame()
+	ci, branch := cat.In("en", "tasks_sources_ci"), cat.In("en", "tasks_sources_branch")
+	for _, visible := range []bool{true, false} {
+		if err := tt.Click(ci); err != nil {
+			t.Fatal(err)
+		}
+		frame()
+		if _, ok := tt.AccessByRole(ui.RoleTextField, branch); ok != visible {
+			t.Fatalf("branch field visibility after toggling CI: %v", tt.Texts())
+		}
+	}
+	for _, readOnly := range []bool{true, false} {
+		b.readOnly = readOnly
+		b.notifyProjections(boardChange{kind: "access"})
+		frame()
+		if save, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_sources_add")); !ok || save.Disabled != readOnly {
+			t.Fatalf("save ignored readOnly=%t: %+v", readOnly, save)
+		}
+	}
+}
+
 func TestStackInspectorModes(t *testing.T) {
 	cat := i18n.New(Locales)
 	const fn = "sailry_node_runtime::logging::report::Events::on_event"

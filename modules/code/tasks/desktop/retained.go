@@ -70,10 +70,11 @@ func mountTaskWindow(c *ui.Context) *taskWindow {
 }
 
 type boardProjection struct {
-	stop                    func()
-	refs                    int
-	data, accounts, polling revision
-	details                 map[uint64]*detailProjection
+	stop                            func()
+	refs                            int
+	data, accounts, polling, access revision
+	writable                        bool
+	details                         map[uint64]*detailProjection
 }
 type detailProjection struct {
 	refs                       int
@@ -123,7 +124,13 @@ func (b *boardView) observe(c *ui.Context) *boardProjection {
 	w := mountTaskWindow(c)
 	p := w.boards[b]
 	if p == nil {
-		p = &boardProjection{details: map[uint64]*detailProjection{}}
+		p = &boardProjection{details: map[uint64]*detailProjection{}, writable: b.canWriteTasks()}
+		syncAccess := func() {
+			if writable := b.canWriteTasks(); writable != p.writable {
+				p.writable = writable
+				p.access.bump()
+			}
+		}
 		w.boards[b] = p
 		b.mu.Lock()
 		if b.updates == nil {
@@ -132,7 +139,10 @@ func (b *boardView) observe(c *ui.Context) *boardProjection {
 		b.updates[c] = func(change boardChange) {
 			c.Post(func() {
 				if p.refs > 0 {
-					p.apply(change)
+					syncAccess()
+					if change.kind != "access" {
+						p.apply(change)
+					}
 				}
 			})
 		}
@@ -142,6 +152,7 @@ func (b *boardView) observe(c *ui.Context) *boardProjection {
 			var poll func()
 			poll = func() {
 				if p.refs > 0 {
+					syncAccess()
 					b.snapshot()
 					p.stop = c.After(interval, poll)
 				}

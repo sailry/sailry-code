@@ -196,8 +196,8 @@ func (v *intakeWindow) reportFilters(c *ui.Context) {
 	el.Style(style.Width(134), style.Shrink(1))
 }
 
-func (v *intakeWindow) reportControls(c *ui.Context, width float32) {
-	if width >= 540 {
+func (v *intakeWindow) reportControls(c *ui.Context, stackFilters bool) {
+	if !stackFilters {
 		v.reportFilters(c)
 	}
 	if v.tab == plansTab {

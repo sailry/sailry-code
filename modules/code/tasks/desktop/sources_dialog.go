@@ -113,7 +113,7 @@ func (d *sourcesDialogState) renderFeeds(c *ui.Context, locked bool) {
 			}
 			ui.Checkbox(draftField(&d.includePRs), label).Key("prs").Disabled(locked)
 			if d.kind != service.SourceKindGiteaRepo && d.kind != service.SourceKindGiteeRepo {
-				ui.Checkbox(draftField(&d.includeCI), i18n.T(c, "tasks_sources_ci")).Key("ci").Disabled(locked)
+				ui.Checkbox(draftField(&d.includeCI, d.fields.bump), i18n.T(c, "tasks_sources_ci")).Key("ci").Disabled(locked)
 			}
 		})
 	})
@@ -198,7 +198,7 @@ func matchingConnectorAccounts(all []connectorAccountOption, kind service.Source
 	return out
 }
 
-func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
+func renderSourcesDialog(c *ui.Context, b *boardView, allowed bool) {
 	w := mountTaskWindow(c)
 	projection := b.observe(c)
 	ui.Dynamic(func() {
@@ -207,6 +207,8 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		if !d.open {
 			return
 		}
+		projection.access.read()
+		canWrite := allowed && b.canWriteTasks()
 		pal := theme.Of(c)
 		size := c.Size()
 		open := ui.NewSignal(true)
@@ -226,7 +228,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 		savedMsg := i18n.T(c, "tasks_sources_saved")
 		save := func() {
 			defer d.status.bump()
-			if !canWrite || d.busy {
+			if !allowed || !b.canWriteTasks() || d.busy {
 				return
 			}
 			target := strings.TrimSpace(d.target)
@@ -384,7 +386,7 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 										chosen := ui.NewSignal(val)
 										kit.SelectField(c, "tasks-source-kind", chosen, kit.SelectProps{
 											Options:  opts,
-											Disabled: d.sourceID != "" || d.busy,
+											Disabled: !canWrite || d.sourceID != "" || d.busy,
 										})
 										ui.Watch(chosen.Get, func(next, _ string) {
 											if next == val {
@@ -397,11 +399,11 @@ func renderSourcesDialog(c *ui.Context, b *boardView, canWrite bool) {
 												d.plugin = pkg
 												d.kind = service.SourceKindPlugin
 											}
-											d.commentOnDelivered, d.commentOnDone, d.closeIssueOnDone = false, false, false
 											d.target = ""
 											d.branch = ""
 											d.accountKey = ""
 											d.problem = ""
+											d.status.bump()
 											b.connectorAccounts(true)
 										})
 									})
