@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
@@ -229,6 +230,46 @@ func TestSSHEditorPreservesAgentAuthOnFirstFrame(t *testing.T) {
 	newTester.Frame()
 	if newTester.HasText(cat.In("en", "ssh_agent_short")) {
 		t.Fatal("new profile editor should not include legacy agent auth option")
+	}
+}
+
+func TestSSHTransferEnablesAfterChoosingWorktree(t *testing.T) {
+	p := newSSHPage(t.Context(), view.Services{}, newTransferStore(), newSSHSidebar())
+	defer p.close()
+	project := protocol.ProjectID{1}
+	p.connected = true
+	p.worktrees = []protocol.Worktree{{ID: protocol.WorktreeID{1}, Project: &project, Path: "/worktree"}}
+	p.transfer = &transferDialogState{}
+	p.publish()
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.renderTransferDialog(c, p.transfer)
+	}, 900, 700)
+	defer tt.Close()
+	tt.SetLocale("en")
+	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
+	frame()
+	check := func(disabled bool) {
+		t.Helper()
+		for _, key := range []string{"ssh_upload", "ssh_download"} {
+			if button, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", key)); !ok || button.Disabled != disabled {
+				t.Fatalf("%s: want disabled=%t: %+v", key, disabled, button)
+			}
+		}
+	}
+	check(true)
+	for _, label := range []string{cat.In("en", "ssh_worktree"), "/worktree"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%v: %v", err, tt.Texts())
+		}
+		frame()
+	}
+	check(false)
+	if p.transfer.worktree != p.worktrees[0].ID {
+		t.Fatal("choice did not reach transfer model")
 	}
 }
 

@@ -472,14 +472,18 @@ func (p *sshPage) renderTransferDialog(c *ui.Context, dlg *transferDialogState) 
 		opts = append(opts, kit.SelectOption{Value: tree.ID.String(), Label: label})
 	}
 	selectedTree := ""
-	if dlg.worktree != (protocol.WorktreeID{}) {
-		selectedTree = dlg.worktree.String()
+	for _, opt := range opts {
+		if opt.Value == dlg.worktree.String() {
+			selectedTree = opt.Value
+			break
+		}
 	}
+	choice := ui.NewSignal(selectedTree)
+	disabled := func() bool { return locked || choice.Get() == "" }
 
 	p.renderDialogFrame(c, "ssh-transfer-dialog", title, 540, func() {
 		ui.Column().Key("body").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 			kit.Field(c, "worktree", i18n.T(c, "ssh_worktree"), "", func() {
-				choice := ui.NewSignal(selectedTree)
 				kit.SelectField(c, "ssh-worktree", choice, kit.SelectProps{
 					Label:       i18n.T(c, "ssh_worktree"),
 					Placeholder: i18n.T(c, "ssh_no_project"),
@@ -504,15 +508,14 @@ func (p *sshPage) renderTransferDialog(c *ui.Context, dlg *transferDialogState) 
 			p.renderUncertainFeedback(c)
 		})
 	}, func() {
-		noTree := dlg.worktree == (protocol.WorktreeID{})
 		kit.Secondary(c, i18n.T(c, "settings_cancel")).Key("cancel").OnClick(func() {
 			p.closeDialog()
 		})
-		kit.Secondary(c, i18n.T(c, "ssh_download")).Key("download").Disabled(locked || noTree).OnClick(func() {
+		kit.Secondary(c, i18n.T(c, "ssh_download")).Key("download").Disabled(disabled).OnClick(func() {
 			p.submitTransferFile(c, protocol.SshDirectionDownload)
 		})
 		uploadLabel := i18n.T(c, "ssh_upload")
-		kit.Primary(c, uploadLabel, locked || noTree).Key("upload").Children(func() {
+		kit.Primary(c, uploadLabel, false).Key("upload").Disabled(disabled).Children(func() {
 			ui.Text(uploadLabel).Style(style.FontSize(kit.RowFont), style.SingleLine(true))
 		}).OnClick(func() {
 			p.submitTransferFile(c, protocol.SshDirectionUpload)
