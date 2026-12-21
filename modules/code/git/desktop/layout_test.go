@@ -277,6 +277,9 @@ func testLayout(t *testing.T) {
 		if want := float32(height / 2); line.Y+handle/2 != want {
 			t.Errorf("one change: the list is %v high, want %v", line.Y+handle/2, want)
 		}
+		if sites := tt.StaticEffects(); len(sites) != 0 {
+			t.Errorf("static effects in flat list: %v", sites)
+		}
 	})
 	t.Run("CommitPreview", func(t *testing.T) {
 		split, share := false, float32(0)
@@ -316,6 +319,9 @@ func testLayout(t *testing.T) {
 		}
 		if len(toggles(tt)) != 1 || toggles(tt)[0].Bounds.Y < height-footer {
 			t.Fatal("footer scrolled with preview")
+		}
+		if reads := tt.Untracked(); len(reads) != 0 {
+			t.Errorf("untracked commit preview reads: %v", reads)
 		}
 	})
 	// The layout follows the width as it was laid out, with a few DIPs of
@@ -503,7 +509,7 @@ func demoPanel(t *testing.T, mode theme.Mode, split *bool) (*native.PanelState, 
 		c := ui.Current()
 		theme.Apply(c, "", mode)
 		fixtures.BindWorkspaceLayout(c, split, nil)
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color { return theme.Of(c).Background })).Children(func() { fixtures.RenderWorkspacePanel(c, s, pr.Project) })
 	}, 560, 772, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
 	t.Cleanup(tt.Close)
 	tt.SetLocale("en")

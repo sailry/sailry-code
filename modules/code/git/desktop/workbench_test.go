@@ -555,7 +555,7 @@ func TestGitPage(t *testing.T) {
 				c := ui.Current()
 				theme.Apply(c, "", mode)
 				fixtures.BindWorkspaceLayout(c, &split, nil)
-				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { setSide = pageView(c, Changes, pr) })
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color { return theme.Of(c).Background })).Children(func() { setSide = pageView(c, Changes, pr) })
 			}, 1180, 760, ui.TesterOptions{Dark: mode == theme.Dark, Preferences: ui.Preferences{ReduceTransparency: true}})
 			t.Cleanup(tt.Close)
 			tt.SetLocale("en")

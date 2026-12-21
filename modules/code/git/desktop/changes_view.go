@@ -26,6 +26,7 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 	rows := cache.rowsFor(pr.Data.Changes, nav)
 	byID := make(map[string]*changeRow, len(pr.Data.Changes))
 	var folders []string
+	var hasFolders bool
 	var index func([]*changeRow)
 	index = func(items []*changeRow) {
 		for _, r := range items {
@@ -36,6 +37,7 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 			if v.expanded[r.id] == nil {
 				v.expanded[r.id] = new(true)
 			}
+			hasFolders = true
 			if *v.expanded[r.id] {
 				folders = append(folders, r.id)
 			}
@@ -44,13 +46,15 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 	}
 	index(rows)
 	expanded := ui.NewSet(folders...)
-	ui.Effect(func() {
-		for id, row := range byID {
-			if row.entry == nil && v.expanded[id] != nil {
-				*v.expanded[id] = expanded.Has(id)
+	if hasFolders {
+		ui.Effect(func() {
+			for id, row := range byID {
+				if row.entry == nil && v.expanded[id] != nil {
+					*v.expanded[id] = expanded.Has(id)
+				}
 			}
-		}
-	})
+		})
+	}
 	selected := ui.NewMemo(func() string {
 		b.selection.Get()
 		path := pr.Git.Change()
@@ -95,7 +99,11 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 		indent := 16 * float32(depth)
 		row := item.Element().Key(r.id).Style(s.Direction(s.Horizontal), s.Align(s.Center), s.PaddingStart(gitRowInset+indent), s.PaddingEnd(gitRowInset), s.Gap(8), s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr {
 			p := theme.Of(c)
-			return s.Of(s.Radius(p.Radius), s.TextColor(p.MutedForeground), s.Hover(s.Background(p.SidebarItem(false, true)), s.TextColor(p.Foreground)), s.When(shown.Is(r.id) && !group, s.Background(p.SidebarItem(true, false)), s.TextColor(p.HoverForeground)))
+			// TreeBase still paints the focused cursor in the full accent. Only
+			// the open diff gets the sidebar tint; navigation stays neutral.
+			neutral := s.Of(s.Background(p.SidebarItem(false, true)), s.TextColor(p.Foreground))
+			return s.Of(s.Radius(p.Radius), s.TextColor(p.MutedForeground), s.Hover(neutral), s.When(item.Selected(), neutral),
+				s.When(shown.Is(r.id) && !group, s.Background(p.SidebarItem(true, false)), s.TextColor(p.HoverForeground)))
 		}))
 		for level := range depth {
 			ui.Box().Key(level).Style(s.Position(s.Absolute), s.InsetStart(gitRowInset+8+float32(level)*16), s.Top(0), s.Bottom(0), s.Width(1), s.Background(func() s.Color { return theme.Of(c).WorkspaceBorder() })).PassThrough(true)
@@ -144,7 +152,7 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 				return p.Warning
 			}))
 		case !group:
-			ui.Icon(icons.Folder).Style(s.FontSize(16), s.Shrink(0), s.TextColor(muted))
+			ui.Icon(icons.Folder).Style(s.FontSize(16), s.Shrink(0))
 		}
 		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(label(r)).Style(s.FontSize(kit.RowFont), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0))
