@@ -281,6 +281,15 @@ func previewFailure(issue error, format document.Format) (string, bool) {
 	}
 }
 
+// PDF handoff and Save a copy must use the same captured file revision.
+func downloadDocument(ctx context.Context, client wire.Client, d document.Source, w io.Writer) (string, error) {
+	desc, err := wire.DownloadPublished(ctx, client, d.Session, d.Worktree, d.Path, d.FileRevision, wire.MaxAttachmentBytes, w)
+	if err != nil {
+		return "", err
+	}
+	return wire.String(desc, "revision"), nil
+}
+
 // Save an authenticated original. A rendered bitmap or truncated preview
 // must never be written as the source file.
 func (a *app) saveDocument(p *linkedDocument) {
@@ -305,7 +314,7 @@ func (a *app) saveDocument(p *linkedDocument) {
 				_, err := io.WriteString(w, source)
 				return err
 			}
-			_, err := wire.DownloadPublished(ctx, client, d.Session, d.Worktree, d.Path, d.FileRevision, wire.MaxAttachmentBytes, w)
+			_, err := downloadDocument(ctx, client, d, w)
 			return err
 		}, mygo.Dialog.SaveCopy)
 	})

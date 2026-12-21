@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -93,6 +94,81 @@ func TestPDFReconnectEnablesOpenWithoutDownloading(t *testing.T) {
 	check(false)
 	tap(t, v, "Close")
 	checkAppBindings(t, v)
+}
+
+type pdfClient struct {
+	wire.Client
+	revision  string
+	downloads int
+}
+
+func (c *pdfClient) Command(_ context.Context, req wire.Object) (wire.Object, error) {
+	if req["kind"] == "cancel_file_transfer" {
+		return nil, nil
+	}
+	return wire.Object{"kind": "file_download", "data": wire.Object{
+		"worktree": "tree", "path": "docs/report.pdf", "size": 9, "stream": "pdf", "revision": c.revision,
+	}}, nil
+}
+
+func (c *pdfClient) Download(_ context.Context, _ wire.Object, w io.Writer) error {
+	c.downloads++
+	_, err := io.WriteString(w, "%PDF-1.7\n")
+	return err
+}
+
+func TestPDFSaveUsesOpenedRevision(t *testing.T) {
+	a := newApp()
+	a.host = t.Context()
+	defer a.closeDocuments()
+	client := &pdfClient{revision: strings.Repeat("a", 64)}
+	a.client, a.overview.Connected = client, true
+	a.openLink(nil, document.Origin{Worktree: "tree", Path: "docs/guide.md"}, "report.pdf")
+	p := a.reader
+	if p == nil || p.source.FileRevision != "" || p.loading {
+		t.Fatal("expected an unopened plain PDF link")
+	}
+	revision, err := downloadDocument(p.ctx, client, p.source, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.finishPDF(p, revision, nil, func() error { return nil })
+	if p.source.FileRevision != client.revision || p.issue != nil {
+		t.Fatalf("PDF handoff: revision=%q issue=%v", p.source.FileRevision, p.issue)
+	}
+	client.revision = strings.Repeat("b", 64)
+	if _, err := downloadDocument(p.ctx, client, p.source, io.Discard); !errors.Is(err, wire.ErrFileChanged) || client.downloads != 1 {
+		t.Fatalf("save after replacement: err=%v downloads=%d", err, client.downloads)
+	}
+}
+
+func TestPDFHandoffPreservesReaderIdentity(t *testing.T) {
+	a := newApp()
+	p := a.pushReader(t.Context(), document.Source{Path: "report.pdf"})
+	defer a.closeDocuments()
+	a.finishPDF(p, "new", nil, func() error { return document.ErrUnavailable })
+	if p.issue != document.ErrUnavailable || p.source.FileRevision != "" {
+		t.Fatal("failed handoff pinned a revision")
+	}
+	a.pushReader(p.ctx, document.Source{Path: "child.md"})
+	a.finishPDF(p, "new", nil, func() error {
+		t.Fatal("opened a covered reader")
+		return nil
+	})
+	if p.source.FileRevision != "" {
+		t.Fatal("covered reader pinned a revision")
+	}
+	a.dismissDocument()
+	p.source.FileRevision = "published"
+	a.finishPDF(p, "new", nil, func() error { return nil })
+	if p.source.FileRevision != "published" {
+		t.Fatal("replaced the publication stamp")
+	}
+	p.source, p.attachment = document.Source{}, &inbox.Attachment{}
+	a.finishPDF(p, "new", nil, func() error { return nil })
+	if p.source.FileRevision != "" {
+		t.Fatal("assigned a file revision to an attachment")
+	}
 }
 
 func TestPDFOpenOnRequest(t *testing.T) {

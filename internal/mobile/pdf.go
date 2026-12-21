@@ -38,8 +38,10 @@ func (a *app) openPDF(p *linkedDocument, name string) {
 		return
 	}
 	d, client := p.source, a.client
+	var revision string
 	write := func(ctx context.Context, w io.Writer) error {
-		_, err := wire.DownloadPublished(ctx, client, d.Session, d.Worktree, d.Path, d.FileRevision, wire.MaxAttachmentBytes, w)
+		var err error
+		revision, err = downloadDocument(ctx, client, d, w)
 		return err
 	}
 	if p.attachment != nil {
@@ -65,13 +67,20 @@ func (a *app) openPDF(p *linkedDocument, name string) {
 			time.AfterFunc(30*time.Minute, func() { os.RemoveAll(filepath.Dir(file)) })
 		}
 		a.post(p.ctx, func() {
-			p.loading = false
-			if err == nil && a.reader == p && p.ctx.Err() == nil {
-				err = mygo.Shell.OpenPath(file)
-			}
-			p.issue = err
+			a.finishPDF(p, revision, err, func() error { return mygo.Shell.OpenPath(file) })
 		})
 	}()
+}
+
+func (a *app) finishPDF(p *linkedDocument, revision string, err error, open func() error) {
+	p.loading = false
+	if err == nil && a.reader == p && p.ctx.Err() == nil {
+		err = open()
+		if err == nil && p.attachment == nil && p.source.FileRevision == "" {
+			p.source.FileRevision = revision
+		}
+	}
+	p.issue = err
 }
 
 func stagePDF(ctx context.Context, cache, name string, write func(context.Context, io.Writer) error) (string, error) {
