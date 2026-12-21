@@ -61,6 +61,42 @@ func TestSSHInventoryCannotCancelOpeningAnotherProfile(t *testing.T) {
 	}
 }
 
+func TestSSHCloseCannotCancelNewerOpen(t *testing.T) {
+	if !features.Terminal {
+		t.Skip("requires terminal support")
+	}
+	var jobs []func()
+	services := view.Services{
+		Async: func(fn func()) bool { jobs = append(jobs, fn); return true },
+		Post:  func(fn func(*ui.Context)) bool { fn(nil); return true },
+		Prepare: func(cmd protocol.Command) protocol.Request {
+			return protocol.Request{ID: protocol.NewRequestID(), Command: cmd}
+		},
+		Execute: func(_ context.Context, req protocol.Request) (protocol.Output, error) {
+			if req.Command.Kind == "close_ssh_terminal" {
+				return protocol.Output{Kind: "ok"}, nil
+			}
+			return protocol.Output{Kind: "terminals", Data: []protocol.TerminalInfo{}}, nil
+		},
+		MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} },
+	}
+	p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+	defer p.close()
+	a, b, c := protocol.SshID{1}, protocol.SshID{2}, protocol.SshID{3}
+	p.profiles = []protocol.SshProfile{{ID: a}, {ID: b}, {ID: c}}
+	p.terminals = []protocol.TerminalInfo{{ID: protocol.TerminalID{1}, Ssh: &a}, {ID: protocol.TerminalID{3}, Ssh: &c}}
+	p.activeTerminal, p.selected, p.loaded = p.terminals[0].ID, a, true
+	p.closeTerminal(nil, p.activeTerminal)
+	closeA := jobs[len(jobs)-1]
+	p.openProfile(nil, b)
+	lookupB := jobs[len(jobs)-1]
+	closeA()
+	lookupB()
+	if p.selected != b || p.pending == nil || p.pending.target == nil || p.pending.target.id != b {
+		t.Fatalf("close displaced newer open: selected=%v pending=%v", p.selected, p.pending)
+	}
+}
+
 func TestSSHCheckSettlesCompletedOutcomeUnknownFault(t *testing.T) {
 	reqID := protocol.NewRequestID()
 	services := view.Services{

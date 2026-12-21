@@ -1073,13 +1073,13 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 	}
 	p.views.releaseTerminal(id)
 	// The optimistic successor is part of this close, not a later user choice.
-	selection := p.terminalSelection
+	selection, openGen := p.terminalSelection, p.openGen
 	rollback := func() {
 		delete(p.closingTerminals, id)
 		if !slices.ContainsFunc(p.terminals, func(info protocol.TerminalInfo) bool { return info.ID == id }) {
 			p.terminals = slices.Insert(p.terminals, min(index, len(p.terminals)), closed)
 		}
-		restore := wasSelected && selection == p.terminalSelection
+		restore := wasSelected && selection == p.terminalSelection && openGen == p.openGen
 		if restore || p.activeTerminal == (protocol.TerminalID{}) {
 			if restore && len(p.terminals) == 1 {
 				p.sftpOpen = wasOpen
@@ -1123,7 +1123,7 @@ func (p *sshPage) closeTerminal(c *ui.Context, id protocol.TerminalID) {
 				}
 			}
 			delete(p.closingTerminals, id)
-			if active && selection == p.terminalSelection {
+			if active && selection == p.terminalSelection && openGen == p.openGen {
 				p.terminalClose = &pendingTerminalClose{id: id, selection: selection}
 				p.focusSuccessor()
 			}
