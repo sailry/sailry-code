@@ -29,6 +29,7 @@ type deliveryChecks struct {
 	validity                revision
 	project                 service.Charter
 	node                    protocol.NodeID
+	binding                 uint64
 	name, commands, problem string
 	busy                    bool
 }
@@ -46,8 +47,12 @@ func (b *boardView) deliveryCheckMenu(host native.ProjectWorkflowHost) {
 		if err != nil || !available(p) {
 			return
 		}
+		services, binding := b.boundServices()
 		ch := b.charterFor(id)
-		*checksForWindow(c) = deliveryChecks{node: b.getServices().Node, project: ch, name: p.Name, commands: ch.AcceptanceCommands}
+		if p.Host != services.Node.String() || binding != b.bindingID() {
+			return
+		}
+		*checksForWindow(c) = deliveryChecks{node: services.Node, binding: binding, project: ch, name: p.Name, commands: ch.AcceptanceCommands}
 		windowFor(c).deliveryEditor.bump()
 	}
 	host.RegisterMenu(native.ProjectMenuAction{Order: 40,
@@ -67,14 +72,10 @@ func (b *boardView) deliveryCheckMenu(host native.ProjectWorkflowHost) {
 func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 	w := mountTaskWindow(c)
 	projection := b.observe(c)
-	lastBinding := b.bindingID()
 	ui.Watch(projection.binding.read, func(_, _ uint64) {
-		if next := b.bindingID(); next != lastBinding {
-			lastBinding = next
-			if w.checks.project.Project != (protocol.ProjectID{}) {
-				w.checks = deliveryChecks{}
-				w.deliveryEditor.bump()
-			}
+		if w.checks.project.Project != (protocol.ProjectID{}) && w.checks.binding != b.bindingID() {
+			w.checks = deliveryChecks{}
+			w.deliveryEditor.bump()
 		}
 	})
 	ui.Dynamic(func() {
@@ -95,7 +96,13 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 		hint := i18n.T(c, "tasks_charter_checks_hint")
 		cancel, msg := i18n.T(c, "tasks_charter_cancel"), i18n.T(c, "tasks_checks_saved")
 		projection.access.read()
-		locked := d.busy || !b.canWriteTasks() || b.getServices().Node != node
+		binding := d.binding
+		canSave := func() bool {
+			services, current := b.boundServices()
+			return !d.busy && d.project.Project != (protocol.ProjectID{}) && d.node == node && services.Node == node &&
+				d.binding == binding && binding == current && b.canWriteTasks()
+		}
+		locked := !canSave()
 		pal := theme.Of(c)
 		ui.Watch(open.Get, func(show, _ bool) {
 			if !show {
@@ -116,7 +123,7 @@ func renderDeliverySettings(c *ui.Context, b *boardView, node protocol.NodeID) {
 				ui.Dynamic(func() {
 					d.validity.read()
 					kit.PrimaryBusy(c, i18n.T(c, "tasks_charter_save"), locked || d.commands == d.project.AcceptanceCommands, d.busy).Key("save").OnClick(func() {
-						if d.busy || !b.canWriteTasks() || b.getServices().Node != node {
+						if !canSave() {
 							return
 						}
 						ch := d.project

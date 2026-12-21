@@ -311,6 +311,19 @@ func (b *boardView) refreshUI() {
 	}
 }
 
+// Tab synchronization belongs to the service window, not the editor that
+// submitted the mutation. Projections have their own independent dispatchers.
+func (b *boardView) postRefresh(services view.Services, binding uint64) {
+	refresh := func(*ui.Context) {
+		if binding == b.bindingID() {
+			b.refreshUI()
+		}
+	}
+	if (services.Post == nil || !services.Post(refresh)) && services.Wake != nil && binding == b.bindingID() {
+		services.Wake()
+	}
+}
+
 func (b *boardView) forceReload() {
 	if b == nil {
 		return
@@ -822,49 +835,46 @@ func (b *boardView) dispatchMutation(owner *ui.Context, fn func(view.Services) e
 func (b *boardView) dispatch(owner *ui.Context, refreshBoard bool, fn func(view.Services) error, done func(error), rejected func() boardChange) {
 	services, binding := b.boundServices()
 	finish := func(err error) {
-		if binding != b.bindingID() {
-			return
-		}
-		if owner == nil {
-			b.forceReload()
-		} else if refreshBoard {
-			b.refreshUI()
-		}
 		if done != nil && binding == b.bindingID() {
 			done(err)
 		}
 	}
-	run := func() error {
-		err := fn(services)
-		if owner != nil && refreshBoard {
-			b.publishReload(binding, nil)
+	publish := func() {
+		if refreshBoard && b.publishReload(binding, nil) {
+			b.postRefresh(services, binding)
 		}
-		return err
 	}
 	if services.Async == nil || owner == nil && services.Post == nil {
-		finish(run())
+		err := fn(services)
+		publish()
+		finish(err)
 		return
 	}
 	if !services.Async(func() {
 		if binding != b.bindingID() {
 			return
 		}
-		err := run()
+		err := fn(services)
 		if binding != b.bindingID() {
 			return
 		}
 		if owner != nil {
-			// A closed editor needs no callback. The board was already published.
-			owner.Post(func() { finish(err) })
+			publish()
+			if done != nil {
+				owner.Post(func() { finish(err) })
+			}
 			return
 		}
-		if !services.Post(func(*ui.Context) { finish(err) }) && b.publishReload(binding, rejected) && services.Wake != nil {
+		if !services.Post(func(*ui.Context) {
+			if b.publishReload(binding, nil) {
+				b.refreshUI()
+				finish(err)
+			}
+		}) && b.publishReload(binding, rejected) && services.Wake != nil {
 			services.Wake()
 		}
 	}) {
-		if done != nil && binding == b.bindingID() {
-			done(errors.New("tasks service unavailable"))
-		}
+		finish(errors.New("tasks service unavailable"))
 	}
 }
 
@@ -939,7 +949,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 	b.polling[src.ID] = true
 	binding := b.binding
 	b.mu.Unlock()
-	b.changed(boardChange{kind: "polling"})
+	b.notifyProjections(boardChange{kind: "polling"})
 	if binding != b.bindingID() {
 		return
 	}
@@ -959,7 +969,7 @@ func (b *boardView) syncSource(src service.ProjectSource) {
 		b.mu.Lock()
 		delete(b.polling, src.ID)
 		b.mu.Unlock()
-		b.changed(boardChange{kind: "polling"})
+		b.notifyProjections(boardChange{kind: "polling"})
 		if post := b.getServices().Post; post != nil {
 			post(func(c *ui.Context) {
 				if c == nil || binding != b.bindingID() {
@@ -1054,7 +1064,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 	b.accepting[item.ID] = true
 	binding := b.binding
 	b.mu.Unlock()
-	b.changed(boardChange{kind: "review", item: item.ID})
+	b.notifyProjections(boardChange{kind: "review", item: item.ID})
 	if binding != b.bindingID() {
 		return
 	}
@@ -1071,7 +1081,7 @@ func (b *boardView) submitReviewAction(item service.Item, action string) {
 		b.mu.Lock()
 		delete(b.accepting, item.ID)
 		b.mu.Unlock()
-		b.changed(boardChange{kind: "review", item: item.ID})
+		b.notifyProjections(boardChange{kind: "review", item: item.ID})
 		if err != nil {
 			b.postFailedToast(err.Error())
 		}

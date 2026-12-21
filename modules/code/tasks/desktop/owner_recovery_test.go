@@ -29,9 +29,11 @@ func TestEditorCompletionUsesInitiatingWindow(t *testing.T) {
 			b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
 			b.services.Node = protocol.NodeID{1}
 			var jobs []func()
-			var calls, posts int
+			var calls, posts, wakes int
 			b.services.Async = func(job func()) bool { jobs = append(jobs, job); return true }
 			b.services.Post = func(func(*ui.Context)) bool { posts++; return false }
+			b.services.Wake = func() { wakes++ }
+			b.invalidateFn = func() { t.Fatal("editor ran a rejected service refresh") }
 			b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
 				if action := req.Command.Data.(*protocol.NativeModuleCall).Action; action != tc.action {
 					t.Fatalf("unexpected action %q", action)
@@ -106,10 +108,73 @@ func TestEditorCompletionUsesInitiatingWindow(t *testing.T) {
 					t.Fatal("worker changed editor directly")
 				}
 				tt.Frame()
-				if busy() || closed() != (i == 1) || !b.reloadNeeded || posts != 0 || calls != i+1 {
-					t.Fatalf("attempt %d: busy=%t closed=%t reload=%t posts=%d calls=%d %v", i, busy(), closed(), b.reloadNeeded, posts, calls, tt.Texts())
+				if busy() || closed() != (i == 1) || !b.reloadNeeded || posts != i+1 || wakes != i+1 || calls != i+1 {
+					t.Fatalf("attempt %d: busy=%t closed=%t reload=%t posts=%d wakes=%d calls=%d %v", i, busy(), closed(), b.reloadNeeded, posts, wakes, calls, tt.Texts())
 				}
 				b.reloadNeeded = false
+			}
+		})
+	}
+}
+
+func TestEditorRefreshRunsOnlyOnServiceQueue(t *testing.T) {
+	for _, mode := range []string{"open", "closed", "switched", "synchronous", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			b := newBoardView()
+			b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+			b.services.Node = protocol.NodeID{1}
+			var owner *ui.Context
+			tt := ui.NewTester(func() { owner = ui.Current() }, 320, 160)
+			defer tt.Close()
+			var posts []func(*ui.Context)
+			var refreshes, callbacks, wakes int
+			b.services.Post = func(post func(*ui.Context)) bool { posts = append(posts, post); return true }
+			if mode == "missing" {
+				b.services.Post = nil
+			}
+			if mode == "synchronous" {
+				b.services.Async = nil
+			}
+			b.services.Wake = func() { wakes++ }
+			b.invalidateFn = func() { refreshes++ }
+			b.runAsyncMutation(owner, func(view.Services) error { return nil }, func(error) { callbacks++ })
+			if !b.reloadNeeded || refreshes != 0 || mode != "synchronous" && callbacks != 0 {
+				t.Fatalf("premature UI delivery: reload=%v refreshes=%d callbacks=%d", b.reloadNeeded, refreshes, callbacks)
+			}
+			if mode == "switched" {
+				s, inv := b.services, b.invalidateFn
+				b.attachSlotContext(view.Services{Node: protocol.NodeID{2}}, nil)
+				b.attachSlotContext(s, inv)
+			}
+			wantCallbacks := 1
+			if mode == "closed" {
+				tt.Close()
+				wantCallbacks = 0
+			} else {
+				tt.Frame()
+				if mode == "switched" {
+					wantCallbacks = 0
+				}
+			}
+			if callbacks != wantCallbacks || refreshes != 0 {
+				t.Fatalf("owner queue: callbacks=%d refreshes=%d", callbacks, refreshes)
+			}
+			if mode == "missing" {
+				if wakes != 1 {
+					t.Fatalf("missing service queue: wakes=%d", wakes)
+				}
+				return
+			}
+			if wakes != 0 || len(posts) != 1 {
+				t.Fatalf("service queue: posts=%d wakes=%d", len(posts), wakes)
+			}
+			posts[0](nil)
+			wantRefreshes := 1
+			if mode == "switched" {
+				wantRefreshes = 0
+			}
+			if refreshes != wantRefreshes || callbacks != wantCallbacks {
+				t.Fatalf("service queue: callbacks=%d refreshes=%d", callbacks, refreshes)
 			}
 		})
 	}
@@ -158,11 +223,19 @@ func TestEditorOwnerRetirementAndRejectedSubmission(t *testing.T) {
 		})
 	}, 320, 160)
 	defer other.Close()
+	var refresh func(*ui.Context)
+	b.services.Post = func(post func(*ui.Context)) bool { refresh = post; return true }
+	var refreshed int
+	b.invalidateFn = func() { refreshed++ }
 	start()
 	tt.Close()
 	work()
 	other.Frame()
-	if calls != 1 || completed != 1 || !b.reloadNeeded || !other.HasText("Updated") {
+	if calls != 1 || completed != 1 || !b.reloadNeeded || !other.HasText("Updated") || refresh == nil || refreshed != 0 {
 		t.Fatal("missing refresh after owner close", other.Texts())
+	}
+	refresh(nil)
+	if refreshed != 1 || completed != 1 {
+		t.Fatalf("service refresh after owner close: refreshed=%d completed=%d", refreshed, completed)
 	}
 }

@@ -111,6 +111,72 @@ func TestFeedbackDetailRecoversSameKey(t *testing.T) {
 	}
 }
 
+func TestFeedbackRetryResolvesNodeAndClearsStaleWarning(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		name := "resolved"
+		if mismatch {
+			name = "wrong item"
+		}
+		t.Run(name, func(t *testing.T) {
+			b := newBoardView()
+			b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+			calls := 0
+			b.services.Execute = func(context.Context, protocol.Request) (protocol.Output, error) {
+				calls++
+				if calls == 1 {
+					return protocol.Output{}, errors.New("offline")
+				}
+				result := feedbackResult{Detail: service.TriageDetail{ItemID: 7, BodyMarkdown: "Current detail"}}
+				if mismatch && calls == 2 {
+					result.Detail.ItemID = 8
+					result.Warning = "other warning"
+				}
+				raw, err := json.Marshal(result)
+				return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
+			}
+			item := service.TriageItem{ID: 7, Summary: "Summary"}
+			refresh := ui.NewSignal(0)
+			var doc *feedbackDocument
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				i18n.Bind(c, i18n.New(Locales))
+				theme.Apply(c, "", theme.Light)
+				doc = newFeedbackDocument()
+				ui.Dynamic(func() { refresh.Get(); doc.render(c, b, item, nil) })
+			}, 520, 440)
+			defer tt.Close()
+			tt.Frame()
+			if calls != 1 || doc.data.Peek().Warning == "" {
+				t.Fatal("first failure missing")
+			}
+			b.attachSlotContext(view.Services{Node: protocol.NodeID{1}}, nil)
+			tt.Advance(2 * time.Second)
+			tt.Frame()
+			tt.Frame()
+			if calls != 2 || doc.data.Peek().Warning != "" {
+				t.Fatal(calls, doc.data.Peek().Warning)
+			}
+			if mismatch && (!tt.HasText("Summary") || tt.HasText("Current detail")) {
+				t.Fatal("wrong item replaced fallback", tt.Texts())
+			}
+			refresh.Set(1)
+			tt.Frame()
+			if calls != 2 {
+				t.Fatal("resolved node missed the document cache or cooldown", calls)
+			}
+			if mismatch {
+				tt.Advance(4 * time.Second)
+				refresh.Set(2)
+				tt.Frame()
+				tt.Frame()
+			}
+			if !tt.HasText("Current detail") {
+				t.Fatal(tt.Texts())
+			}
+		})
+	}
+}
+
 func TestFeedbackRetryRetiresWithSelectionAndBinding(t *testing.T) {
 	for _, mode := range []string{"selection", "binding", "unmount"} {
 		t.Run(mode, func(t *testing.T) {

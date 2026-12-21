@@ -73,6 +73,7 @@ func TestRejectedPollReleasesSurvivingWindow(t *testing.T) {
 	src := service.ProjectSource{ID: "feed", Kind: service.SourceKindSentryProject, Enabled: true}
 	var jobs []func()
 	var wakes, calls int
+	b.invalidateFn = func() { t.Fatal("polling bypassed the service queue") }
 	b.services.Async = func(fn func()) bool { jobs = append(jobs, fn); return true }
 	b.services.Post = func(func(*ui.Context)) bool { return false }
 	b.services.Wake = func() { wakes++ }
@@ -112,6 +113,53 @@ func TestRejectedPollReleasesSurvivingWindow(t *testing.T) {
 	other.Frame()
 	if b.sourcePolling(src.ID) || !other.HasText("Ready") || calls != 2 {
 		t.Fatal("rejected submission left polling busy")
+	}
+}
+
+func TestDeliverySettingsRejectRetiredBinding(t *testing.T) {
+	b := newBoardView()
+	b.pollInterval = 0
+	s := storeBackedTestServices(service.NewStore(t.TempDir()))
+	s.Node = protocol.NodeID{1}
+	s.Execute = func(context.Context, protocol.Request) (protocol.Output, error) {
+		t.Fatal("stale save submitted on the replacement node")
+		return protocol.Output{}, nil
+	}
+	b.attachSlotContext(s, nil)
+	var d *deliveryChecks
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		d = checksForWindow(c)
+		*d = deliveryChecks{node: s.Node, binding: b.bindingID(), project: service.Charter{Project: protocol.ProjectID{1}}, commands: "check"}
+		renderDeliverySettings(c, b, s.Node)
+	}, 900, 700)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	save, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "tasks_charter_save"))
+	if !ok || save.Disabled {
+		t.Fatal("missing save", tt.Texts())
+	}
+	// Hold back projection delivery to reproduce a click before the watch runs.
+	listeners := b.updates
+	b.updates = nil
+	b.attachSlotContext(view.Services{Node: protocol.NodeID{2}}, nil)
+	b.attachSlotContext(s, nil)
+	b.updates = listeners
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if d.busy || b.reloadNeeded {
+		t.Fatal("retired editor accepted the click")
+	}
+	b.notifyProjections(boardChange{kind: "binding"})
+	tt.Frame()
+	if d.project.Project != (protocol.ProjectID{}) {
+		t.Fatal("retired editor stayed open")
 	}
 }
 

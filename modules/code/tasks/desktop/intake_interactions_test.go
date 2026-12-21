@@ -447,6 +447,10 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 			b.fetching, b.sourceAccountsLoaded = true, true
 			b.sourceAccounts = []connectorAccountOption{{ID: protocol.ConnectorAccountID{1}, Kind: "sentry", Label: "Sentry"}}
 			saves, polls := 0, 0
+			var posts []func(*ui.Context)
+			var refreshes int
+			b.services.Post = func(post func(*ui.Context)) bool { posts = append(posts, post); return true }
+			b.invalidateFn = func() { refreshes++ }
 			b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
 				call := req.Command.Data.(*protocol.NativeModuleCall)
 				var raw json.RawMessage
@@ -495,6 +499,15 @@ func TestFirstSourceSyncOnlyForCollection(t *testing.T) {
 			tt.Frame()
 			if d.open || saves != 1 || mode == service.SourceCollect && polls != 1 || mode != service.SourceCollect && polls != 0 {
 				t.Fatalf("mode %q: saved %d, polled %d, problem %q", mode, saves, polls, d.problem)
+			}
+			if refreshes != 0 || len(posts) != 1+polls || b.sourcePolling("saved") != (polls == 1) {
+				t.Fatalf("editor touched service UI: refreshes=%d posts=%d polling=%t", refreshes, len(posts), b.sourcePolling("saved"))
+			}
+			for _, post := range posts {
+				post(nil)
+			}
+			if refreshes != 1+polls || b.sourcePolling("saved") {
+				t.Fatalf("service queue: refreshes=%d polling=%t", refreshes, b.sourcePolling("saved"))
 			}
 		})
 	}

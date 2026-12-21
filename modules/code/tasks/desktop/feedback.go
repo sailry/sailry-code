@@ -276,7 +276,7 @@ func (d *feedbackDocument) load(c *ui.Context, b *boardView, item service.Triage
 		d.retryAfter = time.Time{}
 	} else {
 		d.reset()
-		d.node, d.binding, d.item = services.Node, binding, item
+		d.binding, d.item = binding, item
 		d.data = ui.NewSignal(&feedbackResult{Detail: service.FallbackTriageDetail(item)})
 	}
 	d.request(c, b, services, !same)
@@ -284,6 +284,8 @@ func (d *feedbackDocument) load(c *ui.Context, b *boardView, item service.Triage
 }
 
 func (d *feedbackDocument) request(c *ui.Context, b *boardView, services view.Services, retry bool) {
+	// The first retry may resolve a previously unbound node.
+	d.node = services.Node
 	data, item, binding := d.data, d.item, d.binding
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	d.cancel = cancel
@@ -304,15 +306,16 @@ func (d *feedbackDocument) request(c *ui.Context, b *boardView, services view.Se
 			// require a later refresh and are rate-limited for this selection.
 			if retry {
 				d.stopRetry = c.After(time.Second, func() {
-					if d.data == data && binding == b.bindingID() {
+					current, currentBinding := b.boundServices()
+					if d.data == data && binding == currentBinding {
 						d.stopRetry = nil
-						d.request(c, b, b.getServices(), false)
+						d.request(c, b, current, false)
 					}
 				})
 			} else {
 				d.retryAfter = c.Now().Add(3 * time.Second)
 			}
-			fallback := *data.Peek()
+			fallback := feedbackResult{Detail: service.FallbackTriageDetail(item)}
 			if err != nil {
 				fallback.Warning = err.Error()
 			}
