@@ -6,8 +6,6 @@ import (
 	"image"
 	"image/png"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -79,33 +77,6 @@ func clipboardPNG(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.data.Bytes(), nil
-}
-
-// Share returns when the sheet opens, before the receiver has read the file.
-// Move the completed export into its own private directory under the system
-// cache, retaining the original extension for Android's MIME lookup.
-func shareImage(path, name string, share func(mygo.ShareOptions) error) (string, error) {
-	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
-		return "", document.ErrUnavailable
-	}
-	dir, err := os.MkdirTemp(filepath.Dir(path), "sailry-image-share-*")
-	if err != nil {
-		return "", err
-	}
-	file := filepath.Join(dir, name)
-	cleanup := func() {
-		os.Remove(file)
-		os.Remove(dir)
-	}
-	if err = os.Rename(path, file); err == nil {
-		err = share(mygo.ShareOptions{Files: []string{file}})
-	}
-	if err != nil {
-		cleanup()
-		return "", err
-	}
-	time.AfterFunc(time.Hour, cleanup)
-	return file, nil
 }
 
 type imageExport uint8

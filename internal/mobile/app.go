@@ -91,6 +91,7 @@ type app struct {
 }
 
 func Start() {
+	go cleanupImageShares()
 	i18n.Set(mygo.App.Locale())
 	a := newApp()
 	off := mygo.App.OnLocaleChanged(func(tag string) { i18n.Set(tag); a.localeChanged() })

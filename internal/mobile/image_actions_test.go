@@ -113,5 +113,99 @@ func TestShareImageLifetime(t *testing.T) {
 		if failure == nil && (err != nil || string(data) != "original") || failure != nil && !os.IsNotExist(err) {
 			t.Fatal("incorrect lifetime after the share sheet returned", err)
 		}
+		if failure != nil {
+			if _, err := os.Stat(filepath.Dir(shared)); !os.IsNotExist(err) {
+				t.Fatal("failed handoff left its directory", err)
+			}
+			continue
+		}
+		now := time.Now()
+		expireImageShares(root, "", now.Add(imageShareLifetime/2))
+		if _, err := os.Stat(shared); err != nil {
+			t.Fatal("startup reclaimed an active share", err)
+		}
+		expireImageShares(root, "", now.Add(2*imageShareLifetime))
+		if _, err := os.Stat(filepath.Dir(shared)); !os.IsNotExist(err) {
+			t.Fatal("startup retained an expired handoff", err)
+		}
+	}
+}
+
+func TestImageShareCleanupBoundaries(t *testing.T) {
+	root := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	newShare := func() string {
+		t.Helper()
+		path := filepath.Join(root, "export")
+		must(os.WriteFile(path, []byte("image"), 0600))
+		file, err := shareImage(path, "picture.png", func(mygo.ShareOptions) error { return nil })
+		must(err)
+		return file
+	}
+	legacy := filepath.Join(root, "sailry-image-share-123")
+	must(os.Mkdir(legacy, 0700))
+	unmarked := newShare()
+	must(os.Remove(filepath.Join(filepath.Dir(unmarked), imageShareMarker)))
+	extra := newShare()
+	other := filepath.Join(filepath.Dir(extra), "unrelated")
+	must(os.WriteFile(other, []byte("other"), 0600))
+	changed := newShare()
+	later := time.Now().Add(time.Minute)
+	must(os.Chtimes(changed, later, later))
+	wrongMarker := newShare()
+	must(os.WriteFile(filepath.Join(filepath.Dir(wrongMarker), imageShareMarker), []byte("someone-else/picture.png"), 0600))
+	expired := newShare()
+	expireImageShares(root, "", time.Now().Add(2*imageShareLifetime))
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Fatal("valid expired handoff was skipped", err)
+	}
+	for _, path := range []string{legacy, unmarked, extra, other, changed, wrongMarker} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("unexpected deletion of %q: %v", path, err)
+		}
+	}
+}
+
+func TestImageShareCleanupSkipsLinks(t *testing.T) {
+	for _, kind := range []string{"cache", "directory", "marker", "image"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "export")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := shareImage(path, "photo.jpg", func(mygo.ShareOptions) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := file
+			switch kind {
+			case "cache":
+				link = filepath.Join(root, imageShareCache)
+			case "directory":
+				link = filepath.Dir(file)
+			case "marker":
+				link = filepath.Join(filepath.Dir(file), imageShareMarker)
+			}
+			target := filepath.Join(root, "unrelated")
+			if err := os.Rename(link, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			expireImageShares(root, "", time.Now().Add(2*imageShareLifetime))
+			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatal("cleanup removed a link", err)
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != "original" {
+				t.Fatal("cleanup followed a link", err)
+			}
+		})
 	}
 }
