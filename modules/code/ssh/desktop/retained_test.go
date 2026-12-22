@@ -250,3 +250,50 @@ func TestSSHRetainsTerminalAndPathDuringTransfer(t *testing.T) {
 		t.Fatalf("releases=%d/%d", releases, closes)
 	}
 }
+
+func TestSSHHeaderFollowsCurrentPage(t *testing.T) {
+	services := view.Services{MountTerminal: func(protocol.TerminalID, func(view.TerminalInfo) bool) view.Terminal { return view.Terminal{} }}
+	p := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+	defer p.close()
+	other := newSSHPage(t.Context(), services, nil, newSSHSidebar())
+	defer other.close()
+	id := protocol.SshID{1}
+	p.profiles = []protocol.SshProfile{{ID: id, Name: "First host"}}
+	p.activeTerminal = protocol.TerminalID{1}
+	p.terminals = []protocol.TerminalInfo{{ID: p.activeTerminal, Ssh: &id}}
+	p.publish()
+	slots := p.slots()
+	if slots.HeaderKey == "" || slots.HeaderKey == other.slots().HeaderKey {
+		t.Fatal("missing per-page header identity")
+	}
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Dynamic(func() {
+			ui.Row().Children(func() { slots.Title(c); slots.Tabs(c); slots.Header(c) })
+		})
+	}, 800, 100)
+	defer tt.Close()
+	defer checkSSHSignals(t, tt)
+	tt.SetLocale("en")
+	check := func(label string, locked bool) {
+		t.Helper()
+		tt.Frame()
+		button, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "ssh_sftp"))
+		if !ok || button.Disabled != locked || !tt.HasText(label) || slots.HeaderKey != p.slots().HeaderKey {
+			t.Fatalf("stale SSH header: found=%t disabled=%t want=%t texts=%v", ok, button.Disabled, locked, tt.Texts())
+		}
+	}
+	check("First host", false)
+	p.profiles = []protocol.SshProfile{{ID: id, Name: "Renamed host"}}
+	p.connected = false
+	p.publish()
+	check("Renamed host", true)
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "ssh_sftp")); !ok {
+		t.Fatalf("stale localized header: %v", tt.Texts())
+	}
+}

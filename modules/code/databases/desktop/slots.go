@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"fmt"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -15,6 +17,7 @@ import (
 func (w *dbWorkspace) slots() native.WorkspaceSlots {
 	id := w.active.Peek()
 	slots := native.WorkspaceSlots{
+		HeaderKey:     fmt.Sprintf("%p", w),
 		PreferenceKey: preferenceKey, MinNavigationWidth: 220, MinDetailsWidth: 320,
 		Navigation: w.sidebar.render,
 		Title:      func(c *ui.Context) { ui.Text(i18n.T(c, "db_title")).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) },

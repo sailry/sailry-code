@@ -332,3 +332,46 @@ func TestDatabaseRetainedWorkspace(t *testing.T) {
 		t.Fatalf("mounts=%d, editor still open=%v", mounts, w.editor != nil)
 	}
 }
+
+func TestDatabaseHeaderFollowsCurrentWorkspace(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	other := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer other.close()
+	w.profiles = []protocol.DatabaseProfile{{ID: protocol.DatabaseID{1}, Name: "First DB"}, {ID: protocol.DatabaseID{2}, Name: "Next DB"}}
+	w.connected, w.opened = true, w.profiles[0].ID
+	w.publish(changeConnection | changePending)
+	slots := w.slots()
+	if slots.HeaderKey == "" || slots.HeaderKey == other.slots().HeaderKey {
+		t.Fatal("missing per-workspace header identity")
+	}
+	cat := i18n.New(workspaceLocales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		ui.Dynamic(func() {
+			ui.Row().Children(func() { slots.Title(c); slots.Tabs(c); slots.Header(c) })
+		})
+	}, 800, 100)
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.SetLocale("en")
+	check := func(label string, locked bool) {
+		t.Helper()
+		tt.Frame()
+		button, ok := tt.AccessByRole(ui.RoleButton, cat.In("en", "db_refresh"))
+		if !ok || button.Disabled != locked || !tt.HasText(label) || slots.HeaderKey != w.slots().HeaderKey {
+			t.Fatalf("stale database header: found=%t disabled=%t want=%t texts=%v", ok, button.Disabled, locked, tt.Texts())
+		}
+	}
+	check("First DB", false)
+	w.connected, w.opened = false, w.profiles[1].ID
+	w.publish(changeConnection | changePending)
+	check("Next DB", true)
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, cat.In("zh-CN", "db_refresh")); !ok {
+		t.Fatalf("stale localized header: %v", tt.Texts())
+	}
+}

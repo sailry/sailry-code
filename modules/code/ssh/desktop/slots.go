@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -14,6 +16,7 @@ func (p *sshPage) slots() native.WorkspaceSlots {
 	s := p.bindings()
 	shape := s.shape
 	slots := native.WorkspaceSlots{
+		HeaderKey:          fmt.Sprintf("%p", p),
 		PreferenceKey:      preferenceKey,
 		MinNavigationWidth: 220,
 		MinDetailsWidth:    320,
