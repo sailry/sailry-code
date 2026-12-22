@@ -79,6 +79,8 @@ func intakePage(b *boardView) native.NativePage {
 				return native.WindowBinding{}
 			}
 			v := &intakeWindow{b: b, app: w.App, tab: pendingTab, folded: make(map[string]bool)}
+			// A new window binding owns a different open callback even on the same node.
+			headerScope := fmt.Sprintf("%s/%p", services.Node, v)
 			open := func(tab string) {
 				v.switchTab(tab)
 				v.query, v.filterSource, v.filterOwner = "", "", ""
@@ -107,18 +109,24 @@ func intakePage(b *boardView) native.NativePage {
 					n, _ := b.intakeData("")
 					label := i18n.T(c, "tasks_project_feedback")
 					selected := v.tab != sourcesTab && !v.reporting()
+					count := fmt.Sprint(n)
+					sourcesLabel := i18n.T(c, sourcesTab)
+					sourcesSelected := w.App.Page == intakePageID && v.tab == sourcesTab
 					return []native.SidebarSection{{Key: "task-inbox", Top: true,
+						// Delivery settings subscribe to binding, access and editor changes directly.
+						HeaderActionsKey: fmt.Sprintf("%s/%t/%s", headerScope, sourcesSelected, sourcesLabel),
 						HeaderActions: func(c *ui.Context, muted style.Color) {
 							renderDeliverySettings(c, b, services.Node)
-							kit.IconButton(c, icons.Plug, i18n.T(c, sourcesTab), 32, w.App.Page == intakePageID && v.tab == sourcesTab).Key("sources").OnClick(func() { open(sourcesTab) })
+							kit.IconButton(c, icons.Plug, sourcesLabel, 32, sourcesSelected).Key("sources").OnClick(func() { open(sourcesTab) })
 						},
-						Rows: []native.SidebarSectionRow{{Key: "inbox", Title: label, Selected: selected, Description: fmt.Sprintf("%s %d", label, n),
+						Rows: []native.SidebarSectionRow{{Key: "inbox", Title: label, Selected: selected, Description: label + " " + count,
 							Open: func() { v.openInbox(); w.App.Notify() }, LeadingKey: "inbox", Leading: func(c *ui.Context) {
 								ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Icon(icons.Inbox).Style(style.FontSize(19)) })
 							},
+							TrailingKey: count,
 							Trailing: func(c *ui.Context) {
 								if n > 0 {
-									kit.Tag(c, fmt.Sprint(n))
+									kit.Tag(c, count)
 								}
 							},
 						}, {Key: "project-reports", Title: i18n.T(c, "tasks_project_reports"), Selected: v.reporting(),
