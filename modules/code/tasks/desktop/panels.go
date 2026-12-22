@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -923,28 +924,84 @@ func renderTaskDetailPanel(c *ui.Context, bv *boardView, router *taskLinkRouter,
 	renderTaskDetail(c, bv, router, tab, false)
 }
 
+// A board publication can concern an entirely different task. Keep the
+// mounted document until one of its own inputs changes.
+type taskDocument struct {
+	item                            service.Item
+	binding                         uint64
+	found, busy, known              bool
+	project, reviewer, sessionTitle string
+	owner                           executorMeta
+	node                            protocol.NodeID
+	session                         protocol.SessionID
+}
+
+func (b *boardView) document(id uint64) taskDocument {
+	item, found := b.item(id)
+	d := taskDocument{item: item, binding: b.bindingID(), found: found}
+	if found {
+		d.project = b.projectName(item.Project)
+		d.owner, _ = b.executorInfo(cmp.Or(item.ContactExecutor(), item.SourceGroup))
+		if b.itemIsPreReviewing(item) && !item.PendingDeliveryCheck() {
+			r, _ := b.executorInfo(cmp.Or(item.ReviewerRole, item.SourceGroup, item.ContactExecutor()))
+			d.reviewer = r.Name
+		}
+		d.node, d.session = b.process(item)
+		d.sessionTitle, d.busy, d.known = b.sessionActivity(d.node, d.session)
+	}
+	return d
+}
+
+func sameTaskDocument(a, b taskDocument) bool {
+	return a.item == b.item && a.binding == b.binding && a.found == b.found &&
+		a.busy == b.busy && a.known == b.known && a.project == b.project && a.reviewer == b.reviewer &&
+		a.sessionTitle == b.sessionTitle && a.node == b.node && a.session == b.session &&
+		a.owner.Key == b.owner.Key && a.owner.Kind == b.owner.Kind && a.owner.ID == b.owner.ID &&
+		a.owner.Name == b.owner.Name && a.owner.Icon == b.owner.Icon && slices.Equal(a.owner.MemberAvatars, b.owner.MemberAvatars)
+}
+
+type taskDetailLayout struct {
+	inset             float32
+	split, pairFields bool
+}
+
 func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab native.PanelTab, dialog bool) {
 	projection := bv.observe(c)
 	scroll := ui.NewScrollState()
 	var selection *taskAskSelectionState
 	var selectedRevision, selectedBinding uint64
-	ui.Dynamic(func() {
+	id, _ := strconv.ParseUint(strings.TrimPrefix(tab.ID, "task:"), 10, 64)
+	detail := projection.detail(id)
+	document := ui.NewMemoFunc(func() taskDocument {
 		projection.data.read()
+		return bv.document(id)
+	}, sameTaskDocument)
+	layout := ui.NewMemo(func() taskDetailLayout {
+		w := c.Size().Get().Width
+		if dialog {
+			if wideTaskDialog(w) {
+				return taskDetailLayout{inset: 24, split: true}
+			}
+			return taskDetailLayout{inset: 16, pairFields: w >= 432}
+		}
+		if w >= 360 {
+			return taskDetailLayout{inset: 18}
+		}
+		return taskDetailLayout{inset: kit.PanelInset}
+	})
+	ui.Dynamic(func() {
 		pal := theme.Of(c)
 		faint := pal.SecondaryInk()
-		rawID := strings.TrimPrefix(tab.ID, "task:")
-		id, _ := strconv.ParseUint(rawID, 10, 64)
-		detail := projection.detail(id)
-		item, found := bv.item(id)
-		if !found {
+		doc := document.Get()
+		item := doc.item
+		if !doc.found {
 			ui.Column().Key("not-found").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
 				ui.Text(i18n.T(c, "tasks_detail_not_found")).Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
 			})
 			return
 		}
-		projName := bv.projectName(item.Project)
-
-		running := bv.itemHasRunningSession(item)
+		projName := doc.project
+		running := doc.busy
 		reviewing := bv.itemIsPreReviewing(item)
 		waitingInput := !item.Finished() && strings.TrimSpace(item.NeedsInput) != ""
 
@@ -962,20 +1019,12 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 			selection = newAskSelection()
 			selectedRevision, selectedBinding = item.Revision, binding
 		}
-		inset := float32(kit.PanelInset)
-		size := c.Size().Get()
+		l := layout.Get()
+		inset := l.inset
 		if dialog {
-			panel.Style(style.MaxHeight(min(size.Height-52, 680)))
-			if wideTaskDialog(size.Width) {
-				inset = 24
-			} else {
-				inset = 16
-			}
+			panel.Style(style.MaxHeight(func() float32 { return min(c.Size().Get().Height-52, 680) }))
 		} else {
 			panel.Style(style.Height(style.Fill))
-			if size.Width >= 360 {
-				inset = 18
-			}
 		}
 		panel.Children(func() {
 			header := ui.Row().Key("top").Style(style.Width(style.Fill), style.MinWidth(0), style.Height(44), style.Padding(12, inset, 4, inset), style.Shrink(0), style.Align(style.Center), style.Gap(8))
@@ -1017,8 +1066,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					if !dialog {
 						ui.Text(title).Key("title").Ref(&titleRef).Style(style.Width(style.Fill), style.MinWidth(0), style.FontSize(kit.PageTitleFont), style.LineHeight(1.4), style.TextColor(pal.Foreground))
 						ui.Row().Key("meta").Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true), style.Gap(12), style.Align(style.Center), style.Margin(8, 0, 0, 0)).Children(func() {
-							execKey := cmp.Or(item.ContactExecutor(), item.SourceGroup)
-							if meta, ok := bv.executorInfo(execKey); ok && meta.Name != "" {
+							if meta := doc.owner; meta.Name != "" {
 								ui.Row().Key("exec").Style(style.MinWidth(0), style.Shrink(1), style.Gap(6), style.Align(style.Center)).Children(func() {
 									if meta.Kind == "group" {
 										kit.SquadAvatar(c, meta.ID, meta.MemberAvatars, 18)
@@ -1054,10 +1102,9 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					}
 					// The Bot is preparing the delivery summary.
 					if reviewing && !item.PendingDeliveryCheck() {
-						reviewerKey := cmp.Or(item.ReviewerRole, item.SourceGroup, item.ContactExecutor())
 						bodyText := i18n.T(c, "tasks_pre_review_detail_body_generic")
-						if meta, ok := bv.executorInfo(reviewerKey); ok && strings.TrimSpace(meta.Name) != "" {
-							bodyText = i18n.T(c, "tasks_pre_review_detail_body", "reviewer", meta.Name)
+						if strings.TrimSpace(doc.reviewer) != "" {
+							bodyText = i18n.T(c, "tasks_pre_review_detail_body", "reviewer", doc.reviewer)
 						}
 						ui.Column().Key("pre-review").Style(style.Width(style.Fill), style.Gap(6), style.Padding(12, 14), style.Radius(pal.RadiusLg), style.Margin(14, 0, 0, 0), style.Background(pal.Info.Alpha(0.06)), style.BorderWidth(1), style.BorderColor(pal.Info.Alpha(0.35))).Children(func() {
 							ui.Row().Key("head").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -1116,8 +1163,8 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 					})
 					mdSection("delivery", i18n.T(c, "tasks_detail_delivery"), item.Delivery, 260)
 					mdSection("pending-delivery", i18n.T(c, "tasks_detail_pending_delivery"), item.PendingDelivery, 260)
-					if node, session := bv.process(item); session != (protocol.SessionID{}) && router != nil {
-						liveTitle, busy, known := bv.sessionActivity(node, session)
+					if node, session := doc.node, doc.session; session != (protocol.SessionID{}) && router != nil {
+						liveTitle, busy, known := doc.sessionTitle, doc.busy, doc.known
 						sessTitle := cmp.Or(strings.TrimSpace(liveTitle), title)
 						if sessTitle == "" || dialog && sessTitle == title {
 							sessTitle = i18n.T(c, "tasks_detail_sessions")
@@ -1232,7 +1279,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 				})
 			}
 			if dialog {
-				renderTaskDialogBody(c, bv, item, projName, inset, size.Width, body)
+				renderTaskDialogBody(c, doc, l, body)
 			} else {
 				kit.InspectorScroll(c).TrackScroll(scroll).Key("task-detail-scroll").Style(style.Padding(4, inset, 20, inset)).Children(body)
 			}
@@ -1244,7 +1291,7 @@ func renderTaskDetail(c *ui.Context, bv *boardView, router *taskLinkRouter, tab 
 				ui.Dynamic(func() {
 					projection.access.read()
 					detail.review.read()
-					renderTaskDecisionFooter(c, bv, item, ask, mdProps, inset, dialog, size.Width)
+					renderTaskDecisionFooter(c, bv, item, ask, mdProps, inset, dialog, l.split)
 				})
 			} else if options {
 				taskDecisionBar(c, "ask-footer", inset, dialog).Children(func() {
@@ -1263,7 +1310,7 @@ func taskDecisionBar(c *ui.Context, key string, inset float32, dialog bool) ui.E
 	return footer
 }
 
-func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog bool, width float32) {
+func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, ask string, props kit.MarkdownProps, inset float32, dialog, inline bool) {
 	label, act := taskReviewAction(c, bv, item, bv.canWriteTasks())
 	binding := bv.bindingID()
 	canCancel := !item.Finished() && bv.canWriteTasks()
@@ -1271,7 +1318,7 @@ func renderTaskDecisionFooter(c *ui.Context, bv *boardView, item service.Item, a
 		return
 	}
 	pal := theme.Of(c)
-	inline := dialog && wideTaskDialog(width)
+
 	footer := taskDecisionBar(c, "footer", inset, dialog)
 	if inline {
 		footer.Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.End))

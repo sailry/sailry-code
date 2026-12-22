@@ -184,6 +184,10 @@ func (v *intakeWindow) render(c *ui.Context) {
 				}
 				wrap := ui.Column().Key(v.tab).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 				wrap.Children(func() {
+					layout := ui.NewMemo(func() intakeRowLayout {
+						w := wrap.Size().Get().Width
+						return intakeRowLayout{w >= 475, w >= 760 || v.reporting() && w >= 470}
+					})
 					rows := v.rows
 					display := slices.Clone(v.display)
 					ui.List(display, func(idx int) string {
@@ -192,22 +196,30 @@ func (v *intakeWindow) render(c *ui.Context) {
 						}
 						return rows[idx].key
 					}, func(idx int, row ui.ListRow) {
-						ui.Dynamic(func() {
+						state := ui.NewMemo(func() intakeRowState {
+							if idx < 0 {
+								return intakeRowState{}
+							}
 							i := row.Index()
 							v.selectionChanged.read()
-							if v.tab == sourcesTab {
+							r := intakeRowState{picked: v.picked(rows[idx].key)}
+							r.divider = i+1 < len(display) && display[i+1] >= 0 && !v.picked(rows[display[i+1]].key)
+							if rows[idx].tab == sourcesTab {
 								projection.polling.read()
+								r.polling = v.b.sourcePolling(rows[idx].source)
 							}
-							parent := wrap.Size().Get().Width
-
-							divider := idx >= 0 && i+1 < len(display) && display[i+1] >= 0 && !v.picked(rows[display[i+1]].key)
+							return r
+						})
+						ui.Dynamic(func() {
+							r := state.Get()
+							divider := r.divider
 							bottom := float32(2)
 							if divider {
 								bottom--
 							}
 							ui.Column().Key("content").Style(style.Width(style.Fill), style.Padding(0, 0, bottom, 0)).Children(func() {
 								if idx >= 0 {
-									v.row(c, rows[idx], parent)
+									v.row(c, rows[idx], layout.Get(), r)
 									if divider {
 										ui.Box().Key("divider").Style(style.Height(1), style.Margin(0, 8, 0, 54), style.Background(func() style.Color { return theme.Of(c).Separator() }))
 									}
@@ -296,14 +308,17 @@ func (v *intakeWindow) render(c *ui.Context) {
 				}
 			})
 			title := i18n.T(c, "tasks_remove_source")
+			hint := i18n.T(c, "tasks_remove_hint")
+			cancel := i18n.T(c, "tasks_charter_cancel")
+			confirm := i18n.T(c, "tasks_sources_delete")
 			kit.Dialog(c, open, func(panel ui.Element) {
 				panel.Label(title).Style(style.Width(420))
 				kit.DialogHeader(c, title)
 				ui.Text(feedLabel(src)).Style(style.FontSize(kit.RowFont), style.Width(style.Fill))
-				ui.Text(i18n.T(c, "tasks_remove_hint")).Style(style.FontSize(kit.RowFont), style.Width(style.Fill), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
+				ui.Text(hint).Style(style.FontSize(kit.RowFont), style.Width(style.Fill), style.TextColor(func() style.Color { return theme.Of(c).MutedForeground }))
 				kit.DialogFooter(c, func() {
-					kit.Secondary(c, i18n.T(c, "tasks_charter_cancel")).Key("cancel").OnClick(closeDialog)
-					kit.PrimaryBusy(c, i18n.T(c, "tasks_sources_delete"), !v.b.canWriteTasks(), false).Key("confirm").OnClick(func() {
+					kit.Secondary(c, cancel).Key("cancel").OnClick(closeDialog)
+					kit.PrimaryBusy(c, confirm, !v.b.canWriteTasks(), false).Key("confirm").OnClick(func() {
 						if binding != v.b.bindingID() || !v.b.canWriteTasks() {
 							return
 						}
@@ -350,9 +365,12 @@ func intakeTag(c *ui.Context, key string) {
 	kit.Tag(c, i18n.T(c, key)).Style(style.Radius(5), style.Padding(1, 6), style.TextColor(tone), style.Background(tone.Alpha(.09)), style.Shrink(0))
 }
 
-func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
+type intakeRowLayout struct{ source, owner bool }
+type intakeRowState struct{ picked, divider, polling bool }
+
+func (v *intakeWindow) row(c *ui.Context, r intakeRow, layout intakeRowLayout, state intakeRowState) {
 	p := theme.Of(c)
-	if r.tab == sourcesTab && v.b.sourcePolling(r.source) {
+	if state.polling {
 		r.status = "tasks_sync_busy"
 	}
 	label := i18n.T(c, r.status)
@@ -393,8 +411,8 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 	if r.feedback != nil || r.notice != nil {
 		line.ContextMenu(func(m *ui.Menu) { v.inboxMenu(c, m, r) })
 	}
-	line.AccessSelected(v.picked(r.key))
-	if v.picked(r.key) {
+	line.AccessSelected(state.picked)
+	if state.picked {
 		line.Style(style.Background(p.Primary.Alpha(.11)))
 		titleColor = p.Primary
 	} else {
@@ -433,13 +451,13 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 					intakeTag(c, r.status)
 				}
 				if r.feedback != nil {
-					if width < 475 {
+					if !layout.source {
 						name = ""
 					}
 					feedbackMetaRow(c, feedbackPreview(c, *r.feedback, name), true)
 					return
 				}
-				if name != "" && width >= 475 {
+				if name != "" && layout.source {
 					ui.Text(name).Style(style.FontSize(kit.RowFont), style.TextColor(p.MutedForeground), style.MaxWidth(style.Percent(28)), style.SingleLine(true), style.Ellipsis("…"))
 					if r.body != "" {
 						ui.Box().Style(style.Width(1), style.Height(13), style.Background(p.Input))
@@ -467,7 +485,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 			if found {
 				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 					renderExecutorAvatar(c, meta, 18)
-					if width >= 760 || v.reporting() && width >= 470 {
+					if layout.owner {
 						ui.Text(meta.Name).Style(style.FontSize(kit.RowFont), style.TextColor(p.MutedForeground), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
@@ -479,13 +497,26 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, width float32) {
 func (v *intakeWindow) details(c *ui.Context) {
 	projection := v.b.observe(c)
 	doc := newFeedbackDocument()
+	type detailSelection struct {
+		row      *intakeRow
+		group    uint64
+		multiple bool
+	}
+	selected := ui.NewMemo(func() detailSelection {
+		projection.data.read()
+		rev := v.selectionChanged.read()
+		r := v.choose(c)
+		if v.tab == pendingTab && len(v.selection.keys) > 1 {
+			return detailSelection{row: r, group: rev, multiple: true}
+		}
+		return detailSelection{row: r}
+	})
 	ui.Dynamic(func() {
 		projection.data.read()
 		projection.access.read()
-		v.selectionChanged.read()
 		p := theme.Of(c)
-		r := v.choose(c)
-		multiple := v.tab == pendingTab && len(v.selection.keys) > 1
+		selection := selected.Get()
+		r, multiple := selection.row, selection.multiple
 		if r == nil || r.feedback == nil || multiple || v.reporting() {
 			doc.reset()
 		}

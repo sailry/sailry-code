@@ -305,6 +305,9 @@ func TestIntakeDialogsCloseOnBindingSwitch(t *testing.T) {
 	v.modal = 42
 	v.modalChanged.bump()
 	tt.Frame()
+	if reads := tt.Untracked(); len(reads) != 0 {
+		t.Fatalf("untracked dialog bindings: %v", reads)
+	}
 	s.Node = protocol.NodeID{2}
 	b.attachSlotContext(s, nil)
 	tt.Frame()

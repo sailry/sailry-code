@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	service "github.com/sailry/sailry-code/modules/code/tasks/service"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/icons"
@@ -25,12 +24,13 @@ func wideTaskDialog(w float32) bool {
 
 // The document and properties share the available height. Only the body
 // scrolls, leaving the task identity and decision controls in place.
-func renderTaskDialogBody(c *ui.Context, bv *boardView, item service.Item, project string, inset, w float32, body func()) {
+func renderTaskDialogBody(c *ui.Context, doc taskDocument, layout taskDetailLayout, body func()) {
 	p := theme.Of(c)
-	meta, known := bv.executorInfo(cmp.Or(item.ContactExecutor(), item.SourceGroup))
-	hasOwner := known && meta.Name != ""
+	item, project, meta := doc.item, doc.project, doc.owner
+	inset, split := layout.inset, layout.split
+	hasOwner := meta.Name != ""
 	hasProperties := hasOwner || project != "" || item.UpdatedAt > 0 || item.Branch != "" || item.ExternalRefs.Len() > 0
-	split := wideTaskDialog(w)
+
 	properties := func() {
 		attrs := ui.Column().Key("properties").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Padding(18, 20))
 		if !split {
@@ -39,7 +39,7 @@ func renderTaskDialogBody(c *ui.Context, bv *boardView, item service.Item, proje
 		attrs.Children(func() {
 			field := func(key string, value func()) {
 				group := ui.Column().Key(key).Style(style.MinWidth(0), style.Gap(4))
-				if !split && w >= 432 {
+				if layout.pairFields {
 					group.Style(style.Width(style.Percent(46)))
 				} else {
 					group.Style(style.Width(style.Fill))

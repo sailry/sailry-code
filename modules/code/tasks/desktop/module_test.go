@@ -1099,6 +1099,18 @@ func TestStructuredNeedsInputAskButtonsAndMarkdownRendering(t *testing.T) {
 	detailTester.SetLocale("en")
 	detailTester.Frame()
 
+	for i := range 4 {
+		before := len(detailTester.Remakes())
+		detailTester.Resize(640+float32(i), 720+float32(i))
+		bv.notifyProjections(boardChange{})
+		detailTester.Frame()
+		for _, remake := range detailTester.Remakes()[before:] {
+			if strings.Contains(remake.At, "/panels.go:") && remake.Retired > 0 {
+				t.Fatalf("unchanged task detail replaced on resize or board publication: %+v", remake)
+			}
+		}
+	}
+
 	for _, txt := range detailTester.Texts() {
 		if strings.Contains(txt, "sailry-task://1") {
 			t.Fatalf("raw markdown URL leaked in NeedsInput decision box: %q", txt)

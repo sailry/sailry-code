@@ -44,6 +44,15 @@ func TestFeedbackListSelection(t *testing.T) {
 	tt.SetLocale("en")
 	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
 	frame()
+	start := len(tt.Remakes())
+	tt.Resize(1241, 750)
+	v.selectionChanged.bump()
+	frame()
+	for _, r := range tt.Remakes()[start:] {
+		if strings.Contains(r.At, "/intake_list.go:") && r.Retired != 0 {
+			t.Fatalf("unchanged intake rows replaced: %+v", r)
+		}
+	}
 	pick := func(i int, mods ui.Modifiers, n int) {
 		t.Helper()
 		tt.HoldModifiers(mods)
