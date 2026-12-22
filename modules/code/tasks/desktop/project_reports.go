@@ -174,6 +174,13 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 	s, binding := v.b.boundServices()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancelRead, r.loading = cancel, true
+	fail := func(problem string) {
+		changed := r.updated.IsZero() || r.problem != problem
+		r.updated, r.problem = time.Now(), problem
+		if changed {
+			r.rowsChanged.bump()
+		}
+	}
 	apply := func(c *ui.Context, data service.ProjectReports, err error) {
 		if ctx.Err() != nil {
 			return
@@ -182,14 +189,12 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		if binding != v.b.bindingID() {
 			return
 		}
-		ready := !r.updated.IsZero() && r.problem == ""
-		r.updated = time.Now()
-		r.problem = ""
 		if err != nil {
-			r.problem = err.Error()
-			r.rowsChanged.bump()
+			fail(err.Error())
 			return
 		}
+		ready := !r.updated.IsZero() && r.problem == ""
+		r.updated, r.problem = time.Now(), ""
 		// Compare indexed rows so a project rename still updates its label
 		// even when the report payload itself has not changed.
 		previous, plans, history := r.data, r.plans, r.history
@@ -217,9 +222,7 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		c.Post(func() { apply(c, data, err) })
 	}) {
 		r.stopRead()
-		defer r.rowsChanged.bump()
-		r.updated = time.Now()
-		r.problem = i18n.T(c, "tasks_plan_unavailable")
+		fail(i18n.T(c, "tasks_plan_unavailable"))
 	}
 }
 

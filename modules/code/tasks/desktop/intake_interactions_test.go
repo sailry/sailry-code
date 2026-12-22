@@ -230,11 +230,15 @@ func TestReportsDeliveredToOwningWindow(t *testing.T) {
 	b.fetching = true
 	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
 	var jobs []func()
+	var failure error
 	b.services.Async = func(f func()) bool { jobs = append(jobs, f); return true }
 	b.services.Post = func(func(*ui.Context)) bool { return false }
 	b.services.Execute = func(_ context.Context, req protocol.Request) (protocol.Output, error) {
 		if req.Command.Data.(*protocol.NativeModuleCall).Action != "project_reports" {
 			t.Fatal(req.Command)
+		}
+		if failure != nil {
+			return protocol.Output{}, failure
 		}
 		raw, err := json.Marshal(service.ProjectReports{Plans: []service.ReportPlan{{ID: "daily", Name: "Daily report"}}})
 		return protocol.Output{Data: protocol.NativeModuleResult{Output: raw}}, err
@@ -256,21 +260,45 @@ func TestReportsDeliveredToOwningWindow(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	tt.Frame()
-	v.reports.updated = time.Now().Add(-time.Minute)
-	tt.Advance(16 * time.Second)
-	if len(jobs) != 2 {
-		t.Fatalf("poll requests = %d", len(jobs))
+	poll := func() {
+		t.Helper()
+		n := len(jobs)
+		v.reports.updated = time.Now().Add(-time.Minute)
+		tt.Advance(16 * time.Second)
+		if len(jobs) != n+1 {
+			t.Fatalf("expected one report poll, got %d", len(jobs)-n)
+		}
+		jobs[n]()
+		tt.Frame()
 	}
 	before := len(tt.Remakes())
-	jobs[1]()
-	tt.Frame()
+	poll()
 	if v.reports.loading || !tt.HasText("Daily report") {
 		t.Fatal("report poll did not settle")
 	}
+	b.invalidate()
+	tt.Frame()
 	for _, r := range tt.Remakes()[before:] {
 		if r.Remade() && strings.Contains(r.At, "/tasks/desktop/") {
 			t.Fatalf("identical report poll replaced UI: %+v", r)
 		}
+	}
+	failure = fmt.Errorf("report service offline")
+	poll()
+	if v.reports.problem == "" || !tt.HasText("Daily report") {
+		t.Fatal("poll error missing or cached report lost")
+	}
+	before = len(tt.Remakes())
+	poll()
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && strings.Contains(r.At, "/tasks/desktop/") {
+			t.Fatalf("identical poll error replaced UI: %+v", r)
+		}
+	}
+	failure = nil
+	poll()
+	if v.reports.problem != "" || !tt.HasText("Daily report") {
+		t.Fatal("report did not recover")
 	}
 }
 

@@ -147,8 +147,13 @@ func (v *intakeWindow) render(c *ui.Context) {
 		ui.Box().Style(style.Height(1), style.MarginX(kit.PanelInset), style.Background(func() style.Color { return theme.Of(c).Separator() }))
 		catalog := v.intakeCatalog(projection)
 		page := ui.NewMemo(func() *intakeRow {
-			projection.data.read()
 			v.tabs.read()
+			// Reports publish through rowsChanged in choose. Reading their
+			// index here would replay the last poll on the next board update.
+			if v.reporting() {
+				return nil
+			}
+			projection.data.read()
 			if rows := v.currentRows(); len(rows) > 0 {
 				return &rows[0]
 			}
