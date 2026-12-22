@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -164,7 +165,21 @@ func TestTerminalVariableDialog(t *testing.T) {
 		if err := tester.Click(testCatalog.In("en", field.key)); err != nil {
 			t.Fatal(err)
 		}
-		tester.Type(field.value)
+		tester.Type(field.value[:2])
+		tester.Frame()
+		start := len(tester.Remakes())
+		for range 3 {
+			state.Shells = slices.Clone(state.Shells)
+			terminalPageState(state).publish(state.Model)
+			state.Refresh()
+			tester.Frame()
+		}
+		for _, r := range tester.Remakes()[start:] {
+			if r.Remade() {
+				t.Fatalf("terminal draft rebuilt while typing: %+v", r)
+			}
+		}
+		tester.Type(field.value[2:])
 		tester.Frame()
 	}
 	if editor.Key != "SAILRY_TEST" || editor.Value != "blocked" {
