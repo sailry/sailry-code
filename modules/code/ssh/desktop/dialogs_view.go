@@ -15,8 +15,15 @@ import (
 func (p *sshPage) renderDialogs(c *ui.Context) {
 	p.sidebar.renderDialogs(c, p.sidebarCallbacks())
 	s := p.bindings()
-	ui.Dynamic(func() {
+	visible := ui.NewMemo(func() dialogState {
 		d := s.dialog.Get()
+		if d.importing == nil && !p.hasDialogOpen() {
+			return dialogState{}
+		}
+		return d
+	})
+	ui.Dynamic(func() {
+		d := visible.Get()
 		if d.editor != nil || d.transfer != nil {
 			s.projects.Get()
 		}

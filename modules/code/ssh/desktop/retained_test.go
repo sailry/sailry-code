@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,6 +11,38 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestSSHClosedDialogsIgnoreConnectionChanges(t *testing.T) {
+	p := newSSHPage(t.Context(), view.Services{}, newTransferStore(), newSSHSidebar())
+	defer p.close()
+	cat := i18n.New(Locales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		p.renderDialogs(c)
+	}, 800, 960)
+	defer tt.Close()
+	defer checkSSHSignals(t, tt)
+	tt.SetLocale("en")
+	tt.Frame()
+	before := len(tt.Remakes())
+	for _, connected := range []bool{true, false, true} {
+		p.connected = connected
+		p.publish()
+		tt.Frame()
+	}
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && strings.Contains(r.At, "/ssh/desktop/dialogs_view.go:") {
+			t.Fatalf("closed dialogs reacted to connection change: %+v", r)
+		}
+	}
+	p.openEditor(nil, "")
+	tt.Frame()
+	if !tt.HasText(cat.In("en", "ssh_new")) {
+		t.Fatalf("editor did not open: %v", tt.Texts())
+	}
+}
 
 func checkSSHSignals(t *testing.T, tt *ui.Tester) {
 	t.Helper()
