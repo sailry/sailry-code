@@ -113,7 +113,7 @@ func intakePage(b *boardView) native.NativePage {
 							kit.IconButton(c, icons.Plug, i18n.T(c, sourcesTab), 32, w.App.Page == intakePageID && v.tab == sourcesTab).Key("sources").OnClick(func() { open(sourcesTab) })
 						},
 						Rows: []native.SidebarSectionRow{{Key: "inbox", Title: label, Selected: selected, Description: fmt.Sprintf("%s %d", label, n),
-							Open: func() { v.openInbox(); w.App.Notify() }, Leading: func(c *ui.Context) {
+							Open: func() { v.openInbox(); w.App.Notify() }, LeadingKey: "inbox", Leading: func(c *ui.Context) {
 								ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Icon(icons.Inbox).Style(style.FontSize(19)) })
 							},
 							Trailing: func(c *ui.Context) {
@@ -122,7 +122,7 @@ func intakePage(b *boardView) native.NativePage {
 								}
 							},
 						}, {Key: "project-reports", Title: i18n.T(c, "tasks_project_reports"), Selected: v.reporting(),
-							Open: func() { v.reports.updated = time.Time{}; open(plansTab) }, Leading: func(c *ui.Context) {
+							Open: func() { v.reports.updated = time.Time{}; open(plansTab) }, LeadingKey: "clock", Leading: func(c *ui.Context) {
 								ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() { ui.Icon(icons.Clock).Style(style.FontSize(19)) })
 							}}},
 					}}
