@@ -200,6 +200,7 @@ func (w *dbWorkspace) renderEditorFields(c *ui.Context, ed *editorDraft) {
 
 func (w *dbWorkspace) renderSharingField(c *ui.Context, ed *editorDraft, scope *ui.Signal[string]) {
 	private, global, projectsLabel := i18n.T(c, "db_sharing_private"), i18n.T(c, "db_sharing_global"), i18n.T(c, "db_sharing_projects")
+	emptyLabel := i18n.T(c, "db_sharing_empty")
 	kit.Field(c, "sharing", i18n.T(c, "db_sharing_title"), "", func() {
 		ui.Column().Key("sharing-body").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.RadioGroup(func() {
@@ -210,26 +211,22 @@ func (w *dbWorkspace) renderSharingField(c *ui.Context, ed *editorDraft, scope *
 			ui.Show(func() bool { return scope.Get() == "projects" }, func() {
 				ui.ScrollView().Key("db-sharing-projects").Style(s.Width(s.Fill), s.MaxHeight(160)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.PaddingY(4)).Children(func() {
-						ui.Dynamic(func() {
-							projects := w.projectChoices.Get()
-							if len(projects) == 0 {
-								kit.EmptyBox(c, "empty", i18n.T(c, "db_sharing_empty"))
-								return
-							}
-							for _, project := range projects {
-								id := project.ID
-								checked := ui.NewSignal(slices.Contains(ed.projects, id))
-								ui.Checkbox(checked, project.Name).Key(id.String()).Disabled(w.lockedUI)
-								ui.Watch(checked.Get, func(on, _ bool) {
-									if on {
-										if !slices.Contains(ed.projects, id) {
-											ed.projects = append(ed.projects, id)
-										}
-									} else {
-										ed.projects = slices.DeleteFunc(ed.projects, func(k protocol.ProjectID) bool { return k == id })
+						ui.Show(func() bool { return len(w.projectChoices.Get()) == 0 }, func() {
+							kit.EmptyBox(c, "empty", emptyLabel)
+						})
+						ui.For(w.projectChoices.Get, func(project projectChoice) protocol.ProjectID { return project.ID }, func(project projectChoice) {
+							id := project.ID
+							checked := ui.NewSignal(slices.Contains(ed.projects, id))
+							ui.Checkbox(checked, project.Name).Key(id.String()).Disabled(w.lockedUI)
+							ui.Watch(checked.Get, func(on, _ bool) {
+								if on {
+									if !slices.Contains(ed.projects, id) {
+										ed.projects = append(ed.projects, id)
 									}
-								})
-							}
+								} else {
+									ed.projects = slices.DeleteFunc(ed.projects, func(k protocol.ProjectID) bool { return k == id })
+								}
+							})
 						})
 					})
 				})

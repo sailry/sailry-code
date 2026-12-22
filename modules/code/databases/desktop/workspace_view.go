@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"reflect"
+	"slices"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,10 +18,15 @@ type operationState struct {
 	running, unknown bool
 }
 
+type projectChoice struct {
+	ID   protocol.ProjectID
+	Name string
+}
+
 type workspaceUI struct {
 	profileRows                                 *ui.Signal[[]protocol.DatabaseProfile]
 	sshChoices                                  *ui.Signal[[]sshChoice]
-	projectChoices                              *ui.Signal[[]protocol.Project]
+	projectChoices                              *ui.Signal[[]projectChoice]
 	active                                      *ui.Signal[protocol.DatabaseID]
 	tabName                                     *ui.Signal[string]
 	catalogOpen, historyOpen                    *ui.Signal[bool]
@@ -39,8 +45,9 @@ func choices[T any]() *ui.Signal[[]T] {
 
 func (w *dbWorkspace) initUI() {
 	w.workspaceUI = workspaceUI{
-		profileRows: choices[protocol.DatabaseProfile](), sshChoices: choices[sshChoice](), projectChoices: choices[protocol.Project](),
-		active: ui.NewSignal(protocol.DatabaseID{}), tabName: ui.NewSignal(""),
+		profileRows: choices[protocol.DatabaseProfile](), sshChoices: choices[sshChoice](),
+		projectChoices: ui.NewSignalFunc([]projectChoice(nil), slices.Equal[[]projectChoice]),
+		active:         ui.NewSignal(protocol.DatabaseID{}), tabName: ui.NewSignal(""),
 		catalogOpen: ui.NewSignal(true), historyOpen: ui.NewSignal(false), catalogWidth: ui.NewSignal(float32(220)), resultsRatio: ui.NewSignal(float32(68)),
 		loading: ui.NewSignal(false), connecting: ui.NewSignal(false), lockedUI: ui.NewSignal(false), operation: ui.NewSignal(operationState{}),
 		catalogVersion: ui.NewSignal(uint64(0)), resultEpoch: ui.NewSignal(uint64(0)), historyVersion: ui.NewSignal(uint64(0)), resultPage: ui.NewSignal(0), logPage: ui.NewSignal(0),
@@ -54,7 +61,13 @@ func (w *dbWorkspace) publish(parts dbChange) {
 	if parts&changeProfiles != 0 {
 		w.profileRows.Set(w.profiles)
 		w.sshChoices.Set(w.ssh)
-		w.projectChoices.Set(w.projects)
+		// A catalog refresh may update paths and ownership without changing
+		// any sharing choice. Snapshot only the fields the editor displays.
+		projects := make([]projectChoice, len(w.projects))
+		for i, project := range w.projects {
+			projects[i] = projectChoice{ID: project.ID, Name: project.Name}
+		}
+		w.projectChoices.Set(projects)
 	}
 	if parts&changeConnection != 0 {
 		var id protocol.DatabaseID
