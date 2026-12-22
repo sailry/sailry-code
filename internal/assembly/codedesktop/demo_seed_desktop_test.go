@@ -257,7 +257,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 }
 
 // Drive successive unchanged shell publications, not just the first layout.
-// MyGo reports equivalent pointer keys separately from large repeated remounts.
+// A whole overview or settings group can be smaller than MyGo's 100-node
+// warning threshold. Check for recurring replacements down to a small group,
+// allowing a one-off load or a late layout measurement to settle.
 func checkDemoRefresh(t *testing.T, w *support.Window) {
 	t.Helper()
 	before := len(w.Tester.Remakes())
@@ -265,14 +267,14 @@ func checkDemoRefresh(t *testing.T, w *support.Window) {
 		w.Notify()
 		w.Tester.Frame()
 	}
-	large := make(map[string]int)
+	replacements := make(map[string]int)
 	for _, r := range w.Tester.Remakes()[before:] {
 		if r.Cause == ui.RemakeSameKey {
 			t.Errorf("equivalent key rebuilt %s on frame %d", r.At, r.Frame)
 		}
-		if r.Remade() && r.Inside == "" && r.Made > 100 {
-			large[r.At]++
-			if large[r.At] == 3 {
+		if r.Remade() && r.Inside == "" && r.Made >= 20 {
+			replacements[r.At]++
+			if replacements[r.At] == 3 {
 				t.Errorf("unchanged refresh repeatedly rebuilt %s (%d nodes)", r.At, r.Made)
 			}
 		}
