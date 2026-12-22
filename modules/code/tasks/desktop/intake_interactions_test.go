@@ -44,6 +44,16 @@ func TestFeedbackListSelection(t *testing.T) {
 	tt.SetLocale("en")
 	frame := func() { tt.Frame(); tt.Advance(time.Second); tt.Frame() }
 	frame()
+	idle := len(tt.Remakes())
+	for range 3 {
+		b.invalidate()
+		tt.Frame()
+	}
+	for _, r := range tt.Remakes()[idle:] {
+		if r.Remade() && strings.Contains(r.At, "/tasks/desktop/") {
+			t.Errorf("unchanged board replaced UI: %+v", r)
+		}
+	}
 	start := len(tt.Remakes())
 	tt.Resize(1241, 750)
 	v.selectionChanged.bump()
@@ -244,6 +254,23 @@ func TestReportsDeliveredToOwningWindow(t *testing.T) {
 	tt.Frame()
 	if v.reports.loading || !tt.HasText("Daily report") {
 		t.Fatal(tt.Texts())
+	}
+	tt.Frame()
+	v.reports.updated = time.Now().Add(-time.Minute)
+	tt.Advance(16 * time.Second)
+	if len(jobs) != 2 {
+		t.Fatalf("poll requests = %d", len(jobs))
+	}
+	before := len(tt.Remakes())
+	jobs[1]()
+	tt.Frame()
+	if v.reports.loading || !tt.HasText("Daily report") {
+		t.Fatal("report poll did not settle")
+	}
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && strings.Contains(r.At, "/tasks/desktop/") {
+			t.Fatalf("identical report poll replaced UI: %+v", r)
+		}
 	}
 }
 

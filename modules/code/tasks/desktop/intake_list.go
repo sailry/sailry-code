@@ -3,6 +3,7 @@ package desktop
 import (
 	"cmp"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,18 @@ func (v *intakeWindow) intakeFilters(c *ui.Context) {
 	source.Style(style.Width(142), style.MinWidth(0), style.Shrink(1))
 }
 
+// The intake index owns immutable rows. A board notification can also
+// change project names or executor avatars without replacing that index.
+// Session activity is unrelated to both the list and the detail pane.
+func (v *intakeWindow) intakeCatalog(projection *boardProjection) func() liveCatalog {
+	return ui.NewMemoFunc(func() liveCatalog {
+		projection.data.read()
+		cat := v.b.liveCatalog()
+		cat.sessions = nil
+		return cat
+	}, func(a, b liveCatalog) bool { return reflect.DeepEqual(a, b) }).Get
+}
+
 func (v *intakeWindow) render(c *ui.Context) {
 	projection := v.b.observe(c)
 	// Selecting the initial tab writes selection and tab signals. Do it in
@@ -64,12 +77,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 		}, func(_, _ workspace) { v.app.Notify() })
 	}
 
-	ui.Dynamic(func() {
-		v.tabs.read()
-		if v.reporting() {
-			v.watchReports(c)
-		}
-	})
+	ui.Show(func() bool { v.tabs.read(); return v.reporting() }, func() { v.watchReports(c) })
 
 	ui.Column().Key("intake").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0)).Children(func() {
 		toolbar := ui.Row().Key("toolbar").Style(style.Width(style.Fill), style.PaddingX(kit.PanelInset), style.Height(52), style.Gap(6), style.Align(style.Center))
@@ -137,8 +145,18 @@ func (v *intakeWindow) render(c *ui.Context) {
 			}
 		})
 		ui.Box().Style(style.Height(1), style.MarginX(kit.PanelInset), style.Background(func() style.Color { return theme.Of(c).Separator() }))
-		ui.Dynamic(func() {
+		catalog := v.intakeCatalog(projection)
+		page := ui.NewMemo(func() *intakeRow {
 			projection.data.read()
+			v.tabs.read()
+			if rows := v.currentRows(); len(rows) > 0 {
+				return &rows[0]
+			}
+			return nil
+		})
+		ui.Dynamic(func() {
+			page.Get()
+			catalog()
 			if v.reporting() {
 				v.reports.busyChanged.read()
 				projection.access.read()
@@ -147,7 +165,7 @@ func (v *intakeWindow) render(c *ui.Context) {
 			if v.reporting() && v.reports.problem != "" {
 				ui.Text(v.reports.problem).Style(style.FontSize(kit.RowFont), style.TextColor(func() style.Color { return theme.Of(c).Danger }), style.Padding(kit.PanelInset), style.Width(style.Fill))
 			}
-			if v.reporting() && v.reports.loading && len(v.rows) == 0 {
+			if v.reporting() && v.reports.loading && v.reports.updated.IsZero() && len(v.rows) == 0 {
 				ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { kit.Loader(c, 22) })
 			} else if len(v.rows) == 0 {
 				label, icon := "tasks_queue_empty", icons.Inbox
@@ -496,6 +514,7 @@ func (v *intakeWindow) row(c *ui.Context, r intakeRow, layout intakeRowLayout, s
 
 func (v *intakeWindow) details(c *ui.Context) {
 	projection := v.b.observe(c)
+	catalog := v.intakeCatalog(projection)
 	doc := newFeedbackDocument()
 	type detailSelection struct {
 		row      *intakeRow
@@ -512,7 +531,7 @@ func (v *intakeWindow) details(c *ui.Context) {
 		return detailSelection{row: r}
 	})
 	ui.Dynamic(func() {
-		projection.data.read()
+		catalog()
 		projection.access.read()
 		p := theme.Of(c)
 		selection := selected.Get()

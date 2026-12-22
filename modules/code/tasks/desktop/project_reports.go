@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,15 +182,24 @@ func (v *intakeWindow) loadReports(c *ui.Context) {
 		if binding != v.b.bindingID() {
 			return
 		}
-		defer r.rowsChanged.bump()
+		ready := !r.updated.IsZero() && r.problem == ""
 		r.updated = time.Now()
 		r.problem = ""
 		if err != nil {
 			r.problem = err.Error()
+			r.rowsChanged.bump()
 			return
 		}
+		// Compare indexed rows so a project rename still updates its label
+		// even when the report payload itself has not changed.
+		previous, plans, history := r.data, r.plans, r.history
 		r.data = data
 		v.indexReports(c)
+		if ready && reflect.DeepEqual(plans, r.plans) && reflect.DeepEqual(history, r.history) {
+			r.data, r.plans, r.history = previous, plans, history
+			return
+		}
+		r.rowsChanged.bump()
 	}
 	fetch := func() (service.ProjectReports, error) {
 		if err := ctx.Err(); err != nil {
@@ -383,11 +393,11 @@ func (v *intakeWindow) reportDialog(c *ui.Context) {
 	r := &v.reports
 	ui.Dynamic(func() {
 		r.editorChanged.read()
-		r.busyChanged.read()
 		d := r.editor
 		if d == nil {
 			return
 		}
+		r.busyChanged.read()
 		p := &d.draft
 		title, action := "tasks_plan_new", "tasks_plan_create"
 		if p.ID != "" {
