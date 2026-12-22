@@ -43,7 +43,7 @@ func TestWordmarkPixelGrid(t *testing.T) {
 		window := ui.NewTester(func() {
 			c := ui.Current()
 			theme.Apply(c, "", theme.Dark)
-			ui.Box().Style(style.Size(style.Fill), style.Background(theme.Of(c).Background)).Children(func() { heading(c, 501, false) })
+			ui.Box().Style(style.Size(style.Fill), style.Background(func() style.Color { return theme.Of(c).Background })).Children(func() { heading(c, 501, false) })
 		}, 501, 54)
 		t.Cleanup(window.Close)
 		window.SetScale(scale)

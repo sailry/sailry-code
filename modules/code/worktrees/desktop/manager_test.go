@@ -430,4 +430,7 @@ func managerFrame(t *testing.T, run func(*ui.Context)) {
 	tester.SetLocale("en")
 	c.Post(func() { run(c) })
 	tester.Frame()
+	if writes := tester.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("worktree action wrote during render: %v", writes)
+	}
 }

@@ -227,9 +227,14 @@ func TestWorktreeManagerChangesAndRemovalGuards(t *testing.T) {
 		t.Fatalf("stale Git worktree registration remains: %s", worktrees)
 	}
 
-	create := ui.NewTester(func() { worktrees.CreateAt(ui.Current(), workspace, "main", head) }, 480, 320)
+	var createContext *ui.Context
+	create := ui.NewTester(func() { createContext = ui.Current() }, 480, 320)
 	t.Cleanup(create.Close)
+	createContext.Post(func() { worktrees.CreateAt(createContext, workspace, "main", head) })
 	create.Frame()
+	if writes := create.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("opening a checkout prompt wrote during render: %v", writes)
+	}
 	if form == nil {
 		t.Fatal("the explicit checkout form did not open")
 	}
