@@ -374,12 +374,16 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 						d.fields.read()
 						d.status.read()
 
-						ui.Dynamic(func() {
-							projection.accounts.read()
-							b.mu.Lock()
-							packages := b.sourcePackages
-							b.mu.Unlock()
-							ui.Row().Key("provider").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+						ui.Row().Key("provider").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+							// Source packages and matching accounts can change independently.
+							packageNames := ui.NewMemoFunc(func() []string {
+								projection.accounts.read()
+								b.mu.Lock()
+								defer b.mu.Unlock()
+								return slices.Clone(b.sourcePackages)
+							}, slices.Equal)
+							ui.Dynamic(func() {
+								packages := packageNames.Get()
 								ui.Column().Key("type").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 									renderStackedField(c, "kind", i18n.T(c, "tasks_sources_kind"), true, func() {
 										opts := make([]kit.SelectOption, 0, len(engineeringSourceKinds))
@@ -421,15 +425,47 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 										})
 									})
 								})
+							})
+							if d.kind == service.SourceKindWebhook || d.kind == service.SourceKindPlugin {
+								return
+							}
+							options := ui.NewMemoFunc(func() []kit.SelectOption {
+								projection.accounts.read()
 								accounts := matchingConnectorAccounts(b.connectorAccounts(false), d.kind)
-								if d.kind != service.SourceKindWebhook && d.kind != service.SourceKindPlugin && (d.kind != service.SourceKindRSSFeed || len(accounts) > 0) {
-									ui.Column().Key("connection").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-										renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
-											services := b.getServices()
-											inline := services.OpenConnectorAccount != nil && d.kind != service.SourceKindRSSFeed
-											ui.Row().Key("account-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-												ui.Column().Key("account-field").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-													if len(accounts) == 0 {
+								if len(accounts) == 0 {
+									return nil
+								}
+								accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
+								if d.kind == service.SourceKindRSSFeed {
+									accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
+								}
+								for _, acc := range accounts {
+									label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
+									accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
+								}
+								return accOpts
+							}, slices.Equal)
+							type accountField struct{ show, inline bool }
+							field := ui.NewMemo(func() accountField {
+								projection.accounts.read()
+								if d.kind == service.SourceKindRSSFeed {
+									return accountField{show: len(options.Get()) > 0}
+								}
+								return accountField{show: true, inline: b.getServices().OpenConnectorAccount != nil}
+							})
+							ui.Dynamic(func() {
+								control := field.Get()
+								if !control.show {
+									return
+								}
+								inline := control.inline
+								ui.Column().Key("connection").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									renderStackedField(c, "account", i18n.T(c, "tasks_sources_account"), d.kind != service.SourceKindRSSFeed, func() {
+										ui.Row().Key("account-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+											ui.Column().Key("account-field").Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+												ui.Dynamic(func() {
+													accOpts := options.Get()
+													if len(accOpts) == 0 {
 														key := "tasks_sources_no_account"
 														if inline {
 															key = "tasks_queue_no_account"
@@ -437,37 +473,30 @@ func renderSourcesDialog(c *ui.Context, b *boardView) {
 														ui.Text(i18n.T(c, key)).Key("no-acc").Style(style.FontSize(kit.RowFont), style.TextColor(pal.MutedForeground))
 														return
 													}
-													accOpts := make([]kit.SelectOption, 0, len(accounts)+1)
-													if d.kind == service.SourceKindRSSFeed {
-														accOpts = append(accOpts, kit.SelectOption{Value: "", Label: i18n.T(c, "tasks_sources_no_auth")})
-													}
-													for _, acc := range accounts {
-														label := cmp.Or(strings.TrimSpace(acc.Label), strings.TrimSpace(acc.Account), acc.ID.String())
-														accOpts = append(accOpts, kit.SelectOption{Value: acc.ID.String(), Label: label})
-													}
-													if d.accountKey == "" && d.kind != service.SourceKindRSSFeed && len(accounts) > 0 {
-														d.accountKey = accounts[0].ID.String()
+													if d.accountKey == "" && d.kind != service.SourceKindRSSFeed {
+														d.accountKey = accOpts[0].Value
 													}
 													kit.SelectField(c, "tasks-source-account", draftField(&d.accountKey), kit.SelectProps{
 														Options:  accOpts,
 														Disabled: !canWrite || d.busy,
 													})
 												})
-												if inline {
-													kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_queue_add_account"), 32, false).Key("add-account").Disabled(!canWrite || d.busy).OnClick(func() {
-														if services.OpenConnectorAccount(services.Node, connectorKindForSource(d.kind), func() { b.connectorAccounts(true) }) {
-															d.problem = ""
-															d.status.bump()
-														} else {
-															d.problem = noAccErrMsg
-															d.status.bump()
-														}
-													})
-												}
 											})
+											if inline {
+												kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_queue_add_account"), 32, false).Key("add-account").Disabled(!canWrite || d.busy).OnClick(func() {
+													services := b.getServices()
+													if services.OpenConnectorAccount != nil && services.OpenConnectorAccount(services.Node, connectorKindForSource(d.kind), func() { b.connectorAccounts(true) }) {
+														d.problem = ""
+														d.status.bump()
+													} else {
+														d.problem = noAccErrMsg
+														d.status.bump()
+													}
+												})
+											}
 										})
 									})
-								}
+								})
 							})
 						})
 						targetLabel, placeholder := i18n.T(c, "tasks_sources_target"), i18n.T(c, "tasks_sources_target_placeholder")

@@ -605,15 +605,16 @@ func (v *intakeWindow) details(c *ui.Context) {
 						field("tasks_handling", modeLabel(c, src.Mode))
 						field("tasks_instructions", src.Instructions)
 						if src.Account != (protocol.ConnectorAccountID{}) {
-							ui.Dynamic(func() {
+							account := ui.NewMemo(func() string {
 								projection.accounts.read()
 								for _, acc := range b.connectorAccounts(false) {
-									if src.Account == acc.ID {
-										field("tasks_sources_account", cmp.Or(acc.Label, acc.Account))
-										break
+									if acc.ID == src.Account {
+										return strings.TrimSpace(cmp.Or(acc.Label, acc.Account))
 									}
 								}
+								return ""
 							})
+							ui.Dynamic(func() { field("tasks_sources_account", account.Get()) })
 						}
 						var feeds, actions []string
 						if src.IncludeIssues {
