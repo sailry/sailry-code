@@ -82,20 +82,41 @@ func commitsFingerprint(commits []native.WorkspaceCommit) uint64 {
 	return h
 }
 
+// nextHistoryAge follows AgeLabel's minute, hour and day boundaries. Batch
+// nearby changes at the original minute cadence, and skip undated pages.
+func nextHistoryAge(commits []native.WorkspaceCommit, now time.Time) time.Duration {
+	var next time.Duration
+	for _, cm := range commits {
+		if cm.Time.IsZero() {
+			continue
+		}
+		age := now.Sub(cm.Time)
+		var delay time.Duration
+		switch {
+		case age < time.Minute:
+			delay = cm.Time.Add(time.Minute).Sub(now)
+		case age < time.Hour:
+			return time.Minute
+		case age < 24*time.Hour:
+			delay = time.Hour - age%time.Hour
+		default:
+			delay = 24*time.Hour - age%(24*time.Hour)
+		}
+		if next == 0 || delay < next {
+			next = max(time.Minute, delay)
+		}
+	}
+	return next
+}
+
 // historyGraph draws the history as a graph and reports whether it could.
-func (pr *repository) historyGraph(c *ui.Context, width float32) bool {
+func (pr *repository) historyGraph(c *ui.Context, width float32, fp uint64) bool {
 	v := &pr.view
 	repo := &pr.Data.Repo
 	count := len(repo.Commits)
 	if count == 0 {
 		v.historyCache = gitHistoryCache{}
 		return false
-	}
-	// Live history invalidates the graph as each page arrives. Preview actions
-	// can edit commit messages and references in place.
-	var fp uint64
-	if pr.host.Read == nil {
-		fp = commitsFingerprint(repo.Commits)
 	}
 	hc := &v.historyCache
 	if !hc.lanesValid || hc.count != count || hc.fingerprint != fp {

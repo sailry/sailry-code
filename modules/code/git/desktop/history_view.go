@@ -32,29 +32,48 @@ func (pr *repository) history(c *ui.Context, own bool) {
 			return v.side
 		})
 		list.Children(func() {
-			ui.Dynamic(func() {
+			// A read publishes loading, pagination and rows on the same signal.
+			// Only a different page or checked-out branch changes the graph.
+			type page struct {
+				fingerprint uint64
+				branch      string
+				live        bool
+			}
+			rows := ui.NewMemo(func() page {
 				b.log.Get()
 				b.refs.Get()
-				if pr.live() {
-					ui.OnCleanup(c.After(time.Minute, func() { b.log.Notify() }))
-				}
-				if !pr.historyGraph(c, width.Get()) {
+				repo := &pr.Data.Repo
+				return page{commitsFingerprint(repo.Commits), repo.Branch, pr.live()}
+			})
+			clock := revision()
+			ui.Dynamic(func() {
+				state := rows.Get()
+				clock.Get()
+				if !pr.historyGraph(c, width.Get(), state.fingerprint) {
 					pr.historyList(c)
+				} else if state.live {
+					if delay := nextHistoryAge(pr.Data.Repo.Commits, c.Now()); delay > 0 {
+						ui.OnCleanup(c.After(delay, clock.Notify))
+					}
 				}
 			})
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() GitHistoryState {
 				b.log.Get()
 				if !pr.live() {
-					return
+					return GitHistoryState{}
 				}
+				state := v.log
+				state.Next = state.Next && !state.Loading
+				return state
+			}, func(state GitHistoryState) {
 				muted := func() s.Color { return theme.Of(c).MutedForeground }
-				if v.log.Partial {
+				if state.Partial {
 					ui.Text(i18n.T(c, "git_history_partial")).Style(s.FontSize(kit.RowFont), s.Padding(8), s.TextColor(muted))
 				}
 				switch {
-				case v.log.Loading:
+				case state.Loading:
 					ui.Row().Key("more").Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Justify(s.Center)).Children(func() { kit.Loader(c, 16) })
-				case v.log.Next:
+				case state.Next:
 					label := i18n.T(c, "files_load_more")
 					kit.Ghost(c, label, false).Key("more").Style(s.Width(s.Fill), s.Height(32), s.TextColor(muted)).Children(func() { ui.Text(label).Style(s.FontSize(kit.RowFont), s.SingleLine(true)) }).OnClick(func() {
 						if pr.host.Read != nil {

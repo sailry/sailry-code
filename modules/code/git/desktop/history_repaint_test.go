@@ -1,14 +1,69 @@
 package desktop
 
 import (
+	"fmt"
 	"image/color"
+	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
+
+func TestHistoryKeepsRowsAcrossStatusUpdates(t *testing.T) {
+	commits := make([]native.WorkspaceCommit, 100)
+	for i := range commits {
+		commits[i] = native.WorkspaceCommit{ID: fmt.Sprintf("%010d", i), Message: fmt.Sprintf("subject %d", i), Parents: []string{}}
+	}
+	pr := viewOf(&native.Project{ID: "test", Data: &native.WorkspaceData{Repo: native.WorkspaceRepository{Commits: commits}}})
+	pr.Actions = &Actions{}
+	pr.view.side = 700
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		commits[0].Time = c.Now().Add(-70 * time.Minute)
+		ui.Column().Style(s.Size(s.Fill)).Children(func() { pr.history(c, true) })
+	}, 700, 320)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	age := pr.view.historyCache.commits[0].Author
+	before := len(tt.Remakes())
+	for range 4 {
+		pr.changed(gitLog | gitRefs)
+		tt.Frame()
+	}
+	tt.Advance(time.Minute)
+	tt.Frame()
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && strings.Contains(r.At, "/git/desktop/history_view.go:") {
+			t.Fatalf("unchanged history replaced: %+v", r)
+		}
+	}
+	before = len(tt.Remakes())
+	pr.view.log.Loading = true
+	pr.changed(gitLog)
+	tt.Frame()
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && r.Retired >= len(commits) {
+			t.Fatalf("loading the next page replaced history: %+v", r)
+		}
+	}
+	tt.Advance(49 * time.Minute)
+	tt.Frame()
+	if got := pr.view.historyCache.commits[0].Author; got == age {
+		t.Fatalf("commit age did not advance at two hours: %q", got)
+	}
+	commits[0].Message = "edited"
+	pr.changed(gitLog)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "edited"); !ok {
+		t.Fatal("changed commit was not shown")
+	}
+}
 
 func TestHistoryGraphUsesItsOwnViewport(t *testing.T) {
 	pr := viewOf(&native.Project{ID: "test", Data: &native.WorkspaceData{Repo: native.WorkspaceRepository{
