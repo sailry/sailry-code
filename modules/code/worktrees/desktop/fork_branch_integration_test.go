@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	support "github.com/sailry/sailry-code/internal/testsupport/desktop"
@@ -94,14 +93,16 @@ func TestForkFromBranchRequiresBothModules(t *testing.T) {
 				}
 				return
 			}
+			// A late branch read grows the menu upward. The first frame can
+			// report the new row a full row below its final hover target.
 			var submenu ui.Rect
 			w.Await("the saved session has no branch fork submenu", func() bool {
-				var ok bool
-				submenu, ok = w.Tester.Find(menu)
-				return ok
+				bounds, ok := w.Tester.Find(menu)
+				stable := ok && bounds.W > 0 && bounds.H > 0 && bounds == submenu
+				submenu = bounds
+				return stable
 			})
 			w.Tester.MoveTo(submenu.Center())
-			w.Tester.Advance(200 * time.Millisecond)
 			clickMenuChoice(t, w, base)
 			w.Await("the fork prompt did not identify its source branch", func() bool {
 				return w.Tester.HasText("Source branch") && w.Tester.HasText(base) && controlCount(w, ui.RoleTextField, support.Label("git_new_branch")) == 1
