@@ -131,7 +131,11 @@ func TestCodeSystemPromptReachesModel(t *testing.T) {
 	if len(script.systemPrompts) != 1 || strings.Count(script.systemPrompts[0], productPrompt) != 1 {
 		t.Fatal("expected the product prompt once in the model's system message")
 	}
-	for _, phrase := range []string{"Batch independent", "reuse unchanged results", "Preserve returned paths, cursors and revisions", "affected entry point", "preserve callers and stored data"} {
+	for _, phrase := range []string{
+		"Batch independent", "reuse unchanged results", "Preserve returned paths, cursors and revisions",
+		"For an authorized change", "make the smallest useful edit now", "could change your next action",
+		"affected entry point", "preserve callers and stored data",
+	} {
 		if strings.Count(script.systemPrompts[0], phrase) != 1 {
 			t.Errorf("expected %q once across Code and Harness instructions", phrase)
 		}
