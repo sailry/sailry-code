@@ -188,8 +188,18 @@ func checkDemoWorkspaces(w *support.Window, label func(string) string, demo demo
 	for _, value := range []string{"POST /bookings", "GET /bookings/:id", "POST /seats/reserve", "GET /healthz", "600"} {
 		w.Await("endpoint_latency result "+value, func() bool { return w.Tester.HasText(value) })
 	}
+	// Notifications between press and release must keep the header target alive.
+	toggle := awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, label("db_tables_panel"))
+	point := toggle.Bounds.Center()
+	w.Tester.Press(point, 0)
+	w.Tester.Frame()
 	checkDemoRefresh(w.T, w)
-	click(ui.RoleButton, label("db_tables_panel"))
+	w.Tester.Release(point)
+	w.Tester.Frame()
+	w.Await("catalog toggle after notifications", func() bool {
+		item, ok := w.Tester.AccessByRole(ui.RoleTreeItem, "endpoint_latency")
+		return ok && !item.Offscreen
+	})
 	profileMenu(demo.DatabaseName, "db_sidebar_disconnect")
 	w.Await("database disconnected", func() bool {
 		return w.Tester.HasText(label("db_workspace_empty")) && !w.Tester.HasText("POST /bookings") && !w.Tester.HasText("endpoint_latency")
