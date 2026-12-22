@@ -115,8 +115,9 @@ func (p *repository) GitReviewChanged()          { p.changed(gitChanges) }
 func (p *repository) GitSelectionChanged()       { p.changed(gitSelection) }
 func (p *repository) GitDiffChanged(path string) { p.diffChanged(path) }
 
+// The host snapshots this value on status publication. Only mounted Git
+// views subscribe to status, never the enclosing conversation or overview.
 func (p *repository) changeSummary() *native.WorkspaceChanges {
-	p.bindings().status.Get()
 	return p.summary
 }
 

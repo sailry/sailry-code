@@ -191,3 +191,16 @@ func TestGitWorkspaceSharesStatusWithOverview(t *testing.T) {
 		t.Fatal("non-Git folder retained worktree counts")
 	}
 }
+
+func TestGitSummaryIsASnapshotOutsideBindings(t *testing.T) {
+	p := &repository{summary: &native.WorkspaceChanges{Added: 1}}
+	var added int
+	tt := ui.NewTester(func() {
+		added = int(p.changeSummary().Added)
+	}, 300, 100)
+	defer tt.Close()
+	tt.Frame()
+	if reads := tt.Untracked(); len(reads) != 0 || added != 1 {
+		t.Fatalf("summary=%d, untracked reads=%v", added, reads)
+	}
+}
