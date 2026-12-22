@@ -3,6 +3,7 @@ package desktop
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -49,50 +50,60 @@ func (b *boardView) buildOverviewMeta(c *ui.Context, sctx bot.SlotContext) *bot.
 	}
 }
 
+func (b *boardView) aboveChatKey(ctx bot.SlotContext) string {
+	return fmt.Sprintf("%s/%d/%s/%t", ctx.Node, b.bindingID(), ctx.Contact.Key, ctx.CanWrite)
+}
+
 func (b *boardView) renderAboveChatChips(c *ui.Context, sctx bot.SlotContext) {
 	b.bindTaskContact(sctx)
 	// Mount inspector dialogs in the active chat window.
 	renderSourcesDialog(c, b)
 
+	type bannerItem struct {
+		id    uint64
+		title string
+	}
 	projection := b.observe(c)
-	ui.Dynamic(func() {
+	items := ui.NewMemoFunc(func() []bannerItem {
 		projection.data.read()
 		rows := b.contactTasks(sctx.Contact.Key)
-		var preReviewing []service.Item
-		for _, it := range rows.running {
-			if b.itemIsPreReviewing(it) {
-				preReviewing = append(preReviewing, it)
+		var result []bannerItem
+		for _, group := range [][]service.Item{rows.running, rows.waiting} {
+			for _, it := range group {
+				if b.itemIsPreReviewing(it) {
+					result = append(result, bannerItem{it.ID, strings.TrimSpace(it.Title)})
+				}
 			}
 		}
-		for _, it := range rows.waiting {
-			if b.itemIsPreReviewing(it) {
-				preReviewing = append(preReviewing, it)
-			}
-		}
-		if len(preReviewing) == 0 {
+		return result
+	}, slices.Equal)
+	visible := ui.NewMemo(func() bool { return len(items.Get()) > 0 })
+	ui.Dynamic(func() {
+		if !visible.Get() {
 			return
 		}
 		pal := theme.Of(c)
 		ui.Row().Key("pre-review-banner").Style(style.Width(style.Fill), style.Wrap(true), style.Padding(8, 12), style.Margin(8, 12, 0, 12), style.Radius(pal.RadiusLg), style.Background(pal.Info.Alpha(0.06)), style.BorderWidth(1), style.BorderColor(pal.Info.Alpha(0.30)), style.Gap(8), style.Align(style.Center)).Children(func() {
 			kit.Loader(c, 12)
-			for _, it := range preReviewing {
-				item := it
-				label := i18n.T(c, "tasks_pre_review_banner", "id", item.ID)
-				title := strings.TrimSpace(item.Title)
-				btn := ui.ButtonBase().Key(item.ID).Label(label).Style(style.Padding(2, 6), style.Radius(pal.Radius), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).
-					OnClick(func() {
-						if b.router != nil {
-							b.router.openTask(item.ID)
+			ui.For(items.Get, func(item bannerItem) uint64 { return item.id }, func(item bannerItem) {
+				ui.Dynamic(func() {
+					label := i18n.T(c, "tasks_pre_review_banner", "id", item.id)
+					title := item.title
+					btn := ui.ButtonBase().Key(item.id).Label(label).Style(style.Padding(2, 6), style.Radius(pal.Radius), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+						OnClick(func() {
+							if b.router != nil {
+								b.router.openTask(item.id)
+							}
+						})
+					btn.Style(style.Hover(style.Background(pal.Hover)))
+					btn.Children(func() {
+						ui.Text(label).Key("tag").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Info), style.SingleLine(true))
+						if title != "" {
+							ui.Text(title).Key("t").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Foreground.Alpha(0.86)), style.SingleLine(true), style.Ellipsis("…"))
 						}
 					})
-				btn.Style(style.Hover(style.Background(pal.Hover)))
-				btn.Children(func() {
-					ui.Text(label).Key("tag").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Info), style.SingleLine(true))
-					if title != "" {
-						ui.Text(title).Key("t").Style(style.FontSize(kit.CaptionFont), style.TextColor(pal.Foreground.Alpha(0.86)), style.SingleLine(true), style.Ellipsis("…"))
-					}
 				})
-			}
+			})
 		})
 	})
 }

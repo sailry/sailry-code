@@ -51,7 +51,7 @@ func BotOptions(board *Board) []bot.Option {
 		bot.WithProjectMentions(true),
 		bot.WithOverviewMeta(bv.buildOverviewMeta),
 		bot.WithSidebarItemDecorator(bv.decorateSidebarItem),
-		bot.WithAboveChatSlot(bv.renderAboveChatChips),
+		bot.WithAboveChatSlotOn(bv.aboveChatKey, bv.renderAboveChatChips),
 		bot.WithInspectorSections(bv.buildInspectorSections),
 		bot.WithInspectorChannels(true),
 		bot.WithOpenInspectorOnSelect(true),
