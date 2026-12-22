@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -956,8 +957,12 @@ func sameTaskDocument(a, b taskDocument) bool {
 	return a.item == b.item && a.binding == b.binding && a.found == b.found &&
 		a.busy == b.busy && a.known == b.known && a.project == b.project && a.reviewer == b.reviewer &&
 		a.sessionTitle == b.sessionTitle && a.node == b.node && a.session == b.session &&
-		a.owner.Key == b.owner.Key && a.owner.Kind == b.owner.Kind && a.owner.ID == b.owner.ID &&
-		a.owner.Name == b.owner.Name && a.owner.Icon == b.owner.Icon && slices.Equal(a.owner.MemberAvatars, b.owner.MemberAvatars)
+		sameExecutor(a.owner, b.owner)
+}
+
+func sameExecutor(a, b executorMeta) bool {
+	return a.Key == b.Key && a.Kind == b.Kind && a.ID == b.ID &&
+		a.Name == b.Name && a.Icon == b.Icon && slices.Equal(a.MemberAvatars, b.MemberAvatars)
 }
 
 type taskDetailLayout struct {
@@ -1574,6 +1579,60 @@ func renderTaskReportSection(c *ui.Context, idx int, sec service.TaskSection, md
 	})
 }
 
+// Board updates also cover other contacts and hidden groups. Keep the
+// displayed tasks and their action bindings until one of their inputs changes.
+type timelineData struct {
+	rows    contactTaskRows
+	binding uint64
+	day     string
+	details []timelineDetail
+}
+
+type timelineDetail struct {
+	owner       executorMeta
+	project     string
+	busy, check bool
+}
+
+func (b *boardView) timeline(contact string, filter timelineFilter) timelineData {
+	rows := b.contactTasks(contact)
+	switch filter {
+	case timelineFilterWaiting:
+		rows = contactTaskRows{waiting: rows.waiting}
+	case timelineFilterRunning:
+		rows = contactTaskRows{running: rows.running}
+	case timelineFilterAbnormal:
+		rows = contactTaskRows{abnormal: rows.abnormal}
+	case timelineFilterDone:
+		rows = contactTaskRows{done: rows.done}
+	}
+	count := len(rows.waiting) + len(rows.abnormal) + len(rows.running) + len(rows.done)
+	out := timelineData{rows: rows, binding: b.bindingID(), day: dayKey(time.Now().UnixMilli()), details: make([]timelineDetail, 0, count)}
+	add := func(group []service.Item, running bool) {
+		for _, it := range group {
+			owner, _ := b.executorInfo(cmp.Or(it.ContactExecutor(), it.SourceGroup))
+			out.details = append(out.details, timelineDetail{
+				owner: owner, project: b.projectName(it.Project),
+				busy: running && b.itemHasRunningSession(it), check: b.needsDeliveryCheck(it),
+			})
+		}
+	}
+	add(rows.waiting, false)
+	add(rows.abnormal, false)
+	add(rows.running, true)
+	add(rows.done, false)
+	return out
+}
+
+func sameTimeline(a, b timelineData) bool {
+	return a.binding == b.binding && a.day == b.day &&
+		slices.Equal(a.rows.waiting, b.rows.waiting) && slices.Equal(a.rows.abnormal, b.rows.abnormal) &&
+		slices.Equal(a.rows.running, b.rows.running) && slices.Equal(a.rows.done, b.rows.done) &&
+		slices.EqualFunc(a.details, b.details, func(x, y timelineDetail) bool {
+			return x.project == y.project && x.busy == y.busy && x.check == y.check && sameExecutor(x.owner, y.owner)
+		})
+}
+
 func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, contactKey string, initial timelineFilter) {
 	pal := theme.Of(c)
 	projection := bv.observe(c)
@@ -1593,23 +1652,13 @@ func renderTimelinePanel(c *ui.Context, bv *boardView, router *taskLinkRouter, c
 		})
 		ui.ScrollView().Key("scroll").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Column().Key("body").Style(style.Width(style.Fill), style.Padding(0, 12, 16, 12), style.Gap(4)).Children(func() {
-				ui.Dynamic(func() {
+				visible := ui.NewMemoFunc(func() timelineData {
 					projection.data.read()
-					rows := bv.contactTasks(contactKey)
-					waiting, abnormal, running, recentDone := rows.waiting, rows.abnormal, rows.running, rows.done
-
-					switch timelineFilter(filter.Get()) {
-					case timelineFilterWaiting:
-						renderTaskGroups(c, bv, router, contactKey, waiting, nil, nil, nil, nil, nil, true)
-					case timelineFilterRunning:
-						renderTaskGroups(c, bv, router, contactKey, nil, nil, running, nil, nil, nil, true)
-					case timelineFilterAbnormal:
-						renderTaskGroups(c, bv, router, contactKey, nil, abnormal, nil, nil, nil, nil, true)
-					case timelineFilterDone:
-						renderTaskGroups(c, bv, router, contactKey, nil, nil, nil, recentDone, nil, nil, true)
-					default:
-						renderTaskGroups(c, bv, router, contactKey, waiting, abnormal, running, recentDone, nil, nil, true)
-					}
+					return bv.timeline(contactKey, timelineFilter(filter.Get()))
+				}, sameTimeline)
+				ui.Dynamic(func() {
+					rows := visible.Get().rows
+					renderTaskGroups(c, bv, router, contactKey, rows.waiting, rows.abnormal, rows.running, rows.done, nil, nil, true)
 				})
 			})
 		})
