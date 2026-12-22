@@ -109,9 +109,6 @@ func (pr *repository) renderDiff(c *ui.Context, path string, narrow bool) {
 	if pr.RenderCapturedDiff(c, path, narrow) {
 		return
 	}
-	if path != "" {
-		pr.readVisibleDiff(path, pr.Git.Scope())
-	}
 	if (pr.host.TurnReview == nil || !pr.host.TurnReview()) && pr.gitEmpty(c, false) {
 		return
 	}
@@ -129,7 +126,9 @@ func (pr *repository) renderDiff(c *ui.Context, path string, narrow bool) {
 			return
 		}
 		sampled(c, func() bool {
-			if pr.live() {
+			// A fresh status may replace the row without changing the editor.
+			change := pr.changedFile(path)
+			if pr.live() || change == nil {
 				return false
 			}
 			rest := change.Unstaged

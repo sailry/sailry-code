@@ -120,7 +120,9 @@ func (p *repository) projectStatus(value protocol.GitStatus) {
 	}
 	for i := range old {
 		if row, ok := p.changeIndex[old[i].Path]; ok {
+			// Keep the metadata and hunks of the same patch until its read settles.
 			p.Data.Changes[row].Hunks = old[i].Hunks
+			p.Data.Changes[row].Diff = old[i].Diff
 		}
 	}
 	for path := range p.view.diffOpen {

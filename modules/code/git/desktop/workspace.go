@@ -207,6 +207,7 @@ func (p *repository) release() {
 	if !p.host.TurnReview() {
 		for i := range p.Data.Changes {
 			p.Data.Changes[i].Hunks = nil
+			p.Data.Changes[i].Diff = native.WorkspaceDiffState{}
 		}
 	}
 }
@@ -239,6 +240,7 @@ func (p *repository) prune() {
 		for i := range p.Data.Changes {
 			if released[p.Data.Changes[i].Path] {
 				p.Data.Changes[i].Hunks = nil
+				p.Data.Changes[i].Diff = native.WorkspaceDiffState{}
 			}
 		}
 	}
