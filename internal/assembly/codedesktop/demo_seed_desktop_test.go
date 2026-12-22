@@ -201,7 +201,9 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				return w.App.Page == assistant.PageID && w.Tester.HasText(demo.Plans.DailyName) && !w.Tester.HasText(labelIn("tasks_plan_chat"))
 			})
 			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleLink, "#T-2"))
-			w.Await("chat task details", func() bool { return w.Tester.HasText(demo.T2Title) })
+			w.Await("chat task details and activity", func() bool {
+				return w.Tester.HasText(demo.T2Title) && w.Tester.HasText(labelIn("tasks_detail_timeline"))
+			})
 			checkDemoRefresh(t, w)
 			// Close the exact task tab through its menu, not a neighboring tab.
 			tab := awaitAssistantTaskControl(w, w.Bounds, ui.RoleButton, "#2 "+demo.T2Title)
@@ -229,14 +231,14 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 				checkDemoRefresh(t, w)
 			}
 			click(labelIn("market_title"))
-			w.Await("market search shortcut", func() bool { return w.Tester.HasText("/") })
+			w.Await("market search shortcut", func() bool { return w.Tester.HasText("/") && !w.App.Settings.MarketLoad.Loading })
 			checkDemoRefresh(t, w)
 			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleRadio, labelIn("market_skills")))
 			w.Click(awaitAssistantTaskControl(w, w.Bounds, ui.RoleTextField, labelIn("market_search_skills")))
 			w.Tester.Type("Python")
 			w.Await("market skill search", func() bool {
 				field, ok := w.Tester.AccessByRole(ui.RoleTextField, labelIn("market_search_skills"))
-				return ok && field.Focused && field.Value == "Python"
+				return ok && field.Focused && field.Value == "Python" && !w.App.Settings.MarketLoad.Loading
 			})
 			checkDemoRefresh(t, w)
 			if field, ok := w.Tester.AccessByRole(ui.RoleTextField, labelIn("market_search_skills")); !ok || !field.Focused || field.Value != "Python" {
@@ -257,26 +259,41 @@ func TestDemoSeedDesktopChecklist(t *testing.T) {
 }
 
 // Drive successive unchanged shell publications, not just the first layout.
-// A whole overview or settings group can be smaller than MyGo's 100-node
-// warning threshold. Check for recurring replacements down to a small group,
-// allowing a one-off load or a late layout measurement to settle.
+// Even replacing a single button can strand a pointer press.
 func checkDemoRefresh(t *testing.T, w *support.Window) {
 	t.Helper()
+	// A route title can appear before its data or focus settles. Drain real
+	// publications first, without injecting notifications that could wake a
+	// stalled view. A continuously rebuilding view cannot pass this check.
+	cursor, quiet := len(w.Tester.Remakes()), 0
+	w.Await("three stable frames before unchanged publications", func() bool {
+		log := w.Tester.Remakes()
+		recent := log[cursor:]
+		cursor = len(log)
+		for _, r := range recent {
+			if replacedNodes(r) {
+				quiet = 0
+				return false
+			}
+		}
+		quiet++
+		return quiet == 3
+	})
 	before := len(w.Tester.Remakes())
 	for range 8 {
 		w.Notify()
 		w.Tester.Frame()
 	}
-	replacements := make(map[string]int)
 	for _, r := range w.Tester.Remakes()[before:] {
 		if r.Cause == ui.RemakeSameKey {
 			t.Errorf("equivalent key rebuilt %s on frame %d", r.At, r.Frame)
 		}
-		if r.Remade() && r.Inside == "" && r.Made >= 20 {
-			replacements[r.At]++
-			if replacements[r.At] == 3 {
-				t.Errorf("unchanged refresh repeatedly rebuilt %s (%d nodes)", r.At, r.Made)
-			}
+		if replacedNodes(r) {
+			t.Fatalf("unchanged refresh replaced nodes: %+v", r)
 		}
 	}
+}
+
+func replacedNodes(r ui.Remake) bool {
+	return r.Remade() && (r.Made > 0 || r.Retired > 0 || r.Exiting > 0)
 }

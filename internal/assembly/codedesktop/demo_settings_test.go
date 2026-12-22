@@ -55,6 +55,10 @@ func checkDemoSettings(w *support.Window, label func(string) string, demo demoi1
 			return false
 		}
 		w.Await("menu item "+key, shown)
+		checkDemoRefresh(t, w)
+		if !shown() {
+			t.Fatalf("refresh dismissed menu item %s", key)
+		}
 		w.Tester.Key(0, ui.KeyEscape)
 		w.Await("dismiss menu "+key, func() bool { return !shown() })
 	}
@@ -121,6 +125,7 @@ func checkDemoSettings(w *support.Window, label func(string) string, demo demoi1
 			t.Fatalf("unexpected provider name %q", name.Value)
 		}
 		typeDraft("settings_name", "Demo rename")
+		checkDemoRefresh(t, w)
 		cancel("settings_name")
 		awaitAssistantTaskControl(w, main, ui.RoleButton, "DeepSeek")
 		open("settings_memory")
@@ -143,11 +148,15 @@ func checkDemoSettings(w *support.Window, label func(string) string, demo demoi1
 			w.Click(control(ui.RoleRadio, "memory_active"))
 		}
 		w.Await("saved memory after navigation", func() bool { return w.Tester.HasText(title) })
+		checkDemoRefresh(t, w)
+		menu(control(ui.RoleMenuButton, "memory_scope"), "memory_global")
+		menu(control(ui.RoleMenuButton, "memory_bot"), "memory_all_bots")
 		w.Click(control(ui.RoleButton, "settings_edit"))
 		w.Await("reload saved memory body", func() bool {
 			field, ok := w.Tester.AccessByRole(ui.RoleTextField, label("memory_body"))
 			return ok && !field.Disabled && field.Value == body
 		})
+		checkDemoRefresh(t, w)
 		cancel("memory_title")
 	}
 
