@@ -121,14 +121,19 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 	b.bindTaskContact(sctx)
 	key := cmp.Or(service.NormalizeContactKey(sctx.Contact.Key), sctx.Contact.Key)
 	rows := b.contactTasks(key)
-	tasks := rows.all
-	active := len(tasks) - len(rows.done)
-	subscriptions := b.subscriptions(key)
-	issues := b.openIssues(key, protocol.ProjectID{})
+	taskCount := len(rows.all)
+	active := taskCount - len(rows.done)
+	sourceCount := len(b.subscriptions(key))
+	issueCount := len(b.openIssues(key, protocol.ProjectID{}))
+	// Pane actions resolve through the live board and the pane's own Mention.
+	// Only scope, list shape and access are captured by these slots.
+	scope := fmt.Sprintf("%s/%d/%s", sctx.Node, b.bindingID(), key)
 	subscribe := func(c *ui.Context) { b.editSource(c, nil, key) }
 	feedback := func(c *ui.Context) { b.router.openFeedback(c, feedbackSelection{contact: key}) }
 	return []bot.InspectorSection{
 		{ID: "tasks", Title: i18n.T(c, "tasks_tab_tasks"), Order: 10, Empty: active == 0, Count: active, Badge: active,
+			BodyKey:    fmt.Sprintf("%s/%s/%d/%t/%t", scope, sctx.Contact.SessionID, taskCount, sctx.CanWrite, sctx.Mention != nil),
+			ActionsKey: fmt.Sprintf("%s/%t", scope, active == 0),
 			Actions: func(c *ui.Context, close func()) {
 				if active == 0 {
 					inspectorHint(c, "tasks_empty")
@@ -141,61 +146,65 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 				})
 			},
 			Render: func(c *ui.Context, close func()) {
-				if len(tasks) == 0 {
+				if taskCount == 0 {
 					ui.Text(i18n.T(c, "tasks_history_empty")).Style(style.FontSize(kit.RowFont), style.TextColor(theme.Of(c).MutedForeground), style.LineHeight(1.7), style.PaddingStart(23), style.Width(style.Fill))
 					return
 				}
-				kit.InspectorList(c, len(tasks), 2, func(c *ui.Context, i int) {
-					item := tasks[i]
-					ui.Dynamic(func() {
-						pal := theme.Of(c)
-						label, tone, _ := taskStatus(c, b, item)
-						if i < len(rows.waiting) && !item.NeedsOwnerAction() {
-							tone = pal.Warning
-							label = i18n.T(c, "tasks_waiting")
+				waiting := 0
+				inspectorRows(c, b, sctx.ObserveInspector, taskCount, func() []service.Item {
+					rows := b.contactTasks(key)
+					waiting = len(rows.waiting)
+					return rows.all
+				}, func(i int, item service.Item) inspectorTask {
+					return b.inspectorTask(c, item, i < waiting)
+				}, func(item service.Item, state inspectorTask) {
+					pal := theme.Of(c)
+					row := kit.InspectorButton(c, item.Title).Key(item.ID)
+					row.OnClick(func() {
+						if close != nil {
+							close()
 						}
-						row := kit.InspectorButton(c, item.Title).Key(item.ID)
-						row.OnClick(func() {
-							if close != nil {
-								close()
-							}
-							b.router.openTask(item.ID)
-						})
-						bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
-						row.Children(func() {
-							if item.Finished() {
-								ui.Icon(icons.Tasks).Style(style.FontSize(16), style.Shrink(0), style.TextColor(pal.MutedForeground))
-							} else if b.itemIsBusy(item) {
-								kit.Loader(c, 16)
-							} else {
-								ui.Box().Style(style.Width(7), style.Height(7), style.MarginX(4), style.Radius(4), style.Background(tone), style.Shrink(0))
-							}
-							title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
-							name := ui.Text(title).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Basis(0), style.MinWidth(0))
-							kit.Tooltip(c, name, title)
-							status := ui.Text(label).Style(style.FontSize(kit.RowFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.MaxWidth(style.Percent(46)), style.Ellipsis("…"), style.Shrink(0))
-							kit.Tooltip(c, status, label)
-						})
+						b.router.openTask(item.ID)
+					})
+					bindTaskContextMenu(c, row, b, b.router, item, &sctx, close)
+					row.Children(func() {
+						if state.finished {
+							ui.Icon(icons.Tasks).Style(style.FontSize(16), style.Shrink(0), style.TextColor(pal.MutedForeground))
+						} else if state.busy {
+							kit.Loader(c, 16)
+						} else {
+							ui.Box().Style(style.Width(7), style.Height(7), style.MarginX(4), style.Radius(4), style.Background(state.tone), style.Shrink(0))
+						}
+						title := fmt.Sprintf("#T-%d  %s", item.ID, item.Title)
+						name := ui.Text(title).Style(style.FontSize(kit.RowFont), style.TextColor(pal.Foreground), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Basis(0), style.MinWidth(0))
+						kit.Tooltip(c, name, title)
+						status := ui.Text(state.status).Style(style.FontSize(kit.RowFont), style.TextColor(pal.SecondaryInk()), style.SingleLine(true), style.MaxWidth(style.Percent(46)), style.Ellipsis("…"), style.Shrink(0))
+						kit.Tooltip(c, status, state.status)
 					})
 				})
 			}},
-		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: len(subscriptions), Empty: len(subscriptions) == 0,
+		{ID: "subscriptions", Title: i18n.T(c, "tasks_project_sources"), Order: 50, Count: sourceCount, Empty: sourceCount == 0,
+			BodyKey:    fmt.Sprintf("%s/%d/%t", scope, sourceCount, sctx.CanWrite),
+			ActionsKey: fmt.Sprintf("%s/%t", scope, sctx.CanWrite),
 			Actions: func(c *ui.Context, _ func()) {
 				kit.IconButton(c, icons.Plus, i18n.T(c, "tasks_subscription_add"), 30, false).Key("add-source").Disabled(!sctx.CanWrite).OnClick(func() { subscribe(c) })
 			},
 			Render: func(c *ui.Context, _ func()) {
-				if len(subscriptions) == 0 {
+				if sourceCount == 0 {
 					inspectorAdd(c, i18n.T(c, "tasks_subscription_choose"), sctx.CanWrite, func() { subscribe(c) })
 					return
 				}
-				kit.InspectorList(c, len(subscriptions), 2, func(c *ui.Context, i int) { b.subscriptionRow(c, subscriptions[i], sctx.CanWrite) })
+				inspectorRows(c, b, sctx.ObserveInspector, sourceCount, func() []service.ProjectSource { return b.subscriptions(key) }, b.inspectorSource,
+					func(src service.ProjectSource, _ inspectorSource) { b.subscriptionRow(c, src, sctx.CanWrite) })
 			}},
-		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: len(issues), Empty: len(issues) == 0,
+		{ID: "feedback", Title: i18n.T(c, "tasks_project_feedback"), Order: 60, Count: issueCount, Empty: issueCount == 0,
+			BodyKey:    fmt.Sprintf("%s/%d", scope, issueCount),
+			ActionsKey: scope,
 			Actions: func(c *ui.Context, _ func()) {
 				kit.IconButton(c, icons.Maximize, i18n.T(c, "tasks_feedback_all"), 30, false).Key("view-feedback").OnClick(func() { feedback(c) })
 			},
 			Render: func(c *ui.Context, close func()) {
-				if len(issues) == 0 {
+				if issueCount == 0 {
 					pal := theme.Of(c)
 					label := i18n.T(c, "tasks_feedback_view")
 					row := kit.InspectorButton(c, label).Key("feedback").OnClick(func() { feedback(c) })
@@ -206,8 +215,11 @@ func (b *boardView) buildInspectorSections(c *ui.Context, sctx bot.SlotContext) 
 					})
 					return
 				}
-				kit.InspectorList(c, len(issues), 2, func(c *ui.Context, i int) {
-					item := issues[i]
+				inspectorRows(c, b, sctx.ObserveInspector, issueCount, func() []service.TriageItem {
+					return b.openIssues(key, protocol.ProjectID{})
+				}, func(_ int, item service.TriageItem) inspectorIssue {
+					return b.inspectorIssue(c, item)
+				}, func(item service.TriageItem, _ inspectorIssue) {
 					b.issueRow(c, item, func() { b.router.openFeedback(c, feedbackSelection{contact: key, item: item.ID}) })
 				})
 			}},
