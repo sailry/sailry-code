@@ -53,9 +53,13 @@ func (v *View) selectTab(tab int) {
 	if v.busy || v.detailOpen() || tab < 0 || tab > 3 {
 		return
 	}
-	v.rowsRevision++
-	v.list = listState{}
-	v.tab = tab
+	// A repeated tap can retry a missing read, but it must not replace the
+	// active list. Status, log and branch results publish their own rows.
+	if tab != v.tab {
+		v.rowsRevision++
+		v.list = listState{}
+		v.tab = tab
+	}
 	if v.status == nil || v.status["kind"] == "directory" {
 		return
 	}

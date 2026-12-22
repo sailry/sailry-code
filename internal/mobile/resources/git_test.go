@@ -2,11 +2,13 @@ package resources
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
@@ -267,4 +269,45 @@ func TestGitActionSheetsKeepLastRowAboveSafeInset(t *testing.T) {
 		tap(ui.RoleButton, "fix/login")
 		visible("Delete branch")
 	}
+}
+
+func TestGitWorktreesRetainListOnReselection(t *testing.T) {
+	v := New(t.Context(), nil, object{"id": "atlas", "sample": object{}}, "git", nil, func() {})
+	defer v.Close()
+	for i := range 32 {
+		id := fmt.Sprintf("branch-%02d", i)
+		v.trees = append(v.trees, object{"id": "tree-" + id, "path": "/fixture/" + id, "project": v.project})
+	}
+	screen := newTester(t, v, 390, 650)
+	screen.SetReduceMotion(true)
+	screen.Frame()
+	tap := gitTap(t, screen)
+	tab := i18n.T("git_trees")
+	tap(ui.RoleTab, tab)
+	position := v.list.scroll()
+	position.ScrollTo(0, 640)
+	screen.Frame()
+	screen.Advance(time.Second)
+	screen.Frame()
+	anchor, ok := screen.Find("branch-10")
+	if !ok || anchor.Y > 650 || anchor.Y < 0 {
+		t.Fatalf("missing scrolled worktree: %v %v", anchor, screen.Texts())
+	}
+	before := screen.Stats().Made
+	for range 3 {
+		v.publish()
+		screen.Frame()
+	}
+	if screen.Stats().Made != before {
+		t.Fatal("unrelated publication remounted worktrees")
+	}
+	tap(ui.RoleTab, tab)
+	if next, ok := screen.Find("branch-10"); !ok || next != anchor || v.list.position != position || screen.Stats().Made != before {
+		t.Fatalf("active worktree tab recreated %d nodes and moved %v to %v", screen.Stats().Made-before, anchor, next)
+	}
+	tap(ui.RoleTab, i18n.T("git_changes"))
+	if !screen.HasText("README.md") {
+		t.Fatal("tab switch did not show changes")
+	}
+	checkBindings(t, screen.Tester)
 }
