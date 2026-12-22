@@ -43,7 +43,7 @@ func TestNativePythonSkill(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			script := nodetest.NewScript(
 				nodetest.Step{ID: "read", Tool: "read_skill_resource", Arguments: nodetest.Arguments(map[string]string{"skill": key, "path": "SKILL.md"})},
-				nodetest.Step{ID: "load", Tool: "load_skill", Arguments: nodetest.Arguments(map[string]string{"skill": key})},
+				nodetest.Step{ID: "load", Tool: "load_skill", Arguments: nodetest.Arguments(map[string]string{"skill": skill})},
 				nodetest.Step{ID: "probe", Tool: "run_command", Arguments: nodetest.Arguments(map[string]string{"command": command, "access": "unrestricted"})},
 				nodetest.Step{ID: "answer"},
 			)
@@ -94,7 +94,7 @@ func TestNativePythonSkill(t *testing.T) {
 			read := nodetest.Result(t, results, "read", "read_skill_resource")
 			load := nodetest.Result(t, results, "load", "load_skill")
 			directory, _ := load["directory"].(string)
-			if read["content"] != want || load["content"] != want || read["skill"] != key || load["skill"] != key || read["directory"] != directory || !filepath.IsAbs(directory) {
+			if read["content"] != want || load["content"] != want || read["skill"] != skill || load["skill"] != skill || read["directory"] != directory || !filepath.IsAbs(directory) {
 				t.Fatal("skill tools did not return the expected captured document and directory")
 			}
 			if _, exists := read["python"]; exists {
