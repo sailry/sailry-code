@@ -82,7 +82,20 @@ func TestGitLiveWorkspaceStagesAndReleases(t *testing.T) {
 		return branch
 	})
 	branch, _ := find(ui.RoleMenuButton, "main")
-	w.Click(branch)
+	w.Tester.Press(branch.Bounds.Center(), 0)
+	w.Tester.Frame()
+	before := len(w.Tester.Remakes())
+	for range 4 {
+		w.Notify()
+		w.Tester.Frame()
+	}
+	for _, r := range w.Tester.Remakes()[before:] {
+		if r.Remade() && r.Retired > 0 && (strings.Contains(r.At, "/composer/composer.go:") || strings.Contains(r.At, "/git/desktop/contributions_view.go:")) {
+			t.Fatalf("unrelated publication replaced a composer control: %+v", r)
+		}
+	}
+	w.Tester.Release(branch.Bounds.Center())
+	w.Tester.Frame()
 	w.Await("branch menu did not offer copying the bound branch", func() bool {
 		_, ok := find(ui.RoleMenuItem, desktop.Label("git_copy_branch"))
 		return ok || slices.Contains(w.Tester.Texts(), desktop.Label("git_copy_branch"))

@@ -23,13 +23,18 @@ func projectMenu(c *ui.Context, menu *ui.Menu, project *native.Project, current 
 
 func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native.GitComposerContext) {
 	b := pr.bindings()
-	ui.Dynamic(func() {
+	type checkout struct {
+		directory bool
+		branch    string
+	}
+	ui.DynamicOn(func() checkout {
 		b.status.Get()
-		b.refs.Get()
-		if pr.liveState().Kind == string(protocol.RepositoryKindDirectory) {
+		return checkout{pr.liveState().Kind == string(protocol.RepositoryKindDirectory), pr.Data.Repo.Branch}
+	}, func(state checkout) {
+		if state.directory {
 			return
 		}
-		current := pr.Data.Repo.Branch
+		current := state.branch
 		label := context.Base
 		if label == "" {
 			label = current
@@ -41,6 +46,7 @@ func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native
 		kit.MenuButton(c, "git-composer-branch/"+pr.host.Worktree.String(), func(button ui.Element) {
 			native.ComposerContextButton(c, button.Disabled(!context.Enabled || !available), icons.Network, label, inMenu)
 		}, func(menu *kit.Menu) {
+			b.refs.Get()
 			if !context.Draft {
 				if current != "" && menu.Item(i18n.T(c, "git_copy_branch")).Icon(icons.Copy).Chosen() {
 					c.WriteClipboard(current)
