@@ -2,6 +2,7 @@ package viewport
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -14,9 +15,25 @@ func markdownOptions(base *ui.Theme, th *markdown.Theme) *markdown.Options {
 	origBG, origBorder, origMuted := th.CodeBlockBackground, th.CodeBlockBorder, th.Muted
 	return &markdown.Options{Theme: th, WrapCode: true, Code: map[string]func(*markdown.CodeBlockView){
 		"report": func(block *markdown.CodeBlockView) {
-			// Only this fence changes as the streamed JSON becomes complete.
+			// MyGo streams text into the mounted code block. Leave it in place
+			// until the JSON forms a report, including across invalid chunks.
+			parsed := ui.NewMemoFunc(func() reportblock.Report {
+				raw := strings.TrimSpace(block.Code())
+				if !strings.HasSuffix(raw, "}") {
+					return reportblock.Report{}
+				}
+				report, _ := reportblock.Parse(raw)
+				return report
+			}, func(a, b reportblock.Report) bool {
+				if len(a.Projects) == 0 || len(b.Projects) == 0 {
+					return len(a.Projects) == len(b.Projects)
+				}
+				return reflect.DeepEqual(a, b)
+			})
 			ui.Dynamic(func() {
-				if !RenderReport(block.Code(), nil) {
+				if report := parsed.Get(); len(report.Projects) > 0 {
+					renderReport(report, nil)
+				} else {
 					markdown.DefaultCodeBlock(block)
 				}
 			})
@@ -61,8 +78,12 @@ func RenderReport(code string, onText func(ui.Element, string, s.Attr)) bool {
 	if !ok {
 		return false
 	}
+	renderReport(report, onText)
+	return true
+}
+
+func renderReport(report reportblock.Report, observe reportText) {
 	c := ui.Current()
-	observe := reportText(onText)
 	ui.Column().Key("lead-report").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		for i, project := range report.Projects {
 			if i > 0 {
@@ -83,7 +104,6 @@ func RenderReport(code string, onText func(ui.Element, string, s.Attr)) bool {
 			})
 		}
 	})
-	return true
 }
 
 type reportText func(ui.Element, string, s.Attr)
