@@ -24,8 +24,11 @@ func TestShellCommand(t *testing.T) {
 		t.Fatalf("default shell = %v %v %q %v", command, variables, directory, err)
 	}
 	shell := filepath.Join(t.TempDir(), "shell")
-	if _, _, _, err := shellCommand("linux", protocol.TerminalSettings{Shell: shell}, "/work", nil); err == nil {
-		t.Fatal("a missing shell was accepted")
+	if _, _, _, err := shellCommand("linux", protocol.TerminalSettings{Shell: shell}, "/work", nil); !isTerminalFault(err, protocol.ErrorCodeNotConfigured) {
+		t.Fatalf("missing saved shell: %v", err)
+	}
+	if _, _, _, err := shellCommand("linux", protocol.TerminalSettings{}, "/work", []string{"SHELL=" + shell}); !isTerminalFault(err, protocol.ErrorCodeNotConfigured) {
+		t.Fatalf("missing account shell: %v", err)
 	}
 	if err := os.WriteFile(shell, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)

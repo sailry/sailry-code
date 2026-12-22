@@ -7,6 +7,7 @@ import (
 	myterminal "github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/codecmd"
+	"github.com/sailry/sailry-code/modules/code/terminal/internal/emulator"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
@@ -94,7 +95,7 @@ func (rt *terminalRuntime) mountEmbedded(
 				scoped := &embeddedTerminalConn{terminalConn: connection, execute: execute}
 				options := terminalOptions(scoped, display)
 				options.OnClear = func(myterminal.Clear) bool { connection.clearScreen(); return true }
-				terminal, err = myterminal.New(options)
+				terminal, err = emulator.NewMirror(options)
 				if err == nil {
 					connection.terminal = terminal
 					close(connection.ready)

@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +141,46 @@ func TestSubscriptionWakeResetsBackoff(t *testing.T) {
 		}
 	case <-time.After(250 * time.Millisecond):
 		t.Fatal("wake signal did not unblock backed-off subscription immediately")
+	}
+}
+
+// MyGo caches the first native load in the process, including failures.
+// Isolate a missing library from the other integration tests.
+func TestMissingTerminalLibrary(t *testing.T) {
+	const child = "SAILRY_TEST_MISSING_TERMINAL_LIBRARY"
+	if os.Getenv(child) != "1" {
+		program, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), program, "-test.run=^TestMissingTerminalLibrary$")
+		cmd.Env = append(os.Environ(), child+"=1", "MYGO_GHOSTTY_VT="+filepath.Join(t.TempDir(), "private-missing-library"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("missing-library subprocess: %v\n%s", err, out)
+		}
+		return
+	}
+	service := New(t.Context(), protocol.NodeID{1}, nil)
+	t.Cleanup(func() { _ = service.Close() })
+	released := 0
+	launch := Launch{
+		ID: protocol.TerminalID{1}, Root: t.TempDir(), Access: protocol.ProcessAccessWorkspace,
+		Command: []string{"fixture-not-started"}, Viewport: protocol.TerminalViewport{Columns: 80, Rows: 24},
+		Sandbox: func(_ string, command, env []string) ([]string, []string, func(), error) {
+			return command, env, func() { released++ }, nil
+		},
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		info, err := service.StartLaunch(t.Context(), launch)
+		if info.ID != (protocol.TerminalID{}) || !isTerminalFault(err, protocol.ErrorCodeUnavailable) ||
+			!strings.Contains(err.Error(), "terminal library") || strings.Contains(err.Error(), "private-missing-library") {
+			t.Fatalf("unexpected terminal error: %v", err)
+		}
+		if released != attempt || len(service.starts) != 0 {
+			t.Fatalf("start %d leaked sandbox or pending launch", attempt)
+		}
+		if _, err := service.Info(launch.ID); !isTerminalFault(err, protocol.ErrorCodeNotFound) {
+			t.Fatalf("failed start registered a terminal: %v", err)
+		}
 	}
 }

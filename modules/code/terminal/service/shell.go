@@ -74,7 +74,7 @@ func shellCommand(goos string, settings protocol.TerminalSettings, root string, 
 	command = append([]string{settings.Shell}, settings.ShellArguments...)
 	if goos != "windows" {
 		if !executable(settings.Shell) {
-			return nil, nil, "", fault(protocol.ErrorCodeInternal, "terminal operation failed: the saved shell is not an executable file")
+			return nil, nil, "", fault(protocol.ErrorCodeNotConfigured, "Cannot run the shell. Choose an executable shell in Terminal settings.")
 		}
 		if len(settings.ShellArguments) == 0 {
 			// An explicit program cannot carry a login argv[0], so ask for the

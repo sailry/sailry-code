@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/codecmd"
+	"github.com/sailry/sailry-code/modules/code/terminal/internal/emulator"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
 	"github.com/sailry/sailry-harness/sdk/desktop/i18n"
 	"github.com/sailry/sailry-harness/sdk/desktop/native"
@@ -160,7 +161,7 @@ func (rt *terminalRuntime) attachLiveTerminal(state *liveTerminal, info protocol
 			options := terminalOptions(connection, display)
 			options.OnClear = func(myterminal.Clear) bool { connection.clearScreen(); return true }
 			options.OnPaste = func(data transfer.Data) bool { return rt.holdTerminalPaste(id, data) }
-			terminal, err = myterminal.New(options)
+			terminal, err = emulator.NewMirror(options)
 			if err == nil {
 				connection.terminal = terminal
 				close(connection.ready)

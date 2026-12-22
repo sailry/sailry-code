@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	myterminal "github.com/egoist/mygo/plugins/terminal"
+	"github.com/sailry/sailry-code/modules/code/terminal/internal/emulator"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
@@ -250,7 +251,7 @@ func (service *Service) StartLaunch(ctx context.Context, launch Launch) (protoco
 		value.mu.Unlock()
 		value.publish()
 	}
-	terminal, err := myterminal.New(options)
+	terminal, err := emulator.NewHost(options)
 	if err != nil {
 		release()
 		finish(protocol.TerminalInfo{}, err)
