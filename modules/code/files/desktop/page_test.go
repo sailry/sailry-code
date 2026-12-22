@@ -2,6 +2,7 @@ package desktop_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,6 +116,16 @@ func TestFilesPageUsesScopedWorkspaceAndRetainsDraft(t *testing.T) {
 	before, dirty := project.FileDraft(path)
 	if !dirty || before == "Saved text\n" {
 		t.Fatalf("typing left the draft %q, dirty = %v", before, dirty)
+	}
+	idle := len(tester.Remakes())
+	for range 3 {
+		app.Notify()
+		tester.Frame()
+	}
+	for _, r := range tester.Remakes()[idle:] {
+		if r.Remade() && strings.Contains(r.At, "/files/desktop/") {
+			t.Fatalf("unchanged workspace replaced UI: %+v", r)
+		}
 	}
 	app.Navigate(native.ConversationPage)
 	app.Notify()

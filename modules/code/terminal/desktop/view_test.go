@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"net"
+	"strings"
 	"testing"
 
 	myterminal "github.com/egoist/mygo/plugins/terminal"
@@ -56,6 +57,16 @@ func TestRetainedTerminalAttachmentAndOverlays(t *testing.T) {
 	tt.Frame()
 	if !tt.Focused("Terminal") || rt.focus != "" {
 		t.Fatal("attached terminal did not receive focus")
+	}
+	idle := len(tt.Remakes())
+	for range 3 {
+		rt.publishTerminal(id)
+		tt.Frame()
+	}
+	for _, r := range tt.Remakes()[idle:] {
+		if r.Remade() && strings.Contains(r.At, "/terminal/desktop/") {
+			t.Fatalf("unchanged terminal replaced UI: %+v", r)
+		}
 	}
 	if writes := tt.OwnedWrites(); len(writes) != 0 {
 		t.Fatalf("terminal focus wrote signals in an effect: %v", writes)
