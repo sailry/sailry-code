@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,43 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/view"
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
+
+func TestDatabaseSidebarKeepsMatchingSearchResults(t *testing.T) {
+	w := newWorkspace(t.Context(), func() bool { return true }, view.Services{})
+	defer w.close()
+	w.profileRows.Set([]protocol.DatabaseProfile{{ID: protocol.NewDatabaseID(), Name: "Alpha"}})
+	w.sidebar.searchOpen.Set(true)
+	w.sidebar.searchQuery.Set("a")
+	cat := i18n.New(workspaceLocales)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Light)
+		w.sidebar.render(c)
+	}, 320, 640)
+	defer tt.Close()
+	defer CheckDatabaseSignals(t, tt)
+	tt.SetLocale("en")
+	tt.Frame()
+	if !tt.HasText("Alpha") {
+		t.Fatal("missing search result")
+	}
+	before := len(tt.Remakes())
+	for _, query := range []string{"al", "alp", "ALPHA"} {
+		w.sidebar.searchQuery.Set(query)
+		tt.Frame()
+	}
+	for _, r := range tt.Remakes()[before:] {
+		if r.Remade() && strings.Contains(r.At, "/databases/desktop/sidebar_view.go:") {
+			t.Fatalf("same search results replaced: %+v", r)
+		}
+	}
+	w.sidebar.searchQuery.Set("beta")
+	tt.Frame()
+	if tt.HasText("Alpha") || !tt.HasText(cat.In("en", "db_sidebar_search_empty")) {
+		t.Fatal("stale search results")
+	}
+}
 
 func CheckDatabaseSignals(t *testing.T, tt *ui.Tester) {
 	t.Helper()

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode"
@@ -170,7 +171,9 @@ func (s *dbSidebar) order(v *sidebarList) []dbSidebarRowKey {
 }
 
 func (s *dbSidebar) render(c *ui.Context) {
-	list := ui.NewMemo(s.filtered)
+	// Typing can produce a new snapshot with the exact same rows. Include
+	// their full records because actions also use non-displayed fields.
+	list := ui.NewMemoFunc(s.filtered, func(a, b *sidebarList) bool { return reflect.DeepEqual(a, b) })
 	kit.SidebarPane{Key: "db-sidebar", Header: func() {
 		ui.Dynamic(func() {
 			kit.NewSessionButton(c, "db-connect-database", i18n.T(c, "db_sidebar_connect")).Disabled(s.owner.lockedUI).OnClick(func() { s.owner.openEditor(nil, "") })
@@ -196,9 +199,15 @@ func (s *dbSidebar) render(c *ui.Context) {
 			})
 		})
 		ui.Dynamic(func() { s.renderDatabaseGroup(c, list.Get) })
-		ui.Dynamic(func() {
+		ungrouped := ui.NewMemo(func() *sidebarList {
 			v := list.Get()
 			if len(v.visibleFolders) > 0 && len(v.ungrouped) > 0 {
+				return v
+			}
+			return nil
+		})
+		ui.Dynamic(func() {
+			if v := ungrouped.Get(); v != nil {
 				kit.SidebarGroup{Key: "db-ungrouped", Title: i18n.T(c, "db_sidebar_ungrouped"), Open: s.openUngrouped}.Draw(c, func() {
 					kit.SidebarTree(c, func() {
 						for _, p := range v.ungrouped {
