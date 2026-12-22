@@ -119,3 +119,74 @@ func TestRetainedGitNavigatorAndHistory(t *testing.T) {
 		t.Fatalf("selected commit %q", pr.view.commitID)
 	}
 }
+
+func TestCombinedDiffRetainsFilesAcrossSelectionAndStatus(t *testing.T) {
+	project := &native.Project{ID: "test", Data: &native.WorkspaceData{Changes: []native.WorkspaceChange{{Path: "a.go", Unstaged: "M"}, {Path: "b.go", Unstaged: "M"}}}}
+	pr := viewOf(project)
+	project.Git.Show(allChanges)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() { pr.document(c, project.Git.Change, func() bool { return false }) })
+			ui.Column().Style(s.Width(336)).Children(func() { pr.GitRepository(c, true, false, project.Git.Show, nil) })
+		})
+	}, 1100, 760)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	tt.Frame()
+	b := pr.bindings()
+	first, second := b.patches["a.go"], b.patches["b.go"]
+	if first == nil || second == nil {
+		t.Fatal("combined files are not mounted")
+	}
+	made := tt.Stats().Made
+	if err := tt.Click(i18n.In("en", "git_diff")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if n := tt.Stats().Made - made; n > 0 {
+		t.Errorf("clicking the active Diff button built %d nodes", n)
+	}
+	if b.patches["a.go"] != first || b.patches["b.go"] != second {
+		t.Error("clicking the active Diff button remounted all editors")
+	}
+	project.Data.Changes = []native.WorkspaceChange{{Path: "b.go", Unstaged: "M"}, {Path: "a.go", Added: 47, Unstaged: "M"}}
+	pr.GitReviewChanged()
+	tt.Frame()
+	if !tt.HasText("+47") || b.patches["a.go"] != first || b.patches["b.go"] != second {
+		t.Error("fresh status reordered or replaced mounted files incorrectly")
+	}
+	project.Data.Changes[0].Diff = native.WorkspaceDiffState{Scope: "all", Binary: true, Size: 512}
+	pr.GitDiffChanged("b.go")
+	tt.Frame()
+	if !tt.HasText(i18n.In("en", "git_diff_binary")) {
+		t.Fatalf("patch did not follow replacement entry: %v", tt.Texts())
+	}
+	heading, ok := tt.AccessByRole(ui.RoleButton, "b.go")
+	if !ok {
+		t.Fatalf("missing b.go heading: %v", tt.Texts())
+	}
+	point := heading.Bounds.Center()
+	tt.Press(point, 0)
+	tt.Frame()
+	made = tt.Stats().Made
+	for range 3 {
+		pr.GitReviewChanged()
+		tt.Frame()
+	}
+	if n := tt.Stats().Made - made; n > 0 {
+		t.Errorf("equivalent status updates built %d nodes", n)
+	}
+	tt.Release(point)
+	tt.Frame()
+	if b.patches["b.go"] != nil {
+		t.Error("equivalent status updates interrupted the heading click")
+	}
+	project.Data.Changes = project.Data.Changes[1:]
+	pr.GitReviewChanged()
+	tt.Frame()
+	if len(b.patches) != 1 || b.patches["a.go"] != first {
+		t.Fatal("removing a file also replaced the surviving editor")
+	}
+}

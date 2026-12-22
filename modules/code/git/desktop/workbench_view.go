@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -24,11 +25,29 @@ func (pr *repository) GitRepository(c *ui.Context, own, stacked bool, open, reve
 	checkpoint := func() bool { b.status.Get(); return pr.checkpointOnly() }
 	vacant := func() bool { b.status.Get(); return pr.gitVacant() }
 	changes := func() {
+		// Status snapshots replace their backing slices even when no row,
+		// staging permission or conflict changed.
+		type navigator struct {
+			rows      []*changeRow
+			nav       changeNav
+			writable  bool
+			conflicts map[string]bool
+		}
 		var cache changeProjection
-		ui.Dynamic(func() {
+		visible := ui.NewMemoFunc(func() navigator {
 			b.status.Get()
+			nav := b.nav.Get()
+			if pr.checkpointOnly() {
+				nav.grouping = "none"
+			}
+			return navigator{cache.rowsFor(pr.Data.Changes, nav), nav, pr.gitWritable(), maps.Clone(pr.liveState().Conflicts)}
+		}, func(a, b navigator) bool {
+			return a.nav == b.nav && a.writable == b.writable && slices.Equal(a.rows, b.rows) && maps.Equal(a.conflicts, b.conflicts)
+		})
+		ui.Dynamic(func() {
+			state := visible.Get()
 			columns := pr.changesToolbar(c, func(path string) { open(path); pr.changed(gitSelection) })
-			ui.Dynamic(func() { pr.changeList(c, &cache, b.nav.Get(), columns, own, open, reveal) })
+			pr.changeList(c, state.rows, state.nav, columns, own, open, reveal)
 		})
 	}
 	ui.Show(checkpoint, changes, func() {

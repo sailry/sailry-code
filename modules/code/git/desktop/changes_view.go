@@ -13,17 +13,13 @@ import (
 	"github.com/sailry/sailry-harness/sdk/desktop/theme"
 )
 
-func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav changeNav, columns kit.ChangeColumns, own bool, open, reveal func(string)) {
+func (pr *repository) changeList(c *ui.Context, rows []*changeRow, nav changeNav, columns kit.ChangeColumns, own bool, open, reveal func(string)) {
 	if len(pr.Data.Changes) == 0 {
 		kit.Result(c, kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, "git_no_changes")}).Style(s.Grow(1), s.Justify(s.Center))
 		return
 	}
 	b, v := pr.bindings(), &pr.view
 	checkpoint := pr.checkpointOnly()
-	if checkpoint {
-		nav.grouping = "none"
-	}
-	rows := cache.rowsFor(pr.Data.Changes, nav)
 	byID := make(map[string]*changeRow, len(pr.Data.Changes))
 	var folders []string
 	var hasFolders bool
@@ -57,6 +53,7 @@ func (pr *repository) changeList(c *ui.Context, cache *changeProjection, nav cha
 	}
 	selected := ui.NewMemo(func() string {
 		b.selection.Get()
+		b.status.Get()
 		path := pr.Git.Change()
 		for i := range pr.Data.Changes {
 			if pr.Data.Changes[i].Path == path {

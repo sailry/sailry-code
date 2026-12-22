@@ -71,14 +71,20 @@ func renderPanel(c *ui.Context, state *native.PanelState, tab native.PanelTab) {
 
 func (pr *repository) document(c *ui.Context, current func() string, narrow func() bool) {
 	b := pr.bindings()
+	// Re-selecting the combined view must not replace its individual editors.
+	combined := ui.NewMemo(func() bool {
+		b.status.Get()
+		b.selection.Get()
+		return current() == allChanges
+	})
 	ui.Dynamic(func() {
+		if combined.Get() {
+			pr.combined(c, narrow())
+			return
+		}
 		b.status.Get()
 		b.selection.Get()
 		path, compact := current(), narrow()
-		if path == allChanges {
-			pr.combined(c, compact)
-			return
-		}
 		patch := b.patch(path)
 		ui.Dynamic(func() {
 			patch.Get()
