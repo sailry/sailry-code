@@ -369,25 +369,24 @@ func (a *app) searchResults(c *ui.Context) {
 	ui.Watch(func() string { a.observe(); return a.query }, func(string, string) { offset.ScrollTo(0, 0) })
 	ui.Column().Style(homeBody, s.Padding(0, 10, 2, 10)).Children(func() {
 		viewport.Frame(c).Children(func() {
-			ui.DynamicOn(func() float32 {
+			cover := ui.NewMemo(func() float32 {
 				if c.SafeArea().Get().Bottom > 100 {
 					return 0
 				}
 				return dockClearance
-			}, func(cover float32) {
-				ui.Show(func() bool { return len(items.Get()) == 1 }, func() {
-					ui.Column().Style(s.Size(s.Fill), s.PaddingBottom(cover), centerContent).Children(func() { a.emptyContent(c, search, i18n.T("home_no_matches")) })
-				}, func() {
-					list := ui.List(items, inboxKey, func(item inboxItem, r ui.ListRow) {
-						if item.slot == "bottom" {
-							ui.Box().Style(s.Height(cover + 6))
-							return
-						}
-						ui.Show(func() bool { return r.Index() > 0 }, func() { line(c, 76) })
-						a.chatRow(c, inbox.Chat{ID: item.id})
-					}).KeepOffset(true).Style(homeBody)
-					viewport.Surface(c, list.Element, offset, cover)
-				})
+			})
+			ui.Show(func() bool { return len(items.Get()) == 1 }, func() {
+				ui.Column().Style(s.Size(s.Fill), s.Padding(func() s.Edges { return s.Pad(0, 0, cover.Get(), 0) }), centerContent).Children(func() { a.emptyContent(c, search, i18n.T("home_no_matches")) })
+			}, func() {
+				list := ui.List(items, inboxKey, func(item inboxItem, r ui.ListRow) {
+					if item.slot == "bottom" {
+						ui.Box().Style(s.Height(func() float32 { return cover.Get() + 6 }))
+						return
+					}
+					ui.Show(func() bool { return r.Index() > 0 }, func() { line(c, 76) })
+					a.chatRow(c, inbox.Chat{ID: item.id})
+				}).KeepOffset(true).Style(homeBody)
+				viewport.LiveSurface(c, list.Element, offset, cover.Peek)
 			})
 		})
 	})

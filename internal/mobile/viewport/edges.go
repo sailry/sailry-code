@@ -25,17 +25,23 @@ func Scroll(c *ui.Context) ui.Element {
 
 func Fade(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32) ui.Element {
 	// A solid overlay would cut through the light page's background gradient.
-	return edges(c, e, s, cover, false)
+	return edges(c, e, s, func() float32 { return cover }, false)
 }
 
 // Surface fades rows inside an opaque card, including under a floating dock.
 func Surface(c *ui.Context, e ui.Element, s *ui.ScrollState, cover float32) ui.Element {
+	return edges(c, e, s, func() float32 { return cover }, true)
+}
+
+// LiveSurface samples the dock clearance at paint time. Keyboard motion
+// changes the fade without replacing the list or its scroll owner.
+func LiveSurface(c *ui.Context, e ui.Element, s *ui.ScrollState, cover func() float32) ui.Element {
 	return edges(c, e, s, cover, true)
 }
 
 // ChatFade tracks the list's pixel offset independently of its row anchor.
 func ChatFade(c *ui.Context, e ui.Element) ui.Element {
-	return scrollEdges(c, e, nil, 0, false, func(p *ui.Painter, r ui.Rect, color s.Color) {
+	return scrollEdges(c, e, nil, func() float32 { return 0 }, false, func(p *ui.Painter, r ui.Rect, color s.Color) {
 		// Keep the exposed side gutters and their page wash untouched.
 		if r.W <= 24 {
 			return
@@ -58,7 +64,7 @@ func edgeColor(p *ui.Painter, surface bool) s.Color {
 	return p.Theme().Background
 }
 
-func edges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32, surface bool) ui.Element {
+func edges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover func() float32, surface bool) ui.Element {
 	return scrollEdges(c, e, st, cover, surface, func(p *ui.Painter, r ui.Rect, color s.Color) {
 		if surface || p.Theme().Dark {
 			p.FillGradient(r, ui.LinearGradient{Angle: 180, From: color, To: color.Alpha(0)}, 0)
@@ -66,7 +72,7 @@ func edges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32, surfa
 	})
 }
 
-func scrollEdges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32, surface bool, drawTop func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
+func scrollEdges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover func() float32, surface bool, drawTop func(*ui.Painter, ui.Rect, s.Color)) ui.Element {
 	if st == nil {
 		st = ui.NewScrollState()
 	}
@@ -83,7 +89,7 @@ func scrollEdges(c *ui.Context, e ui.Element, st *ui.ScrollState, cover float32,
 		if top := min(max(0, y), 16, r.H*.15); top > 0 {
 			drawTop(p, ui.Rect{X: r.X, Y: r.Y, W: r.W, H: top}, color)
 		}
-		drawBottom(p, r, maxY-y, cover, color)
+		drawBottom(p, r, maxY-y, cover(), color)
 	})
 }
 

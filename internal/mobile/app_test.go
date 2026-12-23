@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,7 +349,16 @@ func TestMessageSearchAndFiltersStayReachable(t *testing.T) {
 	}
 	tap(t, v, "Recent")
 	tap(t, v, "Search")
-	v.SetInsets(45, 0, 320, 0)
+	mounted := len(v.Remakes())
+	for _, bottom := range []float32{320, 28, 320} {
+		v.SetInsets(45, 0, bottom, 0)
+		v.Frame()
+	}
+	for _, run := range v.Remakes()[mounted:] {
+		if run.Remade() && run.Made > 0 && run.Retired > 0 && strings.Contains(run.At, "home_view.go:") {
+			t.Fatalf("keyboard replaced mounted search results: %+v", run)
+		}
+	}
 	v.Type("sailry-go")
 	if !v.HasText("Check network changes") || v.HasText("Harbor API") {
 		t.Fatalf("search did not filter: %v", v.Texts())
