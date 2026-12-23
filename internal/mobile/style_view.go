@@ -35,10 +35,10 @@ func pageWash(c *ui.Context) {
 func icon(_ *ui.Context, svg *ui.SVG, size float32, color s.Color) ui.Element {
 	return ui.Icon(svg).Style(s.Size(size), s.TextColor(color), s.Shrink(0))
 }
-func label(_ *ui.Context, text string, size float32, color s.Color) ui.Element {
+func label[V ui.StringValue](_ *ui.Context, text V, size float32, color s.Color) ui.Element {
 	return ui.Text(text).Style(s.FontSize(size), s.TextColor(color), s.MinWidth(0), s.SingleLine(true))
 }
-func button(e ui.Element, title string, tap func()) ui.Element {
+func button[V ui.StringValue](e ui.Element, title V, tap func()) ui.Element {
 	return e.KeepFocus().Role(ui.RoleButton).Label(title).OnClick(tap)
 }
 func circle(c *ui.Context, title string, svg *ui.SVG, action func()) {

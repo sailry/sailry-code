@@ -111,27 +111,31 @@ func (a *app) projectSummary(c *ui.Context) {
 	})
 }
 
-func (a *app) profileSummary(c *ui.Context, b inbox.Bot, latest inbox.Chat) {
+func (a *app) profileSummary(c *ui.Context, id string, group bool, recent *ui.Memo[[]string]) {
 	t := &s.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Box().Style(s.Padding(3), s.Radius(29), s.Background(t.Surface)).Children(func() { a.avatar(c, b.ID, b.Group, 75) })
-		label(c, b.Name, 20, t.Text).Style(s.MaxWidth(s.Percent(95)), s.Ellipsis("…"))
-		if desc := wire.String(b.Profile, "description"); desc != "" {
+		ui.Box().Style(s.Padding(3), s.Radius(29), s.Background(t.Surface)).Children(func() { a.avatar(c, id, group, 75) })
+		label(c, func() string { a.observe(); return a.currentBot().Name }, 20, t.Text).Style(s.MaxWidth(s.Percent(95)), s.Ellipsis("…"))
+		desc := ui.NewMemo(func() string { a.observe(); return wire.String(a.currentBot().Profile, "description") })
+		ui.Show(func() bool { return desc.Get() != "" }, func() {
 			ui.Text(desc).Style(s.TextColor(t.TextMuted), s.TextAlign(s.Center), s.FontSize(14), s.MaxLines(2), s.Ellipsis("…"))
-		}
+		})
 	})
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.DynamicOn(c.Theme, func(theme *ui.Theme) {
 			fill, ink := viewport.Primary(theme)
 			directoryAction(c, i18n.T("common_message"), messages, ink, fill, a.action(func() {
-				if latest.ID != "" {
-					a.openThread(a.liveChat(latest))
-					return
+				if ids := recent.Peek(); len(ids) > 1 {
+					latest := a.liveChat(inbox.Chat{ID: ids[1]})
+					if !latest.ReadOnly && latest.BotID == id {
+						a.openThread(latest)
+						return
+					}
 				}
-				a.startChat(b)
+				a.startChat(a.currentBot())
 			}))
 		})
-		directoryAction(c, i18n.T("directory_view_tasks"), listIcon, t.Text, t.Surface, a.action(func() { a.push("tasks", wire.Object{"bot": b.ID}) }))
+		directoryAction(c, i18n.T("directory_view_tasks"), listIcon, t.Text, t.Surface, a.action(func() { a.push("tasks", wire.Object{"bot": id}) }))
 	})
 }
 
@@ -143,10 +147,10 @@ func (a *app) roster(c *ui.Context, b inbox.Bot) {
 	})
 	viewport.SurfaceStrip(c).Style(s.Width(s.Fill), s.Height(88)).Children(func() {
 		ui.Row().Style(s.PaddingX(10), s.Gap(3)).Children(func() {
-			ui.For(func() []inbox.Bot { a.observe(); return a.overview.Members(inbox.Chat{BotID: b.ID, Group: true}) }, func(m inbox.Bot) string { return m.ID }, func(m inbox.Bot) {
-				button(ui.Column().Style(s.Width(64), s.Align(s.Center), s.Gap(6)), m.Name, a.action(func() { a.groupParent, a.bot = a.currentBot(), m })).Children(func() {
-					a.avatar(c, m.ID, false, 44)
-					label(c, m.Name, 14, t.Text).Style(s.MaxWidth(s.Fill), s.Ellipsis("…"))
+			botCells(func() []inbox.Bot { a.observe(); return a.overview.Members(inbox.Chat{BotID: b.ID, Group: true}) }, func(id string, _ bool, name *ui.Memo[string]) {
+				button(ui.Column().Style(s.Width(64), s.Align(s.Center), s.Gap(6)), name, a.action(func() { a.groupParent, a.bot = a.currentBot(), a.directoryBot(id) })).Children(func() {
+					a.avatar(c, id, false, 44)
+					label(c, name, 14, t.Text).Style(s.MaxWidth(s.Fill), s.Ellipsis("…"))
 				})
 			})
 			title := i18n.T("common_add")
@@ -197,19 +201,7 @@ func (a *app) directoryView(c *ui.Context) {
 					a.projectSummary(c)
 					return
 				}
-				type profile struct{ name, desc, latest string }
-				ui.DynamicOn(func() profile {
-					a.observe()
-					b := a.currentBot()
-					p := profile{name: b.Name, desc: wire.String(b.Profile, "description")}
-					if ids := recent.Get(); len(ids) > 1 {
-						latest := a.liveChat(inbox.Chat{ID: ids[1]})
-						if !latest.ReadOnly && latest.BotID != "" {
-							p.latest = latest.ID
-						}
-					}
-					return p
-				}, func(p profile) { a.profileSummary(c, a.currentBot(), inbox.Chat{ID: p.latest}) })
+				a.profileSummary(c, selected.id, selected.group, recent)
 			}
 			roster := func() {
 				if selected.group {
@@ -283,16 +275,16 @@ func (a *app) contactConversation(c *ui.Context, id string) {
 		title, when string
 		readOnly    bool
 	}
-	ui.DynamicOn(func() history { a.observe(); ch := current(); return history{ch.Title, age(ch.Updated), ch.ReadOnly} }, func(p history) {
-		button(ui.Row().Style(s.Width(s.Fill), s.Height(58), s.Gap(12), s.PaddingX(16), s.Align(s.Center)), p.title, a.action(func() { a.openThread(current()) })).Children(func() {
-			icon(c, messages, 20, t.Text)
-			label(c, p.title, 16, t.Text).Style(homeFlex, s.Ellipsis("…"))
-			if p.readOnly {
-				label(c, i18n.T("chat_read_only"), 14, t.TextMuted)
-			}
-			label(c, p.when, 14, t.TextMuted)
-			icon(c, arrow, 15, t.TextMuted)
+	p := ui.NewMemo(func() history { a.observe(); ch := current(); return history{ch.Title, age(ch.Updated), ch.ReadOnly} })
+	title := func() string { return p.Get().title }
+	button(ui.Row().Style(s.Width(s.Fill), s.Height(58), s.Gap(12), s.PaddingX(16), s.Align(s.Center)), title, a.action(func() { a.openThread(current()) })).Children(func() {
+		icon(c, messages, 20, t.Text)
+		label(c, title, 16, t.Text).Style(homeFlex, s.Ellipsis("…"))
+		ui.Show(func() bool { return p.Get().readOnly }, func() {
+			label(c, i18n.T("chat_read_only"), 14, t.TextMuted)
 		})
+		label(c, func() string { return p.Get().when }, 14, t.TextMuted)
+		icon(c, arrow, 15, t.TextMuted)
 	})
 }
 

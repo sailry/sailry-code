@@ -210,6 +210,31 @@ func (a *app) searchHeader(c *ui.Context) {
 	})
 }
 
+// A profile can include large changing settings. Keep the cells keyed by
+// identity and update only the label when the contact is renamed.
+func botCells(source func() []inbox.Bot, draw func(id string, group bool, name *ui.Memo[string])) {
+	type identity struct {
+		id    string
+		group bool
+	}
+	type cell struct {
+		identity
+		name string
+	}
+	items := ui.NewMemoFunc(func() []cell {
+		bots := source()
+		cells := make([]cell, len(bots))
+		for i, b := range bots {
+			cells[i] = cell{identity{b.ID, b.Group}, b.Name}
+		}
+		return cells
+	}, slices.Equal[[]cell])
+	ui.ForStore(items, func(v cell) identity { return v.identity }, func(b *ui.Store[cell]) {
+		v := b.Peek()
+		draw(v.id, v.group, b.Select(func(v *cell) string { return v.name }))
+	})
+}
+
 // Only the visible cells and a screen of overscan need portraits. Retain
 // overlapping cells by ID when scrolling the strip by one cell.
 func (a *app) shortcuts(c *ui.Context) {
@@ -224,15 +249,15 @@ func (a *app) shortcuts(c *ui.Context) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(shortcutHeight), s.Shrink(0), s.Padding(0, 16, 6, 16)).Children(func() {
 		ui.Row().Style(s.Size(s.Fill), s.Overflow(s.ScrollX)).TrackScroll(offset).Scrollbars(false).Children(func() {
 			ui.Row().Style(s.Height(88), s.Shrink(0), s.Width(func() float32 { a.observe(); return cell.Get() * float32(len(a.overview.Bots)) }), s.PaddingLeft(func() float32 { return cell.Get() * float32(first.Get()) })).Children(func() {
-				ui.For(func() []inbox.Bot {
+				botCells(func() []inbox.Bot {
 					a.observe()
 					all := a.overview.Bots
 					start := first.Get()
 					return all[start:min(len(all), start+visible*3+1)]
-				}, func(b inbox.Bot) string { return b.ID }, func(b inbox.Bot) {
-					button(ui.Column().Style(s.Width(cell.Get), s.Shrink(0), homeCenter, s.Gap(6)), b.Name, a.action(func() { a.showBot(b) })).Children(func() {
-						ui.DynamicOn(cell.Get, func(w float32) { a.drawAvatar(c, b.ID, b.Group, max(1, min(52, w-8)), true) })
-						label(c, b.Name, 14, s.Palette.Text).Style(s.MaxWidth(func() float32 { return max(1, cell.Get()-8) }), s.Ellipsis("…"))
+				}, func(id string, group bool, name *ui.Memo[string]) {
+					button(ui.Column().Style(s.Width(cell.Get), s.Shrink(0), homeCenter, s.Gap(6)), name, a.action(func() { a.showBot(a.directoryBot(id)) })).Children(func() {
+						ui.DynamicOn(cell.Get, func(w float32) { a.drawAvatar(c, id, group, max(1, min(52, w-8)), true) })
+						label(c, name, 14, s.Palette.Text).Style(s.MaxWidth(func() float32 { return max(1, cell.Get()-8) }), s.Ellipsis("…"))
 					})
 				})
 			})
@@ -472,9 +497,21 @@ func (a *app) chatRow(c *ui.Context, ch inbox.Chat) {
 
 func (a *app) chatRowWithPreview(c *ui.Context, ch inbox.Chat, previewSize float32, previewColor s.Color) {
 	t := &s.Palette
+	type indicator uint8
+	const (
+		none indicator = iota
+		pending
+		running
+		unread
+	)
+	type portrait struct {
+		bot, project string
+		group        bool
+	}
 	type preview struct {
-		title, detail, delivery, when, bot, project string
-		group, pending, running, unread             bool
+		title, detail, delivery, when string
+		portrait                      portrait
+		status                        indicator
 	}
 	current := func() (inbox.Chat, string) {
 		live := a.liveChat(ch)
@@ -483,34 +520,54 @@ func (a *app) chatRowWithPreview(c *ui.Context, ch inbox.Chat, previewSize float
 		}
 		return a.chatPreview(live)
 	}
-	ui.DynamicOn(func() preview {
+	// Hold the hit target, avatar and spinner through preview deltas. A tap
+	// resolves the current chat even if the title changed during the press.
+	p := ui.NewMemo(func() preview {
 		a.observe()
 		live, delivery := current()
-		return preview{live.Title, previewLine(live.Preview), delivery, age(live.Updated), live.BotID, live.ProjectID, live.Group, live.Pending, live.Running, live.Unread}
-	}, func(p preview) {
-		button(ui.Row().Style(s.Width(s.Fill), s.Height(chatRowHeight), s.PaddingX(14), s.Gap(12), s.Align(s.Center)), p.title, a.action(func() { live, _ := current(); a.openThread(live) })).Children(func() {
-			a.chatAvatar(c, inbox.Chat{BotID: p.bot, ProjectID: p.project, Group: p.group}, 48)
-			ui.Column().Style(homeFlex, s.Gap(7)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
-					label(c, p.title, 17, t.Text).Style(homeFlex)
-					label(c, p.when, 14, t.TextMuted).Style(s.Shrink(0))
-				})
-				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+		status := none
+		switch {
+		case live.Pending:
+			status = pending
+		case live.Running:
+			status = running
+		case live.Unread:
+			status = unread
+		}
+		return preview{live.Title, previewLine(live.Preview), delivery, age(live.Updated), portrait{live.BotID, live.ProjectID, live.Group}, status}
+	})
+	title := func() string { return p.Get().title }
+	button(ui.Row().Style(s.Width(s.Fill), s.Height(chatRowHeight), s.PaddingX(14), s.Gap(12), s.Align(s.Center)), title, a.action(func() { live, _ := current(); a.openThread(live) })).Children(func() {
+		ui.DynamicOn(func() portrait { return p.Get().portrait }, func(v portrait) { a.chatAvatar(c, inbox.Chat{BotID: v.bot, ProjectID: v.project, Group: v.group}, 48) })
+		ui.Column().Style(homeFlex, s.Gap(7)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
+				label(c, title, 17, t.Text).Style(homeFlex)
+				label(c, func() string { return p.Get().when }, 14, t.TextMuted).Style(s.Shrink(0))
+			})
+			ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+				prefix := ui.NewMemo(func() string {
+					v := p.Get()
 					switch {
-					case p.delivery != "":
-						label(c, p.delivery, 14, t.Accent).Style(s.Shrink(0))
-					case p.pending:
-						label(c, i18n.T("home_pending"), 14, t.Warning).Style(s.Shrink(0))
-					case p.running:
-						label(c, i18n.T("home_running"), 14, t.Accent).Style(s.Shrink(0))
+					case v.delivery != "":
+						return v.delivery
+					case v.status == pending:
+						return i18n.T("home_pending")
+					case v.status == running:
+						return i18n.T("home_running")
 					}
-					label(c, p.detail, previewSize, previewColor).Style(homeFlex)
-					switch {
-					case p.pending:
+					return ""
+				})
+				ui.Show(func() bool { return prefix.Get() != "" }, func() {
+					label(c, prefix, 14, t.Accent).Style(s.Shrink(0), s.When(func() bool { v := p.Get(); return v.status == pending && v.delivery == "" }, s.TextColor(t.Warning)))
+				})
+				label(c, func() string { return p.Get().detail }, previewSize, previewColor).Style(homeFlex)
+				ui.DynamicOn(func() indicator { return p.Get().status }, func(status indicator) {
+					switch status {
+					case pending:
 						ui.Box().Style(s.Size(8), s.Shrink(0), s.Radius(4), s.Background(t.Warning))
-					case p.running:
+					case running:
 						ui.Spinner().Style(s.Size(14), s.TextColor(t.Accent)).Label(i18n.T("home_running"))
-					case p.unread:
+					case unread:
 						ui.Box().Style(s.Size(8), s.Shrink(0), s.Radius(4), s.Background(t.Accent)).Label(i18n.T("home_unread_message"))
 					}
 				})
@@ -611,17 +668,17 @@ func (a *app) contacts(c *ui.Context) {
 			return ids
 		}, categoryHeader(title), func(c *ui.Context, id string, _ ui.ListRow) {
 			type profile struct{ name, description string }
-			ui.DynamicOn(func() profile { a.observe(); b := a.directoryBot(id); return profile{b.Name, a.contactDescription(b)} }, func(p profile) {
-				button(ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Padding(12, 16)), p.name, a.action(func() { a.showBot(a.directoryBot(id)) })).Children(func() {
-					a.avatar(c, id, group, 40)
-					ui.Column().Style(homeFlex, s.Gap(4)).Children(func() {
-						label(c, p.name, 16, t.Text).Style(s.Ellipsis("…"))
-						if p.description != "" {
-							label(c, p.description, 14, t.TextMuted).Style(s.Ellipsis("…"))
-						}
+			p := ui.NewMemo(func() profile { a.observe(); b := a.directoryBot(id); return profile{b.Name, a.contactDescription(b)} })
+			name := func() string { return p.Get().name }
+			button(ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Padding(12, 16)), name, a.action(func() { a.showBot(a.directoryBot(id)) })).Children(func() {
+				a.avatar(c, id, group, 40)
+				ui.Column().Style(homeFlex, s.Gap(4)).Children(func() {
+					label(c, name, 16, t.Text).Style(s.Ellipsis("…"))
+					ui.Show(func() bool { return p.Get().description != "" }, func() {
+						label(c, func() string { return p.Get().description }, 14, t.TextMuted).Style(s.Ellipsis("…"))
 					})
-					icon(c, arrow, 16, t.TextMuted)
 				})
+				icon(c, arrow, 16, t.TextMuted)
 			})
 		}}
 	}
@@ -658,30 +715,28 @@ func (a *app) projects(c *ui.Context) {
 			a.connectedBadge(c)
 		})
 	}, func(c *ui.Context, id string, r ui.ListRow) {
-		ui.DynamicOn(func() summary {
+		p := ui.NewMemo(func() summary {
 			a.observe()
-			p := a.overview.Project(id)
-			ch, detail, branch := a.projectInfo(p, index.Get().latest)
-			return summary{wire.String(p, "name"), detail, age(ch.Updated), branch}
-		}, func(p summary) {
-			button(ui.Row().Style(s.Height(70), s.PaddingX(14), s.Gap(12), s.Align(s.Center)), p.name, a.action(func() { a.parent, a.project, a.page = a.page, a.overview.Project(id), project })).Children(func() {
-				ui.DynamicOn(r.Index, func(i int) { projectTile(c, max(0, i-1), 44) })
-				ui.Column().Style(homeFlex, s.Gap(4)).Children(func() {
-					label(c, p.name, 17, t.Text)
-					if p.detail != "" {
-						ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-							if p.branch {
-								icon(c, branchIcon, 14, t.TextMuted)
-							}
-							label(c, p.detail, 14, t.TextMuted).Style(s.Shrink(1))
-						})
-					}
+			project := a.overview.Project(id)
+			ch, detail, branch := a.projectInfo(project, index.Get().latest)
+			return summary{wire.String(project, "name"), detail, age(ch.Updated), branch}
+		})
+		name := func() string { return p.Get().name }
+		button(ui.Row().Style(s.Height(70), s.PaddingX(14), s.Gap(12), s.Align(s.Center)), name, a.action(func() { a.parent, a.project, a.page = a.page, a.overview.Project(id), project })).Children(func() {
+			ui.DynamicOn(r.Index, func(i int) { projectTile(c, max(0, i-1), 44) })
+			ui.Column().Style(homeFlex, s.Gap(4)).Children(func() {
+				label(c, name, 17, t.Text)
+				ui.Show(func() bool { return p.Get().detail != "" }, func() {
+					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+						ui.Show(func() bool { return p.Get().branch }, func() { icon(c, branchIcon, 14, t.TextMuted) })
+						label(c, func() string { return p.Get().detail }, 14, t.TextMuted).Style(s.Shrink(1))
+					})
 				})
-				if p.when != "" {
-					label(c, p.when, 14, t.TextMuted)
-				}
-				icon(c, arrow, 16, t.TextMuted)
 			})
+			ui.Show(func() bool { return p.Get().when != "" }, func() {
+				label(c, func() string { return p.Get().when }, 14, t.TextMuted)
+			})
+			icon(c, arrow, 16, t.TextMuted)
 		})
 	}}
 	recent := directorySection{func() []string {
