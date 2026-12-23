@@ -270,22 +270,21 @@ func (a *app) pullHistory(list ui.Element) {
 // and streaming Markdown use a comparable key without allocations per token.
 type transcriptDetails struct {
 	files                 []inbox.Attachment
-	activity              []inbox.Activity
 	steps                 []inbox.Step
 	deliveries, published []inbox.Publication
 }
 
 func (d transcriptDetails) retain(previous *transcriptDetails) *transcriptDetails {
-	if len(d.files)+len(d.activity)+len(d.steps)+len(d.deliveries)+len(d.published) == 0 {
+	if len(d.files)+len(d.steps)+len(d.deliveries)+len(d.published) == 0 {
 		return nil
 	}
 	if previous != nil && slices.Equal(d.steps, previous.steps) &&
 		slices.Equal(d.deliveries, previous.deliveries) && slices.Equal(d.published, previous.published) &&
-		reflect.DeepEqual(d.files, previous.files) && reflect.DeepEqual(d.activity, previous.activity) {
+		reflect.DeepEqual(d.files, previous.files) {
 		return previous
 	}
 	// Snapshot mutable counters separately from the host's immutable descriptors.
-	d.activity, d.steps = slices.Clone(d.activity), slices.Clone(d.steps)
+	d.steps = slices.Clone(d.steps)
 	return new(d)
 }
 
@@ -306,15 +305,16 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 	type presentation struct {
 		stamp, name, avatar, session, tree, root             string
 		turn, author, text                                   string
-		user, joined, hidden, tail, stopped, turnEnd         bool
-		thinking, working, tasks, pending, group             bool
+		user, joined, hidden, stopped, turnEnd               bool
+		thinking, hasActivity, tasks, pending, group         bool
 		streaming, hasQuestion, hasRetry, hasResult, running bool
 		completed                                            int
 		question                                             inbox.QuestionPreview
 		result                                               inbox.TurnResult
 		retry                                                inbox.Retry
 		details                                              *transcriptDetails
-		theme                                                *ui.Theme
+		font                                                 string
+		radius                                               float32
 	}
 	var previous *transcriptDetails
 	ui.DynamicOn(func() presentation {
@@ -329,13 +329,13 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 		}
 		m, joined, hidden := a.messageGroup(ch, i, n)
 		v := presentation{
-			stamp: th.timeBreak(i), joined: joined, hidden: hidden, tail: i == n-1,
+			stamp: th.timeBreak(i), joined: joined, hidden: hidden,
 			user: m.User, turn: m.Turn, tree: m.Worktree,
 		}
 		details := transcriptDetails{files: m.Files}
 		if !m.User {
 			v.author, v.running, v.completed = m.Author, m.Running, m.Completed
-			details.activity, details.steps, details.deliveries = m.Activity, m.Steps, m.Deliveries
+			details.steps, details.deliveries = m.Steps, m.Deliveries
 			if q := a.messagePrompt(ch, i, n, &m); q != nil {
 				v.question, v.hasQuestion = *q, true
 			}
@@ -346,12 +346,10 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 				v.retry, v.hasRetry = *m.Retry, true
 			}
 			v.stopped = th.stopped != "" && m.Turn == th.stopped
-			v.turnEnd = v.stopped && (v.tail || th.items[i+1].Turn != m.Turn)
+			v.turnEnd = v.stopped && (i == n-1 || th.items[i+1].Turn != m.Turn)
 			v.thinking = m.Running && th.thinkingTurn == m.Turn
 			v.pending = m.Running && ch.Pending
-			if len(m.Activity) > 0 {
-				v.working = th.activityRunning(m)
-			}
+			v.hasActivity = len(m.Activity) > 0
 			if len(m.Steps) > 0 {
 				tasks := th.liveTasks(ch, n)
 				v.tasks = tasks != nil && tasks.ID == m.ID
@@ -364,7 +362,8 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 				v.session, v.tree = ch.ID, cmp.Or(m.Worktree, ch.Worktree)
 				v.root = a.origin(ch.ID, m.Turn, v.tree, "").Root
 				details.published = th.turnPublications(m.Turn)
-				v.theme = c.Theme()
+				theme := c.Theme()
+				v.font, v.radius = theme.Font, theme.Radius
 				// Stream owns the text signal; appending a token must not tear
 				// down its parser, image cache, selection or press target.
 				if m.Running {
@@ -382,31 +381,37 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 		ch := a.currentChat()
 		i, n := ui.Untrack(index), th.transcriptCount(ch)
 		if i >= 0 && i < n && th.items[i].ID == key.id {
-			a.message(c, ch, i, n)
+			a.message(c, ch, i, n, index)
 		}
 	})
 }
 
-func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int) {
+func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position func() int) {
 	th, t := a.thread, &s.Palette
 	m, joined, hidden := a.messageGroup(ch, index, count)
 	if hidden {
 		return
 	}
-	gap, bottom := float32(15), float32(0)
+	gap := float32(15)
 	if joined {
 		gap = 5
 	}
-	if index == count-1 {
-		bottom = 16
-	}
-	ui.Column().Style(s.Width(s.Fill), s.Padding(gap, 17, bottom, 17)).Children(func() {
+	// A new message moves only the final inset. Keep the old row's
+	// selection, images and Markdown parser mounted.
+	ui.Column().Style(s.Width(s.Fill), s.Padding(func() s.Edges {
+		a.observe()
+		bottom := float32(0)
+		if a.thread == th && position() == th.transcriptCount(a.currentChat())-1 {
+			bottom = 16
+		}
+		return s.Pad(gap, 17, bottom, 17)
+	})).Children(func() {
 		if stamp := th.timeBreak(index); stamp != "" {
 			label(c, stamp, 14, t.TextMuted).Style(s.AlignSelf(s.Center), s.MarginBottom(16))
 		}
 		if !m.User {
 			pending := a.messagePrompt(ch, index, count, &m)
-			a.reply(c, ch, m, joined, pending)
+			a.reply(c, ch, m, joined, pending, position)
 			if m.Result == nil && th.stopped != "" && th.stopped == m.Turn && !m.Running && (index+1 == count || th.items[index+1].Turn != m.Turn) {
 				label(c, i18n.T("chat_stopped_keep_progress"), 14, t.TextMuted).Style(s.AlignSelf(s.Center), s.MarginTop(16))
 			}
@@ -451,8 +456,17 @@ func (a *app) requestCard(c *ui.Context, q inbox.QuestionPreview) {
 	})
 }
 
-func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, pending *inbox.QuestionPreview) {
+func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, pending *inbox.QuestionPreview, position func() int) {
 	th, t := a.thread, &s.Palette
+	current := func() inbox.Message {
+		a.observe()
+		if a.thread == th {
+			if i := position(); i >= 0 && i < len(th.items) && th.items[i].ID == m.ID && th.items[i].Turn == m.Turn {
+				return th.items[i]
+			}
+		}
+		return m
+	}
 	ui.Column().Style(s.Width(s.Percent(replyWidthPercent)), s.AlignSelf(s.Start), s.Gap(5), s.Align(s.Start)).Children(func() {
 		if !joined {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
@@ -476,17 +490,7 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			blocks := messageBlocks(md)
 			bubble.Children(func() {
 				if m.Running {
-					text := ui.NewMemo(func() string {
-						a.observe()
-						if a.thread == th {
-							for i := len(th.items) - 1; i >= 0; i-- {
-								if row := th.items[i]; row.ID == m.ID && row.Turn == m.Turn {
-									return row.Text
-								}
-							}
-						}
-						return m.Text
-					})
+					text := ui.NewMemo(func() string { return current().Text })
 					th.replyPress(bubble, markdown.Stream(text, false, md).Element, text.Peek, blocks)
 				} else {
 					th.replyPress(bubble, markdown.View(m.Text, md).Element, func() string { return m.Text }, blocks)
@@ -498,7 +502,7 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		}
 		working := false
 		if len(m.Activity) > 0 {
-			working = th.activityRow(c, m)
+			th.activityRow(c, current)
 		}
 		if len(m.Steps) > 0 {
 			if tasks := th.liveTasks(ch, th.transcriptCount(ch)); tasks != nil && tasks.ID == m.ID {
@@ -510,9 +514,11 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		if pending != nil {
 			a.requestCard(c, *pending)
 		} else if m.Running && m.Turn != th.stopped && !ch.Pending && !working && m.Result == nil && m.Retry == nil && (m.Turn == th.thinkingTurn || m.Text == "" && len(m.Files) == 0 && len(m.Deliveries) == 0) {
-			ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(7)).Children(func() {
-				ui.Spinner().Style(s.Size(14), s.TextColor(t.TextMuted))
-				label(c, i18n.T("chat_thinking"), 14, t.TextMuted)
+			ui.Show(func() bool { return len(m.Activity) == 0 || !th.activityRunning(current()) }, func() {
+				ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(7)).Children(func() {
+					ui.Spinner().Style(s.Size(14), s.TextColor(t.TextMuted))
+					label(c, i18n.T("chat_thinking"), 14, t.TextMuted)
+				})
 			})
 		}
 	})

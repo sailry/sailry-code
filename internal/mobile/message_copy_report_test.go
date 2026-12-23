@@ -8,14 +8,13 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sailry/sailry-code/internal/mobile/document"
-	"github.com/sailry/sailry-code/internal/mobile/viewport"
 )
 
 func TestMessageReportLateCleanup(t *testing.T) {
 	old, next := ui.NewSignal(true), ui.NewSignal(false)
 	var parts func() []messagePart
 	v := newTester(t, func(c *ui.Context) {
-		md := viewport.Markdown(c.Theme())
+		md := (document.Links{}).Markdown(c)
 		parts = messageBlocks(md)
 		// Both views put their report at block 1. Mount the replacement
 		// before disposing of the old view, independent of scheduler order.
@@ -32,6 +31,7 @@ func TestMessageReportLateCleanup(t *testing.T) {
 			t.Fatalf("expected a mounted %q label, got %+v", want, got)
 		}
 	}
+	checkAppBindings(t, v)
 	check("Before")
 	next.Set(true)
 	check("After")

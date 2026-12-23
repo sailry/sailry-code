@@ -176,3 +176,55 @@ func TestChatStreamRetainsRowsAndReleasesList(t *testing.T) {
 	}
 	checkAppBindings(t, v)
 }
+
+func TestMobileToolProgressRetainsMessages(t *testing.T) {
+	initial := chatStreamSnapshots(1024)[0]
+	a, v := mountStream(t, initial)
+	th := a.thread
+	work := inbox.Message{ID: "work", Turn: initial.Items[1023].Turn, Running: true, Activity: []inbox.Activity{{Kind: "read", Count: 1, Running: true}}}
+	publish := func(items []inbox.Message) {
+		th.applyTimeline(inbox.Timeline{Items: items, Connected: true})
+		a.changed()
+		v.Frame()
+	}
+	checkRows := func(before int) {
+		t.Helper()
+		for _, run := range v.Remakes()[before:] {
+			if run.Remade() && strings.Contains(run.At, "chat_view.go:") {
+				t.Errorf("unrelated message replacement: %+v", run)
+				return
+			}
+		}
+	}
+	items := slices.Clone(initial.Items)
+	items[1023].Running = false
+	publish(items)
+	v.Advance(time.Second)
+	before := len(v.Remakes())
+	items = append(items, work)
+	publish(items)
+	checkRows(before)
+	v.Advance(time.Second)
+	before = len(v.Remakes())
+	made := v.Stats().Made
+	for count := 2; count <= 12; count++ {
+		updated := slices.Clone(items)
+		updated[1024].Activity = []inbox.Activity{{Kind: "read", Count: count, Running: true}}
+		publish(updated)
+		if !v.HasText(fmt.Sprintf("Read %d files", count)) {
+			t.Fatal(v.Texts())
+		}
+	}
+	if n := v.Stats().Made - made; n != 0 {
+		t.Errorf("tool count alone made %d nodes", n)
+	}
+	checkRows(before)
+	before = len(v.Remakes())
+	items[1024].Activity = []inbox.Activity{{Kind: "read", Count: 12}, {Kind: "command", Count: 1, Running: true}}
+	publish(items)
+	if !v.HasText("Read 12 files") || !v.HasText("Ran 1 command") {
+		t.Fatal(v.Texts())
+	}
+	checkRows(before)
+	checkAppBindings(t, v)
+}
