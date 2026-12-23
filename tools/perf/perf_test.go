@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+func TestOnlySoakExcludesInspectorHistory(t *testing.T) {
+	for mode, want := range map[string]string{"quick": "", "full": "", "soak": "mygo_noinspector"} {
+		w, err := preset(mode, time.Minute)
+		if err != nil || w.BuildTags != want {
+			t.Fatalf("%s build tags = %q, want %q (error %v)", mode, w.BuildTags, want, err)
+		}
+	}
+}
+
 func TestMeasurementsRequireCompleteRuns(t *testing.T) {
 	s := scenario{Name: "fixture", Tests: []string{"TestSample"}, Required: map[string]int{"switch_ms": 2}}
 	const pass = "--- PASS: TestSample (0.01s)\n"

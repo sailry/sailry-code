@@ -22,7 +22,7 @@ type binary struct {
 }
 
 // Build once per package. Setup/build time is never attributed to a scenario.
-func build(ctx context.Context, tmp, pkg string, log io.Writer) binary {
+func (w workload) build(ctx context.Context, tmp, pkg string, log io.Writer) binary {
 	list := exec.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", pkg)
 	list.Stderr = log
 	dir, err := list.Output()
@@ -33,7 +33,11 @@ func build(ctx context.Context, tmp, pkg string, log io.Writer) binary {
 	if runtime.GOOS == "windows" {
 		path += ".exe"
 	}
-	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", path, pkg)
+	args := []string{"test", "-c", "-o", path}
+	if w.BuildTags != "" {
+		args = append(args, "-tags="+w.BuildTags)
+	}
+	cmd := exec.CommandContext(ctx, "go", append(args, pkg)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	return binary{path, strings.TrimSpace(string(dir)), cmd.Run()}
 }

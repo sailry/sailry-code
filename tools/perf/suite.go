@@ -15,19 +15,21 @@ type workload struct {
 	Mode                                                            string
 	Turns, Switches, Frames, Records, Payload, Repeats, Files, Tree int
 	Duration                                                        string `json:",omitempty"`
+	BuildTags                                                       string `json:",omitempty"`
 }
 
 func preset(mode string, duration time.Duration) (workload, error) {
 	switch mode {
 	case "quick":
-		return workload{mode, 8, 10, 60, 128, 10240, 3, 10, 1000, ""}, nil
+		return workload{mode, 8, 10, 60, 128, 10240, 3, 10, 1000, "", ""}, nil
 	case "full":
-		return workload{mode, 100, 100, 300, 2048, 102400, 5, 200, 20000, ""}, nil
+		return workload{mode, 100, 100, 300, 2048, 102400, 5, 200, 20000, "", ""}, nil
 	case "soak":
 		if duration < time.Second || duration > 24*time.Hour {
 			return workload{}, fmt.Errorf("soak duration must be 1s to 24h")
 		}
-		return workload{Mode: mode, Turns: 32, Switches: 100, Duration: duration.String()}, nil
+		// ui.Tester otherwise retains every Remake for the entire soak.
+		return workload{Mode: mode, Turns: 32, Switches: 100, Duration: duration.String(), BuildTags: "mygo_noinspector"}, nil
 	default:
 		return workload{}, fmt.Errorf("unknown mode %q (quick, full or soak)", mode)
 	}

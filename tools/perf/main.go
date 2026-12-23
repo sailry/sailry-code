@@ -145,7 +145,7 @@ func run(ctx context.Context, args []string, root string) error {
 			if err != nil {
 				return err
 			}
-			b = build(ctx, location, s.Pkg, log)
+			b = w.build(ctx, location, s.Pkg, log)
 			log.Close()
 			binaries[s.Pkg] = b
 		}
