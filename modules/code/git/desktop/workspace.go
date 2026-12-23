@@ -48,6 +48,7 @@ type repository struct {
 	cancelSnapshot       context.CancelFunc
 	unwatch              func()
 	gitLastRead          time.Time
+	watchBackoff         time.Duration
 	gitRefreshTimer      *time.Timer
 	initialized, pending bool
 	running              int
@@ -114,9 +115,19 @@ func (p *repository) readResult(key string, command protocol.Command, done func(
 			}
 		}
 		_, action, _ := codecmd.ActionOf(command)
+		previous := p.readReported[key]
 		p.reportRead(c, key, action, err)
 		if key == "git-status" {
-			p.changed(gitChanges)
+			if previous != "" && previous == p.readReported[key] {
+				// Let the first change test recovery promptly. Only slow down
+				// subsequent watch pulses while the same error remains visible.
+				// A quiet repository never schedules a retry on its own.
+				p.gitLastRead = time.Now()
+				p.watchBackoff = min(30*time.Second, max(5*time.Second, 2*p.watchBackoff))
+			} else {
+				p.watchBackoff = 0
+				p.changed(gitChanges)
+			}
 		}
 		if p.pending && snapshotRead(key) {
 			p.resumeWatch()
@@ -143,12 +154,18 @@ func (p *repository) frame(invalidated bool) {
 		p.readGit()
 		return
 	}
+	// A completed workspace mutation is stronger evidence than a watch
+	// pulse. Give it the normal refresh interval even after failures.
+	if invalidated && p.watchBackoff > 0 {
+		p.stopTimer()
+		p.watchBackoff = 0
+	}
 	p.pending = p.pending || invalidated
 	if !p.pending || p.loading["git-status"] || p.loading["git-branches"] || p.loading["git-log"] {
 		return
 	}
 	// Coalesce watch pulses without deferring an explicit refresh.
-	remaining := 750*time.Millisecond - time.Since(p.gitLastRead)
+	remaining := max(750*time.Millisecond, p.watchBackoff) - time.Since(p.gitLastRead)
 	if remaining > 0 {
 		if p.gitRefreshTimer == nil {
 			var timer *time.Timer
@@ -187,6 +204,7 @@ func (p *repository) release() {
 		p.unwatch = nil
 	}
 	p.stopTimer()
+	p.watchBackoff = 0
 	p.initialized, p.pending = false, false
 	clear(p.loading)
 	clear(p.failedReads)

@@ -81,6 +81,14 @@ func TestInspectionFailureEndsBothLoaders(t *testing.T) {
 			if count != 2 || known || p.gitWritable() {
 				t.Errorf("expected both panes to settle with %s, got %q", tc.label, tt.Texts())
 			}
+			p.readGit()
+			tt.Frame()
+			if finish == nil || !tt.HasText(en(tc.label)) {
+				t.Fatalf("a background recheck hid the existing failure: %q", tt.Texts())
+			}
+			finish(c, protocol.Output{}, tc.err)
+			finish = nil
+			tt.Frame()
 			binding.ResetChanges()
 			if p.gitWritable() {
 				t.Error("leaving a review resurrected an unavailable repository")

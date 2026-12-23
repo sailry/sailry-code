@@ -13,6 +13,9 @@ import (
 )
 
 func (p *repository) refreshExplicit() {
+	// The new snapshot covers all invalidations received before this click.
+	p.stopTimer()
+	p.pending, p.watchBackoff = false, 0
 	if p.cancelSnapshot != nil {
 		p.cancelSnapshot()
 		p.cancelSnapshot, p.snapshotContext = nil, nil
@@ -41,7 +44,10 @@ func (p *repository) readGit() {
 		}
 	}
 	p.diffs = map[string]bool{}
-	p.changed(gitInspector)
+	// A background recheck must not replace the last error with a spinner.
+	if p.readReported["git-status"] == "" {
+		p.changed(gitInspector)
+	}
 	p.inspectGit()
 }
 func (p *repository) inspectGit() {

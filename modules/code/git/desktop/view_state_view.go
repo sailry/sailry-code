@@ -16,7 +16,7 @@ func (pr *repository) gitEmpty(c *ui.Context, details bool) bool {
 		return false
 	}
 	if !state.Known {
-		if label := pr.readReported["git-status"]; label != "" && pr.failedReads["git-status"] {
+		if label := pr.readReported["git-status"]; label != "" {
 			kit.Result(c, kit.ResultProps{Icon: icons.GitBranch, Title: i18n.T(c, label)}).Style(s.Grow(1), s.Justify(s.Center))
 			return true
 		}
