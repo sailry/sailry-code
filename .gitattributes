@@ -1,3 +1,4 @@
 # Unified diff context lines prefix Go indentation with one space.
 apps/mobile/tool/mygo-*.patch whitespace=-space-before-tab
 cmd/sailry-code-desktop/windows/mygo-*.patch whitespace=-space-before-tab
+cmd/sailry-code-desktop/macos/mygo-*.patch whitespace=-space-before-tab

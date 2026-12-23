@@ -229,6 +229,9 @@ case "$mode" in
         fi ;;
       *) arguments+=(--data-dir "$runtime/profiles/$name") ;;
     esac
+    if [[ $platform == darwin ]]; then
+      exec bash cmd/sailry-code-desktop/macos/with-metal.sh go "${arguments[@]}"
+    fi
     exec go "${arguments[@]}" ;;
 esac
 if test $# -gt 0; then
@@ -251,6 +254,9 @@ if test $# -gt 0; then
   if test "$mode" = perf; then
     shift
     exec go run ./tools/perf "$@"
+  fi
+  if [[ $mode == build && ${GOOS:-darwin} == darwin && $(uname -s) == Darwin ]]; then
+    exec bash cmd/sailry-code-desktop/macos/with-metal.sh go "$@"
   fi
   exec go "$@"
 fi

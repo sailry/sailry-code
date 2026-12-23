@@ -1,0 +1,49 @@
+--- a/internal/gpu/metal/metal.go
++++ b/internal/gpu/metal/metal.go
+@@ -269,23 +269,29 @@
+ //
+ //go:uintptrescapes
+ func send(obj id, selector string, args ...uintptr) id {
+-	var a [10]uintptr
+-	a[0], a[1] = obj, uintptr(sel(selector))
++	return message(obj, sel(selector), args...)
++}
++
++// SyscallN makes its argument slice escape. Borrow a separate buffer per
++// synchronous call, including nested calls and concurrent renderers. Only
++// pass the populated prefix. Keep go:uintptrescapes on send for Go pointers.
++var messageArgs = sync.Pool{New: func() any { return new([10]uintptr) }}
++
++func message(obj id, selector objc.SEL, args ...uintptr) id {
++	a := messageArgs.Get().(*[10]uintptr)
++	a[0], a[1] = obj, uintptr(selector)
+ 	n := copy(a[2:], args)
+ 	r, _, _ := purego.SyscallN(msgSend, a[:n+2]...)
++	messageArgs.Put(a)
+ 	return r
+ }
+
+-// msg2 and msg5 send messages with a selector looked up already and two
+-// or five integer arguments, for the calls of each batch: unlike send,
+-// they make no copy of their arguments, which purego.SyscallN allocates
+-// once.
+ func msg2(obj id, selector objc.SEL, a, b uintptr) {
+-	purego.SyscallN(msgSend, obj, uintptr(selector), a, b)
++	message(obj, selector, a, b)
+ }
+
+ func msg5(obj id, selector objc.SEL, a, b, c, d, e uintptr) {
+-	purego.SyscallN(msgSend, obj, uintptr(selector), a, b, c, d, e)
++	message(obj, selector, a, b, c, d, e)
+ }
+
+ // setScissor sets the scissor rectangle of enc to sc. setScissorRects:count:
+@@ -1534,7 +1540,7 @@
+ 		}
+ 		if want != st.pipe {
+ 			st.pipe = want
+-			purego.SyscallN(msgSend, enc, uintptr(selSetPipeline), want)
++			message(enc, selSetPipeline, want)
+ 		}
+ 		if b.Image != 0 && b.Image != st.image {
+ 			st.image = b.Image

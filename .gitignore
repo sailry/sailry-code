@@ -7,6 +7,7 @@
 .DS_Store
 go.work
 go.work.sum
+go.work.metal.*
 /sailry-code-desktop
 /sailry-code-host
 /benchmarks/

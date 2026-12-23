@@ -85,6 +85,10 @@ printf '%s\\n' 'Fixture library; no native compilation' > "$output/$FIXTURE_LIBR
         shutil.copyfile(ROOT / "dev.sh", self.code / "dev.sh")
         (self.code / "cmd").mkdir()
         shutil.copyfile(ROOT / "cmd/code.tags", self.code / "cmd/code.tags")
+        # The bootstrap fixture has no UI module. Forward the macOS build to the fake Go tool.
+        metal = self.code / "cmd/sailry-code-desktop/macos/with-metal.sh"
+        metal.parent.mkdir(parents=True)
+        metal.write_text('exec "$@"\n')
         shutil.copyfile(ROOT / ".github/scripts/harness-revision.sh", self.code / ".github/scripts/harness-revision.sh")
         self.manifests = {
             "go.mod": f"module github.com/sailry/sailry-code\n\ngo 1.27.3\n\nrequire {MODULE} v0.1.0\n",
