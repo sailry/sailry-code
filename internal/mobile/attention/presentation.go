@@ -40,17 +40,6 @@ func (v *View) heading() string {
 	return i18n.T("task_list")
 }
 
-func (v *View) hasPending() bool {
-	if v.live.live {
-		for _, r := range v.live.requests {
-			if !v.resolved[r.id] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (v *View) canGuide() bool {
 	return v.live.live && v.live.turn != "" && num(v.scope, "revision") > 0
 }
