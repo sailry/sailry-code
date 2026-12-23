@@ -19,7 +19,7 @@ type viewSignals struct {
 	busy, customEndpoint                         *ui.Signal[bool]
 	notice, sheet, sheetNotice, protocol, effort *ui.Signal[string]
 	providers                                    *ui.Signal[int]
-	report                                       *ui.Signal[*usage]
+	report                                       *ui.Signal[*usageDisplay]
 }
 
 func (v *View) publish() {
@@ -46,7 +46,7 @@ func (v *View) Draw(c *ui.Context) {
 			sheet: ui.NewSignal(v.sheet), sheetNotice: ui.NewSignal(v.sheetNotice),
 			protocol: ui.NewSignal(v.edit.api), customEndpoint: ui.NewSignal(v.edit.customEndpoint),
 			effort:    ui.NewSignal(wireEffort(v.model.draft)),
-			providers: ui.NewSignal(0), report: ui.NewSignal(v.usage.snapshot()),
+			providers: ui.NewSignal(0), report: ui.NewSignalFunc(v.usage.snapshot(), sameUsage),
 		}
 	}
 	b := v.signals

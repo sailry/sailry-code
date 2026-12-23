@@ -903,7 +903,7 @@
   "usage_month": "30 天",
   "usage_no_activity_in_this_period": "此时段暂无用量",
   "usage_output": "输出",
-  "usage_partial": "{estimate}（部分）",
+  "usage_partial_cost": "预估费用（部分）",
   "usage_quarter": "90 天",
   "usage_responses": "响应次数",
   "usage_throughput": "生成速度",

@@ -903,7 +903,7 @@
   "usage_month": "30d",
   "usage_no_activity_in_this_period": "No activity in this period",
   "usage_output": "Output",
-  "usage_partial": "{estimate} (partial)",
+  "usage_partial_cost": "Partial cost",
   "usage_quarter": "90d",
   "usage_responses": "Responses",
   "usage_throughput": "Throughput",

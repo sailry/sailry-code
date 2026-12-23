@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
 )
 
 func newScreen(t *testing.T, page *View, w, h float32, reduced bool) *ui.Tester {
@@ -208,10 +209,14 @@ func TestUsageReportReplaysKeepRowsMounted(t *testing.T) {
 	}
 	q := page.usage.query(time.Now())
 	before := len(v.Remakes())
+	bindings := v.Stats().Bindings
 	for range 4 {
 		page.usage.accept(sample(q, page.usage.days), q)
 		page.publishUsage()
 		v.Frame()
+	}
+	if v.Stats().Bindings != bindings {
+		t.Errorf("equal report reran %d bindings", v.Stats().Bindings-bindings)
 	}
 	for _, run := range v.Remakes()[before:] {
 		if run.Remade() {
@@ -227,7 +232,7 @@ func TestUsageReportReplaysKeepRowsMounted(t *testing.T) {
 	page.usage.accept(report, q)
 	page.publishUsage()
 	v.Frame()
-	if !v.HasText("GPT-6.3  Changed") || !v.HasText("919") {
+	if !v.HasText("GPT-6.3") || !v.HasText("Changed") || !v.HasText("919") {
 		t.Fatalf("changed ranking missing: %q", v.Texts())
 	}
 	for _, run := range v.Remakes()[before:] {
@@ -275,5 +280,51 @@ func TestProviderRefreshPreservesRowsAndOpensLatestRevision(t *testing.T) {
 	tap(t, v, target)
 	if page.provider["revision"] != 5 || page.provider["name"] != target {
 		t.Fatal("opened a stale provider after refresh")
+	}
+}
+
+func TestUsagePeriodAndGroupSwitchKeepControls(t *testing.T) {
+	page := New(t.Context(), nil, "usage", nil, func() {})
+	defer page.Close()
+	v := newScreen(t, page, 390, 1360, true)
+	v.Advance(time.Second)
+	for _, period := range []string{"24h", "30d", "1y", "7d"} {
+		before := v.Stats().Made
+		tap(t, v, period)
+		v.Advance(time.Second)
+		if made := v.Stats().Made - before; made != 0 || !v.HasText("Token trend") {
+			t.Fatalf("period %s rebuilt %d nodes or lost chart", period, made)
+		}
+	}
+	for _, group := range []string{"Projects", "Models"} {
+		before := v.Stats().Made
+		tap(t, v, group)
+		v.Advance(time.Second)
+		if made := v.Stats().Made - before; made != 0 {
+			t.Fatalf("equal-length group switch rebuilt %d nodes", made)
+		}
+	}
+}
+
+func TestUsageNarrowPartialEstimate(t *testing.T) {
+	defer i18n.Set(i18n.Language())
+	for _, lang := range []string{"en", "zh-CN"} {
+		i18n.Set(lang)
+		page := New(t.Context(), nil, "usage", nil, func() {})
+		defer page.Close()
+		totals := child(page.usage.report, "totals")
+		totals["responses"] = 44322
+		totals["cost"] = obj{"usd_micros": int64(7772800000), "responses": 40000}
+		totals["tokens"] = obj{"input": int64(4970000000), "output": 40000000, "reasoning": 500000}
+		totals["throughput"] = obj{"elapsed_us": 100000000, "output_tokens": 3681, "responses": 1}
+		page.usage.groups[0]["name"] = "team@example.com"
+		v := newScreen(t, page, 320, 940, true)
+		v.Advance(time.Second)
+		for _, label := range []string{i18n.T("usage_partial_cost"), "$7772.80", "44,322", "36.81 tok/s", "<1%", "team@example.com"} {
+			r, ok := v.Find(label)
+			if !ok || r.H > 33 || r.X < 16 || r.X+r.W > 304 {
+				t.Fatalf("%s: missing or clipped %q at %+v", lang, label, r)
+			}
+		}
 	}
 }

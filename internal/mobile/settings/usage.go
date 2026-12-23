@@ -203,9 +203,13 @@ func tokenParts(metrics obj) [3]int64 {
 	return [3]int64{input, output - reasoning, reasoning}
 }
 
-func usageStats(totals obj) [2][4]string {
+type usageMetrics struct {
+	responses, cache, speed, cost, costLabel string
+}
+
+func usageStats(totals obj) usageMetrics {
 	speed := child(totals, "throughput")
-	tps, estimate := "—", "—"
+	tps, estimate, costLabel := "—", "—", i18n.T("usage_estimated_cost")
 	if elapsed := integer(speed["elapsed_us"]); elapsed > 0 && integer(speed["responses"]) > 0 {
 		tps = shortDecimal(1e6*float64(integer(speed["output_tokens"]))/float64(elapsed)) + " tok/s"
 	}
@@ -213,33 +217,89 @@ func usageStats(totals obj) [2][4]string {
 		usd := integer(cost["usd_micros"])
 		estimate = fmt.Sprintf("$%.2f", float64(usd)/1e6)
 		if integer(cost["responses"]) < integer(totals["responses"]) {
-			estimate = i18n.With("usage_partial", "estimate", estimate)
+			costLabel = i18n.T("usage_partial_cost")
 		}
 	}
-	return [2][4]string{
-		{i18n.T("usage_responses"), fmt.Sprint(totals["responses"]), i18n.T("usage_cache_hit_rate"), cacheRate(totals)},
-		{i18n.T("usage_throughput"), tps, i18n.T("usage_estimated_cost"), estimate},
+	responses := fmt.Sprint(totals["responses"])
+	for i := len(responses) - 3; i > 0; i -= 3 {
+		responses = responses[:i] + "," + responses[i:]
+	}
+	return usageMetrics{responses, cacheRate(totals), tps, estimate, costLabel}
+}
+
+func usagePercent(ratio float64) string {
+	switch {
+	case ratio > 0 && ratio < .01:
+		return "<1%"
+	case ratio > .99 && ratio < 1:
+		return ">99%"
+	default:
+		return fmt.Sprintf("%.0f%%", ratio*100)
 	}
 }
 
-func (u usage) groupValue(i int) (string, string, float32) {
+type usageGroup struct {
+	label, detail, value string
+	ratio                float32
+}
+
+func (u usage) groupValue(i int, total int64) usageGroup {
 	g := u.groups[i]
 	key := child(g, "key")
-	label := str(g, "name")
+	label, detail := str(g, "name"), ""
 	if key["kind"] == "model" {
-		id := str(child(key, "data"), "model")
-		if id != "" && label != id {
-			label = strings.TrimSpace(id + "  " + label)
+		if id := str(child(key, "data"), "model"); id != "" && label != id {
+			label, detail = id, label
 		}
 	}
-	label = cmp.Or(label, i18n.T("usage_unassigned"))
-	total := tokenTotal(child(u.report, "totals"))
+	row := usageGroup{label: cmp.Or(label, i18n.T("usage_unassigned")), detail: detail, value: "—"}
 	m := child(g, "metrics")
-	value := "—"
-	ratio := float32(0)
 	if m["tokens"] != nil && total > 0 {
-		ratio = max(0, min(1, float32(tokenTotal(m))/float32(total)))
-		value = fmt.Sprintf("%.0f%%", ratio*100)
+		ratio := max(0, min(1, float64(tokenTotal(m))/float64(total)))
+		row.ratio, row.value = float32(ratio), usagePercent(ratio)
 	}
-	return label, value, ratio
+	return row
+}
+
+// Lazy rows must see the same report as the group count that created them.
+type usageDisplay struct {
+	days                              int
+	mode, dimension                   string
+	loaded, active, known, incomplete bool
+	total, peak                       int64
+	parts                             [3]int64
+	stats                             usageMetrics
+	from, to                          string
+	trend                             []int64
+	groups                            []usageGroup
+}
+
+func (u usage) snapshot() *usageDisplay {
+	totals := child(u.report, "totals")
+	d := &usageDisplay{
+		days: u.days, mode: u.mode, dimension: u.dimension,
+		loaded: u.report != nil, active: integer(totals["responses"]) > 0,
+	}
+	if !d.active {
+		return d
+	}
+	d.known = totals["tokens"] != nil
+	d.incomplete = integer(totals["incomplete_token_responses"]) > 0
+	d.total, d.parts, d.stats = tokenTotal(totals), tokenParts(totals), usageStats(totals)
+	d.peak, d.trend, d.from, d.to = u.peak, u.trend, u.from, u.to
+	if u.dimension == u.mode {
+		d.groups = make([]usageGroup, len(u.groups))
+		for i := range u.groups {
+			d.groups[i] = u.groupValue(i, d.total)
+		}
+	}
+	return d
+}
+
+func sameUsage(a, b *usageDisplay) bool {
+	return a.days == b.days && a.mode == b.mode && a.dimension == b.dimension &&
+		a.loaded == b.loaded && a.active == b.active && a.known == b.known && a.incomplete == b.incomplete &&
+		a.total == b.total && a.parts == b.parts && a.stats == b.stats &&
+		a.peak == b.peak && a.from == b.from && a.to == b.to &&
+		slices.Equal(a.trend, b.trend) && slices.Equal(a.groups, b.groups)
 }
