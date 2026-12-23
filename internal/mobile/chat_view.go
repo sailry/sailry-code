@@ -175,26 +175,17 @@ func (a *app) threadHeader(c *ui.Context, height func() float32) {
 	})
 }
 
-func (th *thread) historyPrefix() int {
-	if th.older && th.observer != nil {
-		return 1
-	}
-	return 0
-}
-
-// The history action has its own key space, even for an empty or repeated
-// host ID. Never use an index as the identity of a message.
+// Keep repeated host IDs distinct without keying messages by list position.
 type transcriptKey struct {
 	id         string
 	occurrence int
 }
 
 func (th *thread) transcriptKeys(previous []transcriptKey, count int) []transcriptKey {
-	prefix := th.historyPrefix()
-	if len(previous) == count+prefix && (len(previous) == 0 || (previous[0].occurrence < 0) == (prefix != 0)) {
+	if len(previous) == count {
 		same := true
 		for i := range count {
-			if previous[i+prefix].id != th.items[i].ID {
+			if previous[i].id != th.items[i].ID {
 				same = false
 				break
 			}
@@ -203,14 +194,11 @@ func (th *thread) transcriptKeys(previous []transcriptKey, count int) []transcri
 			return previous
 		}
 	}
-	keys := make([]transcriptKey, prefix+count)
-	if prefix > 0 {
-		keys[0].occurrence = -1
-	}
+	keys := make([]transcriptKey, count)
 	seen := make(map[string]int, count)
 	for i := range count {
 		id := th.items[i].ID
-		keys[i+prefix] = transcriptKey{id, seen[id]}
+		keys[i] = transcriptKey{id, seen[id]}
 		seen[id]++
 	}
 	return keys
@@ -220,7 +208,7 @@ func (a *app) transcript(c *ui.Context) {
 	th := a.thread
 	var previous []transcriptKey
 	var version uint64
-	var previousCount, previousPrefix int
+	var previousCount int
 	keys := ui.NewMemoFunc(func() []transcriptKey {
 		a.observe()
 		if a.thread != th {
@@ -228,17 +216,17 @@ func (a *app) transcript(c *ui.Context) {
 		}
 		// A connected snapshot is immutable until applyTimeline. Composer,
 		// menu and notice updates need not compare the entire history. The
-		// queue boundary and pagination affordance can change separately.
-		count, prefix := th.transcriptCount(a.currentChat()), th.historyPrefix()
-		if th.ready && version != 0 && version == th.timelineVersion && previousCount == count && previousPrefix == prefix {
+		// queue boundary can change separately.
+		count := th.transcriptCount(a.currentChat())
+		if th.ready && version != 0 && version == th.timelineVersion && previousCount == count {
 			return previous
 		}
-		version, previousCount, previousPrefix = th.timelineVersion, count, prefix
+		version, previousCount = th.timelineVersion, count
 		previous = th.transcriptKeys(previous, count)
 		return previous
 	}, func(x, y []transcriptKey) bool {
 		// transcriptKeys already checked every ID. It retains the immutable
-		// slice exactly when the ordered keys match, including the prefix.
+		// slice exactly when the ordered keys match.
 		return len(x) == len(y) && (len(x) == 0 || &x[0] == &y[0])
 	})
 	rows := make(map[transcriptKey]ui.Element)
@@ -248,19 +236,13 @@ func (a *app) transcript(c *ui.Context) {
 		}
 		rows[k] = row.Element()
 		ui.OnCleanup(func() { delete(rows, k) })
-		if k.occurrence < 0 {
-			ui.Row().Style(s.Height(44), centerContent).Children(func() {
-				ui.Show(func() bool { a.observe(); return a.thread == th && !th.loading }, func() { inlineAction(c, i18n.T("chat_history_more"), nil, a.threadAction(th, a.loadHistory)) })
-			})
-			return
-		}
 		a.transcriptRow(c, th, k, row, keys)
 	})
 	list.Key("transcript")
 	viewport.ChatFade(c, list.Element).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	th.scroll.mount(a, list, keys, rows)
 	a.pullHistory(list.Element)
-	a.readingControls(c, a.currentChat(), list.Element, len(keys.Peek()))
+	a.readingControls(c, list.Element)
 }
 
 func (a *app) pullHistory(list ui.Element) {
@@ -269,9 +251,8 @@ func (a *app) pullHistory(list ui.Element) {
 	list.PullToRefresh(refreshing, func() {
 		// The header owns the only busy indicator.
 		refreshing.Set(false)
-		if a.thread == th && a.transcriptVisible() && list.Valid() && th.historyPrefix() != 0 && !th.loading {
+		if a.thread == th && a.transcriptVisible() && list.Valid() {
 			a.loadHistory()
-			a.changed()
 		}
 	})
 }
@@ -305,7 +286,7 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 		if i < 0 || i >= len(items) || items[i] != key {
 			i = slices.Index(items, key)
 		}
-		return i - th.historyPrefix()
+		return i
 	}
 	// Project only what the mounted bubble draws. Transport metadata (tool
 	// arguments, queue receipts, etc.) must not replace a selection owner.

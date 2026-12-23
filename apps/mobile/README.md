@@ -25,9 +25,9 @@ Swipe right to go back one level. Horizontal scroll areas keep their own gesture
 - Messages shows recent conversations, unread messages, groups and pending
   requests. Open a conversation to send a message, inspect tool calls,
   review a request or stop the active turn. A message sent during a turn
-  joins the queue. Pull down at the top of a conversation to load earlier
-  messages. Use chat settings to change the long task preference or search
-  for a model.
+  joins the queue. Scroll up to load earlier messages automatically. If loading
+  fails, pull down at the top to retry. Use chat settings to change the long
+  task preference or search for a model.
 - Open a shared file or a link in a reply to read Markdown, inspect an
   image or preview a self-contained HTML page. The Artifacts page in chat settings
   lists the session's published documents and files in loaded messages.

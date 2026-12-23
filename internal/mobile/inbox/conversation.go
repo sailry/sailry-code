@@ -19,6 +19,10 @@ type TurnResult = mobile.TurnResult
 type Retry = mobile.Retry
 type Publication = mobile.Delivery
 
+type HistoryLoader interface {
+	LoadOlder(context.Context) error
+}
+
 // Timeline is a complete view. Older pages arrive through the same observer,
 // keeping stream updates, queue order and guidance at their canonical positions.
 type Timeline struct {
@@ -30,7 +34,7 @@ type Timeline struct {
 	Question                          QuestionPreview
 	Started                           map[string]int64
 	Older, Loading, Failed, Connected bool
-	Observer                          *wire.Observation
+	Observer                          HistoryLoader
 }
 
 // The SDK counts awaiting the model as activity and combines adjacent calls.
@@ -185,9 +189,12 @@ func (r *Repository) Stream(ctx context.Context, client wire.Client, chat Chat, 
 			Question: pendingQuestion(view, page, chat.ID),
 			Older:    page["next_before"] != nil || len(missing) > 0,
 			Loading:  view["loading_older"] == true, Failed: view["older_error"] != nil,
-			Observer: obs, Connected: live,
+			Connected: live,
 		}, offline)
 		if live {
+			if obs != nil {
+				last.Observer = obs
+			}
 			last.Items = bridgeClaimedInputs(last.Items, offline.Items, view)
 			last.Reply = liveReply(page, last.Items)
 			last.Agents = activeAgents(page)

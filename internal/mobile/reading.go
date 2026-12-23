@@ -21,10 +21,6 @@ type readingPosition struct {
 func (th *thread) updatePosition(v inbox.Timeline) {
 	old := th.transcriptCount(th.chat)
 	first, last := th.scroll.Visible()
-	if th.older && th.observer != nil {
-		first--
-		last--
-	}
 	first, last = max(0, first), min(last, old-1)
 	away := last >= first && !th.scroll.AtEnd()
 	if th.opening && (old == 0 || v.Connected && (!away || !visibleOverlap(th.items[first:last+1], v.Items))) {

@@ -163,3 +163,116 @@ func TestReadWaitsForMatchingReplyAtBottom(t *testing.T) {
 	}
 	th.cancel()
 }
+
+type historyRequests chan struct{}
+
+func (r historyRequests) LoadOlder(ctx context.Context) error {
+	select {
+	case r <- struct{}{}:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func TestScrollPreloadsHistoryWithoutMovingReader(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	items := readingHistory()
+	requests := make(historyRequests, 8)
+	page := inbox.Timeline{Items: items[60:], Connected: true, Older: true, Observer: requests}
+	publish := func() {
+		th.applyTimeline(page)
+		a.changed()
+		v.Advance(200 * time.Millisecond)
+	}
+	waitRequest := func() {
+		t.Helper()
+		select {
+		case <-requests:
+		case <-time.After(time.Second):
+			t.Fatalf("missing preload at offset %v, loading=%t", th.scroll.place.Y(), th.loading)
+		}
+	}
+	publish()
+	list := th.scroll.list
+	th.scroll.ScrollTo(32, testStart)
+	v.Advance(200 * time.Millisecond)
+	if th.loading || len(requests) != 0 {
+		t.Fatal("history loaded away from the top")
+	}
+	th.scroll.ScrollTo(4, testStart)
+	v.Advance(200 * time.Millisecond)
+	waitRequest()
+	testScroll(v, 150, 400, 0, -18)
+	v.Advance(200 * time.Millisecond)
+	if _, ok := v.Find("row-064"); !ok || th.scroll.place.Y() <= 0 {
+		t.Fatal("did not preload before reaching the top", v.Texts())
+	}
+	// A live update may precede the observer's loading acknowledgement.
+	publish()
+	testScroll(v, 150, 400, 0, -12)
+	v.Advance(200 * time.Millisecond)
+	if th.loading || len(requests) != 0 {
+		t.Fatal("requested the same page twice")
+	}
+	before, ok := v.Find("row-064")
+	page.Items = items[30:]
+	publish()
+	if after, found := v.Find("row-064"); !ok || !found || before.Y != after.Y || th.scroll.list != list {
+		t.Fatalf("prepend shifted reader: %v -> %v", before, after)
+	}
+	th.scroll.ScrollTo(0, testStart)
+	v.Advance(200 * time.Millisecond)
+	waitRequest()
+	if v.HasText("Load earlier messages") || !v.HasText("row-030") {
+		t.Fatal("unexpected history header", v.Texts())
+	}
+	page.Items, page.Older = items, false
+	publish()
+	th.scroll.ScrollTo(0, testStart)
+	v.Advance(time.Second)
+	if th.loading || len(requests) != 0 || !v.HasText("row-000") {
+		t.Fatal("did not stop at the oldest message", v.Texts())
+	}
+	checkAppBindings(t, v)
+}
+
+func TestHistoryPreloadOnTouchAndManualRetry(t *testing.T) {
+	a, v := threadTester(t, 2)
+	th := a.thread
+	requests := make(historyRequests, 4)
+	page := inbox.Timeline{Items: readingHistory(), Connected: true, Older: true, Observer: requests}
+	th.applyTimeline(page)
+	a.changed()
+	v.Frame()
+	th.scroll.ScrollTo(20, testStart)
+	v.Advance(300 * time.Millisecond)
+	for range 10 {
+		testFingerDown(v, 160, 210)
+		for y := float32(230); y <= 430; y += 20 {
+			testFingerMove(v, 160, y)
+			v.Advance(30 * time.Millisecond)
+		}
+		testFingerUp(v, 160, 430)
+		v.Advance(100 * time.Millisecond)
+		if th.loading {
+			break
+		}
+	}
+	if !th.loading || th.scroll.place.Y() <= 0 {
+		t.Fatalf("expected a touch preload before the top, offset %v", th.scroll.place.Y())
+	}
+	page.Failed = true
+	th.applyTimeline(page)
+	a.changed()
+	th.scroll.ScrollTo(0, testStart)
+	v.Advance(time.Second)
+	if th.loading || !th.olderError {
+		t.Fatal("failed request retried automatically")
+	}
+	a.loadHistory()
+	if !th.loading || th.olderError {
+		t.Fatal("manual retry did not start")
+	}
+	checkAppBindings(t, v)
+}

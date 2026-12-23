@@ -6,7 +6,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
-	"github.com/sailry/sailry-code/internal/mobile/inbox"
 )
 
 // A thread can outlive its page. Keep MyGo's measured row and pixel offset,
@@ -108,7 +107,7 @@ func (p *transcriptScroll) mount(a *app, list *ui.ListElement[transcriptKey, tra
 	})
 }
 
-func (a *app) readingControls(c *ui.Context, _ inbox.Chat, list ui.Element, _ int) {
+func (a *app) readingControls(c *ui.Context, list ui.Element) {
 	th := a.thread
 	mounted := th.scroll.list
 	type jumpState struct{ show, fresh bool }
@@ -144,15 +143,32 @@ func (a *app) readingControls(c *ui.Context, _ inbox.Chat, list ui.Element, _ in
 	current := func() bool {
 		return a.thread == th && th.scroll.list == mounted && list.Valid() && (th.ctx == nil || th.ctx.Err() == nil)
 	}
+	var previousY float32
+	var requested bool
+	var oldest string
 	ui.AfterFrame(func() {
 		if !current() {
 			stop()
 			return
 		}
 		ch := a.currentChat()
-		rows := th.historyPrefix() + th.transcriptCount(ch)
+		rows, height := th.transcriptCount(ch), list.Bounds().H
+		// Approach the top by scrolling, never by following a streaming tail.
+		// A page may overlap cached history or arrive after a stale live frame.
+		// Ask once per leading message until the reader leaves this screen.
+		y := ui.Untrack(th.scroll.place.Y)
+		up := y < previousY
+		previousY = y
+		if y > height || rows == 0 || th.scroll.AtEnd() {
+			requested = false
+		} else if up && height > 0 && !a.inactive && a.transcriptVisible() &&
+			!th.olderError && th.canLoadHistory() &&
+			(!requested || oldest != th.items[0].ID) {
+			requested, oldest = true, th.items[0].ID
+			a.loadHistory()
+		}
 		before, reading := th.position, th.reading
-		show, fresh, delay := a.readFrame(ch, rows, list.Bounds().H, c.Now())
+		show, fresh, delay := a.readFrame(ch, rows, height, c.Now())
 		if th.position != before || th.reading != reading {
 			a.changed()
 		}

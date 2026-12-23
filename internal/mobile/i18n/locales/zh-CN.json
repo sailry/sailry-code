@@ -119,7 +119,6 @@
   "chat_group_profile": "群组资料",
   "chat_guide_current_task": "引导当前任务",
   "chat_history_failed": "加载历史消息失败，下拉重试",
-  "chat_history_more": "加载更早的消息",
   "chat_jump_latest": "回到底部",
   "chat_new_messages": "新消息",
   "chat_manage_queued_message": "管理排队消息",

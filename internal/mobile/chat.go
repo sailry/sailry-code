@@ -11,7 +11,6 @@ import (
 
 	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
-	"github.com/sailry/sailry-code/internal/mobile/wire"
 )
 
 var offlineIcon = glyph("<path d='M2 2l20 20M2 8a16 16 0 0 1 3-2m4-1a16 16 0 0 1 13 3M5 12a11 11 0 0 1 4-2m5 0a10 10 0 0 1 5 2M8 16c2-2 5-2 7-1M12 20h.01'/>")
@@ -36,7 +35,7 @@ type thread struct {
 	started                    map[string]int64
 	scroll                     transcriptScroll
 	older, loading, olderError bool
-	observer                   *wire.Observation
+	observer                   inbox.HistoryLoader
 	read                       int64
 	position                   readingPosition
 	ready, reading, opening    bool
@@ -275,13 +274,18 @@ func (a *app) currentChat() inbox.Chat {
 	return a.thread.chat
 }
 
+func (th *thread) canLoadHistory() bool {
+	return th != nil && th.ready && th.older && th.observer != nil && !th.loading && th.ctx.Err() == nil
+}
+
 func (a *app) loadHistory() {
 	th := a.thread
-	if th == nil || !th.older || th.observer == nil || th.loading {
+	if !th.canLoadHistory() {
 		return
 	}
 	th.loading, th.olderError = true, false
 	obs := th.observer
+	a.changed()
 	go func() {
 		ctx, cancel := context.WithTimeout(th.ctx, 10*time.Second)
 		defer cancel()
