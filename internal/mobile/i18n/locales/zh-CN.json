@@ -99,6 +99,7 @@
   "channel_settings": "渠道设置",
   "chat_read_only": "只读",
   "chat_finish_current": "请先处理完当前会话的任务",
+  "chat_archive_bot": "归档后，在此会话中发送消息即可将其设为当前会话",
   "chat_archive_read_only": "归档后只能查看历史消息，无法恢复",
   "chat_archive": "归档",
   "chat_archive_chat": "归档会话",

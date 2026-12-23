@@ -73,7 +73,7 @@ func (a *app) archivedView(c *ui.Context) {
 	// revision, not the snapshot at the time the row was first mounted.
 	type item struct {
 		id, title, owner, bot, project string
-		group, readOnly, first, last   bool
+		group, history, first, last    bool
 	}
 	items := ui.NewMemoFunc(func() []item {
 		a.observe()
@@ -82,7 +82,7 @@ func (a *app) archivedView(c *ui.Context) {
 		rows := make([]item, len(chats))
 		for i, ch := range chats {
 			title, owner := archiveLabels(ch, names)
-			rows[i] = item{ch.ID, title, owner, ch.BotID, ch.ProjectID, ch.Group, ch.ReadOnly, i == 0, i+1 == len(chats)}
+			rows[i] = item{ch.ID, title, owner, ch.BotID, ch.ProjectID, ch.Group, ch.ContactHistory(), i == 0, i+1 == len(chats)}
 		}
 		return rows
 	}, slices.Equal[[]item])
@@ -101,7 +101,7 @@ func (a *app) archivedView(c *ui.Context) {
 					}
 				})
 				action := ui.NewMemo(func() string {
-					if v.readOnly {
+					if v.history {
 						return i18n.T("archive_view")
 					}
 					if restoring.Get() == v.id {
@@ -114,7 +114,7 @@ func (a *app) archivedView(c *ui.Context) {
 					if i < 0 || i >= len(chats) || chats[i].ID != v.id {
 						return
 					}
-					if chats[i].ReadOnly {
+					if chats[i].ContactHistory() {
 						a.openThread(chats[i])
 					} else {
 						a.restore(chats[i])

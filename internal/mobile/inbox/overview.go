@@ -90,7 +90,7 @@ type Chat struct {
 	ID, Title, Preview, BotID, ProjectID, Worktree string
 	Config, Roles                                  wire.Object
 	PermissionScope                                PermissionScope
-	ReadOnly                                       bool
+	ReadOnly, BotHistory                           bool
 	Waiting                                        string
 	creationOrder                                  int64
 	Group, Unread, Pending, Running                bool
@@ -98,6 +98,10 @@ type Chat struct {
 	revision, attention                            int64
 	turn, status                                   string
 }
+
+// ContactHistory opens the existing transcript directly. Only a message
+// accepted by the host can make BotHistory current again.
+func (c Chat) ContactHistory() bool { return c.ReadOnly || c.BotHistory }
 
 type Bot struct {
 	Profile  wire.Object
@@ -158,7 +162,6 @@ func sessionChat(session wire.Object) (Chat, bool) {
 			(assoc["kind"] == "bot_desk" && assoc["directory"] == "role" ||
 				assoc["kind"] == "squad_desk" && assoc["directory"] == "team") {
 			chat.PermissionScope = PermissionDirectory
-			chat.ReadOnly = session["archived"] == true
 		}
 		switch assoc["kind"] {
 		case "owner_pre_review", "owner_approval":
@@ -232,22 +235,27 @@ func projectOverview(view wire.Object) Overview {
 		if chat.Title == "" {
 			chat.Title = titles[chat.ProjectID]
 		}
-		if s["archived"] == true {
-			out.Archived = append(out.Archived, chat)
-			continue
-		}
-		// Older hosts may still list several active desks. Keep their
-		// transcripts available without offering a second composer.
-		if chat.PermissionScope == PermissionDirectory {
+		history := s["archived"] == true
+		// Older hosts can list multiple active desks. Keep exactly one
+		// current row even when a history entry accepts user messages.
+		if !history && chat.PermissionScope == PermissionDirectory {
 			if i, ok := current[chat.BotID]; ok {
 				if chat.creationOrder > out.Chats[i].creationOrder {
 					chat, out.Chats[i] = out.Chats[i], chat
 				}
-				chat.ReadOnly = true
-				out.Archived = append(out.Archived, chat)
-				continue
+				history = true
+			} else {
+				current[chat.BotID] = len(out.Chats)
 			}
-			current[chat.BotID] = len(out.Chats)
+		}
+		if history {
+			if chat.PermissionScope == PermissionDirectory {
+				_, exists := titles[chat.BotID]
+				chat.BotHistory = !chat.Group && exists
+				chat.ReadOnly = !chat.BotHistory
+			}
+			out.Archived = append(out.Archived, chat)
+			continue
 		}
 		out.Chats = append(out.Chats, chat)
 	}

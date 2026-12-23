@@ -435,3 +435,63 @@ func TestResolvedOlderReceiptKeepsNewerRun(t *testing.T) {
 	}
 	node.result <- nil
 }
+
+func TestBotHistorySubmitsOriginalIDAndFollowsHostRotation(t *testing.T) {
+	desk := func(id string, order, revision int64, archived bool) record {
+		return record{"id": id, "revision": revision, "creation_order": order, "archived": archived,
+			"config": record{"permission": "ask"}, "association": record{"namespace": "sailry-code", "kind": "bot_desk", "directory": "role", "id": "alice"}}
+	}
+	snapshot := record{"roles": []any{record{"id": "alice", "name": "Alice"}}}
+	view := func(old, latest record) Overview {
+		snapshot["sessions"] = []any{old, latest}
+		return projectOverview(record{"connected": true, "snapshot": snapshot})
+	}
+	current := desk("two", 2, 1, false)
+	for _, archived := range []bool{false, true} {
+		o := view(desk("one", 1, 3, archived), current)
+		if len(o.Chats) != 1 || o.Chats[0].ID != "two" || len(o.Archived) != 1 || o.Archived[0].ReadOnly || !o.Archived[0].BotHistory {
+			t.Fatalf("wrong current or historical desk: %+v", o)
+		}
+	}
+	o := view(desk("one", 1, 3, true), current)
+	r := openRepo(t, t.TempDir())
+	node := newSlowNode()
+	q := r.StartOutbox(t.Context(), node, nil)
+	defer q.Close()
+	q.Sync(o)
+	if !q.Enqueue(o.Archived[0], "continue", false) {
+		t.Fatal("cannot queue historical message")
+	}
+	eventually(t, func() bool { m := q.Messages("one"); return len(m) == 1 && m[0].State == Sent })
+	cmd := <-node.commands
+	data := object(cmd, "data")
+	if cmd["kind"] != "submit_turn" || data["session"] != "one" || number(data, "expected_revision") != 3 || o.Chats[0].ID != "two" || node.count.Load() != 1 {
+		t.Fatalf("history must submit once without a restore or local switch: %+v", cmd)
+	}
+	next := view(desk("one", 1, 4, false), desk("two", 2, 2, true))
+	if len(next.Chats) != 1 || next.Chats[0].ID != "one" || next.Chats[0].BotHistory || len(next.Archived) != 1 || next.Archived[0].ID != "two" || !next.Archived[0].BotHistory {
+		t.Fatalf("newer creation order overrode the host rotation: %+v", next)
+	}
+	delete(snapshot, "roles")
+	if old := view(desk("one", 1, 3, true), current).Archived[0]; old.BotHistory || !old.ReadOnly {
+		t.Fatal("removed contact became writable")
+	}
+}
+
+func TestBotHistoryRetainsUnsentTextOnStaleRevision(t *testing.T) {
+	r := openRepo(t, t.TempDir())
+	node := newSlowNode()
+	q := r.StartOutbox(t.Context(), node, nil)
+	defer q.Close()
+	old := Chat{ID: "one", BotID: "role:alice", BotHistory: true, revision: 3}
+	if !q.Enqueue(old, "recover this text", false) {
+		t.Fatal("enqueue failed")
+	}
+	old.revision++
+	q.Sync(Overview{Connected: true, Archived: []Chat{old}})
+	eventually(t, func() bool { m := q.Messages(old.ID); return len(m) == 1 && m[0].State == NotSent })
+	msg := q.Messages(old.ID)[0]
+	if msg.Text != "recover this text" || !q.Edit(msg.ID) || node.count.Load() != 0 {
+		t.Fatal("failed send lost text or retried without a user action")
+	}
+}

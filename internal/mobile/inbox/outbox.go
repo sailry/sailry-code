@@ -246,6 +246,16 @@ func (q *Outbox) Sync(o Overview) {
 	for _, ch := range o.Chats {
 		active[ch.ID] = liveChat{revision: ch.revision, turn: ch.turn, status: ch.status}
 	}
+	// History sends must target their original ID and observed revision.
+	// Keep display order and the current desk entirely host-driven.
+	archived := map[string]bool{}
+	for _, ch := range o.Archived {
+		if ch.BotHistory {
+			active[ch.ID] = liveChat{revision: ch.revision, turn: ch.turn, status: ch.status}
+		} else {
+			archived[ch.ID] = true
+		}
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || q.ctx.Err() != nil {
@@ -262,13 +272,9 @@ func (q *Outbox) Sync(o Overview) {
 		if !q.online {
 			q.link++
 		}
-		known := map[string]bool{}
-		for _, ch := range o.Archived {
-			known[ch.ID] = true
-		}
 		q.items = slices.DeleteFunc(q.items, func(e envelope) bool {
 			_, exists := active[e.Session]
-			if !exists && !known[e.Session] {
+			if !exists && !archived[e.Session] {
 				q.changed()
 				return true
 			}
@@ -278,7 +284,7 @@ func (q *Outbox) Sync(o Overview) {
 			if !q.online && e.State == Unconfirmed && e.Request != "" {
 				q.items[i].State = Checking
 			}
-			if known[e.Session] && e.State == Waiting {
+			if archived[e.Session] && e.State == Waiting {
 				q.items[i].State = NotSent
 				q.changed()
 			}

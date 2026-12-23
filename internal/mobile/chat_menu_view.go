@@ -148,7 +148,9 @@ func (a *app) chatOptions(c *ui.Context, ch inbox.Chat) {
 					})
 				})
 			})
-			card(c, func() { row(c, i18n.T("chat_archive_chat"), "", archiveIcon, a.action(func() { th.menu = "archive" })) })
+			ui.Show(func() bool { a.observe(); return a.thread == th && !a.currentChat().BotHistory }, func() {
+				card(c, func() { row(c, i18n.T("chat_archive_chat"), "", archiveIcon, a.action(func() { th.menu = "archive" })) })
+			})
 		})
 	})
 }
@@ -242,7 +244,10 @@ func (a *app) sessionSheet(c *ui.Context, ch inbox.Chat) {
 	a.chatDrawer(c, i18n.T("chat_archive_chat"), 136, func() {
 		msg := i18n.T("chat_restore_hint")
 		if ch.PermissionScope == inbox.PermissionDirectory || a.demo != nil && ch.BotID != "" && ch.ProjectID == "" {
-			msg = i18n.T("chat_archive_read_only")
+			msg = i18n.T("chat_archive_bot")
+			if ch.Group {
+				msg = i18n.T("chat_archive_read_only")
+			}
 		}
 		ui.Text(msg).Style(s.FontSize(15), s.TextColor(t.TextMuted), s.Width(s.Fill), s.Padding(17), s.Background(t.Surface), s.Radius(18))
 		drawerActions(c, i18n.T("chat_archive"), false, a.back, a.action(func() { a.archiveChat(ch) }))

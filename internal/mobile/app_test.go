@@ -52,7 +52,7 @@ func TestDemoFlow(t *testing.T) {
 	tap(t, v, "Message")
 	v.Type("Hello")
 	tap(t, v, "Send")
-	if len(a.overview.Archived) != previous+1 || !a.overview.Archived[0].ReadOnly || a.overview.Archived[0].BotID != a.thread.chat.BotID {
+	if len(a.overview.Archived) != previous+1 || !a.overview.Archived[0].BotHistory || a.overview.Archived[0].ReadOnly || a.overview.Archived[0].BotID != a.thread.chat.BotID {
 		t.Fatal("first message did not rotate the idle assistant conversation")
 	}
 	if !v.HasText("Hello") || !v.HasText("Hi! What are you working on") || v.HasText("Demo") {
@@ -658,5 +658,91 @@ func TestLargeShortcutStripBuildsOnlyNearbyBots(t *testing.T) {
 	last, ok := testAccess(v, "extra-599")
 	if !ok || last.Offscreen || last.Bounds.X+last.Bounds.W > 390 {
 		t.Fatalf("last assistant unreachable: %+v", last)
+	}
+}
+
+func TestMobileBotHistorySwitchesOnSendOnly(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	v := newTester(t, a.view, 390, 940)
+	var old, current inbox.Chat
+	for _, ch := range a.overview.Archived {
+		if ch.ID == "archive-checks" {
+			old = ch
+		}
+	}
+	for _, ch := range a.overview.Chats {
+		if ch.BotID == old.BotID {
+			current = ch
+		}
+	}
+	if old.ID == "" || current.ID == "" {
+		t.Fatal("missing demo contact")
+	}
+	assertCurrent := func(want, history string) {
+		t.Helper()
+		count, archived := 0, 0
+		for _, ch := range a.overview.Chats {
+			if ch.BotID == old.BotID {
+				count++
+				if ch.ID != want || ch.ReadOnly || ch.BotHistory {
+					t.Fatalf("wrong current %+v", ch)
+				}
+			}
+		}
+		for _, ch := range a.overview.Archived {
+			if ch.BotID == old.BotID {
+				archived++
+				if ch.ID != history || ch.ReadOnly || !ch.BotHistory {
+					t.Fatalf("wrong history %+v", ch)
+				}
+			}
+		}
+		if count != 1 || archived != 1 {
+			t.Fatalf("got %d current, %d historical", count, archived)
+		}
+	}
+	tap(t, v, "Zhou")
+	tap(t, v, old.Title)
+	tap(t, v, "Message")
+	v.Type("continuing old chat")
+	assertCurrent(current.ID, old.ID)
+	tap(t, v, "Back")
+	tap(t, v, old.Title)
+	if a.thread.draft != "continuing old chat" {
+		t.Fatal("history navigation lost the draft")
+	}
+	assertCurrent(current.ID, old.ID)
+	tap(t, v, "Send")
+	assertCurrent(old.ID, current.ID)
+	if a.thread.chat.ID != old.ID || len(a.demo[old.ID]) != 4 || a.demo[old.ID][2].Text != "continuing old chat" {
+		t.Fatal("send did not append to the original history")
+	}
+	tap(t, v, "Back")
+	tap(t, v, "Message")
+	if a.thread.chat.ID != old.ID {
+		t.Fatal("contact action did not follow the new current chat")
+	}
+}
+
+func TestBotHistoryBusySendPreservesDraft(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.startDemo()
+	a.page = archived
+	v := newTester(t, a.view, 390, 978)
+	var old inbox.Chat
+	for _, ch := range a.overview.Archived {
+		if ch.ID == "archive-login" {
+			old = ch
+		}
+	}
+	tap(t, v, "View "+old.Title)
+	tap(t, v, "Message")
+	v.Type("keep this text")
+	tap(t, v, "Send")
+	if a.thread.draft != "keep this text" || a.thread.issue == "" || !a.currentChat().BotHistory || len(a.demo[old.ID]) != 2 {
+		t.Fatal("busy send rotated history or discarded the draft")
 	}
 }

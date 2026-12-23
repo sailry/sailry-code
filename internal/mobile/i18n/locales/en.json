@@ -99,6 +99,7 @@
   "channel_settings": "Channel settings",
   "chat_read_only": "Read only",
   "chat_finish_current": "Finish the current conversation’s tasks first",
+  "chat_archive_bot": "Send a message in this chat to make it current again",
   "chat_archive_read_only": "Archived messages will be read only",
   "chat_archive": "Archive",
   "chat_archive_chat": "Archive chat",

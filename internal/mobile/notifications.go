@@ -114,7 +114,7 @@ func (a *app) routeNotification() {
 		return
 	}
 	a.tab, a.filter, a.searching, a.query = 0, 0, false, ""
-	if ch.ReadOnly {
+	if ch.ContactHistory() {
 		a.page = home
 		a.openThread(ch)
 	} else {
@@ -130,9 +130,9 @@ func notificationChat(v inbox.Overview, peer, id string) (inbox.Chat, bool) {
 		}
 	}
 	// A new conversation may have replaced the original since the alert.
-	// Only directory history can be opened directly in read-only mode.
+	// Only directory history opens directly from an archived notification.
 	for _, ch := range v.Archived {
-		if ch.ReadOnly && ch.PermissionScope == inbox.PermissionDirectory && alertID(peer, ch.ID) == id {
+		if ch.ContactHistory() && ch.PermissionScope == inbox.PermissionDirectory && alertID(peer, ch.ID) == id {
 			return ch, true
 		}
 	}

@@ -76,7 +76,7 @@ func (a *app) directoryChats(b inbox.Bot) []*inbox.Chat {
 	if a.page == contact {
 		for i := range a.overview.Archived {
 			old := &a.overview.Archived[i]
-			if old.ReadOnly && old.BotID == b.ID {
+			if old.ContactHistory() && old.BotID == b.ID {
 				recent = append(recent, old)
 			}
 		}

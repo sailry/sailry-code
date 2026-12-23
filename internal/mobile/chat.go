@@ -206,11 +206,17 @@ func (a *app) applyOverview(v inbox.Overview) {
 	a.overview = v
 	if th := a.thread; th != nil && !th.chat.ReadOnly && th.chat.ID != "" {
 		for _, old := range v.Archived {
-			if old.ReadOnly && old.ID == th.chat.ID {
-				th.clearMessageSelection()
-				th.chat, th.menu = old, ""
-				break
+			if old.ID != th.chat.ID || !old.ContactHistory() {
+				continue
 			}
+			if old.ReadOnly {
+				th.clearMessageSelection()
+				th.menu = ""
+			} else if th.menu == "archive" {
+				th.leaveMenu()
+			}
+			th.chat = old
+			break
 		}
 	}
 	if v.Connected {

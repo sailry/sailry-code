@@ -62,7 +62,7 @@ func (a *app) sampleArchive() {
 		{"archive-docs", "", "atlas", i18n.T("demo_archived_docs"), i18n.T("demo_archived_docs_question"), i18n.T("demo_archived_docs_reply")},
 	} {
 		a.overview.Archived = append(a.overview.Archived, inbox.Chat{
-			ID: item.id, BotID: item.bot, ReadOnly: item.bot != "", ProjectID: item.project, Title: item.title, Preview: item.reply, Updated: time.Now().AddDate(0, 0, -i-3),
+			ID: item.id, BotID: item.bot, BotHistory: item.bot != "", ProjectID: item.project, Title: item.title, Preview: item.reply, Updated: time.Now().AddDate(0, 0, -i-3),
 		})
 		a.demo[item.id] = []inbox.Message{
 			{ID: "question", Turn: item.id, User: true, Text: item.question},
@@ -212,7 +212,7 @@ func (a *app) deviceResult(device wire.Object, err error) {
 }
 
 func (a *app) restore(ch inbox.Chat) {
-	if ch.ReadOnly || a.restoring != "" || ch.ID == "" {
+	if ch.ContactHistory() || a.restoring != "" || ch.ID == "" {
 		return
 	}
 	if a.demo != nil {

@@ -123,7 +123,7 @@ func (a *app) startDemo() {
 			ch.Updated = now.AddDate(0, 0, -1-2*((i-10)/3)).Add(-time.Duration((i-10)%3) * time.Minute)
 		}
 		if ch.BotID != "" && slices.ContainsFunc(a.overview.Chats, func(current inbox.Chat) bool { return current.BotID == ch.BotID }) {
-			ch.ReadOnly = true
+			ch.ReadOnly, ch.BotHistory = ch.Group, !ch.Group
 			a.overview.Archived = append(a.overview.Archived, ch)
 		} else {
 			a.overview.Chats = append(a.overview.Chats, ch)
@@ -173,22 +173,27 @@ func (a *app) simulate(ch inbox.Chat, text, turn string) {
 		}
 		return
 	}
-	if ch.ID == "" {
-		if ch.BotID != "" {
-			for i, old := range a.overview.Chats {
-				if old.BotID != ch.BotID || old.ProjectID != "" {
-					continue
-				}
-				if old.Running || old.Pending {
-					th.issue = i18n.T("chat_finish_current")
-					return
-				}
-				old.ReadOnly = true
-				a.overview.Archived = append([]inbox.Chat{old}, a.overview.Archived...)
-				a.overview.Chats = slices.Delete(a.overview.Chats, i, i+1)
-				break
+	if ch.BotID != "" && (ch.ID == "" || ch.BotHistory) {
+		for i, old := range a.overview.Chats {
+			if old.BotID != ch.BotID || old.ProjectID != "" {
+				continue
 			}
+			if old.Running || old.Pending {
+				th.issue = i18n.T("chat_finish_current")
+				return
+			}
+			old.ReadOnly, old.BotHistory = old.Group, !old.Group
+			a.overview.Archived = append([]inbox.Chat{old}, a.overview.Archived...)
+			a.overview.Chats = slices.Delete(a.overview.Chats, i, i+1)
+			break
 		}
+		if ch.BotHistory {
+			a.overview.Archived = slices.DeleteFunc(a.overview.Archived, func(old inbox.Chat) bool { return old.ID == ch.ID })
+			ch.BotHistory = false
+			th.chat = ch
+		}
+	}
+	if ch.ID == "" {
 		delete(a.drafts, draftKey(ch))
 		ch.ID = fmt.Sprintf("draft-%d", len(a.demo))
 		a.drafts[draftKey(ch)] = th.composer
@@ -337,10 +342,16 @@ func (a *app) demoContact(id, name string, members []string) {
 			}
 		}
 	}
+	for i := range a.overview.Archived {
+		if ch := &a.overview.Archived[i]; ch.BotID == id {
+			ch.ReadOnly, ch.BotHistory = true, false
+		}
+	}
 	a.overview.Chats = slices.DeleteFunc(a.overview.Chats, func(ch inbox.Chat) bool {
 		if ch.BotID != id {
 			return false
 		}
+		ch.ReadOnly, ch.BotHistory = true, false
 		a.overview.Archived = append(a.overview.Archived, ch)
 		return true
 	})

@@ -55,7 +55,9 @@ func (a *app) archiveChat(ch inbox.Chat) {
 	th := a.thread
 	a.chatAction("set_session_archived", wire.Object{"session": ch.ID, "expected_revision": ch.Revision(), "archived": true}, func(wire.Object) {
 		if a.demo != nil {
-			ch.ReadOnly = ch.BotID != "" && ch.ProjectID == ""
+			if ch.BotID != "" && ch.ProjectID == "" {
+				ch.ReadOnly, ch.BotHistory = ch.Group, !ch.Group
+			}
 			a.overview.Archived = append(a.overview.Archived, ch)
 			a.overview.Chats = slices.DeleteFunc(a.overview.Chats, func(v inbox.Chat) bool { return v.ID == ch.ID })
 		}
