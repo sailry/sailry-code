@@ -2,6 +2,7 @@ package document
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -19,17 +20,17 @@ func (r *Reader) View(c *ui.Context, window *mygo.Window, body Content, links Li
 	r.ViewWithSource(c, window, body, links, func() { r.sourceView(c, body.Text) })
 }
 
-func readerTheme(t *ui.Theme, theme *markdown.Theme) {
+func readerTheme(theme *markdown.Theme) {
 	theme.FontSize = 15
-	theme.Text = t.TextMuted
-	theme.Code, theme.Link = t.Text, t.Accent
+	theme.Text = s.Palette.TextMuted
+	theme.Code, theme.Link = s.Palette.Text, s.Palette.Accent
 	theme.CodeSize = .93
 	theme.LineHeight = 1.55
 	theme.BlockSpacing = .9
 	theme.CodeBlockRadius = 14
-	theme.CodeBlockBackground = t.TextMuted.Alpha(.08)
+	theme.CodeBlockBackground = s.Palette.TextMuted.Alpha(.08)
 	for i := range theme.Headings {
-		theme.Headings[i].Color = t.Text
+		theme.Headings[i].Color = s.Palette.Text
 		theme.Headings[i].Size = []float32{1.65, 1.23, 1.12, 1.06, 1, 1}[i]
 		theme.Headings[i].Rule = false
 	}

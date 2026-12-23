@@ -127,3 +127,38 @@ func TestReaderThemeChangesInPlace(t *testing.T) {
 		})
 	}
 }
+
+func TestReaderRetainsMarkdownAcrossPaletteUpdates(t *testing.T) {
+	content := Content{Format: Markdown, Text: "# Report\n\n[Link](guide.md) and **bold**\n\n|a|b|\n|---|---|\n|1|2|\n\n```go\nfunc main() {}\n```\n\n![Diagram](test.png)"}
+	theme := ui.NewSignal(ui.LightTheme())
+	var r Reader
+	screen := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		ui.Watch(theme.Get, func(next, _ *ui.Theme) { c.SetTheme(next) })
+		r.View(c, nil, content, Links{})
+	}, 390, 660)
+	screen.Advance(time.Second)
+	before := len(screen.Remakes())
+	for range 4 {
+		cloned := *theme.Peek()
+		cloned.Radius++
+		theme.Set(&cloned)
+		screen.Frame()
+	}
+	dark := ui.DarkTheme()
+	theme.Set(dark)
+	screen.Advance(time.Second)
+	for _, change := range screen.Remakes()[before:] {
+		if change.Remade() {
+			t.Errorf("palette update replaced %d nodes at %s", change.Made, change.At)
+		}
+	}
+	fresh := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		c.SetTheme(dark)
+		new(Reader).View(c, nil, content, Links{})
+	}, 390, 660)
+	fresh.Advance(time.Second)
+	if !bytes.Equal(screen.Image().Pix, fresh.Image().Pix) {
+		t.Fatal("palette update differs from fresh table, image and code preview")
+	}
+	checkBindings(t, screen)
+}

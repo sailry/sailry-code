@@ -109,9 +109,10 @@ func (r *Reader) textView(c *ui.Context, body Content, links Links) {
 				ui.Text(body.Text).Style(s.Font("monospace"), s.FontSize(15), s.LineHeight(1.5), s.TextColor(s.Palette.Text)).Selectable()
 				return
 			}
-			// Rebuild the styled text, not the document's loader and image cache.
+			// The reader fixes the type size and radius. Palette tokens repaint
+			// in place, so only a new font requires a new Markdown layout.
 			opts := links.markdown(c, readerTheme)
-			ui.DynamicOn(c.Theme, func(*ui.Theme) {
+			ui.DynamicOn(func() string { return c.Theme().Font }, func(string) {
 				md := markdown.View(body.Text, opts)
 				if r.Anchor != "" {
 					md.ScrollToAnchor(r.Anchor)

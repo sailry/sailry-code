@@ -32,12 +32,12 @@ func (l Links) Markdown(c *ui.Context) *markdown.Options {
 	return l.markdown(c, nil)
 }
 
-func (l Links) markdown(c *ui.Context, adjust func(*ui.Theme, *markdown.Theme)) *markdown.Options {
+func (l Links) markdown(c *ui.Context, adjust func(*markdown.Theme)) *markdown.Options {
 	var o *markdown.Options
 	watchTheme(c, func(theme *ui.Theme) {
 		fresh := viewport.Markdown(theme)
 		if adjust != nil {
-			adjust(theme, fresh.Theme)
+			adjust(fresh.Theme)
 		}
 		if o == nil {
 			o = fresh
