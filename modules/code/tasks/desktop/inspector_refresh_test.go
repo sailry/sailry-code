@@ -148,3 +148,43 @@ func TestInspectorRetainsIndependentTaskSections(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: owned=%v untracked=%v static=%v disposed=%v", tt.OwnedWrites(), tt.Untracked(), tt.StaticEffects(), tt.DisposedMemos())
 	}
 }
+
+func TestGroupInspectorOpensSentrySource(t *testing.T) {
+	b, _ := boardViewFor(nil)
+	b.fetching = true
+	b.services = storeBackedTestServices(service.NewStore(t.TempDir()))
+	b.services.Async = nil
+	key := "team:" + protocol.TeamID{1}.String()
+	const name = "sailry/sailry-harness"
+	b.state.Sources = []service.ProjectSource{{ID: "sentry", Kind: service.SourceKindSentryProject, Name: name, SubscriptionContact: key, SentryOrg: "sailry", SentryProject: "sailry-harness", Enabled: true}}
+	cat := i18n.New(Locales)
+	var draft *sourcesDialogState
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		i18n.Bind(c, cat)
+		theme.Apply(c, "", theme.Dark)
+		sc := bot.SlotContext{CanWrite: true, Contact: bot.ContactView{Key: key, Kind: "group"}}
+		ui.Dynamic(func() {
+			for _, section := range b.buildInspectorSections(c, sc) {
+				if section.ID == "subscriptions" {
+					section.Render(c, nil)
+				}
+			}
+		})
+		renderSourcesDialog(c, b)
+		draft = sourcesDialogOf(c)
+	}, 920, 820)
+	defer tt.Close()
+	tt.SetLocale("zh-CN")
+	tt.Frame()
+	if err := tt.Click(name); err != nil {
+		t.Fatalf("source: %v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !draft.open || draft.kind != service.SourceKindSentryProject || !tt.HasText(cat.In("zh-CN", "tasks_handling")) {
+		t.Fatalf("missing Sentry editor: %q", tt.Texts())
+	}
+	if reads := tt.Untracked(); len(reads) > 0 {
+		t.Fatalf("untracked reads: %v", reads)
+	}
+}
