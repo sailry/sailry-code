@@ -203,7 +203,7 @@ func tokenParts(metrics obj) [3]int64 {
 	return [3]int64{input, output - reasoning, reasoning}
 }
 
-func usageStats(totals obj) [][4]string {
+func usageStats(totals obj) [2][4]string {
 	speed := child(totals, "throughput")
 	tps, estimate := "—", "—"
 	if elapsed := integer(speed["elapsed_us"]); elapsed > 0 && integer(speed["responses"]) > 0 {
@@ -216,7 +216,7 @@ func usageStats(totals obj) [][4]string {
 			estimate = i18n.With("usage_partial", "estimate", estimate)
 		}
 	}
-	return [][4]string{
+	return [2][4]string{
 		{i18n.T("usage_responses"), fmt.Sprint(totals["responses"]), i18n.T("usage_cache_hit_rate"), cacheRate(totals)},
 		{i18n.T("usage_throughput"), tps, i18n.T("usage_estimated_cost"), estimate},
 	}

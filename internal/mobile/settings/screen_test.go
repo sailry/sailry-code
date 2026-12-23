@@ -197,3 +197,42 @@ func TestMountedSettingsReceivesHostChanges(t *testing.T) {
 		t.Fatalf("missing usage report: %v", u.Texts())
 	}
 }
+
+func TestUsageReportReplaysKeepRowsMounted(t *testing.T) {
+	page := New(t.Context(), nil, "usage", nil, func() {})
+	defer page.Close()
+	v := newScreen(t, page, 390, 1360, true)
+	v.Frame()
+	if !v.HasText("Total tokens") || !v.HasText("GPT-6.3") {
+		t.Fatalf("usage rows not visible: %v", v.Texts())
+	}
+	q := page.usage.query(time.Now())
+	before := len(v.Remakes())
+	for range 4 {
+		page.usage.accept(sample(q, page.usage.days), q)
+		page.publishUsage()
+		v.Frame()
+	}
+	for _, run := range v.Remakes()[before:] {
+		if run.Remade() {
+			t.Errorf("equal usage publication replaced %d elements at %s", run.Made, run.At)
+		}
+	}
+
+	before = len(v.Remakes())
+	report := sample(q, page.usage.days)
+	items(report, "groups")[0]["name"] = "Changed"
+	child(report, "totals")["responses"] = int64(919)
+	child(child(items(report, "days")[0], "metrics"), "tokens")["input"] = int64(23191)
+	page.usage.accept(report, q)
+	page.publishUsage()
+	v.Frame()
+	if !v.HasText("GPT-6.3  Changed") || !v.HasText("919") {
+		t.Fatalf("changed ranking missing: %q", v.Texts())
+	}
+	for _, run := range v.Remakes()[before:] {
+		if run.Remade() {
+			t.Fatalf("one ranking row replaced %d elements at %s", run.Made, run.At)
+		}
+	}
+}

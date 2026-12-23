@@ -26,7 +26,7 @@ func circle(title string, icon *ui.SVG, action func()) ui.Element {
 	return r
 }
 func separator() { ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border)) }
-func text(_ *ui.Context, value string, size float32, ink s.Color) ui.Element {
+func text[V ui.StringValue](_ *ui.Context, value V, size float32, ink s.Color) ui.Element {
 	return ui.Text(value).Style(s.FontSize(size), s.TextColor(ink), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 }
 func card(c *ui.Context, body func()) {
