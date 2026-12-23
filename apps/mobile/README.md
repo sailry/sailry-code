@@ -67,7 +67,7 @@ Run commands from the Code repository root. Use Go 1.27.3, Bash, jq and
 just. The build scripts compile the MyGo CLI from the pinned module.
 
 The scripts patch a private copy of the MyGo version pinned in `go.mod`,
-leaving local checkouts and the module cache unchanged. MyGo v1.0.0-beta.14
+leaving local checkouts and the module cache unchanged. MyGo v1.0.0-beta.15
 handles styled Markdown link taps and scrolling over selectable text itself.
 The mobile patches route image taps through the app's link checks, let a
 message handle a long press, and keep selection handles available in read-only

@@ -20,7 +20,7 @@ if [[ -z "$pinned" ]]; then
   exit 1
 else
   read -r mygo_version mygo_dir <<< "$pinned"
-  if [[ "$mygo_version" != v1.0.0-beta.14 ]]; then
+  if [[ "$mygo_version" != v1.0.0-beta.15 ]]; then
     echo "Review mobile patches for MyGo $mygo_version" >&2
     exit 1
   fi

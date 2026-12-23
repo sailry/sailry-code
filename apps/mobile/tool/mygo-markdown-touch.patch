@@ -58,7 +58,7 @@
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			var opened []string
-+			o := &Options{OnLink: func(dest string) { opened = append(opened, dest) }}
++			o := &Options{OnLink: func(dest string) bool { opened = append(opened, dest); return true }}
 +			if tc.name == "loaded" {
 +				o.SetImage(imageTestURL, markdownTestBitmap(color.RGBA{A: 255}))
 +			}

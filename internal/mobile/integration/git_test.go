@@ -93,9 +93,9 @@ func TestMobileGit(t *testing.T) {
 	}()
 	screen.SetInsets(48, 0, 34, 0)
 	frame := func() { screen.Frame(); screen.Advance(320 * time.Millisecond); screen.Frame() }
-	wait := func(label string) {
+	waitFor := func(label string, ready func() bool) {
 		t.Helper()
-		for !slices.Contains(screen.Texts(), label) {
+		for !ready() {
 			select {
 			case fn := <-updates:
 				fn()
@@ -104,6 +104,10 @@ func TestMobileGit(t *testing.T) {
 				t.Fatalf("missing %q in %v", label, screen.Texts())
 			}
 		}
+	}
+	wait := func(label string) {
+		t.Helper()
+		waitFor(label, func() bool { return slices.Contains(screen.Texts(), label) })
 	}
 	tap := func(role ui.AccessRole, label string) {
 		t.Helper()
@@ -153,7 +157,11 @@ func TestMobileGit(t *testing.T) {
 	frame()
 	tap(ui.RoleButton, "Create worktree")
 	tap(ui.RoleButton, "Confirm")
-	wait("topic")
+	// The editor itself exposes "topic" while the host is still creating the worktree.
+	waitFor("topic in worktree list", func() bool {
+		_, editing := screen.AccessByRole(ui.RoleTextField, "Branch name")
+		return !editing && slices.Contains(screen.Texts(), "topic")
+	})
 	if trees := run("worktree", "list", "--porcelain"); !strings.Contains(trees, "branch refs/heads/topic") {
 		t.Fatalf("missing linked worktree: %q", trees)
 	}

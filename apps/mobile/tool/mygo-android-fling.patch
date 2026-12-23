@@ -1,6 +1,6 @@
 --- a/ui/touch.go
 +++ b/ui/touch.go
-@@ -1411,14 +1411,15 @@
+@@ -1464,14 +1464,15 @@
  	if f.t.down && (f.t.edge || f.t.panning || f.tx.held != handleNone) {
  		moving = true
  	}
@@ -11,7 +11,7 @@
  	if dt > 0 {
  		f.stepAt = now
  		if len(f.bouncing) > 0 {
- 			f.bounceStep(min(dt, 0.05))
+ 			f.bounceStep(min(dt, 0.05), now)
  		}
 -	}
 -	if f.flingStep(now) {

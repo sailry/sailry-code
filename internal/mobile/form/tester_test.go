@@ -83,7 +83,8 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 	}
 	v.Compose("ni", 2)
 	tap("Body")
-	if !v.Focused("Body") || v.HasText("Composing") {
+	// MyGo commits marked text on focus transfer, but discards it when the field is removed.
+	if !v.Focused("Body") || v.HasText("Composing") || a.Peek() != "A★niB" {
 		t.Fatal("composition followed focus to a different field")
 	}
 	v.Type("text")
@@ -97,7 +98,7 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 		t.Fatal("removed editor retained native focus or blocked submission")
 	}
 	tap("Save")
-	if len(saved) != 1 || saved[0] != "A★B:text" {
+	if len(saved) != 1 || saved[0] != "A★niB:text" {
 		t.Fatalf("save after removal: %q", saved)
 	}
 	show.Set(true)
@@ -111,7 +112,7 @@ func TestCompositionFollowsMountedFields(t *testing.T) {
 	}
 	v.Type("☁")
 	tap("Save")
-	if len(saved) != 2 || saved[1] != "A★B:☁" {
+	if len(saved) != 2 || saved[1] != "A★niB:☁" {
 		t.Fatalf("save after replacing multiline selection: %q", saved)
 	}
 	checkBindings(t, v)

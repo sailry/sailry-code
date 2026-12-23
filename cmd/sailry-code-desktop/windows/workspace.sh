@@ -14,7 +14,7 @@ version=$(go list -m -f '{{if and .Version (not .Replace)}}{{.Version}}{{end}}' 
 if [[ -z "$version" ]]; then
   echo 'Windows builds require pinned MyGo; remove any MyGo workspace use or replace directive.' >&2
   exit 1
-elif [[ "$version" != v1.0.0-beta.14 ]]; then
+elif [[ "$version" != v1.0.0-beta.15 ]]; then
   echo "Review Windows patches for MyGo $version" >&2
   exit 1
 else

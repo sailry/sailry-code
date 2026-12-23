@@ -56,14 +56,16 @@ func (l Links) markdown(c *ui.Context, adjust func(*markdown.Theme)) *markdown.O
 	l.bindImages(c, o, images)
 	if l.Open != nil {
 		scroll := anchorLink(o)
-		o.OnLink = func(dest string) {
+		o.OnLink = func(dest string) bool {
 			if anchor, ok := strings.CutPrefix(dest, "#"); ok {
 				scroll(anchor)
-				return
+				return true
 			}
 			if l.Context == nil || l.Context.Err() == nil {
 				l.Open(c, l.Origin, dest)
 			}
+			// Never fall through to the system browser after a rejected or stale link.
+			return true
 		}
 	}
 	return o
