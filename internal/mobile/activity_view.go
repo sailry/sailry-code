@@ -85,6 +85,9 @@ func (th *thread) activityRow(c *ui.Context, current func() inbox.Message) {
 		}
 		previous, running = slices.Clone(m.Activity), m.Running
 		rows = nil
+		if len(m.Activity) == 0 {
+			return nil
+		}
 		add := func(slot int, activity []inbox.Activity) {
 			title, working, failed := toolActivity(inbox.Message{Running: running, Activity: activity})
 			rows = append(rows, line{slot, title, indicator{working, failed, len(activity) == 1 && activity[0].Kind == "load_skill"}})

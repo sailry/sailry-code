@@ -315,8 +315,8 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 	type presentation struct {
 		stamp, name, avatar, session, tree, root             string
 		turn, author, text                                   string
-		user, joined, hidden, stopped, turnEnd               bool
-		thinking, hasActivity, tasks, pending, group         bool
+		user, joined, hidden, stopped                        bool
+		hasActivity, tasks, group                            bool
 		streaming, hasQuestion, hasRetry, hasResult, running bool
 		completed                                            int
 		question                                             inbox.QuestionPreview
@@ -358,11 +358,8 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 			if m.Retry != nil {
 				v.retry, v.hasRetry = *m.Retry, true
 			}
-			v.stopped = th.stopped != "" && m.Turn == th.stopped
-			v.turnEnd = v.stopped && (i == n-1 || th.items[i+1].Turn != m.Turn)
-			v.thinking = m.Running && th.thinkingTurn == m.Turn
-			v.pending = m.Running && ch.Pending
-			v.hasActivity = len(m.Activity) > 0
+			v.stopped = th.showsStopped(m, i, n)
+			v.hasActivity = !m.Running && len(m.Activity) > 0
 			if len(m.Steps) > 0 {
 				tasks := th.liveTasks(ch, n)
 				v.tasks = tasks != nil && tasks.ID == m.ID
@@ -405,6 +402,11 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 	})
 }
 
+func (th *thread) showsStopped(m inbox.Message, index, count int) bool {
+	return m.Result == nil && !m.Running && th.stopped != "" && m.Turn == th.stopped &&
+		(index+1 == count || th.items[index+1].Turn != m.Turn)
+}
+
 func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position func() int, last func() bool) {
 	th, t := a.thread, &s.Palette
 	m, joined, hidden := a.messageGroup(ch, index, count)
@@ -430,7 +432,7 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position f
 		if !m.User {
 			pending := a.messagePrompt(ch, index, count, &m)
 			a.reply(c, ch, m, joined, pending, position)
-			if m.Result == nil && th.stopped != "" && th.stopped == m.Turn && !m.Running && (index+1 == count || th.items[index+1].Turn != m.Turn) {
+			if th.showsStopped(m, index, count) {
 				label(c, i18n.T("chat_stopped_keep_progress"), 14, t.TextMuted).Style(s.AlignSelf(s.Center), s.MarginTop(16))
 			}
 			if !m.Running && len(m.Deliveries) > 0 {
@@ -519,7 +521,9 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			a.attachmentView(c, f, &m)
 		}
 		working := false
-		if len(m.Activity) > 0 {
+		// Tool and thinking indicators may appear or disappear between
+		// tokens. Keep the Markdown stream and its selection mounted.
+		if m.Running || len(m.Activity) > 0 {
 			th.activityRow(c, current)
 		}
 		if len(m.Steps) > 0 {
@@ -531,8 +535,13 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		}
 		if pending != nil {
 			a.requestCard(c, *pending)
-		} else if m.Running && m.Turn != th.stopped && !ch.Pending && !working && m.Result == nil && m.Retry == nil && (m.Turn == th.thinkingTurn || m.Text == "" && len(m.Files) == 0 && len(m.Deliveries) == 0) {
-			ui.Show(func() bool { return len(m.Activity) == 0 || !th.activityRunning(current()) }, func() {
+		} else if m.Running && !working && m.Result == nil && m.Retry == nil {
+			ui.Show(func() bool {
+				msg := current()
+				return a.thread == th && msg.Turn != th.stopped && !a.currentChat().Pending &&
+					(msg.Turn == th.thinkingTurn || msg.Text == "" && len(msg.Files) == 0 && len(msg.Deliveries) == 0) &&
+					!th.activityRunning(msg)
+			}, func() {
 				ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(7)).Children(func() {
 					ui.Spinner().Style(s.Size(14), s.TextColor(t.TextMuted))
 					label(c, i18n.T("chat_thinking"), 14, t.TextMuted)
