@@ -255,7 +255,7 @@ func (a *app) shortcuts(c *ui.Context) {
 					start := first.Get()
 					return all[start:min(len(all), start+visible*3+1)]
 				}, func(id string, group bool, name *ui.Memo[string]) {
-					button(ui.Column().Style(s.Width(cell.Get), s.Shrink(0), homeCenter, s.Gap(6)), name, a.action(func() { a.showBot(a.directoryBot(id)) })).Children(func() {
+					button(ui.Column().Style(s.Width(cell.Get), s.Shrink(0), homeCenter, s.Gap(6)), name, a.action(func() { a.messageBot(id) })).Children(func() {
 						ui.DynamicOn(cell.Get, func(w float32) { a.drawAvatar(c, id, group, max(1, min(52, w-8)), true) })
 						label(c, name, 14, s.Palette.Text).Style(s.MaxWidth(func() float32 { return max(1, cell.Get()-8) }), s.Ellipsis("…"))
 					})

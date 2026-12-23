@@ -62,13 +62,34 @@ func (a *app) startChat(b inbox.Bot) {
 	a.openThread(inbox.Chat{BotID: b.ID, Title: b.Name, Group: b.Group})
 }
 
+func (a *app) botDesk(ch *inbox.Chat, id string) bool {
+	return ch.BotID == id && ch.ProjectID == "" && (ch.PermissionScope == inbox.PermissionDirectory || a.demo != nil)
+}
+
+// Resolve the current desk at tap time. A writable archived chat is still
+// history until the host promotes it after a send.
+func (a *app) messageBot(id string) {
+	b := a.directoryBot(id)
+	if b.ID == "" {
+		return
+	}
+	for i := range a.overview.Chats {
+		ch := &a.overview.Chats[i]
+		if a.botDesk(ch, id) && !ch.ContactHistory() {
+			a.openThread(*ch)
+			return
+		}
+	}
+	a.startChat(b)
+}
+
 func (a *app) directoryChats(b inbox.Bot) []*inbox.Chat {
 	pid := wire.String(a.project, "id")
 	var recent []*inbox.Chat
 	if a.page != composeChat {
 		for i := range a.overview.Chats {
 			ch := &a.overview.Chats[i]
-			if a.page == contact && ch.BotID == b.ID && ch.ProjectID == "" && (ch.PermissionScope == inbox.PermissionDirectory || a.demo != nil) || a.page == project && ch.ProjectID == pid {
+			if a.page == contact && a.botDesk(ch, b.ID) || a.page == project && ch.ProjectID == pid {
 				recent = append(recent, ch)
 			}
 		}

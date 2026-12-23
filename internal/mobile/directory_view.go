@@ -111,7 +111,7 @@ func (a *app) projectSummary(c *ui.Context) {
 	})
 }
 
-func (a *app) profileSummary(c *ui.Context, id string, group bool, recent *ui.Memo[[]string]) {
+func (a *app) profileSummary(c *ui.Context, id string, group bool) {
 	t := &s.Palette
 	ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Box().Style(s.Padding(3), s.Radius(29), s.Background(t.Surface)).Children(func() { a.avatar(c, id, group, 75) })
@@ -124,16 +124,7 @@ func (a *app) profileSummary(c *ui.Context, id string, group bool, recent *ui.Me
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.DynamicOn(c.Theme, func(theme *ui.Theme) {
 			fill, ink := viewport.Primary(theme)
-			directoryAction(c, i18n.T("common_message"), messages, ink, fill, a.action(func() {
-				if ids := recent.Peek(); len(ids) > 1 {
-					latest := a.liveChat(inbox.Chat{ID: ids[1]})
-					if !latest.ReadOnly && latest.BotID == id {
-						a.openThread(latest)
-						return
-					}
-				}
-				a.startChat(a.currentBot())
-			}))
+			directoryAction(c, i18n.T("common_message"), messages, ink, fill, a.action(func() { a.messageBot(id) }))
 		})
 		directoryAction(c, i18n.T("directory_view_tasks"), listIcon, t.Text, t.Surface, a.action(func() { a.push("tasks", wire.Object{"bot": id}) }))
 	})
@@ -201,7 +192,7 @@ func (a *app) directoryView(c *ui.Context) {
 					a.projectSummary(c)
 					return
 				}
-				a.profileSummary(c, selected.id, selected.group, recent)
+				a.profileSummary(c, selected.id, selected.group)
 			}
 			roster := func() {
 				if selected.group {

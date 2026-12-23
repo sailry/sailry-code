@@ -46,6 +46,7 @@ func TestDemoFlow(t *testing.T) {
 	tap(t, v, "Recent")
 	// Use an idle contact. Chen already has a running task.
 	tap(t, v, "Tang")
+	tap(t, v, "Assistant profile")
 	tap(t, v, "New chat")
 	previous := len(a.overview.Archived)
 	v.SetInsets(59, 0, 334, 0)
@@ -579,7 +580,7 @@ func TestInboxFourAcrossScrollsThroughEveryBot(t *testing.T) {
 		}
 		phoneDrag(v, 34, y, width*.62, 2, false)
 		tap(t, v, "Bot 0")
-		if a.page != contact || a.bot.Name != "Bot 0" {
+		if a.page != chat || a.thread == nil || a.thread.chat.ID != "" || a.thread.chat.BotID != "role:0" || a.thread.chat.Title != "Bot 0" {
 			t.Fatal("shortcut lost its target")
 		}
 	}
@@ -704,6 +705,7 @@ func TestMobileBotHistorySwitchesOnSendOnly(t *testing.T) {
 		}
 	}
 	tap(t, v, "Zhou")
+	tap(t, v, "Assistant profile")
 	tap(t, v, old.Title)
 	tap(t, v, "Message")
 	v.Type("continuing old chat")
@@ -744,5 +746,46 @@ func TestBotHistoryBusySendPreservesDraft(t *testing.T) {
 	tap(t, v, "Send")
 	if a.thread.draft != "keep this text" || a.thread.issue == "" || !a.currentChat().BotHistory || len(a.demo[old.ID]) != 2 {
 		t.Fatal("busy send rotated history or discarded the draft")
+	}
+}
+
+func TestInboxShortcutOpensCurrentBotDesk(t *testing.T) {
+	for _, index := range []int{0, 1} {
+		a := newApp()
+		a.startDemo()
+		t.Cleanup(a.reset)
+		bot := a.overview.Bots[index]
+		v := newTester(t, a.view, 390, 844)
+		v.Advance(time.Second)
+		shortcut, ok := testAccess(v, bot.Name)
+		if !ok {
+			t.Fatal("missing shortcut")
+		}
+		current := a.overview.Chats[index]
+		project := current
+		project.ID, project.ProjectID = "unrelated", "project"
+		a.overview.Chats = []inbox.Chat{project, current}
+		a.changed()
+		v.Frame()
+		testClickAt(v, shortcut.Bounds.X+20, shortcut.Bounds.Y+20)
+		v.Advance(time.Second)
+		if a.page != chat || a.thread == nil || a.thread.chat.ID != current.ID || a.thread.from != home {
+			t.Fatal("shortcut missed the current desk")
+		}
+		a.back()
+		if a.page != home {
+			t.Fatal("chat did not return directly to the inbox")
+		}
+		current.BotHistory = true
+		a.overview.Archived = []inbox.Chat{current}
+		a.overview.Chats = []inbox.Chat{project}
+		a.changed()
+		v.Advance(time.Second)
+		testClickAt(v, shortcut.Bounds.X+20, shortcut.Bounds.Y+20)
+		v.Advance(time.Second)
+		if a.page != chat || a.thread == nil || a.thread.chat.ID != "" || a.thread.chat.BotID != bot.ID || a.thread.chat.Group != bot.Group {
+			t.Fatal("shortcut with only history should open a new draft")
+		}
+		checkAppBindings(t, v)
 	}
 }
