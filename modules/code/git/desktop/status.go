@@ -34,7 +34,6 @@ func (p *repository) refreshExplicit() {
 }
 
 func (p *repository) readGit() {
-	p.gitLastRead = time.Now()
 	if p.host.RefreshLocations != nil {
 		p.host.RefreshLocations()
 	}
@@ -55,6 +54,17 @@ func (p *repository) inspectGit() {
 		value, ok := codecmd.Decode[protocol.GitStatus](out)
 		if !ok {
 			return errors.New("inspect_git returned an invalid status")
+		}
+		// Set the interval before publishing. A synchronous branch read
+		// can resume a pending watch before the status callback returns.
+		p.watchBackoff = 0
+		if value.Truncated && !p.mutationDuringRead {
+			// A large worktree can take longer to scan than the watch
+			// interval. Leave room for two scan durations (at most
+			// three seconds) after it finishes, keeping one trailing
+			// read even if writes continue throughout the scan.
+			elapsed := time.Since(p.gitLastRead)
+			p.watchBackoff = elapsed + min(2*elapsed, 3*time.Second)
 		}
 		p.status = value
 		p.summary = summarizeChanges(value)

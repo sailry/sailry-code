@@ -51,6 +51,7 @@ type repository struct {
 	watchBackoff         time.Duration
 	gitRefreshTimer      *time.Timer
 	initialized, pending bool
+	mutationDuringRead   bool
 	running              int
 	mutations            map[string]*gitMutation
 	readReported         map[string]string
@@ -100,6 +101,10 @@ func (p *repository) readResult(key string, command protocol.Command, done func(
 		ctx = p.snapshotContext
 	}
 	p.loading[key] = true
+	if key == "git-status" {
+		p.gitLastRead = time.Now()
+		p.mutationDuringRead = false
+	}
 	p.host.Read(ctx, command, func(c *ui.Context, out protocol.Output, err error) {
 		if ctx.Err() != nil {
 			return
@@ -125,7 +130,9 @@ func (p *repository) readResult(key string, command protocol.Command, done func(
 				p.gitLastRead = time.Now()
 				p.watchBackoff = min(30*time.Second, max(5*time.Second, 2*p.watchBackoff))
 			} else {
-				p.watchBackoff = 0
+				if err != nil {
+					p.watchBackoff = 0
+				}
 				p.changed(gitChanges)
 			}
 		}
@@ -156,6 +163,9 @@ func (p *repository) frame(invalidated bool) {
 	}
 	// A completed workspace mutation is stronger evidence than a watch
 	// pulse. Give it the normal refresh interval even after failures.
+	if invalidated && p.loading["git-status"] {
+		p.mutationDuringRead = true
+	}
 	if invalidated && p.watchBackoff > 0 {
 		p.stopTimer()
 		p.watchBackoff = 0

@@ -222,7 +222,7 @@ func validPath(path string) error {
 	if path == "" || len(path) > 4096 || strings.ContainsRune(path, '\\') || filepath.IsAbs(path) || strings.ContainsFunc(path, unicode.IsControl) || !utf8.ValidString(path) {
 		return invalid("invalid repository path")
 	}
-	for _, p := range strings.Split(path, "/") {
+	for p := range strings.SplitSeq(path, "/") {
 		if p == "" || p == "." || p == ".." || strings.EqualFold(p, ".git") || strings.EqualFold(p, ".sailry") {
 			return invalid("invalid repository path")
 		}

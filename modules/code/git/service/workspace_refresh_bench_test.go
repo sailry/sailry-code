@@ -170,3 +170,16 @@ func BenchmarkGitStatusLineCounts(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkParseTruncatedStatus(b *testing.B) {
+	const record = "? assets/generated/scene/frames/image-0001.png\x00"
+	raw := []byte("# branch.oid (initial)\x00# branch.head main\x00" + strings.Repeat(record, (64*1024-64)/len(record)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got, err := ParseStatus(raw, true)
+		if err != nil || len(got.Entries) != maxEntries || !got.Truncated || int(got.OmittedPaths) != 1+(64*1024-64)/len(record)-maxEntries {
+			b.Fatalf("unexpected parse: %d, %d, %v", len(got.Entries), got.OmittedPaths, err)
+		}
+	}
+}

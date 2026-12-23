@@ -112,3 +112,82 @@ func TestFailedInspectionWatch(t *testing.T) {
 		})
 	}
 }
+
+func TestSlowTruncatedInspectionWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := repositoryFor(t, &native.WorkspaceData{})
+		defer p.release()
+		var change func()
+		p.host.Observe = func(_ context.Context, notify func()) (func(), error) {
+			change = notify
+			return func() {}, nil
+		}
+		posts := make(chan func(*ui.Context), 4)
+		p.host.Post = func(run func(*ui.Context)) { posts <- run }
+		advance := func(d time.Duration) {
+			time.Sleep(d)
+			synctest.Wait()
+			for len(posts) > 0 {
+				(<-posts)(nil)
+			}
+		}
+		p.host.PublishStatus = func(protocol.GitStatus, bool) {}
+		var finish func(*ui.Context, protocol.Output, error)
+		reads := 0
+		var started time.Time
+		p.host.Read = func(_ context.Context, cmd protocol.Command, done func(*ui.Context, protocol.Output, error)) {
+			switch _, action, _ := codecmd.ActionOf(cmd); action {
+			case "list_git_branches":
+				done(nil, protocol.Output{}, nil)
+			case "inspect_git":
+				started = time.Now()
+				reads++
+				finish = done
+			default:
+				t.Fatalf("unexpected read: %s", action)
+			}
+		}
+		complete := func(truncated bool, path string) {
+			finish(nil, reviewResult(t, protocol.GitStatus{Kind: protocol.RepositoryKindUnborn, Truncated: truncated,
+				Entries: []protocol.GitEntry{{Untracked: true, Path: path}}}), nil)
+		}
+
+		p.frame(false)
+		for range 60 {
+			if p.loading["git-status"] && time.Since(started) >= time.Second {
+				complete(true, "first.txt")
+			}
+			change()
+			advance(200 * time.Millisecond)
+		}
+		t.Logf("inspections during 60 pulses in 12 seconds: %d", reads)
+		if reads != 5 || !p.loading["git-status"] {
+			t.Fatalf("expected four scans and one trailing read, got %d", reads)
+		}
+		complete(true, "latest.txt")
+		advance(time.Minute)
+		if reads != 5 || len(p.Data.Changes) != 1 || p.Data.Changes[0].Path != "latest.txt" {
+			t.Fatal("late changes lost or quiet repository rescanned")
+		}
+		change()
+		advance(time.Second)
+		p.frame(true)
+		complete(true, "mutating.txt")
+		if reads != 7 {
+			t.Fatal("workspace mutation delayed during an inspection")
+		}
+		advance(time.Second)
+		complete(true, "mutated.txt")
+		change()
+		p.refreshExplicit()
+		if reads != 8 {
+			t.Fatal("explicit refresh delayed")
+		}
+		advance(time.Second)
+		complete(false, "small.txt")
+		change()
+		if reads != 9 {
+			t.Fatal("a complete inspection retained the delay")
+		}
+	})
+}

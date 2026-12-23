@@ -549,12 +549,16 @@ func ParseStatus(data []byte, truncated bool) (protocol.GitStatus, error) {
 	if !utf8.Valid(data) {
 		return result, statusFault(protocol.ErrorCodeUnavailable, "Git status contains unsupported path encoding", protocol.GitInspectionUnsupportedEncoding)
 	}
+	// Two records are required branch headers. Reserve only the bounded
+	// number of entries and keep long-lived refs independent of the capture.
+	records := bytes.Count(data, []byte{0})
+	result.Entries = make([]protocol.GitEntry, 0, min(maxEntries, max(records-2, 0)))
 	oidHeaders, branchHeaders := 0, 0
-	for _, record := range strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00") {
+	for record := range strings.SplitSeq(strings.TrimSuffix(string(data), "\x00"), "\x00") {
 		if h, ok := strings.CutPrefix(record, "# branch.oid "); ok {
 			oidHeaders++
 			if h != "(initial)" {
-				result.Head = ptr(h)
+				result.Head = ptr(strings.Clone(h))
 				result.Kind = protocol.RepositoryKindReady
 			}
 			continue
@@ -562,7 +566,7 @@ func ParseStatus(data []byte, truncated bool) (protocol.GitStatus, error) {
 		if b, ok := strings.CutPrefix(record, "# branch.head "); ok {
 			branchHeaders++
 			if b != "(detached)" {
-				result.Branch = ptr(b)
+				result.Branch = ptr(strings.Clone(b))
 			}
 			continue
 		}
@@ -605,12 +609,14 @@ func ParseStatus(data []byte, truncated bool) (protocol.GitStatus, error) {
 			entry.StagedDiff.Truncated = entry.Staged != nil || entry.Conflicted
 			entry.UnstagedDiff.Truncated = entry.Unstaged != nil || entry.Conflicted
 		}
-		if validPath(entry.Path) != nil {
+		if len(result.Entries) == maxEntries {
+			// Only a usable path can cause the first overflow. After that
+			// each omitted record counts once regardless of its path.
+			result.Truncated = result.Truncated || validPath(entry.Path) == nil
 			result.OmittedPaths++
 			continue
 		}
-		if len(result.Entries) == maxEntries {
-			result.Truncated = true
+		if validPath(entry.Path) != nil {
 			result.OmittedPaths++
 			continue
 		}

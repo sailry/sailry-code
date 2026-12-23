@@ -938,3 +938,18 @@ func TestStatusStatsMatchFullDiffAtLineBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusPathLimitCountsOnlyUsablePathsForTruncation(t *testing.T) {
+	body := "# branch.oid (initial)\x00# branch.head main\x00" + strings.Repeat("? file\x00", maxEntries) + "? .git/HEAD\x00"
+	full, err := ParseStatus([]byte(body), false)
+	if err != nil || len(full.Entries) != maxEntries || full.Truncated || full.OmittedPaths != 1 {
+		t.Fatalf("invalid path changed truncation: %d, %t, %d, %v", len(full.Entries), full.Truncated, full.OmittedPaths, err)
+	}
+	overflow, err := ParseStatus([]byte(body+"? another\x00? ../invalid\x00? last\x00"), false)
+	if err != nil || len(overflow.Entries) != maxEntries || !overflow.Truncated || overflow.OmittedPaths != 4 {
+		t.Fatalf("overflow: %d, %t, %d, %v", len(overflow.Entries), overflow.Truncated, overflow.OmittedPaths, err)
+	}
+	if _, err := ParseStatus([]byte(body+"? another\x00bad record\x00"), false); err == nil {
+		t.Fatal("malformed record after overflow accepted")
+	}
+}
