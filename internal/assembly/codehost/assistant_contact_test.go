@@ -418,3 +418,65 @@ func TestContactHistoryWithoutAssistantModule(t *testing.T) {
 		t.Fatalf("host without the module issued %d model calls", got)
 	}
 }
+
+func TestBotHistoryMessageResumesOriginalThread(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "profile")
+	desk := &observedContactModel{Script: nodetest.NewScript(nodetest.Step{})}
+	var first, second protocol.SessionID
+	var request protocol.Request
+	var sent protocol.QueuedTurn
+	func() {
+		owner := nodetest.Start(t, profile, desk, node.Options{Assembly: codehost.Assembly()})
+		defer owner.Stop(context.Background())
+		seedP1bNodeDefaults(t, owner, nodetest.SessionConfig(t, owner, 200000, protocol.PermissionAsk))
+		writer := nativeprotocol.DefaultRoleProfile()
+		writer.ID, writer.Key, writer.Name = nativeprotocol.NewRoleID(), "writer", "Writer"
+		role := nodetest.Do[nativeprotocol.RoleProfile](t, owner, nodetest.DecodeCommand(t, "put_role", map[string]any{"role": writer, "expected_revision": 0}))
+		start := func(text string) protocol.SessionID {
+			desk.Reset(nodetest.Step{})
+			turn := nodetest.Do[protocol.QueuedTurn](t, owner, nodetest.DecodeCommand(t, "start_session", map[string]any{
+				"association": nativeprotocol.ConversationAssociation{Namespace: "sailry-code", Kind: assistant.BotDeskAssociation, ID: role.ID.String()},
+				"message":     protocol.ConversationInput{Text: text},
+			}))
+			assistantAwaitTurn(t, owner, turn, nil)
+			return turn.Session
+		}
+		first, second = start("alpha-original-1643"), start("bravo-private-8512")
+		if first == second || !readAssistantSession(t, owner, first).Archived || readAssistantSession(t, owner, second).Archived {
+			t.Fatal("reading history switched the current Bot session")
+		}
+		desk.Reset(nodetest.Step{})
+		request = protocol.NewRequest(owner.ID(), protocol.Command{Kind: "submit_turn", Data: protocol.CommandSubmitTurnPayload{
+			Session: first, ExpectedRevision: readAssistantSession(t, owner, first).Revision, Message: protocol.ConversationInput{Text: "alpha-follow-up-6528"},
+		}})
+		var failure *protocol.Fault
+		sent, failure = nodetest.Request[protocol.QueuedTurn](t, owner, request, nodetest.Wait)
+		if failure != nil {
+			t.Fatal(failure)
+		}
+		assistantAwaitTurn(t, owner, sent, nil)
+		if sent.Session != first || readAssistantSession(t, owner, first).Archived || !readAssistantSession(t, owner, second).Archived {
+			t.Fatal("history send did not rotate the current Bot session")
+		}
+		desk.mu.Lock()
+		defer desk.mu.Unlock()
+		prompt := desk.prompts[len(desk.prompts)-1]
+		if !bytes.Contains(prompt, []byte("alpha-original-1643")) || !bytes.Contains(prompt, []byte("alpha-follow-up-6528")) || bytes.Contains(prompt, []byte("bravo-private-8512")) {
+			t.Fatal("resumed Bot request lost its own messages or included another thread")
+		}
+	}()
+
+	// A retry after reconnect must return the old receipt without taking
+	// the active slot away from a more recent message.
+	owner := nodetest.Start(t, profile, nodetest.NewScript(nodetest.Step{}), node.Options{Assembly: codehost.Assembly()})
+	t.Cleanup(func() { _ = owner.Stop(context.Background()) })
+	if readAssistantSession(t, owner, first).Archived || !readAssistantSession(t, owner, second).Archived {
+		t.Fatal("restart changed the current Bot session")
+	}
+	next := submitAssistantTurn(t, owner, second, "bravo-follow-up-9743")
+	assistantAwaitTurn(t, owner, next, nil)
+	replay, failure := nodetest.Request[protocol.QueuedTurn](t, owner, request, nodetest.Wait)
+	if failure != nil || replay.ID != sent.ID || !readAssistantSession(t, owner, first).Archived || readAssistantSession(t, owner, second).Archived {
+		t.Fatalf("replaying the earlier message changed the current Bot session: %v", failure)
+	}
+}
