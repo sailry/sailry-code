@@ -21,6 +21,58 @@ import (
 	"github.com/sailry/sailry-harness/sdk/native/protocol"
 )
 
+func TestComposerBranchMenuTracksLateRefs(t *testing.T) {
+	pr := viewOf(fixtures.PreviewProject(false))
+	repo := &pr.Data.Repo
+	repo.Branch = "main"
+	repo.Branches = []native.WorkspaceBranch{{Name: "main"}}
+	selected := ""
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.Apply(c, "", theme.Light)
+		ui.Box().Style(style.PaddingTop(320)).Children(func() {
+			pr.checkoutControl(c, false, native.GitComposerContext{
+				Enabled: true, Draft: true,
+				SelectCheckout: func(name string) bool { selected = name; return true },
+			})
+		})
+	}, 520, 450)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.Frame()
+	if err := tt.Click("main"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	repo.Branches = append(repo.Branches, native.WorkspaceBranch{Name: "topic"})
+	pr.changed(gitRefs)
+	tt.Frame()
+	if reads := tt.Untracked(); len(reads) != 0 {
+		t.Errorf("branch menu read outside binding: %v", reads)
+	}
+	item, ok := tt.AccessByRole(ui.RoleMenuItem, "topic")
+	if !ok {
+		t.Fatalf("late branch missing in open menu: %v", tt.Texts())
+	}
+	tt.Press(item.Bounds.Center(), 0)
+	for i := range 3 {
+		repo.Branches = slices.Clone(repo.Branches)
+		if i > 0 {
+			repo.Branches[0].Tracking = "origin/main"
+		}
+		pr.changed(gitRefs)
+		tt.Frame()
+	}
+	tt.Release(item.Bounds.Center())
+	tt.Frame()
+	if selected != "topic" {
+		t.Fatalf("unchanged refs lost the pending click: %q", selected)
+	}
+	if diagnostics := tt.DisposedMemos(); len(diagnostics) != 0 {
+		t.Fatalf("menu used a disposed branch list: %v", diagnostics)
+	}
+}
+
 func TestOpenBranchPickerReceivesBranchList(t *testing.T) {
 	for _, key := range []string{"git_manage_branches", "git_checkout"} {
 		t.Run(key, func(t *testing.T) { testBranchPickerRefresh(t, key) })

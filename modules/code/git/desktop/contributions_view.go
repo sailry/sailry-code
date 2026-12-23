@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"slices"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	kit "github.com/sailry/sailry-harness/sdk/desktop/controls"
@@ -43,17 +45,20 @@ func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native
 			label = i18n.T(c, "git_detached")
 		}
 		available := context.Draft || current != ""
-		kit.MenuButton(c, "git-composer-branch/"+pr.host.Worktree.String(), func(button ui.Element) {
-			native.ComposerContextButton(c, button.Disabled(!context.Enabled || !available), icons.Network, label, inMenu)
-		}, func(menu *kit.Menu) {
+		choices := ui.NewMemoFunc(func() []native.WorkspaceBranch {
 			b.refs.Get()
+			return slices.Clone(pr.Data.Repo.Branches)
+		}, func(a, b []native.WorkspaceBranch) bool {
+			return slices.EqualFunc(a, b, func(x, y native.WorkspaceBranch) bool {
+				return x.Name == y.Name && x.Remote == y.Remote && x.Commit == y.Commit
+			})
+		})
+		showBranches := func(menu *kit.Menu) {
+			branches := choices.Get()
 			if !context.Draft {
-				if current != "" && menu.Item(i18n.T(c, "git_copy_branch")).Icon(icons.Copy).Chosen() {
-					c.WriteClipboard(current)
-				}
-				if context.ForkBase != nil && len(pr.Data.Repo.Branches) != 0 {
+				if len(branches) != 0 {
 					menu.Submenu(i18n.T(c, "git_fork_from_branch"), func(m *kit.Menu) {
-						for _, branch := range pr.Data.Repo.Branches {
+						for _, branch := range branches {
 							if usableBranch(branch) && m.Item(branch.Name).Chosen() {
 								context.ForkBase(c, branch.Name, branch.Commit)
 							}
@@ -63,7 +68,7 @@ func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native
 				return
 			}
 			count, remote := 0, false
-			for _, branch := range pr.Data.Repo.Branches {
+			for _, branch := range branches {
 				if !usableBranch(branch) {
 					continue
 				}
@@ -85,7 +90,7 @@ func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native
 			if remote {
 				menu.Submenu(i18n.T(c, "git_remote_branches"), func(m *kit.Menu) {
 					count := 0
-					for _, branch := range pr.Data.Repo.Branches {
+					for _, branch := range branches {
 						if !branch.Remote || !usableBranch(branch) || count >= 100 && branch.Name != label {
 							continue
 						}
@@ -100,6 +105,19 @@ func (pr *repository) checkoutControl(c *ui.Context, inMenu bool, context native
 			if menu.Item(i18n.T(c, "git_new_branch")).Icon(icons.Plus).Chosen() {
 				pr.startConversationBranch(context)
 			}
+		}
+		kit.MenuButton(c, "git-composer-branch/"+pr.host.Worktree.String(), func(button ui.Element) {
+			native.ComposerContextButton(c, button.Disabled(!context.Enabled || !available), icons.Network, label, inMenu)
+		}, func(menu *kit.Menu) {
+			if !context.Draft && current != "" && menu.Item(i18n.T(c, "git_copy_branch")).Icon(icons.Copy).Chosen() {
+				c.WriteClipboard(current)
+			}
+			if !context.Draft && context.ForkBase == nil {
+				return
+			}
+			// Refs can arrive while the menu is open. Keep the trigger and
+			// copy action mounted while the branch choices catch up.
+			menu.DynamicTail(showBranches)
 		}, kit.MenuOptions{At: s.AnchorTopStart, Self: s.AnchorBottomStart})
 	})
 }
