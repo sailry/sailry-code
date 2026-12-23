@@ -259,7 +259,6 @@ func (a *app) findMessages(c *ui.Context) {
 		form.Input(query).Placeholder(title).OnChange(a.action(func() { th.query = query.Peek(); scroll.ScrollTo(0, 0) })).Label(title).FocusRing(false).AutoFocus().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(44), s.PaddingX(0), s.BorderWidth(0), s.Background(t.Surface))
 	})
 	type hit struct {
-		index        int
 		key          transcriptKey
 		author, text string
 		user         bool
@@ -281,7 +280,7 @@ func (a *app) findMessages(c *ui.Context) {
 			for i := count - 1; i >= 0; i-- {
 				m := th.items[i]
 				if index.Matches(i, "", m.Text) {
-					found = append(found, hit{i, keys[i+prefix], m.Author, m.Text, m.User, th.started[m.Turn]})
+					found = append(found, hit{keys[i+prefix], m.Author, m.Text, m.User, th.started[m.Turn]})
 				}
 			}
 		}
@@ -301,11 +300,18 @@ func (a *app) findMessages(c *ui.Context) {
 					}
 					ui.Show(func() bool { return r.Index() > 0 }, func() { line(c, 62) })
 					button(ui.Row().Style(s.Height(74), s.PaddingX(16), s.Gap(11), s.Align(s.Center)), h.text, a.action(func() {
-						if a.thread != th || th.menu != "find" || h.index >= len(th.items) || th.items[h.index].ID != h.key.id {
+						// History prepends change the scroll target, not the visible hit.
+						// Resolve its current position including the history action.
+						if a.thread != th || th.menu != "find" {
+							return
+						}
+						target := slices.Index(keys, h.key)
+						i := target - th.historyPrefix()
+						if i < 0 || i >= len(th.items) || th.items[i].ID != h.key.id {
 							return
 						}
 						th.leaveMenu()
-						th.scroll.ScrollTo(h.index+th.historyPrefix(), s.Center)
+						th.scroll.ScrollTo(target, s.Center)
 					})).Children(func() {
 						if h.user {
 							ui.Box().Style(s.Size(36), s.Align(s.Center), s.Justify(s.Center)).Children(func() { icon(c, person, 21, t.Text) })
