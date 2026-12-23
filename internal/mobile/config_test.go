@@ -215,3 +215,104 @@ func TestPickModelPreconnect(t *testing.T) {
 		t.Fatal("optional hint changed the selection")
 	}
 }
+
+func TestModelSearchSurvivesChannelMetadata(t *testing.T) {
+	for _, quick := range []bool{true, false} {
+		a, v := threadTester(t, -1)
+		if quick {
+			a.openConfiguration("model")
+			a.changed()
+		} else {
+			a.configure()
+			a.changed()
+			v.Frame()
+			tap(t, v, "Model")
+		}
+		v.Frame()
+		v.Advance(time.Second)
+		tap(t, v, "Search models")
+		v.Type("mi")
+		v.Compose("ni", 2)
+		v.Advance(time.Second)
+		before := len(v.Remakes())
+		for i := range 5 {
+			next := a.overview
+			p := maps.Clone(next.Providers[0])
+			p["revision"], p["credential"] = i+2, i
+			models := slices.Clone(wire.Objects(p, "models"))
+			models[1] = maps.Clone(models[1])
+			models[1]["default_effort"] = "high"
+			p["models"] = append(models, wire.Object{"id": "disabled", "enabled": false, "revision": i})
+			next.Providers = []wire.Object{p}
+			a.applyOverview(next)
+			a.changed()
+			v.Frame()
+		}
+		if !v.Focused("Search models") || v.HasText("Host default") || !v.HasText("gpt-5.4-mini") {
+			t.Fatalf("metadata reset the active search (quick=%v): %v", quick, v.Texts())
+		}
+		for _, change := range v.Remakes()[before:] {
+			if change.Remade() {
+				t.Errorf("channel metadata replaced %d nodes at %s", change.Made, change.At)
+			}
+		}
+		v.Type("ni")
+		if input, ok := v.AccessNamed("Search models"); !ok || input.Value != "mini" {
+			t.Fatalf("lost search composition: %q", input.Value)
+		}
+		tap(t, v, "gpt-5.4-mini")
+		if !quick {
+			tap(t, v, "Save")
+		}
+		cfg := a.configFor(a.currentChat())
+		if cfg["model"] != "gpt-5.4-mini" || cfg["credential"] != 4 || cfg["effort"] != "high" {
+			t.Fatal("selection did not use the latest credential and model settings")
+		}
+	}
+}
+
+func TestModelPickerRetainsDefaultAndTracksVisibleRows(t *testing.T) {
+	a, v := threadTester(t, -1)
+	// The composer displays the chat's own selection even when the host default moves.
+	a.thread.config = maps.Clone(a.overview.Defaults)
+	a.openConfiguration("model")
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	before := len(v.Remakes())
+	next := a.overview
+	next.Defaults = maps.Clone(next.Defaults)
+	next.Defaults["model"] = "gpt-5.4-mini"
+	a.applyOverview(next)
+	a.changed()
+	v.Frame()
+	for _, change := range v.Remakes()[before:] {
+		if change.Remade() {
+			t.Fatalf("default target replaced %d nodes at %s", change.Made, change.At)
+		}
+	}
+	tap(t, v, "Host default")
+	if a.configFor(a.currentChat())["model"] != "gpt-5.4-mini" {
+		t.Fatal("default row applied a stale target")
+	}
+	a.openConfiguration("model")
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	p := maps.Clone(next.Providers[0])
+	p["name"] = "New channel"
+	p["models"] = []wire.Object{{"id": "replacement", "display_name": "Alias"}}
+	next.Providers = []wire.Object{p}
+	a.applyOverview(next)
+	a.changed()
+	v.Frame()
+	v.Advance(time.Second)
+	if v.HasText("Host default") || !v.HasText("New channel") || !v.HasText("replacement") {
+		t.Fatal("catalog did not refresh", v.Texts())
+	}
+	tap(t, v, "Search models")
+	v.Type("Alias")
+	if !v.HasText("replacement") {
+		t.Fatal("search retained the old labels")
+	}
+}

@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"reflect"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sailry/sailry-code/internal/mobile/form"
@@ -118,16 +116,10 @@ func accessNotice(c *ui.Context) {
 
 func (a *app) valueSheet(c *ui.Context, cfg *configuration) {
 	th := a.thread
-	// The host invalidates cfg.models on every overview refresh. Keep the
-	// search editor when the new snapshot describes the same catalog.
-	type catalog struct {
-		providers       []wire.Object
-		provider, model string
-	}
-	var last *catalog
 	type picker struct {
 		field, shortcut, options string
-		models                   *catalog
+		modelRevision            uint64
+		hostDefault              bool
 	}
 	ui.DynamicOn(func() picker {
 		a.observe()
@@ -137,12 +129,7 @@ func (a *app) valueSheet(c *ui.Context, cfg *configuration) {
 		p := picker{field: cfg.field, shortcut: cfg.shortcut}
 		switch cfg.field {
 		case "model":
-			d := a.overview.Defaults
-			next := &catalog{a.overview.Providers, wire.String(d, "provider"), wire.String(d, "model")}
-			if last == nil || !reflect.DeepEqual(last, next) {
-				last = next
-			}
-			p.models = last
+			p.modelRevision, p.hostDefault = cfg.modelRevision, cfg.host != nil
 		case "mode":
 			p.options = wire.Encode(cfg.available)
 		case "worktree":

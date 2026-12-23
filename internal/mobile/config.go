@@ -19,9 +19,15 @@ import (
 	sdk "github.com/sailry/sailry-harness/sdk/mobile"
 )
 
+type modelLabel struct {
+	provider, channel, model, display string
+}
+
 type configuration struct {
 	original                       inbox.Chat
 	models                         []inbox.ModelOption
+	modelLabels                    []modelLabel
+	modelRevision                  uint64
 	modelHeight                    int
 	host                           *inbox.ModelOption
 	scope                          inbox.PermissionScope
@@ -190,6 +196,9 @@ func (a *app) openConfiguration(field string) {
 	}
 	s.mode = wire.String(cfg, "mode")
 	if field != "" {
+		if field == "model" {
+			s.loadModels(a.overview)
+		}
 		th.menu, s.field, s.shortcut = "quick", field, field
 		th.inputSeq++
 		return
@@ -516,7 +525,18 @@ func (s *configuration) loadModels(o inbox.Overview) {
 	s.models, s.host = inbox.EnabledModels(o.Providers), nil
 	// The sheet sizes to its visible rows, with one heading per channel.
 	s.modelHeight = 0
+	// Snapshot exactly what form.ModelList displays or indexes. A host
+	// publication can refresh credentials without changing any search row.
+	changed := len(s.modelLabels) != len(s.models)
+	if changed {
+		s.modelLabels = make([]modelLabel, len(s.models))
+	}
 	for i, m := range s.models {
+		label := modelLabel{wire.String(m.Provider, "id"), wire.String(m.Provider, "name"), wire.String(m.Model, "id"), wire.String(m.Model, "display_name")}
+		if s.modelLabels[i] != label {
+			s.modelLabels[i] = label
+			changed = true
+		}
 		if m.Matches(o.Defaults) {
 			s.host = &s.models[i]
 		}
@@ -526,6 +546,9 @@ func (s *configuration) loadModels(o inbox.Overview) {
 			s.modelHeight++
 		}
 		s.modelHeight += 58
+	}
+	if changed {
+		s.modelRevision++
 	}
 	if s.host != nil {
 		s.modelHeight += 58
@@ -545,16 +568,28 @@ func (a *app) modelChoices(c *ui.Context, s *configuration) {
 	}
 	var initial func(*ui.Context)
 	if s.host != nil {
-		m := *s.host
 		initial = func(c *ui.Context) {
 			card(c, func() {
-				a.configChoice(c, "host-default", i18n.T("config_host_default"), "", s.value["model"] == "", func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
+				a.configChoice(c, "host-default", i18n.T("config_host_default"), "", s.value["model"] == "", func() {
+					if current := s.host; current != nil {
+						a.pickModel(s, current.Provider, current.Model)
+					}
+				}, modelsIcon)
 			})
 		}
 	}
 	form.ModelList(c, s.models, initial, func(c *ui.Context, m inbox.ModelOption) {
 		id := wire.String(m.Model, "id")
-		a.configChoice(c, wire.String(m.Provider, "id")+"/"+id, id, "", m.Matches(s.value), func() { a.pickModel(s, m.Provider, m.Model) }, modelsIcon)
+		provider := wire.String(m.Provider, "id")
+		a.configChoice(c, provider+"/"+id, id, "", m.Matches(s.value), func() {
+			// A retained result can outlive the channel snapshot it was drawn from.
+			for _, current := range s.models {
+				if current.Provider["id"] == provider && current.Model["id"] == id {
+					a.pickModel(s, current.Provider, current.Model)
+					return
+				}
+			}
+		}, modelsIcon)
 	})
 }
 
