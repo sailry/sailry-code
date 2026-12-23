@@ -183,3 +183,48 @@ func BenchmarkParseTruncatedStatus(b *testing.B) {
 		}
 	}
 }
+
+// Asset exports often place small manifests ahead of medium-sized images.
+// Use a deterministic status response so this measures content reads.
+func BenchmarkGitStatusMixedSizes(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("HOME", home)
+	b.Setenv("XDG_CONFIG_HOME", home)
+	b.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	b.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root, err := filepath.EvalSymlinks(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := gogit.PlainInit(root, false); err != nil {
+		b.Fatal(err)
+	}
+	var status strings.Builder
+	status.WriteString("# branch.oid (initial)\x00# branch.head master\x00")
+	for i := range 10 {
+		name := fmt.Sprintf("asset-%02d.bin", i)
+		if err := os.WriteFile(filepath.Join(root, name), make([]byte, 1024<<i), 0600); err != nil {
+			b.Fatal(err)
+		}
+		status.WriteString("? " + name + "\x00")
+	}
+	body := []byte(status.String())
+	service := New(Options{Run: func(_ context.Context, _ string, args []string, _ []byte) (CommandResult, error) {
+		if args[0] == "hash-object" {
+			return CommandResult{ExitCode: 1}, nil
+		}
+		return CommandResult{Stdout: body}, nil
+	}})
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := service.FreshStatus(b.Context(), root)
+		if err != nil || len(got.Entries) != 10 {
+			b.Fatal(len(got.Entries), err)
+		}
+		for _, entry := range got.Entries {
+			if entry.Diff != (protocol.GitLineStats{}) {
+				b.Fatal(entry.Path, entry.Diff)
+			}
+		}
+	}
+}

@@ -265,8 +265,9 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 		return protocol.GitStatus{}, err
 	}
 	filtered := result.Entries[:0]
-	infos := make([]os.FileInfo, 0, len(result.Entries))
-	statErrs := make([]error, 0, len(result.Entries))
+	// Line statistics only need regular file sizes. Avoid retaining a
+	// FileInfo or a path error for each entry while the worker runs.
+	sizes := make([]int64, 0, len(result.Entries))
 	for _, entry := range result.Entries {
 		if err := checkContext(ctx); err != nil {
 			return protocol.GitStatus{}, statusFailure(err, protocol.GitInspectionDeadlineExceeded)
@@ -277,12 +278,17 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 			continue
 		}
 		info, statErr := os.Lstat(path)
-		if statErr == nil && info.ModTime().UnixMilli() >= 0 {
-			entry.ModifiedMs = ptr(uint64(info.ModTime().UnixMilli()))
+		var size int64
+		if statErr == nil {
+			if info.ModTime().UnixMilli() >= 0 {
+				entry.ModifiedMs = ptr(uint64(info.ModTime().UnixMilli()))
+			}
+			if info.Mode().IsRegular() {
+				size = info.Size()
+			}
 		}
 		filtered = append(filtered, entry)
-		infos = append(infos, info)
-		statErrs = append(statErrs, statErr)
+		sizes = append(sizes, size)
 	}
 
 	// Line statistics run under their own sub-deadline (capped at half the
@@ -300,7 +306,7 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 		counting, stop := context.WithDeadline(ctx, budget)
 		snapshot := append([]protocol.GitEntry(nil), filtered...)
 		updates := make(chan indexedLineStats, len(snapshot))
-		go func(entries []protocol.GitEntry, entryInfos []os.FileInfo, entryStatErrs []error) {
+		go func(entries []protocol.GitEntry) {
 			defer close(updates)
 			if counting.Err() != nil || time.Until(budget) <= 0 {
 				return
@@ -337,7 +343,20 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 					ids = s.storedIDs(counting, root, paths, statLimit)
 				}
 			}
-			var scratch bytes.Buffer
+			reader := worktreeReader{root: root}
+			defer reader.close()
+			// The names arrive in path order. Reserve once for the largest
+			// eligible file instead of repeatedly doubling the scratch buffer.
+			// These earlier stats are hints only: read rechecks every path.
+			var largest int64
+			for i, entry := range entries {
+				if !entry.Conflicted && !driven[entry.Path] && sizes[i] <= statLimit {
+					largest = max(largest, sizes[i])
+				}
+			}
+			if largest > 0 && counting.Err() == nil && time.Until(budget) > 0 {
+				reader.buf.Grow(int(largest) + bytes.MinRead)
+			}
 			for i, entry := range entries {
 				if entry.Conflicted || counting.Err() != nil || time.Until(budget) <= 0 {
 					continue
@@ -366,12 +385,12 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 				var workingErr error
 				if driven[entry.Path] {
 					working, workingErr = opaque(root, entry.Path)
-				} else if entryStatErrs[i] == nil && entryInfos[i].Mode().IsRegular() && entryInfos[i].Size() > statLimit {
+				} else if sizes[i] > statLimit {
 					// A file over the limit is neither read nor hashed: status
 					// already says that it changed.
 					working = content{exists: true, binary: true, large: true}
 				} else {
-					working, workingErr = readWorkingContent(root, entry.Path, statLimit, &scratch)
+					working, workingErr = reader.read(entry.Path, statLimit)
 					if workingErr == nil {
 						working = stored(working, ids[entry.Path])
 					}
@@ -393,7 +412,7 @@ func (s *Service) readStatusSnapshot(ctx context.Context, root string, strict bo
 				}
 				updates <- indexedLineStats{index: i, staged: stagedDiff, unstaged: unstagedDiff, diff: totalDiff}
 			}
-		}(snapshot, infos, statErrs)
+		}(snapshot)
 
 		completed := false
 	collect:

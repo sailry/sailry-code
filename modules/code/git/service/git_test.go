@@ -115,6 +115,40 @@ func requireFault(t *testing.T, err error, code protocol.ErrorCode) {
 	}
 }
 
+func TestWorktreeReaderRechecksPathsWhileSharingRoot(t *testing.T) {
+	root, _, _ := fixture(t)
+	reader := worktreeReader{root: root}
+	defer reader.close()
+	first, err := reader.read("file.txt", statLimit)
+	if err != nil || string(first.data) != "one\ntwo\nthree\n" {
+		t.Fatalf("initial read: %q, %v", first.data, err)
+	}
+	scope := reader.scope
+	nested := filepath.Join(root, "sub")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "file.txt"), []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := reader.read("sub/file.txt", statLimit)
+	if err != nil || string(second.data) != "short" || scope == nil || reader.scope != scope {
+		t.Fatalf("second read should reuse the restricted root: %q, %v", second.data, err)
+	}
+	if _, err := reader.read("../file.txt", statLimit); err == nil {
+		t.Fatal("reader accepted a parent path")
+	}
+	if err := os.Rename(nested, nested+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, nested); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if _, err := reader.read("sub/file.txt", statLimit); err == nil {
+		t.Fatal("reader followed a directory replaced by a symlink")
+	}
+}
+
 func TestGitReadMapping(t *testing.T) {
 	t.Run("worktree_listing_marks_main_locked_and_stale", func(t *testing.T) {
 		main, linked := t.TempDir(), t.TempDir()

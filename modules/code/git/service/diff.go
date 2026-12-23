@@ -199,12 +199,29 @@ func isWorktreeFileGone(err error, target string) bool {
 }
 
 func workingContent(root, path string, limit int) (content, error) {
-	return readWorkingContent(root, path, limit, new(bytes.Buffer))
+	reader := worktreeReader{root: root}
+	defer reader.close()
+	return reader.read(path, limit)
 }
 
-// The returned file data borrows buf until its next use. Only the status
-// worker reuses a buffer, after reducing each file to numeric counts.
-func readWorkingContent(root, path string, limit int, buf *bytes.Buffer) (content, error) {
+// A status worker owns one restricted root for its snapshot. Open still
+// validates every relative path and file, even when two share a parent.
+type worktreeReader struct {
+	root  string
+	scope *files.Files
+	buf   bytes.Buffer
+}
+
+func (r *worktreeReader) close() {
+	if r.scope != nil {
+		r.scope.Close()
+	}
+}
+
+// The returned file data borrows the buffer until the next read. Only the
+// status worker reuses it, after reducing each file to numeric counts.
+func (r *worktreeReader) read(path string, limit int) (content, error) {
+	root := r.root
 	target, present, err := workingTarget(root, path)
 	if err != nil || !present {
 		return content{}, err
@@ -238,12 +255,13 @@ func readWorkingContent(root, path string, limit int, buf *bytes.Buffer) (conten
 	if info.Size() > int64(limit) && limit != statLimit {
 		return content{}, invalid("Git file exceeds the operation size limit")
 	}
-	scope, err := files.OpenFiles(root, files.RestrictedFiles)
-	if err != nil {
-		return content{}, err
+	if r.scope == nil {
+		r.scope, err = files.OpenFiles(root, files.RestrictedFiles)
+		if err != nil {
+			return content{}, err
+		}
 	}
-	defer scope.Close()
-	file, err := scope.Open(path)
+	file, err := r.scope.Open(path)
 	if err != nil {
 		if isWorktreeFileGone(err, target) {
 			return content{}, nil
@@ -267,6 +285,7 @@ func readWorkingContent(root, path string, limit int, buf *bytes.Buffer) (conten
 	}
 	// Leave room for ReadFrom to check EOF without growing the buffer.
 	// The file can change after Lstat, so keep the read limit independent.
+	buf := &r.buf
 	buf.Reset()
 	buf.Grow(int(info.Size()) + bytes.MinRead)
 	if _, err := buf.ReadFrom(io.LimitReader(file, int64(limit)+1)); err != nil {
