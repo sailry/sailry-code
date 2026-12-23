@@ -16,47 +16,85 @@ func (v *View) publishProviders() {
 	}
 }
 
-func (v *View) list(c *ui.Context) {
+func (v *View) list(c *ui.Context, scroll *ui.ScrollState, count int) {
 	t := &s.Palette
 	add := v.apply(func() { v.provider = newChannel(); v.openConnection() })
-	providers := v.providers
-	if len(providers) == 0 {
+	if count == 0 {
 		ui.Show(func() bool { return !v.signals.busy.Get() && v.signals.notice.Get() == "" }, func() { empty(c, modelIcon, i18n.T("channel_empty"), i18n.T("channel_add"), add) })
 		return
 	}
-	viewport.CardList(c, nil, len(providers)+2, func(i int) {
-		viewport.CardRow(c, i == 0, i > len(providers)).Style(s.PaddingX(16)).Children(func() {
+	viewport.CardList(c, scroll, count+2, func(i int) {
+		viewport.CardRow(c, i == 0, i > count).Style(s.PaddingX(16)).Children(func() {
 			switch i {
 			case 0:
 				text(c, i18n.T("channel_on_computer"), 14, t.TextMuted).Style(s.Padding(17, 0, 4, 0))
 				return
-			case len(providers) + 1:
+			case count + 1:
 				ui.Column().Style(s.Width(s.Fill), s.PaddingY(12)).Children(func() { soft(c, i18n.T("channel_add"), plusIcon, t.Accent, add) })
 				return
 			}
-			p := providers[i-1]
 			if i > 1 {
 				separator()
 			}
-			title := str(p, "name")
-			disabled := p["enabled"] == false
-			ui.Row().Style(s.Width(s.Fill), s.Height(70), s.Align(s.Center), s.Gap(10)).Role(ui.RoleButton).Label(title).OnClick(v.apply(func() { v.provider, v.page, v.notice = p, "channel", "" })).Children(func() {
-				switch {
-				case disabled:
-					tile(serverIcon, t.TextMuted)
-				case str(p, "managed_source") != "":
-					tile(modelIcon, t.Success)
-				default:
-					tile(globeIcon, t.Accent)
-				}
-				info(c, title, i18n.Count("channel_model_count", len(items(p, "models"))))
-				if disabled {
-					badge(c, i18n.T("channel_disabled"), t.TextMuted)
-				} else if p["id"] == v.DefaultProvider || v.sample != nil && i == 1 {
-					badge(c, i18n.T("common_default"), t.Accent)
-				}
-				arrow()
+			v.providerRow(c, i-1)
+		})
+	})
+}
+
+// A refreshed catalog can change a provider revision without changing
+// anything visible. Only rebuild a row for a new identity or icon/badge.
+func (v *View) providerRow(c *ui.Context, i int) {
+	type row struct {
+		id, name                          string
+		models                            int
+		disabled, managed, defaultChannel bool
+	}
+	data := ui.NewMemo(func() row {
+		v.signals.providers.Get()
+		if i >= len(v.providers) {
+			return row{}
+		}
+		p := v.providers[i]
+		return row{
+			id: str(p, "id"), name: str(p, "name"), models: len(items(p, "models")),
+			disabled: p["enabled"] == false, managed: str(p, "managed_source") != "",
+			defaultChannel: p["id"] == v.DefaultProvider || v.sample != nil && i == 0,
+		}
+	})
+	type decoration struct {
+		id                                string
+		disabled, managed, defaultChannel bool
+	}
+	ui.DynamicOn(func() decoration {
+		r := data.Get()
+		return decoration{r.id, r.disabled, r.managed, r.defaultChannel}
+	}, func(d decoration) {
+		t := &s.Palette
+		title := func() string { return data.Get().name }
+		open := v.apply(func() {
+			if i < len(v.providers) && str(v.providers[i], "id") == d.id {
+				v.provider, v.page, v.notice = v.providers[i], "channel", ""
+			}
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Height(70), s.Align(s.Center), s.Gap(10)).Role(ui.RoleButton).Label(title).OnClick(open).Children(func() {
+			switch {
+			case d.disabled:
+				tile(serverIcon, t.TextMuted)
+			case d.managed:
+				tile(modelIcon, t.Success)
+			default:
+				tile(globeIcon, t.Accent)
+			}
+			ui.Column().Style(flex, s.Gap(4)).Children(func() {
+				text(c, title, 16, t.Text)
+				text(c, func() string { return i18n.Count("channel_model_count", data.Get().models) }, 14, t.TextMuted)
 			})
+			if d.disabled {
+				badge(c, i18n.T("channel_disabled"), t.TextMuted)
+			} else if d.defaultChannel {
+				badge(c, i18n.T("common_default"), t.Accent)
+			}
+			arrow()
 		})
 	})
 }

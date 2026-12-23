@@ -236,3 +236,44 @@ func TestUsageReportReplaysKeepRowsMounted(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderRefreshPreservesRowsAndOpensLatestRevision(t *testing.T) {
+	page := New(t.Context(), nil, "models", nil, func() {})
+	defer page.Close()
+	refresh := func(revision int) {
+		channels := make([]obj, 20)
+		for i := range channels {
+			channel := SampleChannel()
+			channel["id"], channel["name"], channel["revision"] = fmt.Sprint(i), fmt.Sprintf("Provider %02d", i), revision
+			channels[i] = channel
+		}
+		page.loaded(obj{"kind": "providers", "data": channels})
+		page.publish()
+	}
+	refresh(1)
+	v := newScreen(t, page, 390, 844, true)
+	scroll(v, 190, 540, 580)
+	v.Advance(time.Second)
+	const target = "Provider 12"
+	before, ok := v.Find(target)
+	if !ok {
+		t.Fatalf("did not reach %s: %v", target, v.Texts())
+	}
+	start := len(v.Remakes())
+	for rev := 2; rev <= 5; rev++ {
+		refresh(rev)
+		v.Frame()
+	}
+	for _, run := range v.Remakes()[start:] {
+		if run.Remade() {
+			t.Errorf("provider refresh replaced %d elements at %s", run.Made, run.At)
+		}
+	}
+	if after, ok := v.Find(target); !ok || after.Y != before.Y {
+		t.Fatalf("provider refresh changed scroll offset: %v -> %v", before, after)
+	}
+	tap(t, v, target)
+	if page.provider["revision"] != 5 || page.provider["name"] != target {
+		t.Fatal("opened a stale provider after refresh")
+	}
+}

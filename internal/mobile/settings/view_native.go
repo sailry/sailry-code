@@ -87,7 +87,8 @@ func (v *View) Draw(c *ui.Context) {
 		ui.Column().Style(fillBody, s.Padding(6, 16, 8, 16), s.Gap(12)).Disabled(b.busy).Children(func() {
 			switch r.page {
 			case "models":
-				ui.DynamicOn(b.providers.Get, func(int) { v.list(c) })
+				scroll := ui.NewScrollState()
+				ui.DynamicOn(func() int { b.providers.Get(); return len(v.providers) }, func(n int) { v.list(c, scroll, n) })
 			case "channel":
 				v.channel(c)
 			case "discover":
