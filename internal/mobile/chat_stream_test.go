@@ -228,3 +228,28 @@ func TestMobileToolProgressRetainsMessages(t *testing.T) {
 	checkRows(before)
 	checkAppBindings(t, v)
 }
+
+func TestMobileSameLengthSnapshotChangesTranscriptKeys(t *testing.T) {
+	frame := chatStreamSnapshots(128)[0]
+	a, v := mountStream(t, frame)
+	before := v.Stats().Made
+	for range 12 {
+		a.changed()
+		v.Frame()
+	}
+	if extra := v.Stats().Made - before; extra != 0 {
+		t.Fatalf("unchanged transcript created %d nodes", extra)
+	}
+	// A new snapshot may replace an interior ID at the same position,
+	// while still having exactly the same number of visible messages.
+	frame.Items = slices.Clone(frame.Items)
+	frame.Items[126].ID = "replacement"
+	frame.Items[126].Text = "Replaced question"
+	a.thread.applyTimeline(frame)
+	a.changed()
+	v.Frame()
+	if !v.HasText("Replaced question") || v.HasText("Message 126") || !v.HasText("Working") {
+		t.Fatalf("stale row keys after a replacement: %v", v.Texts())
+	}
+	checkAppBindings(t, v)
+}

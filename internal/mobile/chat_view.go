@@ -219,12 +219,22 @@ func (th *thread) transcriptKeys(previous []transcriptKey, count int) []transcri
 func (a *app) transcript(c *ui.Context) {
 	th := a.thread
 	var previous []transcriptKey
+	var version uint64
+	var previousCount, previousPrefix int
 	keys := ui.NewMemoFunc(func() []transcriptKey {
 		a.observe()
 		if a.thread != th {
 			return nil
 		}
-		previous = th.transcriptKeys(previous, th.transcriptCount(a.currentChat()))
+		// A connected snapshot is immutable until applyTimeline. Composer,
+		// menu and notice updates need not compare the entire history. The
+		// queue boundary and pagination affordance can change separately.
+		count, prefix := th.transcriptCount(a.currentChat()), th.historyPrefix()
+		if th.ready && version != 0 && version == th.timelineVersion && previousCount == count && previousPrefix == prefix {
+			return previous
+		}
+		version, previousCount, previousPrefix = th.timelineVersion, count, prefix
+		previous = th.transcriptKeys(previous, count)
 		return previous
 	}, func(x, y []transcriptKey) bool {
 		// transcriptKeys already checked every ID. It retains the immutable
@@ -387,12 +397,15 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 		ch := a.currentChat()
 		i, n := ui.Untrack(index), th.transcriptCount(ch)
 		if i >= 0 && i < n && th.items[i].ID == key.id {
-			a.message(c, ch, i, n, index)
+			a.message(c, ch, i, n, index, func() bool {
+				items := keys.Get()
+				return len(items) > 0 && items[len(items)-1] == key
+			})
 		}
 	})
 }
 
-func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position func() int) {
+func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position func() int, last func() bool) {
 	th, t := a.thread, &s.Palette
 	m, joined, hidden := a.messageGroup(ch, index, count)
 	if hidden {
@@ -405,9 +418,8 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position f
 	// A new message moves only the final inset. Keep the old row's
 	// selection, images and Markdown parser mounted.
 	ui.Column().Style(s.Width(s.Fill), s.Padding(func() s.Edges {
-		a.observe()
 		bottom := float32(0)
-		if a.thread == th && position() == th.transcriptCount(a.currentChat())-1 {
+		if last() {
 			bottom = 16
 		}
 		return s.Pad(gap, 17, bottom, 17)
