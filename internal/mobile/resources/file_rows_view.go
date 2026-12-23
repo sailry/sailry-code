@@ -115,52 +115,59 @@ func (v *View) fileRow(c *ui.Context, name, tag string, dir bool, tap func()) {
 	})
 }
 
-func (v *View) matchRows(c *ui.Context) {
+func (v *View) matchRows(c *ui.Context, rows *ui.Memo[*browserRows], count int) {
 	if v.refreshFailed {
 		note(c, i18n.T("resource_request_failed"))
 		return
 	}
 	t := &s.Palette
-	list := wire.Objects(v.matches, "matches")
 	if v.matches["truncated"] == true || v.matches["partial"] == true {
 		note(c, i18n.T("file_showing_partial_results"))
 	}
 	viewport.Frame(c).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(52), s.PaddingX(16), s.Align(s.Center), s.Gap(10)).Children(func() {
 			text(c, v.treeName(), 14, t.TextMuted).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
-			badge(c, i18n.Count("file_match_count", len(list)), t.TextMuted)
+			badge(c, i18n.Count("file_match_count", count), t.TextMuted)
 		})
-		if len(list) == 0 {
+		if count == 0 {
 			ui.Box().Style(s.Width(s.Fill), s.Grow(1), centered).Children(func() { note(c, i18n.T("file_no_matches")) })
 			return
 		}
-		v.list.mount(c, len(list), func(i int) {
-			item := list[i]
-			name := wire.String(item, "path")
-			ui.Column().Style(s.Width(s.Fill)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Height(70), s.PaddingX(16), s.Gap(10), s.Align(s.Center)).Role(ui.RoleButton).Label(name).OnClick(v.event(func() {
-					line, _ := wire.Integer(item["line_number"])
-					v.openFileAt(name, line)
-				})).Children(func() {
-					fileGlyph(c, path.Base(name), false)
-					ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(5)).Children(func() {
-						text(c, name, 15, t.Text).Style(s.Width(s.Fill), s.Ellipsis("…"))
-						line := strings.TrimSpace(wire.String(item, "line"))
-						spans := []ui.Span{colorSpan(fmt.Sprint(item["line_number"])+"  ", t.TextMuted)}
-						if v.highlight != nil {
-							if loc := v.highlight.FindStringIndex(line); loc != nil {
-								spans = append(spans, colorSpan(line[:loc[0]], t.TextMuted), colorSpan(line[loc[0]:loc[1]], t.Accent))
-								line = line[loc[1]:]
+		v.list.mount(c, count, func(i int) {
+			type match struct {
+				name, text, lineLabel string
+				line                  int64
+			}
+			ui.DynamicOn(func() match {
+				item := rows.Get().at(i)
+				line, _ := wire.Integer(item["line_number"])
+				return match{wire.String(item, "path"), strings.TrimSpace(wire.String(item, "line")), fmt.Sprint(item["line_number"]), line}
+			}, func(hit match) {
+				name := hit.name
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Height(70), s.PaddingX(16), s.Gap(10), s.Align(s.Center)).Role(ui.RoleButton).Label(name).OnClick(v.event(func() {
+						v.openFileAt(name, hit.line)
+					})).Children(func() {
+						fileGlyph(c, path.Base(name), false)
+						ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(5)).Children(func() {
+							text(c, name, 15, t.Text).Style(s.Width(s.Fill), s.Ellipsis("…"))
+							line := hit.text
+							spans := []ui.Span{colorSpan(hit.lineLabel+"  ", t.TextMuted)}
+							if v.highlight != nil {
+								if loc := v.highlight.FindStringIndex(line); loc != nil {
+									spans = append(spans, colorSpan(line[:loc[0]], t.TextMuted), colorSpan(line[loc[0]:loc[1]], t.Accent))
+									line = line[loc[1]:]
+								}
 							}
-						}
-						spans = append(spans, colorSpan(line, t.TextMuted))
-						ui.RichText(func() { ui.Spans(spans) }).Style(s.Font("monospace"), s.FontSize(14), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
+							spans = append(spans, colorSpan(line, t.TextMuted))
+							ui.RichText(func() { ui.Spans(spans) }).Style(s.Font("monospace"), s.FontSize(14), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
+						})
+						arrow(c)
 					})
-					arrow(c)
+					if i < count-1 {
+						divider(c)
+					}
 				})
-				if i < len(list)-1 {
-					divider(c)
-				}
 			})
 		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0))
 	})

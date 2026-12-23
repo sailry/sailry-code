@@ -46,7 +46,9 @@ func (v *View) fileCall(kind string, input object, done func(object)) {
 
 func (v *View) directory(dir string, after any) {
 	if v.client == nil {
-		v.list = listState{}
+		if dir != v.folder || v.matches != nil {
+			v.list = listState{}
+		}
 		v.folder = dir
 		v.resetSearch()
 		v.example()
@@ -59,7 +61,7 @@ func (v *View) directory(dir string, after any) {
 		}
 		if after != nil {
 			data["entries"] = append(wire.Objects(v.listing, "entries"), wire.Objects(data, "entries")...)
-		} else {
+		} else if dir != v.folder || v.matches != nil {
 			v.list = listState{}
 		}
 		v.rowsRevision++
@@ -89,9 +91,11 @@ func searchCommand(tree, query string) object {
 func (v *View) search() {
 	query := strings.TrimSpace(v.query)
 	if query == "" {
+		if v.matches != nil {
+			v.rowsRevision++
+			v.list = listState{}
+		}
 		v.resetSearch()
-		v.rowsRevision++
-		v.list = listState{}
 		return
 	}
 	if v.busy {
@@ -102,11 +106,13 @@ func (v *View) search() {
 		if strings.TrimSpace(v.query) != query {
 			return
 		}
+		if v.matchQuery != query {
+			v.list = listState{}
+			v.highlight, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
+		}
 		v.refreshFailed = false
 		v.matchQuery, v.matches = query, data
-		v.highlight, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(query))
 		v.rowsRevision++
-		v.list = listState{}
 	}
 	if v.client == nil {
 		accept(v.searchExample(query))

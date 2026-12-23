@@ -26,49 +26,89 @@ func (v *View) drawFiles(c *ui.Context) {
 			input.Label(label).Style(s.FontSize(15), s.Grow(1), s.Basis(0), s.Height(44), s.BorderWidth(0), s.Padding(0), s.Background(t.Surface))
 			ui.Show(func() bool { return (b.query.Get() != "" || b.matches.Get()) && !input.Composing() }, func() {
 				ui.DynamicOn(b.busy.Get, func(busy bool) {
-					viewport.ClearSearch(c, busy, v.event(func() { v.resetSearch(); v.rowsRevision++; v.list = listState{} }))
+					viewport.ClearSearch(c, busy, v.event(func() { v.query = ""; v.search() }))
 				})
 			})
 		})
 	}
-	ui.DynamicOn(v.signals.rows.Get, func(uint64) { v.browser(c) })
-}
-func (v *View) browser(c *ui.Context) {
-	if v.matches != nil {
-		v.matchRows(c)
-		return
+	// Decode the collection once per host result. Only structural changes
+	// replace the list. Visible entries track their own values below.
+	rows := ui.NewMemo(func() *browserRows {
+		v.signals.rows.Get()
+		if v.matches != nil {
+			return &browserRows{wire.Objects(v.matches, "matches")}
+		}
+		return &browserRows{wire.Objects(v.listing, "entries")}
+	})
+	type layout struct {
+		tree, folder, query            string
+		count                          int
+		matches, failed, next, partial bool
 	}
+	ui.DynamicOn(func() layout {
+		key := layout{tree: v.tree, folder: v.folder, count: len(rows.Get().items)}
+		if v.matches != nil {
+			key.matches, key.query, key.failed = true, v.matchQuery, v.refreshFailed
+			key.partial = v.matches["truncated"] == true || v.matches["partial"] == true
+		} else {
+			key.next = v.listing["next"] != nil
+			key.partial = !key.next && v.listing["truncated"] == true
+		}
+		return key
+	}, func(k layout) {
+		if k.matches {
+			v.matchRows(c, rows, k.count)
+			return
+		}
+		v.browser(c, rows, k.count)
+	})
+}
+
+type browserRows struct{ items []object }
+
+func (b *browserRows) at(i int) object {
+	if i >= len(b.items) {
+		return nil
+	}
+	return b.items[i]
+}
+
+func (v *View) browser(c *ui.Context, rows *ui.Memo[*browserRows], count int) {
 	v.breadcrumb(c, v.folder)
-	list := wire.Objects(v.listing, "entries")
 	next := v.listing["next"]
 	if next == nil && v.listing["truncated"] == true {
 		note(c, i18n.T("file_showing_partial_results"))
 	}
-	v.rows(c, len(list), func(i int) {
-		item := list[i]
-		name := wire.String(item, "name")
-		full := path.Join(v.folder, name)
-		dir := item["kind"] == "directory"
-		tag := ""
-		if dir {
-			tag = i18n.T("file_folder")
-		} else if item["size"] != nil {
-			tag = formatSize(item["size"])
-		}
-		v.fileRow(c, name, tag, dir, func() {
-			if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "/\\") {
-				return
+	type entry struct {
+		name, tag string
+		dir       bool
+	}
+	v.rows(c, count, func(i int) {
+		ui.DynamicOn(func() entry {
+			item := rows.Get().at(i)
+			row := entry{name: wire.String(item, "name"), dir: item["kind"] == "directory"}
+			if row.dir {
+				row.tag = i18n.T("file_folder")
+			} else if item["size"] != nil {
+				row.tag = formatSize(item["size"])
 			}
-			switch {
-			case dir:
-				v.directory(full, nil)
-			default:
-				v.openFile(full)
-			}
+			return row
+		}, func(row entry) {
+			full := path.Join(v.folder, row.name)
+			v.fileRow(c, row.name, row.tag, row.dir, func() {
+				if !fs.ValidPath(row.name) || row.name == "." || strings.ContainsAny(row.name, "\\\x00") {
+					return
+				}
+				if row.dir {
+					v.directory(full, nil)
+				} else {
+					v.openFile(full)
+				}
+			})
 		})
 	})
 	if next != nil {
-		ui.Button(i18n.T("file_load_more")).Style(s.Height(44)).Disabled(v.signals.busy).OnClick(v.event(func() { v.directory(v.folder, next) }))
+		ui.Button(i18n.T("file_load_more")).Style(s.Height(44)).Disabled(v.signals.busy).OnClick(v.event(func() { v.directory(v.folder, v.listing["next"]) }))
 	}
 }
 func (v *View) unavailableFiles(c *ui.Context) {

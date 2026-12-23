@@ -22,7 +22,20 @@ func (v *View) drawGit(c *ui.Context) {
 			v.publish()
 		}
 	})
-	ui.DynamicOn(v.signals.rows.Get, func(uint64) { v.gitRows(c) })
+	type layout struct {
+		tree, label, branch, kind string
+		tab, staged, unstaged     int
+		partial, edit, ready      bool
+		revision                  uint64
+	}
+	ui.DynamicOn(func() layout {
+		revision := owner.rows.Get()
+		if v.tab != 0 {
+			return layout{tab: v.tab, revision: revision}
+		}
+		return layout{tree: v.tree, label: v.treeName(), branch: v.branchName(), kind: wire.String(v.status, "kind"),
+			staged: len(v.staged), unstaged: len(v.unstaged), partial: partial(v.status), edit: wire.String(v.status, "index_revision") != "", ready: v.status != nil}
+	}, func(layout) { v.gitRows(c) })
 }
 func (v *View) gitRows(c *ui.Context) {
 	t := &s.Palette
@@ -159,8 +172,7 @@ func (v *View) changes(c *ui.Context) {
 					gitCount(c, group.scope, count)
 					return
 				}
-				item := group.files[i-1]
-				v.gitFile(c, item, group.scope, func() { v.change(wire.String(item, "path"), group.scope) })
+				v.changeRow(c, group.scope, i-1)
 				if i < count {
 					divider(c)
 				}
@@ -172,6 +184,34 @@ func (v *View) changes(c *ui.Context) {
 	if edit {
 		primary(c, i18n.T("git_commit_staged_changes")).Style(s.Width(s.Fill), s.Height(48), s.Shrink(0), s.Radius(16)).KeepFocus().Disabled(func() bool { return v.signals.locked.Get() || strings.TrimSpace(v.signals.message.Get()) == "" }).OnClick(input.Guard(c, v.event(v.reviewCommit)))
 	}
+}
+
+// A new index revision still supplies the guard for mutations, even
+// when all visible paths and counters are unchanged.
+func (v *View) changeRow(c *ui.Context, scope string, index int) {
+	current := func() object {
+		items := v.unstaged
+		if scope == "staged" {
+			items = v.staged
+		}
+		if index >= len(items) {
+			return nil
+		}
+		return items[index]
+	}
+	type change struct {
+		path, label    string
+		conflict       bool
+		added, deleted int
+	}
+	ui.DynamicOn(func() change {
+		v.signals.rows.Get()
+		item := current()
+		added, deleted := gitChangeStats(item, scope)
+		return change{wire.String(item, "path"), gitChangeLabel(item, scope), item["conflicted"] == true, added, deleted}
+	}, func(row change) {
+		v.gitFile(c, current(), scope, func() { v.change(row.path, scope) })
+	})
 }
 
 func (v *View) commitInput(c *ui.Context, input *form.Fields) {
