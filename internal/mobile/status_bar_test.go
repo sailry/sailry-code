@@ -128,11 +128,30 @@ func TestTaskSheetKeepsScrollWhileProgressChanges(t *testing.T) {
 	if !ok || before.Y < 300 || before.Y > 810 {
 		t.Fatalf("did not reach middle: %v", before)
 	}
+	made := v.Stats().Made
 	steps[0].State = "completed"
 	a.thread.items[0].Completed = 1
 	a.changed()
 	v.Frame()
 	v.Advance(time.Second)
+	// One status glyph changed. Neither the transcript nor the other
+	// forty-four tasks should be replaced, even outside the viewport.
+	if n := v.Stats().Made - made; n > 1 {
+		t.Fatalf("progress made %d nodes", n)
+	}
+	made = v.Stats().Made
+	for i := range 6 {
+		a.thread.agents = []inbox.Agent{{ID: "a", Name: fmt.Sprintf("Worker %d", i)}}
+		steps[3].Description = fmt.Sprintf("Revision %d", i)
+		a.changed()
+		v.Frame()
+		if i == 0 {
+			made = v.Stats().Made
+		}
+	}
+	if n := v.Stats().Made - made; n != 0 {
+		t.Fatalf("agent or task labels made %d nodes", n)
+	}
 	after, ok := v.Find("Check 20")
 	if !ok || before.Y != after.Y || !v.HasText("Tasks 1/45") {
 		t.Fatalf("progress moved the list: %v -> %v, %v", before, after, v.Texts())
@@ -213,6 +232,16 @@ func TestStatusCapsulesTrackProgressAndTurnNotDetailText(t *testing.T) {
 	tap(t, v, "Agents 1")
 	if !v.HasText("Updated agent") || v.HasText("Initial agent") {
 		t.Fatal("stale agent details", v.Texts())
+	}
+	made := v.Stats().Made
+	for i := range 8 {
+		th.agents[0].Name = fmt.Sprintf("Revised agent %d", i)
+		current.Steps[0].Description = fmt.Sprintf("Update %d", i)
+		a.changed()
+		v.Frame()
+		if !v.HasText(th.agents[0].Name) || v.Stats().Made != made {
+			t.Fatalf("agent status was stale or remounted: %v", v.Texts())
+		}
 	}
 	closeActionSheet(t, v, th)
 	current.Steps = append(current.Steps, inbox.Step{Description: "Finish"})

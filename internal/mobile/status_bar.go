@@ -91,13 +91,14 @@ func (v statusView) fraction(height, bottom float32) float32 {
 	return (bottom + min(.68*(height-bottom), v.details+80)) / max(height, 1)
 }
 
-func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool) {
+func (a *app) statusCapsules(c *ui.Context, view *ui.Memo[*statusView], wide bool) {
+	v := view.Peek()
 	n, agents := len(v.queued)+len(v.pending), len(v.agents)
 	tasks, taskID, disabled, compact := v.tasks, v.taskID, v.disabled, v.compact
 	if agents > 0 {
 		name := i18n.T("activity_subagents")
-		num := strconv.Itoa(agents)
-		a.statusTarget("agents", name+" "+num, disabled, func(ink s.Color) {
+		num := func() string { return strconv.Itoa(len(view.Get().agents)) }
+		a.statusTarget("agents", func() string { return name + " " + num() }, disabled, func(ink s.Color) {
 			icon(c, portsIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -106,9 +107,15 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool) {
 		})
 	}
 	if tasks != nil {
-		progress := fmt.Sprintf("%d/%d", tasks.Completed, len(tasks.Steps))
+		progress := func() string {
+			m := view.Get().tasks
+			if m == nil {
+				return ""
+			}
+			return fmt.Sprintf("%d/%d", m.Completed, len(m.Steps))
+		}
 		name := i18n.T("activity_tasks")
-		a.statusTarget(taskID, name+" "+progress, disabled, func(ink s.Color) {
+		a.statusTarget(taskID, func() string { return name + " " + progress() }, disabled, func(ink s.Color) {
 			icon(c, listIcon, 15, ink)
 			if !compact && wide {
 				label(c, name, 14, ink)
@@ -117,7 +124,10 @@ func (a *app) statusCapsules(c *ui.Context, v statusView, wide bool) {
 		})
 	}
 	if n > 0 {
-		title := i18n.T("chat_queue") + " " + strconv.Itoa(n)
+		title := func() string {
+			v := view.Get()
+			return i18n.T("chat_queue") + " " + strconv.Itoa(len(v.queued)+len(v.pending))
+		}
 		a.statusTarget("queue", title, disabled, func(ink s.Color) {
 			label(c, title, 14, ink)
 		})

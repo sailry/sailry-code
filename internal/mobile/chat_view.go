@@ -328,14 +328,17 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 			return presentation{hidden: true}
 		}
 		m, joined, hidden := a.messageGroup(ch, i, n)
+		if hidden {
+			return presentation{hidden: true}
+		}
 		v := presentation{
-			stamp: th.timeBreak(i), joined: joined, hidden: hidden,
+			stamp: th.timeBreak(i), joined: joined,
 			user: m.User, turn: m.Turn, tree: m.Worktree,
 		}
 		details := transcriptDetails{files: m.Files}
 		if !m.User {
-			v.author, v.running, v.completed = m.Author, m.Running, m.Completed
-			details.steps, details.deliveries = m.Steps, m.Deliveries
+			v.author, v.running = m.Author, m.Running
+			details.deliveries = m.Deliveries
 			if q := a.messagePrompt(ch, i, n, &m); q != nil {
 				v.question, v.hasQuestion = *q, true
 			}
@@ -353,6 +356,9 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 			if len(m.Steps) > 0 {
 				tasks := th.liveTasks(ch, n)
 				v.tasks = tasks != nil && tasks.ID == m.ID
+				if !v.tasks {
+					details.steps, v.completed = m.Steps, m.Completed
+				}
 			}
 			if !joined {
 				author := a.authorChat(ch, m.Author)

@@ -19,33 +19,49 @@ func (th *thread) checklist(c *ui.Context, m inbox.Message) bool {
 			label(c, title, 15, t.Text).Style(s.Grow(1), s.Basis(0))
 			label(c, count, 14, t.TextMuted)
 		})
-		taskRows(c, m)
+		taskRows(c, func() []inbox.Step { return m.Steps }, m.Running)
 	})
 	return active
 }
 
-func taskRows(c *ui.Context, m inbox.Message) {
+func taskRows(c *ui.Context, steps func() []inbox.Step, running bool) {
+	type task struct {
+		index int
+		inbox.Step
+	}
 	t := &s.Palette
 	ui.Column().Key("items").Style(s.Width(s.Fill), s.PaddingBottom(9)).Children(func() {
 		line(c, 0)
 		ui.Box().Style(s.Height(5))
-		for i, step := range m.Steps {
-			ui.Row().Key(i).Style(s.Gap(9), s.Align(s.Center), s.MinHeight(32), s.PaddingY(5)).Children(func() {
-				color := t.TextMuted
-				switch {
-				case step.State == "completed":
-					icon(c, checkCircle, 16, t.Success)
-				case step.State == "skipped":
-					icon(c, arrow, 16, t.TextMuted)
-				case step.State == "in_progress" && m.Running:
-					color = t.Text
-					ui.Spinner().Style(s.Size(16), s.TextColor(t.Accent)).Label(i18n.T("common_in_progress"))
-				default:
-					ui.Box().Style(s.Size(13), s.Radius(7), s.MarginX(1.5), s.BorderWidth(1), s.BorderColor(t.TextMuted))
-				}
-				ui.Text(step.Description).Style(s.FontSize(14), s.TextColor(color), s.Grow(1), s.Basis(0))
+		ui.ForStore(func() []task {
+			current := steps()
+			rows := make([]task, len(current))
+			for i, step := range current {
+				rows[i] = task{i, step}
+			}
+			return rows
+		}, func(v task) int { return v.index }, func(item *ui.Store[task]) {
+			ui.Row().Style(s.Gap(9), s.Align(s.Center), s.MinHeight(32), s.PaddingY(5)).Children(func() {
+				ui.DynamicOn(func() string { return item.Get().State }, func(state string) {
+					switch {
+					case state == "completed":
+						icon(c, checkCircle, 16, t.Success)
+					case state == "skipped":
+						icon(c, arrow, 16, t.TextMuted)
+					case state == "in_progress" && running:
+						ui.Spinner().Style(s.Size(16), s.TextColor(t.Accent)).Label(i18n.T("common_in_progress"))
+					default:
+						ui.Box().Style(s.Size(13), s.Radius(7), s.MarginX(1.5), s.BorderWidth(1), s.BorderColor(t.TextMuted))
+					}
+				})
+				ui.Text(func() string { return item.Get().Description }).Style(s.FontSize(14), s.TextColor(func() s.Color {
+					if running && item.Get().State == "in_progress" {
+						return t.Text
+					}
+					return t.TextMuted
+				}), s.Grow(1), s.Basis(0))
 			})
-		}
+		})
 	})
 }
 

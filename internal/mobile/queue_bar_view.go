@@ -11,13 +11,13 @@ import (
 
 const queueRowHeight = 52
 
-func (a *app) queueDetails(c *ui.Context, queued []inbox.Message, pending []inbox.Outgoing) {
-	row := func(key any, body func()) {
+func (a *app) queueDetails(c *ui.Context, view func() *statusView) {
+	row := func(body func()) {
 		line(c, 0)
-		ui.Row().Key(key).Style(s.Height(queueRowHeight-1), s.Shrink(0), s.Gap(8), s.Align(s.Center)).Children(body)
+		ui.Row().Style(s.Height(queueRowHeight-1), s.Shrink(0), s.Gap(8), s.Align(s.Center)).Children(body)
 	}
-	for _, m := range queued {
-		row(m.ID, func() {
+	ui.For(func() []inbox.Message { return view().queued }, func(m inbox.Message) string { return m.ID }, func(m inbox.Message) {
+		row(func() {
 			if len(m.Files) == 0 {
 				queueLine(c, queuePreview(m))
 			} else {
@@ -25,17 +25,18 @@ func (a *app) queueDetails(c *ui.Context, queued []inbox.Message, pending []inbo
 			}
 			a.queueAction(c, m)
 		})
-	}
-	for _, p := range pending {
-		var key any = p.ID
+	})
+	ui.For(func() []inbox.Outgoing { return view().pending }, func(p inbox.Outgoing) any {
 		if p.Turn != "" {
-			key = p.Turn
+			return p.Turn
 		}
-		row(key, func() {
+		return p.ID
+	}, func(p inbox.Outgoing) {
+		row(func() {
 			queueLine(c, previewLine(p.Text))
 			a.deliveryControl(c, p)
 		})
-	}
+	})
 }
 
 func queueLine(c *ui.Context, text string) {

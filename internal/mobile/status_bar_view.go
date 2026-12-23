@@ -12,7 +12,7 @@ import (
 
 // Keep a full touch target around the smaller visual capsule. Only a tap
 // opens a panel: refreshing the host snapshot never chooses a new one.
-func (a *app) statusTarget(id, title string, disabled bool, body func(s.Color)) {
+func (a *app) statusTarget(id string, title func() string, disabled bool, body func(s.Color)) {
 	th := a.thread
 	target := ui.Box().Key(id).Style(s.Height(44), s.MinWidth(44), centerContent, s.Shrink(0)).Disabled(disabled)
 	button(target, title, a.action(func() {
@@ -81,26 +81,27 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 				list.Key("messages").Style(s.PaddingX(12))
 			}
 			list.Children(func() {
-				ui.DynamicOn(view.Get, func(v *statusView) {
-					if panel != v.panel {
-						return
-					}
-					switch panel {
-					case "queue":
-						a.queueDetails(c, v.queued, v.pending)
-					case "agents":
-						agentDetails(c, v.agents)
-					default:
-						taskRows(c, *v.tasks)
-					}
-				})
+				switch panel {
+				case "queue":
+					a.queueDetails(c, view.Get)
+				case "agents":
+					agentDetails(c, view.Get)
+				default:
+					taskRows(c, func() []inbox.Step {
+						v := view.Get()
+						if v.panel != panel || v.tasks == nil {
+							return nil
+						}
+						return v.tasks.Steps
+					}, true)
+				}
 			})
 		})
 	})
 	// Details can change without changing the controls, e.g. when a local
 	// send becomes a host queue item. Keep only capsule inputs in the key.
 	type capsules struct {
-		queue, agents, completed, steps  int
+		queue, agents                    bool
 		taskID, panel                    string
 		visible, compact, disabled, wide bool
 	}
@@ -110,21 +111,18 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 			return capsules{}
 		}
 		row := capsules{
-			queue: len(v.queued) + len(v.pending), agents: len(v.agents),
+			queue: len(v.queued)+len(v.pending) > 0, agents: len(v.agents) > 0,
 			taskID: v.taskID, panel: v.panel,
 			visible: true, compact: v.compact, disabled: v.disabled,
 		}
-		if v.tasks != nil {
-			row.completed, row.steps = v.tasks.Completed, len(v.tasks.Steps)
-		}
-		row.wide = !v.compact && (row.agents > 0 || v.tasks != nil) && c.Size().Get().Width >= 340
+		row.wide = !v.compact && (row.agents || v.tasks != nil) && c.Size().Get().Width >= 340
 		return row
 	}, func(row capsules) {
 		if !row.visible {
 			return
 		}
 		ui.Row().Key("status").Style(s.Height(44), s.Shrink(0), s.MarginX(13), s.Align(s.Center), s.Gap(6)).Children(func() {
-			a.statusCapsules(c, *view.Peek(), row.wide)
+			a.statusCapsules(c, view, row.wide)
 		})
 	})
 	return ui.NewMemo(func() float32 {
@@ -135,14 +133,22 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 	}).Get
 }
 
-func agentDetails(c *ui.Context, agents []inbox.Agent) {
+func agentDetails(c *ui.Context, view func() *statusView) {
+	type agentLine struct{ id, name, status string }
 	t := &s.Palette
-	for i, agent := range agents {
-		ui.Row().Key(agent.ID).Style(s.Width(s.Fill), s.Height(44), s.PaddingX(14), s.Align(s.Center), s.Gap(9)).Children(func() {
+	ui.ForStore(func() []agentLine {
+		agents := view().agents
+		rows := make([]agentLine, len(agents))
+		for i, agent := range agents {
 			name, status := agentLabels(i, agent)
+			rows[i] = agentLine{agent.ID, name, status}
+		}
+		return rows
+	}, func(v agentLine) string { return v.id }, func(item *ui.Store[agentLine]) {
+		ui.Row().Style(s.Width(s.Fill), s.Height(44), s.PaddingX(14), s.Align(s.Center), s.Gap(9)).Children(func() {
 			icon(c, person, 15, t.TextMuted)
-			label(c, name, 15, t.Text).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
-			label(c, status, 14, t.TextMuted).Style(s.Shrink(0))
+			label(c, func() string { return item.Get().name }, 15, t.Text).Style(s.Grow(1), s.Basis(0), s.Ellipsis("…"))
+			label(c, func() string { return item.Get().status }, 14, t.TextMuted).Style(s.Shrink(0))
 		})
-	}
+	})
 }
