@@ -198,7 +198,7 @@ func TestReadOnlyArtifactAndCursor(t *testing.T) {
 func TestHTMLRemainsInOpaqueFrame(t *testing.T) {
 	const source = "<h1>Doc</h1></iframe><script>test()</script>"
 	for _, tint := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
-		page := htmlPage(source, tint)
+		page := htmlPage(source, htmlStyle(tint))
 		for _, rule := range []string{"script-src 'unsafe-inline' 'unsafe-eval' data: blob:", "worker-src blob:"} {
 			if strings.Count(html.UnescapeString(page), rule) != 2 {
 				t.Fatalf("missing preview rule: %s", rule)

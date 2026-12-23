@@ -38,13 +38,24 @@ func validHTML(source string) bool {
 //go:embed media_overlay.js
 var mediaOverlay string
 
-func htmlPage(body string, t *ui.Theme) string {
+func htmlStyle(t *ui.Theme) string {
 	color := func(c s.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
 	scheme := "light"
 	if t.Dark {
 		scheme = "dark"
 	}
-	theme := "<style>:where(:root){color-scheme:" + scheme + ";--sailry-background:" + color(t.Surface) + ";--sailry-foreground:" + color(t.Text) + ";--sailry-primary:" + color(t.Accent) + ";--sailry-border:" + color(t.Border) + ";--sailry-muted-foreground:" + color(t.TextMuted) + "}:where(body){font-family:system-ui,sans-serif;color:var(--sailry-foreground);background:var(--sailry-background);overflow-wrap:anywhere}" + readerStyle + "</style>"
+	return "<style>:where(:root){color-scheme:" + scheme + ";--sailry-background:" + color(t.Surface) + ";--sailry-foreground:" + color(t.Text) + ";--sailry-primary:" + color(t.Accent) + ";--sailry-border:" + color(t.Border) + ";--sailry-muted-foreground:" + color(t.TextMuted) + "}:where(body){font-family:system-ui,sans-serif;color:var(--sailry-foreground);background:var(--sailry-background);overflow-wrap:anywhere}" + readerStyle + "</style>"
+}
+
+// The preview owns a fixed source. Only an actual change to its embedded
+// CSS warrants reloading the page and discarding browser state.
+func (b *browser) watchHTML(c *ui.Context, load func(string)) {
+	ui.Watch(func() string { return htmlStyle(c.Theme()) }, func(css, _ string) {
+		load(htmlPage(b.source, css))
+	})
+}
+
+func htmlPage(body, theme string) string {
 	const head = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=referrer content=no-referrer><meta http-equiv=\"Content-Security-Policy\" content=\"" + restrictions
 	// Keep the controls inside the same sandbox as the original report.
 	if strings.Contains(strings.ToLower(body), "<img") || strings.Contains(strings.ToLower(body), "<video") {
@@ -60,7 +71,6 @@ func htmlPage(body string, t *ui.Theme) string {
 type browser struct {
 	web    *mygo.WebView
 	source string
-	theme  *ui.Theme
 }
 
 func (b *browser) close() {
@@ -75,32 +85,21 @@ func (b *browser) close() {
 // Callers keep the source available for export even on unsupported platforms.
 func HTMLView(c *ui.Context, window *mygo.Window, source string) {
 	slot := webSlot(c)
-	state := new(browser)
+	state := &browser{source: source}
 	ui.OnCleanup(state.close)
-	// Keep one native view for this mount. Only reload its page when the
-	// source or the colors embedded in the HTML change.
-	watchTheme(c, func(theme *ui.Theme) {
-		if state.source != source || state.theme != theme {
-			state.source, state.theme = source, theme
-			if !validHTML(source) {
-				state.close()
-			} else if state.web == nil && window != nil {
-				view, err := window.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true, DevTools: mygo.DevToolsDisabled, PinchZoom: true}})
-				if err == nil {
-					state.web = view
-					page := view.Page()
-					page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
-					page.OnWillNavigate(func(e *mygo.NavigateEvent) {
-						if e.URL != "about:blank" && e.URL != "about:srcdoc" {
-							e.PreventDefault()
-						}
-					})
+	if window != nil && validHTML(source) {
+		view, err := window.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true, DevTools: mygo.DevToolsDisabled, PinchZoom: true}})
+		if err == nil {
+			state.web = view
+			page := view.Page()
+			page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
+			page.OnWillNavigate(func(e *mygo.NavigateEvent) {
+				if e.URL != "about:blank" && e.URL != "about:srcdoc" {
+					e.PreventDefault()
 				}
-			}
-			if state.web != nil {
-				state.web.Page().LoadHTML(htmlPage(source, theme), "about:blank")
-			}
+			})
+			state.watchHTML(c, func(html string) { page.LoadHTML(html, "about:blank") })
 		}
-	})
+	}
 	slot.Children(func() { showWebView(c, state.web) })
 }

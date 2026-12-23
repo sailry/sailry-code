@@ -162,3 +162,33 @@ func TestReaderRetainsMarkdownAcrossPaletteUpdates(t *testing.T) {
 	}
 	checkBindings(t, screen)
 }
+
+func TestHTMLReloadsOnlyWhenEmbeddedStyleChanges(t *testing.T) {
+	const source = "<h1>Report</h1>"
+	theme := ui.NewSignal(ui.LightTheme())
+	var pages []string
+	screen := columnTester(t, func(c *ui.Context, _ ui.Element) {
+		ui.Watch(theme.Get, func(next, _ *ui.Theme) { c.SetTheme(next) })
+		state := &browser{source: source}
+		state.watchHTML(c, func(html string) { pages = append(pages, html) })
+	}, 390, 660)
+	screen.Frame()
+	for range 4 {
+		other := *theme.Peek()
+		other.Radius++
+		other.FontSize++
+		theme.Set(&other)
+		screen.Frame()
+	}
+	if len(pages) != 1 {
+		t.Fatalf("same CSS loaded the page %d times", len(pages))
+	}
+	changed := *theme.Peek()
+	changed.Accent = ui.DarkTheme().Text
+	theme.Set(&changed)
+	screen.Frame()
+	if len(pages) != 2 || pages[0] == pages[1] {
+		t.Fatal("new embedded color did not reload the page exactly once")
+	}
+	checkBindings(t, screen)
+}
