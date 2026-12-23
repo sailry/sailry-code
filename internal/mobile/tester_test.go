@@ -45,7 +45,9 @@ func swipeTester(t testing.TB, width float32, back func()) (*ui.Tester, *ui.Scro
 }
 func checklistTester(t testing.TB, th *thread, m *inbox.Message) (*ui.Tester, func()) {
 	snapshot := ui.NewSignal(struct{}{})
-	v := newTester(t, func(c *ui.Context) { ui.Dynamic(func() { snapshot.Get(); th.checklist(c, *m) }) }, 390, 700)
+	v := newTester(t, func(c *ui.Context) {
+		th.replyTasks(c, m.ID, func() inbox.Message { snapshot.Get(); return *m }, func() bool { return false })
+	}, 390, 700)
 	return v, snapshot.Notify
 }
 func testZoom(b *lightbox, scale, x, y float32) { b.pinch(ui.Pinch{Scale: scale, X: x, Y: y}) }

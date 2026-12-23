@@ -93,7 +93,7 @@ func (a *app) statusBar(c *ui.Context, ch inbox.Chat, count int, room func() flo
 							return nil
 						}
 						return v.tasks.Steps
-					}, true)
+					}, func() bool { return true })
 				}
 			})
 		})

@@ -57,3 +57,59 @@ func TestMobileStreamPhasesRetainReply(t *testing.T) {
 	}
 	checkAppBindings(t, v)
 }
+
+func TestMobileReplyLifecycle(t *testing.T) {
+	for _, end := range []string{"finish", "stop"} {
+		t.Run(end, func(t *testing.T) {
+			frame := chatStreamSnapshots(4096)[0]
+			frame.Items[len(frame.Items)-1].Text = "| Check | Result |\n|---|---|\n" + strings.Repeat("| File | Ready |\n", 18) + "\nWorking"
+			a, v := mountStream(t, frame)
+			th := a.thread
+			list := th.scroll.list
+			r, ok := v.Find("Working")
+			if !ok {
+				t.Fatal("missing selection target")
+			}
+			testPress(v, r.X+1, r.Y+r.H/2)
+			testMove(v, r.X+r.W-1, r.Y+r.H/2)
+			testRelease(v, r.X+r.W-1, r.Y+r.H/2)
+			for _, phase := range []string{"plan", "progress", end} {
+				frame.Items = slices.Clone(frame.Items)
+				m := &frame.Items[len(frame.Items)-1]
+				m.Steps = []inbox.Step{{Description: "Review", State: "in_progress"}, {Description: "Ship", State: "pending"}}
+				if phase != "plan" {
+					m.Completed = 1
+					m.Steps[0].State, m.Steps[1].State = "completed", "in_progress"
+				}
+				if phase == end {
+					m.Running = false
+					if end == "stop" {
+						th.stopped = m.Turn
+					} else {
+						m.Completed, m.Steps[1].State = 2, "completed"
+					}
+				}
+				before := len(v.Remakes())
+				th.applyTimeline(frame)
+				a.changed()
+				v.Advance(200 * time.Millisecond)
+				if th.scroll.list != list || !th.scroll.AtEnd() || !v.HasText("Working") || !v.HasText("Ready") ||
+					v.HasText("Ship") != (phase == end) || v.HasText(i18n.T("chat_stopped_keep_progress")) != (phase == "stop") {
+					t.Errorf("%s lost content or follow state: %v", phase, v.Texts())
+				}
+				for _, run := range v.Remakes()[before:] {
+					if run.Remade() && strings.Contains(run.At, "chat_view.go:") {
+						t.Errorf("%s remounted reply: %+v", phase, run)
+					}
+				}
+				v.Command("copy")
+				v.Frame()
+				if !strings.Contains(v.Clipboard(), "Working") {
+					t.Errorf("%s lost selection: %q", phase, v.Clipboard())
+				}
+				v.SetClipboard("")
+			}
+			checkAppBindings(t, v)
+		})
+	}
+}

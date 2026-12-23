@@ -280,21 +280,18 @@ func (a *app) pullHistory(list ui.Element) {
 // and streaming Markdown use a comparable key without allocations per token.
 type transcriptDetails struct {
 	files                 []inbox.Attachment
-	steps                 []inbox.Step
 	deliveries, published []inbox.Publication
 }
 
 func (d transcriptDetails) retain(previous *transcriptDetails) *transcriptDetails {
-	if len(d.files)+len(d.steps)+len(d.deliveries)+len(d.published) == 0 {
+	if len(d.files)+len(d.deliveries)+len(d.published) == 0 {
 		return nil
 	}
-	if previous != nil && slices.Equal(d.steps, previous.steps) &&
+	if previous != nil &&
 		slices.Equal(d.deliveries, previous.deliveries) && slices.Equal(d.published, previous.published) &&
 		reflect.DeepEqual(d.files, previous.files) {
 		return previous
 	}
-	// Snapshot mutable counters separately from the host's immutable descriptors.
-	d.steps = slices.Clone(d.steps)
 	return new(d)
 }
 
@@ -313,18 +310,16 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 	// Project only what the mounted bubble draws. Transport metadata (tool
 	// arguments, queue receipts, etc.) must not replace a selection owner.
 	type presentation struct {
-		stamp, name, avatar, session, tree, root             string
-		turn, author, text                                   string
-		user, joined, hidden, stopped                        bool
-		hasActivity, tasks, group                            bool
-		streaming, hasQuestion, hasRetry, hasResult, running bool
-		completed                                            int
-		question                                             inbox.QuestionPreview
-		result                                               inbox.TurnResult
-		retry                                                inbox.Retry
-		details                                              *transcriptDetails
-		font                                                 string
-		radius                                               float32
+		stamp, name, avatar, session, tree, root   string
+		turn, author, text                         string
+		user, joined, hidden, group                bool
+		markdown, hasQuestion, hasRetry, hasResult bool
+		question                                   inbox.QuestionPreview
+		result                                     inbox.TurnResult
+		retry                                      inbox.Retry
+		details                                    *transcriptDetails
+		font                                       string
+		radius                                     float32
 	}
 	var previous *transcriptDetails
 	ui.DynamicOn(func() presentation {
@@ -347,8 +342,10 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 		}
 		details := transcriptDetails{files: m.Files}
 		if !m.User {
-			v.author, v.running = m.Author, m.Running
-			details.deliveries = m.Deliveries
+			v.author = m.Author
+			if !m.Running {
+				details.deliveries = m.Deliveries
+			}
 			if q := a.messagePrompt(ch, i, n, &m); q != nil {
 				v.question, v.hasQuestion = *q, true
 			}
@@ -357,15 +354,6 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 			}
 			if m.Retry != nil {
 				v.retry, v.hasRetry = *m.Retry, true
-			}
-			v.stopped = th.showsStopped(m, i, n)
-			v.hasActivity = !m.Running && len(m.Activity) > 0
-			if len(m.Steps) > 0 {
-				tasks := th.liveTasks(ch, n)
-				v.tasks = tasks != nil && tasks.ID == m.ID
-				if !v.tasks {
-					details.steps, v.completed = m.Steps, m.Completed
-				}
 			}
 			if !joined {
 				author := a.authorChat(ch, m.Author)
@@ -379,9 +367,7 @@ func (a *app) transcriptRow(c *ui.Context, th *thread, key transcriptKey, row ui
 				v.font, v.radius = theme.Font, theme.Radius
 				// Stream owns the text signal; appending a token must not tear
 				// down its parser, image cache, selection or press target.
-				if m.Running {
-					v.streaming, m.Text = true, ""
-				}
+				v.markdown, m.Text = true, ""
 			}
 		}
 		previous = details.retain(previous)
@@ -432,9 +418,6 @@ func (a *app) message(c *ui.Context, ch inbox.Chat, index, count int, position f
 		if !m.User {
 			pending := a.messagePrompt(ch, index, count, &m)
 			a.reply(c, ch, m, joined, pending, position)
-			if th.showsStopped(m, index, count) {
-				label(c, i18n.T("chat_stopped_keep_progress"), 14, t.TextMuted).Style(s.AlignSelf(s.Center), s.MarginTop(16))
-			}
 			if !m.Running && len(m.Deliveries) > 0 {
 				ui.Column().Key("deliveries").Style(s.Width(s.Percent(replyWidthPercent)), s.AlignSelf(s.Start), s.MarginTop(5), s.Gap(5)).Children(func() {
 					for _, d := range m.Deliveries {
@@ -487,6 +470,32 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 		}
 		return m
 	}
+	// Most mounted rows are finished text. Read their position once per
+	// snapshot and wake their child bindings only when the row changes.
+	type replyState struct {
+		text                                 string
+		running, thinking, stopped, progress bool
+	}
+	state := ui.NewMemo(func() replyState {
+		msg := current()
+		v := replyState{text: msg.Text, running: msg.Running, progress: len(msg.Steps) > 0 || len(msg.Activity) > 0}
+		if a.thread == th {
+			v.thinking = msg.Running && msg.Turn != th.stopped &&
+				(msg.Turn == th.thinkingTurn || msg.Text == "" && len(msg.Files) == 0 && len(msg.Deliveries) == 0) &&
+				!a.currentChat().Pending && !th.activityRunning(msg)
+			if th.stopped != "" && msg.Turn == th.stopped {
+				i, n := position(), th.transcriptCount(a.currentChat())
+				v.stopped = i >= 0 && i < n && th.showsStopped(msg, i, n)
+			}
+		}
+		return v
+	})
+	progress := func() inbox.Message {
+		if !state.Get().progress {
+			return inbox.Message{}
+		}
+		return current()
+	}
 	ui.Column().Style(s.Width(s.Percent(replyWidthPercent)), s.AlignSelf(s.Start), s.Gap(5), s.Align(s.Start)).Children(func() {
 		if !joined {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
@@ -509,38 +518,29 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 			md := a.links(th.ctx, origin).Markdown(c)
 			blocks := messageBlocks(md)
 			bubble.Children(func() {
-				if m.Running {
-					text := ui.NewMemo(func() string { return current().Text })
-					th.replyPress(bubble, markdown.Stream(text, false, md).Element, text.Peek, blocks)
-				} else {
-					th.replyPress(bubble, markdown.View(m.Text, md).Element, func() string { return m.Text }, blocks)
-				}
+				text := func() string { return state.Get().text }
+				done := func() bool { return !state.Get().running }
+				th.replyPress(bubble, markdown.Stream(text, done, md).Element, func() string { return state.Peek().text }, blocks)
 			})
 		}
 		for _, f := range m.Files {
 			a.attachmentView(c, f, &m)
 		}
-		working := false
-		// Tool and thinking indicators may appear or disappear between
-		// tokens. Keep the Markdown stream and its selection mounted.
-		if m.Running || len(m.Activity) > 0 {
-			th.activityRow(c, current)
-		}
-		if len(m.Steps) > 0 {
-			if tasks := th.liveTasks(ch, th.transcriptCount(ch)); tasks != nil && tasks.ID == m.ID {
-				working = true
-			} else {
-				working = th.checklist(c, m) || working
+		// Progress and completion have independent lifetimes from the reply.
+		th.activityRow(c, progress)
+		working := th.replyTasks(c, m.ID, progress, func() bool {
+			if a.thread != th {
+				return false
 			}
-		}
+			ch := a.currentChat()
+			tasks := th.liveTasks(ch, th.transcriptCount(ch))
+			return tasks != nil && tasks.ID == m.ID
+		})
 		if pending != nil {
 			a.requestCard(c, *pending)
-		} else if m.Running && !working && m.Result == nil && m.Retry == nil {
+		} else if m.Result == nil && m.Retry == nil {
 			ui.Show(func() bool {
-				msg := current()
-				return a.thread == th && msg.Turn != th.stopped && !a.currentChat().Pending &&
-					(msg.Turn == th.thinkingTurn || msg.Text == "" && len(msg.Files) == 0 && len(msg.Deliveries) == 0) &&
-					!th.activityRunning(msg)
+				return state.Get().thinking && !working()
 			}, func() {
 				ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(7)).Children(func() {
 					ui.Spinner().Style(s.Size(14), s.TextColor(t.TextMuted))
@@ -548,5 +548,8 @@ func (a *app) reply(c *ui.Context, ch inbox.Chat, m inbox.Message, joined bool, 
 				})
 			})
 		}
+	})
+	ui.Show(func() bool { return state.Get().stopped }, func() {
+		label(c, i18n.T("chat_stopped_keep_progress"), 14, t.TextMuted).Style(s.AlignSelf(s.Center), s.MarginTop(16))
 	})
 }
