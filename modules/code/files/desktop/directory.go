@@ -27,29 +27,29 @@ type directoryPage struct {
 }
 
 type fileTree struct {
-	project       *native.Project
-	host          native.FileDirectoryHost
-	ctx           context.Context
-	detach        func()
-	mounts        int
-	listeners     map[uint64]func()
-	nextListener  uint64
-	revision      uint64
-	pages         map[string]*directoryPage
-	folders       map[string]*bool
-	expansions    map[string]bool
-	reveal *string
-	sel           selection
-	visible       []string
-	entries       map[string]treeEntry
-	drafts        map[string][]treeEntry
-	reported      string
-	dirty         bool
-	layout        uint64
-	search        fileSearch
-	searchOpen    bool
-	clip          []string
-	cut           bool
+	project      *native.Project
+	host         native.FileDirectoryHost
+	ctx          context.Context
+	detach       func()
+	mounts       int
+	listeners    map[uint64]func()
+	nextListener uint64
+	revision     uint64
+	pages        map[string]*directoryPage
+	folders      map[string]*bool
+	expansions   map[string]bool
+	reveal       *string
+	sel          selection
+	visible      []string
+	entries      map[string]treeEntry
+	drafts       map[string][]treeEntry
+	reported     string
+	dirty        bool
+	layout       uint64
+	search       fileSearch
+	searchOpen   bool
+	clip         []string
+	cut          bool
 }
 
 func treeFor(project *native.Project) *fileTree {

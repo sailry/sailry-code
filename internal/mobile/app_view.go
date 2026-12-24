@@ -11,10 +11,10 @@ import (
 )
 
 type appUI struct {
-	changes     *ui.Signal[struct{}]
-	language    *ui.Signal[string]
-	scroll      [4]*ui.ScrollState
-	inboxList   interface {
+	changes   *ui.Signal[struct{}]
+	language  *ui.Signal[string]
+	scroll    [4]*ui.ScrollState
+	inboxList interface {
 		Visible() (int, int)
 		ScrollTo(int, s.Alignment)
 	}
