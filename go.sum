@@ -502,8 +502,8 @@ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWb
 github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
 github.com/rs/xid v1.6.0 h1:fV591PaemRlL6JfRxGDEPl69wICngIQ3shQtzfy2gxU=
 github.com/rs/xid v1.6.0/go.mod h1:7XoLgs4eV+QndskICGsho+ADou8ySMSjJKDIan90Nz0=
-github.com/sailry/sailry-harness v0.6.2-0.20261224041846-af048a39917b h1:4Ykn16EiCkCOcBkhUa5Ff6K7MyNT3ueh5EzZ6jJbm6Y=
-github.com/sailry/sailry-harness v0.6.2-0.20261224041846-af048a39917b/go.mod h1:IQPxO0JXIkuB1uUvnBDW+xtaInfZHUKdYLPUVnm/oeQ=
+github.com/sailry/sailry-harness v0.6.2-0.20261224045929-24f2602e4f7c h1:zKUP5svufxo0fQi8xe8/vaWGq+TXpvdVp1lWlqfEj1k=
+github.com/sailry/sailry-harness v0.6.2-0.20261224045929-24f2602e4f7c/go.mod h1:IQPxO0JXIkuB1uUvnBDW+xtaInfZHUKdYLPUVnm/oeQ=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/sebdah/goldie/v2 v2.8.0 h1:dZb9wR8q5++oplmEiJT+U/5KyotVD+HNGCAc5gNr8rc=
