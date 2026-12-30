@@ -572,7 +572,7 @@
   "home_connecting_to_computer": "Connecting to computer",
   "home_devices": "Devices",
   "home_fri": "Fri",
-  "home_local_only": "Only local addresses saved. For remote access, pair with a relay on the computer",
+  "home_local_only": "If remote access fails, choose a relay on your computer. Its address syncs automatically while connected",
   "home_me": "Me",
   "home_messages": "Messages",
   "home_messages_pending": "Messages, pending requests",

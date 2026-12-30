@@ -14,6 +14,7 @@ import (
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
 	"github.com/sailry/sailry-code/internal/product"
+	sdk "github.com/sailry/sailry-harness/sdk/mobile"
 )
 
 // Routes are scoped to the trusted computer as well as the execution target.
@@ -127,14 +128,46 @@ func (a *app) forgetDrafts(entry string) {
 
 func (a *app) showDevices() {
 	a.page, a.notice, a.connecting = devices, "", nil
+	a.retrySaved = false
 	a.refreshPeers()
 }
 
-func directory(ctx context.Context, ctrl *wire.Controller) []wire.Object {
+func directory(ctx context.Context, ctrl *wire.Controller) ([]wire.Object, error) {
 	read, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	peers, _ := ctrl.Peers(read)
-	return peers
+	return ctrl.Peers(read)
+}
+
+func temporaryConnectionFault(code string) bool {
+	return code == "unavailable" || code == "timeout" || code == "busy"
+}
+
+func retryableConnection(err error) bool {
+	var fault *sdk.Fault
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &fault) && temporaryConnectionFault(string(fault.Code))
+}
+
+// A cold controller may know only the entry. Retry the directory, not a
+// cached child address, and never substitute the entry for a missing target.
+func retryDirectory(peers []wire.Object, key string, err error) bool {
+	entry, target, via := strings.Cut(key, "/")
+	if !via || entry == "" || target == "" || target == entry || strings.Contains(target, "/") {
+		return false
+	}
+	parent := selectPeer(peers, entry)
+	if parent == nil || wire.Unavailable(parent) {
+		return false
+	}
+	if err != nil && !retryableConnection(err) {
+		return false
+	}
+	for _, peer := range peers {
+		if wire.RouteKey(peer) == key {
+			fault := sdk.ObjectAt(peer, "source_fault")
+			return temporaryConnectionFault(wire.String(fault, "code"))
+		}
+	}
+	return err != nil || parent["resource_routes_incomplete"] == true
 }
 
 func (a *app) refreshPeers() {
@@ -144,7 +177,7 @@ func (a *app) refreshPeers() {
 	host, ctrl := a.host, a.controller
 	a.discovering = true
 	go func() {
-		found := directory(host, ctrl)
+		found, _ := directory(host, ctrl)
 		a.post(host, func() {
 			a.discovering = false
 			if !a.removing {
@@ -225,36 +258,50 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 		if ctx.Err() != nil {
 			return
 		}
+		var peers []wire.Object
+		fail := func(err error) {
+			a.post(ctx, func() { a.connectionFailed(address, peers, pin == "", err) })
+		}
 		setup, done := context.WithTimeout(ctx, time.Minute)
 		defer done()
 		ctrl, err := wire.Open(setup, a.path, product.Version)
 		if err != nil {
-			a.failure(ctx)
+			fail(err)
 			return
 		}
 		defer ctrl.Close()
 		if pin != "" {
 			paired, err := ctrl.Pair(setup, pin, origin)
 			if err != nil || !wire.Direct(paired) {
-				a.failure(ctx)
+				fail(err)
 				return
 			}
-			key = wire.RouteKey(paired)
+			// Pairing has committed. A slow exchange must not consume the
+			// saved route's connection budget or cause another PIN submission.
+			pin, address, key = "", paired, wire.RouteKey(paired)
+			done()
+			setup, done = context.WithTimeout(ctx, time.Minute)
+			defer done()
 		}
 		saved, err := ctrl.Saved(setup)
 		if err != nil {
-			a.failure(ctx)
+			fail(err)
 			return
 		}
-		peers := wire.MergePeers(saved, old, nil)
+		peers = wire.MergePeers(saved, old, nil)
 		selected := selectPeer(peers, key)
 		if selected == nil && len(saved) != 0 {
-			peers = wire.MergePeers(saved, old, directory(setup, ctrl))
+			found, dirErr := directory(setup, ctrl)
+			peers = wire.MergePeers(saved, old, found)
 			selected = selectPeer(peers, key)
+			if selected == nil && retryDirectory(peers, key, dirErr) {
+				fail(&sdk.Fault{Code: "unavailable"})
+				return
+			}
 		}
 		if selected == nil {
 			a.post(ctx, func() {
-				a.peers, a.busy = peers, false
+				a.peers, a.busy, a.recheckNetwork = peers, false, false
 				if len(peers) > 0 {
 					a.page = devices
 					if key != "" {
@@ -266,9 +313,10 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 			})
 			return
 		}
+		address = selected
 		conn, err := ctrl.Connect(setup, selected)
 		if err != nil {
-			a.failure(ctx)
+			fail(err)
 			return
 		}
 		done()
@@ -291,6 +339,7 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 			a.page, a.busy, a.code = home, false, false
 			a.rememberRoute(wire.RouteKey(selected))
 			a.restoreDrafts(wire.RouteKey(selected))
+			a.checkPendingNetwork()
 		})
 		publish := latest(a, ctx, a.applyOverview)
 		err = repo.Watch(ctx, conn, func(o inbox.Overview) {
@@ -304,16 +353,25 @@ func (a *app) connect(pin, origin string, address wire.Object) {
 				a.notice = i18n.T("connection_pair_again")
 			})
 		} else if ctx.Err() == nil {
-			a.failure(ctx)
+			fail(err)
 		}
 	}()
 }
 
-func (a *app) failure(ctx context.Context) {
-	a.post(ctx, func() {
-		a.lost, a.overview.Connected = true, false
-		a.finishFailure()
-	})
+func (a *app) connectionFailed(peer wire.Object, peers []wire.Object, saved bool, err error) {
+	if a.client == nil && saved {
+		// Cold start and a newly paired phone have no UI selection yet.
+		a.connecting, a.code = peer, false
+		if peers != nil {
+			a.peers = peers
+		}
+	}
+	a.retrySaved = saved && retryableConnection(err)
+	// This owner may disappear while the network probe is still in flight
+	// or while we are waiting for an outstanding draft receipt.
+	a.recheckNetwork = a.recheckNetwork || a.refreshing
+	a.lost, a.overview.Connected = true, false
+	a.finishFailure()
 }
 
 // A disconnected observation normally stays alive and reconnects in the
@@ -323,16 +381,19 @@ func (a *app) finishFailure() {
 	if !a.lost || a.draftsBusy() {
 		return
 	}
-	code, peer := a.code, a.connecting
+	code, peer, retry, pending := a.code, a.connecting, a.retrySaved, a.recheckNetwork
 	if peer == nil && a.client != nil {
 		peer = a.address
 	}
 	a.suspendDrafts()
 	a.reset()
-	a.code, a.connecting = code, peer
+	a.code, a.connecting, a.retrySaved = code, peer, retry
 	if code {
 		a.notice = i18n.T("connection_new_code")
 	} else {
 		a.notice = i18n.T("connection_retry")
+	}
+	if retry && pending && !a.inactive {
+		a.reconnect()
 	}
 }

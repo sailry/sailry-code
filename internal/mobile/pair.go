@@ -26,7 +26,7 @@ func (a *app) pairingStep() pairingStep {
 		return pairPreview
 	case a.busy:
 		return pairSetup
-	case a.connecting != nil:
+	case a.connecting != nil || a.retrySaved:
 		return pairFailed
 	case a.code:
 		return pairCode

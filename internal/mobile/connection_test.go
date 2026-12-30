@@ -2,11 +2,14 @@ package mobile
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/sailry/sailry-code/internal/mobile/i18n"
 	"github.com/sailry/sailry-code/internal/mobile/inbox"
 	"github.com/sailry/sailry-code/internal/mobile/wire"
+	sdk "github.com/sailry/sailry-harness/sdk/mobile"
 )
 
 func childRoute(entry, target string) wire.Object {
@@ -224,6 +227,279 @@ func TestSampleDeviceDrawersIsolateSavedTrust(t *testing.T) {
 	tap(t, v, "Confirm unpair")
 	if a.page != pairing || a.demo != nil || a.preferred != "saved" || len(a.peers) != 1 || wire.RouteKey(a.peers[0]) != "saved" {
 		t.Fatal("sample mutation affected saved computers")
+	}
+}
+
+func TestFailedComputerRetriesAfterNetworkRecovery(t *testing.T) {
+	for _, event := range []string{"cellular", "resume"} {
+		t.Run(event, func(t *testing.T) {
+			a := newApp()
+			a.path, a.preferred = t.TempDir(), "other"
+			// Keep the worker behind the profile lock until reset cancels it.
+			// No real controller or network is needed to observe a retry.
+			a.profile.Lock()
+			defer func() { a.reset(); a.profile.Unlock() }()
+			peer := childRoute("desk", "work")
+			peers := []wire.Object{{"id": "desk"}, peer}
+			a.connectionFailed(peer, peers, true, &sdk.Fault{Code: "unavailable"})
+			if a.pairingStep() != pairFailed || a.notice == "" {
+				t.Fatal("missing connection warning")
+			}
+			a.networkChanged(mygo.NetworkStatus{})
+			a.inactive = true
+			a.networkChanged(mygo.NetworkStatus{Online: true})
+			if a.busy {
+				t.Fatal("retried while offline or suspended")
+			}
+			if event == "resume" {
+				a.resume()
+			} else {
+				a.inactive = false
+				a.networkChanged(mygo.NetworkStatus{Online: true, Metered: true})
+			}
+			if !a.busy || a.host == nil || wire.RouteKey(a.connecting) != "desk/work" || a.preferred != "other" {
+				t.Fatal("failed route was not retried on the new network")
+			}
+			host := a.host
+			a.networkChanged(mygo.NetworkStatus{Online: true})
+			if a.host != host {
+				t.Fatal("started duplicate connection while busy")
+			}
+			a.back()
+			a.networkChanged(mygo.NetworkStatus{Online: true})
+			if a.busy || a.host != nil || host.Err() == nil {
+				t.Fatal("network event undid cancellation")
+			}
+		})
+	}
+}
+
+func TestConnectionFailureAfterPairRetriesOnlySavedRoute(t *testing.T) {
+	a := newApp()
+	a.path = t.TempDir()
+	a.profile.Lock()
+	defer func() { a.reset(); a.profile.Unlock() }()
+	a.busy, a.code, a.pin = true, true, "012345"
+	peers := []wire.Object{{"id": "desk"}, {"id": "other"}}
+	a.connectionFailed(peers[0], peers, true, context.DeadlineExceeded)
+	if a.pairingStep() != pairFailed || a.code || a.pin != "" || len(a.peers) != 2 {
+		t.Fatal("a connection timeout lost the saved computers or requested another PIN")
+	}
+	a.networkChanged(mygo.NetworkStatus{Online: true, Metered: true})
+	if !a.busy || a.code || a.pin != "" || wire.RouteKey(a.connecting) != "desk" {
+		t.Fatal("retry should connect the paired computer without reusing its PIN")
+	}
+}
+
+func TestStartupTimeoutRetriesPreferredRoute(t *testing.T) {
+	a := newApp()
+	a.path, a.preferred = t.TempDir(), "desk/work"
+	a.profile.Lock()
+	defer func() { a.reset(); a.profile.Unlock() }()
+	a.connectionFailed(nil, nil, true, context.DeadlineExceeded)
+	a.networkChanged(mygo.NetworkStatus{Online: true, Metered: true})
+	if !a.busy || a.host == nil || a.preferred != "desk/work" || a.connecting != nil {
+		t.Fatal("startup timeout did not restart directory selection with the saved preference")
+	}
+}
+
+func TestConnectionFailureBeforeSavedListCanBeDismissed(t *testing.T) {
+	a := newApp()
+	peer := wire.Object{"id": "desk"}
+	a.connectionFailed(peer, nil, true, context.DeadlineExceeded)
+	if !a.handlesBack() || a.pairingStep() != pairFailed {
+		t.Fatal("a slow saved directory left only a retry button")
+	}
+	a.back()
+	if a.retrySaved || a.connecting != nil || a.pairingStep() != pairSetup {
+		t.Fatal("dismissing the retry screen retained a pending connection")
+	}
+}
+
+func TestRecoveryDoesNotRepeatFailedPairOrDeniedConnection(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		peer  wire.Object
+		saved bool
+		err   error
+	}{
+		{"pair", nil, false, context.DeadlineExceeded},
+		{"denied", wire.Object{"id": "desk"}, true, &sdk.Fault{Code: "permission_denied"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a := newApp()
+			a.path = t.TempDir()
+			a.profile.Lock()
+			defer func() { a.reset(); a.profile.Unlock() }()
+			a.connectionFailed(test.peer, nil, test.saved, test.err)
+			a.networkChanged(mygo.NetworkStatus{Online: true})
+			a.resume()
+			if a.busy || a.host != nil || a.notice == "" {
+				t.Fatal("network recovery retried a failed pairing or a denied route")
+			}
+		})
+	}
+}
+
+func TestHandoverDuringSetupRetriesOnce(t *testing.T) {
+	for _, event := range []string{"network", "resume"} {
+		t.Run(event, func(t *testing.T) {
+			a := newApp()
+			a.path = t.TempDir()
+			a.profile.Lock()
+			defer func() { a.reset(); a.profile.Unlock() }()
+			peer := wire.Object{"id": "desk"}
+			a.connect("", "", peer)
+			first := a.host
+			if event == "resume" {
+				a.inactive = true
+				a.networkChanged(mygo.NetworkStatus{Online: true})
+				if a.recheckNetwork {
+					t.Fatal("queued a background probe")
+				}
+				a.resume()
+			} else {
+				for range 3 {
+					a.networkChanged(mygo.NetworkStatus{Online: true, Metered: true})
+				}
+			}
+			if !a.recheckNetwork || a.host != first {
+				t.Fatal("handover should wait for setup")
+			}
+			a.connectionFailed(peer, nil, true, context.DeadlineExceeded)
+			if !a.busy || a.host == nil || first.Err() == nil || a.recheckNetwork || wire.RouteKey(a.connecting) != "desk" {
+				t.Fatal("handover did not restart the saved route")
+			}
+			a.connectionFailed(peer, nil, true, &sdk.Fault{Code: "busy"})
+			if a.busy || a.host != nil || !a.retrySaved {
+				t.Fatal("one handover caused multiple retries")
+			}
+		})
+	}
+}
+
+func TestPendingHandoverNeverReplaysPairing(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		a := newApp()
+		a.path = t.TempDir()
+		a.profile.Lock()
+		defer func() { a.reset(); a.profile.Unlock() }()
+		a.busy, a.code, a.pin = true, true, "012345"
+		a.networkChanged(mygo.NetworkStatus{Online: true})
+		var peer wire.Object
+		if committed {
+			peer = wire.Object{"id": "desk"}
+		}
+		a.connectionFailed(peer, nil, committed, context.DeadlineExceeded)
+		if a.pin != "" || a.busy != committed || a.recheckNetwork || committed && (a.code || wire.RouteKey(a.connecting) != "desk") {
+			t.Fatalf("unexpected retry after pairing (committed=%t)", committed)
+		}
+	}
+}
+
+func TestResumeDuringNetworkProbe(t *testing.T) {
+	a := newApp()
+	defer a.reset()
+	a.controller = &wire.Controller{}
+	a.inactive, a.refreshing = true, true
+	a.resume()
+	if !a.recheckNetwork || a.inactive {
+		t.Fatal("foreground return did not queue a fresh check")
+	}
+	a.networkChanged(mygo.NetworkStatus{})
+	if a.recheckNetwork {
+		t.Fatal("stale online event survived a network loss")
+	}
+}
+
+func TestNetworkProbeLosesOwnerBeforeReceipt(t *testing.T) {
+	a := newApp()
+	a.path = t.TempDir()
+	a.profile.Lock()
+	defer func() { a.reset(); a.profile.Unlock() }()
+	a.host, a.disconnect = context.WithCancel(t.Context())
+	a.controller, a.client = &wire.Controller{}, &wire.Connection{}
+	a.address, a.refreshing = wire.Object{"id": "desk"}, true
+	draft := &composer{draft: "Keep", sending: true}
+	a.drafts["chat:one"] = draft
+	a.connectionFailed(a.address, nil, true, &sdk.Fault{Code: "unavailable"})
+	if !a.lost || a.busy || a.drafts["chat:one"] != draft {
+		t.Fatal("interrupted the in-flight receipt")
+	}
+	a.refreshing = false
+	a.checkPendingNetwork()
+	draft.request, draft.sending = "original", false
+	a.finishFailure()
+	if !a.busy || a.refreshing || wire.RouteKey(a.connecting) != "desk" {
+		t.Fatal("lost the network change when the observer closed")
+	}
+	a.restoreDrafts("desk")
+	if a.drafts["chat:one"] != draft || draft.request != "original" || draft.sending {
+		t.Fatal("restarted or forgot the unsettled request")
+	}
+}
+
+func TestUnavailableDirectoryRetriesOnlyTrustedRoute(t *testing.T) {
+	entry := wire.Object{"id": "desk"}
+	child := childRoute("desk", "work")
+	key := wire.RouteKey(child)
+	saved := []wire.Object{entry}
+	old := []wire.Object{entry, child}
+	cached := wire.MergePeers(saved, old, nil)
+	partial := wire.MergePeers(saved, nil, []wire.Object{{"id": "desk", "resource_routes_incomplete": true}})
+	if selectPeer(cached, key) != nil || !retryDirectory(cached, key, context.DeadlineExceeded) || !retryDirectory(partial, key, nil) {
+		t.Fatal("a temporary directory failure must retry discovery without dialing the cached child")
+	}
+	if retryDirectory(saved, key, nil) || retryDirectory(nil, key, context.DeadlineExceeded) || retryDirectory(partial, "other/work", nil) || retryDirectory(cached, key, &sdk.Fault{Code: "permission_denied"}) {
+		t.Fatal("missing, revoked or denied routes must not be retried")
+	}
+	child["source_fault"] = wire.Object{"code": "unavailable"}
+	if !retryDirectory(old, key, nil) || selectPeer(old, key) != nil {
+		t.Fatal("transient child faults should permit discovery only")
+	}
+	child["source_fault"] = wire.Object{"code": "permission_denied"}
+	if retryDirectory(append(partial, child), key, nil) {
+		t.Fatal("incomplete directory overrode a denied child")
+	}
+	a := newApp()
+	a.path, a.preferred = t.TempDir(), key
+	a.profile.Lock()
+	defer func() { a.reset(); a.profile.Unlock() }()
+	a.connectionFailed(nil, partial, true, &sdk.Fault{Code: "unavailable"})
+	if !a.handlesBack() || a.pairingStep() != pairFailed || len(a.peers) != 1 {
+		t.Fatal("cold directory failure lost the retry screen or paired computers")
+	}
+	v := newTester(t, a.pairView, 390, 844)
+	tap(t, v, "Retry")
+	if !a.busy || a.host == nil || a.connecting != nil || a.preferred != key {
+		t.Fatal("manual retry changed the preferred target")
+	}
+}
+
+func TestRetryWithStaleLocalHint(t *testing.T) {
+	defer i18n.Set(i18n.Language())
+	for _, locale := range []string{"en", "zh-CN"} {
+		i18n.Set(locale)
+		a := newApp()
+		a.address = childRoute("desk", "work")
+		entry := a.address["entry_address"].(wire.Object)
+		entry["addrs"] = []wire.Object{{"Libp2p": "/ip4/192.168.1.10/tcp/1234"}}
+		a.retryConnection()
+		if !a.recovering() || a.alerts.toast == "" || a.alerts.toast != i18n.T("home_local_only") {
+			t.Fatalf("unexpected guidance for a possibly stale address (%s): %q", locale, a.alerts.toast)
+		}
+		if locale == "en" {
+			msg := strings.ToLower(a.alerts.toast)
+			if !strings.Contains(msg, "relay") || !strings.Contains(msg, "syncs automatically") || strings.Contains(msg, "pair") || strings.Contains(msg, "only local") {
+				t.Fatalf("unexpected recovery guidance: %q", msg)
+			}
+		}
+		a.alerts.toast = ""
+		entry["addrs"] = []wire.Object{{"Libp2p": "/dns4/relay.example/tcp/4001/p2p/id/p2p-circuit"}}
+		a.retryConnection()
+		if a.alerts.toast != "" {
+			t.Fatal("unnecessary relay hint for an entry with a relay")
+		}
 	}
 }
 

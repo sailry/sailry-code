@@ -243,6 +243,8 @@ func (a *app) selectTab(tab int) {
 }
 
 func (a *app) retryConnection() {
+	// The controller may have learned a relay since this snapshot. Offer a
+	// hint, not a diagnosis, without waiting for another directory read.
 	if wire.LocalOnly(a.address) {
 		a.alerts.toast = i18n.T("home_local_only")
 	}

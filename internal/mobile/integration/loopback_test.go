@@ -277,6 +277,12 @@ func sendMessages(t *testing.T, ctx context.Context, ctrl *wire.Controller, peer
 				continue
 			}
 			if question {
+				// Cross the real mobile bridge with an outstanding question and
+				// an open conversation. The existing observer and approval must
+				// survive repeated foreground events without another model turn.
+				for range 2 {
+					check(t, ctrl.NetworkChanged(ctx))
+				}
 				choice := obj{"kind": "choices", "data": obj{"selected": []int{1}, "other": nil}}
 				reply, err := conn.Command(ctx, obj{"kind": "resolve_question", "data": obj{"session": chat.ID, "question": q["id"], "response": obj{"kind": "answer", "data": choice}}})
 				check(t, err)

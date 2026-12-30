@@ -27,6 +27,7 @@ else
   cp -R "$mygo_dir" "$stage/mygo"
   chmod -R u+w "$stage/mygo"
   patches=(
+    "$mobile/tool/mygo-network.patch"
     "$mobile/tool/mygo-markdown-touch.patch"
     "$mobile/tool/mygo-readonly-selection.patch"
     "$mobile/tool/mygo-keyboard.patch"

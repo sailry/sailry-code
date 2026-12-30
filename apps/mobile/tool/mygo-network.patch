@@ -1,0 +1,90 @@
+--- a/network.go
++++ b/network.go
+@@ -1,6 +1,7 @@
+ package mygo
+
+ import (
++	"runtime"
+ 	"sync"
+
+ 	"github.com/egoist/mygo/internal/platform"
+@@ -77,12 +78,16 @@
+-// changed records a status from the backend and calls the listeners when
+-// it differs from the last one.
++// NWPathMonitor and Android's default network callback can report a new
++// path even when it has exactly the same reachability and cost.
+ func (n *NetworkModule) changed(status NetworkStatus) {
++	n.report(status, runtime.GOOS == "ios" || runtime.GOOS == "android")
++}
++
++func (n *NetworkModule) report(status NetworkStatus, pathEvent bool) {
+ 	n.mu.Lock()
+ 	same := status == n.last
+ 	n.last = status
+ 	n.mu.Unlock()
+-	if !same {
++	if !same || pathEvent && status.Online {
+ 		fire1(&n.onChanged, status)
+ 	}
+ }
+
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -922,14 +922,25 @@
+     override fun watchNetwork() {
+         if (watchingNetwork) return
+         watchingNetwork = true
+-        val send = {
+-            val r = networkReply()
+-            Go.send(Event.networkChanged(r.online, r.metered))
+-        }
++        val active = connectivity.activeNetwork
++        val initial = networkReply()
+         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+-            override fun onAvailable(n: Network) = send()
+-            override fun onLost(n: Network) = send()
+-            override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = send()
++            private var last = Triple(active, initial.online, initial.metered)
++            private fun send(n: Network?, online: Boolean, metered: Boolean) {
++                val next = Triple(n, online, metered)
++                if (last == next) return // Ignore unrelated capability and signal changes.
++                last = next
++                Go.send(Event.networkChanged(online, metered))
++            }
++            override fun onLost(n: Network) {
++                if (last.first == n) send(null, false, true)
++            }
++            // Since API 26 this follows onAvailable. Use the supplied capabilities
++            // rather than querying a possibly different active network mid-switch.
++            override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
++                send(n, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
++                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
++            }
+         })
+     }
+
+--- /dev/null
++++ b/sailry_network_test.go
+@@ -0,0 +1,22 @@
++package mygo
++
++import "testing"
++
++func TestMobileNetworkHandover(t *testing.T) {
++	for _, metered := range []bool{false, true} {
++		status := NetworkStatus{Online: true, Metered: metered}
++		n := NetworkModule{last: status}
++		var got []NetworkStatus
++		off := n.onChanged.add(func(s NetworkStatus) { got = append(got, s) }, false)
++		n.report(status, false)
++		n.report(status, true)
++		n.report(NetworkStatus{}, true)
++		n.report(NetworkStatus{}, true)
++		n.report(status, true)
++		off()
++		n.report(status, true)
++		if len(got) != 3 || got[0] != status || got[1].Online || got[2] != status {
++			t.Fatalf("handover notifications: %+v", got)
++		}
++	}
++}

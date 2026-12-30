@@ -225,7 +225,13 @@ func (a *app) scannerView(c *ui.Context) {
 
 func (a *app) peerError(c *ui.Context) {
 	a.connectHeader(c)
-	ui.DynamicOn(func() string { a.observe(); return deviceName(a.connecting) }, func(name string) {
-		emptyState(c, offlineIcon, i18n.With("pair_connect_failed", "device", name), "", i18n.T("common_retry"), a.action(func() { a.connect("", "", a.connecting) }))
+	ui.DynamicOn(func() string {
+		a.observe()
+		if a.connecting == nil {
+			return i18n.T("connection_retry")
+		}
+		return i18n.With("pair_connect_failed", "device", deviceName(a.connecting))
+	}, func(message string) {
+		emptyState(c, offlineIcon, message, "", i18n.T("common_retry"), a.action(func() { a.connect("", "", a.connecting) }))
 	})
 }

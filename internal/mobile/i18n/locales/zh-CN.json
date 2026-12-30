@@ -572,7 +572,7 @@
   "home_connecting_to_computer": "正在连接电脑",
   "home_devices": "设备",
   "home_fri": "周五",
-  "home_local_only": "仅保存了局域网地址，外网连接请在电脑端选择中继后重新配对",
+  "home_local_only": "若外网连不上，可在电脑上选择中继。手机与电脑互通时会自动同步中继地址",
   "home_me": "我的",
   "home_messages": "消息",
   "home_messages_pending": "消息，有待处理事项",

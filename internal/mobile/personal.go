@@ -106,21 +106,40 @@ func (a *app) resume() {
 	a.reconnect()
 }
 
-// Switching from Wi-Fi to cellular does not necessarily suspend the app.
-// If a probe still uses the old network, check the new route once it returns.
 func (a *app) networkChanged(network mygo.NetworkStatus) {
-	if !network.Online || (a.inactive && !a.background.running) || a.controller == nil {
+	if !network.Online {
+		a.recheckNetwork = false
 		return
 	}
-	if a.refreshing {
-		a.recheckNetwork = true
+	if !a.inactive || a.background.running {
+		a.reconnect()
+	}
+}
+
+func (a *app) checkPendingNetwork() {
+	if !a.recheckNetwork {
 		return
 	}
-	a.reconnect()
+	a.recheckNetwork = false
+	if !a.inactive || a.background.running {
+		a.reconnect()
+	}
 }
 
 func (a *app) reconnect() {
-	if a.controller == nil || a.refreshing {
+	// Setup, a probe or the last draft receipt can still belong to the
+	// previous network. Coalesce handovers and foreground returns until
+	// this owner can probe again or retry its saved route.
+	if a.refreshing || a.lost || a.controller == nil && a.busy {
+		a.recheckNetwork = true
+		return
+	}
+	if a.controller == nil {
+		// A setup or watch failure releases the controller. Reopen the same
+		// saved route, never replay a pairing code or leave another screen.
+		if a.retrySaved && a.page == pairing && !a.code && !a.busy && !a.inactive && a.demo == nil {
+			a.connect("", "", a.connecting)
+		}
 		return
 	}
 	a.refreshing = true
@@ -133,14 +152,8 @@ func (a *app) reconnect() {
 		_ = ctrl.NetworkChanged(ctx)
 		a.post(host, func() {
 			a.refreshing = false
-			if a.recheckNetwork {
-				a.recheckNetwork = false
-				if !a.inactive || a.background.running {
-					a.reconnect()
-					return
-				}
-			}
-			if a.page == devices {
+			a.checkPendingNetwork()
+			if !a.refreshing && a.page == devices {
 				a.refreshPeers()
 			}
 		})

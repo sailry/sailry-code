@@ -66,6 +66,7 @@ type app struct {
 	controller            *wire.Controller
 	refreshing, removing  bool
 	recheckNetwork        bool
+	retrySaved            bool
 	device, connecting    wire.Object
 	deviceSheet           string
 	pairFromDevices       bool
@@ -150,6 +151,7 @@ func (a *app) reset() {
 		a.stopPair = nil
 	}
 	a.discovering, a.lost, a.recheckNetwork = false, false, false
+	a.retrySaved = false
 	a.closeCamera()
 	a.closeThread()
 	a.closePanels()
@@ -259,7 +261,9 @@ func (a *app) back() {
 		} else if a.host != nil && (a.client != nil || a.demo != nil) {
 			a.page = home
 		} else if len(a.peers) > 0 {
-			a.page = devices
+			a.showDevices()
+		} else if a.connecting != nil || a.retrySaved {
+			a.reset()
 		}
 	case devices:
 		if a.removing {
@@ -332,7 +336,7 @@ func (a *app) handlesBack() bool {
 	case devices:
 		return a.removing || a.client != nil || a.demo != nil
 	case pairing:
-		return a.busy || a.code || a.client != nil || a.demo != nil || len(a.peers) > 0
+		return a.busy || a.code || a.connecting != nil || a.retrySaved || a.client != nil || a.demo != nil || len(a.peers) > 0
 	default:
 		return true
 	}
